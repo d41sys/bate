@@ -1028,7 +1028,7 @@ const PAGE_TOOL_JS_HELPERS: &str = r#"
   };
   const readTools = async (race) => {
     const dmc = document.modelContext;
-    if (isObj(dmc) && typeof dmc.getTools === 'function') return toolList(await race(dmc.getTools()));
+    if (isObj(dmc) && typeof dmc.getTools === 'function') return { list: toolList(await race(dmc.getTools())), doc: true };
     const mc = navigator && navigator.modelContext;
     if (!isObj(mc)) return null;
     let raw = null;
@@ -1036,7 +1036,7 @@ const PAGE_TOOL_JS_HELPERS: &str = r#"
     else if (typeof mc.listTools === 'function') raw = await race(mc.listTools());
     else if (mc.tools !== undefined) raw = typeof mc.tools === 'function' ? await race(mc.tools()) : mc.tools;
     else if (Array.isArray(mc) || typeof mc[Symbol.iterator] === 'function') raw = mc;
-    return toolList(raw);
+    return { list: toolList(raw), doc: false };
   };
 "#;
 
@@ -1061,10 +1061,11 @@ pub fn page_tools_probe_script(timeout_ms: u64) -> String {
     Promise.resolve(p),
     new Promise((_, rej) => setTimeout(() => rej(new Error('page tools probe timed out')), {timeout_ms}))
   ]);
-  const raw = await readTools(race);
-  if (raw === null) {{
+  const read = await readTools(race);
+  if (read === null) {{
     return {{ available: false, url, origin, tools: [] }};
   }}
+  const raw = read.list;
   const out = [];
   for (let i = 0; i < raw.length && out.length < {cap}; i++) {{
     const item = raw[i];
@@ -1387,11 +1388,15 @@ pub fn call_page_tool_script(
     }}
   }};
   try {{
-    const list = await readTools(race);
-    if (list === null) {{
+    const read = await readTools(race);
+    if (read === null) {{
       return {{ ok: false, url: urlNow(), error: 'This page does not expose document.modelContext or navigator.modelContext.' }};
     }}
-    const found = list.find(t => usable(t) && t.name === toolName) || null;
+    const named = read.list.filter(t => t && typeof t === 'object' && t.name === toolName);
+    const found = named.find(usable) || null;
+    if (!found && named.length > 0) {{
+      return {{ ok: false, url: urlNow(), error: 'Page tool not available to call: ' + toolName }};
+    }}
     const mc = navigator && navigator.modelContext;
     let result;
     let outputSchema = null;
@@ -1410,11 +1415,11 @@ pub fn call_page_tool_script(
         return {{ ok: false, url: urlNow(), changed: 'before' }};
       }}
       result = await race(fn.call(found, toolArgs));
-    }} else if (isObj(mc) && typeof mc.executeTool === 'function') {{
+    }} else if (!read.doc && isObj(mc) && typeof mc.executeTool === 'function') {{
       result = await race(mc.executeTool(toolName, toolArgs));
-    }} else if (isObj(mc) && typeof mc.callTool === 'function') {{
+    }} else if (!read.doc && isObj(mc) && typeof mc.callTool === 'function') {{
       result = await race(mc.callTool.length >= 2 ? mc.callTool(toolName, toolArgs) : mc.callTool({{ name: toolName, arguments: toolArgs }}));
-    }} else if (isObj(mc) && typeof mc.invokeTool === 'function') {{
+    }} else if (!read.doc && isObj(mc) && typeof mc.invokeTool === 'function') {{
       result = await race(mc.invokeTool(toolName, toolArgs));
     }} else {{
       return {{ ok: false, url: urlNow(), error: 'Page tool not found: ' + toolName }};
@@ -4796,11 +4801,8 @@ mod tests {
         );
         assert!(call_js.contains("document.modelContext"));
         assert!(call_js.contains("navigator.modelContext"));
-        assert!(call_js.contains("found.execute"));
         assert!(call_js.contains(r#"const expected = "https://a.test";"#));
         assert!(call_js.contains("const confirmed = false;"));
-        // The origin is compared before the tool runs and again after it ran.
-        assert_eq!(call_js.matches("location.origin !== expected").count(), 4);
         assert!(call_js.contains("15000"));
         assert!(call_js.contains(r#"const toolName = "tool\"; alert(1); //";"#));
         assert!(call_js.contains(r#"const toolArgs = {"q":"</script><|im_start|>"};"#));

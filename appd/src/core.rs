@@ -11360,7 +11360,7 @@ impl Core {
                 );
             }
             Some(APPROVE) => {
-                self.run_mcp_bridge_tool(&bot, &conversation, tool, arguments, reply);
+                self.run_mcp_bridge_tool(&bot, &conversation, tool, arguments, reply, false);
             }
             _ => {
                 let qid = format!("mcp-{}", sys::random_hex(6));
@@ -11510,12 +11510,16 @@ impl Core {
                 pending.reply,
             );
         } else {
+            // A card that carried a risk was answered `Approve` just now: that is a person
+            // approving this very call.
+            let confirmed = pending.risk.is_some();
             self.run_mcp_bridge_tool(
                 bot,
                 conversation,
                 pending.tool,
                 pending.arguments,
                 pending.reply,
+                confirmed,
             );
         }
         Ok(Some(json!({})))
@@ -11529,6 +11533,7 @@ impl Core {
         tool: String,
         arguments: serde_json::Map<String, Value>,
         reply: McpReply,
+        confirmed: bool,
     ) {
         let call_id = format!("mcp-{}", sys::random_hex(6));
         let full_tool = format!("bate__{tool}");
@@ -11608,11 +11613,7 @@ impl Core {
                     args.insert("action".into(), Value::String("vault_fill".into()));
                 }
                 let prepared = browser::Action::parse(&args).and_then(|mut action| {
-                    // A call that is asked about each time (high risk) was approved to get here.
-                    let asked =
-                        proto::risk::classify_browser_action(&args, self.browser_ctx.get(bot))
-                            .is_some();
-                    self.stamp_page_tool(bot, &mut action, asked);
+                    self.stamp_page_tool(bot, &mut action, confirmed);
                     let secrets = self.secrets_of(bot)?;
                     self.start_browser(bot)?;
                     Ok((action, secrets))

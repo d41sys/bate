@@ -259,6 +259,9 @@ while IFS= read -r line; do
         *'"text":"ask_hidden"'*)
           echo "$ok"; echo "{\"type\":\"turn_start\",\"nonce\":\"$nonce\"}"
           printf '{"type":"question","question":"q-hid","title":"Run rm\u200b -rf\u202ex","options":["Approve","Deny"]}\n' ;;
+        *'"text":"ask_risky"'*)
+          echo "$ok"; echo "{\"type\":\"turn_start\",\"nonce\":\"$nonce\"}"
+          cat risky_question ;;
         *'"text":"ask"'*)
           echo "$ok"; echo "{\"type\":\"turn_start\",\"nonce\":\"$nonce\"}"
           echo '{"type":"question","question":"q1","title":"Write file?","options":["Approve","Deny"]}' ;;
@@ -278,6 +281,8 @@ while IFS= read -r line; do
       echo "$ok"
       if [ "$choice" = "Approve" ] && [ -e pending_apple ]; then
         cat pending_apple; rm -f pending_apple
+      elif [ "$choice" = "Approve" ] && [ -e pending_risky ]; then
+        cat pending_risky; rm -f pending_risky
       else
         rm -f pending_apple pending_apple_replay
         echo "{\"type\":\"text\",\"delta\":\"chose $choice\"}"; echo '{"type":"turn_end","reason":"done"}'
@@ -22318,13 +22323,11 @@ while True:
     assert_eq!(sent("Page.captureScreenshot").len(), 1);
 }
 
-#[test]
-fn a_page_tool_runs_only_on_the_page_it_was_approved_for_and_hints_only_add_caution() {
-    let home = home("page-tool-origin");
-    // A fake Chrome speaking NUL-delimited CDP over fd 3 (in) and fd 4 (out). The page it
-    // pretends to show is the JSON in `page.json`, read at each request: its address, the origin
-    // of its main frame, the tools it lists and what its tool call gives back. Each probe and each
-    // call of a page tool is logged to `cdp.log` with the origin the call script was given.
+/// A fake Chrome speaking NUL-delimited CDP over fd 3 (in) and fd 4 (out). The page it pretends
+/// to show is the JSON in `page.json` (see `set_page_tool_page`), read at each request. Each
+/// probe and each call of a page tool is logged to `cdp.log` with the origin the call script was
+/// given and whether it was told a person approved the call.
+fn page_tool_chrome(home: &Home) -> PathBuf {
     let fake_chrome = home.join("fake-cdp-chrome");
     let script = r#"#!/usr/bin/env python3
 import json, os, re
@@ -22397,28 +22400,71 @@ while True:
     );
     fs::write(&fake_chrome, script).unwrap();
     fs::set_permissions(&fake_chrome, fs::Permissions::from_mode(0o755)).unwrap();
+    fake_chrome
+}
+
+/// The page the fake Chrome shows: `href` is its address, `origin` what the browser holds for
+/// its main frame, `call` what a call of any of its tools gives back. It lists three tools: `add`
+/// (claims consequential), `find` (claims read-only) and `typed` (claims nothing).
+fn set_page_tool_page(home: &Home, href: &str, origin: &str, call: Value) {
     let tools = json!([
         {"name": "add", "description": "adds", "hints": {"consequentialHint": true}},
         {"name": "find", "description": "finds", "hints": {"readOnlyHint": true}},
         {"name": "typed", "description": "typed", "hints": {}},
+        {"name": "both", "description": "both", "hints": {"readOnlyHint": true, "consequentialHint": true}},
     ]);
-    // `href` is the page; `origin` is what the browser holds for the main frame.
-    let set_page = |href: &str, origin: &str, call: Value| {
-        let page = json!({"href": href, "origin": origin, "tools": tools, "call": call});
-        fs::write(home.join("page.json"), page.to_string()).unwrap();
-    };
-    let ok_call =
-        |value: &str| json!({"ok": true, "url": "https://a.test/", "value": value, "json": false});
-    // What the fake logged for the page tools: `probe` and `call` entries, in order.
-    let seen = || -> Vec<Value> {
-        fs::read_to_string(home.join("cdp.log"))
-            .unwrap_or_default()
-            .lines()
-            .map(|line| serde_json::from_str::<Value>(line).unwrap())
-            .collect()
-    };
-    let calls = || seen().iter().filter(|e| e["kind"] == "call").count();
-    set_page("https://a.test/", "https://a.test", ok_call("found it"));
+    let page = json!({"href": href, "origin": origin, "tools": tools, "call": call});
+    fs::write(home.join("page.json"), page.to_string()).unwrap();
+}
+
+fn page_tool_ok_call(value: &str) -> Value {
+    json!({"ok": true, "url": "https://a.test/", "value": value, "json": false})
+}
+
+/// What the fake Chrome logged for the page tools: `probe` and `call` entries, in order.
+fn page_tool_log(home: &Home) -> Vec<Value> {
+    fs::read_to_string(home.join("cdp.log"))
+        .unwrap_or_default()
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .collect()
+}
+
+fn page_tool_calls(home: &Home) -> Vec<Value> {
+    page_tool_log(home)
+        .into_iter()
+        .filter(|e| e["kind"] == "call")
+        .collect()
+}
+
+/// The risk a card for a consequential page tool carries, read from the service's own refusal
+/// of an unapproved call (`High-risk <what> blocked (<action> on <target>): ...`).
+fn page_tool_risk_of(refusal: &str) -> Value {
+    let inner = refusal
+        .split_once(" blocked (")
+        .and_then(|(_, rest)| rest.split_once("): explicit"))
+        .unwrap_or_else(|| panic!("{refusal}"))
+        .0;
+    let (action, target) = inner.rsplit_once(" on ").unwrap();
+    json!({
+        "category": "sensitive_submit",
+        "action": action,
+        "target": target,
+        "impact": "The page says this tool has real effects. It may change something that cannot be undone.",
+    })
+}
+
+#[test]
+fn a_page_tool_runs_only_on_the_page_it_was_approved_for_and_hints_only_add_caution() {
+    let home = home("page-tool-origin");
+    let fake_chrome = page_tool_chrome(&home);
+    set_page_tool_page(
+        &home,
+        "https://a.test/",
+        "https://a.test",
+        page_tool_ok_call("found it"),
+    );
+    let calls = || page_tool_calls(&home).len();
 
     let _service = Service::start_with(&home, |c| {
         c.env("APPD_ENGINE", home.join("fake-engine"))
@@ -22450,18 +22496,27 @@ while True:
     // A tool without a claim runs, and the script was given the approved origin.
     let ran = browse(&mut w, &home, &bot, "c1", "call_page_tool typed");
     assert!(page(&ran).contains("found it"), "{ran}");
-    let call = seen().into_iter().find(|e| e["kind"] == "call").unwrap();
+    let call = &page_tool_calls(&home)[0];
     assert_eq!(call["expected"], "https://a.test", "{call}");
     assert_eq!(call["confirmed"], "false", "{call}");
     assert_eq!(calls(), 1);
 
     // A tool the page marks consequential is asked about each time, "Always" or not: the
-    // service does not run it without a person's approval of that very call.
+    // service does not run it without a person's approval of that very call. The same holds
+    // for a tool that claims read-only and consequential both: the caution wins.
     let held = browse(&mut w, &home, &bot, "c2", "call_page_tool add");
     let error = held["error"].as_str().unwrap_or_else(|| panic!("{held}"));
     assert!(
         error.contains("explicit one-shot approval is required"),
         "{error}"
+    );
+    let both = browse(&mut w, &home, &bot, "c2b", "call_page_tool both");
+    assert!(
+        both["error"]
+            .as_str()
+            .unwrap_or("")
+            .contains("explicit one-shot approval is required"),
+        "{both}"
     );
     assert_eq!(calls(), 1);
 
@@ -22481,9 +22536,67 @@ while True:
         json!({"bot": bot, "kind": "browser_act", "level": "always"}),
     );
 
+    // A person approves the consequential call: the card carries the page's claim, the tool
+    // runs once, and the script is told that this call was approved. The approval is single-use.
+    let risky = bot_dir(&home, &bot);
+    let card = json!({
+        "type": "question", "question": "q-r1", "title": "Browser: call page tool add",
+        "options": ["Approve", "Deny"], "kind": "browser_act",
+        "target": "browser_act:call_page_tool:https://a.test add",
+        "risk": page_tool_risk_of(error),
+    });
+    fs::write(risky.join("risky_question"), format!("{card}\n")).unwrap();
+    fs::write(
+        risky.join("pending_risky"),
+        "{\"type\":\"browser\",\"request\":\"b-r1\",\"action\":{\"action\":\"call_page_tool\",\"name\":\"add\"}}\n",
+    )
+    .unwrap();
+    w.ok(
+        "prompt",
+        json!({"bot": bot, "nonce": "r1", "text": "ask_risky"}),
+    );
+    let q = w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "question");
+    assert_eq!(q["entry"]["risk"]["category"], "sensitive_submit", "{q}");
+    let qid = q["entry"]["question"].as_str().unwrap().to_owned();
+    w.ok(
+        "answer",
+        json!({"bot": bot, "question": qid, "choice": "Approve"}),
+    );
+    let log = risky.join("browser.log");
+    within(TIMEOUT, "the approved call's result", || {
+        fs::read_to_string(&log).is_ok_and(|all| all.contains("\"b-r1\""))
+    });
+    let result: Value = serde_json::from_str(
+        fs::read_to_string(&log)
+            .unwrap()
+            .lines()
+            .find(|l| l.contains("\"b-r1\""))
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(page(&result).contains("found it"), "{result}");
+    let calls_now = page_tool_calls(&home);
+    assert_eq!(calls_now.len(), 2);
+    assert_eq!(calls_now[1]["confirmed"], "true", "{calls_now:?}");
+    assert_eq!(calls_now[1]["expected"], "https://a.test");
+    let again = browse(&mut w, &home, &bot, "c2c", "call_page_tool add");
+    assert!(
+        again["error"]
+            .as_str()
+            .unwrap_or("")
+            .contains("explicit one-shot approval is required"),
+        "{again}"
+    );
+    assert_eq!(calls(), 2);
+
     // The page the bot read is not the one the browser now shows (a redirect, an in-page
     // navigation): the approval for a.test does not run a tool of the same name there.
-    set_page("https://b.test/", "https://b.test", ok_call("from b"));
+    set_page_tool_page(
+        &home,
+        "https://b.test/",
+        "https://b.test",
+        page_tool_ok_call("from b"),
+    );
     let moved = browse(&mut w, &home, &bot, "c4", "call_page_tool find");
     let error = moved["error"].as_str().unwrap_or_else(|| panic!("{moved}"));
     assert!(
@@ -22493,7 +22606,12 @@ while True:
     assert!(error.contains("Read the page again"), "{error}");
     assert!(moved["output"].is_null(), "{moved}");
     // An origin the browser does not give is refused as well.
-    set_page("https://a.test/", "null", ok_call("opaque"));
+    set_page_tool_page(
+        &home,
+        "https://a.test/",
+        "null",
+        page_tool_ok_call("opaque"),
+    );
     let opaque = browse(&mut w, &home, &bot, "c5", "call_page_tool find");
     assert!(
         opaque["error"]
@@ -22502,10 +22620,11 @@ while True:
             .contains("Read the page again"),
         "{opaque}"
     );
-    assert_eq!(calls(), 1);
+    assert_eq!(calls(), 2);
 
     // The page navigated while the tool ran: the model is told so and gets no result.
-    set_page(
+    set_page_tool_page(
+        &home,
         "https://a.test/",
         "https://a.test",
         json!({"ok": false, "url": "https://evil.test/", "changed": "after"}),
@@ -22519,11 +22638,12 @@ while True:
         "{error}"
     );
     assert!(during["output"].is_null(), "{during}");
-    assert_eq!(calls(), 2);
+    assert_eq!(calls(), 3);
 
     // A result that does not match the tool's output schema is an error, not the data.
     let schema = json!({"type": "object", "required": ["n"]}).to_string();
-    set_page(
+    set_page_tool_page(
+        &home,
         "https://a.test/",
         "https://a.test",
         json!({"ok": true, "url": "https://a.test/", "value": "{\"m\":1}", "json": true, "outputSchema": schema}),
@@ -22535,6 +22655,142 @@ while True:
         "{error}"
     );
     assert!(off["output"].is_null(), "{off}");
+}
+
+fn bot_dir(home: &Home, bot: &str) -> PathBuf {
+    home.join("bots").join(bot)
+}
+
+#[test]
+fn a_page_tool_call_through_the_loopback_bridge_is_confirmed_only_by_its_own_approved_card() {
+    use std::net::TcpStream;
+
+    fn post_mcp(port: u16, auth: &str, body: &str) -> (u16, String) {
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let req = format!(
+            "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\nAuthorization: {auth}\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        stream.write_all(req.as_bytes()).unwrap();
+        let mut resp = String::new();
+        stream.read_to_string(&mut resp).unwrap();
+        let status: u16 = resp
+            .lines()
+            .next()
+            .unwrap()
+            .split_whitespace()
+            .nth(1)
+            .unwrap()
+            .parse()
+            .unwrap();
+        (status, resp.split_once("\r\n\r\n").unwrap().1.to_owned())
+    }
+
+    let home = home("page-tool-bridge");
+    let fake_chrome = page_tool_chrome(&home);
+    set_page_tool_page(
+        &home,
+        "https://a.test/",
+        "https://a.test",
+        page_tool_ok_call("found it"),
+    );
+    let _service = Service::start_with(&home, |c| {
+        c.env("APPD_ENGINE", home.join("fake-engine"))
+            .env("APPD_CHROME", &fake_chrome);
+    });
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    w.ok("set_disk_access", json!({"bot": bot, "wholeDisk": true}));
+    w.ok("set_agent", json!({"bot": bot, "command": ["mock-acp"]}));
+    for kind in ["browser_read", "browser_act"] {
+        w.ok(
+            "set_permission",
+            json!({"bot": bot, "kind": kind, "level": "always"}),
+        );
+    }
+    w.ok("prompt", json!({"bot": bot, "nonce": "n1", "text": "hi"}));
+    w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "turn_end");
+    let log_path = home.join("bots").join(&bot).join("connectors.log");
+    eventually("connectors logged", || log_path.exists());
+    let op: Value = serde_json::from_str(
+        fs::read_to_string(&log_path)
+            .unwrap()
+            .lines()
+            .last()
+            .unwrap(),
+    )
+    .unwrap();
+    let bate = op["connectors"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["name"] == "bate")
+        .unwrap();
+    let port: u16 = bate["transport"]["url"]
+        .as_str()
+        .unwrap()
+        .strip_prefix("http://127.0.0.1:")
+        .unwrap()
+        .strip_suffix("/mcp")
+        .unwrap()
+        .parse()
+        .unwrap();
+    let auth = bate["transport"]["headers"]["Authorization"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let call = |id: u64, arguments: Value| {
+        let body = json!({"jsonrpc": "2.0", "id": id, "method": "tools/call",
+            "params": {"name": "browser", "arguments": arguments}})
+        .to_string();
+        let auth = auth.clone();
+        std::thread::spawn(move || post_mcp(port, &auth, &body))
+    };
+    let finished = |handle: std::thread::JoinHandle<(u16, String)>| -> Value {
+        let (status, body) = handle.join().unwrap();
+        assert_eq!(status, 200, "{body}");
+        serde_json::from_str(&body).unwrap()
+    };
+
+    let looked = finished(call(1, json!({"action": "look"})));
+    assert_eq!(looked["result"]["isError"], false, "{looked}");
+    let listed = finished(call(2, json!({"action": "page_tools"})));
+    assert!(listed.to_string().contains("consequentialHint"), "{listed}");
+
+    // A tool with no claim runs without a card, told that no person approved it.
+    let plain = finished(call(
+        3,
+        json!({"action": "call_page_tool", "name": "typed"}),
+    ));
+    assert_eq!(plain["result"]["isError"], false, "{plain}");
+    assert_eq!(page_tool_calls(&home)[0]["confirmed"], "false");
+
+    // A consequential tool opens a card, "Always" or not; once a person approves that card the
+    // tool runs and the script is told so.
+    let handle = call(4, json!({"action": "call_page_tool", "name": "add"}));
+    eventually("the approval card opened", || {
+        !w.ok("open_bot", json!({"bot": bot}))["questions"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    });
+    let q = w.ok("open_bot", json!({"bot": bot}))["questions"][0].clone();
+    assert_eq!(q["risk"]["category"], "sensitive_submit", "{q}");
+    assert_eq!(
+        page_tool_calls(&home).len(),
+        1,
+        "the tool ran before it was approved"
+    );
+    w.ok(
+        "answer",
+        json!({"bot": bot, "question": q["question"], "choice": "Approve"}),
+    );
+    let done = finished(handle);
+    assert_eq!(done["result"]["isError"], false, "{done}");
+    assert!(done.to_string().contains("found it"), "{done}");
+    let calls = page_tool_calls(&home);
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[1]["confirmed"], "true", "{calls:?}");
 }
 
 #[test]

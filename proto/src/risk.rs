@@ -78,7 +78,7 @@ pub struct BrowserContext {
     pub claims: BTreeMap<(String, String), PageToolHints>,
 }
 
-/// Most (origin, tool) claims one context keeps; the oldest listings are not worth more.
+/// Most (origin, tool) claims one context keeps.
 const MAX_CLAIMS: usize = 512;
 
 impl BrowserContext {
@@ -93,10 +93,11 @@ impl BrowserContext {
         } else if let Some((origin, listed)) = parse_page_tool_claims(output) {
             let ctx = slot.get_or_insert_with(BrowserContext::default);
             ctx.claims.retain(|(o, _), _| *o != origin);
-            if ctx.claims.len() + listed.len() > MAX_CLAIMS {
-                ctx.claims.clear();
+            // Make room by dropping other origins' claims one by one, never all of them.
+            while ctx.claims.len() + listed.len().min(MAX_CLAIMS) > MAX_CLAIMS {
+                ctx.claims.pop_first();
             }
-            for (name, hints) in listed {
+            for (name, hints) in listed.into_iter().take(MAX_CLAIMS) {
                 ctx.claims.insert((origin.clone(), name), hints);
             }
         }
@@ -2262,6 +2263,32 @@ mod tests {
             "Title: Other\nAddress: https://other.example.net/\n\nBody\n\nElements:\nnone",
         );
         assert!(call(&slot, "add").is_none());
+    }
+
+    #[test]
+    fn a_full_claim_table_makes_room_without_forgetting_every_origin() {
+        let mut slot = None;
+        for i in 0..MAX_CLAIMS {
+            let origin = format!("https://o{i:04}.test");
+            let listing = format!(
+                "{}{origin}/ — x]\n{}{origin}\nPage tools (1):\n1. t\n   claimed by the page for \"t\": consequentialHint\n",
+                crate::browser::PAGE_TOOLS_LISTING_PREFIX,
+                crate::browser::PAGE_ORIGIN_LINE_PREFIX,
+            );
+            BrowserContext::update(&mut slot, &listing);
+        }
+        let before = slot.as_ref().unwrap().claims.len();
+        assert_eq!(before, MAX_CLAIMS);
+        let origin = "https://new.test";
+        let listing = format!(
+            "{}{origin}/ — x]\n{}{origin}\nPage tools (1):\n1. t\n   claimed by the page for \"t\": consequentialHint\n",
+            crate::browser::PAGE_TOOLS_LISTING_PREFIX,
+            crate::browser::PAGE_ORIGIN_LINE_PREFIX,
+        );
+        BrowserContext::update(&mut slot, &listing);
+        let claims = &slot.as_ref().unwrap().claims;
+        assert_eq!(claims.len(), MAX_CLAIMS);
+        assert!(claims.contains_key(&(origin.to_owned(), "t".to_owned())));
     }
 
     #[test]
