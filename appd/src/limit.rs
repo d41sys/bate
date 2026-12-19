@@ -235,8 +235,12 @@ fn credential_names() -> impl Iterator<Item = &'static str> {
 }
 
 /// The protected entry names `bot_info` shows for an extra folder: the credential places, and
-/// for a read-write folder also the entries whose writes stay denied.
+/// for a read-write folder also the entries whose writes stay denied. Empty where the limit
+/// does not enforce them (only the macOS limit does).
 pub fn protected_names(read_only: bool) -> Vec<String> {
+    if !cfg!(target_os = "macos") {
+        return Vec::new();
+    }
     let writes = WRITE_PROTECTED.iter().filter(|_| !read_only);
     writes
         .map(|segments| segments.join("/"))

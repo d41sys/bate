@@ -226,6 +226,42 @@ fn browser_profile_selector_lists_presets_and_saves_changes_via_set_bot() {
 }
 
 #[test]
+fn a_writable_folder_shows_the_protected_line_only_when_the_service_lists_protected_entries() {
+    let service = Fixture::start(Data::sample());
+    install(&service);
+    service.change(|d| {
+        d.bots[0]["extraFolders"] = json!([
+            {"path": "/Users/alice/reference", "readOnly": true, "protected": [".ssh", ".env"]},
+            {"path": "/Users/alice/repo", "readOnly": false, "protected": [".git/hooks", ".ssh"]},
+            {"path": "/Users/alice/plain", "readOnly": false, "protected": []}
+        ]);
+    });
+    let app = App::new(
+        Bridge::start(service.socket().to_path_buf()),
+        Zone::Fixed(0),
+        Some(picture_now()),
+        Some("b1"),
+    );
+    let mut rt = runtime(app, (1180.0, 760.0), 1.0, false);
+    settle(&mut rt, native::window::picture_ready);
+    let mut w = World { rt, service };
+    go_page(&mut w, SETTINGS_PAGE);
+    settle(&mut w.rt, |a| {
+        ["permissions", "usage", "secrets", "agents"]
+            .iter()
+            .all(|n| a.state.pages.get(&k("b1", n)).is_some())
+            && a.state.idle()
+    });
+    w.rt.finish_rows();
+
+    assert!(shows(&mut w.rt, "/Users/alice/plain"));
+    assert!(shows(
+        &mut w.rt,
+        "Git hooks and shell settings in this folder stay read-only."
+    ));
+}
+
+#[test]
 fn extra_folders_hydrate_render_badges_and_save_via_set_bot() {
     let service = Fixture::start(Data::sample());
     install(&service);
@@ -284,7 +320,8 @@ fn extra_folders_hydrate_render_badges_and_save_via_set_bot() {
     saved(&mut w, &k("b1", "extra-folders"));
     assert!(shows(&mut w.rt, "/Users/alice/shared"));
     assert!(shows(&mut w.rt, "Read & write"));
-    assert!(shows(
+    // Nothing is claimed for a folder the service lists no protected entries for.
+    assert!(!shows(
         &mut w.rt,
         "Git hooks and shell settings in this folder stay read-only."
     ));

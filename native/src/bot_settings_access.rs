@@ -150,7 +150,7 @@ fn extra_folders_rows(cx: Ctx<'_>) -> Vec<V> {
                 .child(badge)
                 .child(remove),
         );
-        if !folder.read_only {
+        if !folder.read_only && !folder.protected.is_empty() {
             content = content.child(
                 text("Git hooks and shell settings in this folder stay read-only.")
                     .font_size(SIZE_SMALL)
