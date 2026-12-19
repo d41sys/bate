@@ -33899,18 +33899,21 @@ fn a_streamed_answer_never_shows_a_connector_secret_even_when_it_arrives_in_piec
         }
         reader.read_exact(&mut vec![0; length]).unwrap();
         let token = auth.strip_prefix("Bearer ").unwrap().to_owned();
+        // The JSON form has `\"` in it; it is cut between the backslash and the quote.
         let json = serde_json::to_string(&token).unwrap();
+        let json = &json[1..json.len() - 1];
         let (a, b) = token.split_at(token.len() / 2);
-        let (c, d) = json.split_at(json.len() / 2);
+        let (c, d) = json.split_at(json.find('\\').unwrap() + 1);
         conn.write_all(
             b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n",
         )
         .unwrap();
+        // A line longer than 1 MiB first: a stream read line by line with that limit ends here.
         for piece in [
-            "data: first ".to_owned(),
+            format!("data: {}\n\ndata: first ", "x".repeat(1_200_000)),
             a.to_owned(),
-            format!("{b}\n\ndata: {c}"),
-            format!("{d}\n\n"),
+            format!("{b}\n\ndata: \"{c}"),
+            format!("{d}\"\n\n"),
             "data: [DONE]\n\n".to_owned(),
         ] {
             conn.write_all(piece.as_bytes()).unwrap();
@@ -33925,7 +33928,7 @@ fn a_streamed_answer_never_shows_a_connector_secret_even_when_it_arrives_in_piec
     });
     let mut w = Window::connect(&home);
     let bot = w.create_bot();
-    let secret = made_up("stream-bearer");
+    let secret = format!("{}/k\"z", made_up("stream-bearer"));
     w.ok(
         "set_connector",
         json!({"bot": bot, "connector": {"name": "streamer", "enabled": true,
@@ -33971,5 +33974,13 @@ fn a_streamed_answer_never_shows_a_connector_secret_even_when_it_arrives_in_piec
         reply.starts_with("HTTP/1.1 200 OK") && reply.contains("data: first [secret "),
         "{reply}"
     );
-    assert!(reply.ends_with("data: [DONE]\n\n"), "{reply}");
+    assert!(
+        reply.len() > 1_200_000,
+        "the long line is cut: {}",
+        reply.len()
+    );
+    assert!(
+        reply.ends_with("data: [DONE]\n\n"),
+        "the stream ended early"
+    );
 }
