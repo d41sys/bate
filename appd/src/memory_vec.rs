@@ -20,9 +20,60 @@ const _: () = assert!(DIM.is_power_of_two());
 /// Standard Reciprocal Rank Fusion smoothing constant.
 pub const RRF_K: f64 = 60.0;
 
+/// Weight of the text-match list in [`rrf_fuse`].
+///
+/// The weights, `MIN_VECTOR_SIMILARITY`, `SCORE_STEP` and `PHRASE_BONUS` (both in `store.rs`) were
+/// chosen on `appd/tests/fixtures/memory_eval.json` (62 queries over 51 notes; the test
+/// `memory_search_ranking_holds_its_measured_recall_per_query_kind` prints the table).
+///
+/// What is guaranteed: recency never reorders notes that a text or vector score tells apart.
+/// Its weight is below one rank step of the deepest list (checked by a test), so a note in a
+/// better score bucket of the text list, or of the vector list, outranks one in a worse bucket
+/// however much newer the worse one is. Recency orders notes whose scores are equal after
+/// rounding (pinned first, then newest). It is not guaranteed that the text list beats the
+/// vector list: a note better in one and worse in the other is decided by the weights below.
+///
+/// Mean reciprocal rank (MRR) per query kind, with recall@10 in brackets when below 1.0 (recall@5
+/// and @10 are 1.0 for every kind at the chosen values). Text weight 1; each row changes one
+/// value from the chosen one (vector 0.5, recency 1e-6, step 0.05, phrase bonus 0.2, floor 0.18):
+///
+/// | choice                          | exact | typo           | word form      | recent |
+/// |---------------------------------|-------|----------------|----------------|--------|
+/// | BEFORE (recency as multiplier)  | 0.769 | 1.000          | 0.700 (r 0.70) | 0.725  |
+/// | chosen                          | 1.000 | 1.000          | 0.833          | 0.703  |
+/// | recency weight 0.5              | 0.907 | 0.900          | 0.733          | 0.758  |
+/// | recency weight 1                | 0.852 | 0.900          | 0.717          | 0.775  |
+/// | vector weight 1                 | 0.917 | 1.000          | 0.833          | 0.703  |
+/// | text weight 2                   | 1.000 | 1.000          | 0.833          | 0.703  |
+/// | step 0.02                       | 1.000 | 1.000          | 0.850          | 0.640  |
+/// | step 0.2                        | 0.972 | 1.000          | 0.833          | 0.658  |
+/// | phrase bonus 0                  | 0.907 | 1.000          | 0.833          | 0.703  |
+/// | phrase bonus 0.4                | 1.000 | 1.000          | 0.833          | 0.703  |
+/// | floor 0.10                      | 1.000 | 1.000          | 0.833          | 0.720  |
+/// | floor 0.14                      | 1.000 | 1.000          | 0.833          | 0.720  |
+/// | floor 0.22 (old)                | 1.000 | 1.000          | 0.700 (r 0.70) | 0.703  |
+/// | floor 0.28                      | 1.000 | 0.800 (r 0.80) | 0.400 (r 0.40) | 0.770  |
+/// | floor 0.34                      | 1.000 | 0.500 (r 0.50) | 0.300 (r 0.30) | 0.870  |
+/// | floor 0.40                      | 0.944 | 0.300 (r 0.30) | 0.300 (r 0.30) | 0.870  |
+///
+/// Multi-word queries score 1.000 in every row down to floor 0.28. The four `ambiguous` queries
+/// (one word that several notes legitimately match; every such note is relevant) score MRR 0.875,
+/// recall@5 0.958, recall@10 1.000 at the chosen values; they were not swept. A recency weight of 0.5 or
+/// 1 lifts the one-word `recent` queries a little (0.76 to 0.78) but costs exact matches (0.85
+/// to 0.91), which is the bug this fixes. Vector weight 0.5 keeps a typo-friendly vector from
+/// outvoting a phrase match (exact 0.917 at weight 1); the vector list still finds every typo
+/// and word form. The floor 0.18 is the highest that keeps word-form recall@10 at 1.0 (0.7 at
+/// 0.22).
+pub const RRF_WEIGHT_LEXICAL: f64 = 1.0;
+/// Weight of the vector list in [`rrf_fuse`].
+pub const RRF_WEIGHT_VECTOR: f64 = 0.5;
+/// Weight of the recency list (pinned notes first, then newest) in [`rrf_fuse`]. Far below one
+/// rank step of any other list, so it only orders notes whose scores are tied.
+pub const RRF_WEIGHT_RECENCY: f64 = 1e-6;
+
 /// Minimum cosine similarity required for a vector-only candidate to enter fusion,
-/// filtering out low-similarity noise on unrelated queries.
-pub const MIN_VECTOR_SIMILARITY: f32 = 0.22;
+/// filtering out low-similarity noise on unrelated queries. Chosen with the weights above.
+pub const MIN_VECTOR_SIMILARITY: f32 = 0.18;
 
 const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
 const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
@@ -296,40 +347,75 @@ pub fn cosine_similarity(a: &[f32], b: &[f32]) -> f32 {
     (dot / denom).clamp(-1.0, 1.0) as f32
 }
 
-/// Fuses ranked lexical and vector lists using Reciprocal Rank Fusion (`1 / (k + rank)`).
+/// Competition ranks of a list sorted best first: notes with the same bucket share the rank of
+/// the first of them. Duplicate keys count once.
+fn tied_ranks<K: Eq + Hash>(list: &[(K, i64)]) -> Vec<(&K, usize)> {
+    let mut seen = HashSet::with_capacity(list.len());
+    let mut out: Vec<(&K, usize)> = Vec::with_capacity(list.len());
+    let mut last_bucket = None;
+    let mut rank = 0usize;
+    for (key, bucket) in list {
+        if !seen.insert(key) {
+            continue;
+        }
+        if last_bucket != Some(*bucket) {
+            rank = out.len() + 1;
+            last_bucket = Some(*bucket);
+        }
+        out.push((key, rank));
+    }
+    out
+}
+
+/// Fuses a text-match, a vector and a recency list using weighted Reciprocal Rank Fusion
+/// (`weight / (k + rank)`, weights `RRF_WEIGHT_*`).
 ///
-/// Ranks are 1-based. Duplicate keys within either input list are ignored after their first
-/// occurrence. Results are sorted by descending fused score, breaking ties by lexical rank
-/// then vector rank.
-pub fn rrf_fuse<K>(lexical: &[K], vector: &[K], k: f64) -> Vec<RrfEntry<K>>
+/// `lexical` and `vector` are sorted best first and carry a score bucket per note (higher is
+/// better): notes in one bucket share a rank, so the lists do not rank what they cannot tell
+/// apart. `recency` is sorted best first with plain ranks. A key only in `recency` is not
+/// returned: recency orders matches, it does not find them.
+///
+/// Guarantee: a note in a better bucket of the text list, or of the vector list, outranks one
+/// in a worse bucket whatever their recency, because the recency weight is smaller than the
+/// weight of one rank step at the deepest rank either list can hold (see the test
+/// `recency_weight_is_below_one_rank_step_of_the_deepest_list`). Recency decides only between
+/// notes both lists place alike. Another list still counts: a note a worse bucket of the text
+/// list but better in the vector list can pass.
+///
+/// Results are sorted by descending fused score, breaking ties by lexical rank then vector rank.
+pub fn rrf_fuse<K>(
+    lexical: &[(K, i64)],
+    vector: &[(K, i64)],
+    recency: &[K],
+    k: f64,
+) -> Vec<RrfEntry<K>>
 where
     K: Eq + Hash + Clone,
 {
     let k = if k.is_finite() && k > 0.0 { k } else { RRF_K };
     let mut map: HashMap<K, (f64, Option<usize>, Option<usize>)> = HashMap::new();
 
-    let mut seen_lex = HashSet::with_capacity(lexical.len());
-    let mut lex_rank = 0usize;
-    for key in lexical {
-        if !seen_lex.insert(key) {
-            continue;
-        }
-        lex_rank += 1;
+    for (key, rank) in tied_ranks(lexical) {
         let entry = map.entry(key.clone()).or_insert((0.0, None, None));
-        entry.0 += 1.0 / (k + lex_rank as f64);
-        entry.1 = Some(lex_rank);
+        entry.0 += RRF_WEIGHT_LEXICAL / (k + rank as f64);
+        entry.1 = Some(rank);
+    }
+    for (key, rank) in tied_ranks(vector) {
+        let entry = map.entry(key.clone()).or_insert((0.0, None, None));
+        entry.0 += RRF_WEIGHT_VECTOR / (k + rank as f64);
+        entry.2 = Some(rank);
     }
 
-    let mut seen_sem = HashSet::with_capacity(vector.len());
-    let mut sem_rank = 0usize;
-    for key in vector {
-        if !seen_sem.insert(key) {
+    let mut seen_rec = HashSet::with_capacity(recency.len());
+    let mut rec_rank = 0usize;
+    for key in recency {
+        if !seen_rec.insert(key) {
             continue;
         }
-        sem_rank += 1;
-        let entry = map.entry(key.clone()).or_insert((0.0, None, None));
-        entry.0 += 1.0 / (k + sem_rank as f64);
-        entry.2 = Some(sem_rank);
+        rec_rank += 1;
+        if let Some(entry) = map.get_mut(key) {
+            entry.0 += RRF_WEIGHT_RECENCY / (k + rec_rank as f64);
+        }
     }
 
     let mut fused: Vec<RrfEntry<K>> = map
@@ -536,26 +622,58 @@ mod tests {
         assert_eq!(cosine_with_blob(&a, &blob[..blob.len() - 4]), None);
     }
 
+    fn ranked(keys: &[&'static str]) -> Vec<(&'static str, i64)> {
+        keys.iter()
+            .enumerate()
+            .map(|(i, k)| (*k, -(i as i64)))
+            .collect()
+    }
+
     #[test]
     fn rrf_fuse_ranks_hybrid_above_single_signal_and_deduplicates() {
-        let lexical = vec!["lex_only", "both", "both"];
-        let vector = vec!["sem_only", "both", "sem_second"];
-        let fused = rrf_fuse(&lexical, &vector, RRF_K);
+        let lexical = ranked(&["lex_only", "both", "both"]);
+        let vector = ranked(&["sem_only", "both", "sem_second"]);
+        let fused = rrf_fuse(&lexical, &vector, &[], RRF_K);
 
         assert_eq!(fused[0].key, "both");
         assert_eq!(fused[0].match_kind, MatchKind::Hybrid);
         assert_eq!(fused[0].lexical_rank, Some(2));
         assert_eq!(fused[0].vector_rank, Some(2));
-        let expected_both = 2.0 / (RRF_K + 2.0);
+        let expected_both = (RRF_WEIGHT_LEXICAL + RRF_WEIGHT_VECTOR) / (RRF_K + 2.0);
         assert!((fused[0].score - expected_both).abs() < 1e-12);
 
-        // Single-signal rank-1 items score 1/(k+1), below hybrid rank-2 (2/(k+2)).
+        // The text list weighs more than the vector list: its rank-1 item leads the vector's.
         assert_eq!(fused[1].key, "lex_only");
         assert_eq!(fused[1].match_kind, MatchKind::Lexical);
         assert_eq!(fused[2].key, "sem_only");
         assert_eq!(fused[2].match_kind, MatchKind::Fuzzy);
         assert_eq!(fused[3].key, "sem_second");
         assert_eq!(fused[3].match_kind, MatchKind::Fuzzy);
+    }
+
+    #[test]
+    fn rrf_fuse_recency_orders_only_notes_the_text_ties() {
+        // `a` and `b` share a bucket; `c` is in a worse one but is the newest.
+        let lexical = vec![("a", 5), ("b", 5), ("c", 4)];
+        let recency = ["only_recent", "c", "b", "a"];
+        let fused = rrf_fuse(&lexical, &[], &recency, RRF_K);
+        let keys: Vec<_> = fused.iter().map(|e| e.key).collect();
+        // Recency puts `b` before `a`, but never `c` before either, and adds no note.
+        assert_eq!(keys, ["b", "a", "c"]);
+        assert_eq!(fused[0].lexical_rank, Some(1));
+        assert_eq!(fused[2].lexical_rank, Some(3));
+    }
+
+    #[test]
+    fn recency_weight_is_below_one_rank_step_of_the_deepest_list() {
+        // Longest lists: 2000 text matches, 200 vector matches (`store.rs` caps; `limit` <= 200).
+        let step = |weight: f64, depth: f64| {
+            weight * (1.0 / (RRF_K + depth) - 1.0 / (RRF_K + depth + 1.0))
+        };
+        let widest_recency_gap =
+            RRF_WEIGHT_RECENCY * (1.0 / (RRF_K + 1.0) - 1.0 / (RRF_K + 2_000.0));
+        assert!(widest_recency_gap < step(RRF_WEIGHT_LEXICAL, 2_000.0));
+        assert!(widest_recency_gap < step(RRF_WEIGHT_VECTOR, 200.0));
     }
 
     #[test]

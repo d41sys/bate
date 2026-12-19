@@ -21400,6 +21400,109 @@ fn search_memory_finds_bot_and_project_notes_and_stays_in_sync_on_update_delete_
     let _ = fs::remove_dir_all(&folder);
 }
 
+/// Lowest recall@5, recall@10 and MRR per query kind that memory search must keep, a little
+/// under the numbers measured on `fixtures/memory_eval.json`.
+const MEMORY_EVAL_FLOORS: &[(&str, f64, f64, f64)] = &[
+    ("exact", 0.95, 0.95, 0.95),
+    ("typo", 0.95, 0.95, 0.95),
+    ("word_form", 0.95, 0.95, 0.80),
+    ("multi_word", 0.95, 0.95, 0.95),
+    ("recent", 0.95, 0.95, 0.67),
+    ("ambiguous", 0.90, 0.95, 0.80),
+];
+
+#[test]
+fn memory_search_ranking_holds_its_measured_recall_per_query_kind() {
+    let fixture: Value = serde_json::from_str(include_str!("fixtures/memory_eval.json")).unwrap();
+    let home = home("memory-eval");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+
+    // The notes arrive as files with their own ages, the way a bot's tools leave them.
+    let mem_dir = home.join("bots").join(&bot).join("memory");
+    fs::create_dir_all(&mem_dir).unwrap();
+    let now = std::time::SystemTime::now();
+    for note in fixture["notes"].as_array().unwrap() {
+        let path = mem_dir.join(note["name"].as_str().unwrap());
+        fs::write(&path, note["text"].as_str().unwrap()).unwrap();
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(now - Duration::from_secs(86_400 * note["ageDays"].as_u64().unwrap()))
+            .unwrap();
+    }
+
+    // kind -> (queries, recall@5 sum, recall@10 sum, reciprocal rank sum)
+    let mut totals: std::collections::BTreeMap<String, (f64, f64, f64, f64)> = Default::default();
+    for case in fixture["queries"].as_array().unwrap() {
+        let kind = case["kind"].as_str().unwrap();
+        let relevant: Vec<&str> = case["relevant"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap())
+            .collect();
+        let hits = w.ok(
+            "search_memory",
+            json!({"bot": bot, "text": case["query"], "limit": 10}),
+        )["hits"]
+            .clone();
+        let ranked: Vec<&str> = hits
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|h| h["name"].as_str().unwrap())
+            .collect();
+        let found_in = |k: usize| {
+            relevant
+                .iter()
+                .filter(|r| ranked.iter().take(k).any(|n| n == *r))
+                .count() as f64
+                / relevant.len() as f64
+        };
+        let reciprocal = ranked
+            .iter()
+            .position(|n| relevant.contains(n))
+            .map_or(0.0, |i| 1.0 / (i + 1) as f64);
+        if reciprocal < 1.0 {
+            println!(
+                "  {kind} `{}` -> {ranked:?}",
+                case["query"].as_str().unwrap()
+            );
+        }
+        let t = totals.entry(kind.to_owned()).or_default();
+        t.0 += 1.0;
+        t.1 += found_in(5);
+        t.2 += found_in(10);
+        t.3 += reciprocal;
+    }
+
+    println!("kind        queries  recall@5  recall@10     MRR");
+    let mut below = Vec::new();
+    for (kind, (count, r5, r10, mrr)) in &totals {
+        let (r5, r10, mrr) = (r5 / count, r10 / count, mrr / count);
+        println!("{kind:<11} {count:>7.0}  {r5:>8.3}  {r10:>9.3}  {mrr:>6.3}");
+        let floor = MEMORY_EVAL_FLOORS
+            .iter()
+            .find(|f| f.0 == kind)
+            .unwrap_or_else(|| panic!("no floor for kind `{kind}`"));
+        if r5 < floor.1 || r10 < floor.2 || mrr < floor.3 {
+            below.push(format!(
+                "{kind}: recall@5 {r5:.3} (floor {}), recall@10 {r10:.3} (floor {}), MRR {mrr:.3} (floor {})",
+                floor.1, floor.2, floor.3
+            ));
+        }
+    }
+    assert_eq!(totals.len(), MEMORY_EVAL_FLOORS.len());
+    assert!(
+        below.is_empty(),
+        "memory search fell below its floors:\n{}",
+        below.join("\n")
+    );
+}
+
 #[test]
 fn discover_skills_lists_local_skills_for_preview_and_install() {
     let home = home("discover-skills");
