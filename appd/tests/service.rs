@@ -33864,3 +33864,112 @@ printf '%s\n' '{{"type":"result","is_error":false,"session_id":"sess-e2e-1","usa
 
     let _ = fs::remove_dir_all(&ext_bin_dir);
 }
+
+#[test]
+fn a_streamed_answer_never_shows_a_connector_secret_even_when_it_arrives_in_pieces() {
+    use std::net::TcpListener;
+
+    let home = home("cred-proxy-stream");
+    let trash = home.join("trash");
+    fs::create_dir(&trash).unwrap();
+
+    // An upstream that streams the token it was sent back, in pieces cut inside it: raw, then
+    // inside a JSON form, with writes in between.
+    let upstream = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = upstream.local_addr().unwrap().port();
+    let upstream_thread = std::thread::spawn(move || {
+        let (mut conn, _) = upstream.accept().unwrap();
+        let mut reader = BufReader::new(conn.try_clone().unwrap());
+        let mut auth = String::new();
+        let mut length = 0usize;
+        loop {
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            let line = line.trim_end();
+            if line.is_empty() {
+                break;
+            }
+            if let Some((k, v)) = line.split_once(':') {
+                match k.trim().to_ascii_lowercase().as_str() {
+                    "authorization" => auth = v.trim().to_owned(),
+                    "content-length" => length = v.trim().parse().unwrap(),
+                    _ => {}
+                }
+            }
+        }
+        reader.read_exact(&mut vec![0; length]).unwrap();
+        let token = auth.strip_prefix("Bearer ").unwrap().to_owned();
+        let json = serde_json::to_string(&token).unwrap();
+        let (a, b) = token.split_at(token.len() / 2);
+        let (c, d) = json.split_at(json.len() / 2);
+        conn.write_all(
+            b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n",
+        )
+        .unwrap();
+        for piece in [
+            "data: first ".to_owned(),
+            a.to_owned(),
+            format!("{b}\n\ndata: {c}"),
+            format!("{d}\n\n"),
+            "data: [DONE]\n\n".to_owned(),
+        ] {
+            conn.write_all(piece.as_bytes()).unwrap();
+            conn.flush().unwrap();
+        }
+    });
+
+    let _service = Service::start_with(&home, |c| {
+        c.env("APPD_ENGINE", home.join("fake-engine"))
+            .env("APPD_TRASH", &trash)
+            .env("APPD_CRED_PROXY_ALLOW_LOCALHOST", "1");
+    });
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    let secret = made_up("stream-bearer");
+    w.ok(
+        "set_connector",
+        json!({"bot": bot, "connector": {"name": "streamer", "enabled": true,
+            "transport": {"type": "http", "url": format!("http://127.0.0.1:{port}/mcp"),
+                "headers": {"Authorization": format!("Bearer {secret}")}}}}),
+    );
+    w.ok("set_model", json!({"bot": bot, "model": "m1"}));
+    let conn_log = home.join("bots").join(&bot).join("connectors.log");
+    eventually("the engine is sent the connector", || {
+        fs::read_to_string(&conn_log).is_ok_and(|s| !s.trim().is_empty())
+    });
+    let line = fs::read_to_string(&conn_log)
+        .unwrap()
+        .lines()
+        .last()
+        .unwrap()
+        .to_owned();
+    let op: Value = serde_json::from_str(&line).unwrap();
+    let c = &op["connectors"][0];
+    let url = c["transport"]["url"].as_str().unwrap();
+    let auth = c["transport"]["headers"]["Authorization"].as_str().unwrap();
+    let (host, path) = url
+        .strip_prefix("http://")
+        .unwrap()
+        .split_once('/')
+        .unwrap();
+    let reply = raw_http(
+        host,
+        &format!(
+            "POST /{path} HTTP/1.1\r\nHost: {host}\r\nAuthorization: {auth}\r\n\
+             Content-Length: 2\r\n\r\n{{}}"
+        ),
+    );
+    upstream_thread.join().unwrap();
+    assert!(reply.starts_with("HTTP/1.1 200 OK"), "{reply}");
+    assert!(
+        !reply.contains(&secret),
+        "the secret reached the client: {reply}"
+    );
+    // Both the raw and the JSON form, each cut in two, are marked; the rest is as sent.
+    assert_eq!(reply.matches("[secret ").count(), 2, "{reply}");
+    assert!(
+        reply.starts_with("HTTP/1.1 200 OK") && reply.contains("data: first [secret "),
+        "{reply}"
+    );
+    assert!(reply.ends_with("data: [DONE]\n\n"), "{reply}");
+}

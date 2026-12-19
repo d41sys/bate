@@ -968,45 +968,109 @@ fn scrub_str(text: &str, secrets: &[(String, String)]) -> String {
     proto::secrets::scrub(text, &pairs)
 }
 
-/// Replaces raw secret byte sequences inside non-UTF-8 binary payloads.
-fn scrub_binary_bytes(mut bytes: Vec<u8>, secrets: &[(String, String)]) -> Vec<u8> {
-    let mut ordered: Vec<(&str, &[u8])> = secrets
-        .iter()
-        .filter(|(_, v)| !v.is_empty())
-        .map(|(n, v)| (n.as_str(), v.as_bytes()))
-        .collect();
-    ordered.sort_by(|a, b| b.1.len().cmp(&a.1.len()));
-    for (name, needle) in ordered {
-        let replacement = proto::secrets::marker(name);
-        let repl_bytes = replacement.as_bytes();
-        let mut out = Vec::with_capacity(bytes.len());
-        let mut i = 0;
-        let mut changed = false;
-        while i < bytes.len() {
-            if bytes[i..].starts_with(needle) {
-                out.extend_from_slice(repl_bytes);
-                i += needle.len();
-                changed = true;
-            } else {
-                out.push(bytes[i]);
-                i += 1;
-            }
+/// Replaces every form of the secrets (see [`proto::secrets::scrub_forms`]) in bytes that come
+/// in pieces, longest form first. What may still become a form with the next piece (a proper
+/// prefix of one, or the start of a multi-byte character) is held back, so the carry stays
+/// shorter than the longest form and a character is never cut between two outputs.
+struct ByteScrubber {
+    /// `(form, marker)`, longest form first.
+    patterns: Vec<(Vec<u8>, Vec<u8>)>,
+    starts: [bool; 256],
+    carry: Vec<u8>,
+}
+
+impl ByteScrubber {
+    fn new(secrets: &[(String, String)]) -> Self {
+        let pairs: Vec<(&str, &str)> = secrets
+            .iter()
+            .map(|(n, v)| (n.as_str(), v.as_str()))
+            .collect();
+        let patterns: Vec<(Vec<u8>, Vec<u8>)> = proto::secrets::scrub_forms(&pairs)
+            .into_iter()
+            .map(|(form, name)| (form.into_bytes(), proto::secrets::marker(name).into_bytes()))
+            .collect();
+        let mut starts = [false; 256];
+        for (form, _) in &patterns {
+            starts[usize::from(form[0])] = true;
         }
-        if changed {
-            bytes = out;
+        Self {
+            patterns,
+            starts,
+            carry: Vec::new(),
         }
     }
-    bytes
+
+    /// The scrubbed text of `input`, less what is held back.
+    fn push(&mut self, input: &[u8]) -> Vec<u8> {
+        self.run(input, false)
+    }
+
+    /// What is held back, at the end of the stream.
+    fn finish(&mut self) -> Vec<u8> {
+        self.run(&[], true)
+    }
+
+    fn run(&mut self, input: &[u8], end: bool) -> Vec<u8> {
+        let joined;
+        let buf = if self.carry.is_empty() {
+            input
+        } else {
+            joined = [self.carry.as_slice(), input].concat();
+            &joined
+        };
+        let mut out = Vec::with_capacity(buf.len());
+        let mut i = 0;
+        while i < buf.len() {
+            let b = buf[i];
+            let rest = &buf[i..];
+            if self.starts[usize::from(b)] {
+                // A longer form may still come out of the next piece, even when a shorter one
+                // is already whole here.
+                if !end
+                    && self
+                        .patterns
+                        .iter()
+                        .any(|(f, _)| f.len() > rest.len() && f.starts_with(rest))
+                {
+                    break;
+                }
+                if let Some((form, marker)) =
+                    self.patterns.iter().find(|(f, _)| rest.starts_with(f))
+                {
+                    out.extend_from_slice(marker);
+                    i += form.len();
+                    continue;
+                }
+            }
+            if !end && utf8_len(b) > rest.len() {
+                break;
+            }
+            out.push(b);
+            i += 1;
+        }
+        self.carry = buf[i..].to_vec();
+        out
+    }
+}
+
+/// How many bytes the character starting with `lead` has (1 for any other byte).
+fn utf8_len(lead: u8) -> usize {
+    match lead {
+        0xF0..=0xF7 => 4,
+        0xE0..=0xEF => 3,
+        0xC0..=0xDF => 2,
+        _ => 1,
+    }
 }
 
 fn scrub_body(body: Vec<u8>, secrets: &[(String, String)]) -> Vec<u8> {
     if secrets.is_empty() || body.is_empty() {
         return body;
     }
-    match std::str::from_utf8(&body) {
-        Ok(text) => scrub_str(text, secrets).into_bytes(),
-        Err(_) => scrub_binary_bytes(body, secrets),
-    }
+    let mut scrubber = ByteScrubber::new(secrets);
+    let mut out = scrubber.push(&body);
+    out.extend(scrubber.finish());
+    out
 }
 
 fn handle_connection(stream: &TcpStream, ctx: &ProxyCtx) {
@@ -1259,15 +1323,16 @@ fn handle_connection(stream: &TcpStream, ctx: &ProxyCtx) {
     write_response(stream, status_code, &out_headers, &clean_body);
 }
 
-/// Longest line of a streamed response; a longer one ends the stream, since a secret cut at
-/// the limit could not be scrubbed.
-const MAX_STREAM_LINE: u64 = 1024 * 1024;
+/// Most a streamed response may carry in all; past it the stream ends.
+const MAX_STREAM_BYTES: usize = 256 * 1024 * 1024;
+/// How long a streamed response may be silent before it ends.
+const STREAM_IDLE: Duration = Duration::from_secs(60);
 
 fn stream_response(
     mut stream: &TcpStream,
     status: u16,
     headers: &[(String, String)],
-    upstream: impl Read,
+    mut upstream: impl Read,
     secrets: &[(String, String)],
 ) {
     let mut head = format!("HTTP/1.1 {status} {}\r\n", reason_phrase(status));
@@ -1278,24 +1343,23 @@ fn stream_response(
     if stream.write_all(head.as_bytes()).is_err() {
         return;
     }
-    let mut upstream = BufReader::new(upstream);
-    let mut line = Vec::new();
+    let mut scrubber = ByteScrubber::new(secrets);
+    let mut chunk = [0u8; 16 * 1024];
+    let mut total = 0usize;
     loop {
-        line.clear();
-        let read = upstream
-            .by_ref()
-            .take(MAX_STREAM_LINE + 1)
-            .read_until(b'\n', &mut line);
-        match read {
-            Ok(0) | Err(_) => return,
-            Ok(_) if line.len() as u64 > MAX_STREAM_LINE => return,
-            Ok(_) => {}
+        let n = match upstream.read(&mut chunk) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => n,
+        };
+        total += n;
+        if total > MAX_STREAM_BYTES {
+            break;
         }
-        let clean = scrub_body(std::mem::take(&mut line), secrets);
-        if stream.write_all(&clean).is_err() || stream.flush().is_err() {
+        if stream.write_all(&scrubber.push(&chunk[..n])).is_err() {
             return;
         }
     }
+    let _ = stream.write_all(&scrubber.finish());
 }
 
 /// Settings of the client that reaches the upstream. It never uses a proxy from the
@@ -1312,7 +1376,7 @@ fn upstream_config(policy: Policy) -> ureq::config::Config {
         .timeout_connect(Some(UPSTREAM_TIMEOUT))
         .timeout_send_request(Some(UPSTREAM_TIMEOUT))
         .timeout_recv_response(Some(UPSTREAM_TIMEOUT))
-        .timeout_per_read(Some(UPSTREAM_TIMEOUT))
+        .timeout_per_read(Some(STREAM_IDLE))
         .build()
 }
 
@@ -2081,6 +2145,98 @@ mod tests {
                 .windows(b"[secret tok]".len())
                 .any(|w| w == b"[secret tok]")
         );
+    }
+
+    fn scrub_in_pieces(secrets: &[(String, String)], pieces: &[&[u8]]) -> Vec<u8> {
+        let mut scrubber = ByteScrubber::new(secrets);
+        let mut out = Vec::new();
+        for piece in pieces {
+            out.extend(scrubber.push(piece));
+        }
+        out.extend(scrubber.finish());
+        out
+    }
+
+    #[test]
+    fn a_secret_cut_at_any_offset_is_replaced_in_every_form() {
+        // A multi-byte character, a quote, a slash and a plus, so the JSON and base64 forms differ.
+        let secret = "t\u{f6}k\u{20ac}n/\"x+y".to_owned();
+        let secrets = vec![("tok".to_owned(), secret.clone())];
+        let pairs = [("tok", secret.as_str())];
+        let forms = proto::secrets::scrub_forms(pairs);
+        assert!(forms.len() >= 5, "{forms:?}");
+        for (form, _) in forms {
+            let text = format!("data: a {form} z\n");
+            let bytes = text.as_bytes();
+            for cut in 0..=bytes.len() {
+                let out = scrub_in_pieces(&secrets, &[&bytes[..cut], &bytes[cut..]]);
+                assert_eq!(
+                    out, b"data: a [secret tok] z\n",
+                    "form {form:?} cut at {cut}"
+                );
+            }
+            let singles: Vec<&[u8]> = bytes.chunks(1).collect();
+            assert_eq!(
+                scrub_in_pieces(&secrets, &singles),
+                b"data: a [secret tok] z\n",
+                "form {form:?} one byte at a time"
+            );
+        }
+    }
+
+    #[test]
+    fn text_without_a_secret_comes_out_unchanged_and_a_partial_prefix_at_the_end_is_kept() {
+        let secrets = vec![("tok".to_owned(), "sekrit-value".to_owned())];
+        let text = "data: h\u{e9}llo \u{20ac} s\n\ndata: [DONE]\n\n".as_bytes();
+        for cut in 0..=text.len() {
+            let mut scrubber = ByteScrubber::new(&secrets);
+            let first = scrubber.push(&text[..cut]);
+            // No cut inside a character: what is out is whole characters.
+            assert!(std::str::from_utf8(&first).is_ok(), "cut at {cut}");
+            let mut out = first;
+            out.extend(scrubber.push(&text[cut..]));
+            out.extend(scrubber.finish());
+            assert_eq!(out, text, "cut at {cut}");
+        }
+        let tail = b"data: sekrit-v";
+        assert_eq!(scrub_in_pieces(&secrets, &[&tail[..]]), tail);
+        // The held back part is a prefix only: what cannot become a secret goes out at once.
+        let mut scrubber = ByteScrubber::new(&secrets);
+        assert_eq!(scrubber.push(b"data: one\n\n"), b"data: one\n\n");
+    }
+
+    #[test]
+    fn a_single_line_of_three_mebibytes_passes_a_stream_with_its_secret_scrubbed() {
+        let secret = format!("real-tok-{}", sys::random_hex(8));
+        let secrets = vec![("api_token".to_owned(), secret.clone())];
+        let mut line = vec![b'x'; 3 * 1024 * 1024];
+        let at = line.len() / 2;
+        line[at..at + secret.len()].copy_from_slice(secret.as_bytes());
+        line.push(b'\n');
+        let mut expected = line[..at].to_vec();
+        expected.extend_from_slice(b"[secret api_token]");
+        expected.extend_from_slice(&line[at + secret.len()..]);
+
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let reader = thread::spawn(move || {
+            let mut client = TcpStream::connect(("127.0.0.1", port)).unwrap();
+            let mut all = Vec::new();
+            client.read_to_end(&mut all).unwrap();
+            all
+        });
+        let (conn, _) = listener.accept().unwrap();
+        stream_response(
+            &conn,
+            200,
+            &[("content-type".to_owned(), "text/event-stream".to_owned())],
+            &line[..],
+            &secrets,
+        );
+        drop(conn);
+        let all = reader.join().unwrap();
+        let body_at = all.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
+        assert!(all[body_at..] == expected[..], "the body differs");
     }
 
     #[test]
