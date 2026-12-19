@@ -859,12 +859,14 @@ fn build_cli_command_in(
         Kind::Pi | Kind::Omp => {
             cmd.args(["-p", "--mode", "json"]);
             if p.mode == TurnMode::Plan {
-                // Read-only tools only. `omp` treats `--tools` as additive unless `--no-tools`
-                // makes the named built-in tools the only ones; `pi` takes it as an allowlist.
+                // Read-only tools only. `pi` takes `--tools` as an allowlist. `omp` treats it as
+                // additive unless `--no-tools` makes the named built-in tools the only ones, and
+                // it knows no `ls` and has no `find` without a judge model: it names `glob`.
                 if p.kind == Kind::Omp {
-                    cmd.arg("--no-tools");
+                    cmd.args(["--no-tools", "--tools", "read,grep,glob"]);
+                } else {
+                    cmd.args(["--tools", "read,grep,find,ls"]);
                 }
-                cmd.args(["--tools", "read,grep,find,ls"]);
             }
             if let Some(m) = &p.model {
                 cmd.args(["--model", m]);
@@ -1436,11 +1438,18 @@ mod tests {
                 .unwrap()
                 .0;
             let args: Vec<&str> = plan.get_args().map(|a| a.to_str().unwrap()).collect();
-            assert!(
-                args.windows(2)
-                    .any(|w| w == ["--tools", "read,grep,find,ls"]),
-                "{kind:?}: {args:?}"
-            );
+            let tail: Vec<&str> = args
+                .iter()
+                .copied()
+                .skip_while(|a| *a != "--no-tools" && *a != "--tools")
+                .take_while(|a| *a != "--")
+                .collect();
+            let want: &[&str] = if kind == Kind::Omp {
+                &["--no-tools", "--tools", "read,grep,glob"]
+            } else {
+                &["--tools", "read,grep,find,ls"]
+            };
+            assert_eq!(&tail[..want.len()], want, "{kind:?}: {args:?}");
             let act = build_cli_command(&sample_turn_params(kind, TurnMode::Act, None))
                 .unwrap()
                 .0;
