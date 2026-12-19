@@ -4,7 +4,6 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::channels::{FailClass, OUTBOX_MAX_ATTEMPTS, outbox_wait_ms};
 use crate::keychain;
@@ -1270,14 +1269,14 @@ pub struct MemoryHit {
 
 /// Maximum tokens parsed from one search query (within the 200-byte `text` cap).
 const MAX_QUERY_TOKENS: usize = 16;
-/// 14-day half-life in milliseconds for smooth recency weighting in `search_memory`.
-const RECENCY_HALF_LIFE_MS: f64 = 14.0 * proto::memory::DAY_MS as f64;
 /// Maximum character length for fallback snippets on filter-only queries.
 const FILTER_ONLY_SNIPPET_CHARS: usize = 80;
 /// Maximum matching memory rows ranked in memory before truncating to `limit`.
 const MEMORY_RANK_CANDIDATE_CAP: usize = 2_000;
 /// Most notes whose text the vector pass reads, after ranking every vector by cosine alone.
 const MEMORY_VECTOR_CANDIDATE_CAP: usize = 200;
+/// Match scores closer than this are a tie.
+const SCORE_STEP: f64 = 0.05;
 
 /// Whether `needle` can be answered directly by SQLite FTS5's `trigram` tokenizer without
 /// missing Unicode case-folded matches.
@@ -1493,15 +1492,6 @@ fn fallback_snippet(text: &str, strip_frontmatter: bool) -> String {
         format!("{cut}…")
     } else {
         head
-    }
-}
-
-fn memory_recency_score(pinned: bool, modified_ms: u64, now_ms: u64) -> f64 {
-    if pinned {
-        1.0
-    } else {
-        let age_ms = now_ms.saturating_sub(modified_ms) as f64;
-        0.5_f64.powf(age_ms / RECENCY_HALF_LIFE_MS)
     }
 }
 
@@ -3418,27 +3408,14 @@ impl Store {
 
     /// Searches indexed memory notes across bots and projects using hybrid local retrieval:
     /// SQLite FTS5 BM25 lexical matching plus float32 vector cosine similarity fused with
-    /// Reciprocal Rank Fusion (`k = 60`), preserving structured filters and pinned-note recency.
+    /// Reciprocal Rank Fusion (`k = 60`), preserving structured filters. A third list ranks recency,
+    /// pinned notes first; the weights are in `memory_vec`.
     pub fn search_memory(
         &self,
         bot: Option<&str>,
         project: Option<&str>,
         needle: &str,
         limit: usize,
-    ) -> Result<Vec<MemoryHit>> {
-        let now_ms = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| d.as_millis() as u64);
-        self.search_memory_at(bot, project, needle, limit, now_ms)
-    }
-
-    fn search_memory_at(
-        &self,
-        bot: Option<&str>,
-        project: Option<&str>,
-        needle: &str,
-        limit: usize,
-        now_ms: u64,
     ) -> Result<Vec<MemoryHit>> {
         if limit == 0 {
             return Ok(Vec::new());
@@ -3464,13 +3441,11 @@ impl Store {
             text: String,
             modified_ms: u64,
             pinned: bool,
-            recency: f64,
             lexical_snippet: Option<String>,
         }
         struct LexicalRankRow {
             key: NoteKey,
             score: f64,
-            pinned: bool,
             modified_ms: u64,
             name: String,
         }
@@ -3547,20 +3522,16 @@ impl Store {
                 s
             };
             let pinned = proto::memory::parse_frontmatter(&text).meta.pinned;
-            let recency = memory_recency_score(pinned, modified_ms, now_ms);
-            let lex_score = match bm25_raw {
-                Some(raw) => {
-                    let mag = (-raw).max(0.0);
-                    let bm25_norm = mag / (1.0 + mag);
-                    recency * (1.0 + 0.25 * bm25_norm)
-                }
-                None => recency,
-            };
+            // Match score only: recency is its own list in the fusion below. Rounded, so that
+            // a hair of difference in length or wording is a tie and not a ranking.
+            let lex_score = bm25_raw.map_or(0.0, |raw| {
+                let mag = (-raw).max(0.0);
+                (mag / (1.0 + mag) / SCORE_STEP).round()
+            });
             let key = (owner_key, name.clone());
             lexical_ranked.push(LexicalRankRow {
                 key: key.clone(),
                 score: lex_score,
-                pinned,
                 modified_ms,
                 name: name.clone(),
             });
@@ -3573,7 +3544,6 @@ impl Store {
                     text,
                     modified_ms,
                     pinned,
-                    recency,
                     lexical_snippet: Some(shown),
                 },
             );
@@ -3636,7 +3606,6 @@ impl Store {
         lexical_ranked.sort_by(|a, b| {
             b.score
                 .total_cmp(&a.score)
-                .then_with(|| b.pinned.cmp(&a.pinned))
                 .then_with(|| b.modified_ms.cmp(&a.modified_ms))
                 .then_with(|| a.name.cmp(&b.name))
         });
@@ -3711,23 +3680,19 @@ impl Store {
                         modified_ms,
                         name: name.clone(),
                     });
-                    candidates.entry(key).or_insert_with(|| {
-                        let recency = memory_recency_score(pinned, modified_ms, now_ms);
-                        MemoryCandidate {
-                            bot: bot_id,
-                            project: project_id,
-                            name,
-                            text,
-                            modified_ms,
-                            pinned,
-                            recency,
-                            lexical_snippet: None,
-                        }
+                    candidates.entry(key).or_insert_with(|| MemoryCandidate {
+                        bot: bot_id,
+                        project: project_id,
+                        name,
+                        text,
+                        modified_ms,
+                        pinned,
+                        lexical_snippet: None,
                     });
                 }
                 vector_ranked.sort_by(|a, b| {
-                    b.similarity
-                        .total_cmp(&a.similarity)
+                    ((b.similarity / SCORE_STEP as f32).round())
+                        .total_cmp(&(a.similarity / SCORE_STEP as f32).round())
                         .then_with(|| b.pinned.cmp(&a.pinned))
                         .then_with(|| b.modified_ms.cmp(&a.modified_ms))
                         .then_with(|| a.name.cmp(&b.name))
@@ -3737,7 +3702,22 @@ impl Store {
         }
         let vector_keys: Vec<NoteKey> = vector_ranked.into_iter().map(|r| r.key).collect();
 
-        let mut fused = memory_vec::rrf_fuse(&lexical_keys, &vector_keys, memory_vec::RRF_K);
+        // Recency is a list of its own: pinned notes first, then the newest.
+        let mut by_recency: Vec<(&NoteKey, &MemoryCandidate)> = candidates.iter().collect();
+        by_recency.sort_by(|(_, a), (_, b)| {
+            b.pinned
+                .cmp(&a.pinned)
+                .then_with(|| b.modified_ms.cmp(&a.modified_ms))
+                .then_with(|| a.name.cmp(&b.name))
+        });
+        let recency_keys: Vec<NoteKey> = by_recency.into_iter().map(|(k, _)| k.clone()).collect();
+
+        let mut fused = memory_vec::rrf_fuse(
+            &lexical_keys,
+            &vector_keys,
+            &recency_keys,
+            memory_vec::RRF_K,
+        );
         // Quantize RRF scores at 1e-12 precision so symmetric rank ties (e.g. (1,2) vs (2,1))
         // compare identically under a strictly transitive ordering and fall through to recency/pinned.
         fused.sort_by(|a, b| {
@@ -3746,9 +3726,8 @@ impl Store {
             qb.cmp(&qa).then_with(|| {
                 let ca = &candidates[&a.key];
                 let cb = &candidates[&b.key];
-                cb.recency
-                    .total_cmp(&ca.recency)
-                    .then_with(|| cb.pinned.cmp(&ca.pinned))
+                cb.pinned
+                    .cmp(&ca.pinned)
                     .then_with(|| cb.modified_ms.cmp(&ca.modified_ms))
                     .then_with(|| ca.name.cmp(&cb.name))
             })
@@ -8212,16 +8191,15 @@ mod tests {
 
         // Filter-only query produces bounded <= 80-char snippet.
         let filter_only = store
-            .search_memory_at(Some("a"), None, "file:long.md after:2026-03-01", 10, mar10)
+            .search_memory(Some("a"), None, "file:long.md after:2026-03-01", 10)
             .unwrap();
         assert_eq!(filter_only.len(), 1);
         assert!(filter_only[0].snippet.chars().count() <= FILTER_ONLY_SNIPPET_CHARS);
         assert!(filter_only[0].snippet.ends_with('…'));
 
         // Pinned note from Jan 10 outranks stale non-pinned note from Feb 10 when now is Mar 20.
-        let mar20 = proto::memory::utc_day_start_ms("2026-03-20").unwrap();
         let ranked = store
-            .search_memory_at(Some("a"), None, "Architecture -staging", 10, mar20)
+            .search_memory(Some("a"), None, "Architecture -staging", 10)
             .unwrap();
         assert_eq!(
             ranked.iter().map(|h| h.name.as_str()).collect::<Vec<_>>(),
@@ -8230,13 +8208,7 @@ mod tests {
 
         // `file:` + special chars in memory search.
         let file_hits = store
-            .search_memory_at(
-                Some("a"),
-                None,
-                "file:arch C++ foo-bar a:b AND OR (",
-                10,
-                mar20,
-            )
+            .search_memory(Some("a"), None, "file:arch C++ foo-bar a:b AND OR (", 10)
             .unwrap();
         assert_eq!(file_hits.len(), 1);
         assert_eq!(file_hits[0].name, "arch.md");
@@ -8266,7 +8238,7 @@ mod tests {
             );
             assert!(
                 store
-                    .search_memory_at(Some("a"), None, safe_empty, 10, mar20)
+                    .search_memory(Some("a"), None, safe_empty, 10)
                     .unwrap()
                     .is_empty(),
                 "memory query `{safe_empty}` should not panic or error"
@@ -9423,6 +9395,45 @@ mod tests {
     }
 
     #[test]
+    fn an_older_note_with_the_exact_phrase_outranks_a_newer_note_with_one_of_its_words() {
+        let dir =
+            std::env::temp_dir().join(format!("appd-store-recency-mem-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Store::open(&dir.join("app.db")).unwrap();
+        store.create_bot("a", "Ada", 1).unwrap();
+        let day = proto::memory::DAY_MS;
+        let now = proto::memory::utc_day_start_ms("2026-03-20").unwrap();
+        let notes = [
+            (
+                "old-exact.md",
+                "Rollback procedure: revert the release tag and redeploy the previous build.",
+                200,
+            ),
+            (
+                "new-party.md",
+                "Office party: the release cake is ordered and balloons arrive Friday.",
+                1,
+            ),
+            (
+                "new-standup.md",
+                "Standup: the release is on track, nothing else to report today.",
+                2,
+            ),
+        ];
+        for (name, text, age) in notes {
+            store
+                .upsert_memory(Owner::Bot("a"), name, text, now - age * day)
+                .unwrap();
+        }
+        let hits = store
+            .search_memory(Some("a"), None, "revert the release tag", 10)
+            .unwrap();
+        assert_eq!(hits[0].name, "old-exact.md", "{hits:?}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn hybrid_memory_vectors_rrf_fuzzy_recall_backfill_and_cleanup() {
         let dir =
             std::env::temp_dir().join(format!("appd-store-hybrid-mem-{}", std::process::id()));
@@ -9485,7 +9496,7 @@ mod tests {
         assert_eq!(typo_fts_count, 0, "typo must miss FTS5 lexically");
 
         let typo_hits = store
-            .search_memory_at(Some("a"), None, "authentcation tokens", 10, now)
+            .search_memory(Some("a"), None, "authentcation tokens", 10)
             .unwrap();
         assert!(
             !typo_hits.is_empty(),
@@ -9498,7 +9509,7 @@ mod tests {
 
         // 2. Exact match ranks highest as `hybrid`, ahead of partial/fuzzy-only match.
         let exact_hits = store
-            .search_memory_at(Some("a"), None, "authentication tokens", 10, now)
+            .search_memory(Some("a"), None, "authentication tokens", 10)
             .unwrap();
         assert!(!exact_hits.is_empty());
         assert_eq!(exact_hits[0].name, "oauth-policy.md");
@@ -9509,7 +9520,7 @@ mod tests {
 
         // 3. Unrelated query returns 0 hits (minimum similarity threshold suppresses noise).
         let noise_hits = store
-            .search_memory_at(Some("a"), None, "kubernetes pod eviction timeout", 10, now)
+            .search_memory(Some("a"), None, "kubernetes pod eviction timeout", 10)
             .unwrap();
         assert!(
             noise_hits.is_empty(),
@@ -9531,7 +9542,7 @@ mod tests {
         assert_eq!(count(&reopened, "memory_vectors", "bot", "a"), 2);
         assert_eq!(count(&reopened, "memory_vectors", "bot", "b"), 1);
         let after_backfill = reopened
-            .search_memory_at(Some("a"), None, "authentcation tokens", 10, now)
+            .search_memory(Some("a"), None, "authentcation tokens", 10)
             .unwrap();
         assert_eq!(after_backfill[0].name, "oauth-policy.md");
         assert_eq!(after_backfill[0].match_kind, memory_vec::MatchKind::Fuzzy);

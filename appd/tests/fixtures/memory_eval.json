@@ -1,0 +1,661 @@
+{
+ "notes": [
+  {
+   "name": "kitchen-renovation.md",
+   "ageDays": 200,
+   "text": "Kitchen renovation plan: install the new induction cooktop, repaint the cabinets sage green, order quartz countertop samples."
+  },
+  {
+   "name": "sourdough-starter.md",
+   "ageDays": 12,
+   "text": "Sourdough starter feeding schedule. Feed twice daily with equal parts rye flour and water. Discard half before feeding."
+  },
+  {
+   "name": "tax-filing-2025.md",
+   "ageDays": 150,
+   "text": "Tax filing checklist for 2025: collect the W-2 forms, mortgage interest statement, charitable donation receipts, and estimated payments."
+  },
+  {
+   "name": "marathon-training.md",
+   "ageDays": 5,
+   "text": "---\npinned: true\n---\nMarathon training plan. Long run on Sundays, tempo run Wednesdays, rest on Fridays. Taper for three weeks before race day."
+  },
+  {
+   "name": "passport-renewal.md",
+   "ageDays": 300,
+   "text": "Passport renewal: the application needs two photographs, the old passport, and a money order. Processing takes six weeks."
+  },
+  {
+   "name": "garden-tomatoes.md",
+   "ageDays": 40,
+   "text": "Garden journal: tomatoes planted in raised beds, watered every morning, blight spotted on lower leaves. Use copper spray."
+  },
+  {
+   "name": "database-migration.md",
+   "ageDays": 8,
+   "text": "Database migration runbook. Take a snapshot, run the schema migration in staging, verify row counts, then switch the connection string."
+  },
+  {
+   "name": "wifi-troubleshooting.md",
+   "ageDays": 60,
+   "text": "Wifi troubleshooting: the router drops the connection when the microwave runs. Move the access point to the hallway and change the channel to 11."
+  },
+  {
+   "name": "book-club-picks.md",
+   "ageDays": 20,
+   "text": "Book club picks: The Lighthouse Keeper's Daughter, Salt and Ember, A Field Guide to Quiet. Next meeting at Marta's place."
+  },
+  {
+   "name": "guitar-practice.md",
+   "ageDays": 90,
+   "text": "Guitar practice routine: scales for ten minutes, chord transitions, then learn one new song. Metronome at sixty beats."
+  },
+  {
+   "name": "car-maintenance.md",
+   "ageDays": 110,
+   "text": "Car maintenance log: oil change at 42000 miles, rotated tires, replaced the cabin air filter, brake pads are at thirty percent."
+  },
+  {
+   "name": "vacation-lisbon.md",
+   "ageDays": 250,
+   "text": "Lisbon vacation itinerary: tram 28 to Alfama, pastel de nata at the bakery in Belem, day trip to Sintra, dinner reservations at nine."
+  },
+  {
+   "name": "onboarding-checklist.md",
+   "ageDays": 30,
+   "text": "New hire onboarding checklist: laptop setup, badge photo, security training, meet the team lead, access to the code repository."
+  },
+  {
+   "name": "api-rate-limits.md",
+   "ageDays": 25,
+   "text": "API rate limits: free tier allows 60 requests per minute, paid tier 600. Responses include a retry-after header when throttled."
+  },
+  {
+   "name": "recipe-curry.md",
+   "ageDays": 180,
+   "text": "Chickpea curry recipe: onions, garlic, ginger, turmeric, coconut milk, simmer for twenty minutes. Serve with basmati rice."
+  },
+  {
+   "name": "dog-vaccination.md",
+   "ageDays": 70,
+   "text": "Dog vaccination schedule: rabies booster every three years, distemper yearly. Vet appointment with Dr. Okafor in March."
+  },
+  {
+   "name": "language-learning.md",
+   "ageDays": 45,
+   "text": "Spanish study plan: thirty minutes of flashcards daily, one conversation lesson weekly, read a short story every Sunday."
+  },
+  {
+   "name": "home-insurance.md",
+   "ageDays": 220,
+   "text": "Home insurance policy: coverage for fire and flood, deductible of one thousand dollars, renewal date in October. The policy number is in the safe."
+  },
+  {
+   "name": "budget-2026.md",
+   "ageDays": 2,
+   "text": "---\npinned: true\ntitle: Budget\n---\nMonthly budget for 2026. Rent, groceries, transit pass, savings goal of five hundred per month."
+  },
+  {
+   "name": "release-process.md",
+   "ageDays": 18,
+   "text": "Release process: cut the release branch, run the full regression suite, tag the build, publish the changelog, announce in the channel."
+  },
+  {
+   "name": "code-review-guidelines.md",
+   "ageDays": 55,
+   "text": "Code review guidelines: keep pull requests small, explain the why, request changes politely, approve when tests pass."
+  },
+  {
+   "name": "backup-strategy.md",
+   "ageDays": 130,
+   "text": "Backup strategy: nightly snapshots to the external drive, weekly offsite copy, test a restore every month."
+  },
+  {
+   "name": "photography-gear.md",
+   "ageDays": 160,
+   "text": "Photography gear: mirrorless camera body, fifty millimetre prime lens, spare batteries, tripod with ball head."
+  },
+  {
+   "name": "meditation-habit.md",
+   "ageDays": 35,
+   "text": "Meditation habit: ten minutes each morning after coffee, focus on breathing, track the streak in the notebook."
+  },
+  {
+   "name": "apartment-lease.md",
+   "ageDays": 280,
+   "text": "Apartment lease terms: twelve month term, rent due on the first, thirty days notice before moving out, pets allowed with a deposit."
+  },
+  {
+   "name": "conference-talk.md",
+   "ageDays": 10,
+   "text": "Conference talk outline: opening story, three lessons from the migration, live demo, questions. Slides due next Friday."
+  },
+  {
+   "name": "invoice-template.md",
+   "ageDays": 75,
+   "text": "Invoice template for freelance clients: hourly rate, project description, payment terms net thirty, bank transfer details."
+  },
+  {
+   "name": "sleep-tracking.md",
+   "ageDays": 22,
+   "text": "Sleep tracking findings: bedtime before eleven improves energy, caffeine after three disrupts sleep, screens off by ten."
+  },
+  {
+   "name": "password-manager.md",
+   "ageDays": 140,
+   "text": "Password manager setup: enable two factor authentication, rotate the master password yearly, export an encrypted recovery kit."
+  },
+  {
+   "name": "wedding-gifts.md",
+   "ageDays": 320,
+   "text": "Wedding gift ideas for Priya and Dan: a ceramic dinner set, a weekend cabin booking, or a donation to the wildlife trust."
+  },
+  {
+   "name": "espresso-machine.md",
+   "ageDays": 85,
+   "text": "Espresso machine descaling: run the citric acid cycle monthly, replace the water filter, clean the portafilter basket."
+  },
+  {
+   "name": "reading-list.md",
+   "ageDays": 50,
+   "text": "Reading list: Thinking in Systems, The Pragmatic Programmer, Deep Work. Finish one chapter per evening."
+  },
+  {
+   "name": "solar-panels.md",
+   "ageDays": 190,
+   "text": "Solar panel quote: eight kilowatt array, battery storage optional, payback in nine years, the installer visits on Tuesday."
+  },
+  {
+   "name": "interview-prep.md",
+   "ageDays": 12,
+   "text": "Interview preparation: practice system design questions, prepare stories about conflict, research the company, ask about team culture."
+  },
+  {
+   "name": "hiking-trails.md",
+   "ageDays": 65,
+   "text": "Hiking trails near the lake: Ridge Loop is five miles, Waterfall Path is gentle, bring microspikes in winter."
+  },
+  {
+   "name": "noise-complaint.md",
+   "ageDays": 4,
+   "text": "Neighbor noise complaint: drilling past ten at night. Wrote a polite letter and kept a log of dates."
+  },
+  {
+   "name": "yoga-routine.md",
+   "ageDays": 28,
+   "text": "Yoga routine: sun salutations, warrior poses, pigeon stretch, ten minute savasana. Class on Thursday evenings."
+  },
+  {
+   "name": "rollback-procedure.md",
+   "ageDays": 200,
+   "text": "Rollback procedure: to recover from a bad deploy, revert the release tag and redeploy the previous build."
+  },
+  {
+   "name": "party-planning.md",
+   "ageDays": 1,
+   "text": "Office party planning: the release party cake is ordered, balloons arrive on Friday, ask Sam about the playlist."
+  },
+  {
+   "name": "errands.md",
+   "ageDays": 1,
+   "text": "Errands for Saturday: call the insurance agent, pick up the dry cleaning, drop off the passport photos, buy descaling tablets, return the library books."
+  },
+  {
+   "name": "standup-notes.md",
+   "ageDays": 2,
+   "text": "Standup: the rollback finished quickly, release is on track, backup job still failing, migration waits on staging."
+  },
+  {
+   "name": "weekend-log.md",
+   "ageDays": 3,
+   "text": "Weekend log: long hike, tried the new curry recipe, guitar was out of tune, slept badly, photography walk by the lake."
+  },
+  {
+   "name": "moving-checklist.md",
+   "ageDays": 7,
+   "text": "Moving day list: tell the landlord, forward the mail, return the lease keys, book the van."
+  },
+  {
+   "name": "meeting-notes-q3.md",
+   "ageDays": 100,
+   "text": "Quarterly planning meeting notes. We reviewed the roadmap priorities for the next two quarters and agreed to keep the scope narrow. The hiring freeze stays until the budget review in November. Support volume doubled after the pricing change and the team asked for more tooling. Design presented the new onboarding flow and collected feedback from sales. Action item: draft the headcount proposal and share it with finance by Monday. Several people asked for clearer ownership of the billing service. We closed with a short retrospective on the last release and what slowed it down."
+  },
+  {
+   "name": "incident-postmortem.md",
+   "ageDays": 15,
+   "text": "Incident postmortem for the checkout outage. Customers could not pay for about forty minutes on Tuesday evening. The first alert fired late because the dashboard polled every five minutes. Root cause was an expired certificate on the payment gateway proxy. The on-call engineer rolled the certificate by hand and restarted the proxy. Add certificate expiry alerts and a renewal runbook. Review the paging policy so a single missed alert does not stall the response. Share the timeline with support so they can answer customer questions."
+  },
+  {
+   "name": "kubernetes-cluster.md",
+   "ageDays": 6,
+   "text": "Kubernetes cluster upgrade notes. Drain each node before upgrading and wait for the workloads to settle. Upgrade the control plane first, then the worker pools one at a time. Watch pod eviction closely: stateful sets can take several minutes to move. Roll back if readiness probes fail on more than one node. Keep the old node image for a week in case of a rollback. Update the ingress controller after the cluster is stable. Record the final versions in the cluster inventory."
+  },
+  {
+   "name": "travel-packing.md",
+   "ageDays": 95,
+   "text": "Travel packing list. Passport and boarding passes in the front pocket of the carry-on. Charger, adapter, and a spare battery pack. Rain jacket, two pairs of socks per day, comfortable walking shoes. Printed hotel confirmations in case the phone dies. Small first aid kit and any prescription medicine. Leave a copy of the itinerary with a neighbor."
+  }
+ ],
+ "queries": [
+  {
+   "query": "induction cooktop",
+   "kind": "exact",
+   "relevant": [
+    "kitchen-renovation.md"
+   ]
+  },
+  {
+   "query": "rabies booster",
+   "kind": "exact",
+   "relevant": [
+    "dog-vaccination.md"
+   ]
+  },
+  {
+   "query": "expired certificate",
+   "kind": "exact",
+   "relevant": [
+    "incident-postmortem.md"
+   ]
+  },
+  {
+   "query": "retry-after",
+   "kind": "exact",
+   "relevant": [
+    "api-rate-limits.md"
+   ]
+  },
+  {
+   "query": "citric acid",
+   "kind": "exact",
+   "relevant": [
+    "espresso-machine.md"
+   ]
+  },
+  {
+   "query": "copper spray",
+   "kind": "exact",
+   "relevant": [
+    "garden-tomatoes.md"
+   ]
+  },
+  {
+   "query": "net thirty",
+   "kind": "exact",
+   "relevant": [
+    "invoice-template.md"
+   ]
+  },
+  {
+   "query": "headcount proposal",
+   "kind": "exact",
+   "relevant": [
+    "meeting-notes-q3.md"
+   ]
+  },
+  {
+   "query": "revert the release tag",
+   "kind": "exact",
+   "relevant": [
+    "rollback-procedure.md"
+   ]
+  },
+  {
+   "query": "pod eviction",
+   "kind": "exact",
+   "relevant": [
+    "kubernetes-cluster.md"
+   ]
+  },
+  {
+   "query": "insurance",
+   "kind": "exact",
+   "relevant": [
+    "home-insurance.md"
+   ]
+  },
+  {
+   "query": "passport",
+   "kind": "exact",
+   "relevant": [
+    "passport-renewal.md"
+   ]
+  },
+  {
+   "query": "rollback",
+   "kind": "exact",
+   "relevant": [
+    "rollback-procedure.md"
+   ]
+  },
+  {
+   "query": "backup",
+   "kind": "exact",
+   "relevant": [
+    "backup-strategy.md"
+   ]
+  },
+  {
+   "query": "curry",
+   "kind": "exact",
+   "relevant": [
+    "recipe-curry.md"
+   ]
+  },
+  {
+   "query": "guitar",
+   "kind": "exact",
+   "relevant": [
+    "guitar-practice.md"
+   ]
+  },
+  {
+   "query": "photography",
+   "kind": "exact",
+   "relevant": [
+    "photography-gear.md"
+   ]
+  },
+  {
+   "query": "descaling",
+   "kind": "exact",
+   "relevant": [
+    "espresso-machine.md"
+   ]
+  },
+  {
+   "query": "migration",
+   "kind": "exact",
+   "relevant": [
+    "database-migration.md"
+   ]
+  },
+  {
+   "query": "lease",
+   "kind": "exact",
+   "relevant": [
+    "apartment-lease.md"
+   ]
+  },
+  {
+   "query": "release",
+   "kind": "exact",
+   "relevant": [
+    "release-process.md"
+   ]
+  },
+  {
+   "query": "sourdogh starter",
+   "kind": "typo",
+   "relevant": [
+    "sourdough-starter.md"
+   ]
+  },
+  {
+   "query": "pasport renewal",
+   "kind": "typo",
+   "relevant": [
+    "passport-renewal.md"
+   ]
+  },
+  {
+   "query": "kuberentes upgrade",
+   "kind": "typo",
+   "relevant": [
+    "kubernetes-cluster.md"
+   ]
+  },
+  {
+   "query": "marathn training",
+   "kind": "typo",
+   "relevant": [
+    "marathon-training.md"
+   ]
+  },
+  {
+   "query": "migraton runbook",
+   "kind": "typo",
+   "relevant": [
+    "database-migration.md"
+   ]
+  },
+  {
+   "query": "vacinnation schedule",
+   "kind": "typo",
+   "relevant": [
+    "dog-vaccination.md"
+   ]
+  },
+  {
+   "query": "photograpy gear",
+   "kind": "typo",
+   "relevant": [
+    "photography-gear.md"
+   ]
+  },
+  {
+   "query": "descalng espresso",
+   "kind": "typo",
+   "relevant": [
+    "espresso-machine.md"
+   ]
+  },
+  {
+   "query": "meditaton habit",
+   "kind": "typo",
+   "relevant": [
+    "meditation-habit.md"
+   ]
+  },
+  {
+   "query": "insurence policy",
+   "kind": "typo",
+   "relevant": [
+    "home-insurance.md"
+   ]
+  },
+  {
+   "query": "renovating kitchens",
+   "kind": "word_form",
+   "relevant": [
+    "kitchen-renovation.md"
+   ]
+  },
+  {
+   "query": "studying flashcards",
+   "kind": "word_form",
+   "relevant": [
+    "language-learning.md"
+   ]
+  },
+  {
+   "query": "troubleshoot wifi",
+   "kind": "word_form",
+   "relevant": [
+    "wifi-troubleshooting.md"
+   ]
+  },
+  {
+   "query": "practicing guitar scales",
+   "kind": "word_form",
+   "relevant": [
+    "guitar-practice.md"
+   ]
+  },
+  {
+   "query": "backups strategies",
+   "kind": "word_form",
+   "relevant": [
+    "backup-strategy.md"
+   ]
+  },
+  {
+   "query": "reviewing code guidelines",
+   "kind": "word_form",
+   "relevant": [
+    "code-review-guidelines.md"
+   ]
+  },
+  {
+   "query": "rotating passwords",
+   "kind": "word_form",
+   "relevant": [
+    "password-manager.md"
+   ]
+  },
+  {
+   "query": "hiked trails",
+   "kind": "word_form",
+   "relevant": [
+    "hiking-trails.md"
+   ]
+  },
+  {
+   "query": "invoices templates",
+   "kind": "word_form",
+   "relevant": [
+    "invoice-template.md"
+   ]
+  },
+  {
+   "query": "sleeping tracker",
+   "kind": "word_form",
+   "relevant": [
+    "sleep-tracking.md"
+   ]
+  },
+  {
+   "query": "deductible fire flood",
+   "kind": "multi_word",
+   "relevant": [
+    "home-insurance.md"
+   ]
+  },
+  {
+   "query": "rent notice pets",
+   "kind": "multi_word",
+   "relevant": [
+    "apartment-lease.md"
+   ]
+  },
+  {
+   "query": "snapshot staging connection",
+   "kind": "multi_word",
+   "relevant": [
+    "database-migration.md"
+   ]
+  },
+  {
+   "query": "tripod batteries lens",
+   "kind": "multi_word",
+   "relevant": [
+    "photography-gear.md"
+   ]
+  },
+  {
+   "query": "turmeric coconut basmati",
+   "kind": "multi_word",
+   "relevant": [
+    "recipe-curry.md"
+   ]
+  },
+  {
+   "query": "microwave channel hallway",
+   "kind": "multi_word",
+   "relevant": [
+    "wifi-troubleshooting.md"
+   ]
+  },
+  {
+   "query": "caffeine bedtime screens",
+   "kind": "multi_word",
+   "relevant": [
+    "sleep-tracking.md"
+   ]
+  },
+  {
+   "query": "rotated tires brake",
+   "kind": "multi_word",
+   "relevant": [
+    "car-maintenance.md"
+   ]
+  },
+  {
+   "query": "rotate master recovery",
+   "kind": "multi_word",
+   "relevant": [
+    "password-manager.md"
+   ]
+  },
+  {
+   "query": "lessons migration demo",
+   "kind": "multi_word",
+   "relevant": [
+    "conference-talk.md"
+   ]
+  },
+  {
+   "query": "plan",
+   "kind": "recent",
+   "relevant": [
+    "marathon-training.md"
+   ]
+  },
+  {
+   "query": "schedule",
+   "kind": "recent",
+   "relevant": [
+    "sourdough-starter.md"
+   ]
+  },
+  {
+   "query": "checklist",
+   "kind": "recent",
+   "relevant": [
+    "onboarding-checklist.md"
+   ]
+  },
+  {
+   "query": "notes",
+   "kind": "recent",
+   "relevant": [
+    "kubernetes-cluster.md"
+   ]
+  },
+  {
+   "query": "routine",
+   "kind": "recent",
+   "relevant": [
+    "yoga-routine.md"
+   ]
+  },
+  {
+   "query": "budget",
+   "kind": "recent",
+   "relevant": [
+    "budget-2026.md"
+   ]
+  },
+  {
+   "query": "monthly",
+   "kind": "recent",
+   "relevant": [
+    "budget-2026.md"
+   ]
+  },
+  {
+   "query": "setup",
+   "kind": "recent",
+   "relevant": [
+    "onboarding-checklist.md"
+   ]
+  },
+  {
+   "query": "daily",
+   "kind": "recent",
+   "relevant": [
+    "sourdough-starter.md"
+   ]
+  }
+ ]
+}
