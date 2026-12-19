@@ -151,6 +151,14 @@ pub fn start(app: &mut App) {
     let Some(proxy) = app.proxy().cloned() else {
         return;
     };
+    let front = proxy.clone();
+    app.shell
+        .notifier
+        .watch_front(std::sync::Arc::new(move |front_now| {
+            if front_now {
+                front.send(|app: &mut App, _| app.maybe_mark_seen());
+            }
+        }));
     app.shell.notifier.listen(std::sync::Arc::new(move |click| {
         proxy.send(move |app: &mut App, act| notify::clicked(app, act, click));
     }));

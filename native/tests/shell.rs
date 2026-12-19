@@ -1011,6 +1011,32 @@ fn posted(s: &mut Shell, count: usize) {
 }
 
 #[test]
+fn a_turn_that_ends_in_the_background_is_marked_seen_once_when_the_window_comes_back() {
+    let mut s = shell_from(Setup {
+        open: Some("b1"),
+        ..Setup::new()
+    });
+    s.notes.set_frontmost(false);
+    say(
+        &mut s.w,
+        "b1",
+        json!({"type": "turn_end", "reason": "done"}),
+    );
+    barrier(&mut s.w);
+    assert!(
+        requests_of(&s.w.service, "mark_seen").is_empty(),
+        "nothing is marked while Bate is in the background"
+    );
+    s.notes.set_frontmost(true);
+    let service = &s.w.service;
+    settle(&mut s.w.rt, |_| {
+        !requests_of(service, "mark_seen").is_empty()
+    });
+    barrier(&mut s.w);
+    assert_eq!(requests_of(&s.w.service, "mark_seen").len(), 1);
+}
+
+#[test]
 fn a_question_for_a_bot_that_is_not_in_front_is_posted_with_what_it_asks() {
     let mut s = shell_from(Setup {
         open: Some("b1"),

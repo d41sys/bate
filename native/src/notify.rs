@@ -250,6 +250,9 @@ pub trait Notifier {
     fn frontmost(&self) -> bool;
     /// What a click on a notification does: `on_click` is called on any thread.
     fn listen(&self, on_click: Arc<dyn Fn(Click) + Send + Sync>);
+    /// Tells `on_change` when the window comes to the front (`true`: the app became active, the
+    /// window became key or visible) and when it stops being (`false`). Called on any thread.
+    fn watch_front(&self, on_change: Arc<dyn Fn(bool) + Send + Sync>);
 }
 
 /// Says nothing to the system: for a window nobody sits at (a picture, a script).
@@ -265,6 +268,8 @@ impl Notifier for Quiet {
     }
 
     fn listen(&self, _: Arc<dyn Fn(Click) + Send + Sync>) {}
+
+    fn watch_front(&self, _: Arc<dyn Fn(bool) + Send + Sync>) {}
 }
 
 /// Keeps what it is told instead of saying it, and lets a test click a notification. Clones share
@@ -277,7 +282,11 @@ pub struct Recorder {
     posted: Arc<Mutex<Vec<Post>>>,
     front: Arc<Mutex<bool>>,
     clicked: Arc<Mutex<Option<Handler>>>,
+    fronted: Arc<Mutex<Option<Fronted>>>,
 }
+
+/// What is told when the window comes to the front or leaves it.
+type Fronted = Arc<dyn Fn(bool) + Send + Sync>;
 
 impl Recorder {
     /// The notifications posted so far, in order.
@@ -288,9 +297,18 @@ impl Recorder {
             .clone()
     }
 
-    /// Whether Bate is the app in front, as far as the system says.
+    /// Whether Bate is the app in front, as far as the system says. A window that watches the
+    /// front is told, as the system tells it.
     pub fn set_frontmost(&self, front: bool) {
         *self.front.lock().unwrap_or_else(|e| e.into_inner()) = front;
+        let call = self
+            .fronted
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        if let Some(call) = call {
+            call(front);
+        }
     }
 
     /// The person clicks a notification (`action` is its body, or "allow" or "deny").
@@ -321,6 +339,10 @@ impl Notifier for Recorder {
 
     fn listen(&self, on_click: Arc<dyn Fn(Click) + Send + Sync>) {
         *self.clicked.lock().unwrap_or_else(|e| e.into_inner()) = Some(on_click);
+    }
+
+    fn watch_front(&self, on_change: Fronted) {
+        *self.fronted.lock().unwrap_or_else(|e| e.into_inner()) = Some(on_change);
     }
 }
 
@@ -433,9 +455,14 @@ mod system {
     use objc2::rc::Retained;
     use objc2::runtime::{Bool, ProtocolObject};
     use objc2::{AllocAnyThread, DefinedClass, MainThreadMarker, define_class, msg_send};
-    use objc2_app_kit::NSApplication;
+    use objc2_app_kit::{
+        NSApplication, NSApplicationDidBecomeActiveNotification,
+        NSApplicationDidResignActiveNotification, NSWindowDidBecomeKeyNotification,
+        NSWindowDidChangeOcclusionStateNotification, NSWindowDidResignKeyNotification,
+    };
     use objc2_foundation::{
-        NSArray, NSBundle, NSError, NSObject, NSObjectProtocol, NSSet, NSString,
+        NSArray, NSBundle, NSError, NSNotification, NSNotificationCenter, NSObject,
+        NSObjectProtocol, NSSet, NSString,
     };
     use objc2_user_notifications::{
         UNAuthorizationOptions, UNMutableNotificationContent, UNNotificationAction,
@@ -443,6 +470,7 @@ mod system {
         UNNotificationRequest, UNNotificationResponse, UNUserNotificationCenter,
         UNUserNotificationCenterDelegate,
     };
+    use std::ptr::NonNull;
     use std::sync::{Arc, OnceLock};
 
     type OnClick = Arc<dyn Fn(Click) + Send + Sync>;
@@ -540,6 +568,43 @@ mod system {
         fn frontmost(&self) -> bool {
             MainThreadMarker::new()
                 .is_some_and(|main| NSApplication::sharedApplication(main).isActive())
+        }
+
+        fn watch_front(&self, on_change: Arc<dyn Fn(bool) + Send + Sync>) {
+            let center = NSNotificationCenter::defaultCenter();
+            // A window that becomes visible again (un-minimized, uncovered) counts as coming
+            // back; the center keeps each observer for the life of the program.
+            // SAFETY: these are AppKit's notification names, constants of the framework.
+            let kinds: [(&objc2_foundation::NSNotificationName, Option<bool>); 5] = unsafe {
+                [
+                    (NSApplicationDidBecomeActiveNotification, Some(true)),
+                    (NSApplicationDidResignActiveNotification, Some(false)),
+                    (NSWindowDidBecomeKeyNotification, Some(true)),
+                    (NSWindowDidResignKeyNotification, Some(false)),
+                    (NSWindowDidChangeOcclusionStateNotification, None),
+                ]
+            };
+            for (name, front) in kinds {
+                let on_change = on_change.clone();
+                let block = RcBlock::new(move |_: NonNull<NSNotification>| {
+                    // An occlusion change says only that visibility moved: the app is asked.
+                    let front = front.unwrap_or_else(|| {
+                        MainThreadMarker::new()
+                            .is_some_and(|main| NSApplication::sharedApplication(main).isActive())
+                    });
+                    on_change(front);
+                });
+                // SAFETY: `block` is a valid notification block and is kept by the center; it is
+                // run on the thread that posts the notification.
+                let _ = unsafe {
+                    center.addObserverForName_object_queue_usingBlock(
+                        Some(name),
+                        None,
+                        None,
+                        &block,
+                    )
+                };
+            }
         }
 
         fn listen(&self, on_click: OnClick) {

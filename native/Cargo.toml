@@ -25,9 +25,9 @@ weft-text = { git = "https://github.com/d41sys/weft", rev = "146aa5345f8f7043268
 # system's Dictation. The Dock's badge, the menus and the window's panel options are weft's.
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = { version = "0.6", optional = true }
-objc2-app-kit = { version = "0.3", default-features = false, features = ["NSApplication", "NSResponder"], optional = true }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["NSApplication", "NSResponder", "NSWindow"], optional = true }
 block2 = { version = "0.6", optional = true }
-objc2-foundation = { version = "0.3", default-features = false, features = ["NSArray", "NSBundle", "NSError", "NSObject", "NSSet", "NSString"], optional = true }
+objc2-foundation = { version = "0.3", default-features = false, features = ["NSArray", "NSBundle", "NSError", "NSNotification", "NSObject", "NSOperation", "NSSet", "NSString"], optional = true }
 objc2-user-notifications = { version = "0.3", optional = true }
 
 [[bin]]
