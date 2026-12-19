@@ -7169,6 +7169,7 @@ impl Core {
                 json!({
                     "path": folder.path.to_string_lossy(),
                     "readOnly": folder.read_only,
+                    "protected": limit::protected_names(folder.read_only),
                 })
             })
             .collect();

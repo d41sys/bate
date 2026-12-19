@@ -204,6 +204,84 @@ const SENSITIVE_SEGMENTS: &[&[&str]] = &[
     &["etc", "master.passwd"],
 ];
 
+/// Entries of a read-write extra folder that run code later outside the sandbox (a git hook, a
+/// shell or editor setting), at any depth below the folder. Writes to them stay denied. `*` stands for one or more path
+/// segments, so `.git/modules/*/hooks` covers nested submodules.
+const WRITE_PROTECTED: &[&[&str]] = &[
+    &[".git", "hooks"],
+    &[".git", "config"],
+    &[".git", "modules", "*", "hooks"],
+    &[".envrc"],
+    &[".zshrc"],
+    &[".zprofile"],
+    &[".bashrc"],
+    &[".bash_profile"],
+    &[".profile"],
+    &[".vscode"],
+    &[".idea"],
+    &[".mcp.json"],
+];
+
+/// Credential places that stay unreadable at any depth inside an extra folder: the one-segment
+/// entries of [`SENSITIVE_SEGMENTS`], plus the files that hold secrets in a project.
+fn credential_names() -> impl Iterator<Item = &'static str> {
+    SENSITIVE_SEGMENTS
+        .iter()
+        .filter_map(|segments| match segments {
+            [one] => Some(*one),
+            _ => None,
+        })
+        .chain([".netrc", ".env"])
+}
+
+/// The protected entry names `bot_info` shows for an extra folder: the credential places, and
+/// for a read-write folder also the entries whose writes stay denied. Empty where the limit
+/// does not enforce them (only the macOS limit does).
+pub fn protected_names(read_only: bool) -> Vec<String> {
+    if !cfg!(target_os = "macos") {
+        return Vec::new();
+    }
+    let writes = WRITE_PROTECTED.iter().filter(|_| !read_only);
+    writes
+        .map(|segments| segments.join("/"))
+        .chain(credential_names().map(str::to_owned))
+        .collect()
+}
+
+/// Escapes a string for use as literal text inside a Seatbelt regular expression.
+fn escape_regex(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        if "\\.^$*+?()[]{}|".contains(c) {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// Renders `(deny <op> (regex ...))` for `entry` (segments, `*` for one or more segments) below
+/// `folder`, at any depth when `anywhere`.
+fn deny_entry(rules: &mut String, op: &str, folder: &str, segments: &[&str], anywhere: bool) {
+    let mut re = format!("^{}/", escape_regex(folder));
+    if anywhere {
+        re.push_str("(.*/)?");
+    }
+    let parts: Vec<String> = segments
+        .iter()
+        .map(|s| {
+            if *s == "*" {
+                ".+".into()
+            } else {
+                escape_regex(s)
+            }
+        })
+        .collect();
+    re.push_str(&parts.join("/"));
+    re.push_str("(/.*)?$");
+    let _ = writeln!(rules, "(deny {op} (regex \"{}\"))", escape_sbpl_string(&re));
+}
+
 /// Escapes a string for embedding inside a Seatbelt SBPL double-quoted string literal.
 pub fn escape_sbpl_string(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
@@ -368,14 +446,30 @@ fn resolve_extra_folder_with_homes(
 /// Every validated folder receives `(allow file-read* (subpath "..."))`. Only folders with
 /// `read_only == false` also receive `(allow file-write* (subpath "..."))`; the base profile
 /// starts with `(deny file-write*)`, so read-only folders cannot be written.
+///
+/// The denials come after every grant (the last matching rule wins, and one folder may hold
+/// another): credential places inside a folder stay unreadable, and in a read-write folder the
+/// entries in [`WRITE_PROTECTED`] stay unwritable, including ones made later.
 pub fn extra_folder_rules(folders: &[ExtraFolder]) -> Result<String, String> {
     let mut rules = String::new();
+    let mut validated_paths = Vec::with_capacity(folders.len());
     for folder in folders {
         let validated = validate_extra_folder(&folder.path)?;
         let escaped = escape_sbpl_string(&validated);
         let _ = writeln!(rules, "(allow file-read* (subpath \"{escaped}\"))");
         if !folder.read_only {
             let _ = writeln!(rules, "(allow file-write* (subpath \"{escaped}\"))");
+        }
+        validated_paths.push(validated);
+    }
+    for (folder, validated) in folders.iter().zip(&validated_paths) {
+        for name in credential_names() {
+            deny_entry(&mut rules, "file-read*", validated, &[name], true);
+        }
+        if !folder.read_only {
+            for segments in WRITE_PROTECTED {
+                deny_entry(&mut rules, "file-write*", validated, segments, true);
+            }
         }
     }
     Ok(rules)
@@ -767,7 +861,9 @@ impl LandlockPolicy {
         }
     }
 
-    /// Adds validated extra host folders to the Landlock policy.
+    /// Adds validated extra host folders to the Landlock policy, whole. Landlock cannot deny
+    /// below a granted folder, so the protected entries of an extra folder (see
+    /// [`protected_names`]) are enforced by the macOS limit only.
     pub fn with_extra_folders(mut self, extra_folders: &[ExtraFolder]) -> Self {
         for extra in extra_folders {
             if extra.read_only {
@@ -1405,21 +1501,101 @@ for name in [
         };
 
         let ro_rules = extra_folder_rules(std::slice::from_ref(&ro)).unwrap();
-        assert_eq!(
-            ro_rules,
+        assert!(ro_rules.starts_with(
             "(allow file-read* (subpath \"/Users/alice/ref \\\"docs\\\" \\\\ v1\"))\n"
-        );
+        ));
         assert!(!ro_rules.contains("file-write*"));
+        assert!(!ro_rules.contains("(allow file-write*"));
 
         let combined = extra_folder_rules(&[ro, rw]).unwrap();
-        assert_eq!(
-            combined,
-            concat!(
-                "(allow file-read* (subpath \"/Users/alice/ref \\\"docs\\\" \\\\ v1\"))\n",
-                "(allow file-read* (subpath \"/Users/alice/shared work\"))\n",
-                "(allow file-write* (subpath \"/Users/alice/shared work\"))\n",
-            )
+        let grants = concat!(
+            "(allow file-read* (subpath \"/Users/alice/ref \\\"docs\\\" \\\\ v1\"))\n",
+            "(allow file-read* (subpath \"/Users/alice/shared work\"))\n",
+            "(allow file-write* (subpath \"/Users/alice/shared work\"))\n",
         );
+        assert!(combined.starts_with(grants), "grants come before denials");
+        let denials = &combined[grants.len()..];
+        assert!(!denials.contains("(allow"));
+        // Write denials only for the read-write folder.
+        assert_eq!(
+            denials.matches("deny file-write*").count(),
+            WRITE_PROTECTED.len()
+        );
+        assert!(!denials.contains("deny file-write* (regex \"^/Users/alice/ref"));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_sandbox_exec_keeps_code_running_entries_of_a_writable_folder_read_only() {
+        let root = TempDir::new("extra-protected");
+        let canon = root.0.canonicalize().unwrap();
+        let (app, bot, rw) = (canon.join("app"), canon.join("bot"), canon.join("repo"));
+        for dir in [
+            &app,
+            &bot,
+            &rw.join(".git/hooks"),
+            &rw.join(".git/modules/sub/hooks"),
+            &rw.join(".ssh"),
+        ] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        fs::write(rw.join(".git/config"), "[core]\n").unwrap();
+        fs::write(rw.join(".ssh/id"), "KEY").unwrap();
+        let extras = [ExtraFolder {
+            path: rw.clone(),
+            read_only: false,
+        }];
+        let sh = |script: &str| {
+            sandbox_command_with_extra(
+                Path::new("/bin/sh"),
+                &bot,
+                &bot,
+                None,
+                &extras,
+                &[],
+                &app,
+                None,
+            )
+            .unwrap()
+            .args(["-c", script])
+            .output()
+            .unwrap()
+            .status
+            .success()
+        };
+        let at = |rel: &str| rw.join(rel).display().to_string();
+
+        assert!(sh(&format!("echo ok > '{}'", at("work.txt"))));
+        assert!(sh(&format!("echo ok > '{}'", at(".git/index"))));
+        assert!(!sh(&format!("echo x > '{}'", at(".git/hooks/pre-commit"))));
+        assert!(!sh(&format!("echo x >> '{}'", at(".git/config"))));
+        assert!(!sh(&format!(
+            "echo x > '{}'",
+            at(".git/modules/sub/hooks/post-merge")
+        )));
+        assert!(!sh(&format!("echo x > '{}'", at(".envrc"))));
+        assert!(!sh(&format!("mkdir '{}'", at(".vscode"))));
+        assert!(!rw.join(".git/hooks/pre-commit").exists());
+        assert!(!rw.join(".envrc").exists());
+        // An entry made after the start is just as protected.
+        fs::remove_dir_all(rw.join(".git/hooks")).unwrap();
+        assert!(!sh(&format!("mkdir -p '{}'", at(".git/hooks"))));
+        fs::create_dir(rw.join(".git/hooks")).unwrap();
+        assert!(!sh(&format!("echo x > '{}'", at(".git/hooks/pre-push"))));
+        // Nested repositories, also ones made after the start, are protected; other writes work.
+        fs::create_dir_all(rw.join("pkg/.git/hooks")).unwrap();
+        assert!(!sh(&format!("echo x > '{}'", at("pkg/.git/hooks/x"))));
+        assert!(!sh(&format!("echo x >> '{}'", at("pkg/.git/config"))));
+        assert!(sh(&format!(
+            "mkdir -p '{}' && echo ok > '{}'",
+            at("later/src"),
+            at("later/src/a.rs")
+        )));
+        assert!(!sh(&format!("mkdir -p '{}'", at("later/.git/hooks"))));
+        assert!(sh(&format!("echo ok > '{}'", at("pkg/lib.rs"))));
+        // Credentials inside the folder are unreadable.
+        assert!(!sh(&format!("cat '{}'", at(".ssh/id"))));
+        assert!(sh(&format!("cat '{}'", at(".git/config"))));
     }
 
     #[test]
