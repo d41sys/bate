@@ -543,7 +543,7 @@ CREATE VIRTUAL TABLE IF NOT EXISTS memory_fts USING fts5(name, text, content='me
 CREATE TRIGGER IF NOT EXISTS memory_index_ai AFTER INSERT ON memory_index BEGIN INSERT INTO memory_fts(rowid, name, text) VALUES (new.id, new.name, new.text); END;
 CREATE TRIGGER IF NOT EXISTS memory_index_ad AFTER DELETE ON memory_index BEGIN INSERT INTO memory_fts(memory_fts, rowid, name, text) VALUES('delete', old.id, old.name, old.text); END;
 CREATE TRIGGER IF NOT EXISTS memory_index_au AFTER UPDATE ON memory_index BEGIN INSERT INTO memory_fts(memory_fts, rowid, name, text) VALUES('delete', old.id, old.name, old.text); INSERT INTO memory_fts(rowid, name, text) VALUES (new.id, new.name, new.text); END;
-CREATE TABLE IF NOT EXISTS memory_vectors(owner_key TEXT NOT NULL, bot TEXT REFERENCES bots(id) ON DELETE CASCADE, project TEXT REFERENCES projects(id) ON DELETE CASCADE, name TEXT NOT NULL, content_hash TEXT NOT NULL, dims INTEGER NOT NULL, embedding BLOB NOT NULL, PRIMARY KEY(owner_key, name));
+CREATE TABLE IF NOT EXISTS memory_vectors(owner_key TEXT NOT NULL, bot TEXT REFERENCES bots(id) ON DELETE CASCADE, project TEXT REFERENCES projects(id) ON DELETE CASCADE, name TEXT NOT NULL, chunk INTEGER NOT NULL DEFAULT 0, content_hash TEXT NOT NULL, dims INTEGER NOT NULL, embedding BLOB NOT NULL, PRIMARY KEY(owner_key, name, chunk));
 CREATE INDEX IF NOT EXISTS memory_vectors_bot ON memory_vectors(bot);
 CREATE INDEX IF NOT EXISTS memory_vectors_project ON memory_vectors(project);
 CREATE TABLE IF NOT EXISTS step_frames(id TEXT PRIMARY KEY, bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, conversation TEXT, routine_id TEXT, step_index INTEGER NOT NULL, label TEXT NOT NULL, mime TEXT NOT NULL, bytes INTEGER NOT NULL, sha256 TEXT NOT NULL, filename TEXT NOT NULL, at INTEGER NOT NULL);
@@ -699,9 +699,30 @@ fn migrate(conn: &Connection) -> Result<()> {
             tx.execute(&format!("DROP INDEX {index}"), [])?;
         }
     }
+    // Before notes had a vector per piece, a note had one, keyed without `chunk`.
+    let unchunked =
+        has_table(&tx, "memory_vectors")? && !has_column(&tx, "memory_vectors", "chunk")?;
+    if unchunked {
+        tx.execute_batch(
+            "ALTER TABLE memory_vectors RENAME TO memory_vectors_unchunked; \
+             DROP INDEX memory_vectors_bot; DROP INDEX memory_vectors_project;",
+        )?;
+    }
     let first_seen = !has_table(&tx, "seen")?;
     let first_search = !has_table(&tx, "search_items")?;
     tx.execute_batch(SCHEMA)?;
+    if unchunked {
+        // A short note is one piece, so its old vector is its piece 0. A longer note is left
+        // out, and the backfill below embeds its pieces.
+        tx.execute_batch(
+            "INSERT INTO memory_vectors(owner_key, bot, project, name, chunk, content_hash, dims, embedding) \
+             SELECT v.owner_key, v.bot, v.project, v.name, 0, v.content_hash, v.dims, v.embedding \
+             FROM memory_vectors_unchunked v \
+             JOIN memory_index m ON m.owner_key = v.owner_key AND m.name = v.name \
+             WHERE length(m.text) <= 1200; \
+             DROP TABLE memory_vectors_unchunked;",
+        )?;
+    }
     // A database of version 2 made before a message kept the one its sender was working on.
     if !has_column(&tx, "mail", "parent")? {
         tx.execute("ALTER TABLE mail ADD COLUMN parent INTEGER", [])?;
@@ -975,7 +996,41 @@ fn memory_content_hash(name: &str, text: &str) -> String {
     crate::download::hex(ctx.finish().as_ref())
 }
 
-/// Indexes or updates one memory note in `memory_index` (and `memory_fts`) and its vector in
+/// Replaces every piece of one note in `memory_vectors` with the pieces of `text`, each with its
+/// vector, inside the caller's transaction.
+fn write_memory_vectors(
+    tx: &Connection,
+    (owner_key, bot, project): (&str, Option<&str>, Option<&str>),
+    name: &str,
+    text: &str,
+) -> Result<()> {
+    tx.execute(
+        "DELETE FROM memory_vectors WHERE owner_key = ?1 AND name = ?2",
+        params![owner_key, name],
+    )?;
+    let content_hash = memory_content_hash(name, text);
+    let dims = memory_vec::DIM as i64;
+    let mut insert = tx.prepare_cached(
+        "INSERT INTO memory_vectors(owner_key, bot, project, name, chunk, content_hash, dims, embedding) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+    )?;
+    for (chunk, piece) in memory_vec::chunk_note(name, text).iter().enumerate() {
+        let embedding = memory_vec::encode_f32_le(&memory_vec::embed_note(name, piece));
+        insert.execute(params![
+            owner_key,
+            bot,
+            project,
+            name,
+            chunk as i64,
+            content_hash,
+            dims,
+            embedding
+        ])?;
+    }
+    Ok(())
+}
+
+/// Indexes or updates one memory note in `memory_index` (and `memory_fts`) and its pieces in
 /// `memory_vectors`, inside the caller's transaction.
 fn upsert_memory_in(
     tx: &Connection,
@@ -996,22 +1051,14 @@ fn upsert_memory_in(
     let unchanged: bool = tx
         .query_row(
             "SELECT content_hash = ?3 AND dims = ?4 FROM memory_vectors \
-             WHERE owner_key = ?1 AND name = ?2",
+             WHERE owner_key = ?1 AND name = ?2 AND chunk = 0",
             params![owner_key, name, content_hash, dims],
             |r| r.get::<_, bool>(0),
         )
         .optional()?
         .unwrap_or(false);
     if !unchanged {
-        let embedding = memory_vec::encode_f32_le(&memory_vec::embed_note(name, text));
-        tx.execute(
-            "INSERT INTO memory_vectors(owner_key, bot, project, name, content_hash, dims, embedding) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) \
-             ON CONFLICT(owner_key, name) DO UPDATE SET \
-               bot = excluded.bot, project = excluded.project, \
-               content_hash = excluded.content_hash, dims = excluded.dims, embedding = excluded.embedding",
-            params![owner_key, bot, project, name, content_hash, dims, embedding],
-        )?;
+        write_memory_vectors(tx, (&owner_key, bot, project), name, text)?;
     }
     Ok(())
 }
@@ -1047,7 +1094,7 @@ fn backfill_memory_vectors(conn: &Connection) -> Result<()> {
             "SELECT m.owner_key, m.bot, m.project, m.name, m.text \
              FROM memory_index m \
              LEFT JOIN memory_vectors v \
-               ON v.owner_key = m.owner_key AND v.name = m.name AND v.dims = ?1 \
+               ON v.owner_key = m.owner_key AND v.name = m.name AND v.chunk = 0 AND v.dims = ?1 \
              WHERE v.owner_key IS NULL",
         )?;
         stmt.query_map([dims], |r| {
@@ -1064,25 +1111,13 @@ fn backfill_memory_vectors(conn: &Connection) -> Result<()> {
     if missing.is_empty() {
         return Ok(());
     }
-    let mut insert = conn.prepare_cached(
-        "INSERT INTO memory_vectors(owner_key, bot, project, name, content_hash, dims, embedding) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) \
-         ON CONFLICT(owner_key, name) DO UPDATE SET \
-           bot = excluded.bot, project = excluded.project, \
-           content_hash = excluded.content_hash, dims = excluded.dims, embedding = excluded.embedding",
-    )?;
     for row in missing {
-        let content_hash = memory_content_hash(&row.name, &row.text);
-        let embedding = memory_vec::encode_f32_le(&memory_vec::embed_note(&row.name, &row.text));
-        insert.execute(params![
-            row.owner_key,
-            row.bot,
-            row.project,
-            row.name,
-            content_hash,
-            dims,
-            embedding
-        ])?;
+        write_memory_vectors(
+            conn,
+            (&row.owner_key, row.bot.as_deref(), row.project.as_deref()),
+            &row.name,
+            &row.text,
+        )?;
     }
     Ok(())
 }
@@ -3468,6 +3503,8 @@ impl Store {
             modified_ms: u64,
             pinned: bool,
             lexical_snippet: Option<String>,
+            /// The piece of the note the vector matched best, for the excerpt.
+            best_piece: usize,
         }
         struct LexicalRankRow {
             key: NoteKey,
@@ -3573,6 +3610,7 @@ impl Store {
                     modified_ms,
                     pinned,
                     lexical_snippet: Some(shown),
+                    best_piece: 0,
                 },
             );
             lexical_ranked.len() >= candidate_cap
@@ -3648,10 +3686,11 @@ impl Store {
             let qv = memory_vec::embed_text(&parsed.positive.join(" "));
             if memory_vec::is_nonzero(&qv) {
                 let dims = memory_vec::DIM as i64;
-                // Rank by cosine from the stored BLOB alone: no text is read, nothing is
-                // allocated per row. The file filter needs only the name.
+                // Rank by cosine from the stored BLOBs alone: no text is read, nothing is
+                // allocated per row. The file filter needs only the name. Every piece of a note
+                // is scored and the best one stands for the note.
                 let mut stmt = self.0.prepare_cached(
-                    "SELECT m.id, v.name, m.modified_ms, v.embedding \
+                    "SELECT m.id, v.name, m.modified_ms, v.embedding, v.chunk \
                      FROM memory_vectors v \
                      JOIN memory_index m ON m.owner_key = v.owner_key AND m.name = v.name \
                      WHERE v.dims = ?1 \
@@ -3661,13 +3700,15 @@ impl Store {
                        AND (?5 IS NULL OR m.modified_ms < ?5)",
                 )?;
                 let mut rows = stmt.query(params![dims, bot, project, after_sql, before_sql])?;
-                let mut scored: Vec<(f32, u64, i64)> = Vec::new();
+                // Note id to (best similarity, modified_ms, best piece).
+                let mut best: HashMap<i64, (f32, u64, usize)> = HashMap::new();
                 while let Some(row) = rows.next()? {
                     let blob = row.get_ref(3)?.as_blob()?;
                     let Some(sim) = memory_vec::cosine_with_blob(&qv, blob) else {
                         continue;
                     };
-                    if sim < memory_vec::MIN_VECTOR_SIMILARITY {
+                    let id: i64 = row.get(0)?;
+                    if best.get(&id).is_some_and(|b| b.0 >= sim) {
                         continue;
                     }
                     if !parsed.file_filters_lower.is_empty() {
@@ -3680,16 +3721,21 @@ impl Store {
                             continue;
                         }
                     }
-                    scored.push((sim, row.get(2)?, row.get(0)?));
+                    best.insert(id, (sim, row.get(2)?, row.get::<_, i64>(4)? as usize));
                 }
                 drop(rows);
+                let mut scored: Vec<(f32, u64, i64, usize)> = best
+                    .into_iter()
+                    .filter(|(_, (sim, ..))| *sim >= memory_vec::MIN_VECTOR_SIMILARITY)
+                    .map(|(id, (sim, modified_ms, piece))| (sim, modified_ms, id, piece))
+                    .collect();
                 scored.sort_by(|a, b| b.0.total_cmp(&a.0).then(b.1.cmp(&a.1)).then(a.2.cmp(&b.2)));
                 // Only the best are read: at most `candidate_cap` rows of text are loaded.
                 scored.truncate(MEMORY_VECTOR_CANDIDATE_CAP.max(limit));
                 let mut by_id = self.0.prepare_cached(
                     "SELECT owner_key, bot, project, name, text FROM memory_index WHERE id = ?1",
                 )?;
-                for (sim, modified_ms, id) in scored {
+                for (sim, modified_ms, id, best_piece) in scored {
                     let (owner_key, bot_id, project_id, name, text): (
                         String,
                         Option<String>,
@@ -3719,6 +3765,7 @@ impl Store {
                         modified_ms,
                         pinned,
                         lexical_snippet: None,
+                        best_piece,
                     });
                 }
                 vector_ranked.sort_by(|a, b| {
@@ -3776,7 +3823,12 @@ impl Store {
                     None => {
                         let excerpt = query_vec
                             .as_deref()
-                            .map(|qv| memory_vec::best_excerpt(&candidate.text, qv, 100))
+                            .and_then(|qv| {
+                                let pieces =
+                                    memory_vec::chunk_note(&candidate.name, &candidate.text);
+                                let piece = pieces.get(candidate.best_piece)?;
+                                Some(memory_vec::best_excerpt(piece, qv, 100))
+                            })
                             .unwrap_or_default();
                         if !excerpt.is_empty() {
                             excerpt
@@ -9473,6 +9525,115 @@ mod tests {
             .unwrap();
         assert_eq!(hits.len(), 4, "{hits:?}");
         assert_eq!(hits[0].name, "old-exact.md", "{hits:?}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A note of about 6000 characters: five sections of filler about the office, then one about quokkas.
+    fn long_note(last: &str) -> String {
+        let mut text = String::new();
+        for n in 0..5 {
+            text.push_str(&format!("# Office {n}\n\n"));
+            for i in 0..14 {
+                text.push_str(&format!(
+                    "Desk {n}-{i} has a monitor, a keyboard and a lamp; the cleaners check desk {n}-{i} on Friday.\n\n"
+                ));
+            }
+        }
+        text.push_str(last);
+        text
+    }
+
+    const QUOKKA_SECTION: &str = "# Quokkas\n\nQuokka vaccination schedule: every quokka gets its vaccine in spring, and the quokka keeper records each vaccination in the quokka ledger.";
+
+    fn vector_rows(store: &Store, name: &str) -> i64 {
+        count(store, "memory_vectors", "name", name)
+    }
+
+    #[test]
+    fn a_query_about_the_last_section_of_a_long_note_finds_it_by_its_vector() {
+        let dir = std::env::temp_dir().join(format!("appd-store-chunks-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Store::open(&dir.join("app.db")).unwrap();
+        store.create_bot("a", "Ada", 1).unwrap();
+        let text = long_note(QUOKKA_SECTION);
+        assert!(text.chars().count() > 6000, "{}", text.chars().count());
+        store
+            .upsert_memory(Owner::Bot("a"), "office.md", &text, 10)
+            .unwrap();
+        assert!(vector_rows(&store, "office.md") >= 5);
+
+        // A misspelling: the text match cannot find it, only the vector can.
+        let hits = store
+            .search_memory(Some("a"), None, "quokka vaccinaton schedul", 10)
+            .unwrap();
+        assert_eq!(hits.len(), 1, "{hits:?}");
+        assert_eq!(hits[0].name, "office.md");
+        assert_eq!(hits[0].match_kind, memory_vec::MatchKind::Fuzzy);
+        assert!(
+            hits[0].snippet.to_lowercase().contains("quokka"),
+            "{hits:?}"
+        );
+
+        // A rewrite to a short note leaves one piece; deleting the note leaves none.
+        store
+            .upsert_memory(Owner::Bot("a"), "office.md", "Desks.", 20)
+            .unwrap();
+        assert_eq!(vector_rows(&store, "office.md"), 1);
+        store
+            .upsert_memory(Owner::Bot("a"), "office.md", &text, 30)
+            .unwrap();
+        store
+            .upsert_memory(Owner::Bot("a"), "other.md", &text, 30)
+            .unwrap();
+        store
+            .delete_memory_entry(Owner::Bot("a"), "office.md")
+            .unwrap();
+        assert_eq!(vector_rows(&store, "office.md"), 0);
+        assert!(vector_rows(&store, "other.md") >= 5);
+        store.delete_bot("a").unwrap();
+        assert_eq!(count(&store, "memory_vectors", "bot", "a"), 0);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_database_of_one_vector_per_note_is_moved_and_long_notes_are_embedded_again() {
+        let dir = std::env::temp_dir().join(format!("appd-store-unchunked-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("app.db");
+        let long = long_note(QUOKKA_SECTION);
+        {
+            let store = Store::open(&path).unwrap();
+            store.create_bot("a", "Ada", 1).unwrap();
+            store
+                .upsert_memory(Owner::Bot("a"), "short.md", "Desks.", 10)
+                .unwrap();
+            store
+                .upsert_memory(Owner::Bot("a"), "long.md", &long, 10)
+                .unwrap();
+            // Make it the old shape: one vector per note, keyed without `chunk`.
+            store
+                .0
+                .execute_batch(
+                    "DELETE FROM memory_vectors WHERE chunk > 0; \
+                     DROP INDEX memory_vectors_bot; DROP INDEX memory_vectors_project; \
+                     ALTER TABLE memory_vectors RENAME TO new_vectors; \
+                     CREATE TABLE memory_vectors(owner_key TEXT NOT NULL, bot TEXT REFERENCES bots(id) ON DELETE CASCADE, project TEXT REFERENCES projects(id) ON DELETE CASCADE, name TEXT NOT NULL, content_hash TEXT NOT NULL, dims INTEGER NOT NULL, embedding BLOB NOT NULL, PRIMARY KEY(owner_key, name)); \
+                     INSERT INTO memory_vectors SELECT owner_key, bot, project, name, content_hash, dims, embedding FROM new_vectors; \
+                     DROP TABLE new_vectors; \
+                     CREATE INDEX memory_vectors_bot ON memory_vectors(bot); \
+                     CREATE INDEX memory_vectors_project ON memory_vectors(project);",
+                )
+                .unwrap();
+        }
+        let store = Store::open(&path).unwrap();
+        assert_eq!(vector_rows(&store, "short.md"), 1);
+        assert!(vector_rows(&store, "long.md") >= 5);
+        let hits = store
+            .search_memory(Some("a"), None, "quokka vaccinaton schedul", 10)
+            .unwrap();
+        assert_eq!(hits.len(), 1, "{hits:?}");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

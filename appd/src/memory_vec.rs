@@ -264,14 +264,107 @@ pub fn embed_text(text: &str) -> Vec<f32> {
     vec
 }
 
-/// Computes an L2-normalized embedding for a memory note from its file name (without `.md`)
-/// and body (stripping YAML frontmatter so metadata like `pinned: true` does not bias vectors).
-pub fn embed_note(name: &str, text: &str) -> Vec<f32> {
-    let stem = name.strip_suffix(".md").unwrap_or(name);
-    let body = proto::memory::parse_frontmatter(text).body;
-    let content = if body.trim().is_empty() { text } else { body };
-    let combined = format!("{stem}\n{content}");
-    embed_text(&combined)
+/// Computes an L2-normalized embedding for one piece of a memory note (see [`chunk_note`]) from
+/// the note's file name (without `.md`) and the piece.
+pub fn embed_note(name: &str, piece: &str) -> Vec<f32> {
+    embed_text(&format!("{}\n{piece}", note_stem(name)))
+}
+
+fn note_stem(name: &str) -> &str {
+    name.strip_suffix(".md").unwrap_or(name)
+}
+
+/// A piece of a note is about this many characters at most.
+const CHUNK_CHARS: usize = 1_200;
+/// The end of one piece that starts the next, so a sentence at a cut is whole in one of them.
+const CHUNK_OVERLAP: usize = 150;
+/// Most characters of one paragraph kept whole, so that the overlap and a separator before it
+/// still fit in [`CHUNK_CHARS`].
+const UNIT_CHARS: usize = CHUNK_CHARS - CHUNK_OVERLAP - 2;
+
+/// Cuts `s` into runs of at most `max` characters, at whitespace unless a word is longer than `max`.
+fn split_at_words(mut s: &str, max: usize) -> Vec<&str> {
+    let mut out = Vec::new();
+    while let Some((end, _)) = s.char_indices().nth(max) {
+        let cut = s[..end]
+            .rfind(char::is_whitespace)
+            .filter(|&i| i > 0)
+            .unwrap_or(end);
+        out.push(s[..cut].trim());
+        s = s[cut..].trim_start();
+    }
+    if !s.is_empty() {
+        out.push(s);
+    }
+    out
+}
+
+/// The last [`CHUNK_OVERLAP`] characters of `piece`, from the start of a word.
+fn overlap_tail(piece: &str) -> &str {
+    let Some((start, _)) = piece.char_indices().rev().nth(CHUNK_OVERLAP - 1) else {
+        return "";
+    };
+    let tail = &piece[start..];
+    if piece[..start].ends_with(char::is_whitespace) {
+        return tail;
+    }
+    // Cut inside a word: begin after the next whitespace, or have no overlap if there is none.
+    tail.find(char::is_whitespace)
+        .map_or("", |i| tail[i..].trim_start())
+}
+
+/// Cuts a note into the pieces that each get a vector of their own, so that a query about one
+/// part of a long note is not diluted by the rest.
+///
+/// Front matter is dropped. The body is split at headings and blank lines into paragraphs, and
+/// paragraphs are packed into pieces of about [`CHUNK_CHARS`] characters; a paragraph longer
+/// than that is cut at word boundaries. Each piece after the first starts with the last
+/// [`CHUNK_OVERLAP`] characters of the one before. A note under [`CHUNK_CHARS`] characters is one
+/// piece. A note with no body is one piece, its name.
+pub fn chunk_note(name: &str, text: &str) -> Vec<String> {
+    let body = proto::memory::parse_frontmatter(text).body.trim();
+    if body.is_empty() {
+        return vec![note_stem(name).to_owned()];
+    }
+    if body.chars().count() <= CHUNK_CHARS {
+        return vec![body.to_owned()];
+    }
+
+    let mut paragraphs: Vec<String> = Vec::new();
+    let mut open: Vec<&str> = Vec::new();
+    for line in body.lines().chain(std::iter::once("")) {
+        let line = line.trim_end();
+        if (line.is_empty() || line.starts_with('#')) && !open.is_empty() {
+            paragraphs.push(open.join("\n"));
+            open.clear();
+        }
+        if !line.is_empty() {
+            open.push(line);
+        }
+    }
+
+    let mut pieces: Vec<String> = Vec::new();
+    let mut piece = String::new();
+    // Whether `piece` holds more than the overlap carried from the one before.
+    let mut fresh = false;
+    for paragraph in &paragraphs {
+        for unit in split_at_words(paragraph, UNIT_CHARS) {
+            if fresh && piece.chars().count() + 2 + unit.chars().count() > CHUNK_CHARS {
+                let tail = overlap_tail(&piece).to_owned();
+                pieces.push(std::mem::replace(&mut piece, tail));
+                fresh = false;
+            }
+            if !piece.is_empty() {
+                piece.push_str(if fresh { "\n\n" } else { "\n" });
+            }
+            piece.push_str(unit);
+            fresh = true;
+        }
+    }
+    if fresh {
+        pieces.push(piece);
+    }
+    pieces
 }
 
 fn l2_normalize(vec: &mut [f32]) {
@@ -540,6 +633,68 @@ mod tests {
         let empty = embed_text("   ... --- !!! ");
         assert_eq!(empty.len(), DIM);
         assert!(!is_nonzero(&empty));
+    }
+
+    fn words(prefix: &str, n: usize) -> String {
+        (0..n)
+            .map(|i| format!("{prefix}{i}"))
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    #[test]
+    fn a_short_note_is_one_piece_without_front_matter() {
+        let text = "---\npinned: true\n---\n# Title\n\nFirst.\n\nSecond.\n";
+        assert_eq!(
+            chunk_note("a.md", text),
+            vec!["# Title\n\nFirst.\n\nSecond.".to_owned()]
+        );
+        let edge = "x".repeat(CHUNK_CHARS);
+        assert_eq!(chunk_note("a.md", &edge), vec![edge.clone()]);
+        assert_eq!(chunk_note("a.md", "---\npinned: true\n---\n"), vec!["a"]);
+    }
+
+    #[test]
+    fn headings_and_blank_lines_cut_paragraphs_that_are_packed_to_the_size() {
+        let section = |n: usize| format!("# Section {n}\n{}", words(&format!("s{n}w"), 80));
+        let text = (0..6).map(section).collect::<Vec<_>>().join("\n\n");
+        let pieces = chunk_note("a.md", &text);
+        assert!(pieces.len() >= 3, "{}", pieces.len());
+        for piece in &pieces {
+            assert!(piece.chars().count() <= CHUNK_CHARS, "{}", piece.len());
+        }
+        // A heading starts its paragraph even when no blank line comes before it.
+        let glued = format!("{}\n# Next\n{}", words("a", 200), words("b", 200));
+        let pieces = chunk_note("a.md", &glued);
+        assert!(pieces.iter().any(|p| p.contains("# Next\nb0")));
+        assert!(pieces[0].ends_with("a199") && !pieces[0].contains("# Next"));
+    }
+
+    #[test]
+    fn a_long_paragraph_is_cut_at_words_and_pieces_overlap() {
+        let text = words("word", 1_000);
+        let pieces = chunk_note("a.md", &text);
+        assert!(pieces.len() >= 5, "{}", pieces.len());
+        let all: HashSet<&str> = text.split(' ').collect();
+        for (i, piece) in pieces.iter().enumerate() {
+            assert!(piece.chars().count() <= CHUNK_CHARS);
+            // No word is split: every word is a word of the note.
+            assert!(piece.split_whitespace().all(|w| all.contains(w)), "{i}");
+        }
+        for pair in pieces.windows(2) {
+            let tail = overlap_tail(&pair[0]);
+            assert!(tail.chars().count() >= CHUNK_OVERLAP - 12 && pair[1].starts_with(tail));
+        }
+        let joined = pieces.join(" ");
+        assert!(joined.contains("word0") && joined.contains("word999"));
+    }
+
+    #[test]
+    fn a_word_longer_than_a_piece_is_still_cut() {
+        let text = "y".repeat(3_000);
+        let pieces = chunk_note("a.md", &text);
+        assert!(pieces.len() >= 3);
+        assert!(pieces.iter().all(|p| p.chars().count() <= CHUNK_CHARS));
     }
 
     #[test]
