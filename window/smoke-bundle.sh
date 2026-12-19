@@ -25,7 +25,7 @@ done
 
 [ -d "$app/Contents/Helpers/Bate Helper.app" ] || fail "missing helper bundle: $app/Contents/Helpers/Bate Helper.app"
 
-for bin in bate appd agentcore; do
+for bin in bate appd agentcore bate-voice; do
     path="$app/Contents/MacOS/$bin"
     [ -f "$path" ] || fail "missing executable: $path"
     [ -x "$path" ] || fail "not executable: $path"
@@ -46,6 +46,8 @@ check_runtime "$app"
 codesign -d --entitlements :- "$app" 2> /dev/null | grep -q 'com.apple.security.device.audio-input' || fail "microphone entitlement missing on: $app"
 check_runtime "$app/Contents/MacOS/appd"
 check_runtime "$app/Contents/MacOS/agentcore"
+check_runtime "$app/Contents/MacOS/bate-voice"
+codesign -d --entitlements :- "$app/Contents/MacOS/bate-voice" 2> /dev/null | grep -q 'com.apple.security.device.audio-input' || fail "microphone entitlement missing on: $app/Contents/MacOS/bate-voice"
 check_runtime "$app/Contents/Helpers/Bate Helper.app"
 
 printf 'smoke-bundle: OK (%s)\n' "$app"
