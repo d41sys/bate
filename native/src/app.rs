@@ -255,6 +255,25 @@ pub struct App {
     proxy: OnceCell<Proxy<App>>,
 }
 
+/// The rule of `App::maybe_mark_seen`: `mark_seen` goes once per `(bot, conversation, revision)`,
+/// only while Bate is in front and the conversation is on screen. `open` is the open
+/// conversation with the state's revision; `last_sent` is what was last sent.
+pub fn should_mark_seen(
+    screen: Screen,
+    loaded: bool,
+    frontmost: bool,
+    open: Option<(&str, &str, u64)>,
+    last_sent: Option<&(String, String, u64)>,
+) -> bool {
+    if screen != Screen::Chat || !loaded || !frontmost {
+        return false;
+    }
+    let Some((bot, conversation, revision)) = open else {
+        return false;
+    };
+    !last_sent.is_some_and(|(b, c, r)| b == bot && c == conversation && *r == revision)
+}
+
 impl App {
     /// `want` is a bot to open as soon as the service answers; `now` is the moment the times are
     /// said against, or `None` to follow the system's clock.
@@ -842,22 +861,24 @@ impl App {
     /// Sends `mark_seen` once per `(bot, conversation, revision)` when the open conversation is
     /// visible on `Screen::Chat` and Bate is the app in front (PROTOCOL.md: `mark_seen`).
     pub fn maybe_mark_seen(&mut self) {
-        if self.screen != Screen::Chat || !self.state.loaded || !self.shell.notifier.frontmost() {
+        let open = self.state.open.as_ref().and_then(|o| {
+            o.conversation
+                .as_deref()
+                .map(|c| (o.bot.as_str(), c, self.state.revision))
+        });
+        if !should_mark_seen(
+            self.screen,
+            self.state.loaded,
+            self.shell.notifier.frontmost(),
+            open,
+            self.seen_sent.as_ref(),
+        ) {
             return;
         }
-        let Some(open) = &self.state.open else {
-            return;
-        };
-        let Some(conv) = open.conversation.as_ref() else {
-            return;
-        };
-        let stamp = (open.bot.clone(), conv.clone(), self.state.revision);
-        if self.seen_sent.as_ref() == Some(&stamp) {
-            return;
-        }
+        let stamp = open.map(|(b, c, r)| (b.to_owned(), c.to_owned(), r));
         let requests = self.state.mark_seen();
         if !requests.is_empty() {
-            self.seen_sent = Some(stamp);
+            self.seen_sent = stamp;
             self.send_all(requests);
         }
     }
@@ -1706,4 +1727,61 @@ pub fn system_ms() -> i64 {
 /// A moment for pictures and tests, so that "Today" and the clock read the same every time.
 pub fn picture_now() -> i64 {
     Fixed(0).ms(2026, 11, 30, 21, 45)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Screen, should_mark_seen};
+
+    fn sent(bot: &str, conversation: &str, revision: u64) -> Option<(String, String, u64)> {
+        Some((bot.to_owned(), conversation.to_owned(), revision))
+    }
+
+    #[test]
+    fn marks_seen_only_in_front_on_the_chat_once_per_revision() {
+        let open = |revision| Some(("b1", "c1", revision));
+        // In the background: nothing, whatever else holds.
+        assert!(!should_mark_seen(Screen::Chat, true, false, open(1), None));
+        // Coming to the front: one send.
+        assert!(should_mark_seen(Screen::Chat, true, true, open(1), None));
+        // The same revision is not sent again, even after leaving and coming back.
+        let last = sent("b1", "c1", 1);
+        assert!(!should_mark_seen(
+            Screen::Chat,
+            true,
+            true,
+            open(1),
+            last.as_ref()
+        ));
+        // A new revision, or another conversation, is sent.
+        assert!(should_mark_seen(
+            Screen::Chat,
+            true,
+            true,
+            open(2),
+            last.as_ref()
+        ));
+        assert!(should_mark_seen(
+            Screen::Chat,
+            true,
+            true,
+            Some(("b1", "c2", 1)),
+            last.as_ref()
+        ));
+        assert!(should_mark_seen(
+            Screen::Chat,
+            true,
+            true,
+            Some(("b2", "c1", 1)),
+            last.as_ref()
+        ));
+    }
+
+    #[test]
+    fn marks_nothing_when_the_conversation_is_not_on_screen() {
+        let open = Some(("b1", "c1", 1));
+        assert!(!should_mark_seen(Screen::Settings, true, true, open, None));
+        assert!(!should_mark_seen(Screen::Chat, false, true, open, None));
+        assert!(!should_mark_seen(Screen::Chat, true, true, None, None));
+    }
 }
