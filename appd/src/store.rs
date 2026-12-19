@@ -2,11 +2,12 @@
 //! only by the service. Each change is its own committed transaction, so a
 //! row is on disk before the service acts on it.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::keychain;
+use crate::memory_vec;
 use crate::oauth::Tokens;
 use crate::sys::{log, random_hex};
 use proto::connectors::{Connector, Transport};
@@ -540,6 +541,9 @@ CREATE VIRTUAL TABLE IF NOT EXISTS memory_fts USING fts5(name, text, content='me
 CREATE TRIGGER IF NOT EXISTS memory_index_ai AFTER INSERT ON memory_index BEGIN INSERT INTO memory_fts(rowid, name, text) VALUES (new.id, new.name, new.text); END;
 CREATE TRIGGER IF NOT EXISTS memory_index_ad AFTER DELETE ON memory_index BEGIN INSERT INTO memory_fts(memory_fts, rowid, name, text) VALUES('delete', old.id, old.name, old.text); END;
 CREATE TRIGGER IF NOT EXISTS memory_index_au AFTER UPDATE ON memory_index BEGIN INSERT INTO memory_fts(memory_fts, rowid, name, text) VALUES('delete', old.id, old.name, old.text); INSERT INTO memory_fts(rowid, name, text) VALUES (new.id, new.name, new.text); END;
+CREATE TABLE IF NOT EXISTS memory_vectors(owner_key TEXT NOT NULL, bot TEXT REFERENCES bots(id) ON DELETE CASCADE, project TEXT REFERENCES projects(id) ON DELETE CASCADE, name TEXT NOT NULL, content_hash TEXT NOT NULL, dims INTEGER NOT NULL, embedding BLOB NOT NULL, PRIMARY KEY(owner_key, name));
+CREATE INDEX IF NOT EXISTS memory_vectors_bot ON memory_vectors(bot);
+CREATE INDEX IF NOT EXISTS memory_vectors_project ON memory_vectors(project);
 CREATE TABLE IF NOT EXISTS step_frames(id TEXT PRIMARY KEY, bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, conversation TEXT, routine_id TEXT, step_index INTEGER NOT NULL, label TEXT NOT NULL, mime TEXT NOT NULL, bytes INTEGER NOT NULL, sha256 TEXT NOT NULL, filename TEXT NOT NULL, at INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS step_frames_bot_at ON step_frames(bot, at DESC, id DESC);
 CREATE TABLE IF NOT EXISTS delivery_outbox(id INTEGER PRIMARY KEY AUTOINCREMENT, bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, routine_id TEXT NOT NULL, kind TEXT NOT NULL, chat TEXT NOT NULL, text TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, next_retry_ms INTEGER NOT NULL DEFAULT 0, last_error TEXT NOT NULL DEFAULT '', dead_lettered INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL);
@@ -594,6 +598,7 @@ const BOT_TABLES: &[&str] = &[
     "step_frames",
     "delivery_outbox",
     "memory_provenance",
+    "memory_vectors",
     "conversation_drafts",
 ];
 
@@ -890,6 +895,7 @@ fn migrate(conn: &Connection) -> Result<()> {
     if first_search {
         rebuild_search_index(&tx)?;
     }
+    backfill_memory_vectors(&tx)?;
     tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     tx.commit()
 }
@@ -954,6 +960,126 @@ fn rebuild_search_index(conn: &Connection) -> Result<()> {
     let ids: Vec<String> = read.query_map([], |r| r.get(0))?.collect::<Result<_>>()?;
     for id in ids {
         index_conversation_search(conn, &id)?;
+    }
+    Ok(())
+}
+
+fn memory_content_hash(name: &str, text: &str) -> String {
+    let mut ctx = ring::digest::Context::new(&ring::digest::SHA256);
+    ctx.update(name.as_bytes());
+    ctx.update(&[0]);
+    ctx.update(text.as_bytes());
+    crate::download::hex(ctx.finish().as_ref())
+}
+
+/// Indexes or updates one memory note in `memory_index` (and `memory_fts`) and its vector in
+/// `memory_vectors`, inside the caller's transaction.
+fn upsert_memory_in(
+    tx: &Connection,
+    owner: Owner<'_>,
+    name: &str,
+    text: &str,
+    modified_ms: u64,
+) -> Result<()> {
+    let (owner_key, bot, project) = owner_parts(owner);
+    let content_hash = memory_content_hash(name, text);
+    let dims = memory_vec::DIM as i64;
+    tx.execute(
+        "INSERT INTO memory_index(owner_key, bot, project, name, text, modified_ms) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6) \
+         ON CONFLICT(owner_key, name) DO UPDATE SET text = excluded.text, modified_ms = excluded.modified_ms",
+        params![owner_key, bot, project, name, text, modified_ms],
+    )?;
+    let unchanged: bool = tx
+        .query_row(
+            "SELECT content_hash = ?3 AND dims = ?4 FROM memory_vectors \
+             WHERE owner_key = ?1 AND name = ?2",
+            params![owner_key, name, content_hash, dims],
+            |r| r.get::<_, bool>(0),
+        )
+        .optional()?
+        .unwrap_or(false);
+    if !unchanged {
+        let embedding = memory_vec::encode_f32_le(&memory_vec::embed_note(name, text));
+        tx.execute(
+            "INSERT INTO memory_vectors(owner_key, bot, project, name, content_hash, dims, embedding) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) \
+             ON CONFLICT(owner_key, name) DO UPDATE SET \
+               bot = excluded.bot, project = excluded.project, \
+               content_hash = excluded.content_hash, dims = excluded.dims, embedding = excluded.embedding",
+            params![owner_key, bot, project, name, content_hash, dims, embedding],
+        )?;
+    }
+    Ok(())
+}
+
+/// Removes one memory note from `memory_index` (and `memory_fts`) and `memory_vectors`, inside
+/// the caller's transaction.
+fn delete_memory_in(tx: &Connection, owner: Owner<'_>, name: &str) -> Result<()> {
+    let (owner_key, ..) = owner_parts(owner);
+    tx.execute(
+        "DELETE FROM memory_index WHERE owner_key = ?1 AND name = ?2",
+        params![owner_key, name],
+    )?;
+    tx.execute(
+        "DELETE FROM memory_vectors WHERE owner_key = ?1 AND name = ?2",
+        params![owner_key, name],
+    )?;
+    Ok(())
+}
+
+/// Idempotently populates `memory_vectors` for any `memory_index` row missing a current-dimension
+/// vector (for example, when upgrading an existing database).
+fn backfill_memory_vectors(conn: &Connection) -> Result<()> {
+    struct BackfillRow {
+        owner_key: String,
+        bot: Option<String>,
+        project: Option<String>,
+        name: String,
+        text: String,
+    }
+    let dims = memory_vec::DIM as i64;
+    let missing: Vec<BackfillRow> = {
+        let mut stmt = conn.prepare(
+            "SELECT m.owner_key, m.bot, m.project, m.name, m.text \
+             FROM memory_index m \
+             LEFT JOIN memory_vectors v \
+               ON v.owner_key = m.owner_key AND v.name = m.name AND v.dims = ?1 \
+             WHERE v.owner_key IS NULL",
+        )?;
+        stmt.query_map([dims], |r| {
+            Ok(BackfillRow {
+                owner_key: r.get(0)?,
+                bot: r.get(1)?,
+                project: r.get(2)?,
+                name: r.get(3)?,
+                text: r.get(4)?,
+            })
+        })?
+        .collect::<Result<_>>()?
+    };
+    if missing.is_empty() {
+        return Ok(());
+    }
+    let mut insert = conn.prepare_cached(
+        "INSERT INTO memory_vectors(owner_key, bot, project, name, content_hash, dims, embedding) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) \
+         ON CONFLICT(owner_key, name) DO UPDATE SET \
+           bot = excluded.bot, project = excluded.project, \
+           content_hash = excluded.content_hash, dims = excluded.dims, embedding = excluded.embedding",
+    )?;
+    for row in missing {
+        let content_hash = memory_content_hash(&row.name, &row.text);
+        let embedding = memory_vec::encode_f32_le(&memory_vec::embed_note(&row.name, &row.text));
+        insert.execute(params![
+            row.owner_key,
+            row.bot,
+            row.project,
+            row.name,
+            content_hash,
+            dims,
+            embedding
+        ])?;
     }
     Ok(())
 }
@@ -1124,7 +1250,7 @@ pub struct Hit {
     pub snippet: String,
 }
 
-/// A memory note where `search_memory` found the words.
+/// A memory note where `search_memory` found a lexical, fuzzy, or hybrid match.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MemoryHit {
@@ -1135,6 +1261,8 @@ pub struct MemoryHit {
     pub name: String,
     pub modified_ms: u64,
     pub snippet: String,
+    pub match_kind: memory_vec::MatchKind,
+    pub score: f64,
 }
 
 /// Maximum tokens parsed from one search query (within the 200-byte `text` cap).
@@ -1145,6 +1273,8 @@ const RECENCY_HALF_LIFE_MS: f64 = 14.0 * proto::memory::DAY_MS as f64;
 const FILTER_ONLY_SNIPPET_CHARS: usize = 80;
 /// Maximum matching memory rows ranked in memory before truncating to `limit`.
 const MEMORY_RANK_CANDIDATE_CAP: usize = 2_000;
+/// Most notes whose text the vector pass reads, after ranking every vector by cosine alone.
+const MEMORY_VECTOR_CANDIDATE_CAP: usize = 200;
 
 /// Whether `needle` can be answered directly by SQLite FTS5's `trigram` tokenizer without
 /// missing Unicode case-folded matches.
@@ -3232,7 +3362,8 @@ impl Store {
         Ok(hits)
     }
 
-    /// Indexes or updates one memory note in `memory_index` (and `memory_fts`).
+    /// Indexes or updates one memory note in `memory_index` (and `memory_fts`) and keeps its
+    /// local float32 embedding BLOB in `memory_vectors` synchronized.
     pub fn upsert_memory(
         &self,
         owner: Owner<'_>,
@@ -3240,24 +3371,16 @@ impl Store {
         text: &str,
         modified_ms: u64,
     ) -> Result<()> {
-        let (owner_key, bot, project) = owner_parts(owner);
-        self.0.execute(
-            "INSERT INTO memory_index(owner_key, bot, project, name, text, modified_ms) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6) \
-             ON CONFLICT(owner_key, name) DO UPDATE SET text = excluded.text, modified_ms = excluded.modified_ms",
-            params![owner_key, bot, project, name, text, modified_ms],
-        )?;
-        Ok(())
+        let tx = self.0.unchecked_transaction()?;
+        upsert_memory_in(&tx, owner, name, text, modified_ms)?;
+        tx.commit()
     }
 
-    /// Removes one memory note from `memory_index` (and `memory_fts`).
+    /// Removes one memory note from `memory_index` (and `memory_fts`) and `memory_vectors`.
     pub fn delete_memory_entry(&self, owner: Owner<'_>, name: &str) -> Result<()> {
-        let (owner_key, ..) = owner_parts(owner);
-        self.0.execute(
-            "DELETE FROM memory_index WHERE owner_key = ?1 AND name = ?2",
-            params![owner_key, name],
-        )?;
-        Ok(())
+        let tx = self.0.unchecked_transaction()?;
+        delete_memory_in(&tx, owner, name)?;
+        tx.commit()
     }
 
     /// Indexed `(name, modified_ms)` pairs for one bot or project, for incremental sync.
@@ -3270,7 +3393,8 @@ impl Store {
         rows.collect()
     }
 
-    /// Applies a batch of memory-index upserts and deletions in a single transaction.
+    /// Applies a batch of memory-index upserts and deletions in a single transaction, keeping
+    /// `memory_vectors` in step with `memory_index`.
     pub fn apply_memory_sync(
         &self,
         upserts: &[(OwnedOwner, String, String, u64)],
@@ -3280,29 +3404,18 @@ impl Store {
             return Ok(());
         }
         let tx = self.0.unchecked_transaction()?;
-        {
-            let mut upsert_stmt = tx.prepare_cached(
-                "INSERT INTO memory_index(owner_key, bot, project, name, text, modified_ms) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6) \
-                 ON CONFLICT(owner_key, name) DO UPDATE SET text = excluded.text, modified_ms = excluded.modified_ms",
-            )?;
-            for (owner, name, text, modified_ms) in upserts {
-                let (owner_key, bot, project) = owner_parts(owner.as_owner());
-                upsert_stmt.execute(params![owner_key, bot, project, name, text, modified_ms])?;
-            }
-            let mut delete_stmt =
-                tx.prepare_cached("DELETE FROM memory_index WHERE owner_key = ?1 AND name = ?2")?;
-            for (owner, name) in deletes {
-                let (owner_key, ..) = owner_parts(owner.as_owner());
-                delete_stmt.execute(params![owner_key, name])?;
-            }
+        for (owner, name, text, modified_ms) in upserts {
+            upsert_memory_in(&tx, owner.as_owner(), name, text, *modified_ms)?;
         }
-        tx.commit()?;
-        Ok(())
+        for (owner, name) in deletes {
+            delete_memory_in(&tx, owner.as_owner(), name)?;
+        }
+        tx.commit()
     }
 
-    /// Searches indexed memory notes across bots and projects with structured filters, pinned
-    /// preservation, and smooth 14-day half-life recency weighting.
+    /// Searches indexed memory notes across bots and projects using hybrid local retrieval:
+    /// SQLite FTS5 BM25 lexical matching plus float32 vector cosine similarity fused with
+    /// Reciprocal Rank Fusion (`k = 60`), preserving structured filters and pinned-note recency.
     pub fn search_memory(
         &self,
         bot: Option<&str>,
@@ -3340,20 +3453,37 @@ impl Store {
         let before_sql = parsed.before_ms.map(|v| v as i64);
         let candidate_cap = MEMORY_RANK_CANDIDATE_CAP.max(limit);
 
-        struct RankedMemoryHit {
+        type NoteKey = (String, String);
+        struct MemoryCandidate {
+            bot: Option<String>,
+            project: Option<String>,
+            name: String,
+            text: String,
+            modified_ms: u64,
+            pinned: bool,
+            recency: f64,
+            lexical_snippet: Option<String>,
+        }
+        struct LexicalRankRow {
+            key: NoteKey,
             score: f64,
             pinned: bool,
-            hit: MemoryHit,
+            modified_ms: u64,
+            name: String,
+        }
+        struct VectorRankRow {
+            key: NoteKey,
+            similarity: f32,
+            pinned: bool,
+            modified_ms: u64,
+            name: String,
         }
 
-        let mut ranked: Vec<RankedMemoryHit> = Vec::new();
-        let make_hit =
-            |bot_id: Option<String>,
-             project_id: Option<String>,
-             name: String,
-             text: String,
-             modified_ms: u64|
-             -> Option<RankedMemoryHit> {
+        let mut candidates: HashMap<NoteKey, MemoryCandidate> = HashMap::new();
+        let mut lexical_ranked: Vec<LexicalRankRow> = Vec::new();
+
+        let passes_filters =
+            |name: &str, text: &str, modified_ms: u64| -> Option<(String, String)> {
                 if !parsed.matches_time(modified_ms) {
                     return None;
                 }
@@ -3373,44 +3503,84 @@ impl Store {
                 {
                     return None;
                 }
-                if !parsed.positive_lower.iter().all(|pos| {
-                    text_lower.contains(pos.as_str()) || name_lower.contains(pos.as_str())
-                }) {
-                    return None;
-                }
-                let shown = if parsed.positive_lower.is_empty() {
-                    let s = fallback_snippet(&text, true);
-                    if s.is_empty() { name.clone() } else { s }
-                } else {
-                    parsed
-                        .positive_lower
-                        .iter()
-                        .find_map(|pos| snippet(&text, pos))
-                        .or_else(|| {
-                            parsed
-                                .positive_lower
-                                .iter()
-                                .find_map(|pos| snippet(&name, pos))
-                        })?
-                };
-                let pinned = proto::memory::parse_frontmatter(&text).meta.pinned;
-                let score = memory_recency_score(pinned, modified_ms, now_ms);
-                Some(RankedMemoryHit {
-                    score,
-                    pinned,
-                    hit: MemoryHit {
-                        bot: bot_id,
-                        project: project_id,
-                        name,
-                        modified_ms,
-                        snippet: shown,
-                    },
-                })
+                Some((name_lower, text_lower))
             };
+
+        let mut push_lexical = |owner_key: String,
+                                bot_id: Option<String>,
+                                project_id: Option<String>,
+                                name: String,
+                                text: String,
+                                modified_ms: u64,
+                                bm25_raw: Option<f64>|
+         -> bool {
+            let Some((name_lower, text_lower)) = passes_filters(&name, &text, modified_ms) else {
+                return false;
+            };
+            if !parsed
+                .positive_lower
+                .iter()
+                .all(|pos| text_lower.contains(pos.as_str()) || name_lower.contains(pos.as_str()))
+            {
+                return false;
+            }
+            let shown = if parsed.positive_lower.is_empty() {
+                let s = fallback_snippet(&text, true);
+                if s.is_empty() { name.clone() } else { s }
+            } else {
+                let Some(s) = parsed
+                    .positive_lower
+                    .iter()
+                    .find_map(|pos| snippet(&text, pos))
+                    .or_else(|| {
+                        parsed
+                            .positive_lower
+                            .iter()
+                            .find_map(|pos| snippet(&name, pos))
+                    })
+                else {
+                    return false;
+                };
+                s
+            };
+            let pinned = proto::memory::parse_frontmatter(&text).meta.pinned;
+            let recency = memory_recency_score(pinned, modified_ms, now_ms);
+            let lex_score = match bm25_raw {
+                Some(raw) => {
+                    let mag = (-raw).max(0.0);
+                    let bm25_norm = mag / (1.0 + mag);
+                    recency * (1.0 + 0.25 * bm25_norm)
+                }
+                None => recency,
+            };
+            let key = (owner_key, name.clone());
+            lexical_ranked.push(LexicalRankRow {
+                key: key.clone(),
+                score: lex_score,
+                pinned,
+                modified_ms,
+                name: name.clone(),
+            });
+            candidates.insert(
+                key,
+                MemoryCandidate {
+                    bot: bot_id,
+                    project: project_id,
+                    name,
+                    text,
+                    modified_ms,
+                    pinned,
+                    recency,
+                    lexical_snippet: Some(shown),
+                },
+            );
+            lexical_ranked.len() >= candidate_cap
+        };
+
         if parsed.can_use_fts() {
             let query = parsed.fts_match_query();
             let mut stmt = self.0.prepare_cached(
-                "SELECT m.bot, m.project, m.name, m.text, m.modified_ms \
+                "SELECT m.owner_key, m.bot, m.project, m.name, m.text, m.modified_ms, bm25(memory_fts) \
                  FROM memory_fts f \
                  JOIN memory_index m ON m.id = f.rowid \
                  WHERE memory_fts MATCH ?1 \
@@ -3418,26 +3588,25 @@ impl Store {
                    AND (?3 IS NULL OR m.project = ?3) \
                    AND (?4 IS NULL OR m.modified_ms >= ?4) \
                    AND (?5 IS NULL OR m.modified_ms < ?5) \
-                 ORDER BY m.modified_ms DESC, m.id DESC",
+                 ORDER BY bm25(memory_fts) ASC, m.modified_ms DESC, m.id DESC",
             )?;
             let mut rows = stmt.query(params![query, bot, project, after_sql, before_sql])?;
             while let Some(row) = rows.next()? {
-                if let Some(item) = make_hit(
+                if push_lexical(
                     row.get(0)?,
                     row.get(1)?,
                     row.get(2)?,
                     row.get(3)?,
                     row.get(4)?,
+                    row.get(5)?,
+                    Some(row.get(6)?),
                 ) {
-                    ranked.push(item);
-                    if ranked.len() >= candidate_cap {
-                        break;
-                    }
+                    break;
                 }
             }
         } else {
             let mut stmt = self.0.prepare_cached(
-                "SELECT bot, project, name, text, modified_ms \
+                "SELECT owner_key, bot, project, name, text, modified_ms \
                  FROM memory_index \
                  WHERE (?1 IS NULL OR bot = ?1) \
                    AND (?2 IS NULL OR project = ?2) \
@@ -3447,29 +3616,177 @@ impl Store {
             )?;
             let mut rows = stmt.query(params![bot, project, after_sql, before_sql])?;
             while let Some(row) = rows.next()? {
-                if let Some(item) = make_hit(
+                if push_lexical(
                     row.get(0)?,
                     row.get(1)?,
                     row.get(2)?,
                     row.get(3)?,
                     row.get(4)?,
+                    row.get(5)?,
+                    None,
                 ) {
-                    ranked.push(item);
-                    if ranked.len() >= candidate_cap {
-                        break;
-                    }
+                    break;
                 }
             }
         }
-        ranked.sort_by(|a, b| {
+
+        lexical_ranked.sort_by(|a, b| {
             b.score
                 .total_cmp(&a.score)
                 .then_with(|| b.pinned.cmp(&a.pinned))
-                .then_with(|| b.hit.modified_ms.cmp(&a.hit.modified_ms))
-                .then_with(|| a.hit.name.cmp(&b.hit.name))
+                .then_with(|| b.modified_ms.cmp(&a.modified_ms))
+                .then_with(|| a.name.cmp(&b.name))
         });
-        ranked.truncate(limit);
-        Ok(ranked.into_iter().map(|r| r.hit).collect())
+        let lexical_keys: Vec<NoteKey> = lexical_ranked.into_iter().map(|r| r.key).collect();
+
+        let mut vector_ranked: Vec<VectorRankRow> = Vec::new();
+        let mut query_vec: Option<Vec<f32>> = None;
+        if !parsed.positive.is_empty() && !parsed.positive.iter().any(|t| t.contains('\0')) {
+            let qv = memory_vec::embed_text(&parsed.positive.join(" "));
+            if memory_vec::is_nonzero(&qv) {
+                let dims = memory_vec::DIM as i64;
+                // Rank by cosine from the stored BLOB alone: no text is read, nothing is
+                // allocated per row. The file filter needs only the name.
+                let mut stmt = self.0.prepare_cached(
+                    "SELECT m.id, v.name, m.modified_ms, v.embedding \
+                     FROM memory_vectors v \
+                     JOIN memory_index m ON m.owner_key = v.owner_key AND m.name = v.name \
+                     WHERE v.dims = ?1 \
+                       AND (?2 IS NULL OR m.bot = ?2) \
+                       AND (?3 IS NULL OR m.project = ?3) \
+                       AND (?4 IS NULL OR m.modified_ms >= ?4) \
+                       AND (?5 IS NULL OR m.modified_ms < ?5)",
+                )?;
+                let mut rows = stmt.query(params![dims, bot, project, after_sql, before_sql])?;
+                let mut scored: Vec<(f32, u64, i64)> = Vec::new();
+                while let Some(row) = rows.next()? {
+                    let blob = row.get_ref(3)?.as_blob()?;
+                    let Some(sim) = memory_vec::cosine_with_blob(&qv, blob) else {
+                        continue;
+                    };
+                    if sim < memory_vec::MIN_VECTOR_SIMILARITY {
+                        continue;
+                    }
+                    if !parsed.file_filters_lower.is_empty() {
+                        let name = row.get_ref(1)?.as_str()?.to_lowercase();
+                        if !parsed
+                            .file_filters_lower
+                            .iter()
+                            .all(|f| name.contains(f.as_str()))
+                        {
+                            continue;
+                        }
+                    }
+                    scored.push((sim, row.get(2)?, row.get(0)?));
+                }
+                drop(rows);
+                scored.sort_by(|a, b| b.0.total_cmp(&a.0).then(b.1.cmp(&a.1)).then(a.2.cmp(&b.2)));
+                // Only the best are read: at most `candidate_cap` rows of text are loaded.
+                scored.truncate(MEMORY_VECTOR_CANDIDATE_CAP.max(limit));
+                let mut by_id = self.0.prepare_cached(
+                    "SELECT owner_key, bot, project, name, text FROM memory_index WHERE id = ?1",
+                )?;
+                for (sim, modified_ms, id) in scored {
+                    let (owner_key, bot_id, project_id, name, text): (
+                        String,
+                        Option<String>,
+                        Option<String>,
+                        String,
+                        String,
+                    ) = by_id.query_row([id], |r| {
+                        Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+                    })?;
+                    if passes_filters(&name, &text, modified_ms).is_none() {
+                        continue;
+                    }
+                    let key = (owner_key, name.clone());
+                    let pinned = proto::memory::parse_frontmatter(&text).meta.pinned;
+                    vector_ranked.push(VectorRankRow {
+                        key: key.clone(),
+                        similarity: sim,
+                        pinned,
+                        modified_ms,
+                        name: name.clone(),
+                    });
+                    candidates.entry(key).or_insert_with(|| {
+                        let recency = memory_recency_score(pinned, modified_ms, now_ms);
+                        MemoryCandidate {
+                            bot: bot_id,
+                            project: project_id,
+                            name,
+                            text,
+                            modified_ms,
+                            pinned,
+                            recency,
+                            lexical_snippet: None,
+                        }
+                    });
+                }
+                vector_ranked.sort_by(|a, b| {
+                    b.similarity
+                        .total_cmp(&a.similarity)
+                        .then_with(|| b.pinned.cmp(&a.pinned))
+                        .then_with(|| b.modified_ms.cmp(&a.modified_ms))
+                        .then_with(|| a.name.cmp(&b.name))
+                });
+                query_vec = Some(qv);
+            }
+        }
+        let vector_keys: Vec<NoteKey> = vector_ranked.into_iter().map(|r| r.key).collect();
+
+        let mut fused = memory_vec::rrf_fuse(&lexical_keys, &vector_keys, memory_vec::RRF_K);
+        // Quantize RRF scores at 1e-12 precision so symmetric rank ties (e.g. (1,2) vs (2,1))
+        // compare identically under a strictly transitive ordering and fall through to recency/pinned.
+        fused.sort_by(|a, b| {
+            let qa = (a.score * 1e12).round() as i64;
+            let qb = (b.score * 1e12).round() as i64;
+            qb.cmp(&qa).then_with(|| {
+                let ca = &candidates[&a.key];
+                let cb = &candidates[&b.key];
+                cb.recency
+                    .total_cmp(&ca.recency)
+                    .then_with(|| cb.pinned.cmp(&ca.pinned))
+                    .then_with(|| cb.modified_ms.cmp(&ca.modified_ms))
+                    .then_with(|| ca.name.cmp(&cb.name))
+            })
+        });
+        fused.truncate(limit);
+
+        let hits = fused
+            .into_iter()
+            .filter_map(|entry| {
+                let candidate = candidates.remove(&entry.key)?;
+                let shown = match candidate.lexical_snippet {
+                    Some(s) => s,
+                    None => {
+                        let excerpt = query_vec
+                            .as_deref()
+                            .map(|qv| memory_vec::best_excerpt(&candidate.text, qv, 100))
+                            .unwrap_or_default();
+                        if !excerpt.is_empty() {
+                            excerpt
+                        } else {
+                            let s = fallback_snippet(&candidate.text, true);
+                            if s.is_empty() {
+                                candidate.name.clone()
+                            } else {
+                                s
+                            }
+                        }
+                    }
+                };
+                Some(MemoryHit {
+                    bot: candidate.bot,
+                    project: candidate.project,
+                    name: candidate.name,
+                    modified_ms: candidate.modified_ms,
+                    snippet: shown,
+                    match_kind: entry.match_kind,
+                    score: entry.score,
+                })
+            })
+            .collect();
+        Ok(hits)
     }
 
     /// Removes the prompt entry with `nonce` and everything after it. Does nothing if there is none.
@@ -6421,6 +6738,8 @@ mod tests {
         assert_eq!(count(&store, "routine_notepad", "bot", "b"), 1);
         assert_eq!(count(&store, "delivery_outbox", "bot", "b"), 1);
         assert_eq!(count(&store, "memory_provenance", "bot", "b"), 1);
+        assert_eq!(count(&store, "memory_vectors", "bot", "a"), 0);
+        assert_eq!(count(&store, "memory_vectors", "bot", "b"), 1);
         assert_eq!(count(&store, "conversation_drafts", "bot", "b"), 1);
         assert_eq!(count(&store, "memory_index", "bot", "a"), 0);
         assert_eq!(count(&store, "memory_index", "bot", "b"), 1);
@@ -6456,6 +6775,7 @@ mod tests {
         assert_eq!(count(&store, "projects", "id", "p1"), 0);
         assert_eq!(count(&store, "room", "project", "p1"), 0);
         assert_eq!(count(&store, "memory_index", "project", "p1"), 0);
+        assert_eq!(count(&store, "memory_vectors", "project", "p1"), 0);
         assert_eq!(count(&store, "bots", "project", "p1"), 0);
         // FTS5 shadow indexes stay consistent across CASCADE deletes.
         store
@@ -9024,6 +9344,128 @@ mod tests {
 
         drop(ro);
         drop(store);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn hybrid_memory_vectors_rrf_fuzzy_recall_backfill_and_cleanup() {
+        let dir =
+            std::env::temp_dir().join(format!("appd-store-hybrid-mem-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("app.db");
+
+        assert!(BOT_TABLES.contains(&"memory_vectors"));
+
+        let store = Store::open(&db_path).unwrap();
+        store.create_bot("a", "Ada", 1).unwrap();
+        store.create_bot("b", "Bob", 1).unwrap();
+
+        let now = proto::memory::utc_day_start_ms("2026-03-20").unwrap();
+        store
+            .upsert_memory(
+                Owner::Bot("a"),
+                "oauth-policy.md",
+                "Use exponential backoff when refreshing OAuth2 authentication tokens.",
+                now,
+            )
+            .unwrap();
+        store
+            .upsert_memory(
+                Owner::Bot("a"),
+                "oauth-overview.md",
+                "OAuth2 authentication overview and session architecture.",
+                now,
+            )
+            .unwrap();
+        store
+            .upsert_memory(
+                Owner::Bot("a"),
+                "baking.md",
+                "Sourdough bread fermentation schedule with whole wheat flour.",
+                now,
+            )
+            .unwrap();
+        store
+            .upsert_memory(
+                Owner::Bot("b"),
+                "other.md",
+                "OAuth2 authentication tokens for another bot.",
+                now,
+            )
+            .unwrap();
+
+        assert_eq!(count(&store, "memory_vectors", "bot", "a"), 3);
+        assert_eq!(count(&store, "memory_vectors", "bot", "b"), 1);
+
+        // 1. Typo query returns 0 FTS5 hits, yet recalls the right note via vector BLOB + RRF.
+        let typo_fts_count: i64 = store
+            .0
+            .query_row(
+                "SELECT count(*) FROM memory_fts WHERE memory_fts MATCH '\"authentcation\" \"tokens\"'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(typo_fts_count, 0, "typo must miss FTS5 lexically");
+
+        let typo_hits = store
+            .search_memory_at(Some("a"), None, "authentcation tokens", 10, now)
+            .unwrap();
+        assert!(
+            !typo_hits.is_empty(),
+            "vector recall must recover typo query"
+        );
+        assert_eq!(typo_hits[0].name, "oauth-policy.md");
+        assert_eq!(typo_hits[0].match_kind, memory_vec::MatchKind::Fuzzy);
+        assert!(typo_hits[0].score > 0.0);
+        assert!(typo_hits[0].snippet.contains("authentication tokens"));
+
+        // 2. Exact match ranks highest as `hybrid`, ahead of partial/fuzzy-only match.
+        let exact_hits = store
+            .search_memory_at(Some("a"), None, "authentication tokens", 10, now)
+            .unwrap();
+        assert!(!exact_hits.is_empty());
+        assert_eq!(exact_hits[0].name, "oauth-policy.md");
+        assert_eq!(exact_hits[0].match_kind, memory_vec::MatchKind::Hybrid);
+        if exact_hits.len() > 1 {
+            assert!(exact_hits[0].score > exact_hits[1].score);
+        }
+
+        // 3. Unrelated query returns 0 hits (minimum similarity threshold suppresses noise).
+        let noise_hits = store
+            .search_memory_at(Some("a"), None, "kubernetes pod eviction timeout", 10, now)
+            .unwrap();
+        assert!(
+            noise_hits.is_empty(),
+            "unrelated query must return 0 hits, got {noise_hits:?}"
+        );
+
+        // 4. `delete_memory_entry` removes both `memory_index` and `memory_vectors`.
+        store
+            .delete_memory_entry(Owner::Bot("a"), "baking.md")
+            .unwrap();
+        assert_eq!(count(&store, "memory_vectors", "bot", "a"), 2);
+
+        // 5. Upgraded DB without `memory_vectors` rows gets backfilled on `Store::open`.
+        store.0.execute("DELETE FROM memory_vectors", []).unwrap();
+        assert_eq!(count(&store, "memory_vectors", "bot", "a"), 0);
+        drop(store);
+
+        let reopened = Store::open(&db_path).unwrap();
+        assert_eq!(count(&reopened, "memory_vectors", "bot", "a"), 2);
+        assert_eq!(count(&reopened, "memory_vectors", "bot", "b"), 1);
+        let after_backfill = reopened
+            .search_memory_at(Some("a"), None, "authentcation tokens", 10, now)
+            .unwrap();
+        assert_eq!(after_backfill[0].name, "oauth-policy.md");
+        assert_eq!(after_backfill[0].match_kind, memory_vec::MatchKind::Fuzzy);
+
+        // 6. `delete_bot` cascades and deletes all `memory_vectors` rows for bot `a` only.
+        reopened.delete_bot("a").unwrap();
+        assert_eq!(count(&reopened, "memory_vectors", "bot", "a"), 0);
+        assert_eq!(count(&reopened, "memory_vectors", "bot", "b"), 1);
+
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

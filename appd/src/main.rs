@@ -31,6 +31,7 @@ mod login_path;
 mod mcp_bridge;
 mod mcp_server;
 mod memory;
+mod memory_vec;
 mod notify;
 mod oauth;
 mod paths;
