@@ -11136,10 +11136,7 @@ impl FakeHelper {
                     }
                     ("screenshot", Some("GatedApp")) => {
                         // Answers only when the test says so: a file gate, not a sleep.
-                        let deadline = Instant::now() + TIMEOUT;
-                        while !gate.exists() && Instant::now() < deadline {
-                            std::thread::sleep(Duration::from_millis(20));
-                        }
+                        within(TIMEOUT, "the test to open the gate", || gate.exists());
                         json!({"type": "reply", "id": id, "output": "A picture of GatedApp.", "png": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="})
                     }
                     ("screenshot" | "screen", _) => {
