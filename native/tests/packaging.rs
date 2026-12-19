@@ -79,10 +79,9 @@ fn sign_dev_enforces_hardened_runtime() {
         .lines()
         .filter(|line| line.trim_start().starts_with("codesign "))
         .collect();
-    assert_eq!(
-        codesign_lines.len(),
-        2,
-        "sign-dev.sh should have separate debug and release codesign invocations"
+    assert!(
+        !codesign_lines.is_empty(),
+        "sign-dev.sh must sign with codesign"
     );
     for line in &codesign_lines {
         assert!(
@@ -90,40 +89,53 @@ fn sign_dev_enforces_hardened_runtime() {
             "sign-dev.sh codesign invocation must include --options runtime: {line}"
         );
     }
+    // Which entitlements each program gets.
+    for required in [
+        "native:debug) entitlements=window/bundle/dev-debug-audio.entitlements",
+        "native:*) entitlements=window/bundle/audio-input.entitlements",
+        "*:debug) entitlements=window/bundle/dev-debug.entitlements",
+    ] {
+        assert!(script.contains(required), "sign-dev.sh missing {required}");
+    }
     assert!(
-        codesign_lines[0].contains("--entitlements window/bundle/dev-debug.entitlements"),
-        "debug codesign invocation must attach dev-debug.entitlements"
-    );
-    assert!(
-        !codesign_lines[1].contains("--entitlements"),
-        "release codesign invocation must not attach debug get-task-allow entitlement"
+        script.contains("window/voice-helper/build.sh")
+            && codesign_lines.iter().any(|line| line
+                .contains("--entitlements window/bundle/audio-input.entitlements")
+                && line.contains("com.oursnever.bate.voice")),
+        "sign-dev.sh must build the voice helper and sign it with audio-input"
     );
 
-    let ent_path = window_dir().join("bundle/dev-debug.entitlements");
-    #[cfg(target_os = "macos")]
-    {
-        let out = Command::new("plutil")
-            .arg("-lint")
-            .arg(&ent_path)
-            .output()
-            .unwrap_or_else(|e| panic!("run plutil -lint {}: {e}", ent_path.display()));
+    let has = |name: &str, key: &str| {
+        let ent_path = window_dir().join("bundle").join(name);
+        #[cfg(target_os = "macos")]
+        {
+            let out = Command::new("plutil")
+                .arg("-lint")
+                .arg(&ent_path)
+                .output()
+                .unwrap_or_else(|e| panic!("run plutil -lint {}: {e}", ent_path.display()));
+            assert!(
+                out.status.success(),
+                "plutil -lint {} failed: {}{}",
+                ent_path.display(),
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr),
+            );
+        }
+        let ent = read_window_file(&format!("bundle/{name}"));
         assert!(
-            out.status.success(),
-            "plutil -lint {} failed: {}{}",
-            ent_path.display(),
-            String::from_utf8_lossy(&out.stdout),
-            String::from_utf8_lossy(&out.stderr),
+            !ent.contains("allow-dyld-environment-variables"),
+            "{name} must never disable DYLD protection"
         );
-    }
-    let ent = read_window_file("bundle/dev-debug.entitlements");
+        ent.contains(&format!("<key>{key}</key><true/>"))
+    };
+    let task = "com.apple.security.get-task-allow";
+    let audio = "com.apple.security.device.audio-input";
+    assert!(has("dev-debug.entitlements", task) && !has("dev-debug.entitlements", audio));
     assert!(
-        ent.contains("<key>com.apple.security.get-task-allow</key><true/>"),
-        "dev-debug.entitlements must declare com.apple.security.get-task-allow"
+        has("dev-debug-audio.entitlements", task) && has("dev-debug-audio.entitlements", audio)
     );
-    assert!(
-        !ent.contains("allow-dyld-environment-variables"),
-        "dev-debug.entitlements must never disable DYLD protection"
-    );
+    assert!(has("audio-input.entitlements", audio) && !has("audio-input.entitlements", task));
 }
 
 #[test]
@@ -167,6 +179,8 @@ fn bundle_script_validates_plist_cleans_temps_and_verifies_nested_code() {
         r#"plutil -lint "$app/Contents/Info.plist""#,
         r#""$app/Contents/MacOS/appd""#,
         r#""$app/Contents/MacOS/agentcore""#,
+        r#"window/voice-helper/build.sh "$app/Contents/MacOS/bate-voice""#,
+        r#"--entitlements window/bundle/audio-input.entitlements --identifier com.oursnever.bate.voice "$app/Contents/MacOS/bate-voice""#,
         r#""$app/Contents/Helpers/Bate Helper.app""#,
         r#"codesign --verify --strict "$signed""#,
     ] {
