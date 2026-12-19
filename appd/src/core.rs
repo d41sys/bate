@@ -4779,6 +4779,34 @@ impl Core {
                     .map_err(|e| bad(&e))?;
                 Ok(Some(json!({})))
             }
+            "get_shortcuts_folder" => Ok(Some(
+                json!({"shortcutsFolder": self.store.shortcuts_folder().map_err(internal)?}),
+            )),
+            "set_shortcuts_folder" => {
+                let folder = match f.get("shortcutsFolder") {
+                    None | Some(Value::Null) => None,
+                    Some(v) => {
+                        let text = v
+                            .as_str()
+                            .ok_or_else(|| bad("`shortcutsFolder` must be text, or null"))?
+                            .trim();
+                        if text.chars().count() > proto::apple::MAX_SHORTCUT_NAME_LEN
+                            || text
+                                .chars()
+                                .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+                        {
+                            return Err(bad(format!(
+                                "`shortcutsFolder` must be one line of at most {} characters",
+                                proto::apple::MAX_SHORTCUT_NAME_LEN
+                            )));
+                        }
+                        Some(text).filter(|t| !t.is_empty())
+                    }
+                };
+                self.store.set_shortcuts_folder(folder).map_err(internal)?;
+                self.broadcast(&json!({"type": "shortcuts_folder_changed"}));
+                Ok(Some(json!({"shortcutsFolder": folder})))
+            }
             "get_quick_ask" => Ok(Some(json!(self.store.quick_ask().map_err(internal)?))),
             "set_quick_ask" => {
                 let mut quick = self.store.quick_ask().map_err(internal)?;
@@ -11617,6 +11645,14 @@ impl Core {
                     .cloned()
                     .unwrap_or_default();
                 let full_path = self.full_attachment_paths(bot);
+                let folder = match self.store.shortcuts_folder() {
+                    Ok(folder) => folder,
+                    Err(e) => {
+                        let e = format!("could not read the Shortcuts folder setting: {e}");
+                        self.finish_mcp_bridge(bot, conversation, call_id, Err(e), reply);
+                        return;
+                    }
+                };
                 let (bot, conversation, tx, helper) = (
                     bot.to_owned(),
                     conversation.to_owned(),
@@ -11627,7 +11663,7 @@ impl Core {
                     let result = match apple::history(&apple_tool, &inner) {
                         Some(Ok(call)) => helper.call(&bot, call, full_path),
                         Some(Err(e)) => Err(e),
-                        None => apple::run(&apple::Tools::system(), &apple_tool, &inner),
+                        None => apple::run(&apple::Tools::system(folder), &apple_tool, &inner),
                     };
                     let _ = tx.send(Msg::McpBridgeDone {
                         bot,
@@ -12885,18 +12921,26 @@ impl Core {
             return;
         };
         let authorized = proto::apple::permission_target(&tool, &args)
-            .and_then(|(kind, target, _title)| self.authorize_privileged(bot, kind, &target));
-        if let Err(e) = authorized {
-            let op = Op::AppleResult {
-                request,
-                output: None,
-                error: Some(e),
-            };
-            if let Err((_, e)) = self.send_op(bot, op, Waiter::Quiet) {
-                log!("bot {bot}: apple result not sent: {e}");
+            .and_then(|(kind, target, _title)| self.authorize_privileged(bot, kind, &target))
+            .and_then(|()| {
+                self.store
+                    .shortcuts_folder()
+                    .map_err(|e| format!("could not read the Shortcuts folder setting: {e}"))
+            });
+        let folder = match authorized {
+            Ok(folder) => folder,
+            Err(e) => {
+                let op = Op::AppleResult {
+                    request,
+                    output: None,
+                    error: Some(e),
+                };
+                if let Err((_, e)) = self.send_op(bot, op, Waiter::Quiet) {
+                    log!("bot {bot}: apple result not sent: {e}");
+                }
+                return;
             }
-            return;
-        }
+        };
         let full_path = self.full_attachment_paths(bot);
         let (bot, tx) = (bot.to_owned(), self.tx.clone());
         let helper = self.desktop.clone();
@@ -12904,7 +12948,7 @@ impl Core {
             let result = match apple::history(&tool, &args) {
                 Some(Ok(call)) => helper.call(&bot, call, full_path),
                 Some(Err(e)) => Err(e),
-                None => apple::run(&apple::Tools::system(), &tool, &args),
+                None => apple::run(&apple::Tools::system(folder), &tool, &args),
             };
             let _ = tx.send(Msg::Applied {
                 bot,

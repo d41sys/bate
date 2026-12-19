@@ -1642,6 +1642,9 @@ mod tests {
         "open_helper_settings",
         "get_quick_ask",
         "set_quick_ask",
+        // The Shortcuts folder limit is set in the window on this Mac, never from the network.
+        "get_shortcuts_folder",
+        "set_shortcuts_folder",
         "quick_context",
         "quick_shot",
         "get_channels",
