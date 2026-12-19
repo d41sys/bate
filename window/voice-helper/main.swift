@@ -172,6 +172,8 @@ func listenWithTranscriber(_ sink: Sink, _ heard: Heard, micFormat: AVAudioForma
     else {
         return false
     }
+    let converter = micFormat == format ? nil : AVAudioConverter(from: micFormat, to: format)
+    if micFormat != format && converter == nil { return false }
     let analyzer = SpeechAnalyzer(modules: [transcriber])
     let (stream, input) = AsyncStream<AnalyzerInput>.makeStream()
     do {
@@ -180,8 +182,6 @@ func listenWithTranscriber(_ sink: Sink, _ heard: Heard, micFormat: AVAudioForma
     } catch {
         return false
     }
-    let converter = micFormat == format ? nil : AVAudioConverter(from: micFormat, to: format)
-    if micFormat != format && converter == nil { return false }
 
     let results = Task {
         do {

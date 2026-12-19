@@ -691,6 +691,16 @@ fn run_subprocess_worker(
     emit(VoiceEvent::Error(message));
 }
 
+/// The session of a backend that cannot run: it has nothing to stop.
+#[cfg(target_os = "macos")]
+struct NoSession;
+
+#[cfg(target_os = "macos")]
+impl VoiceSession for NoSession {
+    fn finish(&mut self) {}
+    fn cancel(&mut self) {}
+}
+
 /// The speech helper, built from `window/voice-helper/main.swift`, sits next to the program.
 #[cfg(target_os = "macos")]
 const HELPER_NAME: &str = "bate-voice";
@@ -700,16 +710,18 @@ const HELPER_NAME: &str = "bate-voice";
 /// reports [`VoiceEvent::Unavailable`], and the system's Dictation is used instead.
 #[cfg(target_os = "macos")]
 pub struct MacVoiceBackend {
-    inner: SubprocessVoiceBackend,
+    inner: Option<SubprocessVoiceBackend>,
 }
 
 #[cfg(target_os = "macos")]
 impl MacVoiceBackend {
     /// The backend for the helper next to `exe`, the running program.
     pub fn beside(exe: &std::path::Path) -> Self {
-        let helper = exe.with_file_name(HELPER_NAME);
+        let helper = exe.parent().map(|dir| dir.join(HELPER_NAME));
         Self {
-            inner: SubprocessVoiceBackend::new(helper.to_string_lossy(), Vec::new()).announcing(),
+            inner: helper.map(|helper| {
+                SubprocessVoiceBackend::new(helper.to_string_lossy(), Vec::new()).announcing()
+            }),
         }
     }
 }
@@ -717,14 +729,24 @@ impl MacVoiceBackend {
 #[cfg(target_os = "macos")]
 impl Default for MacVoiceBackend {
     fn default() -> Self {
-        Self::beside(&std::env::current_exe().unwrap_or_default())
+        match std::env::current_exe() {
+            Ok(exe) => Self::beside(&exe),
+            Err(_) => Self { inner: None },
+        }
     }
 }
 
 #[cfg(target_os = "macos")]
 impl VoiceBackend for MacVoiceBackend {
     fn start(&self, on_event: VoiceCallback) -> Result<Box<dyn VoiceSession>, String> {
-        self.inner.start(on_event)
+        match &self.inner {
+            Some(inner) => inner.start(on_event),
+            None => {
+                // The program's own place is unknown: never look the helper up on PATH.
+                on_event(VoiceEvent::Unavailable);
+                Ok(Box::new(NoSession))
+            }
+        }
     }
 }
 
@@ -1244,6 +1266,19 @@ mod tests {
         let beside = Beside::new(Some("exit 1"));
         let backend = MacVoiceBackend::beside(&beside.exe());
         assert_eq!(events_of(&backend, false), vec![VoiceEvent::Unavailable]);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn mac_backend_names_a_missing_recognizer_after_the_microphone_opened() {
+        let beside = Beside::new(Some("echo bate-voice-ready >&2; exit 5"));
+        let backend = MacVoiceBackend::beside(&beside.exe());
+        match events_of(&backend, false).as_slice() {
+            [VoiceEvent::Listening, VoiceEvent::Error(msg)] => {
+                assert!(msg.contains("On-device speech recognition is unavailable"));
+            }
+            other => panic!("expected listening then the error, got {other:?}"),
+        }
     }
 
     #[cfg(target_os = "macos")]
