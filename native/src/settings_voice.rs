@@ -66,6 +66,11 @@ impl Key {
         self.home = Some(home);
     }
 
+    /// Lets go of the system's key; `sync` takes it again when it is wanted.
+    pub fn release(&mut self) {
+        self.held = None;
+    }
+
     /// The chord the system holds for talking now, as the Mac writes it, when it does.
     pub fn held(&self) -> Option<String> {
         self.held.as_ref().map(|(text, _)| display(text))
@@ -86,6 +91,23 @@ pub fn sync(app: &mut App) {
         .filter(|_| talk.front)
         .and_then(|text| Shortcut::parse(text).ok());
     let wanted = wanted.map(|s| s.to_string());
+    // Quick Ask comes first: not before it has said what it holds, and not the chord it holds.
+    if let Some(text) = &wanted {
+        let quick = &app.shell.quick;
+        if quick.waiting() {
+            app.shell.talk.held = None;
+            return;
+        }
+        if quick.shortcut() == Some(text.as_str()) {
+            app.shell.talk.held = None;
+            app.shell.talk.error = Some(format!(
+                "{} is Quick Ask's shortcut: choose another",
+                display(text)
+            ));
+            return;
+        }
+    }
+    let talk = &app.shell.talk;
     if talk.held.as_ref().map(|(text, _)| text) == wanted.as_ref() {
         return;
     }

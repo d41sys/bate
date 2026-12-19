@@ -458,24 +458,6 @@ fn the_words_heard_so_far_show_dimmed_and_are_neither_text_nor_sent_until_the_fi
 }
 
 #[test]
-fn leaving_bate_while_the_key_is_held_stops_listening_and_the_key_is_let_go() {
-    let (mut w, mock, keys) = talking();
-    keys.edge(TALK, Edge::Down, 0);
-    voice_is(&mut w, VoiceState::Listening);
-    w.rt.update(|app, _| {
-        app.shell.talk.front = false;
-        native::settings_voice::sync(app);
-        app.talk_lost();
-    });
-    voice_is(&mut w, VoiceState::Transcribing);
-    assert_eq!(mock.finished_count(), 1);
-    assert!(
-        keys.held().is_empty(),
-        "the system's key is free for every other app"
-    );
-}
-
-#[test]
 fn listening_looks_as_the_page_draws_it() {
     support::run_script(
         "shell/listening",

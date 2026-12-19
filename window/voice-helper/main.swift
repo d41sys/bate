@@ -90,7 +90,7 @@ final class Heard {
 
     /// The window shows the words heard so far, dimmed, until the final text comes.
     private func announce() {
-        let line = value.split(whereSeparator: { $0.isNewline }).joined(separator: " ")
+        let line = String(value.split(whereSeparator: { $0.isNewline }).joined(separator: " ").suffix(400))
         if !line.isEmpty { say("bate-voice-partial " + line) }
     }
 

@@ -253,8 +253,9 @@ pub fn ptt_decide(event: PttEvent, now_ms: u64, state: &PttState) -> Action {
     match (event, state.voice) {
         (PttEvent::Escape, PttVoice::Listening | PttVoice::Transcribing) => Action::Cancel,
         (PttEvent::Press, PttVoice::Transcribing) => Action::Cancel,
-        // A key that repeats while it is held is not another press.
-        (PttEvent::Press, _) if state.down_at_ms.is_some() => Action::Ignore,
+        // A key that repeats while it is held is not another press; a key-down with the voice
+        // not listening is a fresh one, whatever an earlier release that never came left behind.
+        (PttEvent::Press, PttVoice::Listening) if state.down_at_ms.is_some() => Action::Ignore,
         (PttEvent::Press, PttVoice::Idle) => Action::Start,
         (PttEvent::Press, PttVoice::Listening) => Action::Stop,
         (PttEvent::Release, PttVoice::Listening) => match state.down_at_ms {
@@ -654,6 +655,9 @@ fn run_subprocess_worker(
             if let Some(err) = stderr {
                 let mut reader = BufReader::new(err);
                 let mut line = Vec::new();
+                // The rest of a partial line that was longer than the cap is words that were
+                // spoken: it is read and dropped, never kept for an error's detail.
+                let mut dropping = false;
                 loop {
                     line.clear();
                     // Bounded per line; what does not fit in `buf` is read and dropped, so the
@@ -664,11 +668,16 @@ fn run_subprocess_worker(
                     if !matches!(read, Ok(n) if n > 0) {
                         break;
                     }
+                    if dropping {
+                        dropping = !line.ends_with(b"\n");
+                        continue;
+                    }
                     if line == READY_LINE {
                         if !ready.swap(true, Ordering::SeqCst) {
                             emit(VoiceEvent::Listening);
                         }
                     } else if let Some(words) = line.strip_prefix(PARTIAL_PREFIX) {
+                        dropping = !line.ends_with(b"\n");
                         emit(VoiceEvent::Partial(sanitize_transcript(words)));
                     } else if buf.len() < MAX_STDERR_BYTES {
                         let room = MAX_STDERR_BYTES - buf.len();
@@ -1006,6 +1015,11 @@ mod tests {
         let held = state(PttVoice::Listening, Some(1_000));
         // A repeating key is not another press.
         assert_eq!(ptt_decide(PttEvent::Press, 1_100, &held), Action::Ignore);
+        // A release that never came leaves the key looking down: the next press still starts.
+        assert_eq!(
+            ptt_decide(PttEvent::Press, 9_000, &state(PttVoice::Idle, Some(1_000))),
+            Action::Start
+        );
         assert_eq!(
             ptt_decide(PttEvent::Release, 1_000 + HOLD_MS, &held),
             Action::Stop
@@ -1523,5 +1537,32 @@ mod tests {
                 VoiceEvent::Transcript("hello there".to_owned())
             ]
         );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_partial_line_longer_than_the_cap_never_reaches_an_error_text() {
+        let beside = Beside::new(Some(
+            "echo bate-voice-ready >&2; \
+             awk 'BEGIN { printf \"bate-voice-partial \"; for (i = 0; i < 600; i++) printf \"secretword \"; print \"\" }' >&2; \
+             exit 1",
+        ));
+        let backend = MacVoiceBackend::beside(&beside.exe());
+        let (tx, rx) = mpsc::channel();
+        let _session = backend
+            .start(Box::new(move |ev| {
+                let _ = tx.send(ev);
+            }))
+            .expect("start");
+        loop {
+            match rx.recv_timeout(Duration::from_secs(10)).expect("an event") {
+                VoiceEvent::Error(msg) => {
+                    assert!(!msg.contains("secretword"), "spoken words in {msg}");
+                    break;
+                }
+                VoiceEvent::Partial(words) => assert!(words.len() <= MAX_STDERR_BYTES),
+                _ => {}
+            }
+        }
     }
 }

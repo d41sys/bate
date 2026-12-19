@@ -282,6 +282,9 @@ pub struct Hold {
     held: Option<(String, Held)>,
     /// How many replies of `get_quick_ask` were looked at.
     seen: u64,
+    /// `get_quick_ask` was asked and not yet answered: the talk key waits for the answer, so it
+    /// never takes a chord Quick Ask is about to hold.
+    waiting: bool,
     /// Settings has asked again for the key since it was opened (the page does, once a page).
     rechecked: bool,
     /// The panel, once it has been opened: it is not shown until it is open.
@@ -296,6 +299,7 @@ impl Default for Hold {
             keys: Box::new(NoKeys),
             held: None,
             seen: 0,
+            waiting: false,
             rechecked: false,
             window: None,
             home: None,
@@ -320,6 +324,11 @@ impl Hold {
         self.held.as_ref().map(|(text, _)| text.as_str())
     }
 
+    /// Whether the service has not yet said which shortcut Quick Ask has.
+    pub fn waiting(&self) -> bool {
+        self.waiting
+    }
+
     /// Whether the panel is open.
     pub fn is_open(&self) -> bool {
         self.window.as_ref().is_some_and(|w| w.is_open())
@@ -334,12 +343,21 @@ impl Hold {
 /// Makes `shortcut` (the service's text, `Ctrl+Alt+Space`) the one that opens the panel, or none.
 /// The new key is taken before the old one is let go, so a refused key leaves the old one working.
 pub fn hold(app: &mut App, shortcut: Option<&str>) -> Result<(), String> {
+    let done = take(app, shortcut);
+    // The talk key yields the chord to Quick Ask, and has it back when Quick Ask lets it go.
+    crate::settings_voice::sync(app);
+    done
+}
+
+fn take(app: &mut App, shortcut: Option<&str>) -> Result<(), String> {
     let wanted = shortcut.map(Shortcut::parse).transpose()?;
     let wanted_text = wanted.map(|s| s.to_string());
     let quick = &mut app.shell.quick;
     if quick.shortcut() == wanted_text.as_deref() {
         return Ok(());
     }
+    // Quick Ask comes first: the talk key lets go of a chord Quick Ask asks for.
+    app.shell.talk.release();
     let fresh = match wanted {
         Some(shortcut) => {
             let proxy = app
@@ -651,6 +669,7 @@ pub fn answer_of(items: &[Item]) -> Answer {
 /// The screen asks for what it follows (the shortcut the service keeps), once, when the window is
 /// made ready.
 pub fn start(app: &mut App) {
+    app.shell.quick.waiting = true;
     app.watch(Resource::new(
         KEPT,
         "get_quick_ask",
@@ -672,7 +691,9 @@ fn follow(app: &mut App) {
         return;
     }
     app.shell.quick.seen = replies;
+    app.shell.quick.waiting = false;
     let Some(kept) = app.state.pages.value::<Kept>(KEPT) else {
+        crate::settings_voice::sync(app);
         return;
     };
     if let Err(why) = hold(app, kept.shortcut.as_deref()) {

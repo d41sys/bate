@@ -40,6 +40,8 @@ struct Setup {
     open: Option<&'static str>,
     bots: bool,
     keys: RecordedKeys,
+    /// Bate is in front before the window starts.
+    front: bool,
     home: Option<std::path::PathBuf>,
     after: Box<dyn Fn(&Fixture)>,
 }
@@ -51,6 +53,7 @@ impl Setup {
             open: None,
             bots: true,
             keys: RecordedKeys::default(),
+            front: false,
             home: None,
             after: Box::new(|_| {}),
         }
@@ -69,6 +72,7 @@ fn shell_from(setup: Setup) -> Shell {
     let bridge = Bridge::start(service.socket().to_path_buf());
     let mut app = App::new(bridge, Zone::Fixed(0), Some(picture_now()), setup.open);
     app.set_voice(Box::new(Quiet));
+    notes.set_frontmost(setup.front);
     app.shell.notifier = Box::new(notes.clone());
     app.shell.dictation = Box::new(dictation.clone());
     app.shell.quick.set_keys(Box::new(setup.keys.clone()));
@@ -1805,6 +1809,79 @@ fn a_talk_key_another_app_holds_is_told_in_settings_and_the_old_one_stays() {
         requests_of(&s.w.service, "set_quick_ask").is_empty(),
         "the service is not asked about a window's own key"
     );
+}
+
+#[test]
+fn the_talk_key_yields_the_chord_to_quick_ask_whichever_comes_first() {
+    // Bate is in front at the start and the talk key is the default, Quick Ask's chord: Quick
+    // Ask has not been heard from when the window starts, and still gets its key.
+    let s = shell_from(Setup {
+        front: true,
+        ..Setup::new()
+    });
+    assert_eq!(s.keys.held(), [SPACE]);
+    assert_eq!(
+        s.w.rt.state().shell.quick.shortcut(),
+        Some("Ctrl+Alt+Space")
+    );
+    assert_eq!(s.w.rt.state().shell.talk.held(), None);
+
+    // The other way round: the talk key holds the chord while Quick Ask has none, and lets it
+    // go when Quick Ask is given it.
+    let mut s = shell_from(Setup {
+        front: true,
+        after: Box::new(|service| {
+            service.answer(
+                "get_quick_ask",
+                json!({"shortcut": null, "selection": true, "screenshot": false}),
+            )
+        }),
+        ..Setup::new()
+    });
+    assert_eq!(s.keys.held(), [SPACE]);
+    assert!(s.w.rt.state().shell.talk.held().is_some());
+    s.w.service.answer(
+        "get_quick_ask",
+        json!({"shortcut": "Ctrl+Alt+Space", "selection": true, "screenshot": false}),
+    );
+    s.w.service.send(json!({"type": "quick_ask_changed"}));
+    settle(&mut s.w.rt, |a| a.shell.quick.shortcut().is_some());
+    assert_eq!(s.keys.held(), [SPACE]);
+    assert_eq!(s.w.rt.state().shell.talk.held(), None);
+    // Quick Ask lets go of it: the talk key has it back.
+    s.w.service.answer(
+        "get_quick_ask",
+        json!({"shortcut": null, "selection": true, "screenshot": false}),
+    );
+    s.w.service.send(json!({"type": "quick_ask_changed"}));
+    settle(&mut s.w.rt, |a| a.shell.quick.shortcut().is_none());
+    assert!(s.w.rt.state().shell.talk.held().is_some());
+    assert_eq!(s.keys.held(), [SPACE]);
+}
+
+#[test]
+fn leaving_bate_while_the_key_is_held_stops_listening_and_lets_the_key_go() {
+    let mut s = shell_from(Setup {
+        open: Some("b1"),
+        ..Setup::new()
+    });
+    let mock = native::voice::MockVoiceBackend::default();
+    let mic = mock.clone();
+    s.w.rt.update(move |app, _| {
+        app.set_voice_backend(std::sync::Arc::new(mock));
+        native::settings_voice::set(app, Some("Ctrl+Alt+T"));
+    });
+    in_front(&mut s, true);
+    s.keys.edge("ctrl+alt+t", native::quick_ask::Edge::Down, 0);
+    settle(&mut s.w.rt, |a| {
+        *a.voice_state() == native::voice::VoiceState::Listening
+    });
+    in_front(&mut s, false);
+    settle(&mut s.w.rt, |a| {
+        *a.voice_state() == native::voice::VoiceState::Transcribing
+    });
+    assert_eq!(mic.finished_count(), 1);
+    assert_eq!(s.keys.held(), [SPACE], "the key is free for other apps");
 }
 
 // ---- Goldens ----

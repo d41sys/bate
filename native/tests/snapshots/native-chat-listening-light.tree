@@ -279,10 +279,10 @@ generic @0,0,1000,700
        checkbox #plan-mode-toggle @368,630,56.99,30 lb="Plan mode off" ck=false tab tip="Plan mode: read-only planning turn without mutating tools"
         image @376,639,12,12 deco
         text @392,637,24.99,16 t="Plan"
-       status #voice-status @428.99,632,147.68,26
+       status #voice-status @428.99,632,89.3,26
         generic @437.89,642.9,4.2,4.2
-        text @446.99,637,121.68,16 t="Listening · ⌃⌥Space"
-       generic @580.67,645,214.54,0
+        text @446.99,637,63.3,16 t="Listening…"
+       generic @522.29,645,272.92,0
        image #meter @799.22,630,24,30 lb="Context 40% full: 109k of 272k tokens. Past 80% the bot summarises the older messages." tab tip="Context 40% full: 109k of 272k tokens. Past 80% the bot summarises the older messages."
         generic @803.22,637,16,16
          image @803.22,637,16,16 deco
