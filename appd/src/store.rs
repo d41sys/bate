@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use crate::channels::{FailClass, OUTBOX_MAX_ATTEMPTS, outbox_wait_ms};
 use crate::keychain;
 use crate::memory_vec;
 use crate::oauth::Tokens;
@@ -14,7 +15,7 @@ use proto::connectors::{Connector, Transport};
 use proto::permissions::{Grant, GrantScope, Kind, Level};
 use proto::projects::Project;
 use proto::routines::{Routine, RoutineRun};
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -6160,17 +6161,21 @@ impl Store {
         Ok(())
     }
 
-    /// Records a failed delivery attempt with scrubbed/truncated `error` and schedules the next
-    /// backoff delay from `backoff_ms`, or marks `dead_lettered = 1` once all retries are spent.
+    /// Records a failed delivery attempt with scrubbed/truncated `error`. A `Permanent` failure,
+    /// or the `OUTBOX_MAX_ATTEMPTS`th failure, marks `dead_lettered = 1`; otherwise the next try
+    /// is scheduled by `channels::outbox_wait_ms` (`fixed` is the test setting, `rand` the
+    /// jitter). The read and write share one `BEGIN IMMEDIATE` transaction.
     /// Returns `Ok(true)` when the row transitioned to dead-lettered.
     pub fn record_outbox_failure(
         &self,
         id: i64,
         error: &str,
         now_ms: u64,
-        backoff_ms: &[u64; 3],
+        class: FailClass,
+        fixed: Option<u64>,
+        rand: u64,
     ) -> Result<bool> {
-        let tx = self.0.unchecked_transaction()?;
+        let tx = rusqlite::Transaction::new_unchecked(&self.0, TransactionBehavior::Immediate)?;
         let current: Option<u32> = tx
             .query_row(
                 "SELECT attempts FROM delivery_outbox WHERE id = ?1",
@@ -6183,7 +6188,12 @@ impl Store {
             return Ok(false);
         };
         let next_attempts = prev_attempts.saturating_add(1);
-        let dead = if let Some(&delay) = backoff_ms.get(prev_attempts as usize) {
+        let wait = if next_attempts >= OUTBOX_MAX_ATTEMPTS {
+            None
+        } else {
+            outbox_wait_ms(class, prev_attempts, fixed, rand)
+        };
+        let dead = if let Some(delay) = wait {
             let next_retry = now_ms.saturating_add(delay);
             tx.execute(
                 "UPDATE delivery_outbox \
@@ -8705,7 +8715,6 @@ mod tests {
         store.create_bot("a", "Ada", 1).unwrap();
         store.create_bot("b", "Bo", 1).unwrap();
 
-        let backoff = [30_000, 120_000, 600_000];
         let id = store
             .enqueue_outbox("a", "r1", "telegram", "7", "daily summary", 1_000)
             .unwrap();
@@ -8721,12 +8730,13 @@ mod tests {
         assert_eq!(store.next_outbox_due(&inflight).unwrap(), None);
         assert_eq!(store.next_outbox_due(&HashSet::new()).unwrap(), Some(1_000));
 
-        // Initial send fails -> retry #1 scheduled +30_000 ms.
-        assert!(
-            !store
-                .record_outbox_failure(id, "err-1", 1_000, &backoff)
+        // Initial send fails -> retry #1 scheduled after the fixed test wait.
+        let fail = |err: &str, at: u64, class: FailClass| {
+            store
+                .record_outbox_failure(id, err, at, class, Some(30_000), 0)
                 .unwrap()
-        );
+        };
+        assert!(!fail("err-1", 1_000, FailClass::Transient));
         let row = store.outbox_row(id).unwrap().unwrap();
         assert_eq!(row.attempts, 1);
         assert_eq!(row.next_retry_ms, 31_000);
@@ -8735,40 +8745,39 @@ mod tests {
         assert!(store.due_outbox(30_999, 10).unwrap().is_empty());
         assert_eq!(store.due_outbox(31_000, 10).unwrap().len(), 1);
 
-        // Retry #1 fails -> retry #2 scheduled +120_000 ms.
-        assert!(
-            !store
-                .record_outbox_failure(id, "err-2", 31_000, &backoff)
-                .unwrap()
-        );
+        // A rate-limited failure waits at least as long as asked.
+        assert!(!fail("err-2", 31_000, FailClass::RateLimited(100_000)));
         let row = store.outbox_row(id).unwrap().unwrap();
         assert_eq!(row.attempts, 2);
-        assert_eq!(row.next_retry_ms, 151_000);
-        assert!(!row.dead_lettered);
+        assert_eq!(row.next_retry_ms, 131_000);
 
-        // Retry #2 fails -> retry #3 scheduled +600_000 ms.
-        assert!(
-            !store
-                .record_outbox_failure(id, "err-3", 151_000, &backoff)
-                .unwrap()
-        );
+        // Failures 3..=7 keep retrying; the eighth dead-letters.
+        for n in 3..OUTBOX_MAX_ATTEMPTS {
+            assert!(!fail("again", 200_000, FailClass::Transient), "{n}");
+        }
         let row = store.outbox_row(id).unwrap().unwrap();
-        assert_eq!(row.attempts, 3);
-        assert_eq!(row.next_retry_ms, 751_000);
+        assert_eq!(row.attempts, OUTBOX_MAX_ATTEMPTS - 1);
         assert!(!row.dead_lettered);
-
-        // Retry #3 fails -> dead_lettered = true and no longer returned as due.
-        assert!(
-            store
-                .record_outbox_failure(id, "err-4", 751_000, &backoff)
-                .unwrap()
-        );
+        assert!(fail("err-8", 751_000, FailClass::Transient));
         let row = store.outbox_row(id).unwrap().unwrap();
-        assert_eq!(row.attempts, 4);
+        assert_eq!(row.attempts, OUTBOX_MAX_ATTEMPTS);
         assert!(row.dead_lettered);
-        assert_eq!(row.last_error, "err-4");
+        assert_eq!(row.last_error, "err-8");
         assert!(store.due_outbox(9_999_999, 10).unwrap().is_empty());
         assert_eq!(store.next_outbox_due(&HashSet::new()).unwrap(), None);
+
+        // A permanent failure dead-letters on the first attempt.
+        let perm = store
+            .enqueue_outbox("a", "r1", "telegram", "7", "gone chat", 2_000)
+            .unwrap();
+        assert!(
+            store
+                .record_outbox_failure(perm, "chat not found", 2_000, FailClass::Permanent, None, 0)
+                .unwrap()
+        );
+        let row = store.outbox_row(perm).unwrap().unwrap();
+        assert_eq!((row.attempts, row.dead_lettered), (1, true));
+        store.delete_outbox(perm).unwrap();
 
         // Successful delivery deletes its row.
         let ok_id = store

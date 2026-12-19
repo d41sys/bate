@@ -381,10 +381,81 @@ pub const MAX_COALESCE_MESSAGES: usize = 20;
 pub const MAX_COALESCE_BYTES: usize = 32 * 1024;
 /// Upper bound on the configurable idle inbound channel debounce window (10 s).
 pub const MAX_DEBOUNCE_MS: u64 = 10_000;
-/// Default retry backoff delays for routine channel deliveries: 30 s, 2 min, 10 min.
-pub const OUTBOX_BACKOFF_MS: [u64; 3] = [30_000, 120_000, 600_000];
-/// Upper bound for any test override of an outbox retry delay (1 hour).
-const MAX_OUTBOX_RETRY_MS: u64 = 3_600_000;
+/// Most delivery attempts for one routine outbox entry; the last failure dead-letters it.
+pub const OUTBOX_MAX_ATTEMPTS: u32 = 8;
+/// Retry wait before jitter after the first failure (30 s); it grows by `OUTBOX_FACTOR` per attempt.
+const OUTBOX_BASE_MS: u64 = 30_000;
+const OUTBOX_FACTOR: u64 = 4;
+/// Longest retry wait, and longest wait a channel's "retry after" can ask for (1 hour).
+const OUTBOX_CAP_MS: u64 = 3_600_000;
+/// Shortest jittered retry wait (5 s).
+const OUTBOX_MIN_MS: u64 = 5_000;
+
+/// Why a delivery failed, which decides whether and when it is tried again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FailClass {
+    /// Timeout, connection error, 408 or 5xx: try again later.
+    Transient,
+    /// The channel refused for good (other 4xx: a gone chat, a revoked token): never retried.
+    Permanent,
+    /// The channel asked to wait this many milliseconds (429 or its own "retry after").
+    RateLimited(u64),
+}
+
+/// A failed delivery: its class and the message, with the token scrubbed once it leaves here.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeliveryError {
+    pub class: FailClass,
+    pub message: String,
+}
+
+impl DeliveryError {
+    fn transient(message: String) -> Self {
+        Self {
+            class: FailClass::Transient,
+            message,
+        }
+    }
+}
+
+impl std::fmt::Display for DeliveryError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+/// How long to wait before the next try after a failure, or `None` to dead-letter at once.
+/// `prev_attempts` counts the failures before this one. `fixed` (the test setting) replaces the
+/// jittered wait; `rand` is the random source for the jitter: a wait between 5 s and
+/// `min(cap, base * 4^prev_attempts)`. A rate-limited wait is never shorter than asked.
+pub fn outbox_wait_ms(
+    class: FailClass,
+    prev_attempts: u32,
+    fixed: Option<u64>,
+    rand: u64,
+) -> Option<u64> {
+    let asked = match class {
+        FailClass::Permanent => return None,
+        FailClass::Transient => 0,
+        FailClass::RateLimited(ms) => ms.min(OUTBOX_CAP_MS),
+    };
+    let wait = fixed.unwrap_or_else(|| {
+        let hi = OUTBOX_BASE_MS
+            .saturating_mul(OUTBOX_FACTOR.saturating_pow(prev_attempts))
+            .min(OUTBOX_CAP_MS);
+        let lo = OUTBOX_MIN_MS.min(hi);
+        lo + rand % (hi - lo + 1)
+    });
+    Some(wait.max(asked))
+}
+
+/// Reads `BATE_OUTBOX_RETRY_MS`, a test setting: one fixed wait in milliseconds with no jitter.
+pub fn outbox_fixed_wait_ms() -> Option<u64> {
+    std::env::var("BATE_OUTBOX_RETRY_MS")
+        .ok()
+        .and_then(|raw| raw.trim().parse::<u64>().ok())
+        .map(|v| v.min(OUTBOX_CAP_MS))
+}
 
 /// Reads `BATE_CHANNEL_DEBOUNCE_MS` (default `0`, clamped to `<= 10_000` ms).
 pub fn channel_debounce_ms() -> u64 {
@@ -392,36 +463,6 @@ pub fn channel_debounce_ms() -> u64 {
         .ok()
         .and_then(|v| v.trim().parse::<u64>().ok())
         .map_or(0, |ms| ms.min(MAX_DEBOUNCE_MS))
-}
-
-/// Reads `BATE_OUTBOX_RETRY_MS` (`"a,b,c"` or a single `"d"` for `[d, d, d]`), defaulting to
-/// `OUTBOX_BACKOFF_MS`.
-pub fn outbox_retry_delays_ms() -> [u64; 3] {
-    let Ok(raw) = std::env::var("BATE_OUTBOX_RETRY_MS") else {
-        return OUTBOX_BACKOFF_MS;
-    };
-    parse_outbox_retry_delays(&raw).unwrap_or(OUTBOX_BACKOFF_MS)
-}
-
-fn parse_outbox_retry_delays(raw: &str) -> Option<[u64; 3]> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    let parts: Vec<u64> = trimmed
-        .split(',')
-        .map(|p| {
-            p.trim()
-                .parse::<u64>()
-                .ok()
-                .map(|v| v.min(MAX_OUTBOX_RETRY_MS))
-        })
-        .collect::<Option<Vec<_>>>()?;
-    match parts.as_slice() {
-        [d] => Some([*d, *d, *d]),
-        [a, b, c] => Some([*a, *b, *c]),
-        _ => None,
-    }
 }
 
 /// Outcome of queueing an inbound channel message while a bot is busy.
@@ -886,13 +927,28 @@ fn answer(
     result: Result<ureq::http::Response<ureq::Body>, ureq::Error>,
     token: &str,
 ) -> Result<Value, String> {
+    answer_classed(result, token).map_err(|e| e.message)
+}
+
+/// Like `answer`, with the failure class: 429 (and a channel's own "retry after") is
+/// `RateLimited`, other 4xx except 408 are `Permanent`, the rest `Transient`.
+fn answer_classed(
+    result: Result<ureq::http::Response<ureq::Body>, ureq::Error>,
+    token: &str,
+) -> Result<Value, DeliveryError> {
     let clean = |text: String| text.replace(token, "[removed]");
-    let response = result.map_err(|e| clean(format!("no connection: {e}")))?;
+    let response =
+        result.map_err(|e| DeliveryError::transient(clean(format!("no connection: {e}"))))?;
     let status = response.status();
+    let header_retry = response
+        .headers()
+        .get("retry-after")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.trim().parse::<f64>().ok());
     let mut text = String::new();
     let mut body = response.into_body().into_reader().take(MAX_ANSWER);
     body.read_to_string(&mut text)
-        .map_err(|e| clean(format!("no answer: {e}")))?;
+        .map_err(|e| DeliveryError::transient(clean(format!("no answer: {e}"))))?;
     let json: Value = if text.trim().is_empty() && status.is_success() {
         json!({"ok": true})
     } else {
@@ -903,7 +959,24 @@ fn answer(
     }
     // Telegram says why in `description`, Discord in `message`.
     let why = json["description"].as_str().or(json["message"].as_str());
-    Err(clean(format!("refused ({status}): {}", why.unwrap_or(""))))
+    let class = match status.as_u16() {
+        429 => {
+            // Seconds: the header, Telegram's `parameters.retry_after`, Discord's `retry_after`.
+            let secs = header_retry
+                .or(json["parameters"]["retry_after"].as_f64())
+                .or(json["retry_after"].as_f64())
+                .filter(|s| s.is_finite() && *s > 0.0)
+                .unwrap_or(0.0);
+            FailClass::RateLimited((secs * 1000.0).ceil().min(OUTBOX_CAP_MS as f64) as u64)
+        }
+        408 => FailClass::Transient,
+        400..=499 => FailClass::Permanent,
+        _ => FailClass::Transient,
+    };
+    Err(DeliveryError {
+        class,
+        message: clean(format!("refused ({status}): {}", why.unwrap_or(""))),
+    })
 }
 
 fn telegram_attachments(message: &Value) -> Vec<Attachment> {
@@ -1745,7 +1818,10 @@ pub fn send_tracked(
     let pieces = split_pieces(text);
     SENDING.fetch_add(1, Ordering::SeqCst);
     thread::spawn(move || {
-        let result = deliver(kind, &token, &chat, pieces, None).map_err(|e| scrub_token(e, &token));
+        let result = deliver(kind, &token, &chat, pieces, None).map_err(|mut e| {
+            e.message = scrub_token(e.message, &token);
+            e
+        });
         SENDING.fetch_sub(1, Ordering::SeqCst);
         let _ = tx.send(Msg::OutboxResult {
             id: outbox_id,
@@ -2263,7 +2339,7 @@ fn deliver(
     chat: &str,
     pieces: Vec<String>,
     reply_to: Option<&str>,
-) -> Result<(), String> {
+) -> Result<(), DeliveryError> {
     let agent = agent(Duration::from_secs(30));
     for (n, piece) in pieces.into_iter().enumerate() {
         // Both let a bot write about once a second to one chat.
@@ -2271,7 +2347,8 @@ fn deliver(
             thread::sleep(Duration::from_secs(1));
         }
         if kind == "imessage" {
-            send_imessage(chat, &piece).map_err(|e| scrub_token(e, token))?;
+            send_imessage(chat, &piece)
+                .map_err(|e| DeliveryError::transient(scrub_token(e, token)))?;
             continue;
         }
         let payload = thread_message_payload(kind, chat, &piece, reply_to);
@@ -2283,7 +2360,10 @@ fn deliver(
         } else {
             // The chat's id becomes part of the address: digits or nothing.
             if !chat.bytes().all(|b| b.is_ascii_digit()) {
-                return Err("invalid discord chat id".to_owned());
+                return Err(DeliveryError {
+                    class: FailClass::Permanent,
+                    message: "invalid discord chat id".to_owned(),
+                });
             }
             agent
                 .post(format!("{}/channels/{chat}/messages", api(DISCORD)))
@@ -2292,7 +2372,7 @@ fn deliver(
                 .header("Content-Type", "application/json")
                 .send(payload.to_string().as_bytes())
         };
-        answer(sent, token)?;
+        answer_classed(sent, token)?;
     }
     Ok(())
 }
@@ -3709,20 +3789,53 @@ mod tests {
     }
 
     #[test]
-    fn parse_outbox_retry_delays_handles_single_triple_clamp_and_invalid() {
-        assert_eq!(parse_outbox_retry_delays("25"), Some([25, 25, 25]));
-        assert_eq!(parse_outbox_retry_delays("10, 20, 30"), Some([10, 20, 30]));
+    fn outbox_waits_stay_in_jitter_bounds_and_grow_per_attempt() {
+        let mut last_hi = 0;
+        for attempt in 0..OUTBOX_MAX_ATTEMPTS {
+            let hi = (OUTBOX_BASE_MS * 4u64.pow(attempt)).min(OUTBOX_CAP_MS);
+            for rand in [0, 1, u64::MAX / 2, u64::MAX] {
+                let wait = outbox_wait_ms(FailClass::Transient, attempt, None, rand).unwrap();
+                assert!((OUTBOX_MIN_MS..=hi).contains(&wait), "{attempt}: {wait}");
+            }
+            assert_eq!(
+                outbox_wait_ms(FailClass::Transient, attempt, None, 0),
+                Some(OUTBOX_MIN_MS)
+            );
+            assert_eq!(
+                outbox_wait_ms(FailClass::Transient, attempt, None, hi - OUTBOX_MIN_MS),
+                Some(hi)
+            );
+            assert!(hi > last_hi || hi == OUTBOX_CAP_MS);
+            last_hi = hi;
+        }
+        assert_eq!(last_hi, OUTBOX_CAP_MS);
+        // Far past the table: no overflow, still capped.
+        let wait = outbox_wait_ms(FailClass::Transient, u32::MAX, None, u64::MAX).unwrap();
+        assert!(wait <= OUTBOX_CAP_MS);
+    }
+
+    #[test]
+    fn outbox_permanent_has_no_wait_and_rate_limited_waits_at_least_as_asked() {
+        assert_eq!(outbox_wait_ms(FailClass::Permanent, 0, None, 7), None);
+        assert_eq!(outbox_wait_ms(FailClass::Permanent, 0, Some(10), 7), None);
+        let asked = 20 * 60_000;
+        for rand in [0, 12_345, u64::MAX] {
+            let wait = outbox_wait_ms(FailClass::RateLimited(asked), 0, None, rand).unwrap();
+            assert!(wait >= asked, "{wait}");
+        }
         assert_eq!(
-            parse_outbox_retry_delays("99999999"),
-            Some([
-                MAX_OUTBOX_RETRY_MS,
-                MAX_OUTBOX_RETRY_MS,
-                MAX_OUTBOX_RETRY_MS
-            ])
+            outbox_wait_ms(FailClass::RateLimited(u64::MAX), 0, None, 0),
+            Some(OUTBOX_CAP_MS)
         );
-        assert_eq!(parse_outbox_retry_delays(""), None);
-        assert_eq!(parse_outbox_retry_delays("10,20"), None);
-        assert_eq!(parse_outbox_retry_delays("abc"), None);
+        // The fixed test wait has no jitter but still honours a longer ask.
+        assert_eq!(
+            outbox_wait_ms(FailClass::Transient, 3, Some(40), 99),
+            Some(40)
+        );
+        assert_eq!(
+            outbox_wait_ms(FailClass::RateLimited(1_000), 3, Some(40), 99),
+            Some(1_000)
+        );
     }
 
     #[test]

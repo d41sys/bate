@@ -598,42 +598,92 @@ fn resolve_executable(
     None
 }
 
+/// A delivery that has waited longer than this (1 hour) raises a warning.
+const OUTBOX_STALE_MS: u64 = 3_600_000;
+
 fn check_delivery_outbox(db: &Path) -> Check {
-    if !db.exists() {
-        return Check {
-            name: "delivery_outbox",
-            status: CheckStatus::Ok,
-            detail: "no dead-lettered deliveries".to_owned(),
-        };
-    }
-    let count = read_dead_letter_outbox_count(db).unwrap_or(0);
-    if count == 0 {
-        Check {
-            name: "delivery_outbox",
-            status: CheckStatus::Ok,
-            detail: "no dead-lettered deliveries".to_owned(),
-        }
+    check_delivery_outbox_at(db, crate::sys::now_ms())
+}
+
+/// Reports dead-lettered deliveries and the waiting ones (count and age of the oldest); never
+/// message text, errors or secrets.
+fn check_delivery_outbox_at(db: &Path, now_ms: u64) -> Check {
+    let stats = if db.exists() {
+        read_outbox_stats(db).unwrap_or_default()
     } else {
-        let noun = if count == 1 { "delivery" } else { "deliveries" };
-        Check {
-            name: "delivery_outbox",
-            status: CheckStatus::Warn,
-            detail: format!("{count} dead-lettered routine {noun}"),
-        }
+        OutboxStats::default()
+    };
+    let mut parts = Vec::new();
+    if stats.dead > 0 {
+        let noun = if stats.dead == 1 {
+            "delivery"
+        } else {
+            "deliveries"
+        };
+        parts.push(format!("{} dead-lettered routine {noun}", stats.dead));
+    }
+    let mut stale = false;
+    if let Some(oldest) = stats
+        .oldest_waiting_created_ms
+        .filter(|_| stats.waiting > 0)
+    {
+        let age = now_ms.saturating_sub(oldest);
+        stale = age > OUTBOX_STALE_MS;
+        parts.push(format!(
+            "{} waiting, oldest {}",
+            stats.waiting,
+            outbox_age(age)
+        ));
+    }
+    Check {
+        name: "delivery_outbox",
+        status: if stats.dead > 0 || stale {
+            CheckStatus::Warn
+        } else {
+            CheckStatus::Ok
+        },
+        detail: if parts.is_empty() {
+            "no dead-lettered deliveries".to_owned()
+        } else {
+            parts.join("; ")
+        },
     }
 }
 
-fn read_dead_letter_outbox_count(db: &Path) -> Option<u64> {
+fn outbox_age(ms: u64) -> String {
+    let secs = ms / 1000;
+    match secs {
+        0..=59 => format!("{secs}s"),
+        60..=3599 => format!("{}m", secs / 60),
+        _ => format!("{}h {}m", secs / 3600, secs % 3600 / 60),
+    }
+}
+
+#[derive(Default)]
+struct OutboxStats {
+    dead: u64,
+    waiting: u64,
+    oldest_waiting_created_ms: Option<u64>,
+}
+
+fn read_outbox_stats(db: &Path) -> Option<OutboxStats> {
     let conn = Connection::open_with_flags(db, OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
     let _ = conn.busy_timeout(PROBE_TIMEOUT);
-    let count: i64 = conn
-        .query_row(
-            "SELECT COUNT(*) FROM delivery_outbox WHERE dead_lettered = 1",
-            [],
-            |r| r.get(0),
-        )
-        .ok()?;
-    u64::try_from(count).ok()
+    conn.query_row(
+        "SELECT COALESCE(SUM(dead_lettered = 1), 0), COALESCE(SUM(dead_lettered = 0), 0), \
+         MIN(CASE WHEN dead_lettered = 0 THEN created_at END) FROM delivery_outbox",
+        [],
+        |r| {
+            Ok(OutboxStats {
+                dead: u64::try_from(r.get::<_, i64>(0)?).unwrap_or(0),
+                waiting: u64::try_from(r.get::<_, i64>(1)?).unwrap_or(0),
+                oldest_waiting_created_ms: r
+                    .get::<_, Option<i64>>(2)?
+                    .and_then(|v| u64::try_from(v).ok()),
+            })
+        },
+    )
+    .ok()
 }
 
 fn check_engine(program: &Path, allow_path_fallback: bool, path_env: Option<&OsStr>) -> Check {
@@ -1955,12 +2005,15 @@ mod tests {
             .unwrap();
             conn.execute(
                 "INSERT INTO delivery_outbox(bot, routine_id, kind, chat, text, attempts, next_retry_ms, last_error, dead_lettered, created_at)
-                 VALUES ('b1', 'r1', 'telegram', '7', ?1, 1, 999, ?2, 0, 1)",
+                 VALUES ('b1', 'r1', 'telegram', '7', ?1, 1, 999, ?2, 0, 1000)",
                 (&sentinel, &err_sentinel),
             )
             .unwrap();
         }
-        assert_eq!(check_delivery_outbox(&db).status, CheckStatus::Ok);
+        assert_eq!(
+            check_delivery_outbox_at(&db, 61_000).status,
+            CheckStatus::Ok
+        );
 
         // Dead-lettered rows emit Warn with ONLY the count (zero message bodies, errors, or secrets).
         {
@@ -1978,14 +2031,46 @@ mod tests {
             )
             .unwrap();
         }
-        let warn = check_delivery_outbox(&db);
+        let warn = check_delivery_outbox_at(&db, 61_000);
         assert_eq!(warn.name, "delivery_outbox");
         assert_eq!(warn.status, CheckStatus::Warn);
-        assert_eq!(warn.detail, "2 dead-lettered routine deliveries");
+        assert_eq!(
+            warn.detail,
+            "2 dead-lettered routine deliveries; 1 waiting, oldest 1m"
+        );
         assert!(!warn.detail.contains(&sentinel));
         assert!(!warn.detail.contains(&err_sentinel));
         assert!(!warn.detail.contains("b1"));
         assert!(!warn.detail.contains("telegram"));
+    }
+
+    #[test]
+    fn delivery_outbox_check_reports_waiting_count_and_oldest_age_and_warns_over_an_hour() {
+        let dir = TempDir::new("outbox-waiting");
+        let db = dir.path().join("app.db");
+        {
+            let conn = Connection::open(&db).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE delivery_outbox(
+                    id INTEGER PRIMARY KEY AUTOINCREMENT, bot TEXT NOT NULL, routine_id TEXT NOT NULL,
+                    kind TEXT NOT NULL, chat TEXT NOT NULL, text TEXT NOT NULL,
+                    attempts INTEGER NOT NULL DEFAULT 0, next_retry_ms INTEGER NOT NULL DEFAULT 0,
+                    last_error TEXT NOT NULL DEFAULT '', dead_lettered INTEGER NOT NULL DEFAULT 0,
+                    created_at INTEGER NOT NULL);
+                 INSERT INTO delivery_outbox(bot, routine_id, kind, chat, text, created_at)
+                 VALUES ('b', 'r', 'telegram', '7', 't', 10000000),
+                        ('b', 'r', 'telegram', '7', 't', 10500000);",
+            )
+            .unwrap();
+        }
+        let ok = check_delivery_outbox_at(&db, 10_000_000 + 125_000);
+        assert_eq!(ok.status, CheckStatus::Ok);
+        assert_eq!(ok.detail, "2 waiting, oldest 2m");
+        let warn = check_delivery_outbox_at(&db, 10_000_000 + 3_600_001 + 60_000);
+        assert_eq!(warn.status, CheckStatus::Warn);
+        assert_eq!(warn.detail, "2 waiting, oldest 1h 1m");
+        let fine = check_delivery_outbox_at(&db, 10_000_000 + 3_600_000);
+        assert_eq!(fine.status, CheckStatus::Ok);
     }
 
     #[test]
