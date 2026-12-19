@@ -27,6 +27,8 @@ pub const FINALIZE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Element key for the compact voice status pill beside the microphone button.
 pub const VOICE_STATUS: &str = "voice-status";
+/// Element key for the dimmed words heard so far, in the composer.
+pub const VOICE_PARTIAL: &str = "voice-partial";
 /// Element key for the inline voice error row above the composer.
 pub const VOICE_ERROR: &str = "voice-error";
 /// Element key for the inline voice error dismiss button.
@@ -50,6 +52,8 @@ pub enum VoiceEvent {
     /// This backend cannot run on this Mac; the system's Dictation is used instead.
     Unavailable,
     Transcribing,
+    /// Words heard so far, while the person is still speaking; the final text replaces them.
+    Partial(String),
     Transcript(String),
     Error(String),
     Cancelled,
@@ -187,10 +191,87 @@ pub fn append_transcript(draft: &str, transcript: &str) -> String {
     }
 }
 
+/// How long the talk key must stay down to be a hold rather than a tap, in milliseconds.
+pub const HOLD_MS: u64 = 300;
+
+/// What the person did to the talk key (or Escape), for [`ptt_decide`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PttEvent {
+    /// The talk key went down.
+    Press,
+    /// The talk key came up.
+    Release,
+    /// Escape.
+    Escape,
+}
+
+/// What the microphone is doing, as [`ptt_decide`] needs to know it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PttVoice {
+    Idle,
+    Listening,
+    Transcribing,
+}
+
+impl From<&VoiceState> for PttVoice {
+    fn from(state: &VoiceState) -> Self {
+        match state {
+            VoiceState::Idle | VoiceState::Error(_) => PttVoice::Idle,
+            VoiceState::Listening => PttVoice::Listening,
+            VoiceState::Transcribing => PttVoice::Transcribing,
+        }
+    }
+}
+
+/// What [`ptt_decide`] looks at: the microphone, and when the talk key went down (none while it
+/// is up). Listening with the key up is a latched capture, or one the button started.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PttState {
+    pub voice: PttVoice,
+    pub down_at_ms: Option<u64>,
+}
+
+/// What to do about an event.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Action {
+    /// Start listening.
+    Start,
+    /// Stop listening and transcribe.
+    Stop,
+    /// Drop the capture or the transcription.
+    Cancel,
+    /// A short tap: listening goes on, until the next tap.
+    Latch,
+    /// Nothing.
+    Ignore,
+}
+
+/// Tap versus hold, with no clock: a press starts listening; a release after [`HOLD_MS`] or more
+/// stops it, and a quicker one (a tap) latches it on until the next press. Escape cancels, and a
+/// press while transcribing cancels, as the click does.
+pub fn ptt_decide(event: PttEvent, now_ms: u64, state: &PttState) -> Action {
+    match (event, state.voice) {
+        (PttEvent::Escape, PttVoice::Listening | PttVoice::Transcribing) => Action::Cancel,
+        (PttEvent::Press, PttVoice::Transcribing) => Action::Cancel,
+        // A key that repeats while it is held is not another press.
+        (PttEvent::Press, _) if state.down_at_ms.is_some() => Action::Ignore,
+        (PttEvent::Press, PttVoice::Idle) => Action::Start,
+        (PttEvent::Press, PttVoice::Listening) => Action::Stop,
+        (PttEvent::Release, PttVoice::Listening) => match state.down_at_ms {
+            Some(down) if now_ms.saturating_sub(down) >= HOLD_MS => Action::Stop,
+            Some(_) => Action::Latch,
+            None => Action::Ignore,
+        },
+        _ => Action::Ignore,
+    }
+}
+
 /// State machine driving click-to-dictate voice input in the native window.
 #[derive(Default)]
 pub struct VoiceController {
     state: VoiceState,
+    /// The words heard so far of the capture under way (see [`VoiceEvent::Partial`]).
+    partial: String,
     generation: u64,
     session: Option<Box<dyn VoiceSession>>,
     backend: Option<Arc<dyn VoiceBackend>>,
@@ -199,6 +280,11 @@ pub struct VoiceController {
 impl VoiceController {
     pub fn state(&self) -> &VoiceState {
         &self.state
+    }
+
+    /// The words heard so far, shown dimmed until the final text replaces them.
+    pub fn partial(&self) -> &str {
+        &self.partial
     }
 
     pub fn is_listening(&self) -> bool {
@@ -262,6 +348,7 @@ impl VoiceController {
             return Err(msg);
         };
         self.generation = self.generation.wrapping_add(1).max(1);
+        self.partial.clear();
         let generation = self.generation;
         let cb: VoiceCallback = Box::new(move |ev| on_event(generation, ev));
         match backend.start(cb) {
@@ -298,6 +385,7 @@ impl VoiceController {
     }
 
     fn cancel_session(&mut self) {
+        self.partial.clear();
         self.generation = self.generation.wrapping_add(1).max(1);
         if let Some(mut session) = self.session.take() {
             session.cancel();
@@ -318,13 +406,21 @@ impl VoiceController {
                 }
                 None
             }
+            VoiceEvent::Partial(raw) => {
+                if self.is_active() {
+                    self.partial = sanitize_transcript(raw.as_bytes());
+                }
+                None
+            }
             VoiceEvent::Transcript(raw) => {
                 self.session = None;
+                self.partial.clear();
                 self.state = VoiceState::Idle;
                 Some(sanitize_transcript(raw.as_bytes()))
             }
             VoiceEvent::Error(msg) => {
                 self.session = None;
+                self.partial.clear();
                 let clean = sanitize_transcript(msg.as_bytes());
                 let display = if clean.is_empty() {
                     "Voice capture failed.".to_owned()
@@ -336,6 +432,7 @@ impl VoiceController {
             }
             VoiceEvent::Cancelled | VoiceEvent::Unavailable => {
                 self.session = None;
+                self.partial.clear();
                 self.state = VoiceState::Idle;
                 None
             }
@@ -407,6 +504,8 @@ fn safe_env(cmd: &mut Command) -> &mut Command {
 
 /// The helper says on stderr, as a whole line, that the microphone is open.
 const READY_LINE: &[u8] = b"bate-voice-ready\n";
+/// A line of stderr that starts so carries the words heard so far, on one line.
+const PARTIAL_PREFIX: &[u8] = b"bate-voice-partial ";
 
 /// Runs a local subprocess off the UI thread with a minimal environment (`safe_env`), `.process_group(0)` + `killpg`,
 /// stdin-EOF stop signalling, and bounded stdout/stderr collection.
@@ -569,6 +668,8 @@ fn run_subprocess_worker(
                         if !ready.swap(true, Ordering::SeqCst) {
                             emit(VoiceEvent::Listening);
                         }
+                    } else if let Some(words) = line.strip_prefix(PARTIAL_PREFIX) {
+                        emit(VoiceEvent::Partial(sanitize_transcript(words)));
                     } else if buf.len() < MAX_STDERR_BYTES {
                         let room = MAX_STDERR_BYTES - buf.len();
                         buf.extend_from_slice(&line[..line.len().min(room)]);
@@ -757,6 +858,7 @@ struct MockInner {
     start_error: Option<String>,
     on_finish: Option<VoiceEvent>,
     hold_listening: bool,
+    heard: Option<String>,
     active_callback: Option<Arc<VoiceCallback>>,
 }
 
@@ -805,6 +907,11 @@ impl MockVoiceBackend {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .hold_listening = hold;
+    }
+
+    /// Every capture starts with these words already heard (a [`VoiceEvent::Partial`]).
+    pub fn set_heard(&self, words: &str) {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).heard = Some(words.to_owned());
     }
 
     /// Delivers `event` to the currently active session callback, if any.
@@ -869,6 +976,9 @@ impl VoiceBackend for MockVoiceBackend {
         inner.active_callback = Some(Arc::clone(&callback));
         if !inner.hold_listening {
             callback(VoiceEvent::Listening);
+            if let Some(words) = inner.heard.clone() {
+                callback(VoiceEvent::Partial(words));
+            }
         }
         Ok(Box::new(MockSession {
             finished: Arc::clone(&self.finished),
@@ -884,6 +994,97 @@ impl VoiceBackend for MockVoiceBackend {
 mod tests {
     use super::*;
     use std::sync::mpsc;
+
+    fn state(voice: PttVoice, down_at_ms: Option<u64>) -> PttState {
+        PttState { voice, down_at_ms }
+    }
+
+    #[test]
+    fn holding_the_key_starts_and_letting_go_after_the_hold_time_stops() {
+        let idle = state(PttVoice::Idle, None);
+        assert_eq!(ptt_decide(PttEvent::Press, 1_000, &idle), Action::Start);
+        let held = state(PttVoice::Listening, Some(1_000));
+        // A repeating key is not another press.
+        assert_eq!(ptt_decide(PttEvent::Press, 1_100, &held), Action::Ignore);
+        assert_eq!(
+            ptt_decide(PttEvent::Release, 1_000 + HOLD_MS, &held),
+            Action::Stop
+        );
+        assert_eq!(ptt_decide(PttEvent::Release, 4_000, &held), Action::Stop);
+    }
+
+    #[test]
+    fn a_tap_latches_listening_on_and_the_next_tap_stops_it() {
+        let held = state(PttVoice::Listening, Some(1_000));
+        assert_eq!(
+            ptt_decide(PttEvent::Release, 1_000 + HOLD_MS - 1, &held),
+            Action::Latch
+        );
+        let latched = state(PttVoice::Listening, None);
+        assert_eq!(ptt_decide(PttEvent::Press, 9_000, &latched), Action::Stop);
+        // The release of the tap that stopped it does nothing: the key was not down for a start.
+        assert_eq!(
+            ptt_decide(
+                PttEvent::Release,
+                9_050,
+                &state(PttVoice::Transcribing, None)
+            ),
+            Action::Ignore
+        );
+        assert_eq!(
+            ptt_decide(PttEvent::Release, 9_050, &latched),
+            Action::Ignore
+        );
+    }
+
+    #[test]
+    fn escape_cancels_listening_and_transcribing_and_nothing_else() {
+        for voice in [PttVoice::Listening, PttVoice::Transcribing] {
+            assert_eq!(
+                ptt_decide(PttEvent::Escape, 0, &state(voice, Some(0))),
+                Action::Cancel
+            );
+            assert_eq!(
+                ptt_decide(PttEvent::Escape, 0, &state(voice, None)),
+                Action::Cancel
+            );
+        }
+        assert_eq!(
+            ptt_decide(PttEvent::Escape, 0, &state(PttVoice::Idle, None)),
+            Action::Ignore
+        );
+    }
+
+    #[test]
+    fn a_press_while_transcribing_cancels() {
+        let transcribing = state(PttVoice::Transcribing, None);
+        assert_eq!(
+            ptt_decide(PttEvent::Press, 5, &transcribing),
+            Action::Cancel
+        );
+    }
+
+    #[test]
+    fn partial_words_are_kept_while_active_and_dropped_with_the_final_text() {
+        let mock = MockVoiceBackend::default();
+        let mut ctrl = VoiceController::default();
+        ctrl.set_backend(Arc::new(mock));
+        let generation = ctrl.start(|_, _| {}).expect("starts");
+        assert_eq!(
+            ctrl.on_event(generation, VoiceEvent::Partial("hel\nlo".into())),
+            None
+        );
+        assert_eq!(ctrl.partial(), "hel lo");
+        ctrl.stop_listening();
+        ctrl.on_event(generation, VoiceEvent::Partial("hello wor".into()));
+        assert_eq!(ctrl.partial(), "hello wor");
+        let text = ctrl.on_event(generation, VoiceEvent::Transcript("hello world".into()));
+        assert_eq!(text.as_deref(), Some("hello world"));
+        assert_eq!(ctrl.partial(), "");
+        // A late partial of a finished capture is not kept.
+        ctrl.on_event(generation, VoiceEvent::Partial("late".into()));
+        assert_eq!(ctrl.partial(), "");
+    }
 
     #[test]
     fn state_transitions_idle_listening_transcribing_idle() {
@@ -1290,5 +1491,37 @@ mod tests {
             [VoiceEvent::Error(msg)] => assert!(msg.contains("Microphone access is denied")),
             other => panic!("expected the refusal, got {other:?}"),
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn mac_backend_passes_on_the_words_heard_so_far_before_the_final_text() {
+        let beside = Beside::new(Some(
+            "echo bate-voice-ready >&2; echo 'bate-voice-partial hello th' >&2; \
+             echo 'bate-voice-partial hello there' >&2; cat >/dev/null; echo hello there",
+        ));
+        let backend = MacVoiceBackend::beside(&beside.exe());
+        let (tx, rx) = mpsc::channel();
+        let mut session = backend
+            .start(Box::new(move |ev| {
+                let _ = tx.send(ev);
+            }))
+            .expect("start");
+        let mut seen = Vec::new();
+        // The helper waits for the end of its input, so the partials come first.
+        while !matches!(seen.last(), Some(VoiceEvent::Partial(w)) if w == "hello there") {
+            seen.push(rx.recv_timeout(Duration::from_secs(10)).expect("an event"));
+        }
+        session.finish();
+        seen.push(rx.recv_timeout(Duration::from_secs(10)).expect("the text"));
+        assert_eq!(
+            seen,
+            vec![
+                VoiceEvent::Listening,
+                VoiceEvent::Partial("hello th".to_owned()),
+                VoiceEvent::Partial("hello there".to_owned()),
+                VoiceEvent::Transcript("hello there".to_owned())
+            ]
+        );
     }
 }

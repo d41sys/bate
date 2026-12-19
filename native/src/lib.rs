@@ -77,6 +77,8 @@ pub mod settings_shortcuts;
 #[cfg(feature = "gui")]
 pub mod settings_updates;
 #[cfg(feature = "gui")]
+pub mod settings_voice;
+#[cfg(feature = "gui")]
 pub mod sheet;
 #[cfg(feature = "gui")]
 pub mod skills;

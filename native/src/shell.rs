@@ -102,6 +102,8 @@ pub struct Shell {
     pub notifier: Box<dyn Notifier>,
     pub notices: notify::Page,
     pub quick: Hold,
+    /// The key that listens while it is held.
+    pub talk: crate::settings_voice::Key,
     pub dictation: Box<dyn Dictation>,
     pub first_run: first_run::Page,
     /// The window follows the machine: the service is asked what it needs for it (see [`start`]).
@@ -119,6 +121,7 @@ impl Default for Shell {
             notifier: Box::new(Quiet),
             notices: notify::Page::default(),
             quick: Hold::default(),
+            talk: crate::settings_voice::Key::default(),
             dictation: Box::new(NoDictation),
             first_run: first_run::Page::default(),
             active: false,
@@ -155,10 +158,18 @@ pub fn start(app: &mut App) {
     app.shell
         .notifier
         .watch_front(std::sync::Arc::new(move |front_now| {
-            if front_now {
-                front.send(|app: &mut App, _| app.maybe_mark_seen());
-            }
+            front.send(move |app: &mut App, _| {
+                app.shell.talk.front = front_now;
+                crate::settings_voice::sync(app);
+                if front_now {
+                    app.maybe_mark_seen();
+                } else {
+                    app.talk_lost();
+                }
+            });
         }));
+    app.shell.talk.front = app.shell.notifier.frontmost();
+    crate::settings_voice::sync(app);
     app.shell.notifier.listen(std::sync::Arc::new(move |click| {
         proxy.send(move |app: &mut App, act| notify::clicked(app, act, click));
     }));
@@ -194,6 +205,7 @@ pub fn install_system(app: &mut App, home: std::path::PathBuf) {
             .set_keys(Box::new(crate::quick_ask::SystemKeys));
     }
     app.shell.quick.keep_in(home.clone());
+    app.shell.talk.keep_in(home.clone());
     app.shell.first_run.keep_in(home);
 }
 

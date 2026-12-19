@@ -1,8 +1,9 @@
 // bate-voice: the dictation helper of the Bate window.
 //
-// The window starts it when the person presses the microphone button and closes its standard
-// input when they press it again. Line protocol:
+// The window starts it when the person presses the microphone button or the talk key, and closes
+// its standard input when they press it again or let the key go. Line protocol:
 //   stderr  "bate-voice-ready"  the microphone is open (audio heard from now on is kept)
+//   stderr  "bate-voice-partial <words>"  what has been heard so far, on one line, while listening
 //   stdout  the transcript, once, after standard input closes
 //   exit    0 done, 3 microphone refused, 4 speech recognition refused,
 //           5 no on-device recognizer for this Mac's language, 6 no microphone
@@ -77,12 +78,20 @@ final class Heard {
         lock.lock()
         text = value
         lock.unlock()
+        announce()
     }
 
     func add(_ piece: String) {
         lock.lock()
         text += piece
         lock.unlock()
+        announce()
+    }
+
+    /// The window shows the words heard so far, dimmed, until the final text comes.
+    private func announce() {
+        let line = value.split(whereSeparator: { $0.isNewline }).joined(separator: " ")
+        if !line.isEmpty { say("bate-voice-partial " + line) }
     }
 
     var value: String {

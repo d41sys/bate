@@ -74,6 +74,7 @@ fn shell_from(setup: Setup) -> Shell {
     app.shell.quick.set_keys(Box::new(setup.keys.clone()));
     if let Some(home) = setup.home {
         app.shell.quick.keep_in(home.clone());
+        app.shell.talk.keep_in(home.clone());
         app.shell.first_run.keep_in(home);
     }
     let mut rt = runtime(app, (1180.0, 760.0), 1.0, false);
@@ -1735,6 +1736,75 @@ fn a_quiet_notifier_says_nothing_and_a_window_not_made_ready_is_not_followed() {
             .is_ok()
     );
     assert!(quiet.frontmost());
+}
+
+// ---- Hold to talk ----
+
+fn in_front(s: &mut Shell, front: bool) {
+    s.notes.set_frontmost(front);
+    settle(&mut s.w.rt, |a| a.shell.talk.front == front);
+}
+
+#[test]
+fn the_talk_key_is_taken_from_the_system_only_while_bate_is_in_front() {
+    let mut s = shell();
+    s.keys.allow(SPACE);
+    // Quick Ask holds the sample's chord; the talk key is another one.
+    s.w.rt
+        .update(|app, _| native::settings_voice::set(app, Some("Ctrl+Alt+T")));
+    assert_eq!(s.keys.held(), [SPACE], "in the background nothing is taken");
+    in_front(&mut s, true);
+    assert_eq!(s.keys.held(), [SPACE, "ctrl+alt+t"]);
+    in_front(&mut s, false);
+    assert_eq!(s.keys.held(), [SPACE]);
+}
+
+#[test]
+fn a_talk_key_recorded_in_settings_is_kept_for_the_next_start_and_clear_turns_it_off() {
+    let home = Home::new("talk-key");
+    let mut s = shell_from(Setup {
+        home: Some(home.0.clone()),
+        ..Setup::new()
+    });
+    in_front(&mut s, true);
+    open_settings(&mut s);
+    press(&mut s.w, "settings-talk-shortcut");
+    assert!(s.w.rt.key_down(&KeyEvent::new("t").ctrl().alt()));
+    s.w.rt.finish_rows();
+    assert_eq!(s.keys.held(), [SPACE, "ctrl+alt+t"]);
+    assert!(shows(&mut s.w.rt, "⌃⌥T"));
+    let mut next = native::settings_voice::Key::default();
+    next.keep_in(home.0.clone());
+    assert_eq!(next.shortcut.as_deref(), Some("Ctrl+Alt+T"));
+
+    press(&mut s.w, "settings-talk-shortcut-clear");
+    assert_eq!(s.keys.held(), [SPACE]);
+    assert!(shows(&mut s.w.rt, "Set a shortcut"));
+    let mut off = native::settings_voice::Key::default();
+    off.keep_in(home.0.clone());
+    assert_eq!(off.shortcut, None, "off stays off");
+}
+
+#[test]
+fn a_talk_key_another_app_holds_is_told_in_settings_and_the_old_one_stays() {
+    let mut s = shell();
+    s.w.rt
+        .update(|app, _| native::settings_voice::set(app, Some("Ctrl+Alt+T")));
+    in_front(&mut s, true);
+    s.keys.refuse("ctrl+alt+j");
+    open_settings(&mut s);
+    press(&mut s.w, "settings-talk-shortcut");
+    assert!(s.w.rt.key_down(&KeyEvent::new("j").ctrl().alt()));
+    s.w.rt.finish_rows();
+    assert!(shows(
+        &mut s.w.rt,
+        "⌃⌥J is used by another app or by macOS: choose another"
+    ));
+    assert_eq!(s.keys.held(), [SPACE, "ctrl+alt+t"]);
+    assert!(
+        requests_of(&s.w.service, "set_quick_ask").is_empty(),
+        "the service is not asked about a window's own key"
+    );
 }
 
 // ---- Goldens ----

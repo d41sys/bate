@@ -1897,6 +1897,7 @@ fn composer(app: &App, cx: &Cx, k: &Tokens, bot: &Bot) -> V {
     )
     .tip("Attach files")
     .on_press_with(|app: &mut App, act| app.choose_files(act));
+    let tip_hold;
     let (dictate_label, dictate_tip, dictate_fill, dictate_ink) = match app.voice_state() {
         VoiceState::Listening => (
             "Stop listening",
@@ -1912,7 +1913,11 @@ fn composer(app: &App, cx: &Cx, k: &Tokens, bot: &Bot) -> V {
         ),
         VoiceState::Idle | VoiceState::Error(_) => (
             "Dictate",
-            if app.has_voice_backend() {
+            if let (true, Some(chord)) = (app.has_voice_backend(), app.shell.talk.held()) {
+                tip_hold =
+                    format!("Hold {chord} to talk, or click to start and click again to stop");
+                tip_hold.as_str()
+            } else if app.has_voice_backend() {
                 "Dictate with speech recognition on this Mac (click to start, click again to stop)"
             } else {
                 "Dictate with the system's Dictation (on this Mac)"
@@ -1978,6 +1983,17 @@ fn composer(app: &App, cx: &Cx, k: &Tokens, bot: &Bot) -> V {
         }
     });
     let voice_status = voice_status_badge(app, k);
+    // What is heard while the person speaks, dimmed: it is not the message until it is text.
+    let heard = (!app.voice_partial().is_empty()).then(|| {
+        controls::words(
+            app.voice_partial(),
+            SIZE_HEAD,
+            LEADING_CHAT_HEAD,
+            k.fg_muted,
+        )
+        .key(voice::VOICE_PARTIAL)
+        .pad_xy(SPACE_1, 0.0)
+    });
     // With no way to reach a model there is the sign-in instead of the model.
     let model = (crate::first_run::needed(app) != Some(true))
         .then(|| lists::model_chip(app, k).on_press(|app: &mut App| app.toggle(Popover::Model)));
@@ -2000,6 +2016,7 @@ fn composer(app: &App, cx: &Cx, k: &Tokens, bot: &Bot) -> V {
                     shadow_box(k.scheme, cx.focus_within(BOX))
                 })
                 .child(words)
+                .children(heard)
                 .child(
                     row()
                         .gap(SPACE_1)
@@ -2022,30 +2039,35 @@ fn composer(app: &App, cx: &Cx, k: &Tokens, bot: &Bot) -> V {
 /// Compact inline pill next to the microphone button while click-to-dictate is active.
 fn voice_status_badge(app: &App, k: &Tokens) -> Option<V> {
     match app.voice_state() {
-        VoiceState::Listening => Some(
-            row()
-                .key(voice::VOICE_STATUS)
-                .role(Role::Status)
-                .gap(SPACE_1)
-                .align(Align::Center)
-                .h(CONTROL_H_SMALL)
-                .pad_xy(SPACE_2, 0.0)
-                .radius(RADIUS_PILL)
-                .fill(k.warn_soft)
-                .child(
-                    el().size(6.0, 6.0)
-                        .radius(RADIUS_PILL)
-                        .fill(k.warn)
-                        .enter(breathing()),
-                )
-                .child(
-                    text("Listening…")
+        VoiceState::Listening => {
+            Some(
+                row()
+                    .key(voice::VOICE_STATUS)
+                    .role(Role::Status)
+                    .gap(SPACE_1)
+                    .align(Align::Center)
+                    .h(CONTROL_H_SMALL)
+                    .pad_xy(SPACE_2, 0.0)
+                    .radius(RADIUS_PILL)
+                    .fill(k.warn_soft)
+                    .child(
+                        el().size(6.0, 6.0)
+                            .radius(RADIUS_PILL)
+                            .fill(k.warn)
+                            .enter(breathing()),
+                    )
+                    .child(
+                        text(app.shell.talk.held().map_or_else(
+                            || "Listening…".to_owned(),
+                            |c| format!("Listening · {c}"),
+                        ))
                         .font_size(SIZE_SMALL)
                         .line_height(LEADING_SMALL)
                         .weight(500)
                         .color(k.warn),
-                ),
-        ),
+                    ),
+            )
+        }
         VoiceState::Transcribing => Some(
             row()
                 .key(voice::VOICE_STATUS)

@@ -230,6 +230,8 @@ struct Asked {
     projects: bool,
     /// A made-up world for the machine side: a model can be reached, a shortcut, notifications.
     shell: bool,
+    /// A dictation that has already heard some words, to look at.
+    voice: bool,
     /// The same, with no way to reach a model: a chat says so.
     signed_out: bool,
     /// The same, with no way to reach a model and nothing open: the first run.
@@ -249,6 +251,7 @@ fn ask(args: impl IntoIterator<Item = String>) -> Result<Asked, String> {
         changes: false,
         projects: false,
         shell: false,
+        voice: false,
         signed_out: false,
         first_run: false,
         quick: false,
@@ -264,6 +267,7 @@ fn ask(args: impl IntoIterator<Item = String>) -> Result<Asked, String> {
             "--changes" => asked.changes = true,
             "--projects" => asked.projects = true,
             "--shell" => asked.shell = true,
+            "--voice" => asked.voice = true,
             "--signed-out" => asked.signed_out = true,
             "--first-run" => asked.first_run = true,
             "--quick" => asked.quick = true,
@@ -299,6 +303,7 @@ fn default_snapshots(script: &Path) -> PathBuf {
 /// - `--messages N`: the made-up conversation has N messages more;
 /// - `--secret`: in the made-up world Bram asks for a secret too;
 /// - `--bot-settings`: the made-up service answers what a bot's Settings reads and changes.
+/// - `--voice`: a dictation has heard some words by the time the microphone is open.
 /// - `--changes`: in the made-up world Maple wrote files that can be undone.
 /// - `--projects`: a project's room, bots, settings and surfaces are answered, and change.
 pub fn main(args: impl IntoIterator<Item = String>) -> Result<(), String> {
@@ -381,6 +386,11 @@ pub fn main(args: impl IntoIterator<Item = String>) -> Result<(), String> {
     // A script presses things: nothing is said aloud (a file panel or a link is only kept, for the
     // script to answer or to expect).
     app.set_voice(Box::new(Quiet));
+    if asked.voice {
+        let heard = crate::voice::MockVoiceBackend::default();
+        heard.set_heard("check the failing unit");
+        app.set_voice_backend(Arc::new(heard));
+    }
     if asked.projects {
         app.projects
             .pane

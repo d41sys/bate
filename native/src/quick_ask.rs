@@ -93,12 +93,35 @@ impl Held {
 /// What a press of the key does: called on the main thread, in the window's loop.
 pub type Press = Box<dyn Fn() + Send + Sync>;
 
+/// A chord goes down or its key comes up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Edge {
+    Down,
+    Up,
+}
+
+/// What a chord does when it goes down and when its key comes up, with the time of the edge in
+/// milliseconds on a clock of the program's own: called on the main thread, in the window's loop.
+pub type Edges = Box<dyn Fn(Edge, u64) + Send + Sync>;
+
 /// What the window asks of the system about its shortcut: a trait, as the voice is, so that a test
 /// puts [`RecordedKeys`] in place of the system's and no key of the machine is taken.
 pub trait Keys {
     /// Takes `shortcut` from the system for as long as the answer is kept. `Err` with the system's
     /// reason when it cannot (another app holds the key).
-    fn hold(&mut self, shortcut: &Shortcut, press: Press) -> Result<Held, String>;
+    fn hold(&mut self, shortcut: &Shortcut, press: Press) -> Result<Held, String> {
+        self.hold_edges(
+            shortcut,
+            Box::new(move |edge, _| {
+                if edge == Edge::Down {
+                    press();
+                }
+            }),
+        )
+    }
+
+    /// `hold`, for a key that is told when it goes down and when it comes up (hold to talk).
+    fn hold_edges(&mut self, shortcut: &Shortcut, on: Edges) -> Result<Held, String>;
 }
 
 /// `Ctrl+Alt+Space` as the key event the system's hot key is registered by.
@@ -129,30 +152,43 @@ pub fn weft_chord(shortcut: &Shortcut) -> String {
 pub struct SystemKeys;
 
 impl Keys for SystemKeys {
-    fn hold(&mut self, shortcut: &Shortcut, press: Press) -> Result<Held, String> {
-        weft_platform::register_hotkey(&event_of(shortcut), press)
-            .map(Held::new)
-            .map_err(|why| {
-                if why.contains("already holds") {
-                    format!(
-                        "{} is used by another app or by macOS: choose another",
-                        display(&shortcut.to_string())
-                    )
-                } else {
-                    format!(
-                        "{} could not be taken: {why}",
-                        display(&shortcut.to_string())
-                    )
-                }
-            })
+    fn hold_edges(&mut self, shortcut: &Shortcut, on: Edges) -> Result<Held, String> {
+        weft_platform::register_hotkey_events(&event_of(shortcut), move |event| {
+            let edge = match event {
+                weft_platform::HotKeyEvent::Pressed => Edge::Down,
+                weft_platform::HotKeyEvent::Released => Edge::Up,
+            };
+            on(edge, now_ms());
+        })
+        .map(Held::new)
+        .map_err(|why| {
+            if why.contains("already holds") {
+                format!(
+                    "{} is used by another app or by macOS: choose another",
+                    display(&shortcut.to_string())
+                )
+            } else {
+                format!(
+                    "{} could not be taken: {why}",
+                    display(&shortcut.to_string())
+                )
+            }
+        })
     }
+}
+
+/// Milliseconds since the program first asked, on a clock that only goes forward.
+fn now_ms() -> u64 {
+    static START: std::sync::LazyLock<std::time::Instant> =
+        std::sync::LazyLock::new(std::time::Instant::now);
+    START.elapsed().as_millis() as u64
 }
 
 /// Takes no key of the system: for a window nobody sits at (a picture, a script).
 pub struct NoKeys;
 
 impl Keys for NoKeys {
-    fn hold(&mut self, _: &Shortcut, _: Press) -> Result<Held, String> {
+    fn hold_edges(&mut self, _: &Shortcut, _: Edges) -> Result<Held, String> {
         Ok(Held::new(()))
     }
 }
@@ -161,7 +197,7 @@ impl Keys for NoKeys {
 #[derive(Default)]
 struct Taken {
     /// The chords held now, in weft's syntax, each with what its press does.
-    held: Vec<(u64, String, Arc<Press>)>,
+    held: Vec<(u64, String, Arc<Edges>)>,
     /// The chords another app holds.
     refused: Vec<String>,
     next: u64,
@@ -206,6 +242,11 @@ impl RecordedKeys {
 
     /// The person presses `chord`, which must be held.
     pub fn press(&self, chord: &str) {
+        self.edge(chord, Edge::Down, 0);
+    }
+
+    /// The person presses `chord` at `at_ms` (a time of the test's own), or lets its key go.
+    pub fn edge(&self, chord: &str, edge: Edge, at_ms: u64) {
         let call = self
             .lock()
             .held
@@ -213,12 +254,12 @@ impl RecordedKeys {
             .find(|(_, c, _)| c == chord)
             .map(|(.., press)| Arc::clone(press))
             .unwrap_or_else(|| panic!("{chord} is not held"));
-        call();
+        call(edge, at_ms);
     }
 }
 
 impl Keys for RecordedKeys {
-    fn hold(&mut self, shortcut: &Shortcut, press: Press) -> Result<Held, String> {
+    fn hold_edges(&mut self, shortcut: &Shortcut, on: Edges) -> Result<Held, String> {
         let chord = weft_chord(shortcut);
         let mut taken = self.lock();
         if taken.refused.contains(&chord) || taken.held.iter().any(|(_, c, _)| *c == chord) {
@@ -229,14 +270,14 @@ impl Keys for RecordedKeys {
         }
         taken.next += 1;
         let id = taken.next;
-        taken.held.push((id, chord, Arc::new(press)));
+        taken.held.push((id, chord, Arc::new(on)));
         Ok(Held::new(Guard(Arc::clone(&self.0), id)))
     }
 }
 
 /// The main window's side: the shortcut it holds and the panel it opens.
 pub struct Hold {
-    keys: Box<dyn Keys>,
+    pub(crate) keys: Box<dyn Keys>,
     /// The shortcut held, as the service writes it, and the system's hold on it.
     held: Option<(String, Held)>,
     /// How many replies of `get_quick_ask` were looked at.
