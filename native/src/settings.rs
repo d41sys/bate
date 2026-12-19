@@ -17,6 +17,7 @@ use crate::settings_helper as helper;
 use crate::settings_quick as quick;
 use crate::settings_shortcuts as shortcuts;
 use crate::settings_updates as updates;
+use crate::settings_voice as voice;
 use crate::times::{self, Calendar};
 use crate::tokens::*;
 use crate::zone::Zone;
@@ -78,6 +79,7 @@ pub enum Section {
     Devices,
     Helper,
     Quick,
+    Voice,
     Shortcuts,
     Updates,
     Notifications,
@@ -85,13 +87,14 @@ pub enum Section {
 }
 
 impl Section {
-    pub const ALL: [Section; 10] = [
+    pub const ALL: [Section; 11] = [
         Section::Appearance,
         Section::ChatGpt,
         Section::Model,
         Section::Devices,
         Section::Helper,
         Section::Quick,
+        Section::Voice,
         Section::Shortcuts,
         Section::Updates,
         Section::Notifications,
@@ -107,6 +110,7 @@ impl Section {
             Section::Devices => "devices",
             Section::Helper => "helper",
             Section::Quick => "quick",
+            Section::Voice => "voice",
             Section::Shortcuts => "shortcuts",
             Section::Updates => "updates",
             Section::Notifications => "notifications",
@@ -122,6 +126,7 @@ impl Section {
             Section::Devices => "Other devices",
             Section::Helper => "Bate Helper",
             Section::Quick => "Quick Ask",
+            Section::Voice => "Voice",
             Section::Shortcuts => "Shortcuts",
             Section::Updates => "Updates",
             Section::Notifications => "Notifications",
@@ -191,6 +196,8 @@ pub struct Page {
     pub look: Look,
     /// The Shortcut button waits for the next chord.
     pub recording: bool,
+    /// The Hold to talk Shortcut button waits for the next chord.
+    pub recording_talk: bool,
     /// Counts the times the network was opened or closed: a pairing code of before is not shown.
     pub pairing: u32,
     /// Inline form for creating or editing a named model-server profile.
@@ -210,6 +217,7 @@ impl Default for Page {
             current: Section::Appearance,
             look: Look::System,
             recording: false,
+            recording_talk: false,
             pairing: 0,
             profile_form: None,
             profile_api_key: String::new(),
@@ -245,6 +253,7 @@ pub fn lan_resource() -> Resource {
 /// The screen is shown: what it needs is asked for (`State::watch`, keys start `settings:`).
 pub fn enter(app: &mut App) -> Vec<String> {
     app.settings.recording = false;
+    app.settings.recording_talk = false;
     app.settings.current = Section::Appearance;
     app.settings.profile_form = None;
     forms::wipe_string(&mut app.settings.profile_api_key);
@@ -406,7 +415,7 @@ pub fn run_problem(app: &App, k: &Tokens, key: &str) -> Option<V> {
 }
 
 /// `.setting > .error`: a small line under the whole row.
-fn under_row(k: &Tokens, why: &str) -> V {
+pub fn under_row(k: &Tokens, why: &str) -> V {
     words(why, SIZE_SMALL, LEADING, k.danger)
         .role(Role::Alert)
         .pad_edges(Edges {
@@ -510,6 +519,7 @@ pub fn screen(app: &App, cx: &Cx, k: &Tokens) -> V {
     sections.push(together);
     sections.push(anchored(cx, Section::Helper, helper::group(app, k)));
     sections.push(anchored(cx, Section::Quick, quick::group(app, cx, k)));
+    sections.push(anchored(cx, Section::Voice, voice::group(app, cx, k)));
     sections.push(anchored(cx, Section::Shortcuts, shortcuts::group(app, k)));
     sections.push(anchored(cx, Section::Updates, updates::group(app, k)));
     sections.push(anchored(

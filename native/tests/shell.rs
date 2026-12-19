@@ -40,6 +40,8 @@ struct Setup {
     open: Option<&'static str>,
     bots: bool,
     keys: RecordedKeys,
+    /// Bate is in front before the window starts.
+    front: bool,
     home: Option<std::path::PathBuf>,
     after: Box<dyn Fn(&Fixture)>,
 }
@@ -51,6 +53,7 @@ impl Setup {
             open: None,
             bots: true,
             keys: RecordedKeys::default(),
+            front: false,
             home: None,
             after: Box::new(|_| {}),
         }
@@ -69,11 +72,13 @@ fn shell_from(setup: Setup) -> Shell {
     let bridge = Bridge::start(service.socket().to_path_buf());
     let mut app = App::new(bridge, Zone::Fixed(0), Some(picture_now()), setup.open);
     app.set_voice(Box::new(Quiet));
+    notes.set_frontmost(setup.front);
     app.shell.notifier = Box::new(notes.clone());
     app.shell.dictation = Box::new(dictation.clone());
     app.shell.quick.set_keys(Box::new(setup.keys.clone()));
     if let Some(home) = setup.home {
         app.shell.quick.keep_in(home.clone());
+        app.shell.talk.keep_in(home.clone());
         app.shell.first_run.keep_in(home);
     }
     let mut rt = runtime(app, (1180.0, 760.0), 1.0, false);
@@ -1735,6 +1740,148 @@ fn a_quiet_notifier_says_nothing_and_a_window_not_made_ready_is_not_followed() {
             .is_ok()
     );
     assert!(quiet.frontmost());
+}
+
+// ---- Hold to talk ----
+
+fn in_front(s: &mut Shell, front: bool) {
+    s.notes.set_frontmost(front);
+    settle(&mut s.w.rt, |a| a.shell.talk.front == front);
+}
+
+#[test]
+fn the_talk_key_is_taken_from_the_system_only_while_bate_is_in_front() {
+    let mut s = shell();
+    s.keys.allow(SPACE);
+    // Quick Ask holds the sample's chord; the talk key is another one.
+    s.w.rt
+        .update(|app, _| native::settings_voice::set(app, Some("Ctrl+Alt+T")));
+    assert_eq!(s.keys.held(), [SPACE], "in the background nothing is taken");
+    in_front(&mut s, true);
+    assert_eq!(s.keys.held(), [SPACE, "ctrl+alt+t"]);
+    in_front(&mut s, false);
+    assert_eq!(s.keys.held(), [SPACE]);
+}
+
+#[test]
+fn a_talk_key_recorded_in_settings_is_kept_for_the_next_start_and_clear_turns_it_off() {
+    let home = Home::new("talk-key");
+    let mut s = shell_from(Setup {
+        home: Some(home.0.clone()),
+        ..Setup::new()
+    });
+    in_front(&mut s, true);
+    open_settings(&mut s);
+    press(&mut s.w, "settings-talk-shortcut");
+    assert!(s.w.rt.key_down(&KeyEvent::new("t").ctrl().alt()));
+    s.w.rt.finish_rows();
+    assert_eq!(s.keys.held(), [SPACE, "ctrl+alt+t"]);
+    assert!(shows(&mut s.w.rt, "⌃⌥T"));
+    let mut next = native::settings_voice::Key::default();
+    next.keep_in(home.0.clone());
+    assert_eq!(next.shortcut.as_deref(), Some("Ctrl+Alt+T"));
+
+    press(&mut s.w, "settings-talk-shortcut-clear");
+    assert_eq!(s.keys.held(), [SPACE]);
+    assert!(shows(&mut s.w.rt, "Set a shortcut"));
+    let mut off = native::settings_voice::Key::default();
+    off.keep_in(home.0.clone());
+    assert_eq!(off.shortcut, None, "off stays off");
+}
+
+#[test]
+fn a_talk_key_another_app_holds_is_told_in_settings_and_the_old_one_stays() {
+    let mut s = shell();
+    s.w.rt
+        .update(|app, _| native::settings_voice::set(app, Some("Ctrl+Alt+T")));
+    in_front(&mut s, true);
+    s.keys.refuse("ctrl+alt+j");
+    open_settings(&mut s);
+    press(&mut s.w, "settings-talk-shortcut");
+    assert!(s.w.rt.key_down(&KeyEvent::new("j").ctrl().alt()));
+    s.w.rt.finish_rows();
+    assert!(shows(
+        &mut s.w.rt,
+        "⌃⌥J is used by another app or by macOS: choose another"
+    ));
+    assert_eq!(s.keys.held(), [SPACE, "ctrl+alt+t"]);
+    assert!(
+        requests_of(&s.w.service, "set_quick_ask").is_empty(),
+        "the service is not asked about a window's own key"
+    );
+}
+
+#[test]
+fn the_talk_key_yields_the_chord_to_quick_ask_whichever_comes_first() {
+    // Bate is in front at the start and the talk key is the default, Quick Ask's chord: Quick
+    // Ask has not been heard from when the window starts, and still gets its key.
+    let s = shell_from(Setup {
+        front: true,
+        ..Setup::new()
+    });
+    assert_eq!(s.keys.held(), [SPACE]);
+    assert_eq!(
+        s.w.rt.state().shell.quick.shortcut(),
+        Some("Ctrl+Alt+Space")
+    );
+    assert_eq!(s.w.rt.state().shell.talk.held(), None);
+
+    // The other way round: the talk key holds the chord while Quick Ask has none, and lets it
+    // go when Quick Ask is given it.
+    let mut s = shell_from(Setup {
+        front: true,
+        after: Box::new(|service| {
+            service.answer(
+                "get_quick_ask",
+                json!({"shortcut": null, "selection": true, "screenshot": false}),
+            )
+        }),
+        ..Setup::new()
+    });
+    assert_eq!(s.keys.held(), [SPACE]);
+    assert!(s.w.rt.state().shell.talk.held().is_some());
+    s.w.service.answer(
+        "get_quick_ask",
+        json!({"shortcut": "Ctrl+Alt+Space", "selection": true, "screenshot": false}),
+    );
+    s.w.service.send(json!({"type": "quick_ask_changed"}));
+    settle(&mut s.w.rt, |a| a.shell.quick.shortcut().is_some());
+    assert_eq!(s.keys.held(), [SPACE]);
+    assert_eq!(s.w.rt.state().shell.talk.held(), None);
+    // Quick Ask lets go of it: the talk key has it back.
+    s.w.service.answer(
+        "get_quick_ask",
+        json!({"shortcut": null, "selection": true, "screenshot": false}),
+    );
+    s.w.service.send(json!({"type": "quick_ask_changed"}));
+    settle(&mut s.w.rt, |a| a.shell.quick.shortcut().is_none());
+    assert!(s.w.rt.state().shell.talk.held().is_some());
+    assert_eq!(s.keys.held(), [SPACE]);
+}
+
+#[test]
+fn leaving_bate_while_the_key_is_held_stops_listening_and_lets_the_key_go() {
+    let mut s = shell_from(Setup {
+        open: Some("b1"),
+        ..Setup::new()
+    });
+    let mock = native::voice::MockVoiceBackend::default();
+    let mic = mock.clone();
+    s.w.rt.update(move |app, _| {
+        app.set_voice_backend(std::sync::Arc::new(mock));
+        native::settings_voice::set(app, Some("Ctrl+Alt+T"));
+    });
+    in_front(&mut s, true);
+    s.keys.edge("ctrl+alt+t", native::quick_ask::Edge::Down, 0);
+    settle(&mut s.w.rt, |a| {
+        *a.voice_state() == native::voice::VoiceState::Listening
+    });
+    in_front(&mut s, false);
+    settle(&mut s.w.rt, |a| {
+        *a.voice_state() == native::voice::VoiceState::Transcribing
+    });
+    assert_eq!(mic.finished_count(), 1);
+    assert_eq!(s.keys.held(), [SPACE], "the key is free for other apps");
 }
 
 // ---- Goldens ----

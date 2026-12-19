@@ -6,6 +6,7 @@
 mod support;
 
 use native::app::COMPOSER;
+use native::quick_ask::{Edge, RecordedKeys};
 use native::shell::{self, Dictation};
 use native::system::Voice;
 use native::voice::{
@@ -326,4 +327,140 @@ fn an_unavailable_backend_falls_back_to_the_systems_dictation() {
     settle(&mut w.rt, |a| *a.voice_state() == VoiceState::Idle);
     assert_eq!(dictation.0.load(Ordering::SeqCst), 1);
     assert!(!has_key(&mut w.rt, VOICE_ERROR));
+}
+
+// ---- Hold to talk ----
+
+const TALK: &str = "ctrl+alt+space";
+
+/// A window whose talk key is the made-up system's, with Bate in front, and a made-up microphone.
+fn talking() -> (World, MockVoiceBackend, RecordedKeys) {
+    let mut w = opened("b1");
+    let mock = MockVoiceBackend::default();
+    let keys = RecordedKeys::default();
+    w.rt.update(|app, _| {
+        app.set_voice_backend(Arc::new(mock.clone()));
+        app.shell.quick.set_keys(Box::new(keys.clone()));
+        app.shell.talk.front = true;
+        native::settings_voice::sync(app);
+    });
+    assert_eq!(keys.held(), [TALK]);
+    (w, mock, keys)
+}
+
+fn voice_is(w: &mut World, state: VoiceState) {
+    settle(&mut w.rt, |a| *a.voice_state() == state);
+    w.rt.finish_rows();
+}
+
+#[test]
+fn holding_the_talk_key_listens_and_letting_go_puts_the_final_words_in_the_box_unsent() {
+    let (mut w, mock, keys) = talking();
+    keys.edge(TALK, Edge::Down, 1_000);
+    voice_is(&mut w, VoiceState::Listening);
+    assert_eq!(mock.started_count(), 1);
+    assert_eq!(
+        w.rt.focused().map(|k| k.to_string()),
+        Some(COMPOSER.to_owned())
+    );
+    // The status names the key to hold.
+    assert!(shows(&mut w.rt, "Listening · ⌃⌥Space"));
+
+    keys.edge(TALK, Edge::Up, 1_000 + native::voice::HOLD_MS);
+    voice_is(&mut w, VoiceState::Transcribing);
+    assert_eq!(mock.finished_count(), 1);
+
+    mock.deliver(VoiceEvent::Transcript(
+        "Check the failing unit tests".to_owned(),
+    ));
+    voice_is(&mut w, VoiceState::Idle);
+    assert_eq!(w.rt.state().text, "Check the failing unit tests");
+    assert!(requests_of(&w.service, "prompt").is_empty());
+}
+
+#[test]
+fn a_tap_keeps_listening_until_the_next_tap() {
+    let (mut w, mock, keys) = talking();
+    keys.edge(TALK, Edge::Down, 1_000);
+    voice_is(&mut w, VoiceState::Listening);
+    keys.edge(TALK, Edge::Up, 1_100);
+    // The release of a tap is the last event it sends: wait for what follows it, then look.
+    keys.edge(TALK, Edge::Down, 5_000);
+    voice_is(&mut w, VoiceState::Transcribing);
+    assert_eq!(
+        mock.finished_count(),
+        1,
+        "the tap's release did not stop it; the second tap did"
+    );
+    keys.edge(TALK, Edge::Up, 5_050);
+    mock.deliver(VoiceEvent::Transcript("hello".to_owned()));
+    voice_is(&mut w, VoiceState::Idle);
+    assert_eq!(w.rt.state().text, "hello");
+}
+
+#[test]
+fn a_press_while_transcribing_cancels_and_the_microphone_button_still_toggles() {
+    let (mut w, mock, keys) = talking();
+    keys.edge(TALK, Edge::Down, 0);
+    voice_is(&mut w, VoiceState::Listening);
+    keys.edge(TALK, Edge::Up, 2_000);
+    voice_is(&mut w, VoiceState::Transcribing);
+    keys.edge(TALK, Edge::Down, 3_000);
+    voice_is(&mut w, VoiceState::Idle);
+    assert_eq!(mock.cancelled_count(), 1);
+    assert_eq!(w.rt.state().text, "");
+    keys.edge(TALK, Edge::Up, 3_010);
+
+    // The button starts it, a tap of the key stops it, as one click stops it.
+    press(&mut w, shell::DICTATE);
+    assert_eq!(w.rt.state().voice_state(), &VoiceState::Listening);
+    keys.edge(TALK, Edge::Down, 9_000);
+    voice_is(&mut w, VoiceState::Transcribing);
+}
+
+#[test]
+fn escape_cancels_a_held_talk_key_and_its_release_does_nothing() {
+    let (mut w, mock, keys) = talking();
+    keys.edge(TALK, Edge::Down, 0);
+    voice_is(&mut w, VoiceState::Listening);
+    assert!(w.rt.key_down(&KeyEvent::new("Escape")));
+    voice_is(&mut w, VoiceState::Idle);
+    assert_eq!(mock.cancelled_count(), 1);
+    keys.edge(TALK, Edge::Up, 5_000);
+    // An Idle window is not started by a release.
+    keys.edge(TALK, Edge::Down, 6_000);
+    voice_is(&mut w, VoiceState::Listening);
+    assert_eq!(mock.started_count(), 2);
+}
+
+#[test]
+fn the_words_heard_so_far_show_dimmed_and_are_neither_text_nor_sent_until_the_final_result() {
+    let (mut w, mock, keys) = talking();
+    w.rt.update(|app, _| app.type_composer("Please"));
+    keys.edge(TALK, Edge::Down, 0);
+    voice_is(&mut w, VoiceState::Listening);
+    mock.deliver(VoiceEvent::Partial("check the fail".to_owned()));
+    settle(&mut w.rt, |a| a.voice_partial() == "check the fail");
+    w.rt.finish_rows();
+    assert!(has_key(&mut w.rt, native::voice::VOICE_PARTIAL));
+    assert!(shows(&mut w.rt, "check the fail"));
+    assert_eq!(w.rt.state().text, "Please", "heard words are not the draft");
+    // A message sent now is the draft alone.
+    assert!(requests_of(&w.service, "prompt").is_empty());
+
+    keys.edge(TALK, Edge::Up, 1_000);
+    voice_is(&mut w, VoiceState::Transcribing);
+    mock.deliver(VoiceEvent::Transcript("check the failing tests".to_owned()));
+    voice_is(&mut w, VoiceState::Idle);
+    assert_eq!(w.rt.state().text, "Please check the failing tests");
+    assert!(!has_key(&mut w.rt, native::voice::VOICE_PARTIAL));
+    assert!(requests_of(&w.service, "prompt").is_empty());
+}
+
+#[test]
+fn listening_looks_as_the_page_draws_it() {
+    support::run_script(
+        "shell/listening",
+        &["--shell", "--voice", "--snapshots", "tests/snapshots"],
+    );
 }

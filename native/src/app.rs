@@ -252,6 +252,8 @@ pub struct App {
     pub window: Option<WindowId>,
     voice: Box<dyn Voice>,
     voice_ptt: crate::voice::VoiceController,
+    /// When the talk key went down, on the clock of its events, while it is held.
+    talk_down: Option<u64>,
     proxy: OnceCell<Proxy<App>>,
 }
 
@@ -341,6 +343,7 @@ impl App {
             window: None,
             voice: Box::new(SystemVoice::default()),
             voice_ptt: crate::voice::VoiceController::default(),
+            talk_down: None,
             proxy: OnceCell::new(),
         };
         if let Some(bot) = want {
@@ -417,6 +420,11 @@ impl App {
     /// Whether the window records and transcribes by itself (else the system's Dictation).
     pub fn has_voice_backend(&self) -> bool {
         self.voice_ptt.has_backend()
+    }
+
+    /// The words heard so far while listening, shown dimmed until the final text comes.
+    pub fn voice_partial(&self) -> &str {
+        self.voice_ptt.partial()
     }
 
     /// Current state of the click-to-dictate voice controller.
@@ -1343,7 +1351,53 @@ impl App {
 
     /// Cancels any active voice capture or transcription session.
     pub fn cancel_voice_ptt(&mut self) {
+        self.talk_down = None;
         self.voice_ptt.cancel();
+    }
+
+    /// The talk key went down or came up (`Edge`, at `at_ms` on the clock of the key's events).
+    /// What that does is [`ptt_decide`](crate::voice::ptt_decide)'s: holding listens, a tap latches
+    /// it on, a press while transcribing cancels. Listening starts only where the Dictate button
+    /// is: the chat, with nothing laid over it.
+    pub fn talk_edge(&mut self, edge: crate::quick_ask::Edge, at_ms: u64, act: &mut Act) {
+        use crate::voice::{Action, PttEvent, PttState, ptt_decide};
+        let event = match edge {
+            crate::quick_ask::Edge::Down => PttEvent::Press,
+            crate::quick_ask::Edge::Up => PttEvent::Release,
+        };
+        let state = PttState {
+            voice: self.voice_ptt.state().into(),
+            down_at_ms: self.talk_down,
+        };
+        match ptt_decide(event, at_ms, &state) {
+            Action::Start => {
+                if self.screen == Screen::Chat
+                    && self.state.open.is_some()
+                    && !crate::palette::covered(self)
+                {
+                    self.talk_down = Some(at_ms);
+                    self.toggle_voice_ptt(act);
+                }
+            }
+            Action::Stop => {
+                self.talk_down = None;
+                self.voice_ptt.stop_listening();
+            }
+            Action::Cancel => self.cancel_voice_ptt(),
+            Action::Latch | Action::Ignore => {
+                if event == PttEvent::Release {
+                    self.talk_down = None;
+                }
+            }
+        }
+    }
+
+    /// Bate is no longer in front, so the talk key is let go and its release will not be told: what
+    /// a held key was listening for stops, as if it had been let go.
+    pub fn talk_lost(&mut self) {
+        if self.talk_down.take().is_some() {
+            self.voice_ptt.stop_listening();
+        }
     }
 
     /// Dismisses an inline voice error and returns to Idle.
