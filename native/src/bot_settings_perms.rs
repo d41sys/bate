@@ -5,6 +5,7 @@
 use crate::app::App;
 use crate::bot_settings_rows::{Ctx, Hint, code_span, key, problem, row_of, run};
 use crate::controls::{self, words};
+use crate::conversations;
 use crate::forms::{self, Kind};
 use crate::reveal::{self, Piece};
 use crate::tokens::*;
@@ -65,6 +66,25 @@ pub struct ConversationGrant {
     pub target: String,
     pub conversation: String,
     pub title: String,
+}
+
+/// What `list_approvals` says.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Approvals {
+    pub entries: Vec<Approval>,
+    pub chain_ok: bool,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Approval {
+    pub at: i64,
+    pub kind: String,
+    pub target: String,
+    pub decision: String,
+    pub scope: String,
+    pub answered_by: String,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -366,6 +386,62 @@ fn submit_secret_form(app: &mut App, bot_id: &str) {
             app.bot_settings.secret_error = Some(why);
         }
     }
+}
+
+/// What was decided, how far it reaches and who said so: "Allowed once, in this window".
+fn decided(a: &Approval) -> String {
+    let decision = match a.decision.as_str() {
+        "allowed" => "Allowed",
+        "denied" => "Denied",
+        "revoked" => "Removed",
+        "expired" => "Expired",
+        _ => "Decided",
+    };
+    let scope = match a.scope.as_str() {
+        "once" => " once",
+        "conversation" => " in one conversation",
+        "always" => " always",
+        _ => "",
+    };
+    let by = match a.answered_by.as_str() {
+        "window" => ", in this window",
+        "device" => ", from a paired device",
+        "channel" => ", from a chat",
+        "rule" => ", by a standing permission",
+        _ => "",
+    };
+    format!("{decision}{scope}{by}")
+}
+
+/// `Approval history`: what the bot was allowed or refused, newest first.
+pub fn history(cx: Ctx<'_>) -> Option<V> {
+    let k = cx.k;
+    let found: Approvals = cx.app.state.pages.value(&cx.key("approvals"))?;
+    let mut rows: Vec<V> = Vec::new();
+    if found.entries.is_empty() {
+        rows.push(forms::note(
+            k,
+            "Nothing yet. Every answer to a question is kept here.",
+        ));
+    } else if !found.chain_ok {
+        rows.push(forms::error(
+            k,
+            "This history does not match its record: a line may have been changed or removed.",
+        ));
+    }
+    for entry in &found.entries {
+        let said = format!(
+            "{}, {}",
+            decided(entry),
+            conversations::when(entry.at, cx.app.now, &cx.app.zone)
+        );
+        rows.push(
+            row_of(cx, action(&entry.kind))
+                .hint(Hint::Rich(revealed(k, &entry.target)))
+                .control(forms::note(k, &said)),
+        );
+    }
+    Some(forms::group(k, "history", "Approval history", rows))
 }
 
 /// `Secrets`: the names of what the bot types into a page, Remove for each, and a direct Add form.

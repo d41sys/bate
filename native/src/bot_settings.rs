@@ -97,6 +97,12 @@ pub fn enter(app: &mut App) -> Vec<String> {
         "get_permissions",
         &["permissions_changed"],
     ));
+    app.watch(Resource::new(
+        key(&id, "approvals"),
+        "list_approvals",
+        json!({"bot": id, "limit": 50}),
+        &["permissions_changed", "bots_changed"],
+    ));
     // A turn that ended has counted.
     app.watch(of_bot("usage", "get_usage", &["bots_changed"]));
     app.watch(of_bot("secrets", "list_secrets", &["secrets_changed"]));
@@ -196,6 +202,7 @@ pub fn screen(app: &App, ui: &Cx, k: &Tokens, bot: &Bot) -> V {
     groups.extend(perms::always(cx));
     groups.extend(perms::in_conversation(cx));
     groups.extend(perms::blocked(cx));
+    groups.extend(perms::history(cx));
     groups.push(perms::secrets(cx));
     groups.push(access::files_and_network(cx));
     groups.extend(access::browser(cx));

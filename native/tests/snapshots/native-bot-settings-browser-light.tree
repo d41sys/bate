@@ -126,11 +126,11 @@ generic @0,0,900,760
       text @388.34,24,37.39,20 t="Moss"
       text @433.73,24,55.4,20 t="Settings"
       image @497.13,28,12,12 deco
-   generic #bot-settings @264,60,628,692 sc=0,1900,0,2148
-    generic @288,-1832,580,2824
-     generic @288,-1832,580,2824
+   generic #bot-settings @264,60,628,692 sc=0,1900,0,2320
+    generic @288,-1832,580,2996
+     generic @288,-1832,580,2996
       generic @288,-1832,580,16
-      generic @288,-1816,580,2792
+      generic @288,-1816,580,2964
        generic #group-pause @288,-1816,580,80
         heading @288,-1816,580,18 t="Pause"
         generic @288,-1794,580,58
@@ -412,153 +412,177 @@ generic @0,0,900,760
            generic @804.28,-32,63.72,26
             button #bot:b4:unblock-0 @804.28,-32,63.72,26 lb="Unblock docs__delete_page" tab
              text @812.28,-26.5,47.72,15 t="Unblock"
-       generic #group-secrets @288,26,580,98
-        heading @288,26,580,18 t="Secrets"
-        generic @288,48,580,76
+       generic #group-history @288,26,580,148
+        heading @288,26,580,18 t="Approval history"
+        generic @288,48,580,126
          generic @288,48,580,42
           generic @288,52,580,34
-           generic @288,52,502.07,34
-            text @288,52,502.07,18 t="portal-login"
-            text @288,70,502.07,16 t="For portal.example.net. The bot types it there and never sees it."
-           generic @806.07,56,61.93,26
-            button #bot:b4:secret-0 @806.07,56,61.93,26 lb="Remove the secret portal-login for portal.example.net" tab
-             text @814.07,61.5,45.93,15 t="Remove"
-         generic @288,90,580,34
-          button #bot:b4:secret-add @288,94,78.83,26 lb="Add secret" tab
-           text @296,99.5,62.83,15 t="Add secret"
-       generic #group-files @288,148,580,136
-        heading @288,148,580,18 t="Files and network"
-        generic @288,170,580,114
-         generic @288,170,580,36
-          generic @288,179,580,18
-           generic @288,179,528,18
-            text @288,179,528,18 t="Whole disk (otherwise only the bot's folder)"
-           generic @832,180,36,16
-            generic @832,188,0,0
-            switch #bot:b4:disk @840,180,28,16 lb="Whole disk (otherwise only the bot's folder)" ck=false tab
-             generic @840,180,28,16
-              generic #bot:b4:disk:knob @842,182,12,12
-         generic @288,206,580,36
-          generic @288,215,580,18
-           generic @288,215,528,18
-            text @288,215,528,18 t="Commands reach only these hosts (otherwise any host)"
-           generic @832,216,36,16
-            generic @832,224,0,0
-            switch #bot:b4:network @840,216,28,16 lb="Commands reach only these hosts (otherwise any host)" ck=false tab
-             generic @840,216,28,16
-              generic #bot:b4:network:knob @842,218,12,12
-         generic @288,242,580,42
-          generic @288,246,580,34
-           generic @288,246,528,34
-            text @288,246,528,18 t="Search the web"
-            text @288,264,528,16 t="The search runs at ChatGPT."
-           generic @832,255,36,16
-            generic @832,263,0,0
-            switch #bot:b4:search @840,255,28,16 lb="Search the web" ck=false tab
-             generic @840,255,28,16
-              generic #bot:b4:search:knob @842,257,12,12
-       generic #group-browser @288,308,580,58
-        heading @288,308,580,18 t="Browser"
-        generic @288,330,580,36
-         generic @288,330,580,36
-          generic @288,335,580,26
-           generic @288,339,475.2,18
-            text @288,339,475.2,18 t="You have the bot's browser"
-           generic @779.2,335,88.8,26
-            button #bot:b4:hand-back @779.2,335,88.8,26 lb="Hand it back" tab
-             text @787.2,340.5,72.8,15 t="Hand it back"
-       generic #group-engine @288,390,580,368
-        heading @288,390,580,18 t="Engine"
-        generic @288,412,580,346
-         generic @288,412,580,38
-          generic @288,416,580,30
-           generic @288,422,336,18
-            text @288,422,336,18 t="Engine"
-           generic @640,416,228,30
-            generic @640,431,0,0
-            combobox #bot:b4:engine @648,416,220,30 lb="Bate's own engine" tab
-             text @660,423,174,16 t="Bate's own engine"
-             image @842,424,14,14 deco
-         generic @288,450,580,42
-          generic @288,454,580,34
-           generic @288,454,361.38,34
-            text @288,454,361.38,18 t="Scout agent adapter, installed by Bate"
-            text @288,472,361.38,16 t="Version 0.4.0."
-           generic @665.38,458,202.62,26
-            generic @665.38,458,202.62,26
-             button #bot:b4:adapter-check-scout-agent @665.38,458,122.38,26 lb="Check for updates" tab
-              text @673.38,463.5,106.38,15 t="Check for updates"
-             button #bot:b4:adapter-remove-scout-agent @795.76,458,72.24,26 lb="Remove…" tab
-              text @803.76,463.5,56.24,15 t="Remove…"
-         generic @288,492,580,92
-          generic @288,496,580,18
-           text @288,496,580,18 t="Other agent (not installed)"
-          generic @288,522,580,58
-           generic @288,522,580,58
-            generic @288,530,526.09,42
-             text @304,542,494.09,18 t="install-other-agent --global"
-            button #copy-bot:b4:install-0 @822.09,538,45.91,26 lb="Copy" tab
-             text @830.09,543.5,29.91,15 t="Copy"
-         generic @288,584,580,42
-          generic @288,588,580,34
-           generic @288,588,502.83,34
-            text @288,588,502.83,18 t="Other agent adapter"
-            text @288,606,502.83,16 t="Bate can fetch the program that connects it, into its own folder."
-           generic @806.83,592,61.17,26
-            button #bot:b4:adapter-install-other-agent @806.83,592,61.17,26 lb="Install…" tab
-             text @814.83,597.5,45.17,15 t="Install…"
-         text @288,626,580,32 t="Bate looks again each time these settings are opened."
-         generic @288,658,580,58
-          generic @288,662,580,50
-           generic @288,662,336,50
-            text @288,662,336,18 t="Fast model"
-            text @288,680,336,32 t="Used for compaction, summaries, read-only helper turns, and auto-routed simple turns."
-           generic @640,672,228,30
-            generic @640,687,0,0
-            combobox #bot:b4:fast-model @648,672,220,30 lb="None" tab
-             text @660,679,174,16 t="None"
-             image @842,680,14,14 deco
-         generic @288,716,580,42
-          generic @288,720,580,34
-           generic @288,720,528,34
-            text @288,720,528,18 t="Auto-route simple turns"
-            text @288,738,528,16 t="Choose a fast model to route simple first-round prompts automatically."
-           generic @832,729,36,16
-            generic @832,737,0,0
-            switch #bot:b4:auto-route-fast @840,729,28,16 lb="Auto-route simple turns" ck=false tab
-             generic @840,729,28,16
-              generic #bot:b4:auto-route-fast:knob @842,731,12,12
-       generic #group-export @288,782,580,106
-        heading @288,782,580,18 t="Export"
-        generic @288,804,580,84
-         generic @288,804,580,42
-          generic @288,808,580,34
-           generic @288,808,536,34
-            text @288,808,536,18 t="With notes"
-            text @288,826,536,16 t="Its memory notes go in the file too."
-           generic @840,817,28,16
-            switch #bot:b4:export-notes @840,817,28,16 lb="With notes" ck=false tab
-             generic @840,817,28,16
-              generic #bot:b4:export-notes:knob @842,819,12,12
-         generic @288,846,580,42
-          generic @288,850,580,34
-           generic @288,850,479.38,34
-            text @288,850,479.38,18 t="Export bot"
-            text @288,868,479.38,16 t="One file to import as a new bot. No sign-ins, keys or chats."
-           generic @783.38,854,84.62,26
-            generic @783.38,867,0,0
-            button #bot:b4:export @791.38,854,76.62,26 lb="Export bot" tab
-             text @799.38,859.5,60.62,15 t="Export bot"
-       generic #group-delete @288,912,580,64
-        heading @288,912,580,18 t="Delete"
-        generic @288,934,580,42
-         generic @288,934,580,42
-          generic @288,938,580,34
-           generic @288,938,452.88,34
-            text @288,938,452.88,18 t="Delete this bot"
-            text @288,956,452.88,16 t="Its folder moves to the Trash."
-           generic @756.88,942,111.12,26
-            button #bot:b4:delete @756.88,942,111.12,26 lb="Delete this bot…" tab
-             text @764.88,947.5,95.12,15 t="Delete this bot…"
-      generic @288,976,580,16
+           generic @288,52,264.06,34
+            text @288,52,264.06,18 t="Run commands"
+            text @288,70,264.06,16 t="git status"
+           generic @568.06,53,299.94,32
+            text @568.06,53,299.94,32 t="Allowed always, by a standing permission, 1 Jan 1970"
+         generic @288,90,580,42
+          generic @288,94,580,34
+           generic @288,94,304.04,34
+            text @288,94,304.04,18 t="Change files"
+            text @288,112,304.04,16 t="notes/plums.md"
+           generic @608.04,95,259.96,32
+            text @608.04,95,259.96,32 t="Denied once, from a paired device, 1 Jan 1970"
+         generic @288,132,580,42
+          generic @288,136,580,34
+           generic @288,136,317.79,34
+            text @288,136,317.79,18 t="Read files"
+            text @288,154,317.79,16 t="notes/pears.md"
+           generic @621.79,137,246.21,32
+            text @621.79,137,246.21,32 t="Removed always, in this window, 1 Jan 1970"
+       generic #group-secrets @288,198,580,98
+        heading @288,198,580,18 t="Secrets"
+        generic @288,220,580,76
+         generic @288,220,580,42
+          generic @288,224,580,34
+           generic @288,224,502.07,34
+            text @288,224,502.07,18 t="portal-login"
+            text @288,242,502.07,16 t="For portal.example.net. The bot types it there and never sees it."
+           generic @806.07,228,61.93,26
+            button #bot:b4:secret-0 @806.07,228,61.93,26 lb="Remove the secret portal-login for portal.example.net" tab
+             text @814.07,233.5,45.93,15 t="Remove"
+         generic @288,262,580,34
+          button #bot:b4:secret-add @288,266,78.83,26 lb="Add secret" tab
+           text @296,271.5,62.83,15 t="Add secret"
+       generic #group-files @288,320,580,136
+        heading @288,320,580,18 t="Files and network"
+        generic @288,342,580,114
+         generic @288,342,580,36
+          generic @288,351,580,18
+           generic @288,351,528,18
+            text @288,351,528,18 t="Whole disk (otherwise only the bot's folder)"
+           generic @832,352,36,16
+            generic @832,360,0,0
+            switch #bot:b4:disk @840,352,28,16 lb="Whole disk (otherwise only the bot's folder)" ck=false tab
+             generic @840,352,28,16
+              generic #bot:b4:disk:knob @842,354,12,12
+         generic @288,378,580,36
+          generic @288,387,580,18
+           generic @288,387,528,18
+            text @288,387,528,18 t="Commands reach only these hosts (otherwise any host)"
+           generic @832,388,36,16
+            generic @832,396,0,0
+            switch #bot:b4:network @840,388,28,16 lb="Commands reach only these hosts (otherwise any host)" ck=false tab
+             generic @840,388,28,16
+              generic #bot:b4:network:knob @842,390,12,12
+         generic @288,414,580,42
+          generic @288,418,580,34
+           generic @288,418,528,34
+            text @288,418,528,18 t="Search the web"
+            text @288,436,528,16 t="The search runs at ChatGPT."
+           generic @832,427,36,16
+            generic @832,435,0,0
+            switch #bot:b4:search @840,427,28,16 lb="Search the web" ck=false tab
+             generic @840,427,28,16
+              generic #bot:b4:search:knob @842,429,12,12
+       generic #group-browser @288,480,580,58
+        heading @288,480,580,18 t="Browser"
+        generic @288,502,580,36
+         generic @288,502,580,36
+          generic @288,507,580,26
+           generic @288,511,475.2,18
+            text @288,511,475.2,18 t="You have the bot's browser"
+           generic @779.2,507,88.8,26
+            button #bot:b4:hand-back @779.2,507,88.8,26 lb="Hand it back" tab
+             text @787.2,512.5,72.8,15 t="Hand it back"
+       generic #group-engine @288,562,580,368
+        heading @288,562,580,18 t="Engine"
+        generic @288,584,580,346
+         generic @288,584,580,38
+          generic @288,588,580,30
+           generic @288,594,336,18
+            text @288,594,336,18 t="Engine"
+           generic @640,588,228,30
+            generic @640,603,0,0
+            combobox #bot:b4:engine @648,588,220,30 lb="Bate's own engine" tab
+             text @660,595,174,16 t="Bate's own engine"
+             image @842,596,14,14 deco
+         generic @288,622,580,42
+          generic @288,626,580,34
+           generic @288,626,361.38,34
+            text @288,626,361.38,18 t="Scout agent adapter, installed by Bate"
+            text @288,644,361.38,16 t="Version 0.4.0."
+           generic @665.38,630,202.62,26
+            generic @665.38,630,202.62,26
+             button #bot:b4:adapter-check-scout-agent @665.38,630,122.38,26 lb="Check for updates" tab
+              text @673.38,635.5,106.38,15 t="Check for updates"
+             button #bot:b4:adapter-remove-scout-agent @795.76,630,72.24,26 lb="Remove…" tab
+              text @803.76,635.5,56.24,15 t="Remove…"
+         generic @288,664,580,92
+          generic @288,668,580,18
+           text @288,668,580,18 t="Other agent (not installed)"
+          generic @288,694,580,58
+           generic @288,694,580,58
+            generic @288,702,526.09,42
+             text @304,714,494.09,18 t="install-other-agent --global"
+            button #copy-bot:b4:install-0 @822.09,710,45.91,26 lb="Copy" tab
+             text @830.09,715.5,29.91,15 t="Copy"
+         generic @288,756,580,42
+          generic @288,760,580,34
+           generic @288,760,502.83,34
+            text @288,760,502.83,18 t="Other agent adapter"
+            text @288,778,502.83,16 t="Bate can fetch the program that connects it, into its own folder."
+           generic @806.83,764,61.17,26
+            button #bot:b4:adapter-install-other-agent @806.83,764,61.17,26 lb="Install…" tab
+             text @814.83,769.5,45.17,15 t="Install…"
+         text @288,798,580,32 t="Bate looks again each time these settings are opened."
+         generic @288,830,580,58
+          generic @288,834,580,50
+           generic @288,834,336,50
+            text @288,834,336,18 t="Fast model"
+            text @288,852,336,32 t="Used for compaction, summaries, read-only helper turns, and auto-routed simple turns."
+           generic @640,844,228,30
+            generic @640,859,0,0
+            combobox #bot:b4:fast-model @648,844,220,30 lb="None" tab
+             text @660,851,174,16 t="None"
+             image @842,852,14,14 deco
+         generic @288,888,580,42
+          generic @288,892,580,34
+           generic @288,892,528,34
+            text @288,892,528,18 t="Auto-route simple turns"
+            text @288,910,528,16 t="Choose a fast model to route simple first-round prompts automatically."
+           generic @832,901,36,16
+            generic @832,909,0,0
+            switch #bot:b4:auto-route-fast @840,901,28,16 lb="Auto-route simple turns" ck=false tab
+             generic @840,901,28,16
+              generic #bot:b4:auto-route-fast:knob @842,903,12,12
+       generic #group-export @288,954,580,106
+        heading @288,954,580,18 t="Export"
+        generic @288,976,580,84
+         generic @288,976,580,42
+          generic @288,980,580,34
+           generic @288,980,536,34
+            text @288,980,536,18 t="With notes"
+            text @288,998,536,16 t="Its memory notes go in the file too."
+           generic @840,989,28,16
+            switch #bot:b4:export-notes @840,989,28,16 lb="With notes" ck=false tab
+             generic @840,989,28,16
+              generic #bot:b4:export-notes:knob @842,991,12,12
+         generic @288,1018,580,42
+          generic @288,1022,580,34
+           generic @288,1022,479.38,34
+            text @288,1022,479.38,18 t="Export bot"
+            text @288,1040,479.38,16 t="One file to import as a new bot. No sign-ins, keys or chats."
+           generic @783.38,1026,84.62,26
+            generic @783.38,1039,0,0
+            button #bot:b4:export @791.38,1026,76.62,26 lb="Export bot" tab
+             text @799.38,1031.5,60.62,15 t="Export bot"
+       generic #group-delete @288,1084,580,64
+        heading @288,1084,580,18 t="Delete"
+        generic @288,1106,580,42
+         generic @288,1106,580,42
+          generic @288,1110,580,34
+           generic @288,1110,452.88,34
+            text @288,1110,452.88,18 t="Delete this bot"
+            text @288,1128,452.88,16 t="Its folder moves to the Trash."
+           generic @756.88,1114,111.12,26
+            button #bot:b4:delete @756.88,1114,111.12,26 lb="Delete this bot…" tab
+             text @764.88,1119.5,95.12,15 t="Delete this bot…"
+      generic @288,1148,580,16
   generic @892,8,8,744
