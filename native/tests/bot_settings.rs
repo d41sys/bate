@@ -231,7 +231,7 @@ fn extra_folders_hydrate_render_badges_and_save_via_set_bot() {
     install(&service);
     service.change(|d| {
         d.bots[0]["extraFolders"] = json!([
-            {"path": "/Users/alice/reference", "readOnly": true}
+            {"path": "/Users/alice/reference", "readOnly": true, "protected": [".ssh", ".env"]}
         ]);
     });
     let app = App::new(
@@ -256,6 +256,10 @@ fn extra_folders_hydrate_render_badges_and_save_via_set_bot() {
     assert!(shows(&mut w.rt, "Extra folders"));
     assert!(shows(&mut w.rt, "/Users/alice/reference"));
     assert!(shows(&mut w.rt, "Read-only"));
+    assert!(!shows(
+        &mut w.rt,
+        "Git hooks and shell settings in this folder stay read-only."
+    ));
     assert!(on(&mut w, &k("b1", "extra-folder-ro")));
     assert!(disabled(&mut w, &k("b1", "extra-folder-add")));
 
@@ -280,6 +284,10 @@ fn extra_folders_hydrate_render_badges_and_save_via_set_bot() {
     saved(&mut w, &k("b1", "extra-folders"));
     assert!(shows(&mut w.rt, "/Users/alice/shared"));
     assert!(shows(&mut w.rt, "Read & write"));
+    assert!(shows(
+        &mut w.rt,
+        "Git hooks and shell settings in this folder stay read-only."
+    ));
     // Input clears and Read-only resets to safe default ON after save.
     assert_eq!(node(&mut w, &k("b1", "extra-folder-path"))["value"], "");
     assert!(on(&mut w, &k("b1", "extra-folder-ro")));

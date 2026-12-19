@@ -70,6 +70,7 @@ fn add_extra_folder(app: &mut App) {
     next.push(ExtraFolder {
         path,
         read_only: !app.bot_settings.extra_folder_writable,
+        ..Default::default()
     });
     save_extra_folders(app, &bot.id, &next);
 }
@@ -149,6 +150,14 @@ fn extra_folders_rows(cx: Ctx<'_>) -> Vec<V> {
                 .child(badge)
                 .child(remove),
         );
+        if !folder.read_only {
+            content = content.child(
+                text("Git hooks and shell settings in this folder stay read-only.")
+                    .font_size(SIZE_SMALL)
+                    .line_height(LEADING_SMALL)
+                    .color(k.fg_muted),
+            );
+        }
     }
 
     let path_input = forms::field(

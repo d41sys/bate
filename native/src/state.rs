@@ -92,6 +92,10 @@ pub struct ExtraFolder {
     pub path: String,
     #[serde(default = "default_extra_folder_read_only")]
     pub read_only: bool,
+    /// Entry names the limit keeps unwritable or unreadable inside this folder. Reported by the
+    /// service only; never sent back.
+    #[serde(skip_serializing)]
+    pub protected: Vec<String>,
 }
 
 fn default_extra_folder_read_only() -> bool {

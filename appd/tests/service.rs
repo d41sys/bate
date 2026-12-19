@@ -32948,9 +32948,29 @@ fn extra_folders_configure_validate_and_enforce_sandbox_access() {
     );
     wait_for_stop(&mut w);
 
+    let credentials = [".ssh", ".aws", ".gnupg", ".kube", ".netrc", ".env"];
+    let writes = [
+        ".git/hooks",
+        ".git/config",
+        ".git/modules/*/hooks",
+        ".envrc",
+        ".zshrc",
+        ".zprofile",
+        ".bashrc",
+        ".bash_profile",
+        ".profile",
+        ".vscode",
+        ".idea",
+        ".mcp.json",
+    ];
+    let all_protected = [writes.as_slice(), credentials.as_slice()].concat();
     let expected = json!([
-        {"path": ro_canon.to_string_lossy(), "readOnly": true},
-        {"path": rw_canon.to_string_lossy(), "readOnly": false},
+        {"path": ro_canon.to_string_lossy(), "readOnly": true, "protected": credentials},
+        {
+            "path": rw_canon.to_string_lossy(),
+            "readOnly": false,
+            "protected": all_protected
+        },
     ]);
     assert_eq!(
         w.ok("open_bot", json!({"bot": bot}))["bot"]["extraFolders"],
