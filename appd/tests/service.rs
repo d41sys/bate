@@ -5502,13 +5502,16 @@ fn a_bot_is_kept_in_its_folder_by_the_system_until_it_is_given_the_whole_disk() 
     assert_eq!(probe(&mut w, &bot, "n7b", &socket), "ok");
     assert_eq!(probe(&mut w, &bot, "n7c", "keychain x"), "ok");
     assert_eq!(probe(&mut w, &bot, "n7d", &signal), "ok");
-    // Sensitive env vars stay scrubbed even in whole-disk mode; non-sensitive vars pass.
+    // Even in whole-disk mode only the base list passes: not sensitive names, not other variables.
     assert_eq!(probe(&mut w, &bot, "n7e", "env USER_TOKEN"), "refused");
     assert_eq!(
         probe(&mut w, &bot, "n7e2", "env BATE_FALLBACK_API_KEY"),
         "refused"
     );
-    assert_eq!(probe(&mut w, &bot, "n7e3", "env USER_CUSTOM_VAR"), "ok");
+    assert_eq!(
+        probe(&mut w, &bot, "n7e3", "env USER_CUSTOM_VAR"),
+        "refused"
+    );
     assert_eq!(probe(&mut w, &bot, "n7f", &read_tmp), "ok");
     fs::remove_file(&tmp).unwrap();
 

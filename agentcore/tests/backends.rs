@@ -1033,12 +1033,12 @@ printf '%s\n' '{{"type":"result","is_error":false,"session_id":"sess-hard-1","us
     assert!(!argv.contains("bypassPermissions"), "{argv}");
     assert!(argv.contains("--permission-mode plan"), "{argv}");
 
-    // 3. Ambient sensitive env vars were scrubbed while safe env vars remained.
+    // 3. Ambient variables outside the base list were not passed, sensitive or not.
     let env_seen = fs::read_to_string(&env_log).unwrap();
     assert!(env_seen.contains("AWS=\n"), "{env_seen}");
     assert!(env_seen.contains("GH=\n"), "{env_seen}");
     assert!(env_seen.contains("BATE_KEY=\n"), "{env_seen}");
-    assert!(env_seen.contains("SAFE=kept-ok\n"), "{env_seen}");
+    assert!(env_seen.contains("SAFE=\n"), "{env_seen}");
 
     // 4. Temp MCP config was 0600, outside bot_dir/work_dir, and deleted on turn end.
     let mcp_path = PathBuf::from(fs::read_to_string(&mcp_path_log).unwrap().trim());

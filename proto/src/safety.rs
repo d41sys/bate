@@ -3,6 +3,7 @@
 
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
+use std::ffi::OsString;
 use std::fmt;
 use std::process::Command;
 
@@ -36,6 +37,10 @@ pub fn is_sensitive_env_name(name: &str) -> bool {
             | "REDIS_URL"
             | "PGPASSWORD"
             | "MYSQL_PWD"
+            | "SSH_AUTH_SOCK"
+            | "KUBECONFIG"
+            | "GOOGLE_APPLICATION_CREDENTIALS"
+            | "DOCKER_CONFIG"
     ) {
         return true;
     }
@@ -54,21 +59,51 @@ pub fn is_sensitive_env_name(name: &str) -> bool {
         "_BEARER",
         "_COOKIE",
         "_SIGNING_KEY",
+        "_PAT",
+        "_DSN",
+        "_SID",
+        "_CONNECTION_STRING",
     ];
     SENSITIVE_SUFFIXES
         .iter()
         .any(|suffix| upper.ends_with(suffix))
 }
 
-/// Removes every currently-set ambient environment variable matching [`is_sensitive_env_name`]
-/// from `cmd` so child processes cannot inherit host credentials.
-pub fn strip_sensitive_env(cmd: &mut Command) {
-    for (key, _) in std::env::vars_os() {
-        let name = key.to_string_lossy();
-        if is_sensitive_env_name(&name) {
-            cmd.env_remove(&key);
-        }
-    }
+/// The only ambient environment variables a program started for a model gets: `LC_*` too.
+pub const BASE_ENV: [&str; 10] = [
+    "PATH",
+    "HOME",
+    "USER",
+    "LOGNAME",
+    "SHELL",
+    "TERM",
+    "LANG",
+    "TMPDIR",
+    "TZ",
+    "__CF_USER_TEXT_ENCODING",
+];
+
+/// Whether `name` is in [`BASE_ENV`] or is an `LC_*` locale variable.
+pub fn is_base_env_name(name: &str) -> bool {
+    BASE_ENV.contains(&name) || name.starts_with("LC_")
+}
+
+/// The ambient environment a child process gets: the base list plus the named `extra` variables
+/// that are set. A name [`is_sensitive_env_name`] matches is never passed, even as an extra.
+pub fn child_env(extra: &[&str]) -> Vec<(OsString, OsString)> {
+    std::env::vars_os()
+        .filter(|(key, _)| {
+            key.to_str().is_some_and(|name| {
+                !is_sensitive_env_name(name) && (is_base_env_name(name) || extra.contains(&name))
+            })
+        })
+        .collect()
+}
+
+/// Clears the environment of `cmd` and sets back [`child_env`]. Call it before setting anything
+/// else: what a connector declares and what Bate sets itself is set by name afterwards.
+pub fn apply_child_env(cmd: &mut Command, extra: &[&str]) {
+    cmd.env_clear().envs(child_env(extra));
 }
 
 /// Replacement inserted where an LLM chat-template control token is stripped from untrusted data.
@@ -849,6 +884,14 @@ mod tests {
             "API_BEARER",
             "SESSION_COOKIE",
             "JWT_SIGNING_KEY",
+            "DEPLOY_PAT",
+            "SENTRY_DSN",
+            "TWILIO_ACCOUNT_SID",
+            "DB_CONNECTION_STRING",
+            "SSH_AUTH_SOCK",
+            "KUBECONFIG",
+            "GOOGLE_APPLICATION_CREDENTIALS",
+            "DOCKER_CONFIG",
         ] {
             assert!(
                 is_sensitive_env_name(sensitive),
@@ -878,26 +921,26 @@ mod tests {
     }
 
     #[test]
-    fn strip_sensitive_env_removes_all_sensitive_ambient_vars_on_command() {
-        let mut cmd = Command::new("/usr/bin/true");
-        strip_sensitive_env(&mut cmd);
-        let removed: Vec<&std::ffi::OsStr> = cmd
-            .get_envs()
-            .filter_map(|(k, v)| v.is_none().then_some(k))
-            .collect();
-        for (k, _) in std::env::vars_os() {
+    fn child_env_passes_only_base_names_and_unlisted_extras_are_dropped() {
+        let env = child_env(&[]);
+        for (k, _) in &env {
             let name = k.to_string_lossy();
-            if is_sensitive_env_name(&name) {
-                assert!(
-                    removed.contains(&k.as_os_str()),
-                    "sensitive ambient var {name} was not removed"
-                );
-            } else {
-                assert!(
-                    !removed.contains(&k.as_os_str()),
-                    "non-sensitive ambient var {name} was unexpectedly removed"
-                );
-            }
+            assert!(is_base_env_name(&name), "{name} is not in the base list");
         }
+        let mut cmd = Command::new("/usr/bin/true");
+        apply_child_env(&mut cmd, &[]);
+        assert!(cmd.get_envs().all(|(_, v)| v.is_some()));
+    }
+
+    #[test]
+    fn listed_extra_that_matches_the_deny_list_is_not_passed() {
+        // `PATH` is set everywhere; an extra that is sensitive by name never is.
+        let env = child_env(&["BATE_MODEL_API_KEY", "ACME_PAT", "PATH"]);
+        assert!(env.iter().any(|(k, _)| k == "PATH"));
+        for (k, _) in &env {
+            assert!(!is_sensitive_env_name(&k.to_string_lossy()));
+        }
+        assert!(is_base_env_name("LC_ALL") && !is_base_env_name("LCX"));
+        assert!(is_sensitive_env_name("ACME_PAT") && is_sensitive_env_name("SSH_AUTH_SOCK"));
     }
 }
