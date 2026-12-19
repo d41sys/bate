@@ -21408,6 +21408,7 @@ const MEMORY_EVAL_FLOORS: &[(&str, f64, f64, f64)] = &[
     ("word_form", 0.95, 0.95, 0.80),
     ("multi_word", 0.95, 0.95, 0.95),
     ("recent", 0.95, 0.95, 0.67),
+    ("ambiguous", 0.90, 0.95, 0.80),
 ];
 
 #[test]

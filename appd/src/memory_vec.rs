@@ -23,7 +23,7 @@ pub const RRF_K: f64 = 60.0;
 /// Weight of the text-match list in [`rrf_fuse`].
 ///
 /// The weights, `MIN_VECTOR_SIMILARITY`, `SCORE_STEP` and `PHRASE_BONUS` (both in `store.rs`) were
-/// chosen on `appd/tests/fixtures/memory_eval.json` (58 queries over 51 notes; the test
+/// chosen on `appd/tests/fixtures/memory_eval.json` (62 queries over 51 notes; the test
 /// `memory_search_ranking_holds_its_measured_recall_per_query_kind` prints the table).
 ///
 /// What is guaranteed: recency never reorders notes that a text or vector score tells apart.
@@ -56,7 +56,9 @@ pub const RRF_K: f64 = 60.0;
 /// | floor 0.34                      | 1.000 | 0.500 (r 0.50) | 0.300 (r 0.30) | 0.870  |
 /// | floor 0.40                      | 0.944 | 0.300 (r 0.30) | 0.300 (r 0.30) | 0.870  |
 ///
-/// Multi-word queries score 1.000 in every row down to floor 0.28. A recency weight of 0.5 or
+/// Multi-word queries score 1.000 in every row down to floor 0.28. The four `ambiguous` queries
+/// (one word that several notes legitimately match; every such note is relevant) score MRR 0.875,
+/// recall@5 0.958, recall@10 1.000 at the chosen values; they were not swept. A recency weight of 0.5 or
 /// 1 lifts the one-word `recent` queries a little (0.76 to 0.78) but costs exact matches (0.85
 /// to 0.91), which is the bug this fixes. Vector weight 0.5 keeps a typo-friendly vector from
 /// outvoting a phrase match (exact 0.917 at weight 1); the vector list still finds every typo

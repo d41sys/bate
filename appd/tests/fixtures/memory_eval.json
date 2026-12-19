@@ -662,6 +662,42 @@
    "relevant": [
     "sourdough-starter.md"
    ]
+  },
+  {
+   "query": "descaling",
+   "kind": "ambiguous",
+   "relevant": [
+    "espresso-machine.md",
+    "errands.md"
+   ]
+  },
+  {
+   "query": "release",
+   "kind": "ambiguous",
+   "relevant": [
+    "release-process.md",
+    "release-tagging.md",
+    "release-cleanup.md",
+    "rollback-procedure.md",
+    "party-planning.md",
+    "standup-notes.md"
+   ]
+  },
+  {
+   "query": "lease",
+   "kind": "ambiguous",
+   "relevant": [
+    "apartment-lease.md",
+    "moving-checklist.md"
+   ]
+  },
+  {
+   "query": "citric acid",
+   "kind": "ambiguous",
+   "relevant": [
+    "espresso-machine.md",
+    "dishwasher-care.md"
+   ]
   }
  ]
 }
