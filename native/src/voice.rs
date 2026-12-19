@@ -415,11 +415,10 @@ pub struct SubprocessVoiceBackend {
     args: Vec<String>,
     capture_timeout: Duration,
     finalize_timeout: Duration,
-    /// A check that the program can run at all, and the sign the program gives once the
-    /// microphone is open. Set, the backend reports [`VoiceEvent::Unavailable`] when the check or
-    /// the start fails, and [`VoiceEvent::Listening`] when the program says it is ready; unset,
-    /// it reports neither.
-    preflight: Option<(String, Vec<String>)>,
+    /// Set, the program says on stderr when the microphone is open, and the backend reports
+    /// [`VoiceEvent::Listening`] then, and [`VoiceEvent::Unavailable`] when the program cannot
+    /// start or stops before that without a reason of the person's own; unset, it reports neither.
+    announces: bool,
 }
 
 impl SubprocessVoiceBackend {
@@ -429,12 +428,12 @@ impl SubprocessVoiceBackend {
             args,
             capture_timeout: CAPTURE_TIMEOUT,
             finalize_timeout: FINALIZE_TIMEOUT,
-            preflight: None,
+            announces: false,
         }
     }
 
-    pub fn with_preflight(mut self, program: impl Into<String>, args: Vec<String>) -> Self {
-        self.preflight = Some((program.into(), args));
+    pub fn announcing(mut self) -> Self {
+        self.announces = true;
         self
     }
 
@@ -461,13 +460,13 @@ impl VoiceBackend for SubprocessVoiceBackend {
         let args = self.args.clone();
         let capture_timeout = self.capture_timeout;
         let finalize_timeout = self.finalize_timeout;
-        let preflight = self.preflight.clone();
+        let announces = self.announces;
 
         std::thread::spawn(move || {
             run_subprocess_worker(
                 program,
                 args,
-                preflight,
+                announces,
                 capture_timeout,
                 finalize_timeout,
                 worker_control,
@@ -482,7 +481,7 @@ impl VoiceBackend for SubprocessVoiceBackend {
 fn run_subprocess_worker(
     program: String,
     args: Vec<String>,
-    preflight: Option<(String, Vec<String>)>,
+    announces: bool,
     capture_timeout: Duration,
     finalize_timeout: Duration,
     control: Arc<(Mutex<SubprocessControl>, Condvar)>,
@@ -493,29 +492,6 @@ fn run_subprocess_worker(
         let on_event = Arc::clone(&on_event);
         move |ev: VoiceEvent| (*on_event)(ev)
     };
-    let announces = preflight.is_some();
-    if let Some((check, check_args)) = &preflight {
-        let mut probe = Command::new(check);
-        safe_env(probe.args(check_args))
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        #[cfg(unix)]
-        probe.process_group(0);
-        if !probe.status().is_ok_and(|status| status.success()) {
-            emit(VoiceEvent::Unavailable);
-            return;
-        }
-        let cancelled = control
-            .0
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .cancelled;
-        if cancelled {
-            emit(VoiceEvent::Cancelled);
-            return;
-        }
-    }
     let mut cmd = Command::new(&program);
     safe_env(cmd.args(&args))
         .stdin(Stdio::piped())
@@ -715,136 +691,47 @@ fn run_subprocess_worker(
     emit(VoiceEvent::Error(message));
 }
 
-/// Local macOS click-to-dictate backend powered by `AVFoundation` + on-device `SFSpeechRecognizer`
-/// (`requiresOnDeviceRecognition = true`). Never sends audio to any cloud endpoint.
+/// The session of a backend that cannot run: it has nothing to stop.
+#[cfg(target_os = "macos")]
+struct NoSession;
+
+#[cfg(target_os = "macos")]
+impl VoiceSession for NoSession {
+    fn finish(&mut self) {}
+    fn cancel(&mut self) {}
+}
+
+/// The speech helper, built from `window/voice-helper/main.swift`, sits next to the program.
+#[cfg(target_os = "macos")]
+const HELPER_NAME: &str = "bate-voice";
+
+/// Local macOS click-to-dictate backend: it runs the `bate-voice` helper that sits next to the
+/// running program (on-device recognition, no audio leaves the Mac). Without the helper it
+/// reports [`VoiceEvent::Unavailable`], and the system's Dictation is used instead.
 #[cfg(target_os = "macos")]
 pub struct MacVoiceBackend {
-    inner: SubprocessVoiceBackend,
+    inner: Option<SubprocessVoiceBackend>,
 }
 
 #[cfg(target_os = "macos")]
-const ON_DEVICE_PTT_SWIFT: &str = r#"
-import Foundation
-import AVFoundation
-import Speech
-
-let micStatus = AVCaptureDevice.authorizationStatus(for: .audio)
-if micStatus == .denied || micStatus == .restricted {
-    exit(3)
-}
-if micStatus == .notDetermined {
-    let micSem = DispatchSemaphore(value: 0)
-    var granted = false
-    AVCaptureDevice.requestAccess(for: .audio) { ok in
-        granted = ok
-        micSem.signal()
-    }
-    _ = micSem.wait(timeout: .now() + 30)
-    if !granted {
-        exit(3)
-    }
-}
-
-let speechStatus = SFSpeechRecognizer.authorizationStatus()
-if speechStatus == .denied || speechStatus == .restricted {
-    exit(4)
-}
-if speechStatus == .notDetermined {
-    let authSem = DispatchSemaphore(value: 0)
-    var status: SFSpeechRecognizerAuthorizationStatus = .denied
-    SFSpeechRecognizer.requestAuthorization { s in
-        status = s
-        authSem.signal()
-    }
-    _ = authSem.wait(timeout: .now() + 30)
-    if status != .authorized {
-        exit(4)
-    }
-}
-
-guard let recognizer = SFSpeechRecognizer(), recognizer.isAvailable, recognizer.supportsOnDeviceRecognition else {
-    exit(5)
-}
-
-let engine = AVAudioEngine()
-let request = SFSpeechAudioBufferRecognitionRequest()
-request.requiresOnDeviceRecognition = true
-request.shouldReportPartialResults = true
-
-let inputNode = engine.inputNode
-let format = inputNode.outputFormat(forBus: 0)
-guard format.sampleRate > 0, format.channelCount > 0 else {
-    exit(6)
-}
-inputNode.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, _ in
-    request.append(buffer)
-}
-
-let stateLock = NSLock()
-var latestText = ""
-var finalText: String? = nil
-let doneSem = DispatchSemaphore(value: 0)
-var signaled = false
-
-let task = recognizer.recognitionTask(with: request) { result, error in
-    stateLock.lock()
-    if let r = result {
-        latestText = r.bestTranscription.formattedString
-        if r.isFinal {
-            finalText = latestText
-            if !signaled {
-                signaled = true
-                doneSem.signal()
-            }
+impl MacVoiceBackend {
+    /// The backend for the helper next to `exe`, the running program.
+    pub fn beside(exe: &std::path::Path) -> Self {
+        let helper = exe.parent().map(|dir| dir.join(HELPER_NAME));
+        Self {
+            inner: helper.map(|helper| {
+                SubprocessVoiceBackend::new(helper.to_string_lossy(), Vec::new()).announcing()
+            }),
         }
     }
-    if error != nil && !signaled {
-        signaled = true
-        doneSem.signal()
-    }
-    stateLock.unlock()
 }
-
-engine.prepare()
-do {
-    try engine.start()
-} catch {
-    task.cancel()
-    exit(6)
-}
-FileHandle.standardError.write("bate-voice-ready\n".data(using: .utf8)!)
-
-while FileHandle.standardInput.availableData.count > 0 {}
-
-engine.stop()
-inputNode.removeTap(onBus: 0)
-request.endAudio()
-_ = doneSem.wait(timeout: .now() + 8)
-task.cancel()
-
-stateLock.lock()
-let output = (finalText ?? latestText).trimmingCharacters(in: .whitespacesAndNewlines)
-stateLock.unlock()
-
-if !output.isEmpty {
-    print(output)
-}
-exit(0)
-"#;
 
 #[cfg(target_os = "macos")]
 impl Default for MacVoiceBackend {
     fn default() -> Self {
-        Self {
-            inner: SubprocessVoiceBackend::new(
-                "/usr/bin/swift",
-                vec!["-e".to_owned(), ON_DEVICE_PTT_SWIFT.to_owned()],
-            )
-            // The toolchain may be absent (it comes with Xcode or the Command Line Tools).
-            .with_preflight(
-                "/usr/bin/xcrun",
-                vec!["--find".to_owned(), "swift".to_owned()],
-            ),
+        match std::env::current_exe() {
+            Ok(exe) => Self::beside(&exe),
+            Err(_) => Self { inner: None },
         }
     }
 }
@@ -852,7 +739,14 @@ impl Default for MacVoiceBackend {
 #[cfg(target_os = "macos")]
 impl VoiceBackend for MacVoiceBackend {
     fn start(&self, on_event: VoiceCallback) -> Result<Box<dyn VoiceSession>, String> {
-        self.inner.start(on_event)
+        match &self.inner {
+            Some(inner) => inner.start(on_event),
+            None => {
+                // The program's own place is unknown: never look the helper up on PATH.
+                on_event(VoiceEvent::Unavailable);
+                Ok(Box::new(NoSession))
+            }
+        }
     }
 }
 
@@ -1278,6 +1172,123 @@ mod tests {
                 "grandchild process {grandchild_pid} survived killpg"
             );
             std::thread::yield_now();
+        }
+    }
+
+    /// A folder with a made-up program `native` and, when `script` is given, a helper
+    /// `bate-voice` next to it that runs `script`.
+    #[cfg(target_os = "macos")]
+    struct Beside {
+        dir: std::path::PathBuf,
+    }
+
+    #[cfg(target_os = "macos")]
+    impl Beside {
+        fn new(script: Option<&str>) -> Self {
+            use std::os::unix::fs::PermissionsExt;
+            static NEXT: AtomicUsize = AtomicUsize::new(0);
+            let dir = std::env::temp_dir().join(format!(
+                "bate-voice-beside-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            std::fs::create_dir_all(&dir).expect("create temp dir");
+            if let Some(script) = script {
+                let helper = dir.join("bate-voice");
+                std::fs::write(&helper, format!("#!/bin/sh\n{script}\n")).expect("write helper");
+                std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o755))
+                    .expect("make helper executable");
+            }
+            Self { dir }
+        }
+
+        fn exe(&self) -> std::path::PathBuf {
+            self.dir.join("native")
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    impl Drop for Beside {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn events_of(backend: &MacVoiceBackend, finish: bool) -> Vec<VoiceEvent> {
+        let (tx, rx) = mpsc::channel();
+        let mut session = backend
+            .start(Box::new(move |ev| {
+                let _ = tx.send(ev);
+            }))
+            .expect("start");
+        if finish {
+            session.finish();
+        }
+        let mut seen = Vec::new();
+        while let Ok(ev) = rx.recv_timeout(Duration::from_secs(10)) {
+            let last = !matches!(ev, VoiceEvent::Listening);
+            seen.push(ev);
+            if last {
+                break;
+            }
+        }
+        seen
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn mac_backend_runs_the_helper_beside_the_program() {
+        let beside = Beside::new(Some(
+            "echo bate-voice-ready >&2; cat >/dev/null; echo hello there",
+        ));
+        let backend = MacVoiceBackend::beside(&beside.exe());
+        assert_eq!(
+            events_of(&backend, true),
+            vec![
+                VoiceEvent::Listening,
+                VoiceEvent::Transcript("hello there".to_owned())
+            ]
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn mac_backend_is_unavailable_without_the_helper() {
+        let beside = Beside::new(None);
+        let backend = MacVoiceBackend::beside(&beside.exe());
+        assert_eq!(events_of(&backend, false), vec![VoiceEvent::Unavailable]);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn mac_backend_is_unavailable_when_the_helper_stops_before_the_microphone_opens() {
+        let beside = Beside::new(Some("exit 1"));
+        let backend = MacVoiceBackend::beside(&beside.exe());
+        assert_eq!(events_of(&backend, false), vec![VoiceEvent::Unavailable]);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn mac_backend_names_a_missing_recognizer_after_the_microphone_opened() {
+        let beside = Beside::new(Some("echo bate-voice-ready >&2; exit 5"));
+        let backend = MacVoiceBackend::beside(&beside.exe());
+        match events_of(&backend, false).as_slice() {
+            [VoiceEvent::Listening, VoiceEvent::Error(msg)] => {
+                assert!(msg.contains("On-device speech recognition is unavailable"));
+            }
+            other => panic!("expected listening then the error, got {other:?}"),
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn mac_backend_names_a_refused_microphone() {
+        let beside = Beside::new(Some("exit 3"));
+        let backend = MacVoiceBackend::beside(&beside.exe());
+        match events_of(&backend, false).as_slice() {
+            [VoiceEvent::Error(msg)] => assert!(msg.contains("Microphone access is denied")),
+            other => panic!("expected the refusal, got {other:?}"),
         }
     }
 }

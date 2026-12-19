@@ -1,7 +1,8 @@
 #!/bin/sh
 # Builds and signs Bate.app (#37, #355): the native window (copied as bate), the service (appd)
 # and the engine (agentcore) in Contents/MacOS, the service's login item in
-# Contents/Library/LaunchAgents, and Bate Helper.app (helper/bundle.sh) in Contents/Helpers.
+# Contents/Library/LaunchAgents, the dictation helper (window/voice-helper) as bate-voice next to
+# the window, and Bate Helper.app (helper/bundle.sh) in Contents/Helpers.
 # The web page (window/ui) is still built first so appd can serve it to other devices.
 #
 #   window/bundle.sh [folder]     folder defaults to target/release; Bate.app is made in it
@@ -82,6 +83,7 @@ cp "$target/release/native" "$app/Contents/MacOS/bate"
 for helper in appd agentcore; do
     cp "$target/release/$helper" "$app/Contents/MacOS/$helper"
 done
+window/voice-helper/build.sh "$app/Contents/MacOS/bate-voice"
 sed -e "s/__VERSION__/$version/g" -e "s/__BUILD__/$build/g" window/bundle/Info.plist > "$app/Contents/Info.plist"
 plutil -lint "$app/Contents/Info.plist"
 cp window/bundle/com.oursnever.bate.appd.plist "$app/Contents/Library/LaunchAgents/"
@@ -99,13 +101,16 @@ for program in appd agentcore; do
     # shellcheck disable=SC2086
     codesign --force --sign "$identity" ${keychain:+--keychain "$keychain"} $sign_options --identifier "com.oursnever.bate.$program" "$app/Contents/MacOS/$program"
 done
+# The dictation helper records the microphone itself, so it carries the audio-input entitlement.
+# shellcheck disable=SC2086
+codesign --force --sign "$identity" ${keychain:+--keychain "$keychain"} $sign_options --entitlements window/bundle/audio-input.entitlements --identifier com.oursnever.bate.voice "$app/Contents/MacOS/bate-voice"
 # shellcheck disable=SC2086
 codesign --force --sign "$identity" ${keychain:+--keychain "$keychain"} $sign_options "$app/Contents/Helpers/Bate Helper.app"
-# The window records speech (through a child it starts, which macOS counts as the window's own
-# request): the hardened runtime denies the microphone to a program without this entitlement.
+# The window starts the dictation helper, which macOS counts as the window's own request: the
+# hardened runtime denies the microphone to a program without this entitlement.
 # shellcheck disable=SC2086
 codesign --force --sign "$identity" ${keychain:+--keychain "$keychain"} $sign_options --entitlements window/bundle/audio-input.entitlements "$app"
-for signed in "$app/Contents/MacOS/appd" "$app/Contents/MacOS/agentcore" "$app/Contents/Helpers/Bate Helper.app" "$app"; do
+for signed in "$app/Contents/MacOS/appd" "$app/Contents/MacOS/agentcore" "$app/Contents/MacOS/bate-voice" "$app/Contents/Helpers/Bate Helper.app" "$app"; do
     codesign --verify --strict "$signed"
 done
 
