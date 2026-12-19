@@ -10,7 +10,6 @@ mod model;
 mod outline;
 mod router;
 mod safety;
-mod schema;
 mod session;
 mod skills;
 mod tools;

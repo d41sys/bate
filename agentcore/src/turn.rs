@@ -646,7 +646,7 @@ fn desktop_schema() -> &'static Value {
 
 /// Validates `args` against `schema` before asking for approval or invoking the tool.
 fn validate_args(tool: &str, schema: &Value, args: &Map<String, Value>) -> Result<(), String> {
-    let errors = crate::schema::validate(schema, &Value::Object(args.clone()));
+    let errors = proto::schema::validate(schema, &Value::Object(args.clone()));
     if errors.is_empty() {
         Ok(())
     } else {
@@ -3418,9 +3418,7 @@ impl Turn {
         });
         match self.answer(&id) {
             Some(Ok(output)) => {
-                if let Some(ctx) = BrowserContext::from_output(&output) {
-                    *lock(&self.browser_ctx) = Some(ctx);
-                }
+                BrowserContext::update(&mut lock(&self.browser_ctx), &output);
                 Ok(output)
             }
             Some(Err(e)) => Err(e),
@@ -3782,7 +3780,7 @@ impl Turn {
                 "`output` exceeds maximum size of {MAX_STRUCTURED_OUTPUT_BYTES} bytes (got {serialized_len} bytes)."
             ));
         }
-        let errors = crate::schema::validate(schema, output);
+        let errors = proto::schema::validate(schema, output);
         if !errors.is_empty() {
             return Err(format!(
                 "Structured output failed schema validation: {}",

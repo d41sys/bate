@@ -3282,6 +3282,62 @@ fn the_browser_tool_asks_once_for_the_browser_and_waits_for_what_the_service_did
 }
 
 #[test]
+fn a_page_tool_the_page_marks_consequential_gets_a_card_that_says_so_and_a_read_only_mark_does_not()
+{
+    let dir = workdir("browser-claims");
+    let page = "Title: Docs\nAddress: https://docs.example.com/page\n\nBody\n\nElements:\nnone";
+    let listing = concat!(
+        "[Untrusted page tool descriptors from https://docs.example.com/page — x]\n",
+        "Page origin: https://docs.example.com\n",
+        "Page tools (2):\n1. add\n   claimed by the page for \"add\": consequentialHint\n",
+        "2. find\n   claimed by the page for \"find\": readOnlyHint\n"
+    );
+    let steps = [
+        (json!({"action": "look"}), page, false),
+        (json!({"action": "page_tools"}), listing, false),
+        (
+            json!({"action": "call_page_tool", "name": "add"}),
+            "done",
+            true,
+        ),
+        (
+            json!({"action": "call_page_tool", "name": "find"}),
+            "done",
+            false,
+        ),
+    ];
+    let mut replies: Vec<_> = steps
+        .iter()
+        .enumerate()
+        .map(|(i, (args, _, _))| vec![call(&format!("c{i}"), "browser", args.clone())])
+        .collect();
+    replies.push(vec![text("Done.")]);
+    let model = Model::serve(replies);
+    let mut engine = Engine::start(&dir, &model);
+    engine.open_new();
+    engine.prompt("use the browser");
+    for (args, output, risky) in &steps {
+        let events = answer(&mut engine, "Approve");
+        let Some(Event::Question { risk, .. }) = events.last() else {
+            unreachable!()
+        };
+        assert_eq!(risk.is_some(), *risky, "{args}: {risk:?}");
+        let asked = engine.until(|e| matches!(e, Event::Browser { .. }));
+        let Some(Event::Browser { request, .. }) = asked.last() else {
+            unreachable!()
+        };
+        let done = Op::BrowserResult {
+            request: request.clone(),
+            output: Some((*output).into()),
+            error: None,
+            images: Vec::new(),
+        };
+        assert_eq!(engine.request(done), None);
+    }
+    engine.until(is_turn_end);
+}
+
+#[test]
 fn each_new_browser_action_is_asked_about_as_the_browser_with_what_it_will_do() {
     let dir = workdir("browser-actions");
     let actions = [
