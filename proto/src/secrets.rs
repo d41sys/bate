@@ -192,6 +192,38 @@ fn encoded_forms(value: &str) -> Vec<String> {
     forms
 }
 
+/// Every form a secret can take in text (raw, percent- and form-encoded, JSON-escaped, base64),
+/// as `(form, secret name)`, longest first, each form once. The one list both the whole-text
+/// scrubber and the streaming one match against.
+pub fn scrub_forms<'a, I, T>(secrets: I) -> Vec<(String, &'a str)>
+where
+    I: IntoIterator<Item = T>,
+    T: Borrow<(&'a str, &'a str)>,
+{
+    // (form, raw_len, name)
+    let mut all: Vec<(String, usize, &'a str)> = Vec::new();
+    for item in secrets {
+        let &(name, value) = item.borrow();
+        if value.is_empty() {
+            continue;
+        }
+        for form in encoded_forms(value) {
+            all.push((form, value.len(), name));
+        }
+    }
+    all.sort_by(|a, b| {
+        b.0.len()
+            .cmp(&a.0.len())
+            .then_with(|| a.0.cmp(&b.0))
+            .then_with(|| b.1.cmp(&a.1))
+            .then_with(|| a.2.cmp(b.2))
+    });
+    all.dedup_by(|a, b| a.0 == b.0);
+    all.into_iter()
+        .map(|(form, _, name)| (form, name))
+        .collect()
+}
+
 /// Replaces raw, URL percent-encoded, form-encoded (`+`/`%XX`), JSON-escaped (`\"`, `\\`, `\/`),
 /// and standard/URL-safe base64 encodings of all active secrets in `text`, longest-first, using
 /// `[secret <name>]`.
@@ -213,35 +245,19 @@ where
     if text.is_empty() {
         return String::new();
     }
-    // (form, raw_len, name, marker)
-    let mut candidates: Vec<(String, usize, &str, String)> = Vec::new();
-    for item in secrets {
-        let &(name, value) = item.borrow();
-        if value.is_empty() {
-            continue;
-        }
-        let replacement = format_marker(name);
-        for form in encoded_forms(value) {
-            candidates.push((form, value.len(), name, replacement.clone()));
-        }
-    }
-    if candidates.is_empty() {
+    let patterns = scrub_forms(secrets);
+    if patterns.is_empty() {
         return text.to_owned();
     }
-    candidates.sort_by(|a, b| {
-        b.0.len()
-            .cmp(&a.0.len())
-            .then_with(|| a.0.cmp(&b.0))
-            .then_with(|| b.1.cmp(&a.1))
-            .then_with(|| a.2.cmp(b.2))
-    });
-    candidates.dedup_by(|a, b| a.0 == b.0);
-
+    let candidates: Vec<(&str, String)> = patterns
+        .iter()
+        .map(|(form, name)| (form.as_str(), format_marker(name)))
+        .collect();
     let mut claimed: Vec<bool> = Vec::new();
     let mut spans: Vec<(usize, usize, &str)> = Vec::new();
-    for (form, _, _, replacement) in &candidates {
+    for (form, replacement) in &candidates {
         let mut pos = 0;
-        while let Some(rel) = text[pos..].find(form.as_str()) {
+        while let Some(rel) = text[pos..].find(form) {
             let start = pos + rel;
             let end = start + form.len();
             if claimed.is_empty() {
