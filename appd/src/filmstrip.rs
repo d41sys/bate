@@ -67,35 +67,6 @@ fn clean_label(label: &str) -> Result<String, String> {
     Ok(trimmed.chars().take(MAX_LABEL_CHARS).collect())
 }
 
-/// Records one thumbnail in `bot`'s filmstrip using the default [`MAX_FILMSTRIP_BYTES`] cap.
-#[allow(clippy::too_many_arguments)]
-pub fn record(
-    store: &Store,
-    bot_dir: &Path,
-    bot: &str,
-    conversation: Option<&str>,
-    routine_id: Option<&str>,
-    step_index: u32,
-    label: &str,
-    mime: &str,
-    bytes: &[u8],
-    now: u64,
-) -> Result<StepFrame, String> {
-    record_with_cap(
-        store,
-        bot_dir,
-        bot,
-        conversation,
-        routine_id,
-        step_index,
-        label,
-        mime,
-        bytes,
-        now,
-        MAX_FILMSTRIP_BYTES,
-    )
-}
-
 /// A thumbnail written under `<bot_dir>/filmstrip/` whose row is not yet stored.
 pub struct Staged {
     pub filename: String,
@@ -236,55 +207,6 @@ pub fn commit(
     Ok((frame, evicted))
 }
 
-/// Records one thumbnail in `bot`'s filmstrip and evicts oldest frames until total retained bytes
-/// for `bot` are at most `max_bytes`.
-#[allow(clippy::too_many_arguments)]
-pub fn record_with_cap(
-    store: &Store,
-    bot_dir: &Path,
-    bot: &str,
-    conversation: Option<&str>,
-    routine_id: Option<&str>,
-    step_index: u32,
-    label: &str,
-    mime: &str,
-    bytes: &[u8],
-    now: u64,
-    max_bytes: u64,
-) -> Result<StepFrame, String> {
-    if bytes.len() as u64 > max_bytes && bytes.len() <= MAX_FRAME_BYTES {
-        return Err("step frame exceeds filmstrip capacity".into());
-    }
-    let staged = stage(bot_dir, bytes)?;
-    if staged.mime != mime {
-        remove_files(bot_dir, std::slice::from_ref(&staged.filename));
-        return Err(format!(
-            "step frame MIME `{mime}` does not match image bytes (`{}`)",
-            staged.mime
-        ));
-    }
-    match commit(
-        store,
-        bot,
-        conversation,
-        routine_id,
-        step_index,
-        label,
-        &staged,
-        now,
-        max_bytes,
-    ) {
-        Ok((frame, evicted)) => {
-            remove_files(bot_dir, &evicted);
-            Ok(frame)
-        }
-        Err(e) => {
-            remove_files(bot_dir, std::slice::from_ref(&staged.filename));
-            Err(e)
-        }
-    }
-}
-
 /// Reads bounded thumbnail bytes for `filename` strictly inside `<bot_dir>/filmstrip/`.
 pub fn read_frame_bytes(bot_dir: &Path, filename: &str) -> Result<Vec<u8>, String> {
     check_filename(filename)?;
@@ -325,6 +247,84 @@ mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
     use std::path::PathBuf;
+
+    /// Records one thumbnail in `bot`'s filmstrip using the default [`MAX_FILMSTRIP_BYTES`] cap.
+    #[allow(clippy::too_many_arguments)]
+    pub fn record(
+        store: &Store,
+        bot_dir: &Path,
+        bot: &str,
+        conversation: Option<&str>,
+        routine_id: Option<&str>,
+        step_index: u32,
+        label: &str,
+        mime: &str,
+        bytes: &[u8],
+        now: u64,
+    ) -> Result<StepFrame, String> {
+        record_with_cap(
+            store,
+            bot_dir,
+            bot,
+            conversation,
+            routine_id,
+            step_index,
+            label,
+            mime,
+            bytes,
+            now,
+            MAX_FILMSTRIP_BYTES,
+        )
+    }
+
+    /// Records one thumbnail in `bot`'s filmstrip and evicts oldest frames until total retained bytes
+    /// for `bot` are at most `max_bytes`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_with_cap(
+        store: &Store,
+        bot_dir: &Path,
+        bot: &str,
+        conversation: Option<&str>,
+        routine_id: Option<&str>,
+        step_index: u32,
+        label: &str,
+        mime: &str,
+        bytes: &[u8],
+        now: u64,
+        max_bytes: u64,
+    ) -> Result<StepFrame, String> {
+        if bytes.len() as u64 > max_bytes && bytes.len() <= MAX_FRAME_BYTES {
+            return Err("step frame exceeds filmstrip capacity".into());
+        }
+        let staged = stage(bot_dir, bytes)?;
+        if staged.mime != mime {
+            remove_files(bot_dir, std::slice::from_ref(&staged.filename));
+            return Err(format!(
+                "step frame MIME `{mime}` does not match image bytes (`{}`)",
+                staged.mime
+            ));
+        }
+        match commit(
+            store,
+            bot,
+            conversation,
+            routine_id,
+            step_index,
+            label,
+            &staged,
+            now,
+            max_bytes,
+        ) {
+            Ok((frame, evicted)) => {
+                remove_files(bot_dir, &evicted);
+                Ok(frame)
+            }
+            Err(e) => {
+                remove_files(bot_dir, std::slice::from_ref(&staged.filename));
+                Err(e)
+            }
+        }
+    }
 
     fn temp_dir(name: &str) -> PathBuf {
         let dir =

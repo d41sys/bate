@@ -285,7 +285,7 @@ pub enum Msg {
         generation: u64,
         request: String,
         label: Option<String>,
-        result: Result<(String, Option<Vec<u8>>), String>,
+        result: Result<(String, Option<filmstrip::Staged>), String>,
     },
     /// The helper app connected, quit, or its permissions changed.
     HelperChanged,
@@ -2172,32 +2172,7 @@ impl Core {
                 generation,
                 label,
                 frames,
-            } => {
-                let dir = paths::bot_dir(&bot);
-                let Some(run) = self
-                    .engines
-                    .get_mut(&bot)
-                    .filter(|r| r.generation == generation && !self.deleting.contains(&bot))
-                else {
-                    let names: Vec<String> = frames.into_iter().map(|f| f.filename).collect();
-                    std::thread::spawn(move || filmstrip::remove_files(&dir, &names));
-                    return;
-                };
-                let conversation = (!run.conversation.is_empty()).then(|| run.conversation.clone());
-                let (_, stale) = commit_browser_frames(
-                    &self.store,
-                    &bot,
-                    conversation.as_deref(),
-                    run.routine.as_deref(),
-                    &mut run.filmstrip_step,
-                    &label,
-                    frames,
-                    now_ms(),
-                );
-                if !stale.is_empty() {
-                    std::thread::spawn(move || filmstrip::remove_files(&dir, &stale));
-                }
-            }
+            } => self.commit_staged_frames(&bot, generation, &label, frames),
             Msg::Applied {
                 bot,
                 generation,
@@ -2245,7 +2220,7 @@ impl Core {
                 generation,
                 request,
                 label,
-                result,
+                mut result,
             } => {
                 if let Ok((output, _)) = &result
                     && let Some(ctx) = DesktopContext::from_output(output)
@@ -2255,41 +2230,25 @@ impl Core {
                         .or_default()
                         .insert(ctx.app.to_ascii_lowercase(), ctx);
                 }
-                let Some((conversation, routine, step_index)) = self
-                    .engines
-                    .get_mut(&bot)
-                    .filter(|r| r.generation == generation)
-                    .map(|r| {
-                        let step = r.filmstrip_step;
-                        if result.as_ref().is_ok_and(|(_, png)| png.is_some()) {
-                            r.filmstrip_step = r.filmstrip_step.saturating_add(1);
-                        }
-                        (r.conversation.clone(), r.routine.clone(), step)
-                    })
-                else {
-                    return;
+                let staged: Vec<filmstrip::Staged> = match &mut result {
+                    Ok((_, staged)) => staged.take().into_iter().collect(),
+                    Err(_) => Vec::new(),
                 };
+                self.commit_staged_frames(
+                    &bot,
+                    generation,
+                    label.as_deref().unwrap_or("Desktop screenshot"),
+                    staged,
+                );
+                if self
+                    .engines
+                    .get(&bot)
+                    .is_none_or(|r| r.generation != generation)
+                {
+                    return;
+                }
                 let (output, error) = match result {
-                    Ok((output, png)) => {
-                        if let Some(bytes) = png
-                            && !self.deleting.contains(&bot)
-                        {
-                            let label = label.as_deref().unwrap_or("Desktop screenshot");
-                            let _ = filmstrip::record(
-                                &self.store,
-                                &paths::bot_dir(&bot),
-                                &bot,
-                                (!conversation.is_empty()).then_some(conversation.as_str()),
-                                routine.as_deref(),
-                                step_index,
-                                label,
-                                "image/png",
-                                &bytes,
-                                now_ms(),
-                            );
-                        }
-                        (Some(output), None)
-                    }
+                    Ok((output, _)) => (Some(output), None),
                     Err(e) => (None, Some(e)),
                 };
                 let op = Op::DesktopResult {
@@ -12807,6 +12766,46 @@ impl Core {
         Ok(all)
     }
 
+    /// Stores the rows of frames staged by a thread of its own for `bot`'s current step and
+    /// removes, on a thread of its own, the files evicted or not stored. Frames for a bot that
+    /// is being deleted or a stale turn are only removed.
+    fn commit_staged_frames(
+        &mut self,
+        bot: &str,
+        generation: u64,
+        label: &str,
+        frames: Vec<filmstrip::Staged>,
+    ) {
+        if frames.is_empty() {
+            return;
+        }
+        let dir = paths::bot_dir(bot);
+        let Some(run) = self
+            .engines
+            .get_mut(bot)
+            .filter(|r| r.generation == generation && !self.deleting.contains(bot))
+        else {
+            log!("bot {bot}: staged step frames dropped: the bot or its turn is gone");
+            let names: Vec<String> = frames.into_iter().map(|f| f.filename).collect();
+            std::thread::spawn(move || filmstrip::remove_files(&dir, &names));
+            return;
+        };
+        let conversation = (!run.conversation.is_empty()).then(|| run.conversation.clone());
+        let (_, stale) = commit_browser_frames(
+            &self.store,
+            bot,
+            conversation.as_deref(),
+            run.routine.as_deref(),
+            &mut run.filmstrip_step,
+            label,
+            frames,
+            now_ms(),
+        );
+        if !stale.is_empty() {
+            std::thread::spawn(move || filmstrip::remove_files(&dir, &stale));
+        }
+    }
+
     /// The engine asks for an action in other apps: checked here, done by the helper app on a
     /// thread of its own, and answered with `desktop_result` when done.
     fn on_desktop(&mut self, bot: &str, request: String, action: &serde_json::Map<String, Value>) {
@@ -12857,8 +12856,15 @@ impl Core {
             let result = link
                 .call_with_picture(&bot, call, full_path)
                 .map(|(text, png)| {
-                    let png = png.filter(|b| b.len() <= filmstrip::MAX_FRAME_BYTES);
-                    (browser::redact(&text, &secrets), png)
+                    let staged = png.and_then(|png| {
+                        let staged = filmstrip::fit(png)
+                            .and_then(|png| filmstrip::stage(&paths::bot_dir(&bot), &png).ok());
+                        if staged.is_none() {
+                            log!("bot {bot}: desktop screenshot not added to the filmstrip");
+                        }
+                        staged
+                    });
+                    (browser::redact(&text, &secrets), staged)
                 })
                 .map_err(|err| browser::redact(&err, &secrets));
             let _ = tx.send(Msg::Desktopped {
