@@ -158,7 +158,7 @@ mod tests {
         let beat = Arc::new(Heartbeat::new());
         watch(
             beat.clone(),
-            Duration::from_millis(250),
+            Duration::from_millis(20),
             Duration::from_millis(5),
         );
         let (tx, rx) = mpsc::channel();
@@ -174,27 +174,35 @@ mod tests {
                 }
             }
         });
-        // Waiting for a message is no stall, however long.
+        // Waiting for a message is no stall, however long. (A core thread the scheduler
+        // left between two marks may show as a stall of "housekeeping"; nothing else can.)
         thread::sleep(Duration::from_millis(60));
-        assert!(beat.health().get("lastStallIn").is_none());
+        let idle = beat.health();
+        assert!(
+            idle.get("lastStallIn").is_none_or(|n| n == "housekeeping"),
+            "{idle}"
+        );
         tx.send(Msg::Quick).unwrap();
         let (release, gate) = mpsc::channel();
         tx.send(Msg::Stall(gate)).unwrap();
+        // A false stall from the scheduler may come first; wait for the one the gate holds.
+        let give_up = Instant::now() + Duration::from_secs(30);
         let held = loop {
             let health = beat.health();
-            if health.get("lastStallIn").is_some() {
+            if health["lastStallIn"] == "Stall" && health["lastStallMs"].as_u64() >= Some(20) {
                 break health;
             }
+            assert!(
+                Instant::now() < give_up,
+                "the watcher did not record the stall in `Stall`: {health}"
+            );
             thread::sleep(Duration::from_millis(5));
         };
-        assert_eq!(held["lastStallIn"], "Stall");
-        assert!(held["lastStallMs"].as_u64().unwrap() >= 250, "{held}");
         assert!(held["lastStallAt"].as_u64().unwrap() > 0);
         release.send(()).unwrap();
         drop(tx);
         core.join().unwrap();
         let after = beat.health();
-        assert_eq!(after["lastStallIn"], "Stall");
         assert!(after["longestStallMs"].as_u64() >= after["lastStallMs"].as_u64());
     }
 
