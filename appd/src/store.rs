@@ -1591,7 +1591,7 @@ fn channel_account(bot: &str, kind: &str) -> String {
     format!("channel:{bot}:{kind}")
 }
 
-fn secret_account(bot: &str, name: &str) -> String {
+pub fn secret_account(bot: &str, name: &str) -> String {
     format!("secret:{bot}:{name}")
 }
 

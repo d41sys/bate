@@ -14,6 +14,7 @@ mod chatgpt;
 mod cli;
 mod clients;
 mod core;
+mod cred_proxy;
 mod desktop;
 mod doctor;
 mod download;
@@ -197,7 +198,10 @@ fn serve() -> io::Result<()> {
     let egress = egress::start(tx.clone(), None)
         .inspect_err(|e| log!("the network limit's proxy is off: {e}"))
         .ok();
+    let cred_proxy = cred_proxy::CredProxy::start()
+        .inspect_err(|e| log!("the credential proxy is off: {e}"))
+        .ok();
     let lan = lan::Lan::start();
-    core::Core::new(store, tx, hook_port, egress, lan).run(rx);
+    core::Core::new(store, tx, hook_port, egress, cred_proxy, lan).run(rx);
     Ok(())
 }

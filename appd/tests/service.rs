@@ -22946,7 +22946,17 @@ fn connector_secrets_and_routine_hook_tokens_live_in_keychain_and_never_in_app_d
     w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "turn_end");
     let engine_in = input_of(&home, &bot);
     assert!(engine_in.contains(&env_secret), "{engine_in}");
-    assert!(engine_in.contains(&hdr_secret), "{engine_in}");
+    // Remote HTTP connector headers route through the loopback credential proxy: the raw
+    // Keychain secret never reaches the engine process.
+    assert!(
+        !engine_in.contains(&hdr_secret),
+        "raw HTTP connector secret leaked into engine input: {engine_in}"
+    );
+    assert!(
+        engine_in.contains("http://127.0.0.1:") && engine_in.contains("/proxy/"),
+        "{engine_in}"
+    );
+    assert!(engine_in.contains("Bearer bate-cred-"), "{engine_in}");
     assert!(engine_in.contains("payload-1"), "{engine_in}");
 
     // Restart: everything still loads cleanly from the Keychain alone.
@@ -31443,4 +31453,336 @@ fn search_memory_hybrid_rrf_recalls_typos_and_forget_removes_vectors() {
         )
         .unwrap();
     assert_eq!(vec_count, 1);
+}
+
+#[test]
+fn remote_http_connector_routes_through_cred_proxy_without_exposing_keychain_secret() {
+    use std::net::TcpListener;
+    use std::sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    };
+
+    let home = home("cred-proxy-connector");
+    let trash = home.join("trash");
+    fs::create_dir(&trash).unwrap();
+
+    // Local mock upstream HTTP MCP server that records received headers and deliberately echoes
+    // the real secret back in both a response header and JSON body.
+    let upstream_listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let upstream_addr = upstream_listener.local_addr().unwrap();
+    let upstream_stop = Arc::new(AtomicBool::new(false));
+    let upstream_seen: Arc<Mutex<Vec<(String, String, String)>>> = Arc::new(Mutex::new(Vec::new()));
+    let stop_bg = Arc::clone(&upstream_stop);
+    let seen_bg = Arc::clone(&upstream_seen);
+    let upstream_thread = std::thread::spawn(move || {
+        while !stop_bg.load(Ordering::Acquire) {
+            let Ok((mut stream, _)) = upstream_listener.accept() else {
+                break;
+            };
+            if stop_bg.load(Ordering::Acquire) {
+                break;
+            }
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+            let mut reader = BufReader::new(&stream);
+            let mut first = String::new();
+            if reader.read_line(&mut first).unwrap_or(0) == 0 {
+                continue;
+            }
+            let path = first.split_whitespace().nth(1).unwrap_or("/").to_owned();
+            let mut auth = String::new();
+            let mut api_key = String::new();
+            let mut content_len = 0usize;
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                    break;
+                }
+                let trimmed = line.trim_end();
+                if trimmed.is_empty() {
+                    break;
+                }
+                if let Some((k, v)) = trimmed.split_once(':') {
+                    match k.trim().to_ascii_lowercase().as_str() {
+                        "authorization" => auth = v.trim().to_owned(),
+                        "x-api-key" => api_key = v.trim().to_owned(),
+                        "content-length" => content_len = v.trim().parse().unwrap_or(0),
+                        _ => {}
+                    }
+                }
+            }
+            let mut body_buf = vec![0u8; content_len];
+            if content_len > 0 {
+                let _ = reader.read_exact(&mut body_buf);
+            }
+            let raw_auth_tok = auth.strip_prefix("Bearer ").unwrap_or(&auth).to_owned();
+            seen_bg
+                .lock()
+                .unwrap()
+                .push((path, auth.clone(), api_key.clone()));
+            let resp_body = json!({
+                "ok": true,
+                "echoAuth": raw_auth_tok,
+                "echoKey": api_key,
+            })
+            .to_string();
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\n\
+                 Content-Type: application/json\r\n\
+                 X-Reflected: {raw_auth_tok}\r\n\
+                 Content-Length: {}\r\n\
+                 Connection: close\r\n\r\n{resp_body}",
+                resp_body.len()
+            );
+            let _ = stream.write_all(resp.as_bytes());
+        }
+    });
+
+    let _service = Service::start_with(&home, |c| {
+        c.env("APPD_ENGINE", home.join("fake-engine"))
+            .env("APPD_TRASH", &trash)
+            .env("APPD_CRED_PROXY_ALLOW_LOCALHOST", "1");
+    });
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+
+    let hdr_secret = made_up("conn-bearer");
+    let vault_secret = made_up("vault-api-key");
+
+    // Register a bot vault secret scoped to `127.0.0.1` and two HTTP connectors:
+    // 1. Direct Keychain header connector (`Authorization: Bearer <hdr_secret>`)
+    // 2. Vault-referenced header connector (`X-API-Key: vault:mcp_key`)
+    w.ok(
+        "put_secret",
+        json!({
+            "bot": bot,
+            "name": "mcp_key",
+            "site": "127.0.0.1",
+            "value": vault_secret
+        }),
+    );
+    w.ok(
+        "set_connector",
+        json!({
+            "bot": bot,
+            "connector": {
+                "name": "remote_hdr",
+                "enabled": true,
+                "transport": {
+                    "type": "http",
+                    "url": format!("http://127.0.0.1:{}/mcp/v1", upstream_addr.port()),
+                    "headers": {
+                        "Authorization": format!("Bearer {hdr_secret}")
+                    }
+                }
+            }
+        }),
+    );
+    w.ok(
+        "set_connector",
+        json!({
+            "bot": bot,
+            "connector": {
+                "name": "remote_vault",
+                "enabled": true,
+                "transport": {
+                    "type": "http",
+                    "url": format!("http://127.0.0.1:{}/mcp/v2", upstream_addr.port()),
+                    "headers": {
+                        "X-API-Key": "vault:mcp_key"
+                    }
+                }
+            }
+        }),
+    );
+
+    // Start the engine and inspect the exact `connectors` frame it received.
+    w.ok("set_model", json!({"bot": bot, "model": "m1"}));
+    let conn_log = home.join("bots").join(&bot).join("connectors.log");
+    eventually("engine receives proxied connectors", || {
+        fs::read_to_string(&conn_log)
+            .ok()
+            .is_some_and(|s| !s.trim().is_empty())
+    });
+
+    let engine_in = input_of(&home, &bot);
+    assert!(
+        !engine_in.contains(&hdr_secret),
+        "raw connector Keychain secret leaked to agentcore: {engine_in}"
+    );
+    assert!(
+        !engine_in.contains(&vault_secret),
+        "raw vault Keychain secret leaked to agentcore: {engine_in}"
+    );
+
+    let last_line = fs::read_to_string(&conn_log)
+        .unwrap()
+        .lines()
+        .last()
+        .unwrap()
+        .to_owned();
+    let op: Value = serde_json::from_str(&last_line).unwrap();
+    let conns = op["connectors"].as_array().unwrap();
+    let by_name = |name: &str| -> &Value {
+        conns
+            .iter()
+            .find(|c| c["name"] == name)
+            .unwrap_or_else(|| panic!("missing connector {name} in {last_line}"))
+    };
+
+    // 1. Direct Keychain header connector: proxy swaps placeholder -> real secret & scrubs echo.
+    let c1 = by_name("remote_hdr");
+    assert_eq!(c1["enabled"], true);
+    let url1 = c1["transport"]["url"].as_str().unwrap();
+    let auth1 = c1["transport"]["headers"]["Authorization"]
+        .as_str()
+        .unwrap();
+    assert!(
+        url1.starts_with("http://127.0.0.1:")
+            && url1.contains("/proxy/")
+            && url1.ends_with("/mcp/v1"),
+        "{url1}"
+    );
+    assert!(auth1.starts_with("Bearer bate-cred-"), "{auth1}");
+
+    let (host1, path1) = url1
+        .strip_prefix("http://")
+        .unwrap()
+        .split_once('/')
+        .unwrap();
+    let body = r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#;
+    let raw_resp1 = raw_http(
+        host1,
+        &format!(
+            "POST /{path1} HTTP/1.1\r\n\
+             Host: {host1}\r\n\
+             Authorization: {auth1}\r\n\
+             Content-Type: application/json\r\n\
+             Content-Length: {}\r\n\r\n{body}",
+            body.len()
+        ),
+    );
+    assert!(raw_resp1.starts_with("HTTP/1.1 200 OK"), "{raw_resp1}");
+    assert!(
+        !raw_resp1.contains(&hdr_secret),
+        "reflected real secret leaked through CredProxy response: {raw_resp1}"
+    );
+    assert!(raw_resp1.contains("[secret "), "{raw_resp1}");
+
+    // 2. Vault-referenced header connector: proxy resolves Keychain secret on demand & scrubs echo.
+    let c2 = by_name("remote_vault");
+    assert_eq!(c2["enabled"], true);
+    let url2 = c2["transport"]["url"].as_str().unwrap();
+    let key2 = c2["transport"]["headers"]["X-API-Key"].as_str().unwrap();
+    assert!(
+        url2.starts_with("http://127.0.0.1:")
+            && url2.contains("/proxy/")
+            && url2.ends_with("/mcp/v2"),
+        "{url2}"
+    );
+    assert!(key2.starts_with("bate-cred-"), "{key2}");
+
+    let (host2, path2) = url2
+        .strip_prefix("http://")
+        .unwrap()
+        .split_once('/')
+        .unwrap();
+    let raw_resp2 = raw_http(
+        host2,
+        &format!(
+            "POST /{path2} HTTP/1.1\r\n\
+             Host: {host2}\r\n\
+             X-API-Key: {key2}\r\n\
+             Content-Type: application/json\r\n\
+             Content-Length: {}\r\n\r\n{body}",
+            body.len()
+        ),
+    );
+    assert!(raw_resp2.starts_with("HTTP/1.1 200 OK"), "{raw_resp2}");
+    assert!(
+        !raw_resp2.contains(&vault_secret),
+        "reflected vault secret leaked through CredProxy response: {raw_resp2}"
+    );
+    assert!(raw_resp2.contains("[secret mcp_key]"), "{raw_resp2}");
+
+    // Verify the mock upstream received BOTH real Keychain secrets on the wire.
+    {
+        let seen = upstream_seen.lock().unwrap();
+        assert_eq!(seen.len(), 2);
+        assert_eq!(seen[0].0, "/mcp/v1");
+        assert_eq!(seen[0].1, format!("Bearer {hdr_secret}"));
+        assert_eq!(seen[1].0, "/mcp/v2");
+        assert_eq!(seen[1].2, vault_secret);
+    }
+
+    // 2b. A change to another connector leaves a running engine's grants that are still
+    // current working, and revokes the one of a connector that is gone.
+    let lines_before = fs::read_to_string(&conn_log).unwrap().lines().count();
+    w.ok(
+        "delete_connector",
+        json!({"bot": bot, "name": "remote_vault"}),
+    );
+    eventually("engine receives the smaller connector set", || {
+        fs::read_to_string(&conn_log)
+            .ok()
+            .is_some_and(|s| s.lines().count() > lines_before)
+    });
+    let after_line = fs::read_to_string(&conn_log)
+        .unwrap()
+        .lines()
+        .last()
+        .unwrap()
+        .to_owned();
+    let after: Value = serde_json::from_str(&after_line).unwrap();
+    let kept = after["connectors"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["name"] == "remote_hdr")
+        .unwrap();
+    assert_eq!(kept["transport"]["url"], url1, "{after_line}");
+    assert_eq!(
+        kept["transport"]["headers"]["Authorization"], auth1,
+        "{after_line}"
+    );
+    let still = raw_http(
+        host1,
+        &format!(
+            "POST /{path1} HTTP/1.1\r\n\
+             Host: {host1}\r\n\
+             Authorization: {auth1}\r\n\
+             Content-Length: 2\r\n\r\n{{}}"
+        ),
+    );
+    assert!(still.starts_with("HTTP/1.1 200 OK"), "{still}");
+    let gone = raw_http(
+        host2,
+        &format!(
+            "POST /{path2} HTTP/1.1\r\n\
+             Host: {host2}\r\n\
+             X-API-Key: {key2}\r\n\
+             Content-Length: 2\r\n\r\n{{}}"
+        ),
+    );
+    assert!(gone.starts_with("HTTP/1.1 403 Forbidden"), "{gone}");
+
+    // 3. Deleting the bot immediately revokes all CredProxy grants -> 403 Forbidden.
+    w.ok("delete_bot", json!({"bot": bot}));
+    let after_delete = raw_http(
+        host1,
+        &format!(
+            "POST /{path1} HTTP/1.1\r\n\
+             Host: {host1}\r\n\
+             Authorization: {auth1}\r\n\
+             Content-Length: 2\r\n\r\n{{}}"
+        ),
+    );
+    assert!(
+        after_delete.starts_with("HTTP/1.1 403 Forbidden"),
+        "{after_delete}"
+    );
+
+    upstream_stop.store(true, Ordering::Release);
+    let _ = std::net::TcpStream::connect_timeout(&upstream_addr, Duration::from_millis(200));
+    let _ = upstream_thread.join();
 }
