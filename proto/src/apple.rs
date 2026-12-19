@@ -111,12 +111,16 @@ pub const APPS: [App; 7] = [
     },
     App {
         tool: "shortcuts",
-        about: "Shortcuts (macOS App Intents). `list` lists installed shortcut names (optionally filtered by `query`). `run` runs the shortcut named `name` with optional plain-text `input`.",
+        about: "Shortcuts (macOS App Intents). `list` lists installed shortcuts, each with its identifier (optionally filtered by `query`). `run` runs the shortcut named `name` with optional plain-text `input`, and returns its text output. A name that more than one shortcut has is refused with the identifiers: run it again with `id`.",
         reads: &["list"],
         changes: &["run"],
         fields: &[
             ("query", "For `list`: optional case-insensitive filter"),
             ("name", "For `run`: exact shortcut name from `list`"),
+            (
+                "id",
+                "For `run`: the identifier from `list`, to run that one shortcut",
+            ),
             (
                 "input",
                 "For `run`: optional plain-text input passed to the shortcut",
@@ -132,6 +136,8 @@ const MULTILINE: [&str; 5] = ["text", "body", "notes", "note", "input"];
 const MAX_FIELD: usize = 100_000;
 /// Maximum length (in characters) of a macOS Shortcut name or filter query.
 pub const MAX_SHORTCUT_NAME_LEN: usize = 256;
+/// Maximum length (in bytes) of a macOS Shortcut identifier.
+pub const MAX_SHORTCUT_ID_LEN: usize = 64;
 /// Maximum length (in bytes) of plain-text input passed to a macOS Shortcut.
 pub const MAX_SHORTCUT_INPUT_BYTES: usize = 16_384;
 
@@ -210,7 +216,8 @@ impl App {
         if self.tool == "shortcuts" {
             let query = argv[1].as_str();
             let name = argv[2].as_str();
-            let input = argv[3].as_str();
+            let id = argv[3].as_str();
+            let input = argv[4].as_str();
             if query.chars().count() > MAX_SHORTCUT_NAME_LEN {
                 return Err(format!(
                     "`query` must be at most {MAX_SHORTCUT_NAME_LEN} characters."
@@ -224,6 +231,14 @@ impl App {
                 }
                 if name.starts_with('-') {
                     return Err("`name` must not start with `-`.".into());
+                }
+                if id.len() > MAX_SHORTCUT_ID_LEN
+                    || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                    || id.starts_with('-')
+                {
+                    return Err(format!(
+                        "`id` must be an identifier from `list` (letters, digits and `-`, at most {MAX_SHORTCUT_ID_LEN} characters)."
+                    ));
                 }
                 if input.len() > MAX_SHORTCUT_INPUT_BYTES {
                     return Err(format!(
@@ -392,13 +407,14 @@ mod tests {
         let run = json!({
             "action": "run",
             "name": "Morning Briefing",
+            "id": "A5EFA563-9E7E-43AC-860D-43797F5238F8",
             "input": "line 1\nline 2"
         });
         assert_eq!(
             permission_target("shortcuts", run.as_object().unwrap()),
             Ok((
                 Kind::AppleChange,
-                "shortcuts run\nname: Morning Briefing\ninput: line 1\nline 2".to_owned(),
+                "shortcuts run\nname: Morning Briefing\nid: A5EFA563-9E7E-43AC-860D-43797F5238F8\ninput: line 1\nline 2".to_owned(),
                 "shortcuts: run".to_owned(),
             ))
         );
@@ -417,6 +433,9 @@ mod tests {
             json!({"action": "run", "name": too_long_name}),
             json!({"action": "run", "name": "Valid", "input": too_long_input}),
             json!({"action": "run", "name": "Valid", "input": "a\0b"}),
+            json!({"action": "run", "name": "Valid", "id": "--help"}),
+            json!({"action": "run", "name": "Valid", "id": "a b"}),
+            json!({"action": "run", "name": "Valid", "id": "x".repeat(MAX_SHORTCUT_ID_LEN + 1)}),
             json!({"action": "delete", "name": "Valid"}),
         ] {
             assert!(parse("shortcuts", bad.clone()).is_err(), "{bad}");

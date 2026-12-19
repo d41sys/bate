@@ -32,6 +32,7 @@ pub fn answer(command: &str) -> Option<Value> {
         "get_quick_ask" | "set_quick_ask" => {
             json!({"shortcut": "Ctrl+Alt+Space", "selection": true, "screenshot": false})
         }
+        "get_shortcuts_folder" | "set_shortcuts_folder" => json!({"shortcutsFolder": null}),
         "get_notifications" | "set_notifications" => json!({
             "level": "approvals_only",
             "quietStart": "22:00",

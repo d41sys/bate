@@ -73,6 +73,7 @@ pub mod settings_helper;
 pub mod settings_quick;
 #[cfg(feature = "gui")]
 pub mod settings_sample;
+pub mod settings_shortcuts;
 #[cfg(feature = "gui")]
 pub mod settings_updates;
 #[cfg(feature = "gui")]

@@ -517,6 +517,7 @@ CREATE TABLE IF NOT EXISTS web_search(bot TEXT PRIMARY KEY REFERENCES bots(id) O
 CREATE TABLE IF NOT EXISTS providers(id INTEGER PRIMARY KEY CHECK (id = 1), url TEXT NOT NULL, key TEXT);
 CREATE TABLE IF NOT EXISTS provider_profiles(id TEXT PRIMARY KEY, name TEXT NOT NULL, url TEXT NOT NULL, default_model TEXT, has_key INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS bot_providers(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE, provider_id TEXT NOT NULL REFERENCES provider_profiles(id) ON DELETE CASCADE);
+CREATE TABLE IF NOT EXISTS shortcuts_folder(id INTEGER PRIMARY KEY CHECK (id = 1), folder TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS quick_ask(id INTEGER PRIMARY KEY CHECK (id = 1), shortcut TEXT NOT NULL, selection INTEGER NOT NULL, screenshot INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS chatgpt(id INTEGER PRIMARY KEY CHECK (id = 1), host_id TEXT NOT NULL, client_id TEXT NOT NULL, access_token TEXT NOT NULL, refresh_token TEXT NOT NULL, expires_ms INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS channels(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, kind TEXT NOT NULL, token TEXT NOT NULL, allow_groups INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(bot, kind));
@@ -2635,6 +2636,28 @@ impl Store {
     pub fn clear_bot_provider(&self, bot: &str) -> Result<()> {
         self.0
             .execute("DELETE FROM bot_providers WHERE bot = ?1", [bot])
+            .map(drop)
+    }
+
+    /// The Shortcuts folder the person limited list and run to; `None`: every shortcut.
+    pub fn shortcuts_folder(&self) -> Result<Option<String>> {
+        Ok(self
+            .0
+            .query_row(
+                "SELECT folder FROM shortcuts_folder WHERE id = 1",
+                [],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()?
+            .filter(|f| !f.is_empty()))
+    }
+
+    pub fn set_shortcuts_folder(&self, folder: Option<&str>) -> Result<()> {
+        self.0
+            .execute(
+                "INSERT INTO shortcuts_folder (id, folder) VALUES (1, ?1) ON CONFLICT(id) DO UPDATE SET folder = ?1",
+                [folder.unwrap_or_default()],
+            )
             .map(drop)
     }
 

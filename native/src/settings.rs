@@ -15,6 +15,7 @@ use crate::resource::Resource;
 use crate::settings_devices as devices;
 use crate::settings_helper as helper;
 use crate::settings_quick as quick;
+use crate::settings_shortcuts as shortcuts;
 use crate::settings_updates as updates;
 use crate::times::{self, Calendar};
 use crate::tokens::*;
@@ -39,6 +40,7 @@ pub const PROVIDERS: &str = "settings:providers";
 pub const LAN: &str = "settings:lan";
 pub const HELPER: &str = "settings:helper";
 pub const QUICK: &str = "settings:quick";
+pub const SHORTCUTS: &str = "settings:shortcuts";
 pub const UPDATE: &str = "settings:update";
 pub const NOTIFICATIONS: &str = "settings:notifications";
 
@@ -76,19 +78,21 @@ pub enum Section {
     Devices,
     Helper,
     Quick,
+    Shortcuts,
     Updates,
     Notifications,
     Report,
 }
 
 impl Section {
-    pub const ALL: [Section; 9] = [
+    pub const ALL: [Section; 10] = [
         Section::Appearance,
         Section::ChatGpt,
         Section::Model,
         Section::Devices,
         Section::Helper,
         Section::Quick,
+        Section::Shortcuts,
         Section::Updates,
         Section::Notifications,
         Section::Report,
@@ -103,6 +107,7 @@ impl Section {
             Section::Devices => "devices",
             Section::Helper => "helper",
             Section::Quick => "quick",
+            Section::Shortcuts => "shortcuts",
             Section::Updates => "updates",
             Section::Notifications => "notifications",
             Section::Report => "report",
@@ -117,6 +122,7 @@ impl Section {
             Section::Devices => "Other devices",
             Section::Helper => "Bate Helper",
             Section::Quick => "Quick Ask",
+            Section::Shortcuts => "Shortcuts",
             Section::Updates => "Updates",
             Section::Notifications => "Notifications",
             Section::Report => "Bug report",
@@ -254,6 +260,12 @@ pub fn enter(app: &mut App) -> Vec<String> {
     app.watch(lan_resource());
     watch(app, HELPER, "get_helper", &["helper_changed"]);
     watch(app, QUICK, "get_quick_ask", &["quick_ask_changed"]);
+    watch(
+        app,
+        SHORTCUTS,
+        "get_shortcuts_folder",
+        &["shortcuts_folder_changed"],
+    );
     watch(app, UPDATE, "get_update", &["update_changed"]);
     watch(
         app,
@@ -353,6 +365,7 @@ pub fn after_lines(app: &mut App) {
     if app.screen != Screen::Settings {
         return;
     }
+    shortcuts::forget_when_saved(app);
     let saves = &app.state.pages.saves;
     if saves.saved(SAVE) || saves.saved(REMOVE) {
         app.forms.forget(URL);
@@ -497,6 +510,7 @@ pub fn screen(app: &App, cx: &Cx, k: &Tokens) -> V {
     sections.push(together);
     sections.push(anchored(cx, Section::Helper, helper::group(app, k)));
     sections.push(anchored(cx, Section::Quick, quick::group(app, cx, k)));
+    sections.push(anchored(cx, Section::Shortcuts, shortcuts::group(app, k)));
     sections.push(anchored(cx, Section::Updates, updates::group(app, k)));
     sections.push(anchored(
         cx,
@@ -1198,7 +1212,7 @@ pub fn provider_profiles_section(k: &Tokens, profiles: &[ProviderProfile]) -> Op
 }
 
 /// The room weft keeps at each end of a field's line for the caret, inside its padding.
-const CARET_ROOM: f32 = 2.0;
+pub const CARET_ROOM: f32 = 2.0;
 
 fn edit_model_field(app: &mut App, key: &str, new: &str) {
     app.state.pages.saves.edit(SAVE);

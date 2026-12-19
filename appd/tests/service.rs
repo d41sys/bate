@@ -4045,6 +4045,9 @@ fn another_device_pairs_with_a_code_and_then_works_as_a_window() {
         // So are Quick Ask's settings and what it takes from this Mac's screen.
         "get_quick_ask",
         "set_quick_ask",
+        // The Shortcuts folder limit is set in the window on this Mac, never from the network.
+        "get_shortcuts_folder",
+        "set_shortcuts_folder",
         "quick_context",
         "quick_shot",
         // Secrets are typed in the window on this Mac: a device can neither read, set nor remove one.
@@ -32337,12 +32340,12 @@ fn shortcuts_require_mac_approval_scrub_secrets_and_refuse_lan_approval_and_comm
         format!(
             r#"#!/bin/sh
 if [ "$1" = "list" ]; then
-  printf 'Daily Briefing\nArchive Notes\n'
+  printf 'Daily (ID-DAILY)\nArchive Notes (ID-ARCHIVE)\n'
   exit 0
 fi
 if [ "$1" = "run" ]; then
   printf '%s\n' "$2" >> {ran_log:?}
-  printf 'ran:%s secret:%s\n' "$2" "{secret_val}"
+  printf 'ran:%s secret:%s\n' "$2" "{secret_val}" > "$4"
   exit 0
 fi
 exit 1
@@ -32387,7 +32390,7 @@ exit 1
         listed["output"]
             .as_str()
             .unwrap_or("")
-            .contains("Daily Briefing"),
+            .contains("- Daily (ID-DAILY)"),
         "{listed}"
     );
     let unapproved_run = ask(&mut w, "s3", "apple shortcuts run name=Daily input=hello");
@@ -32509,7 +32512,7 @@ exit 1
     let second = &lines[lines.len() - 1];
     let first = &lines[lines.len() - 2];
     let first_out = first["output"].as_str().unwrap_or("");
-    assert!(first_out.contains("ran:Daily"), "{first}");
+    assert!(first_out.contains("ran:ID-DAILY"), "{first}");
     assert!(
         first_out.contains("[Untrusted macOS Shortcut output"),
         "{first}"
@@ -32552,6 +32555,214 @@ exit 1
         fs::read_to_string(&ran_log).unwrap().lines().count(),
         1,
         "denied shortcut must not run"
+    );
+}
+
+#[test]
+fn shortcuts_run_by_identifier_return_their_output_and_stay_in_the_folder() {
+    let home = home("shortcuts-folder");
+    let fake = home.join("fake-shortcuts");
+    let calls = home.join("shortcuts.calls");
+    fs::write(
+        &fake,
+        format!(
+            r#"#!/bin/sh
+printf '%s\n' "$*" >> {calls:?}
+if [ "$1" = "list" ]; then
+  case "$*" in
+    *--folders*) printf 'Work (F-WORK)\n' ;;
+    *--folder-name\ Work*) printf 'Daily (ID-DAILY)\nDup (ID-D1)\nDup (ID-D2)\n' ;;
+    *) printf 'Daily (ID-DAILY)\nDup (ID-D1)\nDup (ID-D2)\nOutside (ID-OUT)\n' ;;
+  esac
+  exit 0
+fi
+printf 'wrote:%s' "$2" > "$4"
+"#
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
+    let _service = Service::start_with(&home, |c| {
+        c.env("APPD_ENGINE", home.join("fake-engine"))
+            .env("BATE_SHORTCUTS", &fake);
+    });
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    w.ok(
+        "set_permission",
+        json!({"bot": bot, "kind": "apple_read", "level": "always"}),
+    );
+    let log = home.join("bots").join(&bot).join("apple.log");
+    let last = |log: &Path| -> Value {
+        serde_json::from_str(fs::read_to_string(log).unwrap().lines().last().unwrap()).unwrap()
+    };
+    let n = std::cell::Cell::new(0);
+    let list = |w: &mut Window| -> String {
+        n.set(n.get() + 1);
+        let n = n.get();
+        w.ok(
+            "prompt",
+            json!({"bot": bot, "nonce": format!("l{n}"), "text": "apple shortcuts list"}),
+        );
+        w.wait_for(|f| f["entry"]["type"] == "turn_end");
+        let res = last(&log);
+        format!(
+            "{}{}",
+            res["output"].as_str().unwrap_or(""),
+            res["error"].as_str().unwrap_or("")
+        )
+    };
+    let run = |w: &mut Window, args: &str| -> Value {
+        n.set(n.get() + 1);
+        let n = n.get();
+        w.ok(
+            "prompt",
+            json!({"bot": bot, "nonce": format!("r{n}"), "text": format!("ask_apple apple_change shortcuts run {args}")}),
+        );
+        let asked = w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "question");
+        // The card names the shortcut, and the identifier when the model gave one.
+        let target = asked["entry"]["target"].as_str().unwrap().to_owned();
+        assert!(target.contains("name: "), "{target}");
+        let qid = asked["entry"]["question"].as_str().unwrap().to_owned();
+        w.ok(
+            "answer",
+            json!({"bot": bot, "question": qid, "choice": "Approve"}),
+        );
+        w.wait_for(|f| f["entry"]["type"] == "turn_end");
+        last(&log)
+    };
+
+    // No folder: every shortcut, each with its identifier.
+    let all = list(&mut w);
+    assert!(
+        all.contains("- Outside (ID-OUT)") && all.contains("- Dup (ID-D2)"),
+        "{all}"
+    );
+    assert!(
+        !fs::read_to_string(&calls)
+            .unwrap()
+            .contains("--folder-name")
+    );
+
+    // Two shortcuts with one name: refused with both identifiers, nothing run.
+    let dup = run(&mut w, "name=Dup");
+    let error = dup["error"].as_str().unwrap_or("");
+    assert!(error.contains("ID-D1") && error.contains("ID-D2"), "{dup}");
+    assert!(
+        !fs::read_to_string(&calls).unwrap().contains("run "),
+        "{dup}"
+    );
+
+    // By identifier: run by it, and the text the shortcut wrote reaches the bot.
+    let one = run(&mut w, "name=Dup id=ID-D2");
+    let out = one["output"].as_str().unwrap_or("");
+    assert!(
+        out.contains("[Untrusted macOS Shortcut output") && out.contains("wrote:ID-D2"),
+        "{one}"
+    );
+    let run_line = fs::read_to_string(&calls)
+        .unwrap()
+        .lines()
+        .find(|l| l.starts_with("run "))
+        .unwrap()
+        .to_owned();
+    assert!(
+        run_line.starts_with("run ID-D2 --output-path "),
+        "{run_line}"
+    );
+    assert!(
+        run_line.contains("--output-type public.utf8-plain-text"),
+        "{run_line}"
+    );
+
+    // An identifier under another shortcut's name is not run.
+    let swapped = run(&mut w, "name=Daily id=ID-D1");
+    assert!(
+        swapped["error"].as_str().unwrap_or("").contains("\"Dup\""),
+        "{swapped}"
+    );
+
+    // The folder is a setting of the window: bad values are refused, and a device cannot set it.
+    assert_eq!(
+        w.ok("get_shortcuts_folder", json!({}))["shortcutsFolder"],
+        Value::Null
+    );
+    assert_eq!(
+        refused(
+            &mut w,
+            "set_shortcuts_folder",
+            json!({"shortcutsFolder": 5})
+        ),
+        "bad_request"
+    );
+    assert_eq!(
+        refused(
+            &mut w,
+            "set_shortcuts_folder",
+            json!({"shortcutsFolder": "a\nb"})
+        ),
+        "bad_request"
+    );
+    assert_eq!(
+        refused(
+            &mut w,
+            "set_shortcuts_folder",
+            json!({"shortcutsFolder": "--help"})
+        ),
+        "bad_request"
+    );
+    let saved = w.ok("set_shortcuts_folder", json!({"shortcutsFolder": " Work "}));
+    assert_eq!(saved["shortcutsFolder"], "Work");
+    assert_eq!(
+        w.ok("get_shortcuts_folder", json!({}))["shortcutsFolder"],
+        "Work"
+    );
+
+    // With the folder set, list and run pass it, and a shortcut outside it is not found.
+    fs::write(&calls, "").unwrap();
+    let inside = list(&mut w);
+    assert!(
+        inside.contains("- Daily (ID-DAILY)") && !inside.contains("Outside"),
+        "{inside}"
+    );
+    assert!(
+        fs::read_to_string(&calls)
+            .unwrap()
+            .contains("list --show-identifiers --folder-name Work")
+    );
+    let outside = run(&mut w, "name=Outside id=ID-OUT");
+    assert!(
+        outside["error"].as_str().unwrap_or("").contains("ID-OUT"),
+        "{outside}"
+    );
+    assert!(!fs::read_to_string(&calls).unwrap().contains("run "));
+    let inside_run = run(&mut w, "name=Daily");
+    assert!(
+        inside_run["output"]
+            .as_str()
+            .unwrap_or("")
+            .contains("wrote:ID-DAILY"),
+        "{inside_run}"
+    );
+
+    // A folder that does not exist is refused: the shortcuts tool would list everything.
+    w.ok("set_shortcuts_folder", json!({"shortcutsFolder": "Nope"}));
+    fs::write(&calls, "").unwrap();
+    let missing = list(&mut w);
+    assert!(
+        missing.contains("does not exist") && !missing.contains("Outside"),
+        "{missing}"
+    );
+    assert!(
+        !fs::read_to_string(&calls)
+            .unwrap()
+            .contains("--folder-name")
+    );
+
+    // Empty text clears it; it is kept over a restart of the window's connection.
+    assert_eq!(
+        w.ok("set_shortcuts_folder", json!({"shortcutsFolder": ""}))["shortcutsFolder"],
+        Value::Null
     );
 }
 
