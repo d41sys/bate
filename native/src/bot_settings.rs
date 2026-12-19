@@ -101,7 +101,7 @@ pub fn enter(app: &mut App) -> Vec<String> {
         key(&id, "approvals"),
         "list_approvals",
         json!({"bot": id, "limit": 50}),
-        &["permissions_changed", "bots_changed"],
+        &["approvals_changed"],
     ));
     // A turn that ended has counted.
     app.watch(of_bot("usage", "get_usage", &["bots_changed"]));

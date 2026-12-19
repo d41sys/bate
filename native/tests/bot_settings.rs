@@ -883,7 +883,7 @@ fn a_history_that_does_not_match_its_record_is_said_so() {
                 "scope": "once", "answeredBy": "window"}]}),
     );
     w.service
-        .send(json!({"type": "permissions_changed", "bot": "b1"}));
+        .send(json!({"type": "approvals_changed", "bot": "b1"}));
     settle(&mut w.rt, |a| {
         a.state
             .pages

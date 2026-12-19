@@ -4879,6 +4879,24 @@ fn every_approval_decision_is_kept_and_a_changed_row_shows() {
     let _service = Service::start(&home);
     let mut w = Window::connect(&home);
     assert_eq!(list(&mut w, json!({}))["chainOk"], false);
+    // The oldest row of a log that was never pruned is checked too.
+    let mut service = _service;
+    service.kill();
+    let db = rusqlite::Connection::open(home.join("app.db")).unwrap();
+    db.execute(
+        "UPDATE approval_log SET decision = 'denied' WHERE target = 'pwd' AND bot = ?1",
+        [&bot],
+    )
+    .unwrap();
+    db.execute(
+        "UPDATE approval_log SET target = 'rm' WHERE target = 'ls' AND bot = ?1",
+        [&bot],
+    )
+    .unwrap();
+    drop(db);
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    assert_eq!(list(&mut w, json!({}))["chainOk"], false);
 
     // Deleting the bot deletes its rows.
     w.ok("delete_bot", json!({"bot": bot}));
@@ -19996,6 +20014,23 @@ fn a_check_the_worker_would_ask_about_asks_the_person_with_the_command_and_who_a
     assert!(told.contains("FAILED"), "{told}");
     assert_eq!(d.runs(), 2);
     assert_eq!(d.check(&mut w, 1)["state"], "failed");
+    // Both answers are in the worker's approval log, newest first.
+    let log = w.ok("list_approvals", json!({"bot": d.bo}));
+    let rows: Vec<_> = log["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| {
+            (
+                e["target"].as_str().unwrap(),
+                e["decision"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        rows,
+        [("echo ran >> runs; exit 1", "allowed"), (command, "denied")]
+    );
 }
 
 #[test]

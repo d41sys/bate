@@ -5246,22 +5246,28 @@ impl Store {
     }
 
     /// A bot's approval log, newest first: up to `limit` entries with an id below `before`, and
-    /// whether every link of the bot's whole chain still matches its rows. The oldest kept row
-    /// is the start of the chain: older ones may have been pruned.
+    /// whether every link of the bot's whole chain still matches its rows. A log that holds
+    /// `APPROVAL_LOG_KEEP` rows may have had older rows pruned: its oldest row then starts the
+    /// chain; a shorter one is checked from the very first row.
     pub fn approvals(
         &self,
         bot: &str,
         limit: usize,
         before: Option<i64>,
     ) -> Result<(Vec<ApprovalEntry>, bool)> {
+        let count: usize = self.0.query_row(
+            "SELECT COUNT(*) FROM approval_log WHERE bot = ?1",
+            [bot],
+            |r| r.get(0),
+        )?;
         let mut stmt = self.0.prepare_cached(
             "SELECT id, conversation, at, kind, target, decision, scope, answered_by, hash \
              FROM approval_log WHERE bot = ?1 ORDER BY id",
         )?;
         let mut rows = stmt.query([bot])?;
-        let mut all = Vec::new();
+        let mut page = std::collections::VecDeque::new();
         let mut ok = true;
-        let mut prev: Option<String> = None;
+        let mut prev: Option<String> = (count < APPROVAL_LOG_KEEP).then(String::new);
         while let Some(r) = rows.next()? {
             let entry = ApprovalEntry {
                 id: r.get(0)?,
@@ -5278,15 +5284,14 @@ impl Store {
                 ok &= hash == entry.hash_after(prev);
             }
             prev = Some(hash);
-            all.push(entry);
+            if before.is_none_or(|b| entry.id < b) {
+                if page.len() == limit {
+                    page.pop_front();
+                }
+                page.push_back(entry);
+            }
         }
-        let shown = all
-            .into_iter()
-            .rev()
-            .filter(|e| before.is_none_or(|b| e.id < b))
-            .take(limit)
-            .collect();
-        Ok((shown, ok))
+        Ok((page.into_iter().rev().collect(), ok))
     }
 
     pub fn delete_grant(

@@ -3157,7 +3157,15 @@ impl Core {
                     ));
                 };
                 if let Some(Value::Number(_)) = asked.get("handoff") {
-                    return self.answer_handoff(&bot, &conversation, question, choice);
+                    let target = asked["target"].as_str().unwrap_or_default().to_owned();
+                    return self.answer_handoff(
+                        &bot,
+                        &conversation,
+                        question,
+                        choice,
+                        &target,
+                        self.answerer(client),
+                    );
                 }
                 let asked =
                     self.validate_live_approval(&bot, &conversation, question, choice, None)?;
@@ -3181,11 +3189,7 @@ impl Core {
                         choice,
                         scope,
                         override_target,
-                        if self.is_device(client) {
-                            AnsweredBy::Device
-                        } else {
-                            AnsweredBy::Window
-                        },
+                        self.answerer(client),
                     );
                 }
                 if asked.get("secret").is_some() && choice != DENY {
@@ -3249,7 +3253,10 @@ impl Core {
                 let logged = serde_json::from_value::<Kind>(asked["kind"].clone())
                     .ok()
                     .zip(asked["target"].as_str().map(str::to_owned))
-                    .map(|(kind, target)| {
+                    .map(|(kind, asked_target)| {
+                        let target = grant
+                            .as_ref()
+                            .map_or(asked_target, |(_, granted, _, _)| granted.clone());
                         let scope = match (&grant, choice) {
                             (Some(_), CONVERSATION) => ApprovalScope::Conversation,
                             (Some(_), _) => ApprovalScope::Always,
@@ -3257,11 +3264,7 @@ impl Core {
                         };
                         (kind, target, scope)
                     });
-                let by = if self.is_device(client) {
-                    AnsweredBy::Device
-                } else {
-                    AnsweredBy::Window
-                };
+                let by = self.answerer(client);
                 let op = Op::Answer {
                     question: question.into(),
                     choice: if saves { APPROVE } else { choice }.into(),
@@ -4112,7 +4115,7 @@ impl Core {
                 // Its Always answers were for that program.
                 if let Some(name) = project.connector_name() {
                     for bot in &project.bots {
-                        self.forget_connector_grants(bot, name, true);
+                        self.forget_connector_grants(bot, name, true, self.answerer(client));
                     }
                 }
                 self.projects_changed(&project.bots);
@@ -5183,11 +5186,7 @@ impl Core {
                         .delete_grant(&bot, Kind::Connector, tool, None)
                         .map_err(internal)?
                 {
-                    let by = if self.is_device(client) {
-                        AnsweredBy::Device
-                    } else {
-                        AnsweredBy::Window
-                    };
+                    let by = self.answerer(client);
                     self.log_approval(
                         &bot,
                         None,
@@ -5232,11 +5231,7 @@ impl Core {
                 }
                 let (conversation, by) = (
                     f.get("conversation").and_then(Value::as_str),
-                    if self.is_device(client) {
-                        AnsweredBy::Device
-                    } else {
-                        AnsweredBy::Window
-                    },
+                    self.answerer(client),
                 );
                 self.log_approval(
                     &bot,
@@ -6330,7 +6325,7 @@ impl Core {
                 if let Some(m) = self.connector_reports.get_mut(&bot) {
                     m.remove(&c.name);
                 }
-                self.forget_connector_grants(&bot, &c.name, false);
+                self.forget_connector_grants(&bot, &c.name, false, self.answerer(client));
                 self.revoke_idle_grants(&bot);
                 self.connectors_changed(&bot);
                 Ok(Some(json!({"connector": c})))
@@ -6467,7 +6462,7 @@ impl Core {
                 if let Some(m) = self.connector_reports.get_mut(&bot) {
                     m.remove(name);
                 }
-                self.forget_connector_grants(&bot, name, true);
+                self.forget_connector_grants(&bot, name, true, self.answerer(client));
                 self.revoke_idle_grants(&bot);
                 self.connectors_changed(&bot);
                 Ok(Some(json!({})))
@@ -6870,7 +6865,11 @@ impl Core {
                                 ),
                             ));
                         }
-                        Some(_) => {}
+                        Some(choice) => {
+                            if choice == APPROVE {
+                                self.log_rule_approval(bot, Kind::Connector, &exposed, None);
+                            }
+                        }
                         None if approved => {}
                         None => {
                             return Err((
@@ -8969,7 +8968,7 @@ impl Core {
         {
             for name in &names {
                 let gone = shifted(bot) || p.connector_name() != Some(name);
-                self.forget_connector_grants(bot, name, gone);
+                self.forget_connector_grants(bot, name, gone, AnsweredBy::Window);
             }
         }
         if changed {
@@ -11109,6 +11108,9 @@ impl Core {
             true => Some(APPROVE),
             false => self.decide_for(bot, &askers, Kind::Run, &command, false),
         };
+        if !approved && choice == Some(APPROVE) {
+            self.log_rule_approval(bot, Kind::Run, &command, None);
+        }
         match choice {
             Some(DENY) => {
                 let why = "a bot of the chain may not run commands";
@@ -11198,6 +11200,8 @@ impl Core {
         conversation: &str,
         question: &str,
         choice: &str,
+        command: &str,
+        by: AnsweredBy,
     ) -> Reply {
         if choice != APPROVE && choice != DENY {
             return Err(bad("`choice` must be `Approve` or `Deny`"));
@@ -11214,6 +11218,20 @@ impl Core {
         self.take_question(bot, conversation, question)
             .map_err(internal)?;
         self.broadcast(&json!({"type": "bots_changed"}));
+        let decision = if choice == DENY {
+            Decision::Denied
+        } else {
+            Decision::Allowed
+        };
+        self.log_approval(
+            bot,
+            Some(conversation),
+            Kind::Run,
+            command,
+            decision,
+            ApprovalScope::Once,
+            by,
+        );
         if choice == DENY {
             self.end_check(bot, "not_run", "the person denied it", "");
         } else {
@@ -11610,6 +11628,7 @@ impl Core {
         } else {
             None
         };
+        let logged_target = saved_grant.as_ref().map(|(target, _)| target.clone());
         let pending = self.mcp_pending.remove(question).expect("checked above");
         self.take_question(bot, conversation, question)
             .map_err(internal)?;
@@ -11645,7 +11664,7 @@ impl Core {
             bot,
             Some(conversation),
             pending.kind,
-            &pending.target,
+            logged_target.as_deref().unwrap_or(&pending.target),
             decision,
             logged_scope,
             by,
@@ -12668,7 +12687,7 @@ impl Core {
     /// written is logged, and does not stop the answer.
     #[allow(clippy::too_many_arguments)]
     fn log_approval(
-        &self,
+        &mut self,
         bot: &str,
         conversation: Option<&str>,
         kind: Kind,
@@ -12677,7 +12696,7 @@ impl Core {
         scope: ApprovalScope,
         by: AnsweredBy,
     ) {
-        if let Err(e) = self.store.log_approval(
+        match self.store.log_approval(
             bot,
             conversation,
             now_ms(),
@@ -12687,13 +12706,29 @@ impl Core {
             scope,
             by,
         ) {
-            log!("bot {bot}: approval not logged: {e}");
+            Ok(()) => self.broadcast(&json!({"type": "approvals_changed", "bot": bot})),
+            Err(e) => log!("bot {bot}: approval not logged: {e}"),
+        }
+    }
+
+    /// Who answered for `client`: a paired device, else Bate's own window.
+    fn answerer(&self, client: u64) -> AnsweredBy {
+        if self.is_device(client) {
+            AnsweredBy::Device
+        } else {
+            AnsweredBy::Window
         }
     }
 
     /// Logs that a standing grant of the bot answered `Allowed` without asking, when one did:
     /// not a level, not a tool known to only read.
-    fn log_rule_approval(&self, bot: &str, kind: Kind, target: &str, conversation: Option<&str>) {
+    fn log_rule_approval(
+        &mut self,
+        bot: &str,
+        kind: Kind,
+        target: &str,
+        conversation: Option<&str>,
+    ) {
         let Ok(level) = self.store.level(bot, kind) else {
             return;
         };
@@ -14046,8 +14081,8 @@ impl Core {
             if let Some(choice) = self.decide_with_title(bot, *kind, target, title, risk.is_some())
             {
                 if choice == APPROVE && !hard_stop && risk.is_none() {
-                    let conversation = self.engines.get(bot).map(|r| r.conversation.as_str());
-                    self.log_rule_approval(bot, *kind, target, conversation);
+                    let conversation = self.engines.get(bot).map(|r| r.conversation.clone());
+                    self.log_rule_approval(bot, *kind, target, conversation.as_deref());
                 }
                 let op = Op::Answer {
                     question: question.clone(),
@@ -14796,7 +14831,7 @@ impl Core {
     /// its grants, so another server under the same name asks again. A tool the user blocked
     /// stays blocked while the connector is only changed (switched off and on, or given another
     /// address): it goes when the connector `gone`, so that a new one of that name starts clean.
-    fn forget_connector_grants(&mut self, bot: &str, name: &str, gone: bool) {
+    fn forget_connector_grants(&mut self, bot: &str, name: &str, gone: bool, by: AnsweredBy) {
         let prefix = format!("{name}__");
         let mut revoked: Vec<(Option<String>, String)> = self
             .store
@@ -14830,7 +14865,7 @@ impl Core {
                         target,
                         Decision::Revoked,
                         scope,
-                        AnsweredBy::Window,
+                        by,
                     );
                 }
                 self.broadcast(&json!({"type": "permissions_changed", "bot": bot}));
@@ -16822,7 +16857,7 @@ impl Core {
     /// The model's name of the tool a watch calls, if the bot may call it with nobody to ask: it has
     /// the connector, switched on, and no installed agent (which runs connectors itself); the tool
     /// is not blocked; and its level for connectors, or an "Always" grant, allows it.
-    fn watch_tool(&self, bot: &str, w: &Watch) -> Result<String, String> {
+    fn watch_tool(&mut self, bot: &str, w: &Watch) -> Result<String, String> {
         let unread = |e: rusqlite::Error| format!("the bot's settings could not be read: {e}");
         if self.store.agent(bot).map_err(unread)?.is_some() {
             return Err("a bot on an installed agent runs its connectors itself: the service cannot call one for it".into());
@@ -16842,7 +16877,10 @@ impl Core {
             return Err(format!("the tool `{}` is blocked for this bot", w.tool));
         }
         match self.decide_alone_with_title(bot, Kind::Connector, &tool, "", None, false) {
-            Some(APPROVE) => Ok(tool),
+            Some(APPROVE) => {
+                self.log_rule_approval(bot, Kind::Connector, &tool, None);
+                Ok(tool)
+            }
             Some(_) => Err("the bot may not use connector tools".into()),
             None => Err(format!(
                 "the bot would ask before using `{}`: set its level for connectors to Always, or to Read without asking if its connector marks the tool read-only, or allow that tool first",
