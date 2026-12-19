@@ -17813,15 +17813,27 @@ fn classify_approve(
             let title = format!("Search the web for {query}");
             (Kind::BrowserRead, query, title)
         }
-        "Write" | "Edit" | "MultiEdit" => {
-            let path = text("file_path", "a file")?;
+        "Write" | "Edit" | "MultiEdit" | "NotebookEdit" => {
+            let key = if name == "NotebookEdit" {
+                "notebook_path"
+            } else {
+                "file_path"
+            };
+            let path = text(key, "a file")?;
             let title = format!("{} {path}", if name == "Write" { "Write" } else { "Edit" });
-            (Kind::Write, path, title)
-        }
-        "NotebookEdit" => {
-            let path = text("notebook_path", "a notebook")?;
-            let title = format!("Edit {path}");
-            (Kind::Write, path, title)
+            // A credential folder or a secret file is asked about every time: no level, even
+            // `always`, writes it unasked.
+            let secret = arguments
+                .get("input")
+                .and_then(|i| i.get(key))
+                .and_then(Value::as_str)
+                .map(Path::new)
+                .is_some_and(|p| {
+                    proto::safety::check_credential_path(p).is_err()
+                        || proto::safety::check_builtin_sensitive_path(p, true).is_err()
+                });
+            let kind = if secret { Kind::HardStop } else { Kind::Write };
+            (kind, path, title)
         }
         other => {
             let other: String = proto::safety::redact_tool_secrets(other)
@@ -19063,6 +19075,16 @@ mod approve_tests {
             let (kind, target, _) = asked(name, json!({key: "/tmp/x"})).unwrap();
             assert_eq!((kind, target.as_str()), (Kind::Write, "/tmp/x"), "{name}");
         }
+        let home = std::env::var("HOME").unwrap();
+        for path in [
+            format!("{home}/.ssh/authorized_keys"),
+            "/work/app/.env".into(),
+        ] {
+            let (kind, _, _) = asked("Write", json!({"file_path": path})).unwrap();
+            assert_eq!(kind, Kind::HardStop, "{path}");
+        }
+        let (kind, _, _) = asked("Edit", json!({"file_path": "/work/app/.env.example"})).unwrap();
+        assert_eq!(kind, Kind::Write);
         let (kind, target, _) = asked("Task", json!({"prompt": "go"})).unwrap();
         assert_eq!((kind, target.as_str()), (Kind::HardStop, "Task"));
     }

@@ -4,7 +4,7 @@
 //! the bot's working folder so compaction keeps navigation bearings without re-reading every file.
 
 use crate::memory;
-use crate::safety::check_credential_path_with_home;
+use proto::safety::check_credential_path_with_home;
 use std::collections::BTreeSet;
 use std::fs;
 use std::io::Read;

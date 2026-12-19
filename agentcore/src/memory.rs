@@ -544,7 +544,7 @@ fn read_bounded(reader: impl Read, limit: usize) -> Option<String> {
 pub fn is_writable_memory_dir(dir: &Path) -> bool {
     let mem = dir.join(DIR);
     if !fs::symlink_metadata(&mem).is_ok_and(|meta| meta.is_dir() && !meta.permissions().readonly())
-        || crate::safety::check_credential_path(&mem).is_err()
+        || proto::safety::check_credential_path(&mem).is_err()
     {
         return false;
     }
@@ -869,7 +869,7 @@ pub fn append_compacted_notes(
             "memory directory is not a real directory",
         ));
     }
-    if let Err(err) = crate::safety::check_credential_path(&mem_dir) {
+    if let Err(err) = proto::safety::check_credential_path(&mem_dir) {
         return Err(io::Error::new(io::ErrorKind::PermissionDenied, err));
     }
 

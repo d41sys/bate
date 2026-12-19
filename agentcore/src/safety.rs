@@ -1,13 +1,10 @@
 //! Non-overridable safety guards for the built-in engine tools:
 //! - Shell hardline floor (`check_shell_hardline`): blocks catastrophic, irreversible, or
 //!   credential-dumping shell commands before spawning `/bin/sh`.
-//! - Credential-folder guard (`check_credential_path`): blocks `read`, `write`, `edit`,
+//! - Credential-folder guard (in `proto::safety`): blocks `read`, `write`, `edit`,
 //!   `search`, `find_files`, and `apply_patch` from accessing sensitive credential stores
 //!   directly, via `..`, or via symlinks.
 //! - Special-token stripping & prompt-injection scanning (re-exported from `proto::safety`).
-//! - Tool-output secret redaction (`redact_tool_secrets`, `redact_tool_output`): scans tool
-//!   outputs in linear `O(n)` time and removes high-confidence secrets and private keys before
-//!   they reach events, spill files, or the model.
 //! - Workspace sensitive-file guard & `.bateignore` engine (`WorkspaceIgnore`,
 //!   `check_workspace_path`): blocks workspace-local secret files (`.env`, keys, local
 //!   credential dotfiles, `.git/config`, writes to `.bateignore`) and user-configured
@@ -16,8 +13,11 @@
 #[allow(unused_imports)]
 pub use proto::safety::{
     InjectionFinding, InjectionSeverity, REMOVED_SPECIAL_TOKEN, is_sensitive_env_name,
-    redact_tool_json, redact_tool_output, redact_tool_secrets, scan_injection,
-    strip_special_tokens,
+    scan_injection, strip_special_tokens,
+};
+use proto::safety::{
+    check_builtin_sensitive_path, component_eq, env_home, expand_tilde, normalize_lexical,
+    resolve_path,
 };
 
 use std::borrow::Cow;
@@ -30,41 +30,6 @@ use std::str::Chars;
 
 /// Maximum nesting depth when recursively inspecting command substitutions or `sh -c` / `eval`.
 const MAX_SHELL_DEPTH: usize = 8;
-
-/// Sensitive paths under `$HOME` that built-in file tools may never read, write, edit, or search.
-const HOME_CREDENTIAL_PATHS: &[&str] = &[
-    ".ssh",
-    ".gnupg",
-    ".aws",
-    ".kube",
-    ".docker/config.json",
-    ".netrc",
-    ".npmrc",
-    ".pypirc",
-    ".git-credentials",
-    ".config/gh/hosts.yml",
-    "Library/Keychains",
-    "Library/Cookies",
-    "Library/Application Support/Google/Chrome",
-    "Library/Application Support/Firefox",
-    "Library/Application Support/Chromium",
-    "Library/Application Support/BraveSoftware/Brave-Browser",
-    ".mozilla/firefox",
-    ".config/google-chrome",
-    ".config/chromium",
-];
-
-/// Absolute system credential files/directories blocked unconditionally.
-const SYSTEM_CREDENTIAL_PATHS: &[&str] = &[
-    "/etc/shadow",
-    "/etc/gshadow",
-    "/etc/sudoers",
-    "/etc/sudoers.d",
-    "/private/etc/shadow",
-    "/private/etc/gshadow",
-    "/private/etc/sudoers",
-    "/private/etc/sudoers.d",
-];
 
 /// Top-level system directories protected against recursive deletion (`rm -rf <dir>` or `<dir>/*`).
 const PROTECTED_RM_DIRS: &[&str] = &[
@@ -931,189 +896,6 @@ fn check_security(args: &[String]) -> Result<(), String> {
 // Credential-folder guard
 // ---------------------------------------------------------------------------
 
-fn env_home() -> Option<PathBuf> {
-    std::env::var_os("HOME")
-        .filter(|h| !h.is_empty())
-        .map(PathBuf::from)
-}
-
-/// Refuses file-tool access to sensitive credential folders and system credential files,
-/// resolving symlinks, `..` traversal, `~/` prefixes, and non-existent write targets.
-pub fn check_credential_path(path: &Path) -> Result<(), String> {
-    let home = env_home();
-    check_credential_path_with_home(path, home.as_deref())
-}
-
-/// Refuses a recursive search rooted in, or above, a credential folder: searching `$HOME` or
-/// `/etc` would read the folders inside it.
-pub fn check_credential_search_root(path: &Path) -> Result<(), String> {
-    let home = env_home();
-    credential_guard(path, home.as_deref(), true)
-}
-
-/// Testable inner helper for [`check_credential_path`] that takes `home` explicitly so tests
-/// never mutate process-global environment variables.
-pub fn check_credential_path_with_home(path: &Path, home: Option<&Path>) -> Result<(), String> {
-    credential_guard(path, home, false)
-}
-
-fn credential_guard(path: &Path, home: Option<&Path>, recursive: bool) -> Result<(), String> {
-    let expanded = expand_tilde(path, home);
-    let resolved = resolve_path(&expanded);
-    let hits = |blocked: &Path| {
-        path_is_inside(&resolved, blocked) || (recursive && path_is_inside(blocked, &resolved))
-    };
-
-    for sys in SYSTEM_CREDENTIAL_PATHS {
-        if hits(Path::new(sys)) {
-            return Err(format!(
-                "Refused by credential-folder guard: access to {sys} is not allowed"
-            ));
-        }
-    }
-
-    if let Some(home_dir) = home {
-        let canon_home = resolve_path(home_dir);
-        for rel in HOME_CREDENTIAL_PATHS {
-            let blocked = canon_home.join(rel);
-            if hits(&blocked) {
-                return Err(format!(
-                    "Refused by credential-folder guard: access to ~/{rel} is not allowed"
-                ));
-            }
-        }
-    } else {
-        for rel in HOME_CREDENTIAL_PATHS {
-            let blocked = Path::new("~").join(rel);
-            if hits(&blocked) {
-                return Err(format!(
-                    "Refused by credential-folder guard: access to ~/{rel} is not allowed"
-                ));
-            }
-        }
-    }
-
-    Ok(())
-}
-
-/// Expands a leading `~` or `~/...` path component against `home`.
-fn expand_tilde(path: &Path, home: Option<&Path>) -> PathBuf {
-    let Some(home_dir) = home else {
-        return path.to_path_buf();
-    };
-    let mut comps = path.components();
-    if let Some(Component::Normal(first)) = comps.next()
-        && first == "~"
-    {
-        let mut out = home_dir.to_path_buf();
-        for rest in comps {
-            out.push(rest.as_os_str());
-        }
-        return out;
-    }
-    path.to_path_buf()
-}
-
-/// Resolves symlinks and `..` traversal, including for non-existent target paths and dangling
-/// symlinks, by walking upward to the deepest existing or symlinked ancestor and expanding it
-/// up to a fixed hop limit.
-fn resolve_path(path: &Path) -> PathBuf {
-    let mut current = path.to_path_buf();
-    for _ in 0..16 {
-        let next = resolve_path_once(&current);
-        if next == current {
-            return next;
-        }
-        current = next;
-    }
-    normalize_lexical(&current)
-}
-
-fn resolve_path_once(path: &Path) -> PathBuf {
-    if let Ok(canon) = fs::canonicalize(path) {
-        return canon;
-    }
-    let components: Vec<Component<'_>> = path.components().collect();
-    for split in (1..=components.len()).rev() {
-        let prefix: PathBuf = components[..split].iter().collect();
-        if let Ok(canon_prefix) = fs::canonicalize(&prefix) {
-            let mut combined = canon_prefix;
-            for comp in &components[split..] {
-                combined.push(comp.as_os_str());
-            }
-            return normalize_lexical(&combined);
-        }
-        if fs::symlink_metadata(&prefix).is_ok_and(|m| m.file_type().is_symlink())
-            && let Ok(target) = fs::read_link(&prefix)
-        {
-            let mut combined = if target.is_absolute() {
-                target
-            } else {
-                prefix
-                    .parent()
-                    .unwrap_or_else(|| Path::new(""))
-                    .join(target)
-            };
-            for comp in &components[split..] {
-                combined.push(comp.as_os_str());
-            }
-            return normalize_lexical(&combined);
-        }
-    }
-    normalize_lexical(path)
-}
-
-/// Lexically resolves `.` and `..` components without touching the filesystem.
-fn normalize_lexical(path: &Path) -> PathBuf {
-    let mut out = PathBuf::new();
-    for comp in path.components() {
-        match comp {
-            Component::Prefix(p) => out.push(p.as_os_str()),
-            Component::RootDir => out.push(comp.as_os_str()),
-            Component::CurDir => {}
-            Component::ParentDir => {
-                if matches!(out.components().next_back(), Some(Component::Normal(_))) {
-                    out.pop();
-                } else if !out.has_root() {
-                    out.push(comp.as_os_str());
-                }
-            }
-            Component::Normal(seg) => out.push(seg),
-        }
-    }
-    if out.as_os_str().is_empty() {
-        PathBuf::from(".")
-    } else {
-        out
-    }
-}
-
-/// Returns true if `candidate` is equal to or a descendant of `blocked`.
-/// On macOS, normal components are matched ASCII-case-insensitively because default APFS is
-/// case-insensitive.
-fn path_is_inside(candidate: &Path, blocked: &Path) -> bool {
-    let mut cand = candidate.components();
-    for b_comp in blocked.components() {
-        let Some(c_comp) = cand.next() else {
-            return false;
-        };
-        if !component_eq(c_comp, b_comp) {
-            return false;
-        }
-    }
-    true
-}
-
-fn component_eq(a: Component<'_>, b: Component<'_>) -> bool {
-    #[cfg(target_os = "macos")]
-    if let (Component::Normal(sa), Component::Normal(sb)) = (a, b)
-        && let (Some(ta), Some(tb)) = (sa.to_str(), sb.to_str())
-    {
-        return ta.eq_ignore_ascii_case(tb);
-    }
-    a == b
-}
-
 // ---------------------------------------------------------------------------
 // Workspace sensitive-file guard & `.bateignore` engine
 // ---------------------------------------------------------------------------
@@ -1122,30 +904,6 @@ fn component_eq(a: Component<'_>, b: Component<'_>) -> bool {
 const MAX_BATEIGNORE_BYTES: usize = 65_536;
 /// Maximum non-comment patterns parsed from `<work_dir>/.bateignore`.
 const MAX_BATEIGNORE_PATTERNS: usize = 512;
-
-/// Explicit `.env.*` template basenames that remain readable/editable/searchable.
-const SAFE_ENV_TEMPLATES: &[&str] = &[
-    ".env.example",
-    ".env.sample",
-    ".env.template",
-    ".env.dist",
-    ".env.schema",
-];
-
-/// Private key and keystore filename suffixes blocked unconditionally (ASCII case-insensitive).
-const SENSITIVE_KEY_SUFFIXES: &[&str] = &[".pem", ".key", ".p12", ".pfx", ".jks"];
-
-/// Exact sensitive basenames blocked unconditionally (ASCII case-insensitive).
-const SENSITIVE_EXACT_NAMES: &[&str] = &[
-    "id_rsa",
-    "id_ed25519",
-    "id_ecdsa",
-    "id_dsa",
-    ".npmrc",
-    ".netrc",
-    ".pypirc",
-    ".git-credentials",
-];
 
 /// Compiled workspace ignore rules loaded from `<work_dir>/.bateignore`, paired with built-in
 /// non-overridable sensitive-file protection.
@@ -1289,49 +1047,6 @@ impl WorkspaceIgnore {
         }
         ignored
     }
-}
-
-/// Checks built-in non-overridable sensitive-file rules against a normalized path (ASCII
-/// case-insensitive). Applies regardless of whether the path is inside or outside `work_dir`.
-fn check_builtin_sensitive_path(path: &Path, for_write: bool) -> Result<(), String> {
-    let mut rev_comps = path.components().rev();
-    if let (Some(Component::Normal(last)), Some(Component::Normal(prev))) =
-        (rev_comps.next(), rev_comps.next())
-        && prev.to_string_lossy().eq_ignore_ascii_case(".git")
-        && last.to_string_lossy().eq_ignore_ascii_case("config")
-    {
-        return Err(
-            "Refused by workspace secret-file guard: access to .git/config is not allowed".into(),
-        );
-    }
-
-    let Some(name_os) = path.file_name() else {
-        return Ok(());
-    };
-    let name = name_os.to_string_lossy();
-    let low = name.to_ascii_lowercase();
-
-    if for_write && low == ".bateignore" {
-        return Err(
-            "Refused by workspace secret-file guard: writing .bateignore is not allowed".into(),
-        );
-    }
-
-    if low == ".env" || (low.starts_with(".env.") && !SAFE_ENV_TEMPLATES.contains(&low.as_str())) {
-        return Err(format!(
-            "Refused by workspace secret-file guard: access to {name} is not allowed"
-        ));
-    }
-
-    if SENSITIVE_KEY_SUFFIXES.iter().any(|s| low.ends_with(s))
-        || SENSITIVE_EXACT_NAMES.contains(&low.as_str())
-    {
-        return Err(format!(
-            "Refused by workspace secret-file guard: access to {name} is not allowed"
-        ));
-    }
-
-    Ok(())
 }
 
 fn load_bateignore_rules(work_dir: &Path) -> Vec<IgnoreRule> {
@@ -1571,6 +1286,7 @@ fn segs_match(p_segs: &[String], t_segs: &[&str]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use proto::safety::{check_credential_path_with_home, redact_tool_output, redact_tool_secrets};
     use std::os::unix::fs::symlink;
 
     fn temp_dir(name: &str) -> PathBuf {

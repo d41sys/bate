@@ -23204,8 +23204,9 @@ fn claude_cli_shell_and_web_tools_ask_the_person_through_the_approve_tool() {
     );
     let open = w.ok("open_bot", json!({"bot": bot}));
     assert!(!open["questions"].to_string().contains(&key), "{open}");
-    // The turn is waiting: the mock has not written its answer yet.
-    assert!(!dir.join("replies.jsonl").exists() || approve_answers(&dir).is_empty());
+    // The turn is waiting on the person: the question is still open.
+    let open = w.ok("open_bot", json!({"bot": bot}));
+    assert_eq!(open["questions"].as_array().unwrap().len(), 1, "{open}");
     let qid = asked["entry"]["question"].as_str().unwrap().to_owned();
     w.ok(
         "answer",

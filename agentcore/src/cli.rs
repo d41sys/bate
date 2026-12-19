@@ -3,9 +3,9 @@
 //! without needing an npm ACP adapter. Speaks the exact same Bate engine protocol (`PROTOCOL.md`)
 //! on stdin/stdout as `agentcore` and `agentcore acp`.
 
-use crate::safety::{redact_tool_json, redact_tool_secrets};
 use crate::tools::{OUTPUT_CAP, kill_group};
 use proto::connectors::{Connector, Transport};
+use proto::safety::{redact_tool_json, redact_tool_secrets};
 use proto::{
     Event, MAX_EVENT_FRAME, MAX_OP_FRAME, Op, PROTOCOL, Request, Tokens, TurnEnd, TurnMode,
 };
@@ -1448,6 +1448,7 @@ mod tests {
         assert!(!args.contains(&"Bash"), "{args:?}");
     }
 
+    #[test]
     fn claude_asks_through_the_bridge_only_in_act_with_the_bridge_on() {
         let bridge = Connector {
             name: "bate".into(),
