@@ -556,7 +556,17 @@ fn run_shortcuts(
         "run" => {
             // A fresh list, so a shortcut renamed or deleted since `list` is not run by mistake.
             let raw = list_shortcuts(program, folder, list_timeout)?;
-            let id = resolve_shortcut(&parse_shortcuts(&raw), name, id, folder)?;
+            let id = resolve_shortcut(&parse_shortcuts(&raw), name, id, folder).map_err(|e| {
+                // The pipe is read up to the output cap: a longer list is not all here.
+                if raw.len() >= OUTPUT_CAP {
+                    format!(
+                        "{e} (The list from Shortcuts was cut at {} KiB, so it may be incomplete.)",
+                        OUTPUT_CAP >> 10
+                    )
+                } else {
+                    e
+                }
+            })?;
             let input_file = if input.is_empty() {
                 None
             } else {
@@ -885,6 +895,34 @@ mod tests {
         assert!(formatted.contains("capped at 256"));
         let none = parse_shortcuts_list("", None);
         assert!(format_shortcuts_list(&none).ends_with("Shortcuts: none"));
+    }
+
+    #[test]
+    fn a_run_says_when_the_list_it_looked_in_was_cut() {
+        let dir = temp("shortcuts-cut");
+        let fake = dir.join("shortcuts");
+        fs::write(
+            &fake,
+            "#!/bin/sh\ni=0\nwhile [ $i -lt 3000 ]; do printf 'Filler shortcut number %05d (ID-%05d)\\n' $i $i; i=$((i+1)); done\n",
+        )
+        .unwrap();
+        fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
+        let tools = Tools {
+            osascript: dir.join("unused"),
+            shortcuts: fake,
+            shortcuts_folder: None,
+        };
+        let err = run(
+            &tools,
+            "shortcuts",
+            &args(json!({"action": "run", "name": "Last"})),
+        )
+        .unwrap_err();
+        assert!(
+            err.contains("no shortcut named") && err.contains("cut at 64 KiB"),
+            "{err}"
+        );
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

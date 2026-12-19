@@ -4790,13 +4790,14 @@ impl Core {
                             .as_str()
                             .ok_or_else(|| bad("`shortcutsFolder` must be text, or null"))?
                             .trim();
-                        if text.chars().count() > proto::apple::MAX_SHORTCUT_NAME_LEN
+                        if text.starts_with('-')
+                            || text.chars().count() > proto::apple::MAX_SHORTCUT_NAME_LEN
                             || text
                                 .chars()
                                 .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
                         {
                             return Err(bad(format!(
-                                "`shortcutsFolder` must be one line of at most {} characters",
+                                "`shortcutsFolder` must be one line of at most {} characters, not starting with `-`",
                                 proto::apple::MAX_SHORTCUT_NAME_LEN
                             )));
                         }

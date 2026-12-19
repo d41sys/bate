@@ -16,13 +16,14 @@ use std::sync::{Arc, Mutex};
 use support::*;
 use weft::{KeyEvent, SchemeChoice};
 
-const KEYS: [&str; 8] = [
+const KEYS: [&str; 9] = [
     settings::CHATGPT,
     settings::KEYCHAIN,
     settings::PROVIDER,
     settings::LAN,
     settings::HELPER,
     settings::QUICK,
+    settings::SHORTCUTS,
     settings::UPDATE,
     settings::NOTIFICATIONS,
 ];
@@ -125,6 +126,7 @@ fn settings_has_every_section_in_the_pages_order_and_asks_for_what_each_shows() 
         "lan_status",
         "get_helper",
         "get_quick_ask",
+        "get_shortcuts_folder",
         "get_update",
         "get_notifications",
     ] {
@@ -863,6 +865,59 @@ fn the_helper_is_read_again_when_it_says_it_changed() {
     });
     w.rt.finish_rows();
     assert!(shows(&mut w.rt, "Pictures of windows: Allowed"));
+}
+
+// ---- Shortcuts ----
+
+#[test]
+fn the_shortcuts_folder_is_typed_saved_and_cleared() {
+    let mut w = world();
+    let state = Arc::new(Mutex::new(json!({"shortcutsFolder": null})));
+    keeps(&w, "get_shortcuts_folder", &state);
+    let kept = Arc::clone(&state);
+    w.service
+        .answer_with("set_shortcuts_folder", move |_, request| {
+            let mut now = kept.lock().expect("lock");
+            let text = request["shortcutsFolder"].as_str().unwrap_or("");
+            now["shortcutsFolder"] = if text.is_empty() {
+                json!(null)
+            } else {
+                json!(text)
+            };
+            now.clone()
+        });
+    open(&mut w);
+    assert!(has_key(&mut w.rt, "settings-shortcuts-save"));
+    assert!(!has_key(&mut w.rt, "settings-shortcuts-clear"));
+    type_into(&mut w, "settings:shortcuts-folder", "  Work ");
+    press(&mut w, "settings-shortcuts-save");
+    w.service
+        .wait_request(|r| r["type"] == "set_shortcuts_folder");
+    assert_eq!(
+        fields_of(&requests_of(&w.service, "set_shortcuts_folder")[0]),
+        json!({"shortcutsFolder": "Work"})
+    );
+    settle(&mut w.rt, |a| {
+        a.state
+            .pages
+            .get(settings::SHORTCUTS)
+            .is_some_and(|s| s["shortcutsFolder"] == "Work")
+            && a.state.idle()
+    });
+    w.rt.finish_rows();
+    assert!(has_key(&mut w.rt, "settings-shortcuts-clear"));
+    press(&mut w, "settings-shortcuts-clear");
+    w.service
+        .wait_request(|r| r["type"] == "set_shortcuts_folder" && r["shortcutsFolder"] == "");
+    settle(&mut w.rt, |a| {
+        a.state
+            .pages
+            .get(settings::SHORTCUTS)
+            .is_some_and(|s| s["shortcutsFolder"].is_null())
+            && a.state.idle()
+    });
+    w.rt.finish_rows();
+    assert!(!has_key(&mut w.rt, "settings-shortcuts-clear"));
 }
 
 // ---- Quick Ask ----

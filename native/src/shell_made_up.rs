@@ -88,6 +88,25 @@ pub fn install(service: &Fixture, signed_in: bool) -> Machine {
             then: vec![json!({"type": "quick_ask_changed"})],
         }
     });
+    // The Shortcuts folder changes as set, and the service says so.
+    let folder = Arc::new(Mutex::new(json!({"shortcutsFolder": null})));
+    let read = Arc::clone(&folder);
+    service.answer_with("get_shortcuts_folder", move |_, _| {
+        read.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    });
+    service.answer_with("set_shortcuts_folder", move |_, request| {
+        let mut now = folder.lock().unwrap_or_else(|e| e.into_inner());
+        let text = request["shortcutsFolder"].as_str().unwrap_or("");
+        now["shortcutsFolder"] = if text.is_empty() {
+            json!(null)
+        } else {
+            json!(text)
+        };
+        Reply {
+            data: now.clone(),
+            then: vec![json!({"type": "shortcuts_folder_changed"})],
+        }
+    });
     // Notification policy changes as set, and the service broadcasts `notifications_changed`.
     let notify_policy = Arc::new(Mutex::new(json!({
         "level": "approvals_only",

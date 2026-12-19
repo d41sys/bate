@@ -32703,6 +32703,14 @@ printf 'wrote:%s' "$2" > "$4"
         ),
         "bad_request"
     );
+    assert_eq!(
+        refused(
+            &mut w,
+            "set_shortcuts_folder",
+            json!({"shortcutsFolder": "--help"})
+        ),
+        "bad_request"
+    );
     let saved = w.ok("set_shortcuts_folder", json!({"shortcutsFolder": " Work "}));
     assert_eq!(saved["shortcutsFolder"], "Work");
     assert_eq!(

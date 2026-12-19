@@ -140,15 +140,17 @@ generic @0,0,1000,700
       text @288,194,71.27,18 t="Bate Helper"
      button #settings-nav-quick @280,220,176,30 lb="Quick Ask" ck=false tab
       text @288,226,60.63,18 t="Quick Ask"
-     button #settings-nav-updates @280,252,176,30 lb="Updates" ck=false tab
-      text @288,258,51,18 t="Updates"
-     button #settings-nav-notifications @280,284,176,30 lb="Notifications" ck=false tab
-      text @288,290,76.64,18 t="Notifications"
-     button #settings-nav-report @280,316,176,30 lb="Bug report" ck=false tab
-      text @288,322,64.55,18 t="Bug report"
-    generic #settings-page @480,60,512,632 sc=0,502,0,1100
-     generic @480,-434,488,1700
-      generic @480,-434,488,1700
+     button #settings-nav-shortcuts @280,252,176,30 lb="Shortcuts" ck=false tab
+      text @288,258,58.89,18 t="Shortcuts"
+     button #settings-nav-updates @280,284,176,30 lb="Updates" ck=false tab
+      text @288,290,51,18 t="Updates"
+     button #settings-nav-notifications @280,316,176,30 lb="Notifications" ck=false tab
+      text @288,322,76.64,18 t="Notifications"
+     button #settings-nav-report @280,348,176,30 lb="Bug report" ck=false tab
+      text @288,354,64.55,18 t="Bug report"
+    generic #settings-page @480,60,512,632 sc=0,502,0,1288
+     generic @480,-434,488,1888
+      generic @480,-434,488,1888
        generic @480,-434,488,80
         generic #anchor-appearance @480,-442,1,700
         generic #group-appearance @480,-434,488,80
@@ -304,77 +306,90 @@ generic @0,0,1000,700
             switch #settings-screenshot @940,761,28,16 lb="Attach a screenshot" ck=false tab
              generic @940,761,28,16
               generic #settings-screenshot:knob @942,763,12,12
-       generic @480,822,488,80
-        generic #anchor-updates @480,814,1,700
-        generic #group-updates @480,822,488,80
-         heading @480,822,488,18 t="Updates"
-         generic @480,844,488,58
-          generic @480,844,488,58
-           generic @480,848,260.46,50
-            text @480,848,260.46,18 t="Bate 0.9.0"
-            text @480,866,260.46,32 t="Version 0.9.1 is ready. Installs when no reply is running."
-           generic @756.46,860,211.54,26
-            generic @756.46,860,211.54,26
-             button #settings-check-update @756.46,860,122.38,26 lb="Check for updates" tab
-              text @764.46,865.5,106.38,15 t="Check for updates"
-             button #settings-install-update @886.84,860,81.16,26 lb="Install 0.9.1" tab
-              text @894.84,865.5,65.16,15 t="Install 0.9.1"
-       generic @480,926,488,252
-        generic #anchor-notifications @480,918,1,700
-        generic #group-notifications @480,926,488,252
-         heading @480,926,488,18 t="Notifications"
-         generic @480,948,488,230
-          generic @480,948,488,58
-           generic @480,952,252,50
-            text @480,952,252,18 t="Level"
-            text @480,970,252,32 t="When Bate alerts you while the window is not in front."
-           generic @748,962,220,30
-            generic @748,962,220,30
-             generic @748,962,220,30
-              combobox #settings-notify-level @748,962,220,30 lb="Approvals only" tab
-               text @760,969,174,16 t="Approvals only"
-               image @942,970,14,14 deco
-          generic @480,1006,488,42
-           generic @480,1010,360,34
-            text @480,1010,360,18 t="Quiet hours start"
-            text @480,1028,360,16 t="Local 24-hour HH:MM (empty turns quiet hours off)."
-           generic @856,1012,112,30
-            textbox #settings:quiet-start @856,1012,112,30 lb="Quiet hours start" v="22:00" ph="22:00" sel=[5,5] caret=5 tab sc=0,0,0,0 end
-          generic @480,1048,488,42
-           generic @480,1052,360,34
-            text @480,1052,360,18 t="Quiet hours end"
-            text @480,1070,360,16 t="Local 24-hour HH:MM."
-           generic @856,1054,112,30
-            textbox #settings:quiet-end @856,1054,112,30 lb="Quiet hours end" v="08:00" ph="08:00" sel=[5,5] caret=5 tab sc=0,0,0,0 end
-          generic @480,1090,488,46
-           button #settings-notify-quiet-save @480,1098,53.79,30 lb="Save" tab
-            text @492,1105,29.79,16 t="Save"
-           button #settings-notify-quiet-clear @541.79,1098,56.66,30 lb="Clear" tab
-            text @553.79,1105,32.66,16 t="Clear"
-          generic @480,1136,488,42
-           generic @480,1140,255.84,34
-            text @480,1140,255.84,18 t="Snooze"
-            text @480,1158,255.84,16 t="Pause all notifications for a while."
-           generic @751.84,1144,216.16,26
-            generic @751.84,1144,216.16,26
-             generic @751.84,1144,216.16,26
-              button #settings-notify-snooze-1h @751.84,1144,51.52,26 lb="1 hour" tab
-               text @759.84,1149.5,35.52,15 t="1 hour"
-              button #settings-notify-snooze-tomorrow @811.36,1144,102.14,26 lb="Until tomorrow" tab
-               text @819.36,1149.5,86.14,15 t="Until tomorrow"
-              button #settings-notify-snooze-clear @921.5,1144,46.5,26 lb="Clear" dis
-               text @929.5,1149.5,30.5,15 t="Clear" dis
-       generic @480,1202,488,64
-        generic #anchor-report @480,1194,1,700
-        generic #anchor-end @480,71202,1,700
-        generic #group-report @480,1202,488,64
-         heading @480,1202,488,18 t="Bug report"
-         generic @480,1224,488,42
-          generic @480,1224,488,42
-           generic @480,1228,343.33,34
-            text @480,1228,343.33,18 t="Logs and a summary of the settings"
-            text @480,1246,343.33,16 t="Conversations are not included."
-           generic @839.33,1232,128.67,26
-            button #settings-report @839.33,1232,128.67,26 lb="Export a bug report" tab
-             text @847.33,1237.5,112.67,15 t="Export a bug report"
+       generic @480,822,488,164
+        generic #anchor-shortcuts @480,814,1,700
+        generic #group-shortcuts @480,822,488,164
+         heading @480,822,488,18 t="Shortcuts"
+         generic @480,844,488,142
+          generic @480,844,488,96
+           generic @480,848,488,50
+            text @480,848,488,18 t="Folder"
+            text @480,866,488,32 t="Bots list and run only the shortcuts in this folder of the Shortcuts app: its name or its identifier. Empty: every shortcut."
+           textbox #settings:shortcuts-folder @480,906,488,30 lb="Shortcuts folder" v="" ph="Every shortcut" tab sc=0,0,0,0 end
+          generic @480,940,488,46
+           button #settings-shortcuts-save @480,948,53.79,30 lb="Save" tab
+            text @492,955,29.79,16 t="Save"
+       generic @480,1010,488,80
+        generic #anchor-updates @480,1002,1,700
+        generic #group-updates @480,1010,488,80
+         heading @480,1010,488,18 t="Updates"
+         generic @480,1032,488,58
+          generic @480,1032,488,58
+           generic @480,1036,260.46,50
+            text @480,1036,260.46,18 t="Bate 0.9.0"
+            text @480,1054,260.46,32 t="Version 0.9.1 is ready. Installs when no reply is running."
+           generic @756.46,1048,211.54,26
+            generic @756.46,1048,211.54,26
+             button #settings-check-update @756.46,1048,122.38,26 lb="Check for updates" tab
+              text @764.46,1053.5,106.38,15 t="Check for updates"
+             button #settings-install-update @886.84,1048,81.16,26 lb="Install 0.9.1" tab
+              text @894.84,1053.5,65.16,15 t="Install 0.9.1"
+       generic @480,1114,488,252
+        generic #anchor-notifications @480,1106,1,700
+        generic #group-notifications @480,1114,488,252
+         heading @480,1114,488,18 t="Notifications"
+         generic @480,1136,488,230
+          generic @480,1136,488,58
+           generic @480,1140,252,50
+            text @480,1140,252,18 t="Level"
+            text @480,1158,252,32 t="When Bate alerts you while the window is not in front."
+           generic @748,1150,220,30
+            generic @748,1150,220,30
+             generic @748,1150,220,30
+              combobox #settings-notify-level @748,1150,220,30 lb="Approvals only" tab
+               text @760,1157,174,16 t="Approvals only"
+               image @942,1158,14,14 deco
+          generic @480,1194,488,42
+           generic @480,1198,360,34
+            text @480,1198,360,18 t="Quiet hours start"
+            text @480,1216,360,16 t="Local 24-hour HH:MM (empty turns quiet hours off)."
+           generic @856,1200,112,30
+            textbox #settings:quiet-start @856,1200,112,30 lb="Quiet hours start" v="22:00" ph="22:00" sel=[5,5] caret=5 tab sc=0,0,0,0 end
+          generic @480,1236,488,42
+           generic @480,1240,360,34
+            text @480,1240,360,18 t="Quiet hours end"
+            text @480,1258,360,16 t="Local 24-hour HH:MM."
+           generic @856,1242,112,30
+            textbox #settings:quiet-end @856,1242,112,30 lb="Quiet hours end" v="08:00" ph="08:00" sel=[5,5] caret=5 tab sc=0,0,0,0 end
+          generic @480,1278,488,46
+           button #settings-notify-quiet-save @480,1286,53.79,30 lb="Save" tab
+            text @492,1293,29.79,16 t="Save"
+           button #settings-notify-quiet-clear @541.79,1286,56.66,30 lb="Clear" tab
+            text @553.79,1293,32.66,16 t="Clear"
+          generic @480,1324,488,42
+           generic @480,1328,255.84,34
+            text @480,1328,255.84,18 t="Snooze"
+            text @480,1346,255.84,16 t="Pause all notifications for a while."
+           generic @751.84,1332,216.16,26
+            generic @751.84,1332,216.16,26
+             generic @751.84,1332,216.16,26
+              button #settings-notify-snooze-1h @751.84,1332,51.52,26 lb="1 hour" tab
+               text @759.84,1337.5,35.52,15 t="1 hour"
+              button #settings-notify-snooze-tomorrow @811.36,1332,102.14,26 lb="Until tomorrow" tab
+               text @819.36,1337.5,86.14,15 t="Until tomorrow"
+              button #settings-notify-snooze-clear @921.5,1332,46.5,26 lb="Clear" dis
+               text @929.5,1337.5,30.5,15 t="Clear" dis
+       generic @480,1390,488,64
+        generic #anchor-report @480,1382,1,700
+        generic #anchor-end @480,71390,1,700
+        generic #group-report @480,1390,488,64
+         heading @480,1390,488,18 t="Bug report"
+         generic @480,1412,488,42
+          generic @480,1412,488,42
+           generic @480,1416,343.33,34
+            text @480,1416,343.33,18 t="Logs and a summary of the settings"
+            text @480,1434,343.33,16 t="Conversations are not included."
+           generic @839.33,1420,128.67,26
+            button #settings-report @839.33,1420,128.67,26 lb="Export a bug report" tab
+             text @847.33,1425.5,112.67,15 t="Export a bug report"
   generic @992,8,8,684
