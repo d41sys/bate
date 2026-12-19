@@ -5261,6 +5261,55 @@ impl Core {
                         Some(proto::browser::normalize_profile(raw).map_err(bad)?)
                     }
                 };
+                let extra_folders = match f.get("extraFolders") {
+                    None => None,
+                    Some(v) => {
+                        let items = v
+                            .as_array()
+                            .ok_or_else(|| bad("`extraFolders` must be a list of folders"))?;
+                        if items.len() > limit::MAX_EXTRA_FOLDERS {
+                            return Err(bad(format!(
+                                "at most {} extra folders per bot",
+                                limit::MAX_EXTRA_FOLDERS
+                            )));
+                        }
+                        let mut parsed = Vec::with_capacity(items.len());
+                        let mut seen_paths = HashSet::with_capacity(items.len());
+                        for item in items {
+                            let obj = item.as_object().ok_or_else(|| {
+                                bad("each entry in `extraFolders` must be an object with `path`")
+                            })?;
+                            let raw_path =
+                                obj.get("path").and_then(Value::as_str).ok_or_else(|| {
+                                    bad("each entry in `extraFolders` must have a string `path`")
+                                })?;
+                            let read_only = match obj.get("readOnly") {
+                                None | Some(Value::Null) => true,
+                                Some(ro) => ro.as_bool().ok_or_else(|| {
+                                    bad("`readOnly` in `extraFolders` must be true or false")
+                                })?,
+                            };
+                            let canonical = limit::resolve_extra_folder(raw_path).map_err(bad)?;
+                            if !seen_paths.insert(canonical.clone()) {
+                                return Err(bad(format!(
+                                    "duplicate extra folder `{}`",
+                                    canonical.display()
+                                )));
+                            }
+                            parsed.push(limit::ExtraFolder {
+                                path: canonical,
+                                read_only,
+                            });
+                        }
+                        Some(parsed)
+                    }
+                };
+                if let Some(next_folders) = &extra_folders
+                    && self.store.extra_folders(&bot).map_err(internal)? != *next_folders
+                    && (self.checking(&bot) || self.engines.get(&bot).is_some_and(|r| r.busy))
+                {
+                    return Err(("busy", "the bot is in a turn; stop it first".into()));
+                }
                 let check = match f.get("check").filter(|v| !v.is_null()) {
                     None => None,
                     Some(v) => Some(match v.as_str() {
@@ -5379,6 +5428,19 @@ impl Core {
                         // launches with the new isolated `--user-data-dir`.
                         self.browsers.remove(&bot);
                         self.profile_browsers.remove(&(bot.clone(), next_profile));
+                    }
+                }
+                if let Some(next_folders) = extra_folders {
+                    let current = self.store.extra_folders(&bot).map_err(internal)?;
+                    if current != next_folders {
+                        self.store
+                            .set_extra_folders(&bot, &next_folders)
+                            .map_err(internal)?;
+                        // Folder mounts are set when an engine starts: stop an idle engine so the
+                        // next turn launches under the updated sandbox rules.
+                        if let Some(r) = self.engines.get_mut(&bot) {
+                            let _ = r.child.kill();
+                        }
                     }
                 }
                 self.broadcast(&json!({"type": "bots_changed"}));
@@ -6945,6 +7007,19 @@ impl Core {
         row["waiting"] = json!(self.store.has_questions(bot).unwrap_or(false));
         // Unreadable counts as limited: that is also what a start would refuse to go beyond.
         row["wholeDisk"] = json!(self.store.whole_disk(bot).unwrap_or(false));
+        let extra_folders: Vec<Value> = self
+            .store
+            .extra_folders(bot)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|folder| {
+                json!({
+                    "path": folder.path.to_string_lossy(),
+                    "readOnly": folder.read_only,
+                })
+            })
+            .collect();
+        row["extraFolders"] = json!(extra_folders);
         row["network"] = json!(self.store.network(bot).unwrap_or(None));
         row["browserProfile"] = json!(
             self.store
@@ -7297,6 +7372,7 @@ impl Core {
         let fast_model = self.store.fast_model(bot).map_err(internal)?;
         let auto_route_fast = self.store.auto_route_fast(bot).map_err(internal)?;
         let whole_disk = self.store.whole_disk(bot).map_err(internal)?;
+        let extra_folders = self.store.extra_folders(bot).map_err(internal)?;
         let agent = self.store.agent(bot).map_err(internal)?;
         if agent.is_some() && !whole_disk {
             return Err((
@@ -7339,11 +7415,12 @@ impl Core {
             input,
             mut output,
             stderr,
-        } = limit::command(
+        } = limit::command_with_extra_folders(
             &engine_program(),
             &dir,
             &work,
             read.as_deref(),
+            &extra_folders,
             whole_disk,
             egress.as_ref(),
         )
@@ -8084,8 +8161,15 @@ impl Core {
     }
 
     fn undo_roots(&self, bot: &str) -> Vec<PathBuf> {
-        [paths::bot_dir(bot), PathBuf::from(self.work_folder(bot))]
-            .iter()
+        let mut dirs = vec![paths::bot_dir(bot), PathBuf::from(self.work_folder(bot))];
+        if let Ok(extras) = self.store.extra_folders(bot) {
+            for extra in extras {
+                if !extra.read_only {
+                    dirs.push(extra.path);
+                }
+            }
+        }
+        dirs.into_iter()
             .filter_map(|dir| dir.canonicalize().ok())
             .collect()
     }
@@ -15451,6 +15535,7 @@ impl Core {
             .map(workplaces::folder)
             .filter(|folder| folder.is_dir());
         let whole_disk = self.store.whole_disk(bot).map_err(|e| e.to_string())?;
+        let extra_folders = self.store.extra_folders(bot).map_err(|e| e.to_string())?;
         let held = match self.store.network(bot).map_err(|e| e.to_string())? {
             Some(_) => Some(
                 self.held(format!("precheck:{bot}"), None)
@@ -15465,11 +15550,12 @@ impl Core {
             cred_proxy: None,
             key,
         });
-        let mut run = limit::command(
+        let mut run = limit::command_with_extra_folders(
             Path::new("/bin/sh"),
             &dir,
             &work,
             read.as_deref(),
+            &extra_folders,
             whole_disk,
             egress.as_ref(),
         )

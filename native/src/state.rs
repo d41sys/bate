@@ -55,6 +55,9 @@ pub struct Bot {
     pub waiting: bool,
     pub paused: bool,
     pub whole_disk: bool,
+    /// Extra host folders mounted into a sandboxed bot's folder limit (`Some` whenever the
+    /// service reports `extraFolders`, including `Some(vec![])`).
+    pub extra_folders: Option<Vec<ExtraFolder>>,
     /// The hosts its commands may reach; `None`: any.
     pub network: Option<Vec<String>>,
     pub agent: Option<Vec<String>>,
@@ -80,6 +83,19 @@ pub struct Bot {
     pub auto_route_fast: bool,
     pub provider_id: Option<String>,
     pub project: Option<BotProject>,
+}
+
+/// An extra host folder mounted into a sandboxed bot's folder limit (`Bot.extraFolders`).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize, serde::Serialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ExtraFolder {
+    pub path: String,
+    #[serde(default = "default_extra_folder_read_only")]
+    pub read_only: bool,
+}
+
+fn default_extra_folder_read_only() -> bool {
+    true
 }
 
 /// The project a bot is in.

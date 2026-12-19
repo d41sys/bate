@@ -2,12 +2,14 @@
 //! `Browser` (`set_disk_access`, `set_network`, `set_bot`, `hand_back_browser`).
 
 use crate::app::App;
+use crate::bot_settings::EXTRA_FOLDER_PANEL;
 use crate::bot_settings_rows::{Ctx, Hint, Place, key, row_of, run, saved_by, switch_row};
-use crate::controls;
+use crate::controls::{self, mono};
 use crate::forms::{self, Kind};
+use crate::state::ExtraFolder;
 use crate::tokens::*;
 use serde_json::json;
-use weft::El;
+use weft::{Align, Color, El, OpenOptions, col, row, text};
 
 type V = El<App>;
 
@@ -43,6 +45,182 @@ fn save_hosts(app: &mut App) {
     );
 }
 
+/// Sends an updated `extraFolders` list via `set_bot`.
+fn save_extra_folders(app: &mut App, bot_id: &str, folders: &[ExtraFolder]) {
+    run(
+        app,
+        bot_id,
+        "extra-folders",
+        "set_bot",
+        json!({"bot": bot_id, "extraFolders": folders}),
+    );
+}
+
+/// Appends the typed extra folder path with the current Read-only toggle state.
+fn add_extra_folder(app: &mut App) {
+    let Some(bot) = app.bot().cloned() else {
+        return;
+    };
+    let path_key = key(&bot.id, "extra-folder-path");
+    let path = app.forms.value(&path_key, "").trim().to_owned();
+    if path.is_empty() {
+        return;
+    }
+    let mut next = bot.extra_folders.unwrap_or_default();
+    next.push(ExtraFolder {
+        path,
+        read_only: !app.bot_settings.extra_folder_writable,
+    });
+    save_extra_folders(app, &bot.id, &next);
+}
+
+/// Removes the extra folder at `index`.
+fn remove_extra_folder(app: &mut App, index: usize) {
+    let Some(bot) = app.bot().cloned() else {
+        return;
+    };
+    let mut next = bot.extra_folders.unwrap_or_default();
+    if index >= next.len() {
+        return;
+    }
+    next.remove(index);
+    save_extra_folders(app, &bot.id, &next);
+}
+
+/// Quiet Zinc or amber badge for an extra folder's access level.
+fn access_badge(label: &str, fill: Color, ink: Color) -> V {
+    row()
+        .shrink(0.0)
+        .pad_xy(SPACE_2, 0.0)
+        .radius(RADIUS_S)
+        .fill(fill)
+        .child(
+            text(label)
+                .font_size(SIZE_SMALL)
+                .line_height(LEADING)
+                .weight(WEIGHT_STRONG)
+                .color(ink),
+        )
+}
+
+/// Renders the extra mounted folders list and add-folder controls beside the disk/sandbox setting.
+fn extra_folders_rows(cx: Ctx<'_>) -> Vec<V> {
+    let Some(folders) = cx.bot.extra_folders.as_deref() else {
+        return Vec::new();
+    };
+    let k = cx.k;
+    let bot = cx.bot;
+    let enabled = !bot.whole_disk;
+    let hint = if bot.whole_disk {
+        "Needs the folder limit: turn off the whole disk first."
+    } else {
+        "Additional host folders this bot may reach inside its folder limit. Changes apply on the next turn."
+    };
+    let typed = cx.typed("extra-folder-path", "");
+    let read_only = !cx.app.bot_settings.extra_folder_writable;
+    let can_add = enabled && !typed.trim().is_empty();
+
+    let mut content = col().gap(SPACE_2);
+    for (idx, folder) in folders.iter().enumerate() {
+        let badge = if folder.read_only {
+            access_badge("Read-only", k.bg_soft, k.fg_muted)
+        } else {
+            access_badge("Read & write", k.warn_soft, k.warn)
+        };
+        let remove = forms::action(
+            k,
+            cx.key(&format!("extra-folder-remove-{idx}")),
+            "Remove",
+            Kind::Danger,
+            true,
+            true,
+        )
+        .on_press(move |app: &mut App| remove_extra_folder(app, idx));
+        content = content.child(
+            row()
+                .min_h(ROW_H)
+                .gap(SPACE_2)
+                .align(Align::Center)
+                .child(
+                    mono(&folder.path, SIZE_SMALL, LEADING_SMALL, k.fg)
+                        .w(0.0)
+                        .grow(1.0),
+                )
+                .child(badge)
+                .child(remove),
+        );
+    }
+
+    let path_input = forms::field(
+        cx.app,
+        k,
+        &cx.key("extra-folder-path"),
+        "Extra folder path",
+        "",
+    )
+    .placeholder("Pick a folder, or type its full path")
+    .w(0.0)
+    .grow(1.0);
+    let pick_btn = forms::action(
+        k,
+        cx.key("extra-folder-pick"),
+        "Choose folder…",
+        Kind::Fill,
+        false,
+        enabled,
+    )
+    .on_press_with(|_, act| {
+        act.open_panel(
+            EXTRA_FOLDER_PANEL,
+            OpenOptions::new().directories(true).title("Choose folder"),
+        )
+    });
+    let input_row = row()
+        .gap(SPACE_2)
+        .align(Align::Center)
+        .child(path_input)
+        .child(pick_btn);
+
+    let ro_switch = forms::switch(
+        k,
+        cx.key("extra-folder-ro"),
+        "Read-only",
+        read_only,
+        enabled,
+        |app: &mut App| {
+            app.bot_settings.extra_folder_writable = !app.bot_settings.extra_folder_writable;
+        },
+    );
+    let add_btn = forms::action(
+        k,
+        cx.key("extra-folder-add"),
+        "Add folder",
+        Kind::Fill,
+        false,
+        can_add,
+    )
+    .on_press(|app: &mut App| add_extra_folder(app));
+
+    let mut actions_row = row()
+        .gap(SPACE_3)
+        .align(Align::Center)
+        .child(ro_switch)
+        .child(add_btn);
+    if let Some(saved) = saved_by(cx, "extra-folders") {
+        actions_row = actions_row.child(saved);
+    }
+
+    content = content.child(input_row).child(actions_row);
+
+    vec![
+        row_of(cx, "Extra folders")
+            .hint(hint)
+            .place(Place::Under)
+            .failing("extra-folders")
+            .control(content),
+    ]
+}
+
 /// `Files and network`.
 pub fn files_and_network(cx: Ctx<'_>) -> V {
     let k = cx.k;
@@ -68,6 +246,8 @@ pub fn files_and_network(cx: Ctx<'_>) -> V {
             )
         },
     ));
+
+    rows.extend(extra_folders_rows(cx));
 
     let (id, hosts) = (bot.id.clone(), hosts_typed(cx.app, bot));
     rows.push(switch_row(

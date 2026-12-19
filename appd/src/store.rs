@@ -476,6 +476,7 @@ CREATE TABLE IF NOT EXISTS later(id INTEGER PRIMARY KEY AUTOINCREMENT, bot TEXT 
 CREATE INDEX IF NOT EXISTS later_due ON later(due_ms);
 CREATE TABLE IF NOT EXISTS questions(conversation TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE, question TEXT NOT NULL, entry TEXT NOT NULL, PRIMARY KEY(conversation, question));
 CREATE TABLE IF NOT EXISTS access(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE, whole_disk INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS bot_extra_folders(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, path TEXT NOT NULL, read_only INTEGER NOT NULL DEFAULT 1, position INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(bot, path));
 CREATE TABLE IF NOT EXISTS network(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE, hosts TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS agents(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE, command TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS permissions(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, kind TEXT NOT NULL, level TEXT NOT NULL, PRIMARY KEY(bot, kind));
@@ -564,6 +565,7 @@ const SCHEMA_VERSION: i64 = 3;
 const BOT_TABLES: &[&str] = &[
     "ledger",
     "access",
+    "bot_extra_folders",
     "network",
     "agents",
     "permissions",
@@ -4814,6 +4816,60 @@ impl Store {
             .map(drop)
     }
 
+    /// Extra host folders mounted into a sandboxed bot's folder limit, in configured order.
+    pub fn extra_folders(&self, bot: &str) -> Result<Vec<crate::limit::ExtraFolder>> {
+        let mut stmt = self.0.prepare_cached(
+            "SELECT path, read_only FROM bot_extra_folders WHERE bot = ?1 ORDER BY position ASC, path ASC",
+        )?;
+        stmt.query_map([bot], |r| {
+            let path: String = r.get(0)?;
+            let read_only: bool = r.get(1)?;
+            Ok(crate::limit::ExtraFolder {
+                path: std::path::PathBuf::from(path),
+                read_only,
+            })
+        })?
+        .collect()
+    }
+
+    /// Replaces the bot's extra sandbox mount folders after validating count and path safety.
+    pub fn set_extra_folders(
+        &self,
+        bot: &str,
+        folders: &[crate::limit::ExtraFolder],
+    ) -> Result<()> {
+        if folders.len() > crate::limit::MAX_EXTRA_FOLDERS {
+            return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
+                std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    format!(
+                        "at most {} extra folders per bot",
+                        crate::limit::MAX_EXTRA_FOLDERS
+                    ),
+                ),
+            )));
+        }
+        let mut validated = Vec::with_capacity(folders.len());
+        for folder in folders {
+            let normalized = crate::limit::validate_extra_folder(&folder.path).map_err(|msg| {
+                rusqlite::Error::ToSqlConversionFailure(Box::new(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    msg,
+                )))
+            })?;
+            validated.push((normalized, folder.read_only));
+        }
+        let tx = self.0.unchecked_transaction()?;
+        tx.execute("DELETE FROM bot_extra_folders WHERE bot = ?1", [bot])?;
+        for (pos, (path, read_only)) in validated.into_iter().enumerate() {
+            tx.execute(
+                "INSERT INTO bot_extra_folders(bot, path, read_only, position) VALUES (?1, ?2, ?3, ?4)",
+                params![bot, path, read_only, pos as i64],
+            )?;
+        }
+        tx.commit()
+    }
+
     /// Whether any bot runs on an installed agent.
     pub fn any_agent(&self) -> Result<bool> {
         self.0
@@ -6692,6 +6748,14 @@ mod tests {
             store
                 .upsert_memory_provenance(id, "notes.md", &"a".repeat(64), "user", 1)
                 .unwrap();
+            store
+                .set_extra_folders(
+                    id,
+                    &[crate::limit::ExtraFolder::read_only(format!(
+                        "/Users/alice/shared-{id}"
+                    ))],
+                )
+                .unwrap();
         }
         store
             .put_mail(NewMail {
@@ -6740,6 +6804,7 @@ mod tests {
         assert_eq!(count(&store, "memory_provenance", "bot", "b"), 1);
         assert_eq!(count(&store, "memory_vectors", "bot", "a"), 0);
         assert_eq!(count(&store, "memory_vectors", "bot", "b"), 1);
+        assert_eq!(count(&store, "bot_extra_folders", "bot", "b"), 1);
         assert_eq!(count(&store, "conversation_drafts", "bot", "b"), 1);
         assert_eq!(count(&store, "memory_index", "bot", "a"), 0);
         assert_eq!(count(&store, "memory_index", "bot", "b"), 1);
@@ -9466,6 +9531,72 @@ mod tests {
         assert_eq!(count(&reopened, "memory_vectors", "bot", "a"), 0);
         assert_eq!(count(&reopened, "memory_vectors", "bot", "b"), 1);
 
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn bot_extra_folders_round_trip_validates_caps_and_cascades_on_delete() {
+        let dir =
+            std::env::temp_dir().join(format!("appd-store-extra-folders-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Store::open(&dir.join("app.db")).unwrap();
+        assert!(BOT_TABLES.contains(&"bot_extra_folders"));
+        store.create_bot("b1", "Ada", 1).unwrap();
+        store.create_bot("b2", "Grace", 2).unwrap();
+
+        assert!(store.extra_folders("b1").unwrap().is_empty());
+
+        let folders = vec![
+            crate::limit::ExtraFolder::read_only("/Users/alice/docs"),
+            crate::limit::ExtraFolder {
+                path: std::path::PathBuf::from("/Users/alice/workspace"),
+                read_only: false,
+            },
+        ];
+        store.set_extra_folders("b1", &folders).unwrap();
+        assert_eq!(store.extra_folders("b1").unwrap(), folders);
+
+        store
+            .set_extra_folders(
+                "b2",
+                &[crate::limit::ExtraFolder::read_only("/Users/alice/other")],
+            )
+            .unwrap();
+
+        // Forbidden paths are rejected without mutating existing rows.
+        for bad in [
+            "~/.ssh",
+            "/Users/alice/.ssh",
+            "/Users/alice/.aws",
+            "/",
+            "/Users/alice",
+        ] {
+            assert!(
+                store
+                    .set_extra_folders("b1", &[crate::limit::ExtraFolder::read_only(bad)])
+                    .is_err(),
+                "expected `{bad}` to be rejected"
+            );
+        }
+        assert_eq!(store.extra_folders("b1").unwrap(), folders);
+
+        // Exceeding MAX_EXTRA_FOLDERS is rejected.
+        let too_many: Vec<_> = (0..=crate::limit::MAX_EXTRA_FOLDERS)
+            .map(|i| crate::limit::ExtraFolder::read_only(format!("/Users/alice/dir-{i}")))
+            .collect();
+        assert!(store.set_extra_folders("b1", &too_many).is_err());
+        assert_eq!(store.extra_folders("b1").unwrap(), folders);
+
+        // Replacing with an empty list clears the bot's extra folders.
+        store.set_extra_folders("b1", &[]).unwrap();
+        assert!(store.extra_folders("b1").unwrap().is_empty());
+
+        // Re-populate and verify `delete_bot` cascades cleanly without touching other bots.
+        store.set_extra_folders("b1", &folders).unwrap();
+        store.delete_bot("b1").unwrap();
+        assert_eq!(count(&store, "bot_extra_folders", "bot", "b1"), 0);
+        assert_eq!(count(&store, "bot_extra_folders", "bot", "b2"), 1);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
