@@ -13,6 +13,119 @@ pub const PRESET_PROFILES: &[&str] = &[DEFAULT_PROFILE, "work", "personal", "dev
 /// Maximum length in bytes of a normalized browser profile slug.
 pub const MAX_PROFILE_LEN: usize = 32;
 
+/// Maximum number of page tools returned from `navigator.modelContext`.
+pub const MAX_PAGE_TOOLS: usize = 32;
+/// Maximum length (in Unicode scalar values) of a page tool name.
+pub const MAX_PAGE_TOOL_NAME_LEN: usize = 128;
+/// Maximum length (in Unicode scalar values) of a page tool description.
+pub const MAX_PAGE_TOOL_DESC_LEN: usize = 512;
+/// Maximum serialized byte length of a single page tool's input schema.
+pub const MAX_PAGE_TOOL_SCHEMA_BYTES: usize = 4096;
+/// Maximum serialized byte length of arguments passed to `call_page_tool`.
+pub const MAX_PAGE_TOOL_ARGS_BYTES: usize = 16_384;
+/// Maximum byte length of formatted output returned from `call_page_tool`.
+pub const MAX_PAGE_TOOL_OUTPUT_BYTES: usize = 20_000;
+
+/// Validates a `navigator.modelContext` page tool name.
+///
+/// Rejects empty names, names longer than [`MAX_PAGE_TOOL_NAME_LEN`] characters,
+/// and any control characters or Unicode line/paragraph separators.
+pub fn validate_page_tool_name(raw: &str) -> Result<String, String> {
+    if raw
+        .chars()
+        .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+    {
+        return Err(format!(
+            "`name` must be a non-empty page tool name (at most {MAX_PAGE_TOOL_NAME_LEN} characters, no control characters)"
+        ));
+    }
+    let name = raw.trim();
+    if name.is_empty() || name.chars().count() > MAX_PAGE_TOOL_NAME_LEN {
+        return Err(format!(
+            "`name` must be a non-empty page tool name (at most {MAX_PAGE_TOOL_NAME_LEN} characters, no control characters)"
+        ));
+    }
+    Ok(name.to_owned())
+}
+
+/// Validates optional JSON arguments for `call_page_tool`.
+///
+/// Defaults absent/`null` arguments to `{}`. Non-object values, NUL characters, and
+/// payloads exceeding [`MAX_PAGE_TOOL_ARGS_BYTES`] serialized bytes are rejected.
+pub fn validate_page_tool_arguments(
+    raw: Option<&serde_json::Value>,
+) -> Result<serde_json::Value, String> {
+    let value = match raw {
+        None | Some(serde_json::Value::Null) => serde_json::json!({}),
+        Some(v @ serde_json::Value::Object(_)) => v.clone(),
+        Some(_) => return Err("`arguments` must be a JSON object".into()),
+    };
+    let serialized = serde_json::to_string(&value)
+        .map_err(|e| format!("`arguments` could not be serialized: {e}"))?;
+    if serialized.len() > MAX_PAGE_TOOL_ARGS_BYTES {
+        return Err(format!(
+            "`arguments` must be at most {MAX_PAGE_TOOL_ARGS_BYTES} bytes of JSON"
+        ));
+    }
+    if contains_nul(&value) {
+        return Err("`arguments` must not contain NUL characters".into());
+    }
+    Ok(value)
+}
+
+fn contains_nul(v: &serde_json::Value) -> bool {
+    match v {
+        serde_json::Value::String(s) => s.contains('\0'),
+        serde_json::Value::Array(items) => items.iter().any(contains_nul),
+        serde_json::Value::Object(map) => map
+            .iter()
+            .any(|(k, val)| k.contains('\0') || contains_nul(val)),
+        _ => false,
+    }
+}
+
+/// Scheme, host and port of a web page's address, lowercased (`https://shop.example.com:8443`),
+/// or `None` when `url` is not an `http` or `https` address with a host.
+pub fn page_origin(url: &str) -> Option<String> {
+    let (scheme, rest) = url.trim().split_once("://")?;
+    let scheme = scheme.to_ascii_lowercase();
+    if scheme != "http" && scheme != "https" {
+        return None;
+    }
+    // Browsers read `\` as `/` in these addresses, so `evil.test\@good.test` is host `evil.test`.
+    let authority = rest.split(['/', '\\', '?', '#']).next()?;
+    let host = authority.rsplit('@').next()?.to_ascii_lowercase();
+    if host.is_empty() || host.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return None;
+    }
+    Some(format!("{scheme}://{host}"))
+}
+
+/// Prefix of every page tool permission target; what follows is `<origin> <name>`.
+pub const PAGE_TOOL_TARGET_PREFIX: &str = "browser_act:call_page_tool:";
+
+/// Origin written in a page tool target when the page is not known (see [`page_origin`]).
+pub const UNKNOWN_ORIGIN: &str = "unknown";
+
+/// Canonical permission target for invoking a structured page tool: the page's origin and the
+/// tool's name, so that a grant holds for that site only and never for another that uses the
+/// same name. `page_url` is the address of the page the service last read.
+pub fn call_page_tool_target(page_url: Option<&str>, name: &str) -> String {
+    let origin = page_url
+        .and_then(page_origin)
+        .unwrap_or_else(|| UNKNOWN_ORIGIN.to_owned());
+    format!("{PAGE_TOOL_TARGET_PREFIX}{origin} {name}")
+}
+
+/// Plain-language permission card description for invoking a structured page tool.
+pub fn describe_call_page_tool(name: &str, arguments: &serde_json::Value) -> String {
+    if arguments.as_object().is_none_or(|m| m.is_empty()) {
+        format!("Browser: call page tool {name}")
+    } else {
+        format!("Browser: call page tool {name} with {arguments}")
+    }
+}
+
 /// Validates and normalizes a browser profile slug to lowercase ASCII.
 ///
 /// Allowed slugs match `[a-z0-9][a-z0-9_-]{0,31}` after ASCII lowercasing. Rejects empty strings,
@@ -126,5 +239,100 @@ mod tests {
         ] {
             assert!(normalize_profile(bad).is_err(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn page_tool_name_and_arguments_validate_bounds_and_reject_bad_inputs() {
+        assert_eq!(
+            validate_page_tool_name("  search_docs  ").as_deref(),
+            Ok("search_docs")
+        );
+        assert_eq!(
+            validate_page_tool_name(&"a".repeat(MAX_PAGE_TOOL_NAME_LEN)).as_deref(),
+            Ok("a".repeat(MAX_PAGE_TOOL_NAME_LEN).as_str())
+        );
+        let too_long = "a".repeat(MAX_PAGE_TOOL_NAME_LEN + 1);
+        for bad in [
+            "",
+            "   ",
+            "tool\nname",
+            "tool\rname",
+            "tool\tname",
+            "tool\0name",
+            "tool\u{2028}name",
+            "tool\u{2029}name",
+            "tool\x1bname",
+            too_long.as_str(),
+        ] {
+            assert!(validate_page_tool_name(bad).is_err(), "{bad:?}");
+        }
+
+        assert_eq!(
+            validate_page_tool_arguments(None),
+            Ok(serde_json::json!({}))
+        );
+        assert_eq!(
+            validate_page_tool_arguments(Some(&serde_json::Value::Null)),
+            Ok(serde_json::json!({}))
+        );
+        let ok_args = serde_json::json!({"q": "rust", "limit": 5});
+        assert_eq!(
+            validate_page_tool_arguments(Some(&ok_args)),
+            Ok(ok_args.clone())
+        );
+        for bad in [
+            serde_json::json!(["a"]),
+            serde_json::json!("str"),
+            serde_json::json!(42),
+            serde_json::json!(true),
+            serde_json::json!({"q": "a\0b"}),
+            serde_json::json!({"a\0b": "x"}),
+            serde_json::json!({"big": "x".repeat(MAX_PAGE_TOOL_ARGS_BYTES)}),
+        ] {
+            assert!(validate_page_tool_arguments(Some(&bad)).is_err(), "{bad}");
+        }
+
+        assert_eq!(
+            call_page_tool_target(
+                Some("HTTPS://Shop.Example.com:8443/cart?x=1#y"),
+                "search_docs"
+            ),
+            "browser_act:call_page_tool:https://shop.example.com:8443 search_docs"
+        );
+        assert_eq!(
+            call_page_tool_target(None, "search_docs"),
+            "browser_act:call_page_tool:unknown search_docs"
+        );
+        assert_eq!(
+            call_page_tool_target(Some("about:blank"), "search_docs"),
+            call_page_tool_target(None, "search_docs")
+        );
+        // Another site, port or scheme is another target; userinfo and backslash tricks do not
+        // change which host is named.
+        let a = call_page_tool_target(Some("https://a.test/"), "add_item");
+        for other in [
+            "https://b.test/",
+            "http://a.test/",
+            "https://a.test:444/",
+            "https://a.test.evil.test/",
+        ] {
+            assert_ne!(a, call_page_tool_target(Some(other), "add_item"), "{other}");
+        }
+        assert_eq!(
+            page_origin("https://user:pw@a.test/x").as_deref(),
+            Some("https://a.test")
+        );
+        assert_eq!(
+            page_origin("https://evil.test\\@a.test/").as_deref(),
+            Some("https://evil.test")
+        );
+        assert_eq!(
+            describe_call_page_tool("search_docs", &serde_json::json!({})),
+            "Browser: call page tool search_docs"
+        );
+        assert_eq!(
+            describe_call_page_tool("search_docs", &serde_json::json!({"q": "hi"})),
+            r#"Browser: call page tool search_docs with {"q":"hi"}"#
+        );
     }
 }

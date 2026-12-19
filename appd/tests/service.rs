@@ -238,6 +238,7 @@ while IFS= read -r line; do
               action="{\"action\":\"type\",\"element\":$2,\"text\":\"$3\",\"submit\":$submit}" ;;
             fill) submit=false; [ "$4" = go ] && submit=true
               action="{\"action\":\"type\",\"element\":$2,\"secret\":\"$3\",\"submit\":$submit}" ;;
+            call_page_tool) action="{\"action\":\"call_page_tool\",\"name\":\"$2\"}" ;;
             *) action="{\"action\":\"$1\"}" ;;
           esac
           echo "$ok"; echo "{\"type\":\"turn_start\",\"nonce\":\"$nonce\"}"
@@ -31785,4 +31786,378 @@ fn remote_http_connector_routes_through_cred_proxy_without_exposing_keychain_sec
     upstream_stop.store(true, Ordering::Release);
     let _ = std::net::TcpStream::connect_timeout(&upstream_addr, Duration::from_millis(200));
     let _ = upstream_thread.join();
+}
+
+#[test]
+fn call_page_tool_requires_browser_act_approval_even_when_connector_is_always() {
+    let home = home("call-page-tool-approval");
+    let chrome = home.join("fake-chrome");
+    fs::write(
+        &chrome,
+        "#!/bin/sh\ntouch \"$(dirname \"$0\")/chrome.ran\"\n",
+    )
+    .unwrap();
+    fs::set_permissions(&chrome, fs::Permissions::from_mode(0o755)).unwrap();
+    let _service = Service::start_with(&home, |c| {
+        c.env("APPD_ENGINE", home.join("fake-engine"))
+            .env("APPD_CHROME", &chrome);
+    });
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+
+    // Even when `connector` is `always`, `call_page_tool` MUST NOT run without `browser_act`
+    // permission (default `ask`).
+    w.ok(
+        "set_permission",
+        json!({"bot": bot, "kind": "connector", "level": "always"}),
+    );
+    let refused_res = browse(&mut w, &home, &bot, "n1", "call_page_tool search_catalog");
+    assert_eq!(
+        refused_res["error"], "not approved by user or bot permissions",
+        "{refused_res}"
+    );
+    assert!(refused_res.get("output").is_none(), "{refused_res}");
+    w.wait_for(|f| f["entry"]["type"] == "turn_end");
+    assert!(!home.join("chrome.ran").exists());
+
+    // Under `browser_act = never`, `call_page_tool` stays refused.
+    w.ok(
+        "set_permission",
+        json!({"bot": bot, "kind": "browser_act", "level": "never"}),
+    );
+    let never_res = browse(&mut w, &home, &bot, "n2", "call_page_tool search_catalog");
+    assert_eq!(
+        never_res["error"], "not approved by user or bot permissions",
+        "{never_res}"
+    );
+    w.wait_for(|f| f["entry"]["type"] == "turn_end");
+    assert!(!home.join("chrome.ran").exists());
+
+    // High-risk page tool names stay blocked even when `browser_act = always` (hard-stop).
+    w.ok(
+        "set_permission",
+        json!({"bot": bot, "kind": "browser_act", "level": "always"}),
+    );
+    let hard_stop_res = browse(&mut w, &home, &bot, "n3", "call_page_tool delete_account");
+    assert_eq!(
+        hard_stop_res["error"], "not approved by user or bot permissions",
+        "{hard_stop_res}"
+    );
+    w.wait_for(|f| f["entry"]["type"] == "turn_end");
+    assert!(!home.join("chrome.ran").exists());
+}
+
+#[test]
+fn shortcuts_require_mac_approval_scrub_secrets_and_refuse_lan_approval_and_commands() {
+    let home = home("shortcuts-approval-lan");
+    let fake_shortcuts = home.join("fake-shortcuts");
+    let ran_log = home.join("shortcuts.ran");
+    let secret_val = "s3cr3t-shortcut-token-99";
+    fs::write(
+        &fake_shortcuts,
+        format!(
+            r#"#!/bin/sh
+if [ "$1" = "list" ]; then
+  printf 'Daily Briefing\nArchive Notes\n'
+  exit 0
+fi
+if [ "$1" = "run" ]; then
+  printf '%s\n' "$2" >> {ran_log:?}
+  printf 'ran:%s secret:%s\n' "$2" "{secret_val}"
+  exit 0
+fi
+exit 1
+"#
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&fake_shortcuts, fs::Permissions::from_mode(0o755)).unwrap();
+    let _service = Service::start_with(&home, |c| {
+        c.env("APPD_ENGINE", home.join("fake-engine"))
+            .env("BATE_SHORTCUTS", &fake_shortcuts);
+    });
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    w.ok(
+        "put_secret",
+        json!({"bot": bot, "name": "tok", "site": "example.com", "value": secret_val}),
+    );
+
+    let log = home.join("bots").join(&bot).join("apple.log");
+    let ask = |w: &mut Window, nonce: &str, text: &str| -> Value {
+        w.ok("prompt", json!({"bot": bot, "nonce": nonce, "text": text}));
+        w.wait_for(|f| f["entry"]["type"] == "turn_end");
+        serde_json::from_str(fs::read_to_string(&log).unwrap().lines().last().unwrap()).unwrap()
+    };
+
+    // 1. Default `apple_read = ask` refuses bare `shortcuts list`.
+    let res = ask(&mut w, "s1", "apple shortcuts list");
+    assert_eq!(
+        res["error"], "not approved by user or bot permissions",
+        "{res}"
+    );
+    assert!(!ran_log.exists());
+
+    // 2. Setting `apple_read = always` allows `shortcuts list`, but `shortcuts run` stays refused.
+    w.ok(
+        "set_permission",
+        json!({"bot": bot, "kind": "apple_read", "level": "always"}),
+    );
+    let listed = ask(&mut w, "s2", "apple shortcuts list");
+    assert!(
+        listed["output"]
+            .as_str()
+            .unwrap_or("")
+            .contains("Daily Briefing"),
+        "{listed}"
+    );
+    let unapproved_run = ask(&mut w, "s3", "apple shortcuts run name=Daily input=hello");
+    assert_eq!(
+        unapproved_run["error"], "not approved by user or bot permissions",
+        "{unapproved_run}"
+    );
+    assert!(!ran_log.exists());
+
+    // 3. `set_permission` refuses `apple_change = always`.
+    assert_eq!(
+        refused(
+            &mut w,
+            "set_permission",
+            json!({"bot": bot, "kind": "apple_change", "level": "always"}),
+        ),
+        "bad_request"
+    );
+
+    // 4. Paired LAN device cannot run shortcuts directly AND cannot approve a `shortcuts run` card.
+    let lan = w.ok("set_lan", json!({"on": true}));
+    let port = lan["port"].as_u64().unwrap();
+    let lan_code = w.ok("pair_device", json!({}))["code"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let mut device = Device::new(port);
+    let (status, _, cookie) = device.call(
+        "POST",
+        "/api/pair",
+        &json!({"code": lan_code, "name": "Phone"}).to_string(),
+        true,
+    );
+    assert_eq!(status, 200);
+    device.cookie = Some(cookie.unwrap().split(';').next().unwrap().to_owned());
+    let (status, sess_body, _) = device.call("POST", "/api/session", "", true);
+    assert_eq!(status, 200);
+    let session = serde_json::from_str::<Value>(&sess_body).unwrap()["session"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(
+        device
+            .call(
+                "POST",
+                &format!("/api/send?session={session}"),
+                &json!({"id": "h1", "type": "hello", "protocol": 1}).to_string(),
+                true,
+            )
+            .0,
+        200
+    );
+    let _ = device.call("GET", &format!("/api/recv?session={session}"), "", true);
+
+    // Trigger an open `shortcuts run` approval card.
+    w.ok(
+        "prompt",
+        json!({
+            "bot": bot,
+            "nonce": "s4",
+            "text": "ask_apple_twice apple_change shortcuts run name=Daily input=hello"
+        }),
+    );
+    let asked = w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "question");
+    assert_eq!(asked["entry"]["kind"], "apple_change", "{asked}");
+    assert_eq!(
+        asked["entry"]["options"],
+        json!(["Approve", "Deny"]),
+        "{asked}"
+    );
+    let qid = asked["entry"]["question"].as_str().unwrap().to_owned();
+
+    // Paired LAN device trying to Approve `shortcuts run` is refused `forbidden`.
+    assert_eq!(
+        device
+            .call(
+                "POST",
+                &format!("/api/send?session={session}"),
+                &json!({"id": "lan-a1", "type": "answer", "bot": bot, "question": qid, "choice": "Approve"})
+                    .to_string(),
+                true,
+            )
+            .0,
+        200
+    );
+    let mut lan_reply = None;
+    for _ in 0..8 {
+        let (_, recv, _) = device.call("GET", &format!("/api/recv?session={session}"), "", true);
+        let batch: Value = serde_json::from_str(&recv).unwrap();
+        if let Some(found) = batch
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|m| m["id"] == "lan-a1")
+        {
+            lan_reply = Some(found.clone());
+            break;
+        }
+    }
+    let lan_reply = lan_reply.expect("LAN device receives refusal for shortcuts approval");
+    assert_eq!(lan_reply["success"], false, "{lan_reply}");
+    assert_eq!(lan_reply["code"], "forbidden", "{lan_reply}");
+    assert!(
+        !ran_log.exists(),
+        "LAN approval attempt must not run shortcut"
+    );
+
+    // 5. Local Mac window approving runs the shortcut ONCE, scrubs bot secrets, and refuses replay.
+    w.ok(
+        "answer",
+        json!({"bot": bot, "question": qid, "choice": "Approve"}),
+    );
+    w.wait_for(|f| f["entry"]["type"] == "turn_end");
+    let lines: Vec<Value> = fs::read_to_string(&log)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    let second = &lines[lines.len() - 1];
+    let first = &lines[lines.len() - 2];
+    let first_out = first["output"].as_str().unwrap_or("");
+    assert!(first_out.contains("ran:Daily"), "{first}");
+    assert!(
+        first_out.contains("[Untrusted macOS Shortcut output"),
+        "{first}"
+    );
+    assert!(
+        !first_out.contains(secret_val) && first_out.contains("[secret tok]"),
+        "shortcut output must scrub bot secrets: {first}"
+    );
+    assert_eq!(
+        second["error"], "not approved by user or bot permissions",
+        "second unapproved replay in same turn must fail closed: {second}"
+    );
+    assert_eq!(fs::read_to_string(&ran_log).unwrap().lines().count(), 1);
+
+    // 6. Paired LAN device IS still allowed to Deny a `shortcuts run` card.
+    w.ok(
+        "prompt",
+        json!({
+            "bot": bot,
+            "nonce": "s5",
+            "text": "ask_apple apple_change shortcuts run name=Daily input=bye"
+        }),
+    );
+    let asked2 = w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "question");
+    let qid2 = asked2["entry"]["question"].as_str().unwrap().to_owned();
+    assert_eq!(
+        device
+            .call(
+                "POST",
+                &format!("/api/send?session={session}"),
+                &json!({"id": "lan-d1", "type": "answer", "bot": bot, "question": qid2, "choice": "Deny"})
+                    .to_string(),
+                true,
+            )
+            .0,
+        200
+    );
+    w.wait_for(|f| f["entry"]["type"] == "turn_end");
+    assert_eq!(
+        fs::read_to_string(&ran_log).unwrap().lines().count(),
+        1,
+        "denied shortcut must not run"
+    );
+}
+
+#[test]
+fn a_device_on_the_network_cannot_approve_a_page_tool_card_but_can_deny_it() {
+    let home = home("page-tool-lan-approval");
+    let _service = Service::start_with(&home, |c| {
+        c.env("APPD_ENGINE", home.join("fake-engine"));
+    });
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+
+    let lan = w.ok("set_lan", json!({"on": true}));
+    let port = lan["port"].as_u64().unwrap();
+    let code = w.ok("pair_device", json!({}))["code"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let mut device = Device::new(port);
+    let (status, _, cookie) = device.call(
+        "POST",
+        "/api/pair",
+        &json!({"code": code, "name": "Phone"}).to_string(),
+        true,
+    );
+    assert_eq!(status, 200);
+    device.cookie = Some(cookie.unwrap().split(';').next().unwrap().to_owned());
+    let (status, body, _) = device.call("POST", "/api/session", "", true);
+    assert_eq!(status, 200);
+    let session = serde_json::from_str::<Value>(&body).unwrap()["session"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let send = |device: &mut Device, frame: Value| {
+        let id = frame["id"].as_str().unwrap().to_owned();
+        let sent = device.call(
+            "POST",
+            &format!("/api/send?session={session}"),
+            &frame.to_string(),
+            true,
+        );
+        assert_eq!(sent.0, 200);
+        for _ in 0..8 {
+            let (_, recv, _) =
+                device.call("GET", &format!("/api/recv?session={session}"), "", true);
+            let batch: Value = serde_json::from_str(&recv).unwrap();
+            if let Some(found) = batch
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|m| m["id"] == id.as_str())
+            {
+                return found.clone();
+            }
+        }
+        panic!("no reply to {id}");
+    };
+    send(
+        &mut device,
+        json!({"id": "h1", "type": "hello", "protocol": 1}),
+    );
+
+    w.ok(
+        "prompt",
+        json!({
+            "bot": bot,
+            "nonce": "p1",
+            "text": "ask_apple browser_act browser_act:call_page_tool:https://a.test add_item"
+        }),
+    );
+    let asked = w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "question");
+    assert_eq!(asked["entry"]["kind"], "browser_act", "{asked}");
+    let qid = asked["entry"]["question"].as_str().unwrap().to_owned();
+
+    let reply = send(
+        &mut device,
+        json!({"id": "a1", "type": "answer", "bot": bot, "question": qid, "choice": "Approve"}),
+    );
+    assert_eq!(reply["success"], false, "{reply}");
+    assert_eq!(reply["code"], "forbidden", "{reply}");
+
+    let reply = send(
+        &mut device,
+        json!({"id": "d1", "type": "answer", "bot": bot, "question": qid, "choice": "Deny"}),
+    );
+    assert_eq!(reply["success"], true, "{reply}");
+    w.wait_for(|f| f["entry"]["type"] == "turn_end");
 }

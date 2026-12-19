@@ -936,7 +936,10 @@ struct RiskApproval {
 
 /// Derives the canonical user-visible `(title, target)` pair for a parsed browser action so
 /// single-use high-risk approvals bind strictly to the exact action approved on the card.
-fn browser_risk_binding(action: &browser::Action) -> Option<(String, String)> {
+fn browser_risk_binding(
+    action: &browser::Action,
+    page_url: Option<&str>,
+) -> Option<(String, String)> {
     match action {
         browser::Action::Click(element) => Some((
             format!("Browser: click element {element}"),
@@ -1014,6 +1017,10 @@ fn browser_risk_binding(action: &browser::Action) -> Option<(String, String)> {
             format!("Browser: press {key}"),
             "browser_act:press".to_owned(),
         )),
+        browser::Action::CallPageTool { name, arguments } => Some((
+            proto::browser::describe_call_page_tool(name, arguments),
+            proto::browser::call_page_tool_target(page_url, name),
+        )),
         _ => None,
     }
 }
@@ -1031,6 +1038,26 @@ fn risk_blocked_error(summary: &RiskSummary) -> String {
         summary.action,
         summary.target,
     )
+}
+
+/// True when an open approval card asks to run a macOS Shortcut (`shortcuts run` via engine
+/// or `shortcuts:run` via the loopback MCP bridge). Paired LAN devices may only deny these cards.
+fn is_shortcuts_run_question(asked: &Value) -> bool {
+    let is_change =
+        serde_json::from_value::<Kind>(asked["kind"].clone()).ok() == Some(Kind::AppleChange);
+    let target = asked["target"].as_str().unwrap_or("");
+    is_change && (target.starts_with("shortcuts run") || target == "shortcuts:run")
+}
+
+/// True when an open approval card asks to call a structured page tool (`call_page_tool`):
+/// what a page tool does is the page's, so paired LAN devices may only deny these cards.
+fn is_page_tool_question(asked: &Value) -> bool {
+    let is_act =
+        serde_json::from_value::<Kind>(asked["kind"].clone()).ok() == Some(Kind::BrowserAct);
+    is_act
+        && asked["target"]
+            .as_str()
+            .is_some_and(|t| t.starts_with(proto::browser::PAGE_TOOL_TARGET_PREFIX))
 }
 
 /// What a window's request changes in the store once the engine has accepted it.
@@ -2024,8 +2051,8 @@ impl Core {
                     return;
                 }
                 let (output, error) = match result {
-                    Ok(output) => (Some(output), None),
-                    Err(e) => (None, Some(e)),
+                    Ok(output) => (Some(self.scrub_text_for_bot(&bot, &output)), None),
+                    Err(e) => (None, Some(self.scrub_text_for_bot(&bot, &e))),
                 };
                 let op = Op::AppleResult {
                     request,
@@ -3014,6 +3041,18 @@ impl Core {
                 }
                 let asked =
                     self.validate_live_approval(&bot, &conversation, question, choice, None)?;
+                if self.is_device(client) && choice != DENY && is_shortcuts_run_question(&asked) {
+                    return Err((
+                        "forbidden",
+                        "only Bate's own window on this Mac can approve running Shortcuts".into(),
+                    ));
+                }
+                if self.is_device(client) && choice != DENY && is_page_tool_question(&asked) {
+                    return Err((
+                        "forbidden",
+                        "only Bate's own window on this Mac can approve calling a page tool".into(),
+                    ));
+                }
                 if asked.get("mcpBridge").is_some() {
                     return self.answer_mcp_bridge(
                         &bot,
@@ -10789,6 +10828,7 @@ impl Core {
                         | "screenshot"
                         | "tabs"
                         | "page_watch_hash"
+                        | "page_tools"
                 );
                 let submit = arguments
                     .get("submit")
@@ -10796,6 +10836,12 @@ impl Core {
                     .unwrap_or(false);
                 let (kind, target) = if is_read {
                     (Kind::BrowserRead, format!("browser_read:{action}"))
+                } else if let browser::Action::CallPageTool { name, .. } = &parsed {
+                    let page = self.browser_ctx.get(bot).map(|c| c.url.as_str());
+                    (
+                        Kind::BrowserAct,
+                        proto::browser::call_page_tool_target(page, name),
+                    )
                 } else if submit {
                     (
                         Kind::BrowserAct,
@@ -12232,10 +12278,19 @@ impl Core {
             .authorize_privileged(bot, Kind::Connector, BROWSER_TARGET)
             .and_then(|()| browser::Action::parse(action))
             .and_then(|parsed| {
+                if let browser::Action::CallPageTool { name, .. } = &parsed {
+                    let page = self.browser_ctx.get(bot).map(|c| c.url.as_str());
+                    let target = proto::browser::call_page_tool_target(page, name);
+                    self.authorize_privileged(bot, Kind::BrowserAct, &target)?;
+                }
                 if let Some(summary) =
                     proto::risk::classify_browser_action(action, self.browser_ctx.get(bot))
                 {
-                    let approved = browser_risk_binding(&parsed).is_some_and(|(title, target)| {
+                    let approved = browser_risk_binding(
+                        &parsed,
+                        self.browser_ctx.get(bot).map(|c| c.url.as_str()),
+                    )
+                    .is_some_and(|(title, target)| {
                         self.consume_risk_approval(bot, Kind::BrowserAct, &summary, &title, &target)
                     });
                     if !approved {
@@ -14288,6 +14343,11 @@ impl Core {
             log!("bot {bot}: permissions not read: {e}");
             None
         })
+    }
+
+    /// Whether `client` is a paired LAN device rather than Bate's own window on this Mac.
+    fn is_device(&self, client: u64) -> bool {
+        self.clients.get(&client).is_some_and(|c| c.device)
     }
 
     /// Re-evaluates whether `question` in `conversation` for `bot` is still open, not already

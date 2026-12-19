@@ -1,6 +1,6 @@
-//! The Apple apps a bot can use (Messages, Mail, Notes, Reminders, Calendar, Contacts): one tool
-//! each, with a fixed list of actions and fields. The engine offers and asks about them; the
-//! service runs them. Both read this table, so what was asked about is what runs.
+//! The Apple apps a bot can use (Messages, Mail, Notes, Reminders, Calendar, Contacts,
+//! Shortcuts): one tool each, with a fixed list of actions and fields. The engine offers and asks
+//! about them; the service runs them. Both read this table, so what was asked about is what runs.
 
 use crate::permissions::Kind;
 use serde_json::{Map, Value};
@@ -17,7 +17,7 @@ pub struct App {
     pub fields: &'static [(&'static str, &'static str)],
 }
 
-pub const APPS: [App; 6] = [
+pub const APPS: [App; 7] = [
     App {
         tool: "messages",
         about: "Messages (iMessage). `send` sends `text` to `to`, a phone number or email address. `read` lists the newest messages, optionally of the conversation with `to`; `search` lists the newest messages with `query` in them. Both give at most `limit` messages (default 20, at most 50), newest first.",
@@ -109,13 +109,31 @@ pub const APPS: [App; 6] = [
             ("note", "The note"),
         ],
     },
+    App {
+        tool: "shortcuts",
+        about: "Shortcuts (macOS App Intents). `list` lists installed shortcut names (optionally filtered by `query`). `run` runs the shortcut named `name` with optional plain-text `input`.",
+        reads: &["list"],
+        changes: &["run"],
+        fields: &[
+            ("query", "For `list`: optional case-insensitive filter"),
+            ("name", "For `run`: exact shortcut name from `list`"),
+            (
+                "input",
+                "For `run`: optional plain-text input passed to the shortcut",
+            ),
+        ],
+    },
 ];
 
 /// The only fields that may hold line breaks. Any other is one line, so a value cannot add a
 /// line of its own to the approval card and pass for another field.
-const MULTILINE: [&str; 4] = ["text", "body", "notes", "note"];
+const MULTILINE: [&str; 5] = ["text", "body", "notes", "note", "input"];
 /// Longest value of one field, in bytes.
 const MAX_FIELD: usize = 100_000;
+/// Maximum length (in characters) of a macOS Shortcut name or filter query.
+pub const MAX_SHORTCUT_NAME_LEN: usize = 256;
+/// Maximum length (in bytes) of plain-text input passed to a macOS Shortcut.
+pub const MAX_SHORTCUT_INPUT_BYTES: usize = 16_384;
 
 pub fn app(tool: &str) -> Option<&'static App> {
     APPS.iter().find(|a| a.tool == tool)
@@ -189,6 +207,31 @@ impl App {
             argv.push(value.to_owned());
         }
         shown.pop();
+        if self.tool == "shortcuts" {
+            let query = argv[1].as_str();
+            let name = argv[2].as_str();
+            let input = argv[3].as_str();
+            if query.chars().count() > MAX_SHORTCUT_NAME_LEN {
+                return Err(format!(
+                    "`query` must be at most {MAX_SHORTCUT_NAME_LEN} characters."
+                ));
+            }
+            if action == "run" {
+                if name.trim().is_empty() || name.chars().count() > MAX_SHORTCUT_NAME_LEN {
+                    return Err(format!(
+                        "`name` must be a non-empty shortcut name (at most {MAX_SHORTCUT_NAME_LEN} characters)."
+                    ));
+                }
+                if name.starts_with('-') {
+                    return Err("`name` must not start with `-`.".into());
+                }
+                if input.len() > MAX_SHORTCUT_INPUT_BYTES {
+                    return Err(format!(
+                        "`input` must be at most {MAX_SHORTCUT_INPUT_BYTES} bytes."
+                    ));
+                }
+            }
+        }
         Ok(Call {
             kind,
             action,
@@ -333,5 +376,50 @@ mod tests {
         assert!(permission_target("safari", list.as_object().unwrap()).is_err());
         let wipe = json!({"action": "wipe"});
         assert!(permission_target("notes", wipe.as_object().unwrap()).is_err());
+    }
+
+    #[test]
+    fn shortcuts_list_is_read_and_run_is_always_asked_change_with_exact_preview() {
+        let list = json!({"action": "list", "query": "Daily"});
+        assert_eq!(
+            permission_target("shortcuts", list.as_object().unwrap()),
+            Ok((
+                Kind::AppleRead,
+                "shortcuts list\nquery: Daily".to_owned(),
+                "shortcuts: list".to_owned(),
+            ))
+        );
+        let run = json!({
+            "action": "run",
+            "name": "Morning Briefing",
+            "input": "line 1\nline 2"
+        });
+        assert_eq!(
+            permission_target("shortcuts", run.as_object().unwrap()),
+            Ok((
+                Kind::AppleChange,
+                "shortcuts run\nname: Morning Briefing\ninput: line 1\nline 2".to_owned(),
+                "shortcuts: run".to_owned(),
+            ))
+        );
+
+        let too_long_name = "a".repeat(MAX_SHORTCUT_NAME_LEN + 1);
+        let too_long_input = "x".repeat(MAX_SHORTCUT_INPUT_BYTES + 1);
+        for bad in [
+            json!({"action": "run"}),
+            json!({"action": "run", "name": ""}),
+            json!({"action": "run", "name": "   "}),
+            json!({"action": "run", "name": "--help"}),
+            json!({"action": "run", "name": "-i"}),
+            json!({"action": "run", "name": "Bad\nName"}),
+            json!({"action": "run", "name": "Bad\tName"}),
+            json!({"action": "run", "name": "Bad\u{2028}Name"}),
+            json!({"action": "run", "name": too_long_name}),
+            json!({"action": "run", "name": "Valid", "input": too_long_input}),
+            json!({"action": "run", "name": "Valid", "input": "a\0b"}),
+            json!({"action": "delete", "name": "Valid"}),
+        ] {
+            assert!(parse("shortcuts", bad.clone()).is_err(), "{bad}");
+        }
     }
 }

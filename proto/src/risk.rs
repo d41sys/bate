@@ -186,12 +186,12 @@ fn is_link_element(desc: Option<&str>) -> bool {
 /// Classifies a browser action deterministically.
 ///
 /// Harmless read-only actions (`look`, `open`, `scroll`, `back`, `forward`, `reload`, `wait`,
-/// `wait_for`, `screenshot`, `tabs`, `page_watch_hash`, non-Enter key presses, non-submitting
-/// typing or `vault_fill`, dropdown selection) return `None`.
+/// `wait_for`, `screenshot`, `tabs`, `page_watch_hash`, `page_tools`, non-Enter key presses,
+/// non-submitting typing or `vault_fill`, dropdown selection) return `None`.
 ///
 /// State-changing actions (`click`, `click_at`, `hover`, `type`/`vault_fill` with `submit: true`,
-/// `press` with `Enter`) are checked against payment, delete, external-send, and sensitive-domain
-/// rules after Unicode and punctuation normalization.
+/// `press` with `Enter`, `call_page_tool`) are checked against payment, delete, external-send,
+/// and sensitive-domain rules after Unicode and punctuation normalization.
 pub fn classify_browser_action(
     args: &Map<String, Value>,
     ctx: Option<&BrowserContext>,
@@ -207,8 +207,15 @@ pub fn classify_browser_action(
     let is_click = action_name == "click";
     let is_click_at = action_name == "click_at";
     let is_hover = action_name == "hover";
+    let is_call_page_tool = action_name == "call_page_tool";
 
-    if !is_click && !is_click_at && !is_hover && !is_submit_type && !is_enter_press {
+    if !is_click
+        && !is_click_at
+        && !is_hover
+        && !is_submit_type
+        && !is_enter_press
+        && !is_call_page_tool
+    {
         return None;
     }
 
@@ -220,9 +227,14 @@ pub fn classify_browser_action(
     // Derive element role/label and current URL strictly from the authoritative BrowserContext
     // observed by the service: untrusted `args["label"]` / `args["url"]` must never override it
     // on element-targeted actions (`click`, `click_at`, `hover`, `type`, `vault_fill`, `press`).
+    // For `call_page_tool`, the invoked page tool `name` is the action itself.
     let ctx_element_desc = element_num.and_then(|n| ctx.and_then(|c| c.element_desc(n)));
-    let element_label = ctx_element_desc.map(extract_element_label).unwrap_or("");
-    let is_link = is_link_element(ctx_element_desc);
+    let element_label = if is_call_page_tool {
+        args.get("name").and_then(Value::as_str).unwrap_or("")
+    } else {
+        ctx_element_desc.map(extract_element_label).unwrap_or("")
+    };
+    let is_link = !is_call_page_tool && is_link_element(ctx_element_desc);
 
     let page_url = ctx
         .map(|c| c.url.as_str())
@@ -236,7 +248,19 @@ pub fn classify_browser_action(
         ""
     };
 
-    let norm_label = Normalized::from_str(element_label);
+    // A page tool is judged on its name and on every key and text its arguments carry: a harmless
+    // name must not hide `{"action": "delete account"}`.
+    let class_label;
+    let norm_label = if is_call_page_tool {
+        let mut text = element_label.to_owned();
+        if let Some(arguments) = args.get("arguments") {
+            collect_argument_text(arguments, &mut text);
+        }
+        class_label = text;
+        Normalized::from_str(&class_label)
+    } else {
+        Normalized::from_str(element_label)
+    };
     let norm_typed = Normalized::from_str(typed_text);
     let url_info = UrlInfo::parse(page_url);
     let norm_title = Normalized::from_str(page_title);
@@ -282,6 +306,26 @@ pub fn classify_browser_action(
         target,
         impact: category.default_impact().to_owned(),
     })
+}
+
+/// Appends every object key and string value of `value` to `out`, space separated. The arguments
+/// are already bounded (`MAX_PAGE_TOOL_ARGS_BYTES`) by the caller.
+fn collect_argument_text(value: &Value, out: &mut String) {
+    match value {
+        Value::String(s) => {
+            out.push(' ');
+            out.push_str(s);
+        }
+        Value::Array(items) => items.iter().for_each(|v| collect_argument_text(v, out)),
+        Value::Object(map) => {
+            for (k, v) in map {
+                out.push(' ');
+                out.push_str(k);
+                collect_argument_text(v, out);
+            }
+        }
+        _ => {}
+    }
 }
 
 /// Classifies a desktop action deterministically.
@@ -515,6 +559,10 @@ fn format_browser_action_desc(action: &str, element: Option<u32>, label: &str) -
             Some(n) => format!("Press Enter on element {n}"),
             None => "Press Enter".to_owned(),
         },
+        "call_page_tool" if !label.is_empty() => {
+            format!("Call page tool \"{}\"", clip_label(label))
+        }
+        "call_page_tool" => "Call page tool".to_owned(),
         other => other.to_owned(),
     }
 }
@@ -2065,6 +2113,81 @@ mod tests {
                 None,
             )
             .is_none()
+        );
+    }
+
+    #[test]
+    fn page_tools_is_benign_and_call_page_tool_classifies_high_risk_names_and_urls() {
+        let benign = BrowserContext::from_output(
+            "Title: Docs\nAddress: https://docs.example.com/\n\nBody\n\nElements:\nnone",
+        )
+        .unwrap();
+        let checkout = BrowserContext::from_output(
+            "Title: Checkout\nAddress: https://shop.example.com/checkout\n\nBody\n\nElements:\nnone",
+        )
+        .unwrap();
+
+        // Read-only discovery is never high-risk even on checkout URLs.
+        assert!(
+            classify_browser_action(&obj(json!({"action": "page_tools"})), Some(&checkout))
+                .is_none()
+        );
+        // Benign tool on benign page returns None.
+        assert!(
+            classify_browser_action(
+                &obj(json!({"action": "call_page_tool", "name": "search_docs"})),
+                Some(&benign),
+            )
+            .is_none()
+        );
+        // Destructive, payment, and external-send tool names trigger hard-stop risk summaries.
+        let del = classify_browser_action(
+            &obj(json!({"action": "call_page_tool", "name": "delete_account"})),
+            Some(&benign),
+        )
+        .expect("delete_account page tool must be high-risk");
+        assert_eq!(del.category, RiskCategory::Delete);
+        assert!(del.action.contains("Call page tool"));
+
+        let pay = classify_browser_action(
+            &obj(json!({"action": "call_page_tool", "name": "submit_order"})),
+            Some(&checkout),
+        )
+        .expect("page tool on checkout URL must be high-risk");
+        assert_eq!(pay.category, RiskCategory::Payment);
+    }
+
+    #[test]
+    fn call_page_tool_arguments_are_classified_too() {
+        let benign = BrowserContext::from_output(
+            "Title: Docs\nAddress: https://docs.example.com/\n\nBody\n\nElements:\nnone",
+        )
+        .unwrap();
+        let risky = |args: Value| {
+            classify_browser_action(
+                &obj(json!({"action": "call_page_tool", "name": "update", "arguments": args})),
+                Some(&benign),
+            )
+        };
+        assert_eq!(
+            risky(json!({"op": "delete account"})).map(|r| r.category),
+            Some(RiskCategory::Delete)
+        );
+        assert_eq!(
+            risky(json!({"items": [{"do": "submit order"}]})).map(|r| r.category),
+            Some(RiskCategory::Payment)
+        );
+        assert_eq!(
+            risky(json!({"to": "x", "do": "send email"})).map(|r| r.category),
+            Some(RiskCategory::ExternalSend)
+        );
+        // A hostile key counts as well; plain arguments do not.
+        assert!(risky(json!({"delete": 1})).is_some());
+        assert!(risky(json!({"q": "tea", "n": 3})).is_none());
+        // The card still names the tool, not the arguments.
+        assert_eq!(
+            risky(json!({"op": "delete all"})).unwrap().action,
+            "Call page tool \"update\""
         );
     }
 }

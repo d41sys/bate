@@ -852,6 +852,7 @@ mod tests {
             "BATE_UPDATE_FEED",
             "BATE_UPDATE_INSTALL_DIR",
             "BATE_OSASCRIPT",
+            "BATE_SHORTCUTS",
             "BATE_SIGNER_LEAF",
             "BATE_GATE_BROWSER",
             "BATE_TRANSCRIBE_CMD",
