@@ -21,6 +21,7 @@ mod download;
 mod egress;
 mod filmstrip;
 mod gate;
+mod heartbeat;
 mod hooks;
 mod keychain;
 mod lan;
@@ -203,6 +204,8 @@ fn serve() -> io::Result<()> {
         .inspect_err(|e| log!("the credential proxy is off: {e}"))
         .ok();
     let lan = lan::Lan::start();
-    core::Core::new(store, tx, hook_port, egress, cred_proxy, lan).run(rx);
+    let beat = std::sync::Arc::new(heartbeat::Heartbeat::new());
+    heartbeat::watch_service(beat.clone());
+    core::Core::new(store, tx, hook_port, egress, cred_proxy, lan, beat).run(rx);
     Ok(())
 }

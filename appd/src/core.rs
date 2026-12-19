@@ -1,6 +1,7 @@
 //! The service core: one thread that owns the store, the window connections
 //! and one engine per active bot. Everything reaches it as a `Msg`.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
 use std::io::{self, BufRead, Read};
@@ -37,6 +38,7 @@ use crate::channels::{
 use crate::chatgpt;
 use crate::clients::ClientHandle;
 use crate::cred_proxy;
+use crate::heartbeat::Heartbeat;
 use crate::hooks::{self, Hit};
 use crate::keychain;
 use crate::mcp_bridge::{
@@ -383,6 +385,76 @@ pub enum Msg {
         generation: u64,
         event: Option<Event>,
     },
+}
+
+impl Msg {
+    /// What the heartbeat says the core is doing: the variant, and for a client's frame its
+    /// command, never an argument.
+    fn name(&self) -> Cow<'static, str> {
+        match self {
+            Msg::ClientFrame { frame, .. } => {
+                let command = frame.get("type").and_then(Value::as_str).unwrap_or("");
+                let command: String = (command.chars())
+                    .filter(|c| c.is_ascii_alphanumeric() || *c == '_')
+                    .take(40)
+                    .collect();
+                format!("ClientFrame {command}").into()
+            }
+            Msg::ClientConnected { .. } => "ClientConnected".into(),
+            Msg::ClientGarbage { .. } => "ClientGarbage".into(),
+            Msg::ClientGone { .. } => "ClientGone".into(),
+            Msg::HookLookup { .. } => "HookLookup".into(),
+            Msg::SignIn { .. } => "SignIn".into(),
+            Msg::Models { .. } => "Models".into(),
+            Msg::PlanModel { .. } => "PlanModel".into(),
+            Msg::SkillInstalled { .. } => "SkillInstalled".into(),
+            Msg::WorkplaceApproved { .. } => "WorkplaceApproved".into(),
+            Msg::BotImported { .. } => "BotImported".into(),
+            Msg::ChangeUndone { .. } => "ChangeUndone".into(),
+            Msg::MemorySearchSynced { .. } => "MemorySearchSynced".into(),
+            Msg::MemoryForgotten { .. } => "MemoryForgotten".into(),
+            Msg::RecipeInstalled { .. } => "RecipeInstalled".into(),
+            Msg::WorkplaceProgress { .. } => "WorkplaceProgress".into(),
+            Msg::WorkplacePrepared { .. } => "WorkplacePrepared".into(),
+            Msg::AdapterBuilt { .. } => "AdapterBuilt".into(),
+            Msg::Prechecked { .. } => "Prechecked".into(),
+            Msg::RoutineTested { .. } => "RoutineTested".into(),
+            Msg::HandoffChecked { .. } => "HandoffChecked".into(),
+            Msg::BotTrashed { .. } => "BotTrashed".into(),
+            Msg::Replied { .. } => "Replied".into(),
+            Msg::Channel { .. } => "Channel".into(),
+            Msg::Browsed { .. } => "Browsed".into(),
+            Msg::BrowserFramesStaged { .. } => "BrowserFramesStaged".into(),
+            Msg::Applied { .. } => "Applied".into(),
+            Msg::BrowserTaken { .. } => "BrowserTaken".into(),
+            Msg::RecordingStarted { .. } => "RecordingStarted".into(),
+            Msg::Desktopped { .. } => "Desktopped".into(),
+            Msg::ProjectExited { .. } => "ProjectExited".into(),
+            Msg::ConnectorFailed { .. } => "ConnectorFailed".into(),
+            Msg::Surface { .. } => "Surface".into(),
+            Msg::SurfaceNews { .. } => "SurfaceNews".into(),
+            Msg::ProjectRetry { .. } => "ProjectRetry".into(),
+            Msg::ChannelAttachments { .. } => "ChannelAttachments".into(),
+            Msg::OutboxResult { .. } => "OutboxResult".into(),
+            Msg::PluginToolDone { .. } => "PluginToolDone".into(),
+            Msg::BriefPluginDone { .. } => "BriefPluginDone".into(),
+            Msg::McpBridgeDone { .. } => "McpBridgeDone".into(),
+            Msg::TurnUndone { .. } => "TurnUndone".into(),
+            Msg::Engine { .. } => "Engine".into(),
+            Msg::Hook(..) => "Hook".into(),
+            Msg::Proxy(..) => "Proxy".into(),
+            Msg::Egress(..) => "Egress".into(),
+            Msg::ChatGpt(..) => "ChatGpt".into(),
+            Msg::Update(..) => "Update".into(),
+            Msg::McpBridgeCall(..) => "McpBridgeCall".into(),
+            Msg::McpBridgeEvent(..) => "McpBridgeEvent".into(),
+            Msg::McpBridgeResolveSecret(..) => "McpBridgeResolveSecret".into(),
+            Msg::KeychainAsked => "KeychainAsked".into(),
+            Msg::UpdateDue => "UpdateDue".into(),
+            Msg::HelperChanged => "HelperChanged".into(),
+            Msg::Shutdown => "Shutdown".into(),
+        }
+    }
 }
 
 /// A part of Quick Ask's context that may not have been asked for (`None`) or may have failed:
@@ -1473,6 +1545,8 @@ struct Updates {
 }
 
 pub struct Core {
+    /// Marked by `run`, read by the watcher: whether this thread still answers.
+    heartbeat: Arc<Heartbeat>,
     /// The key releases must be signed with; `None`: updates are off.
     update_key: Option<Vec<u8>>,
     update: Updates,
@@ -1629,6 +1703,7 @@ impl Core {
         egress: Option<egress::Proxy>,
         cred_proxy: Option<cred_proxy::CredProxy>,
         lan: Arc<crate::lan::Lan>,
+        heartbeat: Arc<Heartbeat>,
     ) -> Core {
         store.hydrate_log_secrets();
         if hook_port.is_none() {
@@ -1654,6 +1729,7 @@ impl Core {
             });
         }
         let mut core = Core {
+            heartbeat,
             update_key,
             update: Updates::default(),
             installing: false,
@@ -1745,6 +1821,7 @@ impl Core {
     }
 
     pub fn run(mut self, rx: Receiver<Msg>) {
+        self.heartbeat.beat("startup".into());
         // A bot on an installed agent needs the login shell's PATH when its engine starts:
         // read it now, off this thread, so that start seldom waits for the shell.
         if self.store.any_agent().unwrap_or(false) {
@@ -1767,6 +1844,7 @@ impl Core {
             self.drain_queue(&bot);
         }
         loop {
+            self.heartbeat.beat("housekeeping".into());
             self.install_if_idle();
             if let Ok(mut sup) = self.plugins.try_lock() {
                 sup.hibernate_idle(crate::plugins::idle_duration());
@@ -1778,8 +1856,12 @@ impl Core {
                 .min(self.flush_due_coalesced())
                 .min(self.run_due_outbox())
                 .min(crate::plugins::idle_duration());
+            self.heartbeat.idle();
             match rx.recv_timeout(wait) {
-                Ok(msg) => self.handle(msg),
+                Ok(msg) => {
+                    self.heartbeat.beat(msg.name());
+                    self.handle(msg);
+                }
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => return,
             }
@@ -5905,6 +5987,7 @@ impl Core {
                 Ok(Some(json!({})))
             }
             "get_update" => Ok(Some(self.update_info())),
+            "service_health" => Ok(Some(self.heartbeat.health())),
             "check_update" => {
                 if self.update_key.is_none() {
                     return Err(updates_off());
@@ -18525,6 +18608,16 @@ mod waits {
             ALLOWED.len(),
             "an entry of ALLOWED matches nothing any more: remove it"
         );
+    }
+
+    #[test]
+    fn a_frames_name_for_the_heartbeat_is_its_command_without_arguments() {
+        let name = |frame: serde_json::Value| super::Msg::ClientFrame { id: 1, frame }.name();
+        let secret = "arg-value-123";
+        let named = name(serde_json::json!({"type": "set_bot", "id": "7", "text": secret}));
+        assert_eq!(named, "ClientFrame set_bot");
+        let long = name(serde_json::json!({"type": "x".repeat(100)}));
+        assert_eq!(long, format!("ClientFrame {}", "x".repeat(40)));
     }
 
     #[test]

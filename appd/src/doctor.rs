@@ -25,6 +25,8 @@ use crate::{desktop, login_item, paths, skills, sys};
 const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 /// Upper bound on interleaved frames skipped while waiting for one response.
 const MAX_PROBE_FRAMES: usize = 64;
+/// How long ago a stall over the limit still makes `core_loop` warn.
+const STALL_WARN_WINDOW: Duration = Duration::from_secs(3600);
 /// Minimum input tokens required before evaluating prompt-cache hit rates.
 const CACHE_MIN_INPUT: u64 = 20_000;
 /// Percentage-point drop from prior baseline days to recent day(s) that warns.
@@ -309,6 +311,7 @@ fn collect_doctor(
     let checks = vec![
         check_home_dir(home, run, logs),
         check_socket(socket),
+        check_core_loop(socket, logs),
         check_database(db),
         check_delivery_outbox(db),
         check_engine(engine, allow_engine_path_fallback, path_env),
@@ -441,6 +444,103 @@ fn check_socket(socket: &Path) -> Check {
                 socket.display()
             ),
         },
+    }
+}
+
+/// What `service_health` made of the service.
+enum Health {
+    /// Nothing listens on the socket.
+    NotRunning,
+    Answered(Value),
+    /// Something listens, and did not answer within the probe's time.
+    Silent(String),
+}
+
+fn ask_health(socket: &Path) -> Health {
+    let Ok(mut writer) = UnixStream::connect(socket) else {
+        return Health::NotRunning;
+    };
+    let silent = |why: String| Health::Silent(why);
+    if let Err(e) = writer
+        .set_read_timeout(Some(PROBE_TIMEOUT))
+        .and_then(|()| writer.set_write_timeout(Some(PROBE_TIMEOUT)))
+    {
+        return silent(e.to_string());
+    }
+    let reader_stream = match writer.try_clone() {
+        Ok(s) => s,
+        Err(e) => return silent(e.to_string()),
+    };
+    let mut reader = BufReader::new(reader_stream);
+    let mut buf = Vec::new();
+    // The core sends the greeting, so a core that hangs is silent from here on.
+    match read_frame::<Value>(&mut reader, MAX_EVENT_FRAME, &mut buf) {
+        Ok(Some(_)) => {}
+        Ok(None) => return silent("socket closed before greeting".to_owned()),
+        Err(e) => return silent(format!("no greeting: {e}")),
+    }
+    let hello = json!({"id": "1", "type": "hello", "protocol": WINDOW_PROTOCOL});
+    let health = json!({"id": "2", "type": "service_health"});
+    let answer = rpc(&mut writer, &mut reader, &mut buf, "1", &hello)
+        .and_then(|_| rpc(&mut writer, &mut reader, &mut buf, "2", &health));
+    match answer {
+        Ok(data) => Health::Answered(data),
+        Err(why) => silent(why),
+    }
+}
+
+/// The last line of the service log that says the core stalled.
+fn last_stall_line(logs: &Path) -> Option<String> {
+    let text = fs::read_to_string(logs.join("appd.log")).ok()?;
+    let line = text.lines().rev().find(|l| l.contains("core: stalled"))?;
+    // The line starts with its time in milliseconds.
+    Some(
+        line.split_once(' ')
+            .map_or(line, |(_, rest)| rest)
+            .to_owned(),
+    )
+}
+
+fn check_core_loop(socket: &Path, logs: &Path) -> Check {
+    let (status, detail) = match ask_health(socket) {
+        Health::NotRunning => (CheckStatus::Ok, "service not running".to_owned()),
+        Health::Answered(data) => {
+            let ms = |key: &str| data.get(key).and_then(Value::as_u64).unwrap_or(0);
+            let recent = data
+                .get("lastStallAt")
+                .and_then(Value::as_u64)
+                .is_some_and(|at| {
+                    sys::now_ms().saturating_sub(at) < STALL_WARN_WINDOW.as_millis() as u64
+                });
+            if recent && ms("lastStallMs") > crate::heartbeat::STALL.as_millis() as u64 {
+                let inside = data
+                    .get("lastStallIn")
+                    .and_then(Value::as_str)
+                    .unwrap_or("?");
+                (
+                    CheckStatus::Warn,
+                    format!(
+                        "core stalled for {} s in {inside} within the last hour",
+                        ms("lastStallMs") / 1000
+                    ),
+                )
+            } else {
+                (CheckStatus::Ok, "core answers".to_owned())
+            }
+        }
+        Health::Silent(why) => {
+            let line =
+                last_stall_line(logs).unwrap_or_else(|| "no stall line in the log".to_owned());
+            (
+                CheckStatus::Fail,
+                format!("core does not answer within 2 s ({why}); log: {line}"),
+            )
+        }
+    };
+    Check {
+        name: "core_loop",
+        status,
+        detail,
     }
 }
 
@@ -1647,6 +1747,92 @@ mod tests {
         assert!(stale.detail.contains("0600"), "{}", stale.detail);
     }
 
+    /// A service on `sock` for one probe: it greets and answers `hello` and `service_health`
+    /// with `health`; with `None` it takes the connection and says nothing, until the returned
+    /// sender is dropped.
+    fn fake_service(sock: &Path, health: Option<Value>) -> std::sync::mpsc::Sender<()> {
+        let listener = UnixListener::bind(sock).unwrap();
+        let (hold, held) = std::sync::mpsc::channel::<()>();
+        std::thread::spawn(move || {
+            let Ok((mut stream, _)) = listener.accept() else {
+                return;
+            };
+            let Some(health) = health else {
+                let _ = held.recv();
+                return;
+            };
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut buf = Vec::new();
+            write_frame(
+                &mut stream,
+                &json!({"type": "hello", "pid": 1}),
+                MAX_EVENT_FRAME,
+            )
+            .unwrap();
+            while let Ok(Some(frame)) = read_frame::<Value>(&mut reader, MAX_WINDOW_FRAME, &mut buf)
+            {
+                let data = match frame["type"].as_str() {
+                    Some("service_health") => health.clone(),
+                    _ => json!({}),
+                };
+                let reply =
+                    json!({"type": "response", "id": frame["id"], "success": true, "data": data});
+                write_frame(&mut stream, &reply, MAX_EVENT_FRAME).unwrap();
+            }
+        });
+        hold
+    }
+
+    #[test]
+    fn core_loop_check_reports_ok_warn_fail_and_not_running() {
+        let dir = TempDir::new("core-loop");
+        let logs = dir.path().join("logs");
+        fs::create_dir(&logs).unwrap();
+
+        let sock = dir.path().join("none.sock");
+        let off = check_core_loop(&sock, &logs);
+        assert_eq!(off.status, CheckStatus::Ok);
+        assert!(off.detail.contains("not running"), "{}", off.detail);
+        // A socket file with nobody behind it is a service that is not running.
+        drop(UnixListener::bind(&sock).unwrap());
+        assert_eq!(check_core_loop(&sock, &logs).status, CheckStatus::Ok);
+
+        let fresh = json!({"uptimeMs": 10, "lastStallMs": 0, "longestStallMs": 0});
+        let sock = dir.path().join("ok.sock");
+        let _hold = fake_service(&sock, Some(fresh));
+        let ok = check_core_loop(&sock, &logs);
+        assert_eq!(ok.status, CheckStatus::Ok, "{}", ok.detail);
+
+        let now = sys::now_ms();
+        let stalled = |at: u64| json!({"uptimeMs": 10, "lastStallMs": 9000, "longestStallMs": 9000, "lastStallAt": at, "lastStallIn": "ClientFrame list_bots"});
+        let sock = dir.path().join("warn.sock");
+        let _hold = fake_service(&sock, Some(stalled(now - 60_000)));
+        let warn = check_core_loop(&sock, &logs);
+        assert_eq!(warn.status, CheckStatus::Warn, "{}", warn.detail);
+        assert!(
+            warn.detail.contains("ClientFrame list_bots"),
+            "{}",
+            warn.detail
+        );
+
+        // A stall more than an hour ago is history.
+        let sock = dir.path().join("old.sock");
+        let _hold = fake_service(&sock, Some(stalled(now - 2 * 3_600_000)));
+        assert_eq!(check_core_loop(&sock, &logs).status, CheckStatus::Ok);
+
+        let line = "core: stalled for 7 s in ClientFrame set_bot";
+        fs::write(
+            logs.join("appd.log"),
+            format!("1 started\n2 {line}\n3 later\n"),
+        )
+        .unwrap();
+        let sock = dir.path().join("hung.sock");
+        let _hold = fake_service(&sock, None);
+        let hung = check_core_loop(&sock, &logs);
+        assert_eq!(hung.status, CheckStatus::Fail, "{}", hung.detail);
+        assert!(hung.detail.contains(line), "{}", hung.detail);
+    }
+
     #[test]
     fn database_check_verifies_mode_and_quick_check() {
         let dir = TempDir::new("db-check");
@@ -2105,6 +2291,7 @@ mod tests {
             [
                 "home_dir",
                 "socket",
+                "core_loop",
                 "database",
                 "delivery_outbox",
                 "engine",

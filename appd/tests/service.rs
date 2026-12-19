@@ -590,6 +590,18 @@ fn no_test_sleeps_for_a_fixed_time_outside_the_listed_places() {
 }
 
 #[test]
+fn a_fresh_service_reports_no_stall() {
+    let home = home("health");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let health = w.ok("service_health", json!({}));
+    assert_eq!(health["lastStallMs"], 0);
+    assert_eq!(health["longestStallMs"], 0);
+    assert!(health["uptimeMs"].is_u64());
+    assert!(health.get("lastStallAt").is_none() && health.get("lastStallIn").is_none());
+}
+
+#[test]
 fn a_reply_finishes_after_the_window_quits_and_history_has_all_of_it() {
     let home = home("socket");
     let _service = Service::start(&home);
@@ -22652,6 +22664,7 @@ fn status_and_doctor_cli_report_stopped_and_live_service_without_secrets() {
         [
             "home_dir",
             "socket",
+            "core_loop",
             "database",
             "delivery_outbox",
             "engine",
@@ -22668,6 +22681,7 @@ fn status_and_doctor_cli_report_stopped_and_live_service_without_secrets() {
     );
     assert_eq!(check_status(&doc, "home_dir"), "warn");
     assert_eq!(check_status(&doc, "socket"), "warn");
+    assert_eq!(check_status(&doc, "core_loop"), "ok");
     assert_eq!(check_status(&doc, "database"), "warn");
     assert_eq!(check_status(&doc, "delivery_outbox"), "ok");
     assert_eq!(check_status(&doc, "engine"), "ok");
