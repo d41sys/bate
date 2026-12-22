@@ -6,7 +6,7 @@ Bate runs entirely on your Mac. The project runs no server.
 
 ## Status
 
-Early development. Nothing here is a release yet, and no code is published yet. Each part arrives in this repository as it is written.
+Early development. There is no release yet: to use Bate, build it from source (see [Requirements](#requirements)). The code of every part below is in this repository.
 
 | Part | What it is |
 |---|---|
@@ -14,6 +14,19 @@ Early development. Nothing here is a release yet, and no code is published yet. 
 | Engine | Bate's own agent loop, written in Rust |
 | Background service | Owns the bots, their history, schedules and permission questions |
 | Window | Bate's own native macOS window, drawn in Rust on weft |
+
+What the code does today:
+
+- **Routines:** a bot runs on a schedule, owned by the background service.
+- **Connectors:** a bot uses MCP servers, over standard input and output or over HTTP.
+- **Permissions:** the engine asks the service before every tool call, and each bot keeps a log of the decisions.
+- **Limits:** each bot's engine runs in a sandbox, and its network access can be limited.
+- **Browser:** a bot drives a browser window with a profile of its own.
+- **Other ways in:** chat apps, and a page for other devices on the local network, which is off until you turn it on.
+- **Undo:** a bot's file change can be put back.
+- **Voice:** hold a key to talk.
+
+[`docs/architecture.md`](docs/architecture.md) shows how the parts fit together. [`evals/`](evals/README.md) measures the engine: an offline scorecard that runs in CI, and 20 tasks run against a live model.
 
 The plan is in the [issues](../../issues), grouped by release milestone.
 
