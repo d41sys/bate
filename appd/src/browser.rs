@@ -1540,6 +1540,31 @@ pub fn parse_call_page_tool_result(tool_name: &str, raw: &Value) -> Result<Strin
     Ok(out)
 }
 
+/// Asks the core whether an approved Brief action may still go out. The thread about to send
+/// asks right before it does: the core judges the action as it did the approval, so what was
+/// taken away while the call waited stops it.
+pub struct MayDispatch {
+    pub tx: Sender<Msg>,
+    pub bot: String,
+    pub brief: String,
+    pub action: String,
+}
+
+impl MayDispatch {
+    pub fn ask(self) -> Result<(), String> {
+        let (reply, may) = std::sync::mpsc::channel();
+        let gone = || "the service is stopping".to_owned();
+        let ask = Msg::BriefMayDispatch {
+            bot: self.bot,
+            brief: self.brief,
+            action: self.action,
+            reply,
+        };
+        self.tx.send(ask).map_err(|_| gone())?;
+        may.recv().map_err(|_| gone())?
+    }
+}
+
 /// One action, and whom to tell what came of it.
 pub struct Job {
     pub request: String,
@@ -1547,10 +1572,51 @@ pub struct Job {
     pub action: Action,
     /// Set when the engine no longer waits (its turn ended): a job not begun is dropped.
     pub cancelled: Arc<AtomicBool>,
+    /// Set by the browser when the action failed before it touched the page.
+    pub not_sent: Arc<AtomicBool>,
+    /// The page a person approved this action on: it runs only while the page still is that.
+    pub shown: Option<Shown>,
+    /// Asked once the browser is ready to act: an approved action may have been taken back
+    /// while it waited.
+    pub may_run: Option<Box<MayDispatch>>,
     /// The bot's secrets with their values: for a `type` that names one, and for hiding any
     /// of them that a page shows back.
     pub secrets: Vec<Secret>,
 }
+
+/// What a person was shown of the page an approved action acts on.
+pub struct Shown {
+    /// The address, as `look` gave it. Empty: the page was never read.
+    pub url: String,
+    /// The element the action names, by its number and as `look` listed it.
+    pub element: Option<(u32, String)>,
+}
+
+impl Shown {
+    /// A statement of a page script, placed right before it acts on the element `e`: nothing
+    /// of the page runs between the check and the act.
+    fn guard(shown: Option<&Shown>) -> String {
+        let Some(shown) = shown else {
+            return String::new();
+        };
+        let quoted = |s: &str| serde_json::to_string(s).expect("a string");
+        let element = shown
+            .element
+            .as_ref()
+            .map_or_else(String::new, |(_, desc)| {
+                format!(" || window.__bateDescribe(e) !== {}", quoted(desc))
+            });
+        format!(
+            "if (location.href.slice(0, 2000) !== {}{element}) return '{CHANGED}';",
+            quoted(&shown.url)
+        )
+    }
+}
+
+/// What a guarded page script returns when the page is not the one shown.
+const CHANGED: &str = "changed";
+const CHANGED_ERROR: &str =
+    "The page changed after the person approved this, so nothing was done. Read the page again.";
 
 enum Work {
     Act(Job),
@@ -1912,6 +1978,7 @@ impl Browser {
         if job.cancelled.load(Ordering::SeqCst) {
             return;
         }
+        job.not_sent.store(true, Ordering::SeqCst);
         let _ = self.tx.send(Msg::Browsed {
             bot: self.bot.clone(),
             generation: job.generation,
@@ -2055,12 +2122,12 @@ impl Browser {
         Ok(())
     }
 
-    fn run(&mut self, job: Job) {
+    fn run(&mut self, mut job: Job) {
         if job.cancelled.load(Ordering::SeqCst) {
             return;
         }
         let result = self
-            .act(&job.action, &job.secrets)
+            .act(&mut job)
             .map(|mut out| {
                 out.text = redact(&out.text, &job.secrets);
                 out
@@ -2074,7 +2141,12 @@ impl Browser {
         });
     }
 
-    fn act(&mut self, action: &Action, secrets: &[Secret]) -> Result<Output, String> {
+    fn act(&mut self, job: &mut Job) -> Result<Output, String> {
+        let not_sent = job.not_sent.clone();
+        let unsent = |why: String| {
+            not_sent.store(true, Ordering::SeqCst);
+            why
+        };
         let gone = self
             .chrome
             .as_ref()
@@ -2083,7 +2155,7 @@ impl Browser {
             chrome.stop();
         }
         if self.chrome.is_none() {
-            self.chrome = Some(self.launch()?);
+            self.chrome = Some(self.launch().map_err(unsent)?);
         }
         let chrome = self.chrome.as_mut().expect("launched above");
         // The page may have been closed by the user: then another is found or opened, once.
@@ -2091,10 +2163,13 @@ impl Browser {
             Ok(page) => page,
             Err(_) => {
                 chrome.reset_page();
-                chrome.page()?
+                chrome.page().map_err(unsent)?
             }
         };
-        chrome.act(&page, action, secrets, &self.profile_name)
+        if let Some(may_run) = job.may_run.take() {
+            may_run.ask().map_err(unsent)?;
+        }
+        chrome.act(&page, job, &self.profile_name)
     }
 
     fn launch(&self) -> Result<Chrome, String> {
@@ -2676,16 +2751,25 @@ impl Chrome {
         Ok(tabs)
     }
 
-    fn act(
-        &mut self,
-        page: &str,
-        action: &Action,
-        secrets: &[Secret],
-        active_profile: &str,
-    ) -> Result<Output, String> {
+    fn act(&mut self, page: &str, job: &Job, active_profile: &str) -> Result<Output, String> {
+        let (action, secrets, shown) = (&job.action, job.secrets.as_slice(), job.shown.as_ref());
+        // A failure that came before the page was touched.
+        let unsent = |why: String| {
+            job.not_sent.store(true, Ordering::SeqCst);
+            why
+        };
+        let same_page = Shown::guard(shown);
+        if let Some(shown) = shown
+            && self
+                .eval(page, "location.href.slice(0, 2000)")
+                .map_err(unsent)?
+                != shown.url.as_str()
+        {
+            return Err(unsent(CHANGED_ERROR.into()));
+        }
         match action {
             Action::Open(url) => {
-                check_page_url(url, allow_local_urls())?;
+                check_page_url(url, allow_local_urls()).map_err(unsent)?;
                 let went = self.call(Some(page), "Page.navigate", json!({"url": url}))?;
                 if let Some(error) = went["errorText"].as_str().filter(|e| !e.is_empty()) {
                     return Err(format!("{url} did not open: {error}"));
@@ -2744,9 +2828,12 @@ impl Chrome {
                 });
             }
             Action::Click(n) => {
-                let done = self.eval(page, &format!("(() => {{ const e = (window.__bate || [])[{n} - 1]; if (!e || !e.isConnected) return false; e.scrollIntoView({{block: 'center'}}); e.focus(); e.click(); return true; }})()"))?;
+                let done = self.eval(page, &format!("(() => {{ const e = (window.__bate || [])[{n} - 1]; if (!e || !e.isConnected) return false; e.scrollIntoView({{block: 'center'}}); e.focus(); {same_page} e.click(); return true; }})()"))?;
+                if done == CHANGED {
+                    return Err(unsent(CHANGED_ERROR.into()));
+                }
                 if done != true {
-                    return Err(gone(*n));
+                    return Err(unsent(gone(*n)));
                 }
                 thread::sleep(Duration::from_millis(300));
             }
@@ -2756,7 +2843,7 @@ impl Chrome {
                 button,
                 click_count,
             } => {
-                self.web_page(page)?;
+                self.web_page(page).map_err(unsent)?;
                 // The page cannot tell this mouse input from a person's: the watch must not
                 // treat it as user takeover, so silence it until the click has been handled.
                 self.acting.store(true, Ordering::SeqCst);
@@ -2786,13 +2873,13 @@ impl Chrome {
                     Typed::Text(text) => (text.as_str(), "true".to_owned(), String::new(), ""),
                     Typed::Secret(name) => {
                         let secret = secrets.iter().find(|s| s.name == *name).ok_or_else(|| {
-                            format!("You have no secret named {name}. Ask the person for it with request_secret.")
+                            unsent(format!("You have no secret named {name}. Ask the person for it with request_secret."))
                         })?;
                         if !secret.profile.is_empty() && secret.profile != active_profile {
-                            return Err(format!(
+                            return Err(unsent(format!(
                                 "Nothing was typed: secret `{name}` is scoped to browser profile `{}` (active profile is `{active_profile}`).",
                                 secret.profile
-                            ));
+                            )));
                         }
                         let guard = site_guard_js(&secret.site);
                         let mark = "if (!(e.tagName === 'INPUT' && e.type === 'password')) return 'not password'; (window.__bateSecret = window.__bateSecret || new WeakSet()).add(e);".to_owned();
@@ -2800,17 +2887,20 @@ impl Chrome {
                     }
                 };
                 let text = serde_json::to_string(value).expect("a string");
-                let done = self.eval(page, &format!("(() => {{ if (!({guard})) return 'other site'; const e = (window.__bate || [])[{element} - 1]; if (!e || !e.isConnected) return false; {mark} e.focus(); if (e.isContentEditable) {{ e.textContent = {text}; }} else {{ const kind = e instanceof HTMLTextAreaElement ? HTMLTextAreaElement : e instanceof HTMLSelectElement ? HTMLSelectElement : HTMLInputElement; const set = Object.getOwnPropertyDescriptor(kind.prototype, 'value').set; set.call(e, {text}); }} e.dispatchEvent(new Event('input', {{bubbles: true}})); e.dispatchEvent(new Event('change', {{bubbles: true}})); if ({submit}) {{ if (e.form) e.form.requestSubmit(); else e.dispatchEvent(new KeyboardEvent('keydown', {{key: 'Enter', bubbles: true}})); }} return true; }})()"))?;
+                let done = self.eval(page, &format!("(() => {{ if (!({guard})) return 'other site'; const e = (window.__bate || [])[{element} - 1]; if (!e || !e.isConnected) return false; {mark} e.focus(); {same_page} if (e.isContentEditable) {{ e.textContent = {text}; }} else {{ const kind = e instanceof HTMLTextAreaElement ? HTMLTextAreaElement : e instanceof HTMLSelectElement ? HTMLSelectElement : HTMLInputElement; const set = Object.getOwnPropertyDescriptor(kind.prototype, 'value').set; set.call(e, {text}); }} e.dispatchEvent(new Event('input', {{bubbles: true}})); e.dispatchEvent(new Event('change', {{bubbles: true}})); if ({submit}) {{ if (e.form) e.form.requestSubmit(); else e.dispatchEvent(new KeyboardEvent('keydown', {{key: 'Enter', bubbles: true}})); }} return true; }})()"))?;
+                if done == CHANGED {
+                    return Err(unsent(CHANGED_ERROR.into()));
+                }
                 if done == "other site" {
-                    return Err(format!(
+                    return Err(unsent(format!(
                         "Nothing was typed: this page is not on {site} with https, the one place that secret may be typed."
-                    ));
+                    )));
                 }
                 if done == "not password" {
-                    return Err("Nothing was typed: a secret goes only into a password field (an element shown as `password field`), never into a text field, a text area or an editable page.".into());
+                    return Err(unsent("Nothing was typed: a secret goes only into a password field (an element shown as `password field`), never into a text field, a text area or an editable page.".into()));
                 }
                 if done != true {
-                    return Err(gone(*element));
+                    return Err(unsent(gone(*element)));
                 }
                 thread::sleep(Duration::from_millis(300));
             }
@@ -2820,39 +2910,39 @@ impl Chrome {
                 submit,
             } => {
                 let name = proto::secrets::parse_vault_ref(secret_ref).ok_or_else(|| {
-                    "`secret_ref` must be an opaque `vault:<name>` reference".to_owned()
+                    unsent("`secret_ref` must be an opaque `vault:<name>` reference".to_owned())
                 })?;
                 let secret = secrets.iter().find(|s| s.name == name).ok_or_else(|| {
-                    format!("You have no secret named {name}. Ask the person for it with request_secret.")
+                    unsent(format!("You have no secret named {name}. Ask the person for it with request_secret."))
                 })?;
                 if !secret.profile.is_empty() && secret.profile != active_profile {
-                    return Err(format!(
+                    return Err(unsent(format!(
                         "Nothing was filled: secret `{name}` is scoped to browser profile `{}` (active profile is `{active_profile}`).",
                         secret.profile
-                    ));
+                    )));
                 }
                 let script = vault_fill_script(&secret.site, selector, &secret.value, *submit);
                 let done = self.eval(page, &script)?;
                 if done == "other site" {
-                    return Err(format!(
+                    return Err(unsent(format!(
                         "Nothing was filled: this page is not on {} with https, the one place that secret may be filled.",
                         secret.site
-                    ));
+                    )));
                 }
                 if done == "bad selector" {
-                    return Err(format!(
+                    return Err(unsent(format!(
                         "Nothing was filled: `{selector}` is not a valid CSS selector."
-                    ));
+                    )));
                 }
                 if done == "not found" {
-                    return Err(format!(
+                    return Err(unsent(format!(
                         "Nothing was filled: no element matched `{selector}` on the page."
-                    ));
+                    )));
                 }
                 if done == "not editable" {
-                    return Err(format!(
+                    return Err(unsent(format!(
                         "Nothing was filled: `{selector}` must be an editable input (password, email, text, tel, or search) or textarea."
-                    ));
+                    )));
                 }
                 if done != true {
                     return Err(format!(
@@ -2882,11 +2972,14 @@ impl Chrome {
                 self.frame(page)?;
             }
             Action::Press { key, element } => {
-                self.web_page(page)?;
+                self.web_page(page).map_err(unsent)?;
                 if let Some(n) = element {
-                    let done = self.eval(page, &format!("(() => {{ const e = (window.__bate || [])[{n} - 1]; if (!e || !e.isConnected) return false; e.scrollIntoView({{block: 'center'}}); e.focus(); return true; }})()"))?;
+                    let done = self.eval(page, &format!("(() => {{ const e = (window.__bate || [])[{n} - 1]; if (!e || !e.isConnected) return false; e.scrollIntoView({{block: 'center'}}); e.focus(); {same_page} return true; }})()"))?;
+                    if done == CHANGED {
+                        return Err(unsent(CHANGED_ERROR.into()));
+                    }
                     if done != true {
-                        return Err(gone(*n));
+                        return Err(unsent(gone(*n)));
                     }
                 }
                 // Deleting a letter of a secret leaves all but one of its letters in the field, which
@@ -2894,7 +2987,7 @@ impl Chrome {
                 if *key == "Backspace"
                     && self.eval(page, "(window.__bateSecret && window.__bateSecret.has(document.activeElement)) === true")? == true
                 {
-                    return Err("Nothing was pressed: the field holds a secret, and Backspace would change it. Type the secret again to replace it.".into());
+                    return Err(unsent("Nothing was pressed: the field holds a secret, and Backspace would change it. Type the secret again to replace it.".into()));
                 }
                 let &(_, code, text) = KEYS.iter().find(|k| k.0 == *key).expect("parsed");
                 // The page cannot tell this key from a person's: the watch must not take it
@@ -2914,11 +3007,12 @@ impl Chrome {
             }
             Action::Select { element, option } => {
                 let option = serde_json::to_string(option).expect("a string");
-                let done = self.eval(page, &format!("(() => {{ const e = (window.__bate || [])[{element} - 1]; if (!e || !e.isConnected) return null; if (!(e instanceof HTMLSelectElement) || e.multiple) return 'Element {element} is not a dropdown.'; const norm = s => s.trim().replace(/\\s+/g, ' '); const o = [...e.options].find(o => norm(o.text) === norm({option})); if (!o) return 'Element {element} has no option with that text. Its options: ' + [...e.options].map(o => norm(o.text)).join(' | ').slice(0, 500); if (o.disabled) return 'That option is disabled.'; e.focus(); o.selected = true; e.dispatchEvent(new Event('input', {{bubbles: true}})); e.dispatchEvent(new Event('change', {{bubbles: true}})); return 'ok'; }})()"))?;
+                let done = self.eval(page, &format!("(() => {{ const e = (window.__bate || [])[{element} - 1]; if (!e || !e.isConnected) return null; if (!(e instanceof HTMLSelectElement) || e.multiple) return 'Element {element} is not a dropdown.'; const norm = s => s.trim().replace(/\\s+/g, ' '); const o = [...e.options].find(o => norm(o.text) === norm({option})); if (!o) return 'Element {element} has no option with that text. Its options: ' + [...e.options].map(o => norm(o.text)).join(' | ').slice(0, 500); if (o.disabled) return 'That option is disabled.'; e.focus(); {same_page} o.selected = true; e.dispatchEvent(new Event('input', {{bubbles: true}})); e.dispatchEvent(new Event('change', {{bubbles: true}})); return 'ok'; }})()"))?;
                 match done.as_str() {
                     Some("ok") => {}
-                    Some(why) => return Err(why.to_owned()),
-                    None => return Err(gone(*element)),
+                    Some(CHANGED) => return Err(unsent(CHANGED_ERROR.into())),
+                    Some(why) => return Err(unsent(why.to_owned())),
+                    None => return Err(unsent(gone(*element))),
                 }
                 thread::sleep(Duration::from_millis(300));
             }
@@ -2950,15 +3044,18 @@ impl Chrome {
                 }
             }
             Action::Hover(n) => {
-                self.web_page(page)?;
+                self.web_page(page).map_err(unsent)?;
                 let pos = self.eval(
                     page,
                     &format!(
-                        "(() => {{ const e = (window.__bate || [])[{n} - 1]; if (!e || !e.isConnected) return null; e.scrollIntoView({{block: 'center'}}); const r = e.getBoundingClientRect(); return {{x: r.left + r.width / 2, y: r.top + r.height / 2}}; }})()"
+                        "(() => {{ const e = (window.__bate || [])[{n} - 1]; if (!e || !e.isConnected) return null; e.scrollIntoView({{block: 'center'}}); {same_page} const r = e.getBoundingClientRect(); return {{x: r.left + r.width / 2, y: r.top + r.height / 2}}; }})()"
                     ),
                 )?;
+                if pos == CHANGED {
+                    return Err(unsent(CHANGED_ERROR.into()));
+                }
                 let (Some(x), Some(y)) = (pos["x"].as_f64(), pos["y"].as_f64()) else {
-                    return Err(gone(*n));
+                    return Err(unsent(gone(*n)));
                 };
                 self.acting.store(true, Ordering::SeqCst);
                 let _ = self.call(
@@ -3053,21 +3150,21 @@ impl Chrome {
                 origin,
                 confirmed,
             } => {
-                self.web_page(page)?;
-                self.landed(page)?;
+                self.web_page(page).map_err(unsent)?;
+                self.landed(page).map_err(unsent)?;
                 // The approval is for the page the card showed: read the origin the browser
                 // holds for the main frame now, not the last page the bot read.
-                let live = self.main_frame_origin(page)?;
+                let live = self.main_frame_origin(page).map_err(unsent)?;
                 let Some(approved) = origin.as_deref() else {
-                    return Err(format!(
+                    return Err(unsent(format!(
                         "The page that page tool `{name}` was approved for is not known, so nothing was called. Read the page again (look), then call the tool."
-                    ));
+                    )));
                 };
                 if live.as_deref() != Some(approved) {
-                    return Err(format!(
+                    return Err(unsent(format!(
                         "The page is now {}, not {approved} where page tool `{name}` was approved: nothing was called. Read the page again (look), then call the tool.",
                         live.as_deref().unwrap_or("of an unknown origin"),
-                    ));
+                    )));
                 }
                 let script = call_page_tool_script(
                     name,
@@ -3077,7 +3174,10 @@ impl Chrome {
                     PAGE_TOOL_CALL_TIMEOUT_MS,
                 );
                 let raw = self.eval_main(page, &script, PAGE_TOOL_CALL_TIMEOUT_MS + 2_000)?;
-                let output = parse_call_page_tool_result(name, &raw)?;
+                // The script stops before the tool for either of these.
+                let stopped = raw["askAgain"] == true || raw["changed"] == "before";
+                let output = parse_call_page_tool_result(name, &raw)
+                    .map_err(|why| if stopped { unsent(why) } else { why })?;
                 return Ok(output.into());
             }
         }
@@ -3096,12 +3196,13 @@ impl Chrome {
             const all = [...document.querySelectorAll('a[href], button, input, textarea, select, summary, [role=button], [role=link], [contenteditable=true]')];
             const shown = all.filter(e => {{ const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0 && !e.disabled && e.type !== 'hidden'; }}).slice(0, {MAX_ELEMENTS});
             window.__bate = shown;
+            window.__bateDescribe = e => `${{kind(e)}} \"${{name(e)}}\"`;
             const secret = e => e.type === 'password' || e.autocomplete === 'one-time-code' || (window.__bateSecret && window.__bateSecret.has(e)) === true;
             const name = e => (e.getAttribute('aria-label') || (secret(e) ? '' : (e.innerText || e.value)) || e.placeholder || e.title || e.name || e.getAttribute('href') || '').trim().replace(/\\s+/g, ' ').slice(0, 80);
             const kind = e => e.tagName === 'A' ? 'link' : e.tagName === 'SELECT' ? 'select' + (e.multiple || !e.selectedOptions.length ? '' : ' (' + e.selectedOptions[0].text.trim().replace(/\\s+/g, ' ') + ')') : e.tagName === 'TEXTAREA' || e.isContentEditable ? 'field' : e.tagName === 'INPUT' ? (['submit', 'button', 'reset', 'image'].includes(e.type) ? 'button' : ['checkbox', 'radio'].includes(e.type) ? e.type + (e.checked ? ' (checked)' : '') : secret(e) ? 'password field' : 'field') : 'button';
             const text = (document.body ? document.body.innerText : '').replace(/\\n{{3,}}/g, '\\n\\n');
             return {{title: document.title.slice(0, 300), url: location.href.slice(0, 2000), text: text.slice(0, {MAX_TEXT}), cut: text.length > {MAX_TEXT},
-                elements: shown.map((e, i) => `[${{i + 1}}] ${{kind(e)}} \"${{name(e)}}\"`).join('\\n')}};
+                elements: shown.map((e, i) => `[${{i + 1}}] ${{window.__bateDescribe(e)}}`).join('\\n')}};
         }})()"))?;
         if seen.is_null() {
             return Err(
@@ -4438,6 +4539,9 @@ mod tests {
             generation: 1,
             action: Action::Look,
             cancelled,
+            not_sent: Arc::default(),
+            shown: None,
+            may_run: None,
             secrets: Vec::new(),
         };
 

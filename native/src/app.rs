@@ -1567,14 +1567,25 @@ impl App {
     }
 
     /// Approves or dismisses an action on a declarative Actionable Brief Card.
-    pub fn act_brief(&mut self, brief_id: &str, action_id: &str, decision: &str) {
-        let requests = self.state.act_brief(brief_id, action_id, decision);
+    pub fn act_brief(&mut self, brief_id: &str, action_id: &str, decision: &str, revision: u32) {
+        let requests = self
+            .state
+            .act_brief(brief_id, action_id, decision, revision);
         self.send_all(requests);
     }
 
     /// Approves or dismisses an action on a Brief Card belonging to an explicit `bot`.
-    pub fn act_brief_for(&mut self, bot: &str, brief_id: &str, action_id: &str, decision: &str) {
-        let requests = self.state.act_brief_for(bot, brief_id, action_id, decision);
+    pub fn act_brief_for(
+        &mut self,
+        bot: &str,
+        brief_id: &str,
+        action_id: &str,
+        decision: &str,
+        revision: u32,
+    ) {
+        let requests = self
+            .state
+            .act_brief_for(bot, brief_id, action_id, decision, revision);
         self.send_all(requests);
     }
 

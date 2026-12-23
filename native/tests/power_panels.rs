@@ -485,6 +485,7 @@ fn connector_retry_and_briefs_history_wire_exact_rpcs() {
             "brief": "br-1",
             "action": "act-1",
             "decision": "approve",
+            "revision": 1,
         })
     );
 }

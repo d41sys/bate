@@ -1740,11 +1740,16 @@ fn line(app: &App, item: &Item, latest: bool, k: &Tokens) -> V {
                 let aid_a = act.id.clone();
                 let bid_d = brief_id.clone();
                 let aid_d = act.id.clone();
+                let revision = act.revision;
                 let mut action_row = wrap_row()
                     .gap(SPACE_2)
                     .align(Align::Center)
                     .child(
-                        text(format!("{} ({:?})", act.label, act.status))
+                        text(format!(
+                            "{} ({})",
+                            act.label,
+                            crate::activity::brief_status(act.status)
+                        ))
                             .font_size(SIZE_UI)
                             .line_height(LEADING)
                             .color(k.fg),
@@ -1760,7 +1765,7 @@ fn line(app: &App, item: &Item, latest: bool, k: &Tokens) -> V {
                                 false,
                             )
                             .on_press(move |app: &mut App| {
-                                app.act_brief(&bid_a, &aid_a, "approve");
+                                app.act_brief(&bid_a, &aid_a, "approve", revision);
                             }),
                         )
                         .child(
@@ -1772,11 +1777,20 @@ fn line(app: &App, item: &Item, latest: bool, k: &Tokens) -> V {
                                 false,
                             )
                             .on_press(move |app: &mut App| {
-                                app.act_brief(&bid_d, &aid_d, "dismiss");
+                                app.act_brief(&bid_d, &aid_d, "dismiss", revision);
                             }),
                         );
                 }
                 card = card.child(action_row);
+                // What would run, as the service says it: shown where it can be approved.
+                if matches!(act.status, proto::brief::ActionStatus::Pending) {
+                    card = card.child(
+                        text(act.preview.clone())
+                            .font_size(SIZE_SMALL)
+                            .line_height(LEADING_SMALL)
+                            .color(k.fg_muted),
+                    );
+                }
             }
             card
         }

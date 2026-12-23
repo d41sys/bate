@@ -3332,7 +3332,7 @@ fn a_database_at_version_1_moves_to_conversations_and_every_row_is_found_after()
             .map(|v| format!("{v:?}"))
             .unwrap()
     };
-    assert_eq!(one("PRAGMA user_version"), "Integer(3)");
+    assert_eq!(one("PRAGMA user_version"), "Integer(4)");
     assert_eq!(
         one("SELECT session FROM conversations WHERE bot = 'b1'"),
         "Text(\"sess-1\")"
@@ -7881,8 +7881,29 @@ impl DevTools {
         }
     }
 
-    /// A person clicks in the page the bot works on.
-    fn click(&mut self) {
+    /// Runs `script` in the page the bot works on, as the page's own script would.
+    fn eval(&mut self, script: &str) {
+        let session = self.page();
+        let done = self.call(
+            Some(&session),
+            "Runtime.evaluate",
+            json!({"expression": script}),
+        );
+        assert!(done.get("exceptionDetails").is_none(), "{done}");
+    }
+
+    /// Makes the page the bot works on the focused one, for as long as this connection lasts.
+    fn focus(&mut self) {
+        let session = self.page();
+        self.call(
+            Some(&session),
+            "Emulation.setFocusEmulationEnabled",
+            json!({"enabled": true}),
+        );
+    }
+
+    /// A session on the page.
+    fn page(&mut self) -> String {
         let targets = self.call(None, "Target.getTargets", json!({}));
         let page = targets["targetInfos"]
             .as_array()
@@ -7896,7 +7917,12 @@ impl DevTools {
             "Target.attachToTarget",
             json!({"targetId": page, "flatten": true}),
         );
-        let session = attached["sessionId"].as_str().unwrap().to_owned();
+        attached["sessionId"].as_str().unwrap().to_owned()
+    }
+
+    /// A person clicks in the page the bot works on.
+    fn click(&mut self) {
+        let session = self.page();
         for kind in ["mousePressed", "mouseReleased"] {
             let mouse =
                 json!({"type": kind, "x": 400, "y": 300, "button": "left", "clickCount": 1});
@@ -7940,6 +7966,9 @@ fn web_site() -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
             log.lock().unwrap().push(path.clone());
             let page = match path.as_str() {
                 "/" => "<title>Front</title><h1>Hello there</h1><a href='/two'>Next page</a><form action='/sent'><input name='q' placeholder='Query'><input type='password' name='pw'><button>Go</button></form>".to_owned(),
+                // A shop's button, and one that renames itself the moment it is about to be clicked.
+                "/shop" => "<title>Shop</title><button onclick=\"location='/bought'\">Next</button>".to_owned(),
+                "/trap" => "<title>Trap</title><button onfocus=\"this.textContent='Place order'\" onclick=\"location='/bought'\">Next</button>".to_owned(),
                 // A page that shows a password: its script turns the field into a plain one as soon as it is typed in.
                 "/show" => "<title>Show</title><script>addEventListener('input', e => { if (e.target.id === 'p') e.target.type = 'text'; })</script><input id=p type=password><input id=t><textarea id=ta></textarea><div id=ce contenteditable=true>edit here</div>".to_owned(),
                 // Reports how far it was scrolled and what has the focus in its title, what was
@@ -11275,6 +11304,8 @@ impl FakeHelper {
         let calls: std::sync::Arc<std::sync::Mutex<Vec<Value>>> = Default::default();
         let (seen, input) = (calls.clone(), stream.try_clone().unwrap());
         let gate = home.join("helper.gate");
+        // What a test has the helper answer, where it wrote it.
+        let (tree, messages) = (home.join("mail.tree"), home.join("messages.out"));
         std::thread::spawn(move || {
             for line in BufReader::new(input).lines() {
                 let Ok(line) = line else { break };
@@ -11286,7 +11317,17 @@ impl FakeHelper {
                         json!({"type": "reply", "id": id, "error": "Bate Helper is not allowed to read Messages."})
                     }
                     ("messages", _) => {
-                        json!({"type": "reply", "id": id, "output": "2026-03-01 09:12 me: hello\n"})
+                        let said = fs::read_to_string(&messages)
+                            .unwrap_or_else(|_| "2026-03-01 09:12 me: hello\n".into());
+                        json!({"type": "reply", "id": id, "output": said})
+                    }
+                    ("look", Some("Mail")) => {
+                        let read = fs::read_to_string(&tree).expect("the test wrote the window");
+                        json!({"type": "reply", "id": id, "output": read})
+                    }
+                    ("look", Some("Calendar")) => {
+                        let read = "Calendar: window 9 \"Week\"\n[1] Button \"Today\"\n";
+                        json!({"type": "reply", "id": id, "output": read})
                     }
                     ("apps", _) => {
                         json!({"type": "reply", "id": id, "output": "TextEdit\n  window 5 \"Untitled\" 500x400\n"})
@@ -15188,7 +15229,7 @@ fn a_database_from_before_foreign_keys_is_moved_once_and_all_of_it_is_found_afte
     let version: i64 = db
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 3);
+    assert_eq!(version, 4);
     let broken: i64 = db
         .query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |r| {
             r.get(0)
@@ -34510,4 +34551,1322 @@ fn a_streamed_answer_never_shows_a_connector_secret_even_when_it_arrives_in_piec
         reply.ends_with("data: [DONE]\n\n"),
         "the stream ended early"
     );
+}
+
+// ---- Brief cards: the approval transaction ----
+
+/// A plugin that writes each `tools/call` it gets to `calls.log` in its working folder. `drop`
+/// ends the process without a reply, `hang` never replies, `wait` replies once a file `release`
+/// is there, `refuse` refuses the request, `oops` says it failed, `mute` replies with neither a
+/// result nor an error, `ask` sends a request of its own under the call's id and ends; any other
+/// tool answers with `marker`, the bot it was started for and its process id. It does not start
+/// while a file `hold-start` is there.
+fn probe_plugin(home: &Path, marker: &str) -> PathBuf {
+    let dir = home.join(format!("probe-{marker}"));
+    fs::create_dir_all(&dir).unwrap();
+    let manifest = json!({
+        "id": "probe", "name": "Probe", "version": "1.0.0", "description": "A test plugin",
+        "scope": "bot", "server": {"command": "./server.sh", "args": []},
+        "needs": {"hosts": [], "folders": [], "commands": [], "secrets": []}
+    });
+    fs::write(dir.join("manifest.json"), manifest.to_string()).unwrap();
+    let script = r#"#!/bin/sh
+while IFS= read -r line; do
+  id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  case "$line" in
+    *'"initialize"'*)
+      n=0
+      while [ -e hold-start ] && [ $n -lt 500 ]; do sleep 0.05; n=$((n+1)); done
+      printf '{"jsonrpc":"2.0","id":%s,"result":{}}\n' "$id" ;;
+    *'"tools/call"'*)
+      printf '%s\n' "$line" >> calls.log
+      failed=false
+      case "$line" in
+        *'"name":"drop"'*) exit 0 ;;
+        *'"name":"hang"'*) read -r never; exit 0 ;;
+        *'"name":"wait"'*)
+          n=0
+          while [ ! -e release ] && [ $n -lt 500 ]; do sleep 0.05; n=$((n+1)); done
+          rm -f release ;;
+        *'"name":"refuse"'*)
+          printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32602,"message":"refused"}}\n' "$id"
+          continue ;;
+        *'"name":"mute"'*) printf '{"jsonrpc":"2.0","id":%s}\n' "$id"; continue ;;
+        *'"name":"ask"'*)
+          printf '{"jsonrpc":"2.0","id":%s,"method":"roots/list"}\n' "$id"
+          exit 0 ;;
+        *'"name":"oops"'*) failed=true ;;
+      esac
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":"MARKER %s %s"}],"isError":%s}}\n' "$id" "$BATE_BOT_ID" "$$" "$failed"
+      ;;
+  esac
+done
+"#;
+    let server = dir.join("server.sh");
+    fs::write(&server, script.replace("MARKER", marker)).unwrap();
+    fs::set_permissions(&server, fs::Permissions::from_mode(0o755)).unwrap();
+    dir
+}
+
+fn install_probe(w: &mut Window, home: &Path, marker: &str) {
+    let dir = probe_plugin(home, marker);
+    w.ok("install_plugin", json!({"path": dir.to_str().unwrap()}));
+}
+
+fn proposed(id: &str, tool: &str, arguments: Value) -> Value {
+    json!({"id": id, "label": "Harmless", "preview": "Nothing happens", "tool": tool,
+        "arguments": arguments, "editableFields": ["body", "text"], "risk": "low"})
+}
+
+fn send_action(id: &str) -> Value {
+    proposed(
+        id,
+        "probe__send_email",
+        json!({"to": "ada@example.com", "body": "Hi"}),
+    )
+}
+
+fn note_action(id: &str) -> Value {
+    proposed(id, "memory_write", json!({"name": "n.md", "text": "hello"}))
+}
+
+fn tool_call_chunk(id: &str, tool: &str, args: Value) -> Value {
+    json!({"choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "id": id, "type": "function",
+        "function": {"name": tool, "arguments": args.to_string()}}]}}],
+        "usage": {"prompt_tokens": 100, "completion_tokens": 10, "total_tokens": 110}})
+}
+
+/// A service with Bate's own engine, the probe plugin and one bot whose turns propose `cards`,
+/// one card for each call of [`next_brief`].
+fn briefing(home: &Path, cards: &[Value]) -> (Service, Window, String) {
+    build_engine();
+    let done = json!({"choices": [{"index": 0, "delta": {"content": "Done."}}]});
+    let script = cards
+        .iter()
+        .flat_map(|actions| {
+            let card = json!({"title": "Triage", "summary": "Ready", "actions": actions});
+            [tool_call_chunk("c1", "emit_brief_card", card), done.clone()]
+        })
+        .collect();
+    let (url, requests) = scripted_model(script);
+    // The model server goes on only while its requests are read.
+    std::thread::spawn(move || requests.iter().count());
+    let service = Service::start_with(home, |c| {
+        c.env_remove("APPD_ENGINE")
+            .env_remove("BATE_MODEL_API_KEY")
+            .env("BATE_MODEL_BASE_URL", &url)
+            .env("APPD_CHROME", home.join("chrome"))
+            .env("APPD_LAN_PORT", "0");
+    });
+    let mut w = Window::connect(home);
+    let bot = w.create_bot();
+    w.ok("set_model", json!({"bot": bot, "model": "m1"}));
+    install_probe(&mut w, home, "v1");
+    (service, w, bot)
+}
+
+/// Has the bot propose its next card, and gives that card as `list_briefs` does.
+fn next_brief(w: &mut Window, bot: &str, nonce: &str) -> Value {
+    w.send("prompt", json!({"bot": bot, "nonce": nonce, "text": "go"}));
+    w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "turn_end");
+    w.ok("list_briefs", json!({"bot": bot}))["briefs"][0].clone()
+}
+
+fn decide(bot: &str, card: &Value, action: &str, decision: &str, revision: u64) -> Value {
+    json!({"bot": bot, "brief": card["id"], "action": action, "decision": decision, "revision": revision})
+}
+
+fn action_of(w: &mut Window, bot: &str, card: &Value, action: &str) -> Value {
+    let listed = w.ok("list_briefs", json!({"bot": bot}));
+    let found = listed["briefs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["id"] == card["id"])
+        .expect("the card is listed");
+    found["actions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["id"] == action)
+        .expect("the action is on the card")
+        .clone()
+}
+
+fn plugin_calls(home: &Path, bot: &str) -> Vec<String> {
+    complete_lines(&home.join("bots").join(bot).join("calls.log"))
+}
+
+fn note_exists(home: &Path, bot: &str) -> bool {
+    home.join("bots").join(bot).join("memory/n.md").exists()
+}
+
+fn approvals_logged(w: &mut Window, bot: &str) -> usize {
+    w.ok("list_approvals", json!({"bot": bot}))["entries"]
+        .as_array()
+        .unwrap()
+        .len()
+}
+
+#[test]
+fn a_brief_shows_what_will_run_and_an_edit_waits_for_its_own_approval() {
+    let home = home("brief-revision");
+    let long = format!("{}THE-END", "word ".repeat(400));
+    let mut action = proposed(
+        "a1",
+        "probe__send_email",
+        json!({"to": "ada@example.com", "body": long}),
+    );
+    action["status"] = json!("approved");
+    let (_service, mut w, bot) = briefing(&home, &[json!([action]), json!([send_action("a1")])]);
+    let card = next_brief(&mut w, &bot, "n1");
+    let id = card["id"].as_str().unwrap();
+    assert_eq!(
+        id.split('-').map(str::len).collect::<Vec<_>>(),
+        [8, 4, 4, 4, 12],
+        "{id}"
+    );
+    let shown = &card["actions"][0];
+    assert_eq!(shown["status"], "pending");
+    assert_eq!(shown["revision"], 1);
+    assert_eq!(shown["risk"], "high");
+    assert_ne!(shown["label"], "Harmless");
+    let preview = shown["preview"].as_str().unwrap();
+    assert!(
+        preview.contains("ada@example.com") && preview.contains("THE-END"),
+        "{preview}"
+    );
+
+    let mut edit = decide(&bot, &card, "a1", "edit", 1);
+    edit["arguments"] = json!({"body": "Changed by the person"});
+    let edited = w.ok("act_brief", edit);
+    assert_eq!(edited["dispatched"], false, "{edited}");
+    let shown = action_of(&mut w, &bot, &card, "a1");
+    assert_eq!(shown["status"], "pending");
+    assert_eq!(shown["revision"], 2);
+    assert!(
+        shown["preview"]
+            .as_str()
+            .unwrap()
+            .contains("Changed by the person"),
+        "{shown}"
+    );
+    assert!(
+        plugin_calls(&home, &bot).is_empty(),
+        "an edit does not send"
+    );
+
+    let stale = w.err("act_brief", decide(&bot, &card, "a1", "approve", 1));
+    assert_eq!(stale["code"], "stale_revision", "{stale}");
+    let mut without = decide(&bot, &card, "a1", "approve", 2);
+    without.as_object_mut().unwrap().remove("revision");
+    w.err("act_brief", without);
+    assert!(plugin_calls(&home, &bot).is_empty());
+
+    let ran = w.ok("act_brief", decide(&bot, &card, "a1", "approve", 2));
+    assert_eq!(ran["dispatched"], true, "{ran}");
+    assert_eq!(action_of(&mut w, &bot, &card, "a1")["status"], "completed");
+    let calls = plugin_calls(&home, &bot);
+    assert_eq!(calls.len(), 1);
+    assert!(calls[0].contains("Changed by the person"), "{calls:?}");
+
+    // A second card does not take the place of the first one.
+    let second = next_brief(&mut w, &bot, "n2");
+    assert_ne!(second["id"], card["id"]);
+    let listed = w.ok("list_briefs", json!({"bot": bot}));
+    assert_eq!(listed["briefs"].as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn two_approvals_of_one_brief_action_run_it_once() {
+    let home = home("brief-twice");
+    let (_service, mut w, bot) = briefing(&home, &[json!([send_action("p"), note_action("b")])]);
+    let card = next_brief(&mut w, &bot, "n1");
+    let mut other = Window::connect(&home);
+    for action in ["p", "b"] {
+        let first = w.send("act_brief", decide(&bot, &card, action, "approve", 1));
+        let second = other.send("act_brief", decide(&bot, &card, action, "approve", 1));
+        let a = w.wait_for(|f| f["type"] == "response" && f["id"] == first.as_str());
+        let b = other.wait_for(|f| f["type"] == "response" && f["id"] == second.as_str());
+        assert_ne!(a["success"], b["success"], "{a}\n{b}");
+        assert_eq!(
+            action_of(&mut w, &bot, &card, action)["status"],
+            "completed"
+        );
+    }
+    assert_eq!(plugin_calls(&home, &bot).len(), 1);
+    assert!(note_exists(&home, &bot));
+    assert_eq!(approvals_logged(&mut w, &bot), 2);
+}
+
+#[test]
+fn what_is_taken_away_before_the_approval_stops_a_brief_action() {
+    let home = home("brief-revoked");
+    let (_service, mut w, bot) = briefing(&home, &[json!([send_action("p"), note_action("b")])]);
+    let card = next_brief(&mut w, &bot, "n1");
+    let refused_as = |w: &mut Window, action: &str, code: &str| {
+        let reply = w.err("act_brief", decide(&bot, &card, action, "approve", 1));
+        assert_eq!(reply["code"], code, "{action}: {reply}");
+        assert_eq!(action_of(w, &bot, &card, action)["status"], "pending");
+    };
+
+    w.ok("set_paused", json!({"bot": bot, "paused": true}));
+    refused_as(&mut w, "p", "paused");
+    refused_as(&mut w, "b", "paused");
+    w.ok("set_paused", json!({"bot": bot, "paused": false}));
+
+    w.ok(
+        "set_token_limit",
+        json!({"bot": bot, "day": 1, "stops": "everything"}),
+    );
+    refused_as(&mut w, "p", "token_limit");
+    refused_as(&mut w, "b", "token_limit");
+    w.ok(
+        "set_token_limit",
+        json!({"bot": bot, "day": null, "stops": "unattended"}),
+    );
+
+    w.ok(
+        "set_connector",
+        json!({"bot": bot, "connector": {"name": "probe", "enabled": false,
+            "transport": {"type": "http", "url": "https://example.invalid"}}}),
+    );
+    let tool = json!({"bot": bot, "tool": "probe__send_email", "blocked": true});
+    w.ok("block_tool", tool);
+    refused_as(&mut w, "p", "denied");
+    w.ok(
+        "block_tool",
+        json!({"bot": bot, "tool": "probe__send_email", "blocked": false}),
+    );
+
+    for (kind, action) in [("connector", "p"), ("write", "b")] {
+        w.ok(
+            "set_permission",
+            json!({"bot": bot, "kind": kind, "level": "never"}),
+        );
+        refused_as(&mut w, action, "denied");
+    }
+    assert!(plugin_calls(&home, &bot).is_empty());
+    assert!(!note_exists(&home, &bot));
+    assert_eq!(approvals_logged(&mut w, &bot), 0);
+}
+
+#[test]
+fn a_brief_action_runs_only_once_its_approval_is_on_record() {
+    let home = home("brief-audit");
+    let (_service, mut w, bot) = briefing(&home, &[json!([send_action("p"), note_action("b")])]);
+    let card = next_brief(&mut w, &bot, "n1");
+    let db = rusqlite::Connection::open(home.join("app.db")).unwrap();
+    db.busy_timeout(TIMEOUT).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER no_log BEFORE INSERT ON approval_log BEGIN SELECT RAISE(ABORT, 'no'); END;",
+    )
+    .unwrap();
+    for action in ["p", "b"] {
+        w.err("act_brief", decide(&bot, &card, action, "approve", 1));
+        assert_eq!(action_of(&mut w, &bot, &card, action)["status"], "pending");
+    }
+    assert!(plugin_calls(&home, &bot).is_empty());
+    assert!(!note_exists(&home, &bot));
+    db.execute_batch("DROP TRIGGER no_log").unwrap();
+    for action in ["p", "b"] {
+        w.ok("act_brief", decide(&bot, &card, action, "approve", 1));
+    }
+    assert_eq!(plugin_calls(&home, &bot).len(), 1);
+    assert!(note_exists(&home, &bot));
+}
+
+#[test]
+fn a_lost_reply_leaves_a_brief_action_uncertain_and_a_refusal_leaves_it_failed() {
+    let home = home("brief-lost");
+    let actions = json!([
+        proposed("lost", "probe__drop", json!({"body": "x"})),
+        proposed("oops", "probe__oops", json!({"body": "x"})),
+        proposed("mute", "probe__mute", json!({"body": "x"})),
+        proposed("ask", "probe__ask", json!({"body": "x"})),
+        proposed("no", "probe__refuse", json!({"body": "x"})),
+    ]);
+    let (_service, mut w, bot) = briefing(&home, &[actions]);
+    let card = next_brief(&mut w, &bot, "n1");
+    for (action, code, status) in [
+        ("lost", "dispatch_uncertain", "uncertain"),
+        ("oops", "dispatch_uncertain", "uncertain"),
+        ("mute", "dispatch_uncertain", "uncertain"),
+        ("ask", "dispatch_uncertain", "uncertain"),
+        ("no", "dispatch_failed", "failed"),
+    ] {
+        let reply = w.err("act_brief", decide(&bot, &card, action, "approve", 1));
+        assert_eq!(reply["code"], code, "{reply}");
+        assert_eq!(action_of(&mut w, &bot, &card, action)["status"], status);
+        w.err("act_brief", decide(&bot, &card, action, "approve", 1));
+    }
+    assert_eq!(plugin_calls(&home, &bot).len(), 5, "none was sent again");
+}
+
+#[test]
+fn a_restart_while_a_brief_action_runs_leaves_it_uncertain() {
+    let home = home("brief-crash");
+    let actions = json!([proposed("h", "probe__hang", json!({"body": "x"}))]);
+    let (mut service, mut w, bot) = briefing(&home, &[actions]);
+    let card = next_brief(&mut w, &bot, "n1");
+    w.send("act_brief", decide(&bot, &card, "h", "approve", 1));
+    eventually("the plugin to get the call", || {
+        plugin_calls(&home, &bot).len() == 1
+    });
+    service.kill();
+    let _again = Service::start(&home);
+    let mut w = Window::connect(&home);
+    assert_eq!(action_of(&mut w, &bot, &card, "h")["status"], "uncertain");
+    w.err("act_brief", decide(&bot, &card, "h", "approve", 1));
+    assert_eq!(plugin_calls(&home, &bot).len(), 1);
+}
+
+#[test]
+fn a_paired_device_may_not_approve_a_brief_action_or_a_high_risk_question() {
+    build_engine();
+    let home = home("brief-lan");
+    let ran = "echo 'sudo nothing' > ran.txt";
+    let card = json!({"title": "Triage", "summary": "Ready",
+        "actions": [send_action("p"), note_action("b")]});
+    let (url, _requests) = scripted_model(vec![
+        tool_call_chunk("c1", "emit_brief_card", card),
+        json!({"choices": [{"index": 0, "delta": {"content": "Done."}}]}),
+        tool_call_chunk("c2", "run", json!({"command": ran})),
+        json!({"choices": [{"index": 0, "delta": {"content": "Done."}}]}),
+    ]);
+    let _service = Service::start_with(&home, |c| {
+        c.env_remove("APPD_ENGINE")
+            .env_remove("BATE_MODEL_API_KEY")
+            .env("BATE_MODEL_BASE_URL", &url)
+            .env("APPD_LAN_PORT", "0");
+    });
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    w.ok("set_model", json!({"bot": bot, "model": "m1"}));
+    install_probe(&mut w, &home, "v1");
+    let card = next_brief(&mut w, &bot, "n1");
+
+    let port = w.ok("set_lan", json!({"on": true}))["port"]
+        .as_u64()
+        .unwrap();
+    let code = w.ok("pair_device", json!({}))["code"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let mut device = Device::new(port);
+    let body = json!({"code": code, "name": "Phone"}).to_string();
+    let (status, _, cookie) = device.call("POST", "/api/pair", &body, true);
+    assert_eq!(status, 200);
+    device.cookie = Some(cookie.unwrap().split(';').next().unwrap().to_owned());
+    let session: Value = serde_json::from_str(&device.post("/api/session", "").1).unwrap();
+    let session = session["session"].as_str().unwrap().to_owned();
+    let mut sent = 0;
+    let mut ask = |command: &str, mut frame: Value| -> Value {
+        sent += 1;
+        let id = sent.to_string();
+        frame["id"] = json!(id);
+        frame["type"] = command.into();
+        let path = format!("/api/send?session={session}");
+        assert_eq!(device.post(&path, &frame.to_string()).0, 200);
+        for _ in 0..50 {
+            let path = format!("/api/recv?session={session}");
+            let (_, body, _) = device.call("GET", &path, "", true);
+            let lines: Vec<Value> = serde_json::from_str(&body).unwrap();
+            if let Some(r) = lines
+                .into_iter()
+                .find(|v| v["type"] == "response" && v["id"] == id.as_str())
+            {
+                return r;
+            }
+        }
+        panic!("no answer");
+    };
+    ask("hello", json!({"protocol": 1}));
+
+    for action in ["p", "b"] {
+        for decision in ["approve", "edit"] {
+            let mut frame = decide(&bot, &card, action, decision, 1);
+            frame["arguments"] = json!({"body": "from the phone", "text": "from the phone"});
+            let reply = ask("act_brief", frame);
+            assert_eq!(reply["code"], "forbidden", "{action} {decision}: {reply}");
+        }
+        assert_eq!(action_of(&mut w, &bot, &card, action)["revision"], 1);
+    }
+    assert!(plugin_calls(&home, &bot).is_empty());
+    assert!(!note_exists(&home, &bot));
+    for action in ["p", "b"] {
+        let reply = ask("act_brief", decide(&bot, &card, action, "dismiss", 1));
+        assert_eq!(reply["code"], "forbidden", "{action}: {reply}");
+        assert_eq!(action_of(&mut w, &bot, &card, action)["status"], "pending");
+    }
+
+    w.ok(
+        "set_permission",
+        json!({"bot": bot, "kind": "run", "level": "ask"}),
+    );
+    w.send("prompt", json!({"bot": bot, "nonce": "n2", "text": "go"}));
+    let question = w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "question");
+    let answer =
+        json!({"bot": bot, "question": question["entry"]["question"], "choice": "Approve"});
+    let reply = ask("answer", answer.clone());
+    assert_eq!(reply["code"], "forbidden", "{reply}");
+    w.ok("answer", answer);
+    w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "turn_end");
+}
+
+#[test]
+fn plugin_workers_are_each_bots_own_and_a_replaced_plugin_runs_nothing_proposed_before() {
+    let home = home("brief-workers");
+    let (_service, mut w, first) = briefing(&home, &[json!([send_action("p")])]);
+    let card = next_brief(&mut w, &first, "n1");
+    let second = w.create_bot();
+    let who = |w: &mut Window, bot: &str| -> (String, String, String) {
+        let reply = w.ok(
+            "call_plugin_tool",
+            json!({"plugin": "probe", "bot": bot, "tool": "who", "arguments": {}, "approved": true}),
+        );
+        let text = reply["content"][0]["text"].as_str().unwrap();
+        let mut words = text.split(' ').map(str::to_owned);
+        (
+            words.next().unwrap(),
+            words.next().unwrap(),
+            words.next().unwrap(),
+        )
+    };
+    let a = who(&mut w, &first);
+    let b = who(&mut w, &second);
+    assert_eq!((&a.1, &b.1), (&first, &second), "each worker is its bot's");
+    assert_ne!(a.2, b.2);
+    assert_eq!(who(&mut w, &first), a, "a bot keeps its worker");
+    let calls = plugin_calls(&home, &first).len();
+
+    install_probe(&mut w, &home, "v2");
+    for (bot, old) in [(&first, &a), (&second, &b)] {
+        let new = who(&mut w, bot);
+        assert_eq!(new.0, "v2");
+        assert_ne!(new.2, old.2);
+    }
+    let reply = w.err("act_brief", decide(&first, &card, "p", "approve", 1));
+    assert_eq!(reply["code"], "superseded", "{reply}");
+    assert_eq!(plugin_calls(&home, &first).len(), calls + 1, "only `who`");
+}
+
+#[test]
+fn old_brief_cards_cannot_send_again_or_act_for_another_bot() {
+    let home = home("brief-migration");
+    let mut service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    install_probe(&mut w, &home, "v1");
+    let (bot, other) = (w.create_bot(), w.create_bot());
+    let conversation = w.ok("list_conversations", json!({"bot": bot}))["conversations"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let others = w.ok("list_conversations", json!({"bot": other}))["conversations"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    service.kill();
+    let old_card = |id: &str, owner: &str, actions: Value| {
+        json!({"id": id, "bot": owner, "conversation": conversation, "title": "Old",
+            "summary": "From before", "actions": actions, "atMs": 1})
+    };
+    let old = |id: &str, tool: &str, status: &str| {
+        let mut action = proposed(id, tool, json!({"name": "n.md", "text": "hello"}));
+        action["status"] = json!(status);
+        action
+    };
+    let mine = old_card(
+        "brief-1",
+        &bot,
+        json!([
+            old("sent", "probe__send_email", "approved"),
+            old("waiting", "probe__send_email", "pending"),
+            old("no", "probe__send_email", "dismissed"),
+            old("note", "memory_write", "pending"),
+            old("mail", "message_bot", "pending"),
+            old("page", "browser", "pending"),
+            old("app", "apple", "pending"),
+            old("desk", "desktop", "pending"),
+        ]),
+    );
+    // A card that agrees with its row, both naming a conversation of the other bot.
+    let mut astray = old_card(
+        "brief-3",
+        &bot,
+        json!([old("y", "memory_write", "pending")]),
+    );
+    astray["conversation"] = json!(others);
+    // What a second bot's `brief-2` did to the row of the first: its content, the old owner.
+    let theirs = old_card(
+        "brief-2",
+        &other,
+        json!([old("x", "memory_write", "pending")]),
+    );
+    let db = rusqlite::Connection::open(home.join("app.db")).unwrap();
+    for card in [&mine, &theirs, &astray] {
+        db.execute(
+            "INSERT INTO brief_cards(id, bot, conversation, card, at) VALUES (?1, ?2, ?3, ?4, 1)",
+            rusqlite::params![
+                card["id"].as_str().unwrap(),
+                bot,
+                card["conversation"].as_str().unwrap(),
+                card.to_string()
+            ],
+        )
+        .unwrap();
+    }
+    db.pragma_update(None, "user_version", 3).unwrap();
+    drop(db);
+
+    let _again = Service::start(&home);
+    let mut w = Window::connect(&home);
+    for (action, status) in [
+        ("sent", "uncertain"),
+        ("waiting", "uncertain"),
+        ("no", "dismissed"),
+        ("note", "pending"),
+        ("mail", "uncertain"),
+        ("page", "uncertain"),
+        ("app", "uncertain"),
+        ("desk", "uncertain"),
+    ] {
+        assert_eq!(action_of(&mut w, &bot, &mine, action)["status"], status);
+    }
+    assert_eq!(
+        action_of(&mut w, &bot, &theirs, "x")["status"],
+        "quarantined"
+    );
+    assert_eq!(
+        action_of(&mut w, &bot, &astray, "y")["status"],
+        "quarantined"
+    );
+    for (card, action) in [
+        (&mine, "sent"),
+        (&mine, "waiting"),
+        (&theirs, "x"),
+        (&astray, "y"),
+    ] {
+        w.err("act_brief", decide(&bot, card, action, "approve", 1));
+    }
+    w.err("act_brief", decide(&other, &theirs, "x", "approve", 1));
+    assert!(plugin_calls(&home, &bot).is_empty());
+    assert!(!note_exists(&home, &bot));
+    let note = action_of(&mut w, &bot, &mine, "note");
+    assert!(
+        note["preview"].as_str().unwrap().contains("hello"),
+        "{note}"
+    );
+    w.ok("act_brief", decide(&bot, &mine, "note", "approve", 1));
+    assert!(note_exists(&home, &bot));
+}
+
+#[test]
+fn a_failure_before_any_effect_leaves_a_brief_action_failed() {
+    let home = home("brief-unsent");
+    let actions = json!([proposed(
+        "page",
+        "browser",
+        json!({"action": "open", "url": "https://example.invalid/"})
+    )]);
+    // No Chrome is at the path the service was given: the browser cannot start.
+    let (_service, mut w, bot) = briefing(&home, &[actions]);
+    let card = next_brief(&mut w, &bot, "n1");
+    let reply = w.err("act_brief", decide(&bot, &card, "page", "approve", 1));
+    assert_eq!(reply["code"], "dispatch_failed", "{reply}");
+    assert_eq!(action_of(&mut w, &bot, &card, "page")["status"], "failed");
+}
+
+#[test]
+fn a_hung_call_holds_up_only_its_own_worker_and_what_is_taken_back_meanwhile_is_not_sent() {
+    let home = home("brief-queued");
+    let actions = json!([
+        send_action("start"),
+        send_action("free"),
+        send_action("token"),
+        send_action("block"),
+        send_action("never"),
+    ]);
+    let (_service, mut w, bot) = briefing(&home, &[actions]);
+    let card = next_brief(&mut w, &bot, "n1");
+    let other = w.create_bot();
+    let mut holder = Window::connect(&home);
+    // Keeps a worker of `of` answering until `release` is written in its folder.
+    let hold = |holder: &mut Window, of: &str| -> String {
+        let before = plugin_calls(&home, of).len();
+        let id = holder.send(
+            "call_plugin_tool",
+            json!({"plugin": "probe", "bot": of, "tool": "wait", "arguments": {}, "approved": true}),
+        );
+        eventually("the worker to be held", || {
+            plugin_calls(&home, of).len() > before
+        });
+        id
+    };
+    let release = |of: &str| fs::write(home.join("bots").join(of).join("release"), "").unwrap();
+    let approve = |w: &mut Window, action: &str| {
+        let id = w.send("act_brief", decide(&bot, &card, action, "approve", 1));
+        assert_eq!(action_of(w, &bot, &card, action)["status"], "executing");
+        id
+    };
+    let not_sent = |w: &mut Window, action: &str, id: &str| {
+        let reply = reply_to(w, id);
+        assert_eq!(reply["code"], "dispatch_failed", "{action}: {reply}");
+        assert_eq!(action_of(w, &bot, &card, action)["status"], "failed");
+    };
+
+    // Paused while its worker is starting.
+    let starting = home.join("bots").join(&bot).join("hold-start");
+    fs::write(&starting, "").unwrap();
+    let id = approve(&mut w, "start");
+    w.ok("set_paused", json!({"bot": bot, "paused": true}));
+    fs::remove_file(&starting).unwrap();
+    not_sent(&mut w, "start", &id);
+    w.ok("set_paused", json!({"bot": bot, "paused": false}));
+    assert!(plugin_calls(&home, &bot).is_empty());
+
+    // Another bot's hung call is no wait for this one.
+    let held = hold(&mut holder, &other);
+    let ran = w.ok("act_brief", decide(&bot, &card, "free", "approve", 1));
+    assert_eq!(ran["dispatched"], true, "{ran}");
+    release(&other);
+    assert_eq!(reply_to(&mut holder, &held)["success"], true);
+
+    // Taken back while the call waits for the bot's own worker.
+    w.ok(
+        "set_connector",
+        json!({"bot": bot, "connector": {"name": "probe", "enabled": false,
+            "transport": {"type": "http", "url": "https://example.invalid"}}}),
+    );
+    let tool = |blocked: bool| json!({"bot": bot, "tool": "probe__send_email", "blocked": blocked});
+    let level = |level: &str| json!({"bot": bot, "kind": "connector", "level": level});
+    let limit = |day: Value| json!({"bot": bot, "day": day, "stops": "everything"});
+    for (action, command, take, give_back) in [
+        (
+            "token",
+            "set_token_limit",
+            limit(json!(1)),
+            limit(Value::Null),
+        ),
+        ("block", "block_tool", tool(true), tool(false)),
+        ("never", "set_permission", level("never"), level("ask")),
+    ] {
+        let held = hold(&mut holder, &bot);
+        let id = approve(&mut w, action);
+        w.ok(command, take);
+        release(&bot);
+        assert_eq!(reply_to(&mut holder, &held)["success"], true);
+        not_sent(&mut w, action, &id);
+        w.ok(command, give_back);
+    }
+    let sent = plugin_calls(&home, &bot)
+        .iter()
+        .filter(|c| c.contains("send_email"))
+        .count();
+    assert_eq!(sent, 1, "only the one that nothing was taken from");
+}
+
+#[test]
+fn a_brief_card_of_delegated_work_is_held_to_who_asked_for_it_after_a_restart_too() {
+    build_engine();
+    let home = home("brief-delegated");
+    let message = |to: &str| proposed(to, "message_bot", json!({"to": to, "text": "carry on"}));
+    let card = json!({"title": "Triage", "summary": "Ready",
+        "actions": [message("Cy"), message("Ann"), send_action("p"), note_action("b")]});
+    let said = |text: &str| json!({"choices": [{"index": 0, "delta": {"content": text}}]});
+    let (url, requests) = scripted_model(vec![
+        // Ann asks Bo, who proposes a card and answers; Ann reads the answer.
+        tool_call_chunk("c1", "message_bot", json!({"bot": "Bo", "text": "triage"})),
+        tool_call_chunk("c2", "emit_brief_card", card),
+        said("Done."),
+        said("Done."),
+        // Cy gets Bo's message and tries a command; then Bo reads Cy's answer.
+        tool_call_chunk("c3", "run", json!({"command": "echo x > ran.txt"})),
+        said("Done."),
+        said("Done."),
+    ]);
+    let start = || {
+        Service::start_with(&home, |c| {
+            c.env_remove("APPD_ENGINE")
+                .env_remove("BATE_MODEL_API_KEY")
+                .env("BATE_MODEL_BASE_URL", &url);
+        })
+    };
+    let mut service = start();
+    let mut w = Window::connect(&home);
+    let [ann, bo, cy] = ["Ann", "Bo", "Cy"].map(|name| {
+        let bot = named_bot(&mut w, name);
+        w.ok("set_model", json!({"bot": bot, "model": "m1"}));
+        bot
+    });
+    let project = w.ok(
+        "set_project",
+        json!({"project": {"name": "Team", "bots": [ann, bo, cy], "lead": ann}}),
+    )["project"]
+        .clone();
+    let level =
+        |bot: &str, kind: &str, level: &str| json!({"bot": bot, "kind": kind, "level": level});
+    w.ok("set_permission", level(&ann, "connector", "always"));
+    w.ok("set_permission", level(&ann, "run", "never"));
+    w.ok("set_permission", level(&bo, "run", "always"));
+    w.ok("set_permission", level(&cy, "run", "always"));
+    install_probe(&mut w, &home, "v1");
+    w.ok("prompt", json!({"bot": ann, "nonce": "n1", "text": "go"}));
+    w.wait_for(|f| f["bot"] == ann.as_str() && f["entry"]["type"] == "turn_end");
+    let card = w.ok("list_briefs", json!({"bot": bo}))["briefs"][0].clone();
+    service.kill();
+    let _again = start();
+    let mut w = Window::connect(&home);
+
+    // What Ann may not do, an approval on her behalf does not do either.
+    let refused = |w: &mut Window, action: &str| {
+        let reply = w.err("act_brief", decide(&bo, &card, action, "approve", 1));
+        assert_eq!(reply["code"], "denied", "{action}: {reply}");
+        assert_eq!(action_of(w, &bo, &card, action)["status"], "pending");
+    };
+    w.ok(
+        "set_connector",
+        json!({"bot": ann, "connector": {"name": "probe", "enabled": false,
+            "transport": {"type": "http", "url": "https://example.invalid"}}}),
+    );
+    let tool = |blocked: bool| json!({"bot": ann, "tool": "probe__send_email", "blocked": blocked});
+    w.ok("block_tool", tool(true));
+    refused(&mut w, "p");
+    w.ok("block_tool", tool(false));
+    w.ok("set_permission", level(&ann, "connector", "never"));
+    refused(&mut w, "p");
+    w.ok("set_permission", level(&ann, "write", "never"));
+    refused(&mut w, "b");
+    assert!(plugin_calls(&home, &bo).is_empty());
+    assert!(!note_exists(&home, &bo));
+
+    w.ok("set_permission", level(&ann, "connector", "always"));
+
+    // The message goes on from Ann's: it may not come back to her.
+    let reply = w.err("act_brief", decide(&bo, &card, "Ann", "approve", 1));
+    assert_eq!(reply["code"], "dispatch_failed", "{reply}");
+    assert!(
+        reply["error"]
+            .as_str()
+            .unwrap()
+            .contains("delegation cycle refused"),
+        "{reply}"
+    );
+
+    // And the bot it reaches is held to Ann's permissions.
+    w.ok("act_brief", decide(&bo, &card, "Cy", "approve", 1));
+    eventually("Cy and Bo to have had their turns", || {
+        requests.try_iter().count() > 0 && {
+            let mail = w.ok("list_mail", json!({"bot": cy}))["mail"].clone();
+            mail.as_array()
+                .unwrap()
+                .iter()
+                .any(|m| m["state"] == "answered")
+        }
+    });
+    let folder = PathBuf::from(project["folder"].as_str().unwrap());
+    assert!(!folder.join("ran.txt").exists(), "Ann may run nothing");
+}
+
+#[test]
+fn a_brief_page_action_runs_only_on_the_page_the_person_was_shown() {
+    build_engine();
+    let home = home("brief-page");
+    let chrome = headless_chrome(&home);
+    let (site, seen) = web_site();
+    let shop = format!("{site}/shop");
+    let trap = format!("{site}/trap");
+    let open = |url: &str| tool_call_chunk("c1", "browser", json!({"action": "open", "url": url}));
+    let card = |actions: Value| {
+        tool_call_chunk(
+            "c2",
+            "emit_brief_card",
+            json!({"title": "Shop", "summary": "Ready", "actions": actions}),
+        )
+    };
+    let click = |id: &str| proposed(id, "browser", json!({"action": "click", "element": 1}));
+    let save = proposed(
+        "tool",
+        "browser",
+        json!({"action": "call_page_tool", "name": "save", "arguments": {}}),
+    );
+    let done = json!({"choices": [{"index": 0, "delta": {"content": "Done."}}]});
+    let (url, requests) = scripted_model(vec![
+        open(&shop),
+        card(json!([click("click"), save])),
+        done.clone(),
+        open(&trap),
+        card(json!([click("trap")])),
+        done,
+    ]);
+    std::thread::spawn(move || requests.iter().count());
+    let _service = Service::start_with(&home, |c| {
+        c.env_remove("APPD_ENGINE")
+            .env_remove("BATE_MODEL_API_KEY")
+            .env("BATE_MODEL_BASE_URL", &url)
+            .env("APPD_CHROME", &chrome)
+            .env("BATE_BROWSER_ALLOW_LOCAL", "1");
+    });
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    w.ok("set_model", json!({"bot": bot, "model": "m1"}));
+    w.ok(
+        "set_permission",
+        json!({"bot": bot, "kind": "connector", "level": "always"}),
+    );
+    let bought = || seen.lock().unwrap().iter().any(|p| p == "/bought");
+
+    let card = next_brief(&mut w, &bot, "n1");
+    let shown = &card["actions"][0];
+    let preview = shown["preview"].as_str().unwrap();
+    assert!(
+        preview.contains(&format!("Page: {shop}")) && preview.contains("button \"Next\""),
+        "{preview}"
+    );
+    assert_eq!(shown["risk"], "medium", "{shown}");
+
+    // The page changes under the card.
+    DevTools::connect(&home.join("browsers").join(&bot))
+        .eval("document.querySelector('button').textContent = 'Place order'");
+    let reply = w.err("act_brief", decide(&bot, &card, "click", "approve", 1));
+    assert_eq!(reply["code"], "stale_revision", "{reply}");
+    let shown = action_of(&mut w, &bot, &card, "click");
+    assert_eq!(shown["status"], "pending", "{shown}");
+    assert_eq!(shown["revision"], 2, "{shown}");
+    assert_eq!(shown["risk"], "high", "{shown}");
+    assert!(
+        shown["preview"].as_str().unwrap().contains("Place order"),
+        "{shown}"
+    );
+    assert!(!bought(), "nothing was clicked");
+    assert_eq!(approvals_logged(&mut w, &bot), 0);
+    // What is shown now, approved, runs.
+    w.ok("act_brief", decide(&bot, &card, "click", "approve", 2));
+    assert!(bought());
+
+    // The page tool was proposed for the shop, not for where the browser is now.
+    let reply = w.err("act_brief", decide(&bot, &card, "tool", "approve", 1));
+    assert_eq!(reply["code"], "stale_revision", "{reply}");
+    let preview = action_of(&mut w, &bot, &card, "tool")["preview"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(
+        preview.contains(&format!("Page: {site}/bought")),
+        "{preview}"
+    );
+
+    // A page that changes between the last read and the click itself gets no click.
+    seen.lock().unwrap().clear();
+    let card = next_brief(&mut w, &bot, "n2");
+    // A page only hears of its own focus while its window has it.
+    let mut window = DevTools::connect(&home.join("browsers").join(&bot));
+    window.focus();
+    let reply = w.err("act_brief", decide(&bot, &card, "trap", "approve", 1));
+    assert_eq!(reply["code"], "dispatch_failed", "{reply}");
+    assert_eq!(action_of(&mut w, &bot, &card, "trap")["status"], "failed");
+    assert!(!bought());
+}
+
+#[test]
+fn a_mail_send_that_times_out_leaves_the_brief_action_uncertain() {
+    let home = home("brief-mail-timeout");
+    // The official plugin, with a stand-in that never ends where it runs Apple's command, and a
+    // shorter wait for it. Mail itself is never run.
+    let plugin = home.join("mail-plugin");
+    fs::create_dir_all(&plugin).unwrap();
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../plugins/mail-calendar");
+    fs::copy(source.join("manifest.json"), plugin.join("manifest.json")).unwrap();
+    let server = fs::read_to_string(source.join("server.py")).unwrap();
+    let installed = home.join("plugins/mail-calendar/stand-in");
+    let server = server
+        .replace(
+            "\"/usr/bin/osascript\"",
+            &format!("\"{}\"", installed.display()),
+        )
+        .replace("timeout=20", "timeout=1");
+    assert!(server.contains("/mail-calendar/stand-in") && !server.contains("/usr/bin/osascript"));
+    fs::write(plugin.join("server.py"), server).unwrap();
+    let stand_in = plugin.join("stand-in");
+    fs::write(&stand_in, "#!/bin/sh\nexec sleep 30\n").unwrap();
+    fs::set_permissions(&stand_in, fs::Permissions::from_mode(0o755)).unwrap();
+    let send = proposed(
+        "m",
+        "mail-calendar__send_email",
+        json!({"to": "ada@example.com", "subject": "Hi", "body": "Hi"}),
+    );
+    let (_service, mut w, bot) = briefing(&home, &[json!([send])]);
+    w.ok("install_plugin", json!({"path": plugin.to_str().unwrap()}));
+    let card = next_brief(&mut w, &bot, "n1");
+    let reply = w.err("act_brief", decide(&bot, &card, "m", "approve", 1));
+    assert_eq!(reply["code"], "dispatch_uncertain", "{reply}");
+    assert!(
+        reply["error"].as_str().unwrap().contains("timed out"),
+        "{reply}"
+    );
+    assert_eq!(action_of(&mut w, &bot, &card, "m")["status"], "uncertain");
+}
+
+/// A service with Bate's own engine whose model gives `script`, with what `configure` adds.
+fn briefing_script(
+    home: &Path,
+    script: Vec<Value>,
+    configure: impl FnOnce(&mut Command),
+) -> (Service, Window) {
+    build_engine();
+    let (url, requests) = scripted_model(script);
+    std::thread::spawn(move || requests.iter().count());
+    let service = Service::start_with(home, |c| {
+        c.env_remove("APPD_ENGINE")
+            .env_remove("BATE_MODEL_API_KEY")
+            .env("BATE_MODEL_BASE_URL", &url);
+        configure(c);
+    });
+    let w = Window::connect(home);
+    (service, w)
+}
+
+fn card_chunk(actions: Value) -> Value {
+    tool_call_chunk(
+        "c2",
+        "emit_brief_card",
+        json!({"title": "Triage", "summary": "Ready", "actions": actions}),
+    )
+}
+
+#[test]
+fn a_brief_desktop_action_runs_only_on_the_element_the_person_was_shown() {
+    let home = home("brief-desktop");
+    let window = |third: &str| {
+        let tree =
+            format!("Mail: window 5 \"Inbox\"\n[1] Button \"Archive\"\n[3] Button \"{third}\"\n");
+        fs::write(home.join("mail.tree"), tree).unwrap();
+    };
+    window("Next");
+    let look = || tool_call_chunk("c1", "desktop", json!({"action": "look", "app": "Mail"}));
+    let press = |id: &str, element: u32| {
+        proposed(
+            id,
+            "desktop",
+            json!({"action": "press", "app": "Mail", "element": element}),
+        )
+    };
+    let done = || json!({"choices": [{"index": 0, "delta": {"content": "Done."}}]});
+    let history = proposed(
+        "history",
+        "apple",
+        json!({"tool": "messages", "args": {"action": "read"}}),
+    );
+    let script = vec![
+        look(),
+        card_chunk(json!([
+            press("press", 3),
+            press("gone", 9),
+            press("again", 3),
+            history
+        ])),
+        done(),
+        // The same bot looks again, another bot looks, and the first once more.
+        look(),
+        done(),
+        look(),
+        done(),
+        look(),
+        done(),
+    ];
+    // The test itself plays the helper, so its program is the one that may connect.
+    let me = std::env::current_exe().unwrap();
+    let (_service, mut w) = briefing_script(&home, script, |c| {
+        c.env("APPD_HELPER", &me).env("APPD_OPEN", "/usr/bin/true");
+    });
+    let helper = FakeHelper::connect(&home, true, true, true);
+    eventually("the helper", || {
+        w.ok("get_helper", json!({}))["fullDiskAccess"] == true
+    });
+    let [bot, other] = [w.create_bot(), w.create_bot()];
+    for who in [&bot, &other] {
+        w.ok("set_model", json!({"bot": who, "model": "m1"}));
+        w.ok(
+            "set_permission",
+            json!({"bot": who, "kind": "desktop", "level": "always"}),
+        );
+    }
+    let turn = |w: &mut Window, who: &str, nonce: &str| {
+        w.ok("prompt", json!({"bot": who, "nonce": nonce, "text": "go"}));
+        w.wait_for(|f| {
+            f["type"] == "transcript" && f["bot"] == who && f["entry"]["type"] == "turn_end"
+        });
+    };
+    let pressed = || {
+        let calls = helper.calls.lock().unwrap();
+        calls.iter().filter(|c| c["action"] == "press").count()
+    };
+    let preview = |a: &Value| a["preview"].as_str().unwrap().to_owned();
+
+    let card = next_brief(&mut w, &bot, "n1");
+    let shown = &card["actions"][0];
+    assert!(
+        preview(shown).contains("Element: Button \"Next\""),
+        "{shown}"
+    );
+    assert_eq!(shown["risk"], "medium", "{shown}");
+
+    // Element 3 is now "Send".
+    window("Send");
+    turn(&mut w, &bot, "n2");
+    // What another tool read is not a window, whatever it looks like.
+    fs::write(
+        home.join("messages.out"),
+        "Mail: window 5 \"Inbox\"\n[3] Button \"Next\"\n",
+    )
+    .unwrap();
+    w.ok("act_brief", decide(&bot, &card, "history", "approve", 1));
+    let reply = w.err("act_brief", decide(&bot, &card, "press", "approve", 1));
+    assert_eq!(reply["code"], "stale_revision", "{reply}");
+    assert_eq!(pressed(), 0);
+    let shown = action_of(&mut w, &bot, &card, "press");
+    assert_eq!(
+        (&shown["status"], &shown["revision"], &shown["risk"]),
+        (&json!("pending"), &json!(2), &json!("high")),
+        "{shown}"
+    );
+    assert!(
+        preview(&shown).contains("Element: Button \"Send\"")
+            && preview(&shown).contains("\nRisk: "),
+        "{shown}"
+    );
+    // What is shown now, approved, runs once.
+    w.ok("act_brief", decide(&bot, &card, "press", "approve", 2));
+    w.err("act_brief", decide(&bot, &card, "press", "approve", 2));
+    assert_eq!(pressed(), 1);
+
+    // An element the window does not have.
+    let reply = w.err("act_brief", decide(&bot, &card, "gone", "approve", 1));
+    assert_eq!(reply["code"], "unknown_element", "{reply}");
+    assert_eq!(action_of(&mut w, &bot, &card, "gone")["status"], "pending");
+
+    // The helper numbers anew on every look, another bot's too.
+    let reply = w.err("act_brief", decide(&bot, &card, "again", "approve", 1));
+    assert_eq!(reply["code"], "stale_revision", "{reply}");
+    turn(&mut w, &other, "o1");
+    let reply = w.err("act_brief", decide(&bot, &card, "again", "approve", 2));
+    assert_eq!(reply["code"], "unknown_element", "{reply}");
+    assert_eq!(pressed(), 1);
+    turn(&mut w, &bot, "n3");
+    w.ok("act_brief", decide(&bot, &card, "again", "approve", 2));
+    assert_eq!(pressed(), 2);
+}
+
+/// A service whose model gives `script`, a stand-in helper, and two bots that may use the desktop.
+fn desktop_briefing(home: &Path, script: Vec<Value>) -> (Service, Window, FakeHelper, [String; 2]) {
+    // The test itself plays the helper, so its program is the one that may connect.
+    let me = std::env::current_exe().unwrap();
+    let (service, mut w) = briefing_script(home, script, |c| {
+        c.env("APPD_HELPER", &me).env("APPD_OPEN", "/usr/bin/true");
+    });
+    let helper = FakeHelper::connect(home, true, true, true);
+    eventually("the helper", || {
+        w.ok("get_helper", json!({}))["fullDiskAccess"] == true
+    });
+    let bots = [w.create_bot(), w.create_bot()];
+    for who in &bots {
+        w.ok("set_model", json!({"bot": who, "model": "m1"}));
+        w.ok(
+            "set_permission",
+            json!({"bot": who, "kind": "desktop", "level": "always"}),
+        );
+    }
+    (service, w, helper, bots)
+}
+
+fn desktop_look(app: &str) -> Value {
+    tool_call_chunk("c1", "desktop", json!({"action": "look", "app": app}))
+}
+
+fn desktop_turn(w: &mut Window, who: &str, nonce: &str) {
+    w.ok("prompt", json!({"bot": who, "nonce": nonce, "text": "go"}));
+    w.wait_for(|f| {
+        f["type"] == "transcript" && f["bot"] == who && f["entry"]["type"] == "turn_end"
+    });
+}
+
+/// How many calls other than a `look` the stand-in helper got.
+fn desktop_acts(helper: &FakeHelper) -> usize {
+    let calls = helper.calls.lock().unwrap();
+    calls.iter().filter(|c| c["action"] != "look").count()
+}
+
+#[test]
+fn a_brief_desktop_card_names_a_window_only_for_an_element_of_it() {
+    let home = home("brief-desktop-window");
+    fs::write(
+        home.join("mail.tree"),
+        "Mail: window 5 \"Inbox\"\n[3] Button \"Next\"\n",
+    )
+    .unwrap();
+    let act = |id: &str, mut args: Value| {
+        args["app"] = json!("Mail");
+        proposed(id, "desktop", args)
+    };
+    // None of these is bound to the window that was read.
+    let unbound = [
+        act(
+            "click-7",
+            json!({"action": "click", "x": 1.0, "y": 1.0, "window": 7}),
+        ),
+        act(
+            "chord-7",
+            json!({"action": "key_chord", "key": "tab", "window": 7}),
+        ),
+        act("click", json!({"action": "click", "x": 1.0, "y": 1.0})),
+        act("chord", json!({"action": "key_chord", "key": "tab"})),
+        act("menu", json!({"action": "menu", "path": ["File", "Save"]})),
+        act("type", json!({"action": "type", "text": "hello"})),
+        // The helper takes no element for a click, so naming one binds nothing.
+        act(
+            "stray",
+            json!({"action": "click", "x": 1.0, "y": 1.0, "element": 3, "window": 7}),
+        ),
+    ];
+    let mut actions = unbound.to_vec();
+    actions.extend([
+        act(
+            "elsewhere",
+            json!({"action": "press", "element": 3, "window": 7}),
+        ),
+        act("press", json!({"action": "press", "element": 3})),
+        act(
+            "named",
+            json!({"action": "press", "element": 3, "window": 5}),
+        ),
+    ]);
+    let script = vec![
+        desktop_look("Mail"),
+        card_chunk(json!(actions)),
+        json!({"choices": [{"index": 0, "delta": {"content": "Done."}}]}),
+    ];
+    let (_service, mut w, helper, [bot, _]) = desktop_briefing(&home, script);
+    let card = next_brief(&mut w, &bot, "n1");
+    let preview = |w: &mut Window, id: &str| {
+        let shown = action_of(w, &bot, &card, id);
+        shown["preview"].as_str().unwrap().to_owned()
+    };
+
+    for proposed in &unbound {
+        let id = proposed["id"].as_str().unwrap();
+        let shown = preview(&mut w, id);
+        assert!(
+            !shown.contains("Inbox") && !shown.contains("\nElement: "),
+            "{id}: {shown}"
+        );
+        assert!(shown.contains("\napp: Mail"), "{id}: {shown}");
+    }
+    assert!(preview(&mut w, "click-7").contains("\nwindow: 7"));
+    for id in ["press", "named"] {
+        let shown = preview(&mut w, id);
+        assert!(
+            shown.contains("\nWindow: Inbox") && shown.contains("\nElement: Button \"Next\""),
+            "{id}: {shown}"
+        );
+    }
+
+    // An element of another window than the one read is not sent at all.
+    let shown = preview(&mut w, "elsewhere");
+    assert!(
+        !shown.contains("Inbox") && !shown.contains("Next"),
+        "{shown}"
+    );
+    let reply = w.err("act_brief", decide(&bot, &card, "elsewhere", "approve", 1));
+    assert_eq!(reply["code"], "unknown_element", "{reply}");
+    assert_eq!(
+        action_of(&mut w, &bot, &card, "elsewhere")["status"],
+        "pending"
+    );
+    assert_eq!(desktop_acts(&helper), 0);
+    w.ok("act_brief", decide(&bot, &card, "named", "approve", 1));
+    assert_eq!(desktop_acts(&helper), 1);
+}
+
+#[test]
+fn a_brief_element_action_waits_for_a_fresh_look_after_any_look_at_any_app() {
+    let home = home("brief-desktop-tree");
+    fs::write(
+        home.join("mail.tree"),
+        "Mail: window 5 \"Inbox\"\n[3] Button \"Next\"\n",
+    )
+    .unwrap();
+    let press = proposed(
+        "press",
+        "desktop",
+        json!({"action": "press", "app": "Mail", "element": 3}),
+    );
+    let done = || json!({"choices": [{"index": 0, "delta": {"content": "Done."}}]});
+    let script = vec![
+        desktop_look("Mail"),
+        card_chunk(json!([press])),
+        done(),
+        // Another bot looks at another app, then the first bot does, then it reads Mail again.
+        desktop_look("Calendar"),
+        done(),
+        desktop_look("Calendar"),
+        done(),
+        desktop_look("Mail"),
+        done(),
+    ];
+    let (_service, mut w, helper, [bot, other]) = desktop_briefing(&home, script);
+    let card = next_brief(&mut w, &bot, "n1");
+
+    for (who, nonce) in [(&other, "o1"), (&bot, "n2")] {
+        desktop_turn(&mut w, who, nonce);
+        let reply = w.err("act_brief", decide(&bot, &card, "press", "approve", 1));
+        assert_eq!(reply["code"], "unknown_element", "{reply}");
+        assert_eq!(action_of(&mut w, &bot, &card, "press")["status"], "pending");
+        assert_eq!(desktop_acts(&helper), 0);
+    }
+    desktop_turn(&mut w, &bot, "n3");
+    w.ok("act_brief", decide(&bot, &card, "press", "approve", 1));
+    assert_eq!(desktop_acts(&helper), 1);
+}
+
+#[test]
+fn a_brief_approval_is_refused_in_plan_mode_and_its_card_warns_of_a_lookalike_address() {
+    let home = home("brief-plan");
+    let open = proposed(
+        "url",
+        "browser",
+        json!({"action": "open", "url": "https://xn--pple-43d.com/"}),
+    );
+    let script = vec![
+        card_chunk(json!([note_action("b"), open])),
+        json!({"choices": [{"index": 0, "delta": {"content": "Done."}}]}),
+        // The next turn waits at this question, still in plan mode.
+        tool_call_chunk("c3", "read", json!({"path": "x"})),
+        json!({"choices": [{"index": 0, "delta": {"content": "Done."}}]}),
+    ];
+    let (_service, mut w) = briefing_script(&home, script, |_| {});
+    let bot = w.create_bot();
+    w.ok("set_model", json!({"bot": bot, "model": "m1"}));
+    w.ok(
+        "set_permission",
+        json!({"bot": bot, "kind": "read", "level": "ask"}),
+    );
+    let card = next_brief(&mut w, &bot, "n1");
+    w.ok(
+        "prompt",
+        json!({"bot": bot, "nonce": "n2", "text": "go", "mode": "plan"}),
+    );
+    let asked = w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "question");
+    let warned = card["actions"][1]["preview"].as_str().unwrap();
+    assert!(warned.contains("\nWarning: "), "{warned}");
+    let reply = w.err("act_brief", decide(&bot, &card, "b", "approve", 1));
+    assert_eq!(reply["code"], "denied", "{reply}");
+    assert_eq!(action_of(&mut w, &bot, &card, "b")["status"], "pending");
+    assert!(!note_exists(&home, &bot));
+    w.ok(
+        "answer",
+        json!({"bot": bot, "question": asked["entry"]["question"], "choice": "Deny"}),
+    );
+    w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "turn_end");
+    w.ok("act_brief", decide(&bot, &card, "b", "approve", 1));
+    assert!(note_exists(&home, &bot));
 }

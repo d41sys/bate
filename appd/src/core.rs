@@ -14,6 +14,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use jiff::tz::TimeZone;
+use proto::brief::{ActionStatus, BriefAction, BriefCard, Risk};
 use proto::connectors::{Connector, Transport};
 use proto::permissions::{
     ALWAYS, APPROVE, BROWSER_TARGET, CONVERSATION, DENY, Grant, GrantScope, Kind, Level,
@@ -47,8 +48,9 @@ use crate::mcp_bridge::{
 };
 use crate::proxy::{self, Upstream};
 use crate::store::{
-    AnsweredBy, ApprovalScope, CheckWith, Conversation, Decision, DismissOutbox, Kept, Ledger,
-    MailCheck, NewMail, OwnedOwner, Owner, ProviderProfile, Queued, Store, prompt_text_hash,
+    AnsweredBy, ApprovalScope, BriefClaim, CheckWith, Conversation, Decision, DismissOutbox, Kept,
+    Ledger, MailCheck, NewMail, OwnedOwner, Owner, ProviderProfile, Queued, Store,
+    prompt_text_hash,
 };
 use crate::sys::{self, log, now_ms};
 use crate::tokens;
@@ -355,8 +357,14 @@ pub enum Msg {
         bot: String,
         brief_id: String,
         action_id: String,
-        orig_args: serde_json::Map<String, Value>,
-        result: Result<Value, String>,
+        result: Result<Value, crate::plugins::CallError>,
+    },
+    /// A thread that is about to send an approved Brief action asks whether it still may.
+    BriefMayDispatch {
+        bot: String,
+        brief: String,
+        action: String,
+        reply: Sender<Result<(), String>>,
     },
     /// An async MCP tool call finished off the core's thread.
     McpBridgeDone {
@@ -365,6 +373,8 @@ pub enum Msg {
         call_id: String,
         result: Result<String, String>,
         reply: McpReply,
+        /// The window of another app, when the tool that reads one answered with it.
+        window: Option<DesktopContext>,
     },
     /// A turn undo finished off the core thread.
     TurnUndone {
@@ -438,6 +448,7 @@ impl Msg {
             Msg::OutboxResult { .. } => "OutboxResult".into(),
             Msg::PluginToolDone { .. } => "PluginToolDone".into(),
             Msg::BriefPluginDone { .. } => "BriefPluginDone".into(),
+            Msg::BriefMayDispatch { .. } => "BriefMayDispatch".into(),
             Msg::McpBridgeDone { .. } => "McpBridgeDone".into(),
             Msg::TurnUndone { .. } => "TurnUndone".into(),
             Msg::Engine { .. } => "Engine".into(),
@@ -587,6 +598,72 @@ fn updates_off() -> Refusal {
         "updates_off",
         "this build has no update key, so it does not update itself".into(),
     )
+}
+
+/// The service's own tools a Brief action may name; any other is `<plugin>__<tool>`.
+#[derive(Clone, Copy)]
+enum BriefBuiltin {
+    Browser,
+    Apple,
+    Desktop,
+    MemoryWrite,
+    MessageBot,
+}
+
+impl BriefBuiltin {
+    fn of(tool: &str) -> Option<Self> {
+        Some(match tool {
+            "browser" => Self::Browser,
+            "apple" => Self::Apple,
+            "desktop" => Self::Desktop,
+            "memory_write" => Self::MemoryWrite,
+            "message_bot" => Self::MessageBot,
+            _ => return None,
+        })
+    }
+}
+
+/// The element number an action's arguments name.
+fn named_element(arguments: &serde_json::Map<String, Value>) -> Option<u32> {
+    let n = arguments.get("element").and_then(Value::as_u64)?;
+    u32::try_from(n).ok()
+}
+
+/// The element a desktop action goes to and the window it asks for, for the actions the helper
+/// takes an element for: an `element` anywhere else is ignored by it.
+fn desktop_element(arguments: &serde_json::Map<String, Value>) -> Option<(u32, Option<u32>)> {
+    use proto::desktop::Call;
+    match Call::parse(arguments).ok()? {
+        Call::Press {
+            element, window, ..
+        }
+        | Call::SetValue {
+            element, window, ..
+        } => Some((element, window)),
+        Call::Type {
+            element, window, ..
+        }
+        | Call::Scroll {
+            element, window, ..
+        } => Some((element?, window)),
+        _ => None,
+    }
+}
+
+/// The plugin and tool of a `<plugin>__<tool>` name.
+fn plugin_tool(name: &str) -> Option<(&str, &str)> {
+    name.split_once("__")
+        .filter(|(plugin, tool)| crate::plugins::id_ok(plugin) && !tool.is_empty())
+}
+
+/// One person's approval of one revision of a Brief action.
+struct BriefApproval {
+    client: u64,
+    id: Value,
+    bot: String,
+    brief: String,
+    action: String,
+    revision: u32,
 }
 
 /// What a request is told that would start a turn of a paused bot.
@@ -1346,13 +1423,33 @@ pub enum McpReply {
         id: Value,
         command: String,
     },
+    /// The window that approved a Brief action, whose outcome this call is.
+    Brief {
+        client: u64,
+        id: Value,
+        bot: String,
+        brief: String,
+        action: String,
+        /// The message whose work proposed the card: what this action sends goes on from it.
+        mail: Option<i64>,
+        /// The call failed before anything outside happened.
+        not_sent: bool,
+    },
 }
 
 impl McpReply {
+    /// The same reply, for a failure that came before the call had any effect.
+    fn unsent(mut self) -> Self {
+        if let McpReply::Brief { not_sent, .. } = &mut self {
+            *not_sent = true;
+        }
+        self
+    }
+
     fn generation(&self) -> Option<u64> {
         match self {
             McpReply::Bridge { generation, .. } => Some(*generation),
-            McpReply::Client { .. } => None,
+            McpReply::Client { .. } | McpReply::Brief { .. } => None,
         }
     }
 
@@ -1379,6 +1476,8 @@ struct McpInflight {
     conversation: String,
     call_id: String,
     cancelled: Arc<AtomicBool>,
+    /// Set by the browser when the action failed before it touched the page.
+    not_sent: Arc<AtomicBool>,
     reply: McpReply,
 }
 
@@ -1586,6 +1685,8 @@ pub struct Core {
     mcp_pending: HashMap<String, McpPending>,
     /// In-flight browser calls started by the loopback MCP bridge, by request id.
     mcp_inflight: HashMap<String, McpInflight>,
+    /// Brief approvals that wait for the page their action acts on to be read again.
+    brief_looks: HashMap<String, BriefApproval>,
     /// Bots whose folder is on its way to the Trash: they take no command and start no engine.
     deleting: HashSet<String>,
     /// Counts the `forget_memory` commands that deleted notes: a `search_memory` scan that began
@@ -1624,6 +1725,9 @@ pub struct Core {
     browser_ctx: HashMap<String, BrowserContext>,
     /// Last desktop accessibility tree seen per bot and lowercased app name.
     desktop_ctx: HashMap<String, HashMap<String, DesktopContext>>,
+    /// The bot and lowercased app of the last window read: the helper keeps one tree for all of
+    /// them, and its element numbers are of that read.
+    desktop_read_last: Option<(String, String)>,
     /// The helper app that sees and controls other apps for the bots.
     desktop: desktop::Link,
     store: Store,
@@ -1744,6 +1848,7 @@ impl Core {
             holds: HashMap::new(),
             mcp_pending: HashMap::new(),
             mcp_inflight: HashMap::new(),
+            brief_looks: HashMap::new(),
             deleting: HashSet::new(),
             forgets: 0,
             importing: HashSet::new(),
@@ -1765,6 +1870,7 @@ impl Core {
             remote_codes: HashMap::new(),
             browser_ctx: HashMap::new(),
             desktop_ctx: HashMap::new(),
+            desktop_read_last: None,
             desktop: desktop::Link::start(tx.clone()),
             store,
             tx,
@@ -2026,44 +2132,40 @@ impl Core {
                 bot,
                 brief_id,
                 action_id,
-                orig_args,
                 result,
             } => {
-                let outcome: Result<Value, (&'static str, String)> = match result {
+                use crate::plugins::CallError;
+                let outcome = match result {
                     Ok(mut val) => {
                         self.scrub_for_bot(&bot, &mut val);
-                        if val.get("isError").and_then(Value::as_bool) != Some(true) {
-                            match self.store.brief(&bot, &brief_id) {
-                                Ok(Some(card)) => Ok(json!({
-                                    "card": card,
-                                    "dispatched": true,
-                                    "result": val,
-                                })),
-                                Ok(None) => {
-                                    Err(("no_such_brief", format!("no brief `{brief_id}`")))
-                                }
-                                Err(e) => Err(internal(e)),
-                            }
-                        } else {
-                            let msg = val["content"][0]["text"]
+                        // A tool that says it failed may have done something first.
+                        if val.get("isError").and_then(Value::as_bool) == Some(true) {
+                            let why = val["content"][0]["text"]
                                 .as_str()
                                 .map_or_else(|| val.to_string(), str::to_owned);
-                            let scrubbed = self.scrub_text_for_bot(&bot, &msg);
-                            Err(("dispatch_failed", scrubbed))
+                            Err((ActionStatus::Uncertain, why))
+                        } else {
+                            Ok(val)
                         }
                     }
-                    Err(err) => Err(("dispatch_failed", self.scrub_text_for_bot(&bot, &err))),
+                    Err(e) => {
+                        let status = match e {
+                            CallError::NotSent(_) | CallError::Refused(_) => ActionStatus::Failed,
+                            CallError::Unknown(_) => ActionStatus::Uncertain,
+                        };
+                        Err((status, self.scrub_text_for_bot(&bot, &e.to_string())))
+                    }
                 };
-                if outcome.is_err()
-                    && let Ok(Some(mut card)) = self.store.brief(&bot, &brief_id)
-                    && let Some(act) = card.actions.iter_mut().find(|a| a.id == action_id)
-                {
-                    act.status = proto::brief::ActionStatus::Pending;
-                    act.arguments = orig_args;
-                    let _ = self.store.put_brief(&card);
-                    self.broadcast(&json!({"type": "brief_changed", "bot": bot, "card": card}));
-                }
-                self.reply(client, &id, "act_brief", outcome);
+                self.finish_brief(client, &id, &bot, &brief_id, &action_id, outcome);
+            }
+            Msg::BriefMayDispatch {
+                bot,
+                brief,
+                action,
+                reply,
+            } => {
+                let may = self.brief_still_allowed(&bot, &brief, &action);
+                let _ = reply.send(may.map_err(|(_, why)| why));
             }
             Msg::McpBridgeDone {
                 bot,
@@ -2071,14 +2173,10 @@ impl Core {
                 call_id,
                 result,
                 reply,
+                window,
             } => {
-                if let Ok(output) = &result
-                    && let Some(ctx) = DesktopContext::from_output(output)
-                {
-                    self.desktop_ctx
-                        .entry(bot.clone())
-                        .or_default()
-                        .insert(ctx.app.to_ascii_lowercase(), ctx);
+                if let Some(window) = window {
+                    self.remember_window(&bot, window);
                 }
                 if let McpReply::Bridge { generation, .. } = &reply
                     && self.engines.get(&bot).map(|r| r.generation) != Some(*generation)
@@ -2122,13 +2220,28 @@ impl Core {
                         self.browser_ctx.insert(bot.clone(), ctx);
                     }
                 }
+                if let Some(approval) = self.brief_looks.remove(&request) {
+                    let (client, id) = (approval.client, approval.id.clone());
+                    let looked = result
+                        .map_err(|why| ("browser_failed", why))
+                        .and_then(|_| self.approve_brief(approval, true));
+                    if let Err(refusal) = looked {
+                        self.reply(client, &id, "act_brief", Err(refusal));
+                    }
+                    return;
+                }
                 if let Some(inflight) = self.mcp_inflight.remove(&request) {
+                    let reply = if inflight.not_sent.load(Ordering::SeqCst) {
+                        inflight.reply.unsent()
+                    } else {
+                        inflight.reply
+                    };
                     self.finish_mcp_bridge(
                         &inflight.bot,
                         &inflight.conversation,
                         inflight.call_id,
                         result.map(|out| out.text),
-                        inflight.reply,
+                        reply,
                     );
                     return;
                 }
@@ -2227,12 +2340,9 @@ impl Core {
                 mut result,
             } => {
                 if let Ok((output, _)) = &result
-                    && let Some(ctx) = DesktopContext::from_output(output)
+                    && let Some(window) = DesktopContext::from_output(output)
                 {
-                    self.desktop_ctx
-                        .entry(bot.clone())
-                        .or_default()
-                        .insert(ctx.app.to_ascii_lowercase(), ctx);
+                    self.remember_window(&bot, window);
                 }
                 let staged: Vec<filmstrip::Staged> = match &mut result {
                     Ok((_, staged)) => staged.take().into_iter().collect(),
@@ -3156,6 +3266,27 @@ impl Core {
                         format!("question `{question}` is not open"),
                     ));
                 };
+                if self.is_device(client) && choice != DENY && is_shortcuts_run_question(asked) {
+                    return Err((
+                        "forbidden",
+                        "only Bate's own window on this Mac can approve running Shortcuts".into(),
+                    ));
+                }
+                if self.is_device(client) && choice != DENY && is_page_tool_question(asked) {
+                    return Err((
+                        "forbidden",
+                        "only Bate's own window on this Mac can approve calling a page tool".into(),
+                    ));
+                }
+                if self.is_device(client)
+                    && choice != DENY
+                    && self.is_high_risk_question(&bot, asked)
+                {
+                    return Err((
+                        "forbidden",
+                        "only Bate's own window on this Mac can approve a high-risk action".into(),
+                    ));
+                }
                 if let Some(Value::Number(_)) = asked.get("handoff") {
                     let target = asked["target"].as_str().unwrap_or_default().to_owned();
                     return self.answer_handoff(
@@ -3169,18 +3300,6 @@ impl Core {
                 }
                 let asked =
                     self.validate_live_approval(&bot, &conversation, question, choice, None)?;
-                if self.is_device(client) && choice != DENY && is_shortcuts_run_question(&asked) {
-                    return Err((
-                        "forbidden",
-                        "only Bate's own window on this Mac can approve running Shortcuts".into(),
-                    ));
-                }
-                if self.is_device(client) && choice != DENY && is_page_tool_question(&asked) {
-                    return Err((
-                        "forbidden",
-                        "only Bate's own window on this Mac can approve calling a page tool".into(),
-                    ));
-                }
                 if asked.get("mcpBridge").is_some() {
                     return self.answer_mcp_bridge(
                         &bot,
@@ -6519,114 +6638,46 @@ impl Core {
                     .iter_mut()
                     .find(|a| a.id == action_id)
                     .ok_or(("no_such_action", format!("no action `{action_id}`")))?;
-                if act.status != proto::brief::ActionStatus::Pending {
+                if act.status != ActionStatus::Pending {
                     return Err(bad("this brief action has already been settled"));
                 }
+                if self.is_device(client) {
+                    return Err((
+                        "forbidden",
+                        "only Bate's own window on this Mac can settle a brief action".into(),
+                    ));
+                }
                 if decision == "dismiss" {
-                    act.status = proto::brief::ActionStatus::Dismissed;
+                    act.status = ActionStatus::Dismissed;
                     self.store.put_brief(&card).map_err(internal)?;
-                    self.broadcast(&json!({"type": "brief_changed", "bot": bot, "card": card}));
+                    self.brief_changed(&card);
                     return Ok(Some(json!({"card": card})));
                 }
-                let orig_args = act.arguments.clone();
+                let revision = f.get("revision").and_then(Value::as_u64).ok_or_else(|| {
+                    bad("`revision` must be the revision of the action that was shown")
+                })?;
+                if revision != u64::from(act.revision) {
+                    return Err((
+                        "stale_revision",
+                        "the action changed since it was shown; read it again".into(),
+                    ));
+                }
                 if decision == "edit" {
-                    if act.editable_fields.is_empty() {
-                        return Err(bad("this brief action has no editable fields"));
-                    }
-                    let edits = f
-                        .get("arguments")
-                        .and_then(Value::as_object)
-                        .ok_or_else(|| {
-                            bad("`decision: \"edit\"` requires an `arguments` object")
-                        })?;
-                    for k in edits.keys() {
-                        if !act.editable_fields.iter().any(|allowed| allowed == k) {
-                            return Err(bad(format!(
-                                "field `{k}` is not editable on this brief action"
-                            )));
-                        }
-                    }
-                    for (k, v) in edits {
-                        act.arguments.insert(k.clone(), v.clone());
-                    }
-                }
-                let tool = act.tool.clone();
-                let args = act.arguments.clone();
-                let is_builtin = matches!(
-                    tool.as_str(),
-                    "browser" | "apple" | "desktop" | "memory_write" | "message_bot"
-                );
-                if is_builtin {
-                    if self.is_paused(&bot) {
-                        return Err(("paused", "the bot is paused".into()));
-                    }
-                    if let Some(why) = self.token_stop(&bot, false) {
-                        return Err(("token_limit", why));
-                    }
-                    self.classify_mcp_bridge(&bot, &tool, &args)
-                        .map_err(|why| ("bad_request", why))?;
-                    let (reply_tx, reply_rx) = std::sync::mpsc::channel();
-                    self.on_mcp_bridge_call(BridgeCall {
-                        bot: bot.clone(),
-                        generation: 0,
-                        tool,
-                        arguments: args,
-                        reply: reply_tx,
-                    });
-                    if let Ok(Err(why)) = reply_rx.try_recv() {
-                        return Err(("dispatch_failed", why));
-                    }
-                    act.status = proto::brief::ActionStatus::Approved;
+                    self.edit_brief_action(&bot, act, f)?;
                     self.store.put_brief(&card).map_err(internal)?;
-                    self.broadcast(&json!({"type": "brief_changed", "bot": bot, "card": card}));
-                    return Ok(Some(json!({"card": card, "dispatched": true})));
+                    self.brief_changed(&card);
+                    return Ok(Some(json!({"card": card, "dispatched": false})));
                 }
-                if let Some((plugin_id, plugin_tool)) = tool.split_once("__")
-                    && crate::plugins::id_ok(plugin_id)
-                    && !plugin_tool.is_empty()
-                {
-                    let installed = crate::plugins::read_installed(plugin_id)
-                        .map_err(|e| ("no_such_plugin", e))?;
-                    act.status = proto::brief::ActionStatus::Approved;
-                    self.store.put_brief(&card).map_err(internal)?;
-                    self.broadcast(&json!({"type": "brief_changed", "bot": bot, "card": card}));
-                    let workdir = paths::bot_dir(&bot);
-                    let extra_env = vec![
-                        (
-                            "BATE_APPD_SOCK".to_owned(),
-                            paths::socket().to_string_lossy().into_owned(),
-                        ),
-                        ("BATE_BOT_ID".to_owned(), bot.clone()),
-                    ];
-                    let sup = self.plugins.clone();
-                    let tx = self.tx.clone();
-                    let req_id = id.clone();
-                    let plugin_tool = plugin_tool.to_owned();
-                    let brief_id = brief_id.to_owned();
-                    let action_id = action_id.to_owned();
-                    std::thread::spawn(move || {
-                        let result = match sup.lock() {
-                            Ok(mut s) => {
-                                s.call_tool(&installed, &workdir, &plugin_tool, &args, &extra_env)
-                            }
-                            Err(_) => Err("plugin supervisor lock poisoned".into()),
-                        };
-                        let _ = tx.send(Msg::BriefPluginDone {
-                            client,
-                            id: req_id,
-                            bot,
-                            brief_id,
-                            action_id,
-                            orig_args,
-                            result,
-                        });
-                    });
-                    return Ok(None);
-                }
-                Err((
-                    "unsupported_tool",
-                    format!("brief action tool `{tool}` cannot be dispatched"),
-                ))
+                let approval = BriefApproval {
+                    client,
+                    id: id.clone(),
+                    brief: card.id.clone(),
+                    action: action_id.to_owned(),
+                    revision: act.revision,
+                    bot,
+                };
+                self.approve_brief(approval, false)?;
+                Ok(None)
             }
             "forget_memory" => {
                 let bot = self.bot_of(f)?;
@@ -6807,9 +6858,13 @@ impl Core {
             "install_plugin" => {
                 let path = std::path::PathBuf::from(str_field(f, "path")?);
                 let sha256 = f.get("sha256").and_then(Value::as_str).map(str::to_owned);
+                let sup = self.plugins.clone();
                 self.reply_later(client, id, "install_plugin", move || {
                     let installed =
                         crate::plugins::install(&path, sha256.as_deref()).map_err(bad)?;
+                    if let Ok(mut s) = sup.lock() {
+                        s.invalidate(&installed.id, installed.generation);
+                    }
                     Ok(json!({"plugin": installed}))
                 });
                 Ok(None)
@@ -6905,12 +6960,16 @@ impl Core {
                 let tx = self.tx.clone();
                 let req_id = id.clone();
                 std::thread::spawn(move || {
-                    let result = match sup.lock() {
-                        Ok(mut s) => {
-                            s.call_tool(&installed, &workdir, &tool, &arguments, &extra_env)
-                        }
-                        Err(_) => Err("plugin supervisor lock poisoned".into()),
+                    let call = crate::plugins::ToolCall {
+                        plugin: &installed,
+                        bot: bot_opt.as_deref(),
+                        workdir: &workdir,
+                        tool: &tool,
+                        arguments: &arguments,
+                        extra_env: &extra_env,
                     };
+                    let result =
+                        crate::plugins::call_tool(&sup, call, || Ok(())).map_err(|e| e.to_string());
                     let _ = tx.send(Msg::PluginToolDone {
                         client,
                         id: req_id,
@@ -9487,20 +9546,7 @@ impl Core {
             .map_err(|e| e.to_string())?;
         let queued = self.store.queue(to).map_err(|e| e.to_string())?;
         let parent = self.working_mail(from);
-        if let Some(parent_seq) = parent {
-            let askers = self
-                .store
-                .mail_askers(parent_seq)
-                .map_err(|e| e.to_string())?;
-            if askers.iter().any(|b| b == to) {
-                return Err(format!(
-                    "delegation cycle refused: {name} is already earlier in this message chain"
-                ));
-            }
-            if askers.len() >= MAX_MAIL_DEPTH {
-                return Err(format!("delegation depth limit ({MAX_MAIL_DEPTH}) reached"));
-            }
-        }
+        self.check_chain(parent, to, &name)?;
         // In order: behind its user's prompts and the messages already waiting.
         let paused = self.is_paused(to);
         if paused || !self.free(to) || !queued.is_empty() || !waiting.is_empty() {
@@ -9547,6 +9593,24 @@ impl Core {
             return Err(e);
         }
         Ok(None)
+    }
+
+    /// Refuses a message to `to` that goes on from the message `parent` if it would close a
+    /// cycle or make the chain too long.
+    fn check_chain(&self, parent: Option<i64>, to: &str, name: &str) -> Result<(), String> {
+        let Some(parent) = parent else {
+            return Ok(());
+        };
+        let askers = self.store.mail_askers(parent).map_err(|e| e.to_string())?;
+        if askers.iter().any(|b| b == to) {
+            return Err(format!(
+                "delegation cycle refused: {name} is already earlier in this message chain"
+            ));
+        }
+        if askers.len() >= MAX_MAIL_DEPTH {
+            return Err(format!("delegation depth limit ({MAX_MAIL_DEPTH}) reached"));
+        }
+        Ok(())
     }
 
     /// Gives the free bot the first message waiting in its inbox.
@@ -11244,6 +11308,615 @@ impl Core {
     }
 
     /// Classifies a loopback MCP bridge tool call into Bate's permission `(Kind, target, title)`.
+    fn brief_changed(&mut self, card: &BriefCard) {
+        self.broadcast(&json!({"type": "brief_changed", "bot": card.bot, "card": card}));
+    }
+
+    /// The permission a Brief action falls under, its target and title, and for a plugin's tool
+    /// the installation it was proposed for, which must still be the installed one.
+    fn brief_call(
+        &self,
+        bot: &str,
+        act: &BriefAction,
+    ) -> Result<
+        (
+            Kind,
+            String,
+            String,
+            Option<crate::plugins::InstalledPlugin>,
+        ),
+        Refusal,
+    > {
+        if BriefBuiltin::of(&act.tool).is_some() {
+            let (kind, target, title) = self
+                .classify_mcp_bridge(bot, &act.tool, &act.arguments)
+                .map_err(bad)?;
+            return Ok((kind, target, title, None));
+        }
+        let Some((plugin, tool)) = plugin_tool(&act.tool) else {
+            return Err((
+                "unsupported_tool",
+                format!("brief action tool `{}` cannot be dispatched", act.tool),
+            ));
+        };
+        let installed =
+            crate::plugins::read_installed(plugin).map_err(|e| ("no_such_plugin", e))?;
+        if act.install_generation != Some(installed.generation) {
+            return Err((
+                "superseded",
+                "the plugin was installed again after this was proposed".into(),
+            ));
+        }
+        let title = format!("{plugin}: {tool}");
+        Ok((Kind::Connector, act.tool.clone(), title, Some(installed)))
+    }
+
+    /// Makes an action's label, preview and risk from the call it would make and what the
+    /// service knows now. `false`: there is too much to show for the person to approve it.
+    fn describe_brief_action(&self, bot: &str, act: &mut BriefAction) -> bool {
+        let builtin = BriefBuiltin::of(&act.tool);
+        let mut permission_target = String::new();
+        let (label, risk) = if builtin.is_some() {
+            match self.classify_mcp_bridge(bot, &act.tool, &act.arguments) {
+                Ok((kind, target, title)) => {
+                    let risk = if self.mcp_risk(bot, &act.tool, &act.arguments).is_some()
+                        || self.is_hard_stop_action(bot, kind, &target, &title)
+                    {
+                        Risk::High
+                    } else if act.tool == "memory_write"
+                        || matches!(kind, Kind::Read | Kind::BrowserRead | Kind::AppleRead)
+                    {
+                        Risk::Low
+                    } else {
+                        Risk::Medium
+                    };
+                    permission_target = target;
+                    (title, risk)
+                }
+                Err(_) => (act.tool.clone(), Risk::Medium),
+            }
+        } else if let Some((plugin, tool)) = plugin_tool(&act.tool) {
+            let title = format!("{plugin}: {tool}");
+            let risk = if self.is_hard_stop_action(bot, Kind::Connector, &act.tool, &title) {
+                Risk::High
+            } else if self
+                .store
+                .is_confirmed_read(bot, &act.tool)
+                .unwrap_or(false)
+            {
+                Risk::Low
+            } else {
+                Risk::Medium
+            };
+            (title, risk)
+        } else {
+            (act.tool.clone(), Risk::Medium)
+        };
+        act.label = label.chars().take(proto::brief::MAX_LABEL).collect();
+        act.risk = risk;
+        act.preview = proto::brief::shown_call(&act.tool, &act.arguments);
+        if let Some(builtin) = builtin {
+            self.describe_brief_builtin(bot, builtin, &permission_target, act);
+        }
+        let fits = act.preview.chars().count() <= proto::brief::MAX_SHOWN;
+        if !fits {
+            act.preview = "Too long to show whole, so it cannot be approved.".into();
+        }
+        fits
+    }
+
+    /// Adds to a preview what the call alone does not say: what it acts on as the service knows
+    /// it now, the risk found, and what a card of the same call would warn of. Every tool of the
+    /// service's own is listed, so that a new one has to say what it acts on.
+    fn describe_brief_builtin(
+        &self,
+        bot: &str,
+        tool: BriefBuiltin,
+        target: &str,
+        act: &mut BriefAction,
+    ) {
+        let shown = proto::brief::shown_text;
+        match tool {
+            BriefBuiltin::Browser => {
+                if let Some(page) = self.brief_page(bot, act) {
+                    let unread = "not read yet";
+                    let url = if page.url.is_empty() {
+                        unread.into()
+                    } else {
+                        shown(&page.url)
+                    };
+                    act.preview.push_str(&format!("\nPage: {url}"));
+                    if act.arguments.contains_key("element") {
+                        let element = page
+                            .element
+                            .map_or_else(|| unread.into(), |(_, d)| shown(&d));
+                        act.preview.push_str(&format!("\nElement: {element}"));
+                    }
+                }
+            }
+            // Only an element ties an action to a window: any other goes to whichever window
+            // the call names, or is in front when it runs.
+            BriefBuiltin::Desktop => {
+                if let Some((n, asked)) = desktop_element(&act.arguments) {
+                    match self.desktop_read_element(bot, &act.arguments, n, asked) {
+                        Some((window, element)) => {
+                            let title = shown(&window.window_title);
+                            act.preview.push_str(&format!("\nWindow: {title}"));
+                            act.preview
+                                .push_str(&format!("\nElement: {}", shown(element)));
+                        }
+                        None => act
+                            .preview
+                            .push_str("\nElement: not in the window as the bot last read it"),
+                    }
+                }
+            }
+            // A name can come to mean another bot.
+            BriefBuiltin::MessageBot => {
+                act.preview
+                    .push_str(&format!("\nRecipient: {}", shown(target)));
+            }
+            // The call names all it does. What is inside an Apple app is not read here.
+            BriefBuiltin::Apple | BriefBuiltin::MemoryWrite => {}
+        }
+        if let Some(found) = self.mcp_risk(bot, &act.tool, &act.arguments) {
+            act.preview.push_str(&format!("\nRisk: {}", found.impact));
+        }
+        let url = act.arguments.get("url").and_then(Value::as_str);
+        let inspect = [act.label.as_str(), target, act.tool.as_str()];
+        for warning in proto::reveal::detect_approval_warnings_all(inspect.into_iter().chain(url)) {
+            act.preview.push_str(&format!("\nWarning: {warning}"));
+        }
+    }
+
+    /// The window of the app a desktop action names, as the service last read it for `bot`.
+    fn desktop_window(
+        &self,
+        bot: &str,
+        arguments: &serde_json::Map<String, Value>,
+    ) -> Option<&DesktopContext> {
+        let app = arguments.get("app").and_then(Value::as_str)?;
+        self.desktop_ctx
+            .get(bot)?
+            .get(&app.trim().to_ascii_lowercase())
+    }
+
+    /// Element `n` and its window as the service last read them for `bot`, if that is the window
+    /// an action asking for `asked` goes to.
+    fn desktop_read_element(
+        &self,
+        bot: &str,
+        arguments: &serde_json::Map<String, Value>,
+        n: u32,
+        asked: Option<u32>,
+    ) -> Option<(&DesktopContext, &str)> {
+        let window = self.desktop_window(bot, arguments)?;
+        if asked.is_some_and(|id| id != window.window) {
+            return None;
+        }
+        Some((window, window.element_desc(n)?))
+    }
+
+    /// Keeps a window `bot` was shown: its numbered elements are what the next actions name.
+    fn remember_window(&mut self, bot: &str, window: DesktopContext) {
+        let app = window.app.to_ascii_lowercase();
+        self.desktop_read_last = Some((bot.to_owned(), app.clone()));
+        self.desktop_ctx
+            .entry(bot.to_owned())
+            .or_default()
+            .insert(app, window);
+    }
+
+    /// The one place every action passes before it is claimed, whatever its tool: what would run
+    /// now is what the person was shown. A difference raises the revision and runs nothing.
+    fn check_as_shown(&self, card: &mut BriefCard, act: &BriefAction) -> Result<(), Refusal> {
+        let bot = card.bot.clone();
+        let mut now = act.clone();
+        let fits = self.describe_brief_action(&bot, &mut now);
+        if (&now.label, now.risk, &now.preview) != (&act.label, act.risk, &act.preview) {
+            now.revision += 1;
+            if !fits {
+                now.status = ActionStatus::Failed;
+            }
+            if let Some(a) = card.actions.iter_mut().find(|a| a.id == act.id) {
+                *a = now;
+            }
+            self.store.put_brief(card).map_err(internal)?;
+            return Err((
+                "stale_revision",
+                "the action changed since it was shown; read it again".into(),
+            ));
+        }
+        // The helper numbers the elements anew on every read, of any app and by any bot.
+        if act.tool == "desktop"
+            && let Some((n, asked)) = desktop_element(&act.arguments)
+        {
+            let known = self
+                .desktop_read_element(&bot, &act.arguments, n, asked)
+                .is_some_and(|(window, _)| {
+                    self.desktop_read_last
+                        .as_ref()
+                        .is_some_and(|(by, app)| *by == bot && window.app.eq_ignore_ascii_case(app))
+                });
+            if !known {
+                return Err((
+                    "unknown_element",
+                    format!("element {n} is not in the window as the bot last read it"),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Puts the person's edits into the editable arguments and makes the next revision of the
+    /// action. Nothing runs: the new revision waits for its own approval.
+    fn edit_brief_action(
+        &self,
+        bot: &str,
+        act: &mut BriefAction,
+        f: &Value,
+    ) -> Result<(), Refusal> {
+        if act.editable_fields.is_empty() {
+            return Err(bad("this brief action has no editable fields"));
+        }
+        let edits = f
+            .get("arguments")
+            .and_then(Value::as_object)
+            .ok_or_else(|| bad("`decision: \"edit\"` requires an `arguments` object"))?;
+        for (k, v) in edits {
+            if !act.editable_fields.iter().any(|allowed| allowed == k) {
+                return Err(bad(format!(
+                    "field `{k}` is not editable on this brief action"
+                )));
+            }
+            if let Some(old) = act.arguments.get(k)
+                && std::mem::discriminant(old) != std::mem::discriminant(v)
+            {
+                return Err(bad(format!("field `{k}` must keep its type")));
+            }
+            let mut v = v.clone();
+            self.scrub_for_bot(bot, &mut v);
+            act.arguments.insert(k.clone(), v);
+        }
+        self.brief_call(bot, act)?;
+        if !self.describe_brief_action(bot, act) {
+            return Err(bad("the arguments are too long to show whole"));
+        }
+        act.revision += 1;
+        Ok(())
+    }
+
+    /// What a Brief browser action acts on, as the service last read the bot's page. `None` for
+    /// an action that does not act on what the page shows.
+    fn brief_page(&self, bot: &str, act: &BriefAction) -> Option<browser::Shown> {
+        let action = act.arguments.get("action").and_then(Value::as_str)?;
+        let acts = matches!(
+            action,
+            "click"
+                | "click_at"
+                | "hover"
+                | "type"
+                | "vault_fill"
+                | "press"
+                | "select"
+                | "call_page_tool"
+        );
+        if act.tool != "browser" || !acts {
+            return None;
+        }
+        let ctx = self.browser_ctx.get(bot);
+        let element =
+            named_element(&act.arguments).and_then(|n| Some((n, ctx?.element_desc(n)?.to_owned())));
+        Some(browser::Shown {
+            url: ctx.map(|c| c.url.clone()).unwrap_or_default(),
+            element,
+        })
+    }
+
+    /// What the bot, and every bot whose work proposed the action, may do now. Gives the
+    /// permission and target the approval is logged under, and the plugin to call.
+    fn brief_allowed(
+        &self,
+        card: &BriefCard,
+        act: &BriefAction,
+    ) -> Result<(Kind, String, Option<crate::plugins::InstalledPlugin>), Refusal> {
+        let bot = card.bot.as_str();
+        let (kind, target, title, installed) = self.brief_call(bot, act)?;
+        if self.deleting.contains(bot) {
+            return Err(("no_such_bot", format!("bot `{bot}` is being deleted")));
+        }
+        if self.is_paused(bot) {
+            return Err(("paused", "the bot is paused".into()));
+        }
+        if let Some(why) = self.token_stop(bot, false) {
+            return Err(("token_limit", why));
+        }
+        if self.plan_mode_denies(bot, kind, &target, &title) {
+            return Err(("denied", "the bot is in plan mode".into()));
+        }
+        let conversation = self
+            .store
+            .conversation(&card.conversation)
+            .map_err(internal)?;
+        if conversation.is_none_or(|c| c.bot != bot) {
+            return Err((
+                "no_such_conversation",
+                "the conversation that proposed this is gone".into(),
+            ));
+        }
+        for who in std::iter::once(bot).chain(card.askers.iter().map(String::as_str)) {
+            if self.store.bot(who).map_err(internal)?.is_none() {
+                return Err(("denied", "a bot that asked for this is gone".into()));
+            }
+            if self.store.level(who, kind).map_err(internal)? == Level::Never {
+                return Err(("denied", "not allowed by this bot's permissions".into()));
+            }
+            if kind == Kind::Connector && self.store.is_blocked(who, &target).map_err(internal)? {
+                return Err(("denied", "that connector tool is blocked".into()));
+            }
+        }
+        Ok((kind, target, installed))
+    }
+
+    /// Whether a claimed Brief action that has not been sent yet still may be.
+    fn brief_still_allowed(&self, bot: &str, brief: &str, action: &str) -> Result<(), Refusal> {
+        let gone = || ("no_such_brief", format!("no brief `{brief}`"));
+        let card = self
+            .store
+            .brief(bot, brief)
+            .map_err(internal)?
+            .ok_or_else(gone)?;
+        let act = card
+            .actions
+            .iter()
+            .find(|a| a.id == action && a.status == ActionStatus::Executing)
+            .ok_or_else(gone)?;
+        self.brief_allowed(&card, act).map(drop)
+    }
+
+    /// The final approval of one revision of a Brief action: what may be done now is checked, the
+    /// action is claimed and the approval put on record, and only then is it sent. The reply
+    /// comes with the outcome. An action on a page comes here twice: before the page is read
+    /// again, and after (`looked`), when it must still be what the person was shown.
+    fn approve_brief(&mut self, approval: BriefApproval, looked: bool) -> Result<(), Refusal> {
+        let (bot, action_id) = (approval.bot.as_str(), approval.action.as_str());
+        let mut card = self
+            .store
+            .brief(bot, &approval.brief)
+            .map_err(internal)?
+            .ok_or_else(|| ("no_such_brief", format!("no brief `{}`", approval.brief)))?;
+        let act = card
+            .actions
+            .iter()
+            .find(|a| a.id == action_id && a.status == ActionStatus::Pending)
+            .ok_or_else(|| bad("this brief action has already been settled"))?
+            .clone();
+        if act.revision != approval.revision {
+            return Err((
+                "stale_revision",
+                "the action changed since it was shown; read it again".into(),
+            ));
+        }
+        let (kind, target, installed) = self.brief_allowed(&card, &act)?;
+        if !looked && self.brief_page(bot, &act).is_some() {
+            return self.look_before_brief(approval);
+        }
+        if let Err(refusal) = self.check_as_shown(&mut card, &act) {
+            if refusal.0 == "stale_revision" {
+                self.brief_changed(&card);
+            }
+            return Err(refusal);
+        }
+        let by = self.answerer(approval.client);
+        let claimed = self
+            .store
+            .claim_brief(&BriefClaim {
+                bot,
+                card: &card.id,
+                action: action_id,
+                revision: act.revision,
+                kind,
+                target: &target,
+                by,
+                at_ms: now_ms(),
+            })
+            .map_err(internal)?
+            .ok_or_else(|| bad("this brief action has already been settled"))?;
+        self.brief_changed(&claimed);
+        self.broadcast(&json!({"type": "approvals_changed", "bot": bot}));
+        let (tool, arguments) = (act.tool.clone(), act.arguments.clone());
+        let Some(installed) = installed else {
+            let reply = McpReply::Brief {
+                client: approval.client,
+                id: approval.id.clone(),
+                bot: bot.to_owned(),
+                brief: card.id.clone(),
+                action: action_id.to_owned(),
+                mail: card.mail,
+                not_sent: false,
+            };
+            // A page tool that turns out to have consequences the card did not show is not
+            // confirmed by this approval.
+            let confirmed = act.risk == Risk::High;
+            self.run_mcp_bridge_tool(bot, &card.conversation, tool, arguments, reply, confirmed);
+            return Ok(());
+        };
+        let workdir = paths::bot_dir(bot);
+        let extra_env = vec![
+            (
+                "BATE_APPD_SOCK".to_owned(),
+                paths::socket().to_string_lossy().into_owned(),
+            ),
+            ("BATE_BOT_ID".to_owned(), bot.to_owned()),
+        ];
+        let sup = self.plugins.clone();
+        let tx = self.tx.clone();
+        let (client, req_id, bot, brief_id, action_id) = (
+            approval.client,
+            approval.id.clone(),
+            bot.to_owned(),
+            card.id.clone(),
+            action_id.to_owned(),
+        );
+        let gate = browser::MayDispatch {
+            tx: tx.clone(),
+            bot: bot.clone(),
+            brief: brief_id.clone(),
+            action: action_id.clone(),
+        };
+        std::thread::spawn(move || {
+            let call = crate::plugins::ToolCall {
+                plugin: &installed,
+                bot: Some(&bot),
+                workdir: &workdir,
+                tool: plugin_tool(&tool).map_or("", |(_, name)| name),
+                arguments: &arguments,
+                extra_env: &extra_env,
+            };
+            let result = crate::plugins::call_tool(&sup, call, || gate.ask());
+            let _ = tx.send(Msg::BriefPluginDone {
+                client,
+                id: req_id,
+                bot,
+                brief_id,
+                action_id,
+                result,
+            });
+        });
+        Ok(())
+    }
+
+    /// Reads the page a Brief action acts on once more; the approval goes on when it is read.
+    fn look_before_brief(&mut self, approval: BriefApproval) -> Result<(), Refusal> {
+        let failed = |why| ("browser_failed", why);
+        let bot = approval.bot.clone();
+        let secrets = self.secrets_of(&bot).map_err(failed)?;
+        self.start_browser(&bot).map_err(failed)?;
+        let request = format!("brief-look-{}", sys::random_hex(6));
+        self.brief_looks.insert(request.clone(), approval);
+        self.browsers[&bot].act(browser::Job {
+            request,
+            generation: 0,
+            action: browser::Action::Look,
+            cancelled: Arc::default(),
+            not_sent: Arc::default(),
+            shown: None,
+            may_run: None,
+            secrets,
+        });
+        Ok(())
+    }
+
+    /// Records what became of a claimed Brief action and answers the approval. An outcome that
+    /// cannot be stored leaves it `executing`, which a restart reads as uncertain.
+    fn finish_brief(
+        &mut self,
+        client: u64,
+        id: &Value,
+        bot: &str,
+        brief_id: &str,
+        action_id: &str,
+        outcome: Result<Value, (ActionStatus, String)>,
+    ) {
+        let status = match &outcome {
+            Ok(_) => ActionStatus::Completed,
+            Err((status, _)) => *status,
+        };
+        let settled = self
+            .store
+            .brief(bot, brief_id)
+            .map_err(internal)
+            .and_then(|card| card.ok_or(("no_such_brief", format!("no brief `{brief_id}`"))))
+            .and_then(|mut card| {
+                if let Some(act) = card
+                    .actions
+                    .iter_mut()
+                    .find(|a| a.id == action_id && a.status == ActionStatus::Executing)
+                {
+                    act.status = status;
+                    self.store.put_brief(&card).map_err(internal)?;
+                    self.brief_changed(&card);
+                }
+                Ok(card)
+            });
+        let reply = settled.and_then(|card| match outcome {
+            Ok(result) => Ok(json!({"card": card, "dispatched": true, "result": result})),
+            Err((ActionStatus::Uncertain, why)) => Err(("dispatch_uncertain", why)),
+            Err((_, why)) => Err(("dispatch_failed", why)),
+        });
+        self.reply(client, id, "act_brief", reply);
+    }
+
+    /// Takes a card an engine proposed: the service names it and owns everything an action
+    /// claims about itself. The model gives the call; the rest is made here.
+    fn own_brief(
+        &self,
+        bot: &str,
+        id: &mut String,
+        title: &mut String,
+        summary: &mut String,
+        actions: &mut [BriefAction],
+    ) {
+        let mut hex = sys::random_hex(16);
+        // A version 4 UUID.
+        hex.replace_range(12..13, "4");
+        hex.replace_range(16..17, "8");
+        *id = format!(
+            "{}-{}-{}-{}-{}",
+            &hex[..8],
+            &hex[8..12],
+            &hex[12..16],
+            &hex[16..20],
+            &hex[20..]
+        );
+        let pairs: Vec<(&str, &str)> = self
+            .secret_cache
+            .get(bot)
+            .into_iter()
+            .flatten()
+            .map(|(n, v)| (n.as_str(), v.as_str()))
+            .collect();
+        if !pairs.is_empty() {
+            *title = proto::secrets::scrub(title, &pairs);
+            *summary = proto::secrets::scrub(summary, &pairs);
+        }
+        for action in actions {
+            if !pairs.is_empty() {
+                for val in action.arguments.values_mut() {
+                    proto::secrets::scrub_value(val, &pairs);
+                }
+            }
+            action.status = ActionStatus::Pending;
+            action.revision = 1;
+            action.install_generation = plugin_tool(&action.tool)
+                .and_then(|(plugin, _)| crate::plugins::read_installed(plugin).ok())
+                .map(|p| p.generation);
+            if !self.describe_brief_action(bot, action) {
+                action.status = ActionStatus::Failed;
+            }
+        }
+    }
+
+    fn mcp_risk(
+        &self,
+        bot: &str,
+        tool: &str,
+        arguments: &serde_json::Map<String, Value>,
+    ) -> Option<RiskSummary> {
+        match tool {
+            "browser" => proto::risk::classify_browser_action(arguments, self.browser_ctx.get(bot)),
+            "browser_vault_fill" => {
+                let mut forwarded = arguments.clone();
+                forwarded.insert("action".into(), Value::String("vault_fill".into()));
+                proto::risk::classify_browser_action(&forwarded, self.browser_ctx.get(bot))
+            }
+            "desktop" => {
+                proto::risk::classify_desktop_action(arguments, self.desktop_window(bot, arguments))
+            }
+            _ => None,
+        }
+    }
+
     fn classify_mcp_bridge(
         &self,
         bot: &str,
@@ -11277,7 +11950,7 @@ impl Core {
                 Ok((
                     Kind::Write,
                     format!("memory/{name}"),
-                    format!("Write memory note {name}"),
+                    proto::brief::note_write_label(name),
                 ))
             }
             "browser" => {
@@ -11462,25 +12135,7 @@ impl Core {
                 return;
             }
         };
-        let risk = match tool.as_str() {
-            "browser" => {
-                proto::risk::classify_browser_action(&arguments, self.browser_ctx.get(&bot))
-            }
-            "browser_vault_fill" => {
-                let mut forwarded = arguments.clone();
-                forwarded.insert("action".into(), Value::String("vault_fill".into()));
-                proto::risk::classify_browser_action(&forwarded, self.browser_ctx.get(&bot))
-            }
-            "desktop" => {
-                let app = arguments.get("app").and_then(Value::as_str);
-                let ctx = self
-                    .desktop_ctx
-                    .get(&bot)
-                    .and_then(|apps| app.and_then(|a| apps.get(&a.trim().to_ascii_lowercase())));
-                proto::risk::classify_desktop_action(&arguments, ctx)
-            }
-            _ => None,
-        };
+        let risk = self.mcp_risk(&bot, &tool, &arguments);
         let decision = if tool != "list_peers" && self.plan_mode_denies(&bot, kind, &target, &title)
         {
             Some(DENY)
@@ -11784,7 +12439,16 @@ impl Core {
                     .trim();
                 let text = arguments.get("text").and_then(Value::as_str).unwrap_or("");
                 let untrusted = self.engines.get(bot).is_some_and(|r| r.untrusted_turn);
-                let res = memory::check_name(name).and_then(|()| {
+                if let Err(e) = memory::check_name(name) {
+                    return self.finish_mcp_bridge(
+                        bot,
+                        conversation,
+                        call_id,
+                        Err(e),
+                        reply.unsent(),
+                    );
+                }
+                let res = (|| {
                     let place = memory::Place::bot(bot);
                     memory::write(&place, name, text.as_bytes())
                         .map_err(|e| format!("could not write `{name}`: {e}"))?;
@@ -11796,7 +12460,7 @@ impl Core {
                     self.sync_memory_place(Owner::Bot(bot), &place);
                     self.broadcast(&json!({"type": "memory_changed", "bot": bot}));
                     Ok(format!("Saved memory note `{name}`."))
-                });
+                })();
                 self.finish_mcp_bridge(bot, conversation, call_id, res, reply);
             }
             "browser" | "browser_vault_fill" => {
@@ -11814,7 +12478,28 @@ impl Core {
                     Ok((action, secrets)) => {
                         let req_id = format!("mcp-browser-{call_id}");
                         let cancelled = Arc::new(AtomicBool::new(false));
+                        let not_sent = Arc::new(AtomicBool::new(false));
                         let generation = reply.generation().unwrap_or(0);
+                        // An approved action runs only on the page the person was shown, and
+                        // only while it is still allowed when the browser gets to it.
+                        let (shown, may_run) = match &reply {
+                            McpReply::Brief {
+                                bot: owner,
+                                brief,
+                                action,
+                                ..
+                            } => {
+                                let shown = self.brief_page_of(owner, brief, action);
+                                let may = browser::MayDispatch {
+                                    tx: self.tx.clone(),
+                                    bot: owner.clone(),
+                                    brief: brief.clone(),
+                                    action: action.clone(),
+                                };
+                                (shown, Some(Box::new(may)))
+                            }
+                            _ => (None, None),
+                        };
                         self.mcp_inflight.insert(
                             req_id.clone(),
                             McpInflight {
@@ -11822,6 +12507,7 @@ impl Core {
                                 conversation: conversation.to_owned(),
                                 call_id,
                                 cancelled: Arc::clone(&cancelled),
+                                not_sent: Arc::clone(&not_sent),
                                 reply,
                             },
                         );
@@ -11830,10 +12516,15 @@ impl Core {
                             generation,
                             action,
                             cancelled,
+                            not_sent,
+                            shown,
+                            may_run,
                             secrets,
                         });
                     }
-                    Err(e) => self.finish_mcp_bridge(bot, conversation, call_id, Err(e), reply),
+                    Err(e) => {
+                        self.finish_mcp_bridge(bot, conversation, call_id, Err(e), reply.unsent())
+                    }
                 }
             }
             "apple" => {
@@ -11853,7 +12544,7 @@ impl Core {
                     Ok(folder) => folder,
                     Err(e) => {
                         let e = format!("could not read the Shortcuts folder setting: {e}");
-                        self.finish_mcp_bridge(bot, conversation, call_id, Err(e), reply);
+                        self.finish_mcp_bridge(bot, conversation, call_id, Err(e), reply.unsent());
                         return;
                     }
                 };
@@ -11864,10 +12555,13 @@ impl Core {
                     self.desktop.clone(),
                 );
                 thread::spawn(move || {
-                    let result = match apple::history(&apple_tool, &inner) {
-                        Some(Ok(call)) => helper.call(&bot, call, full_path),
-                        Some(Err(e)) => Err(e),
-                        None => apple::run(&apple::Tools::system(folder), &apple_tool, &inner),
+                    let (result, reply) = match apple::history(&apple_tool, &inner) {
+                        Some(Ok(call)) => (helper.call(&bot, call, full_path), reply),
+                        Some(Err(e)) => (Err(e), reply.unsent()),
+                        None => (
+                            apple::run(&apple::Tools::system(folder), &apple_tool, &inner),
+                            reply,
+                        ),
                     };
                     let _ = tx.send(Msg::McpBridgeDone {
                         bot,
@@ -11875,6 +12569,7 @@ impl Core {
                         call_id,
                         result,
                         reply,
+                        window: None,
                     });
                 });
             }
@@ -11895,16 +12590,23 @@ impl Core {
                                 .call(&bot, call, full_path)
                                 .map(|text| browser::redact(&text, &secrets))
                                 .map_err(|err| browser::redact(&err, &secrets));
+                            // Only this tool's answer is a window: what another tool
+                            // read may only look like one.
+                            let window =
+                                result.as_deref().ok().and_then(DesktopContext::from_output);
                             let _ = tx.send(Msg::McpBridgeDone {
                                 bot,
                                 conversation,
                                 call_id,
                                 result,
                                 reply,
+                                window,
                             });
                         });
                     }
-                    Err(e) => self.finish_mcp_bridge(bot, conversation, call_id, Err(e), reply),
+                    Err(e) => {
+                        self.finish_mcp_bridge(bot, conversation, call_id, Err(e), reply.unsent())
+                    }
                 }
             }
             "list_surfaces" | "read_surface" => {
@@ -11964,6 +12666,7 @@ impl Core {
                         call_id,
                         result,
                         reply,
+                        window: None,
                     });
                 });
             }
@@ -11993,13 +12696,19 @@ impl Core {
                             .iter()
                             .find(|p| p.id == to || p.name.eq_ignore_ascii_case(to))
                             .ok_or_else(|| format!("no peer bot `{to}` in this bot's project"))?;
+                        // An approved Brief action goes on from the work that proposed it.
+                        let parent = match &reply {
+                            McpReply::Brief { mail, .. } => *mail,
+                            _ => None,
+                        };
+                        self.check_chain(parent, &peer.id, &peer.name)?;
                         let waits = NewMail {
                             from: bot,
                             to: &peer.id,
                             text,
                             state: "waiting",
                             at: now_ms(),
-                            parent: None,
+                            parent,
                             check: None,
                         };
                         let seq = self.store.put_mail(waits).map_err(|e| e.to_string())?;
@@ -12007,6 +12716,8 @@ impl Core {
                         self.deliver_mail(&peer.id);
                         Ok(format!("Sent message #{seq} to {}.", peer.name))
                     });
+                // Nothing is sent when any of this fails.
+                let reply = if res.is_err() { reply.unsent() } else { reply };
                 self.finish_mcp_bridge(bot, conversation, call_id, res, reply);
             }
             other => self.finish_mcp_bridge(
@@ -12014,7 +12725,7 @@ impl Core {
                 conversation,
                 call_id,
                 Err(format!("unknown tool `{other}`")),
-                reply,
+                reply.unsent(),
             ),
         }
     }
@@ -12062,6 +12773,24 @@ impl Core {
                     Err(err) => Err(("tool_error", err)),
                 };
                 self.reply(client, &id, &command, wire);
+            }
+            McpReply::Brief {
+                client,
+                id,
+                bot,
+                brief,
+                action,
+                not_sent,
+                ..
+            } => {
+                // Any other error of these tools does not say whether the call took effect.
+                let status = if not_sent {
+                    ActionStatus::Failed
+                } else {
+                    ActionStatus::Uncertain
+                };
+                let outcome = result.map(Value::String).map_err(|why| (status, why));
+                self.finish_brief(client, &id, &bot, &brief, &action, outcome);
             }
         }
     }
@@ -12952,8 +13681,18 @@ impl Core {
             generation,
             action,
             cancelled,
+            not_sent: Arc::default(),
+            shown: None,
+            may_run: None,
             secrets,
         });
+    }
+
+    /// The page a claimed Brief action was approved for.
+    fn brief_page_of(&self, bot: &str, brief: &str, action: &str) -> Option<browser::Shown> {
+        let card = self.store.brief(bot, brief).ok()??;
+        let act = card.actions.iter().find(|a| a.id == action)?;
+        self.brief_page(bot, act)
     }
 
     /// Sets what only the service knows about a page tool call: the origin of the page the
@@ -13150,12 +13889,8 @@ impl Core {
             let target = proto::desktop::permission_target(action)?;
             self.authorize_privileged(bot, Kind::Desktop, &target)?;
             desktop::check_call_allowed_for_home(&call)?;
-            let app = action.get("app").and_then(Value::as_str);
-            let ctx = self
-                .desktop_ctx
-                .get(bot)
-                .and_then(|apps| app.and_then(|a| apps.get(&a.trim().to_ascii_lowercase())));
-            if let Some(summary) = proto::risk::classify_desktop_action(action, ctx) {
+            let window = self.desktop_window(bot, action);
+            if let Some(summary) = proto::risk::classify_desktop_action(action, window) {
                 let approved = desktop_risk_binding(&call).is_some_and(|(title, target)| {
                     self.consume_risk_approval(bot, Kind::Desktop, &summary, &title, &target)
                 });
@@ -13705,6 +14440,15 @@ impl Core {
     }
 
     fn on_event(&mut self, bot: &str, mut ev: Event) {
+        if let Event::BriefCard {
+            id,
+            title,
+            summary,
+            actions,
+        } = &mut ev
+        {
+            self.own_brief(bot, id, title, summary, actions);
+        }
         if let Event::RewindLesson { lesson } = &ev {
             // Scrub known bot secrets, cap at MAX_REWIND_LESSON_BYTES (UTF-8 safe), and hold until
             // the rewind's `response` settles the rewound or forked conversation.
@@ -14560,36 +15304,30 @@ impl Core {
                 summary,
                 actions,
             } => {
-                let mut card = proto::brief::BriefCard {
-                    id: id.clone(),
-                    bot: bot.to_owned(),
-                    conversation: r.conversation.clone(),
-                    title: title.clone(),
-                    summary: summary.clone(),
-                    actions: actions.clone(),
-                    at_ms: now_ms(),
-                };
-                if let Some(cached) = self.secret_cache.get(bot)
-                    && !cached.is_empty()
-                {
-                    let pairs: Vec<(&str, &str)> = cached
-                        .iter()
-                        .map(|(n, v)| (n.as_str(), v.as_str()))
-                        .collect();
-                    card.title = proto::secrets::scrub(&card.title, &pairs);
-                    card.summary = proto::secrets::scrub(&card.summary, &pairs);
-                    for action in &mut card.actions {
-                        action.label = proto::secrets::scrub(&action.label, &pairs);
-                        action.preview = proto::secrets::scrub(&action.preview, &pairs);
-                        for val in action.arguments.values_mut() {
-                            proto::secrets::scrub_value(val, &pairs);
+                let conversation = r.conversation.clone();
+                let mail = self.working_mail(bot);
+                // Who the work is for bounds what an approval may do: unread, the card is not
+                // kept at all.
+                match self.askers(bot) {
+                    Ok(askers) => {
+                        let card = BriefCard {
+                            id: id.clone(),
+                            bot: bot.to_owned(),
+                            conversation,
+                            title: title.clone(),
+                            summary: summary.clone(),
+                            actions: actions.clone(),
+                            at_ms: now_ms(),
+                            askers,
+                            mail,
+                        };
+                        if let Err(e) = self.store.put_brief(&card) {
+                            log!("bot {bot}: brief card not stored: {e}");
                         }
+                        self.brief_changed(&card);
                     }
+                    Err(e) => log!("bot {bot}: brief card not stored: {e}"),
                 }
-                if let Err(e) = self.store.put_brief(&card) {
-                    log!("bot {bot}: brief card not stored: {e}");
-                }
-                self.broadcast(&json!({"type": "brief_changed", "bot": bot, "card": card}));
             }
             Event::Silent { reason } => {
                 r.silent = Some(reason.clone());
@@ -14953,6 +15691,19 @@ impl Core {
                 .into_iter()
                 .flat_map(|m| m.values())
                 .any(|r| r.destructive().iter().any(|t| t == target))
+    }
+
+    /// Whether an open question is about a high-risk action or a hard-stop.
+    fn is_high_risk_question(&self, bot: &str, asked: &Value) -> bool {
+        if asked.get("risk").is_some_and(|r| !r.is_null()) {
+            return true;
+        }
+        let Ok(kind) = serde_json::from_value::<Kind>(asked["kind"].clone()) else {
+            return false;
+        };
+        let target = asked["target"].as_str().unwrap_or_default();
+        let title = asked["title"].as_str().unwrap_or_default();
+        self.is_hard_stop_action(bot, kind, target, title)
     }
 
     /// The service's own answer to "may this action run", or `None` when the user must be asked.

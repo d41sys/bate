@@ -3735,17 +3735,16 @@ impl Turn {
         let actions: Vec<proto::brief::BriefAction> =
             serde_json::from_value(actions_val).map_err(|e| format!("invalid `actions`: {e}"))?;
         proto::brief::validate(&title, &summary, &actions)?;
-        static BRIEF_N: AtomicU64 = AtomicU64::new(0);
-        let id = format!("brief-{}", BRIEF_N.fetch_add(1, Ordering::Relaxed) + 1);
         let count = actions.len();
+        // The service names the card and owns what an action may claim about itself.
         self.out.send(&Event::BriefCard {
-            id: id.clone(),
+            id: String::new(),
             title,
             summary,
             actions,
         });
         Ok(format!(
-            "Brief card emitted (id: {id}, {count} proposed action(s)). Waiting for the user to approve, edit, or dismiss."
+            "Brief card emitted ({count} proposed action(s)). Waiting for the user to approve, edit, or dismiss."
         ))
     }
 

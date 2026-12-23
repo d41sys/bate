@@ -980,6 +980,7 @@ const ALLOWED_OVER_LAN: &[&str] = &[
     "list_deleted_memory",
     "forget_memory",
     "list_briefs",
+    // Named here so that `Core` answers a device `forbidden`: it may settle no Brief action.
     "act_brief",
     "get_notifications",
     "set_notifications",

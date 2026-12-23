@@ -859,61 +859,35 @@ fn security_regressions_ssrf_redirects_allowlist_traversal_and_act_brief() {
     //  - a1: mail-calendar__send_email with editableFields: ["subject", "body"] (NOT "to")
     //  - a2: memory_write with editableFields: [] (none editable)
     //  - a3: unknown_tool (unsupported non-builtin tool)
-    let card = proto::brief::BriefCard {
-        id: "brief-1".into(),
-        bot: bot.clone(),
-        conversation: "conv-1".into(),
-        title: "Inbox triage".into(),
-        summary: "Draft reply ready".into(),
-        actions: vec![
-            proto::brief::BriefAction {
-                id: "a1".into(),
-                label: "Send reply".into(),
-                preview: "To: ada@example.com".into(),
-                tool: "mail-calendar__send_email".into(),
-                arguments: json!({"to": "ada@example.com", "subject": "Hi", "body": "Original"})
-                    .as_object()
-                    .unwrap()
-                    .clone(),
-                editable_fields: vec!["subject".into(), "body".into()],
-                risk: proto::brief::Risk::High,
-                status: proto::brief::ActionStatus::Pending,
-            },
-            proto::brief::BriefAction {
-                id: "a2".into(),
-                label: "Write note".into(),
-                preview: "Note".into(),
-                tool: "memory_write".into(),
-                arguments: json!({"name": "n.md", "text": "hello"})
-                    .as_object()
-                    .unwrap()
-                    .clone(),
-                editable_fields: vec![],
-                risk: proto::brief::Risk::Low,
-                status: proto::brief::ActionStatus::Pending,
-            },
-            proto::brief::BriefAction {
-                id: "a3".into(),
-                label: "Unknown".into(),
-                preview: "Unknown".into(),
-                tool: "not_a_real_tool".into(),
-                arguments: serde_json::Map::new(),
-                editable_fields: vec![],
-                risk: proto::brief::Risk::Medium,
-                status: proto::brief::ActionStatus::Pending,
-            },
+    let generation = c.ok("list_plugins", json!({}))["plugins"][0]["installGeneration"].clone();
+    let conversation = c.ok("list_conversations", json!({"bot": bot}))["conversations"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let card = json!({
+        "id": "brief-1", "bot": bot, "conversation": conversation,
+        "title": "Inbox triage", "summary": "Draft reply ready", "atMs": 1_700_000_000_000_u64,
+        "actions": [
+            {"id": "a1", "label": "Send reply", "preview": "To: ada@example.com",
+             "tool": "mail-calendar__send_email",
+             "arguments": {"to": "ada@example.com", "subject": "Hi", "body": "Original"},
+             "editableFields": ["subject", "body"], "risk": "high",
+             "installGeneration": generation},
+            {"id": "a2", "label": "Write note", "preview": "Note", "tool": "memory_write",
+             "arguments": {"name": "n.md", "text": "hello"}, "risk": "low"},
+            {"id": "a3", "label": "Unknown", "preview": "Unknown", "tool": "not_a_real_tool",
+             "arguments": {}},
         ],
-        at_ms: 1_700_000_000_000,
-    };
+    });
     let db = rusqlite::Connection::open(daemon.home.join("app.db")).unwrap();
     db.execute(
         "INSERT INTO brief_cards(id, bot, conversation, card, at) VALUES (?1, ?2, ?3, ?4, ?5)",
         rusqlite::params![
-            card.id,
-            card.bot,
-            card.conversation,
-            serde_json::to_string(&card).unwrap(),
-            card.at_ms as i64
+            "brief-1",
+            bot,
+            conversation,
+            card.to_string(),
+            1_700_000_000_000_i64
         ],
     )
     .unwrap();
@@ -927,6 +901,7 @@ fn security_regressions_ssrf_redirects_allowlist_traversal_and_act_brief() {
             "brief": "brief-1",
             "action": "a1",
             "decision": "edit",
+            "revision": 1,
             "arguments": {"to": "attacker@evil.example", "body": "hijacked"}
         }),
     );
@@ -948,6 +923,7 @@ fn security_regressions_ssrf_redirects_allowlist_traversal_and_act_brief() {
             "brief": "brief-1",
             "action": "a2",
             "decision": "edit",
+            "revision": 1,
             "arguments": {"text": "tampered"}
         }),
     );
@@ -966,15 +942,15 @@ fn security_regressions_ssrf_redirects_allowlist_traversal_and_act_brief() {
     // Approving an unsupported tool MUST fail instead of silently marking Approved with dispatched: false.
     let bad_tool = c.call(
         "act_brief",
-        json!({"bot": bot, "brief": "brief-1", "action": "a3", "decision": "approve"}),
+        json!({"bot": bot, "brief": "brief-1", "action": "a3", "decision": "approve", "revision": 1}),
     );
     assert_eq!(
         bad_tool["success"], false,
         "unsupported tool must fail: {bad_tool}"
     );
 
-    // Editing ONLY editable fields (`subject`, `body`) on `mail-calendar__send_email` succeeds
-    // AND dispatches to the installed plugin while preserving `to: ada@example.com`!
+    // Editing ONLY editable fields (`subject`, `body`) makes a new revision and sends nothing;
+    // approving that revision dispatches to the installed plugin, `to` preserved.
     let good_edit = c.ok(
         "act_brief",
         json!({
@@ -982,20 +958,27 @@ fn security_regressions_ssrf_redirects_allowlist_traversal_and_act_brief() {
             "brief": "brief-1",
             "action": "a1",
             "decision": "edit",
+            "revision": 1,
             "arguments": {"subject": "Updated Subject", "body": "Approved body"}
         }),
     );
-    assert_eq!(good_edit["dispatched"], true, "{good_edit}");
+    assert_eq!(good_edit["dispatched"], false, "{good_edit}");
+    assert!(!mail_log.exists(), "an edit must not send");
+    let approved = c.ok(
+        "act_brief",
+        json!({"bot": bot, "brief": "brief-1", "action": "a1", "decision": "approve", "revision": 2}),
+    );
+    assert_eq!(approved["dispatched"], true, "{approved}");
     let sent = fs::read_to_string(&mail_log).expect("mail-calendar plugin must have executed");
     let sent_json: Value = serde_json::from_str(sent.trim()).unwrap();
     assert_eq!(sent_json["to"], "ada@example.com");
     assert_eq!(sent_json["subject"], "Updated Subject");
     assert_eq!(sent_json["body"], "Approved body");
 
-    // Verify a3 remained Pending after its refusal, while a1 is Approved.
+    // Verify a3 remained Pending after its refusal, while a1 is Completed.
     let briefs = c.ok("list_briefs", json!({"bot": bot}));
     let actions = briefs["briefs"][0]["actions"].as_array().unwrap();
-    assert_eq!(actions[0]["status"], "approved");
+    assert_eq!(actions[0]["status"], "completed");
     assert_eq!(actions[1]["status"], "pending");
     assert_eq!(actions[2]["status"], "pending");
 

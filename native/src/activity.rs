@@ -222,6 +222,19 @@ fn briefs_body(app: &App, k: &Tokens) -> V {
         .child(list.w_full().max_w(THREAD_W + 2.0 * SPACE_5))
 }
 
+/// What became of a Brief action, in the person's words.
+pub(crate) fn brief_status(status: ActionStatus) -> &'static str {
+    match status {
+        ActionStatus::Pending => "Waiting for you",
+        ActionStatus::Executing => "Running…",
+        ActionStatus::Completed => "Done",
+        ActionStatus::Failed => "Failed",
+        ActionStatus::Uncertain => "Outcome unknown: it may have happened",
+        ActionStatus::Dismissed => "Dismissed",
+        ActionStatus::Quarantined => "Cannot be run",
+    }
+}
+
 fn brief_history_card(app: &App, card: &BriefCard, k: &Tokens) -> V {
     let bot = app.state.bots.iter().find(|b| b.id == card.bot);
     let bot_name = bot.map_or(card.bot.as_str(), |b| b.name.as_str());
@@ -336,6 +349,7 @@ fn brief_history_card(app: &App, card: &BriefCard, k: &Tokens) -> V {
             ActionStatus::Pending => {
                 let (b1, id1, aid1) = (card.bot.clone(), card.id.clone(), act.id.clone());
                 let (b2, id2, aid2) = (card.bot.clone(), card.id.clone(), act.id.clone());
+                let revision = act.revision;
                 forms::actions(vec![
                     forms::action(
                         k,
@@ -345,7 +359,9 @@ fn brief_history_card(app: &App, card: &BriefCard, k: &Tokens) -> V {
                         true,
                         true,
                     )
-                    .on_press(move |app: &mut App| app.act_brief_for(&b1, &id1, &aid1, "approve")),
+                    .on_press(move |app: &mut App| {
+                        app.act_brief_for(&b1, &id1, &aid1, "approve", revision);
+                    }),
                     forms::action(
                         k,
                         format!("activity-brief-{}-{}-dismiss", card.id, act.id),
@@ -354,14 +370,12 @@ fn brief_history_card(app: &App, card: &BriefCard, k: &Tokens) -> V {
                         true,
                         true,
                     )
-                    .on_press(move |app: &mut App| app.act_brief_for(&b2, &id2, &aid2, "dismiss")),
+                    .on_press(move |app: &mut App| {
+                        app.act_brief_for(&b2, &id2, &aid2, "dismiss", revision);
+                    }),
                 ])
             }
-            ActionStatus::Approved => text("Approved")
-                .font_size(SIZE_SMALL)
-                .line_height(LEADING_SMALL)
-                .color(k.fg_muted),
-            ActionStatus::Dismissed => text("Dismissed")
+            settled => text(brief_status(settled))
                 .font_size(SIZE_SMALL)
                 .line_height(LEADING_SMALL)
                 .color(k.fg_muted),

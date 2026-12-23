@@ -10,17 +10,31 @@ use crate::keychain;
 use crate::memory_vec;
 use crate::oauth::Tokens;
 use crate::sys::{log, random_hex};
+use proto::brief::{ActionStatus, BriefCard, Risk};
 use proto::connectors::{Connector, Transport};
 use proto::permissions::{Grant, GrantScope, Kind, Level};
 use proto::projects::Project;
 use proto::routines::{Routine, RoutineRun};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 pub type Result<T, E = rusqlite::Error> = std::result::Result<T, E>;
 
 pub struct Store(Connection);
+
+/// The person's approval of one revision of a Brief action, about to be dispatched.
+pub struct BriefClaim<'a> {
+    pub bot: &'a str,
+    pub card: &'a str,
+    pub action: &'a str,
+    pub revision: u32,
+    /// The permission and target the approval log records.
+    pub kind: Kind,
+    pub target: &'a str,
+    pub by: AnsweredBy,
+    pub at_ms: u64,
+}
 
 /// Whose file copies they are: what is kept is bounded for each, and goes with it.
 #[derive(Clone, Copy)]
@@ -559,8 +573,9 @@ CREATE TABLE IF NOT EXISTS conversation_drafts(conversation TEXT PRIMARY KEY REF
 
 /// What `PRAGMA user_version` holds: 0 before relations were foreign keys, 1 for those, 2 once
 /// a bot has many conversations and the transcript, the waiting prompts and the open questions
-/// belong to a conversation, 3 once `ledger` records a SHA-256 `text_hash` per prompt nonce.
-const SCHEMA_VERSION: i64 = 3;
+/// belong to a conversation, 3 once `ledger` records a SHA-256 `text_hash` per prompt nonce, 4
+/// once Brief actions have outcomes and revisions.
+const SCHEMA_VERSION: i64 = 4;
 
 /// Every table that holds rows of a bot, in its `bot` column, besides `bots`, `mail` and
 /// `conversations`. A test compares it with the schema: a new table with a `bot` column that is
@@ -628,7 +643,7 @@ fn old_version(conn: &Connection) -> Result<Option<i64>> {
 /// The move cannot be undone, and an older version cannot read its result: before it, keeps one
 /// copy of the database next to it, `<file>.before-N`, readable by its owner only, where N is
 /// one more than the version the database has (`before-1` holds one from before foreign keys,
-/// `before-2` one of version 1, `before-3` one of version 2). A copy that is already there is
+/// `before-2` one of version 1, `before-3` one of version 2, and so on). A copy that is already there is
 /// kept (a move that failed is tried again from the same database). Without the copy there is no
 /// move.
 fn back_up(conn: &Connection, path: &Path) -> Result<()> {
@@ -671,6 +686,195 @@ fn back_up(conn: &Connection, path: &Path) -> Result<()> {
         "{}: kept as it was before the move to version {SCHEMA_VERSION}",
         copy.display()
     );
+    Ok(())
+}
+
+/// The stored cards whose JSON `filter` picks: each row's owner and card.
+fn brief_rows(conn: &Connection, filter: &str) -> Result<Vec<(String, String, String, String)>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT id, bot, conversation, card FROM brief_cards WHERE {filter}"
+    ))?;
+    stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+        .collect()
+}
+
+/// Writes a card into its owner's row, and its actions as they are now into the transcript entry
+/// that proposed them, so that a conversation read again shows what became of each. A row of
+/// another bot or conversation is left alone.
+fn write_brief(conn: &Connection, card: &BriefCard) -> Result<()> {
+    conn.execute(
+        "INSERT INTO brief_cards(id, bot, conversation, card, at) VALUES (?1, ?2, ?3, ?4, ?5) \
+         ON CONFLICT(id) DO UPDATE SET card = ?4 WHERE bot = ?2 AND conversation = ?3",
+        params![card.id, card.bot, card.conversation, json(card), card.at_ms],
+    )?;
+    update_brief_entries(conn, card, |entry| entry["actions"] = json!(card.actions))
+}
+
+fn update_brief_entries(
+    conn: &Connection,
+    card: &BriefCard,
+    change: impl Fn(&mut Value),
+) -> Result<()> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT seq, entry FROM transcript WHERE conversation = ?1 \
+         AND json_extract(entry, '$.type') = 'brief_card' AND json_extract(entry, '$.id') = ?2",
+    )?;
+    let entries: Vec<(i64, Value)> = stmt
+        .query_map([&card.conversation, &card.id], |r| {
+            Ok((r.get(0)?, parse(r.get(1)?)?))
+        })?
+        .collect::<Result<_>>()?;
+    for (seq, mut entry) in entries {
+        change(&mut entry);
+        conn.execute(
+            "UPDATE transcript SET entry = ?1 WHERE seq = ?2",
+            params![entry.to_string(), seq],
+        )?;
+    }
+    Ok(())
+}
+
+/// Cards from before actions had outcomes. A card that names another owner than its row (card
+/// ids once began again at 1 with each engine, and a second bot's card took the first one's row)
+/// cannot be run. An action that reaches outside the bot (a plugin's, or a message, the browser,
+/// an app) may have been done whatever its stored status says, so it is never done again. What
+/// is left is shown as the call it is, not as the model described it.
+fn migrate_briefs(conn: &Connection) -> Result<()> {
+    for (id, bot, conversation, text) in brief_rows(conn, "1")? {
+        // A card that cannot be read cannot be run either.
+        let Ok(mut card) = serde_json::from_str::<BriefCard>(&text) else {
+            continue;
+        };
+        let owner: Option<String> = conn
+            .query_row(
+                "SELECT bot FROM conversations WHERE id = ?1",
+                [&conversation],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let conflicting = card.id != id
+            || card.bot != bot
+            || card.conversation != conversation
+            || owner.is_some_and(|owner| owner != bot);
+        (card.id, card.bot, card.conversation) = (id, bot, conversation);
+        for action in &mut card.actions {
+            if conflicting {
+                action.status = ActionStatus::Quarantined;
+                continue;
+            }
+            let outward = action.tool.contains("__")
+                || matches!(
+                    action.tool.as_str(),
+                    "message_bot" | "browser" | "apple" | "desktop"
+                );
+            if outward && action.status == ActionStatus::Pending {
+                action.status = ActionStatus::Uncertain;
+            }
+            // What may still be approved is described as the service describes it at approval.
+            let note = action.arguments.get("name").and_then(Value::as_str);
+            let (label, risk) = match note {
+                Some(name) if action.tool == "memory_write" => {
+                    (proto::brief::note_write_label(name.trim()), Risk::Low)
+                }
+                _ => (action.tool.clone(), Risk::High),
+            };
+            action.label = label.chars().take(proto::brief::MAX_LABEL).collect();
+            action.preview = proto::brief::shown_call(&action.tool, &action.arguments);
+            action.risk = risk;
+        }
+        conn.execute(
+            "UPDATE brief_cards SET card = ?1 WHERE id = ?2",
+            params![json(&card), card.id],
+        )?;
+        // The entry under a conflicting card's id is the first card: it is closed, not replaced.
+        update_brief_entries(conn, &card, |entry| {
+            if !conflicting {
+                entry["actions"] = json!(card.actions);
+            } else if let Some(actions) = entry["actions"].as_array_mut() {
+                for action in actions {
+                    action["status"] = json!(ActionStatus::Quarantined);
+                }
+            }
+        })?;
+    }
+    Ok(())
+}
+
+/// The service stopped while these were out: nothing says whether they took effect.
+fn interrupted_briefs(conn: &Connection) -> Result<()> {
+    for (.., text) in brief_rows(conn, "instr(card, '\"executing\"') > 0")? {
+        let Ok(mut card) = serde_json::from_str::<BriefCard>(&text) else {
+            continue;
+        };
+        for action in &mut card.actions {
+            if action.status == ActionStatus::Executing {
+                action.status = ActionStatus::Uncertain;
+            }
+        }
+        write_brief(conn, &card)?;
+    }
+    Ok(())
+}
+
+/// One settled permission question, to be logged.
+struct Approval<'a> {
+    bot: &'a str,
+    conversation: Option<&'a str>,
+    at_ms: u64,
+    kind: Kind,
+    target: &'a str,
+    decision: Decision,
+    scope: ApprovalScope,
+    answered_by: AnsweredBy,
+}
+
+/// Adds a row to the bot's approval log and drops what is over the limit; the caller's
+/// transaction makes the chain and the row one.
+fn append_approval(conn: &Connection, row: Approval) -> Result<()> {
+    let Approval {
+        bot,
+        conversation,
+        at_ms,
+        kind,
+        target,
+        decision,
+        scope,
+        answered_by,
+    } = row;
+    let kind = serde_json::to_value(kind)
+        .ok()
+        .and_then(|v| v.as_str().map(str::to_owned))
+        .unwrap_or_default();
+    let target = proto::safety::redact_tool_secrets(target).0;
+    let prev: String = conn
+        .query_row(
+            "SELECT hash FROM approval_log WHERE bot = ?1 ORDER BY id DESC LIMIT 1",
+            [bot],
+            |r| r.get(0),
+        )
+        .optional()?
+        .unwrap_or_default();
+    let (decision, scope, by) = (decision.as_str(), scope.as_str(), answered_by.as_str());
+    let hash = approval_hash(
+        &prev,
+        conversation,
+        at_ms,
+        &kind,
+        &target,
+        decision,
+        scope,
+        by,
+    );
+    conn.execute(
+        "INSERT INTO approval_log(bot, conversation, at, kind, target, decision, scope, answered_by, hash) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+        params![bot, conversation, at_ms, kind, target, decision, scope, by, hash],
+    )?;
+    conn.execute(
+        "DELETE FROM approval_log WHERE bot = ?1 AND id <= \
+         (SELECT id FROM approval_log WHERE bot = ?1 ORDER BY id DESC LIMIT 1 OFFSET ?2)",
+        params![bot, APPROVAL_LOG_KEEP],
+    )?;
     Ok(())
 }
 
@@ -921,6 +1125,9 @@ fn migrate(conn: &Connection) -> Result<()> {
     }
     if first_search {
         rebuild_search_index(&tx)?;
+    }
+    if old_version(&tx)?.is_some() {
+        migrate_briefs(&tx)?;
     }
     backfill_memory_vectors(&tx)?;
     tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
@@ -2007,6 +2214,9 @@ impl Store {
             [],
         )?;
         conn.execute("DELETE FROM questions", [])?;
+        let tx = conn.unchecked_transaction()?;
+        interrupted_briefs(&tx)?;
+        tx.commit()?;
         move_secrets(&conn)?;
         Ok(Store(conn))
     }
@@ -2266,19 +2476,46 @@ impl Store {
         }
     }
 
-    /// Stores or replaces an Actionable Brief Card for `bot`.
-    pub fn put_brief(&self, card: &proto::brief::BriefCard) -> Result<()> {
-        self.0
-            .execute(
-                "INSERT INTO brief_cards(id, bot, conversation, card, at) VALUES (?1, ?2, ?3, ?4, ?5) \
-                 ON CONFLICT(id) DO UPDATE SET card = ?4, at = ?5",
-                params![card.id, card.bot, card.conversation, json(card), card.at_ms],
-            )
-            .map(drop)
+    /// Stores an Actionable Brief Card, or what became of one, for the bot it belongs to.
+    pub fn put_brief(&self, card: &BriefCard) -> Result<()> {
+        let tx = self.0.unchecked_transaction()?;
+        write_brief(&tx, card)?;
+        tx.commit()
+    }
+
+    /// Claims a pending action at the approved revision for dispatch and puts the person's
+    /// approval on record, both or neither. `None` when the action is not there to claim.
+    pub fn claim_brief(&self, claim: &BriefClaim) -> Result<Option<BriefCard>> {
+        let tx = self.0.unchecked_transaction()?;
+        let Some(mut card) = self.brief(claim.bot, claim.card)? else {
+            return Ok(None);
+        };
+        let Some(act) = card.actions.iter_mut().find(|a| {
+            a.id == claim.action
+                && a.status == ActionStatus::Pending
+                && a.revision == claim.revision
+        }) else {
+            return Ok(None);
+        };
+        act.status = ActionStatus::Executing;
+        write_brief(&tx, &card)?;
+        let row = Approval {
+            bot: claim.bot,
+            conversation: Some(&card.conversation),
+            at_ms: claim.at_ms,
+            kind: claim.kind,
+            target: claim.target,
+            decision: Decision::Allowed,
+            scope: ApprovalScope::Once,
+            answered_by: claim.by,
+        };
+        append_approval(&tx, row)?;
+        tx.commit()?;
+        Ok(Some(card))
     }
 
     /// Lists Actionable Brief Cards for `bot`, newest first (capped at 100).
-    pub fn list_briefs(&self, bot: &str) -> Result<Vec<proto::brief::BriefCard>> {
+    pub fn list_briefs(&self, bot: &str) -> Result<Vec<BriefCard>> {
         let mut stmt = self.0.prepare_cached(
             "SELECT card FROM brief_cards WHERE bot = ?1 ORDER BY at DESC LIMIT 100",
         )?;
@@ -2286,7 +2523,7 @@ impl Store {
     }
 
     /// Fetches a single Brief Card by id for `bot`.
-    pub fn brief(&self, bot: &str, id: &str) -> Result<Option<proto::brief::BriefCard>> {
+    pub fn brief(&self, bot: &str, id: &str) -> Result<Option<BriefCard>> {
         self.0
             .query_row(
                 "SELECT card FROM brief_cards WHERE bot = ?1 AND id = ?2",
@@ -5207,41 +5444,18 @@ impl Store {
         scope: ApprovalScope,
         answered_by: AnsweredBy,
     ) -> Result<()> {
-        let kind = serde_json::to_value(kind)
-            .ok()
-            .and_then(|v| v.as_str().map(str::to_owned))
-            .unwrap_or_default();
-        let target = proto::safety::redact_tool_secrets(target).0;
         let tx = self.0.unchecked_transaction()?;
-        let prev: String = tx
-            .query_row(
-                "SELECT hash FROM approval_log WHERE bot = ?1 ORDER BY id DESC LIMIT 1",
-                [bot],
-                |r| r.get(0),
-            )
-            .optional()?
-            .unwrap_or_default();
-        let (decision, scope, by) = (decision.as_str(), scope.as_str(), answered_by.as_str());
-        let hash = approval_hash(
-            &prev,
+        let row = Approval {
+            bot,
             conversation,
             at_ms,
-            &kind,
-            &target,
+            kind,
+            target,
             decision,
             scope,
-            by,
-        );
-        tx.execute(
-            "INSERT INTO approval_log(bot, conversation, at, kind, target, decision, scope, answered_by, hash) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-            params![bot, conversation, at_ms, kind, target, decision, scope, by, hash],
-        )?;
-        tx.execute(
-            "DELETE FROM approval_log WHERE bot = ?1 AND id <= \
-             (SELECT id FROM approval_log WHERE bot = ?1 ORDER BY id DESC LIMIT 1 OFFSET ?2)",
-            params![bot, APPROVAL_LOG_KEEP],
-        )?;
+            answered_by,
+        };
+        append_approval(&tx, row)?;
         tx.commit()
     }
 
@@ -6968,7 +7182,7 @@ mod tests {
             store.set_fallback_model(id, "fallback-m").unwrap();
             store.set_fast_model(id, "fast-m").unwrap();
             store
-                .put_brief(&proto::brief::BriefCard {
+                .put_brief(&BriefCard {
                     id: format!("brief-{id}"),
                     bot: id.into(),
                     conversation: conversation[id].clone(),
@@ -6976,6 +7190,8 @@ mod tests {
                     summary: "S".into(),
                     actions: vec![],
                     at_ms: 1,
+                    askers: Vec::new(),
+                    mail: None,
                 })
                 .unwrap();
             store.set_blocked(id, "web__x", true).unwrap();
