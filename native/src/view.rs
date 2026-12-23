@@ -1189,7 +1189,6 @@ fn message(app: &App, cx: &Cx, i: usize) -> V {
         }
         Shown::Item(Item::Reply { id, text }) => {
             let actions = tray(
-                &k,
                 vec![
                     copy_button(
                         format!("copy-reply-{id}"),
@@ -1201,19 +1200,21 @@ fn message(app: &App, cx: &Cx, i: usize) -> V {
                 ],
             );
             inner = inner.child(reply(app, cx, *id, text));
-            // The newest reply's actions are under it, to be seen. An older one's lie over its
-            // end while it is pointed at, so that reading is not broken by a row of buttons.
-            inner = inner.child(if latest && !live {
-                actions.align_self(Align::Start)
-            } else {
-                actions
+            // The newest reply's actions are under it, to be seen. While it is still being
+            // written they keep their room unseen, so nothing jumps when it ends. An older
+            // one's lie over its end while it is pointed at, so that reading is not broken by
+            // a row of buttons.
+            inner = inner.child(match (latest, live) {
+                (true, false) => actions.align_self(Align::Start),
+                (true, true) => actions.align_self(Align::Start).show_on_hover(),
+                (false, _) => actions
                     .absolute()
                     .bottom(0.0)
                     .right(0.0)
                     .fill(k.bg_raised)
                     .shadows(shadow_1(k.scheme))
                     .show_on_hover()
-                    .animate(Motion::ease(FAST))
+                    .animate(Motion::ease(FAST)),
             });
         }
         Shown::Run { id, parts } => {
@@ -1406,7 +1407,7 @@ fn copy_button(key: String, label: &str, words: String, k: &Tokens) -> V {
 }
 
 /// `.item > .actions`: what can be done with a reply, in a row.
-fn tray(k: &Tokens, buttons: Vec<V>) -> V {
+fn tray(buttons: Vec<V>) -> V {
     row().pad(SPACE_0).radius(RADIUS_M).children(buttons)
 }
 
