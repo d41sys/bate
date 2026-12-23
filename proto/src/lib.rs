@@ -326,6 +326,8 @@ pub enum ModelLimit {
     Images,
     /// The server refused the thinking level.
     Effort,
+    /// The model has no `xhigh` thinking level: it was asked with `high`.
+    EffortHigh,
     /// The model wrote a tool call as text: nothing of it was run.
     WrittenCall,
 }

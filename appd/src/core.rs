@@ -17021,6 +17021,10 @@ impl Core {
                             "{model} did not take the thinking level, so it was asked without one."
                         ),
                     ),
+                    ModelLimit::EffortHigh => (
+                        None,
+                        format!("{model} has no xhigh thinking level, so it was asked with high."),
+                    ),
                     ModelLimit::WrittenCall => (
                         None,
                         format!(

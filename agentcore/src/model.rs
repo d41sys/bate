@@ -665,7 +665,10 @@ fn anthropic_body(ask: &Ask) -> Value {
         if adaptive_thinking(ask.model) {
             // Claude 4.7 and later send empty thinking text unless asked to summarise it.
             body["thinking"] = json!({"type": "adaptive", "display": "summarized"});
-            let effort = ask.effort.filter(|e| *e != "minimal").unwrap_or("low");
+            let mut effort = ask.effort.filter(|e| *e != "minimal").unwrap_or("low");
+            if lowers_xhigh(ask.model, ask.effort) {
+                effort = "high";
+            }
             body["output_config"] = json!({"effort": effort});
         } else {
             body["thinking"] = json!({"type": "enabled", "budget_tokens": b});
@@ -879,6 +882,8 @@ struct Refusals {
     tools: bool,
     /// Pictures, likewise.
     images: bool,
+    /// Said that `xhigh` is sent to it as `high`.
+    lowered: bool,
 }
 
 impl Refused {
@@ -1190,6 +1195,13 @@ impl Provider {
                     if tried_images {
                         self.refused.mark(base_url, ask.model, |r| r.images = true);
                         on(Delta::Limit(ModelLimit::Images));
+                    }
+                    if api == Api::Anthropic
+                        && !refused.lowered
+                        && lowers_xhigh(ask.model, effective_ask.effort)
+                    {
+                        self.refused.mark(base_url, ask.model, |r| r.lowered = true);
+                        on(Delta::Limit(ModelLimit::EffortHigh));
                     }
                     reply.model = ask.model.to_owned();
                     return Ok(reply);
@@ -1544,30 +1556,33 @@ fn untooled(message: &mut Value) {
     }
 }
 
-/// Whether the Claude model `model` takes adaptive thinking: Claude 4.6 and later, of which 4.7
-/// and later refuse a token budget. Named `claude-<family>-<major>[-<minor>]`, however a server
-/// prefixes it; the older `claude-3-…` names and names not of this shape keep the budget.
-fn adaptive_thinking(model: &str) -> bool {
-    let Some((_, name)) = model.split_once("claude-") else {
-        return false;
-    };
+/// The `<major>[-<minor>]` of a model named `claude-<family>-…`.
+fn claude_version(model: &str) -> Option<(u32, u32)> {
+    let (_, name) = model.split_once("claude-")?;
     let mut parts = name.split(['-', '.', '@', ':']);
-    if parts
-        .next()
-        .is_none_or(|family| family.parse::<u32>().is_ok())
-    {
-        return false;
+    if parts.next()?.parse::<u32>().is_ok() {
+        return None;
     }
-    let Some(major) = parts.next().and_then(|p| p.parse::<u32>().ok()) else {
-        return false;
-    };
+    let major = parts.next()?.parse::<u32>().ok()?;
     // Eight digits after the major number are a date.
     let minor = parts
         .next()
         .filter(|p| p.len() <= 2)
         .and_then(|p| p.parse::<u32>().ok())
         .unwrap_or(0);
-    (major, minor) >= (4, 6)
+    Some((major, minor))
+}
+
+/// Whether the Claude model `model` takes adaptive thinking: Claude 4.6 and later, of which 4.7
+/// and later refuse a token budget. Named `claude-<family>-<major>[-<minor>]`, however a server
+/// prefixes it; the older `claude-3-…` names and names not of this shape keep the budget.
+fn adaptive_thinking(model: &str) -> bool {
+    claude_version(model).is_some_and(|v| v >= (4, 6))
+}
+
+/// Claude 4.6 takes `low`, `medium`, `high` and `max`: `xhigh` is sent to it as `high`.
+fn lowers_xhigh(model: &str, effort: Option<&str>) -> bool {
+    effort == Some("xhigh") && claude_version(model) == Some((4, 6))
 }
 
 /// What a hosted search looked for: its query, else the first of its queries, else the page.

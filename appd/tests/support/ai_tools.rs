@@ -916,11 +916,11 @@ fn claude_is_asked_to_think_the_way_its_model_takes_and_a_refused_level_is_said(
     );
     assert!(body["output_config"].is_null(), "{body}");
     // A level the model refuses: asked without, and said.
-    let (body, said) = ask(&mut w, "n3", "claude-sonnet-4-6", "xhigh");
+    let (body, said) = ask(&mut w, "n3", "claude-opus-4-7", "xhigh");
     assert!(body["thinking"].is_null(), "{body}");
     assert_eq!(
         said,
-        ["claude-sonnet-4-6 did not take the thinking level, so it was asked without one."]
+        ["claude-opus-4-7 did not take the thinking level, so it was asked without one."]
     );
 }
 
