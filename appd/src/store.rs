@@ -7290,6 +7290,15 @@ impl Store {
         stmt.query_map([bot, path], |r| r.get(0))?.collect()
     }
 
+    /// The files any bot's own changes have left inside an app.
+    pub fn written_in_apps(&self) -> Result<Vec<String>> {
+        let mut stmt = self.0.prepare_cached(
+            "SELECT DISTINCT path FROM file_copies WHERE who = 'bot' AND path LIKE '%.app/%' \
+             AND state != 'not_done' AND after_sum IS NOT NULL",
+        )?;
+        stmt.query_map([], |r| r.get(0))?.collect()
+    }
+
     /// The earlier versions of the file at `path` (those with content), newest first.
     pub fn versions(&self, path: &str) -> Result<Vec<Version>> {
         let mut stmt = self.0.prepare_cached(

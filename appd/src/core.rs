@@ -5107,6 +5107,9 @@ impl Core {
                 let opener = turn_files::Opener {
                     probes: paths::home().join("openwith"),
                     osascript: apple::Tools::system(None).osascript,
+                    applications: turn_files::application_folders(
+                        std::env::var_os("HOME").as_deref().map(Path::new),
+                    ),
                 };
                 self.reply_later(client, id, "turn_file", move || {
                     turn_files::act(&file, &rights, &opener, action)
@@ -8987,6 +8990,14 @@ impl Core {
                 .vault()
                 .map_err(internal)?
                 .map(|v| proto::dir::real_path(&v.path).unwrap_or(v.path)),
+            work: self.changes_root(bot).ok(),
+            made: self
+                .store
+                .written_in_apps()
+                .map_err(internal)?
+                .into_iter()
+                .map(PathBuf::from)
+                .collect(),
         };
         Ok((files, rights))
     }

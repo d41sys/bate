@@ -40,6 +40,14 @@ const APP_FOR: &str = r#"function run(argv) {
   return ObjC.unwrap(app.path) + "\n" + id;
 }"#;
 
+/// Opens a file of plain text when the person's own app for it may not be given it.
+const TEXT_EDIT: &str = "/System/Applications/TextEdit.app";
+/// The kinds that are plain text: TextEdit shows them and runs nothing.
+const PLAIN_TEXT: &[&str] = &[
+    "md", "markdown", "txt", "log", "csv", "tsv", "json", "yaml", "yml", "toml", "rs", "swift",
+    "go", "c", "h", "cpp", "hpp", "java", "kt", "sql", "css",
+];
+
 /// Apps that run what they are given, or install it, by identifier in lower case.
 const RUNS_FILES: &[&str] = &[
     "co.zeit.hyper",
@@ -79,6 +87,10 @@ pub struct Rights {
     pub whole_disk: bool,
     /// The notes vault, links followed, when there is one.
     pub vault: Option<PathBuf>,
+    /// The folder the bot works in, links followed: `list_changes` names files from here.
+    pub work: Option<PathBuf>,
+    /// The files some bot has written inside an app.
+    pub made: Vec<PathBuf>,
 }
 
 /// What it takes to open a file.
@@ -86,6 +98,24 @@ pub struct Opener {
     /// A folder of the service's own for the empty files the app is asked about.
     pub probes: PathBuf,
     pub osascript: PathBuf,
+    /// The folders an app may be opened from, links followed.
+    pub applications: Vec<PathBuf>,
+}
+
+/// The folders apps are installed in. `home` is the person's.
+pub fn application_folders(home: Option<&Path>) -> Vec<PathBuf> {
+    [
+        "/Applications",
+        "/System/Applications",
+        "/System/Library/CoreServices",
+        // Where Safari really is: part of the sealed system, as the three above are.
+        "/System/Volumes/Preboot/Cryptexes/App/System/Applications",
+    ]
+    .iter()
+    .map(PathBuf::from)
+    .chain(home.map(|home| home.join("Applications")))
+    .filter_map(|folder| folder.canonicalize().ok())
+    .collect()
 }
 
 /// The file as it is, when it may be acted on; else why not.
@@ -174,26 +204,51 @@ fn is_alias(path: &Path) -> bool {
     size >= 10 && info[8] & 0x80 != 0
 }
 
-/// The app that opens files of this extension, or why the file is only shown.
-fn app_for(extension: &str, opener: &Opener) -> Result<String, String> {
-    let unknown = || "macOS could not say which app opens it, so it is only shown in Finder.";
+/// The app the person's Mac opens files of this extension with, when it may be given one of the
+/// bot's; else why not, as the end of a sentence.
+fn app_for(extension: &str, rights: &Rights, opener: &Opener) -> Result<PathBuf, String> {
+    let unknown = || "macOS could not say which app opens it".to_owned();
     let probe = opener.probes.join(format!("probe.{extension}"));
     fs::create_dir_all(&opener.probes)
         .and_then(|()| fs::write(&probe, b""))
         .map_err(|_| unknown())?;
     let answer = asked(&opener.osascript, &probe).ok_or_else(unknown)?;
     if answer.trim().is_empty() {
-        return Err("No app on this Mac opens this kind of file.".to_owned());
+        return Err("no app on this Mac opens this kind of file".to_owned());
     }
     let (app, id) = answer.trim_end().split_once('\n').ok_or_else(unknown)?;
+    let app = Path::new(app);
+    let called = name(app);
+    let called = called.strip_suffix(".app").unwrap_or(&called);
     if id.is_empty() || RUNS_FILES.contains(&id.to_ascii_lowercase().as_str()) {
-        let app = name(Path::new(app));
         return Err(format!(
-            "On this Mac such a file opens with {}, which could run it, so it is only shown in Finder.",
-            app.strip_suffix(".app").unwrap_or(&app)
+            "on this Mac such a file opens with {called}, which could run it"
         ));
     }
-    Ok(app.to_owned())
+    installed(app, rights, &opener.applications)
+        .map_err(|why| format!("the app for it, {called}, {why}"))
+}
+
+/// Where `app` really is, when that is a folder apps are installed in and no bot put it there.
+fn installed(
+    app: &Path,
+    rights: &Rights,
+    applications: &[PathBuf],
+) -> Result<PathBuf, &'static str> {
+    let real = app.canonicalize().map_err(|_| "is not there")?;
+    if !applications.iter().any(|folder| real.starts_with(folder)) {
+        return Err("is not in an Applications folder");
+    }
+    // A bot with the whole disk may write anywhere the person may; what is known of that is what
+    // its own changes recorded. A program it ran leaves no such record.
+    let in_reach = rights
+        .roots
+        .iter()
+        .any(|root| real.starts_with(root) || root.starts_with(&real));
+    if in_reach || rights.made.iter().any(|file| file.starts_with(&real)) {
+        return Err("is one a bot could have written");
+    }
+    Ok(real)
 }
 
 /// What [`APP_FOR`] says of `probe`.
@@ -314,6 +369,13 @@ pub fn list(files: &[Changed], rights: &Rights) -> Value {
                 "kind": kind(&file.path),
                 "opens": false,
             });
+            if let Some(within) = rights
+                .work
+                .as_ref()
+                .and_then(|work| file.path.strip_prefix(work).ok())
+            {
+                entry["changes"] = json!(within);
+            }
             match look(file, rights) {
                 Ok(found) => {
                     entry["bytes"] = json!(found.bytes);
@@ -350,21 +412,25 @@ pub fn act(
     let mut note = found.only_shown.map(str::to_owned);
     let mut app = None;
     if action != Action::Reveal && note.is_none() {
-        match app_for(&extension(&file.path), opener) {
+        let extension = extension(&file.path);
+        match app_for(&extension, rights, opener) {
             Ok(found) => app = Some(found),
-            Err(why) => note = Some(why),
+            Err(why) if PLAIN_TEXT.contains(&extension.as_str()) => {
+                app = Some(PathBuf::from(TEXT_EDIT));
+                note = Some(format!("It opens in TextEdit, because {why}."));
+            }
+            Err(why) => note = Some(format!("It is only shown in Finder, because {why}.")),
         }
     }
-    if action == Action::Open
-        && let Some(why) = note
-    {
-        return Err(("refused", why));
+    let opens = action == Action::Reveal && note.is_none() || app.is_some();
+    if action == Action::Open && !opens {
+        return Err(("refused", note.unwrap_or_default()));
     }
     if action != Action::Check {
         let mut open = Command::new(desktop::opener());
         match app {
-            Some(app) => open.args(["-a", &app]),
-            None => open.arg("-R"),
+            Some(app) if action == Action::Open => open.arg("-a").arg(app),
+            _ => open.arg("-R"),
         };
         let done = open
             .arg(&file.path)
@@ -376,7 +442,7 @@ pub fn act(
             return Err(("open_failed", "macOS could not open it.".to_owned()));
         }
     }
-    let mut answer = json!({"path": file.path, "opens": note.is_none()});
+    let mut answer = json!({"path": file.path, "opens": opens});
     if let Some(note) = note {
         answer["note"] = json!(note);
     }
@@ -434,6 +500,8 @@ mod tests {
                 roots: vec![self.0.clone()],
                 whole_disk: false,
                 vault: None,
+                work: None,
+                made: Vec::new(),
             };
             (Changed { path, left }, rights)
         }
@@ -475,6 +543,49 @@ mod tests {
             .unwrap();
         let why = look(&file, &rights).err().unwrap();
         assert!(why.contains("too large to check"), "{why}");
+    }
+
+    #[test]
+    fn an_app_is_taken_only_from_an_applications_folder_no_bot_has_written() {
+        let folder = Folder::new("apps");
+        let applications = folder.0.join("Applications");
+        let app = applications.join("Reader.app");
+        let outside = folder.0.join("project/Reader.app");
+        fs::create_dir_all(&app).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        let folders = [applications.clone()];
+        let (_, mut rights) = folder.left("a.txt", b"a");
+        rights.roots = vec![folder.0.join("project")];
+        assert_eq!(installed(&app, &rights, &folders), Ok(app.clone()));
+        // Where it really is counts, not what it is called.
+        let linked = applications.join("Linked.app");
+        std::os::unix::fs::symlink(&outside, &linked).unwrap();
+        for other in [&outside, &linked] {
+            let why = installed(other, &rights, &folders).unwrap_err();
+            assert!(why.contains("not in an Applications folder"), "{why}");
+        }
+        for roots in [applications.clone(), app.join("Contents")] {
+            let mut rights = folder.left("a.txt", b"a").1;
+            rights.roots = vec![roots];
+            let why = installed(&app, &rights, &folders).unwrap_err();
+            assert!(why.contains("could have written"), "{why}");
+        }
+        rights.made = vec![app.join("Contents/Info.plist")];
+        let why = installed(&app, &rights, &folders).unwrap_err();
+        assert!(why.contains("could have written"), "{why}");
+    }
+
+    #[test]
+    fn a_turn_of_many_files_lists_the_first_fifty_and_says_there_are_more() {
+        let folder = Folder::new("many");
+        let (_, rights) = folder.left("a.txt", b"a");
+        let files: Vec<Changed> = (0..=MAX_FILES)
+            .map(|n| folder.left(&format!("{n}.txt"), b"a").0)
+            .collect();
+        let listed = list(&files, &rights);
+        assert_eq!(listed["files"].as_array().unwrap().len(), 50);
+        assert_eq!(listed["more"], true);
+        assert_eq!(list(&files[..50], &rights)["more"], false);
     }
 
     #[test]

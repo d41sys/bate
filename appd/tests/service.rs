@@ -43623,6 +43623,7 @@ fn a_turns_files_are_listed_and_opened_only_while_they_are_what_the_bot_left() {
         call("c4", "gone.txt", "two"),
         call("c5", "edited.txt", "three"),
         call("c6", "sub/deep.txt", "four"),
+        call("c8", "chart.pdf", "five"),
         said("Written."),
         call("c7", "report.md", "harvest, again"),
         said("Rewritten."),
@@ -43656,8 +43657,14 @@ fn a_turns_files_are_listed_and_opened_only_while_they_are_what_the_bot_left() {
     )
     .unwrap();
     fs::set_permissions(&resolver, fs::Permissions::from_mode(0o755)).unwrap();
-    let editor = "/Applications/TextEdit.app";
-    fs::write(&app, format!("{editor}\ncom.apple.TextEdit\n")).unwrap();
+    // Apps that are really there: where one stands is looked at.
+    let editor = "/System/Applications/Preview.app";
+    let text_edit = "/System/Applications/TextEdit.app";
+    let terminal = "/System/Applications/Utilities/Terminal.app";
+    let own = home.join("Fake.app");
+    fs::create_dir_all(&own).unwrap();
+    let default = format!("{editor}\ncom.apple.Preview\n");
+    fs::write(&app, &default).unwrap();
     let _service = Service::start_with(&home, |c| {
         c.env_remove("APPD_ENGINE")
             .env_remove("BATE_MODEL_API_KEY")
@@ -43701,13 +43708,17 @@ fn a_turns_files_are_listed_and_opened_only_while_they_are_what_the_bot_left() {
             "linked.txt",
             "gone.txt",
             "edited.txt",
-            "deep.txt"
+            "deep.txt",
+            "chart.pdf"
         ]
     );
     // A later turn of the bot's rewrote it: it is still the bot's text.
     assert_eq!(files[0]["opens"], true, "{}", files[0]);
     assert_eq!(files[0]["kind"], "Text");
     assert_eq!(files[0]["bytes"], 14);
+    // As `list_changes` names it, from the folder the bot works in.
+    assert_eq!(files[0]["changes"], "report.md", "{}", files[0]);
+    assert_eq!(files[5]["changes"], "sub/deep.txt", "{}", files[5]);
     assert_eq!(files[1]["opens"], false, "{}", files[1]);
     assert_eq!(files[1]["kind"], "Script");
 
@@ -43753,22 +43764,48 @@ fn a_turns_files_are_listed_and_opened_only_while_they_are_what_the_bot_left() {
     fs::rename(dir.join("kept.md"), &report).unwrap();
     fs::write(&opened, &log).unwrap();
 
-    // An app that would run the file, or none: the file is only shown.
+    // The person's app would run the file, is none, or stands where a bot could have put it: a
+    // file of plain text opens in TextEdit and says why, any other is only shown.
+    let chart = path("chart.pdf");
+    let mut log = log;
     for (said, words) in [
         (
-            "/System/Applications/Utilities/Terminal.app\ncom.apple.Terminal\n",
+            format!("{terminal}\ncom.apple.Terminal\n"),
             "opens with Terminal",
         ),
-        ("", "No app on this Mac"),
+        (String::new(), "no app on this Mac"),
+        (
+            format!("{}\nexample.fake\n", own.display()),
+            "not in an Applications folder",
+        ),
     ] {
         fs::write(&app, said).unwrap();
         let checked = w.ok("turn_file", press(&report, "check"));
+        assert_eq!(checked["opens"], true, "{checked}");
+        let note = checked["note"].as_str().unwrap();
+        assert!(
+            note.starts_with("It opens in TextEdit, because") && note.contains(words),
+            "{note}"
+        );
+        w.ok("turn_file", press(&report, "open"));
+        log += &format!("-a {text_edit} {report}\n");
+        assert_eq!(text_of(&opened), log);
+        let checked = w.ok("turn_file", press(&chart, "check"));
         assert_eq!(checked["opens"], false, "{checked}");
-        let reply = w.err("turn_file", press(&report, "open"));
+        let reply = w.err("turn_file", press(&chart, "open"));
         assert!(reply["error"].as_str().unwrap().contains(words), "{reply}");
+        assert_eq!(text_of(&opened), log);
     }
-    assert_eq!(text_of(&opened), log);
-    fs::write(&app, format!("{editor}\ncom.apple.TextEdit\n")).unwrap();
+    fs::write(&app, &default).unwrap();
+
+    // macOS could not open it: that is what is said.
+    let works = text_of(&opener);
+    fs::write(&opener, "#!/bin/sh\nexit 1\n").unwrap();
+    assert_eq!(
+        refused(&mut w, "turn_file", press(&report, "open")),
+        "open_failed"
+    );
+    fs::write(&opener, works).unwrap();
 
     // Only what that turn changed, named as it was given.
     for other in [
@@ -43815,6 +43852,65 @@ fn a_turns_files_are_listed_and_opened_only_while_they_are_what_the_bot_left() {
     );
     assert!(why(&mut w, "report.md").contains("vault"));
     assert_eq!(text_of(&opened), log, "nothing refused was opened");
+}
+
+/// A bot kept in its folder (the default) has an engine inside the service's sandbox, and macOS
+/// does not let its document reader enter a second one: it reads in the engine's.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_bot_kept_in_its_folder_reads_a_document() {
+    build_engine();
+    let call = json!({"choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "id": "c1",
+        "type": "function", "function": {"name": "read",
+        "arguments": json!({"path": "plums.pdf"}).to_string()}}]}}]});
+    let done = json!({"choices": [{"index": 0, "delta": {"content": "Done."}}]});
+    let (url, requests) = scripted_model(vec![call, done]);
+    let home = home("read-limited");
+    let _service = Service::start_with(&home, |c| {
+        c.env_remove("APPD_ENGINE")
+            .env_remove("BATE_MODEL_API_KEY")
+            .env("BATE_MODEL_BASE_URL", &url);
+    });
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    w.ok("set_model", json!({"bot": bot, "model": "m1"}));
+    w.ok(
+        "set_permission",
+        json!({"bot": bot, "kind": "read", "level": "always"}),
+    );
+    assert_eq!(w.ok("list_bots", json!({}))["bots"][0]["wholeDisk"], false);
+
+    let stream = "BT /F1 24 Tf 72 700 Td (Sixty crates of plums) Tj ET";
+    let objects = [
+        "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+        "<< /Type /Pages /Kids [4 0 R] /Count 1 >>".to_owned(),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_owned(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents 5 0 R >>".to_owned(),
+        format!("<< /Length {} >>\nstream\n{stream}\nendstream", stream.len()),
+    ];
+    let mut pdf = "%PDF-1.4\n".to_owned();
+    let mut offsets = Vec::new();
+    for (i, object) in objects.iter().enumerate() {
+        offsets.push(pdf.len());
+        pdf += &format!("{} 0 obj\n{object}\nendobj\n", i + 1);
+    }
+    let xref = pdf.len();
+    pdf += "xref\n0 6\n0000000000 65535 f \n";
+    for offset in offsets {
+        pdf += &format!("{offset:010} 00000 n \n");
+    }
+    pdf += &format!("trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n");
+    fs::write(home.join("bots").join(&bot).join("plums.pdf"), pdf).unwrap();
+
+    w.ok(
+        "prompt",
+        json!({"bot": bot, "nonce": "turn-1", "text": "read it"}),
+    );
+    let end = w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "turn_end");
+    assert_eq!(end["entry"]["reason"], "done", "{end}");
+    let sent: Vec<Value> = requests.try_iter().collect();
+    let last = sent.last().unwrap().to_string();
+    assert!(last.contains("Sixty crates of plums"), "{last}");
 }
 
 #[test]
