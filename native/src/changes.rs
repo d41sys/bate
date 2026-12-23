@@ -277,14 +277,13 @@ pub fn show_file(app: &mut App, path: &str) {
     after(app);
 }
 
-/// The listed file that is the one asked for, by the longest listed path that ends it.
+/// The listed file that is the one asked for.
 fn focused(app: &App) -> Option<String> {
-    let focus = std::path::Path::new(app.changes.focus.as_deref()?);
+    let focus = app.changes.focus.as_deref()?;
     files_of(app)
         .iter()
         .filter_map(|f| f["path"].as_str())
-        .filter(|listed| focus.ends_with(listed))
-        .max_by_key(|listed| listed.len())
+        .find(|listed| *listed == focus)
         .map(str::to_owned)
 }
 

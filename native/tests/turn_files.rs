@@ -17,19 +17,27 @@ const DIR: &str = "/Users/ada/orchard";
 
 fn listed() -> Value {
     json!({"more": false, "files": [
-        {"path": format!("{DIR}/notes/index.md"), "name": "index.md", "kind": "Text", "bytes": 214, "opens": true},
+        {"path": format!("{DIR}/notes/index.md"), "name": "index.md", "kind": "Text", "bytes": 214, "opens": true, "changes": "notes/index.md"},
         {"path": format!("{DIR}/harvest-plan.xlsx"), "name": "harvest-plan.xlsx", "kind": "Spreadsheet", "bytes": 12_600, "opens": true},
         {"path": format!("{DIR}/water.sh"), "name": "water.sh", "kind": "Script", "bytes": 88, "opens": false,
             "note": "Opening this kind of file could run it, so it is only shown in Finder."},
         {"path": format!("{DIR}/old.pdf"), "name": "old.pdf", "kind": "PDF", "opens": false,
             "refused": "It was moved or removed."},
-        {"path": format!("{DIR}/notes/plums.md"), "name": "plums.md", "kind": "Text", "bytes": 41, "opens": true},
+        {"path": format!("{DIR}/notes/plums.md"), "name": "plums.md", "kind": "Text", "bytes": 41, "opens": true, "changes": "notes/plums.md"},
     ]})
 }
 
 fn world(size: (f32, f32), dark: bool) -> World {
-    let service = Fixture::start(Data::with_changes());
-    service.answer("turn_files", listed());
+    world_of(Data::with_changes(), size, dark)
+}
+
+fn world_of(data: Data, size: (f32, f32), dark: bool) -> World {
+    let long = data.transcripts["b1"].len() > 100;
+    let service = Fixture::start(data);
+    let mut answered = listed();
+    // The long talk's turns each say that more changed than they list.
+    answered["more"] = json!(long);
+    service.answer("turn_files", answered);
     service.answer_with("turn_file", |_, request| {
         match (request["path"].as_str(), request["action"].as_str()) {
             (Some(path), Some(action)) if path.ends_with("water.sh") => {
@@ -174,6 +182,7 @@ fn copy_path_takes_the_path_and_changes_shows_that_file_first_and_open() {
     // Folded by the person, and asked for again: it opens.
     press(&mut w, "file-notes/plums.md");
     assert!(!shows(&mut w.rt, "Not ready until October."));
+    act(&mut w, "file-n3-4");
     act(&mut w, "turn-file-changes");
     assert!(shows(&mut w.rt, "Not ready until October."));
 }
@@ -188,6 +197,162 @@ fn collect(node: &Value, out: &mut Vec<String>) {
     for child in node["children"].as_array().into_iter().flatten() {
         collect(child, out);
     }
+}
+
+fn bounds(w: &mut World, key: &str) -> (f32, f32) {
+    let tree = w.rt.tree();
+    let node = find(&tree, &|n| n["key"] == key).unwrap_or_else(|| panic!("no {key}"));
+    let at = bounds_of(node);
+    (at.x, at.y)
+}
+
+#[test]
+fn the_pressed_chip_stays_under_the_pointer_and_a_second_press_closes_its_actions() {
+    let mut w = world((1180.0, 900.0), false);
+    let keys = [0, 1, 2, 3, 4].map(|at| format!("file-n3-{at}"));
+    let before = keys.clone().map(|key| bounds(&mut w, &key));
+    act(&mut w, "file-n3-1");
+    assert!(has_key(&mut w.rt, "turn-file-open"));
+    assert_eq!(keys.clone().map(|key| bounds(&mut w, &key)), before);
+    act(&mut w, "file-n3-1");
+    assert!(!has_key(&mut w.rt, "turn-file-copy"));
+}
+
+#[test]
+fn a_chip_keeps_the_newest_answer_once_its_actions_are_closed() {
+    let mut w = world((1180.0, 900.0), false);
+    // Listed as gone, found again.
+    act(&mut w, "file-n3-3");
+    act(&mut w, "file-n3-3");
+    assert_eq!(chip(&mut w, 3), "old.pdf, PDF");
+    // Listed as there, found gone.
+    w.service
+        .refuse("turn_file", "refused", "It was moved or removed.");
+    act(&mut w, "file-n3-0");
+    act(&mut w, "file-n3-0");
+    assert_eq!(chip(&mut w, 0), "index.md, Text · unavailable");
+}
+
+#[test]
+fn an_open_that_macos_could_not_do_is_said_and_the_chip_stays_usable() {
+    let mut w = world((1180.0, 900.0), false);
+    act(&mut w, "file-n3-0");
+    w.service
+        .refuse("turn_file", "open_failed", "macOS could not open it.");
+    act(&mut w, "turn-file-open");
+    assert!(shows(&mut w.rt, "macOS could not open it."));
+    assert_eq!(chip(&mut w, 0), "index.md, Text · 214 B");
+    assert!(has_key(&mut w.rt, "turn-file-open"));
+}
+
+#[test]
+fn a_file_outside_the_bots_folder_offers_no_changes() {
+    let mut w = world((1180.0, 900.0), false);
+    act(&mut w, "file-n3-1");
+    assert!(has_key(&mut w.rt, "turn-file-copy"));
+    assert!(!has_key(&mut w.rt, "turn-file-changes"));
+}
+
+/// How often the files of the turn `nonce` were asked for.
+fn asked(w: &World, nonce: &str) -> usize {
+    let asked = w.service.requests();
+    asked
+        .iter()
+        .filter(|r| r["type"] == "turn_files" && r["turnId"] == nonce)
+        .count()
+}
+
+fn idle(w: &mut World) {
+    settle(&mut w.rt, |a| a.state.idle());
+    rest(&mut w.rt);
+}
+
+#[test]
+fn an_undo_asks_for_the_turns_files_again() {
+    let mut w = world((1180.0, 900.0), false);
+    assert_eq!(asked(&w, "n3"), 1);
+    w.service
+        .answer("turn_files", json!({"more": false, "files": []}));
+    w.service.say("b1", json!({"type": "undone", "undo": "k7"}));
+    settle(&mut w.rt, |a| {
+        a.shown.iter().any(|s| {
+            matches!(s, native::chat::Shown::Run { parts, .. }
+                if parts.iter().any(|p| matches!(p, native::chat::Part::Tool(c) if c.undone)))
+        }) && a.state.idle()
+    });
+    rest(&mut w.rt);
+    assert_eq!(asked(&w, "n3"), 2);
+    assert!(!has_key(&mut w.rt, "file-n3-0"));
+}
+
+#[test]
+fn another_conversation_closes_the_actions_of_a_chip() {
+    let mut w = world((1180.0, 900.0), false);
+    act(&mut w, "file-n3-0");
+    assert!(has_key(&mut w.rt, "turn-file-copy"));
+    act(&mut w, "bot-b2");
+    act(&mut w, "bot-b1");
+    assert!(has_key(&mut w.rt, "file-n3-0"));
+    assert!(!has_key(&mut w.rt, "turn-file-copy"));
+}
+
+#[test]
+fn a_running_turn_has_no_chips_until_it_ends() {
+    let mut w = world((1180.0, 900.0), false);
+    for entry in [
+        json!({"type": "prompt", "nonce": "n9", "text": "Once more."}),
+        json!({"type": "turn_start", "nonce": "n9"}),
+        json!({"type": "tool_start", "call": "t9", "tool": "write",
+            "args": {"path": "notes/more.md", "content": "more"}}),
+        json!({"type": "tool_end", "call": "t9", "output": "wrote notes/more.md", "isError": false}),
+    ] {
+        w.service.say("b1", entry);
+    }
+    settle(&mut w.rt, |a| a.working() && a.state.idle());
+    rest(&mut w.rt);
+    assert_eq!(asked(&w, "n9"), 0);
+    w.service
+        .say("b1", json!({"type": "turn_end", "reason": "done"}));
+    settle(&mut w.rt, |a| !a.working() && a.state.idle());
+    rest(&mut w.rt);
+    assert_eq!(asked(&w, "n9"), 1);
+}
+
+#[test]
+fn only_the_newest_thirty_turns_are_asked_about_and_a_longer_list_says_so() {
+    let mut data = Data::sample();
+    let rows = data.transcripts.get_mut("b1").expect("b1 has a transcript");
+    for n in 0..31 {
+        let nonce = format!("n-cap-{n}");
+        for entry in [
+            json!({"type": "prompt", "nonce": nonce, "text": "Again."}),
+            json!({"type": "turn_start", "nonce": nonce}),
+            json!({"type": "tool_start", "call": format!("cap{n}"), "tool": "write",
+                "args": {"path": "notes/more.md", "content": "more"}}),
+            json!({"type": "tool_end", "call": format!("cap{n}"), "output": "wrote notes/more.md",
+                "isError": false}),
+            json!({"type": "turn_end", "reason": "done"}),
+        ] {
+            let seq = rows.len() as i64 + 1;
+            let at = rows.last().map_or(0, |r| r["at"].as_i64().unwrap_or(0)) + 1_000;
+            rows.push(json!({"seq": seq, "at": at, "entry": entry}));
+        }
+    }
+    let mut w = world_of(data, (1180.0, 900.0), false);
+    w.service
+        .wait_request(|r| r["type"] == "turn_files" && r["turnId"] == "n-cap-30");
+    idle(&mut w);
+    let all = w.service.requests();
+    let mut turns: Vec<&str> = all
+        .iter()
+        .filter(|r| r["type"] == "turn_files")
+        .filter_map(|r| r["turnId"].as_str())
+        .collect();
+    turns.sort_unstable();
+    turns.dedup();
+    assert_eq!(turns.len(), 30, "{turns:?}");
+    assert!(!turns.contains(&"n-cap-0"), "{turns:?}");
+    assert!(shows(&mut w.rt, "More files changed than are listed here."));
 }
 
 /// Pictures for a person to look at, written only when `BATE_PICS` names a folder.
@@ -220,6 +385,13 @@ fn pictures() {
                 .refuse("turn_file", "refused", "It was moved or removed.");
             act(&mut w, "file-n3-0");
             shoot(&mut w, "refused");
+            w.service.answer(
+                "turn_file",
+                json!({"path": format!("{DIR}/notes/plums.md"), "opens": true}),
+            );
+            act(&mut w, "file-n3-0");
+            act(&mut w, "file-n3-4");
+            shoot(&mut w, "plums");
             w.rt.update(|app: &mut App, _| app.dropping = true);
             shoot(&mut w, "drop");
         }

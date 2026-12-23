@@ -15,7 +15,10 @@ use crate::reveal::mark_plain;
 use crate::tokens::*;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use weft::{Align, Color, Cursor, El, Role, col, row, text, wrap_row};
+use std::collections::HashMap;
+use weft::{
+    Align, Color, Cross, Cursor, El, Placement, Role, Side, col, overlay, row, text, wrap_row,
+};
 
 type V = El<App>;
 
@@ -32,6 +35,12 @@ const TURNS: usize = 30;
 pub struct Page {
     /// The turn and the path of the chip that is pressed.
     open: Option<(String, String)>,
+    /// The chip whose Open or Show in Finder was last asked for.
+    acted: Option<(String, String)>,
+    /// What the newest look at a chip's file said, where one was made since its turn was listed:
+    /// why it cannot be used, or nothing. It wins over the list, whether the chip is pressed or
+    /// not.
+    seen: HashMap<(String, String), Option<String>>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -46,6 +55,9 @@ pub struct Entry {
     pub note: Option<String>,
     #[serde(default)]
     pub refused: Option<String>,
+    /// The name `list_changes` has for the file, when it is in the bot's folder.
+    #[serde(default)]
+    pub changes: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -107,6 +119,7 @@ fn ends_at(app: &App, i: usize) -> bool {
 
 /// Asks for the files of each ended turn that changed some and has not been asked about.
 pub fn follow(app: &mut App) {
+    look(app);
     let Some(bot) = app.state.open.as_ref().map(|o| o.bot.clone()) else {
         return;
     };
@@ -119,24 +132,60 @@ pub fn follow(app: &mut App) {
         .map(|turn| (turn.key(), turn.nonce.to_owned()))
         .collect();
     for (key, nonce) in wanted {
+        // A new list is newer than any look made before it.
+        app.turn_files.seen.retain(|(turn, _), _| *turn != nonce);
+        if app
+            .turn_files
+            .open
+            .as_ref()
+            .is_some_and(|(turn, _)| *turn == nonce)
+        {
+            close(app);
+        }
         let fields = json!({"bot": bot, "turnId": nonce});
         app.watch(Resource::new(key, "turn_files", fields, &[]));
     }
 }
 
+/// Keeps what the service said of a file: a look at the pressed one, or a refused Open.
+fn look(app: &mut App) {
+    if let Some(chip) = &app.turn_files.open
+        && let Some(looked) = app.state.pages.fetched(CHECK)
+        && (looked.value.is_some() || looked.error.is_some())
+    {
+        let why = looked.error.as_ref().map(|e| e.message.clone());
+        app.turn_files.seen.insert(chip.clone(), why);
+    }
+    if let Some(chip) = &app.turn_files.acted
+        && let Some(failed) = app.state.pages.saves.failure(ACT)
+        && failed.code == "refused"
+    {
+        let why = failed.message.clone();
+        app.turn_files.seen.insert(chip.clone(), Some(why));
+    }
+}
+
+/// The pressed chip's actions go away.
+fn close(app: &mut App) {
+    app.state.unwatch("turnfile:");
+    app.state.pages.saves.clear(ACT);
+    app.turn_files.open = None;
+    app.turn_files.acted = None;
+}
+
 /// Another conversation is about to be shown.
 pub fn leave(app: &mut App) {
     app.state.unwatch(LISTS);
-    app.state.unwatch("turnfile:");
-    app.turn_files.open = None;
+    close(app);
+    app.turn_files.seen.clear();
 }
 
 /// A chip is pressed: its actions show, and the service looks at the file again.
 fn press(app: &mut App, nonce: &str, path: &str) {
     let chip = (nonce.to_owned(), path.to_owned());
-    app.state.unwatch("turnfile:");
-    if app.turn_files.open.as_ref() == Some(&chip) {
-        app.turn_files.open = None;
+    let again = app.turn_files.open.as_ref() == Some(&chip);
+    close(app);
+    if again {
         return;
     }
     app.turn_files.open = Some(chip);
@@ -152,6 +201,7 @@ fn ask(app: &mut App, nonce: &str, path: &str, action: &str) {
         app.read_now(CHECK, "turn_file", fields);
     } else {
         app.state.pages.saves.clear(ACT);
+        app.turn_files.acted = Some((nonce.to_owned(), path.to_owned()));
         app.run(ACT, "turn_file", fields, &[]);
     }
 }
@@ -185,28 +235,21 @@ pub fn chips(app: &App, i: usize, k: &Tokens) -> Option<V> {
         .label("Files of this turn")
         .gap(SPACE_1)
         .line_gap(SPACE_1);
+    let mut card = None;
     for (at, file) in listed.files.iter().enumerate() {
-        if pressed.is_none_or(|(_, path)| *path != file.path) {
-            let gone = file.refused.is_some();
-            chips = chips.child(chip(turn.nonce, at, file, false, gone, k));
-            continue;
+        let is_open = pressed.is_some_and(|(_, path)| *path == file.path);
+        let gone = refusal(app, turn.nonce, file).is_some();
+        chips = chips.child(chip(turn.nonce, at, file, is_open, gone, k));
+        if is_open {
+            card = Some(actions(app, turn.nonce, at, file, k));
         }
-        // The pressed chip opens into a box of its own, in its place, with what can be done
-        // with that file.
-        let gone = refusal(app, file).is_some();
-        chips = chips.child(
-            col()
-                .key(format!("turn-file-box-{}", turn.nonce))
-                .w_full()
-                .gap(SPACE_2)
-                .pad_xy(SPACE_2, SPACE_2)
-                .radius(RADIUS_M)
-                .border(1.0, k.border)
-                .child(row().child(chip(turn.nonce, at, file, true, gone, k)))
-                .child(actions(app, turn.nonce, file, k)),
-        );
     }
-    let mut out = col().gap(SPACE_2).pad_xy(0.0, SPACE_1).child(chips);
+    // Drawn over everything, against the pressed chip: no chip moves for it.
+    let mut out = col()
+        .gap(SPACE_2)
+        .pad_xy(0.0, SPACE_1)
+        .child(chips)
+        .children(card);
     if listed.more {
         out = out.child(small(
             "More files changed than are listed here.".to_owned(),
@@ -216,14 +259,12 @@ pub fn chips(app: &App, i: usize, k: &Tokens) -> Option<V> {
     Some(out)
 }
 
-/// Why the pressed file cannot be acted on now. The newest look wins over the list, both ways:
-/// the file may have gone, or come back, since it was listed.
-fn refusal(app: &App, file: &Entry) -> Option<String> {
-    match app.state.pages.fetched(CHECK) {
-        Some(looked) if looked.error.is_some() => looked.error.as_ref().map(|e| e.message.clone()),
-        Some(looked) if looked.value.is_some() => None,
-        _ => file.refused.clone(),
-    }
+/// Why the file cannot be acted on now: the newest look wins over the list, both ways, for the
+/// file may have gone, or come back, since it was listed.
+fn refusal(app: &App, nonce: &str, file: &Entry) -> Option<String> {
+    let chip = (nonce.to_owned(), file.path.clone());
+    let seen = app.turn_files.seen.get(&chip);
+    seen.map_or_else(|| file.refused.clone(), Clone::clone)
 }
 
 /// `gone`: it cannot be acted on, and looks it.
@@ -292,10 +333,10 @@ fn chip(nonce: &str, at: usize, file: &Entry, is_open: bool, gone: bool, k: &Tok
         .on_press(move |app: &mut App| press(app, &owned_nonce, &path))
 }
 
-/// What can be done with the pressed file.
-fn actions(app: &App, nonce: &str, file: &Entry, k: &Tokens) -> V {
+/// What can be done with the pressed file, in a box against its chip.
+fn actions(app: &App, nonce: &str, at: usize, file: &Entry, k: &Tokens) -> V {
     let looked = app.state.pages.fetched(CHECK);
-    let refused = refusal(app, file);
+    let refused = refusal(app, nonce, file);
     let now = looked.and_then(|f| f.value.as_ref());
     let opens = now.map_or(file.opens, |v| v["opens"] == Value::Bool(true));
     let note = now
@@ -320,18 +361,44 @@ fn actions(app: &App, nonce: &str, file: &Entry, k: &Tokens) -> V {
         }
         buttons = buttons.child(act("reveal", "turn-file-reveal", "Show in Finder"));
     }
-    let (path, changed) = (file.path.clone(), file.path.clone());
-    buttons = buttons
-        .child(
-            button("turn-file-copy", "Copy path")
-                .on_press_with(move |_: &mut App, act| act.copy(path.clone())),
+    let path = file.path.clone();
+    buttons = buttons.child(
+        button("turn-file-copy", "Copy path")
+            .on_press_with(move |_: &mut App, act| act.copy(path.clone())),
+    );
+    if let Some(changed) = file.changes.clone() {
+        buttons = buttons.child(button("turn-file-changes", "Changes").on_press(
+            move |app: &mut App| {
+                close(app);
+                crate::changes::show_file(app, &changed);
+            },
+        ));
+    }
+    let mut out = overlay()
+        .key("turn-file-card")
+        .role(Role::Dialog)
+        .label(mark_plain(&file.name))
+        .enter(controls::arrive())
+        .exit(controls::arrive())
+        .anchor(format!("file-{nonce}-{at}"))
+        .placement(
+            Placement::default()
+                .side(Side::Top)
+                .cross(Cross::Start)
+                .gap(SPACE_1),
         )
-        .child(
-            button("turn-file-changes", "Changes")
-                .on_press(move |app: &mut App| crate::changes::show_file(app, &changed)),
-        );
-    let mut out = col().gap(SPACE_1).child(buttons);
-    if let Some(error) = app.state.pages.saves.error(ACT) {
+        .on_dismiss(|app: &mut App| close(app))
+        .max_w(THREAD_W / 2.0)
+        .gap(SPACE_2)
+        .pad(SPACE_2)
+        .fill(k.bg_raised)
+        .radius(RADIUS_L)
+        .shadows(shadow_2(k.scheme))
+        .child(buttons);
+    // A refused Open is said once, as why the file cannot be used.
+    if let Some(error) = app.state.pages.saves.error(ACT)
+        && refused.as_deref() != Some(error)
+    {
         out = out.child(small(error.to_owned(), k.danger).role(Role::Alert));
     }
     if let Some(words) = refused {
