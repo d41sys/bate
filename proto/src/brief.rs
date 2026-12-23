@@ -153,7 +153,7 @@ fn is_unseen(c: char) -> bool {
     matches!(c,
         '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{17b4}' | '\u{17b5}'
         | '\u{180b}'..='\u{180f}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}'
-        | '\u{2060}'..='\u{206f}' | '\u{3164}' | '\u{fe00}'..='\u{fe0f}' | '\u{feff}'
+        | '\u{2060}'..='\u{206f}' | '\u{2800}' | '\u{3164}' | '\u{fe00}'..='\u{fe0f}' | '\u{feff}'
         | '\u{ffa0}' | '\u{fff0}'..='\u{fffb}' | '\u{1bca0}'..='\u{1bca3}'
         | '\u{1d173}'..='\u{1d17a}' | '\u{e0000}'..='\u{e0fff}')
 }
@@ -168,7 +168,8 @@ fn joins_letters(c: char) -> bool {
 }
 
 fn is_emoji(c: char) -> bool {
-    matches!(c, '\u{2300}'..='\u{27bf}' | '\u{2b00}'..='\u{2bff}' | '\u{1f000}'..='\u{1faff}')
+    // The arrows are what a newer emoji joins to say which way it moves.
+    matches!(c, '\u{2194}'..='\u{21aa}' | '\u{2300}'..='\u{27bf}' | '\u{2b00}'..='\u{2bff}' | '\u{1f000}'..='\u{1faff}')
 }
 
 fn is_ideograph(c: char) -> bool {
@@ -234,6 +235,15 @@ mod tests {
 
     #[test]
     fn nothing_unseen_is_shown_as_nothing_and_joined_letters_and_emoji_stay_whole() {
+        assert_eq!(shown_text("a\u{2800}b"), "a\\u{2800}b");
+        // Head shaking, and a person walking to the right: an emoji joined to an arrow.
+        for whole in [
+            "\u{1f642}\u{200d}\u{2194}\u{fe0f}",
+            "\u{1f642}\u{200d}\u{2195}\u{fe0f}",
+            "\u{1f6b6}\u{200d}\u{27a1}\u{fe0f}",
+        ] {
+            assert_eq!(shown_text(whole), whole);
+        }
         for unseen in [
             "a\u{200b}b",
             "a\u{feff}b",

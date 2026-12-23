@@ -79,6 +79,8 @@ pub struct PreparedRecipeInstall {
     pub resolved_plugins: Vec<Value>,
     /// What the person answered to what the recipe asks.
     pub answer: String,
+    /// The person said that the answer takes the place of another in a routine they changed.
+    pub replace_answer: bool,
 }
 
 pub enum Msg {
@@ -705,6 +707,7 @@ fn prepare_recipe(
         connectors,
         resolved_plugins,
         answer: answer.to_owned(),
+        replace_answer: false,
     })
 }
 
@@ -1272,6 +1275,8 @@ enum Waiter {
     Queued {
         prompt: Outgoing,
         caller: Option<Caller>,
+        /// The person wrote it at their own window.
+        own: bool,
     },
     /// A later turn the bot set itself, `id` in the store, sent now that the bot is free. It
     /// leaves the store once the engine admits it. `chain`: the later turns in a row it is.
@@ -1749,11 +1754,13 @@ enum Caller {
 }
 
 /// Whether the prompt that `waiter` carries is one the person wrote (at a window, or in a room
-/// or a chat of a channel), not a routine's or another bot's.
+/// or a chat of a channel), not a routine's, the service's or another bot's.
 fn person_started(waiter: &Waiter) -> bool {
     match waiter {
         Waiter::Window { .. } => true,
-        Waiter::Queued { caller, .. } => matches!(caller, None | Some(Caller::Room { .. })),
+        Waiter::Queued { caller, own, .. } => {
+            *own && matches!(caller, None | Some(Caller::Room { .. }))
+        }
         Waiter::Peer { caller, .. } => matches!(
             caller,
             Caller::Room { .. } | Caller::Chat { routine: None, .. }
@@ -3541,7 +3548,7 @@ impl Core {
                                 ));
                             }
                             self.store
-                                .enqueue(&conversation, nonce, text, mode, false)
+                                .enqueue(&conversation, nonce, text, mode, false, true)
                                 .map_err(internal)?;
                             self.queue_paused.remove(&bot);
                             self.clear_draft(&bot, &conversation);
@@ -4778,7 +4785,7 @@ impl Core {
                     let nonce = format!("room-{seq}");
                     let conversation = self.conversation_apart(to)?;
                     self.store
-                        .enqueue(&conversation, &nonce, text, TurnMode::Act, false)
+                        .enqueue(&conversation, &nonce, text, TurnMode::Act, false, true)
                         .map_err(internal)?;
                     self.broadcast(&json!({"type": "room_changed", "projectId": id}));
                     self.broadcast(
@@ -4829,7 +4836,7 @@ impl Core {
                     let nonce = format!("room-{seq}");
                     for (_, conversation) in &deliveries {
                         self.store
-                            .enqueue(conversation, &nonce, text, TurnMode::Act, false)
+                            .enqueue(conversation, &nonce, text, TurnMode::Act, false, true)
                             .map_err(internal)?;
                     }
                     self.broadcast(&json!({"type": "room_changed", "projectId": id}));
@@ -7388,6 +7395,12 @@ impl Core {
                     None | Some(Value::Null) => String::new(),
                     Some(_) => str_field(f, "answer")?.to_owned(),
                 };
+                let replace = match f.get("replaceAnswer") {
+                    None | Some(Value::Null) => false,
+                    Some(v) => v
+                        .as_bool()
+                        .ok_or_else(|| bad("`replaceAnswer` must be true or false"))?,
+                };
                 let agent = self.store.agent(&bot).map_err(internal)?;
                 let level = self.store.level(&bot, Kind::AppleRead).map_err(internal)?;
                 let sock = paths::socket().to_string_lossy().into_owned();
@@ -7404,7 +7417,10 @@ impl Core {
                         client,
                         id,
                         bot,
-                        result: result.map(Box::new),
+                        result: result.map(|mut prepared| {
+                            prepared.replace_answer = replace;
+                            Box::new(prepared)
+                        }),
                     });
                 });
                 Ok(None)
@@ -9983,7 +9999,10 @@ impl Core {
     fn requeue(&mut self, bot: &str, conversation: &str, entries: Vec<(String, TurnMode)>) {
         for (text, mode) in entries.iter().rev() {
             let nonce = format!("steer-{}", sys::random_hex(4));
-            if let Err(e) = self.store.enqueue(conversation, &nonce, text, *mode, true) {
+            if let Err(e) = self
+                .store
+                .enqueue(conversation, &nonce, text, *mode, true, true)
+            {
                 log!("bot {bot}: steer not queued: {e}");
             }
         }
@@ -10010,6 +10029,7 @@ impl Core {
                 nonce,
                 text,
                 mode,
+                own,
             }) = first
             else {
                 if let Some((kind, chat, text)) = self.coalescer.drain_busy(bot) {
@@ -10048,7 +10068,11 @@ impl Core {
                     let caller = caller.or_else(|| self.answer_hold(&nonce));
                     let prompt = Outgoing { nonce, text, mode };
                     let sent = self.send_prompt_to(bot, Some(&conversation), prompt, |prompt| {
-                        Waiter::Queued { prompt, caller }
+                        Waiter::Queued {
+                            prompt,
+                            caller,
+                            own,
+                        }
                     });
                     if let Err((_, e)) = sent {
                         log!("bot {bot}: queued prompt not sent: {e}");
@@ -10450,6 +10474,7 @@ impl Core {
             &format!("answer-{seq}"),
             &text,
             TurnMode::Act,
+            false,
             false,
         ) {
             return log!("bot {}: answer {seq} not queued: {e}", mail.from);
@@ -16862,6 +16887,7 @@ impl Core {
             connectors,
             resolved_plugins,
             answer,
+            replace_answer,
         } = prepared;
         let existing = self.store.routines(bot).map_err(internal)?;
         // Its own routine, or one an earlier install made: never one the person wrote or changed.
@@ -16879,6 +16905,22 @@ impl Core {
         // What the person changed stays theirs; an install then renews only what the routine
         // needs to run. One they switched off stays off.
         let changes_kept = installed.is_some_and(|r| !crate::recipes::as_left(r, &recipe, &new));
+        // An answer they did not give this routine is not dropped without a word.
+        let differs = changes_kept
+            && installed.is_some_and(|r| !crate::recipes::holds_answer(&recipe, r, &answer));
+        if differs && !replace_answer {
+            let other = match recipe.asks {
+                Some(crate::recipes::Asks::Url) => "watches another page",
+                _ => "asks another question",
+            };
+            return Err((
+                "answer_differs",
+                format!(
+                    "`{}` has your changes on this bot and {other}. Nothing was installed: install again to put the new one in; your other changes stay.",
+                    recipe.name
+                ),
+            ));
+        }
         let note = crate::recipes::left(&new);
         let mut routine = installed.cloned().unwrap_or_else(|| Routine {
             enabled: true,
@@ -16889,6 +16931,9 @@ impl Core {
             routine.prompt = new.prompt;
             routine.schedule = new.schedule;
             routine.watch = new.watch;
+        } else if differs {
+            crate::recipes::replace_answer(&recipe, &mut routine, &new, &answer)
+                .map_err(|why| ("answer_needed", why))?;
         }
         routine.recipe_left = Some(note);
         let routine = serde_json::to_value(routine).expect("serializable");
@@ -17606,8 +17651,12 @@ impl Core {
                     }
                 }
             }
-            Waiter::Queued { prompt, caller } => {
-                self.settle_prompt(bot, &prompt, error.is_none(), caller.is_none());
+            Waiter::Queued {
+                prompt,
+                caller,
+                own,
+            } => {
+                self.settle_prompt(bot, &prompt, error.is_none(), own && caller.is_none());
                 match error {
                     None => {
                         if let Err(e) = self.store.dequeue(bot, &prompt.nonce) {
@@ -20699,6 +20748,7 @@ fn own_chat_chain(waiter: &Waiter) -> Option<u32> {
         Waiter::Queued {
             prompt,
             caller: None,
+            ..
         } if !prompt.nonce.starts_with("answer-") => Some(0),
         Waiter::Later { chain, .. } => Some(*chain),
         _ => None,

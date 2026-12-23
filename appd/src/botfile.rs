@@ -1123,9 +1123,6 @@ fn check(file: BotFile, now: u64) -> Result<Checked, String> {
         let shown = short(&routine.name);
         let wrong = |e: String| format!("the routine `{shown}`: {e}");
         clean_routine(&mut routine).map_err(wrong)?;
-        if let Some(command) = &routine.precheck {
-            proto::routines::check_one_line(command).map_err(wrong)?;
-        }
         if let Some(s) = &routine.schedule {
             routine.anchor = Some(crate::schedule::anchor_today(s, now).map_err(wrong)?);
         }

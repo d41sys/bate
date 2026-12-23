@@ -827,6 +827,7 @@ impl Core {
                 &text,
                 TurnMode::Act,
                 false,
+                false,
             )
             .map_err(internal)?;
         self.queue_paused.remove(&study);

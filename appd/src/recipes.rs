@@ -101,6 +101,39 @@ pub fn answer(recipe: &Recipe, routine: &mut Routine, answer: &str) -> Result<()
     }
 }
 
+/// Whether `routine` already holds `answer` to what `recipe` asks.
+pub fn holds_answer(recipe: &Recipe, routine: &Routine, answer: &str) -> bool {
+    let answer = answer.trim();
+    match recipe.asks {
+        None => true,
+        Some(Asks::Url) => (routine.watch.as_ref())
+            .and_then(|w| w.arguments.get("url"))
+            .is_some_and(|url| url == answer),
+        Some(Asks::Question) => {
+            let said = format!("\nThe question: {answer}");
+            routine.prompt.ends_with(&said) || routine.prompt.contains(&format!("{said}\n"))
+        }
+    }
+}
+
+/// Puts `answer` in place of the one `routine` holds; `new` is what an install would make.
+pub fn replace_answer(
+    recipe: &Recipe,
+    routine: &mut Routine,
+    new: &Routine,
+    answer: &str,
+) -> Result<(), String> {
+    if routine.watch.is_none() {
+        routine.watch = new.watch.clone();
+    }
+    if recipe.asks == Some(Asks::Question)
+        && let Some(at) = routine.prompt.rfind("\nThe question: ")
+    {
+        routine.prompt.truncate(at);
+    }
+    self::answer(recipe, routine, answer)
+}
+
 /// Parses a plain-text YAML-frontmatter Markdown recipe (`--- ... ---\n<body>`).
 pub fn parse(text: &str) -> Result<Recipe, String> {
     let text = text.trim_start_matches('\u{feff}');

@@ -41968,6 +41968,24 @@ fn the_cards_summary_goes_only_when_switched_on_and_exactly_as_shown() {
 }
 
 #[test]
+fn what_a_study_is_started_with_is_not_the_persons_message() {
+    let mut script = Studying::carded(json!({"title": "Kinematics revision", "summary": "s",
+        "actions": []}))
+    .to_vec();
+    script.extend([done_chunk("Understood.")]);
+    let mut s = Studying::new("study-own", script, |_| {});
+    let card = s.card();
+    let conversation = s.start(&card, json!({}));
+    let prompts: Vec<Value> = s
+        .entries(&conversation)
+        .into_iter()
+        .filter(|e| e["type"] == "prompt")
+        .collect();
+    assert_eq!(prompts.len(), 1, "{prompts:?}");
+    assert_ne!(prompts[0]["own"], true, "{prompts:?}");
+}
+
+#[test]
 fn only_the_studys_own_turns_carry_the_cards_record() {
     let card = json!({"title": "Pendulum", "summary": "s", "actions": []});
     let mut script = Studying::carded(card).to_vec();
@@ -44172,6 +44190,129 @@ fn only_the_persons_next_message_carries_what_became_of_a_proposal() {
         .map(|row| row["entry"]["own"] == true)
         .collect();
     assert_eq!(own, [true, false, false, true, true]);
+}
+
+#[test]
+fn a_rewound_proposal_is_not_counted_among_those_that_wait() {
+    let home = home("routine-card-rewound");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    for n in 1..=3 {
+        let nonce = format!("n{n}");
+        say(&mut w, &bot, &nonce, "say hi");
+        bridge_card(&mut w, &bot, weekday_mail());
+        // Retry and Edit both rewind the conversation to the message.
+        w.ok("rewind", json!({"bot": bot, "entry": nonce, "fork": false}));
+        eventually("the rewind", || {
+            w.ok("open_bot", json!({"bot": bot}))["history"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|row| row["entry"]["type"] != "routine_card")
+        });
+    }
+    bridge_card(&mut w, &bot, weekday_mail());
+    let db = rusqlite::Connection::open(home.join("app.db")).unwrap();
+    let rows: i64 = db
+        .query_row("SELECT count(*) FROM routine_cards", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(rows, 1, "what was rewound away is gone");
+}
+
+#[test]
+fn an_answer_another_bot_queued_is_not_the_persons_message() {
+    let home = home("routine-card-answer");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let d = duo(&home, &mut w, "always", "always");
+    w.ok(
+        "prompt",
+        json!({"bot": d.bo, "nonce": "w1", "text": "work"}),
+    );
+    eventually("Bo at work", || prompts_received(&home, &d.bo, "w1") == 1);
+    w.ok(
+        "prompt",
+        json!({"bot": d.ann, "nonce": "m1", "text": format!("tell {} say done", d.bo)}),
+    );
+    w.wait_for(|f| f["bot"] == d.ann.as_str() && f["entry"]["type"] == "turn_end");
+    let dropped = bridge_card(&mut w, &d.ann, weekday_mail());
+    w.ok(
+        "dismiss_proposed_routine",
+        json!({"bot": d.ann, "card": dropped["id"]}),
+    );
+    w.ok("abort", json!({"bot": d.bo}));
+    let prompts = home.join("bots").join(&d.ann).join("prompts.log");
+    eventually("the answer at Ann", || {
+        fs::read_to_string(&prompts).is_ok_and(|t| t.contains("\"nonce\":\"answer-"))
+    });
+    let sent = fs::read_to_string(&prompts).unwrap();
+    let answer = sent
+        .lines()
+        .find(|l| l.contains("\"nonce\":\"answer-"))
+        .unwrap();
+    assert!(!answer.contains("[Bate]"), "{answer}");
+    let own = |w: &mut Window| -> Vec<(String, bool)> {
+        w.ok("open_bot", json!({"bot": d.ann}))["history"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["entry"].clone())
+            .filter(|e| e["type"] == "prompt")
+            .map(|e| {
+                let word = e["nonce"].as_str().unwrap().split('-').next().unwrap();
+                (word.to_owned(), e["own"] == true)
+            })
+            .collect()
+    };
+    eventually("the answer in the history", || {
+        own(&mut w).iter().any(|(word, _)| word == "answer")
+    });
+    assert!(
+        own(&mut w).contains(&("answer".to_owned(), false)),
+        "{:?}",
+        own(&mut w)
+    );
+}
+
+#[test]
+fn installing_again_with_another_answer_over_a_changed_routine_asks_first() {
+    let home = home("routine-jobs-again");
+    let _service = brief_service(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    for bundle in ["browser", "web-search-fetch"] {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .join("plugins")
+            .join(bundle);
+        w.ok("install_plugin", json!({"path": path}));
+    }
+    for (id, old, new) in [
+        (
+            "page-watch",
+            "https://news.example.org/old",
+            "https://news.example.org/new",
+        ),
+        ("research-scout", "Why old tides?", "Why new tides?"),
+    ] {
+        let install = |answer: &str| json!({"bot": bot, "recipeId": id, "answer": answer});
+        let mut routine = w.ok("install_recipe", install(old))["routine"].clone();
+        routine["name"] = json!(format!("Mine {id}"));
+        w.ok("set_routine", json!({"bot": bot, "routine": routine}));
+        // The same answer again changes nothing and asks nothing.
+        let same = w.ok("install_recipe", install(old));
+        assert_eq!(same["changesKept"], true, "{same}");
+        let refused = w.err("install_recipe", install(new));
+        assert_eq!(refused["code"], "answer_differs", "{refused}");
+        let mut again = install(new);
+        again["replaceAnswer"] = json!(true);
+        let now = w.ok("install_recipe", again)["routine"].clone();
+        assert_eq!(now["name"], json!(format!("Mine {id}")), "{now}");
+        assert!(now.to_string().contains(new), "{now}");
+        assert!(!now.to_string().contains(old), "{now}");
+    }
 }
 
 #[test]

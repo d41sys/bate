@@ -586,21 +586,93 @@ pub fn leading_schedule(message: &str) -> Option<(Schedule, String)> {
     if rest.is_empty() || !opens.iter().any(|w| head.starts_with(w)) {
         return None;
     }
-    // "at 8" is eight in the morning; "at 5" could be either, so it is not read.
-    let head = match head.rsplit_once(" at ") {
-        Some((days, hour)) if hour.parse::<u32>().is_ok_and(|h| (7..=23).contains(&h)) => {
-            format!("{days} at {hour}:00")
-        }
-        _ => head,
-    };
+    let head = sure_time(&head)?;
     let schedule = parse_natural_schedule(&head, "").ok()?.schedule;
     let repeats = matches!(schedule.frequency, Frequency::Minutes | Frequency::Hourly);
-    if !(repeats || head.contains(" at ")) || speaks_of_time(rest) {
+    if !(repeats || head.contains(" at "))
+        || schedule.timezone.is_some()
+        || speaks_of_time(rest)
+        || goes_on_about_the_time(rest)
+    {
         return None;
     }
     let mut asked = rest.chars();
     let first = asked.next()?;
     Some((schedule, first.to_uppercase().chain(asked).collect()))
+}
+
+/// `head` with its time of day written as `H:MM` or with am or pm, or `None` where the time
+/// could be another: an evening, a night or a noon is named, or a bare hour has neither
+/// "morning" beside it nor is past twelve. Any doubt, and the dialog asks.
+fn sure_time(head: &str) -> Option<String> {
+    let words = || head.split(|c: char| !c.is_alphanumeric());
+    let other = [
+        "evening",
+        "night",
+        "tonight",
+        "noon",
+        "midnight",
+        "afternoon",
+    ];
+    if words().any(|w| other.contains(&w)) {
+        return None;
+    }
+    let morning = words().any(|w| w == "morning" || w == "mornings");
+    let head = head
+        .replace("every morning", "every day")
+        .replace(" in the morning", "")
+        .replace(" mornings", "")
+        .replace(" morning", "");
+    let Some((days, time)) = head.rsplit_once(" at ") else {
+        return Some(head);
+    };
+    if morning && time.contains("pm") {
+        return None;
+    }
+    let Ok(hour) = time.parse::<u32>() else {
+        return Some(head);
+    };
+    let sure = match morning {
+        true => (1..=11).contains(&hour),
+        false => (13..=23).contains(&hour),
+    };
+    sure.then(|| format!("{days} at {hour}:00"))
+}
+
+/// Whether what follows the schedule still belongs to its time: more hours, or the zone or
+/// part of the day it is meant in.
+fn goes_on_about_the_time(rest: &str) -> bool {
+    let first = rest.split([',', '.', ';', ':']).next().unwrap_or_default();
+    let number = |w: &str| w.starts_with(|c: char| c.is_ascii_digit());
+    let lower = first.trim().to_lowercase();
+    let mut words = lower.split_whitespace();
+    let another = match words.next() {
+        Some("and" | "or" | "then") => words.next().is_some_and(number),
+        Some(word) => number(word),
+        None => false,
+    };
+    let zones = [
+        "utc", "gmt", "cet", "cest", "bst", "est", "edt", "cst", "cdt", "mst", "mdt", "pst", "pdt",
+        "ist", "jst",
+    ];
+    let parts = [
+        "evening",
+        "night",
+        "noon",
+        "midnight",
+        "afternoon",
+        "am",
+        "pm",
+    ];
+    another
+        || lower.ends_with(" time")
+        || rest.split(|c: char| !c.is_alphabetic()).any(|w| {
+            w.chars().all(char::is_uppercase) && zones.contains(&w.to_lowercase().as_str())
+        })
+        || lower
+            .split(|c: char| !c.is_alphabetic())
+            .take(3)
+            .any(|w| parts.contains(&w))
 }
 
 /// Whether `text` says anything more about when.
@@ -1813,17 +1885,42 @@ mod tests {
 
     #[test]
     fn only_a_sure_schedule_is_read_from_a_message() {
-        let (s, asked) = leading_schedule("Every weekday at 8, summarise my mail").unwrap();
+        let (s, asked) = leading_schedule("Every weekday morning at 8, summarise my mail").unwrap();
         assert_eq!(s.time, "08:00");
         assert_eq!(s.days_of_week, WEEKDAYS_ALL);
         assert_eq!(asked, "Summarise my mail");
+        for (sure, time) in [
+            ("Every day at 13, stretch", "13:00"),
+            ("Every day at 8am, stretch", "08:00"),
+            ("Every day at 8:30, stretch", "08:30"),
+            ("Every morning at 7, stretch", "07:00"),
+            ("Every day at 9 in the morning, stretch", "09:00"),
+        ] {
+            let read = leading_schedule(sure).map(|(s, _)| s.time);
+            assert_eq!(read.as_deref(), Some(time), "{sure}");
+        }
         for unsure in [
             "Every weekday, summarise my mail",
+            "Every weekday at 8, summarise my mail",
             "Every weekday at 8 summarise my mail",
             "Summarise my mail every weekday at 8",
-            "Every day at 8, summarise my mail, but not on Fridays",
+            "Every day at 13:00, summarise my mail, but not on Fridays",
             "Every time I ask, be brief",
             "Every day at 5, stretch",
+            "Every evening at 8, remind me to water the plants",
+            "Every night at 12, lock up",
+            "Every evening at 20:00, water the plants",
+            "Every day at noon, stretch",
+            "Every day at 12 noon, stretch",
+            "every day at 9, 12 and 17, drink water",
+            "every day at 9:00, 12:00 and 17:00, drink water",
+            "every day at 13, and 17, drink water",
+            "at 8, New York time",
+            "Every day at 8, New York time, summarise my mail",
+            "Every day at 8:00, New York time, summarise my mail",
+            "Every day at 8:00 UTC, summarise my mail",
+            "Every day at 8:00, in the evening, summarise my mail",
+            "Every morning at 8pm, stretch",
             "Summarise my mail",
         ] {
             assert_eq!(leading_schedule(unsure), None, "{unsure}");

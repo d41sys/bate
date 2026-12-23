@@ -341,6 +341,8 @@ pub struct Queued {
     pub nonce: String,
     pub text: String,
     pub mode: proto::TurnMode,
+    /// The person wrote it at their own window; the service and bots queue their words too.
+    pub own: bool,
 }
 
 /// A later turn a bot set itself with `check_back`: one more turn in `conversation` that starts
@@ -556,7 +558,7 @@ CREATE INDEX IF NOT EXISTS conversations_bot ON conversations(bot, touched_at);
 CREATE TABLE IF NOT EXISTS transcript(seq INTEGER PRIMARY KEY AUTOINCREMENT, conversation TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE, at INTEGER NOT NULL, entry TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS transcript_conversation ON transcript(conversation, seq);
 CREATE TABLE IF NOT EXISTS ledger(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, nonce TEXT NOT NULL, state TEXT NOT NULL, at INTEGER NOT NULL, text_hash TEXT, PRIMARY KEY(bot, nonce));
-CREATE TABLE IF NOT EXISTS queue(seq INTEGER PRIMARY KEY, conversation TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE, nonce TEXT NOT NULL, text TEXT NOT NULL, mode TEXT NOT NULL DEFAULT 'act', UNIQUE(conversation, nonce));
+CREATE TABLE IF NOT EXISTS queue(seq INTEGER PRIMARY KEY, conversation TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE, nonce TEXT NOT NULL, text TEXT NOT NULL, mode TEXT NOT NULL DEFAULT 'act', own INTEGER NOT NULL DEFAULT 0, UNIQUE(conversation, nonce));
 CREATE TABLE IF NOT EXISTS later(id INTEGER PRIMARY KEY AUTOINCREMENT, bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, conversation TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE, due_ms INTEGER NOT NULL, note TEXT NOT NULL, chain INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS later_due ON later(due_ms);
 CREATE TABLE IF NOT EXISTS questions(conversation TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE, question TEXT NOT NULL, entry TEXT NOT NULL, PRIMARY KEY(conversation, question));
@@ -1258,6 +1260,12 @@ fn migrate(conn: &Connection) -> Result<()> {
     if !has_column(&tx, "queue", "mode")? {
         tx.execute(
             "ALTER TABLE queue ADD COLUMN mode TEXT NOT NULL DEFAULT 'act'",
+            [],
+        )?;
+    }
+    if !has_column(&tx, "queue", "own")? {
+        tx.execute(
+            "ALTER TABLE queue ADD COLUMN own INTEGER NOT NULL DEFAULT 0",
             [],
         )?;
     }
@@ -2913,11 +2921,13 @@ impl Store {
         )
     }
 
-    /// How many proposals of `conversation` still wait for the person.
+    /// How many proposals that `conversation` shows still wait for the person.
     pub fn waiting_routine_cards(&self, conversation: &str) -> Result<usize> {
         self.0.query_row(
             "SELECT count(*) FROM routine_cards \
-             WHERE conversation = ?1 AND json_extract(card, '$.status') = 'pending'",
+             WHERE json_extract(card, '$.status') = 'pending' AND id IN \
+             (SELECT json_extract(entry, '$.id') FROM transcript \
+             WHERE conversation = ?1 AND json_extract(entry, '$.type') = 'routine_card')",
             [conversation],
             |r| r.get(0),
         )
@@ -5002,6 +5012,8 @@ impl Store {
             .optional()?
             .flatten();
         if let Some(cut) = cut {
+            // A proposal that was only in what goes is nobody's to settle any more.
+            let cards = cards_in(&self.0, "routine_cards", "routine_card", conversation)?;
             self.0.execute(
                 "DELETE FROM transcript WHERE conversation = ?1 AND seq >= ?2",
                 params![conversation, cut],
@@ -5010,6 +5022,14 @@ impl Store {
                 "DELETE FROM search_items WHERE conversation = ?1 AND seq >= ?2",
                 params![conversation, cut],
             )?;
+            for card in cards {
+                self.0.execute(
+                    "DELETE FROM routine_cards WHERE id = ?1 AND NOT EXISTS \
+                     (SELECT 1 FROM transcript WHERE json_extract(entry, '$.type') = 'routine_card' \
+                     AND json_extract(entry, '$.id') = ?1)",
+                    [card],
+                )?;
+            }
         }
         Ok(())
     }
@@ -5096,7 +5116,7 @@ impl Store {
     /// Prompts waiting for the bot, in the conversations of the bot, in the order they go.
     pub fn queue(&self, bot: &str) -> Result<Vec<Queued>> {
         let mut stmt = self.0.prepare_cached(
-            "SELECT q.conversation, q.nonce, q.text, q.mode FROM queue q JOIN conversations c ON c.id = q.conversation \
+            "SELECT q.conversation, q.nonce, q.text, q.mode, q.own FROM queue q JOIN conversations c ON c.id = q.conversation \
              WHERE c.bot = ?1 ORDER BY q.seq",
         )?;
         stmt.query_map([bot], |r| {
@@ -5106,6 +5126,7 @@ impl Store {
                 nonce: r.get(1)?,
                 text: r.get(2)?,
                 mode: proto::TurnMode::parse(&mode).unwrap_or_default(),
+                own: r.get(4)?,
             })
         })?
         .collect()
@@ -5127,6 +5148,7 @@ impl Store {
         text: &str,
         mode: proto::TurnMode,
         front: bool,
+        own: bool,
     ) -> Result<()> {
         let seq = if front {
             "(SELECT COALESCE(MIN(seq), 1) - 1 FROM queue)"
@@ -5136,9 +5158,9 @@ impl Store {
         self.0
             .execute(
                 &format!(
-                    "INSERT INTO queue(seq, conversation, nonce, text, mode) VALUES ({seq}, ?1, ?2, ?3, ?4)"
+                    "INSERT INTO queue(seq, conversation, nonce, text, mode, own) VALUES ({seq}, ?1, ?2, ?3, ?4, ?5)"
                 ),
-                [conversation, nonce, text, mode.as_str()],
+                params![conversation, nonce, text, mode.as_str(), own],
             )
             .map(drop)
     }
@@ -8225,7 +8247,7 @@ mod tests {
                 .unwrap();
             store.put_question(&c, "q", &serde_json::json!({})).unwrap();
             store
-                .enqueue(&c, "n", "text", proto::TurnMode::Act, false)
+                .enqueue(&c, "n", "text", proto::TurnMode::Act, false, true)
                 .unwrap();
             store.set_draft(id, &c, "draft", 1).unwrap();
             store.add_later(id, &c, 5, "note", 1).unwrap();
