@@ -152,8 +152,10 @@ fn a_mac_with_nothing_is_sent_to_anthropics_install_page_first() {
     // Anthropic's own line for Terminal, to be copied, and what is not enough.
     says(
         &mut w,
-        &["The Claude desktop app is not enough: it does not add the claude command that Bate \
-           runs."],
+        &[
+            "The Claude desktop app is not enough: it does not add the claude command that Bate \
+           runs.",
+        ],
     );
     let line = "curl -fsSL https://claude.ai/install.sh | bash";
     press(
