@@ -93,7 +93,7 @@ fn the_dialog_is_a_thread_wide_card_padded_by_a_sheets_side_with_a_title_and_but
     );
     for key in ["project-dialog-go", "project-dialog-cancel"] {
         let button = by_key(&mut w.rt, key);
-        close(button.h, token("control-h"), "a dialog button's height");
+        close(button.h, native::tokens::FIELD_H, "a dialog button's height");
     }
 }
 

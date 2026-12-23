@@ -12,7 +12,7 @@ use crate::resource::Resource;
 use crate::tokens::*;
 use serde::Deserialize;
 use serde_json::json;
-use weft::{Act, Align, El, Role, col, row, text};
+use weft::{Act, Align, El, Role, col, row};
 
 type V = El<App>;
 
@@ -283,22 +283,12 @@ pub fn models_notice(app: &App, k: &Tokens) -> Option<V> {
                 k.fg_muted,
             ))
             .child(
-                controls::button(k, "models-reset-ok".to_owned(), "OK", false)
-                    .h(CONTROL_H_SMALL)
-                    .pad_xy(SPACE_2, 0.0)
-                    .fill(k.bg_soft_2)
-                    .hover_fill(k.bg_soft_3)
-                    .on_press(|app: &mut App| {
+                controls::small(k, "models-reset-ok".to_owned(), "OK", "OK", false).on_press(
+                    |app: &mut App| {
                         app.shell.models_reset.clear();
                         app.run("models-reset-seen", "models_reset_seen", json!({}), &[]);
-                    })
-                    .child(
-                        text("OK")
-                            .font_size(SIZE_SMALL)
-                            .line_height(LEADING_SMALL)
-                            .weight(500)
-                            .color(k.fg),
-                    ),
+                    },
+                ),
             ),
     )
 }
@@ -346,21 +336,16 @@ pub fn keychain_notice(app: &App, k: &Tokens) -> Option<V> {
                 k.fg_muted,
             ))
             .child(
-                controls::button(k, "keychain-ask".to_owned(), "Ask again", false)
-                    .h(CONTROL_H_SMALL)
-                    .pad_xy(SPACE_2, 0.0)
-                    .fill(k.bg_soft_2)
-                    .hover_fill(k.bg_soft_3)
-                    .on_press(|app: &mut App| {
-                        app.run(ASK_KEYCHAIN, "ask_keychain", json!({}), &[KEYCHAIN]);
-                    })
-                    .child(
-                        text("Ask again")
-                            .font_size(SIZE_SMALL)
-                            .line_height(LEADING_SMALL)
-                            .weight(500)
-                            .color(k.fg),
-                    ),
+                controls::small(
+                    k,
+                    "keychain-ask".to_owned(),
+                    "Ask again",
+                    "Ask again",
+                    false,
+                )
+                .on_press(|app: &mut App| {
+                    app.run(ASK_KEYCHAIN, "ask_keychain", json!({}), &[KEYCHAIN]);
+                }),
             ),
     )
 }

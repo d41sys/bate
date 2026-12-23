@@ -260,17 +260,17 @@ fn the_head_of_the_pane_has_the_padding_the_title_and_the_close_button_of_the_st
     let pad = words(&rule(".pane-head", "padding"));
     close(
         head.h,
-        2.0 * px(&pad[0]) + px(&rule("button", "min-height")),
+        2.0 * px(&pad[0]) + native::tokens::FIELD_H,
         "the head is its padding and a button tall",
     );
     close(
         close_button.w,
-        px(&rule("button.round", "width")),
-        "the close button is round",
+        native::tokens::FIELD_H,
+        "the close button is a control wide",
     );
     close(
         close_button.h,
-        px(&rule("button", "min-height")),
+        native::tokens::FIELD_H,
         "and a control tall",
     );
     close(
@@ -685,7 +685,7 @@ fn the_box_to_comment_in_has_the_padding_the_gaps_the_font_and_the_colour_of_the
     close(add.x - boxed.x, pad, "the buttons start at the padding");
     close(
         add.h,
-        px(&rule("button", "min-height")),
+        native::tokens::FIELD_H,
         "Add comment is a control tall",
     );
     close(

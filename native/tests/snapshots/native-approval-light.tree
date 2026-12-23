@@ -20,14 +20,14 @@ generic @0,0,900,720
        text @49,63,198,18 t="Today"
       button #activity @17,89,238,30 lb="Activity" tab
        image @25,96,16,16 deco
-       text @49,95,104.6,18 t="Activity"
-       generic @161.6,95,85.4,18
-        text @169.6,95,69.4,18 t="1 needs you"
+       text @49,95,103.59,18 t="Activity"
+       generic @160.59,95,86.41,18
+        text @169.59,96.5,68.41,15 t="1 needs you"
      generic @17,131,238,30
       generic @25,137,47.66,18
        heading @25,137,47.66,18 t="Projects"
-      button #new-project @225,131,30,30 lb="New project" tab tip="New project"
-       image @232,138,16,16 deco
+      button #new-project @229,133,26,26 lb="New project" tab tip="New project"
+       image @235,139,14,14 deco
      generic @17,173,238,252
       generic @17,173,238,188
        button #project-p1 @17,173,238,30 lb="Orchard" tab
@@ -42,9 +42,9 @@ generic @0,0,900,720
             generic @37,210,20,20
              text @41.63,212.5,10.74,15 t="M"
             text @65,211,182,18 t="Maple"
-           generic @221,205,30,30
-            button #bot-more-b1 @221,205,30,30 lb="More actions: Maple" tab tip="More actions"
-             image @228,212,16,16 deco
+           generic @225,205,26,30
+            button #bot-more-b1 @225,207,26,26 lb="More actions: Maple" tab tip="More actions"
+             image @231,213,14,14 deco
         generic #member-b2 @17,237,238,30
          generic @17,237,12,30
          generic #li-b2 @29,237,226,30
@@ -55,9 +55,9 @@ generic @0,0,900,720
             text @65,243,101.86,18 t="Quill"
             text @174.86,244.5,56.14,15 t="Working…"
             generic #pulse-b2 @239,248,8,8
-           generic @221,237,30,30
-            button #bot-more-b2 @221,237,30,30 lb="More actions: Quill" tab tip="More actions"
-             image @228,244,16,16 deco
+           generic @225,237,26,30
+            button #bot-more-b2 @225,239,26,26 lb="More actions: Quill" tab tip="More actions"
+             image @231,245,14,14 deco
         generic #member-b3 @17,269,238,92
          generic @17,269,12,92
          generic #li-b3 @29,269,226,92
@@ -65,12 +65,12 @@ generic @0,0,900,720
            button #bot-b3 @29,269,226,30 lb="Bram" tab tip="Alt+↑ and Alt+↓ move it"
             generic @37,274,20,20
              text @42.92,276.5,8.16,15 t="B"
-            text @65,275,95.96,18 t="Bram"
-            generic @168.96,275,78.04,18
-             text @176.96,275,62.04,18 t="Needs you"
-           generic @221,269,30,30
-            button #bot-more-b3 @221,269,30,30 lb="More actions: Bram" tab tip="More actions"
-             image @228,276,16,16 deco
+            text @65,275,94.81,18 t="Bram"
+            generic @167.81,275,79.19,18
+             text @176.81,276.5,61.19,15 t="Needs you"
+           generic @225,269,26,30
+            button #bot-more-b3 @225,271,26,26 lb="More actions: Bram" tab tip="More actions"
+             image @231,277,14,14 deco
           generic @29,301,226,60
            generic @45,303,1,50
            generic @54,303,201,50
@@ -94,17 +94,17 @@ generic @0,0,900,720
            button #bot-b4 @29,395,226,30 lb="Moss" tab tip="Alt+↑ and Alt+↓ move it"
             generic @37,400,20,20
              text @41.63,402.5,10.74,15 t="M"
-            text @65,401,114.74,18 t="Moss"
-            generic @187.74,401,59.26,18
-             text @195.74,401,43.26,18 t="Paused"
-           generic @221,395,30,30
-            button #bot-more-b4 @221,395,30,30 lb="More actions: Moss" tab tip="More actions"
-             image @228,402,16,16 deco
+            text @65,401,113.47,18 t="Moss"
+            generic @186.47,401,60.53,18
+             text @195.47,402.5,42.53,15 t="Paused"
+           generic @225,395,26,30
+            button #bot-more-b4 @225,397,26,26 lb="More actions: Moss" tab tip="More actions"
+             image @231,403,14,14 deco
      generic @17,437,238,30
       generic @25,443,26.21,18
        heading @25,443,26.21,18 t="Bots"
-      button #new-bot @225,437,30,30 lb="New bot" tab tip="New bot (⌘N)"
-       image @232,444,16,16 deco
+      button #new-bot @229,439,26,26 lb="New bot" tab tip="New bot (⌘N)"
+       image @235,445,14,14 deco
      generic @17,479,238,62
       generic #li-b5 @17,479,238,30
        generic @17,479,238,30
@@ -112,18 +112,18 @@ generic @0,0,900,720
          generic @25,484,20,20
           text @29.04,486.5,11.93,15 t="W"
          text @53,485,194,18 t="Wren"
-        generic @221,479,30,30
-         button #bot-more-b5 @221,479,30,30 lb="More actions: Wren" tab tip="More actions"
-          image @228,486,16,16 deco
+        generic @225,479,26,30
+         button #bot-more-b5 @225,481,26,26 lb="More actions: Wren" tab tip="More actions"
+          image @231,487,14,14 deco
       generic #li-b6 @17,511,238,30
        generic @17,511,238,30
         button #bot-b6 @17,511,238,30 lb="Sedge" tab tip="Alt+↑ and Alt+↓ move it"
          generic @25,516,20,20
           text @31.03,518.5,7.93,15 t="S"
          text @53,517,194,18 t="Sedge"
-        generic @221,511,30,30
-         button #bot-more-b6 @221,511,30,30 lb="More actions: Sedge" tab tip="More actions"
-          image @228,518,16,16 deco
+        generic @225,511,26,30
+         button #bot-more-b6 @225,513,26,26 lb="More actions: Sedge" tab tip="More actions"
+          image @231,519,14,14 deco
    generic @9,562,254,1
    generic @9,563,254,102
     button #new-conversation @17,567,238,30 lb="New conversation" tab
@@ -187,7 +187,7 @@ generic @0,0,900,720
           text @592.4,66,75.66,24 t="Settings"
          generic @592.4,94,75.66,2
        generic @288,96,580,1
-   generic #log @264,99,628,315 sc=0,0,0,0 end
+   generic #log @264,99,628,313 sc=0,0,0,0 end
     list #rows-b3-c-b3 @264,99,628,172 ls=2,0,1
      generic #1 @264,99,628,100 i=0
       generic @264,99,628,16
@@ -227,47 +227,47 @@ generic @0,0,900,720
         generic #working-dot-1 @297,285.5,5,5
         generic #working-dot-2 @306,285.5,5,5
        text @315,279,60.21,18 t="Working…"
-   generic #jump-box @264,414,628,0
-   generic #asks @264,414,628,176
-    generic @264,414,628,176
-     generic @264,418,628,168
-      group #question-q-bram @288,418,580,168 lb="Run a command"
-       generic @305,435,546,18 sc=0,0,0,0 end
-        text @305,435,546,18 t="Run a command"
-       generic @305,461,546,42
-        generic @321,473,514,18 sc=0,0,0,0 end
-         text @321,473,514,18 t="ls -la notes"
-       text @305,511,546,18 t="In orchard"
-       generic @305,537,546,32
-        button #answer-q-bram-Approve @305,537,91.35,32 lb="Allow once" tab tip="Allow once (⌘Enter)"
-         text @317,545,67.35,16 t="Allow once"
-        button #answer-q-bram-Conversation @404.35,537,181.8,32 lb="Allow in this conversation" tab tip="Bate stops asking for this exact command in this conversation only. Another conversation, a fork and a routine's run still ask. Remove it in Settings."
-         text @416.35,545,157.8,16 t="Allow in this conversation"
-        button #answer-q-bram-Always @594.15,537,175.18,32 lb="Always allow ls -la notes" tab tip="Bate stops asking for this exact command. The bot still asks again for anything else. Remove it in Settings."
-         text @606.15,545,151.18,16 t="Always allow ls -la notes"
-        generic @777.33,537,73.67,32
-         button #answer-q-bram-Deny @793.31,537,57.69,32 lb="Deny" tab tip="Deny (Esc)"
-          text @806.31,545,31.69,16 t="Deny"
-   generic @264,590,628,122
-    generic @264,590,628,8
-    generic @264,598,628,90
-     generic #box @288,598,580,90
-      textbox #composer @300,606,556,40 v="" ph="Enter queues it for when the bot is done, ⌥Enter steers the turn now" multi foc tab sc=0,0,0,0 end
-      generic @300,650,556,30
-       button #attach @300,650,30,30 lb="Attach files" tab tip="Attach files"
-        image @307,657,16,16 deco
-       button #dictate @334,650,30,30 lb="Dictate" tab tip="Dictate with the system's Dictation (on this Mac)"
-        image @341,657,16,16 deco
-       checkbox #plan-mode-toggle @368,650,56.99,30 lb="Plan mode off" ck=false tab tip="Plan mode: read-only planning turn without mutating tools"
-        image @376,659,12,12 deco
-        text @392,657,24.99,16 t="Plan"
-       generic @428.99,665,228.75,0
-       button #context-button @661.74,650,61.47,30 lb="Inspect context window" tab
-        text @669.74,657,45.47,16 t="Context"
-       button #model-chip @727.22,650,94.78,30 lb="Model: model-one. This bot" tab tip="This bot uses model-one. Other bots keep their own."
-        text @735.22,657,62.78,16 t="model-one"
-        image @802,659,12,12 deco
-       button #stop @826,650,30,30 lb="Stop the bot" tab tip="Stop the bot"
-        image @833,657,16,16 deco
+   generic #jump-box @264,412,628,0
+   generic #asks @264,412,628,176
+    generic @264,412,628,176
+     generic @264,416,628,168
+      group #question-q-bram @288,416,580,168 lb="Run a command"
+       generic @305,433,546,18 sc=0,0,0,0 end
+        text @305,433,546,18 t="Run a command"
+       generic @305,459,546,42
+        generic @321,471,514,18 sc=0,0,0,0 end
+         text @321,471,514,18 t="ls -la notes"
+       text @305,509,546,18 t="In orchard"
+       generic @305,535,546,32
+        button #answer-q-bram-Approve @305,535,91.35,32 lb="Allow once" tab tip="Allow once (⌘Enter)"
+         text @317,543,67.35,16 t="Allow once"
+        button #answer-q-bram-Conversation @404.35,535,181.8,32 lb="Allow in this conversation" tab tip="Bate stops asking for this exact command in this conversation only. Another conversation, a fork and a routine's run still ask. Remove it in Settings."
+         text @416.35,543,157.8,16 t="Allow in this conversation"
+        button #answer-q-bram-Always @594.15,535,175.18,32 lb="Always allow ls -la notes" tab tip="Bate stops asking for this exact command. The bot still asks again for anything else. Remove it in Settings."
+         text @606.15,543,151.18,16 t="Always allow ls -la notes"
+        generic @777.33,535,73.67,32
+         button #answer-q-bram-Deny @793.31,535,57.69,32 lb="Deny" tab tip="Deny (Esc)"
+          text @806.31,543,31.69,16 t="Deny"
+   generic @264,588,628,124
+    generic @264,588,628,8
+    generic @264,596,628,92
+     generic #box @288,596,580,92
+      textbox #composer @300,604,556,40 v="" ph="Enter queues it for when the bot is done, ⌥Enter steers the turn now" multi foc tab sc=0,0,0,0 end
+      generic @300,648,556,32
+       button #attach @300,648,32,32 lb="Attach files" tab tip="Attach files"
+        image @309,657,14,14 deco
+       button #dictate @336,648,32,32 lb="Dictate" tab tip="Dictate with the system's Dictation (on this Mac)"
+        image @345,657,14,14 deco
+       checkbox #plan-mode-toggle @372,648,56.99,32 lb="Plan mode off" ck=false tab tip="Plan mode: read-only planning turn without mutating tools"
+        image @380,658,12,12 deco
+        text @396,656,24.99,16 t="Plan"
+       generic @432.99,664,222.75,0
+       button #context-button @659.74,651,61.47,26 lb="Inspect context window" tab
+        text @667.74,656.5,45.47,15 t="Context"
+       button #model-chip @725.22,648,94.78,32 lb="Model: model-one. This bot" tab tip="This bot uses model-one. Other bots keep their own."
+        text @733.22,656,62.78,16 t="model-one"
+        image @800,658,12,12 deco
+       button #stop @824,648,32,32 lb="Stop the bot" tab tip="Stop the bot"
+        image @833,657,14,14 deco
     generic @264,688,628,24
   generic @892,8,8,704

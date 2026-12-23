@@ -29,6 +29,8 @@ use crate::times;
 use crate::today;
 use crate::tokens::*;
 use crate::voice::{self, VoiceState};
+use crate::controls::Kind;
+use weft_kit::Tone as KitTone;
 use weft::motion::Motion;
 use weft::{
     Align, Color, ColorExt, Cursor, Cx, Edges, El, Justify, Reorder, Role, Shadow, col, el, list,
@@ -39,12 +41,12 @@ use weft_md::{CodeHeader, MdStyle, Quote, TableRules};
 type V = El<App>;
 
 /// How a reply's Markdown is set: what `.bubble` does to a quote (a soft block, not a bar), a block
-/// of code (no line round it, its tools over the corner while it is looked at) and a table (one
-/// line under the head).
+/// of code (no line round it, under a strip with its language and its Copy) and a table (one line
+/// under the head).
 pub const MARKDOWN: MdStyle = MdStyle {
     quote: Quote::Soft,
     code_border: false,
-    code_header: CodeHeader::Hover,
+    code_header: CodeHeader::Always,
     table_rules: TableRules::HeadLine,
 };
 
@@ -215,56 +217,9 @@ fn side_row(k: &Tokens, key: String, name: &str, current: bool) -> V {
         .align(Align::Center)
 }
 
-/// `.badge`: a state on a row, a word on its own fill.
-fn badge(word: &str, fill: Color, ink: Color) -> V {
-    row()
-        .shrink(0.0)
-        .pad_xy(SPACE_2, 0.0)
-        .radius(RADIUS_S)
-        .fill(fill)
-        .child(
-            text(word)
-                .font_size(SIZE_SMALL)
-                .line_height(LEADING)
-                .weight(WEIGHT_STRONG)
-                .color(ink),
-        )
-}
-
-/// A subtle Zinc pill showing a bot's non-default browser profile (e.g. `Work`, `Personal`, `Dev`).
-fn profile_pill(key: String, label: &str, k: &Tokens) -> V {
-    row()
-        .key(key)
-        .shrink(0.0)
-        .pad_xy(SPACE_2, 0.0)
-        .radius(RADIUS_PILL)
-        .fill(k.bg_soft_2)
-        .align(Align::Center)
-        .child(
-            text(label)
-                .max_lines(1)
-                .font_size(SIZE_SMALL)
-                .line_height(LEADING_SMALL)
-                .weight(500)
-                .color(k.fg_muted),
-        )
-}
-
-/// A clickable Zinc pill button in the header showing the active bot's non-default browser profile.
+/// The bot's non-default browser profile in the header, as a button that offers the others.
 fn profile_pill_button(key: String, label: &str, k: &Tokens) -> V {
-    controls::button(k, key, &format!("Browser profile: {label}"), false)
-        .pad_xy(SPACE_2, 0.0)
-        .radius(RADIUS_PILL)
-        .fill(k.bg_soft_2)
-        .hover_fill(k.bg_soft_3)
-        .child(
-            text(label)
-                .max_lines(1)
-                .font_size(SIZE_SMALL)
-                .line_height(LEADING_SMALL)
-                .weight(500)
-                .color(k.fg_muted),
-        )
+    controls::small(k, key, &format!("Browser profile: {label}"), label, false)
 }
 
 fn name_text(name: &str, k: &Tokens) -> V {
@@ -296,7 +251,7 @@ fn bot_row(app: &App, cx: &Cx, k: &Tokens, bot: &Bot, order: &Reorder<App>, inde
         .child(avatar(bot, AVATAR, k))
         .child(name_text(&bot.name, k));
     if let Some(profile) = nav::profile_badge(bot.browser_profile.as_deref()) {
-        r = r.child(profile_pill(format!("bot-profile-{}", bot.id), &profile, k));
+        r = r.child(controls::tag(k, &profile, KitTone::Neutral).key(format!("bot-profile-{}", bot.id)));
     }
     match nav::row_state(bot, app.state.unread.contains(&bot.id)) {
         RowState::Working => {
@@ -317,9 +272,9 @@ fn bot_row(app: &App, cx: &Cx, k: &Tokens, bot: &Bot, order: &Reorder<App>, inde
                     0,
                 ));
         }
-        RowState::Waiting => r = r.child(badge("Needs you", k.warn_soft, k.warn)),
-        RowState::Paused => r = r.child(badge("Paused", k.bg_soft, k.fg_muted)),
-        RowState::Unread => r = r.child(badge("New reply", k.bg_soft, k.fg_muted)),
+        RowState::Waiting => r = r.child(controls::tag(k, "Needs you", KitTone::Warning)),
+        RowState::Paused => r = r.child(controls::tag(k, "Paused", KitTone::Neutral)),
+        RowState::Unread => r = r.child(controls::tag(k, "New reply", KitTone::Neutral)),
         RowState::Idle => {}
     }
     let line = col()
@@ -362,15 +317,14 @@ fn more(app: &App, cx: &Cx, k: &Tokens, bot: &Bot, row_key: &str) -> V {
     let open = app.palette.menu.as_deref() == Some(bot.id.as_str());
     let shown = open || cx.focus_within(row_key);
     let toggle = bot.id.clone();
-    let trigger = controls::button(
+    let trigger = controls::icon(
         k,
         key.clone(),
         &format!("More actions: {}", bot.name),
+        Glyph::Ellipsis,
+        true,
         false,
     )
-    .size(CONTROL_H, CONTROL_H)
-    .radius(RADIUS_PILL)
-    .center()
     .fill(k.bg_current)
     .expanded(open)
     .tip("More actions")
@@ -380,8 +334,7 @@ fn more(app: &App, cx: &Cx, k: &Tokens, bot: &Bot, row_key: &str) -> V {
         } else {
             Some(toggle.clone())
         };
-    })
-    .child(sign(Glyph::Ellipsis, ICON, k.fg_muted));
+    });
     let mut place = row()
         .absolute()
         .top(0.0)
@@ -455,14 +408,9 @@ fn add_button(
     tip: &str,
     press: impl Fn(&mut App, &mut weft::Act) + 'static,
 ) -> V {
-    controls::button(k, key.to_owned(), label, false)
-        .size(CONTROL_H, CONTROL_H)
-        .radius(RADIUS_PILL)
-        .center()
-        .hover_fill(k.bg_hover)
+    controls::icon(k, key, label, Glyph::Plus, true, false)
         .tip(tip)
         .on_press_with(press)
-        .child(sign(Glyph::Plus, ICON, k.fg_muted))
 }
 
 /// The sidebar's first line: the page that says what needs the person, with how many.
@@ -478,7 +426,7 @@ fn activity_row(app: &App, k: &Tokens) -> V {
         .child(name_text("Activity", k));
     if needs > 0 {
         let verb = if needs == 1 { "needs" } else { "need" };
-        r = r.child(badge(&format!("{needs} {verb} you"), k.warn_soft, k.warn));
+        r = r.child(controls::tag(k, &format!("{needs} {verb} you"), KitTone::Warning));
     }
     r
 }
@@ -1029,23 +977,10 @@ pub(crate) fn note(words: &str, k: &Tokens) -> V {
 /// `.banner.error`: the service refused a request; its Dismiss button puts it away.
 fn banner(error: &str, k: &Tokens) -> V {
     col().pad_xy(SPACE_5, SPACE_2).shrink(0.0).child(
-        row()
+        controls::banner(k, error, true)
             .key("error")
             .role(Role::Alert)
             .label(error)
-            .gap(SPACE_3)
-            .align(Align::Center)
-            .pad_xy(SPACE_4, SPACE_3)
-            .radius(RADIUS_M)
-            .fill(k.warn_soft)
-            .child(
-                text(error)
-                    .font_size(SIZE_UI)
-                    .line_height(LEADING)
-                    .color(k.warn)
-                    .w(0.0)
-                    .grow(1.0),
-            )
             .child(
                 controls::ghost(
                     k,
@@ -1063,23 +998,10 @@ fn banner(error: &str, k: &Tokens) -> V {
 /// this version pair.
 fn version_banner(notice: &str, dismiss_key: String, k: &Tokens) -> V {
     col().pad_xy(SPACE_5, SPACE_2).shrink(0.0).child(
-        row()
+        controls::banner(k, notice, false)
             .key("version-mismatch")
             .role(Role::Status)
             .label(notice)
-            .gap(SPACE_3)
-            .align(Align::Center)
-            .pad_xy(SPACE_4, SPACE_3)
-            .radius(RADIUS_M)
-            .fill(k.bg_soft)
-            .child(
-                text(notice)
-                    .font_size(SIZE_UI)
-                    .line_height(LEADING)
-                    .color(k.fg)
-                    .w(0.0)
-                    .grow(1.0),
-            )
             .child(
                 controls::small(
                     k,
@@ -1088,8 +1010,6 @@ fn version_banner(notice: &str, dismiss_key: String, k: &Tokens) -> V {
                     "Dismiss",
                     false,
                 )
-                .fill(k.tile_fill())
-                .hover_fill(k.tile_fill_hover())
                 .on_press(move |app: &mut App| {
                     app.dismissed_version = Some(dismiss_key.clone());
                 }),
@@ -1268,23 +1188,33 @@ fn message(app: &App, cx: &Cx, i: usize) -> V {
             }
         }
         Shown::Item(Item::Reply { id, text }) => {
-            inner = inner.child(reply(app, cx, *id, text)).child(
-                tray(
-                    &k,
-                    vec![
-                        copy_button(
-                            format!("copy-reply-{id}"),
-                            "Copy the reply",
-                            text.clone(),
-                            &k,
-                        ),
-                        read_button(app, *id, text, &k),
-                    ],
-                )
-                .absolute()
-                .bottom(0.0)
-                .right(0.0),
+            let actions = tray(
+                &k,
+                vec![
+                    copy_button(
+                        format!("copy-reply-{id}"),
+                        "Copy the reply",
+                        text.clone(),
+                        &k,
+                    ),
+                    read_button(app, *id, text, &k),
+                ],
             );
+            inner = inner.child(reply(app, cx, *id, text));
+            // The newest reply's actions are under it, to be seen. An older one's lie over its
+            // end while it is pointed at, so that reading is not broken by a row of buttons.
+            inner = inner.child(if latest && !live {
+                actions.align_self(Align::Start)
+            } else {
+                actions
+                    .absolute()
+                    .bottom(0.0)
+                    .right(0.0)
+                    .fill(k.bg_raised)
+                    .shadows(shadow_1(k.scheme))
+                    .show_on_hover()
+                    .animate(Motion::ease(FAST))
+            });
         }
         Shown::Run { id, parts } => {
             let turn_id = chat::turn_nonce_at(&app.shown, i);
@@ -1475,17 +1405,9 @@ fn copy_button(key: String, label: &str, words: String, k: &Tokens) -> V {
         .on_press_with(move |_: &mut App, act| act.copy(words.clone()))
 }
 
-/// `.item > .actions`: a reply's tray, over the end of the message where the reading stops, on a
-/// raised fill and a faint lift; there while the message is pointed at or holds the focus.
+/// `.item > .actions`: what can be done with a reply, in a row.
 fn tray(k: &Tokens, buttons: Vec<V>) -> V {
-    row()
-        .pad(SPACE_0)
-        .radius(RADIUS_M)
-        .fill(k.bg_raised)
-        .shadows(shadow_1(k.scheme))
-        .show_on_hover()
-        .animate(Motion::ease(FAST))
-        .children(buttons)
+    row().pad(SPACE_0).radius(RADIUS_M).children(buttons)
 }
 
 /// Read aloud, or, while the reply is being read, Stop reading.
@@ -1983,7 +1905,7 @@ fn composer(app: &App, cx: &Cx, k: &Tokens, bot: &Bot) -> V {
             } else {
                 ("Queue message", "Queue message (Enter)")
             };
-            round(k, SEND, label, k.ink, Glyph::ArrowUp, k.on_ink, false)
+            controls::icon_of(k, SEND, label, Glyph::ArrowUp, Kind::Primary, false, false)
                 .tip(tip)
                 .on_press_with(|app: &mut App, act| {
                     if app.submit(false) {
@@ -1991,30 +1913,14 @@ fn composer(app: &App, cx: &Cx, k: &Tokens, bot: &Bot) -> V {
                     }
                 })
         });
-        let (stop_fill, stop_ink) = if ready {
-            (k.bg_soft_2, k.fg)
-        } else {
-            (k.ink, k.on_ink)
-        };
-        let stop = round(
-            k,
-            STOP,
-            "Stop the bot",
-            stop_fill,
-            Glyph::Stop,
-            stop_ink,
-            false,
-        )
+        // With words typed the send is the main one, and the stop steps back.
+        let kind = if ready { Kind::Fill } else { Kind::Primary };
+        let stop = controls::icon_of(k, STOP, "Stop the bot", Glyph::Stop, kind, false, false)
         .tip(tip)
         .on_press(|app: &mut App| app.stop());
         (queue_send, stop)
     } else {
-        let (fill, ink) = if ready {
-            (k.ink, k.on_ink)
-        } else {
-            (k.bg_soft_2, k.fg_muted)
-        };
-        let send = round(k, SEND, "Send", fill, Glyph::ArrowUp, ink, !ready)
+        let send = controls::icon_of(k, SEND, "Send", Glyph::ArrowUp, Kind::Primary, false, !ready)
             .tip("Send (Enter)")
             .on_press_with(|app: &mut App, act| {
                 if app.submit(false) {
@@ -2023,30 +1929,20 @@ fn composer(app: &App, cx: &Cx, k: &Tokens, bot: &Bot) -> V {
             });
         (None, send)
     };
-    let attach = round(
-        k,
-        ATTACH,
-        "Attach files",
-        Color::TRANSPARENT,
-        Glyph::Plus,
-        k.fg_muted,
-        false,
-    )
+    let attach = controls::icon(k, ATTACH, "Attach files", Glyph::Plus, false, false)
     .tip("Attach files")
     .on_press_with(|app: &mut App, act| app.choose_files(act));
     let tip_hold;
-    let (dictate_label, dictate_tip, dictate_fill, dictate_ink) = match app.voice_state() {
+    let (dictate_label, dictate_tip, dictate_kind) = match app.voice_state() {
         VoiceState::Listening => (
             "Stop listening",
             "Stop listening and transcribe (Esc to cancel)",
-            k.warn_soft,
-            k.warn,
+            Kind::Danger,
         ),
         VoiceState::Transcribing => (
             "Cancel transcription",
             "Transcribing… Click or press Esc to cancel",
-            k.bg_soft_2,
-            k.fg_muted,
+            Kind::Fill,
         ),
         VoiceState::Idle | VoiceState::Error(_) => (
             "Dictate",
@@ -2059,17 +1955,16 @@ fn composer(app: &App, cx: &Cx, k: &Tokens, bot: &Bot) -> V {
             } else {
                 "Dictate with the system's Dictation (on this Mac)"
             },
-            Color::TRANSPARENT,
-            k.fg_muted,
+            Kind::Ghost,
         ),
     };
-    let dictate = round(
+    let dictate = controls::icon_of(
         k,
         crate::shell::DICTATE,
         dictate_label,
-        dictate_fill,
         Glyph::Mic,
-        dictate_ink,
+        dictate_kind,
+        false,
         false,
     )
     .tip(dictate_tip)
@@ -2090,7 +1985,7 @@ fn composer(app: &App, cx: &Cx, k: &Tokens, bot: &Bot) -> V {
         )
         .role(Role::Checkbox)
         .checked(on)
-        .h(CONTROL_H)
+        .h(FIELD_H)
         .pad_xy(SPACE_2, 0.0)
         .gap(SPACE_1)
         .fill(if on { k.bg_current } else { Color::TRANSPARENT })
@@ -2147,7 +2042,7 @@ fn composer(app: &App, cx: &Cx, k: &Tokens, bot: &Bot) -> V {
                 .gap(SPACE_1)
                 .pad_xy(SPACE_3, SPACE_2)
                 .fill(k.bg_raised)
-                .radius(RADIUS_BOX)
+                .radius(RADIUS_L)
                 // While the words are being written the ring is stronger.
                 .shadows(if app.dropping {
                     shadow_dropping(k.accent)
@@ -2242,62 +2137,9 @@ fn voice_error_notice(app: &App, k: &Tokens) -> Option<V> {
             .pad_xy(0.0, SPACE_1)
             .child(controls::words(why, SIZE_UI, LEADING, k.danger).grow(1.0))
             .child(
-                controls::button(k, voice::VOICE_ERROR_DISMISS.to_owned(), "Dismiss", false)
-                    .h(CONTROL_H_SMALL)
-                    .pad_xy(SPACE_2, 0.0)
-                    .fill(k.bg_soft_2)
-                    .hover_fill(k.bg_soft_3)
-                    .on_press(|app: &mut App| app.dismiss_voice_error())
-                    .child(
-                        text("Dismiss")
-                            .font_size(SIZE_SMALL)
-                            .line_height(LEADING_SMALL)
-                            .weight(500)
-                            .color(k.fg),
-                    ),
+                controls::small(k, voice::VOICE_ERROR_DISMISS.to_owned(), "Dismiss", "Dismiss", false)
+                    .on_press(|app: &mut App| app.dismiss_voice_error()),
             ),
     )
 }
 
-/// `button.round`: one sign in a circle.
-pub(crate) fn round(
-    k: &Tokens,
-    key: &str,
-    label: &str,
-    fill: Color,
-    glyph: Glyph,
-    ink: Color,
-    disabled: bool,
-) -> V {
-    let hover = if fill == k.ink {
-        k.ink.mix(k.bg, 0.16)
-    } else if fill == Color::TRANSPARENT {
-        k.bg_hover
-    } else if fill == k.warn_soft {
-        k.warn_soft.mix(k.warn, 0.14)
-    } else {
-        k.bg_soft_3
-    };
-    let b = row()
-        .key(key)
-        .role(Role::Button)
-        .label(label)
-        .size(CONTROL_H, CONTROL_H)
-        .shrink(0.0)
-        .radius(RADIUS_PILL)
-        .fill(fill)
-        .hover_fill(if disabled { fill } else { hover })
-        .animate(Motion::ease(FAST))
-        .cursor(if disabled {
-            Cursor::NotAllowed
-        } else {
-            Cursor::Pointer
-        })
-        .focusable()
-        .focus_ring(k.accent)
-        .disabled(disabled)
-        .opacity(if disabled { 0.65 } else { 1.0 })
-        .center()
-        .child(sign_icon(glyph, ink));
-    if disabled { b } else { b.pressed_scale(0.96) }
-}

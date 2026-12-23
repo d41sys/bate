@@ -204,7 +204,7 @@ fn the_message_box_has_the_padding_the_text_and_the_height_of_the_stylesheet() {
     // The button under the words is a control tall.
     close(
         by_key(&mut w.rt, "send").h,
-        px(&rule("button", "min-height")),
+        native::tokens::FIELD_H,
         "a button",
     );
     // The box ends at the sheet's foot with the main area's bottom padding under it.
@@ -295,7 +295,9 @@ fn the_blocks_of_a_reply_have_the_room_the_stylesheet_gives_them() {
     let text = by_key(rt, "m14/b6/code");
     close(body.x, code.x, "the code body's left edge");
     close(body.w, code.w, "the code body's width");
-    close(text.y - code.y, px(&pre[0]), "the room above code");
+    // Above it the strip with the language and Copy, then the block's own padding.
+    close(text.y - body.y, px(&pre[0]), "the room above code");
+    assert!(body.y - code.y >= 24.0, "the strip stands over the code");
     close(
         code.y + code.h - (text.y + text.h),
         px(&pre[0]),
@@ -463,7 +465,7 @@ fn the_buttons_of_a_tray_and_the_chips_have_the_sizes_of_the_stylesheet() {
     let model = by_key(&mut w.rt, "model-chip");
     close(
         model.h,
-        px(&rule(".composer .chip", "min-height")),
+        native::tokens::FIELD_H,
         "the chip of the box",
     );
     assert!(model.w <= px(&rule(".chip", "max-width")) + 0.5);

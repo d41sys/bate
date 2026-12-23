@@ -73,19 +73,14 @@ pub fn button(app: &App, k: &Tokens) -> Option<V> {
         return None;
     }
     Some(
-        controls::button(k, BUTTON.to_owned(), "Inspect context window", false)
-            .h(CONTROL_H)
-            .pad_xy(SPACE_2, 0.0)
-            .gap(SPACE_1)
-            .hover_fill(k.bg_hover)
-            .on_press(|app: &mut App| app.toggle(crate::app::Popover::Context))
-            .child(
-                text("Context")
-                    .font_size(SIZE_SMALL)
-                    .line_height(LEADING_SMALL)
-                    .weight(500)
-                    .color(k.fg_muted),
-            ),
+        controls::ghost(
+            k,
+            BUTTON.to_owned(),
+            "Inspect context window",
+            "Context",
+            false,
+        )
+        .on_press(|app: &mut App| app.toggle(crate::app::Popover::Context)),
     )
 }
 

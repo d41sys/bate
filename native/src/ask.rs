@@ -12,7 +12,7 @@ use crate::tokens::*;
 use proto::risk::{RiskCategory, RiskSummary};
 use weft::motion::Motion;
 use weft::{
-    Align, Color, ColorExt, Cursor, Cx, Edges, El, Justify, Role, Span, col, rich, row, span, text,
+    Align, Color, ColorExt, Cursor, Cx, Edges, El, Role, Span, col, rich, row, span, text,
     wrap_row,
 };
 
@@ -127,41 +127,34 @@ fn choice_button(
     b
 }
 
-/// The danger/warning accent color and subtle surface fill for a high-risk category.
-fn risk_palette(category: RiskCategory, k: &Tokens) -> (Color, Color, Color) {
+/// The ink of a high-risk category and the fill of its card.
+fn risk_palette(category: RiskCategory, k: &Tokens) -> (Color, Color) {
     match category {
-        RiskCategory::Payment | RiskCategory::Delete => (
-            k.danger,
-            k.danger.with_alpha(0.14),
-            k.bg_raised.mix(k.diff_del, 0.45),
-        ),
+        RiskCategory::Payment | RiskCategory::Delete => {
+            (k.danger, k.bg_raised.mix(k.diff_del, 0.45))
+        }
         RiskCategory::ExternalSend | RiskCategory::SensitiveSubmit => {
-            (k.warn, k.warn_soft, k.bg_raised.mix(k.warn_soft, 0.45))
+            (k.warn, k.bg_raised.mix(k.warn_soft, 0.45))
         }
     }
 }
 
 /// Top risk badge pill and "confirm every time" cue for high-risk approval cards.
 fn risk_badge(q: &Question, risk: &RiskSummary, k: &Tokens) -> V {
-    let (ink, pill_fill, _) = risk_palette(risk.category, k);
-    let badge = row()
-        .key(format!("risk-badge-{}", q.question))
-        .role(Role::Group)
-        .label(risk.category.label())
-        .gap(SPACE_1)
-        .align(Align::Center)
-        .pad_xy(SPACE_2, SPACE_0)
-        .radius(RADIUS_PILL)
-        .fill(pill_fill)
-        .shrink(0.0)
-        .child(sign(Glyph::CircleAlert, SIZE_SMALL, ink).shrink(0.0))
-        .child(
-            text(risk.category.label())
-                .font_size(SIZE_SMALL)
-                .line_height(LEADING_SMALL)
-                .weight(WEIGHT_STRONG)
-                .color(ink),
-        );
+    let tone = match risk.category {
+        RiskCategory::Payment | RiskCategory::Delete => weft_kit::Tone::Danger,
+        RiskCategory::ExternalSend | RiskCategory::SensitiveSubmit => weft_kit::Tone::Warning,
+    };
+    let badge = controls::kit_cx_small(k.scheme, |cx| {
+        weft_kit::Tag::new(risk.category.label())
+            .tone(tone)
+            .icon(weft::Builtin::CircleAlert)
+            .build(cx)
+    })
+    .key(format!("risk-badge-{}", q.question))
+    .role(Role::Group)
+    .label(risk.category.label())
+    .shrink(0.0);
     row()
         .gap(SPACE_2)
         .align(Align::Center)
@@ -177,7 +170,7 @@ fn risk_badge(q: &Question, risk: &RiskSummary, k: &Tokens) -> V {
 
 /// Structured Action / Target / Impact summary block on high-risk approval cards.
 fn risk_summary(q: &Question, risk: &RiskSummary, fill: Color, k: &Tokens) -> V {
-    let (ink, _, _) = risk_palette(risk.category, k);
+    let (ink, _) = risk_palette(risk.category, k);
     let label_col = |name: &'static str| {
         text(name)
             .w(56.0)
@@ -442,7 +435,7 @@ fn secret_field(
     .build(cx)
     .w(0.0)
     .grow(1.0);
-    let toggle = controls::button(
+    let toggle = controls::icon(
         k,
         format!("secret-show-{}", q.question),
         if shown {
@@ -450,17 +443,11 @@ fn secret_field(
         } else {
             "Show the secret"
         },
+        if shown { Glyph::EyeOff } else { Glyph::Eye },
+        false,
         false,
     )
-    .size(CONTROL_H, CONTROL_H)
-    .center()
-    .hover_fill(k.bg_hover)
-    .on_press(move |app: &mut App| app.toggle_secret(&toggled))
-    .child(sign(
-        if shown { Glyph::EyeOff } else { Glyph::Eye },
-        ICON,
-        k.fg_muted,
-    ));
+    .on_press(move |app: &mut App| app.toggle_secret(&toggled));
     row()
         .gap(SPACE_1)
         .align(Align::Center)
@@ -472,27 +459,16 @@ fn secret_field(
 /// Save: primary once there is something to save.
 fn save_button(app: &App, q: &Question, place: Option<(String, String)>, k: &Tokens) -> V {
     let empty = app.typed(&q.question).is_empty();
-    let (fill, hover, ink) = if empty {
-        (k.fill(), k.fill(), k.fg_muted)
-    } else {
-        (k.ink, k.ink.mix(k.bg, 0.16), k.on_ink)
-    };
     let question = q.question.clone();
-    controls::button(k, format!("secret-save-{}", q.question), "Save", empty)
-        .opacity(1.0)
-        .h(CONTROL_H)
-        .pad_xy(SPACE_3, 0.0)
-        .justify(Justify::Center)
-        .fill(fill)
-        .hover_fill(hover)
-        .on_press(move |app: &mut App| give(app, &question, &place))
-        .child(
-            text("Save")
-                .font_size(SIZE_UI)
-                .line_height(LEADING)
-                .weight(500)
-                .color(ink),
-        )
+    controls::action(
+        k,
+        format!("secret-save-{}", q.question),
+        "Save",
+        controls::Kind::Primary,
+        false,
+        !empty,
+    )
+    .on_press(move |app: &mut App| give(app, &question, &place))
 }
 
 /// `ol.queue`: the messages that wait for the turn to end, each with a button that takes it out.
@@ -580,25 +556,10 @@ pub fn queue_paused_banner(app: &App, k: &Tokens) -> Option<V> {
     let paused_bot = app.bot().is_some_and(|b| b.paused);
     let words = "Queue paused after stopping the last turn.";
     Some(
-        row()
+        controls::banner(k, words, true)
             .key("queue-paused-banner")
             .role(Role::Status)
             .label(words)
-            .gap(SPACE_2)
-            .align(Align::Center)
-            .justify(Justify::SpaceBetween)
-            .pad_xy(SPACE_4, SPACE_2)
-            .radius(RADIUS_M)
-            .fill(k.warn_soft)
-            .child(
-                text(words)
-                    .font_size(SIZE_SMALL)
-                    .line_height(LEADING_SMALL)
-                    .weight(500)
-                    .color(k.warn)
-                    .w(0.0)
-                    .grow(1.0),
-            )
             .child(
                 controls::small(
                     k,

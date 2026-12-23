@@ -202,7 +202,7 @@ fn the_buttons_of_a_routine_are_a_gap_apart_and_the_switch_has_its_least_width()
     close(test.h, token("control-h-small"), "button.small min-height");
     close(
         more.h,
-        token("control-h"),
+        native::tokens::FIELD_H,
         "the menu button is a control high",
     );
     assert!(

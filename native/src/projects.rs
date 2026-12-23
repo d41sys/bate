@@ -17,7 +17,7 @@ use crate::tokens::*;
 use crate::view::avatar;
 use serde_json::{Value, json};
 use weft::{
-    Align, ColorExt, Cx, Edges, El, Justify, OpenOptions, Placement, Role, col, el, rich, row, span,
+    Align, Cx, Edges, El, OpenOptions, Placement, Role, col, el, rich, row, span,
 };
 
 type V = El<App>;
@@ -553,6 +553,7 @@ pub(crate) fn crumb(k: &Tokens, project: &crate::state::BotProject) -> V {
                 .h(CONTROL_H)
                 .max_w(CHIP_W)
                 .shrink(1.0)
+                .min_w(24.0)
                 .hover_fill(k.bg_hover)
                 .on_press(move |app: &mut App| app.open_project(&id))
                 .child(
@@ -620,7 +621,12 @@ pub fn body(app: &App, cx: &Cx, k: &Tokens) -> V {
         ),
     );
     if projects.is_empty() {
-        flow.p(note(k, "No projects yet."));
+        flow.p(crate::controls::empty(
+            k,
+            "projects-empty",
+            weft::Builtin::Folder,
+            "No projects yet.",
+        ));
     }
     let tiles: Vec<V> = projects
         .iter()
@@ -1051,21 +1057,10 @@ pub fn dialog(app: &App, cx: &Cx, k: &Tokens) -> Vec<V> {
         _ => "Make project",
     };
     let enabled = !busy && (d.made.is_some() || !name.trim().is_empty());
-    let (fill, hover, ink) = if enabled {
-        (k.ink, k.ink.mix(k.bg, 0.16), k.on_ink)
+    let go_button = if busy {
+        crate::controls::busy(k, GO, label, false)
     } else {
-        (k.tile_fill(), k.tile_fill(), k.fg_muted)
-    };
-    let go_button = crate::controls::button(k, GO.to_owned(), label, false)
-        .h(CONTROL_H)
-        .pad_xy(SPACE_3, 0.0)
-        .fill(fill)
-        .justify(Justify::Center)
-        .child(words(label, SIZE_UI, LEADING, ink).weight(500).max_lines(1));
-    let go_button = if enabled {
-        go_button.hover_fill(hover).on_press(go)
-    } else {
-        go_button.disabled(true)
+        forms::action(k, GO, label, Kind::Primary, false, enabled).on_press(go)
     };
     let panel = col()
         .key(DIALOG)
@@ -1101,13 +1096,8 @@ pub fn dialog(app: &App, cx: &Cx, k: &Tokens) -> Vec<V> {
                 })
                 .child(go_button)
                 .child(
-                    crate::controls::button(k, CANCEL.to_owned(), "Cancel", false)
-                        .h(CONTROL_H)
-                        .pad_xy(SPACE_3, 0.0)
-                        .fill(k.tile_fill())
-                        .hover_fill(k.tile_fill_hover())
-                        .on_press(close_dialog)
-                        .child(words("Cancel", SIZE_UI, LEADING, k.fg).weight(500)),
+                    forms::action(k, CANCEL, "Cancel", Kind::Fill, false, true)
+                        .on_press(close_dialog),
                 ),
         );
     vec![

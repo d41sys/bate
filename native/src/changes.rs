@@ -14,7 +14,6 @@ use crate::app::App;
 use crate::chat::{self, Call};
 use crate::controls::{self, Tip, mono, words};
 use crate::forms;
-use crate::icons::{Glyph, sign_icon};
 use crate::resource::Resource;
 use crate::tokens::*;
 use diff::{Comment, Kind, Row};
@@ -23,7 +22,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
 use weft::{
-    Act, Align, ColorExt, Cursor, Cx, DragPhase, Edges, El, Placement, Rect, Role, Shadow, Side,
+    Act, Align, Cursor, Cx, DragPhase, Edges, El, Placement, Rect, Role, Shadow, Side,
     col, el, list, row, text_area, wrap_row,
 };
 
@@ -702,13 +701,8 @@ fn aside(app: &App, k: &Tokens, width: f32, overlay: bool) -> V {
         .align(Align::Center)
         .child(title.role(Role::Heading).tip(format!("Changes: {name}")))
         .child(
-            controls::button(k, CLOSE.to_owned(), "Close", false)
+            controls::close(k, CLOSE, "Close")
                 .tip("Close (Esc)")
-                .size(CONTROL_H, CONTROL_H)
-                .radius(RADIUS_PILL)
-                .center()
-                .hover_fill(k.bg_hover)
-                .child(sign_icon(Glyph::X, k.fg_muted))
                 .on_press(|app: &mut App| close(app)),
         );
     col()
@@ -764,13 +758,7 @@ fn in_place_of_diff(words: V, last: bool) -> V {
 
 /// `.banner`: a notice on a well.
 fn banner(k: &Tokens, s: &str) -> V {
-    col().pad_xy(0.0, SPACE_2).child(
-        col()
-            .pad_xy(SPACE_4, SPACE_3)
-            .radius(RADIUS_M)
-            .fill(k.bg_soft)
-            .child(words(s, SIZE_UI, LEADING, k.fg)),
-    )
+    col().pad_xy(0.0, SPACE_2).child(controls::banner(k, s, false))
 }
 
 /// Dismissible status bar for the outcome of the latest Undo in this conversation.
@@ -1424,34 +1412,28 @@ fn compose(app: &App, k: &Tokens, path: &str, rows: &Rc<Vec<Row>>, range: Range)
         .and_then(|i| rows.get(i))
         .is_some_and(Row::is_line);
     let add = {
-        let (fill, ink) = if ready {
-            (k.ink, k.on_ink)
-        } else {
-            (k.bg_soft, k.fg_muted)
-        };
-        let b = controls::button(k, format!("comment-add-{id}"), "Add comment", !ready)
-            .h(CONTROL_H)
-            .pad_xy(SPACE_3, 0.0)
-            .fill(fill)
-            .opacity(1.0)
-            .child(words("Add comment", SIZE_UI, LEADING, ink).weight(500));
-        if ready {
-            let add_path = owned.clone();
-            b.hover_fill(k.ink.mix(k.bg, 0.16))
-                .on_press(move |app: &mut App| add_comment(app, &add_path))
-        } else {
-            b
-        }
+        let add_path = owned.clone();
+        controls::action(
+            k,
+            format!("comment-add-{id}"),
+            "Add comment",
+            controls::Kind::Primary,
+            false,
+            ready,
+        )
+        .on_press(move |app: &mut App| add_comment(app, &add_path))
     };
     let cancel = {
         let cancel_path = owned.clone();
-        controls::button(k, format!("comment-cancel-{id}"), "Cancel", false)
-            .h(CONTROL_H)
-            .pad_xy(SPACE_3, 0.0)
-            .fill(k.bg_soft)
-            .hover_fill(k.bg_soft_2)
-            .child(words("Cancel", SIZE_UI, LEADING, k.fg).weight(500))
-            .on_press(move |app: &mut App| end_compose(app, &cancel_path))
+        controls::action(
+            k,
+            format!("comment-cancel-{id}"),
+            "Cancel",
+            controls::Kind::Fill,
+            false,
+            true,
+        )
+        .on_press(move |app: &mut App| end_compose(app, &cancel_path))
     };
     let widen = |label: &'static str, key: String, enabled: bool, up: bool| {
         let path = owned.clone();
@@ -1586,32 +1568,28 @@ fn comments(app: &App, k: &Tokens) -> V {
     if let Some(why) = &page.failed {
         section = section.child(error(k, why));
     }
-    let send = controls::button(
-        k,
-        "changes-send".to_owned(),
-        "Send comments to the bot",
-        page.sending,
-    )
-    .h(CONTROL_H)
-    .pad_xy(SPACE_3, 0.0)
-    .fill(k.ink)
-    .child(words("Send comments to the bot", SIZE_UI, LEADING, k.on_ink).weight(500));
-    let discard = controls::button(k, "changes-discard".to_owned(), "Discard", page.sending)
-        .h(CONTROL_H)
-        .pad_xy(SPACE_3, 0.0)
-        .fill(k.bg_soft)
-        .child(words("Discard", SIZE_UI, LEADING, k.fg).weight(500));
-    let (send, discard) = if page.sending {
-        (send, discard)
+    let send = if page.sending {
+        controls::busy(k, "changes-send", "Send comments to the bot", false)
     } else {
-        (
-            send.hover_fill(k.ink.mix(k.bg, 0.16))
-                .on_press(|app: &mut App| send_comments(app)),
-            discard
-                .hover_fill(k.bg_soft_2)
-                .on_press(|app: &mut App| app.changes.keep(Vec::new())),
+        controls::action(
+            k,
+            "changes-send",
+            "Send comments to the bot",
+            controls::Kind::Primary,
+            false,
+            true,
         )
+        .on_press(|app: &mut App| send_comments(app))
     };
+    let discard = controls::action(
+        k,
+        "changes-discard",
+        "Discard",
+        controls::Kind::Fill,
+        false,
+        !page.sending,
+    )
+    .on_press(|app: &mut App| app.changes.keep(Vec::new()));
     section.child(
         wrap_row()
             .gap(SPACE_2)

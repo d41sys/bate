@@ -26,7 +26,7 @@ use proto::routines::{
 };
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
-use weft::{Align, Color, Cx, El, Justify, MenuItem, Role, TextAlign, col, el, rich, row};
+use weft::{Align, Cx, El, Justify, MenuItem, Role, TextAlign, col, el, rich, row};
 use weft::{span, wrap_row};
 
 type V = El<App>;
@@ -1077,29 +1077,17 @@ pub fn go_button(
     enabled: bool,
     press: impl Fn(&mut App) + 'static,
 ) -> V {
-    if enabled {
-        return forms::action(k, key, label, Kind::Primary, false, true).on_press(press);
-    }
-    controls::button(k, key.to_owned(), label, true)
-        .h(FIELD_H)
-        .pad_xy(SPACE_3, 0.0)
-        .fill(k.tile_fill())
-        .justify(Justify::Center)
-        .child(words(label, SIZE_UI, LEADING, k.fg_muted).weight(500))
+    forms::action(k, key, label, Kind::Primary, false, enabled).on_press(press)
 }
 
-/// `.badge`: one word on its fill, `pad` in from its edges, powered by [`weft_kit::Tag`].
-pub fn badge(k: &Tokens, word: &str, quiet: bool, _fill: Color, pad: f32) -> V {
+/// `.badge`: how something stands, as a [`controls::tag`]: quiet, or one to look at.
+pub fn badge(k: &Tokens, word: &str, quiet: bool) -> V {
     let tone = if quiet {
         weft_kit::Tone::Neutral
     } else {
         weft_kit::Tone::Warning
     };
-    controls::kit_cx(k.scheme, |cx| weft_kit::Tag::new(word).tone(tone).build(cx))
-        .h(LEADING)
-        .border(0.0, Color::TRANSPARENT)
-        .pad_xy(pad, 0.0)
-        .radius(RADIUS_S)
+    controls::tag(k, word, tone)
 }
 
 /// `button` in a page's own text (not on a tile): a control high, powered by [`weft_kit::Button`].
@@ -1197,13 +1185,8 @@ pub(crate) fn reason_line(k: &Tokens, run: &Run) -> Option<V> {
 }
 
 pub(crate) fn outcome_badge(k: &Tokens, run: &Run) -> V {
-    badge(
-        k,
-        run.word(),
-        matches!(run.outcome.as_str(), "sent" | "done" | "silent" | "skipped"),
-        k.tile_fill(),
-        SPACE_2,
-    )
+    badge(k, run.word(),
+        matches!(run.outcome.as_str(), "sent" | "done" | "silent" | "skipped"))
 }
 
 /// How a run began, in the row's small line.
@@ -1229,13 +1212,7 @@ fn row_of(app: &App, k: &Tokens, cx: &Cx, bot: &Bot, r: &Routine) -> V {
         title = title.child(outcome_badge(k, last));
     }
     if let Some(b) = &r.backoff {
-        title = title.child(badge(
-            k,
-            &held_text(b, cal, now),
-            true,
-            k.tile_fill(),
-            SPACE_2,
-        ));
+        title = title.child(badge(k, &held_text(b, cal, now), true));
     }
     let when = if let Some(w) = &r.watch {
         watch_text(w)
@@ -1505,9 +1482,9 @@ fn dry_run_preview(app: &App, k: &Tokens, bot: &str, id: &str) -> V {
         );
     };
     let verdict = if res.would_run {
-        badge(k, "Would run", true, k.tile_fill(), SPACE_2)
+        badge(k, "Would run", true)
     } else {
-        badge(k, "Would skip", false, k.tile_fill(), SPACE_2)
+        badge(k, "Would skip", false)
     };
     body = body.child(
         row()

@@ -14,7 +14,6 @@
 use crate::app::App;
 use crate::changes::{CLOSE, GRIP, PANE, PANE_W, SCRIM, cut_middle, placed};
 use crate::controls::{self, Tip, mono, words};
-use crate::icons::{Glyph, sign_icon};
 use crate::resource::Resource;
 use crate::surfaces;
 use crate::tokens::*;
@@ -467,13 +466,8 @@ fn aside(app: &App, cx: &Cx, k: &Tokens, width: f32, overlay: bool) -> V {
         .align(Align::Center)
         .child(name.role(Role::Heading).label(title.clone()).tip(title))
         .child(
-            controls::button(k, CLOSE.to_owned(), "Close", false)
+            controls::close(k, CLOSE, "Close")
                 .tip("Close (Esc)")
-                .size(CONTROL_H, CONTROL_H)
-                .radius(RADIUS_PILL)
-                .center()
-                .hover_fill(k.bg_hover)
-                .child(sign_icon(Glyph::X, k.fg_muted))
                 .on_press(|app: &mut App| close(app)),
         );
     let inner = match &app.projects.pane.open {

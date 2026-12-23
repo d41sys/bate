@@ -14,6 +14,7 @@ use crate::state::Project;
 use crate::tokens::*;
 use serde_json::{Value, json};
 use std::collections::HashSet;
+use weft_kit::Tone as KitTone;
 use weft::{
     Align, Color, Cx, El, Justify, Role, Shadow, Span, Track, col, el, rich, row, span, text,
     wrap_row,
@@ -1009,21 +1010,21 @@ fn code(app: &App, k: &Tokens, lines: &[String], p: &Part) -> V {
     c
 }
 
-fn severity_style(severity: &str, k: &Tokens) -> (&'static str, Color, Color, Color) {
+fn severity_style(severity: &str, k: &Tokens) -> (&'static str, KitTone, Color) {
     match severity.to_ascii_lowercase().as_str() {
-        "error" | "danger" | "critical" => ("Error", k.danger.with_alpha(0.14), k.danger, k.danger),
-        "warn" | "warning" => ("Warning", k.warn_soft, k.warn, k.warn),
-        "success" | "ok" => ("Done", k.diff_add, k.fg, k.ink),
-        _ => ("Notice", k.bg_soft_2, k.fg_muted, k.ink),
+        "error" | "danger" | "critical" => ("Error", KitTone::Danger, k.danger),
+        "warn" | "warning" => ("Warning", KitTone::Warning, k.warn),
+        "success" | "ok" => ("Done", KitTone::Success, k.ink),
+        _ => ("Notice", KitTone::Neutral, k.ink),
     }
 }
 
-fn status_style(status: &str, k: &Tokens) -> (Color, Color) {
+fn status_tone(status: &str) -> KitTone {
     match status.to_ascii_lowercase().as_str() {
-        "error" | "failed" | "danger" => (k.danger.with_alpha(0.14), k.danger),
-        "warn" | "warning" | "waiting" | "paused" => (k.warn_soft, k.warn),
-        "done" | "ok" | "ready" | "running" => (k.diff_add, k.fg),
-        _ => (k.bg_soft_2, k.fg_muted),
+        "error" | "failed" | "danger" => KitTone::Danger,
+        "warn" | "warning" | "waiting" | "paused" => KitTone::Warning,
+        "done" | "ok" | "ready" | "running" => KitTone::Success,
+        _ => KitTone::Neutral,
     }
 }
 
@@ -1034,20 +1035,8 @@ fn notice_card(
     body: &str,
     metrics: &[(String, String)],
 ) -> V {
-    let (sev_label, pill_fill, pill_ink, bar_ink) = severity_style(severity, k);
-    let pill = row()
-        .key("surface-notice-severity")
-        .shrink(0.0)
-        .pad_xy(SPACE_2, SPACE_0)
-        .radius(RADIUS_PILL)
-        .fill(pill_fill)
-        .child(
-            text(sev_label)
-                .font_size(SIZE_SMALL)
-                .line_height(LEADING_SMALL)
-                .weight(WEIGHT_STRONG)
-                .color(pill_ink),
-        );
+    let (sev_label, tone, bar_ink) = severity_style(severity, k);
+    let pill = crate::controls::tag(k, sev_label, tone).key("surface-notice-severity");
     let mut head = row()
         .key("surface-notice-head")
         .gap(SPACE_2)
@@ -1319,21 +1308,9 @@ fn frame_surface(
                 );
             }
             if let Some(status) = status {
-                let (fill, ink) = status_style(status, k);
                 top = top.child(
-                    row()
-                        .key("surface-frame-status")
-                        .shrink(0.0)
-                        .pad_xy(SPACE_2, SPACE_0)
-                        .radius(RADIUS_PILL)
-                        .fill(fill)
-                        .child(
-                            text(status.to_owned())
-                                .font_size(SIZE_SMALL)
-                                .line_height(LEADING_SMALL)
-                                .weight(WEIGHT_STRONG)
-                                .color(ink),
-                        ),
+                    crate::controls::tag(k, status, status_tone(status))
+                        .key("surface-frame-status"),
                 );
             }
             head_col = head_col.child(top);

@@ -20,14 +20,14 @@ generic @0,0,900,760
        text @49,63,198,18 t="Today"
       button #activity @17,89,238,30 lb="Activity" tab
        image @25,96,16,16 deco
-       text @49,95,104.6,18 t="Activity"
-       generic @161.6,95,85.4,18
-        text @169.6,95,69.4,18 t="1 needs you"
+       text @49,95,103.59,18 t="Activity"
+       generic @160.59,95,86.41,18
+        text @169.59,96.5,68.41,15 t="1 needs you"
      generic @17,131,238,30
       generic @25,137,47.66,18
        heading @25,137,47.66,18 t="Projects"
-      button #new-project @225,131,30,30 lb="New project" tab tip="New project"
-       image @232,138,16,16 deco
+      button #new-project @229,133,26,26 lb="New project" tab tip="New project"
+       image @235,139,14,14 deco
      generic @17,173,238,348
       generic @17,173,238,284
        button #project-p1 @17,173,238,30 lb="Orchard" tab
@@ -42,9 +42,9 @@ generic @0,0,900,760
             generic @37,210,20,20
              text @41.63,212.5,10.74,15 t="M"
             text @65,211,182,18 t="Maple"
-           generic @221,205,30,30
-            button #bot-more-b1 @221,205,30,30 lb="More actions: Maple" tab tip="More actions"
-             image @228,212,16,16 deco
+           generic @225,205,26,30
+            button #bot-more-b1 @225,207,26,26 lb="More actions: Maple" tab tip="More actions"
+             image @231,213,14,14 deco
           generic @29,237,226,156
            generic @45,239,1,146
            generic @54,239,201,146
@@ -75,9 +75,9 @@ generic @0,0,900,760
             text @65,401,101.86,18 t="Quill"
             text @174.86,402.5,56.14,15 t="Working…"
             generic #pulse-b2 @239,406,8,8
-           generic @221,395,30,30
-            button #bot-more-b2 @221,395,30,30 lb="More actions: Quill" tab tip="More actions"
-             image @228,402,16,16 deco
+           generic @225,395,26,30
+            button #bot-more-b2 @225,397,26,26 lb="More actions: Quill" tab tip="More actions"
+             image @231,403,14,14 deco
         generic #member-b3 @17,427,238,30
          generic @17,427,12,30
          generic #li-b3 @29,427,226,30
@@ -85,12 +85,12 @@ generic @0,0,900,760
            button #bot-b3 @29,427,226,30 lb="Bram" tab tip="Alt+↑ and Alt+↓ move it"
             generic @37,432,20,20
              text @42.92,434.5,8.16,15 t="B"
-            text @65,433,95.96,18 t="Bram"
-            generic @168.96,433,78.04,18
-             text @176.96,433,62.04,18 t="Needs you"
-           generic @221,427,30,30
-            button #bot-more-b3 @221,427,30,30 lb="More actions: Bram" tab tip="More actions"
-             image @228,434,16,16 deco
+            text @65,433,94.81,18 t="Bram"
+            generic @167.81,433,79.19,18
+             text @176.81,434.5,61.19,15 t="Needs you"
+           generic @225,427,26,30
+            button #bot-more-b3 @225,429,26,26 lb="More actions: Bram" tab tip="More actions"
+             image @231,435,14,14 deco
       generic @17,459,238,62
        button #project-p2 @17,459,238,30 lb="Harbor" tab
         image @25,466,16,16 deco
@@ -103,17 +103,17 @@ generic @0,0,900,760
            button #bot-b4 @29,491,226,30 lb="Moss" tab tip="Alt+↑ and Alt+↓ move it"
             generic @37,496,20,20
              text @41.63,498.5,10.74,15 t="M"
-            text @65,497,114.74,18 t="Moss"
-            generic @187.74,497,59.26,18
-             text @195.74,497,43.26,18 t="Paused"
-           generic @221,491,30,30
-            button #bot-more-b4 @221,491,30,30 lb="More actions: Moss" tab tip="More actions"
-             image @228,498,16,16 deco
+            text @65,497,113.47,18 t="Moss"
+            generic @186.47,497,60.53,18
+             text @195.47,498.5,42.53,15 t="Paused"
+           generic @225,491,26,30
+            button #bot-more-b4 @225,493,26,26 lb="More actions: Moss" tab tip="More actions"
+             image @231,499,14,14 deco
      generic @17,533,238,30
       generic @25,539,26.21,18
        heading @25,539,26.21,18 t="Bots"
-      button #new-bot @225,533,30,30 lb="New bot" tab tip="New bot (⌘N)"
-       image @232,540,16,16 deco
+      button #new-bot @229,535,26,26 lb="New bot" tab tip="New bot (⌘N)"
+       image @235,541,14,14 deco
      generic @17,575,238,62
       generic #li-b5 @17,575,238,30
        generic @17,575,238,30
@@ -121,18 +121,18 @@ generic @0,0,900,760
          generic @25,580,20,20
           text @29.04,582.5,11.93,15 t="W"
          text @53,581,194,18 t="Wren"
-        generic @221,575,30,30
-         button #bot-more-b5 @221,575,30,30 lb="More actions: Wren" tab tip="More actions"
-          image @228,582,16,16 deco
+        generic @225,575,26,30
+         button #bot-more-b5 @225,577,26,26 lb="More actions: Wren" tab tip="More actions"
+          image @231,583,14,14 deco
       generic #li-b6 @17,607,238,30
        generic @17,607,238,30
         button #bot-b6 @17,607,238,30 lb="Sedge" tab tip="Alt+↑ and Alt+↓ move it"
          generic @25,612,20,20
           text @31.03,614.5,7.93,15 t="S"
          text @53,613,194,18 t="Sedge"
-        generic @221,607,30,30
-         button #bot-more-b6 @221,607,30,30 lb="More actions: Sedge" tab tip="More actions"
-          image @228,614,16,16 deco
+        generic @225,607,26,30
+         button #bot-more-b6 @225,609,26,26 lb="More actions: Sedge" tab tip="More actions"
+          image @231,615,14,14 deco
    generic @9,602,254,1
    generic @9,603,254,102
     button #new-conversation @17,607,238,30 lb="New conversation" tab
@@ -214,15 +214,15 @@ generic @0,0,900,760
       generic @288,213,580,586
        generic #bot:b1-firmware-layout.md @288,213,580,188
         generic @304,221,548,34
-         generic @304,221,451.01,34
-          heading @304,221,451.01,18 t="Layout"
-          text @304,239,451.01,16 t="firmware-layout.md, 91 B, Today 16:45"
-         generic @767.01,223,84.99,30
-          button #bot:b1-firmware-layout.md-open @767.01,225,46.99,26 lb="Open firmware-layout.md" dis
-           text @775.01,230.5,30.99,15 t="Open" dis
-          generic @822,223,30,30
-           button #bot:b1-firmware-layout.md-more @822,223,30,30 lb="More actions: firmware-layout.md" tab tip="More actions"
-            image @829,230,16,16 deco
+         generic @304,221,449.01,34
+          heading @304,221,449.01,18 t="Layout"
+          text @304,239,449.01,16 t="firmware-layout.md, 91 B, Today 16:45"
+         generic @765.01,222,86.99,32
+          button #bot:b1-firmware-layout.md-open @765.01,225,46.99,26 lb="Open firmware-layout.md" dis
+           text @773.01,230.5,30.99,15 t="Open" dis
+          generic @820,222,32,32
+           button #bot:b1-firmware-layout.md-more @820,222,32,32 lb="More actions: firmware-layout.md" tab tip="More actions"
+            image @829,231,14,14 deco
         generic #bot:b1-firmware-layout.md-versions @304,267,548,126
          text @328,267,524,18 t="Earlier versions"
          generic @328,285,524,104 lb="Earlier versions of firmware-layout.md"
@@ -244,15 +244,15 @@ generic @0,0,900,760
               text @783.41,356.5,44.59,15 t="Restore" dis
        generic #bot:b1-update-check.md @288,405,580,394
         generic @304,413,548,34
-         generic @304,413,449.41,34
-          heading @304,413,449.41,18 t="Update check"
-          text @304,431,449.41,16 t="update-check.md, 58 B, Today 21:15"
-         generic @765.41,415,86.59,30
-          button #bot:b1-update-check.md-open @765.41,417,48.59,26 lb="Close update-check.md" dis
-           text @773.41,422.5,32.59,15 t="Close" dis
-          generic @822,415,30,30
-           button #bot:b1-update-check.md-more @822,415,30,30 lb="More actions: update-check.md" tab tip="More actions"
-            image @829,422,16,16 deco
+         generic @304,413,447.41,34
+          heading @304,413,447.41,18 t="Update check"
+          text @304,431,447.41,16 t="update-check.md, 58 B, Today 21:15"
+         generic @763.41,414,88.59,32
+          button #bot:b1-update-check.md-open @763.41,417,48.59,26 lb="Close update-check.md" dis
+           text @771.41,422.5,32.59,15 t="Close" dis
+          generic @820,414,32,32
+           button #bot:b1-update-check.md-more @820,414,32,32 lb="More actions: update-check.md" tab tip="More actions"
+            image @829,423,14,14 deco
         generic #bot:b1-form @304,459,548,332 lb="update-check.md"
          generic @304,459,548,12
          generic @304,471,548,276
@@ -299,26 +299,26 @@ generic @0,0,900,760
       generic @288,989,580,104
        generic #project:p1-findings.md @288,989,580,50
         generic @304,997,548,34
-         generic @304,997,451.01,34
-          heading @304,997,451.01,18 t="Findings"
-          text @304,1015,451.01,16 t="findings.md, 109 B, Today 19:45"
-         generic @767.01,999,84.99,30
-          button #project:p1-findings.md-open @767.01,1001,46.99,26 lb="Open findings.md" tab
-           text @775.01,1006.5,30.99,15 t="Open"
-          generic @822,999,30,30
-           button #project:p1-findings.md-more @822,999,30,30 lb="More actions: findings.md" tab tip="More actions"
-            image @829,1006,16,16 deco
+         generic @304,997,449.01,34
+          heading @304,997,449.01,18 t="Findings"
+          text @304,1015,449.01,16 t="findings.md, 109 B, Today 19:45"
+         generic @765.01,998,86.99,32
+          button #project:p1-findings.md-open @765.01,1001,46.99,26 lb="Open findings.md" tab
+           text @773.01,1006.5,30.99,15 t="Open"
+          generic @820,998,32,32
+           button #project:p1-findings.md-more @820,998,32,32 lb="More actions: findings.md" tab tip="More actions"
+            image @829,1007,14,14 deco
        generic #project:p1-glossary.md @288,1043,580,50
         generic @304,1051,548,34
-         generic @304,1051,451.01,34
-          heading @304,1051,451.01,18 t="Words"
-          text @304,1069,451.01,16 t="glossary.md, 68 B, Fri 21:45"
-         generic @767.01,1053,84.99,30
-          button #project:p1-glossary.md-open @767.01,1055,46.99,26 lb="Open glossary.md" tab
-           text @775.01,1060.5,30.99,15 t="Open"
-          generic @822,1053,30,30
-           button #project:p1-glossary.md-more @822,1053,30,30 lb="More actions: glossary.md" tab tip="More actions"
-            image @829,1060,16,16 deco
+         generic @304,1051,449.01,34
+          heading @304,1051,449.01,18 t="Words"
+          text @304,1069,449.01,16 t="glossary.md, 68 B, Fri 21:45"
+         generic @765.01,1052,86.99,32
+          button #project:p1-glossary.md-open @765.01,1055,46.99,26 lb="Open glossary.md" tab
+           text @773.01,1060.5,30.99,15 t="Open"
+          generic @820,1052,32,32
+           button #project:p1-glossary.md-more @820,1052,32,32 lb="More actions: glossary.md" tab tip="More actions"
+            image @829,1061,14,14 deco
       generic @288,1093,580,24
       generic @288,1117,580,34
        generic @288,1117,432,34
@@ -334,6 +334,6 @@ generic @0,0,900,760
        generic #memory:search:query:box @288,1159,504.78,32
         textbox #memory:search:query @298,1160,484.78,30 lb="Search memory" v="" ph="Search notes by keyword…" tab sc=0,0,0,0 end
        button #memory-search-go @800.78,1159,67.22,32 lb="Search" dis
-        text @812.78,1166,43.22,18 t="Search" dis
+        text @812.78,1167,43.22,16 t="Search" dis
       generic @288,1191,580,8
   generic @892,8,8,744

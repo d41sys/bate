@@ -22,7 +22,7 @@ use crate::view::avatar;
 use serde_json::json;
 use std::path::Path;
 use weft::{
-    Align, ColorExt, Cx, El, Justify, OpenOptions, Placement, Role, Shadow, Track, col, el,
+    Align, Cx, El, Justify, OpenOptions, Placement, Role, Shadow, Track, col, el,
     overlay, row, text, wrap_row,
 };
 
@@ -285,26 +285,15 @@ fn gap(h: f32) -> V {
 /// `form button`: the one action the form is for, on the main colour; with no name yet it is grey
 /// with quiet words, never dimmed.
 fn create_button(k: &Tokens, enabled: bool) -> V {
-    let (fill, hover, ink) = if enabled {
-        (k.ink, k.ink.mix(k.bg, 0.16), k.on_ink)
-    } else {
-        (k.fill(), k.fill(), k.fg_muted)
-    };
-    let b = controls::button(k, "newbot-create".to_owned(), "Create", false)
-        .h(CONTROL_H)
-        .pad_xy(SPACE_3, 0.0)
-        .fill(fill)
-        .justify(Justify::Center)
-        .child(
-            words("Create", SIZE_UI, LEADING, ink)
-                .weight(500)
-                .max_lines(1),
-        );
-    if enabled {
-        b.hover_fill(hover).on_press(create)
-    } else {
-        b.disabled(true)
-    }
+    controls::action(
+        k,
+        "newbot-create",
+        "Create",
+        Kind::Primary,
+        false,
+        enabled,
+    )
+    .on_press(create)
 }
 
 /// The screen's body, under its header.
@@ -433,33 +422,14 @@ fn sheet(app: &App, cx: &Cx, k: &Tokens) -> Option<V> {
     if let Some(error) = forms::failure(app, k, IMPORT) {
         body = body.child(error.key("newbot-import-failed").pad_xy(0.0, SPACE_2));
     }
-    let (fill, hover, ink) = if busy {
-        (k.fill(), k.fill(), k.fg_muted)
-    } else {
-        (k.ink, k.ink.mix(k.bg, 0.16), k.on_ink)
-    };
-    let go = controls::button(k, "newbot-import-go".to_owned(), "Import", false)
-        .h(CONTROL_H)
-        .pad_xy(SPACE_3, 0.0)
-        .fill(fill)
-        .justify(Justify::Center)
-        .child(
-            words("Import", SIZE_UI, LEADING, ink)
-                .weight(500)
-                .max_lines(1),
-        );
     let go = if busy {
-        go.disabled(true)
+        controls::busy(k, "newbot-import-go", "Import", false)
     } else {
-        go.hover_fill(hover).on_press(import)
+        controls::action(k, "newbot-import-go", "Import", Kind::Primary, false, true)
+            .on_press(import)
     };
-    let cancel = controls::button(k, "newbot-import-cancel".to_owned(), "Cancel", false)
-        .h(CONTROL_H)
-        .pad_xy(SPACE_3, 0.0)
-        .fill(k.tile_fill())
-        .hover_fill(k.tile_fill_hover())
-        .on_press(|app: &mut App| app.forms.set(ASKED, ""))
-        .child(words("Cancel", SIZE_UI, LEADING, k.fg).weight(500));
+    let cancel = controls::action(k, "newbot-import-cancel", "Cancel", Kind::Fill, false, true)
+        .on_press(|app: &mut App| app.forms.set(ASKED, ""));
     let panel = col()
         .key("newbot-import-panel")
         .role(Role::Dialog)

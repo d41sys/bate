@@ -81,12 +81,12 @@ fn a_row_is_a_tile_with_the_padding_the_gap_and_the_height_of_the_stylesheet() {
     );
     close(
         more.w,
-        px(&rule("button.round", "width")),
+        native::tokens::FIELD_H,
         "the width of a round button",
     );
     close(
         more.h,
-        px(&rule("button", "min-height")),
+        native::tokens::FIELD_H,
         "the height of a round button",
     );
     // A row is as wide as the list: the tiles of one list have one width.

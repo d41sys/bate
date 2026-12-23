@@ -448,17 +448,12 @@ pub fn sheet_list(k: &Tokens, lines: &[String]) -> V {
 
 /// `.sheet button.danger`: what cannot be taken back, on the colour of danger.
 pub fn sheet_danger(k: &Tokens, key: String, label: &str, enabled: bool) -> V {
-    crate::controls::button(k, key, label, !enabled)
-        .h(CONTROL_H)
-        .pad_xy(SPACE_3, 0.0)
-        .fill(k.danger)
-        .justify(Justify::Center)
-        .child(
-            weft::text(label)
-                .max_lines(1)
-                .font_size(SIZE_UI)
-                .line_height(LEADING)
-                .weight(500)
-                .color(k.on_danger),
-        )
+    crate::controls::action(
+        k,
+        key,
+        label,
+        crate::controls::Kind::Destroy,
+        false,
+        enabled,
+    )
 }

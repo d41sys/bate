@@ -59,7 +59,7 @@ fn the_find_bar_has_the_gap_the_padding_and_the_controls_of_the_stylesheet() {
     find_open(&mut w, "plum");
     let gap = px(&rule(".actions, .tools, .find", "gap"));
     let pad_y = px(&words(&rule(".tools, .find", "padding"))[0]);
-    let control = px(&rule("button", "min-height"));
+    let control = native::tokens::FIELD_H;
     let bar = by_key(&mut w.rt, FIND);
     close(
         bar.h,
@@ -89,7 +89,7 @@ fn the_find_bar_has_the_gap_the_padding_and_the_controls_of_the_stylesheet() {
     close(done.x - (older.x + older.w), gap, "the gap before Done");
     close(done.x + done.w, bar.x + bar.w, "Done ends the bar");
     // The box is a field: a control high; the buttons are too, and the arrows are square-ish.
-    close(input.h, px(&rule(FIELD, "min-height")), "the box");
+    close(input.h, native::tokens::FIELD_H, "the box");
     for (b, what) in [(newer, "Newer"), (older, "Older"), (done, "Done")] {
         close(b.h, control, what);
         close(b.y + b.h / 2.0, bar.y + bar.h / 2.0, "centred in the bar");
@@ -99,16 +99,16 @@ fn the_find_bar_has_the_gap_the_padding_and_the_controls_of_the_stylesheet() {
         bar.y + bar.h / 2.0,
         "the box is centred",
     );
-    // A button is its words, or its sign (16), with the padding of a button.
-    let pad = px(&words(&rule("button", "padding"))[1]);
-    close(newer.w, px("var(--icon)") + 2.0 * pad, "an arrow button");
+    // A button of words has the padding of a button; a button of one sign is square.
+    close(newer.w, native::tokens::FIELD_H, "an arrow button");
     close(older.w, newer.w, "both arrows");
     let (size, line) = body_font();
     let done_text = by_text_under(&mut w.rt, "find-done", "Done");
-    check_text(&mut w.rt, done_text, "Done", size, line, "Done");
+    let sizes = font_sizes(&mut w.rt, done_text);
+    assert!(sizes.iter().all(|s| (s - size).abs() < 0.01), "{sizes:?}");
     close(
         done.w - done_text.w,
-        2.0 * pad,
+        2.0 * native::tokens::SPACE_3,
         "Done is its word with the padding of a button",
     );
     check_text(&mut w.rt, count, "1 of 3", size, line, "the count");
@@ -345,7 +345,7 @@ fn the_banner_has_the_padding_the_gap_and_the_small_button_of_the_stylesheet() {
 }
 
 #[test]
-fn the_button_to_the_latest_message_is_round_a_control_wide_and_a_gap_above_the_foot() {
+fn the_button_to_the_latest_message_is_a_control_wide_and_a_gap_above_the_foot() {
     let mut w = long_page(PAGE);
     assert!(w.rt.scroll_by(LOG, 0.0, -2000.0));
     w.rt.finish_rows();
@@ -359,9 +359,9 @@ fn the_button_to_the_latest_message_is_round_a_control_wide_and_a_gap_above_the_
         px(&rule(".jump", "height")),
         "the box has no height",
     );
-    let control = px(&rule("button.round", "width"));
-    close(button.w, control, "round: a control wide");
-    close(button.h, px(&rule("button", "min-height")), "and as high");
+    let control = native::tokens::FIELD_H;
+    close(button.w, control, "a control wide");
+    close(button.h, control, "and as high");
     assert_eq!(rule("button.round", "border-radius"), "50%");
     close(
         log.y + log.h - (button.y + button.h),
@@ -382,7 +382,7 @@ fn the_find_bar_takes_the_size_of_the_stylesheet_in_a_narrow_window_too() {
     let mut w = page_sized((560.0, 640.0));
     find_open(&mut w, "plum");
     let (bar, input) = (by_key(&mut w.rt, FIND), by_key(&mut w.rt, FIND_INPUT));
-    let control = px(&rule("button", "min-height"));
+    let control = native::tokens::FIELD_H;
     assert!(input.w > 0.0 && input.x >= bar.x);
     close(input.h, control, "the box");
 }

@@ -20,14 +20,14 @@ generic @0,0,1000,760
        text @49,63,198,18 t="Today"
       button #activity @17,89,238,30 lb="Activity" tab
        image @25,96,16,16 deco
-       text @49,95,104.6,18 t="Activity"
-       generic @161.6,95,85.4,18
-        text @169.6,95,69.4,18 t="1 needs you"
+       text @49,95,103.59,18 t="Activity"
+       generic @160.59,95,86.41,18
+        text @169.59,96.5,68.41,15 t="1 needs you"
      generic @17,131,238,30
       generic @25,137,47.66,18
        heading @25,137,47.66,18 t="Projects"
-      button #new-project @225,131,30,30 lb="New project" tab tip="New project"
-       image @232,138,16,16 deco
+      button #new-project @229,133,26,26 lb="New project" tab tip="New project"
+       image @235,139,14,14 deco
      generic @17,173,238,348
       generic @17,173,238,284
        button #project-p1 @17,173,238,30 lb="Orchard" tab
@@ -42,9 +42,9 @@ generic @0,0,1000,760
             generic @37,210,20,20
              text @41.63,212.5,10.74,15 t="M"
             text @65,211,182,18 t="Maple"
-           generic @221,205,30,30
-            button #bot-more-b1 @221,205,30,30 lb="More actions: Maple" tab tip="More actions"
-             image @228,212,16,16 deco
+           generic @225,205,26,30
+            button #bot-more-b1 @225,207,26,26 lb="More actions: Maple" tab tip="More actions"
+             image @231,213,14,14 deco
           generic @29,237,226,156
            generic @45,239,1,146
            generic @54,239,201,146
@@ -75,9 +75,9 @@ generic @0,0,1000,760
             text @65,401,101.86,18 t="Quill"
             text @174.86,402.5,56.14,15 t="Working…"
             generic #pulse-b2 @239,406,8,8
-           generic @221,395,30,30
-            button #bot-more-b2 @221,395,30,30 lb="More actions: Quill" tab tip="More actions"
-             image @228,402,16,16 deco
+           generic @225,395,26,30
+            button #bot-more-b2 @225,397,26,26 lb="More actions: Quill" tab tip="More actions"
+             image @231,403,14,14 deco
         generic #member-b3 @17,427,238,30
          generic @17,427,12,30
          generic #li-b3 @29,427,226,30
@@ -85,12 +85,12 @@ generic @0,0,1000,760
            button #bot-b3 @29,427,226,30 lb="Bram" tab tip="Alt+↑ and Alt+↓ move it"
             generic @37,432,20,20
              text @42.92,434.5,8.16,15 t="B"
-            text @65,433,95.96,18 t="Bram"
-            generic @168.96,433,78.04,18
-             text @176.96,433,62.04,18 t="Needs you"
-           generic @221,427,30,30
-            button #bot-more-b3 @221,427,30,30 lb="More actions: Bram" tab tip="More actions"
-             image @228,434,16,16 deco
+            text @65,433,94.81,18 t="Bram"
+            generic @167.81,433,79.19,18
+             text @176.81,434.5,61.19,15 t="Needs you"
+           generic @225,427,26,30
+            button #bot-more-b3 @225,429,26,26 lb="More actions: Bram" tab tip="More actions"
+             image @231,435,14,14 deco
       generic @17,459,238,62
        button #project-p2 @17,459,238,30 lb="Harbor" tab
         image @25,466,16,16 deco
@@ -103,17 +103,17 @@ generic @0,0,1000,760
            button #bot-b4 @29,491,226,30 lb="Moss" tab tip="Alt+↑ and Alt+↓ move it"
             generic @37,496,20,20
              text @41.63,498.5,10.74,15 t="M"
-            text @65,497,114.74,18 t="Moss"
-            generic @187.74,497,59.26,18
-             text @195.74,497,43.26,18 t="Paused"
-           generic @221,491,30,30
-            button #bot-more-b4 @221,491,30,30 lb="More actions: Moss" tab tip="More actions"
-             image @228,498,16,16 deco
+            text @65,497,113.47,18 t="Moss"
+            generic @186.47,497,60.53,18
+             text @195.47,498.5,42.53,15 t="Paused"
+           generic @225,491,26,30
+            button #bot-more-b4 @225,493,26,26 lb="More actions: Moss" tab tip="More actions"
+             image @231,499,14,14 deco
      generic @17,533,238,30
       generic @25,539,26.21,18
        heading @25,539,26.21,18 t="Bots"
-      button #new-bot @225,533,30,30 lb="New bot" tab tip="New bot (⌘N)"
-       image @232,540,16,16 deco
+      button #new-bot @229,535,26,26 lb="New bot" tab tip="New bot (⌘N)"
+       image @235,541,14,14 deco
      generic @17,575,238,62
       generic #li-b5 @17,575,238,30
        generic @17,575,238,30
@@ -121,18 +121,18 @@ generic @0,0,1000,760
          generic @25,580,20,20
           text @29.04,582.5,11.93,15 t="W"
          text @53,581,194,18 t="Wren"
-        generic @221,575,30,30
-         button #bot-more-b5 @221,575,30,30 lb="More actions: Wren" tab tip="More actions"
-          image @228,582,16,16 deco
+        generic @225,575,26,30
+         button #bot-more-b5 @225,577,26,26 lb="More actions: Wren" tab tip="More actions"
+          image @231,583,14,14 deco
       generic #li-b6 @17,607,238,30
        generic @17,607,238,30
         button #bot-b6 @17,607,238,30 lb="Sedge" tab tip="Alt+↑ and Alt+↓ move it"
          generic @25,612,20,20
           text @31.03,614.5,7.93,15 t="S"
          text @53,613,194,18 t="Sedge"
-        generic @221,607,30,30
-         button #bot-more-b6 @221,607,30,30 lb="More actions: Sedge" tab tip="More actions"
-          image @228,614,16,16 deco
+        generic @225,607,26,30
+         button #bot-more-b6 @225,609,26,26 lb="More actions: Sedge" tab tip="More actions"
+          image @231,615,14,14 deco
    generic @9,602,254,1
    generic @9,603,254,102
     button #new-conversation @17,607,238,30 lb="New conversation" tab
@@ -198,14 +198,14 @@ generic @0,0,1000,760
        generic @288,102,680,360
         generic #skill-harvest-log @288,102,680,96
          generic @304,110,648,50
-          generic @304,110,606,50
-           heading @304,110,606,18 t="harvest-log"
-           text @304,128,606,16 t="Keeps a dated log of each harvest."
-           text @304,144,606,16 t="By Orchard Society (not checked)"
-          generic @922,120,30,30
-           generic @922,120,30,30
-            button #skill-harvest-log-more @922,120,30,30 lb="More actions: harvest-log" tab tip="More actions"
-             image @929,127,16,16 deco
+          generic @304,110,604,50
+           heading @304,110,604,18 t="harvest-log"
+           text @304,128,604,16 t="Keeps a dated log of each harvest."
+           text @304,144,604,16 t="By Orchard Society (not checked)"
+          generic @920,119,32,32
+           generic @920,119,32,32
+            button #skill-harvest-log-more @920,119,32,32 lb="More actions: harvest-log" tab tip="More actions"
+             image @929,128,14,14 deco
          disclosure #addons:skills:open:harvest-log @304,172,648,18
           summary #addons:skills:open:harvest-log/summary @304,172,648,18 lb="On for 0 of 1 bot that have it" tab
            image @304,175,12,12 deco
@@ -213,13 +213,13 @@ generic @0,0,1000,760
             text @320,172,158.67,18 t="On for 0 of 1 bot that have it"
         generic #skill-jam-recipes @288,202,680,80
          generic @304,210,648,34
-          generic @304,210,606,34
-           heading @304,210,606,18 t="jam-recipes"
-           text @304,228,606,16 t="Three ways to cook each fruit, with the times."
-          generic @922,212,30,30
-           generic @922,212,30,30
-            button #skill-jam-recipes-more @922,212,30,30 lb="More actions: jam-recipes" tab tip="More actions"
-             image @929,219,16,16 deco
+          generic @304,210,604,34
+           heading @304,210,604,18 t="jam-recipes"
+           text @304,228,604,16 t="Three ways to cook each fruit, with the times."
+          generic @920,211,32,32
+           generic @920,211,32,32
+            button #skill-jam-recipes-more @920,211,32,32 lb="More actions: jam-recipes" tab tip="More actions"
+             image @929,220,14,14 deco
          disclosure #addons:skills:open:jam-recipes @304,256,648,18
           summary #addons:skills:open:jam-recipes/summary @304,256,648,18 lb="On for 1 of 1 bot that have it" tab
            image @304,259,12,12 deco
@@ -227,14 +227,14 @@ generic @0,0,1000,760
             text @320,256,156.68,18 t="On for 1 of 1 bot that have it"
         generic #skill-pruning-guide @288,286,680,176
          generic @304,294,648,50
-          generic @304,294,606,50
-           heading @304,294,606,18 t="pruning-guide"
-           text @304,312,606,16 t="Explains when and how to prune each kind of tree."
-           text @304,328,606,16 t="By Orchard Society (not checked)"
-          generic @922,304,30,30
-           generic @922,304,30,30
-            button #skill-pruning-guide-more @922,304,30,30 lb="More actions: pruning-guide" tab tip="More actions"
-             image @929,311,16,16 deco
+          generic @304,294,604,50
+           heading @304,294,604,18 t="pruning-guide"
+           text @304,312,604,16 t="Explains when and how to prune each kind of tree."
+           text @304,328,604,16 t="By Orchard Society (not checked)"
+          generic @920,303,32,32
+           generic @920,303,32,32
+            button #skill-pruning-guide-more @920,303,32,32 lb="More actions: pruning-guide" tab tip="More actions"
+             image @929,312,14,14 deco
          disclosure #addons:skills:open:pruning-guide @304,356,648,98
           summary #addons:skills:open:pruning-guide/summary @304,356,648,18 lb="On for 2 of 2 bots that have it" tab
            image @304,359,12,12 deco

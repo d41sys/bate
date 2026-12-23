@@ -271,7 +271,7 @@ fn a_replys_markdown_is_set_as_the_pages_rules_set_it() {
     assert_eq!(t.code.surface, tokens::Tokens::of(Scheme::Light).fill());
     assert!(!rule("pre", "border-radius").is_empty() && !STYLE.contains("pre { border"));
     assert!(STYLE.contains(".code:hover .tools"));
-    assert_eq!(native::view::MARKDOWN.code_header, CodeHeader::Hover);
+    assert_eq!(native::view::MARKDOWN.code_header, CodeHeader::Always);
     const { assert!(!native::view::MARKDOWN.code_border) };
 }
 

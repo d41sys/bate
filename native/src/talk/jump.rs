@@ -7,10 +7,10 @@
 //! than 300 px from the top.
 
 use crate::app::{App, LOG};
-use crate::controls::{self, Tip};
-use crate::icons::{Glyph, sign_icon};
+use crate::controls::{self};
+use crate::icons::Glyph;
 use crate::tokens::*;
-use weft::{Act, Align, El, Justify, ScrollState, col};
+use weft::{Act, Align, El, ScrollState, col};
 
 type V = El<App>;
 
@@ -69,15 +69,17 @@ pub fn button(app: &App, k: &Tokens) -> V {
         .align(Align::Center);
     if app.talk.jump.away() && !app.shown.is_empty() {
         jump = jump.child(
-            controls::button(k, JUMP.to_owned(), "Go to the latest message", false)
-                .tip("Go to the latest message")
-                .size(CONTROL_H, CONTROL_H)
-                .radius(RADIUS_PILL)
+            controls::icon(
+                k,
+                JUMP,
+                "Go to the latest message",
+                Glyph::ArrowDown,
+                false,
+                false,
+            )
                 .fill(k.bg_raised)
                 .shadows(shadow_2(k.scheme))
                 .hover_fill(k.fill_hover())
-                .justify(Justify::Center)
-                .child(sign_icon(Glyph::ArrowDown, k.fg))
                 .on_press_with(|app: &mut App, act| to_end(app, act))
                 .absolute()
                 .bottom(SPACE_2),

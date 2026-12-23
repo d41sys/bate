@@ -93,12 +93,12 @@ fn the_keys_have_the_padding_of_the_stylesheet() {
 }
 
 #[test]
-fn the_plus_beside_a_heading_is_a_round_control() {
+fn the_plus_beside_a_heading_is_a_small_square_control() {
     let mut w = world();
     let plus = by_key(&mut w.rt, "new-bot");
-    let control = native::tokens::CONTROL_H;
-    close(plus.w, control, "the width of button.round");
-    close(plus.h, control, "a control high");
+    let control = native::tokens::CONTROL_H_SMALL;
+    close(plus.w, control, "the width of the plus");
+    close(plus.h, control, "a small control high");
     let new_project = by_key(&mut w.rt, "new-project");
     close(new_project.w, control, "both are round controls");
 }

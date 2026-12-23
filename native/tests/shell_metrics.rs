@@ -185,7 +185,7 @@ fn the_foot_is_a_row_with_the_hint_at_the_start_and_send_at_the_end() {
     assert!(send.x - right(hint) >= gap - 0.5);
     near(
         send.h,
-        px(&rule("button", "min-height")),
+        native::tokens::FIELD_H,
         "Send is a control",
     );
     near(
@@ -279,7 +279,7 @@ fn the_fold_shows_the_fields_left_aligned_and_a_second_gap_under_its_summary() {
     let use_it = by_key(&mut w.rt, "first-run-server");
     near(
         use_it.h,
-        px(&rule("button", "min-height")),
+        native::tokens::FIELD_H,
         "Use this server is a control",
     );
 }
@@ -296,7 +296,7 @@ fn the_sign_in_notice_is_a_banner_with_a_small_button() {
     // The page's button in the banner is a plain one: a control high, with a control's padding.
     near(
         button.h,
-        px(&rule("button", "min-height")),
+        native::tokens::FIELD_H,
         "the button is a control",
     );
     near(
@@ -336,11 +336,11 @@ fn the_keychain_notice_is_a_quiet_line_with_a_small_button_and_no_band() {
 // ---- The Dictate button ----
 
 #[test]
-fn the_dictate_button_is_a_round_control_after_attach_with_the_composers_gap() {
+fn the_dictate_button_is_a_square_control_after_attach_with_the_composers_gap() {
     let mut w = page_sized_with(PAGE, "b1");
     let attach = by_key(&mut w.rt, ATTACH);
     let dictate = by_key(&mut w.rt, shell::DICTATE);
-    let side = px(&rule("button.round", "width"));
+    let side = native::tokens::FIELD_H;
     near(dictate.w, side, "it is a control wide");
     near(dictate.h, side, "and a control high");
     near(dictate.w, attach.w, "like Attach");
