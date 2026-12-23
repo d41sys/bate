@@ -297,7 +297,9 @@ pub fn enter(app: &mut App) -> Vec<String> {
     );
     watch(app, vault::VAULT, "get_vault", &["vault_changed"]);
     watch(app, UPDATE, "get_update", &["update_changed"]);
-    crate::claude_plan::look(app);
+    if app.settings.current == Section::ClaudePlan {
+        crate::claude_plan::look(app);
+    }
     watch(
         app,
         NOTIFICATIONS,
@@ -320,6 +322,9 @@ const TOP: &str = "settings-top";
 /// Shows the category `section`, from its top.
 fn show(app: &mut App, act: &mut Act, section: Section) {
     app.settings.current = section;
+    if section == Section::ClaudePlan {
+        crate::claude_plan::look(app);
+    }
     act.scroll_into_view(TOP);
 }
 

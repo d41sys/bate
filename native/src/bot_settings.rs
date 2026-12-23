@@ -113,7 +113,10 @@ pub fn enter(app: &mut App) -> Vec<String> {
             &["bots_changed"],
         ));
     }
-    crate::claude_plan::look(app);
+    let on_claude = app.bot().and_then(|b| b.agent.as_deref());
+    if on_claude.is_some_and(crate::claude_plan::is_claude) {
+        crate::claude_plan::look(app);
+    }
     app.watch(Resource::new(
         key(&id, "agents"),
         "list_agents",

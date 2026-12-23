@@ -2561,7 +2561,8 @@ fn signed_out_words(program: &str) -> Option<&'static str> {
     Some(match Path::new(program).file_name()?.to_str()? {
         "claude-agent-acp" | "claude-code-acp" => {
             "Claude Code is not signed in on this Mac. Open Terminal, run `claude` and sign in \
-             there with your own account, then send your message again."
+             there with your own account, then send your message again. Your own Claude Code \
+             settings, deny rules, hooks and key helpers do not apply in Bate."
         }
         "codex-acp" => {
             "Codex is not signed in on this Mac. Open Terminal, run `codex login` and sign in \

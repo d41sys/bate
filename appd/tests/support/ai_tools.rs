@@ -252,18 +252,131 @@ fn claude_on_this_mac_says_what_it_finds_of_claude_and_of_the_program_that_conne
             .env("PATH", &bin);
     });
     let mut w = Window::connect(&home);
+    let none = json!({"name": "claude-agent-acp", "version": null});
     assert_eq!(
         w.ok("claude_code", json!({})),
-        json!({"claude": null, "command": null,
-            "adapter": {"name": "claude-agent-acp", "version": null}})
+        json!({"claude": null, "version": null, "tooOld": false, "signedIn": null,
+            "command": null, "adapter": none})
     );
     // Installed by the person since: found when asked again.
-    program(&bin, "claude");
+    let claude = claude_program(&bin, "2.1.330", "1");
     program(&bin, "claude-code-acp");
     assert_eq!(
         w.ok("claude_code", json!({})),
-        json!({"claude": bin.join("claude"), "command": ["claude-code-acp"],
-            "adapter": {"name": "claude-agent-acp", "version": null}})
+        json!({"claude": claude, "version": "2.1.330", "tooOld": false, "signedIn": false,
+            "command": ["claude-code-acp"], "adapter": none})
+    );
+}
+
+/// A `claude` of `version` whose `auth status` prints `$HERE/status` and ends with `code`. Every
+/// run is written down beside it.
+fn claude_program(bin: &Path, version: &str, code: &str) -> PathBuf {
+    let path = program(bin, "claude");
+    fs::write(
+        &path,
+        format!(
+            "#!/bin/sh\nhere=$(/usr/bin/dirname \"$0\")\necho \"$*\" >> \"$here/ran\"\ncase \"$1\" in\n\
+             --version) echo '{version} (Claude Code)' ;;\n\
+             auth) [ -e \"$here/status\" ] && /bin/cat \"$here/status\"; exit {code} ;;\nesac\n"
+        ),
+    )
+    .unwrap();
+    path
+}
+
+#[test]
+fn whether_claude_is_signed_in_is_asked_only_by_its_own_status_command() {
+    let home = home("ai-claude-status");
+    let bin = home.join("bin");
+    shell_with_path(&home, &bin.display().to_string());
+    let _service = Service::start_with(&home, |c| {
+        c.env("APPD_ENGINE", home.join("fake-engine"))
+            .env("PATH", &bin);
+    });
+    let mut w = Window::connect(&home);
+    let mut asked = |version: &str, code: &str, said: &str| {
+        claude_program(&bin, version, code);
+        fs::write(bin.join("status"), said).unwrap();
+        fs::write(bin.join("ran"), "").unwrap();
+        let found = w.ok("claude_code", json!({}));
+        (found, fs::read_to_string(bin.join("ran")).unwrap())
+    };
+    let (found, ran) = asked(
+        "2.1.326",
+        "0",
+        r#"{"loggedIn":true,"authMethod":"claude.ai"}"#,
+    );
+    assert_eq!(found["signedIn"], true, "{found}");
+    assert_eq!(ran, "--version\nauth status\n");
+    // A sign-in that lives in the person's own settings is not one Bate's sessions have.
+    let (found, _) = asked("2.1.330", "0", r#"{"authMethod":"api_key_helper"}"#);
+    assert_eq!(found["signedIn"], Value::Null, "{found}");
+    let (found, _) = asked("2.1.330", "2", "");
+    assert_eq!(found["signedIn"], Value::Null, "{found}");
+    // An older one might take the words for a prompt, and is not asked.
+    let (found, ran) = asked("2.1.325", "0", "");
+    assert_eq!(
+        (&found["tooOld"], &found["signedIn"]),
+        (&json!(true), &Value::Null),
+        "{found}"
+    );
+    assert_eq!(ran, "--version\n");
+}
+
+#[test]
+fn the_whole_disk_is_given_with_the_engine_or_not_at_all() {
+    let home = home("ai-claude-disk");
+    let _service = Service::start_with(&home, |c| {
+        c.env("APPD_ENGINE", home.join("fake-engine"));
+    });
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    let row = |w: &mut Window| {
+        let bots = w.ok("list_bots", json!({}));
+        bots["bots"][0].clone()
+    };
+    w.ok("set_network", json!({"bot": bot, "hosts": ["example.com"]}));
+    let refused = w.err(
+        "set_agent",
+        json!({"bot": bot, "command": ["claude-agent-acp"], "wholeDisk": true}),
+    );
+    assert!(refused.to_string().contains("network limit"), "{refused}");
+    assert_eq!(row(&mut w)["wholeDisk"], false);
+    assert_eq!(row(&mut w)["agent"], Value::Null);
+    w.ok("set_network", json!({"bot": bot, "hosts": null}));
+    w.ok(
+        "set_agent",
+        json!({"bot": bot, "command": ["claude-agent-acp"], "wholeDisk": true}),
+    );
+    assert_eq!(row(&mut w)["wholeDisk"], true);
+    assert_eq!(row(&mut w)["agent"], json!(["claude-agent-acp"]));
+}
+
+#[test]
+fn cards_that_wait_never_take_every_connection_of_the_bridge() {
+    let (_home, _service, mut w, bot, bridge) = impatient("ai-bridge-crowd");
+    let mut held = Vec::new();
+    for n in 0..24 {
+        let (stream, answer) = streamed_call(&bridge, "memory_write", note(&format!("n{n}.md")));
+        eventually("the card", || questions(&mut w, &bot).len() == n + 1);
+        held.push((stream, answer));
+    }
+    let refused = call_in_background(&bridge, "memory_write", note("more.md"))
+        .join()
+        .unwrap();
+    assert_eq!(refused["isError"], true, "{refused}");
+    let why = refused["content"][0]["text"].as_str().unwrap();
+    assert!(why.contains("already wait"), "{why}");
+    assert_eq!(questions(&mut w, &bot).len(), 24);
+    // Cancels and other requests still get through.
+    assert!(!bridge_tools(&bridge).is_empty());
+    assert_eq!(
+        bridge_status(
+            &bridge,
+            json!({"jsonrpc": "2.0", "method": "notifications/cancelled",
+                "params": {"requestId": 7}}),
+        ),
+        202
     );
 }
 
@@ -300,7 +413,8 @@ fn the_claude_adapter_runs_the_persons_own_claude_and_a_missing_sign_in_is_an_in
     });
     let mut w = Window::connect(&dirs);
     const SAY: &str = "Claude Code is not signed in on this Mac. Open Terminal, run `claude` and \
-        sign in there with your own account, then send your message again.";
+        sign in there with your own account, then send your message again. Your own Claude Code \
+        settings, deny rules, hooks and key helpers do not apply in Bate.";
     for (n, flag) in ["signed-out-prompt", "signed-out-new"]
         .into_iter()
         .enumerate()

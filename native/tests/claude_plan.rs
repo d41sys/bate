@@ -1,5 +1,6 @@
-//! Claude by the person's own plan, from the first screen: what is missing is said with one button
-//! for each step Bate may take, the sign-in is theirs, and then there is a bot and its chat.
+//! Claude by the person's own plan: the steps say what is done and what is next, Bate installs
+//! only its own connection, the sign-in is theirs, and then there is one bot on Claude Code and
+//! its chat.
 
 #![cfg(feature = "gui")]
 
@@ -18,18 +19,37 @@ use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
 use support::*;
 
-/// Where this Mac has got to: whether the adapter is installed.
-fn first_run(adapter: bool) -> (World, Arc<Mutex<bool>>) {
-    let service = Fixture::start(Data::sample());
-    shell_made_up::install(&service, false);
-    service.change(|d| d.bots.clear());
-    let installed = Arc::new(Mutex::new(adapter));
-    let held = Arc::clone(&installed);
+/// How far this Mac has got.
+#[derive(Clone, Copy)]
+struct Mac {
+    claude: Option<&'static str>,
+    too_old: bool,
+    signed_in: Option<bool>,
+    connection: bool,
+}
+
+const READY: Mac = Mac {
+    claude: Some("2.1.330"),
+    too_old: false,
+    signed_in: Some(true),
+    connection: true,
+};
+const NOTHING: Mac = Mac {
+    claude: None,
+    too_old: false,
+    signed_in: None,
+    connection: false,
+};
+
+fn answering(service: &Fixture, mac: Mac) -> Arc<Mutex<Mac>> {
+    let mac = Arc::new(Mutex::new(mac));
+    let held = Arc::clone(&mac);
     service.answer_with("claude_code", move |_, _| {
-        let there = *held.lock().expect("lock");
-        json!({"claude": "/Users/me/.local/bin/claude",
-            "command": there.then(|| json!(["claude-agent-acp"])),
-            "adapter": {"name": "claude-agent-acp", "version": there.then_some("0.109.1")}})
+        let now = *held.lock().expect("lock");
+        json!({"claude": now.claude.map(|_| "/Users/me/.local/bin/claude"),
+            "version": now.claude, "tooOld": now.too_old, "signedIn": now.signed_in,
+            "command": now.connection.then(|| json!(["claude-agent-acp"])),
+            "adapter": {"name": "claude-agent-acp", "version": null}})
     });
     service.answer(
         "preview_agent",
@@ -39,32 +59,38 @@ fn first_run(adapter: bool) -> (World, Arc<Mutex<bool>>) {
             "node": 22, "runtime": {"path": "/usr/local/bin/node", "version": "22.1.0"},
             "missing": null}),
     );
-    let held = Arc::clone(&installed);
+    let held = Arc::clone(&mac);
     service.answer_with("install_agent", move |_, _| {
-        *held.lock().expect("lock") = true;
+        held.lock().expect("lock").connection = true;
         json!({"name": "claude-agent-acp", "version": "0.109.1"})
     });
-    for command in ["set_disk_access", "set_agent"] {
-        service.answer(command, json!({}));
-    }
+    service.answer("set_agent", json!({}));
+    mac
+}
+
+/// The first screen of a new Mac, with the choice of Claude Code opened.
+fn first_run(mac: Mac) -> (World, Arc<Mutex<Mac>>) {
+    first_run_at(mac, (1180.0, 1100.0), false)
+}
+
+fn first_run_at(mac: Mac, size: (f32, f32), dark: bool) -> (World, Arc<Mutex<Mac>>) {
+    let service = Fixture::start(Data::sample());
+    shell_made_up::install(&service, false);
+    service.change(|d| d.bots.clear());
+    let mac = answering(&service, mac);
     let bridge = Bridge::start(service.socket().to_path_buf());
     let mut app = App::new(bridge, Zone::Fixed(0), Some(picture_now()), None);
     app.set_voice(Box::new(Quiet));
-    let mut rt = native::window::runtime(app, (1180.0, 900.0), 1.0, false);
+    let mut rt = native::window::runtime(app, size, 1.0, dark);
     rt.update(|app, _| shell::start(app));
     settle(&mut rt, |a| {
         a.connected() && native::first_run::needed(a) == Some(true) && a.state.idle()
     });
     rt.finish_rows();
-    (World { rt, service }, installed)
-}
-
-fn open_the_choice(w: &mut World) {
-    press(w, "first-claude-plan/summary");
-    settle(&mut w.rt, |a| {
-        a.state.pages.get("shell:claude-code").is_some() && a.state.idle()
-    });
-    w.rt.finish_rows();
+    let mut w = World { rt, service };
+    press(&mut w, "first-claude-plan/summary");
+    done(&mut w);
+    (w, mac)
 }
 
 fn done(w: &mut World) {
@@ -72,35 +98,63 @@ fn done(w: &mut World) {
     w.rt.finish_rows();
 }
 
-/// Writes the window's picture to `BATE_PICS`, where one is asked for.
-fn picture(w: &mut World, name: &str) {
-    let Some(dir) = std::env::var_os("BATE_PICS") else {
-        return;
-    };
-    let image = w.rt.snapshot().expect("a picture");
-    let path = std::path::Path::new(&dir).join(format!("{name}.png"));
-    std::fs::write(path, weft_gfx::encode_png(&image)).expect("written");
+fn disabled(w: &mut World, key: &str) -> bool {
+    node_of(&mut w.rt, key).expect("the button")["disabled"] == Value::Bool(true)
+}
+
+fn says(w: &mut World, words: &[&str]) {
+    for words in words {
+        assert!(shows(&mut w.rt, words), "{words}: {:#?}", texts(&mut w.rt));
+    }
+}
+
+/// The word said of each step's mark.
+fn stands(w: &mut World) -> [String; 4] {
+    [1, 2, 3, 4].map(|n| {
+        let step = node_of(&mut w.rt, &format!("claude-plan-step-{n}")).expect("the step");
+        step["children"][0]["label"]
+            .as_str()
+            .expect("the mark is named")
+            .to_owned()
+    })
 }
 
 #[test]
-fn what_is_missing_is_said_with_a_button_for_each_step_bate_may_take() {
-    let (mut w, _) = first_run(false);
-    assert!(shows(
-        &mut w.rt,
-        "Claude Code on this Mac, with your own Claude plan"
-    ));
-    open_the_choice(&mut w);
-    for words in [
-        "It is on this Mac: /Users/me/.local/bin/claude",
-        "Do this yourself: open Terminal, run claude and sign in",
-        "Allow the whole disk",
-    ] {
-        assert!(shows(&mut w.rt, words), "{words}");
-    }
-    picture(&mut w, "first-run-claude-missing");
-    press(&mut w, "claude-plan-look");
-    done(&mut w);
-    assert!(shows(&mut w.rt, "Version 0.109.1: 3 packages"));
+fn a_mac_with_nothing_is_sent_to_anthropics_install_page_first() {
+    let (mut w, _) = first_run(NOTHING);
+    assert_eq!(
+        stands(&mut w),
+        ["to do now", "not yet", "not yet", "not yet"]
+    );
+    says(
+        &mut w,
+        &[
+            "Install Claude Code",
+            "To go on, install Claude Code (step 1).",
+            "Your own Claude Code settings, deny rules, hooks and key helpers do not apply in Bate.",
+        ],
+    );
+    assert!(!shows(&mut w.rt, "adapter"));
+    assert!(disabled(&mut w, "claude-plan-start"));
+    assert!(
+        !has_key(&mut w.rt, "claude-plan-install"),
+        "one step at a time"
+    );
+    press(&mut w, "claude-plan-get");
+    assert_eq!(
+        w.rt.opened_urls(),
+        ["https://code.claude.com/docs/en/setup"]
+    );
+}
+
+#[test]
+fn the_connection_is_installed_with_one_press_that_says_what_it_downloads() {
+    let (mut w, _) = first_run(Mac {
+        connection: false,
+        ..READY
+    });
+    assert_eq!(stands(&mut w), ["done", "to do now", "done", "not yet"]);
+    says(&mut w, &["4.0 MiB from registry.example.net"]);
     assert!(requests_of(&w.service, "install_agent").is_empty());
     press(&mut w, "claude-plan-install");
     done(&mut w);
@@ -108,70 +162,245 @@ fn what_is_missing_is_said_with_a_button_for_each_step_bate_may_take() {
         requests_of(&w.service, "install_agent")[0]["version"],
         "0.109.1"
     );
-    assert!(shows(&mut w.rt, "It is on this Mac."));
-    // Nothing is made before the whole disk is allowed.
-    let start = |w: &mut World| node_of(&mut w.rt, "claude-plan-start").expect("the button");
-    assert_eq!(start(&mut w)["disabled"], Value::Bool(true));
-    assert!(requests_of(&w.service, "set_disk_access").is_empty());
+    assert_eq!(stands(&mut w), ["done", "done", "done", "to do now"]);
+    says(&mut w, &["The connection to Claude Code is installed."]);
 }
 
 #[test]
-fn a_checked_setup_makes_the_first_bot_on_claude_code_and_opens_its_chat() {
-    let (mut w, _) = first_run(true);
-    open_the_choice(&mut w);
+fn a_claude_code_too_old_is_said_before_anything_is_started() {
+    let (mut w, mac) = first_run(Mac {
+        claude: Some("2.1.300"),
+        too_old: true,
+        signed_in: None,
+        ..READY
+    });
+    assert_eq!(stands(&mut w)[0], "to do now");
+    says(
+        &mut w,
+        &[
+            "Update Claude Code: version 2.1.300 is too old to be given Bate's tools privately.",
+            "To go on, update Claude Code (step 1).",
+        ],
+    );
+    press(&mut w, "claude-plan-copy-claude-update");
+    assert_eq!(w.rt.clipboard().as_deref(), Some("claude update"));
+    *mac.lock().expect("lock") = READY;
+    press(&mut w, "claude-plan-check");
+    done(&mut w);
+    assert_eq!(stands(&mut w)[0], "done");
+}
+
+#[test]
+fn the_sign_in_is_the_persons_own_in_terminal_and_check_again_sees_it() {
+    let (mut w, mac) = first_run(Mac {
+        signed_in: Some(false),
+        ..READY
+    });
+    assert_eq!(stands(&mut w), ["done", "done", "to do now", "not yet"]);
+    says(
+        &mut w,
+        &[
+            "You are not signed in yet.",
+            "Open Terminal",
+            "Bate never does this for you and never sees your sign-in.",
+            "To go on, sign in (step 3), then press Check again.",
+        ],
+    );
+    press(&mut w, "claude-plan-copy-claude");
+    assert_eq!(w.rt.clipboard().as_deref(), Some("claude"));
+    mac.lock().expect("lock").signed_in = Some(true);
+    press(&mut w, "claude-plan-check");
+    done(&mut w);
+    assert_eq!(stands(&mut w), ["done", "done", "done", "to do now"]);
+    says(&mut w, &["You are signed in to Claude Code."]);
+}
+
+#[test]
+fn a_sign_in_that_cannot_be_told_does_not_hold_the_setup_back() {
+    let (mut w, _) = first_run(Mac {
+        signed_in: None,
+        ..READY
+    });
+    says(&mut w, &["your first message will show it"]);
     press(&mut w, "claude-plan-disk");
     w.rt.finish_rows();
-    picture(&mut w, "first-run-claude-ready");
+    assert!(!disabled(&mut w, "claude-plan-start"));
+}
+
+#[test]
+fn a_checked_setup_makes_one_bot_on_claude_code_and_opens_its_chat() {
+    let (mut w, _) = first_run(READY);
+    assert_eq!(stands(&mut w), ["done", "done", "done", "to do now"]);
+    press(&mut w, "claude-plan-disk");
+    w.rt.finish_rows();
     press(&mut w, "claude-plan-start");
     settle(&mut w.rt, |a| {
-        a.state.compose.is_some() || a.state.bots.len() == 1 && a.state.idle()
+        a.state.compose.is_some() || !a.state.bots.is_empty()
     });
     done(&mut w);
-    let made = requests_of(&w.service, "create_bot");
-    assert_eq!(made.len(), 1);
-    assert_eq!(
-        requests_of(&w.service, "set_disk_access")[0]["wholeDisk"],
-        true
-    );
-    assert_eq!(
-        requests_of(&w.service, "set_agent")[0]["command"],
-        json!(["claude-agent-acp"])
-    );
+    assert_eq!(requests_of(&w.service, "create_bot").len(), 1);
+    let set = &requests_of(&w.service, "set_agent")[0];
+    assert_eq!(set["command"], json!(["claude-agent-acp"]));
+    assert_eq!(set["wholeDisk"], true);
+    assert!(requests_of(&w.service, "set_disk_access").is_empty());
     let box_ = node_of(&mut w.rt, COMPOSER).expect("the box");
     assert!(box_.to_string().contains(FIRST_MESSAGE), "{box_}");
-    picture(&mut w, "first-run-claude-chat");
+}
+
+#[test]
+fn a_retry_after_a_failure_goes_on_with_the_bot_it_made() {
+    let (mut w, _) = first_run(READY);
+    w.service
+        .refuse("set_agent", "conflict", "Ada cannot have the whole disk");
+    press(&mut w, "claude-plan-disk");
+    w.rt.finish_rows();
+    press(&mut w, "claude-plan-start");
+    settle(&mut w.rt, |a| !a.state.bots.is_empty() && a.state.idle());
+    done(&mut w);
+    says(
+        &mut w,
+        &[
+            "Ada cannot have the whole disk",
+            "Finish setting up your bot",
+        ],
+    );
+    press(&mut w, "claude-plan-start");
+    done(&mut w);
+    assert_eq!(requests_of(&w.service, "create_bot").len(), 1);
+    assert_eq!(requests_of(&w.service, "set_agent").len(), 2);
 }
 
 #[test]
 fn settings_and_a_bots_engine_offer_the_same_choice() {
     let mut w = opened("b1");
-    w.service.answer(
-        "claude_code",
-        json!({"claude": "/Users/me/.local/bin/claude", "command": ["claude-agent-acp"],
-            "adapter": {"name": "claude-agent-acp", "version": "0.109.1"}}),
-    );
+    answering(&w.service, READY);
+    w.rt.update(|app, _| shell::start(app));
     press(&mut w, "settings");
     done(&mut w);
     category(&mut w, "claude-plan");
-    assert!(shows(&mut w.rt, "with your own Claude plan"));
-    assert!(shows(&mut w.rt, "Do this yourself: open Terminal"));
-    picture(&mut w, "settings-claude-plan");
+    done(&mut w);
+    says(
+        &mut w,
+        &[
+            "with your own Claude plan",
+            "You are signed in to Claude Code.",
+        ],
+    );
 
     press(&mut w, "bot-b1");
     go_page(&mut w, SETTINGS_PAGE);
     done(&mut w);
-    let engine = "bot:b1:engine";
     choose(
         &mut w,
-        engine,
+        "bot:b1:engine",
         "Claude Code on this Mac, with your own Claude plan",
     );
     done(&mut w);
-    assert!(shows(&mut w.rt, "Do this yourself: open Terminal"));
-    assert!(shows(&mut w.rt, "Allow the whole disk"));
-    // Choosing it changes nothing by itself.
+    says(
+        &mut w,
+        &["You are signed in to Claude Code.", "Use Claude Code"],
+    );
+    // Choosing it, and allowing the disk, change nothing by themselves.
+    press(&mut w, "claude-plan-disk");
+    done(&mut w);
+    says(&mut w, &["It takes effect when you press Use Claude Code."]);
+    assert!(requests_of(&w.service, "set_disk_access").is_empty());
     assert!(requests_of(&w.service, "set_agent").is_empty());
+    press(&mut w, "claude-plan-start");
+    done(&mut w);
+    let set = requests_of(&w.service, "set_agent");
+    assert_eq!(set.len(), 1);
+    assert_eq!(
+        (&set[0]["bot"], &set[0]["wholeDisk"]),
+        (&json!("b1"), &json!(true))
+    );
+}
+
+/// Writes every state of the setup, at the window's widths, to `BATE_PICS`, where one is asked
+/// for.
+#[test]
+fn pictures_of_every_state() {
+    let Some(dir) = std::env::var_os("BATE_PICS") else {
+        return;
+    };
+    let states = [
+        ("nothing", NOTHING),
+        (
+            "connection-missing",
+            Mac {
+                connection: false,
+                ..READY
+            },
+        ),
+        ("ready", READY),
+        (
+            "too-old",
+            Mac {
+                claude: Some("2.1.300"),
+                too_old: true,
+                signed_in: None,
+                ..READY
+            },
+        ),
+        (
+            "sign-in-needed",
+            Mac {
+                signed_in: Some(false),
+                ..READY
+            },
+        ),
+        ("failure", READY),
+    ];
+    let save = |w: &mut World, name: &str| {
+        // What opens has moved to its place.
+        native::window::rest(&mut w.rt);
+        let image = w.rt.snapshot().expect("a picture");
+        let path = std::path::Path::new(&dir).join(format!("{name}.png"));
+        std::fs::write(path, weft_gfx::encode_png(&image)).expect("written");
+    };
+    for (name, mac) in states {
+        for (width, height) in [(620.0, 1200.0), (840.0, 1100.0), (1280.0, 1000.0)] {
+            for (scheme, dark) in [("light", false), ("dark", true)] {
+                let (mut w, _) = first_run_at(mac, (width, height), dark);
+                if name == "ready" || name == "failure" {
+                    press(&mut w, "claude-plan-disk");
+                    w.rt.finish_rows();
+                }
+                if name == "failure" {
+                    w.service
+                        .refuse("set_agent", "conflict", "Ada cannot have the whole disk");
+                    press(&mut w, "claude-plan-start");
+                    settle(&mut w.rt, |a| !a.state.bots.is_empty() && a.state.idle());
+                    done(&mut w);
+                }
+                save(&mut w, &format!("first-run-{name}-{width}-{scheme}"));
+            }
+        }
+    }
+    let mut w = opened("b1");
+    answering(
+        &w.service,
+        Mac {
+            signed_in: Some(false),
+            ..READY
+        },
+    );
+    w.rt.update(|app, _| shell::start(app));
+    press(&mut w, "settings");
+    done(&mut w);
+    category(&mut w, "claude-plan");
+    done(&mut w);
+    save(&mut w, "settings-sign-in-needed");
+    press(&mut w, "bot-b1");
+    go_page(&mut w, SETTINGS_PAGE);
+    done(&mut w);
+    choose(
+        &mut w,
+        "bot:b1:engine",
+        "Claude Code on this Mac, with your own Claude plan",
+    );
+    done(&mut w);
     w.rt.update(|_, act| act.scroll_into_view("claude-plan-check"));
     w.rt.finish_rows();
-    picture(&mut w, "engine-claude-plan");
+    save(&mut w, "engine-sign-in-needed");
 }

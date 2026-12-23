@@ -59,8 +59,8 @@ use crate::store::{
 use crate::sys::{self, log, now_ms};
 use crate::tokens;
 use crate::{
-    adapters, apple, botfile, browser, catalog, changes, desktop, egress, filmstrip, oauth,
-    project_server, surfaces, workplaces,
+    adapters, apple, botfile, browser, catalog, changes, claude_code, desktop, egress, filmstrip,
+    oauth, project_server, surfaces, workplaces,
 };
 use crate::{
     limit, login_path, memory, paths, precheck, roles, schedule, skills, store, undo, update,
@@ -5211,13 +5211,8 @@ impl Core {
                     .get("wholeDisk")
                     .and_then(Value::as_bool)
                     .ok_or(bad("`wholeDisk` must be true or false"))?;
-                if whole_disk && self.store.network(&bot).map_err(internal)?.is_some() {
-                    return Err(bad(
-                        "a bot with a network limit keeps its folder limit: lift the network limit first",
-                    ));
-                }
                 if whole_disk {
-                    self.vault_refuses_disk(&bot)?;
+                    self.may_have_whole_disk(&bot)?;
                 }
                 if self.store.whole_disk(&bot).map_err(internal)? != whole_disk {
                     // A turn would go on under the old rule, and so would what it started.
@@ -5481,12 +5476,23 @@ impl Core {
                     check_cli_args(c).map_err(bad)?;
                 }
                 self.vault_refuses_agent(&bot, command.as_deref())?;
-                if self.store.agent(&bot).map_err(internal)? != command {
+                // Given with the engine, so that neither is changed without the other.
+                let give_disk = match f.get("wholeDisk") {
+                    None => false,
+                    Some(Value::Bool(true)) if command.is_some() => {
+                        self.may_have_whole_disk(&bot)?;
+                        !self.store.whole_disk(&bot).map_err(internal)?
+                    }
+                    Some(_) => {
+                        return Err(bad("`wholeDisk` is true, with a `command`, or left out"));
+                    }
+                };
+                if self.store.agent(&bot).map_err(internal)? != command || give_disk {
                     if self.checking(&bot) || self.engines.get(&bot).is_some_and(|r| r.busy) {
                         return Err(("busy", "the bot is in a turn; stop it first".into()));
                     }
                     self.store
-                        .set_agent(&bot, command.as_deref())
+                        .set_agent(&bot, command.as_deref(), give_disk)
                         .map_err(internal)?;
                     if command.is_some() {
                         // So that the engine's start does not wait for the shell.
@@ -5505,14 +5511,14 @@ impl Core {
                 // What a bot on the person's own Claude plan needs: found, never signed in to.
                 self.reply_later(client, id, "claude_code", || {
                     let path = login_path::get();
-                    let on = |program| project_server::on_path_in(path, program);
-                    let adapter = CLAUDE_ADAPTERS.into_iter().find(|p| on(p).is_some());
-                    Ok(json!({
-                        "claude": on("claude"),
-                        "command": adapter.map(|program| [program]),
-                        "adapter": {"name": CLAUDE_ADAPTERS[0],
-                            "version": adapters::installed(CLAUDE_ADAPTERS[0])},
-                    }))
+                    let adapter = CLAUDE_ADAPTERS
+                        .into_iter()
+                        .find(|p| project_server::on_path_in(path, p).is_some());
+                    let mut found = claude_code::found(path);
+                    found["command"] = json!(adapter.map(|program| [program]));
+                    found["adapter"] = json!({"name": CLAUDE_ADAPTERS[0],
+                        "version": adapters::installed(CLAUDE_ADAPTERS[0])});
+                    Ok(found)
                 });
                 Ok(None)
             }
@@ -8874,6 +8880,15 @@ impl Core {
             self.stop_engine(&bot);
         }
         Ok(())
+    }
+
+    fn may_have_whole_disk(&self, bot: &str) -> Result<(), Refusal> {
+        if self.store.network(bot).map_err(internal)?.is_some() {
+            return Err(bad(
+                "a bot with a network limit keeps its folder limit: lift the network limit first",
+            ));
+        }
+        self.vault_refuses_disk(bot)
     }
 
     fn workplaces_in_use(&self) -> rusqlite::Result<Vec<String>> {

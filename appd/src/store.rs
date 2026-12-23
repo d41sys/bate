@@ -6023,15 +6023,20 @@ impl Store {
         stored.map(parse).transpose()
     }
 
-    pub fn set_agent(&self, bot: &str, command: Option<&[String]>) -> Result<()> {
-        let done = match command {
-            Some(command) => self.0.execute(
+    /// With `give_disk`, the bot gets the whole disk in the same transaction.
+    pub fn set_agent(&self, bot: &str, command: Option<&[String]>, give_disk: bool) -> Result<()> {
+        let tx = self.0.unchecked_transaction()?;
+        match command {
+            Some(command) => tx.execute(
                 "INSERT OR REPLACE INTO agents(bot, command) VALUES (?1, ?2)",
                 params![bot, json(&command)],
             ),
-            None => self.0.execute("DELETE FROM agents WHERE bot = ?1", [bot]),
-        };
-        done.map(drop)
+            None => tx.execute("DELETE FROM agents WHERE bot = ?1", [bot]),
+        }?;
+        if give_disk {
+            self.set_whole_disk(bot, true)?;
+        }
+        tx.commit()
     }
 
     /// What the bot may do with actions of `kind`; the kind's default if the user never chose.
