@@ -8106,7 +8106,7 @@ fn headless_chrome(home: &Home) -> PathBuf {
 /// What the bot's browser answered to `browse <what>` (see the fake engine), from `browser.log`.
 fn browse(w: &mut Window, home: &Home, bot: &str, nonce: &str, what: &str) -> Value {
     let log = home.join("bots").join(bot).join("browser.log");
-    let count = || fs::read_to_string(&log).map_or(0, |all| all.lines().count());
+    let count = || complete_lines(&log).len();
     let before = count();
     w.ok(
         "prompt",
@@ -8115,8 +8115,7 @@ fn browse(w: &mut Window, home: &Home, bot: &str, nonce: &str, what: &str) -> Va
     // A real Chrome: on a machine busy with the other tests it alone can take longer than
     // `TIMEOUT` (#162). Still failing after this is a hang, not slowness.
     within(6 * TIMEOUT, "the browser's result", || count() > before);
-    let all = fs::read_to_string(&log).unwrap();
-    let result: Value = serde_json::from_str(all.lines().last().unwrap()).unwrap();
+    let result: Value = serde_json::from_str(complete_lines(&log).last().unwrap()).unwrap();
     assert_eq!(result["request"], format!("b-{nonce}"));
     result
 }
@@ -9614,8 +9613,9 @@ fn without_chrome_the_bot_is_told_so() {
         json!({"bot": bot, "nonce": "n1", "text": "browse open https://example.com/"}),
     );
     let log = home.join("bots").join(&bot).join("browser.log");
-    eventually("the browser's result", || log.exists());
-    let result: Value = serde_json::from_str(fs::read_to_string(&log).unwrap().trim()).unwrap();
+    // The whole line: the file is there before the engine has written it.
+    eventually("the browser's result", || !complete_lines(&log).is_empty());
+    let result: Value = serde_json::from_str(&complete_lines(&log)[0]).unwrap();
     let error = result["error"].as_str().unwrap();
     assert!(
         error.starts_with("cannot start /nonexistent/chrome"),
