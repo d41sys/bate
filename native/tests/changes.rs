@@ -366,9 +366,9 @@ fn a_run_that_wrote_files_offers_see_changes_until_the_bot_works_again() {
         .say("b1", json!({"type": "turn_end", "reason": "done"}));
     settle(&mut w.rt, |a| !a.working());
     native::window::rest(&mut w.rt);
-    // The run's own row says what was written; no second line counts it again.
+    // The run's own row counts the calls; beside its button the files are counted, each once.
     assert_eq!(count_of(&mut w.rt, "Wrote 1 file, edited 1 file"), 1);
-    assert_eq!(count_of(&mut w.rt, "Changed 2 files"), 0);
+    assert_eq!(count_of(&mut w.rt, "Changed 2 files"), 1);
     assert_eq!(count_of(&mut w.rt, "See changes"), 3);
 }
 

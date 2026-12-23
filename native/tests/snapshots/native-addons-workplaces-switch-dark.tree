@@ -157,32 +157,32 @@ generic @0,0,1000,760
   generic #sheet @264,8,728,744
    generic @264,8,728,744
     generic #header @264,8,728,65
-     generic @288,16,680,55
-      generic @288,16,680,55
-       generic @288,16,680,20
-        generic @288,16,680,20
-         generic #page-menu @300,16,60.43,20
-          heading @300,16,60.43,20 t="Add-ons"
-         text @372.43,18,137.12,16 t="What your bots can use."
-       generic @288,36,680,35
-        tablist #page-menu-list @288,36,680,34 lb="Pages of Add-ons"
-         tab #page-menu-list:0 @288,36,95.93,34 lb="Connectors"
-          generic @288,40,95.93,24
-           text @288,40,95.93,24 t="Connectors"
-          generic @288,68,95.93,2
-         tab #page-menu-list:1 @387.93,36,56.73,34 lb="Skills"
-          generic @387.93,40,56.73,24
-           text @387.93,40,56.73,24 t="Skills"
-          generic @387.93,68,56.73,2
-         tab #page-menu-list:2 @448.66,36,97.99,34 lb="Workplaces" tab
-          generic @448.66,40,97.99,24
-           text @448.66,40,97.99,24 t="Workplaces"
-          generic #page-menu-list:2:bar @448.66,68,97.99,2
-         tab #page-menu-list:3 @550.65,36,139.28,34 lb="Bundles & Recipes"
-          generic @550.65,40,139.28,24
-           text @550.65,40,139.28,24 t="Bundles & Recipes"
-          generic @550.65,68,139.28,2
-        generic @288,70,680,1
+     generic @276,16,692,55
+      generic @276,16,692,55
+       generic @276,16,692,20
+        generic @276,16,692,20
+         generic #page-menu @288,16,60.43,20
+          heading @288,16,60.43,20 t="Add-ons"
+         text @360.43,18,137.12,16 t="What your bots can use."
+       generic @276,36,692,35
+        tablist #page-menu-list @276,36,692,34 lb="Pages of Add-ons"
+         tab #page-menu-list:0 @276,36,95.93,34 lb="Connectors"
+          generic @276,40,95.93,24
+           text @276,40,95.93,24 t="Connectors"
+          generic @276,68,95.93,2
+         tab #page-menu-list:1 @375.93,36,56.73,34 lb="Skills"
+          generic @375.93,40,56.73,24
+           text @375.93,40,56.73,24 t="Skills"
+          generic @375.93,68,56.73,2
+         tab #page-menu-list:2 @436.66,36,97.99,34 lb="Workplaces" tab
+          generic @436.66,40,97.99,24
+           text @436.66,40,97.99,24 t="Workplaces"
+          generic #page-menu-list:2:bar @436.66,68,97.99,2
+         tab #page-menu-list:3 @538.65,36,139.28,34 lb="Bundles & Recipes"
+          generic @538.65,40,139.28,24
+           text @538.65,40,139.28,24 t="Bundles & Recipes"
+          generic @538.65,68,139.28,2
+        generic @276,70,692,1
     generic #addons-page-body @264,73,728,679 sc=0,197,0,325
      generic @288,-124,680,980
       generic @288,-124,680,980
@@ -316,27 +316,27 @@ generic @0,0,1000,760
        generic @288,848,680,8
   generic @992,8,8,744
  generic #sheet-panel:scrim @0,0,1000,760 ovl
- dialog #sheet-panel @140,264,720,232 lb="Switch tide-tables on in Orchard" ovl
-  generic @165,289,670,182
-   generic @165,289,670,17
-    generic @165,289,670,17
-     heading #sheet-panel:title @165,289,670,17 t="Switch tide-tables on in Orchard"
-   generic @165,322,670,101
-    generic #sheet-panel-body @165,322,670,100 sc=0,0,0,0 end
-     generic @165,322,670,100
-      generic @165,322,670,8
-      text @165,330,670,36 t="Its program runs as this project's connector and reaches only the network hosts it lists; its skills go to every bot of the project."
-      generic @165,366,670,12
-      heading @165,378,670,18 t="What it may do"
-      generic @165,396,670,4
-      generic @165,400,670,18
-       generic @165,400,670,18
-        text @165,400,16,18 t="•"
-        text @181,400,654,18 t="Nothing beyond its own folder."
-      generic @165,418,670,4
-    generic #sheet-panel-rule @165,422,670,1
-   generic #sheet-actions @165,439,670,32
-    button #sheet-go @165,439,84.9,32 lb="Switch on" foc tab
-     text @177,447,60.9,16 t="Switch on"
-    button #sheet-cancel @257.9,439,66.58,32 lb="Cancel" tab
-     text @269.9,447,42.58,16 t="Cancel"
+ dialog #sheet-panel @140,264.5,720,231 lb="Switch tide-tables on in Orchard" ovl
+  generic @165,289.5,670,181
+   generic @165,289.5,670,17
+    generic @165,289.5,670,17
+     heading #sheet-panel:title @165,289.5,670,17 t="Switch tide-tables on in Orchard"
+   generic @165,322.5,670,100
+    generic #sheet-panel-body @165,322.5,670,100 sc=0,0,0,0 end
+     generic @165,322.5,670,100
+      generic @165,322.5,670,8
+      text @165,330.5,670,36 t="Its program runs as this project's connector and reaches only the network hosts it lists; its skills go to every bot of the project."
+      generic @165,366.5,670,12
+      heading @165,378.5,670,18 t="What it may do"
+      generic @165,396.5,670,4
+      generic @165,400.5,670,18
+       generic @165,400.5,670,18
+        text @165,400.5,16,18 t="•"
+        text @181,400.5,654,18 t="Nothing beyond its own folder."
+      generic @165,418.5,670,4
+   generic @165,438.5,670,32
+    generic #sheet-actions @165,438.5,159.48,32
+     button #sheet-go @165,438.5,84.9,32 lb="Switch on" foc tab
+      text @177,446.5,60.9,16 t="Switch on"
+     button #sheet-cancel @257.9,438.5,66.58,32 lb="Cancel" tab
+      text @269.9,446.5,42.58,16 t="Cancel"

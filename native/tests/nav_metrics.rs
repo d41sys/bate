@@ -65,6 +65,36 @@ fn the_list_and_its_lines_have_the_padding_the_stylesheet_says() {
         "a line is inset by the list's padding",
     );
     close(line.w, list.w - 2.0 * side, "a line fills the list's width");
+    // weft's list: the group's name on the list's padding, the lines right under it, each a row
+    // of the list high.
+    let heading = by_text_under(&mut w.rt, palette::LIST, "Commands");
+    close(
+        heading.y,
+        list.y + side / 2.0,
+        "the group's name is at the top",
+    );
+    close(line.y, heading.y + heading.h, "the first line is under it");
+    close(line.h, ROW, "a plain line");
+}
+
+/// How high weft draws a row of its command list.
+const ROW: f32 = 28.0;
+
+#[test]
+fn a_lines_keys_end_it_on_its_middle() {
+    let mut w = palette_open();
+    let line = by_key(&mut w.rt, "palette-0");
+    let name = by_text_under(&mut w.rt, "palette-0", "New bot");
+    let keys = by_text_under(&mut w.rt, "palette-0", "⌘N");
+    close(
+        line.x + line.w - (keys.x + keys.w),
+        name.x - line.x,
+        "as far from the end as the name from the start",
+    );
+    assert!(
+        (keys.y + keys.h / 2.0 - (line.y + line.h / 2.0)).abs() <= 0.5,
+        "{keys:?} in {line:?}"
+    );
 }
 
 #[test]

@@ -147,52 +147,52 @@ generic @0,0,900,720
  generic @264,0,636,720
   generic #sheet @264,8,628,704
    generic #header @264,8,628,75
-    generic @288,16,580,65
-     generic @288,16,580,65
-      generic @288,16,580,30
-       generic @288,16,398.95,30
-        generic @300,16,128.87,30
-         generic @300,16,69.44,30
-          button #crumb @300,16,49.1,30 lb="Orchard" tab
-           text @300,22,49.1,18 t="Orchard"
-          text @357.1,21,4.34,20 t="/"
-         generic #page-menu @369.44,21,59.43,20
-          generic @369.44,21,20,20
-           text @374.75,23.5,9.37,15 t="Q"
-          heading @397.44,21,31.43,20 t="Quill"
-        text @440.87,23,56.14,16 t="Working…"
+    generic @276,16,592,65
+     generic @276,16,592,65
+      generic @276,16,592,30
+       generic @276,16,410.95,30
+        generic @288,16,128.87,30
+         generic @288,16,69.44,30
+          button #crumb @288,16,49.1,30 lb="Orchard" tab
+           text @288,22,49.1,18 t="Orchard"
+          text @345.1,21,4.34,20 t="/"
+         generic #page-menu @357.44,21,59.43,20
+          generic @357.44,21,20,20
+           text @362.75,23.5,9.37,15 t="Q"
+          heading @385.44,21,31.43,20 t="Quill"
+        text @428.87,23,56.14,16 t="Working…"
        button #conversation-chip @694.95,18,173.05,26 lb="Conversation: Notes about the orchard. Choose another" tab
         text @702.95,23,141.05,16 t="Notes about the orchard"
         image @848,25,12,12 deco
-      generic @288,46,580,35
-       tablist #page-menu-list @288,46,580,34 lb="Pages of Quill"
-        tab #page-menu-list:0 @288,46,53.83,34 lb="Chat" tab
-         generic @288,50,53.83,24
-          text @288,50,53.83,24 t="Chat"
-         generic #page-menu-list:0:bar @288,78,53.83,2
-        tab #page-menu-list:1 @345.83,46,78.22,34 lb="Routines"
-         generic @345.83,50,78.22,24
-          text @345.83,50,78.22,24 t="Routines"
-         generic @345.83,78,78.22,2
-        tab #page-menu-list:2 @428.05,46,74.67,34 lb="Memory"
-         generic @428.05,50,74.67,24
-          text @428.05,50,74.67,24 t="Memory"
-         generic @428.05,78,74.67,2
-        tab #page-menu-list:3 @506.72,46,81.68,34 lb="Channels"
-         generic @506.72,50,81.68,24
-          text @506.72,50,81.68,24 t="Channels"
-         generic @506.72,78,81.68,2
-        tab #page-menu-list:4 @592.4,46,75.66,34 lb="Settings"
-         generic @592.4,50,75.66,24
-          text @592.4,50,75.66,24 t="Settings"
-         generic @592.4,78,75.66,2
-       generic @288,80,580,1
+      generic @276,46,592,35
+       tablist #page-menu-list @276,46,592,34 lb="Pages of Quill"
+        tab #page-menu-list:0 @276,46,53.83,34 lb="Chat" tab
+         generic @276,50,53.83,24
+          text @276,50,53.83,24 t="Chat"
+         generic #page-menu-list:0:bar @276,78,53.83,2
+        tab #page-menu-list:1 @333.83,46,78.22,34 lb="Routines"
+         generic @333.83,50,78.22,24
+          text @333.83,50,78.22,24 t="Routines"
+         generic @333.83,78,78.22,2
+        tab #page-menu-list:2 @416.05,46,74.67,34 lb="Memory"
+         generic @416.05,50,74.67,24
+          text @416.05,50,74.67,24 t="Memory"
+         generic @416.05,78,74.67,2
+        tab #page-menu-list:3 @494.72,46,81.68,34 lb="Channels"
+         generic @494.72,50,81.68,24
+          text @494.72,50,81.68,24 t="Channels"
+         generic @494.72,78,81.68,2
+        tab #page-menu-list:4 @580.4,46,75.66,34 lb="Settings"
+         generic @580.4,50,75.66,24
+          text @580.4,50,75.66,24 t="Settings"
+         generic @580.4,78,75.66,2
+       generic @276,80,592,1
    generic #log @264,83,628,467 sc=0,0,0,0 end
     list #rows-b2-c-b2 @264,83,628,114 ls=2,0,1
      generic #1 @264,83,628,70 i=0
       generic @264,83,628,16
       generic @264,99,628,54
-       generic @288,99,580,54
+       group @288,99,580,54 lb="You"
         generic @410.77,107,457.23,38
          generic @410.77,119,178.96,26
           generic @410.77,119,104,26
@@ -208,7 +208,7 @@ generic @0,0,900,720
          generic @597.73,107,270.27,38
           text @613.73,115,238.27,22 t="Rename the crates in the barn folder."
      generic #3 @264,153,628,44 i=1
-      generic @288,153,580,44
+      group @288,153,580,44 lb="Quill"
        generic #m3 @288,161,580,28
         text #m3/b1 @288,161,580,28 t="I'll list the crates first, then rename each one."
        generic @812,167,56,30

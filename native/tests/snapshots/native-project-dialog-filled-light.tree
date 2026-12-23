@@ -319,8 +319,10 @@ generic @0,0,1000,900
          text @193,933.5,642,18 t="Let them do without asking: Lead: run. Left unchecked, these stay on ask."
       generic @165,957.5,670,12
     generic #project-dialog-rule @165,802.5,670,1
-   generic #dialog-actions @165,819.5,670,32
-    button #project-dialog-go @165,819.5,104.44,32 lb="Make project" tab
-     text @177,827.5,80.44,16 t="Make project"
-    button #project-dialog-cancel @277.44,819.5,66.58,32 lb="Cancel" tab
-     text @289.44,827.5,42.58,16 t="Cancel"
+   generic @165,819.5,670,32
+    generic #dialog-actions @165,819.5,179.02,32
+     button #project-dialog-go @165,819.5,104.44,32 lb="Make project" tab
+      text @177,827.5,80.44,16 t="Make project"
+     button #project-dialog-cancel @277.44,819.5,66.58,32 lb="Cancel" tab
+      text @289.44,827.5,42.58,16 t="Cancel"
+    text @756.64,827.5,78.36,16 t="More below ↓"

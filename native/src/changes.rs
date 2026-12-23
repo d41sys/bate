@@ -1675,10 +1675,33 @@ pub fn changed(
     if app.working() {
         return None;
     }
-    if chat::changed_files(parts).is_empty() {
+    let files = chat::changed_files(parts).len();
+    if files == 0 {
         return None;
     }
-    let mut r = row().gap(SPACE_1).align(Align::Center).shrink(0.0).child(
+    let mut r = row().gap(SPACE_1).align(Align::Center).shrink(0.0);
+    // A lone write or edit names its file on its own row; anything else counts calls, so the
+    // files are counted here.
+    let mut calls = parts.iter().filter_map(|part| match part {
+        chat::Part::Tool(call) => Some(call),
+        chat::Part::Thinking { .. } => None,
+    });
+    let named = calls
+        .next()
+        .is_some_and(|c| c.tool == "write" || c.tool == "edit")
+        && calls.next().is_none();
+    if !named {
+        r = r.child(controls::words(
+            format!(
+                "Changed {files} {}",
+                if files == 1 { "file" } else { "files" }
+            ),
+            SIZE_SMALL,
+            LEADING_SMALL,
+            k.fg_muted,
+        ));
+    }
+    r = r.child(
         controls::ghost(
             k,
             format!("see-changes-{id}"),

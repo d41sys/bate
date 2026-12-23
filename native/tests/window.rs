@@ -659,9 +659,10 @@ fn signs_in(rt: &mut Runtime<App>, area: Rect) -> usize {
 #[test]
 fn the_tray_under_a_reply_shows_while_the_pointer_is_over_it_and_copies_it() {
     let mut w = opened("b1");
-    let key = keys_with(&mut w.rt, "copy-reply-")
-        .pop()
-        .expect("a reply has a tray");
+    // Not the newest reply: its actions are in sight without the pointer.
+    let mut keys = keys_with(&mut w.rt, "copy-reply-");
+    keys.pop();
+    let key = keys.pop().expect("an earlier reply has a tray");
     let tray = w.rt.rect_of(&key).expect("the button is placed");
     w.rt.advance(1.0);
     assert_eq!(signs_in(&mut w.rt, tray), 0, "it is not drawn yet");
@@ -672,7 +673,7 @@ fn the_tray_under_a_reply_shows_while_the_pointer_is_over_it_and_copies_it() {
     assert!(w.rt.press_key(&key));
     assert!(
         w.rt.clipboard()
-            .is_some_and(|c| c.contains("Started the plum note")),
+            .is_some_and(|c| c.contains("I grouped the notes by tree")),
         "it copied the reply"
     );
     w.rt.pointer_move(5.0, 5.0);

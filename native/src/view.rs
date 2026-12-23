@@ -11,6 +11,7 @@ use crate::ask;
 use crate::attention;
 use crate::bot_settings;
 use crate::brief;
+use crate::call_words;
 use crate::changes;
 use crate::chat::{self, Call, Item, Part, Said, Shown, Status};
 use crate::controls::Kind;
@@ -1156,7 +1157,7 @@ fn row_text(app: &App, i: usize) -> String {
         Some(Shown::Item(Item::Reply { text, .. })) => text.clone(),
         Some(Shown::Item(Item::Thinking { text, .. })) => text.clone(),
         Some(Shown::Item(Item::Steered { text, .. })) => format!("You steered: {text}"),
-        Some(Shown::Run { parts, .. }) => chat::describe(parts, false).text,
+        Some(Shown::Run { parts, .. }) => run_words(&chat::describe(parts, false, false)),
         Some(Shown::Plan { steps, .. }) => steps
             .iter()
             .map(|s| s.step.as_str())
@@ -1179,11 +1180,46 @@ fn message(app: &App, cx: &Cx, i: usize) -> V {
         .pad_xy(0.0, SPACE_2)
         .enter(crate::controls::arrive());
     let mut person = false;
+    // The first thing the bot did in a turn: who speaks is said there, and how long it took.
+    let first_of_turn = matches!(
+        i.checked_sub(1).and_then(|before| app.shown.get(before)),
+        Some(Shown::Item(Item::User(_)))
+    );
+    if first_of_turn && !matches!(item, Shown::Item(Item::User(_))) {
+        if let Some(bot) = app.bot() {
+            inner = inner.role(Role::Group).label(bot.name.clone());
+        }
+        // A run of calls says it on its own row.
+        if let Some(took) = took
+            .as_deref()
+            .filter(|_| !matches!(item, Shown::Run { .. }))
+        {
+            inner = inner.child(controls::words(
+                format!("Took {took}"),
+                SIZE_SMALL,
+                LEADING_SMALL,
+                k.fg_muted,
+            ));
+        }
+    }
+    // Nothing the bot said or did comes after: only how the turn ended.
+    let newest = app.shown[i + 1..].iter().all(|later| {
+        !matches!(
+            later,
+            Shown::Item(Item::User(_) | Item::Reply { .. })
+                | Shown::Run { .. }
+                | Shown::Plan { .. }
+        )
+    });
     match item {
         Shown::Item(Item::User(said)) => {
             person = true;
-            inner = inner.pad_xy(0.0, SPACE_2).align(Align::End);
-            for c in user_message(app, said, column_room(app, cx), &k) {
+            inner = inner
+                .role(Role::Group)
+                .label("You")
+                .pad_xy(0.0, SPACE_2)
+                .align(Align::End);
+            for c in user_message(app, cx, said, &k) {
                 inner = inner.child(c);
             }
         }
@@ -1201,7 +1237,7 @@ fn message(app: &App, cx: &Cx, i: usize) -> V {
             // The newest reply's actions are under it, to be seen. While it is still being
             // written the dots under it hold about that room. An older one's lie over its
             // end while it is pointed at, so that reading is not broken by a row of buttons.
-            inner = inner.child(if latest && !live {
+            inner = inner.child(if newest && !live {
                 actions.align_self(Align::Start)
             } else {
                 actions
@@ -1215,8 +1251,7 @@ fn message(app: &App, cx: &Cx, i: usize) -> V {
             });
         }
         Shown::Run { id, parts } => {
-            let turn_id = chat::turn_nonce_at(&app.shown, i);
-            inner = inner.child(run(app, *id, turn_id, parts, took, live, &k));
+            inner = inner.child(run(app, cx, (i, *id, parts), took, live, &k));
         }
         Shown::Plan { id, steps } => inner = inner.child(plan(*id, steps, &k)),
         Shown::Item(item) => inner = inner.child(line(cx, app, item, latest, &k)),
@@ -1258,7 +1293,8 @@ fn turn_took(app: &App, i: usize) -> Option<String> {
     }
 }
 
-fn user_message(app: &App, said: &Said, colw: f32, k: &Tokens) -> Vec<V> {
+fn user_message(app: &App, cx: &Cx, said: &Said, k: &Tokens) -> Vec<V> {
+    let colw = column_room(app, cx);
     let (typed, files) = chat::attached(&said.text);
     let long = chat::is_long(typed);
     let whole = app.whole.get(&said.id).copied().unwrap_or(false);
@@ -1290,7 +1326,12 @@ fn user_message(app: &App, said: &Said, colw: f32, k: &Tokens) -> Vec<V> {
                 .gap(SPACE_1)
                 .line_gap(SPACE_1)
                 .justify(Justify::End)
-                .children(files.iter().map(|path| file_chip(path, k))),
+                .children(
+                    files
+                        .iter()
+                        .enumerate()
+                        .map(|(n, path)| file_chip(cx, format!("file-{}-{n}", said.id), path, k)),
+                ),
         );
     }
     // The bubble is put beside its actions further down, so that they take no height.
@@ -1385,11 +1426,21 @@ fn user_message(app: &App, said: &Said, colw: f32, k: &Tokens) -> Vec<V> {
     out
 }
 
-/// A file that went with a message, by its name; the whole path is its tooltip.
-fn file_chip(path: &str, k: &Tokens) -> V {
+/// A file that went with a message, by its name; the whole path is shown to whoever points at it
+/// or comes to it with the keyboard.
+fn file_chip(cx: &Cx, key: String, path: &str, k: &Tokens) -> V {
     let name = path.rsplit('/').next().unwrap_or(path);
     let name = crate::reveal::mark_plain(name);
     row()
+        .key(key.clone())
+        .focusable()
+        .focus_ring(k.accent)
+        .children(controls::focus_words(
+            cx,
+            k,
+            &key,
+            &crate::reveal::mark_plain(path),
+        ))
         .role(Role::Group)
         .label(format!("Attached file {name}"))
         .gap(SPACE_2)
@@ -1521,14 +1572,37 @@ fn bounded(words: &str) -> String {
     }
 }
 
-/// A call's detail in weft's code block, held in height, with its copy button.
-fn detail(key: String, label: &str, words: &str, k: &Tokens) -> V {
+/// The lines of a call's detail that show before it is asked for whole.
+const HELD_LINES: usize = 10;
+/// How high a line is in weft's code block when it is held (each is drawn as low as its words),
+/// and the room over the first.
+const CODE_LINE: f32 = 16.0;
+const CODE_PAD: f32 = 8.0;
+
+/// A call's detail in weft's code block, a long one held to whole lines until asked for.
+fn detail(app: &App, key: String, label: &str, words: &str, k: &Tokens) -> V {
     let words = bounded(words);
+    let long = words.lines().count() > HELD_LINES;
+    let whole = app.unfolded.contains(&key);
     controls::kit_cx(k.scheme, |cx| {
-        weft_kit::CodeBlock::new(key, "", words)
-            .label(label)
-            .max_height(8.0 * LEADING)
-            .build(cx)
+        let mut block = weft_kit::CodeBlock::new(key.clone(), "", words).label(label);
+        if long {
+            block = block
+                .max_height(CODE_PAD + HELD_LINES as f32 * CODE_LINE)
+                .expandable(
+                    whole,
+                    "Show all",
+                    "Show less",
+                    move |app: &mut App, _, all| {
+                        if all {
+                            app.unfolded.insert(key.clone());
+                        } else {
+                            app.unfolded.remove(&key);
+                        }
+                    },
+                );
+        }
+        block.build(cx)
     })
 }
 
@@ -1566,8 +1640,11 @@ fn fold_head(glyph: weft::Builtin, words: &str, open: bool, k: &Tokens) -> V {
                 .line_height(LEADING)
                 .weight(500)
                 .color(k.fg_muted)
-                .shrink(1.0),
+                .shrink(1.0)
+                .min_w(0.0),
         )
+        // However long the words are, the row ends where its column does.
+        .min_w(0.0)
 }
 
 /// What was done between two replies, on one row: what and on what, how long the turn took, how
@@ -1575,27 +1652,20 @@ fn fold_head(glyph: weft::Builtin, words: &str, open: bool, k: &Tokens) -> V {
 /// thought.
 fn run(
     app: &App,
-    id: i64,
-    turn_id: Option<&str>,
-    parts: &[Part],
+    cx: &Cx,
+    (at, id, parts): (usize, i64, &[Part]),
     took: Option<String>,
     live: bool,
     k: &Tokens,
 ) -> V {
-    let described = chat::describe(parts, live);
+    let turn_id = chat::turn_nonce_at(&app.shown, at);
+    let room = column_room(app, cx);
+    let asked = live && !app.state.questions.is_empty();
+    let described = chat::describe(parts, live, asked);
     let open = app.runs.get(&id).copied().unwrap_or(live);
-    let one = chat::one_call(parts, live);
+    let one = call_words::one_call(parts, live, asked);
     let alone = one.is_some();
-    // The row's name leaves out how many failed, which its sign and words say.
-    let name = one.unwrap_or(described.text);
-    let mut words = name.clone();
-    if described.failed > 0 {
-        words = if alone {
-            format!("{words}, failed")
-        } else {
-            format!("{words}, {} failed", described.failed)
-        };
-    }
+    let words = one.unwrap_or_else(|| run_words(&described));
     let mut head = fold_head(
         if described.failed > 0 {
             weft::Builtin::Warning
@@ -1606,7 +1676,9 @@ fn run(
         open,
         k,
     )
-    .label(name)
+    .label(words.clone())
+    // Its words are cut where the column ends, so that the sign after them stays in sight.
+    .max_w(room)
     .align_self(Align::Start);
     if let Some(took) = took {
         head = head.child(
@@ -1617,21 +1689,31 @@ fn run(
                 .color(k.fg_muted),
         );
     }
-    head = head.child(if described.failed > 0 {
-        sign(Glyph::CircleAlert, 12.0, k.danger)
+    // A tick only for what came back.
+    head = head.children(if described.failed > 0 {
+        Some(sign(Glyph::CircleAlert, 12.0, k.danger))
+    } else if described.waiting > 0 {
+        Some(sign(Glyph::CircleAlert, 12.0, k.warn))
     } else if described.running {
-        dot(k.accent)
+        Some(dot(k.accent))
     } else {
-        sign(Glyph::CircleCheck, 12.0, k.fg_muted)
+        (described.unfinished == 0).then(|| sign(Glyph::CircleCheck, 12.0, k.fg_muted))
     });
     let body = if open {
+        // No box of its own: each thing in it has one.
         col()
             .shrink(0.0)
-            .pad(SPACE_1)
-            .radius(RADIUS_L)
-            .fill(k.bg_raised)
-            .border(1.0, k.border)
-            .children(parts.iter().map(|part| part_row(app, part, alone, live, k)))
+            .pad_edges(Edges {
+                top: 0.0,
+                right: 0.0,
+                bottom: 0.0,
+                left: SPACE_4,
+            })
+            .children(
+                parts
+                    .iter()
+                    .map(|part| part_row(app, part, alone, live, room - SPACE_4, k)),
+            )
     } else {
         col()
     };
@@ -1656,8 +1738,40 @@ fn run(
     }
 }
 
+/// A run that is counted, the calls that did not come back first, where no cut can hide them.
+fn run_words(run: &chat::Described) -> String {
+    let apart = [
+        (run.failed, "failed"),
+        (run.waiting, "waiting for you"),
+        (run.unfinished, "not finished"),
+    ];
+    let mut states: Vec<String> = Vec::new();
+    for (n, state) in apart {
+        if n == 0 {
+            continue;
+        }
+        // With nothing done to count, the first state says what is counted.
+        states.push(if run.text.is_empty() && states.is_empty() {
+            format!("{n} {} {state}", if n == 1 { "call" } else { "calls" })
+        } else {
+            format!("{n} {state}")
+        });
+    }
+    let mut done = run.text.clone();
+    if !states.is_empty() && !done.is_empty() {
+        // Every verb is ASCII.
+        if let Some(first) = done.get_mut(..1) {
+            first.make_ascii_lowercase();
+        }
+        states.push(done);
+    } else if states.is_empty() {
+        states.push(done);
+    }
+    call_words::shut(&states.join(", "))
+}
+
 /// `alone`: it is the run's only call, so its arguments and output show with the run.
-fn part_row(app: &App, part: &Part, alone: bool, live: bool, k: &Tokens) -> V {
+fn part_row(app: &App, part: &Part, alone: bool, live: bool, room: f32, k: &Tokens) -> V {
     match part {
         Part::Thinking { id, text: words } => {
             let (id, open) = (*id, app.calls.get(id).copied().unwrap_or(true));
@@ -1672,34 +1786,29 @@ fn part_row(app: &App, part: &Part, alone: bool, live: bool, k: &Tokens) -> V {
                     .build(cx)
             })
         }
-        Part::Tool(call) => call_row(app, call, alone, live, k),
+        Part::Tool(call) => call_row(app, call, alone, live, room, k),
     }
 }
 
-fn call_row(app: &App, call: &Call, alone: bool, live: bool, k: &Tokens) -> V {
+fn call_row(app: &App, call: &Call, alone: bool, live: bool, room: f32, k: &Tokens) -> V {
     let id = call.id;
     let open = app.calls.get(&id).copied().unwrap_or(alone);
-    let bad = call.is_error == Some(true);
-    let aim = chat::aim(call);
+    let asked = live && !app.state.questions.is_empty();
+    let state = call_words::state(call, live, asked);
+    let name = call_words::line(call, state);
     let mut head = fold_head(
-        if bad {
+        if state == call_words::State::Failed {
             weft::Builtin::Warning
         } else {
             weft::Builtin::SquareTerminal
         },
-        &bounded(&aim),
+        &name,
         open,
         k,
     )
-    .label(aim.to_string());
-    if bad {
-        head = head.child(
-            text("failed")
-                .font_size(SIZE_SMALL)
-                .line_height(LEADING_SMALL)
-                .color(k.danger),
-        );
-    } else if live && call.output.is_none() {
+    .label(name.clone())
+    .max_w(room);
+    if state == call_words::State::Going {
         head = head.child(dot(k.accent));
     }
     let shown = if open {
@@ -1712,11 +1821,17 @@ fn call_row(app: &App, call: &Call, alone: bool, live: bool, k: &Tokens) -> V {
                 bottom: SPACE_2,
                 left: SPACE_5,
             })
-            .child(detail(format!("call-{id}:given"), "Arguments", &given, k))
+            .child(detail(
+                app,
+                format!("call-{id}:given"),
+                "Arguments",
+                &given,
+                k,
+            ))
             .children(
                 call.output
                     .as_deref()
-                    .map(|o| detail(format!("call-{id}:output"), "Output", o, k)),
+                    .map(|o| detail(app, format!("call-{id}:output"), "Output", o, k)),
             )
     } else {
         col()
@@ -1774,18 +1889,25 @@ fn line(cx: &Cx, app: &App, item: &Item, latest: bool, k: &Tokens) -> V {
             }
             _ => {
                 let aborted = reason == "aborted";
-                let (ink, words) = if aborted {
-                    (k.fg_muted, "Stopped.".to_owned())
+                let (sign_ink, ink, words) = if aborted {
+                    (k.fg_muted, k.fg_muted, "Stopped.".to_owned())
                 } else {
                     let why = error.as_deref().unwrap_or(reason);
-                    (k.danger, format!("The reply failed: {why}"))
+                    (k.danger, k.fg, format!("The reply failed: {why}"))
                 };
                 let mut r = row()
                     .gap(SPACE_2)
                     .align(Align::Center)
-                    .child(sign(Glyph::CircleAlert, 14.0, ink))
-                    // As wide as its words, so that Retry is right after them.
-                    .child(quiet(words).shrink(1.0).min_w(0.0));
+                    .child(sign(Glyph::CircleAlert, 14.0, sign_ink))
+                    // As wide as its words, and no wider than a line is read at, so that
+                    // Retry is beside them.
+                    .child(
+                        quiet(words)
+                            .color(ink)
+                            .max_w(THREAD_W * 2.0 / 3.0)
+                            .shrink(1.0)
+                            .min_w(0.0),
+                    );
                 if let Some(b) = retry() {
                     r = r.child(b);
                 }
@@ -1886,7 +2008,7 @@ fn composer(app: &App, cx: &Cx, k: &Tokens, bot: &Bot) -> V {
         "Drop the files here to attach them".to_owned()
     } else if bot.paused {
         "Resume the bot to send a message".to_owned()
-    } else if !app.state.questions.is_empty() {
+    } else if !app.state.questions.is_empty() && !agent {
         "Or say what to do instead: that denies the request".to_owned()
     } else if working && agent {
         "Enter queues it for later".to_owned()
@@ -2068,7 +2190,7 @@ fn composer(app: &App, cx: &Cx, k: &Tokens, bot: &Bot) -> V {
     // With no way to reach a model there is the sign-in instead of the model.
     let model = (crate::first_run::needed(app) != Some(true))
         .then(|| lists::model_chip(app, k).on_press(|app: &mut App| app.toggle(Popover::Model)));
-    let context_ctl = talk::meter(app, k).or_else(|| talk::context_button(app, k));
+    let context_ctl = talk::meter(app, cx, k).or_else(|| talk::context_button(app, k));
     col()
         .shrink(0.0)
         .child(el().h(SPACE_2).shrink(0.0))

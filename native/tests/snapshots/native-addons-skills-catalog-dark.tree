@@ -157,32 +157,32 @@ generic @0,0,1000,760
   generic #sheet @264,8,728,744
    generic @264,8,728,744
     generic #header @264,8,728,65
-     generic @288,16,680,55
-      generic @288,16,680,55
-       generic @288,16,680,20
-        generic @288,16,680,20
-         generic #page-menu @300,16,60.43,20
-          heading @300,16,60.43,20 t="Add-ons"
-         text @372.43,18,137.12,16 t="What your bots can use."
-       generic @288,36,680,35
-        tablist #page-menu-list @288,36,680,34 lb="Pages of Add-ons"
-         tab #page-menu-list:0 @288,36,95.93,34 lb="Connectors"
-          generic @288,40,95.93,24
-           text @288,40,95.93,24 t="Connectors"
-          generic @288,68,95.93,2
-         tab #page-menu-list:1 @387.93,36,57.64,34 lb="Skills" tab
-          generic @387.93,40,57.64,24
-           text @387.93,40,57.64,24 t="Skills"
-          generic #page-menu-list:1:bar @387.93,68,57.64,2
-         tab #page-menu-list:2 @449.57,36,96.64,34 lb="Workplaces"
-          generic @449.57,40,96.64,24
-           text @449.57,40,96.64,24 t="Workplaces"
-          generic @449.57,68,96.64,2
-         tab #page-menu-list:3 @550.21,36,139.28,34 lb="Bundles & Recipes"
-          generic @550.21,40,139.28,24
-           text @550.21,40,139.28,24 t="Bundles & Recipes"
-          generic @550.21,68,139.28,2
-        generic @288,70,680,1
+     generic @276,16,692,55
+      generic @276,16,692,55
+       generic @276,16,692,20
+        generic @276,16,692,20
+         generic #page-menu @288,16,60.43,20
+          heading @288,16,60.43,20 t="Add-ons"
+         text @360.43,18,137.12,16 t="What your bots can use."
+       generic @276,36,692,35
+        tablist #page-menu-list @276,36,692,34 lb="Pages of Add-ons"
+         tab #page-menu-list:0 @276,36,95.93,34 lb="Connectors"
+          generic @276,40,95.93,24
+           text @276,40,95.93,24 t="Connectors"
+          generic @276,68,95.93,2
+         tab #page-menu-list:1 @375.93,36,57.64,34 lb="Skills" tab
+          generic @375.93,40,57.64,24
+           text @375.93,40,57.64,24 t="Skills"
+          generic #page-menu-list:1:bar @375.93,68,57.64,2
+         tab #page-menu-list:2 @437.57,36,96.64,34 lb="Workplaces"
+          generic @437.57,40,96.64,24
+           text @437.57,40,96.64,24 t="Workplaces"
+          generic @437.57,68,96.64,2
+         tab #page-menu-list:3 @538.21,36,139.28,34 lb="Bundles & Recipes"
+          generic @538.21,40,139.28,24
+           text @538.21,40,139.28,24 t="Bundles & Recipes"
+          generic @538.21,68,139.28,2
+        generic @276,70,692,1
     generic #addons-page-body @264,73,728,679 sc=0,29,0,29 end
      generic @288,44,680,684
       generic @288,44,680,684

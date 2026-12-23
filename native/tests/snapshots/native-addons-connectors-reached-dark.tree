@@ -157,32 +157,32 @@ generic @0,0,1000,760
   generic #sheet @264,8,728,744
    generic @264,8,728,744
     generic #header @264,8,728,65
-     generic @288,16,680,55
-      generic @288,16,680,55
-       generic @288,16,680,20
-        generic @288,16,680,20
-         generic #page-menu @300,16,60.43,20
-          heading @300,16,60.43,20 t="Add-ons"
-         text @372.43,18,137.12,16 t="What your bots can use."
-       generic @288,36,680,35
-        tablist #page-menu-list @288,36,680,34 lb="Pages of Add-ons"
-         tab #page-menu-list:0 @288,36,97.21,34 lb="Connectors" tab
-          generic @288,40,97.21,24
-           text @288,40,97.21,24 t="Connectors"
-          generic #page-menu-list:0:bar @288,68,97.21,2
-         tab #page-menu-list:1 @389.21,36,56.73,34 lb="Skills"
-          generic @389.21,40,56.73,24
-           text @389.21,40,56.73,24 t="Skills"
-          generic @389.21,68,56.73,2
-         tab #page-menu-list:2 @449.94,36,96.64,34 lb="Workplaces"
-          generic @449.94,40,96.64,24
-           text @449.94,40,96.64,24 t="Workplaces"
-          generic @449.94,68,96.64,2
-         tab #page-menu-list:3 @550.58,36,139.28,34 lb="Bundles & Recipes"
-          generic @550.58,40,139.28,24
-           text @550.58,40,139.28,24 t="Bundles & Recipes"
-          generic @550.58,68,139.28,2
-        generic @288,70,680,1
+     generic @276,16,692,55
+      generic @276,16,692,55
+       generic @276,16,692,20
+        generic @276,16,692,20
+         generic #page-menu @288,16,60.43,20
+          heading @288,16,60.43,20 t="Add-ons"
+         text @360.43,18,137.12,16 t="What your bots can use."
+       generic @276,36,692,35
+        tablist #page-menu-list @276,36,692,34 lb="Pages of Add-ons"
+         tab #page-menu-list:0 @276,36,97.21,34 lb="Connectors" tab
+          generic @276,40,97.21,24
+           text @276,40,97.21,24 t="Connectors"
+          generic #page-menu-list:0:bar @276,68,97.21,2
+         tab #page-menu-list:1 @377.21,36,56.73,34 lb="Skills"
+          generic @377.21,40,56.73,24
+           text @377.21,40,56.73,24 t="Skills"
+          generic @377.21,68,56.73,2
+         tab #page-menu-list:2 @437.94,36,96.64,34 lb="Workplaces"
+          generic @437.94,40,96.64,24
+           text @437.94,40,96.64,24 t="Workplaces"
+          generic @437.94,68,96.64,2
+         tab #page-menu-list:3 @538.58,36,139.28,34 lb="Bundles & Recipes"
+          generic @538.58,40,139.28,24
+           text @538.58,40,139.28,24 t="Bundles & Recipes"
+          generic @538.58,68,139.28,2
+        generic @276,70,692,1
     generic #addons-page-body @264,73,728,679 sc=0,0,0,0 end
      generic @288,73,680,306
       generic @288,73,680,306
@@ -346,11 +346,13 @@ generic @0,0,1000,760
          text @173,823,53.01,15 t="Select all"
       generic @165,843.5,670,12
     generic #sheet-panel-rule @165,662.5,670,1
-   generic #sheet-actions @165,679.5,670,32
-    button #sheet-go @165,679.5,48.75,32 lb="Add" dis
-     text @177,687.5,24.75,16 t="Add" dis
-    button #sheet-cancel @221.75,679.5,66.58,32 lb="Cancel" tab
-     text @233.75,687.5,42.58,16 t="Cancel"
+   generic @165,679.5,670,32
+    generic #sheet-actions @165,679.5,123.33,32
+     button #sheet-go @165,679.5,48.75,32 lb="Add" dis
+      text @177,687.5,24.75,16 t="Add" dis
+     button #sheet-cancel @221.75,679.5,66.58,32 lb="Cancel" tab
+      text @233.75,687.5,42.58,16 t="Cancel"
+    text @756.64,687.5,78.36,16 t="More below ↓"
  listbox #addons:sheet:type:list @165,217.5,670,64 ovl side="bottom"
   generic @169,221.5,662,56
    option #addons:sheet:type:list:0 @169,221.5,662,28 lb="over the web" foc tab

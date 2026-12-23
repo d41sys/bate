@@ -157,32 +157,32 @@ generic @0,0,1000,760
   generic #sheet @264,8,728,744
    generic @264,8,728,744
     generic #header @264,8,728,65
-     generic @288,16,680,55
-      generic @288,16,680,55
-       generic @288,16,680,20
-        generic @288,16,680,20
-         generic #page-menu @300,16,60.43,20
-          heading @300,16,60.43,20 t="Add-ons"
-         text @372.43,18,137.12,16 t="What your bots can use."
-       generic @288,36,680,35
-        tablist #page-menu-list @288,36,680,34 lb="Pages of Add-ons"
-         tab #page-menu-list:0 @288,36,95.93,34 lb="Connectors"
-          generic @288,40,95.93,24
-           text @288,40,95.93,24 t="Connectors"
-          generic @288,68,95.93,2
-         tab #page-menu-list:1 @387.93,36,56.73,34 lb="Skills"
-          generic @387.93,40,56.73,24
-           text @387.93,40,56.73,24 t="Skills"
-          generic @387.93,68,56.73,2
-         tab #page-menu-list:2 @448.66,36,97.99,34 lb="Workplaces" tab
-          generic @448.66,40,97.99,24
-           text @448.66,40,97.99,24 t="Workplaces"
-          generic #page-menu-list:2:bar @448.66,68,97.99,2
-         tab #page-menu-list:3 @550.65,36,139.28,34 lb="Bundles & Recipes"
-          generic @550.65,40,139.28,24
-           text @550.65,40,139.28,24 t="Bundles & Recipes"
-          generic @550.65,68,139.28,2
-        generic @288,70,680,1
+     generic @276,16,692,55
+      generic @276,16,692,55
+       generic @276,16,692,20
+        generic @276,16,692,20
+         generic #page-menu @288,16,60.43,20
+          heading @288,16,60.43,20 t="Add-ons"
+         text @360.43,18,137.12,16 t="What your bots can use."
+       generic @276,36,692,35
+        tablist #page-menu-list @276,36,692,34 lb="Pages of Add-ons"
+         tab #page-menu-list:0 @276,36,95.93,34 lb="Connectors"
+          generic @276,40,95.93,24
+           text @276,40,95.93,24 t="Connectors"
+          generic @276,68,95.93,2
+         tab #page-menu-list:1 @375.93,36,56.73,34 lb="Skills"
+          generic @375.93,40,56.73,24
+           text @375.93,40,56.73,24 t="Skills"
+          generic @375.93,68,56.73,2
+         tab #page-menu-list:2 @436.66,36,97.99,34 lb="Workplaces" tab
+          generic @436.66,40,97.99,24
+           text @436.66,40,97.99,24 t="Workplaces"
+          generic #page-menu-list:2:bar @436.66,68,97.99,2
+         tab #page-menu-list:3 @538.65,36,139.28,34 lb="Bundles & Recipes"
+          generic @538.65,40,139.28,24
+           text @538.65,40,139.28,24 t="Bundles & Recipes"
+          generic @538.65,68,139.28,2
+        generic @276,70,692,1
     generic #addons-page-body @264,73,728,679 sc=0,229,0,229 end
      generic @288,-156,680,884
       generic @288,-156,680,884
@@ -297,63 +297,63 @@ generic @0,0,1000,760
        generic @288,720,680,8
   generic @992,8,8,744
  generic #sheet-panel:scrim @0,0,1000,760 ovl
- dialog #sheet-panel @140,93,720,574 lb="Install weather-station 0.4.0" ovl
-  generic @165,118,670,524
-   generic @165,118,670,17
-    generic @165,118,670,17
-     heading #sheet-panel:title @165,118,670,17 t="Install weather-station 0.4.0"
-   generic @165,151,670,443
-    generic #sheet-panel-body @165,151,670,442 sc=0,0,0,0 end
-     generic @165,151,670,442
-      generic @165,151,670,8
-      text @165,159,670,18 t="Reads a weather station and keeps its readings."
-      generic @165,177,670,12
-      heading @165,189,670,18 t="Made by"
-      generic @165,207,670,8
-      text @165,215,670,36 t="Bate's catalog, a list in Bate's own repository on GitHub (d41sys/bate). Each entry pins the exact archive by its hash."
-      generic @165,251,670,8
-      text @165,259,670,18 t="By Orchard Society (not checked)"
-      generic @165,277,670,12
-      heading @165,289,670,18 t="What it is"
-      generic @165,307,670,4
-      generic @165,311,670,18
-       generic @165,311,670,18
-        text @165,311,16,18 t="•"
-        text @181,311,654,18 t="Archive of 117.2 KiB, pinned by its hash"
-      generic @165,329,670,12
-      heading @165,341,670,18 t="What it may do"
-      generic @165,359,670,4
-      generic @165,363,670,54
-       generic @165,363,670,18
-        text @165,363,16,18 t="•"
-        text @181,363,654,18 t="Folders: readings"
-       generic @165,381,670,18
-        text @165,381,16,18 t="•"
-        text @181,381,654,18 t="Network hosts: downloads.example.net"
-       generic @165,399,670,18
-        text @165,399,16,18 t="•"
-        text @181,399,654,18 t="Downloads: data (17.2 MiB)"
-      generic @165,417,670,8
-      text @165,425,670,36 t="Installing weather-station downloads 1 file, 17.2 MiB in all, from downloads.example.net. Nothing is downloaded until you agree."
-      generic @165,461,670,12
-      group @165,473,670,108 lb="Switch it on in"
-       heading @165,473,670,16 t="Switch it on in"
-       generic @165,489,670,92
-        checkbox #sheet-who-p1 @165,497,670,36 lb="Orchard" ck=false foc tab
-         generic @173,505,20,20
-          generic @175,507,16,16
-         generic @201,506,626,18
-          text @201,506,626,18 t="Orchard"
-        checkbox #sheet-who-p2 @165,537,670,36 lb="Harbor" ck=false dis
-         generic @173,545,20,20 dis
-          generic @175,547,16,16 dis
-         generic @201,538,626,34 dis
-          text @201,538,626,18 t="Harbor" dis
-          text @201,556,626,16 t="Has a connector of its own: a project has a workplace or a connector, not both" dis
-      generic @165,581,670,12
-    generic #sheet-panel-rule @165,593,670,1
-   generic #sheet-actions @165,610,670,32
-    button #sheet-go @165,610,61.23,32 lb="Install" tab
-     text @177,618,37.23,16 t="Install"
-    button #sheet-cancel @234.23,610,66.58,32 lb="Cancel" tab
-     text @246.23,618,42.58,16 t="Cancel"
+ dialog #sheet-panel @140,93.5,720,573 lb="Install weather-station 0.4.0" ovl
+  generic @165,118.5,670,523
+   generic @165,118.5,670,17
+    generic @165,118.5,670,17
+     heading #sheet-panel:title @165,118.5,670,17 t="Install weather-station 0.4.0"
+   generic @165,151.5,670,442
+    generic #sheet-panel-body @165,151.5,670,442 sc=0,0,0,0 end
+     generic @165,151.5,670,442
+      generic @165,151.5,670,8
+      text @165,159.5,670,18 t="Reads a weather station and keeps its readings."
+      generic @165,177.5,670,12
+      heading @165,189.5,670,18 t="Made by"
+      generic @165,207.5,670,8
+      text @165,215.5,670,36 t="Bate's catalog, a list in Bate's own repository on GitHub (d41sys/bate). Each entry pins the exact archive by its hash."
+      generic @165,251.5,670,8
+      text @165,259.5,670,18 t="By Orchard Society (not checked)"
+      generic @165,277.5,670,12
+      heading @165,289.5,670,18 t="What it is"
+      generic @165,307.5,670,4
+      generic @165,311.5,670,18
+       generic @165,311.5,670,18
+        text @165,311.5,16,18 t="•"
+        text @181,311.5,654,18 t="Archive of 117.2 KiB, pinned by its hash"
+      generic @165,329.5,670,12
+      heading @165,341.5,670,18 t="What it may do"
+      generic @165,359.5,670,4
+      generic @165,363.5,670,54
+       generic @165,363.5,670,18
+        text @165,363.5,16,18 t="•"
+        text @181,363.5,654,18 t="Folders: readings"
+       generic @165,381.5,670,18
+        text @165,381.5,16,18 t="•"
+        text @181,381.5,654,18 t="Network hosts: downloads.example.net"
+       generic @165,399.5,670,18
+        text @165,399.5,16,18 t="•"
+        text @181,399.5,654,18 t="Downloads: data (17.2 MiB)"
+      generic @165,417.5,670,8
+      text @165,425.5,670,36 t="Installing weather-station downloads 1 file, 17.2 MiB in all, from downloads.example.net. Nothing is downloaded until you agree."
+      generic @165,461.5,670,12
+      group @165,473.5,670,108 lb="Switch it on in"
+       heading @165,473.5,670,16 t="Switch it on in"
+       generic @165,489.5,670,92
+        checkbox #sheet-who-p1 @165,497.5,670,36 lb="Orchard" ck=false foc tab
+         generic @173,505.5,20,20
+          generic @175,507.5,16,16
+         generic @201,506.5,626,18
+          text @201,506.5,626,18 t="Orchard"
+        checkbox #sheet-who-p2 @165,537.5,670,36 lb="Harbor" ck=false dis
+         generic @173,545.5,20,20 dis
+          generic @175,547.5,16,16 dis
+         generic @201,538.5,626,34 dis
+          text @201,538.5,626,18 t="Harbor" dis
+          text @201,556.5,626,16 t="Has a connector of its own: a project has a workplace or a connector, not both" dis
+      generic @165,581.5,670,12
+   generic @165,609.5,670,32
+    generic #sheet-actions @165,609.5,135.81,32
+     button #sheet-go @165,609.5,61.23,32 lb="Install" tab
+      text @177,617.5,37.23,16 t="Install"
+     button #sheet-cancel @234.23,609.5,66.58,32 lb="Cancel" tab
+      text @246.23,617.5,42.58,16 t="Cancel"

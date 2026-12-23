@@ -1,5 +1,6 @@
 //! A bot's transcript entries (PROTOCOL.md, "Transcript") turned into what the conversation shows.
 
+use crate::call_words::{self, State};
 use crate::times::Calendar;
 use serde::Deserialize;
 use serde::de::{self, Deserializer, MapAccess, SeqAccess, Visitor};
@@ -1001,51 +1002,63 @@ fn say(tool: &str) -> Key<'_> {
         "edit" => "edit",
         "change" => "change",
         "search" => "search",
-        "fetch" => "fetch",
+        "fetch" | "web_fetch" => "fetch",
         "browser" => "browser",
         "web_search" => "web_search",
         _ => "other",
     })
 }
 
-/// What a run did, in the person's words. `running`: the bot is still at it. `failed`: the calls that failed.
+/// What a run did, in the person's words. `text` counts the calls that came back and those still
+/// going; the rest are counted apart, so that none of them is said as done. `running`: the bot is
+/// still at it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Described {
     pub text: String,
     pub running: bool,
     pub failed: usize,
+    pub waiting: usize,
+    pub unfinished: usize,
 }
 
-/// What a run did, in the person's words: "Ran 3 commands, read 1 file". `live`: the bot is still at it,
-/// so a kind with a call not finished is said as it goes ("Running 2 commands") and `running` is true.
-/// `failed` counts the calls that failed: the line must show it without the run being opened.
-pub fn describe(parts: &[Part], live: bool) -> Described {
+/// What a run did, in the person's words: "Ran 3 commands, read 1 file". `live`: the bot is still at
+/// it, so a kind with a call not finished is said as it goes ("Running 2 commands") and `running`
+/// is true. `asked`: it waits for an answer instead. The calls that failed, wait or never came
+/// back are only counted: the line must show them without the run being opened.
+pub fn describe(parts: &[Part], live: bool, asked: bool) -> Described {
     // Each kind in the order it first appears: how many calls, and whether one is still going.
     let mut kinds: Vec<(Key, usize, bool)> = Vec::new();
-    let mut failed = 0;
+    let (mut failed, mut waiting, mut unfinished, mut calls) = (0, 0, 0, 0);
     for part in parts {
         let Part::Tool(call) = part else { continue };
-        let key = say(&call.tool);
-        let at = match kinds.iter().position(|k| k.0 == key) {
-            Some(at) => at,
-            None => {
-                kinds.push((key, 0, false));
-                kinds.len() - 1
+        calls += 1;
+        let state = call_words::state(call, live, asked);
+        match state {
+            State::Failed => failed += 1,
+            State::Waiting => waiting += 1,
+            State::Unfinished => unfinished += 1,
+            State::Done | State::Going => {
+                let key = say(&call.tool);
+                let at = match kinds.iter().position(|k| k.0 == key) {
+                    Some(at) => at,
+                    None => {
+                        kinds.push((key, 0, false));
+                        kinds.len() - 1
+                    }
+                };
+                kinds[at].1 += 1;
+                kinds[at].2 |= state == State::Going;
             }
-        };
-        let kind = &mut kinds[at];
-        kind.1 += 1;
-        kind.2 |= live && call.output.is_none();
-        if call.is_error == Some(true) {
-            failed += 1;
         }
     }
-    let running = live && (kinds.is_empty() || kinds.iter().any(|k| k.2));
-    if kinds.is_empty() {
+    let running = live && waiting == 0 && (calls == 0 || kinds.iter().any(|k| k.2));
+    if calls == 0 {
         return Described {
             text: if running { "Thinking…" } else { "Thought" }.to_string(),
             running,
             failed,
+            waiting,
+            unfinished,
         };
     }
     let mut text = String::new();
@@ -1071,36 +1084,9 @@ pub fn describe(parts: &[Part], live: bool) -> Described {
         text,
         running,
         failed,
+        waiting,
+        unfinished,
     }
-}
-
-/// A run of one call, said with what it acted on: "Wrote notes/plums.md". `None` for more calls
-/// than one, which are counted by [`describe`], and for a connector's tool.
-pub fn one_call(parts: &[Part], live: bool) -> Option<String> {
-    let mut calls = parts.iter().filter_map(|part| match part {
-        Part::Tool(call) => Some(call),
-        Part::Thinking { .. } => None,
-    });
-    let call = calls.next()?;
-    let Key::Kind(kind) = say(&call.tool) else {
-        return None;
-    };
-    // A search's aim says what was done by itself.
-    if calls.next().is_some() || call.tool == "web_search" || kind == "other" {
-        return None;
-    }
-    let (past, now, ..) = words(kind);
-    let verb = if live && call.output.is_none() {
-        now
-    } else {
-        past
-    };
-    let mut line = format!("{verb} {}", aim(call));
-    // Every verb is ASCII.
-    if let Some(first) = line.get_mut(..1) {
-        first.make_ascii_uppercase();
-    }
-    Some(line)
 }
 
 /// The first of the values that is a text with something in it.
@@ -1729,11 +1715,13 @@ mod tests {
             .concat(),
         );
         assert_eq!(
-            describe(&done, false),
+            describe(&done, false, false),
             Described {
                 text: "Ran 3 commands, read 1 file".to_string(),
                 running: false,
-                failed: 0
+                failed: 0,
+                waiting: 0,
+                unfinished: 0
             }
         );
         let made = parts(
@@ -1745,7 +1733,7 @@ mod tests {
             .concat(),
         );
         assert_eq!(
-            describe(&made, false).text,
+            describe(&made, false, false).text,
             "Made 1 search, wrote 1 file, edited 1 file"
         );
         // An installed agent's kinds, and a connector's tool, are said too.
@@ -1759,7 +1747,7 @@ mod tests {
             .concat(),
         );
         assert_eq!(
-            describe(&others, false).text,
+            describe(&others, false, false).text,
             "Ran 2 commands, used 1 notes tool, used 1 tool"
         );
     }
@@ -1775,20 +1763,22 @@ mod tests {
             .concat(),
         );
         assert_eq!(
-            describe(&going, true),
+            describe(&going, true, false),
             Described {
                 text: "Running 2 commands, read 1 file".to_string(),
                 running: true,
-                failed: 0
+                failed: 0,
+                waiting: 0,
+                unfinished: 0
             }
         );
         // The same calls in a chat whose bot stopped: no spinner for a call that will never end.
-        assert!(!describe(&going, false).running);
+        assert!(!describe(&going, false, false).running);
         let thinking = parts(vec![Entry::Thinking {
             delta: "hm".to_string(),
         }]);
-        assert_eq!(describe(&thinking, true).text, "Thinking…");
-        assert_eq!(describe(&thinking, false).text, "Thought");
+        assert_eq!(describe(&thinking, true, false).text, "Thinking…");
+        assert_eq!(describe(&thinking, false, false).text, "Thought");
     }
 
     #[test]
@@ -1802,11 +1792,13 @@ mod tests {
             .concat(),
         );
         assert_eq!(
-            describe(&run, false),
+            describe(&run, false, false),
             Described {
-                text: "Ran 3 commands".to_string(),
+                text: "Ran 1 command".to_string(),
                 running: false,
-                failed: 2
+                failed: 2,
+                waiting: 0,
+                unfinished: 0
             }
         );
     }
@@ -1897,7 +1889,7 @@ mod tests {
             .concat(),
         );
         assert_eq!(
-            describe(&mixed, false).text,
+            describe(&mixed, false, false).text,
             "Ran 1 command, made 1 web search"
         );
     }

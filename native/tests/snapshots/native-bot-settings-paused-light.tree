@@ -147,43 +147,43 @@ generic @0,0,900,760
  generic @264,0,636,760
   generic #sheet @264,8,628,744
    generic #header @264,8,628,75
-    generic @288,16,580,65
-     generic @288,16,580,65
-      generic @288,16,580,30
-       generic @288,16,580,30
-        generic @300,16,127.66,30
-         generic @300,16,62.27,30
-          button #crumb @300,16,41.93,30 lb="Harbor" tab
-           text @300,22,41.93,18 t="Harbor"
-          text @349.93,21,4.34,20 t="/"
-         generic #page-menu @362.27,21,65.39,20
-          generic @362.27,21,20,20
-           image @364.27,23,16,16 deco
-          heading @390.27,21,37.39,20 t="Moss"
-        text @439.66,23,41.52,16 t="Paused"
-      generic @288,46,580,35
-       tablist #page-menu-list @288,46,580,34 lb="Pages of Moss"
-        tab #page-menu-list:0 @288,46,53.29,34 lb="Chat"
-         generic @288,50,53.29,24
-          text @288,50,53.29,24 t="Chat"
-         generic @288,78,53.29,2
-        tab #page-menu-list:1 @345.29,46,78.22,34 lb="Routines"
-         generic @345.29,50,78.22,24
-          text @345.29,50,78.22,24 t="Routines"
-         generic @345.29,78,78.22,2
-        tab #page-menu-list:2 @427.51,46,74.67,34 lb="Memory"
-         generic @427.51,50,74.67,24
-          text @427.51,50,74.67,24 t="Memory"
-         generic @427.51,78,74.67,2
-        tab #page-menu-list:3 @506.18,46,81.68,34 lb="Channels"
-         generic @506.18,50,81.68,24
-          text @506.18,50,81.68,24 t="Channels"
-         generic @506.18,78,81.68,2
-        tab #page-menu-list:4 @591.86,46,76.82,34 lb="Settings" tab
-         generic @591.86,50,76.82,24
-          text @591.86,50,76.82,24 t="Settings"
-         generic #page-menu-list:4:bar @591.86,78,76.82,2
-       generic @288,80,580,1
+    generic @276,16,592,65
+     generic @276,16,592,65
+      generic @276,16,592,30
+       generic @276,16,592,30
+        generic @288,16,127.66,30
+         generic @288,16,62.27,30
+          button #crumb @288,16,41.93,30 lb="Harbor" tab
+           text @288,22,41.93,18 t="Harbor"
+          text @337.93,21,4.34,20 t="/"
+         generic #page-menu @350.27,21,65.39,20
+          generic @350.27,21,20,20
+           image @352.27,23,16,16 deco
+          heading @378.27,21,37.39,20 t="Moss"
+        text @427.66,23,41.52,16 t="Paused"
+      generic @276,46,592,35
+       tablist #page-menu-list @276,46,592,34 lb="Pages of Moss"
+        tab #page-menu-list:0 @276,46,53.29,34 lb="Chat"
+         generic @276,50,53.29,24
+          text @276,50,53.29,24 t="Chat"
+         generic @276,78,53.29,2
+        tab #page-menu-list:1 @333.29,46,78.22,34 lb="Routines"
+         generic @333.29,50,78.22,24
+          text @333.29,50,78.22,24 t="Routines"
+         generic @333.29,78,78.22,2
+        tab #page-menu-list:2 @415.51,46,74.67,34 lb="Memory"
+         generic @415.51,50,74.67,24
+          text @415.51,50,74.67,24 t="Memory"
+         generic @415.51,78,74.67,2
+        tab #page-menu-list:3 @494.18,46,81.68,34 lb="Channels"
+         generic @494.18,50,81.68,24
+          text @494.18,50,81.68,24 t="Channels"
+         generic @494.18,78,81.68,2
+        tab #page-menu-list:4 @579.86,46,76.82,34 lb="Settings" tab
+         generic @579.86,50,76.82,24
+          text @579.86,50,76.82,24 t="Settings"
+         generic #page-menu-list:4:bar @579.86,78,76.82,2
+       generic @276,80,592,1
    generic #bot-settings @264,83,628,669 sc=0,0,0,2649
     generic @288,91,580,3302
      generic @288,91,580,3302

@@ -44,17 +44,12 @@ pub fn header(
         right: 0.0,
         bottom: 0.0,
     });
-    let body = col()
-        .w(0.0)
-        .grow(1.0)
-        .child(
-            row()
-                .gap(SPACE_2)
-                .align(Align::Center)
-                .child(words)
-                .children(trailing),
-        )
-        .children(tabs);
+    let line = row()
+        .gap(SPACE_2)
+        .align(Align::Center)
+        .child(words)
+        .children(trailing);
+    let body = col().w(0.0).grow(1.0).child(line).children(tabs);
     let mut top = row().gap(SPACE_2).align(Align::Start);
     if crate::view::narrow(cx) {
         let open = app.drawer;
@@ -73,9 +68,9 @@ pub fn header(
             top: SPACE_2,
             right: SPACE_5,
             bottom: SPACE_0,
-            left: SPACE_5,
+            left: SPACE_5 - inset,
         })
-        .child(top.w_full().max_w(THREAD_W).child(body))
+        .child(top.w_full().max_w(THREAD_W + inset).child(body))
 }
 
 /// How far the words of a tab stand from the start of the strip (the kit's tab: its label's

@@ -156,36 +156,36 @@ generic @0,0,1000,760
  generic @264,0,736,760
   generic #sheet @264,8,728,744
    generic #header @264,8,728,65
-    generic @288,16,680,55
-     generic @288,16,680,55
-      generic @288,16,680,20
-       generic @288,16,680,20
-        generic #page-menu @300,16,57.19,20
-         heading @300,16,57.19,20 t="Orchard"
-        text @369.19,18,43.65,16 t="orchard"
-      generic @288,36,680,35
-       tablist #page-menu-list @288,36,680,34 lb="Pages of Orchard"
-        tab #page-menu-list:0 @288,36,59.43,34 lb="Room"
-         generic @288,40,59.43,24
-          text @288,40,59.43,24 t="Room"
-         generic @288,68,59.43,2
-        tab #page-menu-list:1 @351.43,36,52.65,34 lb="Bots" tab
-         generic @351.43,40,52.65,24
-          text @351.43,40,52.65,24 t="Bots"
-         generic #page-menu-list:1:bar @351.43,68,52.65,2
-        tab #page-menu-list:2 @408.08,36,79.26,34 lb="Surfaces"
-         generic @408.08,40,79.26,24
-          text @408.08,40,79.26,24 t="Surfaces"
-         generic @408.08,68,79.26,2
-        tab #page-menu-list:3 @491.34,36,74.67,34 lb="Memory"
-         generic @491.34,40,74.67,24
-          text @491.34,40,74.67,24 t="Memory"
-         generic @491.34,68,74.67,2
-        tab #page-menu-list:4 @570.01,36,75.66,34 lb="Settings"
-         generic @570.01,40,75.66,24
-          text @570.01,40,75.66,24 t="Settings"
-         generic @570.01,68,75.66,2
-       generic @288,70,680,1
+    generic @276,16,692,55
+     generic @276,16,692,55
+      generic @276,16,692,20
+       generic @276,16,692,20
+        generic #page-menu @288,16,57.19,20
+         heading @288,16,57.19,20 t="Orchard"
+        text @357.19,18,43.65,16 t="orchard"
+      generic @276,36,692,35
+       tablist #page-menu-list @276,36,692,34 lb="Pages of Orchard"
+        tab #page-menu-list:0 @276,36,59.43,34 lb="Room"
+         generic @276,40,59.43,24
+          text @276,40,59.43,24 t="Room"
+         generic @276,68,59.43,2
+        tab #page-menu-list:1 @339.43,36,52.65,34 lb="Bots" tab
+         generic @339.43,40,52.65,24
+          text @339.43,40,52.65,24 t="Bots"
+         generic #page-menu-list:1:bar @339.43,68,52.65,2
+        tab #page-menu-list:2 @396.08,36,79.26,34 lb="Surfaces"
+         generic @396.08,40,79.26,24
+          text @396.08,40,79.26,24 t="Surfaces"
+         generic @396.08,68,79.26,2
+        tab #page-menu-list:3 @479.34,36,74.67,34 lb="Memory"
+         generic @479.34,40,74.67,24
+          text @479.34,40,74.67,24 t="Memory"
+         generic @479.34,68,74.67,2
+        tab #page-menu-list:4 @558.01,36,75.66,34 lb="Settings"
+         generic @558.01,40,75.66,24
+          text @558.01,40,75.66,24 t="Settings"
+         generic @558.01,68,75.66,2
+       generic @276,70,692,1
    generic #pbots-page @264,73,728,679 sc=0,0,0,0 end
     generic @288,73,680,202
      generic @288,73,680,202
@@ -307,8 +307,10 @@ generic @0,0,1000,760
          text @165,649.5,670,16 t="Lead hands work to the other bots with a command that checks it, and tells you what the check showed."
       generic @165,665.5,670,12
     generic #project-dialog-rule @165,662.5,670,1
-   generic #dialog-actions @165,679.5,670,32
-    button #project-dialog-go @165,679.5,53.79,32 lb="Save" tab
-     text @177,687.5,29.79,16 t="Save"
-    button #project-dialog-cancel @226.79,679.5,66.58,32 lb="Cancel" tab
-     text @238.79,687.5,42.58,16 t="Cancel"
+   generic @165,679.5,670,32
+    generic #dialog-actions @165,679.5,128.37,32
+     button #project-dialog-go @165,679.5,53.79,32 lb="Save" tab
+      text @177,687.5,29.79,16 t="Save"
+     button #project-dialog-cancel @226.79,679.5,66.58,32 lb="Cancel" tab
+      text @238.79,687.5,42.58,16 t="Cancel"
+    text @756.64,687.5,78.36,16 t="More below ↓"

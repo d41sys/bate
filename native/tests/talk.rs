@@ -16,7 +16,7 @@ use native::zone::Zone;
 use serde_json::{Value, json};
 use support::*;
 use weft::{KeyEvent, Runtime, Scheme};
-use weft_gfx::Cmd;
+use weft_gfx::{Cmd, Paint};
 
 /// The window with `bot` open on a service that has `data`.
 fn opened_on(data: Data, bot: &str) -> World {
@@ -488,24 +488,37 @@ fn a_hit_far_above_is_scrolled_to_and_a_newer_one_brings_the_view_back() {
 
 // ---- The context meter ----
 
-/// The tints of the icons drawn inside the meter: the track, then the arc.
+/// The colours of the circles stroked inside the meter: weft's track, then its arc.
 fn ring_tints(w: &mut World) -> Vec<weft::Color> {
     let at = by_key(&mut w.rt, METER);
     w.rt.frame()
         .cmds
         .iter()
         .filter_map(|cmd| match cmd {
-            Cmd::Image { rect, tint, .. }
-                if rect.x >= at.x - 0.5
-                    && rect.x + rect.w <= at.x + at.w + 0.5
-                    && rect.y >= at.y - 0.5
-                    && rect.y + rect.h <= at.y + at.h + 0.5 =>
-            {
-                *tint
+            Cmd::Path {
+                transform,
+                stroke: Some(stroke),
+                ..
+            } => {
+                let origin = transform.apply(weft::Point::new(0.0, 0.0));
+                match stroke.paint {
+                    Paint::Solid(ink)
+                        if (at.x - 0.5..at.x + at.w).contains(&origin.x)
+                            && (at.y - 0.5..at.y + at.h).contains(&origin.y) =>
+                    {
+                        Some(ink)
+                    }
+                    _ => None,
+                }
             }
             _ => None,
         })
         .collect()
+}
+
+/// The ink weft gives what has gone well, in the light appearance.
+fn well() -> weft::Color {
+    native::tokens::theme(Scheme::Light).colors.success
 }
 
 #[test]
@@ -524,9 +537,9 @@ fn the_ring_in_the_message_box_says_how_full_the_context_is_in_the_pages_words()
         by_key(&mut w.rt, "send"),
     );
     assert!(meter.x + meter.w <= chip.x + 0.01 && chip.x + chip.w <= send.x + 0.01);
-    // The tints: the track in the strong border colour, the arc in the quiet ink.
+    // weft's ring: the track in the line colour, the arc in the tone of a share with room.
     let k = native::tokens::Tokens::of(Scheme::Light);
-    assert_eq!(ring_tints(&mut w), vec![k.border_strong, k.fg_muted]);
+    assert_eq!(ring_tints(&mut w), vec![k.border, well()]);
     assert_eq!(
         w.rt.state().state.context.map(|c| (c.used, c.size)),
         Some((109_000, 272_000))
@@ -542,9 +555,9 @@ fn from_70_percent_the_ring_takes_the_colour_of_what_needs_the_person() {
         "Context 84% full: 228k of 272k tokens. Past 80% the bot summarises the older messages."
     );
     let k = native::tokens::Tokens::of(Scheme::Light);
-    assert_eq!(ring_tints(&mut w), vec![k.border_strong, k.warn]);
-    // Just under 70% it is still quiet; at 70% it warns.
-    for (used, ink) in [(69_999u64, k.fg_muted), (70_000, k.warn)] {
+    assert_eq!(ring_tints(&mut w), vec![k.border, k.warn]);
+    // Just under 70% there is still room; at 70% it warns.
+    for (used, ink) in [(69_999u64, well()), (70_000, k.warn), (90_000, k.danger)] {
         w.service.say(
             "b6",
             json!({"type": "context", "used": used, "size": 100_000}),
@@ -553,11 +566,7 @@ fn from_70_percent_the_ring_takes_the_colour_of_what_needs_the_person() {
             a.state.context.is_some_and(|c| c.used == used)
         });
         w.rt.finish_rows();
-        assert_eq!(
-            ring_tints(&mut w),
-            vec![k.border_strong, ink],
-            "{used} of 100k"
-        );
+        assert_eq!(ring_tints(&mut w), vec![k.border, ink], "{used} of 100k");
     }
 }
 

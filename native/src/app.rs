@@ -19,7 +19,7 @@ use crate::system::{SystemVoice, Voice, readable};
 use crate::times::{Calendar, Fixed};
 use crate::zone::Zone;
 use std::cell::{OnceCell, RefCell};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 use weft::{Act, DropEvent, DropPhase, FileChoice, KeyEvent, OpenOptions, Proxy, WindowId};
 use weft_md::Markdown;
@@ -178,6 +178,8 @@ pub struct App {
     pub calls: HashMap<i64, bool>,
     /// Long messages the person opened.
     pub whole: HashMap<i64, bool>,
+    /// The details of calls, by their blocks' keys, that are shown whole.
+    pub unfolded: HashSet<String>,
     /// The narrow window's sidebar drawer is open. Only its button opens it; going anywhere,
     /// pressing what is shown already and widening the window shut it.
     pub drawer: bool,
@@ -321,6 +323,7 @@ impl App {
             runs: HashMap::new(),
             calls: HashMap::new(),
             whole: HashMap::new(),
+            unfolded: HashSet::new(),
             drawer: false,
             text: String::new(),
             plan_mode: false,

@@ -156,36 +156,36 @@ generic @0,0,1000,1500
  generic @264,0,736,1500
   generic #sheet @264,8,728,1484
    generic #header @264,8,728,65
-    generic @288,16,680,55
-     generic @288,16,680,55
-      generic @288,16,680,20
-       generic @288,16,680,20
-        generic #page-menu @300,16,57.19,20
-         heading @300,16,57.19,20 t="Orchard"
-        text @369.19,18,43.65,16 t="orchard"
-      generic @288,36,680,35
-       tablist #page-menu-list @288,36,680,34 lb="Pages of Orchard"
-        tab #page-menu-list:0 @288,36,59.43,34 lb="Room"
-         generic @288,40,59.43,24
-          text @288,40,59.43,24 t="Room"
-         generic @288,68,59.43,2
-        tab #page-menu-list:1 @351.43,36,52.09,34 lb="Bots"
-         generic @351.43,40,52.09,24
-          text @351.43,40,52.09,24 t="Bots"
-         generic @351.43,68,52.09,2
-        tab #page-menu-list:2 @407.52,36,79.26,34 lb="Surfaces"
-         generic @407.52,40,79.26,24
-          text @407.52,40,79.26,24 t="Surfaces"
-         generic @407.52,68,79.26,2
-        tab #page-menu-list:3 @490.78,36,74.67,34 lb="Memory"
-         generic @490.78,40,74.67,24
-          text @490.78,40,74.67,24 t="Memory"
-         generic @490.78,68,74.67,2
-        tab #page-menu-list:4 @569.45,36,76.82,34 lb="Settings" tab
-         generic @569.45,40,76.82,24
-          text @569.45,40,76.82,24 t="Settings"
-         generic #page-menu-list:4:bar @569.45,68,76.82,2
-       generic @288,70,680,1
+    generic @276,16,692,55
+     generic @276,16,692,55
+      generic @276,16,692,20
+       generic @276,16,692,20
+        generic #page-menu @288,16,57.19,20
+         heading @288,16,57.19,20 t="Orchard"
+        text @357.19,18,43.65,16 t="orchard"
+      generic @276,36,692,35
+       tablist #page-menu-list @276,36,692,34 lb="Pages of Orchard"
+        tab #page-menu-list:0 @276,36,59.43,34 lb="Room"
+         generic @276,40,59.43,24
+          text @276,40,59.43,24 t="Room"
+         generic @276,68,59.43,2
+        tab #page-menu-list:1 @339.43,36,52.09,34 lb="Bots"
+         generic @339.43,40,52.09,24
+          text @339.43,40,52.09,24 t="Bots"
+         generic @339.43,68,52.09,2
+        tab #page-menu-list:2 @395.52,36,79.26,34 lb="Surfaces"
+         generic @395.52,40,79.26,24
+          text @395.52,40,79.26,24 t="Surfaces"
+         generic @395.52,68,79.26,2
+        tab #page-menu-list:3 @478.78,36,74.67,34 lb="Memory"
+         generic @478.78,40,74.67,24
+          text @478.78,40,74.67,24 t="Memory"
+         generic @478.78,68,74.67,2
+        tab #page-menu-list:4 @557.45,36,76.82,34 lb="Settings" tab
+         generic @557.45,40,76.82,24
+          text @557.45,40,76.82,24 t="Settings"
+         generic #page-menu-list:4:bar @557.45,68,76.82,2
+       generic @276,70,692,1
    generic #psettings-page @264,73,728,1419 sc=0,0,0,0 end
     generic @288,81,680,1094
      generic @288,81,680,1094

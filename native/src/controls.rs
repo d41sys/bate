@@ -5,7 +5,10 @@ use crate::app::App;
 use crate::icons::Glyph;
 use crate::tokens::*;
 use weft::motion::{Motion, Transition};
-use weft::{Align, Color, Cursor, Cx, El, Role, Scheme, TextSize, rich, row, span, text};
+use weft::{
+    Align, Color, Cursor, Cx, El, Placement, Role, Scheme, Side, TextSize, overlay, rich, row,
+    span, text,
+};
 use weft_kit::{Button, ButtonSize, ButtonVariant, IconButton, Tone as KitTone};
 
 type V = El<App>;
@@ -76,6 +79,23 @@ impl Tip for V {
     fn tip(self, words: impl Into<String>) -> Self {
         self.tooltip(words).tooltip_max_width(TIP_W)
     }
+}
+
+/// What a tooltip says, shown over the element `key` while the keyboard is on it: weft's own
+/// tooltips answer the pointer alone.
+pub fn focus_words(cx: &Cx, k: &Tokens, key: &str, said: &str) -> Option<V> {
+    (cx.focus_within(key) && cx.focus_visible()).then(|| {
+        overlay()
+            .anchor(key)
+            .placement(Placement::default().side(Side::Top).gap(SPACE_1))
+            .passive()
+            .max_w(TIP_W)
+            .pad_xy(SPACE_2, SPACE_1)
+            .radius(RADIUS_M)
+            .fill(k.bg_raised)
+            .border(1.0, k.border)
+            .child(words(said, SIZE_SMALL, LEADING_SMALL, k.fg))
+    })
 }
 
 /// A line of the UI's size, in the colour of the words.

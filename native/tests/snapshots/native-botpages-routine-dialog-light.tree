@@ -156,43 +156,43 @@ generic @0,0,900,760
  generic @264,0,636,760
   generic #sheet @264,8,628,744
    generic #header @264,8,628,75
-    generic @288,16,580,65
-     generic @288,16,580,65
-      generic @288,16,580,30
-       generic @288,16,580,30
-        generic @300,16,140.11,30
-         generic @300,16,69.44,30
-          button #crumb @300,16,49.1,30 lb="Orchard" tab
-           text @300,22,49.1,18 t="Orchard"
-          text @357.1,21,4.34,20 t="/"
-         generic #page-menu @369.44,21,70.68,20
-          generic @369.44,21,20,20
-           text @374.07,23.5,10.74,15 t="M"
-          heading @397.44,21,42.68,20 t="Maple"
-        text @452.11,23,35.03,16 t="Ready"
-      generic @288,46,580,35
-       tablist #page-menu-list @288,46,580,34 lb="Pages of Maple"
-        tab #page-menu-list:0 @288,46,53.29,34 lb="Chat"
-         generic @288,50,53.29,24
-          text @288,50,53.29,24 t="Chat"
-         generic @288,78,53.29,2
-        tab #page-menu-list:1 @345.29,46,79.32,34 lb="Routines" tab
-         generic @345.29,50,79.32,24
-          text @345.29,50,79.32,24 t="Routines"
-         generic #page-menu-list:1:bar @345.29,78,79.32,2
-        tab #page-menu-list:2 @428.61,46,74.67,34 lb="Memory"
-         generic @428.61,50,74.67,24
-          text @428.61,50,74.67,24 t="Memory"
-         generic @428.61,78,74.67,2
-        tab #page-menu-list:3 @507.27,46,81.68,34 lb="Channels"
-         generic @507.27,50,81.68,24
-          text @507.27,50,81.68,24 t="Channels"
-         generic @507.27,78,81.68,2
-        tab #page-menu-list:4 @592.95,46,75.66,34 lb="Settings"
-         generic @592.95,50,75.66,24
-          text @592.95,50,75.66,24 t="Settings"
-         generic @592.95,78,75.66,2
-       generic @288,80,580,1
+    generic @276,16,592,65
+     generic @276,16,592,65
+      generic @276,16,592,30
+       generic @276,16,592,30
+        generic @288,16,140.11,30
+         generic @288,16,69.44,30
+          button #crumb @288,16,49.1,30 lb="Orchard" tab
+           text @288,22,49.1,18 t="Orchard"
+          text @345.1,21,4.34,20 t="/"
+         generic #page-menu @357.44,21,70.68,20
+          generic @357.44,21,20,20
+           text @362.07,23.5,10.74,15 t="M"
+          heading @385.44,21,42.68,20 t="Maple"
+        text @440.11,23,35.03,16 t="Ready"
+      generic @276,46,592,35
+       tablist #page-menu-list @276,46,592,34 lb="Pages of Maple"
+        tab #page-menu-list:0 @276,46,53.29,34 lb="Chat"
+         generic @276,50,53.29,24
+          text @276,50,53.29,24 t="Chat"
+         generic @276,78,53.29,2
+        tab #page-menu-list:1 @333.29,46,79.32,34 lb="Routines" tab
+         generic @333.29,50,79.32,24
+          text @333.29,50,79.32,24 t="Routines"
+         generic #page-menu-list:1:bar @333.29,78,79.32,2
+        tab #page-menu-list:2 @416.61,46,74.67,34 lb="Memory"
+         generic @416.61,50,74.67,24
+          text @416.61,50,74.67,24 t="Memory"
+         generic @416.61,78,74.67,2
+        tab #page-menu-list:3 @495.27,46,81.68,34 lb="Channels"
+         generic @495.27,50,81.68,24
+          text @495.27,50,81.68,24 t="Channels"
+         generic @495.27,78,81.68,2
+        tab #page-menu-list:4 @580.95,46,75.66,34 lb="Settings"
+         generic @580.95,50,75.66,24
+          text @580.95,50,75.66,24 t="Settings"
+         generic @580.95,78,75.66,2
+       generic @276,80,592,1
    generic #routines-page @264,83,628,669 sc=0,0,0,55
     generic @288,83,580,700
      generic @288,83,580,700
@@ -425,7 +425,9 @@ generic @0,0,900,760
       generic @115,899.5,670,12
     generic #routines-dialog-rule @115,662.5,670,1
    generic @115,679.5,670,32
-    button #routines-go @115,679.5,48.75,32 lb="Add" tab
-     text @127,687.5,24.75,16 t="Add"
-    button #routines-cancel @171.75,679.5,66.58,32 lb="Cancel" tab
-     text @183.75,687.5,42.58,16 t="Cancel"
+    generic @115,679.5,123.33,32
+     button #routines-go @115,679.5,48.75,32 lb="Add" tab
+      text @127,687.5,24.75,16 t="Add"
+     button #routines-cancel @171.75,679.5,66.58,32 lb="Cancel" tab
+      text @183.75,687.5,42.58,16 t="Cancel"
+    text @706.64,687.5,78.36,16 t="More below ↓"

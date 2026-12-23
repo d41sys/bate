@@ -104,8 +104,8 @@ fn the_find_bar_has_the_gap_the_padding_and_the_controls_of_the_stylesheet() {
     close(older.w, newer.w, "both arrows");
     let (size, line) = body_font();
     let done_text = by_text_under(&mut w.rt, "find-done", "Done");
-    let sizes = font_sizes(&mut w.rt, done_text);
-    assert!(sizes.iter().all(|s| (s - size).abs() < 0.01), "{sizes:?}");
+    // weft's button: the body's size, on the line weft sets a button's word on.
+    check_text(&mut w.rt, done_text, "Done", size, 16.0, "Done");
     close(
         done.w - done_text.w,
         2.0 * native::tokens::SPACE_3,
@@ -222,59 +222,29 @@ fn the_meter_is_a_control_high_with_the_padding_and_the_icon_of_the_stylesheet()
         icon + 2.0 * pad,
         "the meter is the icon with its padding",
     );
-    // The two drawings are the icon, in the middle.
-    let drawn: Vec<_> =
-        w.rt.frame()
-            .cmds
-            .iter()
-            .filter_map(|cmd| match cmd {
-                Cmd::Image { rect, .. }
-                    if rect.x >= ring.x - 0.5
-                        && rect.x + rect.w <= ring.x + ring.w + 0.5
-                        && rect.y >= ring.y - 0.5
-                        && rect.y + rect.h <= ring.y + ring.h + 0.5 =>
-                {
-                    Some(*rect)
-                }
-                _ => None,
-            })
-            .collect();
-    assert_eq!(drawn.len(), 2, "a track and an arc");
-    for r in drawn {
-        close(r.w, icon, "the icon's width");
-        close(r.h, icon, "the icon's height");
-        // An icon is drawn on whole pixels: the middle may be off by half of one.
-        assert!(
-            (r.x + r.w / 2.0 - (ring.x + ring.w / 2.0)).abs() <= 0.5,
-            "centred across: {r:?} in {ring:?}"
-        );
-        assert!(
-            (r.y + r.h / 2.0 - (ring.y + ring.h / 2.0)).abs() <= 0.5,
-            "centred down: {r:?} in {ring:?}"
-        );
-    }
+    // weft's ring, as high and as wide as an icon, in the middle.
+    let tree = w.rt.tree();
+    let drawn = find(&tree, &|n| n["role"] == "progressbar")
+        .map(bounds_of)
+        .expect("the ring");
+    close(drawn.w, icon, "the ring's width");
+    close(drawn.h, icon, "the ring's height");
+    close(
+        drawn.x + drawn.w / 2.0,
+        ring.x + ring.w / 2.0,
+        "centred across",
+    );
+    close(
+        drawn.y + drawn.h / 2.0,
+        ring.y + ring.h / 2.0,
+        "centred down",
+    );
 }
 
 #[test]
-fn the_ring_is_drawn_as_the_page_draws_it() {
+fn the_ring_warns_where_the_page_does() {
     let page = include_str!("../../window/ui/src/Chat.tsx");
-    assert!(page.contains(&format!("viewBox=\"0 0 {b} {b}\"", b = talk::RING_BOX)));
-    assert!(page.contains(&format!(
-        "cx=\"{c}\" cy=\"{c}\" r=\"{r}\"",
-        c = talk::RING_BOX / 2.0,
-        r = talk::RING_RADIUS
-    )));
     assert!(page.contains(&format!("part >= {} ?", talk::RING_NEAR)));
-    assert_eq!(
-        px(&rule(".meter svg", "stroke-width")),
-        talk::RING_LINE,
-        "the line"
-    );
-    // Quiet and near: the ink and the colour of what needs the person; the track.
-    assert_eq!(rule(".meter", "color"), "var(--fg-muted)");
-    assert_eq!(rule(".meter.near", "color"), "var(--warn)");
-    assert_eq!(rule(".meter .track", "stroke"), "var(--border-strong)");
-    assert_eq!(rule(".meter svg", "rotate"), "-90deg");
 }
 
 #[test]

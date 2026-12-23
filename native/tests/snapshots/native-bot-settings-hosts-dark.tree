@@ -147,39 +147,39 @@ generic @0,0,900,760
  generic @264,0,636,760
   generic #sheet @264,8,628,744
    generic #header @264,8,628,65
-    generic @288,16,580,55
-     generic @288,16,580,55
-      generic @288,16,580,20
-       generic @288,16,580,20
-        generic @300,16,64.94,20
-         generic #page-menu @300,16,64.94,20
-          generic @300,16,20,20
-           image @302,18,16,16 deco
-          heading @328,16,36.94,20 t="Wren"
-        text @376.94,18,35.03,16 t="Ready"
-      generic @288,36,580,35
-       tablist #page-menu-list @288,36,580,34 lb="Pages of Wren"
-        tab #page-menu-list:0 @288,36,53.29,34 lb="Chat"
-         generic @288,40,53.29,24
-          text @288,40,53.29,24 t="Chat"
-         generic @288,68,53.29,2
-        tab #page-menu-list:1 @345.29,36,78.22,34 lb="Routines"
-         generic @345.29,40,78.22,24
-          text @345.29,40,78.22,24 t="Routines"
-         generic @345.29,68,78.22,2
-        tab #page-menu-list:2 @427.51,36,74.67,34 lb="Memory"
-         generic @427.51,40,74.67,24
-          text @427.51,40,74.67,24 t="Memory"
-         generic @427.51,68,74.67,2
-        tab #page-menu-list:3 @506.18,36,81.68,34 lb="Channels"
-         generic @506.18,40,81.68,24
-          text @506.18,40,81.68,24 t="Channels"
-         generic @506.18,68,81.68,2
-        tab #page-menu-list:4 @591.86,36,76.82,34 lb="Settings" tab
-         generic @591.86,40,76.82,24
-          text @591.86,40,76.82,24 t="Settings"
-         generic #page-menu-list:4:bar @591.86,68,76.82,2
-       generic @288,70,580,1
+    generic @276,16,592,55
+     generic @276,16,592,55
+      generic @276,16,592,20
+       generic @276,16,592,20
+        generic @288,16,64.94,20
+         generic #page-menu @288,16,64.94,20
+          generic @288,16,20,20
+           image @290,18,16,16 deco
+          heading @316,16,36.94,20 t="Wren"
+        text @364.94,18,35.03,16 t="Ready"
+      generic @276,36,592,35
+       tablist #page-menu-list @276,36,592,34 lb="Pages of Wren"
+        tab #page-menu-list:0 @276,36,53.29,34 lb="Chat"
+         generic @276,40,53.29,24
+          text @276,40,53.29,24 t="Chat"
+         generic @276,68,53.29,2
+        tab #page-menu-list:1 @333.29,36,78.22,34 lb="Routines"
+         generic @333.29,40,78.22,24
+          text @333.29,40,78.22,24 t="Routines"
+         generic @333.29,68,78.22,2
+        tab #page-menu-list:2 @415.51,36,74.67,34 lb="Memory"
+         generic @415.51,40,74.67,24
+          text @415.51,40,74.67,24 t="Memory"
+         generic @415.51,68,74.67,2
+        tab #page-menu-list:3 @494.18,36,81.68,34 lb="Channels"
+         generic @494.18,40,81.68,24
+          text @494.18,40,81.68,24 t="Channels"
+         generic @494.18,68,81.68,2
+        tab #page-menu-list:4 @579.86,36,76.82,34 lb="Settings" tab
+         generic @579.86,40,76.82,24
+          text @579.86,40,76.82,24 t="Settings"
+         generic #page-menu-list:4:bar @579.86,68,76.82,2
+       generic @276,70,592,1
    generic #bot-settings @264,73,628,679 sc=0,1770,0,2779
     generic @288,-1689,580,3442
      generic @288,-1689,580,3442

@@ -147,48 +147,48 @@ generic @0,0,900,720
  generic @264,0,636,720
   generic #sheet @264,8,628,704
    generic #header @264,8,628,71
-    generic @288,16,580,61
-     generic @288,16,580,61
-      generic @288,16,580,26
-       generic @288,19,398.95,20
-        generic @300,19,64.94,20
-         generic #page-menu @300,19,64.94,20
-          generic @300,19,20,20
-           text @304.04,21.5,11.93,15 t="W"
-          heading @328,19,36.94,20 t="Wren"
-        text @376.94,21,35.03,16 t="Ready"
+    generic @276,16,592,61
+     generic @276,16,592,61
+      generic @276,16,592,26
+       generic @276,19,410.95,20
+        generic @288,19,64.94,20
+         generic #page-menu @288,19,64.94,20
+          generic @288,19,20,20
+           text @292.04,21.5,11.93,15 t="W"
+          heading @316,19,36.94,20 t="Wren"
+        text @364.94,21,35.03,16 t="Ready"
        button #conversation-chip @694.95,16,173.05,26 lb="Conversation: Notes about the orchard. Choose another" tab
         text @702.95,21,141.05,16 t="Notes about the orchard"
         image @848,23,12,12 deco
-      generic @288,42,580,35
-       tablist #page-menu-list @288,42,580,34 lb="Pages of Wren"
-        tab #page-menu-list:0 @288,42,53.83,34 lb="Chat" tab
-         generic @288,46,53.83,24
-          text @288,46,53.83,24 t="Chat"
-         generic #page-menu-list:0:bar @288,74,53.83,2
-        tab #page-menu-list:1 @345.83,42,78.22,34 lb="Routines"
-         generic @345.83,46,78.22,24
-          text @345.83,46,78.22,24 t="Routines"
-         generic @345.83,74,78.22,2
-        tab #page-menu-list:2 @428.05,42,74.67,34 lb="Memory"
-         generic @428.05,46,74.67,24
-          text @428.05,46,74.67,24 t="Memory"
-         generic @428.05,74,74.67,2
-        tab #page-menu-list:3 @506.72,42,81.68,34 lb="Channels"
-         generic @506.72,46,81.68,24
-          text @506.72,46,81.68,24 t="Channels"
-         generic @506.72,74,81.68,2
-        tab #page-menu-list:4 @592.4,42,75.66,34 lb="Settings"
-         generic @592.4,46,75.66,24
-          text @592.4,46,75.66,24 t="Settings"
-         generic @592.4,74,75.66,2
-       generic @288,76,580,1
+      generic @276,42,592,35
+       tablist #page-menu-list @276,42,592,34 lb="Pages of Wren"
+        tab #page-menu-list:0 @276,42,53.83,34 lb="Chat" tab
+         generic @276,46,53.83,24
+          text @276,46,53.83,24 t="Chat"
+         generic #page-menu-list:0:bar @276,74,53.83,2
+        tab #page-menu-list:1 @333.83,42,78.22,34 lb="Routines"
+         generic @333.83,46,78.22,24
+          text @333.83,46,78.22,24 t="Routines"
+         generic @333.83,74,78.22,2
+        tab #page-menu-list:2 @416.05,42,74.67,34 lb="Memory"
+         generic @416.05,46,74.67,24
+          text @416.05,46,74.67,24 t="Memory"
+         generic @416.05,74,74.67,2
+        tab #page-menu-list:3 @494.72,42,81.68,34 lb="Channels"
+         generic @494.72,46,81.68,24
+          text @494.72,46,81.68,24 t="Channels"
+         generic @494.72,74,81.68,2
+        tab #page-menu-list:4 @580.4,42,75.66,34 lb="Settings"
+         generic @580.4,46,75.66,24
+          text @580.4,46,75.66,24 t="Settings"
+         generic @580.4,74,75.66,2
+       generic @276,76,592,1
    generic #log @264,79,628,509 sc=0,0,0,0 end
-    list #rows-b5-c-b5 @264,79,628,112 ls=2,0,1
+    list #rows-b5-c-b5 @264,79,628,132 ls=2,0,1
      generic #1 @264,79,628,70 i=0
       generic @264,79,628,16
       generic @264,95,628,54
-       generic @288,95,580,54
+       group @288,95,580,54 lb="You"
         generic @494.84,103,373.16,38
          generic @494.84,115,178.96,26
           generic @494.84,115,104,26
@@ -203,13 +203,14 @@ generic @0,0,900,720
           text @602.84,120,70.96,16 t="Today 09:30"
          generic @681.8,103,186.2,38
           text @697.8,111,154.2,22 t="Pack the list for the trip."
-     generic #3 @264,149,628,42 i=1
-      generic @288,149,580,42
-       generic @288,157,580,26
-        image @288,163,14,14 deco
-        text @310,161,300.54,18 t="The reply failed: The model could not be reached."
-        button #retry-turn @618.54,157,47.04,26 lb="Retry" tab
-         text @626.54,162.5,31.04,15 t="Retry"
+     generic #3 @264,149,628,62 i=1
+      group @288,149,580,62 lb="Wren"
+       text @288,157,580,16 t="Took 4 s"
+       generic @288,177,580,26
+        image @288,183,14,14 deco
+        text @310,181,300.54,18 t="The reply failed: The model could not be reached."
+        button #retry-turn @618.54,177,47.04,26 lb="Retry" tab
+         text @626.54,182.5,31.04,15 t="Retry"
    generic #jump-box @264,588,628,0
    generic #asks @264,588,628,0
    generic @264,588,628,124

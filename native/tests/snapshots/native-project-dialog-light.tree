@@ -299,8 +299,10 @@ generic @0,0,1000,760
          text @165,809.5,670,16 t="Lead hands work to the other bots with a command that checks it, and tells you what the check showed."
       generic @165,825.5,670,12
     generic #project-dialog-rule @165,662.5,670,1
-   generic #dialog-actions @165,679.5,670,32
-    button #project-dialog-go @165,679.5,104.44,32 lb="Make project" dis
-     text @177,687.5,80.44,16 t="Make project" dis
-    button #project-dialog-cancel @277.44,679.5,66.58,32 lb="Cancel" tab
-     text @289.44,687.5,42.58,16 t="Cancel"
+   generic @165,679.5,670,32
+    generic #dialog-actions @165,679.5,179.02,32
+     button #project-dialog-go @165,679.5,104.44,32 lb="Make project" dis
+      text @177,687.5,80.44,16 t="Make project" dis
+     button #project-dialog-cancel @277.44,679.5,66.58,32 lb="Cancel" tab
+      text @289.44,687.5,42.58,16 t="Cancel"
+    text @756.64,687.5,78.36,16 t="More below ↓"
