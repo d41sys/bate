@@ -1110,6 +1110,9 @@ struct KnownAgent {
 /// also the entry of `catalog/agents.json` Bate installs it from.
 const CLAUDE_ADAPTERS: [&str; 2] = ["claude-agent-acp", "claude-code-acp"];
 
+/// What a call over the bridge is told when too many already wait.
+const CROWDED: &str = "too many calls already wait for an answer: wait for one, then ask again";
+
 /// Whether `agent` is Claude Code behind one of its adapters.
 fn is_claude_adapter(agent: &[String]) -> bool {
     agent.first().is_some_and(|program| {
@@ -12951,6 +12954,15 @@ impl Core {
         })
     }
 
+    /// Whether the bot's bridge holds as many waiting calls as it may, and `reply` would be one
+    /// more: each keeps a connection, and some must stay free for cancels and other calls.
+    fn bridge_crowded(&self, bot: &str, reply: &McpReply) -> bool {
+        matches!(reply, McpReply::Bridge { .. })
+            && (self.engines.get(bot))
+                .and_then(|r| r.mcp_bridge.as_ref())
+                .is_some_and(BridgeHandle::crowded)
+    }
+
     /// Ends what the bot's bridge may do: its open cards close, its calls fail, and nothing that
     /// came in before this acts. Cards and calls of socket clients and Briefs stay.
     fn revoke_turn(&mut self, bot: &str, reason: &str) {
@@ -13296,6 +13308,9 @@ impl Core {
                     self.log_rule_approval(&bot, kind, &target, Some(&conversation));
                 }
                 self.run_mcp_bridge_tool(&bot, &conversation, tool, arguments, reply, false);
+            }
+            _ if self.bridge_crowded(&bot, &reply) => {
+                self.deliver_mcp_reply(reply, Err(CROWDED.into()));
             }
             _ => {
                 let qid = format!("mcp-{}", sys::random_hex(6));
@@ -13971,6 +13986,10 @@ impl Core {
             text_of("text").unwrap_or_default(),
         );
         let check = text_of("check").filter(|c| !c.is_empty());
+        if self.bridge_crowded(bot, &reply) {
+            let why = Err(CROWDED.to_owned());
+            return self.finish_mcp_bridge(bot, conversation, call_id, why, reply.unsent());
+        }
         let peer = self
             .peers_of(bot)
             .map_err(|e| e.to_string())
@@ -14084,6 +14103,9 @@ impl Core {
     ) {
         if self.reads_only(&bot) || self.read_only_turn(&bot).is_some() || self.studying(&bot) {
             return self.deliver_mcp_reply(reply, Err(NOT_ALLOWED.into()));
+        }
+        if self.bridge_crowded(&bot, &reply) {
+            return self.deliver_mcp_reply(reply, Err(CROWDED.into()));
         }
         let (wanted, why) = match proto::secrets::asked_for(&arguments) {
             Ok(asked) => asked,

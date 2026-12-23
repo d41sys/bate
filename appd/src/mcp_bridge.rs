@@ -32,6 +32,8 @@ const CALL_TIMEOUT: Duration = Duration::from_secs(180);
 const PING: Duration = Duration::from_secs(15);
 const SECRET_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_OPEN: usize = 32;
+/// Of those, how many may be calls that wait, without a limit of time, for the person or a peer.
+const MAX_WAITING: usize = 24;
 const PROTOCOL_VERSION: &str = "2025-11-25";
 const MAX_EVENT_TOPIC: usize = 64;
 const MAX_EVENT_SOURCE: usize = 64;
@@ -196,6 +198,7 @@ pub struct BridgeHandle {
     authority: Arc<Mutex<Authority>>,
     stop: Arc<AtomicBool>,
     stdio: Option<(PathBuf, String, McpMode)>,
+    calls: Calls,
 }
 
 #[derive(Clone)]
@@ -260,6 +263,7 @@ impl BridgeHandle {
         let ping = millis("BATE_MCP_BRIDGE_PING_MS", PING);
         let stop = Arc::new(AtomicBool::new(false));
         let open = Arc::new(AtomicUsize::new(0));
+        let calls = Calls::default();
         let ctx = BridgeCtx {
             port,
             bot,
@@ -268,7 +272,7 @@ impl BridgeHandle {
             authority: authority.clone(),
             call_timeout,
             ping,
-            calls: Calls::default(),
+            calls: calls.clone(),
             session_header: format!("Mcp-Session-Id: {}\r\n", sys::random_hex(16)).into(),
             stop: stop.clone(),
             pending_events: Arc::new(AtomicUsize::new(0)),
@@ -298,7 +302,16 @@ impl BridgeHandle {
             authority,
             stop,
             stdio,
+            calls,
         })
+    }
+
+    /// Whether no further call may start to wait.
+    pub fn crowded(&self) -> bool {
+        let calls = self.calls.lock().unwrap_or_else(PoisonError::into_inner);
+        let waits =
+            |(.., state): &&(u64, Value, Arc<CallState>)| state.waiting.load(Ordering::SeqCst);
+        calls.iter().filter(waits).count() >= MAX_WAITING
     }
 
     pub fn port(&self) -> u16 {
