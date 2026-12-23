@@ -143,56 +143,72 @@ generic @0,0,1000,700
       text @288,66,72.88,18 t="Appearance"
      button #settings-nav-chatgpt @280,92,176,30 lb="ChatGPT" ck=false tab
       text @288,98,54.52,18 t="ChatGPT"
-     button #settings-nav-model @280,124,176,30 lb="Model server" ck=false tab
-      text @288,130,78.9,18 t="Model server"
-     button #settings-nav-devices @280,156,176,30 lb="Other devices" ck=false tab
-      text @288,162,84.49,18 t="Other devices"
-     button #settings-nav-helper @280,188,176,30 lb="Bate Helper" ck=false tab
-      text @288,194,71.27,18 t="Bate Helper"
-     button #settings-nav-quick @280,220,176,30 lb="Quick Ask" ck=false tab
-      text @288,226,60.63,18 t="Quick Ask"
-     button #settings-nav-voice @280,252,176,30 lb="Voice" ck=false tab
-      text @288,258,33.34,18 t="Voice"
-     button #settings-nav-shortcuts @280,284,176,30 lb="Shortcuts" ck=false tab
-      text @288,290,58.89,18 t="Shortcuts"
-     button #settings-nav-vault @280,316,176,30 lb="Notes vault" ck=false tab
-      text @288,322,68.57,18 t="Notes vault"
-     button #settings-nav-updates @280,348,176,30 lb="Updates" ck=false tab
-      text @288,354,51,18 t="Updates"
-     button #settings-nav-notifications @280,380,176,30 lb="Notifications" ck=false tab
-      text @288,386,76.64,18 t="Notifications"
-     button #settings-nav-report @280,412,176,30 lb="Bug report" ck tab
-      text @288,418,64.55,18 t="Bug report"
-    generic #settings-page @480,60,512,632 sc=0,1552,0,1552 end
-     generic @480,-1484,488,2152
-      generic @480,-1484,488,2152
-       generic @480,-1484,488,80
-        generic #anchor-appearance @480,-1492,1,700
-        generic #group-appearance @480,-1484,488,80
-         heading @480,-1484,488,18 t="Appearance"
-         generic @480,-1462,488,58
-          generic @480,-1462,488,58
-           generic @480,-1458,252,50
-            text @480,-1458,252,18 t="Colours"
-            text @480,-1440,252,32 t="Light or dark, or the same as macOS. Every Bate window changes at once."
-           generic @748,-1448,220,30
-            generic @748,-1448,220,30
-             generic @748,-1448,220,30
-              combobox #settings-look @748,-1448,220,30 lb="Same as macOS" tab
-               text @760,-1441,174,16 t="Same as macOS"
-               image @942,-1440,14,14 deco
-       generic @480,-1380,488,64
-        generic #anchor-chatgpt @480,-1388,1,700
-        generic #group-chatgpt @480,-1380,488,64
-         heading @480,-1380,488,18 t="ChatGPT"
-         generic @480,-1358,488,42
-          generic @480,-1358,488,42
-           generic @480,-1354,408.12,34
-            text @480,-1354,408.12,18 t="Signed in"
-            text @480,-1336,408.12,16 t="Every bot runs on your ChatGPT plan, not on the model server."
-           generic @904.12,-1350,63.88,26
-            button #settings-sign-out @904.12,-1350,63.88,26 lb="Sign out" tab
-             text @912.12,-1344.5,47.88,15 t="Sign out"
+     button #settings-nav-claude @280,124,176,30 lb="Claude API key" ck=false tab
+      text @288,130,90.61,18 t="Claude API key"
+     button #settings-nav-model @280,156,176,30 lb="Model server" ck=false tab
+      text @288,162,78.9,18 t="Model server"
+     button #settings-nav-devices @280,188,176,30 lb="Other devices" ck=false tab
+      text @288,194,84.49,18 t="Other devices"
+     button #settings-nav-helper @280,220,176,30 lb="Bate Helper" ck=false tab
+      text @288,226,71.27,18 t="Bate Helper"
+     button #settings-nav-quick @280,252,176,30 lb="Quick Ask" ck=false tab
+      text @288,258,60.63,18 t="Quick Ask"
+     button #settings-nav-voice @280,284,176,30 lb="Voice" ck=false tab
+      text @288,290,33.34,18 t="Voice"
+     button #settings-nav-shortcuts @280,316,176,30 lb="Shortcuts" ck=false tab
+      text @288,322,58.89,18 t="Shortcuts"
+     button #settings-nav-vault @280,348,176,30 lb="Notes vault" ck=false tab
+      text @288,354,68.57,18 t="Notes vault"
+     button #settings-nav-updates @280,380,176,30 lb="Updates" ck=false tab
+      text @288,386,51,18 t="Updates"
+     button #settings-nav-notifications @280,412,176,30 lb="Notifications" ck=false tab
+      text @288,418,76.64,18 t="Notifications"
+     button #settings-nav-report @280,444,176,30 lb="Bug report" ck tab
+      text @288,450,64.55,18 t="Bug report"
+    generic #settings-page @480,60,512,632 sc=0,1776,0,1776 end
+     generic @480,-1708,488,2376
+      generic @480,-1708,488,2376
+       generic @480,-1708,488,80
+        generic #anchor-appearance @480,-1716,1,700
+        generic #group-appearance @480,-1708,488,80
+         heading @480,-1708,488,18 t="Appearance"
+         generic @480,-1686,488,58
+          generic @480,-1686,488,58
+           generic @480,-1682,252,50
+            text @480,-1682,252,18 t="Colours"
+            text @480,-1664,252,32 t="Light or dark, or the same as macOS. Every Bate window changes at once."
+           generic @748,-1672,220,30
+            generic @748,-1672,220,30
+             generic @748,-1672,220,30
+              combobox #settings-look @748,-1672,220,30 lb="Same as macOS" tab
+               text @760,-1665,174,16 t="Same as macOS"
+               image @942,-1664,14,14 deco
+       generic @480,-1604,488,64
+        generic #anchor-chatgpt @480,-1612,1,700
+        generic #group-chatgpt @480,-1604,488,64
+         heading @480,-1604,488,18 t="ChatGPT"
+         generic @480,-1582,488,42
+          generic @480,-1582,488,42
+           generic @480,-1578,408.12,34
+            text @480,-1578,408.12,18 t="Signed in"
+            text @480,-1560,408.12,16 t="Every bot runs on your ChatGPT plan, not on the model server."
+           generic @904.12,-1574,63.88,26
+            button #settings-sign-out @904.12,-1574,63.88,26 lb="Sign out" tab
+             text @912.12,-1568.5,47.88,15 t="Sign out"
+       generic @480,-1516,488,200
+        generic #anchor-claude @480,-1524,1,700
+        generic #group-claude @480,-1516,488,200
+         heading @480,-1516,488,18 t="Claude API key"
+         generic @480,-1494,488,178
+          text @480,-1494,488,24 t="Not used while you are signed in to ChatGPT."
+          generic #claude-form @480,-1470,360,154
+           generic @480,-1462,360,52
+            text @480,-1462,360,18 t="API key"
+            password #claude-key @480,-1440,360,30 lb="Claude API key" mask len=0 ph="sk-ant-…" tab sc=0,0,0,0 end
+           text #claude-console @480,-1398,360,32 t="Get a key in the Claude Console. Anthropic bills you for what the key uses."
+            link #claude-console/link-0 @571.39,-1398,88.79,15 ~571.39,-1398,88.79,15 lb="Claude Console" url="https://platform.claude.com/settings/keys" tab
+           button #claude-continue @480,-1354,360,30 lb="Continue" dis
+            text @632.03,-1348,55.94,18 t="Continue" dis
        generic @480,-1292,488,286
         generic #anchor-model @480,-1300,1,700
         generic #group-model @480,-1292,488,286

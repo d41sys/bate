@@ -282,10 +282,10 @@ generic @0,0,1000,700
       button #keychain-ask @573.88,486,72.1,26 lb="Ask again" tab
        text @581.88,491,56.1,16 t="Ask again"
     generic @264,516,728,54
-     status #sign-in-notice @288,516,680,54 lb="Sign in"
+     status #sign-in-notice @288,516,680,54 lb="Set up a model"
       text @304,534,238.81,18 t="Maple has no model to answer with yet."
-      button #sign-in @550.81,528,65.96,30 lb="Sign in" tab
-       text @562.81,534,41.96,18 t="Sign in"
+      button #sign-in @550.81,528,116.46,30 lb="Set up a model" tab
+       text @562.81,534,92.46,18 t="Set up a model"
    generic @264,570,728,122
     generic @264,570,728,8
     generic @264,578,728,90

@@ -1864,7 +1864,7 @@ fn a_key_from_the_environment_is_not_written_to_disk() {
     let mut w = Window::connect(&home);
     assert_eq!(
         w.ok("get_provider", json!({})),
-        json!({"url": "http://127.0.0.1:9/v1", "hasKey": true, "fromEnv": true})
+        json!({"url": "http://127.0.0.1:9/v1", "hasKey": true, "fromEnv": true, "model": null})
     );
     // Saved as the form sends it: the same server, no key typed.
     w.ok(
@@ -1873,7 +1873,7 @@ fn a_key_from_the_environment_is_not_written_to_disk() {
     );
     assert_eq!(
         w.ok("get_provider", json!({})),
-        json!({"url": "http://127.0.0.1:9/v1", "hasKey": false, "fromEnv": false})
+        json!({"url": "http://127.0.0.1:9/v1", "hasKey": false, "fromEnv": false, "model": null})
     );
     for file in ["app.db", "app.db-wal"] {
         let bytes = fs::read(home.join(file)).unwrap_or_default();
@@ -42751,4 +42751,290 @@ fn a_waiting_proposal_of_a_vault_that_is_no_longer_set_says_why() {
     let now = n.proposal(&p["id"]);
     assert_eq!(now["canApprove"], true, "{now}");
     assert_eq!(now["reason"], "", "{now}");
+}
+
+// ---- A Claude API key ----
+
+/// What a stand-in of Anthropic's API got.
+struct ClaudeCall {
+    /// `GET /anthropic/v1/models?limit=1000`
+    line: String,
+    /// Names in lower case.
+    headers: std::collections::HashMap<String, String>,
+    body: Value,
+}
+
+/// A stand-in of Anthropic's API at `<url>`, which ends in `/anthropic` as the engine knows it by:
+/// `answer` gives the status and the body of each request, and every request is kept.
+fn claude_stand_in(
+    answer: impl Fn(&ClaudeCall) -> (u16, String) + Send + Sync + 'static,
+) -> (String, std::sync::Arc<std::sync::Mutex<Vec<ClaudeCall>>>) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/anthropic/v1", listener.local_addr().unwrap());
+    let calls = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let (seen, answer) = (calls.clone(), std::sync::Arc::new(answer));
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let (mut stream, seen, answer) = (stream.unwrap(), seen.clone(), answer.clone());
+            std::thread::spawn(move || {
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                let mut call = ClaudeCall {
+                    line: line.trim_end().trim_end_matches(" HTTP/1.1").to_owned(),
+                    headers: Default::default(),
+                    body: Value::Null,
+                };
+                loop {
+                    let mut line = String::new();
+                    reader.read_line(&mut line).unwrap();
+                    if line == "\r\n" {
+                        break;
+                    }
+                    let (name, value) = line.split_once(':').unwrap();
+                    call.headers
+                        .insert(name.to_ascii_lowercase(), value.trim().to_owned());
+                }
+                let length = call.headers.get("content-length");
+                let mut body = vec![0; length.map_or(0, |l| l.parse().unwrap())];
+                reader.read_exact(&mut body).unwrap();
+                call.body = serde_json::from_slice(&body).unwrap_or(Value::Null);
+                let (status, reply) = answer(&call);
+                seen.lock().unwrap().push(call);
+                write!(
+                    stream,
+                    "HTTP/1.1 {status} X\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{reply}",
+                    reply.len()
+                )
+                .unwrap();
+            });
+        }
+    });
+    (url, calls)
+}
+
+fn claude_error(kind: &str, message: &str) -> String {
+    json!({"type": "error", "error": {"type": kind, "message": message}}).to_string()
+}
+
+/// The list of models as Anthropic gives it: the newest first.
+fn claude_list() -> String {
+    let model = |id: &str, name: &str, line: &str, lifecycle: &str| {
+        json!({"type": "model", "id": id, "display_name": name, "line": line,
+               "lifecycle": lifecycle, "max_input_tokens": 200_000})
+    };
+    json!({"data": [
+        model("top-9", "Top 9", "opus", "active"),
+        model("middle-9", "Middle 9", "sonnet", "deprecated"),
+        model("middle-8", "Middle 8", "sonnet", "active"),
+        model("small-9", "Small 9", "haiku", "active"),
+    ], "has_more": false})
+    .to_string()
+}
+
+#[test]
+fn a_claude_key_lists_the_models_it_may_use_and_is_checked_with_one_small_request() {
+    let (url, calls) = claude_stand_in(|call| match call.line.as_str() {
+        "GET /anthropic/v1/models?limit=1000" => (200, claude_list()),
+        _ => (200, json!({"type": "message", "content": []}).to_string()),
+    });
+    let home = home("claude-check");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let listed = w.ok(
+        "check_provider",
+        json!({"url": url, "key": " sk-ant-made-up "}),
+    );
+    assert_eq!(listed["models"][0], json!({"id": "top-9", "name": "Top 9"}));
+    assert_eq!(listed["models"].as_array().unwrap().len(), 4);
+    // Balanced before the most costly, and not one that is being retired.
+    assert_eq!(listed["preferred"], "middle-8");
+    w.ok(
+        "check_provider",
+        json!({"url": url, "key": "sk-ant-made-up", "model": "middle-8"}),
+    );
+    {
+        let calls = calls.lock().unwrap();
+        for call in calls.iter() {
+            assert_eq!(call.headers["x-api-key"], "sk-ant-made-up");
+            assert_eq!(call.headers["anthropic-version"], "2023-06-01");
+            assert!(!call.headers.contains_key("authorization"));
+        }
+        let check = &calls[1];
+        assert_eq!(check.line, "POST /anthropic/v1/messages");
+        assert_eq!(check.body["model"], "middle-8");
+        assert_eq!(check.body["max_tokens"], 1);
+    }
+    // Checking saves nothing.
+    assert_eq!(w.ok("get_provider", json!({}))["url"], Value::Null);
+}
+
+#[test]
+fn a_claude_key_that_does_not_work_is_told_apart_and_what_to_do_is_said() {
+    let (url, _calls) = claude_stand_in(|call| {
+        let key = call.headers["x-api-key"].as_str();
+        match key {
+            "wrong" => (
+                401,
+                claude_error("authentication_error", "invalid x-api-key"),
+            ),
+            "poor" => (
+                400,
+                claude_error(
+                    "invalid_request_error",
+                    "Your credit balance is too low to access the Anthropic API.",
+                ),
+            ),
+            "unpaid" => (402, claude_error("billing_error", "Payment is due.")),
+            "down" => (500, claude_error("api_error", "Internal server error")),
+            "busy" => (429, claude_error("rate_limit_error", "Slow down.")),
+            // A server that echoes the key must not have it shown.
+            "sk-echoed" => (
+                404,
+                claude_error("not_found_error", "model: m for sk-echoed"),
+            ),
+            _ => (400, claude_error("invalid_request_error", "No: sk-other")),
+        }
+    });
+    let home = home("claude-refused");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    for (key, code, words) in [
+        ("wrong", "key_refused", "does not accept this key"),
+        ("poor", "no_credit", "Add credit"),
+        ("unpaid", "no_credit", "Add credit"),
+        ("down", "server_error", "Try again"),
+        ("busy", "rate_limited", "Wait a minute"),
+        ("sk-echoed", "model_refused", "Choose another model"),
+        ("sk-other", "model_refused", "Choose another model"),
+    ] {
+        let reply = w.err(
+            "check_provider",
+            json!({"url": url, "key": key, "model": "m"}),
+        );
+        assert_eq!(reply["code"], code, "{reply}");
+        let said = reply["error"].as_str().unwrap();
+        assert!(said.contains(words), "{said}");
+        assert!(!said.contains("sk-"), "{said}");
+    }
+    // Nothing listens there.
+    let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let gone = format!("http://{}/anthropic/v1", closed.local_addr().unwrap());
+    drop(closed);
+    let reply = w.err("check_provider", json!({"url": gone, "key": "k"}));
+    assert_eq!(reply["code"], "unreachable", "{reply}");
+    let said = reply["error"].as_str().unwrap();
+    assert!(said.contains("internet connection"), "{said}");
+    // A key that is not a key is refused before it is sent, and a server that is not Anthropic's
+    // is not spoken to as if it were.
+    let reply = w.err("check_provider", json!({"url": url, "key": "clé"}));
+    assert_eq!(reply["code"], "key_refused", "{reply}");
+    let reply = w.err(
+        "check_provider",
+        json!({"url": "http://127.0.0.1:9/v1", "key": "k"}),
+    );
+    assert_eq!(reply["code"], "bad_request", "{reply}");
+    let log = fs::read_to_string(home.join("logs/appd.log")).unwrap();
+    assert!(!log.contains("sk-"), "{log}");
+}
+
+#[test]
+fn a_turn_with_a_claude_key_runs_a_tool_on_the_model_chosen_at_setup() {
+    build_engine();
+    let event = |v: Value| format!("event: {}\ndata: {v}\n\n", v["type"].as_str().unwrap());
+    let (url, calls) = claude_stand_in(move |call| {
+        let answered = call.body["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|m| m["content"][0]["type"] == "tool_result");
+        let mut reply = event(json!({"type": "message_start",
+            "message": {"usage": {"input_tokens": 10, "output_tokens": 1}}}));
+        if answered {
+            reply += &event(json!({"type": "content_block_start", "index": 0,
+                "content_block": {"type": "text", "text": ""}}));
+            reply += &event(json!({"type": "content_block_delta", "index": 0,
+                "delta": {"type": "text_delta", "text": "Done."}}));
+        } else {
+            reply += &event(json!({"type": "content_block_start", "index": 0,
+                "content_block": {"type": "tool_use", "id": "toolu_1", "name": "plan", "input": {}}}));
+            reply += &event(json!({"type": "content_block_delta", "index": 0,
+                "delta": {"type": "input_json_delta",
+                          "partial_json": "{\"steps\":[{\"step\":\"Look\",\"status\":\"done\"}]}"}}));
+        }
+        reply += &event(json!({"type": "content_block_stop", "index": 0}));
+        reply += &event(json!({"type": "message_delta",
+            "delta": {"stop_reason": if answered { "end_turn" } else { "tool_use" }},
+            "usage": {"output_tokens": 5}}));
+        reply += &event(json!({"type": "message_stop"}));
+        (200, reply)
+    });
+    let home = home("claude-turn");
+    let _service = Service::start_with(&home, |c| {
+        c.env_remove("APPD_ENGINE")
+            .env_remove("BATE_MODEL")
+            .env_remove("BATE_MODEL_BASE_URL")
+            .env_remove("BATE_MODEL_API_KEY");
+    });
+    let mut w = Window::connect(&home);
+    w.ok(
+        "set_provider",
+        json!({"url": url, "key": "sk-ant-made-up", "model": "middle-8"}),
+    );
+    let kept = w.ok("get_provider", json!({}));
+    assert_eq!(kept["model"], "middle-8", "{kept}");
+    // No `set_model`: the bot takes the model chosen with the key.
+    let bot = w.create_bot();
+    w.ok("prompt", json!({"bot": bot, "nonce": "n1", "text": "hi"}));
+    let end = w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "turn_end");
+    assert_eq!(end["entry"]["reason"], "done", "{end}");
+    let history = w.ok("open_bot", json!({"bot": bot}))["history"].to_string();
+    assert!(history.contains("Done."), "{history}");
+    assert!(!history.contains("sk-ant-made-up"), "{history}");
+    // And keeps it, so that the window says which model answers.
+    let bots = w.ok("list_bots", json!({}))["bots"].clone();
+    assert_eq!(bots[0]["model"], "middle-8", "{bots}");
+
+    let calls = calls.lock().unwrap();
+    assert_eq!(calls.len(), 2);
+    for call in calls.iter() {
+        assert_eq!(call.line, "POST /anthropic/v1/messages");
+        assert_eq!(call.headers["x-api-key"], "sk-ant-made-up");
+        assert_eq!(call.headers["anthropic-version"], "2023-06-01");
+        assert!(!call.headers.contains_key("authorization"));
+        assert_eq!(call.body["model"], "middle-8");
+        assert_eq!(call.body["stream"], true);
+        // What Anthropic refuses of a tool.
+        for tool in call.body["tools"].as_array().unwrap() {
+            let name = tool["name"].as_str().unwrap();
+            assert!(
+                name.len() <= 64
+                    && name
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || "_-".contains(c)),
+                "{name}"
+            );
+            let schema = &tool["input_schema"];
+            assert_eq!(schema["type"], "object", "{name}");
+            for no in ["oneOf", "anyOf", "allOf"] {
+                assert!(schema.get(no).is_none(), "{name}: {no}");
+            }
+        }
+    }
+    let result = &calls[1].body["messages"]
+        .as_array()
+        .unwrap()
+        .last()
+        .unwrap()["content"][0];
+    assert_eq!(result["type"], "tool_result");
+    assert_eq!(result["tool_use_id"], "toolu_1");
+
+    // Removing the key removes the server and its model.
+    w.ok("set_provider", json!({"url": ""}));
+    let gone = w.ok("get_provider", json!({}));
+    assert_eq!(
+        (&gone["url"], &gone["hasKey"], &gone["model"]),
+        (&Value::Null, &json!(false), &Value::Null),
+        "{gone}"
+    );
 }

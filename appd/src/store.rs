@@ -600,7 +600,7 @@ CREATE TABLE IF NOT EXISTS step_limits(bot TEXT PRIMARY KEY REFERENCES bots(id) 
 CREATE TABLE IF NOT EXISTS checks(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE, kind TEXT NOT NULL, with_what TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS paused(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE, by_all INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS web_search(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE, enabled INTEGER NOT NULL);
-CREATE TABLE IF NOT EXISTS providers(id INTEGER PRIMARY KEY CHECK (id = 1), url TEXT NOT NULL, key TEXT);
+CREATE TABLE IF NOT EXISTS providers(id INTEGER PRIMARY KEY CHECK (id = 1), url TEXT NOT NULL, key TEXT, model TEXT);
 CREATE TABLE IF NOT EXISTS provider_profiles(id TEXT PRIMARY KEY, name TEXT NOT NULL, url TEXT NOT NULL, default_model TEXT, has_key INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS bot_providers(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE, provider_id TEXT NOT NULL REFERENCES provider_profiles(id) ON DELETE CASCADE);
 CREATE TABLE IF NOT EXISTS shortcuts_folder(id INTEGER PRIMARY KEY CHECK (id = 1), folder TEXT NOT NULL);
@@ -1281,6 +1281,10 @@ fn migrate(conn: &Connection) -> Result<()> {
             "ALTER TABLE bots ADD COLUMN browser_profile TEXT NOT NULL DEFAULT 'default'",
             [],
         )?;
+    }
+    // And one before a model server had a model chosen with it.
+    if !has_column(&tx, "providers", "model")? {
+        tx.execute("ALTER TABLE providers ADD COLUMN model TEXT", [])?;
     }
     if let Some(version) = rebuild {
         copy_old(&tx, "bots", "1")?;
@@ -3429,6 +3433,23 @@ impl Store {
                 "INSERT INTO providers (id, url, key) VALUES (1, ?1, ?2) ON CONFLICT(id) DO UPDATE SET url = ?1, key = ?2",
                 params![url, kept],
             )
+            .map(drop)
+    }
+
+    /// The model a bot with none takes from the model server, if one was chosen.
+    pub fn provider_model(&self) -> Result<Option<String>> {
+        let model = self
+            .0
+            .query_row("SELECT model FROM providers WHERE id = 1", [], |r| {
+                r.get::<_, Option<String>>(0)
+            })
+            .optional()?;
+        Ok(model.flatten())
+    }
+
+    pub fn set_provider_model(&self, model: Option<&str>) -> Result<()> {
+        self.0
+            .execute("UPDATE providers SET model = ?1 WHERE id = 1", [model])
             .map(drop)
     }
 

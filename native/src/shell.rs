@@ -106,6 +106,7 @@ pub struct Shell {
     pub talk: crate::settings_voice::Key,
     pub dictation: Box<dyn Dictation>,
     pub first_run: first_run::Page,
+    pub claude: crate::claude_key::Page,
     /// The window follows the machine: the service is asked what it needs for it (see [`start`]).
     pub active: bool,
     /// Why Dictation did not start, said over the box until it is asked for again.
@@ -124,6 +125,7 @@ impl Default for Shell {
             talk: crate::settings_voice::Key::default(),
             dictation: Box::new(NoDictation),
             first_run: first_run::Page::default(),
+            claude: crate::claude_key::Page::default(),
             active: false,
             dictation_error: None,
             service_note: None,
@@ -225,6 +227,10 @@ pub fn after_lines(app: &mut App, act: &mut Act) {
         notify::after_lines(app, act);
         crate::quick_ask::after_lines(app);
         first_run::after_lines(app);
+    }
+    // Set up on the card or in Settings.
+    if app.panel.is_none() {
+        crate::claude_key::after_lines(app);
     }
 }
 

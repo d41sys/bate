@@ -44,6 +44,8 @@ pub mod catalog;
 #[cfg(feature = "gui")]
 pub mod changes;
 #[cfg(feature = "gui")]
+pub mod claude_key;
+#[cfg(feature = "gui")]
 pub mod connectors;
 #[cfg(feature = "gui")]
 pub mod controls;

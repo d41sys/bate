@@ -201,7 +201,8 @@ fn a_group_has_the_heading_the_space_and_the_rows_of_the_stylesheet() {
     let space = px(&words(&rule(".group", "margin-block"))[0]);
     for (above, below) in [
         ("group-appearance", "group-chatgpt"),
-        ("group-chatgpt", "group-model"),
+        ("group-chatgpt", "group-claude"),
+        ("group-claude", "group-model"),
         ("group-model", "group-devices"),
         ("group-devices", "group-paired"),
         ("group-paired", "group-helper"),
@@ -276,7 +277,7 @@ fn a_row_of_settings_has_the_height_the_lines_and_the_control_at_its_end_of_the_
     );
     // The next group starts a space below the row.
     close(
-        by_key(&mut w.rt, "group-model").y,
+        by_key(&mut w.rt, "group-claude").y,
         row_top + row_h + px(&words(&rule(".group", "margin-block"))[0]),
         "the row's height",
     );

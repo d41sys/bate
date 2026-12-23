@@ -56,16 +56,30 @@ pub fn install(service: &Fixture, signed_in: bool) -> Machine {
         "get_chatgpt",
         move |_, _| json!({"signedIn": flag.load(Ordering::SeqCst)}),
     );
-    let server = Arc::clone(&machine.server);
+    let has_key = Arc::new(AtomicBool::new(false));
+    let (server, keyed) = (Arc::clone(&machine.server), Arc::clone(&has_key));
     service.answer_with("get_provider", move |_, _| {
         let url = server.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        json!({"url": url, "hasKey": false, "fromEnv": false})
+        json!({"url": url, "hasKey": keyed.load(Ordering::SeqCst), "fromEnv": false})
     });
     let server = Arc::clone(&machine.server);
     service.answer_with("set_provider", move |_, request| {
         let url = request["url"].as_str().filter(|u| !u.is_empty());
+        let key = request["key"].as_str().is_some_and(|k| !k.is_empty());
+        has_key.store(url.is_some() && key, Ordering::SeqCst);
         *server.lock().unwrap_or_else(|e| e.into_inner()) = url.map(str::to_owned);
         json!({})
+    });
+    // Without a model, the models of the key; with one, the key was tried with it.
+    service.answer_with("check_provider", |_, request| {
+        if request.get("model").is_some() {
+            return json!({});
+        }
+        json!({"models": [
+            {"id": "claude-opus-made-up", "name": "Claude Opus"},
+            {"id": "claude-sonnet-made-up", "name": "Claude Sonnet"},
+            {"id": "claude-haiku-made-up", "name": "Claude Haiku"},
+        ], "preferred": "claude-sonnet-made-up"})
     });
     // Quick Ask's settings change as they are set, and the service says so.
     let kept = Arc::new(Mutex::new(

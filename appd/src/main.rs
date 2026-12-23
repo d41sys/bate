@@ -3,6 +3,7 @@
 //! while no window is open. The window protocol is in `PROTOCOL.md`.
 
 mod adapters;
+mod anthropic;
 mod apple;
 mod attach;
 mod botfile;

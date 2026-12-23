@@ -1343,18 +1343,32 @@ fn with_no_model_the_middle_of_the_window_is_the_first_run() {
     let mut s = first_run();
     for words in [
         "Welcome to Bate",
-        "Sign in, and Bate makes your first bot to talk to. The sign-in happens in your browser.",
+        "Choose how your bots reach a model.",
         "Sign in with ChatGPT",
-        "Use a model server instead",
+        "Claude API key",
+        "Another model server",
         "Set up later",
     ] {
         assert!(shows(&mut s.w.rt, words), "{words}");
     }
     assert!(!shows(&mut s.w.rt, "Choose a bot"));
     assert!(
-        !has_key(&mut s.w.rt, "first-url"),
-        "the server fields are folded"
+        !has_key(&mut s.w.rt, "first-url") && !has_key(&mut s.w.rt, "claude-key"),
+        "the fields are folded"
     );
+    // The three are one kind of choice: as wide and as high as each other.
+    let [chatgpt, claude, server] = [
+        "first-run-chatgpt",
+        "first-claude/summary",
+        "first-server/summary",
+    ]
+    .map(|key| by_key(&mut s.w.rt, key));
+    for other in [claude, server] {
+        assert_eq!(
+            (other.x, other.w, other.h),
+            (chatgpt.x, chatgpt.w, chatgpt.h)
+        );
+    }
     for command in ["get_chatgpt", "get_provider"] {
         assert!(!requests_of(&s.w.service, command).is_empty(), "{command}");
     }
@@ -1462,6 +1476,7 @@ fn set_up_later_puts_the_card_away_until_sign_in_is_pressed_and_is_kept() {
     assert!(!shows(&mut s.w.rt, "Welcome to Bate"));
     assert!(shows(&mut s.w.rt, "Today's brief"));
     assert!(has_key(&mut s.w.rt, "first-run-sign-in"));
+    assert!(shows(&mut s.w.rt, "Set up a model"));
     // Kept: the next window of this home does not show the card.
     drop(s);
     let mut next = shell_from(Setup {
@@ -1578,6 +1593,193 @@ fn a_failure_while_making_the_first_bot_is_said_and_the_making_stops() {
     assert!(requests_of(&s.w.service, "set_bot").is_empty());
 }
 
+// ---- A Claude API key ----
+
+const MADE_UP_KEY: &str = "sk-ant-made-up";
+
+/// The first run with no bot, the Claude choice open and the key typed.
+fn claude() -> Shell {
+    let mut s = shell_from(Setup {
+        signed_in: false,
+        bots: false,
+        ..Setup::new()
+    });
+    press(&mut s.w, "first-claude/summary");
+    type_into(&mut s.w, "claude-key", &format!(" {MADE_UP_KEY} "));
+    s
+}
+
+/// What was asked of `check_provider`, once there are `count`.
+fn checks(s: &mut Shell, count: usize) -> Vec<Value> {
+    idle(&mut s.w);
+    let asked = requests_of(&s.w.service, "check_provider");
+    assert_eq!(asked.len(), count, "{asked:?}");
+    asked
+}
+
+fn picked(s: &mut Shell, model: &str) -> bool {
+    node_of(&mut s.w.rt, &format!("claude-pick-{model}")).expect("a model")["checked"] == true
+}
+
+#[test]
+fn the_claude_choice_asks_for_the_key_alone_and_the_console_opens_only_when_pressed() {
+    let mut s = claude();
+    assert!(!has_key(&mut s.w.rt, "first-url"));
+    assert!(!has_key(&mut s.w.rt, "claude-model"));
+    assert!(shows(
+        &mut s.w.rt,
+        "Get a key in the Claude Console. Anthropic bills you for what the key uses."
+    ));
+    assert!(s.w.rt.opened_urls().is_empty(), "nothing opens by itself");
+    press(&mut s.w, "claude-console/link-0");
+    assert_eq!(
+        s.w.rt.opened_urls(),
+        ["https://platform.claude.com/settings/keys"]
+    );
+    assert!(
+        !s.w.rt.tree().to_string().contains(MADE_UP_KEY),
+        "the key is masked"
+    );
+    // One choice is open at a time.
+    press(&mut s.w, "first-server/summary");
+    assert!(!has_key(&mut s.w.rt, "claude-key") && has_key(&mut s.w.rt, "first-url"));
+}
+
+#[test]
+fn a_claude_key_lists_its_models_is_checked_saved_and_makes_the_first_bot() {
+    let mut s = claude();
+    press(&mut s.w, "claude-continue");
+    let asked = checks(&mut s, 1);
+    assert_eq!(asked[0]["url"], "https://api.anthropic.com/v1");
+    assert_eq!(asked[0]["key"], MADE_UP_KEY);
+    assert!(asked[0].get("model").is_none());
+    assert!(picked(&mut s, "claude-sonnet-made-up"), "preselected");
+    press(&mut s.w, "claude-pick-claude-haiku-made-up");
+    assert!(picked(&mut s, "claude-haiku-made-up"));
+    assert!(!picked(&mut s, "claude-sonnet-made-up"));
+    assert!(
+        requests_of(&s.w.service, "set_provider").is_empty(),
+        "nothing is kept before it was tried"
+    );
+    press(&mut s.w, "claude-use");
+    settle(&mut s.w.rt, |a| {
+        a.state.open.is_some() && a.state.loaded && a.state.idle()
+    });
+    s.w.rt.finish_rows();
+    let tried = &requests_of(&s.w.service, "check_provider")[1];
+    assert_eq!(tried["model"], "claude-haiku-made-up");
+    let saved = &requests_of(&s.w.service, "set_provider")[0];
+    assert_eq!(saved["url"], "https://api.anthropic.com/v1");
+    assert_eq!(saved["key"], MADE_UP_KEY);
+    assert_eq!(saved["model"], "claude-haiku-made-up");
+    let set = s.w.service.wait_request(|r| r["type"] == "set_model");
+    assert_eq!(set["model"], "claude-haiku-made-up");
+    assert_eq!(requests_of(&s.w.service, "create_bot").len(), 1);
+    assert_eq!(
+        s.w.rt.state().text,
+        "Say hello, then tell me three things you can do for me here."
+    );
+    assert_eq!(s.w.rt.state().forms.typed("claude-key"), None, "forgotten");
+}
+
+#[test]
+fn a_claude_key_that_fails_says_why_and_keeps_what_was_typed() {
+    let mut s = claude();
+    s.w.service.refuse(
+        "check_provider",
+        "key_refused",
+        "Anthropic does not accept this key.",
+    );
+    press(&mut s.w, "claude-continue");
+    checks(&mut s, 1);
+    assert!(shows(&mut s.w.rt, "Anthropic does not accept this key."));
+    // A key that is refused gets no name to type: the key is what is wrong.
+    assert!(!has_key(&mut s.w.rt, "claude-model"));
+    assert_eq!(
+        s.w.rt.state().forms.typed("claude-key"),
+        Some(" sk-ant-made-up ")
+    );
+    // A new key takes the words about the old one away.
+    type_into(&mut s.w, "claude-key", "x");
+    assert!(!shows(&mut s.w.rt, "does not accept"));
+}
+
+#[test]
+fn a_list_that_cannot_be_had_says_why_and_takes_a_typed_model() {
+    for (code, why) in [
+        ("unreachable", "Bate cannot reach api.anthropic.com."),
+        ("server_error", "Anthropic's server answered with an error."),
+    ] {
+        let mut s = claude();
+        s.w.service.refuse("check_provider", code, why);
+        press(&mut s.w, "claude-continue");
+        checks(&mut s, 1);
+        assert!(shows(&mut s.w.rt, why), "{why}");
+        assert!(has_key(&mut s.w.rt, "claude-continue"), "to try again");
+        type_into(&mut s.w, "claude-model", "typed-1");
+        // The check of the typed model says what is wrong with the account, and nothing is kept.
+        s.w.service.refuse(
+            "check_provider",
+            "no_credit",
+            "The account of this key has no credit.",
+        );
+        press(&mut s.w, "claude-use");
+        checks(&mut s, 2);
+        assert!(shows(&mut s.w.rt, "The account of this key has no credit."));
+        assert_eq!(s.w.rt.state().forms.typed("claude-model"), Some("typed-1"));
+        assert!(requests_of(&s.w.service, "set_provider").is_empty());
+        // Put right, the same press goes through.
+        s.w.service.answer("check_provider", json!({}));
+        press(&mut s.w, "claude-use");
+        settle(&mut s.w.rt, |a| native::first_run::needed(a) == Some(false));
+        let saved = &requests_of(&s.w.service, "set_provider")[0];
+        assert_eq!(saved["model"], "typed-1");
+    }
+}
+
+#[test]
+fn a_claude_key_is_added_replaced_and_removed_in_settings() {
+    let mut s = shell_from(Setup {
+        signed_in: false,
+        open: Some("b1"),
+        ..Setup::new()
+    });
+    press(&mut s.w, "settings");
+    settle(&mut s.w.rt, |a| {
+        a.state.pages.get("settings:provider").is_some() && a.state.idle()
+    });
+    s.w.rt.finish_rows();
+    let add = |s: &mut Shell, key: &str| {
+        type_into(&mut s.w, "claude-key", key);
+        press(&mut s.w, "claude-continue");
+        idle(&mut s.w);
+        press(&mut s.w, "claude-use");
+        settle(&mut s.w.rt, |a| {
+            a.forms.typed("claude-key").is_none() && a.state.idle()
+        });
+        s.w.rt.finish_rows();
+    };
+    add(&mut s, MADE_UP_KEY);
+    assert!(shows(&mut s.w.rt, "Key saved"));
+    assert!(!has_key(&mut s.w.rt, "claude-key"));
+    // The window knows there is a model now, wherever it said there was none.
+    settle(&mut s.w.rt, |a| native::first_run::needed(a) == Some(false));
+    press(&mut s.w, "settings-claude-replace");
+    add(&mut s, "sk-ant-made-up-two");
+    let saved = requests_of(&s.w.service, "set_provider");
+    assert_eq!(saved.last().expect("saved")["key"], "sk-ant-made-up-two");
+    assert!(shows(&mut s.w.rt, "Key saved"));
+    press(&mut s.w, "settings-claude-remove");
+    settle(&mut s.w.rt, |a| {
+        native::first_run::needed(a) == Some(true) && a.state.idle()
+    });
+    s.w.rt.finish_rows();
+    let saved = requests_of(&s.w.service, "set_provider");
+    assert_eq!(saved.last().expect("saved")["url"], "");
+    assert!(has_key(&mut s.w.rt, "claude-key"));
+    assert_eq!(s.machine.server(), None);
+}
+
 // ---- A chat with no model ----
 
 #[test]
@@ -1589,6 +1791,8 @@ fn a_chat_with_no_model_says_so_with_a_sign_in_and_cannot_send() {
     });
     assert!(shows(&mut s.w.rt, "Maple has no model to answer with yet."));
     assert!(has_key(&mut s.w.rt, "sign-in"));
+    assert!(shows(&mut s.w.rt, "Set up a model"));
+    assert!(!shows(&mut s.w.rt, "Sign in"));
     assert!(
         !has_key(&mut s.w.rt, "model-chip"),
         "the model is the sign-in's"

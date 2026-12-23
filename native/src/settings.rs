@@ -8,7 +8,9 @@
 //! with more in them are in `settings_*`.
 
 use crate::app::{App, Screen};
+use crate::claude_key;
 use crate::controls::{self, words};
+use crate::first_run;
 use crate::forms::{self, Kind};
 use crate::notify::{self, Policy as NotificationPolicy};
 use crate::resource::Resource;
@@ -64,6 +66,9 @@ const QUIET_START: &str = "settings:quiet-start";
 const QUIET_END: &str = "settings:quiet-end";
 const SAVE: &str = "settings:run:save";
 const REMOVE: &str = "settings:run:remove";
+const REMOVE_CLAUDE: &str = "settings:run:claude-remove";
+/// Open while a saved Claude key is being replaced.
+pub(crate) const REPLACE_KEY: &str = "settings:claude:replace";
 const LOOK: &str = "settings:run:look";
 const SIGN: &str = "settings:run:chatgpt";
 const NOTIFY_LEVEL: &str = "settings:run:notify-level";
@@ -76,6 +81,7 @@ const REPORT: &str = "settings:run:report";
 pub enum Section {
     Appearance,
     ChatGpt,
+    Claude,
     Model,
     Devices,
     Helper,
@@ -89,9 +95,10 @@ pub enum Section {
 }
 
 impl Section {
-    pub const ALL: [Section; 12] = [
+    pub const ALL: [Section; 13] = [
         Section::Appearance,
         Section::ChatGpt,
+        Section::Claude,
         Section::Model,
         Section::Devices,
         Section::Helper,
@@ -109,6 +116,7 @@ impl Section {
         match self {
             Section::Appearance => "appearance",
             Section::ChatGpt => "chatgpt",
+            Section::Claude => "claude",
             Section::Model => "model",
             Section::Devices => "devices",
             Section::Helper => "helper",
@@ -126,6 +134,7 @@ impl Section {
         match self {
             Section::Appearance => "Appearance",
             Section::ChatGpt => "ChatGPT",
+            Section::Claude => "Claude API key",
             Section::Model => "Model server",
             Section::Devices => "Other devices",
             Section::Helper => "Bate Helper",
@@ -514,6 +523,7 @@ pub fn screen(app: &App, cx: &Cx, k: &Tokens) -> V {
     let mut sections = vec![
         anchored(cx, Section::Appearance, appearance(app, cx, k)),
         anchored(cx, Section::ChatGpt, chatgpt(app, k)),
+        anchored(cx, Section::Claude, claude(app, k)),
         anchored(cx, Section::Model, model(app, k)),
     ];
     let mut devices = devices::groups(app, k).into_iter();
@@ -699,7 +709,11 @@ fn chatgpt(app: &App, k: &Tokens) -> V {
         Some(true) => rows.push(forms::setting(
             k,
             "Signed in",
-            Some("Every bot runs on your ChatGPT plan, not on the model server."),
+            Some(if claude_saved(app) {
+                "Every bot runs on your ChatGPT plan, not on your Claude key."
+            } else {
+                "Every bot runs on your ChatGPT plan, not on the model server."
+            }),
             small(k, "settings-sign-out", "Sign out", Kind::Fill, true).on_press(
                 |app: &mut App| {
                     app.run(SIGN, "sign_out_chatgpt", json!({}), &[CHATGPT]);
@@ -728,6 +742,91 @@ fn chatgpt(app: &App, k: &Tokens) -> V {
     rows.extend(run_problem(app, k, &run_key("keychain")));
     rows.extend(run_problem(app, k, SIGN));
     forms::group(k, Section::ChatGpt.id(), Section::ChatGpt.title(), rows)
+}
+
+// ---- Claude API key ----
+
+/// Whether the saved model server is Anthropic's, with a key.
+fn claude_saved(app: &App) -> bool {
+    app.state
+        .pages
+        .value::<Provider>(PROVIDER)
+        .is_some_and(|provider| {
+            let url = provider.url.as_deref().filter(|_| !provider.from_env);
+            url.is_some_and(claude_key::is_anthropic) && provider.has_key
+        })
+}
+
+/// A saved key with its two changes, or the fields that add one. The key is the model server's:
+/// there is one of the two at a time.
+fn claude(app: &App, k: &Tokens) -> V {
+    let mut rows = Vec::new();
+    rows.extend(loading(app, k, PROVIDER));
+    rows.extend(load_problem(app, k, PROVIDER));
+    if let Some(provider) = app.state.pages.value::<Provider>(PROVIDER) {
+        let signed_in = app
+            .state
+            .pages
+            .value::<Chatgpt>(CHATGPT)
+            .is_some_and(|c| c.signed_in);
+        let url = provider.url.as_deref().filter(|_| !provider.from_env);
+        let saved = claude_saved(app);
+        if saved && !app.forms.is_open(REPLACE_KEY) {
+            let hint = if signed_in {
+                "Not used while you are signed in to ChatGPT."
+            } else {
+                "Bots use it. Anthropic bills you for what the key uses."
+            };
+            let replace = small(k, "settings-claude-replace", "Replace", Kind::Fill, true)
+                .on_press(|app: &mut App| app.forms.set_open(REPLACE_KEY, true));
+            let remove = small(k, "settings-claude-remove", "Remove", Kind::Fill, true).on_press(
+                |app: &mut App| {
+                    app.run(
+                        REMOVE_CLAUDE,
+                        "set_provider",
+                        json!({"url": ""}),
+                        &[PROVIDER, first_run::PROVIDER],
+                    );
+                },
+            );
+            // Two buttons under the words: beside them they leave no room in a narrow window.
+            rows.push(forms::setting_wide(
+                k,
+                "Key saved",
+                Some(hint),
+                row().gap(SPACE_2).child(replace).child(remove),
+            ));
+        } else {
+            let hint = if signed_in {
+                Some("Not used while you are signed in to ChatGPT.")
+            } else if url.is_some() && !saved {
+                Some("Saving a key here replaces the model server below.")
+            } else {
+                None
+            };
+            rows.extend(hint.map(|hint| forms::note(k, hint).pad_xy(0.0, SPACE_1)));
+            rows.push(
+                claude_key::form(app, k)
+                    .max_w(THREAD_W / 2.0)
+                    .pad_xy(0.0, SPACE_2),
+            );
+            if saved {
+                rows.push(forms::actions(vec![
+                    forms::action(
+                        k,
+                        "settings-claude-cancel",
+                        "Cancel",
+                        Kind::Fill,
+                        false,
+                        true,
+                    )
+                    .on_press(|app: &mut App| app.forms.set_open(REPLACE_KEY, false)),
+                ]));
+            }
+        }
+    }
+    rows.extend(run_problem(app, k, REMOVE_CLAUDE));
+    forms::group(k, Section::Claude.id(), Section::Claude.title(), rows)
 }
 
 // ---- Model server ----
@@ -1262,7 +1361,7 @@ fn save(app: &mut App) {
         SAVE,
         "set_provider",
         json!({"url": url, "key": key}),
-        &[PROVIDER],
+        &[PROVIDER, first_run::PROVIDER],
     );
 }
 
@@ -1320,7 +1419,7 @@ fn model(app: &App, k: &Tokens) -> V {
                         REMOVE,
                         "set_provider",
                         json!({"url": url, "key": Value::Null}),
-                        &[PROVIDER],
+                        &[PROVIDER, first_run::PROVIDER],
                     );
                 }),
             );

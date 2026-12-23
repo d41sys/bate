@@ -34,6 +34,7 @@ use proto::{
 use ring::digest;
 use serde_json::{Value, json};
 
+use crate::anthropic;
 use crate::attach;
 use crate::channels::{
     self, Attachment, ChannelCommand, ChannelTrustPolicy, ChatKind, InboundContext, Note,
@@ -124,6 +125,12 @@ pub enum Msg {
         listed: Result<Vec<(String, Option<usize>)>, String>,
     },
     ChatGpt(ChatGptNews),
+    /// What Anthropic said to a `check_provider`.
+    ProviderChecked {
+        client: u64,
+        id: Value,
+        result: Result<Value, anthropic::Failure>,
+    },
     /// A child that asked macOS about a secret has ended, with a yes or a no.
     KeychainAsked,
     /// Time to read the update feed.
@@ -469,6 +476,7 @@ impl Msg {
             Msg::SignIn { .. } => "SignIn".into(),
             Msg::Models { .. } => "Models".into(),
             Msg::PlanModel { .. } => "PlanModel".into(),
+            Msg::ProviderChecked { .. } => "ProviderChecked".into(),
             Msg::SkillInstalled { .. } => "SkillInstalled".into(),
             Msg::WorkplaceApproved { .. } => "WorkplaceApproved".into(),
             Msg::VaultChecked { .. } => "VaultChecked".into(),
@@ -1181,6 +1189,16 @@ fn check_model(model: &str, effort: Option<&str>) -> Result<(), String> {
         return Err("an empty `model` (the default) takes no `effort`".into());
     }
     Ok(())
+}
+
+/// The `model` of a request that names a model server's model.
+fn model_name(f: &Value) -> Result<&str, Refusal> {
+    let model = str_field(f, "model")?.trim();
+    check_model(model, None).map_err(bad)?;
+    if model.is_empty() {
+        return Err(bad("`model` must not be empty"));
+    }
+    Ok(model)
 }
 
 /// A field with a fixed set of values (`kind`, `level`).
@@ -2656,6 +2674,9 @@ impl Core {
                 }
             }
             Msg::ChatGpt(news) => self.on_chatgpt(news),
+            Msg::ProviderChecked { client, id, result } => {
+                self.reply(client, &id, "check_provider", result);
+            }
             Msg::KeychainAsked => {
                 // What was not started for want of a secret is started now; a turn that failed
                 // for it is not replayed: the window sends it again.
@@ -6324,9 +6345,10 @@ impl Core {
             }
             "get_provider" => {
                 let (url, key, from_env) = self.provider().map_err(internal)?;
-                Ok(Some(
-                    json!({"url": url, "hasKey": key.is_some(), "fromEnv": from_env}),
-                ))
+                let model = self.store.provider_model().map_err(internal)?;
+                Ok(Some(json!({
+                    "url": url, "hasKey": key.is_some(), "fromEnv": from_env, "model": model,
+                })))
             }
             "set_provider" => {
                 let url = f
@@ -6344,6 +6366,17 @@ impl Core {
                     };
                     // The saved one only: a key from the environment stays there.
                     let (old_url, old_key) = self.store.provider().map_err(internal)?.unzip();
+                    let same_host = old_url.as_deref().and_then(host_of) == Some(host);
+                    let model = match f.get("model") {
+                        None => self
+                            .store
+                            .provider_model()
+                            .map_err(internal)?
+                            .filter(|_| same_host),
+                        Some(Value::Null) => None,
+                        Some(Value::String(s)) if s.trim().is_empty() => None,
+                        Some(_) => Some(model_name(f)?.to_owned()),
+                    };
                     let key = match f.get("key") {
                         Some(Value::Null) => None,
                         Some(Value::String(s)) if s.contains(char::is_control) => {
@@ -6352,17 +6385,42 @@ impl Core {
                         Some(Value::String(s)) if !s.trim().is_empty() => Some(s.trim().to_owned()),
                         // A key is for the server the user gave it for: it does not follow
                         // the URL to another host, nor from https to http.
-                        Some(Value::String(_)) | None => old_key
-                            .flatten()
-                            .filter(|_| old_url.as_deref().and_then(host_of) == Some(host)),
+                        Some(Value::String(_)) | None => old_key.flatten().filter(|_| same_host),
                         Some(_) => return Err(bad("`key` must be a string or null")),
                     };
                     self.store
                         .set_provider(url, key.as_deref())
                         .map_err(internal)?;
+                    self.store
+                        .set_provider_model(model.as_deref())
+                        .map_err(internal)?;
                 }
                 self.server_models = None;
                 Ok(Some(json!({})))
+            }
+            "check_provider" => {
+                let url = str_field(f, "url")?.trim().to_owned();
+                if host_of(&url).is_none() || !is_anthropic_url(&url) {
+                    return Err(bad("`url` must be the address of Anthropic's API"));
+                }
+                let key = str_field(f, "key")?.trim().to_owned();
+                if key.is_empty() {
+                    return Err(bad("`key` must not be empty"));
+                }
+                let model = match f.get("model") {
+                    None | Some(Value::Null) => None,
+                    Some(_) => Some(model_name(f)?.to_owned()),
+                };
+                let (tx, id) = (self.tx.clone(), id.clone());
+                // Waits for the network: not on this thread.
+                std::thread::spawn(move || {
+                    let result = match model {
+                        Some(model) => anthropic::check(&url, &key, &model),
+                        None => anthropic::models(&url, &key),
+                    };
+                    let _ = tx.send(Msg::ProviderChecked { client, id, result });
+                });
+                Ok(None)
             }
             "list_providers" => {
                 let providers = self.store.provider_profiles().map_err(internal)?;
@@ -15605,6 +15663,11 @@ impl Core {
                 Ok(_) => None,
                 Err(e) => Some(internal(e).1),
             };
+            // The model chosen with the server, for a bot with none of its own.
+            let chosen = self.store.provider_model().unwrap_or_else(|e| {
+                log!("the model of the server was not read: {e}");
+                None
+            });
             let (url, key, error) = match self.provider() {
                 _ if unread.is_some() => (None, None, unread),
                 Ok((None, ..)) => (
@@ -15612,24 +15675,44 @@ impl Core {
                     None,
                     Some(
                         "No model is set up yet. Open the app's Settings and sign in with \
-                         ChatGPT, or give a model server."
+                         ChatGPT, add a Claude API key, or give a model server."
                             .into(),
                     ),
                 ),
                 // A model server lists in no order: the user chooses.
-                Ok(_) if self.model_of(bot).is_none() && checking.model.is_none() => (
-                    None,
-                    None,
-                    Some(
-                        "No model is chosen for this bot. Pick one in the Model field above \
+                Ok(_)
+                    if self.model_of(bot).is_none()
+                        && checking.model.is_none()
+                        && chosen.is_none() =>
+                {
+                    (
+                        None,
+                        None,
+                        Some(
+                            "No model is chosen for this bot. Pick one in the Model field above \
                          the chat, then click Use."
-                            .into(),
-                    ),
-                ),
+                                .into(),
+                        ),
+                    )
+                }
                 Ok((url, key, _)) => (url, key, None),
                 Err(e) => (None, None, Some(internal(e).1)),
             };
-            let active_model = checking.model.clone().or_else(|| self.model_of(bot));
+            // A bot that takes it keeps it, so that the window says which model answers, and is
+            // told it with every call: its engine was not.
+            let chosen = chosen.filter(|_| error.is_none() && checking.model.is_none());
+            let model = checking.model.or_else(|| {
+                let chosen = chosen?;
+                if let Some(own) = self.model_of(bot) {
+                    return Some(own);
+                }
+                match self.store.set_model(bot, &chosen, None) {
+                    Ok(()) => self.broadcast(&json!({"type": "bots_changed"})),
+                    Err(e) => log!("bot {bot}: its model was not kept: {e}"),
+                }
+                Some(chosen)
+            });
+            let active_model = model.clone().or_else(|| self.model_of(bot));
             if error.is_none()
                 && let Some(r) = self.engines.get_mut(bot)
             {
@@ -15643,7 +15726,7 @@ impl Core {
                 url,
                 key,
                 api: None,
-                model: checking.model,
+                model,
                 context,
                 checker: checking.checker,
                 error,
@@ -20798,6 +20881,7 @@ fn parse_server_models(val: &Value) -> Vec<(String, Option<usize>)> {
                         "context_length",
                         "max_model_len",
                         "input_token_limit",
+                        "max_input_tokens",
                     ]
                     .into_iter()
                     .find_map(|k| m.get(k).and_then(Value::as_u64))
@@ -20813,10 +20897,11 @@ fn parse_server_models(val: &Value) -> Vec<(String, Option<usize>)> {
 fn fetch_models(base_url: &str, key: Option<&str>) -> Vec<(String, Option<usize>)> {
     let base = base_url.trim_end_matches('/');
     let anthropic = is_anthropic_url(base);
-    let url = if anthropic && !base.ends_with("/v1") {
-        format!("{base}/v1/models")
-    } else {
-        format!("{base}/models")
+    // Anthropic gives 20 models a page unless asked for more.
+    let url = match (anthropic, base.ends_with("/v1")) {
+        (true, false) => format!("{base}/v1/models?limit=1000"),
+        (true, true) => format!("{base}/models?limit=1000"),
+        (false, _) => format!("{base}/models"),
     };
     let config = ureq::Agent::config_builder()
         .timeout_global(Some(std::time::Duration::from_secs(2)))
@@ -20825,7 +20910,7 @@ fn fetch_models(base_url: &str, key: Option<&str>) -> Vec<(String, Option<usize>
     let agent: ureq::Agent = config.into();
     let mut req = ureq::http::Request::builder().method("GET").uri(&url);
     if anthropic {
-        req = req.header("anthropic-version", "2023-06-01");
+        req = req.header("anthropic-version", anthropic::VERSION);
         if let Some(key) = key {
             req = req.header("x-api-key", key);
         }

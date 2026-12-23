@@ -216,36 +216,26 @@ fn the_card_is_in_the_middle_of_the_page_at_half_the_width_of_the_thread() {
 }
 
 #[test]
-fn the_card_has_the_padding_the_gap_and_the_main_button_of_the_stylesheet() {
+fn the_card_has_the_padding_and_the_gap_of_the_stylesheet_around_its_choices() {
     let mut w = signed_out(None);
     let pad = words(&rule("main > .first-run", "padding"));
     let (vert, side) = (px(&pad[0]), px(&pad[1]));
     let gap = px(&rule("main > .first-run", "gap"));
     let card = by_key(&mut w.rt, "first-run");
-    let sign_in = by_key(&mut w.rt, "first-run-chatgpt");
     let tree = w.rt.tree();
     let heading = find(&tree, &|n| n["text"] == "Welcome to Bate").expect("the heading");
     let heading = bounds_of(heading);
     near(heading.y - card.y, vert, "the heading is under the padding");
+    let first = by_key(&mut w.rt, "first-run-chatgpt");
     near(
-        sign_in.x - card.x,
+        first.x - card.x,
         side,
-        "the button starts at the side padding",
+        "a choice starts at the side padding",
     );
-    near(sign_in.w, card.w - 2.0 * side, "and fills the width");
-    near(
-        sign_in.h,
-        px(&rule(".first-run button.primary", "min-height")),
-        "the main button is a control and a little",
-    );
-    let fold = by_key(&mut w.rt, "first-server/summary");
+    near(first.w, card.w - 2.0 * side, "and fills the width");
+    let last = by_key(&mut w.rt, "first-server/summary");
     let later = by_key(&mut w.rt, "first-run-later");
-    near(
-        fold.y - bottom(sign_in),
-        gap,
-        "the gap under the main button",
-    );
-    near(later.y - bottom(fold), gap, "and under the fold");
+    near(later.y - bottom(last), gap, "the gap under the choices");
     near(
         bottom(card) - bottom(later),
         vert,
@@ -279,8 +269,13 @@ fn the_fold_shows_the_fields_left_aligned_and_a_second_gap_under_its_summary() {
     let fold = by_key(&mut w.rt, "first-server/summary");
     let url = by_key(&mut w.rt, "first-url");
     let pad = words(&rule("main > .first-run", "padding"));
-    let side = px(&pad[1]);
-    near(url.x - card.x, side, "the fields start at the side padding");
+    // The fields are inside their choice's tile, which pads them.
+    let side = px(&pad[1]) + native::tokens::SPACE_3;
+    near(
+        url.x - card.x,
+        side,
+        "the fields start at the tile's padding",
+    );
     near(url.w, card.w - 2.0 * side, "and fill the width");
     let gap = px(&rule(".first-run details[open] summary", "margin-bottom"));
     assert!(url.y - bottom(fold) >= gap - 0.5, "room under the summary");

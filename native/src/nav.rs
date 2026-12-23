@@ -399,6 +399,11 @@ pub fn choices(bots: &[Bot], projects: &[Project], front: Front<'_>) -> Vec<Choi
         "ChatGPT sign-in",
         Do::Section("chatgpt"),
     ));
+    all.push(Choice::new(
+        "Pages",
+        "Claude API key",
+        Do::Section("claude"),
+    ));
     all.push(Choice::new("Pages", "Devices", Do::Section("devices")));
     all.push(Choice::new("Pages", "Updates", Do::Section("updates")));
     all

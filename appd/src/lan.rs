@@ -1595,6 +1595,7 @@ mod tests {
         "remove_device",
         "get_provider",
         "set_provider",
+        "check_provider",
         "set_provider_profile",
         "delete_provider_profile",
         "set_bot_provider",
