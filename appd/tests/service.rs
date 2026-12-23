@@ -296,6 +296,12 @@ while IFS= read -r line; do
           echo '{"type":"text","delta":"second"}'
           echo '{"type":"checked","result":"passed","note":""}'
           echo '{"type":"turn_end","reason":"done"}' ;;
+        *'"text":"break"'*)
+          echo "$ok"; echo "{\"type\":\"turn_start\",\"nonce\":\"$nonce\"}"
+          echo '{"type":"turn_end","reason":"error","error":"the model server refused"}' ;;
+        *'"text":"nothing"'*)
+          echo "$ok"; echo "{\"type\":\"turn_start\",\"nonce\":\"$nonce\"}"
+          echo '{"type":"silent","reason":"no new mail"}'; echo '{"type":"turn_end","reason":"done"}' ;;
         *'fall over'*) exit 1 ;;
         *'"text":"secret '*)
           set -- $(printf '%s' "$line" | sed 's/.*"text":"secret \([^"]*\)".*/\1/')
@@ -3493,10 +3499,11 @@ fn an_hourly_routine_lists_its_past_runs_newest_first() {
             let log = fs::read_to_string(home.join("bots").join(&bot).join("prompts.log"));
             log.unwrap_or_default().lines().count() == n as usize
         });
+        eventually("the run's end", || runs(&mut w)[0]["outcome"] == "done");
     }
     let listed = runs(&mut w);
     assert_eq!(listed.len(), 2, "{listed:?}");
-    assert!(listed.iter().all(|r| r["outcome"] == "sent"), "{listed:?}");
+    assert!(listed.iter().all(|r| r["outcome"] == "done"), "{listed:?}");
     assert!(listed[0]["atMs"].as_i64() > listed[1]["atMs"].as_i64());
 
     let missing = w.send(
@@ -6793,7 +6800,7 @@ fn a_local_webhook_starts_a_routine_and_passes_the_requests_data_on() {
     );
     let runs = w.ok("list_routine_runs", json!({"bot": bot, "routineId": id}))["runs"].clone();
     assert_eq!(runs.as_array().unwrap().len(), 1, "{runs}");
-    assert_eq!(runs[0]["outcome"], "sent");
+    assert_eq!(runs[0]["outcome"], "done");
 
     // Nor does a web page that learnt the address, which browsers mark with an origin.
     let head = "content-length: 1\r\norigin: https://example.com\r\n";
@@ -10564,7 +10571,7 @@ fn a_message_from_a_paired_chat_starts_a_routine_that_allows_it() {
         .iter()
         .find(|r| r["id"] == id)
         .unwrap();
-    assert_eq!(run["lastRun"]["outcome"], "sent", "{run}");
+    assert_eq!(run["lastRun"]["outcome"], "done", "{run}");
 
     // A routine that does not allow it, or that there is not, is not started: the chat is
     // told which it may start.
@@ -17936,6 +17943,7 @@ fn a_routine_that_keeps_failing_runs_less_often_until_one_run_works_and_a_restar
     w.ok("set_routine", json!({"bot": bot, "routine": fixed}));
     assert!(routine_row(&mut w, &bot, &id)["backoff"].is_object());
     w.ok("run_routine", json!({"bot": bot, "routineId": id}));
+    eventually("the run that works", || newest(&mut w)["outcome"] == "done");
     let row = routine_row(&mut w, &bot, &id);
     assert!(row["backoff"].is_null(), "{row}");
     assert_eq!(row["enabled"], true);
@@ -18046,7 +18054,7 @@ fn a_precheck_runs_first_in_the_bots_limits_and_decides_whether_the_bot_runs() {
         sent.contains("precheck ran before you") && at_check < at_prompt,
         "{sent}"
     );
-    assert_eq!(runs_of(&mut w, &bot, &ok)[0]["outcome"], "sent");
+    assert_eq!(runs_of(&mut w, &bot, &ok)[0]["outcome"], "done");
 
     // Any other exit: skipped, with the first line it printed.
     let (stops, url) = make(&mut w, "Stops", "echo nothing new; echo second; exit 3");
@@ -18193,7 +18201,7 @@ fn a_precheck_that_waits_does_not_hold_up_the_service_and_the_run_starts_when_it
 
     fs::write(folder.join("gate"), "").unwrap();
     turns_ended(&mut w, &bot, "done", 1);
-    assert_eq!(runs_of(&mut w, &bot, &id)[0]["outcome"], "sent");
+    assert_eq!(runs_of(&mut w, &bot, &id)[0]["outcome"], "done");
     let sent = fs::read_to_string(folder.join("prompts.log")).unwrap();
     assert!(
         sent.contains("open") && sent.contains("Look at it."),
@@ -28565,7 +28573,7 @@ fn set_routine_rejects_impossible_active_hours_and_enforces_cooldown_for_unatten
 
     assert_eq!(http(&url, "POST", None, head, ""), 202);
     turns_ended(&mut w, &bot, "done", 1);
-    assert_eq!(runs_of(&mut w, &bot, &rid)[0]["outcome"], "sent");
+    assert_eq!(runs_of(&mut w, &bot, &rid)[0]["outcome"], "done");
 
     // Second unattended webhook hits cooldown and records a skipped run.
     assert_eq!(http(&url, "POST", None, head, ""), 409);
@@ -35368,6 +35376,11 @@ fn a_brief_shows_what_will_run_and_an_edit_waits_for_its_own_approval() {
         "an edit does not send"
     );
 
+    // A window that missed the edit is told the card again, with the refusal.
+    let mut behind = Window::connect(&home);
+    let id = behind.send("act_brief", decide(&bot, &card, "a1", "approve", 1));
+    let told = behind.wait_for(|f| f["type"] == "brief_changed" || f["id"] == id.as_str());
+    assert_eq!(told["card"]["actions"][0]["revision"], 2, "{told}");
     let stale = w.err("act_brief", decide(&bot, &card, "a1", "approve", 1));
     assert_eq!(stale["code"], "stale_revision", "{stale}");
     let mut without = decide(&bot, &card, "a1", "approve", 2);
@@ -38483,7 +38496,7 @@ fn the_installed_morning_brief_reads_posts_drafts_to_approve_and_sends_nothing()
         preview.contains("unsent draft") && preview.contains("Nothing is sent"),
         "{preview}"
     );
-    assert_eq!(last_run(&mut w, &bot)["outcome"], "sent");
+    assert_eq!(last_run(&mut w, &bot)["outcome"], "done");
 
     // Approving the draft of a message that was read whole opens it, unsent.
     let decide = |w: &mut Window, action: &Value| {
@@ -38848,7 +38861,7 @@ fn only_a_refused_read_of_an_app_the_recipe_reads_fails_the_run() {
             f["type"] == "transcript" && f["bot"] == bot && f["entry"]["type"] == "turn_end"
         });
         let run = last_run(&mut w, &bot);
-        assert_eq!(run["outcome"], "sent", "{body}: {run}");
+        assert_eq!(run["outcome"], "done", "{body}: {run}");
     }
 }
 
@@ -39049,4 +39062,400 @@ fn an_install_error_keeps_a_bounded_part_of_what_the_app_said() {
     assert_eq!(refused["code"], "apple_access", "{}", refused["code"]);
     let why = refused["error"].as_str().unwrap();
     assert!(why.len() < 1000, "{} bytes", why.len());
+}
+
+// ---- WP5: what became of each run, the Today list and Pause all ----
+
+/// Sets a webhook routine that only runs when it is asked to.
+fn asked_routine(w: &mut Window, bot: &str, name: &str, prompt: &str) -> String {
+    let routine = json!({"name": name, "prompt": prompt, "enabled": true, "webhook": true});
+    w.ok("set_routine", json!({"bot": bot, "routine": routine}))["routine"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+/// Waits until the newest run of the routine has `outcome`, and gives it.
+fn run_that_ends(w: &mut Window, bot: &str, id: &str, outcome: &str) -> Value {
+    eventually(&format!("a run that ends {outcome}"), || {
+        runs_of(w, bot, id)[0]["outcome"] == outcome
+    });
+    runs_of(w, bot, id)[0].clone()
+}
+
+fn start_run(w: &mut Window, bot: &str, id: &str) {
+    w.ok("run_routine", json!({"bot": bot, "routineId": id}));
+}
+
+#[test]
+fn a_run_has_an_id_before_its_prompt_and_one_end_whatever_ends_it() {
+    let home = home("run-ends");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+
+    let finished = [
+        ("say hello", "done", Value::Null),
+        ("limit-turn", "limit", Value::Null),
+        ("break", "failed", Value::Null),
+        ("nothing", "silent", Value::Null),
+        ("fall over", "failed", Value::Null),
+    ];
+    for (n, (prompt, outcome, reason)) in finished.into_iter().enumerate() {
+        let id = asked_routine(&mut w, &bot, &format!("R{n}"), prompt);
+        start_run(&mut w, &bot, &id);
+        let run = run_that_ends(&mut w, &bot, &id, outcome);
+        assert!(
+            run["runId"].as_str().is_some_and(|r| !r.is_empty()),
+            "{run}"
+        );
+        assert!(run["endedAtMs"].as_u64() >= run["atMs"].as_u64(), "{run}");
+        assert_eq!(run["reason"], reason, "{run}");
+        assert_eq!(runs_of(&mut w, &bot, &id).len(), 1, "one run, not two");
+        let row = routine_row(&mut w, &bot, &id);
+        assert_eq!(row["lastRun"], run, "the routine shows the same run");
+    }
+
+    // In flight until it ends: no end time yet. Stopped by the person.
+    let hung = asked_routine(&mut w, &bot, "Hung", "work");
+    start_run(&mut w, &bot, &hung);
+    let run = runs_of(&mut w, &bot, &hung)[0].clone();
+    assert_eq!(run["outcome"], "sent");
+    assert!(
+        run["runId"].is_string() && run["endedAtMs"].is_null(),
+        "{run}"
+    );
+    w.ok("abort", json!({"bot": bot}));
+    let run = run_that_ends(&mut w, &bot, &hung, "failed");
+    assert_eq!(run["reason"], "stopped");
+
+    // Stopped by Pause.
+    start_run(&mut w, &bot, &hung);
+    w.ok("set_paused", json!({"bot": bot, "paused": true}));
+    let run = run_that_ends(&mut w, &bot, &hung, "failed");
+    assert_eq!(run["reason"], "paused");
+}
+
+#[test]
+fn an_end_goes_to_the_run_that_ran_not_to_a_skip_recorded_after_it() {
+    let home = home("run-own-end");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    let (id, url) = webhook_routine(&mut w, &bot, "work");
+    // The engine takes an abort and does not end the turn until this file is gone.
+    let hold = home.join("bots").join(&bot).join("hold-abort");
+    fs::create_dir_all(hold.parent().unwrap()).unwrap();
+    fs::write(&hold, "").unwrap();
+    assert_eq!(post(&url), 202);
+    eventually("the first run", || !runs_of(&mut w, &bot, &id).is_empty());
+    // Paused while it runs: the next start is skipped, and is now the newest.
+    w.ok("set_paused", json!({"bot": bot, "paused": true}));
+    assert_eq!(post(&url), 409);
+    assert_eq!(runs_of(&mut w, &bot, &id)[1]["outcome"], "sent");
+    fs::remove_file(&hold).unwrap();
+    w.ok("abort", json!({"bot": bot}));
+    eventually("the first run's end", || {
+        runs_of(&mut w, &bot, &id)[1]["outcome"] == "failed"
+    });
+    let runs = runs_of(&mut w, &bot, &id);
+    assert_eq!(
+        (&runs[0]["outcome"], &runs[0]["reason"]),
+        (&json!("skipped"), &json!("paused"))
+    );
+    assert_eq!(routine_row(&mut w, &bot, &id)["lastRun"], runs[0]);
+}
+
+#[test]
+fn a_service_that_dies_leaves_no_run_in_flight_and_says_nothing_of_old_sent_rows() {
+    let home = home("run-lost");
+    let mut service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    let hung = asked_routine(&mut w, &bot, "Hung", "hang");
+    let old = asked_routine(&mut w, &bot, "Old", "say hi");
+    start_run(&mut w, &bot, &old);
+    run_that_ends(&mut w, &bot, &old, "done");
+    start_run(&mut w, &bot, &hung);
+    service.kill();
+    // A run as an earlier version wrote it: sent, with no id and no end.
+    let db = rusqlite::Connection::open(home.join("app.db")).unwrap();
+    db.execute(
+        "UPDATE routine_runs SET run = json_remove(json_set(run, '$.outcome', 'sent'), '$.runId', '$.endedAtMs') \
+         WHERE routine = ?1",
+        [&old],
+    )
+    .unwrap();
+    drop(db);
+
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let run = runs_of(&mut w, &bot, &hung)[0].clone();
+    assert_eq!(
+        (&run["outcome"], &run["reason"]),
+        (&json!("failed"), &json!("restart")),
+        "{run}"
+    );
+    assert!(run["endedAtMs"].is_u64(), "{run}");
+    assert_eq!(routine_row(&mut w, &bot, &hung)["lastRun"], run);
+    let run = runs_of(&mut w, &bot, &old)[0].clone();
+    assert_eq!(run["outcome"], "sent", "not shown as finished: {run}");
+    assert!(run["runId"].is_null(), "{run}");
+}
+
+/// A stored card with one action in `status`, proposed at `at`.
+fn old_card(db: &rusqlite::Connection, bot: &str, n: usize, status: &str, at: u64) {
+    let card = json!({"id": format!("old-{n}"), "bot": bot, "conversation": "c", "title": "Old",
+        "summary": "Earlier", "atMs": at, "actions": [{"id": "a", "label": "Note", "preview": "p",
+        "tool": "memory_write", "arguments": {"name": "n.md", "text": "t"}, "editableFields": ["text"],
+        "risk": "low", "status": status, "revision": 1}]});
+    db.execute(
+        "INSERT INTO brief_cards(id, bot, conversation, card, at) VALUES (?1, ?2, 'c', ?3, ?4)",
+        rusqlite::params![format!("old-{n}"), bot, card.to_string(), at],
+    )
+    .unwrap();
+}
+
+#[test]
+fn today_lists_every_pending_card_and_todays_runs_and_spend_of_all_bots() {
+    let home = home("today-list");
+    let mut service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let ada = w.create_bot();
+    let bo = w.ok("create_bot", json!({"name": "Bo"}))["bot"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    service.kill();
+    let db = rusqlite::Connection::open(home.join("app.db")).unwrap();
+    // 101 cards still wait, behind 100 newer ones that are settled; one bot each.
+    for n in 0..101 {
+        old_card(&db, &ada, n, "pending", 1_000 + n as u64);
+    }
+    for n in 101..201 {
+        old_card(&db, &ada, n, "completed", 2_000 + n as u64);
+    }
+    old_card(&db, &bo, 201, "executing", 10);
+    drop(db);
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let day = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64
+        - 3_600_000;
+    let today = |w: &mut Window, since: u64, day: u64| {
+        w.ok("list_today", json!({"sinceMs": since, "dayStartMs": day}))
+    };
+    let ids = |listed: &Value| -> Vec<String> {
+        listed["briefs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| c["id"].as_str().unwrap().to_owned())
+            .collect()
+    };
+
+    let listed = today(&mut w, day, day);
+    let found = ids(&listed);
+    // Each pending one, and the one that was executing when the service died: it is uncertain
+    // since now.
+    assert_eq!(found.len(), 102, "{found:?}");
+    assert!(found.contains(&"old-201".to_owned()));
+    assert!(found.contains(&"old-0".to_owned()) && found.contains(&"old-100".to_owned()));
+
+    // Settled now, an old card stays in today's list.
+    let card = listed["briefs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["id"] == "old-0")
+        .unwrap()
+        .clone();
+    w.ok("act_brief", decide(&ada, &card, "a", "dismiss", 1));
+    let after = today(&mut w, day, day);
+    assert!(ids(&after).contains(&"old-0".to_owned()));
+    let kept = after["briefs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["id"] == "old-0")
+        .unwrap();
+    assert_eq!(kept["actions"][0]["status"], "dismissed");
+
+    // Runs carry their bot and routine; spend is what each bot used since the day began.
+    let id = asked_routine(&mut w, &bo, "Night", "spend 2000000");
+    start_run(&mut w, &bo, &id);
+    run_that_ends(&mut w, &bo, &id, "done");
+    let listed = today(&mut w, day, day);
+    let run = &listed["runs"][0];
+    assert_eq!(
+        (
+            &run["bot"],
+            &run["routine"],
+            &run["name"],
+            &run["run"]["outcome"]
+        ),
+        (&json!(bo), &json!(id), &json!("Night"), &json!("done")),
+        "{listed}"
+    );
+    let spend = listed["spend"].as_array().unwrap();
+    assert_eq!(spend.len(), 1, "{listed}");
+    assert_eq!(spend[0]["bot"], bo);
+    assert_eq!(spend[0]["input"], 2_000_000);
+    assert!(spend[0]["cents"].as_u64().unwrap() > 0, "{listed}");
+
+    // From tomorrow on: nothing ran and nothing was spent.
+    let tomorrow = day + 2 * 86_400_000;
+    let listed = today(&mut w, tomorrow, tomorrow);
+    assert_eq!(listed["runs"], json!([]));
+    assert_eq!(listed["spend"], json!([]));
+    assert!(ids(&listed).iter().all(|id| id != "old-0"), "{listed}");
+
+    assert_eq!(
+        refusal(&mut w, "list_today", json!({"sinceMs": day})),
+        "bad_request"
+    );
+}
+
+/// Bot ids as a set: the order bots are listed in is not the point.
+fn set_of(ids: &Value) -> std::collections::BTreeSet<&str> {
+    let ids = ids.as_array().unwrap();
+    ids.iter().map(|id| id.as_str().unwrap()).collect()
+}
+
+#[test]
+fn pause_all_tries_every_bot_and_says_which_it_could_not_pause() {
+    let home = home("pause-all-part");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let ids: Vec<String> = ["Ada", "Bo", "Cy"]
+        .iter()
+        .map(|name| {
+            w.ok("create_bot", json!({"name": name}))["bot"]["id"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        })
+        .collect();
+    let db = rusqlite::Connection::open(home.join("app.db")).unwrap();
+    db.execute_batch(&format!(
+        "CREATE TRIGGER no_pause BEFORE INSERT ON paused WHEN new.bot = '{}' \
+         BEGIN SELECT RAISE(ABORT, 'it cannot be written'); END",
+        ids[0]
+    ))
+    .unwrap();
+
+    let done = w.ok("set_paused", json!({"paused": true}));
+    assert_eq!(set_of(&done["paused"]), set_of(&json!([ids[1], ids[2]])));
+    let failed = done["failed"].as_array().unwrap();
+    assert_eq!(failed.len(), 1, "{done}");
+    assert_eq!(failed[0]["bot"], ids[0]);
+    assert!(
+        failed[0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("cannot be written"),
+        "{done}"
+    );
+    assert_eq!(paused_flag(&mut w, &ids[0]), json!(false));
+    assert_eq!(paused_flag(&mut w, &ids[2]), json!(true));
+}
+
+#[test]
+fn resume_all_leaves_a_bot_the_person_paused_on_its_own() {
+    let home = home("resume-all-own");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let ids: Vec<String> = ["Ada", "Bo", "Cy"]
+        .iter()
+        .map(|name| {
+            w.ok("create_bot", json!({"name": name}))["bot"]["id"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        })
+        .collect();
+    let paused = |w: &mut Window| -> Vec<Value> { ids.iter().map(|b| paused_flag(w, b)).collect() };
+
+    // Ada before Pause all, Bo (by its own button) after it: both stay.
+    w.ok("set_paused", json!({"bot": ids[0], "paused": true}));
+    let done = w.ok("set_paused", json!({"paused": true}));
+    assert_eq!(set_of(&done["paused"]), set_of(&json!([ids[1], ids[2]])));
+    w.ok("set_paused", json!({"bot": ids[1], "paused": true}));
+    let done = w.ok("set_paused", json!({"paused": false}));
+    assert_eq!(done["resumed"], json!([ids[2]]));
+    assert_eq!(set_of(&done["kept"]), set_of(&json!([ids[0], ids[1]])));
+    assert_eq!(paused(&mut w), [json!(true), json!(true), json!(false)]);
+    // Its own button resumes it.
+    w.ok("set_paused", json!({"bot": ids[0], "paused": false}));
+    assert_eq!(paused_flag(&mut w, &ids[0]), json!(false));
+}
+
+#[test]
+fn a_skip_after_a_run_that_pause_stopped_leaves_that_run_on_record() {
+    let home = home("run-paused-watch");
+    let mut service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let (bot, _folder) = watching_bot(&home, &mut w);
+    let mut routine = watching("Look");
+    routine["prompt"] = "work".into();
+    let id = w.ok("set_routine", json!({"bot": bot, "routine": routine}))["routine"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    eventually("the first check", || {
+        !routine_row(&mut w, &bot, &id)["lastCheck"].is_null()
+    });
+    start_run(&mut w, &bot, &id);
+    w.ok("set_paused", json!({"bot": bot, "paused": true}));
+    let stopped = run_that_ends(&mut w, &bot, &id, "failed");
+    assert_eq!(stopped["reason"], "paused");
+
+    // The watch is due while the bot is paused: that is a skip of its own.
+    let poll = |service: &mut Service, w: &mut Window| {
+        service.kill();
+        make_due(&home, &id, 0);
+        *service = Service::start(&home);
+        *w = Window::connect(&home);
+        eventually("the skip", || {
+            let row = routine_row(w, &bot, &id);
+            row["lastRun"]["outcome"] == "skipped" && row["nextRunMs"].as_i64().unwrap() > now_ms()
+        });
+        runs_of(w, &bot, &id)
+    };
+    let runs = poll(&mut service, &mut w);
+    assert_eq!(runs.len(), 2, "{runs:?}");
+    assert_eq!(runs[0]["reason"], "paused");
+    assert_eq!(runs[1], stopped, "the run that started keeps its record");
+    // The next poll's skip takes the place of that one.
+    let again = poll(&mut service, &mut w);
+    assert_eq!(again.len(), 2, "{again:?}");
+    assert_eq!(again[1], stopped);
+}
+
+#[test]
+fn a_run_whose_prompt_waits_and_never_runs_ends_failed() {
+    let home = home("run-never");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    let id = asked_routine(&mut w, &bot, "Never", "say never");
+    // No engine runs yet, and the one started refuses to: the prompt waits for it, and never goes.
+    let folder = home.join("bots").join(&bot);
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join("refuse-start"), "").unwrap();
+    start_run(&mut w, &bot, &id);
+    let run = run_that_ends(&mut w, &bot, &id, "failed");
+    assert!(
+        run["error"].as_str().unwrap().contains("cannot start"),
+        "{run}"
+    );
+    assert!(
+        run["runId"].is_string() && run["endedAtMs"].is_u64(),
+        "{run}"
+    );
+    assert_eq!(runs_of(&mut w, &bot, &id).len(), 1);
+    assert_eq!(routine_row(&mut w, &bot, &id)["lastRun"], run);
+    assert!(!prompts_log(&home, &bot).contains("say never"));
 }

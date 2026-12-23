@@ -222,6 +222,7 @@ pub fn profile_badge(profile: Option<&str>) -> Option<String> {
 /// What a line of the palette does when it is chosen.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Do {
+    Today,
     Project(String),
     Bot(String),
     BotPage(BotPage),
@@ -390,6 +391,7 @@ pub fn choices(bots: &[Bot], projects: &[Project], front: Front<'_>) -> Vec<Choi
             Do::Addons(tab),
         ));
     }
+    all.push(Choice::new("Pages", "Today", Do::Today));
     all.push(Choice::new("Pages", "Activity", Do::Activity));
     all.push(Choice::new("Pages", "App settings", Do::AppSettings).keys("⌘,"));
     all.push(Choice::new(

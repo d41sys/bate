@@ -789,6 +789,7 @@ impl State {
                 && *brief_id == card.id
             {
                 actions.clone_from(&card.actions);
+                self.revision += 1;
             }
         }
     }
@@ -1127,49 +1128,6 @@ impl State {
             return Vec::new();
         };
         self.answer_to(target, question, choice)
-    }
-
-    /// Acts (`approve` or `dismiss`) on a declarative Actionable Brief Card action.
-    /// `revision` is the one of the action as it was shown.
-    pub fn act_brief(
-        &mut self,
-        brief_id: &str,
-        action_id: &str,
-        decision: &str,
-        revision: u32,
-    ) -> Vec<String> {
-        let Some(mut fields) = self.target() else {
-            return Vec::new();
-        };
-        fields["brief"] = json!(brief_id);
-        fields["action"] = json!(action_id);
-        fields["decision"] = json!(decision);
-        fields["revision"] = json!(revision);
-        vec![self.request(Asked::Other, "act_brief", fields)]
-    }
-
-    /// Acts (`approve` or `dismiss`) on a Brief Card belonging to an explicit `bot` (used from
-    /// Briefs History where any bot's briefs can be inspected without opening it first).
-    pub fn act_brief_for(
-        &mut self,
-        bot: &str,
-        brief_id: &str,
-        action_id: &str,
-        decision: &str,
-        revision: u32,
-    ) -> Vec<String> {
-        if self.connection != Connection::Connected {
-            self.error = Some("not connected to the service".to_owned());
-            return Vec::new();
-        }
-        let fields = json!({
-            "bot": bot,
-            "brief": brief_id,
-            "action": action_id,
-            "decision": decision,
-            "revision": revision,
-        });
-        vec![self.request(Asked::Other, "act_brief", fields)]
     }
 
     /// `answer`, for a question of any conversation: a card of Activity names its own.

@@ -5,7 +5,8 @@
 //!
 //! The connection to the service runs on a thread of its own (`bridge`). When a line comes to an
 //! empty inbox the thread sends weft's `Proxy` a job that takes the lines in ([`App::take_in`]);
-//! the proxy wakes the window. Nothing polls: a window the service says nothing to draws no frame.
+//! the proxy wakes the window. Nothing polls: a window the service says nothing to draws a frame
+//! only for the minute's tick of its view (`App::tick`).
 
 use crate::app::{self, App, COMPOSER, Screen};
 use crate::bridge::Bridge;
@@ -218,6 +219,7 @@ struct Asked {
     messages: Option<usize>,
     /// The made-up service, though nothing else asks for it.
     fixture: bool,
+    today: bool,
     /// A made-up world in which a bot asks for a secret.
     secret: bool,
     /// A made-up world for a bot's Settings: what it reads and changes is answered.
@@ -245,6 +247,7 @@ fn ask(args: impl IntoIterator<Item = String>) -> Result<Asked, String> {
     let mut asked = Asked {
         messages: None,
         fixture: false,
+        today: false,
         secret: false,
         bot_settings: false,
         bot_pages: false,
@@ -261,6 +264,7 @@ fn ask(args: impl IntoIterator<Item = String>) -> Result<Asked, String> {
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--fixture" => asked.fixture = true,
+            "--today" => asked.today = true,
             "--secret" => asked.secret = true,
             "--bot-settings" => asked.bot_settings = true,
             "--bot-pages" => asked.bot_pages = true,
@@ -305,6 +309,8 @@ fn default_snapshots(script: &Path) -> PathBuf {
 /// - `--bot-settings`: the made-up service answers what a bot's Settings reads and changes.
 /// - `--voice`: a dictation has heard some words by the time the microphone is open.
 /// - `--changes`: in the made-up world Maple wrote files that can be undone.
+/// - `--today`: the made-up service has a Brief, runs and spend for Today, and no bot is asked for,
+///   so the window is on its first screen.
 /// - `--projects`: a project's room, bots, settings and surfaces are answered, and change.
 pub fn main(args: impl IntoIterator<Item = String>) -> Result<(), String> {
     let asked = ask(args)?;
@@ -326,6 +332,9 @@ pub fn main(args: impl IntoIterator<Item = String>) -> Result<(), String> {
     };
     let start = |asked: &Asked| {
         let service = Fixture::start(data(asked));
+        if asked.today {
+            service.answer("list_today", crate::fixture::filled_today());
+        }
         if asked.bot_settings {
             crate::bot_settings_made_up::install(&service);
         }
@@ -381,7 +390,7 @@ pub fn main(args: impl IntoIterator<Item = String>) -> Result<(), String> {
     }
     let service = start(&asked);
     let bridge = Bridge::start(service.socket().to_path_buf());
-    let want = (!asked.first_run && !asked.quick).then_some("b1");
+    let want = (!asked.first_run && !asked.quick && !asked.today).then_some("b1");
     let mut app = App::new(bridge, Zone::Fixed(0), Some(app::picture_now()), want);
     // A script presses things: nothing is said aloud (a file panel or a link is only kept, for the
     // script to answer or to expect).

@@ -80,6 +80,8 @@ pub enum Screen {
     ProjectMemory,
     /// The open project's Settings.
     ProjectSettings,
+    /// The day at a glance: the first screen when bots exist.
+    Today,
 }
 
 impl Screen {
@@ -88,6 +90,7 @@ impl Screen {
     pub fn prefix(self) -> Option<&'static str> {
         match self {
             Screen::Chat => None,
+            Screen::Today => Some("today:"),
             Screen::Activity => Some("activity:"),
             Screen::Settings => Some("settings:"),
             Screen::BotSettings => Some("bot:"),
@@ -198,6 +201,12 @@ pub struct App {
     pub to_end: bool,
     /// What the sheet shows.
     pub screen: Screen,
+    /// The window has yet to show its first screen: Today, once the bots are known.
+    pub(crate) land: bool,
+    /// The local day Today asked about.
+    pub today: crate::today::Page,
+    /// The Brief actions whose editor is open.
+    pub brief_editors: crate::brief::Editors,
     /// The nonce of the message being edited: sending replaces it and what followed.
     pub editing: Option<String>,
     /// The secrets being typed into cards, by the id of the question. Not kept past the answer.
@@ -308,6 +317,9 @@ impl App {
             was_loaded: false,
             to_end: false,
             screen: Screen::Chat,
+            land: want.is_none(),
+            today: Default::default(),
+            brief_editors: Default::default(),
             editing: None,
             secrets: HashMap::new(),
             popover: None,
@@ -455,6 +467,9 @@ impl App {
         }
         crate::shell::after_lines(self, act);
         crate::activity::after_lines(self);
+        crate::brief::after_lines(self);
+        crate::today::follow(self);
+        self.land();
         crate::settings::after_lines(self);
         crate::addons::after_lines(self);
         crate::projects::after_lines(self);
@@ -543,6 +558,27 @@ impl App {
                 self.state.error = Some(e);
             }
         }
+    }
+
+    /// A window that no bot was asked for starts on Today, unless the person went somewhere
+    /// while the bots were being read.
+    fn land(&mut self) {
+        if !self.land || !self.state.listed {
+            return;
+        }
+        self.land = false;
+        // A conversation opened meanwhile, from a notification, stays.
+        if self.screen == Screen::Chat && self.state.open.is_none() && !self.state.bots.is_empty() {
+            self.go(Screen::Today);
+        }
+    }
+
+    /// A minute passed: the clock moves, and a new day is asked about.
+    pub(crate) fn tick(&mut self) {
+        if self.follow_clock {
+            self.now = system_ms();
+        }
+        crate::today::follow(self);
     }
 
     /// The screen wants `resource` kept as the service says it is (`State::watch`).
@@ -749,6 +785,7 @@ impl App {
                 Vec::new()
             }
             Screen::Activity => crate::activity::enter(self),
+            Screen::Today => crate::today::enter(self),
         };
         self.send_all(requests);
         crate::pane::sync(self);
@@ -1563,29 +1600,6 @@ impl App {
     /// The person answers a question of the open conversation.
     pub fn answer(&mut self, question: &str, choice: &str) {
         let requests = self.state.answer(question, choice);
-        self.send_all(requests);
-    }
-
-    /// Approves or dismisses an action on a declarative Actionable Brief Card.
-    pub fn act_brief(&mut self, brief_id: &str, action_id: &str, decision: &str, revision: u32) {
-        let requests = self
-            .state
-            .act_brief(brief_id, action_id, decision, revision);
-        self.send_all(requests);
-    }
-
-    /// Approves or dismisses an action on a Brief Card belonging to an explicit `bot`.
-    pub fn act_brief_for(
-        &mut self,
-        bot: &str,
-        brief_id: &str,
-        action_id: &str,
-        decision: &str,
-        revision: u32,
-    ) {
-        let requests = self
-            .state
-            .act_brief_for(bot, brief_id, action_id, decision, revision);
         self.send_all(requests);
     }
 

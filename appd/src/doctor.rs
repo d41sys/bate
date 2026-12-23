@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use proto::connectors::{Connector, Transport};
 use proto::projects::Project;
-use proto::routines::{Routine, RoutineRun, RunOutcome};
+use proto::routines::{Routine, RoutineRun};
 use proto::{MAX_EVENT_FRAME, MAX_WINDOW_FRAME, WINDOW_PROTOCOL, read_frame, write_frame};
 use rusqlite::{Connection, OpenFlags, params};
 use serde::Serialize;
@@ -1549,10 +1549,10 @@ fn consecutive_routine_failures(
         let Ok(run) = serde_json::from_str::<RoutineRun>(&raw) else {
             break;
         };
-        match run.outcome {
-            RunOutcome::Skipped | RunOutcome::Missed => continue,
-            RunOutcome::Failed => failures = failures.saturating_add(1),
-            RunOutcome::Sent | RunOutcome::Limit | RunOutcome::Silent => break,
+        match run.failed() {
+            None => continue,
+            Some(true) => failures = failures.saturating_add(1),
+            Some(false) => break,
         }
     }
     Ok(failures)
@@ -1671,6 +1671,7 @@ fn check_exports_perms(home: &Path) -> Check {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use proto::routines::RunOutcome;
     use std::os::unix::net::UnixListener;
 
     struct TempDir(PathBuf);
@@ -2609,6 +2610,8 @@ mod tests {
         let make_run = |at_ms: u64, outcome: RunOutcome, err: Option<String>| RoutineRun {
             at_ms,
             outcome,
+            run_id: None,
+            ended_at_ms: None,
             error: err,
             reason: None,
             detail: None,

@@ -5,6 +5,7 @@
 pub mod attach;
 pub mod attention;
 pub mod bridge;
+pub mod brief;
 pub mod chat;
 pub mod conversations;
 pub mod live_strip;
@@ -16,6 +17,7 @@ pub mod service;
 pub mod state;
 pub mod system;
 pub mod times;
+pub mod today;
 pub mod voice;
 pub mod zone;
 

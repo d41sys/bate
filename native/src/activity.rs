@@ -5,19 +5,18 @@
 use crate::app::{App, COMPOSER, Screen};
 use crate::ask;
 use crate::attention::{self, AttentionItem, Section};
-use crate::controls;
+use crate::brief;
 use crate::forms::{self, Kind};
 use crate::icons::{Glyph, sign};
 use crate::resource::Resource;
-use crate::times;
 use crate::tokens::*;
 use crate::view::avatar;
-use proto::brief::{ActionStatus, BriefCard, Risk};
+use proto::brief::BriefCard;
 use proto::risk::RiskCategory;
 use serde::Deserialize;
 use serde_json::json;
 use weft::motion::Motion;
-use weft::{Align, ColorExt, Cursor, El, Role, Shadow, col, row, text};
+use weft::{Align, ColorExt, Cursor, El, Role, col, row, text};
 
 type V = El<App>;
 
@@ -211,7 +210,7 @@ fn briefs_body(app: &App, k: &Tokens) -> V {
         return quiet(msg, k);
     }
     for card in cards {
-        list = list.child(brief_history_card(app, &card, k));
+        list = list.child(brief::card(app, k, "activity-brief", &card));
     }
     col()
         .key("activity-briefs")
@@ -220,169 +219,6 @@ fn briefs_body(app: &App, k: &Tokens) -> V {
         .scroll_y()
         .align(Align::Center)
         .child(list.w_full().max_w(THREAD_W + 2.0 * SPACE_5))
-}
-
-/// What became of a Brief action, in the person's words.
-pub(crate) fn brief_status(status: ActionStatus) -> &'static str {
-    match status {
-        ActionStatus::Pending => "Waiting for you",
-        ActionStatus::Executing => "Running…",
-        ActionStatus::Completed => "Done",
-        ActionStatus::Failed => "Failed",
-        ActionStatus::Uncertain => "Outcome unknown: it may have happened",
-        ActionStatus::Dismissed => "Dismissed",
-        ActionStatus::Quarantined => "Cannot be run",
-    }
-}
-
-fn brief_history_card(app: &App, card: &BriefCard, k: &Tokens) -> V {
-    let bot = app.state.bots.iter().find(|b| b.id == card.bot);
-    let bot_name = bot.map_or(card.bot.as_str(), |b| b.name.as_str());
-    let when = times::day_time(&app.zone, card.at_ms as i64, app.now);
-    let (open_bot, open_conv) = (card.bot.clone(), card.conversation.clone());
-    let mut header = row().gap(SPACE_2).align(Align::Center);
-    if let Some(bot) = bot {
-        header = header.child(avatar(bot, AVATAR, k));
-    }
-    header = header
-        .child(
-            text(bot_name)
-                .font_size(SIZE_UI)
-                .line_height(LEADING)
-                .weight(WEIGHT_STRONG)
-                .color(k.fg),
-        )
-        .child(
-            text(when)
-                .font_size(SIZE_SMALL)
-                .line_height(LEADING_SMALL)
-                .color(k.fg_muted)
-                .w(0.0)
-                .grow(1.0),
-        );
-    if !card.conversation.is_empty() {
-        header = header.child(
-            forms::action(
-                k,
-                format!("activity-brief-open-{}-{}", card.bot, card.id),
-                "Open",
-                Kind::Fill,
-                true,
-                true,
-            )
-            .on_press_with(move |app: &mut App, act| {
-                app.open_conversation(&open_bot, &open_conv);
-                act.focus(COMPOSER);
-            }),
-        );
-    }
-    let mut box_el = col()
-        .key(format!("activity-brief-{}-{}", card.bot, card.id))
-        .shrink(0.0)
-        .pad_xy(SPACE_4, SPACE_3)
-        .gap(SPACE_2)
-        .radius(RADIUS_L)
-        .fill(k.bg_soft)
-        .shadow(Shadow::inset(0.0, 0.0, 0.0, 1.0, k.border))
-        .child(header)
-        .child(
-            text(&card.title)
-                .font_size(SIZE_UI)
-                .line_height(LEADING)
-                .weight(WEIGHT_STRONG)
-                .color(k.fg),
-        )
-        .child(
-            text(&card.summary)
-                .font_size(SIZE_SMALL)
-                .line_height(LEADING_SMALL)
-                .color(k.fg_muted),
-        );
-    for act in &card.actions {
-        let risk_tone = match act.risk {
-            Risk::Low => weft_kit::Tone::Neutral,
-            Risk::Medium => weft_kit::Tone::Warning,
-            Risk::High => weft_kit::Tone::Danger,
-        };
-        let risk_word = match act.risk {
-            Risk::Low => "Low risk",
-            Risk::Medium => "Medium risk",
-            Risk::High => "High risk",
-        };
-        let mut act_row = col()
-            .key(format!("activity-brief-{}-{}", card.id, act.id))
-            .pad_xy(SPACE_3, SPACE_2)
-            .gap(SPACE_1)
-            .radius(RADIUS_M)
-            .fill(k.bg_raised)
-            .shadow(Shadow::inset(0.0, 0.0, 0.0, 1.0, k.border))
-            .child(
-                row()
-                    .gap(SPACE_2)
-                    .align(Align::Center)
-                    .child(
-                        text(&act.label)
-                            .font_size(SIZE_UI)
-                            .line_height(LEADING)
-                            .weight(WEIGHT_STRONG)
-                            .color(k.fg)
-                            .w(0.0)
-                            .grow(1.0),
-                    )
-                    .child(
-                        controls::kit_cx(k.scheme, |cx| {
-                            weft_kit::Badge::new(risk_word).tone(risk_tone).build(cx)
-                        })
-                        .pad_xy(SPACE_2, 0.0)
-                        .radius(RADIUS_S),
-                    ),
-            );
-        if !act.preview.trim().is_empty() {
-            act_row = act_row.child(
-                text(&act.preview)
-                    .font_size(SIZE_SMALL)
-                    .line_height(LEADING_SMALL)
-                    .color(k.fg_muted),
-            );
-        }
-        let footer = match act.status {
-            ActionStatus::Pending => {
-                let (b1, id1, aid1) = (card.bot.clone(), card.id.clone(), act.id.clone());
-                let (b2, id2, aid2) = (card.bot.clone(), card.id.clone(), act.id.clone());
-                let revision = act.revision;
-                forms::actions(vec![
-                    forms::action(
-                        k,
-                        format!("activity-brief-{}-{}-approve", card.id, act.id),
-                        "Approve",
-                        Kind::Primary,
-                        true,
-                        true,
-                    )
-                    .on_press(move |app: &mut App| {
-                        app.act_brief_for(&b1, &id1, &aid1, "approve", revision);
-                    }),
-                    forms::action(
-                        k,
-                        format!("activity-brief-{}-{}-dismiss", card.id, act.id),
-                        "Dismiss",
-                        Kind::Fill,
-                        true,
-                        true,
-                    )
-                    .on_press(move |app: &mut App| {
-                        app.act_brief_for(&b2, &id2, &aid2, "dismiss", revision);
-                    }),
-                ])
-            }
-            settled => text(brief_status(settled))
-                .font_size(SIZE_SMALL)
-                .line_height(LEADING_SMALL)
-                .color(k.fg_muted),
-        };
-        box_el = box_el.child(act_row.child(footer));
-    }
-    box_el
 }
 
 /// `.attention > li`: the button that opens the conversation, and the questions it has.

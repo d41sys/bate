@@ -410,6 +410,56 @@ pub struct Run {
     pub tokens: Option<crate::bot_settings_usage::Tally>,
     pub structured_output: Option<Value>,
     pub diff: Option<proto::routines::RunDiff>,
+    /// Names a run whose prompt the service sent and followed to its end.
+    pub run_id: Option<String>,
+    pub missed_count: Option<u32>,
+    pub first_missed_at_ms: Option<i64>,
+}
+
+impl Run {
+    /// Whether the service still follows the run's turn.
+    pub fn in_flight(&self) -> bool {
+        self.outcome == "sent" && self.run_id.is_some()
+    }
+
+    fn word(&self) -> &str {
+        match self.outcome.as_str() {
+            "sent" if self.in_flight() => "Running",
+            "sent" => "Sent",
+            "done" => "Done",
+            "silent" => "Nothing to report",
+            "failed" => "Failed",
+            "missed" => "Missed",
+            "limit" => "Stopped",
+            "skipped" => "Skipped",
+            other => other,
+        }
+    }
+
+    /// Why the service did not run a slot it skipped.
+    pub fn why_skipped(&self) -> Option<String> {
+        (self.outcome == "skipped")
+            .then(|| skip_why(self.reason.as_deref(), self.detail.as_deref()))
+            .flatten()
+    }
+
+    /// What the outcome's one word leaves out.
+    pub fn note(&self, cal: &impl Calendar, now: i64) -> Option<String> {
+        match self.outcome.as_str() {
+            "sent" if self.run_id.is_none() => Some("How it ended was not recorded.".to_owned()),
+            "missed" => {
+                let since = self
+                    .first_missed_at_ms
+                    .map(|at| format!(", the first {}", times::day_time(cal, at, now)))
+                    .unwrap_or_default();
+                Some(match self.missed_count {
+                    Some(n) if n > 1 => format!("{n} slots were missed{since}."),
+                    _ => format!("A slot was missed{since}."),
+                })
+            }
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -1135,19 +1185,22 @@ fn code_line(k: &Tokens, before: &str, code: &str) -> V {
         .color(k.fg_muted)
 }
 
-fn outcome_badge(k: &Tokens, run: &Run) -> V {
-    let word = match run.outcome.as_str() {
-        "sent" => "Done",
-        "failed" => "Failed",
-        "missed" => "Missed",
-        "limit" => "Stopped",
-        "skipped" => "Skipped",
-        other => other,
-    };
+/// The reason the service gives for how the run ended: an error, except from a run that had
+/// nothing to report.
+pub(crate) fn reason_line(k: &Tokens, run: &Run) -> Option<V> {
+    let why = run.error.as_deref()?;
+    Some(if run.outcome == "silent" {
+        addons::small(k, why)
+    } else {
+        addons::small_error(k, why)
+    })
+}
+
+pub(crate) fn outcome_badge(k: &Tokens, run: &Run) -> V {
     badge(
         k,
-        word,
-        matches!(run.outcome.as_str(), "sent" | "skipped"),
+        run.word(),
+        matches!(run.outcome.as_str(), "sent" | "done" | "silent" | "skipped"),
         k.tile_fill(),
         SPACE_2,
     )
@@ -1241,11 +1294,12 @@ fn row_of(app: &App, k: &Tokens, cx: &Cx, bot: &Bot, r: &Routine) -> V {
         lines.push(addons::small(k, &when_next));
     }
     if let Some(last) = &r.last_run {
-        if let Some(error) = &last.error {
-            lines.push(addons::small_error(k, error));
-        }
-        if let Some(why) = skip_why(last.reason.as_deref(), last.detail.as_deref()) {
-            lines.push(addons::small(k, &why));
+        lines.extend(reason_line(k, last));
+        for words in [last.why_skipped(), last.note(&app.zone, app.now)]
+            .into_iter()
+            .flatten()
+        {
+            lines.push(addons::small(k, &words));
         }
         if let Some(tokens) = &last.tokens {
             lines.push(addons::small(k, &format!("Used {}", token_count(tokens))));
@@ -1728,13 +1782,12 @@ fn past_runs(app: &App, k: &Tokens, bot: &str, id: &str) -> V {
                                     LEADING,
                                     k.fg,
                                 )];
-                                if let Some(error) = &x.error {
-                                    parts.push(addons::small_error(k, error));
-                                }
-                                if let Some(why) =
-                                    skip_why(x.reason.as_deref(), x.detail.as_deref())
+                                parts.extend(reason_line(k, x));
+                                for words in [x.why_skipped(), x.note(&app.zone, app.now)]
+                                    .into_iter()
+                                    .flatten()
                                 {
-                                    parts.push(addons::small(k, &why));
+                                    parts.push(addons::small(k, &words));
                                 }
                                 match x.by.as_deref() {
                                     Some("user") => parts.push(addons::small(k, "Started by you")),

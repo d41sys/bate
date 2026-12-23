@@ -7,8 +7,30 @@ const ENDS: Record<After["outcome"], string> = { done: "finishes a turn", failed
 /** When a routine that follows another bot starts, in words; `name`: that bot's name, if it is known. */
 export const afterText = ({ bot, outcome }: After, name?: string) => `After ${name ?? bot} ${ENDS[outcome]}`;
 
+const WORDS: Record<Exclude<RoutineRun["outcome"], "sent">, string> = { done: "Done", failed: "Failed", missed: "Missed", limit: "Stopped", skipped: "Skipped", silent: "Nothing to report" };
+
+/** How a run stands, in a word. A sent run with an id is under way; one without is from before the service recorded how runs end. */
+export const runWord = ({ outcome, runId }: Pick<RoutineRun, "outcome" | "runId">) => (outcome === "sent" ? (runId ? "Running" : "Sent") : WORDS[outcome]);
+
+/** What the word of a run leaves out: how an older sent run ended is not known. */
+export const runNote = ({ outcome, runId }: Pick<RoutineRun, "outcome" | "runId">) => (outcome === "sent" && !runId ? "How it ended was not recorded." : undefined);
+
+/** The class of a run's reason: an error, except from a run that had nothing to report. */
+export const reasonClass = ({ outcome }: Pick<RoutineRun, "outcome">) => (outcome === "silent" ? undefined : "error");
+
+/** What `set_paused` for every bot answers. */
+export type PausedAll = { failed: { bot: string; message: string }[]; kept?: string[]; paused?: string[]; resumed?: string[] };
+
+/** What the person should know of Pause all or Resume all: the bots it failed on or left paused; nothing otherwise. */
+export function pauseReport({ failed, kept = [] }: PausedAll, name: (bot: string) => string): string {
+  const lines = failed.map((f) => `${name(f.bot)}: ${f.message}`);
+  if (kept.length) lines.push(`Still paused, because you paused ${kept.length === 1 ? "it on its own" : "them one by one"}: ${kept.map(name).join(", ")}.`);
+  return lines.join(" ");
+}
+
 /** Why a run was skipped, in words; nothing for a run that was not skipped. */
-export function skipWhy({ reason, detail }: Pick<RoutineRun, "reason" | "detail">): string | undefined {
+export function skipWhy({ outcome, reason, detail }: Pick<RoutineRun, "outcome" | "reason" | "detail">): string | undefined {
+  if (outcome !== "skipped") return undefined;
   const info = detail?.trim();
   switch (reason) {
     case undefined:

@@ -2,13 +2,12 @@ import { useEffect, useState } from "react";
 import { RowMenu } from "./RowMenu.tsx";
 import { Sheet } from "./Sheet.tsx";
 import { dayTime, EVERY, when } from "./times.ts";
-import { afterText, checkText, heldText, skipWhy, watchArguments, watchText, watchTools } from "./routines.ts";
+import { afterText, checkText, heldText, reasonClass, runNote, runWord, skipWhy, watchArguments, watchText, watchTools } from "./routines.ts";
 import { tokenCount } from "./usage.ts";
 import { inShell, listen, openInBrowser, request } from "./service.ts";
 import type { After, Bot, Connector, Frequency, Permissions, Routine, RoutineRun } from "./types.ts";
 import { useLater } from "./useLater.ts";
 
-const OUTCOME: Record<RoutineRun["outcome"], string> = { sent: "Done", failed: "Failed", missed: "Missed", limit: "Stopped", skipped: "Skipped" };
 const CHANNEL_NAME: Record<string, string> = { telegram: "Telegram", discord: "Discord" };
 type PairedChat = { kind: string; chat: string; name: string };
 const deliverKey = (channel?: string, chat?: string) => (channel && chat ? `${channel}:${chat}` : "");
@@ -24,8 +23,8 @@ const formOf = (r: Routine): typeof blank => ({ name: r.name, prompt: r.prompt, 
 /** A device on the network may not set a precheck, a watch, or a delivery chat: its frames leave them out and the service keeps the ones there are. */
 const frame = (r: Routine): Routine => (inShell ? r : { ...r, precheck: undefined, watch: undefined, deliverChannel: undefined, deliverChat: undefined });
 
-/** How a run ended: a quiet badge when it went well, a plain one when the person should look. */
-const Outcome = ({ run }: { run: RoutineRun }) => <span className={run.outcome === "sent" || run.outcome === "skipped" ? "badge quiet" : "badge"}>{OUTCOME[run.outcome]}</span>;
+/** How a run stands: a quiet badge when there is nothing to do about it, a plain one when the person should look. */
+const Outcome = ({ run }: { run: RoutineRun }) => <span className={["sent", "done", "silent", "skipped"].includes(run.outcome) ? "badge quiet" : "badge"}>{runWord(run)}</span>;
 
 function PastRuns({ bot, routineId }: { bot: string; routineId: string }) {
   const [open, setOpen] = useState(false);
@@ -54,8 +53,9 @@ function PastRuns({ bot, routineId }: { bot: string; routineId: string }) {
           {runs.map((x, i) => (
             <li key={`${x.atMs}-${i}`}>
               <span>{dayTime(x.atMs)}</span>
-              {x.error && <small className="error">{x.error}</small>}
+              {x.error && <small className={reasonClass(x)}>{x.error}</small>}
               {skipWhy(x) && <small>{skipWhy(x)}</small>}
+              {runNote(x) && <small>{runNote(x)}</small>}
               {x.by === "user" && <small>Started by you</small>}
               {x.by === "after" && <small>Started after another bot</small>}
               <Outcome run={x} />
@@ -149,8 +149,9 @@ export function Routines({ bot }: { bot: string }) {
                     {r.enabled && (r.backoff?.nextRunMs ?? r.nextRunMs) !== undefined && r.lastRun && ". "}
                     {r.lastRun && `Last: ${dayTime(r.lastRun.atMs)}${r.lastRun.by === "user" ? " (started by you)" : r.lastRun.by === "after" ? " (after another bot)" : r.lastRun.by === "watch" ? " (a change)" : ""}`}
                   </small>
-                  {r.lastRun?.error && <small className="error">{r.lastRun.error}</small>}
+                  {r.lastRun?.error && <small className={reasonClass(r.lastRun)}>{r.lastRun.error}</small>}
                   {r.lastRun && skipWhy(r.lastRun) && <small>{skipWhy(r.lastRun)}</small>}
+                  {r.lastRun && runNote(r.lastRun) && <small>{runNote(r.lastRun)}</small>}
                   {r.lastRun?.tokens && <small>Used {tokenCount(r.lastRun.tokens)}</small>}
                   {r.lastRun?.reason === "signed_out" && r.lastRun.detail && <button className="small" onClick={() => void run(request<{ url: string }>("sign_in_connector", { bot, name: r.lastRun!.detail }).then((d) => openInBrowser(d.url)))}>Sign in to {r.lastRun.detail}</button>}
                   {r.readOnly && <small>Through Bate it only reads when it runs on its own.</small>}

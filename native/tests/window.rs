@@ -37,7 +37,7 @@ fn the_bots_are_listed_by_project_with_the_state_of_each() {
     for words in ["Working…", "Needs you", "Paused"] {
         assert!(all.iter().any(|t| t == words), "{words} in {all:?}");
     }
-    assert!(all.contains(&"Choose a bot or a project.".to_owned()));
+    assert!(all.contains(&"Today's brief".to_owned()), "{all:?}");
 }
 
 #[test]

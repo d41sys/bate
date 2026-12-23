@@ -54,7 +54,7 @@ export type Schedule = {
 export type Tokens = { input: number; cached: number; output: number };
 
 /** `reason`: why a skipped run was not run (`paused`, `signed_out`, `backoff`, `limit`, `busy`, `rate`, `precheck`); `detail`: the connector, the token limit's words, or the first line the precheck printed; `by`: `user` for a run the person started, `after` for one that began when another bot's turn ended; `tokens`: what the run's requests used, when the server said. */
-export type RoutineRun = { atMs: number; outcome: "sent" | "failed" | "missed" | "limit" | "skipped"; error?: string; reason?: string; detail?: string; by?: string; tokens?: Tokens };
+export type RoutineRun = { atMs: number; outcome: "sent" | "done" | "failed" | "missed" | "limit" | "skipped" | "silent"; runId?: string; error?: string; reason?: string; detail?: string; by?: string; tokens?: Tokens };
 
 /** Tokens used over a period, and how many of its requests the server said nothing of (`get_usage`). */
 export type Tally = Tokens & { unreported: number };

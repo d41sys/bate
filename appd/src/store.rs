@@ -14,7 +14,7 @@ use proto::brief::{ActionStatus, BriefCard, Risk};
 use proto::connectors::{Connector, Transport};
 use proto::permissions::{Grant, GrantScope, Kind, Level};
 use proto::projects::Project;
-use proto::routines::{Routine, RoutineRun};
+use proto::routines::{ENDED_RESTART, Routine, RoutineRun};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -596,7 +596,7 @@ CREATE INDEX IF NOT EXISTS brief_cards_bot ON brief_cards(bot, at);
 CREATE TABLE IF NOT EXISTS notification_prefs(id INTEGER PRIMARY KEY CHECK (id = 1), level TEXT NOT NULL, quiet_start TEXT NOT NULL, quiet_end TEXT NOT NULL, snooze_until_ms INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS step_limits(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE, steps INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS checks(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE, kind TEXT NOT NULL, with_what TEXT NOT NULL DEFAULT '');
-CREATE TABLE IF NOT EXISTS paused(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE);
+CREATE TABLE IF NOT EXISTS paused(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE, by_all INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS web_search(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE, enabled INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS providers(id INTEGER PRIMARY KEY CHECK (id = 1), url TEXT NOT NULL, key TEXT);
 CREATE TABLE IF NOT EXISTS provider_profiles(id TEXT PRIMARY KEY, name TEXT NOT NULL, url TEXT NOT NULL, default_model TEXT, has_key INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL);
@@ -772,7 +772,9 @@ fn brief_rows(conn: &Connection, filter: &str) -> Result<Vec<(String, String, St
 fn write_brief(conn: &Connection, card: &BriefCard) -> Result<()> {
     conn.execute(
         "INSERT INTO brief_cards(id, bot, conversation, card, at) VALUES (?1, ?2, ?3, ?4, ?5) \
-         ON CONFLICT(id) DO UPDATE SET card = ?4 WHERE bot = ?2 AND conversation = ?3",
+         ON CONFLICT(id) DO UPDATE SET \
+         card = json_set(?4, '$.changedAtMs', CAST(unixepoch('subsec') * 1000 AS INTEGER)) \
+         WHERE bot = ?2 AND conversation = ?3",
         params![card.id, card.bot, card.conversation, json(card), card.at_ms],
     )?;
     update_brief_entries(conn, card, |entry| entry["actions"] = json!(card.actions))
@@ -880,6 +882,30 @@ fn interrupted_briefs(conn: &Connection) -> Result<()> {
             }
         }
         write_brief(conn, &card)?;
+    }
+    Ok(())
+}
+
+/// A run in flight when the service stopped has no one left to end it: it failed.
+fn lost_runs(conn: &Connection) -> Result<()> {
+    let now = crate::sys::now_ms();
+    for (table, column, run) in [
+        ("routine_runs", "run", "$"),
+        ("routines", "routine", "$.lastRun"),
+    ] {
+        conn.execute(
+            &format!(
+                "UPDATE {table} SET {column} = json_set({column}, '{run}.outcome', 'failed', \
+                 '{run}.reason', ?1, '{run}.error', ?2, '{run}.endedAtMs', ?3) \
+                 WHERE json_extract({column}, '{run}.outcome') = 'sent' \
+                 AND json_extract({column}, '{run}.runId') IS NOT NULL"
+            ),
+            params![
+                ENDED_RESTART,
+                "The service stopped before the run ended.",
+                now
+            ],
+        )?;
     }
     Ok(())
 }
@@ -1012,6 +1038,13 @@ fn migrate(conn: &Connection) -> Result<()> {
         ] {
             tx.execute(&format!("ALTER TABLE mail ADD COLUMN {column}"), [])?;
         }
+    }
+    // A bot paused before Pause all was told apart is taken as paused one by one.
+    if !has_column(&tx, "paused", "by_all")? {
+        tx.execute(
+            "ALTER TABLE paused ADD COLUMN by_all INTEGER NOT NULL DEFAULT 0",
+            [],
+        )?;
     }
     if !has_column(&tx, "token_limits", "daily_spend_cents")? {
         tx.execute(
@@ -2291,6 +2324,7 @@ impl Store {
         conn.execute("DELETE FROM questions", [])?;
         let tx = conn.unchecked_transaction()?;
         interrupted_briefs(&tx)?;
+        lost_runs(&tx)?;
         tx.commit()?;
         move_secrets(&conn)?;
         Ok(Store(conn))
@@ -2597,6 +2631,53 @@ impl Store {
         stmt.query_map([bot], |r| parse(r.get(0)?))?.collect()
     }
 
+    /// Every bot's cards that concern the day from `since_ms` on: proposed or changed in it,
+    /// and, however old, each with an action that waits or runs. Newest first, and not cut off.
+    pub fn today_briefs(&self, since_ms: u64) -> Result<Vec<BriefCard>> {
+        let mut stmt = self.0.prepare_cached(
+            "SELECT card FROM brief_cards WHERE at >= ?1 \
+             OR json_extract(card, '$.changedAtMs') >= ?1 \
+             OR EXISTS (SELECT 1 FROM json_each(card, '$.actions') \
+                        WHERE json_extract(value, '$.status') IN ('pending', 'executing')) \
+             ORDER BY at DESC, rowid DESC",
+        )?;
+        stmt.query_map([since_ms], |r| parse(r.get(0)?))?.collect()
+    }
+
+    /// Every bot's runs that started or ended since `since_ms`, and those in flight, as
+    /// `(bot, routine id, run)`, newest first.
+    pub fn runs_since(&self, since_ms: u64) -> Result<Vec<(String, String, RoutineRun)>> {
+        let mut stmt = self.0.prepare_cached(
+            "SELECT bot, routine, run FROM routine_runs \
+             WHERE json_extract(run, '$.atMs') >= ?1 OR json_extract(run, '$.endedAtMs') >= ?1 \
+             OR (json_extract(run, '$.outcome') = 'sent' \
+                 AND json_extract(run, '$.runId') IS NOT NULL) \
+             ORDER BY json_extract(run, '$.atMs') DESC, seq DESC",
+        )?;
+        stmt.query_map([since_ms], |r| {
+            Ok((r.get(0)?, r.get(1)?, parse(r.get(2)?)?))
+        })?
+        .collect()
+    }
+
+    /// What each bot's model requests used since `since_ms`, of the 90 days that are kept.
+    pub fn spend_since(&self, since_ms: u64) -> Result<Vec<(String, proto::Tokens)>> {
+        let mut stmt = self.0.prepare_cached(
+            "SELECT bot, SUM(input), SUM(cached), SUM(output) FROM token_events \
+             WHERE at >= ?1 GROUP BY bot ORDER BY bot",
+        )?;
+        stmt.query_map([since_ms], |r| {
+            let used = proto::Tokens {
+                input: r.get(1)?,
+                cached: r.get(2)?,
+                output: r.get(3)?,
+                ..proto::Tokens::default()
+            };
+            Ok((r.get(0)?, used))
+        })?
+        .collect()
+    }
+
     /// Fetches a single Brief Card by id for `bot`.
     pub fn brief(&self, bot: &str, id: &str) -> Result<Option<BriefCard>> {
         self.0
@@ -2775,6 +2856,25 @@ impl Store {
             false => "DELETE FROM paused WHERE bot = ?1",
         };
         self.0.execute(sql, [bot]).map(drop)
+    }
+
+    /// `None` when `bot` is not paused; else whether Pause all paused it.
+    pub fn paused_by_all(&self, bot: &str) -> Result<Option<bool>> {
+        self.0
+            .query_row("SELECT by_all FROM paused WHERE bot = ?1", [bot], |r| {
+                r.get(0)
+            })
+            .optional()
+    }
+
+    /// Records whether Pause all paused `bot`, which is paused.
+    pub fn set_paused_by_all(&self, bot: &str, by_all: bool) -> Result<()> {
+        self.0
+            .execute(
+                "UPDATE paused SET by_all = ?2 WHERE bot = ?1",
+                params![bot, by_all],
+            )
+            .map(drop)
     }
 
     /// Adds one answered model request to what `bot` used on `day` (`YYYY-MM-DD`, local) in
@@ -5177,18 +5277,46 @@ impl Store {
     }
 
     /// Stores `routine` together with its `last_run` as a past run, in one transaction: a crash
-    /// cannot keep the run and lose the routine's next slot. `replace_last`: the run takes the
-    /// place of the newest one (a prompt recorded as sent that the engine then refused).
-    pub fn put_run(&self, bot: &str, routine: &Routine, replace_last: bool) -> Result<()> {
+    /// cannot keep the run and lose the routine's next slot. `folds`: the run is a skip that
+    /// takes the place of the newest one, if that is a skip of the same reason.
+    pub fn put_run(&self, bot: &str, routine: &Routine, folds: bool) -> Result<()> {
         let id = routine.id.as_deref().expect("stored routines have an id");
         let run = routine.last_run.as_ref().expect("the run to record");
         let tx = self.0.unchecked_transaction()?;
-        if replace_last {
-            self.replace_last_run(bot, id, run)?;
-        } else {
+        if !(folds && self.replace_skip(bot, id, run)?) {
             self.add_run(bot, id, run)?;
         }
         self.put_routine(bot, routine)?;
+        tx.commit()
+    }
+
+    /// The run of a routine that has `run_id`.
+    pub fn run(&self, bot: &str, routine: &str, run_id: &str) -> Result<Option<RoutineRun>> {
+        self.0
+            .query_row(
+                "SELECT run FROM routine_runs WHERE bot = ?1 AND routine = ?2 \
+                 AND json_extract(run, '$.runId') = ?3",
+                [bot, routine, run_id],
+                |r| parse(r.get(0)?),
+            )
+            .optional()
+    }
+
+    /// Puts `run`, which has a run id, in place of the run of that id: in the history, and as
+    /// the routine's last run if no later one took that place.
+    pub fn end_run(&self, bot: &str, routine: &str, run: &RoutineRun) -> Result<()> {
+        let tx = self.0.unchecked_transaction()?;
+        let values = params![bot, routine, run.run_id, json(run)];
+        tx.execute(
+            "UPDATE routine_runs SET run = ?4 WHERE bot = ?1 AND routine = ?2 \
+             AND json_extract(run, '$.runId') = ?3",
+            values,
+        )?;
+        tx.execute(
+            "UPDATE routines SET routine = json_set(routine, '$.lastRun', json(?4)) \
+             WHERE bot = ?1 AND id = ?2 AND json_extract(routine, '$.lastRun.runId') = ?3",
+            values,
+        )?;
         tx.commit()
     }
 
@@ -5207,14 +5335,17 @@ impl Store {
             .map(drop)
     }
 
-    fn replace_last_run(&self, bot: &str, routine: &str, run: &RoutineRun) -> Result<()> {
-        self.0
-            .execute(
-                "UPDATE routine_runs SET run = ?3 WHERE seq =
-                 (SELECT max(seq) FROM routine_runs WHERE bot = ?1 AND routine = ?2)",
-                params![bot, routine, json(run)],
-            )
-            .map(drop)
+    /// Puts the skip `run` in the place of the newest one, only if that one is a skip of the same
+    /// reason: a run that started is never replaced. Says whether it did.
+    fn replace_skip(&self, bot: &str, routine: &str, run: &RoutineRun) -> Result<bool> {
+        let replaced = self.0.execute(
+            "UPDATE routine_runs SET run = ?3 WHERE seq =
+             (SELECT max(seq) FROM routine_runs WHERE bot = ?1 AND routine = ?2)
+             AND json_extract(run, '$.outcome') = 'skipped'
+             AND json_extract(run, '$.reason') IS json_extract(?3, '$.reason')",
+            params![bot, routine, json(run)],
+        )?;
+        Ok(replaced > 0)
     }
 
     /// A routine's past runs, newest first.
@@ -7368,6 +7499,8 @@ mod tests {
         let run = |at_ms, outcome| RoutineRun {
             at_ms,
             outcome,
+            run_id: None,
+            ended_at_ms: None,
             error: None,
             reason: None,
             detail: None,
@@ -7386,15 +7519,25 @@ mod tests {
         store
             .add_run("b1", "other", &run(1, RunOutcome::Sent))
             .unwrap();
-        store
-            .replace_last_run("b1", "r1", &run(999, RunOutcome::Failed))
-            .unwrap();
+        // A skip takes no place but an earlier skip's of the same reason.
+        let skip = |at_ms, reason: &str| RoutineRun {
+            reason: Some(reason.to_owned()),
+            ..run(at_ms, RunOutcome::Skipped)
+        };
+        assert!(!store.replace_skip("b1", "r1", &skip(999, "busy")).unwrap());
+        store.add_run("b1", "r1", &skip(999, "busy")).unwrap();
+        assert!(
+            !store
+                .replace_skip("b1", "r1", &skip(1000, "paused"))
+                .unwrap()
+        );
+        assert!(store.replace_skip("b1", "r1", &skip(1001, "busy")).unwrap());
 
         let runs = store.runs("b1", "r1").unwrap();
         assert_eq!(runs.len(), MAX_RUNS as usize);
-        assert_eq!(runs[0], run(999, RunOutcome::Failed));
-        assert_eq!(runs[1], run(MAX_RUNS as u64 + 4, RunOutcome::Sent));
-        assert_eq!(runs.last().unwrap().at_ms, 6);
+        assert_eq!(runs[0], skip(1001, "busy"));
+        assert_eq!(runs[1], run(MAX_RUNS as u64 + 5, RunOutcome::Sent));
+        assert_eq!(runs.last().unwrap().at_ms, 7);
         assert_eq!(
             store.runs("b1", "other").unwrap(),
             [run(1, RunOutcome::Sent)]

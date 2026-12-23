@@ -1671,6 +1671,8 @@ mod tests {
         // Paired devices cannot trigger outbound channel deliveries or clear dead-letter records.
         "retry_outbox",
         "dismiss_outbox",
+        // Today is the Mac app's screen: the page reads none of it, so a device gets none of it.
+        "list_today",
     ];
 
     /// The commands the service knows: the arms of the `match` in `Core::request`, read from its
