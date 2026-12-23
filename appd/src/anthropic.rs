@@ -71,29 +71,74 @@ fn ask(base: &str, path: &str, key: &str, body: Option<&Value>) -> Result<Value,
     if status == 200 && answer.is_object() {
         return Ok(answer);
     }
-    Err(refusal(status, &answer, key))
+    let model = body.and_then(|b| b["model"].as_str());
+    Err(refusal(status, &answer, key, model))
 }
 
-fn refusal(status: u16, answer: &Value, key: &str) -> Failure {
+/// The sentence for an answer that is not 200. `model` is the one the request named, if it named
+/// one: only when that is what was refused is another one worth choosing.
+fn refusal(status: u16, answer: &Value, key: &str, model: Option<&str>) -> Failure {
     let error = &answer["error"];
     let kind = error["type"].as_str().unwrap_or("");
     let message = error["message"].as_str().unwrap_or("");
     // A spend limit comes as a 400 or a 429; only its words or its code tell it apart.
-    let spent = message.contains("credit balance")
-        || message.contains("API usage limits")
+    let spent = message.contains("API usage limits")
         || error["details"]["error_code"] == "enforced_spend_limit_reached";
+    // A key made for a whole organization has to name a workspace with each request.
+    let unscoped =
+        message.contains("anthropic-workspace-id") || message.contains("scoped to a workspace");
+    let the_model = matches!(status, 400 | 403 | 404)
+        && model.is_some_and(|m| message.starts_with("model:") || names(message, m));
+    // The server's own words: bounded, one line, and never with the key in them.
+    let said = || {
+        let said: String = message
+            .replace(key, "[key]")
+            .chars()
+            .map(|c| if c.is_control() { ' ' } else { c })
+            .take(200)
+            .collect();
+        match said.trim().trim_end_matches('.') {
+            "" => format!("status {status}"),
+            said => said.to_owned(),
+        }
+    };
     match status {
+        300..=399 => (
+            "redirected",
+            "The server answered with a redirect to another address. Bate does not follow \
+             redirects with your key, so nothing was sent on."
+                .into(),
+        ),
         401 => (
             "key_refused",
             "Anthropic does not accept this key. Copy it again from the Claude Console, or make \
              a new one there."
                 .into(),
         ),
-        _ if status == 402 || kind == "billing_error" || spent => (
-            "no_credit",
-            "The account of this key has no credit or has reached its spend limit. Add credit or \
-             raise the limit under Billing in the Claude Console, then try again."
+        _ if unscoped => (
+            "needs_workspace",
+            "This key works in more than one workspace, and Bate cannot name one. In the Claude \
+             Console, make a key scoped to one workspace and use that."
                 .into(),
+        ),
+        _ if spent => (
+            "no_credit",
+            "The account of this key has reached its spend limit. Raise it under Spend limits in \
+             the Claude Console, or wait until the limit resets."
+                .into(),
+        ),
+        _ if status == 402 || kind == "billing_error" || message.contains("credit balance") => (
+            "no_credit",
+            "The account of this key has no credit. Add credit under Billing in the Claude \
+             Console, then try again."
+                .into(),
+        ),
+        _ if the_model => (
+            "model_refused",
+            format!(
+                "Anthropic refused this model: {}. Choose another model.",
+                said()
+            ),
         ),
         403 => (
             "key_refused",
@@ -110,45 +155,45 @@ fn refusal(status: u16, answer: &Value, key: &str) -> Failure {
             "server_error",
             format!("Anthropic's server answered with an error ({status}). Try again in a moment."),
         ),
-        // The server's own words: bounded, one line, and never with the key in them.
-        _ => {
-            let said: String = message
-                .replace(key, "[key]")
-                .chars()
-                .map(|c| if c.is_control() { ' ' } else { c })
-                .take(200)
-                .collect();
-            let said = match said.trim().trim_end_matches('.') {
-                "" => format!("status {status}"),
-                said => said.to_owned(),
-            };
-            (
-                "model_refused",
-                format!(
-                    "Anthropic refused the request: {said}. Choose another model, or check the \
-                     account in the Claude Console."
-                ),
-            )
-        }
+        _ => (
+            "request_refused",
+            format!(
+                "Anthropic refused the request: {}. Check the key and its workspace in the \
+                 Claude Console.",
+                said()
+            ),
+        ),
     }
 }
 
-/// `{models: [{id, name}], preferred}`: the models the key may use, the newest first as Anthropic
-/// lists them, and the one to start with. That is the first of the balanced line (`sonnet`) that
-/// is not being retired, else the first that is not: no model is named here, so none goes stale.
+/// Whether `message` names `model`, as a word of its own.
+fn names(message: &str, model: &str) -> bool {
+    let part = |c: char| c.is_ascii_alphanumeric() || "-_".contains(c);
+    message.match_indices(model).any(|(at, _)| {
+        !message[..at].chars().next_back().is_some_and(part)
+            && !message[at + model.len()..].chars().next().is_some_and(part)
+    })
+}
+
+/// `{models: [{id, name}], preferred}`: the models the key may use that are not being retired
+/// (all of them when every one is), the newest first as Anthropic lists them, and the one to start
+/// with: the first of the balanced line (`sonnet`), else the first. No model is named here, so
+/// none goes stale.
 pub fn models(base: &str, key: &str) -> Result<Value, Failure> {
     let answer = ask(base, "models?limit=1000", key, None)?;
-    let listed: Vec<&Value> = answer["data"]
+    let mut listed: Vec<&Value> = answer["data"]
         .as_array()
         .into_iter()
         .flatten()
         .filter(|m| m["id"].is_string())
         .collect();
-    let current = |m: &&&Value| m["lifecycle"].as_str().is_none_or(|l| l == "active");
+    let current = |m: &&Value| m["lifecycle"].as_str().is_none_or(|l| l == "active");
+    if listed.iter().any(current) {
+        listed.retain(current);
+    }
     let preferred = listed
         .iter()
-        .find(|m| current(m) && m["line"] == "sonnet")
-        .or_else(|| listed.iter().find(current))
+        .find(|m| m["line"] == "sonnet")
         .or_else(|| listed.first())
         .map(|m| m["id"].clone());
     let Some(preferred) = preferred else {

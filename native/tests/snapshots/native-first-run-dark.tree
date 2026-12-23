@@ -112,33 +112,35 @@ generic @0,0,1000,700
      text @161.86,671.5,62.68,15 t="Resume all"
  generic @264,0,736,700
   generic #sheet @264,8,728,684
-   generic #empty @264,8,728,684 sc=0,0,0,0 end
-    generic @628,24,0,147
-    group #first-run @448,171,360,358 lb="First run"
-     heading @472,211,312,28 t="Welcome to Bate"
-     text @472,251,312,18 t="Choose how your bots reach a model."
-     generic @472,281,312,166
-      generic @472,281,312,50
-       button #first-run-chatgpt @472,281,312,50 lb="Sign in with ChatGPT" tab
-        generic @484,289,264,34
-         text @484,289,264,18 t="Sign in with ChatGPT"
-         text @484,307,264,16 t="Your plan. Opens the browser."
-        image @756,298,16,16 deco
-      generic @472,339,312,50
-       disclosure #first-claude @472,339,312,50
-        summary #first-claude/summary @472,339,312,50 lb="Claude API key" tab
-         generic @484,347,264,34
-          text @484,347,264,18 t="Claude API key"
-          text @484,365,264,16 t="Claude models, billed by Anthropic."
-         image @756,356,16,16 deco
-      generic @472,397,312,50
-       disclosure #first-server @472,397,312,50
-        summary #first-server/summary @472,397,312,50 lb="Another model server" tab
-         generic @484,405,264,34
-          text @484,405,264,18 t="Another model server"
-          text @484,423,264,16 t="A local or hosted server, by its address."
-         image @756,414,16,16 deco
-     button #first-run-later @472,459,312,30 lb="Set up later" tab
-      text @592.22,466,71.57,16 t="Set up later"
-    generic @628,529,0,147
+   generic @264,8,728,684
+    generic #empty @264,8,728,668 sc=0,0,0,0 end
+     generic @628,24,0,163
+     group #first-run @448,187,360,326 lb="First run"
+      heading @472,211,312,28 t="Welcome to Bate"
+      text @472,251,312,18 t="Choose how your bots reach a model."
+      generic @472,281,312,166
+       generic @472,281,312,50
+        button #first-run-chatgpt @472,281,312,50 lb="Sign in with ChatGPT" tab
+         generic @484,289,264,34
+          text @484,289,264,18 t="Sign in with ChatGPT"
+          text @484,307,264,16 t="Your plan. Opens the browser."
+         image @756,298,16,16 deco
+       generic @472,339,312,50
+        disclosure #first-claude @472,339,312,50
+         summary #first-claude/summary @472,339,312,50 lb="Claude API key" tab
+          generic @484,347,264,34
+           text @484,347,264,18 t="Claude API key"
+           text @484,365,264,16 t="Claude models, billed by Anthropic."
+          image @756,356,16,16 deco
+       generic @472,397,312,50
+        disclosure #first-server @472,397,312,50
+         summary #first-server/summary @472,397,312,50 lb="Another model server" tab
+          generic @484,405,264,34
+           text @484,405,264,18 t="Another model server"
+           text @484,423,264,16 t="A local or hosted server, by its address."
+          image @756,414,16,16 deco
+      button #first-run-later @472,459,312,30 lb="Set up later" tab
+       text @592.22,466,71.57,16 t="Set up later"
+     generic @628,513,0,163
+    generic @264,676,728,16
   generic @992,8,8,684

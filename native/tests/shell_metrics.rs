@@ -219,7 +219,8 @@ fn the_card_is_in_the_middle_of_the_page_at_half_the_width_of_the_thread() {
 fn the_card_has_the_padding_and_the_gap_of_the_stylesheet_around_its_choices() {
     let mut w = signed_out(None);
     let pad = words(&rule("main > .first-run", "padding"));
-    let (vert, side) = (px(&pad[0]), px(&pad[1]));
+    assert_eq!(pad.len(), 1, "the top margin equals the sides");
+    let (vert, side) = (px(&pad[0]), px(&pad[0]));
     let gap = px(&rule("main > .first-run", "gap"));
     let card = by_key(&mut w.rt, "first-run");
     let tree = w.rt.tree();
@@ -270,7 +271,7 @@ fn the_fold_shows_the_fields_left_aligned_and_a_second_gap_under_its_summary() {
     let url = by_key(&mut w.rt, "first-url");
     let pad = words(&rule("main > .first-run", "padding"));
     // The fields are inside their choice's tile, which pads them.
-    let side = px(&pad[1]) + native::tokens::SPACE_3;
+    let side = px(&pad[0]) + native::tokens::SPACE_3;
     near(
         url.x - card.x,
         side,

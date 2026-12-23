@@ -44,6 +44,7 @@ struct Setup {
     front: bool,
     home: Option<std::path::PathBuf>,
     after: Box<dyn Fn(&Fixture)>,
+    size: (f32, f32),
 }
 
 impl Setup {
@@ -56,6 +57,7 @@ impl Setup {
             front: false,
             home: None,
             after: Box::new(|_| {}),
+            size: (1180.0, 760.0),
         }
     }
 }
@@ -81,7 +83,7 @@ fn shell_from(setup: Setup) -> Shell {
         app.shell.talk.keep_in(home.clone());
         app.shell.first_run.keep_in(home);
     }
-    let mut rt = runtime(app, (1180.0, 760.0), 1.0, false);
+    let mut rt = runtime(app, setup.size, 1.0, false);
     rt.update(|app, _| shell::start(app));
     let bots = setup.bots;
     let open = setup.open.is_some();
@@ -1563,9 +1565,10 @@ fn a_model_server_chosen_on_the_card_is_the_model_of_the_first_bot() {
     settle(&mut s.w.rt, |a| {
         a.state.open.is_some() && a.state.loaded && a.state.idle()
     });
-    let set = s.w.service.wait_request(|r| r["type"] == "set_model");
-    assert_eq!(set["model"], "plum-1");
-    assert_eq!(set["bot"], requests_of(&s.w.service, "set_bot")[0]["bot"]);
+    let saved = &requests_of(&s.w.service, "set_provider")[0];
+    assert_eq!(saved["model"], "plum-1");
+    // The service looks the model up at each turn: the bot gets none of its own.
+    assert!(requests_of(&s.w.service, "set_model").is_empty());
 }
 
 #[test]
@@ -1672,8 +1675,7 @@ fn a_claude_key_lists_its_models_is_checked_saved_and_makes_the_first_bot() {
     assert_eq!(saved["url"], "https://api.anthropic.com/v1");
     assert_eq!(saved["key"], MADE_UP_KEY);
     assert_eq!(saved["model"], "claude-haiku-made-up");
-    let set = s.w.service.wait_request(|r| r["type"] == "set_model");
-    assert_eq!(set["model"], "claude-haiku-made-up");
+    assert!(requests_of(&s.w.service, "set_model").is_empty());
     assert_eq!(requests_of(&s.w.service, "create_bot").len(), 1);
     assert_eq!(
         s.w.rt.state().text,
@@ -1778,6 +1780,221 @@ fn a_claude_key_is_added_replaced_and_removed_in_settings() {
     assert_eq!(saved.last().expect("saved")["url"], "");
     assert!(has_key(&mut s.w.rt, "claude-key"));
     assert_eq!(s.machine.server(), None);
+}
+
+// ---- A check that is still running ----
+
+/// Presses `use_key` while the answer to the check is kept back.
+fn check_held(s: &mut Shell) {
+    press(&mut s.w, "claude-continue");
+    idle(&mut s.w);
+    s.w.service.hold("check_provider");
+    press(&mut s.w, "claude-use");
+    s.w.service
+        .wait_request(|r| r["type"] == "check_provider" && r.get("model").is_some());
+}
+
+/// The late answer comes: the Claude key was not saved.
+fn came_late(s: &mut Shell, way: &str) {
+    s.w.service.release("check_provider");
+    idle(&mut s.w);
+    for saved in requests_of(&s.w.service, "set_provider") {
+        assert!(saved["key"] != MADE_UP_KEY, "{way}: {saved}");
+    }
+}
+
+#[test]
+fn a_check_left_on_the_card_saves_nothing_and_the_key_is_forgotten() {
+    type Way = fn(&mut Shell);
+    let ways: [(&str, Way); 4] = [
+        ("Set up later", |s| press(&mut s.w, "first-run-later")),
+        ("ChatGPT", |s| press(&mut s.w, "first-run-chatgpt")),
+        ("Use this server", |s| {
+            press(&mut s.w, "first-server/summary");
+            type_into(&mut s.w, "first-url", "http://127.0.0.1:1234/v1");
+            type_into(&mut s.w, "first-model", "plum-1");
+            press(&mut s.w, "first-run-server");
+        }),
+        ("a changed key", |s| type_into(&mut s.w, "claude-key", "x")),
+    ];
+    for (way, leave) in ways {
+        let mut s = claude();
+        check_held(&mut s);
+        leave(&mut s);
+        came_late(&mut s, way);
+        if way != "a changed key" {
+            assert_eq!(s.w.rt.state().forms.typed("claude-key"), None, "{way}");
+        }
+        if way != "Use this server" {
+            assert!(requests_of(&s.w.service, "create_bot").is_empty(), "{way}");
+        }
+    }
+}
+
+#[test]
+fn a_typed_model_that_changes_ends_its_check() {
+    let mut s = claude();
+    s.w.service
+        .refuse("check_provider", "server_error", "An error.");
+    press(&mut s.w, "claude-continue");
+    checks(&mut s, 1);
+    s.w.service.answer("check_provider", json!({}));
+    type_into(&mut s.w, "claude-model", "typed-1");
+    s.w.service.hold("check_provider");
+    press(&mut s.w, "claude-use");
+    s.w.service.wait_request(|r| r["model"] == "typed-1");
+    type_into(&mut s.w, "claude-model", "2");
+    came_late(&mut s, "a changed model");
+}
+
+/// Settings, with a Claude key typed where there is no model yet.
+fn claude_in_settings() -> Shell {
+    let mut s = shell_from(Setup {
+        signed_in: false,
+        open: Some("b1"),
+        ..Setup::new()
+    });
+    press(&mut s.w, "settings");
+    settle(&mut s.w.rt, |a| {
+        a.state.pages.get("settings:provider").is_some() && a.state.idle()
+    });
+    s.w.rt.finish_rows();
+    type_into(&mut s.w, "claude-key", MADE_UP_KEY);
+    s
+}
+
+/// The typed key is checked and saved.
+fn saved_claude(s: &mut Shell) {
+    press(&mut s.w, "claude-continue");
+    idle(&mut s.w);
+    press(&mut s.w, "claude-use");
+    settle(&mut s.w.rt, |a| {
+        a.forms.typed("claude-key").is_none() && a.state.idle()
+    });
+    s.w.rt.finish_rows();
+}
+
+#[test]
+fn a_check_left_in_settings_saves_nothing_and_the_key_is_forgotten() {
+    type Way = fn(&mut Shell);
+    let ways: [(&str, Way); 3] = [
+        ("leaving Settings", |s| press(&mut s.w, "bot-b1")),
+        ("ChatGPT", |s| press(&mut s.w, "settings-sign-in")),
+        ("saving a server", |s| {
+            type_into(&mut s.w, "settings:url", "http://127.0.0.1:1234/v1");
+            press(&mut s.w, "settings-save");
+        }),
+    ];
+    for (way, leave) in ways {
+        let mut s = claude_in_settings();
+        check_held(&mut s);
+        leave(&mut s);
+        came_late(&mut s, way);
+        assert_eq!(s.w.rt.state().forms.typed("claude-key"), None, "{way}");
+    }
+    // Cancel, of a key that was to replace the saved one.
+    let mut s = claude_in_settings();
+    saved_claude(&mut s);
+    press(&mut s.w, "settings-claude-replace");
+    type_into(&mut s.w, "claude-key", "sk-ant-made-up-two");
+    check_held(&mut s);
+    press(&mut s.w, "settings-claude-cancel");
+    s.w.service.release("check_provider");
+    idle(&mut s.w);
+    let saved = requests_of(&s.w.service, "set_provider");
+    assert_eq!(saved.len(), 1, "{saved:?}");
+    assert_eq!(s.w.rt.state().forms.typed("claude-key"), None);
+}
+
+#[test]
+fn no_model_is_picked_while_the_check_runs() {
+    let mut s = claude();
+    check_held(&mut s);
+    s.w.rt.press_key("claude-pick-claude-haiku-made-up");
+    s.w.rt.finish_rows();
+    assert!(picked(&mut s, "claude-sonnet-made-up"));
+    assert!(!picked(&mut s, "claude-haiku-made-up"));
+    s.w.service.release("check_provider");
+}
+
+#[test]
+fn continue_is_answered_for_a_new_key_while_the_old_ones_list_is_on_its_way() {
+    let mut s = claude();
+    s.w.service.hold("check_provider");
+    press(&mut s.w, "claude-continue");
+    s.w.service.wait_request(|r| r["type"] == "check_provider");
+    type_into(&mut s.w, "claude-key", "x");
+    press(&mut s.w, "claude-continue");
+    s.w.service.release("check_provider");
+    checks(&mut s, 2);
+    assert!(picked(&mut s, "claude-sonnet-made-up"), "of the new key");
+}
+
+#[test]
+fn a_key_that_no_model_can_mend_gets_no_field_for_one() {
+    for code in [
+        "needs_workspace",
+        "redirected",
+        "no_credit",
+        "request_refused",
+    ] {
+        let mut s = claude();
+        s.w.service
+            .refuse("check_provider", code, "Why it was refused.");
+        press(&mut s.w, "claude-continue");
+        checks(&mut s, 1);
+        assert!(shows(&mut s.w.rt, "Why it was refused."), "{code}");
+        assert!(!has_key(&mut s.w.rt, "claude-model"), "{code}");
+    }
+}
+
+#[test]
+fn the_window_says_which_bots_lost_their_model_until_that_is_put_away() {
+    let mut s = shell_from(Setup {
+        open: Some("b1"),
+        ..Setup::new()
+    });
+    s.w.service
+        .send(json!({"type": "models_reset", "bots": ["Maple", "Quill", "Bram"]}));
+    barrier(&mut s.w);
+    assert!(shows(
+        &mut s.w.rt,
+        "Maple, Quill and Bram no longer use the model chosen before: it belonged to the model \
+         provider you changed."
+    ));
+    press(&mut s.w, "models-reset-ok");
+    assert!(!has_key(&mut s.w.rt, "models-reset"));
+}
+
+#[test]
+fn a_saved_claude_key_is_not_shown_again_as_a_model_server() {
+    let mut s = claude_in_settings();
+    saved_claude(&mut s);
+    let url = node_of(&mut s.w.rt, "settings:url").expect("the server's field");
+    assert_eq!(url["value"].as_str().unwrap_or(""), "", "{url}");
+    assert!(!has_key(&mut s.w.rt, "settings-remove-key"));
+    assert!(!shows(&mut s.w.rt, "(key saved; enter new to change)"));
+}
+
+#[test]
+fn a_card_taller_than_its_window_keeps_the_main_button_in_view_and_says_that_it_scrolls() {
+    let mut s = shell_from(Setup {
+        signed_in: false,
+        bots: false,
+        size: (640.0, 560.0),
+        ..Setup::new()
+    });
+    assert!(!has_key(&mut s.w.rt, "first-run-more"), "it all fits");
+    press(&mut s.w, "first-claude/summary");
+    type_into(&mut s.w, "claude-key", MADE_UP_KEY);
+    press(&mut s.w, "claude-continue");
+    idle(&mut s.w);
+    for _ in 0..60 {
+        s.w.rt.advance(1.0 / 60.0);
+    }
+    let button = by_key(&mut s.w.rt, "claude-use");
+    assert!(button.y >= 0.0 && button.y + button.h <= 560.0);
+    assert!(has_key(&mut s.w.rt, "first-run-more"));
 }
 
 // ---- A chat with no model ----

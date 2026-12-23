@@ -29,7 +29,6 @@ const SIGN_IN: &str = "shell:first:sign-in";
 const SERVER: &str = "shell:first:server";
 const CREATE: &str = "shell:first:create";
 const SET_BOT: &str = "shell:first:set-bot";
-const SET_MODEL: &str = "shell:first:set-model";
 
 /// The card's fields: what is typed is kept under these keys, like any form's.
 const URL: &str = "first-url";
@@ -84,7 +83,6 @@ pub fn needs_provider(chatgpt: bool, url: Option<&str>) -> bool {
 enum Step {
     Create,
     Set(String),
-    Model(String),
 }
 
 /// What the window keeps of the first run.
@@ -96,8 +94,8 @@ pub struct Page {
     home: Option<PathBuf>,
     /// What was last known of whether a model was needed.
     was_needed: Option<bool>,
-    /// The model of a model server or a Claude key, kept until the bot it is for exists.
-    chosen: String,
+    /// The card is taller than its window, and there is more of it below.
+    more_below: bool,
     step: Option<Step>,
     error: Option<String>,
 }
@@ -107,11 +105,6 @@ impl Page {
     pub fn keep_in(&mut self, home: PathBuf) {
         self.later = later_file(&home).exists();
         self.home = Some(home);
-    }
-
-    /// `model` was chosen with what is being set up: the first bot gets it.
-    pub(crate) fn choose(&mut self, model: &str) {
-        model.clone_into(&mut self.chosen);
     }
 }
 
@@ -208,7 +201,6 @@ fn advance(app: &mut App) {
     let key = match &step {
         Step::Create => CREATE,
         Step::Set(_) => SET_BOT,
-        Step::Model(_) => SET_MODEL,
     };
     let Some(done) = outcome(app, key) else {
         return;
@@ -230,21 +222,7 @@ fn advance(app: &mut App) {
                 &[],
             );
         }
-        Step::Set(bot) => {
-            let model = std::mem::take(&mut app.shell.first_run.chosen);
-            if model.is_empty() {
-                finish(app, &bot);
-            } else {
-                app.shell.first_run.step = Some(Step::Model(bot.clone()));
-                app.run(
-                    SET_MODEL,
-                    "set_model",
-                    json!({"bot": bot, "model": model}),
-                    &[],
-                );
-            }
-        }
-        Step::Model(bot) => finish(app, &bot),
+        Step::Set(bot) => finish(app, &bot),
     }
 }
 
@@ -270,6 +248,7 @@ pub fn sign_in_again(app: &mut App) {
 }
 
 fn later(app: &mut App) {
+    crate::claude_key::end(app);
     let page = &mut app.shell.first_run;
     page.later = true;
     if let Some(home) = &page.home
@@ -293,12 +272,12 @@ pub fn failed(app: &App) -> Option<&str> {
 fn open_server(app: &mut App) {
     let typed = |key| app.forms.typed(key).unwrap_or_default().trim().to_owned();
     let (url, model, key) = (typed(URL), typed(MODEL), typed(API_KEY));
-    app.shell.first_run.chosen = model;
+    crate::claude_key::end(app);
     app.shell.first_run.error = None;
     app.run(
         SERVER,
         "set_provider",
-        json!({"url": url, "key": key, "model": app.shell.first_run.chosen}),
+        json!({"url": url, "key": key, "model": model}),
         &[PROVIDER, CHATGPT],
     );
 }
@@ -316,16 +295,42 @@ pub fn body(app: &App, k: &Tokens) -> V {
         .pad(SPACE_5)
         .gap(SPACE_3);
     if showing(app) {
-        centre = centre.pad(SPACE_4);
+        // The line under the scroller is as tall as the padding it stands in for.
+        centre = centre.pad_edges(weft::Edges {
+            top: SPACE_4,
+            right: SPACE_4,
+            bottom: 0.0,
+            left: SPACE_4,
+        });
         // The spaces above and below keep the card in the middle, and close up when the window
         // is lower than the card, which then scrolls from its top.
-        return centre
+        let scroller = centre
             .min_h(0.0)
             .scroll_y()
             .gap(0.0)
+            .on_scroll(|app: &mut App, at| app.shell.first_run.more_below = !at.at_end)
             .child(col().grow(1.0))
             .child(card(app, k))
             .child(col().grow(1.0));
+        // The line has its place whether it is said or not: were it added only when there is
+        // more, it could make the view too low for a card that fits without it.
+        let mut below = row()
+            .h(SPACE_4)
+            .shrink(0.0)
+            .justify(Justify::Center)
+            .gap(SPACE_1);
+        if page.more_below {
+            below = below
+                .key("first-run-more")
+                .child(sign(Glyph::ChevronDown, ICON, k.fg_muted))
+                .child(words(
+                    "Scroll for more",
+                    SIZE_SMALL,
+                    LEADING_SMALL,
+                    k.fg_muted,
+                ));
+        }
+        return col().grow(1.0).min_h(0.0).child(scroller).child(below);
     }
     centre = centre.justify(Justify::Center);
     // Signed in: the card is gone, but a failure while making the bot is still said.
@@ -465,8 +470,8 @@ fn card(app: &App, k: &Tokens) -> V {
         false,
     )
     .on_press(|app: &mut App| {
+        crate::claude_key::end(app);
         app.shell.first_run.error = None;
-        app.shell.first_run.chosen.clear();
         app.sign_in(SIGN_IN, "sign_in_chatgpt", json!({}));
     });
     let chatgpt = tile(
@@ -476,7 +481,7 @@ fn card(app: &App, k: &Tokens) -> V {
             chatgpt.radius(RADIUS_M),
             "Sign in with ChatGPT",
             "Your plan. Opens the browser.",
-            Glyph::ChevronRight,
+            Glyph::External,
         ),
     );
     // With bots already there, none is made.
@@ -492,7 +497,7 @@ fn card(app: &App, k: &Tokens) -> V {
         .w_full()
         .max_w(THREAD_W / 2.0)
         .shrink(0.0)
-        .pad_xy(SPACE_5, SPACE_6)
+        .pad(SPACE_5)
         .gap(SPACE_3)
         .radius(RADIUS_L)
         .fill(k.bg_raised)

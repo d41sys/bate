@@ -823,6 +823,7 @@ fn sheet(app: &App, cx: &Cx, k: &Tokens) -> V {
         );
     }
     waiting = waiting.children(crate::shell::keychain_notice(app, k).map(|b| column_in(lane, b)));
+    waiting = waiting.children(crate::shell::models_notice(app, k).map(|b| column_in(lane, b)));
     waiting =
         waiting.children(crate::first_run::chat_banner(app, k, bot).map(|b| column_in(lane, b)));
     waiting = waiting.children(crate::shell::dictation_error(app, k).map(|e| column_in(lane, e)));

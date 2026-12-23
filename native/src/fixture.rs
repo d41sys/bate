@@ -623,6 +623,9 @@ struct Inner {
     handlers: HashMap<String, Handler>,
     /// The commands the service refuses, with the code and the words of the refusal.
     refusals: HashMap<String, (String, String)>,
+    /// The commands whose replies wait to be let go, and the replies that wait, with the window
+    /// each is for.
+    holding: HashMap<String, Vec<(u64, String)>>,
 }
 
 struct Shared {
@@ -730,6 +733,7 @@ impl Fixture {
                 uploads: HashMap::new(),
                 handlers: HashMap::new(),
                 refusals: HashMap::new(),
+                holding: HashMap::new(),
             }),
             changed: Condvar::new(),
             streams: Mutex::new(Vec::new()),
@@ -811,6 +815,27 @@ impl Fixture {
         inner
             .refusals
             .insert(command.to_owned(), (code.to_owned(), message.to_owned()));
+    }
+
+    /// From now on a reply to `command` is made and kept back, until [`Fixture::release`]: an
+    /// answer that comes late.
+    pub fn hold(&self, command: &str) {
+        let mut inner = self.shared.inner.lock().expect("lock");
+        inner.holding.entry(command.to_owned()).or_default();
+    }
+
+    /// Sends the replies to `command` that were kept back, and answers it at once again.
+    pub fn release(&self, command: &str) {
+        let held = self
+            .shared
+            .inner
+            .lock()
+            .expect("lock")
+            .holding
+            .remove(command);
+        for (window, reply) in held.into_iter().flatten() {
+            self.shared.write_line_to(window, &reply);
+        }
     }
 
     /// Changes the service's data.
@@ -916,7 +941,11 @@ fn serve(listener: UnixListener, shared: Arc<Shared>) {
                     continue;
                 };
                 let (reply, frames) = answer(&shared, &request);
-                shared.write_line_to(window, &reply);
+                let command = request["type"].as_str().unwrap_or_default();
+                match shared.inner.lock().expect("lock").holding.get_mut(command) {
+                    Some(held) => held.push((window, reply)),
+                    None => shared.write_line_to(window, &reply),
+                }
                 for frame in frames {
                     shared.write(&frame);
                 }

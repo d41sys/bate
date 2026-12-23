@@ -44,6 +44,7 @@ pub enum Glyph {
     Search,
     PenLine,
     Mic,
+    External,
 }
 
 const ALL: &[Glyph] = &[
@@ -82,6 +83,7 @@ const ALL: &[Glyph] = &[
     Glyph::Search,
     Glyph::PenLine,
     Glyph::Mic,
+    Glyph::External,
 ];
 
 impl Glyph {
@@ -122,6 +124,7 @@ impl Glyph {
             Glyph::Search => "search",
             Glyph::PenLine => "pen-line",
             Glyph::Mic => "mic",
+            Glyph::External => "external-link",
         }
     }
 

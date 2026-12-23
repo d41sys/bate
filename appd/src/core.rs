@@ -6351,6 +6351,7 @@ impl Core {
                 })))
             }
             "set_provider" => {
+                let before = self.provider_of_bots();
                 let url = f
                     .get("url")
                     .and_then(Value::as_str)
@@ -6396,6 +6397,7 @@ impl Core {
                         .map_err(internal)?;
                 }
                 self.server_models = None;
+                self.drop_models_of(before);
                 Ok(Some(json!({})))
             }
             "check_provider" => {
@@ -6585,6 +6587,7 @@ impl Core {
                 Ok(Some(json!({"url": url})))
             }
             "sign_out_chatgpt" => {
+                let before = self.provider_of_bots();
                 if let Some(saved) = self.store.chatgpt().map_err(internal)? {
                     // The registration stays for the next sign-in; the tokens go now.
                     let out = chatgpt::Saved {
@@ -6603,6 +6606,7 @@ impl Core {
                         });
                     }
                 }
+                self.drop_models_of(before);
                 self.broadcast(&json!({"type": "chatgpt_changed"}));
                 Ok(Some(json!({})))
             }
@@ -15164,6 +15168,84 @@ impl Core {
         })
     }
 
+    /// What the bots without a profile of their own run on: the ChatGPT plan, else the host of
+    /// the model server.
+    fn provider_of_bots(&self) -> Option<String> {
+        let chatgpt = self.store.chatgpt().ok().flatten();
+        if chatgpt.is_some_and(|saved| saved.signed_in()) {
+            return Some("chatgpt".to_owned());
+        }
+        self.provider().ok()?.0.as_deref().and_then(host_of)
+    }
+
+    /// The provider was `before`. If the bots now run on another one, or on none, the models
+    /// chosen from the old one go: the bot's, and the ones it falls back to, is fast with and is
+    /// checked by. A bot with a profile of its own or an installed agent keeps them. The windows
+    /// are told which bots changed.
+    fn drop_models_of(&mut self, before: Option<String>) {
+        if before.is_none() || before == self.provider_of_bots() {
+            return;
+        }
+        match self.drop_chosen_models() {
+            Ok(bots) if bots.is_empty() => {}
+            Ok(bots) => {
+                self.broadcast(&json!({"type": "bots_changed"}));
+                self.broadcast(&json!({"type": "models_reset", "bots": bots}));
+            }
+            Err(e) => log!("the models of the old provider were not dropped: {e}"),
+        }
+    }
+
+    /// The names of the bots that lost a chosen model.
+    fn drop_chosen_models(&mut self) -> Result<Vec<String>, String> {
+        let text = |e: rusqlite::Error| e.to_string();
+        let mut changed = Vec::new();
+        for bot in self.store.bots().map_err(text)? {
+            let id = bot.id.as_str();
+            if self.store.bot_provider(id).map_err(text)?.is_some()
+                || self.store.agent(id).map_err(text)?.is_some()
+            {
+                continue;
+            }
+            let chosen = self.store.model(id).map_err(text)?.is_some();
+            let fallback = self.store.fallback_model(id).map_err(text)?.is_some();
+            let fast = self.store.fast_model(id).map_err(text)?.is_some();
+            let checked = matches!(self.store.check(id).map_err(text)?, CheckWith::Model(_));
+            if !(chosen || fallback || fast || checked) {
+                continue;
+            }
+            self.store.set_model(id, "", None).map_err(text)?;
+            self.store.set_fallback_model(id, "").map_err(text)?;
+            self.store.set_fast_model(id, "").map_err(text)?;
+            if checked {
+                self.store.set_check(id, &CheckWith::Own).map_err(text)?;
+            }
+            changed.push(bot.name);
+            if !self.engines.contains_key(id) {
+                continue;
+            }
+            let auto_route = self.store.auto_route_fast(id).map_err(text)?;
+            for op in [
+                Op::SetModel {
+                    model: String::new(),
+                    effort: None,
+                },
+                Op::FallbackModel {
+                    model: String::new(),
+                },
+                Op::FastModel {
+                    model: String::new(),
+                    auto_route,
+                },
+            ] {
+                if let Err((_, e)) = self.send_op(id, op, Waiter::Quiet) {
+                    log!("bot {id}: it was not told its model is gone: {e}");
+                }
+            }
+        }
+        Ok(changed)
+    }
+
     /// The model `bot`'s engine calls: the one chosen for it, else the environment's.
     fn model_of(&self, bot: &str) -> Option<String> {
         let chosen = self.store.model(bot).ok().flatten().map(|(model, _)| model);
@@ -15269,7 +15351,9 @@ impl Core {
             ChatGptNews::SignedIn(result) => {
                 let error = match result {
                     Ok(saved) => {
+                        let before = self.provider_of_bots();
                         keep(self, &saved);
+                        self.drop_models_of(before);
                         Value::Null
                     }
                     Err(e) => {
@@ -15304,7 +15388,12 @@ impl Core {
                             client_id: old.client_id,
                             ..Default::default()
                         };
+                        let before = self.provider_of_bots();
                         keep(self, &out);
+                        // With no server to go to, the choices are for the next sign-in.
+                        if self.provider_of_bots().is_some() {
+                            self.drop_models_of(before);
+                        }
                         self.broadcast(&json!({"type": "chatgpt_changed"}));
                         Err("the ChatGPT sign-in has ended: sign in again in Settings".into())
                     }
@@ -15698,20 +15787,11 @@ impl Core {
                 Ok((url, key, _)) => (url, key, None),
                 Err(e) => (None, None, Some(internal(e).1)),
             };
-            // A bot that takes it keeps it, so that the window says which model answers, and is
-            // told it with every call: its engine was not.
-            let chosen = chosen.filter(|_| error.is_none() && checking.model.is_none());
-            let model = checking.model.or_else(|| {
-                let chosen = chosen?;
-                if let Some(own) = self.model_of(bot) {
-                    return Some(own);
-                }
-                match self.store.set_model(bot, &chosen, None) {
-                    Ok(()) => self.broadcast(&json!({"type": "bots_changed"})),
-                    Err(e) => log!("bot {bot}: its model was not kept: {e}"),
-                }
-                Some(chosen)
-            });
+            // Looked up now and not kept by the bot: one with no model of its own takes what the
+            // server has at this turn. Its engine was not told it, so every call is.
+            let model = checking
+                .model
+                .or_else(|| chosen.filter(|_| error.is_none() && self.model_of(bot).is_none()));
             let active_model = model.clone().or_else(|| self.model_of(bot));
             if error.is_none()
                 && let Some(r) = self.engines.get_mut(bot)
@@ -20903,9 +20983,12 @@ fn fetch_models(base_url: &str, key: Option<&str>) -> Vec<(String, Option<usize>
         (true, true) => format!("{base}/models?limit=1000"),
         (false, _) => format!("{base}/models"),
     };
+    // A redirect is not followed: it would take the key along.
     let config = ureq::Agent::config_builder()
         .timeout_global(Some(std::time::Duration::from_secs(2)))
         .http_status_as_error(false)
+        .max_redirects(0)
+        .max_redirects_will_error(false)
         .build();
     let agent: ureq::Agent = config.into();
     let mut req = ureq::http::Request::builder().method("GET").uri(&url);
@@ -21310,7 +21393,8 @@ mod waits {
                 {"id": "claude-sonnet-4-5", "context_window": 200000},
                 {"id": "openrouter/qwen", "context_length": 131072},
                 {"id": "vllm/llama", "max_model_len": 65536},
-                {"id": "plain-model"}
+                {"id": "plain-model"},
+                {"id": "claude-made-up", "max_input_tokens": 500000}
             ]
         }));
         assert_eq!(
@@ -21320,6 +21404,7 @@ mod waits {
                 ("openrouter/qwen".into(), Some(131_072)),
                 ("vllm/llama".into(), Some(65_536)),
                 ("plain-model".into(), None),
+                ("claude-made-up".into(), Some(500_000)),
             ]
         );
     }

@@ -12,7 +12,7 @@ use crate::resource::Resource;
 use crate::tokens::*;
 use serde::Deserialize;
 use serde_json::json;
-use weft::{Act, Align, El, Role, row, text};
+use weft::{Act, Align, El, Role, col, row, text};
 
 type V = El<App>;
 
@@ -107,6 +107,9 @@ pub struct Shell {
     pub dictation: Box<dyn Dictation>,
     pub first_run: first_run::Page,
     pub claude: crate::claude_key::Page,
+    /// The bots whose chosen model went with the model provider it belonged to, until the person
+    /// puts the line away.
+    pub models_reset: Vec<String>,
     /// The window follows the machine: the service is asked what it needs for it (see [`start`]).
     pub active: bool,
     /// Why Dictation did not start, said over the box until it is asked for again.
@@ -126,6 +129,7 @@ impl Default for Shell {
             dictation: Box::new(NoDictation),
             first_run: first_run::Page::default(),
             claude: crate::claude_key::Page::default(),
+            models_reset: Vec::new(),
             active: false,
             dictation_error: None,
             service_note: None,
@@ -216,6 +220,7 @@ pub fn observe(app: &mut App, line: &str) {
     if app.shell.active && app.panel.is_none() {
         notify::observe(app, line);
         first_run::observe(app, line);
+        observe_reset(app, line);
     }
 }
 
@@ -230,8 +235,69 @@ pub fn after_lines(app: &mut App, act: &mut Act) {
     }
     // Set up on the card or in Settings.
     if app.panel.is_none() {
-        crate::claude_key::after_lines(app);
+        crate::claude_key::after_lines(app, act);
     }
+}
+
+/// The service says which bots lost the model chosen for them (`models_reset`).
+fn observe_reset(app: &mut App, line: &str) {
+    if !line.contains("models_reset") {
+        return;
+    }
+    let Ok(frame) = serde_json::from_str::<serde_json::Value>(line) else {
+        return;
+    };
+    if frame["type"] != "models_reset" {
+        return;
+    }
+    let names = frame["bots"].as_array().into_iter().flatten();
+    for name in names.filter_map(|n| n.as_str()) {
+        if !app.shell.models_reset.iter().any(|n| n == name) {
+            app.shell.models_reset.push(name.to_owned());
+        }
+    }
+}
+
+/// One line, over the box and in Settings: which bots no longer use the model chosen for them.
+pub fn models_notice(app: &App, k: &Tokens) -> Option<V> {
+    let (last, others) = app.shell.models_reset.split_last()?;
+    let who = if others.is_empty() {
+        format!("{last} no longer uses")
+    } else {
+        format!("{} and {last} no longer use", others.join(", "))
+    };
+    Some(
+        col()
+            .key("models-reset")
+            .role(Role::Status)
+            .gap(SPACE_1)
+            .align(Align::Start)
+            .pad_xy(0.0, SPACE_1)
+            .child(words(
+                format!(
+                    "{who} the model chosen before: it belonged to the model provider you \
+                         changed."
+                ),
+                SIZE_UI,
+                LEADING,
+                k.fg_muted,
+            ))
+            .child(
+                controls::button(k, "models-reset-ok".to_owned(), "OK", false)
+                    .h(CONTROL_H_SMALL)
+                    .pad_xy(SPACE_2, 0.0)
+                    .fill(k.bg_soft_2)
+                    .hover_fill(k.bg_soft_3)
+                    .on_press(|app: &mut App| app.shell.models_reset.clear())
+                    .child(
+                        text("OK")
+                            .font_size(SIZE_SMALL)
+                            .line_height(LEADING_SMALL)
+                            .weight(500)
+                            .color(k.fg),
+                    ),
+            ),
+    )
 }
 
 /// The Dictate button: the box has the focus, and the system's Dictation starts for it. When it

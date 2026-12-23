@@ -112,46 +112,48 @@ generic @0,0,1000,700
      text @161.86,671.5,62.68,15 t="Resume all"
  generic @264,0,736,700
   generic #sheet @264,8,728,684
-   generic #empty @264,8,728,684 sc=0,0,0,0 end
-    generic @628,24,0,28
-    group #first-run @448,52,360,596 lb="First run"
-     heading @472,92,312,28 t="Welcome to Bate"
-     text @472,132,312,18 t="Choose how your bots reach a model."
-     generic @472,162,312,404
-      generic @472,162,312,50
-       button #first-run-chatgpt @472,162,312,50 lb="Sign in with ChatGPT" tab
-        generic @484,170,264,34
-         text @484,170,264,18 t="Sign in with ChatGPT"
-         text @484,188,264,16 t="Your plan. Opens the browser."
-        image @756,179,16,16 deco
-      generic @472,220,312,50
-       disclosure #first-claude @472,220,312,50
-        summary #first-claude/summary @472,220,312,50 lb="Claude API key" tab
-         generic @484,228,264,34
-          text @484,228,264,18 t="Claude API key"
-          text @484,246,264,16 t="Claude models, billed by Anthropic."
-         image @756,237,16,16 deco
-      generic @472,278,312,288
-       disclosure #first-server @472,278,312,288
-        summary #first-server/summary @472,278,312,50 lb="Another model server" tab
-         generic @484,286,264,34
-          text @484,286,264,18 t="Another model server"
-          text @484,304,264,16 t="A local or hosted server, by its address."
-         image @756,295,16,16 deco
-        generic #first-server/body @472,328,312,238
-         generic @472,328,312,238
-          generic @484,332,288,52
-           text @484,332,288,18 t="URL"
-           textbox #first-url @484,354,288,30 lb="URL" v="" ph="http://127.0.0.1:1234/v1" tab sc=0,0,0,0 end
-          generic @484,396,288,52
-           text @484,396,288,18 t="Model"
-           textbox #first-model @484,418,288,30 lb="Model" v="" ph="the model's name" tab sc=0,0,0,0 end
-          generic @484,460,288,52
-           text @484,460,288,18 t="API key"
-           password #first-key @484,482,288,30 lb="API key" mask len=0 ph="optional" tab sc=0,0,0,0 end
-          button #first-run-server @484,524,288,30 lb="Use this server" dis
-           text @581.46,530,93.07,18 t="Use this server" dis
-     button #first-run-later @472,578,312,30 lb="Set up later" tab
-      text @592.22,585,71.57,16 t="Set up later"
-    generic @628,648,0,28
+   generic @264,8,728,684
+    generic #empty @264,8,728,668 sc=0,0,0,0 end
+     generic @628,24,0,44
+     group #first-run @448,68,360,564 lb="First run"
+      heading @472,92,312,28 t="Welcome to Bate"
+      text @472,132,312,18 t="Choose how your bots reach a model."
+      generic @472,162,312,404
+       generic @472,162,312,50
+        button #first-run-chatgpt @472,162,312,50 lb="Sign in with ChatGPT" tab
+         generic @484,170,264,34
+          text @484,170,264,18 t="Sign in with ChatGPT"
+          text @484,188,264,16 t="Your plan. Opens the browser."
+         image @756,179,16,16 deco
+       generic @472,220,312,50
+        disclosure #first-claude @472,220,312,50
+         summary #first-claude/summary @472,220,312,50 lb="Claude API key" tab
+          generic @484,228,264,34
+           text @484,228,264,18 t="Claude API key"
+           text @484,246,264,16 t="Claude models, billed by Anthropic."
+          image @756,237,16,16 deco
+       generic @472,278,312,288
+        disclosure #first-server @472,278,312,288
+         summary #first-server/summary @472,278,312,50 lb="Another model server" tab
+          generic @484,286,264,34
+           text @484,286,264,18 t="Another model server"
+           text @484,304,264,16 t="A local or hosted server, by its address."
+          image @756,295,16,16 deco
+         generic #first-server/body @472,328,312,238
+          generic @472,328,312,238
+           generic @484,332,288,52
+            text @484,332,288,18 t="URL"
+            textbox #first-url @484,354,288,30 lb="URL" v="" ph="http://127.0.0.1:1234/v1" tab sc=0,0,0,0 end
+           generic @484,396,288,52
+            text @484,396,288,18 t="Model"
+            textbox #first-model @484,418,288,30 lb="Model" v="" ph="the model's name" tab sc=0,0,0,0 end
+           generic @484,460,288,52
+            text @484,460,288,18 t="API key"
+            password #first-key @484,482,288,30 lb="API key" mask len=0 ph="optional" tab sc=0,0,0,0 end
+           button #first-run-server @484,524,288,30 lb="Use this server" dis
+            text @581.46,530,93.07,18 t="Use this server" dis
+      button #first-run-later @472,578,312,30 lb="Set up later" tab
+       text @592.22,585,71.57,16 t="Set up later"
+     generic @628,632,0,44
+    generic @264,676,728,16
   generic @992,8,8,684

@@ -239,7 +239,7 @@ main > header:has(+ .settings) { max-width: calc(var(--thread-w) + var(--nav-w) 
 .find input.path { min-width: min(100%, var(--control-w)); }
 .card, .question, .first-run { background: var(--bg-raised); color: var(--fg); border-radius: var(--radius-l); padding: var(--space-4); box-shadow: var(--shadow-1); margin: var(--space-2) auto; }
 /* First run: one card in the middle of the page and one main button; the model server's fields stay folded until asked for. */
-main > .first-run { margin: auto; max-width: calc(var(--thread-w) / 2); padding: var(--space-6) var(--space-5); display: grid; gap: var(--space-3); text-align: center; }
+main > .first-run { margin: auto; max-width: calc(var(--thread-w) / 2); padding: var(--space-5); display: grid; gap: var(--space-3); text-align: center; }
 .first-run h1, .first-run p { margin: 0; }
 .first-run h1 { font-size: var(--size-display); line-height: var(--leading-display); }
 .first-run h1 + p { color: var(--fg-muted); }

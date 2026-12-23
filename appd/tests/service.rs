@@ -42801,9 +42801,14 @@ fn claude_stand_in(
                 call.body = serde_json::from_slice(&body).unwrap_or(Value::Null);
                 let (status, reply) = answer(&call);
                 seen.lock().unwrap().push(call);
+                // A redirect's "reply" is where it sends to.
+                let (location, reply) = match status {
+                    300..=399 => (format!("location: {reply}\r\n"), String::new()),
+                    _ => (String::new(), reply),
+                };
                 write!(
                     stream,
-                    "HTTP/1.1 {status} X\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{reply}",
+                    "HTTP/1.1 {status} X\r\n{location}content-length: {}\r\nconnection: close\r\n\r\n{reply}",
                     reply.len()
                 )
                 .unwrap();
@@ -42846,7 +42851,15 @@ fn a_claude_key_lists_the_models_it_may_use_and_is_checked_with_one_small_reques
         json!({"url": url, "key": " sk-ant-made-up "}),
     );
     assert_eq!(listed["models"][0], json!({"id": "top-9", "name": "Top 9"}));
-    assert_eq!(listed["models"].as_array().unwrap().len(), 4);
+    assert_eq!(
+        listed["models"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| m["id"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["top-9", "middle-8", "small-9"]
+    );
     // Balanced before the most costly, and not one that is being retired.
     assert_eq!(listed["preferred"], "middle-8");
     w.ok(
@@ -42893,6 +42906,33 @@ fn a_claude_key_that_does_not_work_is_told_apart_and_what_to_do_is_said() {
                 404,
                 claude_error("not_found_error", "model: m for sk-echoed"),
             ),
+            "elsewhere" => (
+                400,
+                claude_error(
+                    "invalid_request_error",
+                    "This API key is not scoped to a workspace and requests must include the \
+                     anthropic-workspace-id header",
+                ),
+            ),
+            "tier" => (
+                429,
+                json!({"type": "error", "error": {"type": "rate_limit_error",
+                    "message": "Monthly spend limit reached.",
+                    "details": {"error_code": "enforced_spend_limit_reached"}}})
+                .to_string(),
+            ),
+            "own-limit" => (
+                400,
+                claude_error(
+                    "invalid_request_error",
+                    "You have reached your specified workspace API usage limits.",
+                ),
+            ),
+            "forbidden" => (403, claude_error("permission_error", "Not for this key.")),
+            "forbidden-model" => (
+                403,
+                claude_error("permission_error", "This key may not use m-1."),
+            ),
             _ => (400, claude_error("invalid_request_error", "No: sk-other")),
         }
     });
@@ -42906,16 +42946,31 @@ fn a_claude_key_that_does_not_work_is_told_apart_and_what_to_do_is_said() {
         ("down", "server_error", "Try again"),
         ("busy", "rate_limited", "Wait a minute"),
         ("sk-echoed", "model_refused", "Choose another model"),
-        ("sk-other", "model_refused", "Choose another model"),
+        ("sk-other", "request_refused", "No: [key]"),
+        ("elsewhere", "needs_workspace", "scoped to one workspace"),
+        ("tier", "no_credit", "Spend limits"),
+        ("own-limit", "no_credit", "Spend limits"),
+        ("forbidden", "key_refused", "may use"),
+        ("forbidden-model", "model_refused", "Choose another model"),
     ] {
+        let model = if key == "forbidden-model" { "m-1" } else { "m" };
         let reply = w.err(
             "check_provider",
-            json!({"url": url, "key": key, "model": "m"}),
+            json!({"url": url, "key": key, "model": model}),
         );
         assert_eq!(reply["code"], code, "{reply}");
         let said = reply["error"].as_str().unwrap();
         assert!(said.contains(words), "{said}");
         assert!(!said.contains("sk-"), "{said}");
+        assert_eq!(
+            said.contains("another model"),
+            code == "model_refused",
+            "{said}"
+        );
+        // Waiting for credit does not help a limit that is reached.
+        if key == "tier" {
+            assert!(!said.contains("Add credit"), "{said}");
+        }
     }
     // Nothing listens there.
     let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -42991,9 +43046,9 @@ fn a_turn_with_a_claude_key_runs_a_tool_on_the_model_chosen_at_setup() {
     let history = w.ok("open_bot", json!({"bot": bot}))["history"].to_string();
     assert!(history.contains("Done."), "{history}");
     assert!(!history.contains("sk-ant-made-up"), "{history}");
-    // And keeps it, so that the window says which model answers.
+    // Looked up for the turn, not written into the bot.
     let bots = w.ok("list_bots", json!({}))["bots"].clone();
-    assert_eq!(bots[0]["model"], "middle-8", "{bots}");
+    assert_eq!(bots[0]["model"], Value::Null, "{bots}");
 
     let calls = calls.lock().unwrap();
     assert_eq!(calls.len(), 2);
@@ -43037,4 +43092,231 @@ fn a_turn_with_a_claude_key_runs_a_tool_on_the_model_chosen_at_setup() {
         (&Value::Null, &json!(false), &Value::Null),
         "{gone}"
     );
+}
+
+/// An answer of `text` to a turn, streamed as Anthropic streams it.
+fn claude_reply(text: &str) -> String {
+    [
+        json!({"type": "message_start",
+            "message": {"usage": {"input_tokens": 10, "output_tokens": 1}}}),
+        json!({"type": "content_block_start", "index": 0,
+            "content_block": {"type": "text", "text": ""}}),
+        json!({"type": "content_block_delta", "index": 0,
+            "delta": {"type": "text_delta", "text": text}}),
+        json!({"type": "content_block_stop", "index": 0}),
+        json!({"type": "message_delta", "delta": {"stop_reason": "end_turn"},
+            "usage": {"output_tokens": 5}}),
+        json!({"type": "message_stop"}),
+    ]
+    .iter()
+    .map(|v| format!("event: {}\ndata: {v}\n\n", v["type"].as_str().unwrap()))
+    .collect()
+}
+
+/// The service with the real engine and no model server of the environment.
+fn start_for_claude(home: &Path) -> Service {
+    build_engine();
+    Service::start_with(home, |c| {
+        c.env_remove("APPD_ENGINE")
+            .env_remove("BATE_MODEL")
+            .env_remove("BATE_MODEL_BASE_URL")
+            .env_remove("BATE_MODEL_API_KEY");
+    })
+}
+
+/// A turn of `bot`, run to its end.
+fn claude_turn(w: &mut Window, bot: &str, nonce: &str) -> Value {
+    w.ok("prompt", json!({"bot": bot, "nonce": nonce, "text": "hi"}));
+    w.wait_for(|f| f["type"] == "transcript" && f["bot"] == bot && f["entry"]["type"] == "turn_end")
+        ["entry"]
+        .clone()
+}
+
+fn models_of(calls: &std::sync::Mutex<Vec<ClaudeCall>>) -> Vec<String> {
+    calls
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|c| c.body["model"].as_str().map(str::to_owned))
+        .collect()
+}
+
+#[test]
+fn a_server_that_redirects_gets_the_key_no_further() {
+    let (elsewhere, reached) = claude_stand_in(|_| (200, claude_list()));
+    let to = elsewhere.clone();
+    let (url, calls) = claude_stand_in(move |_| (307, format!("{to}/messages")));
+    let home = home("claude-redirect");
+    let _service = start_for_claude(&home);
+    let mut w = Window::connect(&home);
+    for fields in [
+        json!({"url": url, "key": "sk-ant-made-up"}),
+        json!({"url": url, "key": "sk-ant-made-up", "model": "m"}),
+    ] {
+        let reply = w.err("check_provider", fields);
+        assert_eq!(reply["code"], "redirected", "{reply}");
+        let said = reply["error"].as_str().unwrap();
+        assert!(said.contains("redirect"), "{said}");
+    }
+    w.ok(
+        "set_provider",
+        json!({"url": url, "key": "sk-ant-made-up", "model": "m"}),
+    );
+    assert_eq!(w.ok("list_models", json!({})), json!({"models": []}));
+    let bot = w.create_bot();
+    let end = claude_turn(&mut w, &bot, "n1");
+    assert_eq!(end["reason"], "error", "{end}");
+    let said = end["error"].as_str().unwrap();
+    assert!(said.contains("redirect"), "{said}");
+    assert!(!said.contains("sk-ant"), "{said}");
+    assert!(!calls.lock().unwrap().is_empty());
+    let reached = reached.lock().unwrap();
+    assert!(
+        reached.is_empty(),
+        "{:?}",
+        reached.iter().map(|c| c.line.clone()).collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn the_providers_model_is_looked_up_when_a_turn_starts_and_no_old_providers_model_stays() {
+    let answer = |_: &ClaudeCall| (200, claude_reply("Done."));
+    let (first, first_calls) = claude_stand_in(answer);
+    let (second, second_calls) = claude_stand_in(answer);
+    let home = home("claude-default");
+    let _service = start_for_claude(&home);
+    let mut w = Window::connect(&home);
+    let set = |w: &mut Window, url: &str, model: &str| {
+        w.ok(
+            "set_provider",
+            json!({"url": url, "key": "sk-ant-made-up", "model": model}),
+        );
+    };
+    let row = |w: &mut Window, bot: &str| {
+        let bots = w.ok("list_bots", json!({}))["bots"].clone();
+        let mut bots = bots.as_array().unwrap().iter();
+        bots.find(|b| b["id"] == bot).unwrap().clone()
+    };
+    set(&mut w, &first, "one");
+    let named = |w: &mut Window, name: &str| {
+        w.ok("create_bot", json!({"name": name}))["bot"]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let plain = named(&mut w, "Plain");
+    let picky = named(&mut w, "Picky");
+    let profiled = named(&mut w, "Profiled");
+    w.ok("set_model", json!({"bot": picky, "model": "own"}));
+    w.ok(
+        "set_bot",
+        json!({"bot": picky, "fallbackModel": "spare", "fastModel": "quick",
+               "check": "model", "checkModel": "judge"}),
+    );
+    w.ok(
+        "set_provider_profile",
+        json!({"providerId": "alt", "name": "Alt", "url": second, "apiKey": "sk-ant-made-up"}),
+    );
+    w.ok(
+        "set_bot_provider",
+        json!({"bot": profiled, "providerId": "alt"}),
+    );
+    w.ok(
+        "set_model",
+        json!({"bot": profiled, "model": "of-the-profile"}),
+    );
+
+    // The default is used, and not written into the bot.
+    let end = claude_turn(&mut w, &plain, "n1");
+    assert_eq!(end["reason"], "done", "{end}");
+    assert_eq!(row(&mut w, &plain)["model"], Value::Null);
+    // Another default at the same provider is the next turn's; a bot's own model stays.
+    set(&mut w, &first, "two");
+    claude_turn(&mut w, &plain, "n2");
+    assert_eq!(models_of(&first_calls), ["one", "two"]);
+    assert_eq!(row(&mut w, &picky)["model"], "own");
+    w.ok("set_bot", json!({"bot": picky, "check": "off"}));
+    claude_turn(&mut w, &picky, "n3");
+    assert_eq!(models_of(&first_calls), ["one", "two", "own"]);
+    w.ok(
+        "set_bot",
+        json!({"bot": picky, "check": "model", "checkModel": "judge"}),
+    );
+
+    // Another provider: its default, for a bot that had chosen a model too, and for a routine.
+    w.send(
+        "set_provider",
+        json!({"url": second, "key": "sk-ant-made-up", "model": "other"}),
+    );
+    let reset = w.wait_for(|f| f["type"] == "models_reset");
+    assert_eq!(reset["bots"], json!(["Picky"]), "{reset}");
+    let picky_row = row(&mut w, &picky);
+    assert_eq!(
+        (
+            &picky_row["model"],
+            &picky_row["fallbackModel"],
+            &picky_row["fastModel"],
+            &picky_row["check"],
+        ),
+        (&Value::Null, &Value::Null, &Value::Null, &json!("own")),
+        "{picky_row}"
+    );
+    assert_eq!(row(&mut w, &profiled)["model"], "of-the-profile");
+    w.ok("set_bot", json!({"bot": picky, "check": "off"}));
+    let routine = json!({"name": "Brief", "prompt": "hi", "enabled": true, "webhook": true});
+    let routine = w.ok("set_routine", json!({"bot": picky, "routine": routine}))["routine"].clone();
+    w.ok(
+        "run_routine",
+        json!({"bot": picky, "routineId": routine["id"]}),
+    );
+    w.wait_for(|f| {
+        f["type"] == "transcript" && f["bot"] == picky && f["entry"]["type"] == "turn_end"
+    });
+    assert_eq!(models_of(&second_calls), ["other"]);
+
+    // No server: what was chosen for it goes with it.
+    w.ok("set_model", json!({"bot": plain, "model": "picked"}));
+    w.send("set_provider", json!({"url": ""}));
+    let reset = w.wait_for(|f| f["type"] == "models_reset");
+    assert_eq!(reset["bots"], json!(["Plain"]), "{reset}");
+    assert_eq!(row(&mut w, &plain)["model"], Value::Null);
+    assert_eq!(row(&mut w, &profiled)["model"], "of-the-profile");
+}
+
+#[test]
+fn a_saved_model_is_kept_while_the_host_stays_and_goes_when_it_changes() {
+    let home = home("claude-kept-model");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let model = |w: &mut Window, fields: Value| {
+        w.ok("set_provider", fields);
+        w.ok("get_provider", json!({}))["model"].clone()
+    };
+    let with = json!({"url": "http://127.0.0.1:9/v1", "key": "k", "model": "one"});
+    assert_eq!(model(&mut w, with), "one");
+    assert_eq!(
+        model(&mut w, json!({"url": "http://127.0.0.1:9/v2"})),
+        "one"
+    );
+    assert_eq!(
+        model(&mut w, json!({"url": "http://127.0.0.1:10/v1"})),
+        Value::Null
+    );
+}
+
+#[test]
+fn the_list_of_models_asks_for_all_and_keeps_what_each_takes_in() {
+    let (url, calls) = claude_stand_in(|call| match call.line.as_str() {
+        "GET /anthropic/v1/models?limit=1000" => (200, claude_list()),
+        _ => (404, claude_error("not_found_error", "no")),
+    });
+    let home = home("claude-models");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    w.ok("set_provider", json!({"url": url, "key": "sk-ant-made-up"}));
+    let listed = w.ok("list_models", json!({}));
+    assert_eq!(listed["models"][0], "top-9", "{listed}");
+    assert_eq!(listed["models"].as_array().unwrap().len(), 4, "{listed}");
+    let line = calls.lock().unwrap()[0].line.clone();
+    assert_eq!(line, "GET /anthropic/v1/models?limit=1000");
 }

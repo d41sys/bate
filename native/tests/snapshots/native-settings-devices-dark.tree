@@ -165,50 +165,50 @@ generic @0,0,1000,700
       text @288,418,76.64,18 t="Notifications"
      button #settings-nav-report @280,444,176,30 lb="Bug report" ck=false tab
       text @288,450,64.55,18 t="Bug report"
-    generic #settings-page @480,60,512,632 sc=0,726,0,1776
-     generic @480,-658,488,2376
-      generic @480,-658,488,2376
-       generic @480,-658,488,80
-        generic #anchor-appearance @480,-666,1,700
-        generic #group-appearance @480,-658,488,80
-         heading @480,-658,488,18 t="Appearance"
-         generic @480,-636,488,58
-          generic @480,-636,488,58
-           generic @480,-632,252,50
-            text @480,-632,252,18 t="Colours"
-            text @480,-614,252,32 t="Light or dark, or the same as macOS. Every Bate window changes at once."
-           generic @748,-622,220,30
-            generic @748,-622,220,30
-             generic @748,-622,220,30
-              combobox #settings-look @748,-622,220,30 lb="Same as macOS" tab
-               text @760,-615,174,16 t="Same as macOS"
-               image @942,-614,14,14 deco
-       generic @480,-554,488,64
-        generic #anchor-chatgpt @480,-562,1,700
-        generic #group-chatgpt @480,-554,488,64
-         heading @480,-554,488,18 t="ChatGPT"
-         generic @480,-532,488,42
-          generic @480,-532,488,42
-           generic @480,-528,408.12,34
-            text @480,-528,408.12,18 t="Signed in"
-            text @480,-510,408.12,16 t="Every bot runs on your ChatGPT plan, not on the model server."
-           generic @904.12,-524,63.88,26
-            button #settings-sign-out @904.12,-524,63.88,26 lb="Sign out" tab
-             text @912.12,-518.5,47.88,15 t="Sign out"
-       generic @480,-466,488,200
-        generic #anchor-claude @480,-474,1,700
-        generic #group-claude @480,-466,488,200
-         heading @480,-466,488,18 t="Claude API key"
-         generic @480,-444,488,178
-          text @480,-444,488,24 t="Not used while you are signed in to ChatGPT."
-          generic #claude-form @480,-420,360,154
-           generic @480,-412,360,52
-            text @480,-412,360,18 t="API key"
-            password #claude-key @480,-390,360,30 lb="Claude API key" mask len=0 ph="sk-ant-…" tab sc=0,0,0,0 end
-           text #claude-console @480,-348,360,32 t="Get a key in the Claude Console. Anthropic bills you for what the key uses."
-            link #claude-console/link-0 @571.39,-348,88.79,15 ~571.39,-348,88.79,15 lb="Claude Console" url="https://platform.claude.com/settings/keys" tab
-           button #claude-continue @480,-304,360,30 lb="Continue" dis
-            text @632.03,-298,55.94,18 t="Continue" dis
+    generic #settings-page @480,60,512,632 sc=0,710,0,1760
+     generic @480,-642,488,2360
+      generic @480,-642,488,2360
+       generic @480,-642,488,80
+        generic #anchor-appearance @480,-650,1,700
+        generic #group-appearance @480,-642,488,80
+         heading @480,-642,488,18 t="Appearance"
+         generic @480,-620,488,58
+          generic @480,-620,488,58
+           generic @480,-616,252,50
+            text @480,-616,252,18 t="Colours"
+            text @480,-598,252,32 t="Light or dark, or the same as macOS. Every Bate window changes at once."
+           generic @748,-606,220,30
+            generic @748,-606,220,30
+             generic @748,-606,220,30
+              combobox #settings-look @748,-606,220,30 lb="Same as macOS" tab
+               text @760,-599,174,16 t="Same as macOS"
+               image @942,-598,14,14 deco
+       generic @480,-538,488,64
+        generic #anchor-chatgpt @480,-546,1,700
+        generic #group-chatgpt @480,-538,488,64
+         heading @480,-538,488,18 t="ChatGPT"
+         generic @480,-516,488,42
+          generic @480,-516,488,42
+           generic @480,-512,408.12,34
+            text @480,-512,408.12,18 t="Signed in"
+            text @480,-494,408.12,16 t="Every bot runs on your ChatGPT plan, not on the model server."
+           generic @904.12,-508,63.88,26
+            button #settings-sign-out @904.12,-508,63.88,26 lb="Sign out" tab
+             text @912.12,-502.5,47.88,15 t="Sign out"
+       generic @480,-450,488,184
+        generic #anchor-claude @480,-458,1,700
+        generic #group-claude @480,-450,488,184
+         heading @480,-450,488,18 t="Claude API key"
+         generic @480,-428,488,162
+          text @480,-428,488,24 t="Not used while you are signed in to ChatGPT."
+          generic #claude-form @480,-404,488,138
+           generic @480,-396,488,52
+            text @480,-396,488,18 t="API key"
+            password #claude-key @480,-374,488,30 lb="Claude API key" mask len=0 ph="sk-ant-…" tab sc=0,0,0,0 end
+           text #claude-console @480,-332,488,16 t="Get a key in the Claude Console. Anthropic bills you for what the key uses."
+            link #claude-console/link-0 @571.39,-332,88.79,15 ~571.39,-332,88.79,15 lb="Claude Console" url="https://platform.claude.com/settings/keys" tab
+           button #claude-continue @480,-304,488,30 lb="Continue" dis
+            text @696.03,-298,55.94,18 t="Continue" dis
        generic @480,-242,488,286
         generic #anchor-model @480,-250,1,700
         generic #group-model @480,-242,488,286

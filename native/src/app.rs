@@ -800,6 +800,7 @@ impl App {
     fn leave_screen(&mut self) -> Screen {
         let shown = std::mem::replace(&mut self.screen, Screen::Chat);
         if shown == Screen::Settings {
+            crate::claude_key::end(self);
             crate::forms::wipe_string(&mut self.settings.profile_api_key);
         } else if shown == Screen::BotSettings {
             crate::forms::wipe_string(&mut self.bot_settings.secret_value);

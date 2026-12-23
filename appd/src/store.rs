@@ -10750,6 +10750,33 @@ mod tests {
     }
 
     #[test]
+    fn a_server_saved_before_a_model_was_kept_with_it_is_migrated_and_takes_one() {
+        let dir =
+            std::env::temp_dir().join(format!("appd-store-provider-model-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("app.db");
+
+        let store = Store::open(&db_path).unwrap();
+        store
+            .0
+            .execute_batch(
+                "ALTER TABLE providers DROP COLUMN model;
+                 INSERT INTO providers (id, url, key) VALUES (1, 'https://a.example/v1', '')",
+            )
+            .unwrap();
+        drop(store);
+
+        let migrated = Store::open(&db_path).unwrap();
+        assert_eq!(migrated.provider_model().unwrap(), None);
+        migrated.set_provider_model(Some("m")).unwrap();
+        drop(migrated);
+        let reopened = Store::open(&db_path).unwrap();
+        assert_eq!(reopened.provider_model().unwrap(), Some("m".into()));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn outbox_list_retry_dismiss_and_readonly_memory_sync() {
         let dir =
             std::env::temp_dir().join(format!("appd-store-outbox-rpc-{}", std::process::id()));

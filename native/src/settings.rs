@@ -724,7 +724,12 @@ fn chatgpt(app: &App, k: &Tokens) -> V {
             rows.push(forms::setting(
                 k,
                 "Not signed in",
-                Some("Bots then run on your ChatGPT plan. The sign-in happens in your browser."),
+                Some(if claude_saved(app) {
+                    "Bots without a profile or an installed agent then run on your ChatGPT plan, \
+                     not on your Claude key. The sign-in happens in your browser."
+                } else {
+                    "Bots then run on your ChatGPT plan. The sign-in happens in your browser."
+                }),
                 small(
                     k,
                     "settings-sign-in",
@@ -733,6 +738,7 @@ fn chatgpt(app: &App, k: &Tokens) -> V {
                     true,
                 )
                 .on_press(|app: &mut App| {
+                    claude_key::end(app);
                     app.sign_in(SIGN, "sign_in_chatgpt", json!({}));
                 }),
             ));
@@ -775,12 +781,14 @@ fn claude(app: &App, k: &Tokens) -> V {
             let hint = if signed_in {
                 "Not used while you are signed in to ChatGPT."
             } else {
-                "Bots use it. Anthropic bills you for what the key uses."
+                "Bots without a model server profile or an installed agent use it. Anthropic \
+                 bills you for what the key uses."
             };
             let replace = small(k, "settings-claude-replace", "Replace", Kind::Fill, true)
                 .on_press(|app: &mut App| app.forms.set_open(REPLACE_KEY, true));
             let remove = small(k, "settings-claude-remove", "Remove", Kind::Fill, true).on_press(
                 |app: &mut App| {
+                    claude_key::end(app);
                     app.run(
                         REMOVE_CLAUDE,
                         "set_provider",
@@ -805,11 +813,7 @@ fn claude(app: &App, k: &Tokens) -> V {
                 None
             };
             rows.extend(hint.map(|hint| forms::note(k, hint).pad_xy(0.0, SPACE_1)));
-            rows.push(
-                claude_key::form(app, k)
-                    .max_w(THREAD_W / 2.0)
-                    .pad_xy(0.0, SPACE_2),
-            );
+            rows.push(claude_key::form(app, k).pad_xy(0.0, SPACE_2));
             if saved {
                 rows.push(forms::actions(vec![
                     forms::action(
@@ -820,12 +824,16 @@ fn claude(app: &App, k: &Tokens) -> V {
                         false,
                         true,
                     )
-                    .on_press(|app: &mut App| app.forms.set_open(REPLACE_KEY, false)),
+                    .on_press(|app: &mut App| {
+                        claude_key::end(app);
+                        app.forms.set_open(REPLACE_KEY, false);
+                    }),
                 ]));
             }
         }
     }
     rows.extend(run_problem(app, k, REMOVE_CLAUDE));
+    rows.extend(crate::shell::models_notice(app, k));
     forms::group(k, Section::Claude.id(), Section::Claude.title(), rows)
 }
 
@@ -1353,10 +1361,15 @@ fn save(app: &mut App) {
     };
     let url = app
         .forms
-        .value(URL, provider.url.as_deref().unwrap_or(""))
+        .value(URL, server_url(app, &provider))
         .trim()
         .to_owned();
+    // An empty address over a saved Claude key would remove it: that is what Remove is for.
+    if url.is_empty() && claude_saved(app) {
+        return;
+    }
     let key = app.forms.value(KEY, "").trim().to_owned();
+    claude_key::end(app);
     app.run(
         SAVE,
         "set_provider",
@@ -1365,15 +1378,31 @@ fn save(app: &mut App) {
     );
 }
 
+/// The address of the saved model server. A saved Claude key is not one of them: it has its own
+/// section, and is not shown twice.
+fn server_url<'a>(app: &App, provider: &'a Provider) -> &'a str {
+    match provider.url.as_deref() {
+        Some(url) if !claude_saved(app) => url,
+        _ => "",
+    }
+}
+
 fn model(app: &App, k: &Tokens) -> V {
     let mut rows = Vec::new();
     rows.extend(loading(app, k, PROVIDER));
     rows.extend(load_problem(app, k, PROVIDER));
     if let Some(provider) = app.state.pages.value::<Provider>(PROVIDER) {
-        let url = typed_field(app, k, URL, "URL", provider.url.as_deref().unwrap_or(""))
+        let claude = claude_saved(app);
+        if claude {
+            rows.push(
+                forms::note(k, "Saving a server here replaces the Claude key above.")
+                    .pad_xy(0.0, SPACE_1),
+            );
+        }
+        let url = typed_field(app, k, URL, "URL", server_url(app, &provider))
             .placeholder("http://127.0.0.1:1234/v1")
             .on_submit(|app: &mut App, _| save(app));
-        let place = match (provider.has_key, provider.from_env) {
+        let place = match (provider.has_key && !claude, provider.from_env) {
             (true, true) => "(key from the environment)",
             (true, false) => "(key saved; enter new to change)",
             _ => "optional",
@@ -1399,11 +1428,14 @@ fn model(app: &App, k: &Tokens) -> V {
             Some("Optional. A saved key is never shown again; enter a new one to change it."),
             key,
         ));
-        let mut buttons = vec![
-            forms::action(k, "settings-save", "Save", Kind::Primary, false, true)
-                .on_press(|app: &mut App| save(app)),
-        ];
-        if provider.has_key && !provider.from_env {
+        let ready = !claude || !app.forms.value(URL, "").trim().is_empty();
+        let button = forms::action(k, "settings-save", "Save", Kind::Primary, false, ready);
+        let mut buttons = vec![if ready {
+            button.on_press(|app: &mut App| save(app))
+        } else {
+            button
+        }];
+        if provider.has_key && !provider.from_env && !claude {
             let url = provider.url.clone();
             buttons.push(
                 forms::action(
@@ -1415,6 +1447,7 @@ fn model(app: &App, k: &Tokens) -> V {
                     true,
                 )
                 .on_press(move |app: &mut App| {
+                    claude_key::end(app);
                     app.run(
                         REMOVE,
                         "set_provider",
