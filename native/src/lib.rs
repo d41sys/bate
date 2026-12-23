@@ -16,6 +16,7 @@ pub mod resource;
 pub mod reveal;
 pub mod service;
 pub mod state;
+pub mod study;
 pub mod system;
 pub mod times;
 pub mod today;

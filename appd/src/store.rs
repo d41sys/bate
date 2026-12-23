@@ -643,6 +643,8 @@ CREATE TABLE IF NOT EXISTS vaults(id TEXT PRIMARY KEY, path TEXT NOT NULL, ino I
 CREATE TABLE IF NOT EXISTS vault_bots(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE);
 CREATE TABLE IF NOT EXISTS note_proposals(id TEXT PRIMARY KEY, bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, conversation TEXT NOT NULL, vault TEXT NOT NULL REFERENCES vaults(id), path TEXT NOT NULL, base BLOB, content BLOB NOT NULL, folder INTEGER, made TEXT NOT NULL, status TEXT NOT NULL, reason TEXT NOT NULL, unreadable INTEGER NOT NULL, revision INTEGER NOT NULL, at INTEGER NOT NULL, changed_at INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS note_proposals_bot ON note_proposals(bot, status);
+CREATE TABLE IF NOT EXISTS study_bot(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE);
+CREATE TABLE IF NOT EXISTS study_handoffs(conversation TEXT PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE, bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, source TEXT NOT NULL, card TEXT NOT NULL, source_name TEXT NOT NULL, card_at INTEGER NOT NULL, topic TEXT NOT NULL, path TEXT NOT NULL, at INTEGER NOT NULL);
 ";
 
 /// What `PRAGMA user_version` holds: 0 before relations were foreign keys, 1 for those, 2 once
@@ -697,6 +699,8 @@ const BOT_TABLES: &[&str] = &[
     "conversation_drafts",
     "vault_bots",
     "note_proposals",
+    "study_bot",
+    "study_handoffs",
 ];
 
 /// The tables that hold rows of a conversation, in their `conversation` column. A database of
@@ -763,6 +767,21 @@ fn back_up(conn: &Connection, path: &Path) -> Result<()> {
         copy.display()
     );
     Ok(())
+}
+
+/// A Study conversation and the card it was started from. What the note says of its origin
+/// comes from here, never from the bot.
+pub struct StudyHandoff {
+    pub conversation: String,
+    pub bot: String,
+    pub source: String,
+    pub card: String,
+    pub source_name: String,
+    pub card_at: u64,
+    pub topic: String,
+    /// Where the note is wanted: another name is taken when a note is there.
+    pub path: String,
+    pub at: u64,
 }
 
 /// The stored cards whose JSON `filter` picks: each row's owner and card.
@@ -2913,6 +2932,107 @@ impl Store {
     }
 
     /// Fetches a single Brief Card by id for `bot`.
+    /// The bot "Add the Study bot" made, while it is there.
+    pub fn study_bot(&self) -> Result<Option<String>> {
+        self.0
+            .query_row("SELECT bot FROM study_bot", [], |r| r.get(0))
+            .optional()
+    }
+
+    pub fn set_study_bot(&self, bot: &str) -> Result<()> {
+        self.0
+            .execute("INSERT INTO study_bot(bot) VALUES (?1)", [bot])
+            .map(drop)
+    }
+
+    pub fn put_study_handoff(&self, h: &StudyHandoff) -> Result<()> {
+        self.0
+            .execute(
+                "INSERT INTO study_handoffs(conversation, bot, source, card, source_name, \
+                 card_at, topic, path, at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                params![
+                    h.conversation,
+                    h.bot,
+                    h.source,
+                    h.card,
+                    h.source_name,
+                    h.card_at as i64,
+                    h.topic,
+                    h.path,
+                    h.at as i64
+                ],
+            )
+            .map(drop)
+    }
+
+    /// What `conversation` was started from, if it is a study.
+    pub fn study_handoff(&self, conversation: &str) -> Result<Option<StudyHandoff>> {
+        self.0
+            .query_row(
+                "SELECT conversation, bot, source, card, source_name, card_at, topic, path, at \
+                 FROM study_handoffs WHERE conversation = ?1",
+                [conversation],
+                |r| {
+                    Ok(StudyHandoff {
+                        conversation: r.get(0)?,
+                        bot: r.get(1)?,
+                        source: r.get(2)?,
+                        card: r.get(3)?,
+                        source_name: r.get(4)?,
+                        card_at: r.get::<_, i64>(5)? as u64,
+                        topic: r.get(6)?,
+                        path: r.get(7)?,
+                        at: r.get::<_, i64>(8)? as u64,
+                    })
+                },
+            )
+            .optional()
+    }
+
+    /// The study of `source`'s card `card`: its bot and conversation.
+    pub fn study_conversation(&self, source: &str, card: &str) -> Result<Option<(String, String)>> {
+        self.0
+            .query_row(
+                "SELECT bot, conversation FROM study_handoffs WHERE source = ?1 AND card = ?2 \
+                 ORDER BY rowid LIMIT 1",
+                [source, card],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+    }
+
+    /// The calls in `conversation` of tools whose name starts with `prefix`: how many, and how
+    /// many came back without an error.
+    pub fn tool_calls(&self, conversation: &str, prefix: &str) -> Result<(usize, usize)> {
+        let mut stmt = self.0.prepare(
+            "SELECT entry FROM transcript WHERE conversation = ?1 \
+             AND json_extract(entry, '$.type') IN ('tool_start', 'tool_end') ORDER BY seq",
+        )?;
+        let entries = stmt.query_map([conversation], |r| parse::<serde_json::Value>(r.get(0)?))?;
+        // A model server may give a later call the id of an earlier one, so an end belongs to
+        // the start of that id before it, and to no other.
+        let mut open = HashSet::new();
+        let (mut asked, mut answered) = (0, 0);
+        for entry in entries {
+            let entry = entry?;
+            let call = entry["call"].as_str().unwrap_or_default().to_owned();
+            if entry["type"] == "tool_start" {
+                if entry["tool"]
+                    .as_str()
+                    .is_some_and(|t| t.starts_with(prefix))
+                {
+                    asked += 1;
+                    open.insert(call);
+                } else {
+                    open.remove(&call);
+                }
+            } else if open.remove(&call) && entry["isError"] == false {
+                answered += 1;
+            }
+        }
+        Ok((asked, answered))
+    }
+
     pub fn brief(&self, bot: &str, id: &str) -> Result<Option<BriefCard>> {
         self.0
             .query_row(
@@ -3846,6 +3966,19 @@ impl Store {
         )
     }
 
+    /// `current_conversation` among those that are no study's.
+    pub fn current_conversation_apart(&self, bot: &str) -> Result<Option<String>> {
+        self.0
+            .query_row(
+                "SELECT id FROM conversations WHERE bot = ?1 AND id NOT IN \
+                 (SELECT conversation FROM study_handoffs) \
+                 ORDER BY ephemeral, archived, touched_at DESC, rowid DESC LIMIT 1",
+                [bot],
+                |r| r.get(0),
+            )
+            .optional()
+    }
+
     /// A new conversation of the bot, optionally off the record with a sliding expiry window.
     pub fn new_conversation_ephemeral(
         &self,
@@ -3919,6 +4052,12 @@ impl Store {
              WHERE conversation = ?2 AND seq < (SELECT min(seq) FROM transcript WHERE conversation = ?2 \
              AND json_extract(entry, '$.type') = 'prompt' AND json_extract(entry, '$.nonce') = ?3) ORDER BY seq",
             params![id, from, nonce],
+        )?;
+        // A fork of a study carries what the card gave it, so it has the study's limits too.
+        tx.execute(
+            "INSERT INTO study_handoffs SELECT ?1, bot, source, card, source_name, card_at, \
+             topic, path, at FROM study_handoffs WHERE conversation = ?2",
+            params![id, from],
         )?;
         give_title(&tx, &id)?;
         tx.commit()?;

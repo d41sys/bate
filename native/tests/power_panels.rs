@@ -1135,7 +1135,7 @@ fn an_approval_on_today_is_inset_as_the_brief_cards_beside_it() {
         let last = by_key(&mut w.rt, key);
         of.y + of.h - (last.y + last.h)
     };
-    let under_action = below(&mut w, brief, "today-brief-old-a1");
+    let under_action = below(&mut w, brief, "today-study-b1-old");
     let under_button = below(&mut w, asked, "answer-q-bram-Approve");
     close(under_button, under_action, "bottom");
 }
@@ -1412,4 +1412,195 @@ fn a_chosen_vault_is_shared_or_left_from_settings() {
     press(&mut w, "settings-vault-leave");
     idle(&mut w);
     assert_eq!(last_of(&w, "set_vault"), json!({"path": null}));
+}
+
+// ---- Start Study ----
+
+fn study_preview(more: Value) -> Value {
+    let mut p = json!({"sourceName": "Maple", "cardId": "k1", "cardAtMs": picture_now(),
+        "topic": "Frost protection", "topicHeld": null, "snippet": null, "snippetCut": false,
+        "snippetHeld": null, "study": "s1",
+        "needsStudyBot": false, "blockers": [], "folder": "Study", "started": null,
+        "deeptutor": "DeepTutor is not set up for Study: it goes on without it.",
+        "notes": ["It runs no command and controls no app."]});
+    for (key, value) in more.as_object().expect("an object") {
+        p[key] = value.clone();
+    }
+    p
+}
+
+/// Today with one Brief card of today, `preview_study` answered by what the cell holds.
+fn study_today(preview: Value) -> (World, Arc<Mutex<Value>>) {
+    let (midnight, _) = made_up_day();
+    let (w, _) = today_world(json!({"runs": [], "spend": [],
+        "briefs": [brief_card("k1", midnight + 1, vec![brief_action("pending", 1)])]}));
+    let cell = Arc::new(Mutex::new(preview));
+    let given = Arc::clone(&cell);
+    w.service.answer_with("preview_study", move |_, _| {
+        given.lock().expect("lock").clone()
+    });
+    (w, cell)
+}
+
+#[test]
+fn start_study_shows_what_is_handed_over_and_starts_once_with_what_was_shown() {
+    let (mut w, _) = study_today(study_preview(json!({})));
+    w.service.answer_with(
+        "start_study",
+        |_, _| json!({"bot": "b1", "conversation": "c-b1", "started": true}),
+    );
+    assert!(
+        has_key(&mut w.rt, "today-study-b1-k1"),
+        "{:?}",
+        texts(&mut w.rt)
+    );
+    assert!(requests_of(&w.service, "preview_study").is_empty());
+    press(&mut w, "today-study-b1-k1");
+    idle(&mut w);
+    assert_eq!(
+        last_of(&w, "preview_study"),
+        json!({"bot": "b1", "brief": "k1"})
+    );
+    for words in [
+        "From Maple, card k1",
+        "not handed over",
+        "Nothing is written until you approve it",
+        "can still carry words from mail",
+        "DeepTutor is not set up for Study",
+        "runs no command",
+    ] {
+        assert!(shows(&mut w.rt, words), "{words}: {:?}", texts(&mut w.rt));
+    }
+    assert!(
+        requests_of(&w.service, "start_study").is_empty(),
+        "nothing yet"
+    );
+    press(&mut w, "today-study-start");
+    // The button is off while the first press is on its way.
+    assert!(!w.rt.press_key("today-study-start"));
+    idle(&mut w);
+    let asked = requests_of(&w.service, "start_study");
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    assert_eq!(
+        fields_of(&asked[0]),
+        json!({"bot": "b1", "brief": "k1", "topic": "Frost protection"})
+    );
+    // The study is opened.
+    assert!(
+        !shows(&mut w.rt, "Nothing spent today."),
+        "{:?}",
+        texts(&mut w.rt)
+    );
+}
+
+#[test]
+fn the_cards_summary_is_shown_whole_and_goes_only_when_it_is_switched_on() {
+    let summary = "Frost is due on Friday night.\nCover the young pears.";
+    for switched_on in [false, true] {
+        let (mut w, _) = study_today(study_preview(json!({"snippet": summary})));
+        w.service.answer_with(
+            "start_study",
+            |_, _| json!({"bot": "b1", "conversation": "c-b1", "started": true}),
+        );
+        press(&mut w, "today-study-b1-k1");
+        idle(&mut w);
+        // The study's panel shows the text whole before anything is switched.
+        assert!(shows(&mut w.rt, summary), "{:?}", texts(&mut w.rt));
+        if switched_on {
+            press(&mut w, "study:b1:k1:snippet");
+            idle(&mut w);
+        }
+        press(&mut w, "today-study-start");
+        idle(&mut w);
+        let mut sent = json!({"bot": "b1", "brief": "k1", "topic": "Frost protection"});
+        if switched_on {
+            sent["snippet"] = json!(summary);
+        }
+        assert_eq!(last_of(&w, "start_study"), sent);
+    }
+    let why = "The card's summary cannot be added: it shares words.";
+    let (mut w, _) = study_today(study_preview(json!({"snippetHeld": why})));
+    press(&mut w, "today-study-b1-k1");
+    idle(&mut w);
+    assert!(shows(&mut w.rt, why), "{:?}", texts(&mut w.rt));
+    assert!(!w.rt.press_key("study:b1:k1:snippet"));
+}
+
+#[test]
+fn start_study_waits_for_a_topic_and_for_every_setting_it_names() {
+    let held = "The card's title is not filled in: it shares words. Type the topic.";
+    let (mut w, preview) = study_today(study_preview(json!({"topic": null, "topicHeld": held,
+        "study": null, "needsStudyBot": true, "blockers": ["There is no Study bot yet."]})));
+    press(&mut w, "today-study-b1-k1");
+    idle(&mut w);
+    for words in [held, "There is no Study bot yet."] {
+        assert!(shows(&mut w.rt, words), "{words}: {:?}", texts(&mut w.rt));
+    }
+    assert!(!w.rt.press_key("today-study-start"));
+    idle(&mut w);
+    assert!(requests_of(&w.service, "start_study").is_empty());
+
+    *preview.lock().expect("lock") = study_preview(json!({"topic": null, "topicHeld": held}));
+    w.service
+        .answer_with("add_study_bot", |_, _| json!({"bot": "s1"}));
+    press(&mut w, "today-study-add");
+    idle(&mut w);
+    assert_eq!(requests_of(&w.service, "add_study_bot").len(), 1);
+    assert_eq!(requests_of(&w.service, "preview_study").len(), 2);
+    assert!(!shows(&mut w.rt, "There is no Study bot yet."));
+    assert!(!w.rt.press_key("today-study-start"));
+    idle(&mut w);
+    assert!(
+        requests_of(&w.service, "start_study").is_empty(),
+        "no topic yet"
+    );
+    type_into(&mut w, "study:b1:k1:topic", "Frost");
+    type_into(&mut w, "study:b1:k1:focus", "Pears only");
+    press(&mut w, "today-study-start");
+    idle(&mut w);
+    assert_eq!(
+        last_of(&w, "start_study"),
+        json!({"bot": "b1", "brief": "k1", "topic": "Frost", "focus": "Pears only"})
+    );
+}
+
+#[test]
+fn a_studied_brief_is_opened_and_one_of_an_installed_agent_says_why_it_cannot_be_studied() {
+    let (mut w, _) = study_today(study_preview(
+        json!({"started": {"bot": "b1", "conversation": "c-b1"}}),
+    ));
+    press(&mut w, "today-study-b1-k1");
+    idle(&mut w);
+    assert!(
+        shows(&mut w.rt, "already started"),
+        "{:?}",
+        texts(&mut w.rt)
+    );
+    assert!(!has_key(&mut w.rt, "today-study-start"));
+    press(&mut w, "today-study-open");
+    idle(&mut w);
+    assert!(!shows(&mut w.rt, "Nothing spent today."));
+
+    let (mut w, _) = study_today(study_preview(json!({})));
+    w.service.answer_with(
+        "list_bots",
+        |_, _| json!({"bots": [{"id": "b1", "name": "Maple", "agent": ["opencode"]}]}),
+    );
+    w.service.send(json!({"type": "bots_changed"}));
+    until_shown(&mut w, "runs an installed agent");
+    assert!(!has_key(&mut w.rt, "today-study-b1-k1"));
+}
+
+#[test]
+fn a_line_of_a_note_change_that_wraps_is_shown_to_its_end() {
+    // Just too long for one line beside the numbers: measured without its padding it would fit.
+    let line = "a ".repeat(43);
+    let mut w = notes_today(vec![note_change(
+        "n1",
+        "pending",
+        1,
+        json!({"diff": format!("@@ -0,0 +1,2 @@\n+short\n+{line}\n")}),
+    )]);
+    let short = by_key(&mut w.rt, "note-line-n1-1").h;
+    assert_eq!(by_key(&mut w.rt, "note-line-n1-2").h, 2.0 * short);
 }

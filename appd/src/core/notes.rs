@@ -74,6 +74,22 @@ const WARNINGS: [&str; 8] = [
     "With a vault that syncs to the cloud, a change from another device that arrives while Bate writes is settled by the sync service, not by Bate.",
 ];
 
+const TAKEN: &str = "There is a note there now, and Study never replaces one. Dismiss this and \
+                     ask Study to propose it again.";
+
+/// The note at `path`, or at the first name after it that no note has.
+fn look_for_a_new_note(vault: &Vault, path: &str) -> Result<Look, String> {
+    let stem = path.strip_suffix(".md").unwrap_or(path);
+    let mut look = vault.look(path)?;
+    for n in 2..=50 {
+        if look.base.is_none() {
+            return Ok(look);
+        }
+        look = vault.look(&format!("{stem} {n}.md"))?;
+    }
+    Err(format!("there are too many notes named like `{path}`"))
+}
+
 fn forbidden() -> Refusal {
     (
         "forbidden",
@@ -715,10 +731,30 @@ impl Core {
             let write = matches!(call, VaultCall::Propose(..));
             Ok((self.vault_of(bot, write)?, call))
         });
-        let (vault, call) = match call {
+        let (vault, mut call) = match call {
             Ok(found) => found,
             Err(why) => return self.answer_vault(bot, asker, Err(why)),
         };
+        // A study proposes one new note, where Bate says, with Bate's own record of its origin.
+        let mut only_new = false;
+        if let VaultCall::Propose(path, content) = &mut call {
+            let study = self
+                .conversation_asking(bot, &asker)
+                .map(|c| self.store.study_handoff(&c))
+                .transpose()
+                .map_err(|e| format!("the study was not read: {e}"));
+            match study {
+                Ok(Some(Some(handoff))) => match self.study_note(&handoff, content) {
+                    Ok(note) => {
+                        (*path, *content) = (handoff.path, note);
+                        only_new = true;
+                    }
+                    Err(why) => return self.answer_vault(bot, asker, Err(why)),
+                },
+                Ok(_) => {}
+                Err(why) => return self.answer_vault(bot, asker, Err(why)),
+            }
+        }
         if let VaultCall::Propose(path, content) = &call {
             let refused = if content.len() > MAX_NOTE || content.contains('\0') {
                 Some(format!("a note is text of at most {} KiB", MAX_NOTE >> 10))
@@ -744,7 +780,10 @@ impl Core {
                     VaultFound::Said(read)
                 }
                 VaultCall::Propose(path, content) => {
-                    let look = vault.look(&path);
+                    let look = match only_new {
+                        true => look_for_a_new_note(&vault, &path),
+                        false => vault.look(&path),
+                    };
                     VaultFound::Note(vault, look, content.into_bytes())
                 }
             };
@@ -755,21 +794,28 @@ impl Core {
     pub(super) fn on_vault_answered(&mut self, bot: &str, asker: VaultAsker, found: VaultFound) {
         let result = match found {
             VaultFound::Said(result) => result,
-            VaultFound::Note(vault, look, content) => {
-                let conversation = match &asker {
-                    VaultAsker::Bridge { conversation, .. } => Some(conversation.clone()),
-                    VaultAsker::Engine { .. } => {
-                        self.engines.get(bot).map(|r| r.conversation.clone())
-                    }
-                };
-                conversation
-                    .ok_or_else(|| "the bot stopped".to_owned())
-                    .and_then(|conversation| {
-                        self.propose_note(bot, &vault, conversation, look?, content)
-                    })
-            }
+            VaultFound::Note(vault, look, content) => self
+                .conversation_asking(bot, &asker)
+                .ok_or_else(|| "the bot stopped".to_owned())
+                .and_then(|conversation| {
+                    self.propose_note(bot, &vault, conversation, look?, content)
+                }),
         };
         self.answer_vault(bot, asker, result);
+    }
+
+    /// The conversation a `vault` call came from, while the bot runs.
+    fn conversation_asking(&self, bot: &str, asker: &VaultAsker) -> Option<String> {
+        match asker {
+            VaultAsker::Bridge { conversation, .. } => Some(conversation.clone()),
+            VaultAsker::Engine { .. } => self.engines.get(bot).map(|r| r.conversation.clone()),
+        }
+    }
+
+    /// Whether `p` is a study's note and there is a note in its place now: a study never
+    /// replaces one, so this can no longer be approved.
+    fn study_note_taken(&self, p: &Proposal) -> bool {
+        p.job.note.base.is_some() && !matches!(self.store.study_handoff(&p.conversation), Ok(None))
     }
 
     fn answer_vault(&mut self, bot: &str, asker: VaultAsker, result: Result<String, String>) {
@@ -834,7 +880,10 @@ impl Core {
         if look.base.as_ref() == Some(&content) {
             return Err("the note already holds exactly this text".into());
         }
-        let said = "Proposed. Nothing is written until the person approves it in Today.";
+        let said = format!(
+            "Proposed as `{}`. Nothing is written until the person approves it in Today.",
+            look.path
+        );
         let unread = |e: rusqlite::Error| format!("proposals not read: {e}");
         let waiting: Vec<Proposal> = self
             .store
@@ -846,7 +895,7 @@ impl Core {
         if waiting.iter().any(|p| {
             p.vault == vault.id && p.job.note.path == look.path && p.job.content == content
         }) {
-            return Ok(said.into());
+            return Ok(said);
         }
         if waiting.len() >= MAX_PENDING {
             return Err(format!(
@@ -874,7 +923,7 @@ impl Core {
             .put_proposal(&proposal)
             .map_err(|e| format!("the proposal was not stored: {e}"))?;
         self.broadcast(&json!({"type": "notes_changed"}));
-        Ok(said.into())
+        Ok(said)
     }
 
     /// A proposal as the window is shown it.
@@ -894,12 +943,21 @@ impl Core {
         }
         let vault = crate::vault::protected().filter(|v| v.id == p.vault);
         let holds = p.job.note.base.as_ref() == Some(&p.job.content);
+        // Why a change that waits cannot be approved, when it is not the note that says so.
+        let shut = match (&vault, p.status.waits()) {
+            (None, true) => Some(
+                "The vault this was proposed for is no longer set. Choose that folder again in \
+                 Settings › Notes vault, or dismiss this.",
+            ),
+            (Some(_), true) if self.study_note_taken(p) => Some(TAKEN),
+            _ => None,
+        };
         json!({
             "id": p.job.id,
             "bot": p.bot,
             "path": p.job.note.path,
             "status": p.status.name(),
-            "reason": p.reason,
+            "reason": shut.unwrap_or(&p.reason),
             "revision": p.revision,
             "isNew": p.job.note.base.is_none(),
             "newFolders": p.job.note.missing,
@@ -907,7 +965,7 @@ impl Core {
             "diff": diff,
             "atMs": p.at_ms,
             "changedAtMs": p.changed_ms,
-            "canApprove": p.status.waits() && !p.unreadable && !holds && vault.is_some(),
+            "canApprove": p.status.waits() && !p.unreadable && !holds && shut.is_none(),
             "canUndo": p.status == ProposalStatus::Applied && vault.is_some(),
             "file": vault.map(|v| v.path.join(&p.job.note.path).to_string_lossy().into_owned()),
         })
@@ -1077,6 +1135,9 @@ impl Core {
     fn may_apply(&self, vault: &Vault, p: &Proposal) -> Result<(), Refusal> {
         if p.unreadable || p.job.note.base.as_ref() == Some(&p.job.content) {
             return Err(bad(p.reason.clone()));
+        }
+        if self.study_note_taken(p) {
+            return Err(bad(TAKEN));
         }
         if let Some(first) = self.vault_blockers(vault)?.first() {
             return Err(conflict(first["what"].as_str().unwrap_or_default()));

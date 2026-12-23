@@ -202,17 +202,19 @@ fn difference(k: &Tokens, id: &str, diff: &str) -> V {
                     .justify(Justify::End)
                     .child(mono(&number, SIZE_SMALL, LEADING_SMALL, k.fg_muted)),
             )
+            // The padding is the box's: on the text itself, its height is measured as if it had
+            // the whole width, and a wrapped line's end is cut off.
             .child(
-                mono(
-                    &format!("{sign}{}", r.text),
-                    SIZE_SMALL,
-                    LEADING_SMALL,
-                    k.fg,
-                )
-                .selectable()
-                .w(0.0)
-                .grow(1.0)
-                .pad_xy(SPACE_2, 0.0),
+                col().w(0.0).grow(1.0).pad_xy(SPACE_2, 0.0).child(
+                    mono(
+                        &format!("{sign}{}", r.text),
+                        SIZE_SMALL,
+                        LEADING_SMALL,
+                        k.fg,
+                    )
+                    .selectable()
+                    .w_full(),
+                ),
             );
         match fill {
             Some(fill) => line.fill(fill),

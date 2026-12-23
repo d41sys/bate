@@ -12,6 +12,7 @@ use crate::notes;
 use crate::palette::PAUSE;
 use crate::resource::Resource;
 use crate::routines::{self, Run};
+use crate::study;
 use crate::times::Calendar;
 use crate::tokens::*;
 use crate::view::avatar;
@@ -86,6 +87,7 @@ pub fn enter(app: &mut App) -> Vec<String> {
     app.today = day_of(app);
     let mut lines = app.state.watch(resource(app.today));
     lines.extend(app.state.watch(notes::resource()));
+    lines.extend(study::enter(app));
     lines
 }
 
@@ -226,7 +228,7 @@ fn todays(app: &App, k: &Tokens, listed: &Listed) -> Vec<V> {
     let day = app.today.day_start;
     let cards: Vec<V> = (listed.briefs.iter())
         .filter(|c| c.at_ms as i64 >= day)
-        .map(|c| brief::card(app, k, "today-brief", c))
+        .map(|c| study::offer(app, k, brief::card(app, k, "today-brief", c), c))
         .collect();
     if !cards.is_empty() {
         return cards;
@@ -327,7 +329,7 @@ fn pending(app: &App, k: &Tokens, listed: &Listed) -> Vec<V> {
     out.extend(
         (listed.briefs.iter())
             .filter(|c| (c.at_ms as i64) < day)
-            .map(|c| brief::card(app, k, "today-brief", c)),
+            .map(|c| study::offer(app, k, brief::card(app, k, "today-brief", c), c)),
     );
     if let Some(says) = notes::waiting(app, day) {
         out.push(quiet(k, &says));

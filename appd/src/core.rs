@@ -66,6 +66,7 @@ use crate::{
 };
 
 mod notes;
+mod study;
 
 use notes::{Listed, VaultAsker, VaultFound, vault_forbids};
 
@@ -3485,6 +3486,7 @@ impl Core {
                             return Err(refuse_paused());
                         }
                         self.refuse_plan(&bot, mode)?;
+                        self.refuse_study_engine(&bot, &conversation)?;
                         if !waiting.is_empty() || !self.free(&bot) {
                             if waiting.len() >= QUEUE_MAX {
                                 return Err((
@@ -4725,7 +4727,7 @@ impl Core {
                         .put_room(&id, "", to, text, now_ms())
                         .map_err(internal)?;
                     let nonce = format!("room-{seq}");
-                    let conversation = self.current_conversation(to)?;
+                    let conversation = self.conversation_apart(to)?;
                     self.store
                         .enqueue(&conversation, &nonce, text, TurnMode::Act, false)
                         .map_err(internal)?;
@@ -4763,7 +4765,7 @@ impl Core {
                         if !self.free(bot) || !queued.is_empty() {
                             any_waits = true;
                         }
-                        let conversation = self.current_conversation(bot)?;
+                        let conversation = self.conversation_apart(bot)?;
                         deliveries.push((bot.clone(), conversation));
                     }
                     let room_to = if deliverable.len() == 1 {
@@ -6884,6 +6886,9 @@ impl Core {
             "set_vault" => self.choose_vault(client, id, f, true),
             "set_vault_bots" => self.set_vault_bots(client, f),
             "list_proposals" => self.list_proposals(client, id),
+            "preview_study" => self.preview_study(client, f),
+            "start_study" => self.start_study(client, f),
+            "add_study_bot" => self.add_study_bot(client),
             "act_note" => self.act_note(client, id, f),
             "list_today" => {
                 let at = |field: &str| {
@@ -7669,9 +7674,10 @@ impl Core {
     ) -> Result<(), Refusal> {
         let conversation = match conversation {
             Some(c) => c.to_owned(),
-            None => self.current_conversation(bot)?,
+            None => self.conversation_apart(bot)?,
         };
         self.refuse_plan(bot, prompt.mode)?;
+        self.refuse_study_engine(bot, &conversation)?;
         let nonce = prompt.nonce.clone();
         if let Some(existing) = self.store.ledger(bot, &nonce).map_err(internal)?
             && existing.conflicts_with(&prompt.text)
@@ -9882,10 +9888,13 @@ impl Core {
             };
             match self.store.ledger(bot, &nonce) {
                 Ok(None) => {
-                    match self.refuse_plan(bot, mode) {
+                    let fits = self
+                        .refuse_plan(bot, mode)
+                        .and_then(|()| self.refuse_study_engine(bot, &conversation));
+                    match fits {
                         Ok(()) => {}
                         // It can never run as it is: it goes, so that what is behind it can.
-                        Err(("not_supported", why)) => {
+                        Err(("not_supported" | "study_engine", why)) => {
                             if let Err(e) = self.store.dequeue(bot, &nonce) {
                                 return log!("bot {bot}: queue not updated: {e}");
                             }
@@ -10298,9 +10307,9 @@ impl Core {
                 format!("[Your message to the bot {name:?} got no answer: {e}. It was: {asked:?}]")
             }
         };
-        let conversation = match self.store.current_conversation(&mail.from) {
+        let conversation = match self.conversation_apart(&mail.from) {
             Ok(c) => c,
-            Err(e) => return log!("bot {}: answer {seq} not queued: {e}", mail.from),
+            Err((_, e)) => return log!("bot {}: answer {seq} not queued: {e}", mail.from),
         };
         if let Err(e) = self.store.enqueue(
             &conversation,
@@ -11184,7 +11193,7 @@ impl Core {
                      /help - Show this list\n\
                      /status - Show bot state, conversation, model, questions, and queue\n\
                      /usage - Show today's and this month's token usage and limit\n\
-                     /compact - Summarise the current conversation context\n\
+                     /compact - Summarise the context of the conversation your messages go to\n\
                      /new - Start a new conversation\n\
                      /stop - Stop the running turn and clear queued messages\n\
                      /btw <question> - Ask a quick side question without adding to history\n\
@@ -11200,25 +11209,22 @@ impl Core {
                 } else {
                     "Idle"
                 };
-                let active_conv = self
-                    .engines
-                    .get(bot)
-                    .filter(|r| (r.busy || r.compacting > 0) && !r.conversation.is_empty())
-                    .map(|r| r.conversation.clone())
-                    .or_else(|| self.store.current_conversation(bot).ok());
-                let conv_title = active_conv
-                    .as_deref()
-                    .and_then(|id| self.store.conversation(id).ok().flatten())
-                    .map(|c| {
-                        if !c.name.is_empty() {
-                            c.name
-                        } else if !c.title.is_empty() {
-                            c.title
-                        } else {
-                            "Untitled".to_owned()
-                        }
-                    })
-                    .unwrap_or_else(|| "Untitled".to_owned());
+                // Where the next message goes, which is never a study's conversation.
+                let conv_title = match self.store.current_conversation_apart(bot) {
+                    Ok(Some(id)) => self
+                        .store
+                        .conversation(&id)
+                        .ok()
+                        .flatten()
+                        .map(|c| if c.name.is_empty() { c.title } else { c.name })
+                        .filter(|name| !name.is_empty())
+                        .unwrap_or_else(|| "Untitled".to_owned()),
+                    Ok(None) => "a new one".to_owned(),
+                    Err(e) => {
+                        log!("bot {bot}: /status conversation not read: {e}");
+                        "Untitled".to_owned()
+                    }
+                };
                 let model = self.model_of(bot).unwrap_or_else(|| "default".to_owned());
                 let open_questions: usize = self
                     .store
@@ -11347,7 +11353,7 @@ impl Core {
                 if let Some(why) = self.token_stop(bot, true) {
                     return self.say(bot, kind, chat, &format!("Cannot compact: {why}."));
                 }
-                let conversation = match self.current_conversation(bot) {
+                let conversation = match self.conversation_apart(bot) {
                     Ok(c) => c,
                     Err((_, e)) => {
                         return self.say(bot, kind, chat, &format!("Could not compact: {e}"));
@@ -11389,7 +11395,7 @@ impl Core {
                 if let Some(why) = self.token_stop(bot, true) {
                     return self.say(bot, kind, chat, &format!("No reply: {why}."));
                 }
-                let conversation = match self.current_conversation(bot) {
+                let conversation = match self.conversation_apart(bot) {
                     Ok(c) => c,
                     Err((_, e)) => return self.say(bot, kind, chat, &format!("No reply: {e}")),
                 };
@@ -11831,9 +11837,9 @@ impl Core {
     /// Puts the whole command on a card in the worker's conversation, with who asked: only
     /// Approve and Deny, once. `answer_handoff` goes on from the answer.
     fn ask_check(&mut self, bot: &str, mail: i64, command: String, askers: &[String]) {
-        let conversation = match self.store.current_conversation(bot) {
+        let conversation = match self.conversation_apart(bot) {
             Ok(conversation) => conversation,
-            Err(e) => {
+            Err((_, e)) => {
                 let why = format!("the person could not be asked: {e}");
                 return self.end_check(bot, "not_run", &why, "");
             }
@@ -14394,6 +14400,9 @@ impl Core {
         if let Some(why) = vault_forbids(kind, target) {
             return Err(why.into());
         }
+        if self.study_denies(bot, kind, target) {
+            return Err("Blocked: a Study conversation cannot do this.".into());
+        }
         if let Some(why) = self.read_only_turn(bot)
             && self.turn_denies(bot, kind, target, "")
         {
@@ -15656,7 +15665,7 @@ impl Core {
             // The card shows the host, as the page's host will be compared with it. A card the
             // engine made odd is refused for the person, who is never asked.
             (*kind, *target) = (None, None);
-            if self.read_only_turn(bot).is_some() {
+            if self.read_only_turn(bot).is_some() || self.studying(bot) {
                 let op = Op::Answer {
                     question: question.clone(),
                     choice: DENY.into(),
@@ -16730,6 +16739,7 @@ impl Core {
     fn turn_denies(&self, bot: &str, kind: Kind, target: &str, title: &str) -> bool {
         (self.reads_only(bot) && !only_reads(kind, target))
             || self.plan_mode_denies(bot, kind, target, title)
+            || self.study_denies(bot, kind, target)
     }
 
     /// Whether a run of routine `id` that starts with the prompt `nonce` only reads: the
@@ -19679,6 +19689,13 @@ impl Core {
         let now = now_ms();
         if now < self.next_ephemeral_due {
             return Duration::from_millis(self.next_ephemeral_due - now).min(TICK);
+        }
+        // A test of a debug build holds the sweep, so that it can watch what it does.
+        if cfg!(debug_assertions)
+            && std::env::var_os("BATE_VAULT_GATE")
+                .is_some_and(|gates| Path::new(&gates).join("sweep").exists())
+        {
+            return Duration::from_millis(20);
         }
         let active: Vec<String> = self
             .engines

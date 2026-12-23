@@ -122,3 +122,7 @@ _Avoid_: notes folder, workspace
 **Note proposal**:
 A new text a bot asks to give one note of the notes vault. It is written only after the person has seen the whole difference and approved it; if the note changes first, the proposal is stale and is shown again.
 _Avoid_: draft, pending edit
+
+**Study handoff**:
+What Bate gives the Study bot when the person presses Start Study on a Brief: which bot and card it was, a topic, what the person adds, and the start of the card's summary only if the person switched it on. Never what the card's actions hold. It starts one conversation, which proposes one new note with Bate's own record of this origin.
+_Avoid_: delegation, forwarding

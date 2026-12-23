@@ -207,6 +207,8 @@ pub struct App {
     pub today: crate::today::Page,
     /// The Brief actions whose editor is open.
     pub brief_editors: crate::brief::Editors,
+    /// The Brief card of Today whose Start Study is open.
+    pub study: Option<crate::study::Open>,
     /// The nonce of the message being edited: sending replaces it and what followed.
     pub editing: Option<String>,
     /// The secrets being typed into cards, by the id of the question. Not kept past the answer.
@@ -320,6 +322,7 @@ impl App {
             land: want.is_none(),
             today: Default::default(),
             brief_editors: Default::default(),
+            study: None,
             editing: None,
             secrets: HashMap::new(),
             popover: None,
@@ -468,6 +471,7 @@ impl App {
         crate::shell::after_lines(self, act);
         crate::activity::after_lines(self);
         crate::brief::after_lines(self);
+        crate::study::after_lines(self);
         crate::today::follow(self);
         self.land();
         crate::settings::after_lines(self);
