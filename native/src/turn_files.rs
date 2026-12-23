@@ -96,7 +96,7 @@ fn turn_ending(shown: &[Shown], end: usize) -> Option<Turn<'_>> {
                     undone,
                 });
             }
-            Shown::Run { parts, .. } => {
+            Shown::Run { parts, .. } | Shown::Helpers { parts, .. } => {
                 changes += chat::changed_files(parts).len();
                 undone += parts
                     .iter()

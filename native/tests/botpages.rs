@@ -1814,18 +1814,18 @@ fn the_rows_say_to_whom_or_from_whom_what_and_how_it_stands() {
         "Which key signs the manifest, if any?",
         "Trace the updater's network calls.",
         "Answer: Fourteen, in four groups; the list is in notes/functions.md.",
-        "Answered",
-        "In progress",
-        "Waiting",
+        "Done",
+        "Working",
+        "Queued",
     ] {
         assert!(said(&mut w, words), "the page says `{words}`");
     }
     assert!(said_part(&mut w, ", Today, "), "when it was sent");
     assert!(
-        has_key(&mut w.rt, "mail-3-cancel"),
-        "a waiting message can be cancelled"
+        has_key(&mut w.rt, "mail-3-cancel") && has_key(&mut w.rt, "mail-2-cancel"),
+        "what is waiting or under way can be cancelled"
     );
-    assert!(!has_key(&mut w.rt, "mail-1-cancel") && !has_key(&mut w.rt, "mail-2-cancel"));
+    assert!(!has_key(&mut w.rt, "mail-1-cancel"));
     assert_eq!(node(&mut w, "mail-3-cancel")["label"], "Cancel: To Quill");
 }
 
@@ -1853,11 +1853,8 @@ fn cancel_sends_the_message_number_and_the_row_then_says_it_got_no_answer() {
     press(&mut w, "mail-3-cancel");
     quiet(&mut w);
     assert_eq!(last(&w, "cancel_mail")["seq"], 3);
-    assert!(said(&mut w, "No answer"));
-    assert!(said_part(
-        &mut w,
-        "No answer: The message was cancelled before the bot took it."
-    ));
+    assert!(said(&mut w, "Cancelled"));
+    assert!(said_part(&mut w, "No answer: the user cancelled it"));
     assert!(!has_key(&mut w.rt, "mail-3-cancel"));
     assert!(said(&mut w, "Messages with other bots, 1 open"));
 }

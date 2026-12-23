@@ -323,6 +323,14 @@ fn at(state: State, said: Phrase) -> String {
     }
 }
 
+/// What the bot is doing with `call`, as the row of a handover says its newest step.
+pub fn doing(call: &Call) -> String {
+    match words(call).or_else(|| nameless(&call.tool)) {
+        Some(said) => shut(&said.present),
+        None => format!("Using {}", call.tool),
+    }
+}
+
 /// The name of an opened run's line for `call`: a command or a path as it is, what the other
 /// tools did in words, and in front of either how it went when it is not done or going.
 pub fn line(call: &Call, state: State) -> String {

@@ -277,6 +277,15 @@ fn card(cx: &Cx, app: &App, item: &AttentionItem, section: Section, k: &Tokens) 
         .line_height(LEADING)
         .color(k.fg_muted),
     );
+    if !item.asked_by.is_empty() {
+        label = label.child(
+            text(format!("Working for {}", item.asked_by.join(", ")))
+                .max_lines(1)
+                .font_size(SIZE_SMALL)
+                .line_height(LEADING)
+                .color(k.fg_muted),
+        );
+    }
     if !needs {
         label = label.child(
             text(attention::said(item))

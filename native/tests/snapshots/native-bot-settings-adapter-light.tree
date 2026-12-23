@@ -12,8 +12,8 @@ generic @0,0,900,760
        text @210.77,25.5,11.11,15 t="⌘"
       generic @230.87,23,20.13,20
        text @236.87,25.5,8.13,15 t="K"
-   generic #sidebar @9,49,254,553 sc=0,0,0,0 end
-    generic @17,57,238,484
+   generic #sidebar @9,49,254,553 sc=0,0,0,1
+    generic @17,57,238,538
      generic @17,57,238,62
       button #today @17,57,238,30 lb="Today" tab
        image @25,64,16,16 deco
@@ -124,6 +124,12 @@ generic @0,0,900,760
         generic @225,511,26,30
          button #bot-more-b6 @225,513,26,26 lb="More actions: Sedge" tab tip="More actions"
           image @231,519,14,14 deco
+     generic @17,553,238,30
+      generic @25,559,39.45,18
+       heading @25,559,39.45,18 t="Rooms"
+      button #new-room @229,555,26,26 lb="New room" tab tip="New room of chosen bots"
+       image @235,561,14,14 deco
+     generic @17,595,238,0
    generic @9,602,254,1
    generic @9,603,254,102
     button #new-conversation @17,607,238,30 lb="New conversation" tab
@@ -184,172 +190,180 @@ generic @0,0,900,760
          text @579.86,50,76.82,24 t="Settings"
         generic #page-menu-list:4:bar @579.86,78,76.82,2
       generic @276,80,592,1
-   generic #bot-settings @264,83,628,669 sc=0,2383,0,2383 end
-    generic @288,-2292,580,3036
-     generic @288,-2292,580,3036
-      generic @288,-2292,580,16
-      generic @288,-2276,580,3004
-       generic #group-pause @288,-2276,580,98
-        heading @288,-2276,580,18 t="Pause"
-        generic @288,-2254,580,76
-         generic @289,-2253,578,74
-          generic @305,-2245,546,58
-           generic @305,-2241,546,50
-            generic @305,-2241,471.01,50
-             text @305,-2241,471.01,18 t="Pause this bot"
-             text @305,-2223,471.01,32 t="Stops its turn, skips its routines and holds the messages other bots send it. It takes no message from you until you resume."
-            generic @792.01,-2229,58.99,26
-             generic @792.01,-2216,0,0
-             button #bot:b3:paused @800.01,-2229,50.99,26 lb="Pause" tab
-              text @808.01,-2223.5,34.99,15 t="Pause"
-       generic #group-bot @288,-2154,580,466
-        heading @288,-2154,580,18 t="The bot"
-        generic @288,-2132,580,444
-         generic @289,-2131,578,442
-          generic @305,-2123,546,40
-           generic @305,-2119,546,32
-            generic @305,-2112,35.25,18
-             text @305,-2112,35.25,18 t="Name"
-            generic @356.25,-2119,494.75,32
-             generic #bot:b3:name:box @356.25,-2119,494.75,32
-              textbox #bot:b3:name @366.25,-2118,474.75,30 lb="Name" v="Bram" sel=[4,4] caret=4 tab sc=0,0,0,0 end
-          generic @305,-2083,546,158
-           generic @305,-2079,546,18
-            text @305,-2079,546,18 t="Instructions"
-           generic @305,-2053,546,124
-            generic #bot:b3:instructions:box @305,-2053,546,124
-             textbox #bot:b3:instructions @315,-2045,526,108 lb="Instructions" v="Looks things up and keeps short notes." ph="What this bot is for and how it should answer" sel=[38,38] caret=38 multi tab sc=0,0,0,0 end
-          generic @305,-1925,546,98
-           generic @305,-1921,546,18
-            text @305,-1921,546,18 t="Icon"
-           generic @305,-1895,546,64
-            group #bot:b3:icons @305,-1895,546,64 lb="Icon"
-             button #bot:b3:icon-letter @305,-1895,30,30 lb="First letter" ck=false tab
-              text @315.62,-1889,8.77,18 t="B"
-             button #bot:b3:icon-bot @339,-1895,30,30 lb="bot" ck=false tab
-              image @346,-1888,16,16 deco
-             button #bot:b3:icon-search @373,-1895,30,30 lb="search" ck tab
-              image @380,-1888,16,16 deco
-             button #bot:b3:icon-pen @407,-1895,30,30 lb="pen" ck=false tab
-              image @414,-1888,16,16 deco
-             button #bot:b3:icon-code @441,-1895,30,30 lb="code" ck=false tab
-              image @448,-1888,16,16 deco
-             button #bot:b3:icon-terminal @475,-1895,30,30 lb="terminal" ck=false tab
-              image @482,-1888,16,16 deco
-             button #bot:b3:icon-folder @509,-1895,30,30 lb="folder" ck=false tab
-              image @516,-1888,16,16 deco
-             button #bot:b3:icon-compass @543,-1895,30,30 lb="compass" ck=false tab
-              image @550,-1888,16,16 deco
-             button #bot:b3:icon-brain @577,-1895,30,30 lb="brain" ck=false tab
-              image @584,-1888,16,16 deco
-             button #bot:b3:icon-book @611,-1895,30,30 lb="book" ck=false tab
-              image @618,-1888,16,16 deco
-             button #bot:b3:icon-bug @645,-1895,30,30 lb="bug" ck=false tab
-              image @652,-1888,16,16 deco
-             button #bot:b3:icon-chart @679,-1895,30,30 lb="chart" ck=false tab
-              image @686,-1888,16,16 deco
-             button #bot:b3:icon-data @713,-1895,30,30 lb="data" ck=false tab
-              image @720,-1888,16,16 deco
-             button #bot:b3:icon-globe @747,-1895,30,30 lb="globe" ck=false tab
-              image @754,-1888,16,16 deco
-             button #bot:b3:icon-shield @781,-1895,30,30 lb="shield" ck=false tab
-              image @788,-1888,16,16 deco
-             button #bot:b3:icon-wrench @815,-1895,30,30 lb="wrench" ck=false tab
-              image @822,-1888,16,16 deco
-             button #bot:b3:icon-rocket @305,-1861,30,30 lb="rocket" ck=false tab
-              image @312,-1854,16,16 deco
-             button #bot:b3:icon-flask @339,-1861,30,30 lb="flask" ck=false tab
-              image @346,-1854,16,16 deco
-             button #bot:b3:icon-mail @373,-1861,30,30 lb="mail" ck=false tab
-              image @380,-1854,16,16 deco
-             button #bot:b3:icon-calendar @407,-1861,30,30 lb="calendar" ck=false tab
-              image @414,-1854,16,16 deco
-             button #bot:b3:icon-camera @441,-1861,30,30 lb="camera" ck=false tab
-              image @448,-1854,16,16 deco
-             button #bot:b3:icon-music @475,-1861,30,30 lb="music" ck=false tab
-              image @482,-1854,16,16 deco
-             button #bot:b3:icon-sprout @509,-1861,30,30 lb="sprout" ck=false tab
-              image @516,-1854,16,16 deco
-             button #bot:b3:icon-leaf @543,-1861,30,30 lb="leaf" ck=false tab
-              image @550,-1854,16,16 deco
-             button #bot:b3:icon-zap @577,-1861,30,30 lb="zap" ck=false tab
-              image @584,-1854,16,16 deco
-             button #bot:b3:icon-key @611,-1861,30,30 lb="key" ck=false tab
-              image @618,-1854,16,16 deco
-          generic @305,-1827,546,42
-           generic @305,-1823,546,34
-            generic @305,-1823,418,34
-             text @305,-1823,418,18 t="Tool rounds per turn"
-             text @305,-1805,418,16 t="A turn stops after this many; the chat then offers Continue."
-            generic @739,-1822,112,32
-             generic #bot:b3:rounds:box @739,-1822,112,32
-              textbox #bot:b3:rounds @749,-1821,92,30 lb="Tool rounds per turn" v="30" sel=[2,2] caret=2 tab sc=0,0,0,0 end
-          generic @305,-1785,546,40
-           generic @305,-1781,546,32
-            generic @305,-1774,270,18
-             text @305,-1774,270,18 t="Colour"
-            generic @591,-1781,260,32
-             generic @591,-1781,260,32
-              generic #bot:b3:swatch @591,-1780,60,30
-               generic @595,-1776,52,22
-              generic #bot:b3:color:box @659,-1781,112,32
-               textbox #bot:b3:color @669,-1780,92,30 lb="Colour as #rrggbb" v="#c2703d" ph="#rrggbb" sel=[7,7] caret=7 tab sc=0,0,0,0 end
-              button #bot:b3:no-colour @779,-1781,72,32 lb="No colour" tab
-               text @787,-1772.5,56,15 t="No colour"
-          generic @305,-1745,546,48
-           button #bot:b3:save @305,-1737,53.79,32 lb="Save" tab
-            text @317,-1729,29.79,16 t="Save"
-       generic #group-check @288,-1664,580,72
-        heading @288,-1664,580,18 t="Check"
-        generic @288,-1642,580,50
-         generic @289,-1641,578,48
-          text @305,-1633,546,32 t="This bot runs on an installed agent, which runs its own loop: its answers are not checked."
-       generic #group-tokens @288,-1568,580,394
-        heading @288,-1568,580,18 t="Tokens"
-        generic @288,-1546,580,372
-         generic @289,-1545,578,370
-          generic @305,-1537,546,42
-           generic @305,-1533,546,34
-            generic @305,-1533,436.13,34
-             text @305,-1533,436.13,18 t="Used today"
-             text @305,-1515,436.13,16 t="Input 182,000 (120,000 from the cache), output 6,400."
-            generic @757.13,-1525,93.87,18
-             text #bot:b3:used-today @757.13,-1525,93.87,18 t="188,400 tokens"
-          generic @305,-1495,546,58
-           generic @305,-1491,546,50
-            generic @305,-1491,425.5,50
-             text @305,-1491,425.5,18 t="Used this month"
-             text @305,-1473,425.5,32 t="Input 2,900,000 (1,800,000 from the cache), output 91,000. 2 requests were not reported and are not in it."
-            generic @746.5,-1475,104.5,18
-             text #bot:b3:used-month @746.5,-1475,104.5,18 t="2,991,000 tokens"
-          text @305,-1437,546,48 t="This bot runs on an installed agent: it is counted only if the agent says what it used, and a limit does not stop it."
-          generic @305,-1389,546,42
-           generic @305,-1385,546,34
-            generic @305,-1385,418,34
-             text @305,-1385,418,18 t="Limit per day"
-             text @305,-1367,418,16 t="Input and output tokens, counted from midnight. Empty: no limit."
-            generic @739,-1384,112,32
-             generic #bot:b3:limit-day:box @739,-1384,112,32
-              textbox #bot:b3:limit-day @749,-1383,92,30 lb="Limit per day" v="500000" ph="No limit" sel=[6,6] caret=6 tab sc=0,0,0,0 end
-          generic @305,-1347,546,42
-           generic @305,-1343,546,34
-            generic @305,-1343,418,34
-             text @305,-1343,418,18 t="Limit per month"
-             text @305,-1325,418,16 t="Counted from the 1st. Empty: no limit."
-            generic @739,-1342,112,32
-             generic #bot:b3:limit-month:box @739,-1342,112,32
-              textbox #bot:b3:limit-month @749,-1341,92,30 lb="Limit per month" v="6000000" ph="No limit" sel=[7,7] caret=7 tab sc=0,0,0,0 end
+   generic #bot-settings @264,83,628,669 sc=0,2457,0,2457 end
+    generic @288,-2366,580,3110
+     generic @288,-2366,580,3110
+      generic @288,-2366,580,16
+      generic @288,-2350,580,3078
+       generic #group-pause @288,-2350,580,98
+        heading @288,-2350,580,18 t="Pause"
+        generic @288,-2328,580,76
+         generic @289,-2327,578,74
+          generic @305,-2319,546,58
+           generic @305,-2315,546,50
+            generic @305,-2315,471.01,50
+             text @305,-2315,471.01,18 t="Pause this bot"
+             text @305,-2297,471.01,32 t="Stops its turn, skips its routines and holds the messages other bots send it. It takes no message from you until you resume."
+            generic @792.01,-2303,58.99,26
+             generic @792.01,-2290,0,0
+             button #bot:b3:paused @800.01,-2303,50.99,26 lb="Pause" tab
+              text @808.01,-2297.5,34.99,15 t="Pause"
+       generic #group-bot @288,-2228,580,466
+        heading @288,-2228,580,18 t="The bot"
+        generic @288,-2206,580,444
+         generic @289,-2205,578,442
+          generic @305,-2197,546,40
+           generic @305,-2193,546,32
+            generic @305,-2186,35.25,18
+             text @305,-2186,35.25,18 t="Name"
+            generic @356.25,-2193,494.75,32
+             generic #bot:b3:name:box @356.25,-2193,494.75,32
+              textbox #bot:b3:name @366.25,-2192,474.75,30 lb="Name" v="Bram" sel=[4,4] caret=4 tab sc=0,0,0,0 end
+          generic @305,-2157,546,158
+           generic @305,-2153,546,18
+            text @305,-2153,546,18 t="Instructions"
+           generic @305,-2127,546,124
+            generic #bot:b3:instructions:box @305,-2127,546,124
+             textbox #bot:b3:instructions @315,-2119,526,108 lb="Instructions" v="Looks things up and keeps short notes." ph="What this bot is for and how it should answer" sel=[38,38] caret=38 multi tab sc=0,0,0,0 end
+          generic @305,-1999,546,98
+           generic @305,-1995,546,18
+            text @305,-1995,546,18 t="Icon"
+           generic @305,-1969,546,64
+            group #bot:b3:icons @305,-1969,546,64 lb="Icon"
+             button #bot:b3:icon-letter @305,-1969,30,30 lb="First letter" ck=false tab
+              text @315.62,-1963,8.77,18 t="B"
+             button #bot:b3:icon-bot @339,-1969,30,30 lb="bot" ck=false tab
+              image @346,-1962,16,16 deco
+             button #bot:b3:icon-search @373,-1969,30,30 lb="search" ck tab
+              image @380,-1962,16,16 deco
+             button #bot:b3:icon-pen @407,-1969,30,30 lb="pen" ck=false tab
+              image @414,-1962,16,16 deco
+             button #bot:b3:icon-code @441,-1969,30,30 lb="code" ck=false tab
+              image @448,-1962,16,16 deco
+             button #bot:b3:icon-terminal @475,-1969,30,30 lb="terminal" ck=false tab
+              image @482,-1962,16,16 deco
+             button #bot:b3:icon-folder @509,-1969,30,30 lb="folder" ck=false tab
+              image @516,-1962,16,16 deco
+             button #bot:b3:icon-compass @543,-1969,30,30 lb="compass" ck=false tab
+              image @550,-1962,16,16 deco
+             button #bot:b3:icon-brain @577,-1969,30,30 lb="brain" ck=false tab
+              image @584,-1962,16,16 deco
+             button #bot:b3:icon-book @611,-1969,30,30 lb="book" ck=false tab
+              image @618,-1962,16,16 deco
+             button #bot:b3:icon-bug @645,-1969,30,30 lb="bug" ck=false tab
+              image @652,-1962,16,16 deco
+             button #bot:b3:icon-chart @679,-1969,30,30 lb="chart" ck=false tab
+              image @686,-1962,16,16 deco
+             button #bot:b3:icon-data @713,-1969,30,30 lb="data" ck=false tab
+              image @720,-1962,16,16 deco
+             button #bot:b3:icon-globe @747,-1969,30,30 lb="globe" ck=false tab
+              image @754,-1962,16,16 deco
+             button #bot:b3:icon-shield @781,-1969,30,30 lb="shield" ck=false tab
+              image @788,-1962,16,16 deco
+             button #bot:b3:icon-wrench @815,-1969,30,30 lb="wrench" ck=false tab
+              image @822,-1962,16,16 deco
+             button #bot:b3:icon-rocket @305,-1935,30,30 lb="rocket" ck=false tab
+              image @312,-1928,16,16 deco
+             button #bot:b3:icon-flask @339,-1935,30,30 lb="flask" ck=false tab
+              image @346,-1928,16,16 deco
+             button #bot:b3:icon-mail @373,-1935,30,30 lb="mail" ck=false tab
+              image @380,-1928,16,16 deco
+             button #bot:b3:icon-calendar @407,-1935,30,30 lb="calendar" ck=false tab
+              image @414,-1928,16,16 deco
+             button #bot:b3:icon-camera @441,-1935,30,30 lb="camera" ck=false tab
+              image @448,-1928,16,16 deco
+             button #bot:b3:icon-music @475,-1935,30,30 lb="music" ck=false tab
+              image @482,-1928,16,16 deco
+             button #bot:b3:icon-sprout @509,-1935,30,30 lb="sprout" ck=false tab
+              image @516,-1928,16,16 deco
+             button #bot:b3:icon-leaf @543,-1935,30,30 lb="leaf" ck=false tab
+              image @550,-1928,16,16 deco
+             button #bot:b3:icon-zap @577,-1935,30,30 lb="zap" ck=false tab
+              image @584,-1928,16,16 deco
+             button #bot:b3:icon-key @611,-1935,30,30 lb="key" ck=false tab
+              image @618,-1928,16,16 deco
+          generic @305,-1901,546,42
+           generic @305,-1897,546,34
+            generic @305,-1897,418,34
+             text @305,-1897,418,18 t="Tool rounds per turn"
+             text @305,-1879,418,16 t="A turn stops after this many; the chat then offers Continue."
+            generic @739,-1896,112,32
+             generic #bot:b3:rounds:box @739,-1896,112,32
+              textbox #bot:b3:rounds @749,-1895,92,30 lb="Tool rounds per turn" v="30" sel=[2,2] caret=2 tab sc=0,0,0,0 end
+          generic @305,-1859,546,40
+           generic @305,-1855,546,32
+            generic @305,-1848,270,18
+             text @305,-1848,270,18 t="Colour"
+            generic @591,-1855,260,32
+             generic @591,-1855,260,32
+              generic #bot:b3:swatch @591,-1854,60,30
+               generic @595,-1850,52,22
+              generic #bot:b3:color:box @659,-1855,112,32
+               textbox #bot:b3:color @669,-1854,92,30 lb="Colour as #rrggbb" v="#c2703d" ph="#rrggbb" sel=[7,7] caret=7 tab sc=0,0,0,0 end
+              button #bot:b3:no-colour @779,-1855,72,32 lb="No colour" tab
+               text @787,-1846.5,56,15 t="No colour"
+          generic @305,-1819,546,48
+           button #bot:b3:save @305,-1811,53.79,32 lb="Save" tab
+            text @317,-1803,29.79,16 t="Save"
+       generic #group-check @288,-1738,580,72
+        heading @288,-1738,580,18 t="Check"
+        generic @288,-1716,580,50
+         generic @289,-1715,578,48
+          text @305,-1707,546,32 t="This bot runs on an installed agent, which runs its own loop: its answers are not checked."
+       generic #group-tokens @288,-1642,580,468
+        heading @288,-1642,580,18 t="Tokens"
+        generic @288,-1620,580,446
+         generic @289,-1619,578,444
+          generic @305,-1611,546,42
+           generic @305,-1607,546,34
+            generic @305,-1607,436.13,34
+             text @305,-1607,436.13,18 t="Used today"
+             text @305,-1589,436.13,16 t="Input 182,000 (120,000 from the cache), output 6,400."
+            generic @757.13,-1599,93.87,18
+             text #bot:b3:used-today @757.13,-1599,93.87,18 t="188,400 tokens"
+          generic @305,-1569,546,58
+           generic @305,-1565,546,50
+            generic @305,-1565,425.5,50
+             text @305,-1565,425.5,18 t="Used this month"
+             text @305,-1547,425.5,32 t="Input 2,900,000 (1,800,000 from the cache), output 91,000. 2 requests were not reported and are not in it."
+            generic @746.5,-1549,104.5,18
+             text #bot:b3:used-month @746.5,-1549,104.5,18 t="2,991,000 tokens"
+          text @305,-1511,546,48 t="This bot runs on an installed agent: it is counted only if the agent says what it used, and a limit does not stop it."
+          generic @305,-1463,546,42
+           generic @305,-1459,546,34
+            generic @305,-1459,418,34
+             text @305,-1459,418,18 t="Limit per day"
+             text @305,-1441,418,16 t="Input and output tokens, counted from midnight. Empty: no limit."
+            generic @739,-1458,112,32
+             generic #bot:b3:limit-day:box @739,-1458,112,32
+              textbox #bot:b3:limit-day @749,-1457,92,30 lb="Limit per day" v="500000" ph="No limit" sel=[6,6] caret=6 tab sc=0,0,0,0 end
+          generic @305,-1421,546,42
+           generic @305,-1417,546,34
+            generic @305,-1417,418,34
+             text @305,-1417,418,18 t="Limit per month"
+             text @305,-1399,418,16 t="Counted from the 1st. Empty: no limit."
+            generic @739,-1416,112,32
+             generic #bot:b3:limit-month:box @739,-1416,112,32
+              textbox #bot:b3:limit-month @749,-1415,92,30 lb="Limit per month" v="6000000" ph="No limit" sel=[7,7] caret=7 tab sc=0,0,0,0 end
+          generic @305,-1379,546,74
+           generic @305,-1375,546,66
+            generic @305,-1375,310,66
+             text @305,-1375,310,18 t="The limit stops"
+             text @305,-1357,310,48 t="Unattended work is routines and messages from other bots and from channels. A turn that reaches the limit ends with the reason; a routine is skipped."
+            generic @631,-1358,220,32
+             combobox #bot:b3:limit-stops @631,-1358,220,32 lb="Unattended work" tab
+              generic #bot:b3:limit-stops:body @644,-1358,172,32
+               text @644,-1350,172,16 t="Unattended work"
+              generic #bot:b3:limit-stops:chevron @820,-1356,28,28
+               image @827,-1349,14,14 deco
           generic @305,-1305,546,74
            generic @305,-1301,546,66
-            generic @305,-1301,310,66
-             text @305,-1301,310,18 t="The limit stops"
-             text @305,-1283,310,48 t="Unattended work is routines and messages from other bots and from channels. A turn that reaches the limit ends with the reason; a routine is skipped."
-            generic @631,-1284,220,32
-             combobox #bot:b3:limit-stops @631,-1284,220,32 lb="Unattended work" tab
-              generic #bot:b3:limit-stops:body @644,-1284,172,32
-               text @644,-1276,172,16 t="Unattended work"
-              generic #bot:b3:limit-stops:chevron @820,-1282,28,28
-               image @827,-1275,14,14 deco
+            generic @305,-1301,418,66
+             text @305,-1301,418,18 t="Limit per handover"
+             text @305,-1283,418,48 t="Tokens for each piece of work this bot hands to another, with what that bot hands on. It stops bots on Bate’s own engine; an installed agent cannot be stopped part way. Empty: no limit."
+            generic @739,-1284,112,32
+             generic #bot:b3:limit-handover:box @739,-1284,112,32
+              textbox #bot:b3:limit-handover @749,-1283,92,30 lb="Limit per handover" v="" ph="No limit" tab sc=0,0,0,0 end
           generic @305,-1231,546,48
            button #bot:b3:save-limits @305,-1223,90.57,32 lb="Save limits" tab
             text @317,-1215,66.57,16 t="Save limits"

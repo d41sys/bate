@@ -576,6 +576,8 @@ pub(crate) fn crumb(k: &Tokens, project: &crate::state::BotProject) -> V {
 /// window watches follows the screen and the pane.
 pub fn after_lines(app: &mut App) {
     advance(app);
+    crate::rooms::follow(app);
+    crate::rooms::advance(app);
     crate::project_settings::advance(app);
     crate::room::advance(app);
     crate::pane::after(app);

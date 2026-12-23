@@ -588,7 +588,8 @@ fn mail(service: &Fixture, held: &Arc<Mutex<Held>>) {
             .find(|m| m["seq"] == request["seq"] && m["state"] == "waiting")
         {
             m["state"] = json!("answered");
-            m["error"] = json!("The message was cancelled before the bot took it.");
+            m["error"] = json!("the user cancelled it");
+            m["cancelled"] = json!(true);
         }
         Reply {
             data: json!({}),

@@ -655,7 +655,8 @@ fn the_tokens_say_what_was_used_and_the_limits_are_saved_with_what_they_stop() {
     press(&mut w, &k("b1", "save-limits"));
     assert_eq!(
         the_request(&w, "set_token_limit"),
-        json!({"bot": "b1", "day": 250000, "month": null, "stops": "everything"})
+        json!({"bot": "b1", "day": 250000, "month": null, "stops": "everything",
+            "handover": null})
     );
     saved(&mut w, &k("b1", "limits"));
     // The limits are read again after they were saved, and the boxes hold what the service has.

@@ -1,12 +1,14 @@
-//! Messages between the open bot and other bots (`Mail.tsx`): a closed line above the
-//! conversation, "Messages with other bots, N open", and under it a row for each message with its
-//! state, its answer, the command that checks the work and a Cancel while it waits.
+//! Messages between the open bot and other bots. A handover asked or received in the open
+//! conversation has its row there ([`crate::handover`]); the rest are listed in a closed line above
+//! it, "Messages with other bots, N open", each with its state, its answer, the command that
+//! checks the work and a Cancel while it is not over.
 //!
 //! The list is a watched resource under `mail:<bot>` (`list_mail`, read again at every
 //! `mail_changed`); [`follow`] keeps the watch on the open bot. A bot with no mail has no line.
 
 use crate::addons;
 use crate::app::App;
+use crate::chat::Json;
 use crate::controls::{self, words};
 use crate::conversations;
 use crate::forms::{self, Kind};
@@ -58,6 +60,35 @@ pub struct Mail {
     pub error: Option<String>,
     pub at_ms: i64,
     pub check: Option<Check>,
+    /// The sender's call that handed the work over, and the two conversations it is between.
+    pub call: Option<String>,
+    pub from_conversation: Option<String>,
+    pub to_conversation: Option<String>,
+    pub cancelled: bool,
+    pub tokens: u64,
+    pub unreported: bool,
+    pub limit: Option<u64>,
+    /// The limit can stop the worker part way: it runs on Bate's engine.
+    pub stops: bool,
+    /// The worker's newest call, while it works.
+    pub step: Option<Doing>,
+    /// The open question the work waits for, the worker's or one further down.
+    pub needs: Option<Needs>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct Doing {
+    pub tool: String,
+    pub args: Json,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct Needs {
+    pub bot: String,
+    pub conversation: String,
+    pub title: String,
 }
 
 #[derive(Deserialize)]
@@ -74,15 +105,16 @@ pub fn failed(m: &Mail) -> bool {
     m.state == "answered" && m.error.as_deref().is_some_and(|e| !e.is_empty())
 }
 
-/// The state of a message, as its badge says it.
+/// How a handover stands, as its tag says it.
 pub fn state_word(m: &Mail) -> &'static str {
     if failed(m) {
-        return "No answer";
+        return if m.cancelled { "Cancelled" } else { "Failed" };
     }
     match m.state.as_str() {
-        "waiting" => "Waiting",
-        "working" => "In progress",
-        _ => "Answered",
+        "waiting" => "Queued",
+        "working" if m.needs.is_some() => "Waiting for your approval",
+        "working" => "Working",
+        _ => "Done",
     }
 }
 
@@ -131,16 +163,17 @@ pub fn follow(app: &mut App) {
         key(&bot),
         "list_mail",
         json!({"bot": bot}),
-        &["mail_changed"],
+        // A card that opens or closes changes what a handover waits for.
+        &["mail_changed", "bots_changed"],
     ));
 }
 
 /// The list of the open bot, as the service says it.
-fn listed(app: &App, bot: &str) -> Option<Vec<Mail>> {
+pub(crate) fn listed(app: &App, bot: &str) -> Option<Vec<Mail>> {
     app.state.pages.value::<Listed>(&key(bot)).map(|l| l.mail)
 }
 
-fn cancel(app: &mut App, bot: &str, seq: i64) {
+pub(crate) fn cancel(app: &mut App, bot: &str, seq: i64) {
     app.mail.cancelling = Some(seq);
     let list = key(bot);
     app.run(CANCEL, "cancel_mail", json!({"seq": seq}), &[&list]);
@@ -178,7 +211,7 @@ fn pre(k: &Tokens, content: V) -> V {
         .pad_xy(0.0, SPACE_1)
 }
 
-fn check_of(app: &App, k: &Tokens, seq: i64, c: &Check) -> V {
+pub(crate) fn check_of(app: &App, k: &Tokens, seq: i64, c: &Check) -> V {
     let state = check_state(c.state.as_deref());
     let line = check_line(&c.command);
     let summary_ink = if c.state.as_deref() == Some("failed") {
@@ -222,10 +255,19 @@ fn check_of(app: &App, k: &Tokens, seq: i64, c: &Check) -> V {
     )
 }
 
-/// What the page shows above the conversation: nothing for a bot that has no mail.
+/// Why the last Cancel of the message `seq` was refused.
+pub(crate) fn refusal(app: &App, seq: i64) -> Option<&str> {
+    (app.mail.cancelling == Some(seq))
+        .then(|| app.state.pages.saves.error(CANCEL))
+        .flatten()
+}
+
+/// What the page shows above the conversation: the handovers that have no row in it, which were
+/// asked in another conversation. Nothing when there are none.
 pub fn banner(app: &App, k: &Tokens, bot: &str) -> Option<V> {
     let pages = &app.state.pages;
-    let mail = listed(app, bot).unwrap_or_default();
+    let mut mail = listed(app, bot).unwrap_or_default();
+    mail.retain(|m| !crate::handover::has_row(app, bot, m));
     let list_error = pages.error(&key(bot)).filter(|_| mail.is_empty());
     if mail.is_empty() && list_error.is_none() {
         return None;
@@ -247,7 +289,6 @@ pub fn banner(app: &App, k: &Tokens, bot: &str) -> Option<V> {
         }
     );
     let summary = words(said.clone(), SIZE_UI, LEADING, k.fg).weight(WEIGHT_STRONG);
-    let cancel_failure = pages.saves.error(CANCEL).map(str::to_owned);
     let bot_id = bot.to_owned();
     let inside = || {
         let mut out = Vec::new();
@@ -289,13 +330,11 @@ pub fn banner(app: &App, k: &Tokens, bot: &str) -> Option<V> {
                         )
                     });
                 }
-                if app.mail.cancelling == Some(m.seq)
-                    && let Some(why) = &cancel_failure
-                {
+                if let Some(why) = refusal(app, m.seq) {
                     what.push(addons::small_error(k, why).key(format!("mail-{}-error", m.seq)));
                 }
-                let mut actions = vec![badge(k, state_word(m), !failed(m))];
-                if m.state == "waiting" {
+                let mut actions = vec![badge(k, state_word(m), !failed(m) && m.needs.is_none())];
+                if m.state != "answered" {
                     let (b, seq) = (bot_id.clone(), m.seq);
                     actions.push(
                         forms::action(
@@ -379,10 +418,10 @@ mod tests {
         assert!(failed(&mail("answered", Some("the bot was deleted"))));
         assert!(!failed(&mail("answered", None)));
         assert!(!failed(&mail("waiting", Some("x"))));
-        assert_eq!(state_word(&mail("answered", Some("x"))), "No answer");
-        assert_eq!(state_word(&mail("waiting", None)), "Waiting");
-        assert_eq!(state_word(&mail("working", None)), "In progress");
-        assert_eq!(state_word(&mail("answered", None)), "Answered");
+        assert_eq!(state_word(&mail("answered", Some("x"))), "Failed");
+        assert_eq!(state_word(&mail("waiting", None)), "Queued");
+        assert_eq!(state_word(&mail("working", None)), "Working");
+        assert_eq!(state_word(&mail("answered", None)), "Done");
     }
 
     #[test]
