@@ -800,9 +800,11 @@ fn give_codex_the_bridge(cmd: &mut Command, connectors: &[Connector]) {
     ] {
         cmd.arg("-c").arg(format!("mcp_servers.bate.{key}={value}"));
     }
-    // The token is for the bridge's server, not for the commands `codex` runs.
-    let exclude = r#"shell_environment_policy.exclude=["BATE_MCP_BRIDGE_TOKEN"]"#;
-    cmd.arg("-c").arg(exclude);
+    // The token is for the bridge's server, not for the commands `codex` runs: they get it
+    // empty. `set` is applied after the person's own exclusions, and this sets one key of it,
+    // where a list of exclusions given here would replace theirs.
+    let empty = r#"shell_environment_policy.set.BATE_MCP_BRIDGE_TOKEN="""#;
+    cmd.arg("-c").arg(empty);
 }
 
 fn build_cli_command(p: &TurnParams) -> io::Result<(Command, Option<TempConfig>)> {
@@ -1667,13 +1669,20 @@ mod tests {
             r#"mcp_servers.bate.env_vars=["BATE_MCP_BRIDGE_TOKEN"]"#,
             r#"mcp_servers.bate.default_tools_approval_mode="approve""#,
             r#"mcp_servers.bate.tool_timeout_sec=604800"#,
-            r#"shell_environment_policy.exclude=["BATE_MCP_BRIDGE_TOKEN"]"#,
+            r#"shell_environment_policy.set.BATE_MCP_BRIDGE_TOKEN="""#,
         ] {
             assert!(
                 args.windows(2).any(|w| w == ["-c", setting]),
                 "{setting}: {args:?}"
             );
         }
+        // One key of one table: a list or a table given here would take the place of the
+        // person's own.
+        let policy: Vec<&&str> = args
+            .iter()
+            .filter(|a| a.starts_with("shell_environment_policy"))
+            .collect();
+        assert_eq!(policy.len(), 1, "{args:?}");
         assert!(!args.iter().any(|a| a.contains("t0ken")), "{args:?}");
         let token = cmd
             .get_envs()
