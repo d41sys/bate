@@ -35,7 +35,7 @@ generic @0,0,900,760
           text @33.31,165.5,9.37,15 t="Q"
          text @56,164,111.86,18 t="Quill"
          text @175.86,165.5,56.14,15 t="Working…"
-         generic #pulse-b2 @240,169,8,8
+         generic #pulse-b2 @240.16,169.16,7.68,7.68
         generic @222,158,30,30
          button #bot-more-b2 @222,158,30,30 lb="More actions: Quill" tab tip="More actions"
           image @229,165,16,16 deco
@@ -230,8 +230,10 @@ generic @0,0,900,760
         heading @288,592,432,18 t="Search memory"
         text @288,610,432,16 t="Full-text search across note titles and contents."
        combobox #memory:search:scope @732,594,136,30 lb="This bot" tab
-        text @744,601,90,16 t="This bot"
-        image @842,602,14,14 deco
+        generic #memory:search:scope:body @745,594,88,30
+         text @745,601,88,16 t="This bot"
+        generic #memory:search:scope:chevron @837,595,28,28
+         image @844,602,14,14 deco
       generic @288,626,580,8
       generic #memory-search-bar @288,634,580,30
        textbox #memory:search:query @288,634,515.68,30 lb="Search memory" v="" ph="Search notes by keyword…" tab sc=0,0,0,0 end

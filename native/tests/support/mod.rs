@@ -313,6 +313,12 @@ pub fn options_of(rt: &mut Runtime<App>, key: &str) -> Vec<String> {
     out
 }
 
+/// Whether the list of the select under `key` is shut, once it has gone from the screen.
+pub fn shut(rt: &mut Runtime<App>, key: &str) -> bool {
+    rt.advance(0.5);
+    options_of(rt, key).is_empty()
+}
+
 /// Opens the select under `key` and presses the option that says `words`.
 pub fn choose(w: &mut World, key: &str, words: &str) {
     press(w, key);
@@ -321,10 +327,7 @@ pub fn choose(w: &mut World, key: &str, words: &str) {
         .position(|o| o == words)
         .unwrap_or_else(|| panic!("`{key}` has no option `{words}`"));
     press(w, &format!("{key}:list:{at}"));
-    assert!(
-        options_of(&mut w.rt, key).is_empty(),
-        "the list shuts with the choice"
-    );
+    assert!(shut(&mut w.rt, key), "the list shuts with the choice");
 }
 
 /// The colour of the pixel at (`x`, `y`) of the window's picture, or `None` where there is no GPU.

@@ -390,13 +390,8 @@ fn a_search_that_failed_says_why() {
 
 #[test]
 fn the_pause_before_a_search_is_the_pages_200_ms() {
-    assert_eq!(palette::TYPING_PAUSE, std::time::Duration::from_millis(200));
+    assert_eq!(palette::TYPING_PAUSE, 0.2);
     let mut w = world();
-    assert_eq!(
-        w.rt.state().palette.pause(),
-        palette::TYPING_PAUSE,
-        "the window waits as long as the page"
-    );
     open_palette(&mut w);
     // A word typed in several strokes is one search, asked for when typing pauses.
     for stroke in ["t", "i", "d", "y", " ", "u", "p"] {
@@ -411,19 +406,18 @@ fn the_pause_before_a_search_is_the_pages_200_ms() {
 #[test]
 fn while_typing_has_not_paused_the_line_says_the_conversations_are_searched_and_nothing_is_asked() {
     let mut w = world();
-    w.rt.update(|app, _| app.palette.set_pause(std::time::Duration::from_secs(3600)));
     open_palette(&mut w);
     type_into(&mut w, palette::INPUT, "orchard");
     assert!(has_key(&mut w.rt, palette::SEARCHING));
     assert!(requests_of(&w.service, "search").is_empty(), "nothing yet");
-    let round = w.rt.state().palette.round();
-    // A pause that ends for words that were typed over is no search.
+    // More words begin the pause anew.
+    w.rt.advance(0.15);
     type_into(&mut w, palette::INPUT, "s");
-    w.rt.update(move |app, _| palette::pause_over(app, round));
+    w.rt.advance(0.15);
+    assert!(w.rt.state().palette.waiting(), "the pause has not ended");
     assert!(requests_of(&w.service, "search").is_empty());
-    // The latest one is.
-    let round = w.rt.state().palette.round();
-    w.rt.update(move |app, _| palette::pause_over(app, round));
+    w.rt.advance(0.06);
+    assert!(!w.rt.state().palette.waiting());
     quiet(&mut w);
     let asked = requests_of(&w.service, "search");
     assert_eq!(asked.len(), 1);
@@ -434,24 +428,21 @@ fn while_typing_has_not_paused_the_line_says_the_conversations_are_searched_and_
 #[test]
 fn clearing_or_closing_ends_a_pause_that_was_going() {
     let mut w = world();
-    w.rt.update(|app, _| app.palette.set_pause(std::time::Duration::from_secs(3600)));
     open_palette(&mut w);
     type_into(&mut w, palette::INPUT, "orchard");
-    let round = w.rt.state().palette.round();
-    w.rt.update(|app, _| palette::typed(app, ""));
+    w.rt.update(|app, act| palette::typed(app, act, ""));
     w.rt.finish_rows();
     assert!(
         !has_key(&mut w.rt, palette::SEARCHING),
         "nothing is searched for"
     );
-    w.rt.update(move |app, _| palette::pause_over(app, round));
+    w.rt.advance(palette::TYPING_PAUSE);
     assert!(requests_of(&w.service, "search").is_empty());
 
     type_into(&mut w, palette::INPUT, "orchard");
-    let round = w.rt.state().palette.round();
     key(&mut w, "Escape");
     assert!(!has_key(&mut w.rt, palette::PANEL));
-    w.rt.update(move |app, _| palette::pause_over(app, round));
+    w.rt.advance(palette::TYPING_PAUSE);
     quiet(&mut w);
     assert!(requests_of(&w.service, "search").is_empty());
 }
@@ -459,16 +450,13 @@ fn clearing_or_closing_ends_a_pause_that_was_going() {
 #[test]
 fn a_late_reply_to_an_older_search_is_dropped() {
     let mut w = world();
-    w.rt.update(|app, _| app.palette.set_pause(std::time::Duration::from_secs(3600)));
     open_palette(&mut w);
     type_into(&mut w, palette::INPUT, "tidy");
-    let round = w.rt.state().palette.round();
-    w.rt.update(move |app, _| palette::pause_over(app, round));
+    w.rt.advance(palette::TYPING_PAUSE);
     // The first search is asked, and is typed over before its reply is taken in.
     settle(&mut w.rt, |_| !requests_of(&w.service, "search").is_empty());
     type_into(&mut w, palette::INPUT, " up");
-    let round = w.rt.state().palette.round();
-    w.rt.update(move |app, _| palette::pause_over(app, round));
+    w.rt.advance(palette::TYPING_PAUSE);
     quiet(&mut w);
     assert_eq!(requests_of(&w.service, "search").len(), 2);
     let last = requests_of(&w.service, "search").pop().expect("a search");

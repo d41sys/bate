@@ -238,7 +238,7 @@ fn the_colours_are_the_windows_own_and_are_kept_while_it_is_open() {
 #[test]
 fn the_colours_select_opens_with_its_three_and_shuts_on_escape_and_on_a_press_outside() {
     let mut w = shown();
-    assert!(options_of(&mut w.rt, "settings-look").is_empty());
+    assert!(shut(&mut w.rt, "settings-look"));
     press(&mut w, "settings-look");
     assert_eq!(
         options_of(&mut w.rt, "settings-look"),
@@ -246,11 +246,11 @@ fn the_colours_select_opens_with_its_three_and_shuts_on_escape_and_on_a_press_ou
     );
     assert!(w.rt.key_down(&KeyEvent::new("Escape")));
     w.rt.finish_rows();
-    assert!(options_of(&mut w.rt, "settings-look").is_empty());
+    assert!(shut(&mut w.rt, "settings-look"));
     press(&mut w, "settings-look");
     w.rt.press_at(2.0, 2.0);
     w.rt.finish_rows();
-    assert!(options_of(&mut w.rt, "settings-look").is_empty());
+    assert!(shut(&mut w.rt, "settings-look"));
     assert_eq!(
         w.rt.state().settings.look,
         Look::System,
@@ -271,7 +271,7 @@ fn the_colours_select_is_chosen_from_the_keyboard() {
     w.rt.finish_rows();
     assert_eq!(chosen(&mut w.rt, "settings-look"), "Light");
     assert_eq!(w.rt.scheme_choice(), SchemeChoice::Light);
-    assert!(options_of(&mut w.rt, "settings-look").is_empty());
+    assert!(shut(&mut w.rt, "settings-look"));
 }
 
 // ---- ChatGPT ----
@@ -756,15 +756,23 @@ fn the_devices_are_looked_for_again_only_while_settings_is_shown() {
 }
 
 #[test]
-fn the_ticker_asks_through_the_proxy_while_settings_is_shown() {
+fn the_devices_are_looked_for_by_the_clock_only_while_settings_is_shown() {
     let mut w = world();
-    w.rt.update(|app, _| app.settings.poll_every(std::time::Duration::from_millis(5)));
+    w.rt.update(|app, _| app.settings.poll_every(settings::POLL));
     open_polling(&mut w);
-    // The wait is for what the ticker makes happen, never for a time.
-    settle(&mut w.rt, |_| {
-        requests_of(&w.service, "lan_status").len() >= 3
-    });
+    let asked = |w: &World| requests_of(&w.service, "lan_status").len();
+    for _ in 0..2 {
+        let before = asked(&w);
+        w.rt.advance(settings::POLL.as_secs_f32());
+        settle(&mut w.rt, |a| a.state.idle());
+        assert_eq!(asked(&w), before + 1);
+    }
     press(&mut w, "activity");
+    idle(&mut w);
+    let before = asked(&w);
+    w.rt.advance(3.0 * settings::POLL.as_secs_f32());
+    idle(&mut w);
+    assert_eq!(asked(&w), before, "nothing is asked elsewhere");
 }
 
 // ---- Bate Helper ----

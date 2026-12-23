@@ -11,7 +11,7 @@ use native::fixture::{Data, Fixture};
 use native::window::{picture_ready, runtime, settle};
 use native::zone::Zone;
 use serde_json::{Value, json};
-use support::{World, opened, shows};
+use support::{World, opened, requests_of, shows};
 use weft::KeyEvent;
 
 fn world_with(data: Data, bot: &str) -> World {
@@ -207,6 +207,22 @@ fn draft_sync_hydrates_on_open_and_flushes_on_conversation_switch() {
     assert_eq!(save["bot"], "b1");
     assert_eq!(save["conversation"], "c-b1");
     assert_eq!(save["text"], "Saved draft for orchard + updated");
+}
+
+#[test]
+fn a_draft_is_saved_once_when_typing_pauses() {
+    let mut w = world_with(Data::sample(), "b1");
+    assert!(w.rt.focus(COMPOSER));
+    for word in ["one", " two", " three"] {
+        assert!(w.rt.type_text(word));
+        w.rt.advance(0.3);
+    }
+    assert!(requests_of(&w.service, "set_draft").is_empty());
+    w.rt.advance(0.16);
+    settle(&mut w.rt, |a| a.state.idle());
+    let saved = requests_of(&w.service, "set_draft");
+    assert_eq!(saved.len(), 1, "{saved:?}");
+    assert_eq!(saved[0]["text"], "one two three");
 }
 
 #[test]

@@ -436,7 +436,7 @@ fn escape_cancels_a_held_talk_key_and_its_release_does_nothing() {
 #[test]
 fn the_words_heard_so_far_show_dimmed_and_are_neither_text_nor_sent_until_the_final_result() {
     let (mut w, mock, keys) = talking();
-    w.rt.update(|app, _| app.type_composer("Please"));
+    w.rt.update(|app, act| app.type_composer(act, "Please"));
     keys.edge(TALK, Edge::Down, 0);
     voice_is(&mut w, VoiceState::Listening);
     mock.deliver(VoiceEvent::Partial("check the fail".to_owned()));

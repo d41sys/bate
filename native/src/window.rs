@@ -178,15 +178,23 @@ pub fn wait_until(rt: &mut Runtime<App>, done: impl Fn(&App) -> bool) -> Result<
         if done(rt.state()) {
             return Ok(());
         }
+        // What the window itself waits for (typing that pauses, the next look at the devices) comes
+        // by its clock, which only its host moves.
+        let due = rt.timer_delay().map(Duration::from_secs_f32);
         let (lock, wake) = &*gate;
         let guard = lock.lock().unwrap_or_else(|e| e.into_inner());
         let (mut woken, over) = wake
-            .wait_timeout_while(guard, SETTLE_LIMIT, |woken| !*woken)
+            .wait_timeout_while(guard, due.unwrap_or(SETTLE_LIMIT), |woken| !*woken)
             .unwrap_or_else(|e| e.into_inner());
-        if over.timed_out() {
+        let slept = over.timed_out().then_some(due);
+        if slept == Some(None) {
             return Err("the service did not say what the window waited for".to_owned());
         }
         *woken = false;
+        drop(woken);
+        if let Some(Some(due)) = slept {
+            rt.advance(due.as_secs_f32().max(0.001));
+        }
     }
 }
 

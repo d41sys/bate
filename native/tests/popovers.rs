@@ -323,10 +323,18 @@ fn sizes_in(w: &mut World, key: &str) -> Vec<f32> {
         .collect()
 }
 
+/// Runs what opens to its full size.
+fn grown(w: &mut World) {
+    for _ in 0..60 {
+        w.rt.advance(1.0 / 60.0);
+    }
+}
+
 #[test]
 fn a_select_and_its_list_have_the_words_at_the_pages_size() {
     let mut w = opened("b1");
     press(&mut w, "model-chip");
+    grown(&mut w);
     let ui = native::tokens::SIZE_UI;
     let sizes = sizes_in(&mut w, "effort");
     assert!(!sizes.is_empty(), "the select shows its words");
@@ -335,6 +343,7 @@ fn a_select_and_its_list_have_the_words_at_the_pages_size() {
     let at = by_key(&mut w.rt, "effort");
     assert!((at.h - native::tokens::CONTROL_H).abs() < 0.01, "{at:?}");
     press(&mut w, "effort");
+    grown(&mut w);
     for at in 0..3 {
         let sizes = sizes_in(&mut w, &format!("effort:list:{at}"));
         assert!(!sizes.is_empty(), "option {at} is drawn");

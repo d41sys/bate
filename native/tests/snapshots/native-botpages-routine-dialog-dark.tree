@@ -35,7 +35,7 @@ generic @0,0,900,760
           text @33.31,165.5,9.37,15 t="Q"
          text @56,164,111.86,18 t="Quill"
          text @175.86,165.5,56.14,15 t="Working…"
-         generic #pulse-b2 @240,169,8,8
+         generic #pulse-b2 @241.14,170.14,5.71,5.71
         generic @222,158,30,30
          button #bot-more-b2 @222,158,30,30 lb="More actions: Quill" tab tip="More actions"
           image @229,165,16,16 deco
@@ -160,7 +160,9 @@ generic @0,0,900,760
             text @716.44,109.5,24.56,15 t="Test"
            switch #routine-r1-on @757,108,57,18 lb="Morning digest" ck tab
             generic @757,109,28,16
-             generic #routine-r1-on:knob @771,111,12,12
+             generic #routine-r1-on:pre @760,117,12,0
+             generic #routine-r1-on:knob @772,112,10,10
+             generic #routine-r1-on:post @782,117,0,0
             text @793,109,17.74,16 t="On"
            generic @822,102,30,30
             button #routine-r1-more @822,102,30,30 lb="More actions: Morning digest" tab tip="More actions"
@@ -192,7 +194,9 @@ generic @0,0,900,760
             text @716.44,255.5,24.56,15 t="Test"
            switch #routine-r2-on @757,254,57,18 lb="Check Quill's work" ck tab
             generic @757,255,28,16
-             generic #routine-r2-on:knob @771,257,12,12
+             generic #routine-r2-on:pre @760,263,12,0
+             generic #routine-r2-on:knob @772,258,10,10
+             generic #routine-r2-on:post @782,263,0,0
             text @793,255,17.74,16 t="On"
            generic @822,248,30,30
             button #routine-r2-more @822,248,30,30 lb="More actions: Check Quill's work" tab tip="More actions"
@@ -222,7 +226,9 @@ generic @0,0,900,760
             text @716.44,385.5,24.56,15 t="Test"
            switch #routine-r3-on @757,384,57,18 lb="New issues" ck=false tab
             generic @757,385,28,16
-             generic #routine-r3-on:knob @759,387,12,12
+             generic #routine-r3-on:pre @760,393,0,0
+             generic #routine-r3-on:knob @760,388,10,10
+             generic #routine-r3-on:post @770,393,12,0
             text @793,385,19.74,16 t="Off"
            generic @822,378,30,30
             button #routine-r3-more @822,378,30,30 lb="More actions: New issues" tab tip="More actions"
@@ -304,8 +310,10 @@ generic @0,0,900,760
       generic @114,400,672,38
        textbox #routines:dialog:interval @114,404,552,30 lb="Every" v="1" sel=[1,1] caret=1 tab sc=0,0,0,0 end
        combobox #routines:dialog:unit @674,404,112,30 lb="days" tab
-        text @686,411,66,16 t="days"
-        image @760,412,14,14 deco
+        generic #routines:dialog:unit:body @687,404,64,30
+         text @687,411,64,16 t="days"
+        generic #routines:dialog:unit:chevron @755,405,28,28
+         image @762,412,14,14 deco
      generic @114,438,672,12
      generic @114,450,672,52
       text @114,450,672,18 t="From"
@@ -342,8 +350,10 @@ generic @0,0,900,760
      generic @114,812,672,52
       text @114,812,672,18 t="Send final reply to"
       combobox #routines:dialog:deliver @114,834,672,30 lb="Nowhere (Bate only)" tab
-       text @126,841,626,16 t="Nowhere (Bate only)"
-       image @760,842,14,14 deco
+       generic #routines:dialog:deliver:body @127,834,624,30
+        text @127,841,624,16 t="Nowhere (Bate only)"
+       generic #routines:dialog:deliver:chevron @755,835,28,28
+        image @762,842,14,14 deco
      generic @114,864,672,12
    generic @90,690,720,54
     generic @114,698,123.33,30

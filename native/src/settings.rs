@@ -207,8 +207,6 @@ pub struct Page {
     /// How often the other devices are asked again while the screen is shown; none for a window
     /// that is not a person's (a picture, a test).
     every: Option<Duration>,
-    /// A wait for the next look is on its way.
-    ticking: bool,
 }
 
 impl Default for Page {
@@ -222,7 +220,6 @@ impl Default for Page {
             profile_form: None,
             profile_api_key: String::new(),
             every: None,
-            ticking: false,
         }
     }
 }
@@ -282,7 +279,6 @@ pub fn enter(app: &mut App) -> Vec<String> {
         "get_notifications",
         &["notifications_changed"],
     );
-    schedule(app);
     Vec::new()
 }
 
@@ -338,33 +334,6 @@ fn anchored(cx: &Cx, section: Section, group: V) -> V {
 pub fn poll(app: &mut App) {
     if app.screen == Screen::Settings {
         app.watch(lan_resource());
-    }
-}
-
-/// The next look is awaited on a thread that wakes the window through its proxy, and only while
-/// the screen is shown: a window that is somewhere else is not woken.
-fn schedule(app: &mut App) {
-    let Some(every) = app.settings.every else {
-        return;
-    };
-    if app.settings.ticking {
-        return;
-    }
-    let Some(proxy) = app.proxy().cloned() else {
-        return;
-    };
-    app.settings.ticking = true;
-    std::thread::spawn(move || {
-        std::thread::sleep(every);
-        proxy.send(|app: &mut App, _| tick(app));
-    });
-}
-
-fn tick(app: &mut App) {
-    app.settings.ticking = false;
-    if app.screen == Screen::Settings {
-        poll(app);
-        schedule(app);
     }
 }
 
@@ -530,9 +499,11 @@ pub fn screen(app: &App, cx: &Cx, k: &Tokens) -> V {
     sections.push(anchored(cx, Section::Report, report(app, k)));
     // The list starts `--space-2` left of the content, so that the words of its rows start at its
     // edge; the content starts `--space-2` lower, which is the page's own offset.
-    row()
-        .key("settings")
-        .grow(1.0)
+    let mut page = row().key("settings");
+    if let Some(every) = app.settings.every {
+        page = page.on_interval(every.as_secs_f32(), poll);
+    }
+    page.grow(1.0)
         .h(0.0)
         .pad_edges(Edges {
             top: 0.0,
@@ -959,15 +930,12 @@ fn provider_profiles_panel(app: &App, k: &Tokens, profiles: &[ProviderProfile]) 
             .grow(1.0)
             .child(words(&profile.name, SIZE_UI, LEADING, k.fg).weight(WEIGHT_STRONG));
         if profile.has_key {
-            title_row = title_row.child(
-                controls::kit_cx(k.scheme, |cx| {
-                    weft_kit::Badge::new("Key saved")
-                        .tone(weft_kit::Tone::Neutral)
-                        .build(cx)
-                })
-                .pad_xy(SPACE_2, 0.0)
-                .radius(RADIUS_S),
-            );
+            title_row = title_row.child(controls::badge(
+                k.scheme,
+                "Key saved",
+                weft_kit::Tone::Neutral,
+                SPACE_2,
+            ));
         }
         let edit_profile = profile.clone();
         let delete_id = profile.id.clone();
@@ -1182,15 +1150,12 @@ pub fn provider_profiles_section(k: &Tokens, profiles: &[ProviderProfile]) -> Op
                 .align(Align::Center)
                 .child(words(&profile.name, SIZE_UI, LEADING, k.fg).weight(WEIGHT_STRONG));
             if profile.has_key {
-                header = header.child(
-                    controls::kit_cx(k.scheme, |cx| {
-                        weft_kit::Badge::new("Key saved")
-                            .tone(weft_kit::Tone::Neutral)
-                            .build(cx)
-                    })
-                    .pad_xy(SPACE_2, 0.0)
-                    .radius(RADIUS_S),
-                );
+                header = header.child(controls::badge(
+                    k.scheme,
+                    "Key saved",
+                    weft_kit::Tone::Neutral,
+                    SPACE_2,
+                ));
             }
             let subtitle = match (&profile.default_model, profile.url.is_empty()) {
                 (Some(model), false) => format!("{} · {model}", profile.url),

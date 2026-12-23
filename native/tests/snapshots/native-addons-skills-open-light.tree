@@ -35,7 +35,7 @@ generic @0,0,1000,760
           text @33.31,165.5,9.37,15 t="Q"
          text @56,164,111.86,18 t="Quill"
          text @175.86,165.5,56.14,15 t="Working…"
-         generic #pulse-b2 @240,169,8,8
+         generic #pulse-b2 @240.16,169.16,7.68,7.68
         generic @222,158,30,30
          button #bot-more-b2 @222,158,30,30 lb="More actions: Quill" tab tip="More actions"
           image @229,165,16,16 deco
@@ -193,13 +193,17 @@ generic @0,0,1000,760
              generic @304,398,648,30
               switch #skill-pruning-guide-b1-on @304,402,73.65,18 lb="Maple" ck tab
                generic @304,403,28,16
-                generic #skill-pruning-guide-b1-on:knob @318,405,12,12
+                generic #skill-pruning-guide-b1-on:pre @307,411,12,0
+                generic #skill-pruning-guide-b1-on:knob @319,406,10,10
+                generic #skill-pruning-guide-b1-on:post @329,411,0,0
                text @340,403,37.65,16 t="Maple"
               text @389.65,402,16.26,18 t="On"
              generic @304,432,648,30
               switch #skill-pruning-guide-b2-on @304,436,63.89,18 lb="Quill" ck tab
                generic @304,437,28,16
-                generic #skill-pruning-guide-b2-on:knob @318,439,12,12
+                generic #skill-pruning-guide-b2-on:pre @307,445,12,0
+                generic #skill-pruning-guide-b2-on:knob @319,440,10,10
+                generic #skill-pruning-guide-b2-on:post @329,445,0,0
                text @340,437,27.89,16 t="Quill"
               text @379.89,436,16.26,18 t="On"
        generic @288,478,680,24

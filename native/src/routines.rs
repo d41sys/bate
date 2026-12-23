@@ -1036,18 +1036,14 @@ pub fn go_button(
         .child(words(label, SIZE_UI, LEADING, k.fg_muted).weight(500))
 }
 
-/// `.badge`: one word on its fill, `pad` in from its edges, powered by [`weft_kit::Badge`].
+/// `.badge`: one word on its fill, `pad` in from its edges, powered by [`weft_kit::Tag`].
 pub fn badge(k: &Tokens, word: &str, quiet: bool, _fill: Color, pad: f32) -> V {
     let tone = if quiet {
         weft_kit::Tone::Neutral
     } else {
         weft_kit::Tone::Warning
     };
-    controls::kit_cx(k.scheme, |cx| {
-        weft_kit::Badge::new(word).tone(tone).build(cx)
-    })
-    .pad_xy(pad, 0.0)
-    .radius(RADIUS_S)
+    controls::badge(k.scheme, word, tone, pad)
 }
 
 /// `button` in a page's own text (not on a tile): a control high, powered by [`weft_kit::Button`].

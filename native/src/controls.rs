@@ -21,6 +21,12 @@ pub fn kit_cx_small<R>(scheme: Scheme, f: impl FnOnce(&Cx) -> R) -> R {
     kit_cx_sized(scheme, SIZE_SMALL, LEADING_SMALL, f)
 }
 
+/// Runs `f` with the [`Cx`] of a box with words in it (a select): the kit draws those one px
+/// smaller than its small text, and here they are `SIZE_UI` as everywhere.
+pub fn kit_cx_field<R>(scheme: Scheme, f: impl FnOnce(&Cx) -> R) -> R {
+    kit_cx_sized(scheme, SIZE_UI + 1.0, LEADING, f)
+}
+
 fn kit_cx_sized<R>(scheme: Scheme, size: f32, line: f32, f: impl FnOnce(&Cx) -> R) -> R {
     let mut t = theme(scheme);
     let ui_text = TextSize { size, line };
@@ -29,6 +35,17 @@ fn kit_cx_sized<R>(scheme: Scheme, size: f32, line: f32, f: impl FnOnce(&Cx) -> 
     let cx = Cx::new(&t, (0.0, 0.0), 1.0, false);
     f(&cx)
 }
+
+/// `.badge`: one word in its tone, `pad` in from its edges, powered by [`weft_kit::Tag`].
+pub fn badge(scheme: Scheme, word: &str, tone: weft_kit::Tone, pad: f32) -> V {
+    kit_cx(scheme, |cx| weft_kit::Tag::new(word).tone(tone).build(cx))
+        .h(BADGE_H)
+        .pad_xy(pad, 0.0)
+        .radius(RADIUS_S)
+}
+
+/// The height of a badge: a small line and its edge, so that it does not make its row taller.
+const BADGE_H: f32 = 17.0;
 
 /// `[data-tip]`: a hint that wraps at `--tip-w` and is shown on a disabled control too, which is
 /// where a person most wants to be told why it is.

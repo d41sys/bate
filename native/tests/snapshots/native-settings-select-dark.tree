@@ -35,7 +35,7 @@ generic @0,0,1000,700
           text @33.31,165.5,9.37,15 t="Q"
          text @56,164,111.86,18 t="Quill"
          text @175.86,165.5,56.14,15 t="Working…"
-         generic #pulse-b2 @240,169,8,8
+         generic #pulse-b2 @240.04,169.04,7.92,7.92
         generic @222,158,30,30
          button #bot-more-b2 @222,158,30,30 lb="More actions: Quill" tab tip="More actions"
           image @229,165,16,16 deco
@@ -166,8 +166,10 @@ generic @0,0,1000,700
             generic @748,104,220,30
              generic @748,104,220,30
               combobox #settings-look @748,104,220,30 lb="Same as macOS" tab
-               text @760,111,174,16 t="Same as macOS"
-               image @942,112,14,14 deco
+               generic #settings-look:body @761,104,172,30
+                text @761,111,172,16 t="Same as macOS"
+               generic #settings-look:chevron @937,105,28,28
+                image @944,112,14,14 deco
        generic @480,172,488,64
         generic #anchor-chatgpt @480,164,1,700
         generic #group-chatgpt @480,172,488,64
@@ -217,7 +219,9 @@ generic @0,0,1000,700
               generic @940,602,28,16
                switch #settings-lan @940,602,28,16 lb="Let devices on this network open Bate" ck tab
                 generic @940,602,28,16
-                 generic #settings-lan:knob @954,604,12,12
+                 generic #settings-lan:pre @943,610,12,0
+                 generic #settings-lan:knob @955,605,10,10
+                 generic #settings-lan:post @965,610,0,0
            generic @480,628,488,42
             generic @480,632,472,34
              text @480,632,472,18 t="Open on the other device"
@@ -299,7 +303,9 @@ generic @0,0,1000,700
            generic @940,1205,28,16
             switch #settings-selection @940,1205,28,16 lb="Use selected text" ck tab
              generic @940,1205,28,16
-              generic #settings-selection:knob @954,1207,12,12
+              generic #settings-selection:pre @943,1213,12,0
+              generic #settings-selection:knob @955,1208,10,10
+              generic #settings-selection:post @965,1213,0,0
           generic @480,1242,488,58
            generic @480,1246,444,50
             text @480,1246,444,18 t="Attach a screenshot"
@@ -307,7 +313,9 @@ generic @0,0,1000,700
            generic @940,1263,28,16
             switch #settings-screenshot @940,1263,28,16 lb="Attach a screenshot" ck=false tab
              generic @940,1263,28,16
-              generic #settings-screenshot:knob @942,1265,12,12
+              generic #settings-screenshot:pre @943,1271,0,0
+              generic #settings-screenshot:knob @943,1266,10,10
+              generic #settings-screenshot:post @953,1271,12,0
        generic @480,1324,488,96
         generic #anchor-voice @480,1316,1,700
         generic #group-voice @480,1324,488,96
@@ -365,8 +373,10 @@ generic @0,0,1000,700
             generic @748,1772,220,30
              generic @748,1772,220,30
               combobox #settings-notify-level @748,1772,220,30 lb="Approvals only" tab
-               text @760,1779,174,16 t="Approvals only"
-               image @942,1780,14,14 deco
+               generic #settings-notify-level:body @761,1772,172,30
+                text @761,1779,172,16 t="Approvals only"
+               generic #settings-notify-level:chevron @937,1773,28,28
+                image @944,1780,14,14 deco
           generic @480,1816,488,42
            generic @480,1820,360,34
             text @480,1820,360,18 t="Quiet hours start"
@@ -411,14 +421,15 @@ generic @0,0,1000,700
             button #settings-report @839.33,2042,128.67,26 lb="Export a bug report" tab
              text @847.33,2047.5,112.67,15 t="Export a bug report"
   generic @992,8,8,684
- listbox #settings-look:list @748,138,220,94 ovl side="bottom"
-  generic @748,138,220,94
-   option #settings-look:list:0 @753,143,210,28 lb="Same as macOS" foc tab
-    image @763,149,16,16 deco
-    text @787,149,166,16 t="Same as macOS"
-   option #settings-look:list:1 @753,171,210,28 lb="Light" tab
-    generic @763,177,16,16
-    text @787,177,166,16 t="Light"
-   option #settings-look:list:2 @753,199,210,28 lb="Dark" tab
-    generic @763,205,16,16
-    text @787,205,166,16 t="Dark"
+ listbox #settings-look:list @748,138,220,92 ovl side="bottom"
+  generic @752,142,212,84
+   option #settings-look:list:0 @752,142,212,28 lb="Same as macOS" foc tab
+    generic @762,148,16,16
+     image @763,149,14,14 deco
+    text @786,148,168,16 t="Same as macOS"
+   option #settings-look:list:1 @752,170,212,28 lb="Light" tab
+    generic @762,176,16,16
+    text @786,176,168,16 t="Light"
+   option #settings-look:list:2 @752,198,212,28 lb="Dark" tab
+    generic @762,204,16,16
+    text @786,204,168,16 t="Dark"

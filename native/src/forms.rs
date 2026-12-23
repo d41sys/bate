@@ -527,8 +527,7 @@ fn dropdown(
             sel.option(name)
         };
     }
-    let trigger = sel
-        .build(ui)
+    let trigger = controls::kit_cx_field(ui.scheme(), |cx| sel.build(cx))
         .h(CONTROL_H)
         .radius(RADIUS_M)
         .border(0.0, Color::TRANSPARENT)
