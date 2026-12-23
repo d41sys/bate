@@ -1256,3 +1256,68 @@ fn cli_engine_whose_input_closes_while_the_cli_starts_leaves_no_process() {
         }
     }
 }
+
+/// A call of Bate's tools makes no row of the engine's own: it is reported to the service once it
+/// is over, or once the turn ends without it.
+#[test]
+fn cli_engine_reports_bates_calls_to_the_service() {
+    for (kind, lines) in [
+        (
+            "claude",
+            [
+                r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"done","name":"mcp__bate__memory_list","input":{}}]}}"#,
+                r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"done","content":"listed","is_error":false}]}}"#,
+                r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"open","name":"mcp__bate__memory_read","input":{"path":"a.md"}}]}}"#,
+            ],
+        ),
+        (
+            "codex",
+            [
+                r#"{"type":"item.started","item":{"id":"done","type":"mcp_tool_call","server":"bate","tool":"memory_list","arguments":{}}}"#,
+                r#"{"type":"item.completed","item":{"id":"done","type":"mcp_tool_call","server":"bate","tool":"memory_list","arguments":{},"result":"listed","status":"completed"}}"#,
+                r#"{"type":"item.started","item":{"id":"open","type":"mcp_tool_call","server":"bate","tool":"memory_read","arguments":{"path":"a.md"}}}"#,
+            ],
+        ),
+    ] {
+        let dir = temp_dir("cli-reports");
+        let fake = dir.join("fake.sh");
+        let said: String = (lines.iter())
+            .map(|line| format!("printf '%s\\n' '{line}'\n"))
+            .collect();
+        write_exec_script(&fake, &format!("#!/bin/sh\n{said}"));
+        let fake = fake.to_string_lossy().into_owned();
+        let mut eng = EngineProc::start(&dir, &dir, &["cli", kind, &fake]);
+        eng.send(Op::Start { bot: "b".into() });
+        eng.send(prompt_op("go", "n1"));
+        let mut reports = Vec::new();
+        loop {
+            match eng.next_event() {
+                Event::BridgeReport {
+                    call,
+                    tool,
+                    args,
+                    output,
+                    is_error,
+                } => reports.push((call, tool, Value::Object(args), output, is_error)),
+                Event::ToolStart { tool, .. } => panic!("{kind}: a row of its own for {tool}"),
+                Event::ToolEnd { call, .. } => panic!("{kind}: a row of its own ends {call}"),
+                Event::TurnEnd { .. } => break,
+                _ => {}
+            }
+        }
+        let [done, open] = &reports[..] else {
+            panic!("{kind}: {reports:?}");
+        };
+        assert_eq!(
+            (done.0.as_str(), done.1.as_str(), &done.2, done.4),
+            ("done", "memory_list", &json!({}), false),
+            "{kind}"
+        );
+        assert!(done.3.contains("listed"), "{kind}: {}", done.3);
+        assert_eq!(
+            (open.0.as_str(), open.1.as_str(), &open.2, open.4),
+            ("open", "memory_read", &json!({"path": "a.md"}), true),
+            "{kind}"
+        );
+    }
+}

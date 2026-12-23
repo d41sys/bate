@@ -1131,6 +1131,9 @@ fn an_agents_report_is_dropped_only_for_a_call_that_has_the_services_row() {
     let (home, _service, mut w, bot, bridge) = impatient("ai-reports");
     assert!(bridge_tool(&bridge, "memory_list", json!({}))["isError"] != true);
     assert_refused(&bridge_tool(&bridge, "message_bot", json!({})), "required");
+    // An Apple app's call, which the agent names by the app: refused as it stands, so nothing of
+    // the person's Mail is asked.
+    assert_eq!(bridge_tool(&bridge, "mail", json!({}))["isError"], true);
     let report = |call: &str, tool: &str, args: Value| {
         json!({"type": "bridge_report", "call": call, "tool": tool, "args": args,
             "output": format!("said {call}"), "isError": false})
@@ -1139,6 +1142,7 @@ fn an_agents_report_is_dropped_only_for_a_call_that_has_the_services_row() {
     let reports = [
         report("same", "memory_list", json!({})),
         report("refused", "message_bot", json!({})),
+        report("app", "mail", json!({})),
         // The bridge received one call of this, not two.
         report("again", "memory_list", json!({})),
         report("never", "browser", json!({"action": "look"})),
@@ -1155,6 +1159,7 @@ fn an_agents_report_is_dropped_only_for_a_call_that_has_the_services_row() {
         [
             "bate__memory_list",
             "bate__message_bot",
+            "bate__apple",
             "mcp__bate__memory_list",
             "mcp__bate__browser"
         ]
