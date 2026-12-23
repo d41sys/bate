@@ -250,100 +250,102 @@ generic @0,0,1000,760
    generic @165,48.5,670,17
     generic @165,48.5,670,17
      heading #sheet-panel:title @165,48.5,670,17 t="New connector"
-   generic #sheet-panel-body @165,81.5,670,582 sc=0,0,0,192
-    generic @165,81.5,670,774
-     generic @165,81.5,670,12
-     generic @165,93.5,670,54
-      text @165,93.5,670,18 t="Name"
-      generic #addons:sheet:name:box @165,115.5,670,32
-       textbox #addons:sheet:name @175,116.5,650,30 lb="Name" v="" tab sc=0,0,0,0 end
-     generic @165,147.5,670,12
-     generic @165,159.5,670,54
-      text @165,159.5,670,18 t="Reached"
-      combobox #addons:sheet:type @165,181.5,670,32 lb="over the web" tab
-       generic #addons:sheet:type:body @178,181.5,622,32
-        text @178,189.5,622,16 t="over the web"
-       generic #addons:sheet:type:chevron @804,183.5,28,28
-        image @811,190.5,14,14 deco
-     generic @165,213.5,670,12
-     generic @165,225.5,670,54
-      text @165,225.5,670,18 t="Address"
-      generic #addons:sheet:url:box @165,247.5,670,32
-       textbox #addons:sheet:url @175,248.5,650,30 lb="Address" v="" ph="https://example.com/mcp" tab sc=0,0,0,0 end
-     generic @165,279.5,670,12
-     checkbox #addons:sheet:oauth @165,291.5,670,16 lb="The server signs me in" ck=false tab
-      generic @165,291.5,16,16
-       generic @173,299.5,0,0
-      text @189,291.5,139.6,16 t="The server signs me in"
-     generic @165,307.5,670,12
-     generic @165,319.5,670,92
-      text @165,319.5,670,18 t="Headers, Header: Value on each line"
-      generic #addons:sheet:headers:box @165,341.5,670,70
-       textbox #addons:sheet:headers @175,349.5,650,54 lb="Headers, Header: Value on each line" v="" multi tab sc=0,0,0,0 end
-     generic @165,411.5,670,12
-     heading @165,423.5,670,18 t="Made by"
-     generic @165,441.5,670,8
-     text @165,449.5,670,18 t="You, here. Bate cannot tell who runs the server or the program."
-     generic @165,467.5,670,12
-     heading @165,479.5,670,18 t="What it may do"
-     generic @165,497.5,670,4
-     generic @165,501.5,670,36
-      generic @165,501.5,670,18
-       text @165,501.5,16,18 t="•"
-       text @181,501.5,654,18 t="The bot calls the server at : what it sends a tool goes there."
-      generic @165,519.5,670,18
-       text @165,519.5,16,18 t="•"
-       text @181,519.5,654,18 t="Every tool it offers asks you first, until you answer Always for that tool."
-     generic @165,537.5,670,12
-     group @165,549.5,670,294 lb="Add for"
-      heading @165,549.5,670,16 t="Add for"
-      generic @165,565.5,670,252
-       checkbox #sheet-who-b1 @165,573.5,670,36 lb="Maple" ck=false tab
-        generic @173,581.5,20,20
-         generic @175,583.5,16,16
-        generic @201,581.5,20,20
-         text @205.63,584,10.74,15 t="M"
-        generic @229,582.5,598,18
-         text @229,582.5,598,18 t="Maple"
-       checkbox #sheet-who-b2 @165,613.5,670,36 lb="Quill" ck=false tab
-        generic @173,621.5,20,20
-         generic @175,623.5,16,16
-        generic @201,621.5,20,20
-         text @206.31,624,9.37,15 t="Q"
-        generic @229,622.5,598,18
-         text @229,622.5,598,18 t="Quill"
-       checkbox #sheet-who-b3 @165,653.5,670,36 lb="Bram" ck=false tab
-        generic @173,661.5,20,20
-         generic @175,663.5,16,16
-        generic @201,661.5,20,20
-         text @206.92,664,8.16,15 t="B"
-        generic @229,662.5,598,18
-         text @229,662.5,598,18 t="Bram"
-       checkbox #sheet-who-b4 @165,693.5,670,36 lb="Moss" ck=false tab
-        generic @173,701.5,20,20
-         generic @175,703.5,16,16
-        generic @201,701.5,20,20
-         text @205.63,704,10.74,15 t="M"
-        generic @229,702.5,598,18
-         text @229,702.5,598,18 t="Moss"
-       checkbox #sheet-who-b5 @165,733.5,670,36 lb="Wren" ck=false tab
-        generic @173,741.5,20,20
-         generic @175,743.5,16,16
-        generic @201,741.5,20,20
-         text @205.04,744,11.93,15 t="W"
-        generic @229,742.5,598,18
-         text @229,742.5,598,18 t="Wren"
-       checkbox #sheet-who-b6 @165,773.5,670,36 lb="Sedge" ck=false tab
-        generic @173,781.5,20,20
-         generic @175,783.5,16,16
-        generic @201,781.5,20,20
-         text @207.03,784,7.93,15 t="S"
-        generic @229,782.5,598,18
-         text @229,782.5,598,18 t="Sedge"
-      generic @165,817.5,670,26
-       button #sheet-all @165,817.5,69.01,26 lb="Select all" tab
-        text @173,823,53.01,15 t="Select all"
-     generic @165,843.5,670,12
+   generic @165,81.5,670,582
+    generic #sheet-panel-body @165,81.5,670,581 sc=0,0,0,193
+     generic @165,81.5,670,774
+      generic @165,81.5,670,12
+      generic @165,93.5,670,54
+       text @165,93.5,670,18 t="Name"
+       generic #addons:sheet:name:box @165,115.5,670,32
+        textbox #addons:sheet:name @175,116.5,650,30 lb="Name" v="" tab sc=0,0,0,0 end
+      generic @165,147.5,670,12
+      generic @165,159.5,670,54
+       text @165,159.5,670,18 t="Reached"
+       combobox #addons:sheet:type @165,181.5,670,32 lb="over the web" tab
+        generic #addons:sheet:type:body @178,181.5,622,32
+         text @178,189.5,622,16 t="over the web"
+        generic #addons:sheet:type:chevron @804,183.5,28,28
+         image @811,190.5,14,14 deco
+      generic @165,213.5,670,12
+      generic @165,225.5,670,54
+       text @165,225.5,670,18 t="Address"
+       generic #addons:sheet:url:box @165,247.5,670,32
+        textbox #addons:sheet:url @175,248.5,650,30 lb="Address" v="" ph="https://example.com/mcp" tab sc=0,0,0,0 end
+      generic @165,279.5,670,12
+      checkbox #addons:sheet:oauth @165,291.5,670,16 lb="The server signs me in" ck=false tab
+       generic @165,291.5,16,16
+        generic @173,299.5,0,0
+       text @189,291.5,139.6,16 t="The server signs me in"
+      generic @165,307.5,670,12
+      generic @165,319.5,670,92
+       text @165,319.5,670,18 t="Headers, Header: Value on each line"
+       generic #addons:sheet:headers:box @165,341.5,670,70
+        textbox #addons:sheet:headers @175,349.5,650,54 lb="Headers, Header: Value on each line" v="" multi tab sc=0,0,0,0 end
+      generic @165,411.5,670,12
+      heading @165,423.5,670,18 t="Made by"
+      generic @165,441.5,670,8
+      text @165,449.5,670,18 t="You, here. Bate cannot tell who runs the server or the program."
+      generic @165,467.5,670,12
+      heading @165,479.5,670,18 t="What it may do"
+      generic @165,497.5,670,4
+      generic @165,501.5,670,36
+       generic @165,501.5,670,18
+        text @165,501.5,16,18 t="•"
+        text @181,501.5,654,18 t="The bot calls the server at : what it sends a tool goes there."
+       generic @165,519.5,670,18
+        text @165,519.5,16,18 t="•"
+        text @181,519.5,654,18 t="Every tool it offers asks you first, until you answer Always for that tool."
+      generic @165,537.5,670,12
+      group @165,549.5,670,294 lb="Add for"
+       heading @165,549.5,670,16 t="Add for"
+       generic @165,565.5,670,252
+        checkbox #sheet-who-b1 @165,573.5,670,36 lb="Maple" ck=false tab
+         generic @173,581.5,20,20
+          generic @175,583.5,16,16
+         generic @201,581.5,20,20
+          text @205.63,584,10.74,15 t="M"
+         generic @229,582.5,598,18
+          text @229,582.5,598,18 t="Maple"
+        checkbox #sheet-who-b2 @165,613.5,670,36 lb="Quill" ck=false tab
+         generic @173,621.5,20,20
+          generic @175,623.5,16,16
+         generic @201,621.5,20,20
+          text @206.31,624,9.37,15 t="Q"
+         generic @229,622.5,598,18
+          text @229,622.5,598,18 t="Quill"
+        checkbox #sheet-who-b3 @165,653.5,670,36 lb="Bram" ck=false tab
+         generic @173,661.5,20,20
+          generic @175,663.5,16,16
+         generic @201,661.5,20,20
+          text @206.92,664,8.16,15 t="B"
+         generic @229,662.5,598,18
+          text @229,662.5,598,18 t="Bram"
+        checkbox #sheet-who-b4 @165,693.5,670,36 lb="Moss" ck=false tab
+         generic @173,701.5,20,20
+          generic @175,703.5,16,16
+         generic @201,701.5,20,20
+          text @205.63,704,10.74,15 t="M"
+         generic @229,702.5,598,18
+          text @229,702.5,598,18 t="Moss"
+        checkbox #sheet-who-b5 @165,733.5,670,36 lb="Wren" ck=false tab
+         generic @173,741.5,20,20
+          generic @175,743.5,16,16
+         generic @201,741.5,20,20
+          text @205.04,744,11.93,15 t="W"
+         generic @229,742.5,598,18
+          text @229,742.5,598,18 t="Wren"
+        checkbox #sheet-who-b6 @165,773.5,670,36 lb="Sedge" ck=false tab
+         generic @173,781.5,20,20
+          generic @175,783.5,16,16
+         generic @201,781.5,20,20
+          text @207.03,784,7.93,15 t="S"
+         generic @229,782.5,598,18
+          text @229,782.5,598,18 t="Sedge"
+       generic @165,817.5,670,26
+        button #sheet-all @165,817.5,69.01,26 lb="Select all" tab
+         text @173,823,53.01,15 t="Select all"
+      generic @165,843.5,670,12
+    generic #sheet-panel-rule @165,662.5,670,1
    generic #sheet-actions @165,679.5,670,32
     button #sheet-go @165,679.5,48.75,32 lb="Add" dis
      text @177,687.5,24.75,16 t="Add" dis

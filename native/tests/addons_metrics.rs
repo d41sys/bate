@@ -346,3 +346,18 @@ fn a_checkbox_row_of_the_sheet_is_as_high_as_a_control() {
     let all = by_key(&mut w.rt, "sheet-all");
     close(all.h, px(&rule(SMALL, "min-height")), "Select all");
 }
+
+#[test]
+fn a_line_parts_what_scrolls_from_the_buttons_under_it() {
+    let mut w = on_page("Skills");
+    press(&mut w, "skill-pruning-guide-more");
+    press(&mut w, "skill-pruning-guide-menu:0");
+    quiet(&mut w);
+    let body = by_key(&mut w.rt, "sheet-panel-body");
+    let line = by_key(&mut w.rt, "sheet-panel-rule");
+    let actions = by_key(&mut w.rt, "sheet-actions");
+    close(line.h, 1.0, "a hairline");
+    close(line.w, body.w, "as wide as what scrolls");
+    close(line.y, body.y + body.h, "right under it");
+    assert!(actions.y > line.y, "the buttons are under the line");
+}

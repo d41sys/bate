@@ -699,18 +699,20 @@ generic @0,0,900,760
       generic @288,728,580,16
   generic @892,8,8,744
  generic #bot:b1:confirm:scrim @0,0,900,760 ovl
- dialog #bot:b1:confirm @90,297.5,720,165 lb="Delete this bot?" ovl
-  generic @115,322.5,670,115
-   generic @115,322.5,670,17
-    generic @115,322.5,670,17
-     heading #bot:b1:confirm:title @115,322.5,670,17 t="Delete this bot?"
-   generic #bot:b1:confirm-body @115,355.5,670,34 sc=0,0,0,0 end
-    generic @115,355.5,670,34
-     generic @115,355.5,670,8
-     text @115,363.5,670,18 t="Remove Maple from Bate and move its folder to the Trash?"
-     generic @115,381.5,670,8
-   generic @115,405.5,670,32
-    button #bot:b1:delete-go @115,405.5,64.16,32 lb="Delete" tab
-     text @127,413.5,40.16,16 t="Delete"
-    button #bot:b1:delete-cancel @187.16,405.5,66.58,32 lb="Cancel" foc tab
-     text @199.16,413.5,42.58,16 t="Cancel"
+ dialog #bot:b1:confirm @90,297,720,166 lb="Delete this bot?" ovl
+  generic @115,322,670,116
+   generic @115,322,670,17
+    generic @115,322,670,17
+     heading #bot:b1:confirm:title @115,322,670,17 t="Delete this bot?"
+   generic @115,355,670,35
+    generic #bot:b1:confirm-body @115,355,670,34 sc=0,0,0,0 end
+     generic @115,355,670,34
+      generic @115,355,670,8
+      text @115,363,670,18 t="Remove Maple from Bate and move its folder to the Trash?"
+      generic @115,381,670,8
+    generic #bot:b1:confirm-rule @115,389,670,1
+   generic @115,406,670,32
+    button #bot:b1:delete-go @115,406,64.16,32 lb="Delete" tab
+     text @127,414,40.16,16 t="Delete"
+    button #bot:b1:delete-cancel @187.16,406,66.58,32 lb="Cancel" foc tab
+     text @199.16,414,42.58,16 t="Cancel"

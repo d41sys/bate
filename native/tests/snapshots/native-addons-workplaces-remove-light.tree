@@ -316,18 +316,20 @@ generic @0,0,1000,760
        generic @288,848,680,8
   generic @992,8,8,744
  generic #sheet-panel:scrim @0,0,1000,760 ovl
- dialog #sheet-panel @140,288.5,720,183 lb="Remove field-notes" ovl
-  generic @165,313.5,670,133
-   generic @165,313.5,670,17
-    generic @165,313.5,670,17
-     heading #sheet-panel:title @165,313.5,670,17 t="Remove field-notes"
-   generic #sheet-panel-body @165,346.5,670,52 sc=0,0,0,0 end
-    generic @165,346.5,670,52
-     generic @165,346.5,670,8
-     text @165,354.5,670,36 t="field-notes is on in Orchard. Removing it deletes its folder and switches it off there; what it kept for those projects stays."
-     generic @165,390.5,670,8
-   generic #sheet-actions @165,414.5,670,32
-    button #sheet-go @165,414.5,73.3,32 lb="Remove" foc tab
-     text @177,422.5,49.3,16 t="Remove"
-    button #sheet-cancel @246.3,414.5,66.58,32 lb="Cancel" tab
-     text @258.3,422.5,42.58,16 t="Cancel"
+ dialog #sheet-panel @140,288,720,184 lb="Remove field-notes" ovl
+  generic @165,313,670,134
+   generic @165,313,670,17
+    generic @165,313,670,17
+     heading #sheet-panel:title @165,313,670,17 t="Remove field-notes"
+   generic @165,346,670,53
+    generic #sheet-panel-body @165,346,670,52 sc=0,0,0,0 end
+     generic @165,346,670,52
+      generic @165,346,670,8
+      text @165,354,670,36 t="field-notes is on in Orchard. Removing it deletes its folder and switches it off there; what it kept for those projects stays."
+      generic @165,390,670,8
+    generic #sheet-panel-rule @165,398,670,1
+   generic #sheet-actions @165,415,670,32
+    button #sheet-go @165,415,73.3,32 lb="Remove" foc tab
+     text @177,423,49.3,16 t="Remove"
+    button #sheet-cancel @246.3,415,66.58,32 lb="Cancel" tab
+     text @258.3,423,42.58,16 t="Cancel"
