@@ -22,8 +22,6 @@ use weft_gfx::{Cmd, Paint};
 
 const PEARS: &str = "notes/pears.md";
 
-/// The stylesheet's selector of the quiet lines of a run.
-
 /// Where the words inside `at` are drawn from, left to right.
 fn drawn_x(w: &mut World, at: Bounds) -> f32 {
     w.rt.frame()
