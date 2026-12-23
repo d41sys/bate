@@ -840,7 +840,7 @@ fn enter_queues_while_a_turn_runs_and_option_enter_steers() {
     let mut w = opened("b2");
     assert_eq!(
         placeholder(&mut w.rt),
-        "Enter queues it for when the bot is done, ⌥Enter steers the turn now"
+        "Enter queues, ⌥Enter steers the turn"
     );
     // The two that wait are shown, each with a button to take it out.
     assert!(shows(&mut w.rt, "And then count what is left."));

@@ -129,6 +129,10 @@ impl Glyph {
     }
 
     fn body(self) -> &'static str {
+        // A stop is a filled square: the set's outline reads as a box to tick.
+        if self == Glyph::Stop {
+            return "<rect x=\"5.5\" y=\"5.5\" width=\"13\" height=\"13\" rx=\"2.5\" fill=\"#000\"/>";
+        }
         let name = self.name();
         SOLAR_GLYPHS
             .iter()

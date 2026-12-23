@@ -5,7 +5,7 @@
 //! tokens.
 
 use crate::app::App;
-use crate::controls::{self, words};
+use crate::controls::{self, Tip, words};
 use crate::icons::{Glyph, sign};
 use crate::state::ContextReport;
 use crate::tokens::*;
@@ -73,14 +73,11 @@ pub fn button(app: &App, k: &Tokens) -> Option<V> {
         return None;
     }
     Some(
-        controls::ghost(
-            k,
-            BUTTON.to_owned(),
-            "Inspect context window",
-            "Context",
-            false,
-        )
-        .on_press(|app: &mut App| app.toggle(crate::app::Popover::Context)),
+        super::meter::empty(k)
+            .key(BUTTON)
+            .role(Role::Button)
+            .label("Inspect context window")
+            .tip("Inspect context window"),
     )
 }
 

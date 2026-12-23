@@ -103,21 +103,34 @@ pub fn meter(app: &App, k: &Tokens) -> Option<V> {
                 .top(0.0),
         );
     Some(
-        row()
+        pressed_ring(k, ring)
             .key(METER)
             .role(Role::Image)
             .label(full.text.clone())
-            .tip(full.text)
-            .h(CONTROL_H)
-            .shrink(0.0)
-            .pad_xy(SPACE_1, 0.0)
-            .radius(RADIUS_M)
-            .hover_fill(k.bg_hover)
-            .cursor(Cursor::Pointer)
-            .align(Align::Center)
-            .focusable()
-            .focus_ring(k.accent)
-            .on_press(|app: &mut App| app.toggle(crate::app::Popover::Context))
-            .child(ring),
+            .tip(full.text),
     )
+}
+
+/// The ring with nothing in it yet: what opens the context window before the engine has said how
+/// full it is.
+pub(crate) fn empty(k: &Tokens) -> V {
+    let ring = el()
+        .size(ICON, ICON)
+        .child(icon(track()).size(ICON).color(k.border_strong).el());
+    pressed_ring(k, ring)
+}
+
+fn pressed_ring(k: &Tokens, ring: V) -> V {
+    row()
+        .h(CONTROL_H)
+        .shrink(0.0)
+        .pad_xy(SPACE_1, 0.0)
+        .radius(RADIUS_M)
+        .hover_fill(k.bg_hover)
+        .cursor(Cursor::Pointer)
+        .align(Align::Center)
+        .focusable()
+        .focus_ring(k.accent)
+        .on_press(|app: &mut App| app.toggle(crate::app::Popover::Context))
+        .child(ring)
 }

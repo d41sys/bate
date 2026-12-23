@@ -1889,9 +1889,9 @@ fn composer(app: &App, cx: &Cx, k: &Tokens, bot: &Bot) -> V {
     } else if !app.state.questions.is_empty() {
         "Or say what to do instead: that denies the request".to_owned()
     } else if working && agent {
-        "Enter queues it for when the bot is done".to_owned()
+        "Enter queues it for later".to_owned()
     } else if working {
-        "Enter queues it for when the bot is done, ⌥Enter steers the turn now".to_owned()
+        "Enter queues, ⌥Enter steers the turn".to_owned()
     } else {
         format!("Message {}", bot.name)
     };

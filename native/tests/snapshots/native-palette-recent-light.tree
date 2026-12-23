@@ -225,9 +225,10 @@ generic @0,0,1180,760
        checkbox #plan-mode-toggle @442,688,56.99,32 lb="Plan mode off" ck=false tab tip="Plan mode: read-only planning turn without mutating tools"
         image @450,698,12,12 deco
         text @466,696,24.99,16 t="Plan"
-       generic @502.99,704,362.75,0
-       button #context-button @869.74,691,61.47,26 lb="Inspect context window" tab
-        text @877.74,696.5,45.47,15 t="Context"
+       generic @502.99,704,400.22,0
+       button #context-button @907.22,689,24,30 lb="Inspect context window" tab tip="Inspect context window"
+        generic @911.22,696,16,16
+         image @911.22,696,16,16 deco
        button #model-chip @935.22,688,94.78,32 lb="Model: model-one. This bot" tab tip="This bot uses model-one. Other bots keep their own."
         text @943.22,696,62.78,16 t="model-one"
         image @1010,698,12,12 deco

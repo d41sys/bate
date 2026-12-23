@@ -96,3 +96,37 @@ fn a_bot_that_waits_for_an_answer_is_not_said_to_be_working() {
         .is_none()
     );
 }
+
+#[test]
+fn the_context_window_is_a_ring_and_not_a_stray_word() {
+    let (_service, mut rt) = open(Data::sample(), "b3");
+    let tree = rt.tree();
+    let button = find(&tree, &|n| {
+        n["role"] == "button" && n["label"] == "Inspect context window"
+    });
+    assert!(button.is_some(), "{}", said(&mut rt));
+    assert!(!said(&mut rt).lines().any(|l| l == "Context"));
+}
+
+#[test]
+fn the_stop_sign_is_a_filled_square() {
+    let (_service, mut rt) = open(Data::sample(), "b2");
+    let stop = by_key(&mut rt, native::app::STOP);
+    let (x, y) = (
+        (stop.x + stop.w / 2.0) as usize,
+        (stop.y + stop.h / 2.0) as usize,
+    );
+    let (Some(middle), Some(ground)) = (
+        pixel(&mut rt, x, y),
+        pixel(&mut rt, (stop.x + 4.0) as usize, y),
+    ) else {
+        return;
+    };
+    assert_ne!(middle, ground, "the sign has a hole in its middle");
+}
+
+#[test]
+fn what_enter_does_while_a_bot_works_is_said_short_enough_for_a_narrow_window() {
+    let (_service, mut rt) = open(Data::sample(), "b2");
+    assert_eq!(placeholder(&mut rt), "Enter queues, ⌥Enter steers the turn");
+}
