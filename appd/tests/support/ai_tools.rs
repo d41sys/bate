@@ -283,6 +283,25 @@ fn claude_on_this_mac_says_what_it_finds_of_claude_and_of_the_program_that_conne
         refused.to_string().contains("claude-agent-acp"),
         "{refused}"
     );
+    // Typed by hand, it is recognised however its name is written.
+    for command in [
+        &["npx", "@zed-industries/claude-code-acp"][..],
+        &["npx", "-y", "@zed-industries/claude-agent-acp"],
+        &["npx", "@agentclientprotocol/claude-agent-acp@0.107.0"],
+        &[
+            "node",
+            "/x/node_modules/@zed-industries/claude-code-acp/dist/index.js",
+        ],
+        &["/bin/sh", "-c", "exec claude-code-acp"],
+    ] {
+        let refused = w.err("set_agent", json!({"bot": bot, "command": command}));
+        let said = refused.to_string();
+        assert!(said.contains("shows your secrets"), "{command:?}: {said}");
+    }
+    w.ok(
+        "set_agent",
+        json!({"bot": bot, "command": ["npx", "@agentclientprotocol/claude-agent-acp@0.109.1"]}),
+    );
 }
 
 /// A `claude` of `version` whose `auth status` prints `$HERE/status` and ends with `code`. Every

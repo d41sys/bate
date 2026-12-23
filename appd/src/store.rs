@@ -983,8 +983,8 @@ fn migrate_briefs(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
-/// `claude-code-acp`, the old name of Claude's adapter, is not run any more: a bot on it goes on
-/// with `claude-agent-acp`.
+/// An adapter known to be too old is not run any more: a bot saved with a command that starts one
+/// goes on with `claude-agent-acp`.
 fn moved_off_the_old_claude_adapter(conn: &Connection) -> Result<()> {
     let mut stored = conn.prepare("SELECT bot, command FROM agents")?;
     let rows = stored.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
@@ -993,12 +993,7 @@ fn moved_off_the_old_claude_adapter(conn: &Connection) -> Result<()> {
         let Ok(command) = serde_json::from_str::<Vec<String>>(&text) else {
             continue;
         };
-        let old = command.first().is_some_and(|program| {
-            Path::new(program)
-                .file_name()
-                .is_some_and(|n| n == "claude-code-acp")
-        });
-        if old {
+        if proto::claude::starts_old_adapter(&command) {
             let new = serde_json::to_string(&[proto::claude::ADAPTER]).expect("serializable");
             conn.execute(
                 "UPDATE agents SET command = ?2 WHERE bot = ?1",
@@ -7900,7 +7895,10 @@ mod tests {
         store.create_bot("b1", "Ada", 1).unwrap();
         store.create_bot("b2", "Bee", 1).unwrap();
         let old = ["claude-code-acp".to_owned()];
-        let other = ["/opt/claude-code-acp".to_owned(), "--x".to_owned()];
+        let other = [
+            "npx".to_owned(),
+            "@zed-industries/claude-code-acp".to_owned(),
+        ];
         store.set_agent("b1", Some(&old), false).unwrap();
         store.set_agent("b2", Some(&other), false).unwrap();
         drop(store);

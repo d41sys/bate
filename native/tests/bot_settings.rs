@@ -1210,7 +1210,10 @@ fn another_command_is_typed_and_saved_as_words() {
     assert!(shows(&mut w.rt, "Command"));
     assert!(shows(
         &mut w.rt,
-        "The program, then its arguments. It uses its own login, model and tools."
+        "The program, then its arguments. It uses its own login, model and tools. To connect \
+         Claude Code this way, it must start claude-agent-acp 0.108.0 or newer: an older one shows \
+         your secrets to other programs on this Mac, and Bate cannot recognise every command that \
+         starts one."
     ));
     type_into(&mut w, &k("b1", "agent"), "  my-agent   --stdio  --fast ");
     press(&mut w, &k("b1", "save-agent"));

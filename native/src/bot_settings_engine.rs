@@ -761,7 +761,12 @@ pub fn engine(cx: Ctx<'_>) -> Option<V> {
             .on_press(|app: &mut App| save_command(app));
         rows.push(
             row_of(cx, "Command")
-                .hint("The program, then its arguments. It uses its own login, model and tools.")
+                .hint(
+                    "The program, then its arguments. It uses its own login, model and tools. To \
+                     connect Claude Code this way, it must start claude-agent-acp 0.108.0 or \
+                     newer: an older one shows your secrets to other programs on this Mac, and \
+                     Bate cannot recognise every command that starts one.",
+                )
                 .place(Place::Under)
                 .saved("agent")
                 .failing("agent")

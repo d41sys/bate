@@ -1106,9 +1106,6 @@ struct KnownAgent {
     adapter: Option<&'static str>,
 }
 
-/// The predecessor of [`proto::claude::ADAPTER`]: too old to be run.
-const OLD_CLAUDE_ADAPTER: &str = "claude-code-acp";
-
 /// What a call over the bridge is told when too many already wait.
 const CROWDED: &str = "too many calls already wait for an answer: wait for one, then ask again";
 
@@ -5472,14 +5469,8 @@ impl Core {
                         return Err(bad("unsupported direct CLI engine kind"));
                     }
                     check_cli_args(c).map_err(bad)?;
-                    if Path::new(&c[0])
-                        .file_name()
-                        .is_some_and(|n| n == OLD_CLAUDE_ADAPTER)
-                    {
-                        return Err(bad(
-                            "`claude-code-acp` is too old to keep secrets off command lines: \
-                             choose Claude Code, which runs `claude-agent-acp`",
-                        ));
+                    if proto::claude::starts_old_adapter(c) {
+                        return Err(bad(proto::claude::OLD_ADAPTER_REFUSED));
                     }
                 }
                 self.vault_refuses_agent(&bot, command.as_deref())?;
