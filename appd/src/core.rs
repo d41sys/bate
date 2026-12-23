@@ -1597,6 +1597,9 @@ struct Running {
     depth: u32,
     /// What the bot said since its last tool call: at the turn's end, its last words.
     said: String,
+    /// The undone changes the prompt of the running turn tells the bot of: told for good once
+    /// that turn is done, since an engine may end it with the prompt never sent.
+    telling: Vec<String>,
     /// The browser action the running turn waits on: set when the turn ends, so that an
     /// action still waiting for the user's hand-back is not run.
     browsing: Option<Arc<AtomicBool>>,
@@ -8096,9 +8099,8 @@ impl Core {
                 let _ = self.store.forget_ledger(bot, &nonce);
             }
             Ok(()) => {
-                let ids: Vec<String> = told.into_iter().map(|(id, ..)| id).collect();
-                if let Err(e) = self.store.set_told(&ids) {
-                    log!("bot {bot}: undone changes not marked as told: {e}");
+                if let Some(engine) = self.engines.get_mut(bot) {
+                    engine.telling = told.into_iter().map(|(id, ..)| id).collect();
                 }
                 let ids: Vec<String> = settled.into_iter().map(|(id, _)| id).collect();
                 if let Err(e) = self.store.set_routine_cards_told(&ids) {
@@ -8349,6 +8351,9 @@ impl Core {
         let cli_args = agent.as_deref().and_then(direct_cli_args);
         let installed = agent.as_deref().and_then(Agent::of);
         if let Some(command) = &agent {
+            if proto::claude::starts_old_adapter(command) {
+                return Err(("engine_failed", proto::claude::OLD_ADAPTER_REFUSED.into()));
+            }
             check_cli_args(command).map_err(|why| ("engine_failed", why))?;
         }
         if agent.is_some()
@@ -8567,6 +8572,7 @@ impl Core {
                 later: None,
                 depth: 0,
                 said: String::new(),
+                telling: Vec::new(),
                 browsing: None,
                 typing: None,
                 steered: Vec::new(),
@@ -17096,6 +17102,17 @@ impl Core {
                     bridge.open_turn();
                 }
                 if !r.busy {
+                    let telling = std::mem::take(&mut r.telling);
+                    if matches!(
+                        ev,
+                        Event::TurnEnd {
+                            reason: proto::TurnEnd::Done,
+                            ..
+                        }
+                    ) && let Err(e) = self.store.set_told(&telling)
+                    {
+                        log!("bot {bot}: undone changes not marked as told: {e}");
+                    }
                     // An installed agent keeps the token it was given, so after a Plan turn, a run
                     // that only read, work for another bot or a stopped turn it starts anew
                     // before the next.

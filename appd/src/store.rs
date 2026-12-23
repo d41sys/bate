@@ -1022,22 +1022,27 @@ fn migrate_briefs(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
-/// An adapter known to be too old is not run any more: a bot saved with a command that starts one
-/// goes on with `claude-agent-acp`.
-fn moved_off_the_old_claude_adapter(conn: &Connection) -> Result<()> {
-    let mut stored = conn.prepare("SELECT bot, command FROM agents")?;
-    let rows = stored.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
-    for row in rows.collect::<std::result::Result<Vec<_>, _>>()? {
-        let (bot, text) = row;
-        let Ok(command) = serde_json::from_str::<Vec<String>>(&text) else {
-            continue;
-        };
-        if proto::claude::starts_old_adapter(&command) {
-            let new = serde_json::to_string(&[proto::claude::ADAPTER]).expect("serializable");
-            conn.execute(
-                "UPDATE agents SET command = ?2 WHERE bot = ?1",
-                [&bot, &new],
-            )?;
+/// The old listed choice for Claude, the one word `claude-code-acp`, is not run any more: a bot
+/// saved with it goes on with `claude-agent-acp`, and its conversation says so. A command of the
+/// person's own stays as it is; the service does not start one that starts an old adapter.
+fn moved_off_the_old_claude_adapter(store: &Store, at: u64) -> Result<()> {
+    let old = json(&[proto::claude::PREDECESSOR]);
+    let new = json(&[proto::claude::ADAPTER]);
+    let bots = (store.0)
+        .prepare("SELECT bot FROM agents WHERE command = ?1")?
+        .query_map([&old], |r| r.get::<_, String>(0))?
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    for bot in bots {
+        store.0.execute(
+            "UPDATE agents SET command = ?2 WHERE bot = ?1",
+            [&bot, &new],
+        )?;
+        if let Some(conversation) = store.current_conversation_apart(&bot)? {
+            let said = "Bate changed this bot's engine from claude-code-acp to claude-agent-acp: \
+                        the old one shows your secrets to other programs on this Mac. You can \
+                        change it in the bot's Settings, under Engine.";
+            let notice = serde_json::json!({"type": "notice", "text": said});
+            store.append(&conversation, at, &notice)?;
         }
     }
     Ok(())
@@ -2534,14 +2539,18 @@ impl Store {
             [],
         )?;
         conn.execute("DELETE FROM questions", [])?;
-        let tx = conn.unchecked_transaction()?;
+        let store = Store(conn);
+        let tx = store.0.unchecked_transaction()?;
         interrupted_briefs(&tx)?;
         renamed_brief_arguments(&tx)?;
-        moved_off_the_old_claude_adapter(&tx)?;
+        let at = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| since.as_millis() as u64);
+        moved_off_the_old_claude_adapter(&store, at)?;
         lost_runs(&tx)?;
         tx.commit()?;
-        move_secrets(&conn)?;
-        Ok(Store(conn))
+        move_secrets(&store.0)?;
+        Ok(store)
     }
 
     /// Opens an existing WAL database read-only for off-thread queries without contending with
@@ -8131,30 +8140,71 @@ fn outbox_row_from(r: &rusqlite::Row<'_>) -> Result<OutboxRow> {
 mod tests {
 
     #[test]
-    fn a_bot_on_the_old_claude_connection_is_moved_to_the_new() {
+    fn a_bot_on_the_old_claude_connection_is_moved_to_the_new_and_told_once() {
         let dir = std::env::temp_dir().join(format!("appd-store-adapter-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let store = Store::open(&dir.join("app.db")).unwrap();
-        store.create_bot("b1", "Ada", 1).unwrap();
-        store.create_bot("b2", "Bee", 1).unwrap();
-        let old = ["claude-code-acp".to_owned()];
-        let other = [
-            "npx".to_owned(),
-            "@zed-industries/claude-code-acp".to_owned(),
+        let commands = [
+            r#"["claude-code-acp"]"#,
+            r#"["ssh","build-box","npx","@zed-industries/claude-code-acp"]"#,
+            r#"["docker","run","-i","my-image","claude-code-acp"]"#,
+            r#"["env","CLAUDE_CONFIG_DIR=/x","npx","@agentclientprotocol/claude-agent-acp@0.107.0"]"#,
+            r#"["opencode","acp","--cwd","/Users/a/dev/claude-code-acp"]"#,
+            r#"["/opt/claude-code-acp"]"#,
+            r#"["claude-code-acp","--x"]"#,
         ];
-        store.set_agent("b1", Some(&old), false).unwrap();
-        store.set_agent("b2", Some(&other), false).unwrap();
+        for (i, command) in commands.iter().enumerate() {
+            let bot = format!("b{i}");
+            store.create_bot(&bot, &bot, 1).unwrap();
+            let words: Vec<String> = serde_json::from_str(command).unwrap();
+            store.set_agent(&bot, Some(&words), false).unwrap();
+            store
+                .0
+                .execute(
+                    "UPDATE agents SET command = ?2 WHERE bot = ?1",
+                    [&bot, *command],
+                )
+                .unwrap();
+        }
         drop(store);
+        // Opened twice: what was said is said once.
+        drop(Store::open(&dir.join("app.db")).unwrap());
         let store = Store::open(&dir.join("app.db")).unwrap();
-        assert_eq!(
-            store.agent("b1").unwrap(),
-            Some(vec!["claude-agent-acp".to_owned()])
-        );
-        assert_eq!(
-            store.agent("b2").unwrap(),
-            Some(vec!["claude-agent-acp".to_owned()])
-        );
+        for (i, command) in commands.iter().enumerate() {
+            let bot = format!("b{i}");
+            let kept: String = store
+                .0
+                .query_row("SELECT command FROM agents WHERE bot = ?1", [&bot], |r| {
+                    r.get(0)
+                })
+                .unwrap();
+            let told: Vec<String> = store
+                .0
+                .prepare(
+                    "SELECT entry FROM transcript JOIN conversations \
+                     ON conversations.id = transcript.conversation WHERE bot = ?1",
+                )
+                .unwrap()
+                .query_map([&bot], |r| r.get(0))
+                .unwrap()
+                .collect::<std::result::Result<_, _>>()
+                .unwrap();
+            if i == 0 {
+                assert_eq!(kept, r#"["claude-agent-acp"]"#);
+                assert_eq!(told.len(), 1, "{told:?}");
+                let said = &told[0];
+                assert!(said.contains(r#""type":"notice""#), "{said}");
+                assert!(
+                    said.contains("claude-code-acp to claude-agent-acp"),
+                    "{said}"
+                );
+                assert!(said.contains("Settings, under Engine"), "{said}");
+            } else {
+                assert_eq!(&kept, command);
+                assert!(told.is_empty(), "{told:?}");
+            }
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

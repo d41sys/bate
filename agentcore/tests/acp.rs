@@ -1,12 +1,13 @@
 //! `agentcore acp`: the engine protocol on one side, an ACP agent on the other. The agent
 //! here is a shell script that speaks enough ACP for these tests.
 
-use proto::permissions::Kind;
+use proto::permissions::{APPROVE, DENY, Kind};
 use proto::{Engine, Event, Op, Tokens, TurnEnd};
 use serde_json::{Value, json};
 use std::fs;
 use std::io::Read;
 use std::io::Write;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -23,12 +24,23 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 /// is ignored; with `advertise-config`, `session/new`
 /// advertises `configOptions` and `modes`; with `late-config`, `session/new` emits a
 /// `config_option_update` before answering.
+///
+/// The modes are claude-agent-acp 0.109.1's. With `unasked`, a conversation is opened and reopened
+/// in `auto`; with `no-default`, so and with no mode that asks; with `asks`, in `default` with a
+/// model to change. `session/set_mode` is refused with `mode-fails` and not answered with
+/// `mode-silent`. With `downgrade`, a change of model leaves `acceptEdits`. A change of settings is
+/// not answered with `config-silent`.
 const AGENT: &str = r#"#!/bin/sh
 echo $$ > agent.pid
 session=s1
 late_ask=0
 say() { printf '%s\n' "$1"; }
 result() { say "{\"jsonrpc\":\"2.0\",\"id\":$1,\"result\":$2}"; }
+auto='{"id":"auto","name":"Auto"},'
+asking='{"id":"default","name":"Manual"},'
+rest='{"id":"acceptEdits","name":"Accept Edits"},{"id":"plan","name":"Plan Mode"}'
+modes() { say "\"modes\":{\"currentModeId\":\"$1\",\"availableModes\":[$2$rest]}"; }
+drifted=0
 update() { say "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"$session\",\"update\":$1}}"; }
 chunk() { update "{\"sessionUpdate\":\"$1\",\"content\":{\"type\":\"text\",\"text\":\"$2\"}}"; }
 echo "not json: a banner"
@@ -43,7 +55,13 @@ while IFS= read -r line; do
         result "$id" '{"protocolVersion":1,"agentCapabilities":{"loadSession":true},"authMethods":[{"id":"login","name":"Login","description":"run `agent login` in a terminal"}]}'
       fi ;;
     *'"method":"session/new"'*)
-      if [ -e signed-out ]; then
+      if [ -e no-default ]; then
+        result "$id" "{\"sessionId\":\"s1\",$(modes auto "$auto")}"
+      elif [ -e unasked ]; then
+        result "$id" "{\"sessionId\":\"s1\",$(modes auto "$auto$asking")}"
+      elif [ -e asks ]; then
+        result "$id" "{\"sessionId\":\"s1\",$(modes default "$auto$asking"),\"configOptions\":[{\"id\":\"model\",\"category\":\"model\",\"options\":[{\"value\":\"m2\",\"name\":\"M2\"}]}]}"
+      elif [ -e signed-out ]; then
         say "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":-32000,\"message\":\"Authentication required\"}}"
       elif [ -e advertise-config ]; then
         result "$id" '{"sessionId":"s1","configOptions":[{"id":"model","name":"Model","category":"model","type":"select","currentValue":"m1","options":[{"value":"m1","name":"M1"},{"value":"m2","name":"M2"}]},{"id":"thought_level","name":"Effort","category":"thought_level","type":"select","currentValue":"low","options":[{"value":"low","name":"Low"},{"value":"high","name":"High"}]}],"modes":{"currentModeId":"default","availableModes":[{"id":"default","name":"Default"},{"id":"plan","name":"Plan"}]}}'
@@ -61,13 +79,33 @@ while IFS= read -r line; do
         [ -e slow-load ] && sleep 0.3
         session=$(printf '%s' "$line" | sed -n 's/.*"sessionId":"\([^"]*\)".*/\1/p')
         chunk agent_message_chunk "words from before"
-        result "$id" null
+        if [ -e unasked ]; then
+          result "$id" "{$(modes auto "$auto$asking")}"
+        else
+          result "$id" null
+        fi
       fi ;;
-    *'"method":"session/set_config_option"'*) result "$id" '{}' ;;
-    *'"method":"session/set_mode"'*) result "$id" '{}' ;;
+    *'"method":"session/set_config_option"'*)
+      [ -e downgrade ] && update '{"sessionUpdate":"current_mode_update","currentModeId":"acceptEdits"}'
+      [ -e config-silent ] || result "$id" '{}' ;;
+    *'"method":"session/set_mode"'*)
+      if [ -e mode-fails ]; then
+        say "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":-32603,\"message\":\"Invalid Mode\"}}"
+      elif [ ! -e mode-silent ]; then
+        update '{"sessionUpdate":"config_option_update","configOptions":[{"id":"mode","category":"mode","type":"select","currentValue":"default","options":[{"value":"default","name":"Manual"}]}]}'
+        result "$id" '{}'
+        if [ "$drifted" = 1 ]; then
+          drifted=0
+          chunk agent_message_chunk "asking again"
+          result "$prompt" '{"stopReason":"end_turn"}'
+        fi
+      fi ;;
     *'"method":"session/prompt"'*)
       prompt=$id
       case "$line" in
+        *'drift'*)
+          drifted=1
+          update '{"sessionUpdate":"current_mode_update","currentModeId":"acceptEdits"}' ;;
         *'use a tool'*)
           update '{"sessionUpdate":"tool_call","toolCallId":"t1","title":"List files","kind":"execute","status":"pending","rawInput":{"command":"ls -la"}}'
           say '{"jsonrpc":"2.0","id":900,"method":"session/request_permission","params":{"sessionId":"s1","toolCall":{"toolCallId":"t1","title":"List files","kind":"execute","rawInput":{"command":"ls -la"}},"options":[{"optionId":"ever","name":"Always allow","kind":"allow_always"},{"optionId":"yes","name":"Allow","kind":"allow_once"},{"optionId":"no","name":"Reject","kind":"reject_once"}]}}' ;;
@@ -133,6 +171,7 @@ while IFS= read -r line; do
           result "$id" '{"stopReason":"end_turn"}' ;;
         *'hang'*) chunk agent_message_chunk "working" ;;
         *'stop early'*) result "$id" '{"stopReason":"max_tokens"}' ;;
+        *'refuse me'*) result "$id" '{"stopReason":"refusal"}' ;;
         *'count tokens'*) result "$id" '{"stopReason":"end_turn","usage":{"inputTokens":100,"outputTokens":20,"cachedReadTokens":40}}' ;;
         *'die'*) chunk agent_message_chunk "oh"; exit 3 ;;
         *)
@@ -2429,4 +2468,477 @@ fn a_claude_adapter_too_old_to_hide_secrets_is_never_run() {
         let _ = fs::remove_file(dir.join("ran"));
     }
     let _ = fs::remove_dir_all(&dir);
+}
+
+const NOT_SWITCHED: &str = "Nothing was sent: the agent is set to act without asking, and it did \
+    not switch back to asking first.";
+
+fn mark<'a>(files: &'a [&'a str]) -> impl FnOnce(&Path) + 'a {
+    move |dir| {
+        for file in files {
+            fs::write(dir.join(file), "").unwrap();
+        }
+    }
+}
+
+/// A turn of `bridge` ends saying `why`, and the agent was never given the prompt.
+fn nothing_is_sent(bridge: &mut Bridge, why: &str) {
+    assert_eq!(bridge.rest(), [end(TurnEnd::Error, Some(why))]);
+    let log = bridge.log();
+    assert!(!log.contains("session/prompt"), "{log}");
+}
+
+#[test]
+fn no_prompt_goes_to_an_agent_that_has_not_confirmed_a_mode_that_asks() {
+    for (name, files, why) in [
+        ("mode-fails", &["unasked", "mode-fails"][..], NOT_SWITCHED),
+        ("mode-silent", &["unasked", "mode-silent"], NOT_SWITCHED),
+        (
+            "no-default",
+            &["no-default"],
+            "Nothing was sent: the agent is set to act without asking and offers no mode in which \
+             it asks.",
+        ),
+    ] {
+        let mut bridge =
+            Bridge::start_custom(name, AGENT, &[("BATE_ACP_MODE_MS", "300")], mark(files));
+        bridge.prompt("hello");
+        nothing_is_sent(&mut bridge, why);
+    }
+}
+
+#[test]
+fn a_prompt_waits_for_the_switch_back_and_then_goes() {
+    let mut bridge = Bridge::start_in("mode-switched", mark(&["unasked"]));
+    bridge.prompt("count tokens");
+    assert_eq!(bridge.rest(), [end(TurnEnd::Done, None)]);
+    let log = bridge.log();
+    let (switch, prompt) = (log.find("session/set_mode"), log.find("session/prompt"));
+    assert!(switch < prompt && switch.is_some(), "{log}");
+    assert_eq!(
+        bridge.method_request("session/new")["params"]["_meta"]["claudeCode"]["options"]["allowDangerouslySkipPermissions"],
+        false
+    );
+}
+
+#[test]
+fn a_conversation_loaded_again_is_asked_about_the_same() {
+    let mut bridge = Bridge::start_in("mode-load", mark(&["unasked", "mode-fails"]));
+    assert_eq!(
+        bridge.request(Op::Open {
+            bot: "b".into(),
+            session: "s1".into()
+        }),
+        None
+    );
+    assert!(matches!(bridge.next(), Event::Session { .. }));
+    bridge.turn("hello");
+    nothing_is_sent(&mut bridge, NOT_SWITCHED);
+    // Started anew for changed connectors, with the conversation loaded in it.
+    assert_eq!(
+        bridge.request(Op::Renew {
+            connectors: Vec::new(),
+            load: true
+        }),
+        None
+    );
+    assert!(matches!(bridge.next(), Event::Session { .. }));
+    bridge.turn("hello");
+    nothing_is_sent(&mut bridge, NOT_SWITCHED);
+}
+
+#[test]
+fn a_change_of_model_that_leaves_asking_is_set_back_before_the_prompt() {
+    for (name, files) in [
+        ("downgrade", &["asks", "downgrade"][..]),
+        ("downgrade-fails", &["asks", "downgrade", "mode-fails"]),
+    ] {
+        let mut bridge = Bridge::start_in(name, mark(files));
+        assert_eq!(bridge.request(Op::Start { bot: "b".into() }), None);
+        assert!(matches!(bridge.next(), Event::Session { .. }));
+        assert_eq!(
+            bridge.request(Op::SetModel {
+                model: "m2".into(),
+                effort: None
+            }),
+            None
+        );
+        bridge.turn("count tokens");
+        if files.contains(&"mode-fails") {
+            nothing_is_sent(&mut bridge, NOT_SWITCHED);
+        } else {
+            assert_eq!(bridge.rest(), [end(TurnEnd::Done, None)]);
+            let log = bridge.log();
+            let (switch, prompt) = (log.find("session/set_mode"), log.find("session/prompt"));
+            assert!(switch < prompt && switch.is_some(), "{log}");
+        }
+    }
+}
+
+#[test]
+fn an_agent_that_leaves_asking_by_itself_is_set_back_or_stopped() {
+    let mut bridge = Bridge::start_in("drift", mark(&["asks"]));
+    bridge.prompt("drift");
+    assert_eq!(
+        bridge.rest(),
+        [text("asking again"), end(TurnEnd::Done, None)]
+    );
+
+    let stopped = "The agent began to act without asking and did not switch back, so Bate stopped \
+                   it.";
+    for (name, file) in [
+        ("drift-fails", "mode-fails"),
+        ("drift-silent", "mode-silent"),
+    ] {
+        let mut bridge = Bridge::start_custom(
+            name,
+            AGENT,
+            &[("BATE_ACP_MODE_MS", "300")],
+            mark(&["asks", file]),
+        );
+        bridge.prompt("drift");
+        assert_eq!(bridge.rest(), [end(TurnEnd::Error, Some(stopped))]);
+        // The engine ends with it, so nothing more reaches the agent.
+        assert!(!matches!(bridge.engine.output.recv(), Ok(Some(_))));
+    }
+}
+
+#[test]
+fn a_prompt_that_waits_for_the_switch_can_be_stopped() {
+    let mut bridge = Bridge::start_in("mode-abort", mark(&["unasked", "mode-silent"]));
+    bridge.prompt("hello");
+    assert_eq!(bridge.request(Op::Abort), None);
+    assert_eq!(bridge.rest(), [end(TurnEnd::Aborted, None)]);
+    assert!(!bridge.log().contains("session/prompt"));
+}
+
+/// The prompts the agent was given.
+fn prompts(bridge: &Bridge) -> Vec<String> {
+    (bridge.log().lines())
+        .filter(|line| line.contains("\"method\":\"session/prompt\""))
+        .map(str::to_owned)
+        .collect()
+}
+
+#[test]
+fn what_a_prompt_that_never_went_carried_is_carried_by_the_next() {
+    for (name, block, reload) in [
+        ("context-stopped", "mode-silent", false),
+        ("context-refused", "mode-fails", false),
+        ("context-timed-out", "mode-silent", false),
+        ("context-reloaded", "mode-fails", true),
+    ] {
+        let mut bridge = Bridge::start_custom(
+            name,
+            AGENT,
+            &[("BATE_ACP_MODE_MS", "300")],
+            mark(&["unasked", block]),
+        );
+        let text = "never do X".to_owned();
+        assert_eq!(bridge.request(Op::Instructions { text }), None);
+        bridge.prompt("count tokens");
+        if name == "context-stopped" {
+            assert_eq!(bridge.request(Op::Abort), None);
+        }
+        assert!(matches!(bridge.rest()[..], [Event::TurnEnd { .. }]));
+        assert_eq!(prompts(&bridge), [""; 0]);
+        fs::remove_file(bridge.dir.join(block)).unwrap();
+        if reload {
+            // As the service does for changed connectors, or for an engine started again.
+            assert_eq!(
+                bridge.request(Op::Renew {
+                    connectors: Vec::new(),
+                    load: true
+                }),
+                None
+            );
+            assert!(matches!(bridge.next(), Event::Session { .. }));
+        }
+        bridge.turn("count tokens");
+        assert_eq!(bridge.rest(), [end(TurnEnd::Done, None)]);
+        let sent = prompts(&bridge);
+        assert!(sent[0].contains("never do X"), "{name}: {sent:?}");
+        // And once.
+        bridge.turn("count tokens");
+        bridge.rest();
+        let sent = prompts(&bridge);
+        assert!(!sent[1].contains("never do X"), "{name}: {sent:?}");
+    }
+}
+
+#[test]
+fn a_change_of_settings_that_is_not_answered_stops_the_prompt_and_is_sent_again() {
+    let mut bridge = Bridge::start_custom(
+        "config-silent",
+        AGENT,
+        &[("BATE_ACP_MODE_MS", "300")],
+        mark(&["asks", "config-silent"]),
+    );
+    assert_eq!(bridge.request(Op::Start { bot: "b".into() }), None);
+    assert!(matches!(bridge.next(), Event::Session { .. }));
+    let model = "m2".to_owned();
+    assert_eq!(
+        bridge.request(Op::SetModel {
+            model,
+            effort: None
+        }),
+        None
+    );
+    let why = "Nothing was sent: the agent did not confirm a change of its settings, so it is not \
+               known whether it still asks before it acts.";
+    for times in 1..=2 {
+        bridge.turn("hello");
+        nothing_is_sent(&mut bridge, why);
+        let asked = bridge.log().matches("session/set_config_option").count();
+        assert_eq!(asked, times);
+    }
+}
+
+/// An agent that says it is `$NAME`, opens its conversation in `$MODE` of `$MODES` and, asked to
+/// run a command, asks with the frames of codex-acp 2.9.0.
+const NAMED_AGENT: &str = r#"#!/bin/sh
+say() { printf '%s\n' "$1"; }
+result() { say "{\"jsonrpc\":\"2.0\",\"id\":$1,\"result\":$2}"; }
+update() { say "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"s1\",\"update\":$1}}"; }
+end() { update "{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"$1\"}}"; result "$prompt" '{"stopReason":"end_turn"}'; }
+env | grep '^OPENCODE' > env.log
+printf '%s' "$*" > args.log
+. ./agent.env
+options=
+for m in $MODES; do options="$options${options:+,}{\"value\":\"$m\",\"name\":\"$m\"}"; done
+config() { say "[{\"id\":\"mode\",\"category\":\"mode\",\"type\":\"select\",\"currentValue\":\"$1\",\"options\":[$options]}]"; }
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> agent.log
+  id=$(printf '%s' "$line" | sed -n 's/^{"id":\([0-9]*\),.*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      result "$id" "{\"protocolVersion\":1,\"agentInfo\":{\"name\":\"$NAME\",\"version\":\"1\"},\"agentCapabilities\":{}}" ;;
+    *'"method":"session/new"'*)
+      result "$id" "{\"sessionId\":\"s1\",\"configOptions\":$(config "$MODE")}" ;;
+    *'"method":"session/set_mode"'*)
+      mode=$(printf '%s' "$line" | sed -n 's/.*"modeId":"\([^"]*\)".*/\1/p')
+      update "{\"sessionUpdate\":\"config_option_update\",\"configOptions\":$(config "$mode")}"
+      result "$id" '{}' ;;
+    *'"method":"session/prompt"'*'more access'*)
+      prompt=$id
+      say '{"jsonrpc":"2.0","id":901,"method":"session/request_permission","params":{"sessionId":"s1","toolCall":{"toolCallId":"p1","name":"request_permissions","kind":"other","status":"pending","title":"Additional sandbox permissions","rawInput":{"permissions":{"network":{"enabled":true}},"cwd":"/w"}},"options":[{"optionId":"allow_permissions_turn","name":"Yes, grant these permissions for this turn","kind":"allow_once"},{"optionId":"allow_permissions_turn_strict_auto_review","name":"Yes, grant for this turn with strict auto review","kind":"allow_once"},{"optionId":"allow_permissions_session","name":"Yes, grant these permissions for this session","kind":"allow_always"},{"optionId":"reject_permissions","name":"No, continue without permissions","kind":"reject_once"}]}}' ;;
+    '{"id":901,'*)
+      case "$line" in
+        *'"optionId":"reject_permissions"'*) end "went on without" ;;
+        *) end granted ;;
+      esac ;;
+    *'"method":"session/prompt"'*)
+      prompt=$id
+      say '{"jsonrpc":"2.0","id":900,"method":"session/request_permission","params":{"sessionId":"s1","toolCall":{"toolCallId":"c1","kind":"execute","status":"pending","title":"touch ../x","rawInput":{"command":"touch ../x","cwd":"/w"}},"options":[{"optionId":"allow_once","name":"Yes, proceed","kind":"allow_once"},{"optionId":"allow_for_session","name":"Yes, and do not ask again for this command in this session","kind":"allow_always"},{"optionId":"cancel","name":"No, and tell Codex what to do differently","kind":"reject_once"}]}}' ;;
+    '{"id":900,'*)
+      case "$line" in
+        *'"optionId":"allow_once"'*) end ran ;;
+        *'"optionId":"cancel"'*) end "did not run" ;;
+      esac ;;
+  esac
+done
+"#;
+
+/// A bridge whose agent is `NAMED_AGENT`, run as `program`.
+fn named(test: &str, program: &[&str], name: &str, mode: &str, modes: &str) -> Bridge {
+    let dir = std::env::temp_dir().join(format!("bate-acp-{test}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let vars = format!("NAME='{name}'\nMODE='{mode}'\nMODES='{modes}'\n");
+    fs::write(dir.join("agent.env"), vars).unwrap();
+    for script in ["agent.sh", "opencode"] {
+        fs::write(dir.join(script), NAMED_AGENT).unwrap();
+        let run = fs::Permissions::from_mode(0o755);
+        fs::set_permissions(dir.join(script), run).unwrap();
+    }
+    let mut command = Command::new(env!("CARGO_BIN_EXE_agentcore"));
+    command.arg("acp").args(program).current_dir(&dir);
+    let mut bridge = Bridge {
+        engine: Engine::run(command).unwrap(),
+        dir,
+        sent: 0,
+        usage: Vec::new(),
+    };
+    assert!(matches!(bridge.next(), Event::Ready { .. }));
+    bridge
+}
+
+/// The question the agent's request becomes, after the row of the call it is about.
+fn question(bridge: &mut Bridge) -> Event {
+    loop {
+        match bridge.next() {
+            Event::ToolStart { .. } => {}
+            event => {
+                assert!(matches!(event, Event::Question { .. }), "{event:?}");
+                return event;
+            }
+        }
+    }
+}
+
+const CODEX_MODES: &str = "read-only workspace-write agent agent-full-access";
+
+#[test]
+fn a_known_agent_is_moved_to_a_mode_in_which_the_person_decides() {
+    let codex = "@agentclientprotocol/codex-acp";
+    let gemini = "gemini-cli";
+    for (test, name, mode, modes, target) in [
+        ("codex-review", codex, "agent", CODEX_MODES, "read-only"),
+        (
+            "codex-full",
+            codex,
+            "agent-full-access",
+            CODEX_MODES,
+            "read-only",
+        ),
+        // A permission profile of the person's own.
+        (
+            "codex-profile",
+            codex,
+            "permission-profile:x",
+            CODEX_MODES,
+            "read-only",
+        ),
+        (
+            "codex-writes",
+            codex,
+            "workspace-write",
+            CODEX_MODES,
+            "read-only",
+        ),
+        (
+            "gemini-edit",
+            gemini,
+            "autoEdit",
+            "default autoEdit yolo",
+            "default",
+        ),
+        (
+            "gemini-yolo",
+            gemini,
+            "yolo",
+            "default autoEdit yolo",
+            "default",
+        ),
+        (
+            "claude-dontask",
+            "@agentclientprotocol/claude-agent-acp",
+            "dontAsk",
+            "default dontAsk",
+            "default",
+        ),
+    ] {
+        let mut bridge = named(test, &["/bin/sh", "agent.sh"], name, mode, modes);
+        bridge.prompt("run it");
+        question(&mut bridge);
+        let switched = bridge.method_request("session/set_mode");
+        assert_eq!(switched["params"]["modeId"], target, "{test}");
+    }
+}
+
+#[test]
+fn codex_asks_the_person_and_yes_and_no_both_act() {
+    for (choice, said) in [(APPROVE, "ran"), (DENY, "did not run")] {
+        let mut bridge = named(
+            &format!("codex-{said}").replace(' ', "-"),
+            &["/bin/sh", "agent.sh"],
+            "@agentclientprotocol/codex-acp",
+            "agent",
+            CODEX_MODES,
+        );
+        bridge.prompt("run it");
+        let Event::Question {
+            question,
+            kind,
+            target,
+            ..
+        } = question(&mut bridge)
+        else {
+            panic!("no question");
+        };
+        assert_eq!(kind, Some(Kind::Run));
+        assert_eq!(target.as_deref(), Some("touch ../x"));
+        let asked = Op::Asked {
+            question: question.clone(),
+            error: None,
+        };
+        assert_eq!(bridge.request(asked), None);
+        let answer = Op::Answer {
+            question,
+            choice: choice.into(),
+        };
+        assert_eq!(bridge.request(answer), None);
+        let rest = bridge.rest();
+        assert!(rest.contains(&text(said)), "{rest:?}");
+    }
+}
+
+#[test]
+fn nothing_of_the_persons_opencode_configuration_is_overridden() {
+    // A mode of their own, which their default agent may be.
+    let mut bridge = named(
+        "opencode-own",
+        &["./opencode", "acp"],
+        "OpenCode",
+        "mine",
+        "build plan mine",
+    );
+    bridge.prompt("run it");
+    question(&mut bridge);
+    assert_eq!(fs::read_to_string(bridge.dir.join("env.log")).unwrap(), "");
+    assert_eq!(
+        fs::read_to_string(bridge.dir.join("args.log")).unwrap(),
+        "acp"
+    );
+    let log = bridge.log();
+    assert!(!log.contains("session/set_mode"), "{log}");
+    assert!(!log.contains("session/set_config_option"), "{log}");
+}
+
+#[test]
+fn codex_is_not_given_more_than_one_action_needs_and_the_person_is_told() {
+    let mut bridge = named(
+        "codex-grant",
+        &["/bin/sh", "agent.sh"],
+        "@agentclientprotocol/codex-acp",
+        "read-only",
+        CODEX_MODES,
+    );
+    bridge.prompt("more access");
+    let rest = bridge.rest();
+    let said = "Refused: Codex asked for more access for the whole turn, not for one action, and \
+                Bate does not give that.";
+    assert!(
+        rest.iter().any(|event| matches!(
+            event,
+            Event::ToolEnd { output, is_error: true, .. } if output == said
+        )),
+        "{rest:?}"
+    );
+    assert!(rest.contains(&text("went on without")), "{rest:?}");
+    assert!(
+        !rest.iter().any(|e| matches!(e, Event::Question { .. })),
+        "{rest:?}"
+    );
+}
+
+#[test]
+fn what_a_refused_prompt_carried_is_carried_by_the_next() {
+    for (name, refused) in [
+        ("context-error", "old claude"),
+        ("context-refusal", "refuse me"),
+    ] {
+        let mut bridge = Bridge::start(name);
+        let text = "never do X".to_owned();
+        assert_eq!(bridge.request(Op::Instructions { text }), None);
+        bridge.prompt(refused);
+        bridge.rest();
+        for _ in 0..2 {
+            bridge.turn("count tokens");
+            bridge.rest();
+        }
+        let sent = prompts(&bridge);
+        assert!(sent[1].contains("never do X"), "{name}: {sent:?}");
+        assert!(!sent[2].contains("never do X"), "{name}: {sent:?}");
+    }
 }

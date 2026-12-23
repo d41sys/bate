@@ -175,6 +175,27 @@ pub fn engine_notice(agent: Option<&[String]>, whole_disk: bool) -> Option<Strin
     if caps.resume == Resume::Load {
         notice.push_str(" Its model requests are not seen, so no token limit is enforced on it.");
     }
+    let words: Vec<&str> = agent?.iter().map(String::as_str).collect();
+    // What is said of Codex and Gemini is true only while the engine holds them to such a mode.
+    let asks = match proto::claude::run_name(&words) {
+        Some("codex-acp") => Some(
+            " Unless your Codex settings already allow it, Codex asks Bate before it changes a file \
+             or lets a command use the network; this bot's permissions then decide. It reads without \
+             asking.",
+        ),
+        Some("gemini" | "gemini-cli") => Some(
+            " Unless its own settings already allow it, Gemini CLI asks Bate before it changes a \
+             file or runs a command; this bot's permissions then decide. It reads without asking.",
+        ),
+        Some("opencode" | "opencode-ai") => {
+            Some(" OpenCode decides by its own settings what it does without asking Bate.")
+        }
+        _ => None,
+    };
+    notice.extend(asks.filter(|_| whole_disk));
+    if matches!(words[..], ["cli", "codex", ..]) {
+        notice.push_str(" Codex runs here without your own network and extra-folder settings.");
+    }
     Some(notice)
 }
 
@@ -878,6 +899,27 @@ mod tests {
         assert!(confined.contains("Plan mode is enforced"), "{confined}");
         assert!(notice("cli codex", true).contains(trusted));
         assert!(notice("cli opencode", false).contains("Plan turns are refused"));
+        // What Codex and Gemini CLI are kept asking about, and what not.
+        for words in ["codex-acp", "gemini --experimental-acp"] {
+            let said = notice(words, true);
+            assert!(
+                said.contains("this bot's permissions then decide"),
+                "{said}"
+            );
+            assert!(said.contains("reads without asking"), "{said}");
+            assert!(!said.contains("Bate asks you"), "{said}");
+        }
+        let own = notice("opencode acp", true);
+        assert!(
+            own.contains("OpenCode decides by its own settings"),
+            "{own}"
+        );
+        let codex = notice("cli codex", false);
+        assert!(
+            codex.contains("without your own network and extra-folder settings"),
+            "{codex}"
+        );
+        assert!(!notice("scout acp", true).contains("reads without asking"));
     }
     #[test]
     fn fast_model_and_auto_route_payloads_match_set_bot_contract() {
