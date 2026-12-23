@@ -213,14 +213,14 @@ fn new_bots_are_made_from_a_name_a_role_file_and_the_ready_made_lead_in_order() 
         "/roles/scout.md",
     );
     settle(&mut w.rt, |a| a.state.idle());
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     assert_eq!(
         got(&w, "read_roles"),
         vec![json!({"paths": ["/roles/scout.md"]})]
     );
     press(&mut w, "dialog-add-lead");
     settle(&mut w.rt, |a| a.state.idle());
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     assert_eq!(got(&w, "read_roles")[1], json!({"shipped": ["lead"]}));
     assert!(says(&mut w, "Bots in it: 3 of 20"));
     assert!(says(&mut w, "Scout"));
@@ -271,7 +271,7 @@ fn a_role_file_the_service_cannot_read_says_why_by_the_field() {
     type_into(&mut w, "projects:dialog:rolepath", "/roles/none.md");
     press(&mut w, "dialog-add-role");
     settle(&mut w.rt, |a| a.state.idle());
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     assert!(says_part(&mut w, "that file is not a role"));
     assert!(!has_key(&mut w.rt, "dialog-fresh-0"));
 }
@@ -284,7 +284,7 @@ fn a_refused_project_says_why_and_a_second_try_makes_it_once() {
     type_into(&mut w, "projects:dialog:name", "Quince");
     press(&mut w, "project-dialog-go");
     settle(&mut w.rt, |a| a.state.idle());
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     assert!(says_part(&mut w, "that folder is not there"));
     assert!(has_key(&mut w.rt, "project-dialog"), "the dialog stays");
     assert_eq!(w.rt.state().screen, Screen::Projects);
@@ -516,7 +516,7 @@ fn a_workplace_that_cannot_be_switched_on_now_is_listed_dimmed_and_cannot_be_cho
     assert!(w.rt.focus(first));
     for _ in 0..names.len() {
         assert!(w.rt.key_down(&weft::KeyEvent::new("ArrowDown")));
-        w.rt.finish_rows();
+        native::window::rest(&mut w.rt);
         let at = w.rt.focused().map(|k| k.as_str().to_owned());
         assert_ne!(at.as_deref(), Some(off.as_str()), "the arrows go past it");
     }
@@ -548,7 +548,7 @@ fn a_refused_save_says_why_by_the_button_and_leaves_the_form() {
     replace(&mut w, "psettings:name", "Orchard Two");
     press(&mut w, "psettings-save");
     settle(&mut w.rt, |a| a.state.idle());
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     assert!(says_part(&mut w, "that folder is not there"));
     assert_eq!(value(&mut w, "psettings:name"), "Orchard Two");
     assert_eq!(
@@ -621,7 +621,7 @@ fn a_bot_that_cannot_be_deleted_stops_the_delete_and_says_why() {
     press(&mut w, "psettings-delete-bots");
     press(&mut w, "psettings-delete-go");
     settle(&mut w.rt, |a| a.state.idle());
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     assert!(says_part(&mut w, "Quill is working"));
     assert!(got(&w, "delete_project").is_empty());
     assert_eq!(w.rt.state().screen, Screen::ProjectSettings);

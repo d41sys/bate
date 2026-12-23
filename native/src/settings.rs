@@ -27,7 +27,9 @@ use crate::zone::Zone;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::time::Duration;
-use weft::{Act, Align, Cx, Edges, El, Justify, Role, SchemeChoice, col, rich, row, span};
+use weft::{
+    Act, Align, Cx, Edges, El, Justify, Role, SchemeChoice, col, rich, row, span, wrap_row,
+};
 
 type V = El<App>;
 
@@ -548,7 +550,10 @@ pub fn screen(app: &App, cx: &Cx, k: &Tokens) -> V {
     sections.push(anchored(cx, Section::Report, report(app, k)));
     // The list starts `--space-2` left of the content, so that the words of its rows start at its
     // edge; the content starts `--space-2` lower, which is the page's own offset.
-    row()
+    // Too narrow for the list beside the settings, its buttons go in lines above them.
+    let narrow = cx.size().0 < NARROW_W;
+    let shell = if narrow { col() } else { row() };
+    shell
         .key("settings")
         .enter(crate::controls::arrive())
         .grow(1.0)
@@ -560,31 +565,38 @@ pub fn screen(app: &App, cx: &Cx, k: &Tokens) -> V {
             left: SPACE_5 - SPACE_2,
         })
         .gap(SPACE_5)
-        .child(nav(app, k))
+        .child(nav(app, k, narrow))
         .child(
-            col()
-                .key(PAGE)
-                .grow(1.0)
-                .w(0.0)
-                .h_full()
-                .scroll_y()
-                .pad_edges(Edges {
-                    top: SPACE_2,
-                    right: SPACE_5,
-                    bottom: SPACE_5,
-                    left: 0.0,
-                })
-                .child(col().w_full().max_w(THREAD_W).child(forms::stack(sections))),
+            // In a column it takes the height left, beside the list the width left.
+            if narrow {
+                col().h(0.0).w_full()
+            } else {
+                col().w(0.0).h_full()
+            }
+            .key(PAGE)
+            .grow(1.0)
+            .scroll_y()
+            .pad_edges(Edges {
+                top: SPACE_2,
+                right: SPACE_5,
+                bottom: SPACE_5,
+                left: 0.0,
+            })
+            .child(col().w_full().max_w(THREAD_W).child(forms::stack(sections))),
         )
 }
 
 /// `.settings nav`: a button for each section, the one shown marked.
-fn nav(app: &App, k: &Tokens) -> V {
-    let mut list = col()
+fn nav(app: &App, k: &Tokens, narrow: bool) -> V {
+    let list = if narrow {
+        wrap_row().line_gap(SPACE_0)
+    } else {
+        col().w(NAV_W + SPACE_2)
+    };
+    let mut list = list
         .key("settings-nav")
         .role(Role::Group)
         .label("Settings sections")
-        .w(NAV_W + SPACE_2)
         .shrink(0.0)
         .gap(SPACE_0);
     for section in Section::ALL {

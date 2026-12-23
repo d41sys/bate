@@ -166,6 +166,11 @@ pub fn group(k: &Tokens, id: &str, title: &str, rows: Vec<V>) -> V {
             .child(col().pad_xy(SPACE_4, SPACE_2).children(rows))
             .build(cx)
     });
+    section(k, id, title, card)
+}
+
+/// [`group`] for what already stands apart, such as tiles: the heading and no card round them.
+pub fn section(k: &Tokens, id: &str, title: &str, content: V) -> V {
     col()
         .key(format!("group-{id}"))
         .gap(SPACE_1)
@@ -174,7 +179,7 @@ pub fn group(k: &Tokens, id: &str, title: &str, rows: Vec<V>) -> V {
                 .weight(500)
                 .role(Role::Heading),
         )
-        .child(card)
+        .child(content)
 }
 
 /// Groups, headings and the like one under another, `--space-5` apart.
@@ -203,14 +208,17 @@ pub fn setting(k: &Tokens, what: &str, hint: Option<&str>, control: V) -> V {
     let mut name = col()
         .w(0.0)
         .grow(1.0)
+        .min_w(NAME_MIN_W)
         .child(words(what, SIZE_UI, LEADING, k.fg));
     if let Some(hint) = hint {
         name = name.child(words(hint, SIZE_SMALL, LEADING_SMALL, k.fg_muted));
     }
-    row()
+    // In a narrow window the control goes under the name rather than crush it.
+    wrap_row()
         .min_h(ROW_H)
         .pad_xy(0.0, SPACE_1)
         .gap(SPACE_4)
+        .line_gap(SPACE_2)
         .align(Align::Center)
         .child(name)
         .child(

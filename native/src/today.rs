@@ -194,7 +194,7 @@ fn sections(app: &App, k: &Tokens, listed: &Listed) -> V {
     }
     // A group's rows touch; the cards and tiles of this page are apart.
     let group = |id: &str, title: &str, rows: Vec<V>| {
-        forms::group(k, id, title, vec![col().gap(SPACE_2).children(rows)])
+        forms::section(k, id, title, col().gap(SPACE_2).children(rows))
     };
     let day = app.today.day_start;
     let changes = notes::tiles(app, k, day);

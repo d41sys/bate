@@ -190,6 +190,10 @@ pub const AVATAR: f32 = 20.0;
 pub const AVATAR_CHAT: f32 = 24.0;
 pub const ICON: f32 = 16.0;
 pub const SIDE_W: f32 = 264.0;
+/// The least the name of a row is given before the row's control or buttons go under it.
+pub const NAME_MIN_W: f32 = 180.0;
+/// Below this a window has no room for a list beside a page.
+pub const NARROW_W: f32 = 840.0;
 pub const THREAD_W: f32 = 720.0;
 pub const CHAT_W: f32 = 880.0;
 pub const POPOVER_W: f32 = 300.0;

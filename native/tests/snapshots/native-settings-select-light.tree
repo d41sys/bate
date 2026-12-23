@@ -246,16 +246,16 @@ generic @0,0,1000,700
           generic @480,872,488,246
            generic @481,873,486,244
             generic @497,881,454,36
-             generic @497,890,410,18
-              text @497,890,410,18 t="Let devices on this network open Bate"
-             generic @923,891,28,16
-              generic @923,891,28,16
-               generic @923,891,28,16
-                switch #settings-lan @923,891,28,16 lb="Let devices on this network open Bate" ck tab
-                 generic @923,891,28,16
-                  generic #settings-lan:pre @926,899,12,0
-                  generic #settings-lan:knob @938,894,10,10
-                  generic #settings-lan:post @948,899,0,0
+             generic @497,885,410,18
+              text @497,885,410,18 t="Let devices on this network open Bate"
+             generic @923,886,28,16
+              generic @923,886,28,16
+               generic @923,886,28,16
+                switch #settings-lan @923,886,28,16 lb="Let devices on this network open Bate" ck tab
+                 generic @923,886,28,16
+                  generic #settings-lan:pre @926,894,12,0
+                  generic #settings-lan:knob @938,889,10,10
+                  generic #settings-lan:post @948,894,0,0
             generic @497,917,454,42
              generic @497,921,438,34
               text @497,921,438,18 t="Open on the other device"

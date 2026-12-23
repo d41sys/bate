@@ -381,7 +381,11 @@ pub fn tile(k: &Tokens, key: String, line: V, more: Vec<V>) -> V {
 
 /// `.rows li > .what` and `.rows li > .actions`: a line of a tile.
 pub fn tile_line(what: V, actions: Vec<V>) -> V {
-    let mut line = row().gap(SPACE_3).align(Align::Center).child(what);
+    let mut line = wrap_row()
+        .gap(SPACE_3)
+        .line_gap(SPACE_2)
+        .align(Align::Center)
+        .child(what);
     if !actions.is_empty() {
         line = line.child(
             row()
@@ -418,7 +422,7 @@ pub fn what_with_icon(k: &Tokens, icon: V, name: &str, lines: Vec<V>) -> V {
 
 /// `.what` of lines that are all given.
 pub fn what_of(lines: Vec<V>) -> V {
-    col().w(0.0).grow(1.0).children(lines)
+    col().w(0.0).grow(1.0).min_w(NAME_MIN_W).children(lines)
 }
 
 /// `label:has(> input[role=switch])` with words of its own: a switch that takes effect at once
