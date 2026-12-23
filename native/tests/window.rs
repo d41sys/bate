@@ -570,6 +570,47 @@ fn the_working_dot_of_a_bot_breathes_and_holds_the_middle_under_reduced_motion()
     );
 }
 
+/// Where `key` is on the first frame after `press`, and where it comes to rest.
+fn first_and_last(w: &mut World, press: &str, key: &str) -> (Rect, Rect) {
+    assert!(w.rt.press_key(press), "{press} is there");
+    w.rt.advance(1.0 / 60.0);
+    let first = w.rt.rect_of(key).expect("it is there at once");
+    native::window::rest(&mut w.rt);
+    (first, w.rt.rect_of(key).expect("it stays"))
+}
+
+#[test]
+fn the_drawer_slides_in_and_is_there_at_once_when_motion_is_reduced() {
+    for reduced in [false, true] {
+        let mut w = world();
+        w.rt.resize((620.0, 760.0), 1.0);
+        w.rt.set_reduced_motion(reduced);
+        native::window::rest(&mut w.rt);
+        let (first, last) = first_and_last(&mut w, "nav-toggle", "search");
+        assert_eq!(
+            (first.x - last.x).abs() < 0.5,
+            reduced,
+            "reduced {reduced}: from {first:?} to {last:?}"
+        );
+    }
+}
+
+#[test]
+fn a_fold_opens_at_once_when_motion_is_reduced() {
+    let mut w = opened("b1");
+    w.rt.set_reduced_motion(true);
+    native::window::rest(&mut w.rt);
+    let head = keys_with(&mut w.rt, "run-")
+        .into_iter()
+        .find(|k| k.ends_with("/summary"))
+        .expect("a run of the plum conversation");
+    let (first, last) = first_and_last(&mut w, &head, &head);
+    assert!(
+        (first.y - last.y).abs() < 0.5,
+        "nothing moves: from {first:?} to {last:?}"
+    );
+}
+
 #[test]
 fn the_dots_under_the_last_message_breathe_while_the_bot_works_and_go_when_it_stops() {
     let mut w = opened("b1");
