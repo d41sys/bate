@@ -346,36 +346,24 @@ generic @0,0,1180,760
   generic @1172,8,8,744
  generic #palette-scrim @0,0,1180,760 ovl
   generic @590,16,0,91.2
-  dialog #palette-panel @230,107.2,720,272 lb="Command palette"
+  dialog #palette-panel @230,107.2,720,255 lb="Command palette"
    generic #palette-box @230,107.2,720,50
     combobox #palette-input @230,107.2,720,50 lb="Search commands, bots and conversations" v="" ph="Find a command, bot or conversation" foc tab sc=0,0,0,0 end
-   listbox #palette-list @230,157.2,720,222 lb="Results" sc=0,0,0,0 end
-    group @238,161.2,704,210 lb="Commands"
-     text @238,161.2,704,30 t="Commands"
-     option #palette-0 @238,191.2,704,30 lb="Find in chat"
-      generic @246,197.2,70.24,18
-       text @246,197.2,70.24,18 t="Find in chat"
-      generic @324.24,206.2,578.93,0
-      generic #palette-0-keys @911.16,197.2,22.84,18
-       text @915.16,197.2,14.84,18 t="⌘F"
-     option #palette-1 @238,221.2,704,30 lb="New bot"
-      generic @246,227.2,50.65,18
-       text @246,227.2,50.65,18 t="New bot"
-      generic @304.65,236.2,598.51,0
-      generic #palette-1-keys @911.16,227.2,22.84,18
-       text @915.16,227.2,14.84,18 t="⌘N"
-     option #palette-2 @238,251.2,704,30 lb="New project"
-      generic @246,257.2,73.09,18
-       text @246,257.2,73.09,18 t="New project"
-     option #palette-3 @238,281.2,704,30 lb="New window"
-      generic @246,287.2,76.38,18
-       text @246,287.2,76.38,18 t="New window"
-      generic @330.38,296.2,565.36,0
-      generic #palette-3-keys @903.75,287.2,30.25,18
-       text @907.75,287.2,22.25,18 t="⇧⌘N"
-     option #palette-4 @238,311.2,704,30 lb="Pause all bots"
-      generic @246,317.2,84.06,18
-       text @246,317.2,84.06,18 t="Pause all bots"
-     option #palette-5 @238,341.2,704,30 lb="Resume all bots"
-      generic @246,347.2,95.84,18
-       text @246,347.2,95.84,18 t="Resume all bots"
+   listbox #palette-list @230,157.2,720,205 lb="Results" sc=0,0,0,0 end
+    group @238,161.2,704,193 lb="Commands"
+     heading @238,161.2,704,25 t="Commands"
+     option #palette-0 @238,186.2,704,28 lb="Find in chat"
+      text @248,192.2,641.92,16 t="Find in chat"
+      group @913.92,192.7,18.08,15 lb="⌘F" t="⌘F"
+     option #palette-1 @238,214.2,704,28 lb="New bot"
+      text @248,220.2,639.87,16 t="New bot"
+      group @911.87,220.7,20.13,15 lb="⌘N" t="⌘N"
+     option #palette-2 @238,242.2,704,28 lb="New project"
+      text @248,248.2,684,16 t="New project"
+     option #palette-3 @238,270.2,704,28 lb="New window"
+      text @248,276.2,627.94,16 t="New window"
+      group @899.94,276.7,32.06,15 lb="⇧⌘N" t="⇧⌘N"
+     option #palette-4 @238,298.2,704,28 lb="Pause all bots"
+      text @248,304.2,684,16 t="Pause all bots"
+     option #palette-5 @238,326.2,704,28 lb="Resume all bots"
+      text @248,332.2,684,16 t="Resume all bots"

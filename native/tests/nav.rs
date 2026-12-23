@@ -245,10 +245,8 @@ fn a_press_on_a_line_runs_it_and_the_pointer_chooses() {
 fn the_keys_of_the_commands_are_shown_at_the_end_of_the_line() {
     let mut w = world();
     open_palette(&mut w);
-    assert!(has_key(&mut w.rt, "palette-0-keys"), "New bot has ⌘N");
-    let keys = node_of(&mut w.rt, "palette-0-keys").expect("keys");
+    let at = by_text_under(&mut w.rt, "palette-0", "⌘N");
     let line = by_key(&mut w.rt, "palette-0");
-    let at = bounds_of(&keys);
     assert!(at.x + at.w <= line.x + line.w, "inside the line");
     assert!(at.x > line.x + line.w / 2.0, "at its end");
     let shown = texts(&mut w.rt);

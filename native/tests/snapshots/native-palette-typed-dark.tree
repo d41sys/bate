@@ -346,20 +346,21 @@ generic @0,0,1180,760
   generic @1172,8,8,744
  generic #palette-scrim @0,0,1180,760 ovl
   generic @590,16,0,91.2
-  dialog #palette-panel @230,107.2,720,196 lb="Command palette"
+  dialog #palette-panel @230,107.2,720,184 lb="Command palette"
    generic #palette-box @230,107.2,720,50
     combobox #palette-input @230,107.2,720,50 lb="Search commands, bots and conversations" v="orchard" ph="Find a command, bot or conversation" sel=[7,7] caret=7 foc tab sc=0,0,0,0 end
-   listbox #palette-list @230,157.2,720,146 lb="Results" sc=0,0,0,0 end
-    group @238,161.2,704,60 lb="Projects"
-     text @238,161.2,704,30 t="Projects"
-     option #palette-0 @238,191.2,704,30 lb="Orchard"
-      generic @246,197.2,49.1,18
-       text @246,197.2,49.1,18 t="Orchard"
-    group @238,221.2,704,74 lb="In conversations"
-     text @238,221.2,704,30 t="In conversations"
-     option #palette-1 @238,251.2,704,44 lb="Can you tidy up the notes about the orchard and tell me what you changed?"
-      generic @246,263.2,20,20
-       text @250.63,265.7,10.74,15 t="M"
-      generic @274,255.2,457.89,36
-       text @274,255.2,457.89,18 t="Can you tidy up the notes about the orchard and tell me what you changed?"
-       text @274,273.2,457.89,18 t="Maple, Today, 09:30, you"
+   listbox #palette-list @230,157.2,720,134 lb="Results" sc=0,0,0,0 end
+    group @238,161.2,704,53 lb="Projects"
+     heading @238,161.2,704,25 t="Projects"
+     option #palette-0 @238,186.2,704,28 lb="Orchard"
+      generic @248,192.2,16,16
+      text @272,192.2,660,16 t="Orchard"
+    group @238,214.2,704,69 lb="In conversations"
+     heading @238,214.2,704,25 t="In conversations"
+     option #palette-1 @238,239.2,704,44 lb="Can you tidy up the notes about the orchard and tell me what you changed?"
+      generic @248,253.2,16,16
+       generic @248,253.2,16,16
+        text @250.63,253.7,10.74,15 t="M"
+      generic @272,245.2,660,32
+       text @272,245.2,660,16 t="Can you tidy up the notes about the orchard and tell me what you changed?"
+       text @272,262.2,660,15 t="Maple, Today, 09:30, you"
