@@ -16,7 +16,7 @@ use crate::state::{Bot, Project};
 use crate::tokens::*;
 use crate::view::avatar;
 use serde_json::{Value, json};
-use weft::{Align, Cx, Edges, El, OpenOptions, Placement, Role, col, el, rich, row, span};
+use weft::{Align, Cx, Edges, El, OpenOptions, Role, col, el, rich, row, span};
 
 type V = El<App>;
 
@@ -773,19 +773,8 @@ pub fn dialog(app: &App, cx: &Cx, k: &Tokens) -> Vec<V> {
     };
     let name = name_of(app, d);
     let busy = d.busy();
-    let (window_w, window_h) = cx.size();
-    let room = window_h - 2.0 * SPACE_4;
-    let actions_h = CONTROL_H + SPACE_2 + SPACE_4;
 
     let mut flow = Flow::new();
-    flow.push(
-        SPACE_5,
-        SPACE_2,
-        words(&title, SIZE_TITLE, LEADING, k.fg)
-            .weight(WEIGHT_STRONG)
-            .role(Role::Heading)
-            .key("dialog-title"),
-    );
     if d.made.is_none() {
         let folder_key = d.key("folder");
         let folder = forms::field(app, k, &folder_key, "Folder", "")
@@ -1060,58 +1049,20 @@ pub fn dialog(app: &App, cx: &Cx, k: &Tokens) -> Vec<V> {
     } else {
         forms::action(k, GO, label, Kind::Primary, false, enabled).on_press(go)
     };
-    let panel = col()
-        .key(DIALOG)
-        .role(Role::Dialog)
-        .label(title.clone())
-        .w_full()
-        .max_w(THREAD_W)
-        .max_h(room)
-        .fill(k.bg_raised)
-        .radius(RADIUS_L)
-        .shadows(shadow_2(k.scheme))
-        .on_press(|_: &mut App| {})
-        .child(
-            col()
-                .key("dialog-body")
-                .scroll_y()
-                .shrink(1.0)
-                .max_h(room - actions_h)
-                .pad_xy(SPACE_5, 0.0)
-                .child(flow.col()),
-        )
-        .child(
-            row()
-                .key("dialog-actions")
-                .shrink(0.0)
-                .gap(SPACE_2)
-                .align(Align::Center)
-                .pad_edges(Edges {
-                    left: SPACE_5,
-                    right: SPACE_5,
-                    top: SPACE_2,
-                    bottom: SPACE_4,
-                })
-                .child(go_button)
-                .child(
-                    forms::action(k, CANCEL, "Cancel", Kind::Fill, false, true)
-                        .on_press(close_dialog),
-                ),
-        );
-    vec![
-        weft::overlay()
-            .key("dialog-scrim")
-            .enter(crate::controls::arrive())
-            .exit(crate::controls::arrive())
-            .placement(Placement::default().margin(0.0))
-            .on_dismiss(close_dialog)
-            .size(window_w, window_h)
-            .pad(SPACE_4)
-            .fill(k.scrim)
-            .center()
-            .on_press(close_dialog)
-            .child(panel.enter(crate::controls::rise())),
-    ]
+    let actions = row()
+        .key("dialog-actions")
+        .gap(SPACE_2)
+        .align(Align::Center)
+        .child(go_button)
+        .child(forms::action(k, CANCEL, "Cancel", Kind::Fill, false, true).on_press(close_dialog));
+    let ask = crate::dialog::Ask {
+        key: DIALOG.to_owned(),
+        title,
+        body: flow.col(),
+        actions,
+        focus: None,
+    };
+    crate::dialog::dialog(k, cx.size(), ask, close_dialog).into()
 }
 
 #[cfg(test)]

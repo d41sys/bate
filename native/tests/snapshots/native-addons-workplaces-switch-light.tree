@@ -316,25 +316,25 @@ generic @0,0,1000,760
        generic @288,848,680,8
   generic @992,8,8,744
  generic #sheet-panel:scrim @0,0,1000,760 ovl
- dialog #sheet-panel @140,262,720,236 lb="Switch tide-tables on in Orchard" ovl
-  generic @165,287,670,186
-   generic @165,287,670,22
-    generic @165,287,670,22
-     heading #sheet-panel:title @165,287,670,22 t="Switch tide-tables on in Orchard"
-   generic #sheet-body @165,325,670,100 sc=0,0,0,0 end
-    generic @165,325,670,100
-     generic @165,325,670,8
-     text @165,333,670,36 t="Its program runs as this project's connector and reaches only the network hosts it lists; its skills go to every bot of the project."
-     generic @165,369,670,12
-     heading @165,381,670,18 t="What it may do"
-     generic @165,399,670,4
-     generic @165,403,670,18
-      generic @165,403,670,18
-       text @165,403,16,18 t="•"
-       text @181,403,654,18 t="Nothing beyond its own folder."
-     generic @165,421,670,4
-   generic #sheet-actions @165,441,670,32
-    button #sheet-go @165,441,84.9,32 lb="Switch on" foc tab
-     text @177,449,60.9,16 t="Switch on"
-    button #sheet-cancel @257.9,441,66.58,32 lb="Cancel" tab
-     text @269.9,449,42.58,16 t="Cancel"
+ dialog #sheet-panel @140,264.5,720,231 lb="Switch tide-tables on in Orchard" ovl
+  generic @165,289.5,670,181
+   generic @165,289.5,670,17
+    generic @165,289.5,670,17
+     heading #sheet-panel:title @165,289.5,670,17 t="Switch tide-tables on in Orchard"
+   generic #sheet-panel-body @165,322.5,670,100 sc=0,0,0,0 end
+    generic @165,322.5,670,100
+     generic @165,322.5,670,8
+     text @165,330.5,670,36 t="Its program runs as this project's connector and reaches only the network hosts it lists; its skills go to every bot of the project."
+     generic @165,366.5,670,12
+     heading @165,378.5,670,18 t="What it may do"
+     generic @165,396.5,670,4
+     generic @165,400.5,670,18
+      generic @165,400.5,670,18
+       text @165,400.5,16,18 t="•"
+       text @181,400.5,654,18 t="Nothing beyond its own folder."
+     generic @165,418.5,670,4
+   generic #sheet-actions @165,438.5,670,32
+    button #sheet-go @165,438.5,84.9,32 lb="Switch on" foc tab
+     text @177,446.5,60.9,16 t="Switch on"
+    button #sheet-cancel @257.9,438.5,66.58,32 lb="Cancel" tab
+     text @269.9,446.5,42.58,16 t="Cancel"

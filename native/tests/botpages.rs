@@ -1925,3 +1925,13 @@ fn the_pictures_of_the_pages_are_what_they_were() {
         );
     }
 }
+
+#[test]
+fn a_new_routine_is_made_in_the_kit_dialog() {
+    let mut w = open("b1");
+    go_page(&mut w, ROUTINES);
+    quiet(&mut w);
+    press(&mut w, "routines-new");
+    assert!(has_key(&mut w.rt, "routines-dialog:scrim"));
+    assert!(has_key(&mut w.rt, "routines-dialog:title"));
+}

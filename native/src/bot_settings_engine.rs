@@ -6,7 +6,7 @@ use crate::addons::Flow;
 use crate::app::App;
 use crate::bot_settings_rows::{
     Ctx, Hint, Place, code_span, key, row_of, run, sheet, sheet_danger, sheet_heading, sheet_list,
-    sheet_title, switch_row,
+    switch_row,
 };
 use crate::brand_icons::{BrandNamespace, brand_glyph};
 use crate::controls::{self, words};
@@ -565,7 +565,6 @@ fn adapter_rows(cx: Ctx<'_>, label: &str, adapter: &Adapter) -> Vec<V> {
             );
             let title = format!("Remove the {label} adapter");
             let mut flow = Flow::new();
-            flow.push(SPACE_5, SPACE_2, sheet_title(k, &title));
             flow.p(words(
                 "This deletes Bate's copy, in Bate's own folder. A copy you installed yourself is not touched. A bot set to this agent cannot start until an adapter is installed again.",
                 SIZE_UI,
@@ -575,7 +574,7 @@ fn adapter_rows(cx: Ctx<'_>, label: &str, adapter: &Adapter) -> Vec<V> {
             if let Some(why) = failure {
                 flow.p(why);
             }
-            out.push(sheet(
+            out.extend(sheet(
                 cx,
                 cx.key("adapter-sheet"),
                 &title,
@@ -615,7 +614,6 @@ fn adapter_rows(cx: Ctx<'_>, label: &str, adapter: &Adapter) -> Vec<V> {
             });
             let title = format!("{verb} the {label} adapter");
             let mut flow = Flow::new();
-            flow.push(SPACE_5, SPACE_2, sheet_title(k, &title));
             flow.p(words(&p.description, SIZE_UI, LEADING, k.fg));
             flow.push(SPACE_3, SPACE_1, sheet_heading(k, "Made by"));
             flow.p(words(
@@ -645,7 +643,7 @@ fn adapter_rows(cx: Ctx<'_>, label: &str, adapter: &Adapter) -> Vec<V> {
             if let Some(why) = failure {
                 flow.p(why);
             }
-            out.push(sheet(
+            out.extend(sheet(
                 cx,
                 cx.key("adapter-sheet"),
                 &title,

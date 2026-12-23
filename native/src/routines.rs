@@ -10,7 +10,7 @@
 
 use crate::addons::{self, Flow};
 use crate::app::App;
-use crate::bot_settings_rows::{Ctx, code_span, sheet, sheet_heading, sheet_title};
+use crate::bot_settings_rows::{Ctx, code_span, sheet, sheet_heading};
 use crate::bot_settings_usage::token_count;
 use crate::connectors::{self, Connector};
 use crate::controls::{self, words};
@@ -2010,7 +2010,7 @@ pub fn body(app: &App, cx: &Cx, k: &Tokens, bot: &Bot) -> V {
     }
     let mut out = col().child(flow.col());
     if let Some(d) = &app.routines.ask {
-        out = out.child(dialog(app, cx, k, bot, d));
+        out = out.children(dialog(app, cx, k, bot, d));
     }
     page("routines-page", out)
 }
@@ -2040,7 +2040,7 @@ fn note(k: &Tokens, s: &str) -> V {
     addons::note(k, s)
 }
 
-fn dialog(app: &App, cx: &Cx, k: &Tokens, bot: &Bot, d: &Dialog) -> V {
+fn dialog(app: &App, cx: &Cx, k: &Tokens, bot: &Bot, d: &Dialog) -> [V; 2] {
     let sx = Ctx {
         app,
         ui: cx,
@@ -2049,18 +2049,6 @@ fn dialog(app: &App, cx: &Cx, k: &Tokens, bot: &Bot, d: &Dialog) -> V {
     };
     let mut flow = Flow::new();
     let submit = |app: &mut App, _: &mut weft::Act| save(app);
-    flow.push(
-        SPACE_5,
-        SPACE_2,
-        sheet_title(
-            k,
-            if d.edit.is_some() {
-                "Edit routine"
-            } else {
-                "New routine"
-            },
-        ),
-    );
     flow.push(
         SPACE_3,
         SPACE_3,

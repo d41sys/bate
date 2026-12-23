@@ -57,6 +57,11 @@ pub fn kit_cx_window<R>(scheme: Scheme, window: (f32, f32), f: impl FnOnce(&Cx) 
     };
     t.text.sm = ui_text;
     t.text.md = ui_text;
+    // A dialog's title.
+    t.text.lg = TextSize {
+        size: SIZE_TITLE,
+        line: LEADING,
+    };
     let cx = Cx::new(&t, window, 1.0, false);
     f(&cx)
 }

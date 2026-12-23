@@ -1710,3 +1710,13 @@ mod pictures {
         pictures("delete");
     }
 }
+
+#[test]
+fn the_question_before_a_delete_is_the_kit_dialog() {
+    let mut w = settings("b1");
+    press(&mut w, &k("b1", "delete"));
+    for part in ["scrim", "title"] {
+        let key = format!("{}:{part}", k("b1", "confirm"));
+        assert!(has_key(&mut w.rt, &key), "no {key}");
+    }
+}

@@ -447,7 +447,6 @@ pub fn view(app: &App, cx: &Cx, k: &Tokens) -> Vec<V> {
         return Vec::new();
     };
     let (window_w, window_h) = cx.size();
-    let room = window_h - 2.0 * SPACE_4;
     let running = open.job.is_some();
     let ticked = &open.ticked;
 
@@ -544,22 +543,15 @@ pub fn view(app: &App, cx: &Cx, k: &Tokens) -> Vec<V> {
                 close(app);
             }),
         );
-    let width = THREAD_W.min(window_w - 2.0 * SPACE_4);
-    // What the dialog has above and below what scrolls: its padding, the title and the actions.
-    let body = col()
-        .key("sheet-body")
-        .scroll_y()
-        .max_h(room - CONTROL_H - ROW_H - 2.0 * SPACE_5 - 2.0 * SPACE_4)
-        .child(flow.col());
-    crate::controls::kit_cx_window(k.scheme, (window_w, window_h), |cx| {
-        weft_kit::Dialog::new("sheet-panel", c.title.clone())
-            .size(width)
-            .child(body)
-            .child(actions)
-            .on_dismiss(|app: &mut App, _| {
-                close(app);
-            })
-            .build(cx)
+    let ask = crate::dialog::Ask {
+        key: "sheet-panel".to_owned(),
+        title: c.title.clone(),
+        body: flow.col(),
+        actions,
+        focus: None,
+    };
+    crate::dialog::dialog(k, (window_w, window_h), ask, |app| {
+        close(app);
     })
     .into()
 }

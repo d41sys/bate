@@ -642,18 +642,19 @@ generic @0,0,900,760
               text @747.88,690.5,95.12,15 t="Delete this bot…"
       generic @288,728,580,16
   generic @892,8,8,744
- generic #bot:b3:adapter-sheet-scrim @0,0,900,760 ovl
-  dialog #bot:b3:adapter-sheet @90,305,720,150 lb="Remove the Scout agent adapter"
-   generic #bot:b3:adapter-sheet-body @90,305,720,94 sc=0,0,0,0 end
-    generic @114,305,672,94
-     generic @114,305,672,24
-     heading @114,329,672,18 t="Remove the Scout agent adapter"
-     generic @114,347,672,8
-     text @114,355,672,36 t="This deletes Bate's copy, in Bate's own folder. A copy you installed yourself is not touched. A bot set to this agent cannot start until an adapter is installed again."
-     generic @114,391,672,8
-   generic @90,399,720,56
-    generic @114,407,147.88,32
-     button #bot:b3:adapter-go @114,407,73.3,32 lb="Remove" foc tab
-      text @126,415,49.3,16 t="Remove"
-     button #bot:b3:adapter-cancel @195.3,407,66.58,32 lb="Cancel" tab
-      text @207.3,415,42.58,16 t="Cancel"
+ generic #bot:b3:adapter-sheet:scrim @0,0,900,760 ovl
+ dialog #bot:b3:adapter-sheet @90,288.5,720,183 lb="Remove the Scout agent adapter" ovl
+  generic @115,313.5,670,133
+   generic @115,313.5,670,17
+    generic @115,313.5,670,17
+     heading #bot:b3:adapter-sheet:title @115,313.5,670,17 t="Remove the Scout agent adapter"
+   generic #bot:b3:adapter-sheet-body @115,346.5,670,52 sc=0,0,0,0 end
+    generic @115,346.5,670,52
+     generic @115,346.5,670,8
+     text @115,354.5,670,36 t="This deletes Bate's copy, in Bate's own folder. A copy you installed yourself is not touched. A bot set to this agent cannot start until an adapter is installed again."
+     generic @115,390.5,670,8
+   generic @115,414.5,670,32
+    button #bot:b3:adapter-go @115,414.5,73.3,32 lb="Remove" foc tab
+     text @127,422.5,49.3,16 t="Remove"
+    button #bot:b3:adapter-cancel @196.3,414.5,66.58,32 lb="Cancel" tab
+     text @208.3,422.5,42.58,16 t="Cancel"

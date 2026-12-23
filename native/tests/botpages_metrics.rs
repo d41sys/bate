@@ -255,7 +255,12 @@ fn the_dialog_is_a_thread_wide_card_with_the_forms_margins_and_the_prompts_four_
     let (_, leading) = body_font();
     let name = by_key(&mut w.rt, "routines:dialog:name:box");
     close(name.h, native::tokens::FIELD_H, "input min-height");
-    close(name.x - card.x, token("space-5"), ".sheet > form padding");
+    // The kit's card: its padding inside its one line.
+    close(
+        name.x - card.x,
+        token("space-5") + 1.0,
+        ".sheet > form padding",
+    );
     let prompt = by_key(&mut w.rt, "routines:dialog:prompt:box");
     close(
         prompt.h,

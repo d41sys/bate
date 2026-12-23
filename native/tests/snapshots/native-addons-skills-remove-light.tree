@@ -293,41 +293,41 @@ generic @0,0,1000,760
        generic @288,720,680,8
   generic @992,8,8,744
  generic #sheet-panel:scrim @0,0,1000,760 ovl
- dialog #sheet-panel @140,211,720,338 lb="Remove pruning-guide" ovl
-  generic @165,236,670,288
-   generic @165,236,670,22
-    generic @165,236,670,22
-     heading #sheet-panel:title @165,236,670,22 t="Remove pruning-guide"
-   generic #sheet-body @165,274,670,202 sc=0,0,0,0 end
-    generic @165,274,670,202
-     generic @165,274,670,8
-     text @165,282,670,36 t="This deletes the folder skills/pruning-guide and everything in it from each bot ticked, including files the bot added there. The folder it was installed from is not touched."
-     generic @165,318,670,12
-     group @165,330,670,134 lb="Remove from"
-      heading @165,330,670,16 t="Remove from"
-      generic @165,346,670,92
-       checkbox #sheet-who-b1 @165,354,670,36 lb="Maple" ck foc tab
-        generic @173,362,20,20
-         generic @175,364,16,16
-          image @177,366,12,12 deco
-        generic @201,362,20,20
-         text @205.63,364.5,10.74,15 t="M"
-        generic @229,363,598,18
-         text @229,363,598,18 t="Maple"
-       checkbox #sheet-who-b2 @165,394,670,36 lb="Quill" ck tab
-        generic @173,402,20,20
-         generic @175,404,16,16
-          image @177,406,12,12 deco
-        generic @201,402,20,20
-         text @206.31,404.5,9.37,15 t="Q"
-        generic @229,403,598,18
-         text @229,403,598,18 t="Quill"
-      generic @165,438,670,26
-       button #sheet-all @165,438,84.38,26 lb="Select none" tab
-        text @173,443.5,68.38,15 t="Select none"
-     generic @165,464,670,12
-   generic #sheet-actions @165,492,670,32
-    button #sheet-go @165,492,73.3,32 lb="Remove" tab
-     text @177,500,49.3,16 t="Remove"
-    button #sheet-cancel @246.3,492,66.58,32 lb="Cancel" tab
-     text @258.3,500,42.58,16 t="Cancel"
+ dialog #sheet-panel @140,213.5,720,333 lb="Remove pruning-guide" ovl
+  generic @165,238.5,670,283
+   generic @165,238.5,670,17
+    generic @165,238.5,670,17
+     heading #sheet-panel:title @165,238.5,670,17 t="Remove pruning-guide"
+   generic #sheet-panel-body @165,271.5,670,202 sc=0,0,0,0 end
+    generic @165,271.5,670,202
+     generic @165,271.5,670,8
+     text @165,279.5,670,36 t="This deletes the folder skills/pruning-guide and everything in it from each bot ticked, including files the bot added there. The folder it was installed from is not touched."
+     generic @165,315.5,670,12
+     group @165,327.5,670,134 lb="Remove from"
+      heading @165,327.5,670,16 t="Remove from"
+      generic @165,343.5,670,92
+       checkbox #sheet-who-b1 @165,351.5,670,36 lb="Maple" ck foc tab
+        generic @173,359.5,20,20
+         generic @175,361.5,16,16
+          image @177,363.5,12,12 deco
+        generic @201,359.5,20,20
+         text @205.63,362,10.74,15 t="M"
+        generic @229,360.5,598,18
+         text @229,360.5,598,18 t="Maple"
+       checkbox #sheet-who-b2 @165,391.5,670,36 lb="Quill" ck tab
+        generic @173,399.5,20,20
+         generic @175,401.5,16,16
+          image @177,403.5,12,12 deco
+        generic @201,399.5,20,20
+         text @206.31,402,9.37,15 t="Q"
+        generic @229,400.5,598,18
+         text @229,400.5,598,18 t="Quill"
+      generic @165,435.5,670,26
+       button #sheet-all @165,435.5,84.38,26 lb="Select none" tab
+        text @173,441,68.38,15 t="Select none"
+     generic @165,461.5,670,12
+   generic #sheet-actions @165,489.5,670,32
+    button #sheet-go @165,489.5,73.3,32 lb="Remove" tab
+     text @177,497.5,49.3,16 t="Remove"
+    button #sheet-cancel @246.3,489.5,66.58,32 lb="Cancel" tab
+     text @258.3,497.5,42.58,16 t="Cancel"

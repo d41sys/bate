@@ -293,93 +293,93 @@ generic @0,0,1000,760
        generic @288,720,680,8
   generic @992,8,8,744
  generic #sheet-panel:scrim @0,0,1000,760 ovl
- dialog #sheet-panel @140,21,720,718 lb="Install frost-watch" ovl
-  generic @165,46,670,668
-   generic @165,46,670,22
-    generic @165,46,670,22
-     heading #sheet-panel:title @165,46,670,22 t="Install frost-watch"
-   generic #sheet-body @165,84,670,582 sc=0,0,0,2
-    generic @165,84,670,584
-     generic @165,84,670,8
-     text @165,92,670,18 t="Reads the frost forecast and says which trees to cover."
-     generic @165,110,670,12
-     heading @165,122,670,18 t="Made by"
-     generic @165,140,670,8
-     text @165,148,670,36 t="Bate's list of skills, a file in Bate's own repository on GitHub (d41sys/bate). Each entry pins the exact archive by its hash, but is not a recommendation: Bate has not checked what the skill says."
-     generic @165,184,670,8
-     text @165,192,670,18 t="By Orchard Society (not checked)"
-     generic @165,210,670,12
-     heading @165,222,670,18 t="What it is"
-     generic @165,240,670,4
-     generic @165,244,670,36
-      generic @165,244,670,18
-       text @165,244,16,18 t="•"
-       text @181,244,654,18 t="3 files and folders, 2.3 KiB"
-      generic @165,262,670,18
-       text @165,262,16,18 t="•"
-       text @181,262,654,18 t="Instructions in SKILL.md, and the files they refer to."
-     generic @165,280,670,12
-     heading @165,292,670,18 t="What it may do"
-     generic @165,310,670,4
-     generic @165,314,670,36
-      generic @165,314,670,18
-       text @165,314,16,18 t="•"
-       text @181,314,654,18 t="It does nothing by itself: the bot reads it when a task fits, and may use the files in it."
-      generic @165,332,670,18
-       text @165,332,16,18 t="•"
-       text @181,332,654,18 t="Each command or file access the bot makes for it is asked about under that bot's permissions."
-     generic @165,350,670,12
-     group @165,362,670,294 lb="Install for"
-      heading @165,362,670,16 t="Install for"
-      generic @165,378,670,252
-       checkbox #sheet-who-b1 @165,386,670,36 lb="Maple" ck=false foc tab
-        generic @173,394,20,20
-         generic @175,396,16,16
-        generic @201,394,20,20
-         text @205.63,396.5,10.74,15 t="M"
-        generic @229,395,598,18
-         text @229,395,598,18 t="Maple"
-       checkbox #sheet-who-b2 @165,426,670,36 lb="Quill" ck=false tab
-        generic @173,434,20,20
-         generic @175,436,16,16
-        generic @201,434,20,20
-         text @206.31,436.5,9.37,15 t="Q"
-        generic @229,435,598,18
-         text @229,435,598,18 t="Quill"
-       checkbox #sheet-who-b3 @165,466,670,36 lb="Bram" ck=false tab
-        generic @173,474,20,20
-         generic @175,476,16,16
-        generic @201,474,20,20
-         text @206.92,476.5,8.16,15 t="B"
-        generic @229,475,598,18
-         text @229,475,598,18 t="Bram"
-       checkbox #sheet-who-b4 @165,506,670,36 lb="Moss" ck=false tab
-        generic @173,514,20,20
-         generic @175,516,16,16
-        generic @201,514,20,20
-         text @205.63,516.5,10.74,15 t="M"
-        generic @229,515,598,18
-         text @229,515,598,18 t="Moss"
-       checkbox #sheet-who-b5 @165,546,670,36 lb="Wren" ck=false tab
-        generic @173,554,20,20
-         generic @175,556,16,16
-        generic @201,554,20,20
-         text @205.04,556.5,11.93,15 t="W"
-        generic @229,555,598,18
-         text @229,555,598,18 t="Wren"
-       checkbox #sheet-who-b6 @165,586,670,36 lb="Sedge" ck=false tab
-        generic @173,594,20,20
-         generic @175,596,16,16
-        generic @201,594,20,20
-         text @207.03,596.5,7.93,15 t="S"
-        generic @229,595,598,18
-         text @229,595,598,18 t="Sedge"
-      generic @165,630,670,26
-       button #sheet-all @165,630,69.01,26 lb="Select all" tab
-        text @173,635.5,53.01,15 t="Select all"
-     generic @165,656,670,12
-   generic #sheet-actions @165,682,670,32
-    button #sheet-go @165,682,61.23,32 lb="Install" dis
-     text @177,690,37.23,16 t="Install" dis
-    button #sheet-cancel @234.23,682,66.58,32 lb="Cancel" tab
-     text @246.23,690,42.58,16 t="Cancel"
+ dialog #sheet-panel @140,23.5,720,713 lb="Install frost-watch" ovl
+  generic @165,48.5,670,663
+   generic @165,48.5,670,17
+    generic @165,48.5,670,17
+     heading #sheet-panel:title @165,48.5,670,17 t="Install frost-watch"
+   generic #sheet-panel-body @165,81.5,670,582 sc=0,0,0,2
+    generic @165,81.5,670,584
+     generic @165,81.5,670,8
+     text @165,89.5,670,18 t="Reads the frost forecast and says which trees to cover."
+     generic @165,107.5,670,12
+     heading @165,119.5,670,18 t="Made by"
+     generic @165,137.5,670,8
+     text @165,145.5,670,36 t="Bate's list of skills, a file in Bate's own repository on GitHub (d41sys/bate). Each entry pins the exact archive by its hash, but is not a recommendation: Bate has not checked what the skill says."
+     generic @165,181.5,670,8
+     text @165,189.5,670,18 t="By Orchard Society (not checked)"
+     generic @165,207.5,670,12
+     heading @165,219.5,670,18 t="What it is"
+     generic @165,237.5,670,4
+     generic @165,241.5,670,36
+      generic @165,241.5,670,18
+       text @165,241.5,16,18 t="•"
+       text @181,241.5,654,18 t="3 files and folders, 2.3 KiB"
+      generic @165,259.5,670,18
+       text @165,259.5,16,18 t="•"
+       text @181,259.5,654,18 t="Instructions in SKILL.md, and the files they refer to."
+     generic @165,277.5,670,12
+     heading @165,289.5,670,18 t="What it may do"
+     generic @165,307.5,670,4
+     generic @165,311.5,670,36
+      generic @165,311.5,670,18
+       text @165,311.5,16,18 t="•"
+       text @181,311.5,654,18 t="It does nothing by itself: the bot reads it when a task fits, and may use the files in it."
+      generic @165,329.5,670,18
+       text @165,329.5,16,18 t="•"
+       text @181,329.5,654,18 t="Each command or file access the bot makes for it is asked about under that bot's permissions."
+     generic @165,347.5,670,12
+     group @165,359.5,670,294 lb="Install for"
+      heading @165,359.5,670,16 t="Install for"
+      generic @165,375.5,670,252
+       checkbox #sheet-who-b1 @165,383.5,670,36 lb="Maple" ck=false foc tab
+        generic @173,391.5,20,20
+         generic @175,393.5,16,16
+        generic @201,391.5,20,20
+         text @205.63,394,10.74,15 t="M"
+        generic @229,392.5,598,18
+         text @229,392.5,598,18 t="Maple"
+       checkbox #sheet-who-b2 @165,423.5,670,36 lb="Quill" ck=false tab
+        generic @173,431.5,20,20
+         generic @175,433.5,16,16
+        generic @201,431.5,20,20
+         text @206.31,434,9.37,15 t="Q"
+        generic @229,432.5,598,18
+         text @229,432.5,598,18 t="Quill"
+       checkbox #sheet-who-b3 @165,463.5,670,36 lb="Bram" ck=false tab
+        generic @173,471.5,20,20
+         generic @175,473.5,16,16
+        generic @201,471.5,20,20
+         text @206.92,474,8.16,15 t="B"
+        generic @229,472.5,598,18
+         text @229,472.5,598,18 t="Bram"
+       checkbox #sheet-who-b4 @165,503.5,670,36 lb="Moss" ck=false tab
+        generic @173,511.5,20,20
+         generic @175,513.5,16,16
+        generic @201,511.5,20,20
+         text @205.63,514,10.74,15 t="M"
+        generic @229,512.5,598,18
+         text @229,512.5,598,18 t="Moss"
+       checkbox #sheet-who-b5 @165,543.5,670,36 lb="Wren" ck=false tab
+        generic @173,551.5,20,20
+         generic @175,553.5,16,16
+        generic @201,551.5,20,20
+         text @205.04,554,11.93,15 t="W"
+        generic @229,552.5,598,18
+         text @229,552.5,598,18 t="Wren"
+       checkbox #sheet-who-b6 @165,583.5,670,36 lb="Sedge" ck=false tab
+        generic @173,591.5,20,20
+         generic @175,593.5,16,16
+        generic @201,591.5,20,20
+         text @207.03,594,7.93,15 t="S"
+        generic @229,592.5,598,18
+         text @229,592.5,598,18 t="Sedge"
+      generic @165,627.5,670,26
+       button #sheet-all @165,627.5,69.01,26 lb="Select all" tab
+        text @173,633,53.01,15 t="Select all"
+     generic @165,653.5,670,12
+   generic #sheet-actions @165,679.5,670,32
+    button #sheet-go @165,679.5,61.23,32 lb="Install" dis
+     text @177,687.5,37.23,16 t="Install" dis
+    button #sheet-cancel @234.23,679.5,66.58,32 lb="Cancel" tab
+     text @246.23,687.5,42.58,16 t="Cancel"

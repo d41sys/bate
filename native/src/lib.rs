@@ -49,6 +49,9 @@ pub mod claude_key;
 pub mod connectors;
 #[cfg(feature = "gui")]
 pub mod controls;
+/// The frame every dialog is asked in.
+#[cfg(feature = "gui")]
+pub mod dialog;
 #[cfg(feature = "gui")]
 pub mod filmstrip;
 #[cfg(feature = "gui")]

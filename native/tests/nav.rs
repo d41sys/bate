@@ -1309,3 +1309,13 @@ fn the_page_for_a_new_bot_looks_as_its_goldens() {
 fn the_sidebar_with_a_row_menu_looks_as_its_goldens() {
     run_script("nav/sidebar", &["--snapshots", "tests/snapshots"]);
 }
+
+#[test]
+fn the_import_of_a_bot_is_asked_in_the_kit_dialog() {
+    let mut w = on_new_bot();
+    press(&mut w, "newbot-choose");
+    assert!(w.rt.answer_panel(vec!["/tmp/pip.bate-bot".into()]));
+    quiet(&mut w);
+    assert!(has_key(&mut w.rt, "newbot-import-panel:scrim"));
+    assert!(has_key(&mut w.rt, "newbot-import-panel:title"));
+}
