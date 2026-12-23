@@ -155,52 +155,52 @@ generic @0,0,760,700
        text @200.82,660.5,46.18,15 t="Resume"
  generic @264,0,496,700
   generic #sheet @264,8,488,684
-   generic #header @264,8,488,81
-    generic @288,16,440,71
-     generic @288,16,440,71
-      generic @288,16,440,36
-       generic @288,16,440,36
-        generic #page-menu @300,16,428,20
+   generic #header @264,8,488,65
+    generic @288,16,440,55
+     generic @288,16,440,55
+      generic @288,16,440,20
+       generic @288,16,440,20
+        generic #page-menu @300,16,57.19,20
          heading @300,16,57.19,20 t="Orchard"
-        text @300,36,428,16 t="orchard"
-      generic @288,52,440,35
-       tablist #page-menu-list @288,52,440,34 lb="Pages of Orchard"
-        tab #page-menu-list:0 @288,52,59.43,34 lb="Room"
-         generic @288,56,59.43,24
-          text @288,56,59.43,24 t="Room"
-         generic @288,84,59.43,2
-        tab #page-menu-list:1 @351.43,52,52.09,34 lb="Bots"
-         generic @351.43,56,52.09,24
-          text @351.43,56,52.09,24 t="Bots"
-         generic @351.43,84,52.09,2
-        tab #page-menu-list:2 @407.52,52,80.34,34 lb="Surfaces" tab
-         generic @407.52,56,80.34,24
-          text @407.52,56,80.34,24 t="Surfaces"
-         generic #page-menu-list:2:bar @407.52,84,80.34,2
-        tab #page-menu-list:3 @491.86,52,74.67,34 lb="Memory"
-         generic @491.86,56,74.67,24
-          text @491.86,56,74.67,24 t="Memory"
-         generic @491.86,84,74.67,2
-        tab #page-menu-list:4 @570.52,52,75.66,34 lb="Settings"
-         generic @570.52,56,75.66,24
-          text @570.52,56,75.66,24 t="Settings"
-         generic @570.52,84,75.66,2
-       generic @288,86,440,1
-   generic #surfaces-page @264,89,488,603 sc=0,0,0,0 end
-    generic @288,97,440,170
-     list #surfaces @288,97,440,170 lb="Surfaces of the project"
-      button #surface-surface://orchard/trees @288,105,440,50 lb="Trees" tab
-       generic @296,113,424,34
-        text @296,113,424,18 t="Trees"
-        text @296,131,424,16 t="Table: What grows where"
-      button #surface-surface://orchard/plots @288,157,440,50 lb="Plots" tab
-       generic @296,165,424,34
-        text @296,165,424,18 t="Plots"
-        text @296,183,424,16 t="Tree"
-      button #surface-surface://orchard/prune.py @288,209,440,50 lb="Pruning script" tab
-       generic @296,217,424,34
-        text @296,217,424,18 t="Pruning script"
-        text @296,235,424,16 t="Code: Sorts the trees by age"
+        text @369.19,18,43.65,16 t="orchard"
+      generic @288,36,440,35
+       tablist #page-menu-list @288,36,440,34 lb="Pages of Orchard"
+        tab #page-menu-list:0 @288,36,59.43,34 lb="Room"
+         generic @288,40,59.43,24
+          text @288,40,59.43,24 t="Room"
+         generic @288,68,59.43,2
+        tab #page-menu-list:1 @351.43,36,52.09,34 lb="Bots"
+         generic @351.43,40,52.09,24
+          text @351.43,40,52.09,24 t="Bots"
+         generic @351.43,68,52.09,2
+        tab #page-menu-list:2 @407.52,36,80.34,34 lb="Surfaces" tab
+         generic @407.52,40,80.34,24
+          text @407.52,40,80.34,24 t="Surfaces"
+         generic #page-menu-list:2:bar @407.52,68,80.34,2
+        tab #page-menu-list:3 @491.86,36,74.67,34 lb="Memory"
+         generic @491.86,40,74.67,24
+          text @491.86,40,74.67,24 t="Memory"
+         generic @491.86,68,74.67,2
+        tab #page-menu-list:4 @570.52,36,75.66,34 lb="Settings"
+         generic @570.52,40,75.66,24
+          text @570.52,40,75.66,24 t="Settings"
+         generic @570.52,68,75.66,2
+       generic @288,70,440,1
+   generic #surfaces-page @264,73,488,619 sc=0,0,0,0 end
+    generic @288,81,440,170
+     list #surfaces @288,81,440,170 lb="Surfaces of the project"
+      button #surface-surface://orchard/trees @288,89,440,50 lb="Trees" tab
+       generic @296,97,424,34
+        text @296,97,424,18 t="Trees"
+        text @296,115,424,16 t="Table: What grows where"
+      button #surface-surface://orchard/plots @288,141,440,50 lb="Plots" tab
+       generic @296,149,424,34
+        text @296,149,424,18 t="Plots"
+        text @296,167,424,16 t="Tree"
+      button #surface-surface://orchard/prune.py @288,193,440,50 lb="Pruning script" tab
+       generic @296,201,424,34
+        text @296,201,424,18 t="Pruning script"
+        text @296,219,424,16 t="Code: Sorts the trees by age"
   generic @752,8,8,684
  generic #pane-scrim @0,0,760,700
  generic #pane-place @272,0,488,700 ovl side="left"

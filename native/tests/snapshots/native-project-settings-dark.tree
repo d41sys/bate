@@ -155,130 +155,130 @@ generic @0,0,1000,1500
        text @200.82,1460.5,46.18,15 t="Resume"
  generic @264,0,736,1500
   generic #sheet @264,8,728,1484
-   generic #header @264,8,728,81
-    generic @288,16,680,71
-     generic @288,16,680,71
-      generic @288,16,680,36
-       generic @288,16,680,36
-        generic #page-menu @300,16,668,20
+   generic #header @264,8,728,65
+    generic @288,16,680,55
+     generic @288,16,680,55
+      generic @288,16,680,20
+       generic @288,16,680,20
+        generic #page-menu @300,16,57.19,20
          heading @300,16,57.19,20 t="Orchard"
-        text @300,36,668,16 t="orchard"
-      generic @288,52,680,35
-       tablist #page-menu-list @288,52,680,34 lb="Pages of Orchard"
-        tab #page-menu-list:0 @288,52,59.43,34 lb="Room"
-         generic @288,56,59.43,24
-          text @288,56,59.43,24 t="Room"
-         generic @288,84,59.43,2
-        tab #page-menu-list:1 @351.43,52,52.09,34 lb="Bots"
-         generic @351.43,56,52.09,24
-          text @351.43,56,52.09,24 t="Bots"
-         generic @351.43,84,52.09,2
-        tab #page-menu-list:2 @407.52,52,79.26,34 lb="Surfaces"
-         generic @407.52,56,79.26,24
-          text @407.52,56,79.26,24 t="Surfaces"
-         generic @407.52,84,79.26,2
-        tab #page-menu-list:3 @490.78,52,74.67,34 lb="Memory"
-         generic @490.78,56,74.67,24
-          text @490.78,56,74.67,24 t="Memory"
-         generic @490.78,84,74.67,2
-        tab #page-menu-list:4 @569.45,52,76.82,34 lb="Settings" tab
-         generic @569.45,56,76.82,24
-          text @569.45,56,76.82,24 t="Settings"
-         generic #page-menu-list:4:bar @569.45,84,76.82,2
-       generic @288,86,680,1
-   generic #psettings-page @264,89,728,1403 sc=0,0,0,0 end
-    generic @288,97,680,1094
-     generic @288,97,680,1094
-      generic @288,105,680,24
-      generic #group-project @288,129,680,344
-       heading @288,129,680,18 t="Project"
-       generic @288,151,680,322
-        generic @289,152,678,320
-         generic @305,160,646,40
-          generic @305,171,35.25,18
-           text @305,171,35.25,18 t="Name"
-          generic #psettings:name:box @356.25,164,594.75,32
-           textbox #psettings:name @366.25,165,574.75,30 lb="Name" v="Orchard" sel=[7,7] caret=7 tab sc=0,0,0,0 end
-         generic @305,200,646,66
-          generic @305,204,646,18
-           text @305,204,646,18 t="Folder"
-          generic @305,230,646,32
-           generic #psettings:folder:box @305,230,516.88,32
-            textbox #psettings:folder @315,231,496.88,30 lb="Folder" v="orchard" ph="Pick one, or type its whole path" sel=[7,7] caret=7 tab sc=0,0,0,0 end
-           button #psettings-choose-folder @829.88,230,121.12,32 lb="Choose folder…" tab
-            text @841.88,238,97.12,16 t="Choose folder…"
-         generic @305,266,646,158
-          generic @305,270,646,18
-           text @305,270,646,18 t="Instructions for all its bots, after their own"
-          generic #psettings:instructions:box @305,296,646,124
-           textbox #psettings:instructions @315,304,626,108 lb="Instructions" v="" multi tab sc=0,0,0,0 end
-         generic @305,424,646,40
-          generic @305,435,410,18
-           text @305,435,410,18 t="Lead, who gets a room message with no @name"
-          generic @731,428,220,32
-           combobox #psettings:lead @731,428,220,32 lb="The first bot" tab
-            generic #psettings:lead:body @744,428,172,32
-             text @744,436,172,16 t="The first bot"
-            generic #psettings:lead:chevron @920,430,28,28
-             image @927,437,14,14 deco
-      generic @288,473,680,24
-      generic #group-network @288,497,680,160
-       heading @288,497,680,18 t="Network"
-       generic @288,519,680,138
-        generic @289,520,678,136
-         generic @305,528,646,120
-          generic @305,532,646,34
-           text @305,532,646,18 t="Hosts its bots with a network limit may also reach"
-           text @305,550,646,16 t="One host per line: example.com, *.example.com (its subdomains), 10.0.0.5:8080. Without a port, 80 and 443."
-          generic #psettings:hosts:box @305,574,646,70
-           textbox #psettings:hosts @315,582,626,54 lb="Hosts" v="" ph="example.com" multi tab sc=0,0,0,0 end
-      generic @288,657,680,24
-      generic #group-workplace @288,681,680,130
-       heading @288,681,680,18 t="Workplace"
-       generic @288,703,680,108
-        generic @289,704,678,106
-         generic @305,712,646,42
-          generic @305,716,410,34
-           text @305,716,410,18 t="Workplace"
-           text @305,734,410,16 t="A project has a workplace or a connector of its own, not both."
-          generic @731,717,220,32
-           combobox #psettings:workplace @731,717,220,32 lb="field-notes 1.2.0" tab
-            generic #psettings:workplace:body @744,717,172,32
-             text @744,725,172,16 t="field-notes 1.2.0"
-            generic #psettings:workplace:chevron @920,719,28,28
-             image @927,726,14,14 deco
-         text #psettings-needs @305,754,646,48 t="field-notes needs: Folders: notes; Commands: sort. Its program runs as this project's connector and reaches only the network hosts listed above; its skills go to every bot of the project."
-      generic @288,811,680,24
-      generic #group-connector @288,835,680,194
-       heading @288,835,680,18 t="Connector for all its bots"
-       generic @288,857,680,172
-        generic @289,858,678,170
-         generic @305,866,646,40
-          generic @305,877,35.25,18
-           text @305,877,35.25,18 t="Name"
-          generic #psettings:connector-name:box @356.25,870,594.75,32
-           textbox #psettings:connector-name @366.25,871,574.75,30 lb="Name" v="" ph="notes" dis sc=0,0,0,0 end
-         generic @305,906,646,114
-          generic @305,910,646,66
-           text @305,910,646,18 t="Program and arguments"
-           text @305,928,646,48 t="Bate runs it once for the project, limited to the project's folder and a folder of its own, and every bot of the project gets its tools. It serves MCP over HTTP on the unix socket named in BATE_MCP_SOCKET. Arguments are split at spaces; leave it empty for no connector."
-          generic #psettings:connector-line:box @305,984,646,32
-           textbox #psettings:connector-line @315,985,626,30 lb="Program and arguments" v="" ph="python3 server.py" dis sc=0,0,0,0 end
-      generic @288,1029,680,16
-      generic @288,1045,680,32
-       button #psettings-save @288,1045,53.79,32 lb="Save" tab
-        text @300,1053,29.79,16 t="Save"
-      generic @288,1077,680,24
-      generic #group-delete @288,1101,680,82
-       heading @288,1101,680,18 t="Delete"
-       generic @288,1123,680,60
-        generic @289,1124,678,58
-         generic @305,1132,646,42
-          generic @305,1136,481.03,34
-           text @305,1136,481.03,18 t="Delete this project"
-           text @305,1154,481.03,16 t="Its folder stays."
-          generic @802.03,1137,148.97,32
-           button #psettings-delete @802.03,1137,148.97,32 lb="Delete this project…" tab
-            text @814.03,1145,124.97,16 t="Delete this project…"
-      generic @288,1183,680,0
+        text @369.19,18,43.65,16 t="orchard"
+      generic @288,36,680,35
+       tablist #page-menu-list @288,36,680,34 lb="Pages of Orchard"
+        tab #page-menu-list:0 @288,36,59.43,34 lb="Room"
+         generic @288,40,59.43,24
+          text @288,40,59.43,24 t="Room"
+         generic @288,68,59.43,2
+        tab #page-menu-list:1 @351.43,36,52.09,34 lb="Bots"
+         generic @351.43,40,52.09,24
+          text @351.43,40,52.09,24 t="Bots"
+         generic @351.43,68,52.09,2
+        tab #page-menu-list:2 @407.52,36,79.26,34 lb="Surfaces"
+         generic @407.52,40,79.26,24
+          text @407.52,40,79.26,24 t="Surfaces"
+         generic @407.52,68,79.26,2
+        tab #page-menu-list:3 @490.78,36,74.67,34 lb="Memory"
+         generic @490.78,40,74.67,24
+          text @490.78,40,74.67,24 t="Memory"
+         generic @490.78,68,74.67,2
+        tab #page-menu-list:4 @569.45,36,76.82,34 lb="Settings" tab
+         generic @569.45,40,76.82,24
+          text @569.45,40,76.82,24 t="Settings"
+         generic #page-menu-list:4:bar @569.45,68,76.82,2
+       generic @288,70,680,1
+   generic #psettings-page @264,73,728,1419 sc=0,0,0,0 end
+    generic @288,81,680,1094
+     generic @288,81,680,1094
+      generic @288,89,680,24
+      generic #group-project @288,113,680,344
+       heading @288,113,680,18 t="Project"
+       generic @288,135,680,322
+        generic @289,136,678,320
+         generic @305,144,646,40
+          generic @305,155,35.25,18
+           text @305,155,35.25,18 t="Name"
+          generic #psettings:name:box @356.25,148,594.75,32
+           textbox #psettings:name @366.25,149,574.75,30 lb="Name" v="Orchard" sel=[7,7] caret=7 tab sc=0,0,0,0 end
+         generic @305,184,646,66
+          generic @305,188,646,18
+           text @305,188,646,18 t="Folder"
+          generic @305,214,646,32
+           generic #psettings:folder:box @305,214,516.88,32
+            textbox #psettings:folder @315,215,496.88,30 lb="Folder" v="orchard" ph="Pick one, or type its whole path" sel=[7,7] caret=7 tab sc=0,0,0,0 end
+           button #psettings-choose-folder @829.88,214,121.12,32 lb="Choose folder…" tab
+            text @841.88,222,97.12,16 t="Choose folder…"
+         generic @305,250,646,158
+          generic @305,254,646,18
+           text @305,254,646,18 t="Instructions for all its bots, after their own"
+          generic #psettings:instructions:box @305,280,646,124
+           textbox #psettings:instructions @315,288,626,108 lb="Instructions" v="" multi tab sc=0,0,0,0 end
+         generic @305,408,646,40
+          generic @305,419,410,18
+           text @305,419,410,18 t="Lead, who gets a room message with no @name"
+          generic @731,412,220,32
+           combobox #psettings:lead @731,412,220,32 lb="The first bot" tab
+            generic #psettings:lead:body @744,412,172,32
+             text @744,420,172,16 t="The first bot"
+            generic #psettings:lead:chevron @920,414,28,28
+             image @927,421,14,14 deco
+      generic @288,457,680,24
+      generic #group-network @288,481,680,160
+       heading @288,481,680,18 t="Network"
+       generic @288,503,680,138
+        generic @289,504,678,136
+         generic @305,512,646,120
+          generic @305,516,646,34
+           text @305,516,646,18 t="Hosts its bots with a network limit may also reach"
+           text @305,534,646,16 t="One host per line: example.com, *.example.com (its subdomains), 10.0.0.5:8080. Without a port, 80 and 443."
+          generic #psettings:hosts:box @305,558,646,70
+           textbox #psettings:hosts @315,566,626,54 lb="Hosts" v="" ph="example.com" multi tab sc=0,0,0,0 end
+      generic @288,641,680,24
+      generic #group-workplace @288,665,680,130
+       heading @288,665,680,18 t="Workplace"
+       generic @288,687,680,108
+        generic @289,688,678,106
+         generic @305,696,646,42
+          generic @305,700,410,34
+           text @305,700,410,18 t="Workplace"
+           text @305,718,410,16 t="A project has a workplace or a connector of its own, not both."
+          generic @731,701,220,32
+           combobox #psettings:workplace @731,701,220,32 lb="field-notes 1.2.0" tab
+            generic #psettings:workplace:body @744,701,172,32
+             text @744,709,172,16 t="field-notes 1.2.0"
+            generic #psettings:workplace:chevron @920,703,28,28
+             image @927,710,14,14 deco
+         text #psettings-needs @305,738,646,48 t="field-notes needs: Folders: notes; Commands: sort. Its program runs as this project's connector and reaches only the network hosts listed above; its skills go to every bot of the project."
+      generic @288,795,680,24
+      generic #group-connector @288,819,680,194
+       heading @288,819,680,18 t="Connector for all its bots"
+       generic @288,841,680,172
+        generic @289,842,678,170
+         generic @305,850,646,40
+          generic @305,861,35.25,18
+           text @305,861,35.25,18 t="Name"
+          generic #psettings:connector-name:box @356.25,854,594.75,32
+           textbox #psettings:connector-name @366.25,855,574.75,30 lb="Name" v="" ph="notes" dis sc=0,0,0,0 end
+         generic @305,890,646,114
+          generic @305,894,646,66
+           text @305,894,646,18 t="Program and arguments"
+           text @305,912,646,48 t="Bate runs it once for the project, limited to the project's folder and a folder of its own, and every bot of the project gets its tools. It serves MCP over HTTP on the unix socket named in BATE_MCP_SOCKET. Arguments are split at spaces; leave it empty for no connector."
+          generic #psettings:connector-line:box @305,968,646,32
+           textbox #psettings:connector-line @315,969,626,30 lb="Program and arguments" v="" ph="python3 server.py" dis sc=0,0,0,0 end
+      generic @288,1013,680,16
+      generic @288,1029,680,32
+       button #psettings-save @288,1029,53.79,32 lb="Save" tab
+        text @300,1037,29.79,16 t="Save"
+      generic @288,1061,680,24
+      generic #group-delete @288,1085,680,82
+       heading @288,1085,680,18 t="Delete"
+       generic @288,1107,680,60
+        generic @289,1108,678,58
+         generic @305,1116,646,42
+          generic @305,1120,481.03,34
+           text @305,1120,481.03,18 t="Delete this project"
+           text @305,1138,481.03,16 t="Its folder stays."
+          generic @802.03,1121,148.97,32
+           button #psettings-delete @802.03,1121,148.97,32 lb="Delete this project…" tab
+            text @814.03,1129,124.97,16 t="Delete this project…"
+      generic @288,1167,680,0
   generic @992,8,8,1484

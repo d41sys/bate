@@ -155,97 +155,97 @@ generic @0,0,1000,760
        text @200.82,720.5,46.18,15 t="Resume"
  generic @264,0,736,760
   generic #sheet @264,8,728,744
-   generic #header @264,8,728,81
-    generic @288,16,680,71
-     generic @288,16,680,71
-      generic @288,16,680,36
-       generic @288,16,680,36
-        generic #page-menu @300,16,668,20
+   generic #header @264,8,728,65
+    generic @288,16,680,55
+     generic @288,16,680,55
+      generic @288,16,680,20
+       generic @288,16,680,20
+        generic #page-menu @300,16,57.19,20
          heading @300,16,57.19,20 t="Orchard"
-        text @300,36,668,16 t="orchard"
-      generic @288,52,680,35
-       tablist #page-menu-list @288,52,680,34 lb="Pages of Orchard"
-        tab #page-menu-list:0 @288,52,59.97,34 lb="Room" tab
-         generic @288,56,59.97,24
-          text @288,56,59.97,24 t="Room"
-         generic #page-menu-list:0:bar @288,84,59.97,2
-        tab #page-menu-list:1 @351.97,52,52.09,34 lb="Bots"
-         generic @351.97,56,52.09,24
-          text @351.97,56,52.09,24 t="Bots"
-         generic @351.97,84,52.09,2
-        tab #page-menu-list:2 @408.07,52,79.26,34 lb="Surfaces"
-         generic @408.07,56,79.26,24
-          text @408.07,56,79.26,24 t="Surfaces"
-         generic @408.07,84,79.26,2
-        tab #page-menu-list:3 @491.33,52,74.67,34 lb="Memory"
-         generic @491.33,56,74.67,24
-          text @491.33,56,74.67,24 t="Memory"
-         generic @491.33,84,74.67,2
-        tab #page-menu-list:4 @570,52,75.66,34 lb="Settings"
-         generic @570,56,75.66,24
-          text @570,56,75.66,24 t="Settings"
-         generic @570,84,75.66,2
-       generic @288,86,680,1
-   group #room @264,89,728,663 lb="Room of Orchard"
-    generic #room-items @264,89,728,519 sc=0,0,0,0 end
-     list #room-log @264,89,728,476 lb="What the bots and you said here"
-      generic #room-line-1 @264,89,728,98
-       generic @264,89,728,16
-       generic @264,105,728,82
-        generic @288,105,680,82
-         generic @842.36,113,125.64,24
-          text @842.36,116,23.41,18 t="You"
-          text @873.77,116,52.54,18 t="to Maple"
-          text @934.31,116,33.69,18 t="21:03"
-         generic @658.64,141,309.36,38
-          text @674.64,149,277.36,22 t="Which trees need pruning before the frost?"
-      generic #room-line-2 @264,187,728,208
-       generic @288,187,680,208
-        generic @288,195,680,24
-         generic @288,195,24,24
-          text @293.99,199,12.03,16 t="M"
-         text @320,198,38.27,18 t="Maple"
-         text @366.27,198,33.91,18 t="21:04"
-        generic #room-m2 @288,223,680,164
-         text #room-m2/b1 @288,223,680,28 t="Three do:"
-         list #room-m2/b2 @288,259,680,92
-          generic @288,259,8,92
-          generic #room-m2/b2/items @296,259,672,92
-           listitem #room-m2/b2/i0 @296,259,672,28
-            generic @296,259,22,28
-             text #room-m2/b2/i0/m @296,259,22,28 t="•"
-            generic #room-m2/b2/i0/body @326,259,642,28
-             text #room-m2/b2/i0/0 @326,259,642,28 t="Row 2, the plums"
-           listitem #room-m2/b2/i1 @296,291,672,28
-            generic @296,291,22,28
-             text #room-m2/b2/i1/m @296,291,22,28 t="•"
-            generic #room-m2/b2/i1/body @326,291,642,28
-             text #room-m2/b2/i1/0 @326,291,642,28 t="Row 5, the old pear"
-           listitem #room-m2/b2/i2 @296,323,672,28
-            generic @296,323,22,28
-             text #room-m2/b2/i2/m @296,323,22,28 t="•"
-            generic #room-m2/b2/i2/body @326,323,642,28
-             text #room-m2/b2/i2/0 @326,323,642,28 t="The quince by the gate"
-         text #room-m2/b3 @288,359,680,28 t="I will write the list into notes/pruning.md."
-      generic #room-line-3 @264,395,728,98
-       generic @264,395,728,16
-       generic @264,411,728,82
-        generic @288,411,680,82
-         generic @852.24,419,115.76,24
-          text @852.24,422,23.41,18 t="You"
-          text @883.65,422,42.76,18 t="to Quill"
-          text @934.41,422,33.59,18 t="21:33"
-         generic @695.01,447,272.99,38
-          text @711.01,455,240.99,22 t="Can you check the frost dates for us?"
-      generic #room-line-4 @264,493,728,72
-       generic @288,493,680,72
-        generic @288,501,680,24
-         generic @288,501,24,24
-          text @294.76,505,10.49,16 t="Q"
-         text @320,504,28.53,18 t="Quill"
-         text @356.53,504,33.81,18 t="21:34"
-        generic #room-m4 @288,529,680,28
-         text #room-m4/b1 @288,529,680,28 t="The last frost here is usually in April, so prune in the next two weeks."
+        text @369.19,18,43.65,16 t="orchard"
+      generic @288,36,680,35
+       tablist #page-menu-list @288,36,680,34 lb="Pages of Orchard"
+        tab #page-menu-list:0 @288,36,59.97,34 lb="Room" tab
+         generic @288,40,59.97,24
+          text @288,40,59.97,24 t="Room"
+         generic #page-menu-list:0:bar @288,68,59.97,2
+        tab #page-menu-list:1 @351.97,36,52.09,34 lb="Bots"
+         generic @351.97,40,52.09,24
+          text @351.97,40,52.09,24 t="Bots"
+         generic @351.97,68,52.09,2
+        tab #page-menu-list:2 @408.07,36,79.26,34 lb="Surfaces"
+         generic @408.07,40,79.26,24
+          text @408.07,40,79.26,24 t="Surfaces"
+         generic @408.07,68,79.26,2
+        tab #page-menu-list:3 @491.33,36,74.67,34 lb="Memory"
+         generic @491.33,40,74.67,24
+          text @491.33,40,74.67,24 t="Memory"
+         generic @491.33,68,74.67,2
+        tab #page-menu-list:4 @570,36,75.66,34 lb="Settings"
+         generic @570,40,75.66,24
+          text @570,40,75.66,24 t="Settings"
+         generic @570,68,75.66,2
+       generic @288,70,680,1
+   group #room @264,73,728,679 lb="Room of Orchard"
+    generic #room-items @264,73,728,535 sc=0,0,0,0 end
+     list #room-log @264,73,728,476 lb="What the bots and you said here"
+      generic #room-line-1 @264,73,728,98
+       generic @264,73,728,16
+       generic @264,89,728,82
+        generic @288,89,680,82
+         generic @842.36,97,125.64,24
+          text @842.36,100,23.41,18 t="You"
+          text @873.77,100,52.54,18 t="to Maple"
+          text @934.31,100,33.69,18 t="21:03"
+         generic @658.64,125,309.36,38
+          text @674.64,133,277.36,22 t="Which trees need pruning before the frost?"
+      generic #room-line-2 @264,171,728,208
+       generic @288,171,680,208
+        generic @288,179,680,24
+         generic @288,179,24,24
+          text @293.99,183,12.03,16 t="M"
+         text @320,182,38.27,18 t="Maple"
+         text @366.27,182,33.91,18 t="21:04"
+        generic #room-m2 @288,207,680,164
+         text #room-m2/b1 @288,207,680,28 t="Three do:"
+         list #room-m2/b2 @288,243,680,92
+          generic @288,243,8,92
+          generic #room-m2/b2/items @296,243,672,92
+           listitem #room-m2/b2/i0 @296,243,672,28
+            generic @296,243,22,28
+             text #room-m2/b2/i0/m @296,243,22,28 t="•"
+            generic #room-m2/b2/i0/body @326,243,642,28
+             text #room-m2/b2/i0/0 @326,243,642,28 t="Row 2, the plums"
+           listitem #room-m2/b2/i1 @296,275,672,28
+            generic @296,275,22,28
+             text #room-m2/b2/i1/m @296,275,22,28 t="•"
+            generic #room-m2/b2/i1/body @326,275,642,28
+             text #room-m2/b2/i1/0 @326,275,642,28 t="Row 5, the old pear"
+           listitem #room-m2/b2/i2 @296,307,672,28
+            generic @296,307,22,28
+             text #room-m2/b2/i2/m @296,307,22,28 t="•"
+            generic #room-m2/b2/i2/body @326,307,642,28
+             text #room-m2/b2/i2/0 @326,307,642,28 t="The quince by the gate"
+         text #room-m2/b3 @288,343,680,28 t="I will write the list into notes/pruning.md."
+      generic #room-line-3 @264,379,728,98
+       generic @264,379,728,16
+       generic @264,395,728,82
+        generic @288,395,680,82
+         generic @852.24,403,115.76,24
+          text @852.24,406,23.41,18 t="You"
+          text @883.65,406,42.76,18 t="to Quill"
+          text @934.41,406,33.59,18 t="21:33"
+         generic @695.01,431,272.99,38
+          text @711.01,439,240.99,22 t="Can you check the frost dates for us?"
+      generic #room-line-4 @264,477,728,72
+       generic @288,477,680,72
+        generic @288,485,680,24
+         generic @288,485,24,24
+          text @294.76,489,10.49,16 t="Q"
+         text @320,488,28.53,18 t="Quill"
+         text @356.53,488,33.81,18 t="21:34"
+        generic #room-m4 @288,513,680,28
+         text #room-m4/b1 @288,513,680,28 t="The last frost here is usually in April, so prune in the next two weeks."
     generic @264,608,728,34
      status #room-working-b2 @288,612,680,26
       generic @288,613,24,24

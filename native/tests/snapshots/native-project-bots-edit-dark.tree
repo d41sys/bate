@@ -155,64 +155,64 @@ generic @0,0,1000,760
        text @200.82,720.5,46.18,15 t="Resume"
  generic @264,0,736,760
   generic #sheet @264,8,728,744
-   generic #header @264,8,728,81
-    generic @288,16,680,71
-     generic @288,16,680,71
-      generic @288,16,680,36
-       generic @288,16,680,36
-        generic #page-menu @300,16,668,20
+   generic #header @264,8,728,65
+    generic @288,16,680,55
+     generic @288,16,680,55
+      generic @288,16,680,20
+       generic @288,16,680,20
+        generic #page-menu @300,16,57.19,20
          heading @300,16,57.19,20 t="Orchard"
-        text @300,36,668,16 t="orchard"
-      generic @288,52,680,35
-       tablist #page-menu-list @288,52,680,34 lb="Pages of Orchard"
-        tab #page-menu-list:0 @288,52,59.43,34 lb="Room"
-         generic @288,56,59.43,24
-          text @288,56,59.43,24 t="Room"
-         generic @288,84,59.43,2
-        tab #page-menu-list:1 @351.43,52,52.65,34 lb="Bots" tab
-         generic @351.43,56,52.65,24
-          text @351.43,56,52.65,24 t="Bots"
-         generic #page-menu-list:1:bar @351.43,84,52.65,2
-        tab #page-menu-list:2 @408.08,52,79.26,34 lb="Surfaces"
-         generic @408.08,56,79.26,24
-          text @408.08,56,79.26,24 t="Surfaces"
-         generic @408.08,84,79.26,2
-        tab #page-menu-list:3 @491.34,52,74.67,34 lb="Memory"
-         generic @491.34,56,74.67,24
-          text @491.34,56,74.67,24 t="Memory"
-         generic @491.34,84,74.67,2
-        tab #page-menu-list:4 @570.01,52,75.66,34 lb="Settings"
-         generic @570.01,56,75.66,24
-          text @570.01,56,75.66,24 t="Settings"
-         generic @570.01,84,75.66,2
-       generic @288,86,680,1
-   generic #pbots-page @264,89,728,663 sc=0,0,0,0 end
-    generic @288,89,680,202
-     generic @288,89,680,202
-      generic @288,89,680,8
-      text @288,97,680,18 t="A bot kept in its folder can read and change everything in the project's folder."
-      generic @288,115,680,8
-      generic @288,123,680,128
-       generic #pbots-row-b1 @288,123,680,40
-        generic @304,133,648,20
-         generic @304,133,20,20
-          text @308.63,135.5,10.74,15 t="M"
-         text @336,134,36.8,18 t="Maple"
-       generic #pbots-row-b2 @288,167,680,40
-        generic @304,177,648,20
-         generic @304,177,20,20
-          text @309.31,179.5,9.37,15 t="Q"
-         text @336,178,27.02,18 t="Quill"
-       generic #pbots-row-b3 @288,211,680,40
-        generic @304,221,648,20
-         generic @304,221,20,20
-          text @309.92,223.5,8.16,15 t="B"
-         text @336,222,31.67,18 t="Bram"
-      generic @288,251,680,8
-      generic @288,259,680,32
-       button #pbots-edit @288,259,156.51,32 lb="Add or remove bots…" tab
-        text @300,267,132.51,16 t="Add or remove bots…"
-      generic @288,291,680,0
+        text @369.19,18,43.65,16 t="orchard"
+      generic @288,36,680,35
+       tablist #page-menu-list @288,36,680,34 lb="Pages of Orchard"
+        tab #page-menu-list:0 @288,36,59.43,34 lb="Room"
+         generic @288,40,59.43,24
+          text @288,40,59.43,24 t="Room"
+         generic @288,68,59.43,2
+        tab #page-menu-list:1 @351.43,36,52.65,34 lb="Bots" tab
+         generic @351.43,40,52.65,24
+          text @351.43,40,52.65,24 t="Bots"
+         generic #page-menu-list:1:bar @351.43,68,52.65,2
+        tab #page-menu-list:2 @408.08,36,79.26,34 lb="Surfaces"
+         generic @408.08,40,79.26,24
+          text @408.08,40,79.26,24 t="Surfaces"
+         generic @408.08,68,79.26,2
+        tab #page-menu-list:3 @491.34,36,74.67,34 lb="Memory"
+         generic @491.34,40,74.67,24
+          text @491.34,40,74.67,24 t="Memory"
+         generic @491.34,68,74.67,2
+        tab #page-menu-list:4 @570.01,36,75.66,34 lb="Settings"
+         generic @570.01,40,75.66,24
+          text @570.01,40,75.66,24 t="Settings"
+         generic @570.01,68,75.66,2
+       generic @288,70,680,1
+   generic #pbots-page @264,73,728,679 sc=0,0,0,0 end
+    generic @288,73,680,202
+     generic @288,73,680,202
+      generic @288,73,680,8
+      text @288,81,680,18 t="A bot kept in its folder can read and change everything in the project's folder."
+      generic @288,99,680,8
+      generic @288,107,680,128
+       generic #pbots-row-b1 @288,107,680,40
+        generic @304,117,648,20
+         generic @304,117,20,20
+          text @308.63,119.5,10.74,15 t="M"
+         text @336,118,36.8,18 t="Maple"
+       generic #pbots-row-b2 @288,151,680,40
+        generic @304,161,648,20
+         generic @304,161,20,20
+          text @309.31,163.5,9.37,15 t="Q"
+         text @336,162,27.02,18 t="Quill"
+       generic #pbots-row-b3 @288,195,680,40
+        generic @304,205,648,20
+         generic @304,205,20,20
+          text @309.92,207.5,8.16,15 t="B"
+         text @336,206,31.67,18 t="Bram"
+      generic @288,235,680,8
+      generic @288,243,680,32
+       button #pbots-edit @288,243,156.51,32 lb="Add or remove bots…" tab
+        text @300,251,132.51,16 t="Add or remove bots…"
+      generic @288,275,680,0
   generic @992,8,8,744
  generic #dialog-scrim @0,0,1000,760 ovl
   dialog #project-dialog @140,33,720,694 lb="Bots in Orchard"

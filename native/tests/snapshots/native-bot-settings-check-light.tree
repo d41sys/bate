@@ -155,12 +155,12 @@ generic @0,0,900,760
        text @200.82,720.5,46.18,15 t="Resume"
  generic @264,0,636,760
   generic #sheet @264,8,628,744
-   generic #header @264,8,628,91
-    generic @288,16,580,81
-     generic @288,16,580,81
-      generic @288,16,580,46
-       generic @288,16,580,46
-        generic @300,16,568,30
+   generic #header @264,8,628,75
+    generic @288,16,580,65
+     generic @288,16,580,65
+      generic @288,16,580,30
+       generic @288,16,580,30
+        generic @300,16,140.11,30
          generic @300,16,69.44,30
           button #crumb @300,16,49.1,30 lb="Orchard" tab
            text @300,22,49.1,18 t="Orchard"
@@ -169,532 +169,532 @@ generic @0,0,900,760
           generic @369.44,21,20,20
            image @371.44,23,16,16 deco
           heading @397.44,21,42.68,20 t="Maple"
-        text @300,46,568,16 t="Ready"
-      generic @288,62,580,35
-       tablist #page-menu-list @288,62,580,34 lb="Pages of Maple"
-        tab #page-menu-list:0 @288,62,53.29,34 lb="Chat"
-         generic @288,66,53.29,24
-          text @288,66,53.29,24 t="Chat"
-         generic @288,94,53.29,2
-        tab #page-menu-list:1 @345.29,62,78.22,34 lb="Routines"
-         generic @345.29,66,78.22,24
-          text @345.29,66,78.22,24 t="Routines"
-         generic @345.29,94,78.22,2
-        tab #page-menu-list:2 @427.51,62,74.67,34 lb="Memory"
-         generic @427.51,66,74.67,24
-          text @427.51,66,74.67,24 t="Memory"
-         generic @427.51,94,74.67,2
-        tab #page-menu-list:3 @506.18,62,81.68,34 lb="Channels"
-         generic @506.18,66,81.68,24
-          text @506.18,66,81.68,24 t="Channels"
-         generic @506.18,94,81.68,2
-        tab #page-menu-list:4 @591.86,62,76.82,34 lb="Settings" tab
-         generic @591.86,66,76.82,24
-          text @591.86,66,76.82,24 t="Settings"
-         generic #page-menu-list:4:bar @591.86,94,76.82,2
-       generic @288,96,580,1
-   generic #bot-settings @264,99,628,653 sc=0,560,0,2565
-    generic @288,-453,580,3202
-     generic @288,-453,580,3202
-      generic @288,-453,580,16
-      generic @288,-437,580,3170
-       generic #group-pause @288,-437,580,98
-        heading @288,-437,580,18 t="Pause"
-        generic @288,-415,580,76
-         generic @289,-414,578,74
-          generic @305,-406,546,58
-           generic @305,-402,546,50
-            generic @305,-402,471.01,50
-             text @305,-402,471.01,18 t="Pause this bot"
-             text @305,-384,471.01,32 t="Stops its turn, skips its routines and holds the messages other bots send it. It takes no message from you until you resume."
-            generic @792.01,-390,58.99,26
-             generic @792.01,-377,0,0
-             button #bot:b1:paused @800.01,-390,50.99,26 lb="Pause" tab
-              text @808.01,-384.5,34.99,15 t="Pause"
-       generic #group-bot @288,-315,580,466
-        heading @288,-315,580,18 t="The bot"
-        generic @288,-293,580,444
-         generic @289,-292,578,442
-          generic @305,-284,546,40
-           generic @305,-280,546,32
-            generic @305,-273,35.25,18
-             text @305,-273,35.25,18 t="Name"
-            generic @356.25,-280,494.75,32
-             generic #bot:b1:name:box @356.25,-280,494.75,32
-              textbox #bot:b1:name @366.25,-279,474.75,30 lb="Name" v="Maple" sel=[5,5] caret=5 tab sc=0,0,0,0 end
-          generic @305,-244,546,158
-           generic @305,-240,546,18
-            text @305,-240,546,18 t="Instructions"
-           generic @305,-214,546,124
-            generic #bot:b1:instructions:box @305,-214,546,124
-             textbox #bot:b1:instructions @315,-206,526,108 lb="Instructions" v="You look after the notes about the orchard. Keep them short, and group them by tree." ph="What this bot is for and how it should answer" sel=[84,84] caret=84 multi tab sc=0,0,0,0 end
-          generic @305,-86,546,98
-           generic @305,-82,546,18
-            text @305,-82,546,18 t="Icon"
-           generic @305,-56,546,64
-            group #bot:b1:icons @305,-56,546,64 lb="Icon"
-             button #bot:b1:icon-letter @305,-56,30,30 lb="First letter" ck=false tab
-              text @314.22,-50,11.55,18 t="M"
-             button #bot:b1:icon-bot @339,-56,30,30 lb="bot" ck=false tab
-              image @346,-49,16,16 deco
-             button #bot:b1:icon-search @373,-56,30,30 lb="search" ck=false tab
-              image @380,-49,16,16 deco
-             button #bot:b1:icon-pen @407,-56,30,30 lb="pen" ck=false tab
-              image @414,-49,16,16 deco
-             button #bot:b1:icon-code @441,-56,30,30 lb="code" ck=false tab
-              image @448,-49,16,16 deco
-             button #bot:b1:icon-terminal @475,-56,30,30 lb="terminal" ck=false tab
-              image @482,-49,16,16 deco
-             button #bot:b1:icon-folder @509,-56,30,30 lb="folder" ck=false tab
-              image @516,-49,16,16 deco
-             button #bot:b1:icon-compass @543,-56,30,30 lb="compass" ck=false tab
-              image @550,-49,16,16 deco
-             button #bot:b1:icon-brain @577,-56,30,30 lb="brain" ck=false tab
-              image @584,-49,16,16 deco
-             button #bot:b1:icon-book @611,-56,30,30 lb="book" ck=false tab
-              image @618,-49,16,16 deco
-             button #bot:b1:icon-bug @645,-56,30,30 lb="bug" ck=false tab
-              image @652,-49,16,16 deco
-             button #bot:b1:icon-chart @679,-56,30,30 lb="chart" ck=false tab
-              image @686,-49,16,16 deco
-             button #bot:b1:icon-data @713,-56,30,30 lb="data" ck=false tab
-              image @720,-49,16,16 deco
-             button #bot:b1:icon-globe @747,-56,30,30 lb="globe" ck=false tab
-              image @754,-49,16,16 deco
-             button #bot:b1:icon-shield @781,-56,30,30 lb="shield" ck=false tab
-              image @788,-49,16,16 deco
-             button #bot:b1:icon-wrench @815,-56,30,30 lb="wrench" ck=false tab
-              image @822,-49,16,16 deco
-             button #bot:b1:icon-rocket @305,-22,30,30 lb="rocket" ck=false tab
-              image @312,-15,16,16 deco
-             button #bot:b1:icon-flask @339,-22,30,30 lb="flask" ck=false tab
-              image @346,-15,16,16 deco
-             button #bot:b1:icon-mail @373,-22,30,30 lb="mail" ck=false tab
-              image @380,-15,16,16 deco
-             button #bot:b1:icon-calendar @407,-22,30,30 lb="calendar" ck=false tab
-              image @414,-15,16,16 deco
-             button #bot:b1:icon-camera @441,-22,30,30 lb="camera" ck=false tab
-              image @448,-15,16,16 deco
-             button #bot:b1:icon-music @475,-22,30,30 lb="music" ck=false tab
-              image @482,-15,16,16 deco
-             button #bot:b1:icon-sprout @509,-22,30,30 lb="sprout" ck tab
-              image @516,-15,16,16 deco
-             button #bot:b1:icon-leaf @543,-22,30,30 lb="leaf" ck=false tab
-              image @550,-15,16,16 deco
-             button #bot:b1:icon-zap @577,-22,30,30 lb="zap" ck=false tab
-              image @584,-15,16,16 deco
-             button #bot:b1:icon-key @611,-22,30,30 lb="key" ck=false tab
-              image @618,-15,16,16 deco
-          generic @305,12,546,42
-           generic @305,16,546,34
-            generic @305,16,418,34
-             text @305,16,418,18 t="Tool rounds per turn"
-             text @305,34,418,16 t="A turn stops after this many; the chat then offers Continue."
-            generic @739,17,112,32
-             generic #bot:b1:rounds:box @739,17,112,32
-              textbox #bot:b1:rounds @749,18,92,30 lb="Tool rounds per turn" v="30" sel=[2,2] caret=2 tab sc=0,0,0,0 end
-          generic @305,54,546,40
-           generic @305,58,546,32
-            generic @305,65,270,18
-             text @305,65,270,18 t="Colour"
-            generic @591,58,260,32
-             generic @591,58,260,32
-              generic #bot:b1:swatch @591,59,60,30
-               generic @595,63,52,22
-              generic #bot:b1:color:box @659,58,112,32
-               textbox #bot:b1:color @669,59,92,30 lb="Colour as #rrggbb" v="#7c5cd6" ph="#rrggbb" sel=[7,7] caret=7 tab sc=0,0,0,0 end
-              button #bot:b1:no-colour @779,58,72,32 lb="No colour" tab
-               text @787,66.5,56,15 t="No colour"
-          generic @305,94,546,48
-           button #bot:b1:save @305,102,53.79,32 lb="Save" tab
-            text @317,110,29.79,16 t="Save"
-       generic #group-check @288,175,580,146
-        heading @288,175,580,18 t="Check"
-        generic @288,197,580,124
-         generic @289,198,578,122
-          generic @305,206,546,106
-           generic @305,210,546,98
-            generic @305,210,302,98
-             text @305,210,302,18 t="Check answers before the turn ends"
-             text @305,228,302,80 t="After a reply that used tools or is long, a model reads it once more, with no tools. If it finds something wrong, the bot works on it again (checked twice at most). It uses this bot's tokens; routines and other bots' messages are not checked."
-            generic @623,243,228,32
-             generic @623,259,0,0
-             combobox #bot:b1:check @631,243,220,32 lb="Bot Quill" tab
-              generic #bot:b1:check:body @644,243,172,32
-               text @644,251,172,16 t="Bot Quill"
-              generic #bot:b1:check:chevron @820,245,28,28
-               image @827,252,14,14 deco
-       generic #group-fallback @288,345,580,98
-        heading @288,345,580,18 t="Fallback"
-        generic @288,367,580,76
-         generic @289,368,578,74
-          generic @305,376,546,58
-           generic @305,380,546,50
-            generic @305,380,302,50
-             text @305,380,302,18 t="Fallback model"
-             text @305,398,302,32 t="Used for the rest of a turn when the bot's model hits a rate limit, quota, or server error."
-            generic @623,389,228,32
-             generic @623,405,0,0
-             combobox #bot:b1:fallback @631,389,220,32 lb="None" tab
-              generic #bot:b1:fallback:body @644,389,172,32
-               text @644,397,172,16 t="None"
-              generic #bot:b1:fallback:chevron @820,391,28,28
-               image @827,398,14,14 deco
-       generic #group-tokens @288,467,580,346
-        heading @288,467,580,18 t="Tokens"
-        generic @288,489,580,324
-         generic @289,490,578,322
-          generic @305,498,546,42
-           generic @305,502,546,34
-            generic @305,502,436.13,34
-             text @305,502,436.13,18 t="Used today"
-             text @305,520,436.13,16 t="Input 182,000 (120,000 from the cache), output 6,400."
-            generic @757.13,510,93.87,18
-             text #bot:b1:used-today @757.13,510,93.87,18 t="188,400 tokens"
-          generic @305,540,546,58
-           generic @305,544,546,50
-            generic @305,544,425.5,50
-             text @305,544,425.5,18 t="Used this month"
-             text @305,562,425.5,32 t="Input 2,900,000 (1,800,000 from the cache), output 91,000. 2 requests were not reported and are not in it."
-            generic @746.5,560,104.5,18
-             text #bot:b1:used-month @746.5,560,104.5,18 t="2,991,000 tokens"
-          generic @305,598,546,42
-           generic @305,602,546,34
-            generic @305,602,418,34
-             text @305,602,418,18 t="Limit per day"
-             text @305,620,418,16 t="Input and output tokens, counted from midnight. Empty: no limit."
-            generic @739,603,112,32
-             generic #bot:b1:limit-day:box @739,603,112,32
-              textbox #bot:b1:limit-day @749,604,92,30 lb="Limit per day" v="500000" ph="No limit" sel=[6,6] caret=6 tab sc=0,0,0,0 end
-          generic @305,640,546,42
-           generic @305,644,546,34
-            generic @305,644,418,34
-             text @305,644,418,18 t="Limit per month"
-             text @305,662,418,16 t="Counted from the 1st. Empty: no limit."
-            generic @739,645,112,32
-             generic #bot:b1:limit-month:box @739,645,112,32
-              textbox #bot:b1:limit-month @749,646,92,30 lb="Limit per month" v="6000000" ph="No limit" sel=[7,7] caret=7 tab sc=0,0,0,0 end
-          generic @305,682,546,74
-           generic @305,686,546,66
-            generic @305,686,310,66
-             text @305,686,310,18 t="The limit stops"
-             text @305,704,310,48 t="Unattended work is routines and messages from other bots and from channels. A turn that reaches the limit ends with the reason; a routine is skipped."
-            generic @631,703,220,32
-             combobox #bot:b1:limit-stops @631,703,220,32 lb="Unattended work" tab
-              generic #bot:b1:limit-stops:body @644,703,172,32
-               text @644,711,172,16 t="Unattended work"
-              generic #bot:b1:limit-stops:chevron @820,705,28,28
-               image @827,712,14,14 deco
-          generic @305,756,546,48
-           button #bot:b1:save-limits @305,764,90.57,32 lb="Save limits" tab
-            text @317,772,66.57,16 t="Save limits"
-       generic #group-may @288,837,580,362
-        heading @288,837,580,18 t="What the bot may do"
-        generic @288,859,580,340
-         generic @289,860,578,338
-          generic @305,868,546,40
-           generic @305,872,546,32
-            generic @305,879,302,18
-             text @305,879,302,18 t="Read files"
-            generic @623,872,228,32
-             generic @623,888,0,0
-             combobox #bot:b1:perm-read @631,872,220,32 lb="always" tab
-              generic #bot:b1:perm-read:body @644,872,172,32
-               text @644,880,172,16 t="always"
-              generic #bot:b1:perm-read:chevron @820,874,28,28
-               image @827,881,14,14 deco
-          generic @305,908,546,40
-           generic @305,912,546,32
-            generic @305,919,302,18
-             text @305,919,302,18 t="Change files"
-            generic @623,912,228,32
-             generic @623,928,0,0
-             combobox #bot:b1:perm-write @631,912,220,32 lb="ask me" tab
-              generic #bot:b1:perm-write:body @644,912,172,32
-               text @644,920,172,16 t="ask me"
-              generic #bot:b1:perm-write:chevron @820,914,28,28
-               image @827,921,14,14 deco
-          generic @305,948,546,40
-           generic @305,952,546,32
-            generic @305,959,302,18
-             text @305,959,302,18 t="Run commands"
-            generic @623,952,228,32
-             generic @623,968,0,0
-             combobox #bot:b1:perm-run @631,952,220,32 lb="ask me" tab
-              generic #bot:b1:perm-run:body @644,952,172,32
-               text @644,960,172,16 t="ask me"
-              generic #bot:b1:perm-run:chevron @820,954,28,28
-               image @827,961,14,14 deco
-          generic @305,988,546,74
-           generic @305,992,546,66
-            generic @305,992,290.75,66
-             text @305,992,290.75,18 t="Use connectors"
-             text @305,1010,290.75,48 t="A tool its connector marks read-only runs without a question once you have confirmed it under Add-ons. Every other tool asks."
-            generic @611.75,1009,239.25,32
-             generic @611.75,1025,0,0
-             combobox #bot:b1:perm-connector @619.75,1009,231.25,32 lb="read-only tools without asking" tab
-              generic #bot:b1:perm-connector:body @632.75,1009,183.25,32
-               text @632.75,1017,183.25,16 t="read-only tools without asking"
-              generic #bot:b1:perm-connector:chevron @820,1011,28,28
-               image @827,1018,14,14 deco
-          generic @305,1062,546,40
-           generic @305,1066,546,32
-            generic @305,1073,302,18
-             text @305,1073,302,18 t="See and control other apps"
-            generic @623,1066,228,32
-             generic @623,1082,0,0
-             combobox #bot:b1:perm-desktop @631,1066,220,32 lb="never" tab
-              generic #bot:b1:perm-desktop:body @644,1066,172,32
-               text @644,1074,172,16 t="never"
-              generic #bot:b1:perm-desktop:chevron @820,1068,28,28
-               image @827,1075,14,14 deco
-          generic @305,1102,546,44
-           generic @305,1106,546,36
-            generic @305,1106,302,36
-             text @305,1106,302,36 t="Read Messages, Mail, Notes, Reminders, Calendar, Contacts"
-            generic @623,1108,228,32
-             generic @623,1124,0,0
-             combobox #bot:b1:perm-apple_read @631,1108,220,32 lb="ask me" tab
-              generic #bot:b1:perm-apple_read:body @644,1108,172,32
-               text @644,1116,172,16 t="ask me"
-              generic #bot:b1:perm-apple_read:chevron @820,1110,28,28
-               image @827,1117,14,14 deco
-          generic @305,1146,546,44
-           generic @305,1150,546,36
-            generic @305,1150,302,36
-             text @305,1150,302,36 t="Send and change in those apps (always shows what it sends)"
-            generic @623,1152,228,32
-             generic @623,1168,0,0
-             combobox #bot:b1:perm-apple_change @631,1152,220,32 lb="ask me" tab
-              generic #bot:b1:perm-apple_change:body @644,1152,172,32
-               text @644,1160,172,16 t="ask me"
-              generic #bot:b1:perm-apple_change:chevron @820,1154,28,28
-               image @827,1161,14,14 deco
-       generic #group-always @288,1223,580,124
-        heading @288,1223,580,18 t="Always allowed"
-        generic @288,1245,580,102
-         generic @289,1246,578,100
-          generic @305,1254,546,42
-           generic @305,1258,546,34
-            generic @305,1258,468.07,34
-             text @305,1258,468.07,18 t="Run commands"
-             text @305,1276,468.07,16 t="ls -l"
-            generic @789.07,1262,61.93,26
-             button #bot:b1:grant-0 @789.07,1262,61.93,26 lb="Remove: Run commands, ls -l" tab
-              text @797.07,1267.5,45.93,15 t="Remove"
-          generic @305,1296,546,42
-           generic @305,1300,546,34
-            generic @305,1300,468.07,34
-             text @305,1300,468.07,18 t="Read files"
-             text @305,1318,468.07,16 t="notes/pears.md"
-            generic @789.07,1304,61.93,26
-             button #bot:b1:grant-1 @789.07,1304,61.93,26 lb="Remove: Read files, notes/pears.md" tab
-              text @797.07,1309.5,45.93,15 t="Remove"
-       generic #group-in-conversation @288,1371,580,82
-        heading @288,1371,580,18 t="Allowed in one conversation"
-        generic @288,1393,580,60
-         generic @289,1394,578,58
-          generic @305,1402,546,42
-           generic @305,1406,546,34
-            generic @305,1406,468.07,34
-             text @305,1406,468.07,18 t="Change files"
-             text @305,1424,468.07,16 t="notes/plums.md in “Plum jam, three ways”. It ends with that conversation."
-            generic @789.07,1410,61.93,26
-             button #bot:b1:conversation-grant-0 @789.07,1410,61.93,26 lb="Remove: Change files, notes/plums.md, in one conversation" tab
-              text @797.07,1415.5,45.93,15 t="Remove"
-       generic #group-blocked @288,1477,580,82
-        heading @288,1477,580,18 t="Blocked tools"
-        generic @288,1499,580,60
-         generic @289,1500,578,58
-          generic @305,1508,546,42
-           generic @305,1512,546,34
-            generic @305,1512,466.28,34
-             text @305,1512,466.28,18 t="Use connectors"
-             text @305,1530,466.28,16 t="docs__delete_page: not offered to the bot, and refused if called."
-            generic @787.28,1516,63.72,26
-             button #bot:b1:unblock-0 @787.28,1516,63.72,26 lb="Unblock docs__delete_page" tab
-              text @795.28,1521.5,47.72,15 t="Unblock"
-       generic #group-history @288,1583,580,166
-        heading @288,1583,580,18 t="Approval history"
-        generic @288,1605,580,144
-         generic @289,1606,578,142
-          generic @305,1614,546,42
-           generic @305,1618,546,34
-            generic @305,1618,230.06,34
-             text @305,1618,230.06,18 t="Run commands"
-             text @305,1636,230.06,16 t="git status"
-            generic @551.06,1619,299.94,32
-             text @551.06,1619,299.94,32 t="Allowed always, by a standing permission, 1 Jan 1970"
-          generic @305,1656,546,42
-           generic @305,1660,546,34
-            generic @305,1660,270.04,34
-             text @305,1660,270.04,18 t="Change files"
-             text @305,1678,270.04,16 t="notes/plums.md"
-            generic @591.04,1661,259.96,32
-             text @591.04,1661,259.96,32 t="Denied once, from a paired device, 1 Jan 1970"
-          generic @305,1698,546,42
-           generic @305,1702,546,34
-            generic @305,1702,283.79,34
-             text @305,1702,283.79,18 t="Read files"
-             text @305,1720,283.79,16 t="notes/pears.md"
-            generic @604.79,1703,246.21,32
-             text @604.79,1703,246.21,32 t="Removed always, in this window, 1 Jan 1970"
-       generic #group-secrets @288,1773,580,116
-        heading @288,1773,580,18 t="Secrets"
-        generic @288,1795,580,94
-         generic @289,1796,578,92
-          generic @305,1804,546,42
-           generic @305,1808,546,34
-            generic @305,1808,468.07,34
-             text @305,1808,468.07,18 t="portal-login"
-             text @305,1826,468.07,16 t="For portal.example.net. The bot types it there and never sees it."
-            generic @789.07,1812,61.93,26
-             button #bot:b1:secret-0 @789.07,1812,61.93,26 lb="Remove the secret portal-login for portal.example.net" tab
-              text @797.07,1817.5,45.93,15 t="Remove"
-          generic @305,1846,546,34
-           button #bot:b1:secret-add @305,1850,78.83,26 lb="Add secret" tab
-            text @313,1855.5,62.83,15 t="Add secret"
-       generic #group-files @288,1913,580,154
-        heading @288,1913,580,18 t="Files and network"
-        generic @288,1935,580,132
-         generic @289,1936,578,130
-          generic @305,1944,546,36
-           generic @305,1953,546,18
-            generic @305,1953,494,18
-             text @305,1953,494,18 t="Whole disk (otherwise only the bot's folder)"
-            generic @815,1954,36,16
-             generic @815,1962,0,0
-             switch #bot:b1:disk @823,1954,28,16 lb="Whole disk (otherwise only the bot's folder)" ck=false tab
-              generic @823,1954,28,16
-               generic #bot:b1:disk:pre @826,1962,0,0
-               generic #bot:b1:disk:knob @826,1957,10,10
-               generic #bot:b1:disk:post @836,1962,12,0
-          generic @305,1980,546,36
-           generic @305,1989,546,18
-            generic @305,1989,494,18
-             text @305,1989,494,18 t="Commands reach only these hosts (otherwise any host)"
-            generic @815,1990,36,16
-             generic @815,1998,0,0
-             switch #bot:b1:network @823,1990,28,16 lb="Commands reach only these hosts (otherwise any host)" ck=false tab
-              generic @823,1990,28,16
-               generic #bot:b1:network:pre @826,1998,0,0
-               generic #bot:b1:network:knob @826,1993,10,10
-               generic #bot:b1:network:post @836,1998,12,0
-          generic @305,2016,546,42
-           generic @305,2020,546,34
-            generic @305,2020,494,34
-             text @305,2020,494,18 t="Search the web"
-             text @305,2038,494,16 t="The search runs at ChatGPT."
-            generic @815,2029,36,16
-             generic @815,2037,0,0
-             switch #bot:b1:search @823,2029,28,16 lb="Search the web" ck tab
-              generic @823,2029,28,16
-               generic #bot:b1:search:pre @826,2037,12,0
-               generic #bot:b1:search:knob @838,2032,10,10
-               generic #bot:b1:search:post @848,2037,0,0
-       generic #group-engine @288,2091,580,388
-        heading @288,2091,580,18 t="Engine"
-        generic @288,2113,580,366
-         generic @289,2114,578,364
-          generic @305,2122,546,40
-           generic @305,2126,546,32
-            generic @305,2133,302,18
-             text @305,2133,302,18 t="Engine"
-            generic @623,2126,228,32
-             generic @623,2142,0,0
-             combobox #bot:b1:engine @631,2126,220,32 lb="Bate's own engine" tab
-              generic #bot:b1:engine:body @644,2126,172,32
-               text @644,2134,172,16 t="Bate's own engine"
-              generic #bot:b1:engine:chevron @820,2128,28,28
-               image @827,2135,14,14 deco
-          generic @305,2162,546,42
-           generic @305,2166,546,34
-            generic @305,2166,327.38,34
-             text @305,2166,327.38,18 t="Scout agent adapter, installed by Bate"
-             text @305,2184,327.38,16 t="Version 0.4.0."
-            generic @648.38,2170,202.62,26
-             generic @648.38,2170,202.62,26
-              button #bot:b1:adapter-check-scout-agent @648.38,2170,122.38,26 lb="Check for updates" tab
-               text @656.38,2175.5,106.38,15 t="Check for updates"
-              button #bot:b1:adapter-remove-scout-agent @778.76,2170,72.24,26 lb="Remove…" tab
-               text @786.76,2175.5,56.24,15 t="Remove…"
-          generic @305,2204,546,92
-           generic @305,2208,546,18
-            text @305,2208,546,18 t="Other agent (not installed)"
-           generic @305,2234,546,58
-            generic @305,2234,546,58
-             generic @305,2242,492.09,42
-              text @321,2254,460.09,18 t="install-other-agent --global"
-             button #copy-bot:b1:install-0 @805.09,2250,45.91,26 lb="Copy" tab
-              text @813.09,2255.5,29.91,15 t="Copy"
-          generic @305,2296,546,42
-           generic @305,2300,546,34
-            generic @305,2300,468.83,34
-             text @305,2300,468.83,18 t="Other agent adapter"
-             text @305,2318,468.83,16 t="Bate can fetch the program that connects it, into its own folder."
-            generic @789.83,2304,61.17,26
-             button #bot:b1:adapter-install-other-agent @789.83,2304,61.17,26 lb="Install…" tab
-              text @797.83,2309.5,45.17,15 t="Install…"
-          text @305,2338,546,32 t="Bate looks again each time these settings are opened."
-          generic @305,2370,546,58
-           generic @305,2374,546,50
-            generic @305,2374,302,50
-             text @305,2374,302,18 t="Fast model"
-             text @305,2392,302,32 t="Used for compaction, summaries, read-only helper turns, and auto-routed simple turns."
-            generic @623,2383,228,32
-             generic @623,2399,0,0
-             combobox #bot:b1:fast-model @631,2383,220,32 lb="None" tab
-              generic #bot:b1:fast-model:body @644,2383,172,32
-               text @644,2391,172,16 t="None"
-              generic #bot:b1:fast-model:chevron @820,2385,28,28
-               image @827,2392,14,14 deco
-          generic @305,2428,546,42
-           generic @305,2432,546,34
-            generic @305,2432,494,34
-             text @305,2432,494,18 t="Auto-route simple turns"
-             text @305,2450,494,16 t="Choose a fast model to route simple first-round prompts automatically."
-            generic @815,2441,36,16
-             generic @815,2449,0,0
-             switch #bot:b1:auto-route-fast @823,2441,28,16 lb="Auto-route simple turns" ck=false tab
-              generic @823,2441,28,16
-               generic #bot:b1:auto-route-fast:pre @826,2449,0,0
-               generic #bot:b1:auto-route-fast:knob @826,2444,10,10
-               generic #bot:b1:auto-route-fast:post @836,2449,12,0
-       generic #group-export @288,2503,580,124
-        heading @288,2503,580,18 t="Export"
-        generic @288,2525,580,102
-         generic @289,2526,578,100
-          generic @305,2534,546,42
-           generic @305,2538,546,34
-            generic @305,2538,502,34
-             text @305,2538,502,18 t="With notes"
-             text @305,2556,502,16 t="Its memory notes go in the file too."
-            generic @823,2547,28,16
-             switch #bot:b1:export-notes @823,2547,28,16 lb="With notes" ck=false tab
-              generic @823,2547,28,16
-               generic #bot:b1:export-notes:pre @826,2555,0,0
-               generic #bot:b1:export-notes:knob @826,2550,10,10
-               generic #bot:b1:export-notes:post @836,2555,12,0
-          generic @305,2576,546,42
-           generic @305,2580,546,34
-            generic @305,2580,445.38,34
-             text @305,2580,445.38,18 t="Export bot"
-             text @305,2598,445.38,16 t="One file to import as a new bot. No sign-ins, keys or chats."
-            generic @766.38,2584,84.62,26
-             generic @766.38,2597,0,0
-             button #bot:b1:export @774.38,2584,76.62,26 lb="Export bot" tab
-              text @782.38,2589.5,60.62,15 t="Export bot"
-       generic #group-delete @288,2651,580,82
-        heading @288,2651,580,18 t="Delete"
-        generic @288,2673,580,60
-         generic @289,2674,578,58
-          generic @305,2682,546,42
-           generic @305,2686,546,34
-            generic @305,2686,418.88,34
-             text @305,2686,418.88,18 t="Delete this bot"
-             text @305,2704,418.88,16 t="Its folder moves to the Trash."
-            generic @739.88,2690,111.12,26
-             button #bot:b1:delete @739.88,2690,111.12,26 lb="Delete this bot…" tab
-              text @747.88,2695.5,95.12,15 t="Delete this bot…"
-      generic @288,2733,580,16
+        text @452.11,23,35.03,16 t="Ready"
+      generic @288,46,580,35
+       tablist #page-menu-list @288,46,580,34 lb="Pages of Maple"
+        tab #page-menu-list:0 @288,46,53.29,34 lb="Chat"
+         generic @288,50,53.29,24
+          text @288,50,53.29,24 t="Chat"
+         generic @288,78,53.29,2
+        tab #page-menu-list:1 @345.29,46,78.22,34 lb="Routines"
+         generic @345.29,50,78.22,24
+          text @345.29,50,78.22,24 t="Routines"
+         generic @345.29,78,78.22,2
+        tab #page-menu-list:2 @427.51,46,74.67,34 lb="Memory"
+         generic @427.51,50,74.67,24
+          text @427.51,50,74.67,24 t="Memory"
+         generic @427.51,78,74.67,2
+        tab #page-menu-list:3 @506.18,46,81.68,34 lb="Channels"
+         generic @506.18,50,81.68,24
+          text @506.18,50,81.68,24 t="Channels"
+         generic @506.18,78,81.68,2
+        tab #page-menu-list:4 @591.86,46,76.82,34 lb="Settings" tab
+         generic @591.86,50,76.82,24
+          text @591.86,50,76.82,24 t="Settings"
+         generic #page-menu-list:4:bar @591.86,78,76.82,2
+       generic @288,80,580,1
+   generic #bot-settings @264,83,628,669 sc=0,560,0,2549
+    generic @288,-469,580,3202
+     generic @288,-469,580,3202
+      generic @288,-469,580,16
+      generic @288,-453,580,3170
+       generic #group-pause @288,-453,580,98
+        heading @288,-453,580,18 t="Pause"
+        generic @288,-431,580,76
+         generic @289,-430,578,74
+          generic @305,-422,546,58
+           generic @305,-418,546,50
+            generic @305,-418,471.01,50
+             text @305,-418,471.01,18 t="Pause this bot"
+             text @305,-400,471.01,32 t="Stops its turn, skips its routines and holds the messages other bots send it. It takes no message from you until you resume."
+            generic @792.01,-406,58.99,26
+             generic @792.01,-393,0,0
+             button #bot:b1:paused @800.01,-406,50.99,26 lb="Pause" tab
+              text @808.01,-400.5,34.99,15 t="Pause"
+       generic #group-bot @288,-331,580,466
+        heading @288,-331,580,18 t="The bot"
+        generic @288,-309,580,444
+         generic @289,-308,578,442
+          generic @305,-300,546,40
+           generic @305,-296,546,32
+            generic @305,-289,35.25,18
+             text @305,-289,35.25,18 t="Name"
+            generic @356.25,-296,494.75,32
+             generic #bot:b1:name:box @356.25,-296,494.75,32
+              textbox #bot:b1:name @366.25,-295,474.75,30 lb="Name" v="Maple" sel=[5,5] caret=5 tab sc=0,0,0,0 end
+          generic @305,-260,546,158
+           generic @305,-256,546,18
+            text @305,-256,546,18 t="Instructions"
+           generic @305,-230,546,124
+            generic #bot:b1:instructions:box @305,-230,546,124
+             textbox #bot:b1:instructions @315,-222,526,108 lb="Instructions" v="You look after the notes about the orchard. Keep them short, and group them by tree." ph="What this bot is for and how it should answer" sel=[84,84] caret=84 multi tab sc=0,0,0,0 end
+          generic @305,-102,546,98
+           generic @305,-98,546,18
+            text @305,-98,546,18 t="Icon"
+           generic @305,-72,546,64
+            group #bot:b1:icons @305,-72,546,64 lb="Icon"
+             button #bot:b1:icon-letter @305,-72,30,30 lb="First letter" ck=false tab
+              text @314.22,-66,11.55,18 t="M"
+             button #bot:b1:icon-bot @339,-72,30,30 lb="bot" ck=false tab
+              image @346,-65,16,16 deco
+             button #bot:b1:icon-search @373,-72,30,30 lb="search" ck=false tab
+              image @380,-65,16,16 deco
+             button #bot:b1:icon-pen @407,-72,30,30 lb="pen" ck=false tab
+              image @414,-65,16,16 deco
+             button #bot:b1:icon-code @441,-72,30,30 lb="code" ck=false tab
+              image @448,-65,16,16 deco
+             button #bot:b1:icon-terminal @475,-72,30,30 lb="terminal" ck=false tab
+              image @482,-65,16,16 deco
+             button #bot:b1:icon-folder @509,-72,30,30 lb="folder" ck=false tab
+              image @516,-65,16,16 deco
+             button #bot:b1:icon-compass @543,-72,30,30 lb="compass" ck=false tab
+              image @550,-65,16,16 deco
+             button #bot:b1:icon-brain @577,-72,30,30 lb="brain" ck=false tab
+              image @584,-65,16,16 deco
+             button #bot:b1:icon-book @611,-72,30,30 lb="book" ck=false tab
+              image @618,-65,16,16 deco
+             button #bot:b1:icon-bug @645,-72,30,30 lb="bug" ck=false tab
+              image @652,-65,16,16 deco
+             button #bot:b1:icon-chart @679,-72,30,30 lb="chart" ck=false tab
+              image @686,-65,16,16 deco
+             button #bot:b1:icon-data @713,-72,30,30 lb="data" ck=false tab
+              image @720,-65,16,16 deco
+             button #bot:b1:icon-globe @747,-72,30,30 lb="globe" ck=false tab
+              image @754,-65,16,16 deco
+             button #bot:b1:icon-shield @781,-72,30,30 lb="shield" ck=false tab
+              image @788,-65,16,16 deco
+             button #bot:b1:icon-wrench @815,-72,30,30 lb="wrench" ck=false tab
+              image @822,-65,16,16 deco
+             button #bot:b1:icon-rocket @305,-38,30,30 lb="rocket" ck=false tab
+              image @312,-31,16,16 deco
+             button #bot:b1:icon-flask @339,-38,30,30 lb="flask" ck=false tab
+              image @346,-31,16,16 deco
+             button #bot:b1:icon-mail @373,-38,30,30 lb="mail" ck=false tab
+              image @380,-31,16,16 deco
+             button #bot:b1:icon-calendar @407,-38,30,30 lb="calendar" ck=false tab
+              image @414,-31,16,16 deco
+             button #bot:b1:icon-camera @441,-38,30,30 lb="camera" ck=false tab
+              image @448,-31,16,16 deco
+             button #bot:b1:icon-music @475,-38,30,30 lb="music" ck=false tab
+              image @482,-31,16,16 deco
+             button #bot:b1:icon-sprout @509,-38,30,30 lb="sprout" ck tab
+              image @516,-31,16,16 deco
+             button #bot:b1:icon-leaf @543,-38,30,30 lb="leaf" ck=false tab
+              image @550,-31,16,16 deco
+             button #bot:b1:icon-zap @577,-38,30,30 lb="zap" ck=false tab
+              image @584,-31,16,16 deco
+             button #bot:b1:icon-key @611,-38,30,30 lb="key" ck=false tab
+              image @618,-31,16,16 deco
+          generic @305,-4,546,42
+           generic @305,0,546,34
+            generic @305,0,418,34
+             text @305,0,418,18 t="Tool rounds per turn"
+             text @305,18,418,16 t="A turn stops after this many; the chat then offers Continue."
+            generic @739,1,112,32
+             generic #bot:b1:rounds:box @739,1,112,32
+              textbox #bot:b1:rounds @749,2,92,30 lb="Tool rounds per turn" v="30" sel=[2,2] caret=2 tab sc=0,0,0,0 end
+          generic @305,38,546,40
+           generic @305,42,546,32
+            generic @305,49,270,18
+             text @305,49,270,18 t="Colour"
+            generic @591,42,260,32
+             generic @591,42,260,32
+              generic #bot:b1:swatch @591,43,60,30
+               generic @595,47,52,22
+              generic #bot:b1:color:box @659,42,112,32
+               textbox #bot:b1:color @669,43,92,30 lb="Colour as #rrggbb" v="#7c5cd6" ph="#rrggbb" sel=[7,7] caret=7 tab sc=0,0,0,0 end
+              button #bot:b1:no-colour @779,42,72,32 lb="No colour" tab
+               text @787,50.5,56,15 t="No colour"
+          generic @305,78,546,48
+           button #bot:b1:save @305,86,53.79,32 lb="Save" tab
+            text @317,94,29.79,16 t="Save"
+       generic #group-check @288,159,580,146
+        heading @288,159,580,18 t="Check"
+        generic @288,181,580,124
+         generic @289,182,578,122
+          generic @305,190,546,106
+           generic @305,194,546,98
+            generic @305,194,302,98
+             text @305,194,302,18 t="Check answers before the turn ends"
+             text @305,212,302,80 t="After a reply that used tools or is long, a model reads it once more, with no tools. If it finds something wrong, the bot works on it again (checked twice at most). It uses this bot's tokens; routines and other bots' messages are not checked."
+            generic @623,227,228,32
+             generic @623,243,0,0
+             combobox #bot:b1:check @631,227,220,32 lb="Bot Quill" tab
+              generic #bot:b1:check:body @644,227,172,32
+               text @644,235,172,16 t="Bot Quill"
+              generic #bot:b1:check:chevron @820,229,28,28
+               image @827,236,14,14 deco
+       generic #group-fallback @288,329,580,98
+        heading @288,329,580,18 t="Fallback"
+        generic @288,351,580,76
+         generic @289,352,578,74
+          generic @305,360,546,58
+           generic @305,364,546,50
+            generic @305,364,302,50
+             text @305,364,302,18 t="Fallback model"
+             text @305,382,302,32 t="Used for the rest of a turn when the bot's model hits a rate limit, quota, or server error."
+            generic @623,373,228,32
+             generic @623,389,0,0
+             combobox #bot:b1:fallback @631,373,220,32 lb="None" tab
+              generic #bot:b1:fallback:body @644,373,172,32
+               text @644,381,172,16 t="None"
+              generic #bot:b1:fallback:chevron @820,375,28,28
+               image @827,382,14,14 deco
+       generic #group-tokens @288,451,580,346
+        heading @288,451,580,18 t="Tokens"
+        generic @288,473,580,324
+         generic @289,474,578,322
+          generic @305,482,546,42
+           generic @305,486,546,34
+            generic @305,486,436.13,34
+             text @305,486,436.13,18 t="Used today"
+             text @305,504,436.13,16 t="Input 182,000 (120,000 from the cache), output 6,400."
+            generic @757.13,494,93.87,18
+             text #bot:b1:used-today @757.13,494,93.87,18 t="188,400 tokens"
+          generic @305,524,546,58
+           generic @305,528,546,50
+            generic @305,528,425.5,50
+             text @305,528,425.5,18 t="Used this month"
+             text @305,546,425.5,32 t="Input 2,900,000 (1,800,000 from the cache), output 91,000. 2 requests were not reported and are not in it."
+            generic @746.5,544,104.5,18
+             text #bot:b1:used-month @746.5,544,104.5,18 t="2,991,000 tokens"
+          generic @305,582,546,42
+           generic @305,586,546,34
+            generic @305,586,418,34
+             text @305,586,418,18 t="Limit per day"
+             text @305,604,418,16 t="Input and output tokens, counted from midnight. Empty: no limit."
+            generic @739,587,112,32
+             generic #bot:b1:limit-day:box @739,587,112,32
+              textbox #bot:b1:limit-day @749,588,92,30 lb="Limit per day" v="500000" ph="No limit" sel=[6,6] caret=6 tab sc=0,0,0,0 end
+          generic @305,624,546,42
+           generic @305,628,546,34
+            generic @305,628,418,34
+             text @305,628,418,18 t="Limit per month"
+             text @305,646,418,16 t="Counted from the 1st. Empty: no limit."
+            generic @739,629,112,32
+             generic #bot:b1:limit-month:box @739,629,112,32
+              textbox #bot:b1:limit-month @749,630,92,30 lb="Limit per month" v="6000000" ph="No limit" sel=[7,7] caret=7 tab sc=0,0,0,0 end
+          generic @305,666,546,74
+           generic @305,670,546,66
+            generic @305,670,310,66
+             text @305,670,310,18 t="The limit stops"
+             text @305,688,310,48 t="Unattended work is routines and messages from other bots and from channels. A turn that reaches the limit ends with the reason; a routine is skipped."
+            generic @631,687,220,32
+             combobox #bot:b1:limit-stops @631,687,220,32 lb="Unattended work" tab
+              generic #bot:b1:limit-stops:body @644,687,172,32
+               text @644,695,172,16 t="Unattended work"
+              generic #bot:b1:limit-stops:chevron @820,689,28,28
+               image @827,696,14,14 deco
+          generic @305,740,546,48
+           button #bot:b1:save-limits @305,748,90.57,32 lb="Save limits" tab
+            text @317,756,66.57,16 t="Save limits"
+       generic #group-may @288,821,580,362
+        heading @288,821,580,18 t="What the bot may do"
+        generic @288,843,580,340
+         generic @289,844,578,338
+          generic @305,852,546,40
+           generic @305,856,546,32
+            generic @305,863,302,18
+             text @305,863,302,18 t="Read files"
+            generic @623,856,228,32
+             generic @623,872,0,0
+             combobox #bot:b1:perm-read @631,856,220,32 lb="always" tab
+              generic #bot:b1:perm-read:body @644,856,172,32
+               text @644,864,172,16 t="always"
+              generic #bot:b1:perm-read:chevron @820,858,28,28
+               image @827,865,14,14 deco
+          generic @305,892,546,40
+           generic @305,896,546,32
+            generic @305,903,302,18
+             text @305,903,302,18 t="Change files"
+            generic @623,896,228,32
+             generic @623,912,0,0
+             combobox #bot:b1:perm-write @631,896,220,32 lb="ask me" tab
+              generic #bot:b1:perm-write:body @644,896,172,32
+               text @644,904,172,16 t="ask me"
+              generic #bot:b1:perm-write:chevron @820,898,28,28
+               image @827,905,14,14 deco
+          generic @305,932,546,40
+           generic @305,936,546,32
+            generic @305,943,302,18
+             text @305,943,302,18 t="Run commands"
+            generic @623,936,228,32
+             generic @623,952,0,0
+             combobox #bot:b1:perm-run @631,936,220,32 lb="ask me" tab
+              generic #bot:b1:perm-run:body @644,936,172,32
+               text @644,944,172,16 t="ask me"
+              generic #bot:b1:perm-run:chevron @820,938,28,28
+               image @827,945,14,14 deco
+          generic @305,972,546,74
+           generic @305,976,546,66
+            generic @305,976,290.75,66
+             text @305,976,290.75,18 t="Use connectors"
+             text @305,994,290.75,48 t="A tool its connector marks read-only runs without a question once you have confirmed it under Add-ons. Every other tool asks."
+            generic @611.75,993,239.25,32
+             generic @611.75,1009,0,0
+             combobox #bot:b1:perm-connector @619.75,993,231.25,32 lb="read-only tools without asking" tab
+              generic #bot:b1:perm-connector:body @632.75,993,183.25,32
+               text @632.75,1001,183.25,16 t="read-only tools without asking"
+              generic #bot:b1:perm-connector:chevron @820,995,28,28
+               image @827,1002,14,14 deco
+          generic @305,1046,546,40
+           generic @305,1050,546,32
+            generic @305,1057,302,18
+             text @305,1057,302,18 t="See and control other apps"
+            generic @623,1050,228,32
+             generic @623,1066,0,0
+             combobox #bot:b1:perm-desktop @631,1050,220,32 lb="never" tab
+              generic #bot:b1:perm-desktop:body @644,1050,172,32
+               text @644,1058,172,16 t="never"
+              generic #bot:b1:perm-desktop:chevron @820,1052,28,28
+               image @827,1059,14,14 deco
+          generic @305,1086,546,44
+           generic @305,1090,546,36
+            generic @305,1090,302,36
+             text @305,1090,302,36 t="Read Messages, Mail, Notes, Reminders, Calendar, Contacts"
+            generic @623,1092,228,32
+             generic @623,1108,0,0
+             combobox #bot:b1:perm-apple_read @631,1092,220,32 lb="ask me" tab
+              generic #bot:b1:perm-apple_read:body @644,1092,172,32
+               text @644,1100,172,16 t="ask me"
+              generic #bot:b1:perm-apple_read:chevron @820,1094,28,28
+               image @827,1101,14,14 deco
+          generic @305,1130,546,44
+           generic @305,1134,546,36
+            generic @305,1134,302,36
+             text @305,1134,302,36 t="Send and change in those apps (always shows what it sends)"
+            generic @623,1136,228,32
+             generic @623,1152,0,0
+             combobox #bot:b1:perm-apple_change @631,1136,220,32 lb="ask me" tab
+              generic #bot:b1:perm-apple_change:body @644,1136,172,32
+               text @644,1144,172,16 t="ask me"
+              generic #bot:b1:perm-apple_change:chevron @820,1138,28,28
+               image @827,1145,14,14 deco
+       generic #group-always @288,1207,580,124
+        heading @288,1207,580,18 t="Always allowed"
+        generic @288,1229,580,102
+         generic @289,1230,578,100
+          generic @305,1238,546,42
+           generic @305,1242,546,34
+            generic @305,1242,468.07,34
+             text @305,1242,468.07,18 t="Run commands"
+             text @305,1260,468.07,16 t="ls -l"
+            generic @789.07,1246,61.93,26
+             button #bot:b1:grant-0 @789.07,1246,61.93,26 lb="Remove: Run commands, ls -l" tab
+              text @797.07,1251.5,45.93,15 t="Remove"
+          generic @305,1280,546,42
+           generic @305,1284,546,34
+            generic @305,1284,468.07,34
+             text @305,1284,468.07,18 t="Read files"
+             text @305,1302,468.07,16 t="notes/pears.md"
+            generic @789.07,1288,61.93,26
+             button #bot:b1:grant-1 @789.07,1288,61.93,26 lb="Remove: Read files, notes/pears.md" tab
+              text @797.07,1293.5,45.93,15 t="Remove"
+       generic #group-in-conversation @288,1355,580,82
+        heading @288,1355,580,18 t="Allowed in one conversation"
+        generic @288,1377,580,60
+         generic @289,1378,578,58
+          generic @305,1386,546,42
+           generic @305,1390,546,34
+            generic @305,1390,468.07,34
+             text @305,1390,468.07,18 t="Change files"
+             text @305,1408,468.07,16 t="notes/plums.md in “Plum jam, three ways”. It ends with that conversation."
+            generic @789.07,1394,61.93,26
+             button #bot:b1:conversation-grant-0 @789.07,1394,61.93,26 lb="Remove: Change files, notes/plums.md, in one conversation" tab
+              text @797.07,1399.5,45.93,15 t="Remove"
+       generic #group-blocked @288,1461,580,82
+        heading @288,1461,580,18 t="Blocked tools"
+        generic @288,1483,580,60
+         generic @289,1484,578,58
+          generic @305,1492,546,42
+           generic @305,1496,546,34
+            generic @305,1496,466.28,34
+             text @305,1496,466.28,18 t="Use connectors"
+             text @305,1514,466.28,16 t="docs__delete_page: not offered to the bot, and refused if called."
+            generic @787.28,1500,63.72,26
+             button #bot:b1:unblock-0 @787.28,1500,63.72,26 lb="Unblock docs__delete_page" tab
+              text @795.28,1505.5,47.72,15 t="Unblock"
+       generic #group-history @288,1567,580,166
+        heading @288,1567,580,18 t="Approval history"
+        generic @288,1589,580,144
+         generic @289,1590,578,142
+          generic @305,1598,546,42
+           generic @305,1602,546,34
+            generic @305,1602,230.06,34
+             text @305,1602,230.06,18 t="Run commands"
+             text @305,1620,230.06,16 t="git status"
+            generic @551.06,1603,299.94,32
+             text @551.06,1603,299.94,32 t="Allowed always, by a standing permission, 1 Jan 1970"
+          generic @305,1640,546,42
+           generic @305,1644,546,34
+            generic @305,1644,270.04,34
+             text @305,1644,270.04,18 t="Change files"
+             text @305,1662,270.04,16 t="notes/plums.md"
+            generic @591.04,1645,259.96,32
+             text @591.04,1645,259.96,32 t="Denied once, from a paired device, 1 Jan 1970"
+          generic @305,1682,546,42
+           generic @305,1686,546,34
+            generic @305,1686,283.79,34
+             text @305,1686,283.79,18 t="Read files"
+             text @305,1704,283.79,16 t="notes/pears.md"
+            generic @604.79,1687,246.21,32
+             text @604.79,1687,246.21,32 t="Removed always, in this window, 1 Jan 1970"
+       generic #group-secrets @288,1757,580,116
+        heading @288,1757,580,18 t="Secrets"
+        generic @288,1779,580,94
+         generic @289,1780,578,92
+          generic @305,1788,546,42
+           generic @305,1792,546,34
+            generic @305,1792,468.07,34
+             text @305,1792,468.07,18 t="portal-login"
+             text @305,1810,468.07,16 t="For portal.example.net. The bot types it there and never sees it."
+            generic @789.07,1796,61.93,26
+             button #bot:b1:secret-0 @789.07,1796,61.93,26 lb="Remove the secret portal-login for portal.example.net" tab
+              text @797.07,1801.5,45.93,15 t="Remove"
+          generic @305,1830,546,34
+           button #bot:b1:secret-add @305,1834,78.83,26 lb="Add secret" tab
+            text @313,1839.5,62.83,15 t="Add secret"
+       generic #group-files @288,1897,580,154
+        heading @288,1897,580,18 t="Files and network"
+        generic @288,1919,580,132
+         generic @289,1920,578,130
+          generic @305,1928,546,36
+           generic @305,1937,546,18
+            generic @305,1937,494,18
+             text @305,1937,494,18 t="Whole disk (otherwise only the bot's folder)"
+            generic @815,1938,36,16
+             generic @815,1946,0,0
+             switch #bot:b1:disk @823,1938,28,16 lb="Whole disk (otherwise only the bot's folder)" ck=false tab
+              generic @823,1938,28,16
+               generic #bot:b1:disk:pre @826,1946,0,0
+               generic #bot:b1:disk:knob @826,1941,10,10
+               generic #bot:b1:disk:post @836,1946,12,0
+          generic @305,1964,546,36
+           generic @305,1973,546,18
+            generic @305,1973,494,18
+             text @305,1973,494,18 t="Commands reach only these hosts (otherwise any host)"
+            generic @815,1974,36,16
+             generic @815,1982,0,0
+             switch #bot:b1:network @823,1974,28,16 lb="Commands reach only these hosts (otherwise any host)" ck=false tab
+              generic @823,1974,28,16
+               generic #bot:b1:network:pre @826,1982,0,0
+               generic #bot:b1:network:knob @826,1977,10,10
+               generic #bot:b1:network:post @836,1982,12,0
+          generic @305,2000,546,42
+           generic @305,2004,546,34
+            generic @305,2004,494,34
+             text @305,2004,494,18 t="Search the web"
+             text @305,2022,494,16 t="The search runs at ChatGPT."
+            generic @815,2013,36,16
+             generic @815,2021,0,0
+             switch #bot:b1:search @823,2013,28,16 lb="Search the web" ck tab
+              generic @823,2013,28,16
+               generic #bot:b1:search:pre @826,2021,12,0
+               generic #bot:b1:search:knob @838,2016,10,10
+               generic #bot:b1:search:post @848,2021,0,0
+       generic #group-engine @288,2075,580,388
+        heading @288,2075,580,18 t="Engine"
+        generic @288,2097,580,366
+         generic @289,2098,578,364
+          generic @305,2106,546,40
+           generic @305,2110,546,32
+            generic @305,2117,302,18
+             text @305,2117,302,18 t="Engine"
+            generic @623,2110,228,32
+             generic @623,2126,0,0
+             combobox #bot:b1:engine @631,2110,220,32 lb="Bate's own engine" tab
+              generic #bot:b1:engine:body @644,2110,172,32
+               text @644,2118,172,16 t="Bate's own engine"
+              generic #bot:b1:engine:chevron @820,2112,28,28
+               image @827,2119,14,14 deco
+          generic @305,2146,546,42
+           generic @305,2150,546,34
+            generic @305,2150,327.38,34
+             text @305,2150,327.38,18 t="Scout agent adapter, installed by Bate"
+             text @305,2168,327.38,16 t="Version 0.4.0."
+            generic @648.38,2154,202.62,26
+             generic @648.38,2154,202.62,26
+              button #bot:b1:adapter-check-scout-agent @648.38,2154,122.38,26 lb="Check for updates" tab
+               text @656.38,2159.5,106.38,15 t="Check for updates"
+              button #bot:b1:adapter-remove-scout-agent @778.76,2154,72.24,26 lb="Remove…" tab
+               text @786.76,2159.5,56.24,15 t="Remove…"
+          generic @305,2188,546,92
+           generic @305,2192,546,18
+            text @305,2192,546,18 t="Other agent (not installed)"
+           generic @305,2218,546,58
+            generic @305,2218,546,58
+             generic @305,2226,492.09,42
+              text @321,2238,460.09,18 t="install-other-agent --global"
+             button #copy-bot:b1:install-0 @805.09,2234,45.91,26 lb="Copy" tab
+              text @813.09,2239.5,29.91,15 t="Copy"
+          generic @305,2280,546,42
+           generic @305,2284,546,34
+            generic @305,2284,468.83,34
+             text @305,2284,468.83,18 t="Other agent adapter"
+             text @305,2302,468.83,16 t="Bate can fetch the program that connects it, into its own folder."
+            generic @789.83,2288,61.17,26
+             button #bot:b1:adapter-install-other-agent @789.83,2288,61.17,26 lb="Install…" tab
+              text @797.83,2293.5,45.17,15 t="Install…"
+          text @305,2322,546,32 t="Bate looks again each time these settings are opened."
+          generic @305,2354,546,58
+           generic @305,2358,546,50
+            generic @305,2358,302,50
+             text @305,2358,302,18 t="Fast model"
+             text @305,2376,302,32 t="Used for compaction, summaries, read-only helper turns, and auto-routed simple turns."
+            generic @623,2367,228,32
+             generic @623,2383,0,0
+             combobox #bot:b1:fast-model @631,2367,220,32 lb="None" tab
+              generic #bot:b1:fast-model:body @644,2367,172,32
+               text @644,2375,172,16 t="None"
+              generic #bot:b1:fast-model:chevron @820,2369,28,28
+               image @827,2376,14,14 deco
+          generic @305,2412,546,42
+           generic @305,2416,546,34
+            generic @305,2416,494,34
+             text @305,2416,494,18 t="Auto-route simple turns"
+             text @305,2434,494,16 t="Choose a fast model to route simple first-round prompts automatically."
+            generic @815,2425,36,16
+             generic @815,2433,0,0
+             switch #bot:b1:auto-route-fast @823,2425,28,16 lb="Auto-route simple turns" ck=false tab
+              generic @823,2425,28,16
+               generic #bot:b1:auto-route-fast:pre @826,2433,0,0
+               generic #bot:b1:auto-route-fast:knob @826,2428,10,10
+               generic #bot:b1:auto-route-fast:post @836,2433,12,0
+       generic #group-export @288,2487,580,124
+        heading @288,2487,580,18 t="Export"
+        generic @288,2509,580,102
+         generic @289,2510,578,100
+          generic @305,2518,546,42
+           generic @305,2522,546,34
+            generic @305,2522,502,34
+             text @305,2522,502,18 t="With notes"
+             text @305,2540,502,16 t="Its memory notes go in the file too."
+            generic @823,2531,28,16
+             switch #bot:b1:export-notes @823,2531,28,16 lb="With notes" ck=false tab
+              generic @823,2531,28,16
+               generic #bot:b1:export-notes:pre @826,2539,0,0
+               generic #bot:b1:export-notes:knob @826,2534,10,10
+               generic #bot:b1:export-notes:post @836,2539,12,0
+          generic @305,2560,546,42
+           generic @305,2564,546,34
+            generic @305,2564,445.38,34
+             text @305,2564,445.38,18 t="Export bot"
+             text @305,2582,445.38,16 t="One file to import as a new bot. No sign-ins, keys or chats."
+            generic @766.38,2568,84.62,26
+             generic @766.38,2581,0,0
+             button #bot:b1:export @774.38,2568,76.62,26 lb="Export bot" tab
+              text @782.38,2573.5,60.62,15 t="Export bot"
+       generic #group-delete @288,2635,580,82
+        heading @288,2635,580,18 t="Delete"
+        generic @288,2657,580,60
+         generic @289,2658,578,58
+          generic @305,2666,546,42
+           generic @305,2670,546,34
+            generic @305,2670,418.88,34
+             text @305,2670,418.88,18 t="Delete this bot"
+             text @305,2688,418.88,16 t="Its folder moves to the Trash."
+            generic @739.88,2674,111.12,26
+             button #bot:b1:delete @739.88,2674,111.12,26 lb="Delete this bot…" tab
+              text @747.88,2679.5,95.12,15 t="Delete this bot…"
+      generic @288,2717,580,16
   generic @892,8,8,744

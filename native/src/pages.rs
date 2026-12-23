@@ -28,17 +28,22 @@ pub fn header(
 ) -> V {
     // The words of the first tab stand this far into the strip, so the words above it do too.
     let inset = if tabs.is_some() { TAB_INSET } else { 0.0 };
-    let words = col()
-        .w(0.0)
-        .grow(1.0)
-        .pad_edges(Edges {
-            left: inset,
-            top: 0.0,
-            right: 0.0,
-            bottom: 0.0,
-        })
-        .child(title)
-        .children(sub);
+    // Over tabs the line stands beside the name, so that the header is two lines and not three.
+    let words = if tabs.is_some() {
+        row()
+            .gap(SPACE_3)
+            .align(Align::Center)
+            .child(title)
+            .children(sub.map(|s| s.shrink(1.0).min_w(0.0)))
+    } else {
+        col().child(title).children(sub)
+    };
+    let words = words.w(0.0).grow(1.0).pad_edges(Edges {
+        left: inset,
+        top: 0.0,
+        right: 0.0,
+        bottom: 0.0,
+    });
     let body = col()
         .w(0.0)
         .grow(1.0)

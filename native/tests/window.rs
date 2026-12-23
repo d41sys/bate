@@ -2428,7 +2428,6 @@ fn the_header_of_a_bot_is_low_and_starts_on_one_left_edge() {
         let mut w = opened("b1");
         resize_to(&mut w, width);
         let name = by_text_under(&mut w.rt, "header", "Orchard").x;
-        let stands = by_text_under(&mut w.rt, "header", "Ready").x;
         // A tab's words are padded: where their first letter is drawn.
         let pad = by_text_under(&mut w.rt, "header", "Chat");
         let tab =
@@ -2445,12 +2444,10 @@ fn the_header_of_a_bot_is_low_and_starts_on_one_left_edge() {
                     _ => None,
                 })
                 .expect("the words of the tab");
-        assert!(
-            (name - stands).abs() < 0.5 && (name - tab).abs() < 0.5,
-            "{width}: {name} {stands} {tab}"
-        );
+        assert!((name - tab).abs() < 0.5, "{width}: {name} {tab}");
         let header = by_key(&mut w.rt, "header");
-        assert!(header.h <= 92.0, "{width}: {}", header.h);
+        // The name with the state beside it, and the tabs: two lines.
+        assert!(header.h <= 76.0, "{width}: {}", header.h);
     }
 }
 

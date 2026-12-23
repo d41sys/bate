@@ -130,3 +130,19 @@ fn what_enter_does_while_a_bot_works_is_said_short_enough_for_a_narrow_window() 
     let (_service, mut rt) = open(Data::sample(), "b2");
     assert_eq!(placeholder(&mut rt), "Enter queues, ⌥Enter steers the turn");
 }
+
+#[test]
+fn a_bots_state_stands_beside_its_name() {
+    let (_service, mut rt) = open(Data::sample(), "b1");
+    let name = by_text_under(&mut rt, "header", "Maple");
+    let state = by_text_under(&mut rt, "header", "Ready");
+    assert!(
+        state.x >= name.x + name.w,
+        "the state {state:?} is not after the name {name:?}"
+    );
+    let middle = state.y + state.h / 2.0;
+    assert!(
+        middle > name.y && middle < name.y + name.h,
+        "the state {state:?} is not on the name's line {name:?}"
+    );
+}

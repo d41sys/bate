@@ -155,12 +155,12 @@ generic @0,0,900,760
        text @200.82,720.5,46.18,15 t="Resume"
  generic @264,0,636,760
   generic #sheet @264,8,628,744
-   generic #header @264,8,628,91
-    generic @288,16,580,81
-     generic @288,16,580,81
-      generic @288,16,580,46
-       generic @288,16,398.95,46
-        generic @300,16,386.95,30
+   generic #header @264,8,628,75
+    generic @288,16,580,65
+     generic @288,16,580,65
+      generic @288,16,580,30
+       generic @288,16,398.95,30
+        generic @300,16,140.11,30
          generic @300,16,69.44,30
           button #crumb @300,16,49.1,30 lb="Orchard" tab
            text @300,22,49.1,18 t="Orchard"
@@ -169,90 +169,90 @@ generic @0,0,900,760
           generic @369.44,21,20,20
            text @374.07,23.5,10.74,15 t="M"
           heading @397.44,21,42.68,20 t="Maple"
-        text @300,46,386.95,16 t="Ready"
-       button #conversation-chip @694.95,26,173.05,26 lb="Conversation: Notes about the orchard. Choose another" tab
-        text @702.95,31,141.05,16 t="Notes about the orchard"
-        image @848,33,12,12 deco
-      generic @288,62,580,35
-       tablist #page-menu-list @288,62,580,34 lb="Pages of Maple"
-        tab #page-menu-list:0 @288,62,53.83,34 lb="Chat" tab
-         generic @288,66,53.83,24
-          text @288,66,53.83,24 t="Chat"
-         generic #page-menu-list:0:bar @288,94,53.83,2
-        tab #page-menu-list:1 @345.83,62,78.22,34 lb="Routines"
-         generic @345.83,66,78.22,24
-          text @345.83,66,78.22,24 t="Routines"
-         generic @345.83,94,78.22,2
-        tab #page-menu-list:2 @428.05,62,74.67,34 lb="Memory"
-         generic @428.05,66,74.67,24
-          text @428.05,66,74.67,24 t="Memory"
-         generic @428.05,94,74.67,2
-        tab #page-menu-list:3 @506.72,62,81.68,34 lb="Channels"
-         generic @506.72,66,81.68,24
-          text @506.72,66,81.68,24 t="Channels"
-         generic @506.72,94,81.68,2
-        tab #page-menu-list:4 @592.4,62,75.66,34 lb="Settings"
-         generic @592.4,66,75.66,24
-          text @592.4,66,75.66,24 t="Settings"
-         generic @592.4,94,75.66,2
-       generic @288,96,580,1
-   generic #mail-lane @264,99,628,324
-    generic @264,99,628,316
-     generic #mail @288,99,580,316
-      disclosure #mail-open @304,111,548,292
-       summary #mail-open/summary @304,111,548,18 lb="Messages with other bots, 2 open" tab
-        image @304,114,12,12 deco
-        generic @320,111,212.99,18
-         text @320,111,212.99,18 t="Messages with other bots, 2 open"
-       generic #mail-open/body @304,129,548,274
-        generic @304,129,548,274
-         generic @304,129,548,274
-          generic #mail-1 @304,137,548,128
-           generic @304,145,460.65,112
-            generic @304,145,460.65,18
-             text @304,145,46.91,18 t="To Quill"
-             text @350.91,145,84.22,18 t=", Today, 18:45"
-            text @304,163,460.65,18 t="Read `updater` and list the functions that touch the manifest."
-            disclosure #mail-check-1 @304,181,460.65,60
-             summary #mail-check-1/summary @304,181,460.65,26 lb="Check: test -s notes/functions.md, Passed" tab
-              image @304,188,12,12 deco
-              generic @320,185,283.16,18
-               text @320,185,283.16,18 t="Check: test -s notes/functions.md, Passed"
-             generic #mail-check-1/body @304,207,460.65,34
-              generic @304,207,460.65,34
-               generic @304,207,460.65,34 sc=0,0,0,0 end
-                generic @304,211,460.65,26
-                 text @312,215,444.65,18 t="test -s notes/functions.md"
-            text @304,241,460.65,16 t="Answer: Fourteen, in four groups; the list is in notes/functions.md."
-           generic @776.65,192,75.35,18
-            generic @776.65,192,75.35,18
-             text @785.65,193.5,57.35,15 t="Answered"
-          generic #mail-2 @304,269,548,78
-           generic @304,277,452.83,62
-            generic @304,277,452.83,18
-             text @304,277,64.22,18 t="From Quill"
-             text @368.22,277,83.31,18 t=", Today, 21:25"
-            text @304,295,452.83,18 t="Which key signs the manifest, if any?"
-            disclosure #mail-check-2 @304,313,452.83,26
-             summary #mail-check-2/summary @304,313,452.83,26 lb="Check: grep -q 'ed25519' notes/keys.md, Not run yet" tab
-              image @304,320,12,12 deco
-              generic @320,317,342.74,18
-               text @320,317,342.74,18 t="Check: grep -q 'ed25519' notes/keys.md, Not run yet"
-           generic @768.83,299,83.17,18
-            generic @768.83,299,83.17,18
-             text @777.83,300.5,65.17,15 t="In progress"
-          generic #mail-3 @304,351,548,52
-           generic @304,359,410.81,36
-            generic @304,359,410.81,18
-             text @304,359,46.91,18 t="To Quill"
-             text @350.91,359,83.88,18 t=", Today, 21:43"
-            text @304,377,410.81,18 t="Trace the updater's network calls."
-           generic @726.81,364,125.19,26
-            generic @726.81,368,61.47,18
-             text @735.81,369.5,43.47,15 t="Waiting"
-            button #mail-3-cancel @796.27,364,55.73,26 lb="Cancel: To Quill" tab
-             text @804.27,369.5,39.73,15 t="Cancel"
-   generic #log @264,423,628,205 sc=0,916,0,916 end
+        text @452.11,23,35.03,16 t="Ready"
+       button #conversation-chip @694.95,18,173.05,26 lb="Conversation: Notes about the orchard. Choose another" tab
+        text @702.95,23,141.05,16 t="Notes about the orchard"
+        image @848,25,12,12 deco
+      generic @288,46,580,35
+       tablist #page-menu-list @288,46,580,34 lb="Pages of Maple"
+        tab #page-menu-list:0 @288,46,53.83,34 lb="Chat" tab
+         generic @288,50,53.83,24
+          text @288,50,53.83,24 t="Chat"
+         generic #page-menu-list:0:bar @288,78,53.83,2
+        tab #page-menu-list:1 @345.83,46,78.22,34 lb="Routines"
+         generic @345.83,50,78.22,24
+          text @345.83,50,78.22,24 t="Routines"
+         generic @345.83,78,78.22,2
+        tab #page-menu-list:2 @428.05,46,74.67,34 lb="Memory"
+         generic @428.05,50,74.67,24
+          text @428.05,50,74.67,24 t="Memory"
+         generic @428.05,78,74.67,2
+        tab #page-menu-list:3 @506.72,46,81.68,34 lb="Channels"
+         generic @506.72,50,81.68,24
+          text @506.72,50,81.68,24 t="Channels"
+         generic @506.72,78,81.68,2
+        tab #page-menu-list:4 @592.4,46,75.66,34 lb="Settings"
+         generic @592.4,50,75.66,24
+          text @592.4,50,75.66,24 t="Settings"
+         generic @592.4,78,75.66,2
+       generic @288,80,580,1
+   generic #mail-lane @264,83,628,324
+    generic @264,83,628,316
+     generic #mail @288,83,580,316
+      disclosure #mail-open @304,95,548,292
+       summary #mail-open/summary @304,95,548,18 lb="Messages with other bots, 2 open" tab
+        image @304,98,12,12 deco
+        generic @320,95,212.99,18
+         text @320,95,212.99,18 t="Messages with other bots, 2 open"
+       generic #mail-open/body @304,113,548,274
+        generic @304,113,548,274
+         generic @304,113,548,274
+          generic #mail-1 @304,121,548,128
+           generic @304,129,460.65,112
+            generic @304,129,460.65,18
+             text @304,129,46.91,18 t="To Quill"
+             text @350.91,129,84.22,18 t=", Today, 18:45"
+            text @304,147,460.65,18 t="Read `updater` and list the functions that touch the manifest."
+            disclosure #mail-check-1 @304,165,460.65,60
+             summary #mail-check-1/summary @304,165,460.65,26 lb="Check: test -s notes/functions.md, Passed" tab
+              image @304,172,12,12 deco
+              generic @320,169,283.16,18
+               text @320,169,283.16,18 t="Check: test -s notes/functions.md, Passed"
+             generic #mail-check-1/body @304,191,460.65,34
+              generic @304,191,460.65,34
+               generic @304,191,460.65,34 sc=0,0,0,0 end
+                generic @304,195,460.65,26
+                 text @312,199,444.65,18 t="test -s notes/functions.md"
+            text @304,225,460.65,16 t="Answer: Fourteen, in four groups; the list is in notes/functions.md."
+           generic @776.65,176,75.35,18
+            generic @776.65,176,75.35,18
+             text @785.65,177.5,57.35,15 t="Answered"
+          generic #mail-2 @304,253,548,78
+           generic @304,261,452.83,62
+            generic @304,261,452.83,18
+             text @304,261,64.22,18 t="From Quill"
+             text @368.22,261,83.31,18 t=", Today, 21:25"
+            text @304,279,452.83,18 t="Which key signs the manifest, if any?"
+            disclosure #mail-check-2 @304,297,452.83,26
+             summary #mail-check-2/summary @304,297,452.83,26 lb="Check: grep -q 'ed25519' notes/keys.md, Not run yet" tab
+              image @304,304,12,12 deco
+              generic @320,301,342.74,18
+               text @320,301,342.74,18 t="Check: grep -q 'ed25519' notes/keys.md, Not run yet"
+           generic @768.83,283,83.17,18
+            generic @768.83,283,83.17,18
+             text @777.83,284.5,65.17,15 t="In progress"
+          generic #mail-3 @304,335,548,52
+           generic @304,343,410.81,36
+            generic @304,343,410.81,18
+             text @304,343,46.91,18 t="To Quill"
+             text @350.91,343,83.88,18 t=", Today, 21:43"
+            text @304,361,410.81,18 t="Trace the updater's network calls."
+           generic @726.81,348,125.19,26
+            generic @726.81,352,61.47,18
+             text @735.81,353.5,43.47,15 t="Waiting"
+            button #mail-3-cancel @796.27,348,55.73,26 lb="Cancel: To Quill" tab
+             text @804.27,353.5,39.73,15 t="Cancel"
+   generic #log @264,407,628,221 sc=0,900,0,900 end
     list #rows-b1-c-b1 @264,-493,628,1121 ls=8,3,7
      generic #14 @264,-226,628,652 i=3
       generic @288,-226,580,652
