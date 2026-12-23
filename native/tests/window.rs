@@ -405,8 +405,8 @@ fn text_rect(rt: &mut Runtime<App>, words: &str) -> Rect {
     find(&rt.tree(), words).unwrap_or_else(|| panic!("`{words}` is not drawn"))
 }
 
-/// The sidebar and the sheet are drawn from the tokens by the scheme of the view; the soft block
-/// of a quote in a reply is drawn by the engine from the theme, so it shows whose theme is in.
+/// The sidebar and the sheet are drawn from the tokens by the scheme of the view; the bar of a
+/// quote in a reply is drawn by the engine from the theme, so it shows whose theme is in.
 #[test]
 fn the_system_switching_between_light_and_dark_keeps_bates_colours() {
     use native::tokens::Tokens;
@@ -420,7 +420,10 @@ fn the_system_switching_between_light_and_dark_keeps_bates_colours() {
         Scene::set_dark(&mut w.rt, dark);
         let k = Tokens::of(scheme);
         let at = text_rect(&mut w.rt, quote);
-        let (x, y) = ((at.x - 6.0) as usize, (at.y + at.h / 2.0) as usize);
+        // The bar stands the quote's padding before its words.
+        let bar = native::tokens::theme(scheme);
+        let x = (at.x - bar.prose.quote_pad_x - bar.prose.quote_bar / 2.0) as usize;
+        let y = (at.y + at.h / 2.0) as usize;
         let (Some(side), Some(panel)) = (pixel(&mut w.rt, 5, 300), pixel(&mut w.rt, x, y)) else {
             return;
         };
@@ -430,9 +433,9 @@ fn the_system_switching_between_light_and_dark_keeps_bates_colours() {
             "{scheme:?}: the sidebar is {side:?}"
         );
         assert!(
-            close(panel, rgb(k.bg_soft)),
-            "{scheme:?}: the quote's block is {panel:?}, not {:?}",
-            rgb(k.bg_soft)
+            close(panel, rgb(bar.colors.line_strong)),
+            "{scheme:?}: the quote's bar is {panel:?}, not {:?}",
+            rgb(bar.colors.line_strong)
         );
     }
 }
@@ -656,9 +659,10 @@ fn signs_in(rt: &mut Runtime<App>, area: Rect) -> usize {
 #[test]
 fn the_tray_under_a_reply_shows_while_the_pointer_is_over_it_and_copies_it() {
     let mut w = opened("b1");
-    let key = keys_with(&mut w.rt, "copy-reply-")
-        .pop()
-        .expect("a reply has a tray");
+    // Not the newest reply: its actions are in sight without the pointer.
+    let mut keys = keys_with(&mut w.rt, "copy-reply-");
+    keys.pop();
+    let key = keys.pop().expect("an earlier reply has a tray");
     let tray = w.rt.rect_of(&key).expect("the button is placed");
     w.rt.advance(1.0);
     assert_eq!(signs_in(&mut w.rt, tray), 0, "it is not drawn yet");
@@ -669,7 +673,7 @@ fn the_tray_under_a_reply_shows_while_the_pointer_is_over_it_and_copies_it() {
     assert!(w.rt.press_key(&key));
     assert!(
         w.rt.clipboard()
-            .is_some_and(|c| c.contains("Started the plum note")),
+            .is_some_and(|c| c.contains("I grouped the notes by tree")),
         "it copied the reply"
     );
     w.rt.pointer_move(5.0, 5.0);
@@ -837,7 +841,7 @@ fn enter_queues_while_a_turn_runs_and_option_enter_steers() {
     let mut w = opened("b2");
     assert_eq!(
         placeholder(&mut w.rt),
-        "Enter queues it for when the bot is done, ⌥Enter steers the turn now"
+        "Enter queues, ⌥Enter steers the turn"
     );
     // The two that wait are shown, each with a button to take it out.
     assert!(shows(&mut w.rt, "And then count what is left."));
@@ -2425,7 +2429,6 @@ fn the_header_of_a_bot_is_low_and_starts_on_one_left_edge() {
         let mut w = opened("b1");
         resize_to(&mut w, width);
         let name = by_text_under(&mut w.rt, "header", "Orchard").x;
-        let stands = by_text_under(&mut w.rt, "header", "Ready").x;
         // A tab's words are padded: where their first letter is drawn.
         let pad = by_text_under(&mut w.rt, "header", "Chat");
         let tab =
@@ -2442,12 +2445,10 @@ fn the_header_of_a_bot_is_low_and_starts_on_one_left_edge() {
                     _ => None,
                 })
                 .expect("the words of the tab");
-        assert!(
-            (name - stands).abs() < 0.5 && (name - tab).abs() < 0.5,
-            "{width}: {name} {stands} {tab}"
-        );
+        assert!((name - tab).abs() < 0.5, "{width}: {name} {tab}");
         let header = by_key(&mut w.rt, "header");
-        assert!(header.h <= 92.0, "{width}: {}", header.h);
+        // The name with the state beside it, and the tabs: two lines.
+        assert!(header.h <= 76.0, "{width}: {}", header.h);
     }
 }
 

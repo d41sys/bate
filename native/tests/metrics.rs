@@ -152,16 +152,6 @@ fn what_the_person_and_the_bot_say_has_the_sizes_of_the_stylesheet() {
         line,
         "a quiet line",
     );
-    // The name at the head of a turn.
-    let from = by_text_under(&mut w.rt, "rows-b1-c-b1", "Maple");
-    check_text(
-        &mut w.rt,
-        from,
-        "Maple",
-        px(&rule(".item .from", "font-size")),
-        line,
-        "a turn's name",
-    );
 }
 
 #[test]
@@ -204,7 +194,7 @@ fn the_message_box_has_the_padding_the_text_and_the_height_of_the_stylesheet() {
     // The button under the words is a control tall.
     close(
         by_key(&mut w.rt, "send").h,
-        px(&rule("button", "min-height")),
+        native::tokens::FIELD_H,
         "a button",
     );
     // The box ends at the sheet's foot with the main area's bottom padding under it.
@@ -224,18 +214,6 @@ fn a_long_message_is_cut_where_the_stylesheet_cuts_it() {
         px(&rule(".bubble.folded", "max-height")),
         "a folded message",
     );
-}
-
-/// A `padding` or `margin` of one to four values as top, right, bottom and left.
-fn sides(value: &str) -> [String; 4] {
-    let w = words(value);
-    let pick = |i: usize| w[i.min(w.len() - 1)].clone();
-    match w.len() {
-        1 => std::array::from_fn(|_| pick(0)),
-        2 => [pick(0), pick(1), pick(0), pick(1)],
-        3 => [pick(0), pick(1), pick(2), pick(1)],
-        _ => [pick(0), pick(1), pick(2), pick(3)],
-    }
 }
 
 /// The room in and between the blocks of a reply: the stylesheet's margins collapse into the step
@@ -293,44 +271,39 @@ fn the_blocks_of_a_reply_have_the_room_the_stylesheet_gives_them() {
     let code = by_key(rt, "m14/b6");
     let body = by_key(rt, "m14/b6/body");
     let text = by_key(rt, "m14/b6/code");
-    close(body.x, code.x, "the code body's left edge");
-    close(body.w, code.w, "the code body's width");
-    close(text.y - code.y, px(&pre[0]), "the room above code");
+    // Inside the block's own line.
+    close(body.x, code.x + 1.0, "the code body's left edge");
+    close(body.w, code.w - 2.0, "the code body's width");
+    // Above it the strip with the language and Copy, then the block's own padding.
+    close(text.y - body.y, px(&pre[0]), "the room above code");
+    assert!(body.y - code.y >= 24.0, "the strip stands over the code");
     close(
         code.y + code.h - (text.y + text.h),
-        px(&pre[0]),
+        px(&pre[0]) + 1.0,
         "the room below code",
     );
-    close(text.x - code.x, px(&pre[1]), "the room at the left of code");
+    close(
+        text.x - code.x,
+        px(&pre[1]) + 1.0,
+        "the room at the left of code",
+    );
     assert!(
-        text.x + text.w + px(&pre[1]) <= code.x + code.w + 0.5,
+        text.x + text.w + px(&pre[1]) + 1.0 <= code.x + code.w + 0.5,
         "the code text fits within the right padding: {text:?} inside {code:?}"
     );
 
-    // A quote: its text is at the padding of the page, in the muted colour.
-    let quote = sides(&rule(".bubble blockquote", "padding"));
+    // A quote: weft's, a bar at its start and the words a step after it, in the muted colour.
+    let prose = native::tokens::theme(weft::Scheme::Light).prose;
     let boxed = by_key(rt, "m14/b8");
     let words_of = by_key(rt, "m14/b8/0");
+    let bar = by_key(rt, "m14/b8/bar");
+    close(bar.x, boxed.x, "the bar is at the quote's start");
     close(
-        words_of.y - boxed.y,
-        px(&quote[0]),
-        "the room above a quote",
+        words_of.x - (bar.x + bar.w),
+        prose.quote_pad_x,
+        "the words are a step after the bar",
     );
-    close(
-        boxed.y + boxed.h - (words_of.y + words_of.h),
-        px(&quote[2]),
-        "the room below a quote",
-    );
-    close(
-        words_of.x - boxed.x,
-        px(&quote[1]),
-        "the room at a quote's side",
-    );
-    close(
-        boxed.x + boxed.w - (words_of.x + words_of.w),
-        px(&quote[3]),
-        "the room at a quote's other side",
-    );
+    close(bar.h, boxed.h, "the bar is as high as the quote");
 
     // A table: a cell's text is the reply's, and the room round it is the page's.
     let cell_pad = words(&rule(".bubble th, .bubble td", "padding"));
@@ -361,7 +334,7 @@ fn the_blocks_of_a_reply_have_the_room_the_stylesheet_gives_them() {
     );
     close(
         cell_text.x - cell.x,
-        px(&cell_pad[3]),
+        native::tokens::SPACE_3,
         "the room at the left of a cell's text",
     );
 }
@@ -461,11 +434,7 @@ fn the_buttons_of_a_tray_and_the_chips_have_the_sizes_of_the_stylesheet() {
     );
     assert!(head.w <= px(&rule(".chip", "max-width")) + 0.5);
     let model = by_key(&mut w.rt, "model-chip");
-    close(
-        model.h,
-        px(&rule(".composer .chip", "min-height")),
-        "the chip of the box",
-    );
+    close(model.h, native::tokens::FIELD_H, "the chip of the box");
     assert!(model.w <= px(&rule(".chip", "max-width")) + 0.5);
 }
 

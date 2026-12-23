@@ -151,11 +151,7 @@ pub fn view(app: &App, cx: &Cx, k: &Tokens, bot: Option<&str>) -> Option<V> {
         .shrink(0.0)
         .gap(SPACE_1);
     if !offered.is_empty() || !unable.is_empty() {
-        list = list.child(
-            small(k, "Ready-made jobs")
-                .role(Role::Heading)
-                .pad_xy(SPACE_3, 0.0),
-        );
+        list = list.child(small(k, "Ready-made jobs").role(Role::Heading));
     }
     for (recipe, to) in offered {
         list = list.child(job(app, cx, k, recipe, &to, bot.is_none()));
@@ -166,14 +162,13 @@ pub fn view(app: &App, cx: &Cx, k: &Tokens, bot: Option<&str>) -> Option<V> {
             "{} {need} a bot on Bate's own engine.",
             listed_names(&unable)
         );
-        list = list.child(small(k, &said).pad_xy(SPACE_3, 0.0));
+        list = list.child(small(k, &said));
     }
     if let Some((on, said)) = done {
         let mut line = row()
             .key("jobs-done")
             .gap(SPACE_3)
             .align(Align::Center)
-            .pad_xy(SPACE_3, 0.0)
             .child(small(k, said).w(0.0).grow(1.0));
         let on = on.clone();
         line = line.child(
@@ -187,7 +182,7 @@ pub fn view(app: &App, cx: &Cx, k: &Tokens, bot: Option<&str>) -> Option<V> {
         list = list.child(line);
     }
     if let Some(why) = app.state.pages.saves.error(INSTALL) {
-        list = list.child(forms::error(k, why).key("jobs-error").pad_xy(SPACE_3, 0.0));
+        list = list.child(forms::error(k, why).key("jobs-error"));
     }
     Some(list)
 }
@@ -215,16 +210,13 @@ fn job(app: &App, cx: &Cx, k: &Tokens, recipe: &Recipe, bot: &str, choose: bool)
                 }),
         );
     }
-    let mut tile = col()
+    // A card, as the other things offered or asked here are: its edge is the column's.
+    let mut tile = forms::tile(k, vec![head])
         .key(format!("jobs-{id}"))
-        .gap(SPACE_2)
-        .pad_xy(SPACE_3, SPACE_2)
-        .radius(RADIUS_L)
-        .child(head);
+        .gap(SPACE_2);
     if !open {
         return tile;
     }
-    tile = tile.fill(k.bg_raised).border(1.0, k.border);
     for said in terms(recipe) {
         tile = tile.child(small(k, &said));
     }

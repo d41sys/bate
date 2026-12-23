@@ -8,7 +8,7 @@
 use crate::app::App;
 use crate::controls::{Tip, mono, words};
 use crate::forms;
-use crate::icons::{Glyph, sign};
+use crate::icons::Glyph;
 use crate::pages;
 use crate::resource::Resource;
 use crate::sheet;
@@ -482,15 +482,17 @@ pub fn row_menu(
     let more = format!("{key}-more");
     let open = app.forms.is_open(&more);
     let toggle = more.clone();
-    let trigger = crate::controls::button(k, more.clone(), &format!("More actions: {name}"), false)
-        .size(CONTROL_H, CONTROL_H)
-        .radius(RADIUS_PILL)
-        .center()
-        .hover_fill(k.bg_hover)
-        .expanded(open)
-        .tip("More actions")
-        .on_press(move |app: &mut App| app.forms.toggle(&toggle))
-        .child(sign(Glyph::Ellipsis, ICON, k.fg_muted));
+    let trigger = crate::controls::icon(
+        k,
+        more.clone(),
+        &format!("More actions: {name}"),
+        Glyph::Ellipsis,
+        false,
+        false,
+    )
+    .expanded(open)
+    .tip("More actions")
+    .on_press(move |app: &mut App| app.forms.toggle(&toggle));
     let mut out = row().align(Align::Center).child(trigger);
     if open {
         let shut = more.clone();

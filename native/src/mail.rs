@@ -294,16 +294,7 @@ pub fn banner(app: &App, k: &Tokens, bot: &str) -> Option<V> {
                 {
                     what.push(addons::small_error(k, why).key(format!("mail-{}-error", m.seq)));
                 }
-                // On the banner's own fill a quiet badge has no pill to pad: its word ends where a
-                // button's edge would.
-                let quiet = !failed(m);
-                let mut actions = vec![badge(
-                    k,
-                    state_word(m),
-                    quiet,
-                    k.tile_fill(),
-                    if quiet { 0.0 } else { SPACE_2 },
-                )];
+                let mut actions = vec![badge(k, state_word(m), !failed(m))];
                 if m.state == "waiting" {
                     let (b, seq) = (bot_id.clone(), m.seq);
                     actions.push(

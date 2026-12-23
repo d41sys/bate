@@ -7,17 +7,12 @@
 //! a field until it is saved, so a screen holds no state of its own for either).
 
 use crate::app::App;
-use crate::controls::{self, kit_cx, kit_cx_small, mono, words};
+use crate::controls::{self, kit_cx, mono, words};
 use crate::tokens::*;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
-use weft::{
-    Act, Align, Color, Cursor, Cx, El, Justify, Role, Shadow, col, row, text, text_area,
-    text_field, wrap_row,
-};
-use weft_kit::{
-    Button, ButtonSize, ButtonVariant, Card, InputShell, InputSize, Select, Switch, SwitchSize,
-};
+use weft::{Act, Align, Color, Cx, El, Role, Shadow, col, row, text_area, text_field, wrap_row};
+use weft_kit::{Card, InputShell, InputSize, Select, Switch, SwitchSize};
 
 type V = El<App>;
 
@@ -72,92 +67,7 @@ impl Forms {
     }
 }
 
-/// Which of the page's buttons: `button`, `.primary`, `.danger`, `.ghost`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Kind {
-    Fill,
-    Primary,
-    Danger,
-    Ghost,
-}
-
-/// A button as the page draws it, powered by [`weft_kit::Button`]: a control high (`.small`: a
-/// small control), its words, and the variant, ink and hover of its kind. `enabled` false dims it
-/// and takes its press away.
-pub fn action(
-    k: &Tokens,
-    key: impl Into<String>,
-    words_of: &str,
-    kind: Kind,
-    small: bool,
-    enabled: bool,
-) -> V {
-    let (variant, danger) = match kind {
-        Kind::Fill => (ButtonVariant::Secondary, false),
-        Kind::Primary => (ButtonVariant::Primary, false),
-        Kind::Danger => (ButtonVariant::Ghost, true),
-        Kind::Ghost => (ButtonVariant::Ghost, false),
-    };
-    let (height, pad) = if small {
-        (CONTROL_H_SMALL, SPACE_2)
-    } else {
-        (FIELD_H, SPACE_3)
-    };
-    // A disabled primary button uses muted ink on a neutral surface with a hairline edge
-    // (never faded white-on-grey, which loses contrast in light mode).
-    if kind == Kind::Primary && !enabled {
-        let (size, leading) = if small {
-            (SIZE_SMALL, LEADING_SMALL)
-        } else {
-            (SIZE_UI, LEADING)
-        };
-        return controls::button(k, key.into(), words_of, true)
-            .opacity(1.0)
-            .cursor(Cursor::NotAllowed)
-            .h(height)
-            .pad_xy(pad, 0.0)
-            .radius(RADIUS_M)
-            .fill(k.tile_fill())
-            .justify(Justify::Center)
-            .child(
-                text(words_of)
-                    .max_lines(1)
-                    .font_size(size)
-                    .line_height(leading)
-                    .weight(500)
-                    .color(k.fg_muted),
-            );
-    }
-    let build = |cx: &Cx| {
-        Button::new(key.into(), words_of)
-            .variant(variant)
-            .size(if small {
-                ButtonSize::Small
-            } else {
-                ButtonSize::Medium
-            })
-            .danger(danger)
-            .disabled(!enabled)
-            .build(cx)
-    };
-    let b = if small {
-        kit_cx_small(k.scheme, build)
-    } else {
-        kit_cx(k.scheme, build)
-    }
-    .h(height)
-    .pad_xy(pad, 0.0)
-    .radius(RADIUS_M);
-    if kind == Kind::Fill {
-        b.fill(k.tile_fill()).hover_fill(if enabled {
-            k.tile_fill_hover()
-        } else {
-            k.tile_fill()
-        })
-    } else {
-        b
-    }
-}
+pub use crate::controls::{Kind, action};
 
 /// A group of settings: its heading in the quiet colour, then its rows on a [`weft_kit::Card`],
 /// as the kit's settings cards are. Groups follow each other a `--space-5` apart (`stack`).

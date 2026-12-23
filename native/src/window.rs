@@ -17,10 +17,10 @@ use crate::tokens;
 use crate::view::view;
 use crate::zone::Zone;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, LazyLock, Mutex};
 use std::time::Duration;
 use weft::script::{self, Options};
-use weft::{Act, Args, Cx, El, KeyEvent, Runtime, Scheme, Shortcuts, Window};
+use weft::{Act, Args, Cx, El, FontSystem, KeyEvent, Runtime, Scheme, Shortcuts, Window};
 use weft_platform::Scene;
 
 /// The window's size when it opens, in logical px.
@@ -160,9 +160,19 @@ pub fn new_window(app: &mut App, act: &mut Act) {
     app.palette.windows.push(window);
 }
 
+/// The one font system of the runtimes made here. A picture with no window is drawn by one
+/// renderer for the whole process, which keeps drawn glyphs under the numbers a font system gave
+/// their faces: a second font system would number them otherwise and be handed glyphs of another
+/// weight.
+pub(crate) fn fonts() -> FontSystem {
+    static FONTS: LazyLock<FontSystem> = LazyLock::new(FontSystem::new);
+    FONTS.clone()
+}
+
 /// A runtime of the window over `app`, for a picture or a test.
 pub fn runtime(app: App, size: (f32, f32), scale: f32, dark: bool) -> Runtime<App> {
-    let mut rt = Runtime::new(app, view as fn(&App, &Cx) -> El<App>, size, scale, dark);
+    let view = view as fn(&App, &Cx) -> El<App>;
+    let mut rt = Runtime::new_with_fonts(app, view, size, scale, dark, fonts());
     prepare(&mut rt);
     rt
 }

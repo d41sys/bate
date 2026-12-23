@@ -123,6 +123,40 @@ fn a_turns_files_are_chips_under_its_answer_with_open_reveal_copy_and_changes() 
 }
 
 #[test]
+fn a_turn_with_chips_does_not_count_its_files_again() {
+    // Two writes in the run, which without chips would be counted on its row.
+    let mut data = Data::with_changes();
+    let rows = data.transcripts.get_mut("b1").expect("b1 has a transcript");
+    let after = rows
+        .iter()
+        .position(|r| r["entry"]["type"] == "tool_end" && r["entry"]["call"] == "t7")
+        .expect("the write of the last turn");
+    let at = rows[after]["at"].clone();
+    for (n, entry) in [
+        json!({"type": "tool_start", "call": "t8", "tool": "write", "args": {"path": "notes/pears.md"}}),
+        json!({"type": "tool_end", "call": "t8", "output": "ok", "isError": false}),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        rows.insert(after + 1 + n, json!({"seq": 0, "at": at, "entry": entry}));
+    }
+    for (row, seq) in rows.iter_mut().zip(1..) {
+        row["seq"] = json!(seq);
+    }
+    let mut w = world_of(data, (1180.0, 900.0), false);
+    assert!(has_key(&mut w.rt, "file-n3-0"));
+    assert!(shows(&mut w.rt, "See changes"));
+    let said = texts(&mut w.rt);
+    assert!(
+        !said
+            .iter()
+            .any(|t| t.starts_with("Changed ") && t.contains(" file")),
+        "{said:?}"
+    );
+}
+
+#[test]
 fn the_chat_says_which_files_bots_can_read_while_files_are_held_over_it() {
     let mut w = world((1180.0, 760.0), false);
     assert!(!has_key(&mut w.rt, "drop-kinds"));

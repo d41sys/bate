@@ -1105,12 +1105,7 @@ fn search_section(flow: &mut Flow, app: &App, cx: &Cx, k: &Tokens, default_which
 
 /// `.banner`: a line on a well.
 fn forms_banner(k: &Tokens, s: &str) -> V {
-    col()
-        .role(Role::Status)
-        .pad_xy(SPACE_4, SPACE_3)
-        .radius(RADIUS_M)
-        .fill(k.bg_soft)
-        .child(words(s, SIZE_UI, LEADING, k.fg))
+    crate::controls::banner(k, s, false).role(Role::Status)
 }
 
 /// One `<Memory target>`: its heading and buttons, the list, the notes that are gone.

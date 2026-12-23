@@ -3,9 +3,7 @@
 
 use crate::addons::Flow;
 use crate::app::App;
-use crate::bot_settings_rows::{
-    Ctx, code_span, key, row_of, run, sheet, sheet_danger, sheet_title,
-};
+use crate::bot_settings_rows::{Ctx, code_span, key, row_of, run, sheet, sheet_danger};
 use crate::controls::words;
 use crate::forms::{self, Kind};
 use crate::tokens::*;
@@ -166,7 +164,6 @@ pub fn delete(cx: Ctx<'_>) -> V {
         )
         .on_press(leave.clone());
         let mut flow = Flow::new();
-        flow.push(SPACE_5, SPACE_2, sheet_title(k, "Delete this bot?"));
         flow.p(words(
             format!(
                 "Remove {} from Bate and move its folder to the Trash?",
@@ -179,7 +176,7 @@ pub fn delete(cx: Ctx<'_>) -> V {
         if let Some(why) = cx.failure("delete") {
             flow.p(forms::error(k, &why));
         }
-        rows.push(sheet(
+        rows.extend(sheet(
             cx,
             cx.key("confirm"),
             "Delete this bot?",

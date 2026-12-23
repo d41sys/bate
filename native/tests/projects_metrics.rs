@@ -76,24 +76,24 @@ fn the_dialog_is_a_thread_wide_card_padded_by_a_sheets_side_with_a_title_and_but
     let title = by_text_under(&mut w.rt, "project-dialog", "New project");
     close(
         title.x - card.x,
-        token("space-5"),
+        // The kit's card: its padding inside its one line.
+        token("space-5") + 1.0,
         "the card's side padding",
     );
-    let font = (
-        px(&rule(".sheet > form > h2:first-child", "font-size")),
-        px(&rule(".sheet > form > h2:first-child", "line-height")),
-    );
-    check_text(
-        &mut w.rt,
-        title,
-        "New project",
-        font.0,
-        font.1,
-        "the dialog's title",
+    // The kit sets the title's line height from its font, so only the size is the stylesheet's.
+    let size = px(&rule(".sheet > form > h2:first-child", "font-size"));
+    let sizes = font_sizes(&mut w.rt, title);
+    assert!(
+        !sizes.is_empty() && sizes.iter().all(|s| (s - size).abs() < 0.01),
+        "the dialog's title: {sizes:?}, the stylesheet {size}"
     );
     for key in ["project-dialog-go", "project-dialog-cancel"] {
         let button = by_key(&mut w.rt, key);
-        close(button.h, token("control-h"), "a dialog button's height");
+        close(
+            button.h,
+            native::tokens::FIELD_H,
+            "a dialog button's height",
+        );
     }
 }
 

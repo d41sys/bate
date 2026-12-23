@@ -13,8 +13,8 @@ use crate::models::EFFORTS;
 use crate::state::{Change, ExportFormat};
 use crate::tokens::*;
 use weft::{
-    Act, Align, Color, ColorExt, Cross, Cx, El, Justify, Placement, Role, Side, Span, col, overlay,
-    rich, row, span, text, text_field, wrap_row,
+    Act, Align, Color, Cross, Cx, El, Justify, Placement, Role, Side, Span, col, overlay, rich,
+    row, span, text, text_field, wrap_row,
 };
 
 type V = El<App>;
@@ -100,7 +100,7 @@ pub fn model_chip(app: &App, k: &Tokens) -> V {
         } else {
             model
         },
-        CONTROL_H,
+        FIELD_H,
         None,
     )
     .tip(tip)
@@ -211,7 +211,7 @@ fn model_list(app: &App, cx: &Cx, k: &Tokens, tall: f32) -> V {
             })
             .on_change(|app: &mut App, _, new| app.model_query = new.to_owned())
             .on_submit(|app: &mut App, _| app.pick_first_model())
-            .h(CONTROL_H)
+            .h(FIELD_H)
             .pad_xy(SPACE_3, 0.0)
             .radius(RADIUS_M)
             .fill(k.bg_field)
@@ -559,7 +559,7 @@ fn talk(app: &App, k: &Tokens, c: &Conversation, shown: &str) -> V {
                     })
                     .w(0.0)
                     .grow(1.0)
-                    .h(CONTROL_H)
+                    .h(FIELD_H)
                     .pad_xy(SPACE_3, 0.0)
                     .radius(RADIUS_M)
                     .fill(k.bg_field)
@@ -569,34 +569,26 @@ fn talk(app: &App, k: &Tokens, c: &Conversation, shown: &str) -> V {
                     .focus_ring(k.accent),
             )
             .child(
-                controls::button(k, format!("rename-save-{}", c.id), "Save", false)
-                    .h(CONTROL_H)
-                    .pad_xy(SPACE_3, 0.0)
-                    .fill(k.ink)
-                    .hover_fill(k.ink.mix(k.bg, 0.16))
-                    .on_press(move |app: &mut App| app.save_name(&save))
-                    .child(
-                        text("Save")
-                            .font_size(SIZE_UI)
-                            .line_height(LEADING)
-                            .weight(500)
-                            .color(k.on_ink),
-                    ),
+                controls::action(
+                    k,
+                    format!("rename-save-{}", c.id),
+                    "Save",
+                    controls::Kind::Primary,
+                    false,
+                    true,
+                )
+                .on_press(move |app: &mut App| app.save_name(&save)),
             )
             .child(
-                controls::button(k, format!("rename-cancel-{}", c.id), "Cancel", false)
-                    .h(CONTROL_H)
-                    .pad_xy(SPACE_3, 0.0)
-                    .fill(k.fill())
-                    .hover_fill(k.fill_hover())
-                    .on_press(|app: &mut App| app.renaming = None)
-                    .child(
-                        text("Cancel")
-                            .font_size(SIZE_UI)
-                            .line_height(LEADING)
-                            .weight(500)
-                            .color(k.fg),
-                    ),
+                controls::action(
+                    k,
+                    format!("rename-cancel-{}", c.id),
+                    "Cancel",
+                    controls::Kind::Fill,
+                    false,
+                    true,
+                )
+                .on_press(|app: &mut App| app.renaming = None),
             );
     }
     let label = conversations::label(c);

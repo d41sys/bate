@@ -6,6 +6,7 @@ pub mod attach;
 pub mod attention;
 pub mod bridge;
 pub mod brief;
+pub mod call_words;
 pub mod chat;
 pub mod conversations;
 pub mod live_strip;
@@ -49,6 +50,9 @@ pub mod claude_key;
 pub mod connectors;
 #[cfg(feature = "gui")]
 pub mod controls;
+/// The frame every dialog is asked in.
+#[cfg(feature = "gui")]
+pub mod dialog;
 #[cfg(feature = "gui")]
 pub mod filmstrip;
 #[cfg(feature = "gui")]

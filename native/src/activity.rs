@@ -6,8 +6,8 @@ use crate::app::{App, COMPOSER, Screen};
 use crate::ask;
 use crate::attention::{self, AttentionItem, Section};
 use crate::brief;
+use crate::controls;
 use crate::forms::{self};
-use crate::icons::{Glyph, sign};
 use crate::resource::Resource;
 use crate::tokens::*;
 use crate::view::avatar;
@@ -133,7 +133,23 @@ pub fn body(cx: &Cx, app: &App, k: &Tokens) -> V {
     match app.state.attention.as_deref() {
         None => return quiet("Loading…", k),
         Some(items) if attention::grouped(items).is_empty() => {
-            return quiet("Nothing needs you, and no bot is working.", k);
+            return controls::empty(
+                k,
+                "activity-empty",
+                weft::Builtin::Check,
+                "Nothing needs you, and no bot is working.",
+            )
+            .child(
+                controls::action(
+                    k,
+                    "activity-to-chat",
+                    "Back to the chat",
+                    controls::Kind::Fill,
+                    false,
+                    true,
+                )
+                .on_press(|app: &mut App| app.go(crate::app::Screen::Chat)),
+            );
         }
         Some(items) => {
             for (section, title, members) in attention::grouped(items) {
@@ -228,27 +244,13 @@ fn card(cx: &Cx, app: &App, item: &AttentionItem, section: Section, k: &Tokens) 
             .color(k.fg),
     );
     if let Some(category) = risk {
-        let (ink, pill_fill) = match category {
-            RiskCategory::Payment | RiskCategory::Delete => (k.danger, k.danger.with_alpha(0.14)),
-            RiskCategory::ExternalSend | RiskCategory::SensitiveSubmit => (k.warn, k.warn_soft),
+        let tone = match category {
+            RiskCategory::Payment | RiskCategory::Delete => weft_kit::Tone::Danger,
+            RiskCategory::ExternalSend | RiskCategory::SensitiveSubmit => weft_kit::Tone::Warning,
         };
         title_row = title_row.child(
-            row()
-                .key(format!("activity-risk-{}", item.conversation))
-                .gap(SPACE_1)
-                .align(Align::Center)
-                .pad_xy(SPACE_2, SPACE_0)
-                .radius(RADIUS_PILL)
-                .fill(pill_fill)
-                .shrink(0.0)
-                .child(sign(Glyph::CircleAlert, SIZE_SMALL, ink).shrink(0.0))
-                .child(
-                    text(category.label())
-                        .font_size(SIZE_SMALL)
-                        .line_height(LEADING_SMALL)
-                        .weight(WEIGHT_STRONG)
-                        .color(ink),
-                ),
+            controls::tag(k, category.label(), tone)
+                .key(format!("activity-risk-{}", item.conversation)),
         );
     }
     let mut label = col()

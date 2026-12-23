@@ -15,7 +15,7 @@ use crate::tokens::*;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::path::PathBuf;
-use weft::{Align, ColorExt, Cx, El, Justify, Role, TextAlign, col, row, text};
+use weft::{Align, Cx, El, Justify, Role, TextAlign, col, row, text};
 
 type V = El<App>;
 
@@ -568,25 +568,18 @@ fn card(cx: &Cx, app: &App, k: &Tokens) -> V {
 
 /// "Use this server": a primary button of a form, which says no until it can be sent.
 fn use_button(app: &App, k: &Tokens, ready: bool) -> V {
-    let busy = app.state.pages.saves.busy(SERVER);
-    let b = controls::button(k, "first-run-server".to_owned(), "Use this server", false)
-        .h(CONTROL_H)
-        .pad_xy(SPACE_3, 0.0)
-        .justify(Justify::Center)
-        .fill(if ready && !busy { k.ink } else { k.bg_soft_2 })
-        .disabled(!ready || busy)
-        .child(
-            text("Use this server")
-                .font_size(SIZE_UI)
-                .line_height(LEADING)
-                .weight(500)
-                .color(if ready && !busy { k.on_ink } else { k.fg_muted }),
-        );
-    if ready && !busy {
-        b.hover_fill(k.ink.mix(k.bg, 0.16)).on_press(open_server)
-    } else {
-        b
+    if app.state.pages.saves.busy(SERVER) {
+        return controls::busy(k, "first-run-server", "Use this server", false);
     }
+    controls::action(
+        k,
+        "first-run-server",
+        "Use this server",
+        Kind::Primary,
+        false,
+        ready,
+    )
+    .on_press(open_server)
 }
 
 /// The line over the box of a chat with no model: `{bot} has no model to answer with yet.` and the
@@ -596,37 +589,18 @@ pub fn chat_banner(app: &App, k: &Tokens, bot: &Bot) -> Option<V> {
         return None;
     }
     Some(
-        row()
-            .key("sign-in-notice")
-            .role(Role::Status)
-            .label(SET_UP)
-            .align(Align::Center)
-            .gap(SPACE_2)
-            .pad_xy(SPACE_4, SPACE_3)
-            .radius(RADIUS_M)
-            .fill(k.bg_soft)
-            .shrink(0.0)
-            .child(words(
-                format!("{} has no model to answer with yet.", bot.name),
-                SIZE_UI,
-                LEADING,
-                k.fg,
-            ))
-            .child(
-                controls::button(k, "sign-in".to_owned(), SET_UP, false)
-                    .h(CONTROL_H)
-                    .pad_xy(SPACE_3, 0.0)
-                    .fill(k.bg_soft_2)
-                    .hover_fill(k.bg_soft_3)
-                    .on_press(sign_in_again)
-                    .child(
-                        text(SET_UP)
-                            .font_size(SIZE_UI)
-                            .line_height(LEADING)
-                            .weight(500)
-                            .color(k.fg),
-                    ),
-            ),
+        controls::banner(
+            k,
+            &format!("{} has no model to answer with yet.", bot.name),
+            false,
+        )
+        .key("sign-in-notice")
+        .role(Role::Status)
+        .label(SET_UP)
+        .shrink(0.0)
+        .child(
+            controls::action(k, "sign-in", SET_UP, Kind::Fill, false, true).on_press(sign_in_again),
+        ),
     )
 }
 

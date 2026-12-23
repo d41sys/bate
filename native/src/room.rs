@@ -13,7 +13,7 @@ use crate::resource::Resource;
 use crate::state::{Bot, Project};
 use crate::times::Calendar;
 use crate::tokens::*;
-use crate::view::{MARKDOWN, avatar, column, column_in, round};
+use crate::view::{MARKDOWN, avatar, column, column_in};
 use serde_json::json;
 use std::cell::RefCell;
 use weft::{
@@ -488,14 +488,17 @@ fn composer(app: &App, cx: &Cx, k: &Tokens, project: &Project, members: &[&Bot])
         .line_height(LEADING_CHAT_HEAD)
         .color(k.fg)
         .focus_ring(weft::Color::TRANSPARENT);
-    let (fill, ink) = if ready {
-        (k.ink, k.on_ink)
-    } else {
-        (k.bg_soft_2, k.fg_muted)
-    };
-    let send_button = round(k, "room-send", "Send", fill, Glyph::ArrowUp, ink, !ready)
-        .tip("Send (Enter)")
-        .on_press(|app: &mut App| send(app));
+    let send_button = crate::controls::icon_of(
+        k,
+        "room-send",
+        "Send",
+        Glyph::ArrowUp,
+        crate::controls::Kind::Primary,
+        false,
+        !ready,
+    )
+    .tip("Send (Enter)")
+    .on_press(|app: &mut App| send(app));
     let mut line = row().gap(SPACE_1).align(Align::End);
     if let Some(bot) = chosen {
         line = line.child(chip(k, bot));
@@ -505,7 +508,7 @@ fn composer(app: &App, cx: &Cx, k: &Tokens, project: &Project, members: &[&Bot])
         .key(BOX)
         .pad_xy(SPACE_3, SPACE_2)
         .fill(k.bg_raised)
-        .radius(RADIUS_BOX)
+        .radius(RADIUS_L)
         .shadows(shadow_box(k.scheme, cx.focus_within(BOX)))
         .child(line);
     let mut place = col();

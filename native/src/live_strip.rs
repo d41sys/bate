@@ -232,21 +232,7 @@ mod ui {
             dot = crate::controls::beat(cx, dot, 0);
         }
         let step_label = format!("Step {}", status.step);
-        let step_badge = row()
-            .key(STEP)
-            .shrink(0.0)
-            .pad_xy(SPACE_2, SPACE_0)
-            .radius(RADIUS_PILL)
-            .fill(k.bg_soft_2)
-            .align(Align::Center)
-            .child(
-                text(&step_label)
-                    .max_lines(1)
-                    .font_size(SIZE_SMALL)
-                    .line_height(LEADING_SMALL)
-                    .weight(WEIGHT_STRONG)
-                    .color(k.fg_muted),
-            );
+        let step_badge = controls::tag(k, &step_label, weft_kit::Tone::Neutral).key(STEP);
         let bot_id = bot.id.clone();
         let pause_btn = controls::small(k, PAUSE.to_owned(), "Pause", "Pause", bot.paused)
             .tip("Pause the bot")

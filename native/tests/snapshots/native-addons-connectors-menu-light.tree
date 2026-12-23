@@ -20,14 +20,14 @@ generic @0,0,1000,760
        text @49,63,198,18 t="Today"
       button #activity @17,89,238,30 lb="Activity" tab
        image @25,96,16,16 deco
-       text @49,95,104.6,18 t="Activity"
-       generic @161.6,95,85.4,18
-        text @169.6,95,69.4,18 t="1 needs you"
+       text @49,95,103.59,18 t="Activity"
+       generic @160.59,95,86.41,18
+        text @169.59,96.5,68.41,15 t="1 needs you"
      generic @17,131,238,30
       generic @25,137,47.66,18
        heading @25,137,47.66,18 t="Projects"
-      button #new-project @225,131,30,30 lb="New project" tab tip="New project"
-       image @232,138,16,16 deco
+      button #new-project @229,133,26,26 lb="New project" tab tip="New project"
+       image @235,139,14,14 deco
      generic @17,173,238,348
       generic @17,173,238,284
        button #project-p1 @17,173,238,30 lb="Orchard" tab
@@ -42,9 +42,9 @@ generic @0,0,1000,760
             generic @37,210,20,20
              text @41.63,212.5,10.74,15 t="M"
             text @65,211,182,18 t="Maple"
-           generic @221,205,30,30
-            button #bot-more-b1 @221,205,30,30 lb="More actions: Maple" tab tip="More actions"
-             image @228,212,16,16 deco
+           generic @225,205,26,30
+            button #bot-more-b1 @225,207,26,26 lb="More actions: Maple" tab tip="More actions"
+             image @231,213,14,14 deco
           generic @29,237,226,156
            generic @45,239,1,146
            generic @54,239,201,146
@@ -75,9 +75,9 @@ generic @0,0,1000,760
             text @65,401,101.86,18 t="Quill"
             text @174.86,402.5,56.14,15 t="Working…"
             generic #pulse-b2 @239,406,8,8
-           generic @221,395,30,30
-            button #bot-more-b2 @221,395,30,30 lb="More actions: Quill" tab tip="More actions"
-             image @228,402,16,16 deco
+           generic @225,395,26,30
+            button #bot-more-b2 @225,397,26,26 lb="More actions: Quill" tab tip="More actions"
+             image @231,403,14,14 deco
         generic #member-b3 @17,427,238,30
          generic @17,427,12,30
          generic #li-b3 @29,427,226,30
@@ -85,12 +85,12 @@ generic @0,0,1000,760
            button #bot-b3 @29,427,226,30 lb="Bram" tab tip="Alt+↑ and Alt+↓ move it"
             generic @37,432,20,20
              text @42.92,434.5,8.16,15 t="B"
-            text @65,433,95.96,18 t="Bram"
-            generic @168.96,433,78.04,18
-             text @176.96,433,62.04,18 t="Needs you"
-           generic @221,427,30,30
-            button #bot-more-b3 @221,427,30,30 lb="More actions: Bram" tab tip="More actions"
-             image @228,434,16,16 deco
+            text @65,433,94.81,18 t="Bram"
+            generic @167.81,433,79.19,18
+             text @176.81,434.5,61.19,15 t="Needs you"
+           generic @225,427,26,30
+            button #bot-more-b3 @225,429,26,26 lb="More actions: Bram" tab tip="More actions"
+             image @231,435,14,14 deco
       generic @17,459,238,62
        button #project-p2 @17,459,238,30 lb="Harbor" tab
         image @25,466,16,16 deco
@@ -103,17 +103,17 @@ generic @0,0,1000,760
            button #bot-b4 @29,491,226,30 lb="Moss" tab tip="Alt+↑ and Alt+↓ move it"
             generic @37,496,20,20
              text @41.63,498.5,10.74,15 t="M"
-            text @65,497,114.74,18 t="Moss"
-            generic @187.74,497,59.26,18
-             text @195.74,497,43.26,18 t="Paused"
-           generic @221,491,30,30
-            button #bot-more-b4 @221,491,30,30 lb="More actions: Moss" tab tip="More actions"
-             image @228,498,16,16 deco
+            text @65,497,113.47,18 t="Moss"
+            generic @186.47,497,60.53,18
+             text @195.47,498.5,42.53,15 t="Paused"
+           generic @225,491,26,30
+            button #bot-more-b4 @225,493,26,26 lb="More actions: Moss" tab tip="More actions"
+             image @231,499,14,14 deco
      generic @17,533,238,30
       generic @25,539,26.21,18
        heading @25,539,26.21,18 t="Bots"
-      button #new-bot @225,533,30,30 lb="New bot" tab tip="New bot (⌘N)"
-       image @232,540,16,16 deco
+      button #new-bot @229,535,26,26 lb="New bot" tab tip="New bot (⌘N)"
+       image @235,541,14,14 deco
      generic @17,575,238,62
       generic #li-b5 @17,575,238,30
        generic @17,575,238,30
@@ -121,18 +121,18 @@ generic @0,0,1000,760
          generic @25,580,20,20
           text @29.04,582.5,11.93,15 t="W"
          text @53,581,194,18 t="Wren"
-        generic @221,575,30,30
-         button #bot-more-b5 @221,575,30,30 lb="More actions: Wren" tab tip="More actions"
-          image @228,582,16,16 deco
+        generic @225,575,26,30
+         button #bot-more-b5 @225,577,26,26 lb="More actions: Wren" tab tip="More actions"
+          image @231,583,14,14 deco
       generic #li-b6 @17,607,238,30
        generic @17,607,238,30
         button #bot-b6 @17,607,238,30 lb="Sedge" tab tip="Alt+↑ and Alt+↓ move it"
          generic @25,612,20,20
           text @31.03,614.5,7.93,15 t="S"
          text @53,613,194,18 t="Sedge"
-        generic @221,607,30,30
-         button #bot-more-b6 @221,607,30,30 lb="More actions: Sedge" tab tip="More actions"
-          image @228,614,16,16 deco
+        generic @225,607,26,30
+         button #bot-more-b6 @225,609,26,26 lb="More actions: Sedge" tab tip="More actions"
+          image @231,615,14,14 deco
    generic @9,602,254,1
    generic @9,603,254,102
     button #new-conversation @17,607,238,30 lb="New conversation" tab
@@ -156,97 +156,97 @@ generic @0,0,1000,760
  generic @264,0,736,760
   generic #sheet @264,8,728,744
    generic @264,8,728,744
-    generic #header @264,8,728,81
-     generic @288,16,680,71
-      generic @288,16,680,71
-       generic @288,16,680,36
-        generic @288,16,680,36
-         generic #page-menu @300,16,668,20
-          heading @300,16,60.43,20 t="Add-ons"
-         text @300,36,668,16 t="What your bots can use."
-       generic @288,52,680,35
-        tablist #page-menu-list @288,52,680,34 lb="Pages of Add-ons"
-         tab #page-menu-list:0 @288,52,97.21,34 lb="Connectors" tab
-          generic @288,56,97.21,24
-           text @288,56,97.21,24 t="Connectors"
-          generic #page-menu-list:0:bar @288,84,97.21,2
-         tab #page-menu-list:1 @389.21,52,56.73,34 lb="Skills"
-          generic @389.21,56,56.73,24
-           text @389.21,56,56.73,24 t="Skills"
-          generic @389.21,84,56.73,2
-         tab #page-menu-list:2 @449.94,52,96.64,34 lb="Workplaces"
-          generic @449.94,56,96.64,24
-           text @449.94,56,96.64,24 t="Workplaces"
-          generic @449.94,84,96.64,2
-         tab #page-menu-list:3 @550.58,52,139.28,34 lb="Bundles & Recipes"
-          generic @550.58,56,139.28,24
-           text @550.58,56,139.28,24 t="Bundles & Recipes"
-          generic @550.58,84,139.28,2
-        generic @288,86,680,1
-    generic #addons-page-body @264,89,728,663 sc=0,0,0,0 end
-     generic @288,89,680,306
-      generic @288,89,680,306
-       generic @288,89,680,24
-       generic @288,113,680,26
-        heading @288,117,554.81,18 t="Installed"
-        generic @854.81,113,113.19,26
-         button #connectors-new @854.81,113,113.19,26 lb="New connector…" tab
-          text @862.81,118.5,97.19,15 t="New connector…"
-       generic @288,139,680,8
-       generic @288,147,680,164
-        generic #connector-docs @288,147,680,80
-         generic @304,155,648,34
-          generic @304,155,606,34
-           generic @304,155,24,24
-            text @306.88,159,18.25,16 t="DO"
-           generic @340,155,570,34
-            heading @340,155,570,18 t="docs"
-            generic @340,173,570,16
-             generic @340,173,215.7,16
-              text @344,173,207.7,16 t="https://docs.example.net/mcp"
-          generic @922,157,30,30
-           generic @922,157,30,30
-            button #connector-docs-more @922,157,30,30 lb="More actions: docs" tab tip="More actions"
-             image @929,164,16,16 deco
-         disclosure #addons:connectors:open:docs @304,201,648,18
-          summary #addons:connectors:open:docs/summary @304,201,648,18 lb="On for 2 of 3 bots that have it, 1 to look at" tab
-           image @304,204,12,12 deco
-           generic @320,201,235.18,18
-            text @320,201,166.48,18 t="On for 2 of 3 bots that have it"
-            alert @486.48,201,68.7,18 t=", 1 to look at"
-        generic #connector-tracker @288,231,680,80
-         generic @304,239,648,34
-          generic @304,239,606,34
-           generic @304,239,24,24
-            text @308.02,243,15.96,16 t="TR"
-           generic @340,239,570,34
-            heading @340,239,570,18 t="tracker"
-            generic @340,257,570,16
-             generic @340,257,148.94,16
-              text @344,257,140.94,16 t="tracker-mcp --stdio"
-          generic @922,241,30,30
-           generic @922,241,30,30
-            button #connector-tracker-more @922,241,30,30 lb="More actions: tracker" tab tip="More actions"
-             image @929,248,16,16 deco
-         disclosure #addons:connectors:open:tracker @304,285,648,18
-          summary #addons:connectors:open:tracker/summary @304,285,648,18 lb="On for 2 of 2 bots that have it, 1 to look at" tab
-           image @304,288,12,12 deco
-           generic @320,285,234.9,18
-            text @320,285,166.2,18 t="On for 2 of 2 bots that have it"
-            alert @486.2,285,68.7,18 t=", 1 to look at"
-       generic @288,311,680,24
-       generic @288,335,680,26
-        heading @288,339,552.1,18 t="Catalog"
-        generic @852.1,335,115.9,26
-         button #catalog-connectors-load @852.1,335,115.9,26 lb="Show the catalog" tab
-          text @860.1,340.5,99.9,15 t="Show the catalog"
-       generic @288,361,680,8
-       text @288,369,680,18 t="A list in Bate's repository on GitHub. Reading it contacts GitHub, so it waits until you ask."
-       generic @288,387,680,8
+    generic #header @264,8,728,65
+     generic @276,16,692,55
+      generic @276,16,692,20
+       generic @276,16,692,20
+        generic @276,16,692,20
+         generic #page-menu @288,16,60.43,20
+          heading @288,16,60.43,20 t="Add-ons"
+         text @360.43,18,137.12,16 t="What your bots can use."
+      generic @276,36,692,35
+       tablist #page-menu-list @276,36,692,34 lb="Pages of Add-ons"
+        tab #page-menu-list:0 @276,36,97.21,34 lb="Connectors" tab
+         generic @276,40,97.21,24
+          text @276,40,97.21,24 t="Connectors"
+         generic #page-menu-list:0:bar @276,68,97.21,2
+        tab #page-menu-list:1 @377.21,36,56.73,34 lb="Skills"
+         generic @377.21,40,56.73,24
+          text @377.21,40,56.73,24 t="Skills"
+         generic @377.21,68,56.73,2
+        tab #page-menu-list:2 @437.94,36,96.64,34 lb="Workplaces"
+         generic @437.94,40,96.64,24
+          text @437.94,40,96.64,24 t="Workplaces"
+         generic @437.94,68,96.64,2
+        tab #page-menu-list:3 @538.58,36,139.28,34 lb="Bundles & Recipes"
+         generic @538.58,40,139.28,24
+          text @538.58,40,139.28,24 t="Bundles & Recipes"
+         generic @538.58,68,139.28,2
+       generic @276,70,692,1
+    generic #addons-page-body @264,73,728,679 sc=0,0,0,0 end
+     generic @288,73,680,306
+      generic @288,73,680,306
+       generic @288,73,680,24
+       generic @288,97,680,26
+        heading @288,101,554.81,18 t="Installed"
+        generic @854.81,97,113.19,26
+         button #connectors-new @854.81,97,113.19,26 lb="New connector…" tab
+          text @862.81,102.5,97.19,15 t="New connector…"
+       generic @288,123,680,8
+       generic @288,131,680,164
+        generic #connector-docs @288,131,680,80
+         generic @304,139,648,34
+          generic @304,139,604,34
+           generic @304,139,24,24
+            text @306.88,143,18.25,16 t="DO"
+           generic @340,139,568,34
+            heading @340,139,568,18 t="docs"
+            generic @340,157,568,16
+             generic @340,157,215.7,16
+              text @344,157,207.7,16 t="https://docs.example.net/mcp"
+          generic @920,140,32,32
+           generic @920,140,32,32
+            button #connector-docs-more @920,140,32,32 lb="More actions: docs" tab tip="More actions"
+             image @929,149,14,14 deco
+         disclosure #addons:connectors:open:docs @304,185,648,18
+          summary #addons:connectors:open:docs/summary @304,185,648,18 lb="On for 2 of 3 bots that have it, 1 to look at" tab
+           image @304,188,12,12 deco
+           generic @320,185,235.18,18
+            text @320,185,166.48,18 t="On for 2 of 3 bots that have it"
+            alert @486.48,185,68.7,18 t=", 1 to look at"
+        generic #connector-tracker @288,215,680,80
+         generic @304,223,648,34
+          generic @304,223,604,34
+           generic @304,223,24,24
+            text @308.02,227,15.96,16 t="TR"
+           generic @340,223,568,34
+            heading @340,223,568,18 t="tracker"
+            generic @340,241,568,16
+             generic @340,241,148.94,16
+              text @344,241,140.94,16 t="tracker-mcp --stdio"
+          generic @920,224,32,32
+           generic @920,224,32,32
+            button #connector-tracker-more @920,224,32,32 lb="More actions: tracker" tab tip="More actions"
+             image @929,233,14,14 deco
+         disclosure #addons:connectors:open:tracker @304,269,648,18
+          summary #addons:connectors:open:tracker/summary @304,269,648,18 lb="On for 2 of 2 bots that have it, 1 to look at" tab
+           image @304,272,12,12 deco
+           generic @320,269,234.9,18
+            text @320,269,166.2,18 t="On for 2 of 2 bots that have it"
+            alert @486.2,269,68.7,18 t=", 1 to look at"
+       generic @288,295,680,24
+       generic @288,319,680,26
+        heading @288,323,552.1,18 t="Catalog"
+        generic @852.1,319,115.9,26
+         button #catalog-connectors-load @852.1,319,115.9,26 lb="Show the catalog" tab
+          text @860.1,324.5,99.9,15 t="Show the catalog"
+       generic @288,345,680,8
+       text @288,353,680,18 t="A list in Bate's repository on GitHub. Reading it contacts GitHub, so it waits until you ask."
+       generic @288,371,680,8
   generic @992,8,8,744
- menu #connector-docs-menu @832,191,160,66 ovl side="bottom"
-  generic @832,191,160,66
-   menuitem #connector-docs-menu:0 @837,196,150,28 lb="Add to bots…" foc tab
-    text @847,202,130,16 t="Add to bots…"
-   menuitem #connector-docs-menu:1 @837,224,150,28 lb="Remove…" tab
-    text @847,230,130,16 t="Remove…"
+ menu #connector-docs-menu @832,176,160,66 ovl side="bottom"
+  generic @832,176,160,66
+   menuitem #connector-docs-menu:0 @837,181,150,28 lb="Add to bots…" foc tab
+    text @847,187,130,16 t="Add to bots…"
+   menuitem #connector-docs-menu:1 @837,209,150,28 lb="Remove…" tab
+    text @847,215,130,16 t="Remove…"

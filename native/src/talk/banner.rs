@@ -4,12 +4,13 @@
 
 use super::{HAND_BACK_KEY, RESUME_KEY};
 use crate::app::App;
+use crate::controls;
 use crate::forms::{self, Kind};
 use crate::state::Bot;
 use crate::tokens::*;
 use crate::view::column_in;
 use serde_json::json;
-use weft::{Align, El, Justify, Role, col, row, text};
+use weft::{El, Role, col};
 
 type V = El<App>;
 
@@ -36,21 +37,10 @@ pub fn banner(app: &App, k: &Tokens, bot: &Bot) -> Option<V> {
         return None;
     }
     let words = format!("{} is paused.", bot.name);
-    let line = row()
+    let line = controls::banner(k, &words, false)
         .key("paused")
         .role(Role::Status)
         .label(words.clone())
-        .gap(SPACE_2)
-        .align(Align::Center)
-        .pad_xy(SPACE_4, SPACE_3)
-        .radius(RADIUS_M)
-        .fill(k.bg_soft)
-        .child(
-            text(words)
-                .font_size(SIZE_UI)
-                .line_height(LEADING)
-                .color(k.fg),
-        )
         .child(
             forms::action(
                 k,
@@ -89,23 +79,10 @@ pub fn browser_banner(app: &App, k: &Tokens, bot: &Bot) -> Option<V> {
         return None;
     }
     let words = "You have control of the browser";
-    let line = row()
+    let line = controls::banner(k, words, true)
         .key("browser-taken")
         .role(Role::Status)
         .label(words)
-        .gap(SPACE_2)
-        .align(Align::Center)
-        .justify(Justify::SpaceBetween)
-        .pad_xy(SPACE_4, SPACE_2)
-        .radius(RADIUS_M)
-        .fill(k.warn_soft)
-        .child(
-            text(words)
-                .font_size(SIZE_UI)
-                .line_height(LEADING)
-                .weight(500)
-                .color(k.warn),
-        )
         .child(
             forms::action(
                 k,
@@ -135,24 +112,10 @@ pub fn ephemeral_banner(app: &App, k: &Tokens) -> Option<V> {
         return None;
     }
     let words = "Temporary conversation — off the record and not saved to memory.";
-    let line = row()
+    let line = controls::banner(k, words, false)
         .key("ephemeral-banner")
         .role(Role::Status)
         .label(words)
-        .gap(SPACE_2)
-        .align(Align::Center)
-        .justify(Justify::SpaceBetween)
-        .pad_xy(SPACE_4, SPACE_2)
-        .radius(RADIUS_M)
-        .fill(k.bg_soft)
-        .child(
-            text(words)
-                .font_size(SIZE_SMALL)
-                .line_height(LEADING_SMALL)
-                .color(k.fg_muted)
-                .w(0.0)
-                .grow(1.0),
-        )
         .child(
             forms::action(k, PROMOTE, "Keep conversation", Kind::Fill, true, true)
                 .on_press(|app: &mut App| app.promote_open_conversation()),

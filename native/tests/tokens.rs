@@ -198,11 +198,9 @@ fn a_replys_markdown_is_set_as_the_pages_rules_set_it() {
     let hr = words(&rule(".bubble hr", "margin"));
     assert_eq!(p.rule_margin.above, beyond(px(&hr[0])), "above a rule");
     assert_eq!(p.rule_margin.below, beyond(px(&hr[0])), "below a rule");
-    // A list's marks are in its padding; its items are close; blocks are a step apart.
-    assert_eq!(p.marker_w, px(&rule(".bubble :is(ul, ol)", "padding-left")));
-    assert_eq!(p.gap_tight, px(&words(&rule(".bubble li", "margin"))[0]));
+    // A list is spaced as weft spaces it; blocks are a step apart.
     assert_eq!(p.gap, px(&words(&rule(".bubble :is(ul, ol)", "margin"))[0]));
-    // A quote is a soft block with the radius of a control; its sides are as far in as the page's.
+    // A quote is weft's: a bar at its start, its words muted.
     let quote = words(&rule(".bubble blockquote", "padding"));
     assert_eq!(
         p.quote_pad_y,
@@ -214,18 +212,8 @@ fn a_replys_markdown_is_set_as_the_pages_rules_set_it() {
         px(&quote[1]),
         "at the sides of a quote's text"
     );
-    assert_eq!(
-        rule(".bubble blockquote", "color"),
-        "var(--fg-muted)",
-        "a quote is in the muted colour"
-    );
     assert_eq!(p.quote_text, Some(t.colors.text_muted));
-    assert_eq!(
-        t.radii.medium,
-        px(&rule(".bubble blockquote", "border-radius"))
-    );
-    assert_eq!(rule(".bubble blockquote", "background"), "var(--bg-soft)");
-    assert_eq!(native::view::MARKDOWN.quote, Quote::Soft);
+    assert_eq!(native::view::MARKDOWN.quote, Quote::Bar);
     // A table: a cell's text is the reply's, and its room is the page's, side by side.
     let cell = words(&rule(".bubble th, .bubble td", "padding"));
     assert_eq!(cell.len(), 4);
@@ -235,7 +223,8 @@ fn a_replys_markdown_is_set_as_the_pages_rules_set_it() {
             top: px(&cell[0]),
             right: px(&cell[1]),
             bottom: px(&cell[2]),
-            left: px(&cell[3]),
+            // The table is ruled round every cell, so words keep off the line at their start.
+            left: tokens::SPACE_3,
         },
         "the room of a cell"
     );
@@ -245,13 +234,9 @@ fn a_replys_markdown_is_set_as_the_pages_rules_set_it() {
         (text, line),
         "the text of a cell is the reply's"
     );
-    assert_eq!(
-        rule(".bubble th", "border-bottom"),
-        "1px solid var(--border-strong)"
-    );
-    assert_eq!(native::view::MARKDOWN.table_rules, TableRules::HeadLine);
-    // Code: `.92em` of the text on the text's line, on the fill, with no line round it, its tools
-    // over the corner while it is pointed at.
+    assert_eq!(native::view::MARKDOWN.table_rules, TableRules::Grid);
+    // Code: `.92em` of the text on the text's line, on the fill, in weft's bordered block with its
+    // strip always there.
     assert_eq!(
         rule("code, pre, kbd", "font-size"),
         "max(.92em, var(--size-small))"
@@ -271,8 +256,8 @@ fn a_replys_markdown_is_set_as_the_pages_rules_set_it() {
     assert_eq!(t.code.surface, tokens::Tokens::of(Scheme::Light).fill());
     assert!(!rule("pre", "border-radius").is_empty() && !STYLE.contains("pre { border"));
     assert!(STYLE.contains(".code:hover .tools"));
-    assert_eq!(native::view::MARKDOWN.code_header, CodeHeader::Hover);
-    const { assert!(!native::view::MARKDOWN.code_border) };
+    assert_eq!(native::view::MARKDOWN.code_header, CodeHeader::Always);
+    const { assert!(native::view::MARKDOWN.code_border) };
 }
 
 /// The sizes of the prose are the page's in the dark appearance as in the light; the quote's

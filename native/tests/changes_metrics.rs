@@ -22,9 +22,6 @@ use weft_gfx::{Cmd, Paint};
 
 const PEARS: &str = "notes/pears.md";
 
-/// The stylesheet's selector of the quiet lines of a run.
-const RUN: &str = ".item.run, .item.plan, .item.working, .item.forked, .item.steered, .item.checked, .item.ended, .item.retrying";
-
 /// Where the words inside `at` are drawn from, left to right.
 fn drawn_x(w: &mut World, at: Bounds) -> f32 {
     w.rt.frame()
@@ -260,17 +257,17 @@ fn the_head_of_the_pane_has_the_padding_the_title_and_the_close_button_of_the_st
     let pad = words(&rule(".pane-head", "padding"));
     close(
         head.h,
-        2.0 * px(&pad[0]) + px(&rule("button", "min-height")),
+        2.0 * px(&pad[0]) + native::tokens::FIELD_H,
         "the head is its padding and a button tall",
     );
     close(
         close_button.w,
-        px(&rule("button.round", "width")),
-        "the close button is round",
+        native::tokens::FIELD_H,
+        "the close button is a control wide",
     );
     close(
         close_button.h,
-        px(&rule("button", "min-height")),
+        native::tokens::FIELD_H,
         "and a control tall",
     );
     close(
@@ -685,7 +682,7 @@ fn the_box_to_comment_in_has_the_padding_the_gaps_the_font_and_the_colour_of_the
     close(add.x - boxed.x, pad, "the buttons start at the padding");
     close(
         add.h,
-        px(&rule("button", "min-height")),
+        native::tokens::FIELD_H,
         "Add comment is a control tall",
     );
     close(
@@ -835,24 +832,11 @@ fn the_buttons_under_a_run_and_its_line_have_the_size_the_padding_the_gap_and_th
         "button.ghost has no background"
     );
     assert_eq!(rule("button.ghost", "background"), "none");
-    let line = by_text(&mut w.rt, "Changed 1 file");
-    close(
-        see.x - (line.x + line.w),
-        px(&rule(".item.run .changed", "gap")),
-        "the gap between the words and the button",
-    );
+    let summary = by_key(&mut w.rt, "run-19/summary");
     close(
         see.y + see.h / 2.0,
-        line.y + line.h / 2.0,
-        "the words and the button share a middle (align-items: center)",
-    );
-    check_text(
-        &mut w.rt,
-        line,
-        "Changed 1 file",
-        px(&rule(RUN, "font-size")),
-        LEADING,
-        "the changed line",
+        summary.y + summary.h / 2.0,
+        "the run's row and the button share a middle",
     );
     // Undo, in the calls of the opened runs.
     press(&mut w, "run-19/summary");

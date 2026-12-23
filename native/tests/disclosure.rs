@@ -49,7 +49,7 @@ fn a_run_of_calls_is_a_disclosure_that_the_summary_opens_with_the_keys_and_the_p
         states(&summary).contains(&"collapsed".to_owned()),
         "{summary}"
     );
-    assert_eq!(summary["name"], "Read 2 files, ran 2 commands");
+    assert_eq!(summary["name"], "1 failed, read 2 files, ran 1 command");
     // Like `details.run > summary { display: inline-flex }`: shrink-wrapped, not the whole row.
     let run_box = by_key(&mut w.rt, "run-3");
     let summary_box = by_key(&mut w.rt, "run-3/summary");

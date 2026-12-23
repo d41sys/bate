@@ -534,9 +534,6 @@ pub fn theme(scheme: Scheme) -> Theme {
 
     let p = &mut t.prose;
     p.gap = SPACE_2;
-    p.gap_tight = SPACE_0;
-    p.indent = 0.0;
-    p.marker_w = SPACE_5;
     p.h1 = size(SIZE_CHAT_HEAD, LEADING_CHAT_HEAD);
     p.h2 = size(SIZE_CHAT_HEAD, LEADING_CHAT_HEAD);
     p.h3 = size(SIZE_CHAT, LEADING_CHAT);
@@ -544,7 +541,6 @@ pub fn theme(scheme: Scheme) -> Theme {
     p.h5 = size(SIZE_CHAT, LEADING_CHAT);
     p.h6 = size(SIZE_CHAT, LEADING_CHAT);
     p.heading_weight = WEIGHT_STRONG;
-    p.quote_bar = 0.0;
     // A heading's and a rule's margin is what the page's is beyond the step between two blocks:
     // the page's margins collapse into the neighbour's, the engine's add to the gap.
     p.heading_margin = [Margin::new(SPACE_4 - SPACE_2, 0.0); 6];
@@ -563,7 +559,7 @@ pub fn theme(scheme: Scheme) -> Theme {
         top: SPACE_1,
         right: SPACE_4,
         bottom: SPACE_1,
-        left: 0.0,
+        left: SPACE_3,
     };
 
     let code = &mut t.code;

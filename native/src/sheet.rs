@@ -378,26 +378,16 @@ fn bullets(k: &Tokens, lines: &[String]) -> V {
 /// A checkbox: a square with a tick in it, on the main colour while it is ticked, with the margins
 /// of a browser's own (`3px 3px 3px 4px`).
 pub(crate) fn checkbox(k: &Tokens, on: bool) -> V {
-    let b = el()
-        .size(SIZE_UI, SIZE_UI)
-        .shrink(0.0)
-        .radius(RADIUS_S)
-        .center();
+    // The mark of [`weft_kit::Checkbox`]; the row around it is what is pressed.
+    let c = theme(k.scheme).colors;
+    let b = el().size(16.0, 16.0).shrink(0.0).radius(4.0).center();
     let b = if on {
-        b.fill(k.ink)
-            .child(sign(Glyph::Check, SIZE_UI - 2.0, k.on_ink))
+        b.fill(c.accent)
+            .child(sign(Glyph::Check, 12.0, c.on_accent))
     } else {
-        b.border(1.0, k.border_field)
+        b.fill(c.raised).border(1.0, k.border_field)
     };
-    row()
-        .shrink(0.0)
-        .pad_edges(weft::Edges {
-            top: 3.0,
-            right: 3.0,
-            bottom: 3.0,
-            left: 4.0,
-        })
-        .child(b)
+    row().shrink(0.0).pad(SPACE_0).child(b)
 }
 
 /// `label.row`: a checkbox, the bot's avatar and its name; one that cannot be ticked is dimmed and
@@ -434,32 +424,14 @@ fn who_row(k: &Tokens, item: &Item, on: bool) -> V {
     }
 }
 
-/// `.sheet > form button`: the one action a form is for, powered by [`weft_kit::Button`]
-/// (`ButtonVariant::Primary`, with `.danger(c.danger)` for removals). When disabled, uses legible
-/// muted ink on a neutral surface with a hairline border (never faded white-on-grey).
+/// `.sheet > form button`: the one action a form is for.
 fn action_button(k: &Tokens, c: &Content, enabled: bool) -> V {
-    if !enabled {
-        return crate::controls::button(k, "sheet-go".to_owned(), &c.action, true)
-            .opacity(1.0)
-            .cursor(weft::Cursor::NotAllowed)
-            .h(FIELD_H)
-            .pad_xy(SPACE_3, 0.0)
-            .radius(RADIUS_M)
-            .fill(k.tile_fill())
-            .justify(weft::Justify::Center)
-            .child(words(&c.action, SIZE_UI, LEADING, k.fg_muted).weight(500));
-    }
-    crate::controls::kit_cx(k.scheme, |cx| {
-        weft_kit::Button::new("sheet-go", &c.action)
-            .variant(weft_kit::ButtonVariant::Primary)
-            .size(weft_kit::ButtonSize::Medium)
-            .danger(c.danger)
-            .build(cx)
-    })
-    .h(FIELD_H)
-    .pad_xy(SPACE_3, 0.0)
-    .radius(RADIUS_M)
-    .on_press(go)
+    let kind = if c.danger {
+        crate::forms::Kind::Destroy
+    } else {
+        crate::forms::Kind::Primary
+    };
+    crate::forms::action(k, "sheet-go", &c.action, kind, false, enabled).on_press(go)
 }
 
 fn small_button(k: &Tokens, key: &str, label: &str, on_press: impl Fn(&mut App) + 'static) -> V {
@@ -474,8 +446,6 @@ pub fn view(app: &App, cx: &Cx, k: &Tokens) -> Vec<V> {
     let Some(mut c) = content(app, cx, &open.ask, k) else {
         return Vec::new();
     };
-    let (window_w, window_h) = cx.size();
-    let room = window_h - 2.0 * SPACE_4;
     let running = open.job.is_some();
     let ticked = &open.ticked;
 
@@ -572,22 +542,15 @@ pub fn view(app: &App, cx: &Cx, k: &Tokens) -> Vec<V> {
                 close(app);
             }),
         );
-    let width = THREAD_W.min(window_w - 2.0 * SPACE_4);
-    // What the dialog has above and below what scrolls: its padding, the title and the actions.
-    let body = col()
-        .key("sheet-body")
-        .scroll_y()
-        .max_h(room - CONTROL_H - ROW_H - 2.0 * SPACE_5 - 2.0 * SPACE_4)
-        .child(flow.col());
-    crate::controls::kit_cx_window(k.scheme, (window_w, window_h), |cx| {
-        weft_kit::Dialog::new("sheet-panel", c.title.clone())
-            .size(width)
-            .child(body)
-            .child(actions)
-            .on_dismiss(|app: &mut App, _| {
-                close(app);
-            })
-            .build(cx)
+    let ask = crate::dialog::Ask {
+        key: "sheet-panel".to_owned(),
+        title: c.title.clone(),
+        body: flow.col(),
+        actions,
+        focus: None,
+    };
+    crate::dialog::dialog(k, cx, ask, |app| {
+        close(app);
     })
     .into()
 }

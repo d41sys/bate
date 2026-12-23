@@ -5,8 +5,11 @@ use crate::app::App;
 use crate::icons::Glyph;
 use crate::tokens::*;
 use weft::motion::{Motion, Transition};
-use weft::{Align, Color, Cursor, Cx, El, Role, Scheme, TextSize, rich, row, span, text};
-use weft_kit::{Button, ButtonSize, ButtonVariant, IconButton};
+use weft::{
+    Align, Color, Cursor, Cx, El, Placement, Role, Scheme, Side, TextSize, overlay, rich, row,
+    span, text,
+};
+use weft_kit::{Button, ButtonSize, ButtonVariant, IconButton, Tone as KitTone};
 
 type V = El<App>;
 
@@ -57,6 +60,11 @@ pub fn kit_cx_window<R>(scheme: Scheme, window: (f32, f32), f: impl FnOnce(&Cx) 
     };
     t.text.sm = ui_text;
     t.text.md = ui_text;
+    // A dialog's title.
+    t.text.lg = TextSize {
+        size: SIZE_TITLE,
+        line: LEADING,
+    };
     let cx = Cx::new(&t, window, 1.0, false);
     f(&cx)
 }
@@ -71,6 +79,23 @@ impl Tip for V {
     fn tip(self, words: impl Into<String>) -> Self {
         self.tooltip(words).tooltip_max_width(TIP_W)
     }
+}
+
+/// What a tooltip says, shown over the element `key` while the keyboard is on it: weft's own
+/// tooltips answer the pointer alone.
+pub fn focus_words(cx: &Cx, k: &Tokens, key: &str, said: &str) -> Option<V> {
+    (cx.focus_within(key) && cx.focus_visible()).then(|| {
+        overlay()
+            .anchor(key)
+            .placement(Placement::default().side(Side::Top).gap(SPACE_1))
+            .passive()
+            .max_w(TIP_W)
+            .pad_xy(SPACE_2, SPACE_1)
+            .radius(RADIUS_M)
+            .fill(k.bg_raised)
+            .border(1.0, k.border)
+            .child(words(said, SIZE_SMALL, LEADING_SMALL, k.fg))
+    })
 }
 
 /// A line of the UI's size, in the colour of the words.
@@ -107,66 +132,231 @@ pub fn button(k: &Tokens, key: String, label: &str, disabled: bool) -> V {
     }
 }
 
-/// `button.small`: a line of words on a fill, built on [`weft_kit::Button`].
-pub fn small(k: &Tokens, key: String, label: &str, words: &str, disabled: bool) -> V {
-    kit_cx_small(k.scheme, |cx| {
-        Button::new(key, words)
-            .variant(ButtonVariant::Secondary)
-            .size(ButtonSize::Small)
-            .disabled(disabled)
-            .build(cx)
-    })
-    .label(label)
-    .h(CONTROL_H_SMALL)
-    .pad_xy(SPACE_2, 0.0)
-    .radius(RADIUS_M)
-    .fill(k.fill())
-    .hover_fill(if disabled { k.fill() } else { k.fill_hover() })
+/// The kinds of button there are. Every button of words is one of these, in one of two heights
+/// (`FIELD_H`, or `CONTROL_H_SMALL` for one in a row or a bar), rounded `RADIUS_M`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    /// The quiet fill: what most buttons are.
+    Fill,
+    /// The one thing a form or a card is for.
+    Primary,
+    /// Refuses or starts to remove: words in the colour of danger.
+    Danger,
+    /// Takes something away for good: on the colour of danger.
+    Destroy,
+    /// Words only, a fill while pointed at.
+    Ghost,
 }
 
-/// `button.ghost.small`: a line of quiet words, a fill only while pointed at, built on [`weft_kit::Button`].
-pub fn ghost(k: &Tokens, key: String, label: &str, words: &str, disabled: bool) -> V {
-    kit_cx_small(k.scheme, |cx| {
-        Button::new(key, words)
-            .variant(ButtonVariant::Ghost)
-            .size(ButtonSize::Small)
-            .disabled(disabled)
-            .build(cx)
-    })
-    .label(label)
-    .h(CONTROL_H_SMALL)
-    .pad_xy(SPACE_2, 0.0)
-    .radius(RADIUS_M)
-    .hover_fill(if disabled {
-        Color::TRANSPARENT
+/// A button of words: [`weft_kit::Button`] in the window's two heights. `enabled` false dims it and
+/// takes its press away.
+pub fn action(
+    k: &Tokens,
+    key: impl Into<String>,
+    words_of: &str,
+    kind: Kind,
+    small: bool,
+    enabled: bool,
+) -> V {
+    // A filled button that cannot be pressed yet is not faded, which leaves its words hard to
+    // read: it is an outline with nothing in it and quiet words, told from a quiet one that can
+    // be pressed.
+    let waits = !enabled && matches!(kind, Kind::Primary | Kind::Destroy | Kind::Fill);
+    let (variant, danger) = match kind {
+        _ if waits => (ButtonVariant::Secondary, false),
+        Kind::Fill => (ButtonVariant::Secondary, false),
+        Kind::Primary => (ButtonVariant::Primary, false),
+        Kind::Danger => (ButtonVariant::Ghost, true),
+        Kind::Destroy => (ButtonVariant::Primary, true),
+        Kind::Ghost => (ButtonVariant::Ghost, false),
+    };
+    let (height, pad) = if small {
+        (CONTROL_H_SMALL, SPACE_2)
     } else {
-        k.bg_hover
+        (FIELD_H, SPACE_3)
+    };
+    let build = |cx: &Cx| {
+        let b = Button::new(key.into(), words_of)
+            .variant(variant)
+            .size(if small {
+                ButtonSize::Small
+            } else {
+                ButtonSize::Medium
+            })
+            .danger(danger)
+            .disabled(!enabled);
+        if waits {
+            b.tone(KitTone::Neutral).build(cx)
+        } else {
+            b.build(cx)
+        }
+    };
+    let b = if small {
+        kit_cx_small(k.scheme, build)
+    } else {
+        kit_cx(k.scheme, build)
+    }
+    .h(height)
+    .pad_xy(pad, 0.0)
+    .radius(RADIUS_M);
+    if waits {
+        // The line takes its px from the padding, so nothing moves when the button can be pressed.
+        return b
+            .pad_xy(pad - 1.0, 0.0)
+            .border(1.0, k.border_strong)
+            .fill(Color::TRANSPARENT)
+            .hover_fill(Color::TRANSPARENT)
+            .opacity(1.0);
+    }
+    if variant != ButtonVariant::Secondary {
+        return b;
+    }
+    b.fill(k.tile_fill()).hover_fill(if enabled {
+        k.tile_fill_hover()
+    } else {
+        k.tile_fill()
     })
 }
 
-/// `.item .actions button`: one sign, a control wide, quiet until pointed at. Its tooltip is its
-/// label (`data-tip`); a caller whose tip says more sets its own.
-pub fn tool(k: &Tokens, key: String, label: &str, glyph: Glyph, disabled: bool) -> V {
+/// A button whose press is being answered: [`weft_kit::Button`] loading, its spinner before its
+/// words, taking no press.
+pub fn busy(k: &Tokens, key: impl Into<String>, words_of: &str, small: bool) -> V {
+    let height = if small { CONTROL_H_SMALL } else { FIELD_H };
+    let build = |cx: &Cx| {
+        Button::new(key.into(), words_of)
+            .variant(ButtonVariant::Secondary)
+            .loading(true)
+            .build(cx)
+    };
+    let b = if small {
+        kit_cx_small(k.scheme, build)
+    } else {
+        kit_cx(k.scheme, build)
+    };
+    b.h(height)
+        .pad_xy(if small { SPACE_2 } else { SPACE_3 }, 0.0)
+        .radius(RADIUS_M)
+        .fill(k.tile_fill())
+}
+
+/// A small button of words on the quiet fill, whose name for a screen reader is `label`.
+pub fn small(k: &Tokens, key: String, label: &str, words: &str, disabled: bool) -> V {
+    action(k, key, words, Kind::Fill, true, !disabled).label(label)
+}
+
+/// A small button of words with no fill until it is pointed at.
+pub fn ghost(k: &Tokens, key: String, label: &str, words: &str, disabled: bool) -> V {
+    action(k, key, words, Kind::Ghost, true, !disabled).label(label)
+}
+
+/// A button of one sign: [`weft_kit::IconButton`], square, as high as a button of words, quiet
+/// until pointed at. Its tooltip is its label; a caller whose tip says more sets its own.
+pub fn icon(
+    k: &Tokens,
+    key: impl Into<String>,
+    label: &str,
+    glyph: Glyph,
+    small: bool,
+    disabled: bool,
+) -> V {
+    icon_of(k, key, label, glyph, Kind::Ghost, small, disabled)
+}
+
+/// [`icon`] of another [`Kind`]: the composer's send is the main one, its stop a filled one.
+pub fn icon_of(
+    k: &Tokens,
+    key: impl Into<String>,
+    label: &str,
+    glyph: Glyph,
+    kind: Kind,
+    small: bool,
+    disabled: bool,
+) -> V {
+    // As with a button of words: a main button that cannot be pressed yet is the quiet fill.
+    let (variant, tone) = match kind {
+        Kind::Primary | Kind::Destroy if disabled => (ButtonVariant::Secondary, KitTone::Neutral),
+        Kind::Fill => (ButtonVariant::Secondary, KitTone::Neutral),
+        Kind::Primary => (ButtonVariant::Primary, KitTone::Accent),
+        Kind::Danger => (ButtonVariant::Secondary, KitTone::Danger),
+        Kind::Destroy => (ButtonVariant::Primary, KitTone::Danger),
+        Kind::Ghost => (ButtonVariant::Ghost, KitTone::Neutral),
+    };
+    let side = if small { CONTROL_H_SMALL } else { FIELD_H };
     let b = kit_cx_small(k.scheme, |cx| {
-        IconButton::new(key, label, glyph.drawn())
+        IconButton::new(key.into(), label, glyph.drawn())
             .size(ButtonSize::Compact)
+            .variant(variant)
+            .tone(tone)
+            .danger(kind == Kind::Destroy && !disabled)
             .disabled(disabled)
             .build(cx)
     })
     .tip(label)
-    .size(CONTROL_H_SMALL, CONTROL_H_SMALL)
+    .size(side, side)
     .radius(RADIUS_M);
-    if disabled {
-        b
-    } else {
-        b.hover_fill(k.bg_hover)
+    // The same for a main button of one sign.
+    if disabled && matches!(kind, Kind::Primary | Kind::Destroy) {
+        return b.fill(k.tile_fill()).opacity(1.0);
     }
+    match variant {
+        ButtonVariant::Ghost if !disabled => b.hover_fill(k.bg_hover),
+        _ => b,
+    }
+}
+
+/// The cross that shuts a pane, a panel or a bar.
+pub fn close(k: &Tokens, key: impl Into<String>, label: &str) -> V {
+    icon(k, key, label, Glyph::X, false, false)
+}
+
+/// One action of a message: [`icon`], small.
+pub fn tool(k: &Tokens, key: String, label: &str, glyph: Glyph, disabled: bool) -> V {
+    icon(k, key, label, glyph, true, disabled)
+}
+
+/// A state said in a word or two on its own tint: [`weft_kit::Tag`].
+pub fn tag(k: &Tokens, words_of: &str, tone: KitTone) -> V {
+    kit_cx_small(k.scheme, |cx| {
+        weft_kit::Tag::new(words_of).tone(tone).build(cx)
+    })
+    .h(LEADING)
+    .shrink(0.0)
+}
+
+/// The one look of a line that says something about the screen and offers what to do about it:
+/// quiet, or washed with the colour of what needs the person. The caller gives it its key, role
+/// and name, and puts its buttons after the words.
+pub fn banner(k: &Tokens, words_of: &str, warns: bool) -> V {
+    let (fill, ink) = if warns {
+        (k.warn_soft, k.warn)
+    } else {
+        (k.bg_soft, k.fg)
+    };
+    row()
+        .gap(SPACE_2)
+        .align(Align::Center)
+        .pad_xy(SPACE_4, SPACE_3)
+        .radius(RADIUS_M)
+        .fill(fill)
+        .child(words(words_of, SIZE_UI, LEADING, ink).w(0.0).grow(1.0))
+}
+
+/// The one look of a screen or a section with nothing in it: [`weft_kit::EmptyState`], its sign,
+/// what is so, and under it (`child`) what can be done about it.
+pub fn empty(k: &Tokens, key: &str, glyph: weft::Builtin, title: &str) -> V {
+    kit_cx(k.scheme, |cx| {
+        weft_kit::EmptyState::new(key.to_owned(), title)
+            .icon(glyph)
+            .build(cx)
+    })
+    .shrink(0.0)
 }
 
 /// A working mark, lit by steps: `turn` is its place in a row of marks that light one after
 /// another. It asks the runtime for the step (`Cx::phased`), so a window with a bot at work
 /// draws under three frames a second rather than one at every refresh of the screen, and none
-/// while the mark is out of sight or the window hidden. With reduced motion it holds the middle.
+/// while the mark is scrolled out of sight. A hidden window is not drawn, but weft still wakes it
+/// for each step. With reduced motion it holds the middle.
 pub fn beat(cx: &Cx, mark: V, turn: u64) -> V {
     if cx.reduced_motion() {
         return mark.opacity(0.65);

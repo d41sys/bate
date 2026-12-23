@@ -213,6 +213,15 @@ fn small(words: String, ink: Color) -> V {
         .color(ink)
 }
 
+/// Whether the turn that the item at `at` is part of has chips under its answer.
+pub fn listed_from(app: &App, at: usize) -> bool {
+    (at..app.shown.len())
+        .find(|&end| ends_at(app, end))
+        .and_then(|end| turn_ending(&app.shown, end))
+        .and_then(|turn| app.state.pages.value::<Listed>(&turn.key()))
+        .is_some_and(|listed| !listed.files.is_empty())
+}
+
 /// The chips under the answer of the turn whose last item is `shown[i]`, if it changed files.
 pub fn chips(app: &App, i: usize, k: &Tokens) -> Option<V> {
     if !ends_at(app, i) {

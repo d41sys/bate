@@ -81,12 +81,12 @@ fn a_row_is_a_tile_with_the_padding_the_gap_and_the_height_of_the_stylesheet() {
     );
     close(
         more.w,
-        px(&rule("button.round", "width")),
+        native::tokens::FIELD_H,
         "the width of a round button",
     );
     close(
         more.h,
-        px(&rule("button", "min-height")),
+        native::tokens::FIELD_H,
         "the height of a round button",
     );
     // A row is as wide as the list: the tiles of one list have one width.
@@ -345,4 +345,18 @@ fn a_checkbox_row_of_the_sheet_is_as_high_as_a_control() {
     );
     let all = by_key(&mut w.rt, "sheet-all");
     close(all.h, px(&rule(SMALL, "min-height")), "Select all");
+}
+
+#[test]
+fn a_line_parts_what_scrolls_from_the_buttons_under_it() {
+    let mut w = on_page("Connectors");
+    press(&mut w, "connectors-new");
+    quiet(&mut w);
+    let body = by_key(&mut w.rt, "sheet-panel-body");
+    let line = by_key(&mut w.rt, "sheet-panel-rule");
+    let actions = by_key(&mut w.rt, "sheet-actions");
+    close(line.h, 1.0, "a hairline");
+    close(line.w, body.w, "as wide as what scrolls");
+    close(line.y, body.y + body.h, "right under it");
+    assert!(actions.y > line.y, "the buttons are under the line");
 }

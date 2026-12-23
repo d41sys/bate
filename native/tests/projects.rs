@@ -10,7 +10,7 @@ mod support;
 
 use native::app::Screen;
 use native::fixture::Data;
-use native::window::settle;
+use native::window::{rest, settle};
 use projects_world::*;
 use serde_json::json;
 use support::*;
@@ -110,7 +110,9 @@ fn new_project_opens_the_dialog_over_the_projects_page_and_cancel_shuts_it() {
 #[test]
 fn the_scrim_and_escape_shut_the_dialog() {
     let mut w = new_project();
-    press(&mut w, "dialog-scrim");
+    // A real press on the dim, far from the card.
+    w.rt.press_at(4.0, 4.0);
+    rest(&mut w.rt);
     assert!(!has_key(&mut w.rt, "project-dialog"));
     let mut w = new_project();
     assert!(key(&mut w, "Escape"));
@@ -626,4 +628,11 @@ fn a_bot_that_cannot_be_deleted_stops_the_delete_and_says_why() {
     assert!(says_part(&mut w, "Quill is working"));
     assert!(got(&w, "delete_project").is_empty());
     assert_eq!(w.rt.state().screen, Screen::ProjectSettings);
+}
+
+#[test]
+fn the_dialog_of_a_project_is_the_kit_dialog() {
+    let mut w = new_project();
+    assert!(has_key(&mut w.rt, "project-dialog:scrim"));
+    assert!(has_key(&mut w.rt, "project-dialog:title"));
 }

@@ -1,5 +1,6 @@
 //! A bot's transcript entries (PROTOCOL.md, "Transcript") turned into what the conversation shows.
 
+use crate::call_words::{self, State};
 use crate::times::Calendar;
 use serde::Deserialize;
 use serde::de::{self, Deserializer, MapAccess, SeqAccess, Visitor};
@@ -672,10 +673,11 @@ fn put(items: &mut Vec<Item>, row: &Row) -> bool {
                     }
                 }
             }
+            let (tool, args) = call_words::own_name(tool, args);
             items.push(Item::Tool(Call {
                 id,
                 call: call.clone(),
-                tool: tool.clone(),
+                tool: tool.to_owned(),
                 args: args.clone(),
                 ..Call::default()
             }));
@@ -1037,51 +1039,63 @@ fn say(tool: &str) -> Key<'_> {
         "edit" => "edit",
         "change" => "change",
         "search" => "search",
-        "fetch" => "fetch",
+        "fetch" | "web_fetch" => "fetch",
         "browser" => "browser",
         "web_search" => "web_search",
         _ => "other",
     })
 }
 
-/// What a run did, in the person's words. `running`: the bot is still at it. `failed`: the calls that failed.
+/// What a run did, in the person's words. `text` counts the calls that came back and those still
+/// going; the rest are counted apart, so that none of them is said as done. `running`: the bot is
+/// still at it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Described {
     pub text: String,
     pub running: bool,
     pub failed: usize,
+    pub waiting: usize,
+    pub unfinished: usize,
 }
 
-/// What a run did, in the person's words: "Ran 3 commands, read 1 file". `live`: the bot is still at it,
-/// so a kind with a call not finished is said as it goes ("Running 2 commands") and `running` is true.
-/// `failed` counts the calls that failed: the line must show it without the run being opened.
-pub fn describe(parts: &[Part], live: bool) -> Described {
+/// What a run did, in the person's words: "Ran 3 commands, read 1 file". `live`: the bot is still at
+/// it, so a kind with a call not finished is said as it goes ("Running 2 commands") and `running`
+/// is true. `asked`: it waits for an answer instead. The calls that failed, wait or never came
+/// back are only counted: the line must show them without the run being opened.
+pub fn describe(parts: &[Part], live: bool, asked: bool) -> Described {
     // Each kind in the order it first appears: how many calls, and whether one is still going.
     let mut kinds: Vec<(Key, usize, bool)> = Vec::new();
-    let mut failed = 0;
+    let (mut failed, mut waiting, mut unfinished, mut calls) = (0, 0, 0, 0);
     for part in parts {
         let Part::Tool(call) = part else { continue };
-        let key = say(&call.tool);
-        let at = match kinds.iter().position(|k| k.0 == key) {
-            Some(at) => at,
-            None => {
-                kinds.push((key, 0, false));
-                kinds.len() - 1
+        calls += 1;
+        let state = call_words::state(call, live, asked);
+        match state {
+            State::Failed => failed += 1,
+            State::Waiting => waiting += 1,
+            State::Unfinished => unfinished += 1,
+            State::Done | State::Going => {
+                let key = say(&call.tool);
+                let at = match kinds.iter().position(|k| k.0 == key) {
+                    Some(at) => at,
+                    None => {
+                        kinds.push((key, 0, false));
+                        kinds.len() - 1
+                    }
+                };
+                kinds[at].1 += 1;
+                kinds[at].2 |= state == State::Going;
             }
-        };
-        let kind = &mut kinds[at];
-        kind.1 += 1;
-        kind.2 |= live && call.output.is_none();
-        if call.is_error == Some(true) {
-            failed += 1;
         }
     }
-    let running = live && (kinds.is_empty() || kinds.iter().any(|k| k.2));
-    if kinds.is_empty() {
+    let running = live && waiting == 0 && (calls == 0 || kinds.iter().any(|k| k.2));
+    if calls == 0 {
         return Described {
             text: if running { "Thinking…" } else { "Thought" }.to_string(),
             running,
             failed,
+            waiting,
+            unfinished,
         };
     }
     let mut text = String::new();
@@ -1107,6 +1121,8 @@ pub fn describe(parts: &[Part], live: bool) -> Described {
         text,
         running,
         failed,
+        waiting,
+        unfinished,
     }
 }
 
@@ -1118,35 +1134,68 @@ fn first<'a>(values: impl IntoIterator<Item = Option<&'a Json>>) -> Option<&'a s
         .find_map(|v| v.as_str().filter(|s| !s.is_empty()))
 }
 
-/// What a call acted on, to name its row: the command, else the path, else what was searched for; the tool's name only when nothing else is known.
-pub fn aim(call: &Call) -> Cow<'_, str> {
+/// What a call acted on: the command or address, else the path or the files, else what was
+/// searched for. `None` when its arguments name none of them.
+pub fn target(call: &Call) -> Option<Cow<'_, str>> {
     let a = &call.args;
     if call.tool == "web_search" {
-        return match first([a.get("query")]) {
+        return Some(match first([a.get("query")]) {
             Some(query) => Cow::Owned(format!("Searched the web: {query}")),
             None => Cow::Borrowed("Searched the web"),
-        };
+        });
     }
     let input = a.get("rawInput");
     let raw = |key: &str| input.and_then(|i| i.get(key));
     if let Some(acted) = first([a.get("command"), raw("command"), a.get("url"), raw("url")]) {
-        return Cow::Borrowed(acted);
+        return Some(Cow::Borrowed(acted));
     }
     let located = match a.get("locations") {
         Some(Json::Array(locations)) => locations.first().and_then(|l| l.get("path")),
         _ => None,
     };
-    let path = first([a.get("path"), raw("path"), raw("file_path"), located]);
+    let path = first([
+        a.get("path"),
+        raw("path"),
+        raw("file_path"),
+        located,
+        a.get("file_path"),
+        a.get("filePath"),
+        raw("filePath"),
+        a.get("notebook_path"),
+    ]);
     if let Some(pattern) = first([a.get("pattern"), raw("pattern"), raw("query")]) {
-        return match path {
+        return Some(match path {
             Some(path) => Cow::Owned(format!("{pattern} in {path}")),
             None => Cow::Borrowed(pattern),
-        };
+        });
     }
-    Cow::Borrowed(
-        path.or_else(|| first([a.get("title"), a.get("action")]))
-            .unwrap_or(&call.tool),
-    )
+    if let Some(path) = path {
+        return Some(Cow::Borrowed(path));
+    }
+    let mut files = changes_of(a);
+    let file = files.next()?;
+    Some(match files.count() {
+        0 => Cow::Borrowed(file),
+        more => Cow::Owned(format!("{file} and {more} more")),
+    })
+}
+
+/// The files of a change that names several (`changes`, as Codex reports them).
+fn changes_of(args: &Json) -> impl Iterator<Item = &str> {
+    let changes = match args.get("changes") {
+        Some(Json::Array(changes)) => changes.as_slice(),
+        _ => &[],
+    };
+    changes.iter().filter_map(|c| first([c.get("path")]))
+}
+
+/// What a call acted on, to name its row: its [`target`], else its title or action; the tool's
+/// name only when nothing else is known.
+pub fn aim(call: &Call) -> Cow<'_, str> {
+    target(call).unwrap_or_else(|| {
+        let a = &call.args;
+        Cow::Borrowed(first([a.get("title"), a.get("action")]).unwrap_or(&call.tool))
+    })
 }
 
 /// What a call was given, to read: the text itself when it was given one text (a command, a path), else all of it as JSON.
@@ -1159,6 +1208,27 @@ pub fn given(args: &Json) -> Cow<'_, str> {
     let mut out = String::new();
     args.pretty(0, &mut out);
     Cow::Owned(out)
+}
+
+/// A message of the person's apart from the files that went with it: the words, and the path of
+/// each line of the `Attached:` list the window wrote under them. A list of any other shape is
+/// words.
+pub fn attached(text: &str) -> (&str, Vec<&str>) {
+    let (words, list) = match text.strip_prefix("Attached:\n") {
+        Some(list) => ("", list),
+        None => match text.rsplit_once("\n\nAttached:\n") {
+            Some(parts) => parts,
+            None => return (text, Vec::new()),
+        },
+    };
+    let files: Option<Vec<&str>> = list
+        .lines()
+        .map(|line| line.strip_prefix("- attachments/").map(|_| &line[2..]))
+        .collect();
+    match files {
+        Some(files) if !files.is_empty() => (words, files),
+        _ => (text, Vec::new()),
+    }
 }
 
 /// Whether a message of the person's is cut until asked for: a pasted log would push the bot's answer out of sight.
@@ -1176,9 +1246,17 @@ pub fn changed_files(parts: &[Part]) -> Vec<String> {
                     && call.output.is_some()
                     && matches!(say(&call.tool), Key::Kind("write" | "edit" | "change")) =>
             {
-                Some(aim(call))
+                Some(call)
             }
             _ => None,
+        })
+        .flat_map(|call| {
+            let listed: Vec<Cow<str>> = changes_of(&call.args).map(Cow::Borrowed).collect();
+            if listed.is_empty() {
+                vec![aim(call)]
+            } else {
+                listed
+            }
         })
         .collect();
     let mut seen = HashSet::new();
@@ -1718,11 +1796,13 @@ mod tests {
             .concat(),
         );
         assert_eq!(
-            describe(&done, false),
+            describe(&done, false, false),
             Described {
                 text: "Ran 3 commands, read 1 file".to_string(),
                 running: false,
-                failed: 0
+                failed: 0,
+                waiting: 0,
+                unfinished: 0
             }
         );
         let made = parts(
@@ -1734,7 +1814,7 @@ mod tests {
             .concat(),
         );
         assert_eq!(
-            describe(&made, false).text,
+            describe(&made, false, false).text,
             "Made 1 search, wrote 1 file, edited 1 file"
         );
         // An installed agent's kinds, and a connector's tool, are said too.
@@ -1748,7 +1828,7 @@ mod tests {
             .concat(),
         );
         assert_eq!(
-            describe(&others, false).text,
+            describe(&others, false, false).text,
             "Ran 2 commands, used 1 notes tool, used 1 tool"
         );
     }
@@ -1764,20 +1844,22 @@ mod tests {
             .concat(),
         );
         assert_eq!(
-            describe(&going, true),
+            describe(&going, true, false),
             Described {
                 text: "Running 2 commands, read 1 file".to_string(),
                 running: true,
-                failed: 0
+                failed: 0,
+                waiting: 0,
+                unfinished: 0
             }
         );
         // The same calls in a chat whose bot stopped: no spinner for a call that will never end.
-        assert!(!describe(&going, false).running);
+        assert!(!describe(&going, false, false).running);
         let thinking = parts(vec![Entry::Thinking {
             delta: "hm".to_string(),
         }]);
-        assert_eq!(describe(&thinking, true).text, "Thinking…");
-        assert_eq!(describe(&thinking, false).text, "Thought");
+        assert_eq!(describe(&thinking, true, false).text, "Thinking…");
+        assert_eq!(describe(&thinking, false, false).text, "Thought");
     }
 
     #[test]
@@ -1791,11 +1873,13 @@ mod tests {
             .concat(),
         );
         assert_eq!(
-            describe(&run, false),
+            describe(&run, false, false),
             Described {
-                text: "Ran 3 commands".to_string(),
+                text: "Ran 1 command".to_string(),
                 running: false,
-                failed: 2
+                failed: 2,
+                waiting: 0,
+                unfinished: 0
             }
         );
     }
@@ -1886,7 +1970,7 @@ mod tests {
             .concat(),
         );
         assert_eq!(
-            describe(&mixed, false).text,
+            describe(&mixed, false, false).text,
             "Ran 1 command, made 1 web search"
         );
     }

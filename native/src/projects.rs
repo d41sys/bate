@@ -16,9 +16,7 @@ use crate::state::{Bot, Project};
 use crate::tokens::*;
 use crate::view::avatar;
 use serde_json::{Value, json};
-use weft::{
-    Align, ColorExt, Cx, Edges, El, Justify, OpenOptions, Placement, Role, col, el, rich, row, span,
-};
+use weft::{Align, Cx, Edges, El, OpenOptions, Role, col, el, rich, row, span};
 
 type V = El<App>;
 
@@ -553,6 +551,7 @@ pub(crate) fn crumb(k: &Tokens, project: &crate::state::BotProject) -> V {
                 .h(CONTROL_H)
                 .max_w(CHIP_W)
                 .shrink(1.0)
+                .min_w(24.0)
                 .hover_fill(k.bg_hover)
                 .on_press(move |app: &mut App| app.open_project(&id))
                 .child(
@@ -620,7 +619,12 @@ pub fn body(app: &App, cx: &Cx, k: &Tokens) -> V {
         ),
     );
     if projects.is_empty() {
-        flow.p(note(k, "No projects yet."));
+        flow.p(crate::controls::empty(
+            k,
+            "projects-empty",
+            weft::Builtin::Folder,
+            "No projects yet.",
+        ));
     }
     let tiles: Vec<V> = projects
         .iter()
@@ -769,19 +773,8 @@ pub fn dialog(app: &App, cx: &Cx, k: &Tokens) -> Vec<V> {
     };
     let name = name_of(app, d);
     let busy = d.busy();
-    let (window_w, window_h) = cx.size();
-    let room = window_h - 2.0 * SPACE_4;
-    let actions_h = CONTROL_H + SPACE_2 + SPACE_4;
 
     let mut flow = Flow::new();
-    flow.push(
-        SPACE_5,
-        SPACE_2,
-        words(&title, SIZE_TITLE, LEADING, k.fg)
-            .weight(WEIGHT_STRONG)
-            .role(Role::Heading)
-            .key("dialog-title"),
-    );
     if d.made.is_none() {
         let folder_key = d.key("folder");
         let folder = forms::field(app, k, &folder_key, "Folder", "")
@@ -1051,79 +1044,25 @@ pub fn dialog(app: &App, cx: &Cx, k: &Tokens) -> Vec<V> {
         _ => "Make project",
     };
     let enabled = !busy && (d.made.is_some() || !name.trim().is_empty());
-    let (fill, hover, ink) = if enabled {
-        (k.ink, k.ink.mix(k.bg, 0.16), k.on_ink)
+    let go_button = if busy {
+        crate::controls::busy(k, GO, label, false)
     } else {
-        (k.tile_fill(), k.tile_fill(), k.fg_muted)
+        forms::action(k, GO, label, Kind::Primary, false, enabled).on_press(go)
     };
-    let go_button = crate::controls::button(k, GO.to_owned(), label, false)
-        .h(CONTROL_H)
-        .pad_xy(SPACE_3, 0.0)
-        .fill(fill)
-        .justify(Justify::Center)
-        .child(words(label, SIZE_UI, LEADING, ink).weight(500).max_lines(1));
-    let go_button = if enabled {
-        go_button.hover_fill(hover).on_press(go)
-    } else {
-        go_button.disabled(true)
+    let actions = row()
+        .key("dialog-actions")
+        .gap(SPACE_2)
+        .align(Align::Center)
+        .child(go_button)
+        .child(forms::action(k, CANCEL, "Cancel", Kind::Fill, false, true).on_press(close_dialog));
+    let ask = crate::dialog::Ask {
+        key: DIALOG.to_owned(),
+        title,
+        body: flow.col(),
+        actions,
+        focus: None,
     };
-    let panel = col()
-        .key(DIALOG)
-        .role(Role::Dialog)
-        .label(title.clone())
-        .w_full()
-        .max_w(THREAD_W)
-        .max_h(room)
-        .fill(k.bg_raised)
-        .radius(RADIUS_L)
-        .shadows(shadow_2(k.scheme))
-        .on_press(|_: &mut App| {})
-        .child(
-            col()
-                .key("dialog-body")
-                .scroll_y()
-                .shrink(1.0)
-                .max_h(room - actions_h)
-                .pad_xy(SPACE_5, 0.0)
-                .child(flow.col()),
-        )
-        .child(
-            row()
-                .key("dialog-actions")
-                .shrink(0.0)
-                .gap(SPACE_2)
-                .align(Align::Center)
-                .pad_edges(Edges {
-                    left: SPACE_5,
-                    right: SPACE_5,
-                    top: SPACE_2,
-                    bottom: SPACE_4,
-                })
-                .child(go_button)
-                .child(
-                    crate::controls::button(k, CANCEL.to_owned(), "Cancel", false)
-                        .h(CONTROL_H)
-                        .pad_xy(SPACE_3, 0.0)
-                        .fill(k.tile_fill())
-                        .hover_fill(k.tile_fill_hover())
-                        .on_press(close_dialog)
-                        .child(words("Cancel", SIZE_UI, LEADING, k.fg).weight(500)),
-                ),
-        );
-    vec![
-        weft::overlay()
-            .key("dialog-scrim")
-            .enter(crate::controls::arrive())
-            .exit(crate::controls::arrive())
-            .placement(Placement::default().margin(0.0))
-            .on_dismiss(close_dialog)
-            .size(window_w, window_h)
-            .pad(SPACE_4)
-            .fill(k.scrim)
-            .center()
-            .on_press(close_dialog)
-            .child(panel.enter(crate::controls::rise())),
-    ]
+    crate::dialog::dialog(k, cx, ask, close_dialog).into()
 }
 
 #[cfg(test)]

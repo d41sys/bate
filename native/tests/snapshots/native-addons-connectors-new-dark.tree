@@ -20,14 +20,14 @@ generic @0,0,1000,760
        text @49,63,198,18 t="Today"
       button #activity @17,89,238,30 lb="Activity" tab
        image @25,96,16,16 deco
-       text @49,95,104.6,18 t="Activity"
-       generic @161.6,95,85.4,18
-        text @169.6,95,69.4,18 t="1 needs you"
+       text @49,95,103.59,18 t="Activity"
+       generic @160.59,95,86.41,18
+        text @169.59,96.5,68.41,15 t="1 needs you"
      generic @17,131,238,30
       generic @25,137,47.66,18
        heading @25,137,47.66,18 t="Projects"
-      button #new-project @225,131,30,30 lb="New project" tab tip="New project"
-       image @232,138,16,16 deco
+      button #new-project @229,133,26,26 lb="New project" tab tip="New project"
+       image @235,139,14,14 deco
      generic @17,173,238,348
       generic @17,173,238,284
        button #project-p1 @17,173,238,30 lb="Orchard" tab
@@ -42,9 +42,9 @@ generic @0,0,1000,760
             generic @37,210,20,20
              text @41.63,212.5,10.74,15 t="M"
             text @65,211,182,18 t="Maple"
-           generic @221,205,30,30
-            button #bot-more-b1 @221,205,30,30 lb="More actions: Maple" tab tip="More actions"
-             image @228,212,16,16 deco
+           generic @225,205,26,30
+            button #bot-more-b1 @225,207,26,26 lb="More actions: Maple" tab tip="More actions"
+             image @231,213,14,14 deco
           generic @29,237,226,156
            generic @45,239,1,146
            generic @54,239,201,146
@@ -75,9 +75,9 @@ generic @0,0,1000,760
             text @65,401,101.86,18 t="Quill"
             text @174.86,402.5,56.14,15 t="Working…"
             generic #pulse-b2 @239,406,8,8
-           generic @221,395,30,30
-            button #bot-more-b2 @221,395,30,30 lb="More actions: Quill" tab tip="More actions"
-             image @228,402,16,16 deco
+           generic @225,395,26,30
+            button #bot-more-b2 @225,397,26,26 lb="More actions: Quill" tab tip="More actions"
+             image @231,403,14,14 deco
         generic #member-b3 @17,427,238,30
          generic @17,427,12,30
          generic #li-b3 @29,427,226,30
@@ -85,12 +85,12 @@ generic @0,0,1000,760
            button #bot-b3 @29,427,226,30 lb="Bram" tab tip="Alt+↑ and Alt+↓ move it"
             generic @37,432,20,20
              text @42.92,434.5,8.16,15 t="B"
-            text @65,433,95.96,18 t="Bram"
-            generic @168.96,433,78.04,18
-             text @176.96,433,62.04,18 t="Needs you"
-           generic @221,427,30,30
-            button #bot-more-b3 @221,427,30,30 lb="More actions: Bram" tab tip="More actions"
-             image @228,434,16,16 deco
+            text @65,433,94.81,18 t="Bram"
+            generic @167.81,433,79.19,18
+             text @176.81,434.5,61.19,15 t="Needs you"
+           generic @225,427,26,30
+            button #bot-more-b3 @225,429,26,26 lb="More actions: Bram" tab tip="More actions"
+             image @231,435,14,14 deco
       generic @17,459,238,62
        button #project-p2 @17,459,238,30 lb="Harbor" tab
         image @25,466,16,16 deco
@@ -103,17 +103,17 @@ generic @0,0,1000,760
            button #bot-b4 @29,491,226,30 lb="Moss" tab tip="Alt+↑ and Alt+↓ move it"
             generic @37,496,20,20
              text @41.63,498.5,10.74,15 t="M"
-            text @65,497,114.74,18 t="Moss"
-            generic @187.74,497,59.26,18
-             text @195.74,497,43.26,18 t="Paused"
-           generic @221,491,30,30
-            button #bot-more-b4 @221,491,30,30 lb="More actions: Moss" tab tip="More actions"
-             image @228,498,16,16 deco
+            text @65,497,113.47,18 t="Moss"
+            generic @186.47,497,60.53,18
+             text @195.47,498.5,42.53,15 t="Paused"
+           generic @225,491,26,30
+            button #bot-more-b4 @225,493,26,26 lb="More actions: Moss" tab tip="More actions"
+             image @231,499,14,14 deco
      generic @17,533,238,30
       generic @25,539,26.21,18
        heading @25,539,26.21,18 t="Bots"
-      button #new-bot @225,533,30,30 lb="New bot" tab tip="New bot (⌘N)"
-       image @232,540,16,16 deco
+      button #new-bot @229,535,26,26 lb="New bot" tab tip="New bot (⌘N)"
+       image @235,541,14,14 deco
      generic @17,575,238,62
       generic #li-b5 @17,575,238,30
        generic @17,575,238,30
@@ -121,18 +121,18 @@ generic @0,0,1000,760
          generic @25,580,20,20
           text @29.04,582.5,11.93,15 t="W"
          text @53,581,194,18 t="Wren"
-        generic @221,575,30,30
-         button #bot-more-b5 @221,575,30,30 lb="More actions: Wren" tab tip="More actions"
-          image @228,582,16,16 deco
+        generic @225,575,26,30
+         button #bot-more-b5 @225,577,26,26 lb="More actions: Wren" tab tip="More actions"
+          image @231,583,14,14 deco
       generic #li-b6 @17,607,238,30
        generic @17,607,238,30
         button #bot-b6 @17,607,238,30 lb="Sedge" tab tip="Alt+↑ and Alt+↓ move it"
          generic @25,612,20,20
           text @31.03,614.5,7.93,15 t="S"
          text @53,613,194,18 t="Sedge"
-        generic @221,607,30,30
-         button #bot-more-b6 @221,607,30,30 lb="More actions: Sedge" tab tip="More actions"
-          image @228,614,16,16 deco
+        generic @225,607,26,30
+         button #bot-more-b6 @225,609,26,26 lb="More actions: Sedge" tab tip="More actions"
+          image @231,615,14,14 deco
    generic @9,602,254,1
    generic @9,603,254,102
     button #new-conversation @17,607,238,30 lb="New conversation" tab
@@ -156,34 +156,34 @@ generic @0,0,1000,760
  generic @264,0,736,760
   generic #sheet @264,8,728,744
    generic @264,8,728,744
-    generic #header @264,8,728,81
-     generic @288,16,680,71
-      generic @288,16,680,71
-       generic @288,16,680,36
-        generic @288,16,680,36
-         generic #page-menu @300,16,668,20
-          heading @300,16,60.43,20 t="Add-ons"
-         text @300,36,668,16 t="What your bots can use."
-       generic @288,52,680,35
-        tablist #page-menu-list @288,52,680,34 lb="Pages of Add-ons"
-         tab #page-menu-list:0 @288,52,97.21,34 lb="Connectors" tab
-          generic @288,56,97.21,24
-           text @288,56,97.21,24 t="Connectors"
-          generic #page-menu-list:0:bar @288,84,97.21,2
-         tab #page-menu-list:1 @389.21,52,56.73,34 lb="Skills"
-          generic @389.21,56,56.73,24
-           text @389.21,56,56.73,24 t="Skills"
-          generic @389.21,84,56.73,2
-         tab #page-menu-list:2 @449.94,52,96.64,34 lb="Workplaces"
-          generic @449.94,56,96.64,24
-           text @449.94,56,96.64,24 t="Workplaces"
-          generic @449.94,84,96.64,2
-         tab #page-menu-list:3 @550.58,52,139.28,34 lb="Bundles & Recipes"
-          generic @550.58,56,139.28,24
-           text @550.58,56,139.28,24 t="Bundles & Recipes"
-          generic @550.58,84,139.28,2
-        generic @288,86,680,1
-    generic #addons-page-body @264,89,728,663 sc=0,331,0,331 end
+    generic #header @264,8,728,65
+     generic @276,16,692,55
+      generic @276,16,692,20
+       generic @276,16,692,20
+        generic @276,16,692,20
+         generic #page-menu @288,16,60.43,20
+          heading @288,16,60.43,20 t="Add-ons"
+         text @360.43,18,137.12,16 t="What your bots can use."
+      generic @276,36,692,35
+       tablist #page-menu-list @276,36,692,34 lb="Pages of Add-ons"
+        tab #page-menu-list:0 @276,36,97.21,34 lb="Connectors" tab
+         generic @276,40,97.21,24
+          text @276,40,97.21,24 t="Connectors"
+         generic #page-menu-list:0:bar @276,68,97.21,2
+        tab #page-menu-list:1 @377.21,36,56.73,34 lb="Skills"
+         generic @377.21,40,56.73,24
+          text @377.21,40,56.73,24 t="Skills"
+         generic @377.21,68,56.73,2
+        tab #page-menu-list:2 @437.94,36,96.64,34 lb="Workplaces"
+         generic @437.94,40,96.64,24
+          text @437.94,40,96.64,24 t="Workplaces"
+         generic @437.94,68,96.64,2
+        tab #page-menu-list:3 @538.58,36,139.28,34 lb="Bundles & Recipes"
+         generic @538.58,40,139.28,24
+          text @538.58,40,139.28,24 t="Bundles & Recipes"
+         generic @538.58,68,139.28,2
+       generic @276,70,692,1
+    generic #addons-page-body @264,73,728,679 sc=0,315,0,315 end
      generic @288,-242,680,970
       generic @288,-242,680,970
        generic @288,-242,680,24
@@ -196,18 +196,18 @@ generic @0,0,1000,760
        generic @288,-184,680,588
         generic #connector-docs @288,-184,680,504
          generic @304,-176,648,34
-          generic @304,-176,606,34
+          generic @304,-176,604,34
            generic @304,-176,24,24
             text @306.88,-172,18.25,16 t="DO"
-           generic @340,-176,570,34
-            heading @340,-176,570,18 t="docs"
-            generic @340,-158,570,16
+           generic @340,-176,568,34
+            heading @340,-176,568,18 t="docs"
+            generic @340,-158,568,16
              generic @340,-158,215.7,16
               text @344,-158,207.7,16 t="https://docs.example.net/mcp"
-          generic @922,-174,30,30
-           generic @922,-174,30,30
-            button #connector-docs-more @922,-174,30,30 lb="More actions: docs" tab tip="More actions"
-             image @929,-167,16,16 deco
+          generic @920,-175,32,32
+           generic @920,-175,32,32
+            button #connector-docs-more @920,-175,32,32 lb="More actions: docs" tab tip="More actions"
+             image @929,-166,14,14 deco
          disclosure #addons:connectors:open:docs @304,-130,648,442
           summary #addons:connectors:open:docs/summary @304,-130,648,18 lb="On for 2 of 3 bots that have it, 1 to look at" tab
            image @304,-127,12,12 deco
@@ -308,18 +308,18 @@ generic @0,0,1000,760
                text @422.48,279.5,39.23,15 t="Sign in"
         generic #connector-tracker @288,324,680,80
          generic @304,332,648,34
-          generic @304,332,606,34
+          generic @304,332,604,34
            generic @304,332,24,24
             text @308.02,336,15.96,16 t="TR"
-           generic @340,332,570,34
-            heading @340,332,570,18 t="tracker"
-            generic @340,350,570,16
+           generic @340,332,568,34
+            heading @340,332,568,18 t="tracker"
+            generic @340,350,568,16
              generic @340,350,148.94,16
               text @344,350,140.94,16 t="tracker-mcp --stdio"
-          generic @922,334,30,30
-           generic @922,334,30,30
-            button #connector-tracker-more @922,334,30,30 lb="More actions: tracker" tab tip="More actions"
-             image @929,341,16,16 deco
+          generic @920,333,32,32
+           generic @920,333,32,32
+            button #connector-tracker-more @920,333,32,32 lb="More actions: tracker" tab tip="More actions"
+             image @929,342,14,14 deco
          disclosure #addons:connectors:open:tracker @304,378,648,18
           summary #addons:connectors:open:tracker/summary @304,378,648,18 lb="On for 2 of 2 bots that have it, 1 to look at" tab
            image @304,381,12,12 deco
@@ -376,115 +376,119 @@ generic @0,0,1000,760
        generic @288,720,680,8
   generic @992,8,8,744
  generic #sheet-panel:scrim @0,0,1000,760 ovl
- dialog #sheet-panel @140,21,720,718 lb="New connector" ovl
-  generic @165,46,670,668
-   generic @165,46,670,22
-    generic @165,46,670,22
-     heading #sheet-panel:title @165,46,670,22 t="New connector"
-   generic #sheet-body @165,84,670,582 sc=0,0,0,382
-    generic @165,84,670,964
-     generic @165,84,670,8
-     text @165,92,670,18 t="Reads the files in a folder it is given."
-     generic @165,110,670,8
-     text @165,118,670,18 t="Fill in before you add it: the folder it may read."
-     generic @165,136,670,12
-     generic @165,148,670,54
-      text @165,148,670,18 t="Name"
-      generic #addons:sheet:name:box @165,170,670,32
-       textbox #addons:sheet:name @175,172,650,28 lb="Name" v="files" sel=[5,5] caret=5 foc tab sc=0,0,0,0 end
-     generic @165,202,670,12
-     generic @165,214,670,54
-      text @165,214,670,18 t="Reached"
-      combobox #addons:sheet:type @165,236,670,32 lb="by running a program" tab
-       generic #addons:sheet:type:body @178,236,622,32
-        text @178,244,622,16 t="by running a program"
-       generic #addons:sheet:type:chevron @804,238,28,28
-        image @811,245,14,14 deco
-     generic @165,268,670,12
-     generic @165,280,670,54
-      text @165,280,670,18 t="Program"
-      generic #addons:sheet:command:box @165,302,670,32
-       textbox #addons:sheet:command @175,303,650,30 lb="Program" v="npx" ph="npx" sel=[3,3] caret=3 tab sc=0,0,0,0 end
-     generic @165,334,670,12
-     generic @165,346,670,32
-      button #addons:sheet:choose @165,346,104.68,32 lb="Choose file…" tab
-       text @177,354,80.68,16 t="Choose file…"
-     generic @165,378,670,12
-     generic @165,390,670,92
-      text @165,390,670,18 t="Arguments, one on each line"
-      generic #addons:sheet:args:box @165,412,670,70
-       textbox #addons:sheet:args @175,420,650,54 lb="Arguments, one on each line" v="files-mcp\n--root\n" sel=[17,17] caret=17 multi tab sc=0,0,0,0 end
-     generic @165,482,670,12
-     generic @165,494,670,92
-      text @165,494,670,18 t="Environment, KEY=VALUE on each line"
-      generic #addons:sheet:env:box @165,516,670,70
-       textbox #addons:sheet:env @175,524,650,54 lb="Environment, KEY=VALUE on each line" v="" multi tab sc=0,0,0,0 end
-     generic @165,586,670,12
-     heading @165,598,670,18 t="Made by"
-     generic @165,616,670,8
-     text @165,624,670,36 t="Bate's list of connectors, a file in Bate's own repository on GitHub (d41sys/bate). An entry is a pointer, not a recommendation: Bate has not checked the server or the program it names."
-     generic @165,660,670,12
-     heading @165,672,670,18 t="What it may do"
-     generic @165,690,670,4
-     generic @165,694,670,36
-      generic @165,694,670,18
-       text @165,694,16,18 t="•"
-       text @181,694,654,18 t="Runs npx files-mcp --root on this Mac, in the bot's folder, while the bot works."
-      generic @165,712,670,18
-       text @165,712,16,18 t="•"
-       text @181,712,654,18 t="Every tool it offers asks you first, until you answer Always for that tool."
-     generic @165,730,670,12
-     group @165,742,670,294 lb="Add for"
-      heading @165,742,670,16 t="Add for"
-      generic @165,758,670,252
-       checkbox #sheet-who-b1 @165,766,670,36 lb="Maple" ck=false tab
-        generic @173,774.5,20,19
-         generic @177,777.5,13,13
-        generic @201,774,20,20
-         text @205.63,776.5,10.74,15 t="M"
-        generic @229,775,598,18
-         text @229,775,598,18 t="Maple"
-       checkbox #sheet-who-b2 @165,806,670,36 lb="Quill" ck=false tab
-        generic @173,814.5,20,19
-         generic @177,817.5,13,13
-        generic @201,814,20,20
-         text @206.31,816.5,9.37,15 t="Q"
-        generic @229,815,598,18
-         text @229,815,598,18 t="Quill"
-       checkbox #sheet-who-b3 @165,846,670,36 lb="Bram" ck=false tab
-        generic @173,854.5,20,19
-         generic @177,857.5,13,13
-        generic @201,854,20,20
-         text @206.92,856.5,8.16,15 t="B"
-        generic @229,855,598,18
-         text @229,855,598,18 t="Bram"
-       checkbox #sheet-who-b4 @165,886,670,36 lb="Moss" ck=false tab
-        generic @173,894.5,20,19
-         generic @177,897.5,13,13
-        generic @201,894,20,20
-         text @205.63,896.5,10.74,15 t="M"
-        generic @229,895,598,18
-         text @229,895,598,18 t="Moss"
-       checkbox #sheet-who-b5 @165,926,670,36 lb="Wren" ck=false tab
-        generic @173,934.5,20,19
-         generic @177,937.5,13,13
-        generic @201,934,20,20
-         text @205.04,936.5,11.93,15 t="W"
-        generic @229,935,598,18
-         text @229,935,598,18 t="Wren"
-       checkbox #sheet-who-b6 @165,966,670,36 lb="Sedge" ck=false tab
-        generic @173,974.5,20,19
-         generic @177,977.5,13,13
-        generic @201,974,20,20
-         text @207.03,976.5,7.93,15 t="S"
-        generic @229,975,598,18
-         text @229,975,598,18 t="Sedge"
-      generic @165,1010,670,26
-       button #sheet-all @165,1010,69.01,26 lb="Select all" tab
-        text @173,1015.5,53.01,15 t="Select all"
-     generic @165,1036,670,12
-   generic #sheet-actions @165,682,670,32
-    button #sheet-go @165,682,48.75,32 lb="Add" dis
-     text @177,689,24.75,18 t="Add" dis
-    button #sheet-cancel @221.75,682,66.58,32 lb="Cancel" tab
-     text @233.75,690,42.58,16 t="Cancel"
+ dialog #sheet-panel @140,23.5,720,713 lb="New connector" ovl
+  generic @165,48.5,670,663
+   generic @165,48.5,670,17
+    generic @165,48.5,670,17
+     heading #sheet-panel:title @165,48.5,670,17 t="New connector"
+   generic @165,81.5,670,582
+    generic #sheet-panel-body @165,81.5,670,581 sc=0,0,0,383
+     generic @165,81.5,670,964
+      generic @165,81.5,670,8
+      text @165,89.5,670,18 t="Reads the files in a folder it is given."
+      generic @165,107.5,670,8
+      text @165,115.5,670,18 t="Fill in before you add it: the folder it may read."
+      generic @165,133.5,670,12
+      generic @165,145.5,670,54
+       text @165,145.5,670,18 t="Name"
+       generic #addons:sheet:name:box @165,167.5,670,32
+        textbox #addons:sheet:name @175,169.5,650,28 lb="Name" v="files" sel=[5,5] caret=5 foc tab sc=0,0,0,0 end
+      generic @165,199.5,670,12
+      generic @165,211.5,670,54
+       text @165,211.5,670,18 t="Reached"
+       combobox #addons:sheet:type @165,233.5,670,32 lb="by running a program" tab
+        generic #addons:sheet:type:body @178,233.5,622,32
+         text @178,241.5,622,16 t="by running a program"
+        generic #addons:sheet:type:chevron @804,235.5,28,28
+         image @811,242.5,14,14 deco
+      generic @165,265.5,670,12
+      generic @165,277.5,670,54
+       text @165,277.5,670,18 t="Program"
+       generic #addons:sheet:command:box @165,299.5,670,32
+        textbox #addons:sheet:command @175,300.5,650,30 lb="Program" v="npx" ph="npx" sel=[3,3] caret=3 tab sc=0,0,0,0 end
+      generic @165,331.5,670,12
+      generic @165,343.5,670,32
+       button #addons:sheet:choose @165,343.5,104.68,32 lb="Choose file…" tab
+        text @177,351.5,80.68,16 t="Choose file…"
+      generic @165,375.5,670,12
+      generic @165,387.5,670,92
+       text @165,387.5,670,18 t="Arguments, one on each line"
+       generic #addons:sheet:args:box @165,409.5,670,70
+        textbox #addons:sheet:args @175,417.5,650,54 lb="Arguments, one on each line" v="files-mcp\n--root\n" sel=[17,17] caret=17 multi tab sc=0,0,0,0 end
+      generic @165,479.5,670,12
+      generic @165,491.5,670,92
+       text @165,491.5,670,18 t="Environment, KEY=VALUE on each line"
+       generic #addons:sheet:env:box @165,513.5,670,70
+        textbox #addons:sheet:env @175,521.5,650,54 lb="Environment, KEY=VALUE on each line" v="" multi tab sc=0,0,0,0 end
+      generic @165,583.5,670,12
+      heading @165,595.5,670,18 t="Made by"
+      generic @165,613.5,670,8
+      text @165,621.5,670,36 t="Bate's list of connectors, a file in Bate's own repository on GitHub (d41sys/bate). An entry is a pointer, not a recommendation: Bate has not checked the server or the program it names."
+      generic @165,657.5,670,12
+      heading @165,669.5,670,18 t="What it may do"
+      generic @165,687.5,670,4
+      generic @165,691.5,670,36
+       generic @165,691.5,670,18
+        text @165,691.5,16,18 t="•"
+        text @181,691.5,654,18 t="Runs npx files-mcp --root on this Mac, in the bot's folder, while the bot works."
+       generic @165,709.5,670,18
+        text @165,709.5,16,18 t="•"
+        text @181,709.5,654,18 t="Every tool it offers asks you first, until you answer Always for that tool."
+      generic @165,727.5,670,12
+      group @165,739.5,670,294 lb="Add for"
+       heading @165,739.5,670,16 t="Add for"
+       generic @165,755.5,670,252
+        checkbox #sheet-who-b1 @165,763.5,670,36 lb="Maple" ck=false tab
+         generic @173,771.5,20,20
+          generic @175,773.5,16,16
+         generic @201,771.5,20,20
+          text @205.63,774,10.74,15 t="M"
+         generic @229,772.5,598,18
+          text @229,772.5,598,18 t="Maple"
+        checkbox #sheet-who-b2 @165,803.5,670,36 lb="Quill" ck=false tab
+         generic @173,811.5,20,20
+          generic @175,813.5,16,16
+         generic @201,811.5,20,20
+          text @206.31,814,9.37,15 t="Q"
+         generic @229,812.5,598,18
+          text @229,812.5,598,18 t="Quill"
+        checkbox #sheet-who-b3 @165,843.5,670,36 lb="Bram" ck=false tab
+         generic @173,851.5,20,20
+          generic @175,853.5,16,16
+         generic @201,851.5,20,20
+          text @206.92,854,8.16,15 t="B"
+         generic @229,852.5,598,18
+          text @229,852.5,598,18 t="Bram"
+        checkbox #sheet-who-b4 @165,883.5,670,36 lb="Moss" ck=false tab
+         generic @173,891.5,20,20
+          generic @175,893.5,16,16
+         generic @201,891.5,20,20
+          text @205.63,894,10.74,15 t="M"
+         generic @229,892.5,598,18
+          text @229,892.5,598,18 t="Moss"
+        checkbox #sheet-who-b5 @165,923.5,670,36 lb="Wren" ck=false tab
+         generic @173,931.5,20,20
+          generic @175,933.5,16,16
+         generic @201,931.5,20,20
+          text @205.04,934,11.93,15 t="W"
+         generic @229,932.5,598,18
+          text @229,932.5,598,18 t="Wren"
+        checkbox #sheet-who-b6 @165,963.5,670,36 lb="Sedge" ck=false tab
+         generic @173,971.5,20,20
+          generic @175,973.5,16,16
+         generic @201,971.5,20,20
+          text @207.03,974,7.93,15 t="S"
+         generic @229,972.5,598,18
+          text @229,972.5,598,18 t="Sedge"
+       generic @165,1007.5,670,26
+        button #sheet-all @165,1007.5,69.01,26 lb="Select all" tab
+         text @173,1013,53.01,15 t="Select all"
+      generic @165,1033.5,670,12
+    generic #sheet-panel-rule @165,662.5,670,1
+   generic @165,679.5,670,32
+    generic #sheet-actions @165,679.5,123.33,32
+     button #sheet-go @165,679.5,48.75,32 lb="Add" dis
+      text @177,687.5,24.75,16 t="Add" dis
+     button #sheet-cancel @221.75,679.5,66.58,32 lb="Cancel" tab
+      text @233.75,687.5,42.58,16 t="Cancel"
+    text @756.64,687.5,78.36,16 t="More below ↓"

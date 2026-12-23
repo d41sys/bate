@@ -20,14 +20,14 @@ generic @0,0,900,760
        text @49,63,198,18 t="Today"
       button #activity @17,89,238,30 lb="Activity" tab
        image @25,96,16,16 deco
-       text @49,95,104.6,18 t="Activity"
-       generic @161.6,95,85.4,18
-        text @169.6,95,69.4,18 t="1 needs you"
+       text @49,95,103.59,18 t="Activity"
+       generic @160.59,95,86.41,18
+        text @169.59,96.5,68.41,15 t="1 needs you"
      generic @17,131,238,30
       generic @25,137,47.66,18
        heading @25,137,47.66,18 t="Projects"
-      button #new-project @225,131,30,30 lb="New project" tab tip="New project"
-       image @232,138,16,16 deco
+      button #new-project @229,133,26,26 lb="New project" tab tip="New project"
+       image @235,139,14,14 deco
      generic @17,173,238,348
       generic @17,173,238,284
        button #project-p1 @17,173,238,30 lb="Orchard" tab
@@ -42,9 +42,9 @@ generic @0,0,900,760
             generic @37,210,20,20
              text @41.63,212.5,10.74,15 t="M"
             text @65,211,182,18 t="Maple"
-           generic @221,205,30,30
-            button #bot-more-b1 @221,205,30,30 lb="More actions: Maple" tab tip="More actions"
-             image @228,212,16,16 deco
+           generic @225,205,26,30
+            button #bot-more-b1 @225,207,26,26 lb="More actions: Maple" tab tip="More actions"
+             image @231,213,14,14 deco
           generic @29,237,226,156
            generic @45,239,1,146
            generic @54,239,201,146
@@ -75,9 +75,9 @@ generic @0,0,900,760
             text @65,401,101.86,18 t="Quill"
             text @174.86,402.5,56.14,15 t="Working…"
             generic #pulse-b2 @239,406,8,8
-           generic @221,395,30,30
-            button #bot-more-b2 @221,395,30,30 lb="More actions: Quill" tab tip="More actions"
-             image @228,402,16,16 deco
+           generic @225,395,26,30
+            button #bot-more-b2 @225,397,26,26 lb="More actions: Quill" tab tip="More actions"
+             image @231,403,14,14 deco
         generic #member-b3 @17,427,238,30
          generic @17,427,12,30
          generic #li-b3 @29,427,226,30
@@ -85,12 +85,12 @@ generic @0,0,900,760
            button #bot-b3 @29,427,226,30 lb="Bram" tab tip="Alt+↑ and Alt+↓ move it"
             generic @37,432,20,20
              text @42.92,434.5,8.16,15 t="B"
-            text @65,433,95.96,18 t="Bram"
-            generic @168.96,433,78.04,18
-             text @176.96,433,62.04,18 t="Needs you"
-           generic @221,427,30,30
-            button #bot-more-b3 @221,427,30,30 lb="More actions: Bram" tab tip="More actions"
-             image @228,434,16,16 deco
+            text @65,433,94.81,18 t="Bram"
+            generic @167.81,433,79.19,18
+             text @176.81,434.5,61.19,15 t="Needs you"
+           generic @225,427,26,30
+            button #bot-more-b3 @225,429,26,26 lb="More actions: Bram" tab tip="More actions"
+             image @231,435,14,14 deco
       generic @17,459,238,62
        button #project-p2 @17,459,238,30 lb="Harbor" tab
         image @25,466,16,16 deco
@@ -103,17 +103,17 @@ generic @0,0,900,760
            button #bot-b4 @29,491,226,30 lb="Moss" tab tip="Alt+↑ and Alt+↓ move it"
             generic @37,496,20,20
              text @41.63,498.5,10.74,15 t="M"
-            text @65,497,114.74,18 t="Moss"
-            generic @187.74,497,59.26,18
-             text @195.74,497,43.26,18 t="Paused"
-           generic @221,491,30,30
-            button #bot-more-b4 @221,491,30,30 lb="More actions: Moss" tab tip="More actions"
-             image @228,498,16,16 deco
+            text @65,497,113.47,18 t="Moss"
+            generic @186.47,497,60.53,18
+             text @195.47,498.5,42.53,15 t="Paused"
+           generic @225,491,26,30
+            button #bot-more-b4 @225,493,26,26 lb="More actions: Moss" tab tip="More actions"
+             image @231,499,14,14 deco
      generic @17,533,238,30
       generic @25,539,26.21,18
        heading @25,539,26.21,18 t="Bots"
-      button #new-bot @225,533,30,30 lb="New bot" tab tip="New bot (⌘N)"
-       image @232,540,16,16 deco
+      button #new-bot @229,535,26,26 lb="New bot" tab tip="New bot (⌘N)"
+       image @235,541,14,14 deco
      generic @17,575,238,62
       generic #li-b5 @17,575,238,30
        generic @17,575,238,30
@@ -121,18 +121,18 @@ generic @0,0,900,760
          generic @25,580,20,20
           text @29.04,582.5,11.93,15 t="W"
          text @53,581,194,18 t="Wren"
-        generic @221,575,30,30
-         button #bot-more-b5 @221,575,30,30 lb="More actions: Wren" tab tip="More actions"
-          image @228,582,16,16 deco
+        generic @225,575,26,30
+         button #bot-more-b5 @225,577,26,26 lb="More actions: Wren" tab tip="More actions"
+          image @231,583,14,14 deco
       generic #li-b6 @17,607,238,30
        generic @17,607,238,30
         button #bot-b6 @17,607,238,30 lb="Sedge" tab tip="Alt+↑ and Alt+↓ move it"
          generic @25,612,20,20
           text @31.03,614.5,7.93,15 t="S"
          text @53,613,194,18 t="Sedge"
-        generic @221,607,30,30
-         button #bot-more-b6 @221,607,30,30 lb="More actions: Sedge" tab tip="More actions"
-          image @228,614,16,16 deco
+        generic @225,607,26,30
+         button #bot-more-b6 @225,609,26,26 lb="More actions: Sedge" tab tip="More actions"
+          image @231,615,14,14 deco
    generic @9,602,254,1
    generic @9,603,254,102
     button #new-conversation @17,607,238,30 lb="New conversation" tab
@@ -155,92 +155,92 @@ generic @0,0,900,760
        text @200.82,720.5,46.18,15 t="Resume"
  generic @264,0,636,760
   generic #sheet @264,8,628,744
-   generic #header @264,8,628,91
-    generic @288,16,580,81
-     generic @288,16,580,81
-      generic @288,16,580,46
-       generic @288,16,580,46
-        generic @300,16,568,30
-         generic @300,16,69.44,30
-          button #crumb @300,16,49.1,30 lb="Orchard" tab
-           text @300,22,49.1,18 t="Orchard"
-          text @357.1,21,4.34,20 t="/"
-         generic #page-menu @369.44,21,70.68,20
-          generic @369.44,21,20,20
-           text @374.07,23.5,10.74,15 t="M"
-          heading @397.44,21,42.68,20 t="Maple"
-        text @300,46,568,16 t="Ready"
-      generic @288,62,580,35
-       tablist #page-menu-list @288,62,580,34 lb="Pages of Maple"
-        tab #page-menu-list:0 @288,62,53.29,34 lb="Chat"
-         generic @288,66,53.29,24
-          text @288,66,53.29,24 t="Chat"
-         generic @288,94,53.29,2
-        tab #page-menu-list:1 @345.29,62,78.22,34 lb="Routines"
-         generic @345.29,66,78.22,24
-          text @345.29,66,78.22,24 t="Routines"
-         generic @345.29,94,78.22,2
-        tab #page-menu-list:2 @427.51,62,74.67,34 lb="Memory"
-         generic @427.51,66,74.67,24
-          text @427.51,66,74.67,24 t="Memory"
-         generic @427.51,94,74.67,2
-        tab #page-menu-list:3 @506.18,62,82.75,34 lb="Channels" tab
-         generic @506.18,66,82.75,24
-          text @506.18,66,82.75,24 t="Channels"
-         generic #page-menu-list:3:bar @506.18,94,82.75,2
-        tab #page-menu-list:4 @592.93,62,75.66,34 lb="Settings"
-         generic @592.93,66,75.66,24
-          text @592.93,66,75.66,24 t="Settings"
-         generic @592.93,94,75.66,2
-       generic @288,96,580,1
-   generic #channels-page @264,99,628,653 sc=0,0,0,0 end
-    generic @288,99,580,470
-     generic @288,99,580,470
-      generic @288,99,580,24
-      heading @288,123,580,18 t="Channels"
-      generic @288,141,580,8
-      text @288,149,580,36 t="Write to this bot from a chat app. It answers when its turn ends; what it asks you is still answered here."
-      generic @288,185,580,12
-      generic @288,197,580,76
-       generic @288,197,580,18
-        image @288,198,16,16 deco
-        text @312,197,116.86,18 t="Telegram bot token"
-       generic #channels:b1:token-telegram:box @288,219,580,32
-        password #channels:b1:token-telegram @298,220,560,30 lb="Telegram bot token" mask len=0 ph="saved" tab sc=0,0,0,0 end
-       text @288,255,580,18 t="A saved token is never shown again; enter a new one to change it."
-      generic @288,273,580,12
-      generic @288,285,580,32
-       button #channels-telegram-save @288,285,53.79,32 lb="Save" dis
-        text @300,292,29.79,18 t="Save" dis
-       button #channels-telegram-remove @349.79,285,73.3,32 lb="Remove the Telegram token" tab
-        text @361.79,293,49.3,16 t="Remove"
-      generic @288,317,580,8
-      text @288,325,580,18 t="Send this code to the bot in Telegram (5:00 left):"
-      generic @288,343,580,8
-      generic @288,351,580,58
-       generic @288,359,526.09,42
-        text @304,371,494.09,18 t="482913"
-       button #copy-channels-telegram-code @822.09,367,45.91,26 lb="Copy" tab
-        text @830.09,372.5,29.91,15 t="Copy"
-      generic @288,409,580,8
-      generic @288,417,580,42
-       generic #channels-telegram-chat-1001 @288,417,580,42
-        generic @304,425,548,26
-         generic @304,429,474.07,18
-          heading @304,429,474.07,18 t="Sam's phone"
-         generic @790.07,425,61.93,26
-          button #channels-telegram-chat-1001-remove @790.07,425,61.93,26 lb="Remove Sam's phone" tab
-           text @798.07,430.5,45.93,15 t="Remove"
-      generic @288,459,580,12
-      generic @288,471,580,54
-       generic @288,471,580,18
-        image @288,472,16,16 deco
-        text @312,471,107.63,18 t="Discord bot token"
-       generic #channels:b1:token-discord:box @288,493,580,32
-        password #channels:b1:token-discord @298,494,560,30 lb="Discord bot token" mask len=0 ph="" tab sc=0,0,0,0 end
-      generic @288,525,580,12
-      generic @288,537,580,32
-       button #channels-discord-save @288,537,53.79,32 lb="Save" dis
-        text @300,544,29.79,18 t="Save" dis
-      generic @288,569,580,0
+   generic #header @264,8,628,75
+    generic @276,16,592,65
+     generic @276,16,592,30
+      generic @276,16,592,30
+       generic @276,16,592,30
+        generic @288,16,140.11,30
+         generic @288,16,69.44,30
+          button #crumb @288,16,49.1,30 lb="Orchard" tab
+           text @288,22,49.1,18 t="Orchard"
+          text @345.1,21,4.34,20 t="/"
+         generic #page-menu @357.44,21,70.68,20
+          generic @357.44,21,20,20
+           text @362.07,23.5,10.74,15 t="M"
+          heading @385.44,21,42.68,20 t="Maple"
+        text @440.11,23,35.03,16 t="Ready"
+     generic @276,46,592,35
+      tablist #page-menu-list @276,46,592,34 lb="Pages of Maple"
+       tab #page-menu-list:0 @276,46,53.29,34 lb="Chat"
+        generic @276,50,53.29,24
+         text @276,50,53.29,24 t="Chat"
+        generic @276,78,53.29,2
+       tab #page-menu-list:1 @333.29,46,78.22,34 lb="Routines"
+        generic @333.29,50,78.22,24
+         text @333.29,50,78.22,24 t="Routines"
+        generic @333.29,78,78.22,2
+       tab #page-menu-list:2 @415.51,46,74.67,34 lb="Memory"
+        generic @415.51,50,74.67,24
+         text @415.51,50,74.67,24 t="Memory"
+        generic @415.51,78,74.67,2
+       tab #page-menu-list:3 @494.18,46,82.75,34 lb="Channels" tab
+        generic @494.18,50,82.75,24
+         text @494.18,50,82.75,24 t="Channels"
+        generic #page-menu-list:3:bar @494.18,78,82.75,2
+       tab #page-menu-list:4 @580.93,46,75.66,34 lb="Settings"
+        generic @580.93,50,75.66,24
+         text @580.93,50,75.66,24 t="Settings"
+        generic @580.93,78,75.66,2
+      generic @276,80,592,1
+   generic #channels-page @264,83,628,669 sc=0,0,0,0 end
+    generic @288,83,580,470
+     generic @288,83,580,470
+      generic @288,83,580,24
+      heading @288,107,580,18 t="Channels"
+      generic @288,125,580,8
+      text @288,133,580,36 t="Write to this bot from a chat app. It answers when its turn ends; what it asks you is still answered here."
+      generic @288,169,580,12
+      generic @288,181,580,76
+       generic @288,181,580,18
+        image @288,182,16,16 deco
+        text @312,181,116.86,18 t="Telegram bot token"
+       generic #channels:b1:token-telegram:box @288,203,580,32
+        password #channels:b1:token-telegram @298,204,560,30 lb="Telegram bot token" mask len=0 ph="saved" tab sc=0,0,0,0 end
+       text @288,239,580,18 t="A saved token is never shown again; enter a new one to change it."
+      generic @288,257,580,12
+      generic @288,269,580,32
+       button #channels-telegram-save @288,269,53.79,32 lb="Save" dis
+        text @300,277,29.79,16 t="Save" dis
+       button #channels-telegram-remove @349.79,269,73.3,32 lb="Remove the Telegram token" tab
+        text @361.79,277,49.3,16 t="Remove"
+      generic @288,301,580,8
+      text @288,309,580,18 t="Send this code to the bot in Telegram (5:00 left):"
+      generic @288,327,580,8
+      generic @288,335,580,58
+       generic @288,343,526.09,42
+        text @304,355,494.09,18 t="482913"
+       button #copy-channels-telegram-code @822.09,351,45.91,26 lb="Copy" tab
+        text @830.09,356.5,29.91,15 t="Copy"
+      generic @288,393,580,8
+      generic @288,401,580,42
+       generic #channels-telegram-chat-1001 @288,401,580,42
+        generic @304,409,548,26
+         generic @304,413,474.07,18
+          heading @304,413,474.07,18 t="Sam's phone"
+         generic @790.07,409,61.93,26
+          button #channels-telegram-chat-1001-remove @790.07,409,61.93,26 lb="Remove Sam's phone" tab
+           text @798.07,414.5,45.93,15 t="Remove"
+      generic @288,443,580,12
+      generic @288,455,580,54
+       generic @288,455,580,18
+        image @288,456,16,16 deco
+        text @312,455,107.63,18 t="Discord bot token"
+       generic #channels:b1:token-discord:box @288,477,580,32
+        password #channels:b1:token-discord @298,478,560,30 lb="Discord bot token" mask len=0 ph="" tab sc=0,0,0,0 end
+      generic @288,509,580,12
+      generic @288,521,580,32
+       button #channels-discord-save @288,521,53.79,32 lb="Save" dis
+        text @300,529,29.79,16 t="Save" dis
+      generic @288,553,580,0
   generic @892,8,8,744

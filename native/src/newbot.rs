@@ -22,8 +22,7 @@ use crate::view::avatar;
 use serde_json::json;
 use std::path::Path;
 use weft::{
-    Align, ColorExt, Cx, El, Justify, OpenOptions, Placement, Role, Shadow, Track, col, el,
-    overlay, row, text, wrap_row,
+    Align, Cx, El, Justify, OpenOptions, Role, Shadow, Track, col, el, row, text, wrap_row,
 };
 
 type V = El<App>;
@@ -285,26 +284,7 @@ fn gap(h: f32) -> V {
 /// `form button`: the one action the form is for, on the main colour; with no name yet it is grey
 /// with quiet words, never dimmed.
 fn create_button(k: &Tokens, enabled: bool) -> V {
-    let (fill, hover, ink) = if enabled {
-        (k.ink, k.ink.mix(k.bg, 0.16), k.on_ink)
-    } else {
-        (k.fill(), k.fill(), k.fg_muted)
-    };
-    let b = controls::button(k, "newbot-create".to_owned(), "Create", false)
-        .h(CONTROL_H)
-        .pad_xy(SPACE_3, 0.0)
-        .fill(fill)
-        .justify(Justify::Center)
-        .child(
-            words("Create", SIZE_UI, LEADING, ink)
-                .weight(500)
-                .max_lines(1),
-        );
-    if enabled {
-        b.hover_fill(hover).on_press(create)
-    } else {
-        b.disabled(true)
-    }
+    controls::action(k, "newbot-create", "Create", Kind::Primary, false, enabled).on_press(create)
 }
 
 /// The screen's body, under its header.
@@ -370,7 +350,7 @@ pub fn body(app: &App, cx: &Cx, k: &Tokens) -> V {
         .child(import)
         .child(gap(SPACE_5));
     if let Some(over) = sheet(app, cx, k) {
-        page = page.child(over);
+        page = page.children(over);
     }
     forms::page("newbot", THREAD_W, page)
 }
@@ -379,10 +359,8 @@ pub fn body(app: &App, cx: &Cx, k: &Tokens) -> V {
 const MADE_BY: &str = "A file you chose on this Mac. Bate cannot tell who made it.";
 
 /// `.sheet > form`: what the file holds, before anything is made, and Import or Cancel.
-fn sheet(app: &App, cx: &Cx, k: &Tokens) -> Option<V> {
+fn sheet(app: &App, cx: &Cx, k: &Tokens) -> Option<[V; 2]> {
     let (_, preview) = asked(app)?;
-    let (window_w, window_h) = cx.size();
-    let room = window_h - 2.0 * SPACE_4;
     let busy = app.state.pages.saves.busy(IMPORT);
     let h3 = |s: &str| {
         words(s, SIZE_UI, LEADING, k.fg)
@@ -390,23 +368,6 @@ fn sheet(app: &App, cx: &Cx, k: &Tokens) -> Option<V> {
             .role(Role::Heading)
     };
     let mut body = col()
-        .key("newbot-import-body")
-        .scroll_y()
-        .shrink(1.0)
-        .max_h(room - (CONTROL_H + SPACE_2 + SPACE_4))
-        .pad_xy(SPACE_5, 0.0)
-        .child(gap(SPACE_5))
-        .child(
-            words(
-                format!("Import {}", preview.name),
-                SIZE_TITLE,
-                LEADING,
-                k.fg,
-            )
-            .weight(WEIGHT_STRONG)
-            .role(Role::Heading)
-            .key("newbot-import-title"),
-        )
         .child(forms::paragraph(
             k,
             "Made as a new bot, with the usual permissions and none of the old bot's answers.",
@@ -433,74 +394,30 @@ fn sheet(app: &App, cx: &Cx, k: &Tokens) -> Option<V> {
     if let Some(error) = forms::failure(app, k, IMPORT) {
         body = body.child(error.key("newbot-import-failed").pad_xy(0.0, SPACE_2));
     }
-    let (fill, hover, ink) = if busy {
-        (k.fill(), k.fill(), k.fg_muted)
-    } else {
-        (k.ink, k.ink.mix(k.bg, 0.16), k.on_ink)
-    };
-    let go = controls::button(k, "newbot-import-go".to_owned(), "Import", false)
-        .h(CONTROL_H)
-        .pad_xy(SPACE_3, 0.0)
-        .fill(fill)
-        .justify(Justify::Center)
-        .child(
-            words("Import", SIZE_UI, LEADING, ink)
-                .weight(500)
-                .max_lines(1),
-        );
     let go = if busy {
-        go.disabled(true)
+        controls::busy(k, "newbot-import-go", "Import", false)
     } else {
-        go.hover_fill(hover).on_press(import)
+        controls::action(k, "newbot-import-go", "Import", Kind::Primary, false, true)
+            .on_press(import)
     };
-    let cancel = controls::button(k, "newbot-import-cancel".to_owned(), "Cancel", false)
-        .h(CONTROL_H)
-        .pad_xy(SPACE_3, 0.0)
-        .fill(k.tile_fill())
-        .hover_fill(k.tile_fill_hover())
-        .on_press(|app: &mut App| app.forms.set(ASKED, ""))
-        .child(words("Cancel", SIZE_UI, LEADING, k.fg).weight(500));
-    let panel = col()
-        .key("newbot-import-panel")
-        .role(Role::Dialog)
-        .label(format!("Import {}", preview.name))
-        .w_full()
-        .max_w(THREAD_W)
-        .max_h(room)
-        .fill(k.bg_raised)
-        .radius(RADIUS_L)
-        .shadows(shadow_2(k.scheme))
-        .on_press(|_: &mut App| {})
-        .child(body)
-        .child(
-            row()
-                .key("newbot-import-actions")
-                .shrink(0.0)
-                .gap(SPACE_2)
-                .align(Align::Center)
-                .pad_edges(weft::Edges {
-                    left: SPACE_5,
-                    right: SPACE_5,
-                    top: SPACE_2,
-                    bottom: SPACE_4,
-                })
-                .child(go)
-                .child(cancel),
-        );
-    Some(
-        overlay()
-            .key("newbot-import-scrim")
-            .enter(crate::controls::arrive())
-            .exit(crate::controls::arrive())
-            .placement(Placement::default().margin(0.0))
-            .on_dismiss(|app: &mut App| app.forms.set(ASKED, ""))
-            .size(window_w, window_h)
-            .pad(SPACE_4)
-            .fill(k.scrim)
-            .center()
-            .on_press(|app: &mut App| app.forms.set(ASKED, ""))
-            .child(panel.enter(crate::controls::rise())),
-    )
+    let cancel = controls::action(k, "newbot-import-cancel", "Cancel", Kind::Fill, false, true)
+        .on_press(|app: &mut App| app.forms.set(ASKED, ""));
+    let actions = row()
+        .key("newbot-import-actions")
+        .gap(SPACE_2)
+        .align(Align::Center)
+        .child(go)
+        .child(cancel);
+    let ask = crate::dialog::Ask {
+        key: "newbot-import-panel".to_owned(),
+        title: format!("Import {}", preview.name),
+        body,
+        actions,
+        focus: None,
+    };
+    Some(crate::dialog::dialog(k, cx, ask, |app| {
+        app.forms.set(ASKED, "")
+    }))
 }
 
 #[cfg(test)]

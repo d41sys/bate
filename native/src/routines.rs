@@ -10,7 +10,7 @@
 
 use crate::addons::{self, Flow};
 use crate::app::App;
-use crate::bot_settings_rows::{Ctx, code_span, sheet, sheet_heading, sheet_title};
+use crate::bot_settings_rows::{Ctx, code_span, sheet, sheet_heading};
 use crate::bot_settings_usage::token_count;
 use crate::connectors::{self, Connector};
 use crate::controls::{self, words};
@@ -26,7 +26,7 @@ use proto::routines::{
 };
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
-use weft::{Align, Color, Cx, El, Justify, MenuItem, Role, TextAlign, col, el, rich, row};
+use weft::{Align, Cx, El, Justify, MenuItem, Role, TextAlign, col, el, rich, row};
 use weft::{span, wrap_row};
 
 type V = El<App>;
@@ -684,7 +684,7 @@ pub fn from_message(app: &mut App, message: &str) {
 }
 
 /// The dialog, where it was opened from the conversation.
-pub fn over_chat(app: &App, cx: &Cx, k: &Tokens, bot: &Bot) -> Option<V> {
+pub fn over_chat(app: &App, cx: &Cx, k: &Tokens, bot: &Bot) -> Option<[V; 2]> {
     let d = app.routines.ask.as_ref()?;
     Some(dialog(app, cx, k, bot, d))
 }
@@ -1168,29 +1168,17 @@ pub fn go_button(
     enabled: bool,
     press: impl Fn(&mut App) + 'static,
 ) -> V {
-    if enabled {
-        return forms::action(k, key, label, Kind::Primary, false, true).on_press(press);
-    }
-    controls::button(k, key.to_owned(), label, true)
-        .h(FIELD_H)
-        .pad_xy(SPACE_3, 0.0)
-        .fill(k.tile_fill())
-        .justify(Justify::Center)
-        .child(words(label, SIZE_UI, LEADING, k.fg_muted).weight(500))
+    forms::action(k, key, label, Kind::Primary, false, enabled).on_press(press)
 }
 
-/// `.badge`: one word on its fill, `pad` in from its edges, powered by [`weft_kit::Tag`].
-pub fn badge(k: &Tokens, word: &str, quiet: bool, _fill: Color, pad: f32) -> V {
+/// `.badge`: how something stands, as a [`controls::tag`]: quiet, or one to look at.
+pub fn badge(k: &Tokens, word: &str, quiet: bool) -> V {
     let tone = if quiet {
         weft_kit::Tone::Neutral
     } else {
         weft_kit::Tone::Warning
     };
-    controls::kit_cx(k.scheme, |cx| weft_kit::Tag::new(word).tone(tone).build(cx))
-        .h(LEADING)
-        .border(0.0, Color::TRANSPARENT)
-        .pad_xy(pad, 0.0)
-        .radius(RADIUS_S)
+    controls::tag(k, word, tone)
 }
 
 /// `button` in a page's own text (not on a tile): a control high, powered by [`weft_kit::Button`].
@@ -1292,8 +1280,6 @@ pub(crate) fn outcome_badge(k: &Tokens, run: &Run) -> V {
         k,
         run.word(),
         matches!(run.outcome.as_str(), "sent" | "done" | "silent" | "skipped"),
-        k.tile_fill(),
-        SPACE_2,
     )
 }
 
@@ -1320,13 +1306,7 @@ fn row_of(app: &App, k: &Tokens, cx: &Cx, bot: &Bot, r: &Routine) -> V {
         title = title.child(outcome_badge(k, last));
     }
     if let Some(b) = &r.backoff {
-        title = title.child(badge(
-            k,
-            &held_text(b, cal, now),
-            true,
-            k.tile_fill(),
-            SPACE_2,
-        ));
+        title = title.child(badge(k, &held_text(b, cal, now), true));
     }
     let when = if let Some(w) = &r.watch {
         watch_text(w)
@@ -1596,9 +1576,9 @@ fn dry_run_preview(app: &App, k: &Tokens, bot: &str, id: &str) -> V {
         );
     };
     let verdict = if res.would_run {
-        badge(k, "Would run", true, k.tile_fill(), SPACE_2)
+        badge(k, "Would run", true)
     } else {
-        badge(k, "Would skip", false, k.tile_fill(), SPACE_2)
+        badge(k, "Would skip", false)
     };
     body = body.child(
         row()
@@ -2121,7 +2101,7 @@ pub fn body(app: &App, cx: &Cx, k: &Tokens, bot: &Bot) -> V {
     }
     let mut out = col().child(flow.col());
     if let Some(d) = &app.routines.ask {
-        out = out.child(dialog(app, cx, k, bot, d));
+        out = out.children(dialog(app, cx, k, bot, d));
     }
     page("routines-page", out)
 }
@@ -2230,7 +2210,7 @@ fn precheck_fields(flow: &mut Flow, app: &App, cx: &Cx, k: &Tokens) {
     }
 }
 
-fn dialog(app: &App, cx: &Cx, k: &Tokens, bot: &Bot, d: &Dialog) -> V {
+fn dialog(app: &App, cx: &Cx, k: &Tokens, bot: &Bot, d: &Dialog) -> [V; 2] {
     let sx = Ctx {
         app,
         ui: cx,
@@ -2239,18 +2219,6 @@ fn dialog(app: &App, cx: &Cx, k: &Tokens, bot: &Bot, d: &Dialog) -> V {
     };
     let mut flow = Flow::new();
     let submit = |app: &mut App, _: &mut weft::Act| save(app);
-    flow.push(
-        SPACE_5,
-        SPACE_2,
-        sheet_title(
-            k,
-            if d.editing() {
-                "Edit routine"
-            } else {
-                "New routine"
-            },
-        ),
-    );
     flow.push(
         SPACE_3,
         SPACE_3,

@@ -20,14 +20,14 @@ generic @0,0,1000,760
        text @49,63,198,18 t="Today"
       button #activity @17,89,238,30 lb="Activity" tab
        image @25,96,16,16 deco
-       text @49,95,104.6,18 t="Activity"
-       generic @161.6,95,85.4,18
-        text @169.6,95,69.4,18 t="1 needs you"
+       text @49,95,103.59,18 t="Activity"
+       generic @160.59,95,86.41,18
+        text @169.59,96.5,68.41,15 t="1 needs you"
      generic @17,131,238,30
       generic @25,137,47.66,18
        heading @25,137,47.66,18 t="Projects"
-      button #new-project @225,131,30,30 lb="New project" tab tip="New project"
-       image @232,138,16,16 deco
+      button #new-project @229,133,26,26 lb="New project" tab tip="New project"
+       image @235,139,14,14 deco
      generic @17,173,238,348
       generic @17,173,238,284
        button #project-p1 @17,173,238,30 lb="Orchard" tab
@@ -42,9 +42,9 @@ generic @0,0,1000,760
             generic @37,210,20,20
              text @41.63,212.5,10.74,15 t="M"
             text @65,211,182,18 t="Maple"
-           generic @221,205,30,30
-            button #bot-more-b1 @221,205,30,30 lb="More actions: Maple" tab tip="More actions"
-             image @228,212,16,16 deco
+           generic @225,205,26,30
+            button #bot-more-b1 @225,207,26,26 lb="More actions: Maple" tab tip="More actions"
+             image @231,213,14,14 deco
           generic @29,237,226,156
            generic @45,239,1,146
            generic @54,239,201,146
@@ -75,9 +75,9 @@ generic @0,0,1000,760
             text @65,401,101.86,18 t="Quill"
             text @174.86,402.5,56.14,15 t="Working…"
             generic #pulse-b2 @239,406,8,8
-           generic @221,395,30,30
-            button #bot-more-b2 @221,395,30,30 lb="More actions: Quill" tab tip="More actions"
-             image @228,402,16,16 deco
+           generic @225,395,26,30
+            button #bot-more-b2 @225,397,26,26 lb="More actions: Quill" tab tip="More actions"
+             image @231,403,14,14 deco
         generic #member-b3 @17,427,238,30
          generic @17,427,12,30
          generic #li-b3 @29,427,226,30
@@ -85,12 +85,12 @@ generic @0,0,1000,760
            button #bot-b3 @29,427,226,30 lb="Bram" tab tip="Alt+↑ and Alt+↓ move it"
             generic @37,432,20,20
              text @42.92,434.5,8.16,15 t="B"
-            text @65,433,95.96,18 t="Bram"
-            generic @168.96,433,78.04,18
-             text @176.96,433,62.04,18 t="Needs you"
-           generic @221,427,30,30
-            button #bot-more-b3 @221,427,30,30 lb="More actions: Bram" tab tip="More actions"
-             image @228,434,16,16 deco
+            text @65,433,94.81,18 t="Bram"
+            generic @167.81,433,79.19,18
+             text @176.81,434.5,61.19,15 t="Needs you"
+           generic @225,427,26,30
+            button #bot-more-b3 @225,429,26,26 lb="More actions: Bram" tab tip="More actions"
+             image @231,435,14,14 deco
       generic @17,459,238,62
        button #project-p2 @17,459,238,30 lb="Harbor" tab
         image @25,466,16,16 deco
@@ -103,17 +103,17 @@ generic @0,0,1000,760
            button #bot-b4 @29,491,226,30 lb="Moss" tab tip="Alt+↑ and Alt+↓ move it"
             generic @37,496,20,20
              text @41.63,498.5,10.74,15 t="M"
-            text @65,497,114.74,18 t="Moss"
-            generic @187.74,497,59.26,18
-             text @195.74,497,43.26,18 t="Paused"
-           generic @221,491,30,30
-            button #bot-more-b4 @221,491,30,30 lb="More actions: Moss" tab tip="More actions"
-             image @228,498,16,16 deco
+            text @65,497,113.47,18 t="Moss"
+            generic @186.47,497,60.53,18
+             text @195.47,498.5,42.53,15 t="Paused"
+           generic @225,491,26,30
+            button #bot-more-b4 @225,493,26,26 lb="More actions: Moss" tab tip="More actions"
+             image @231,499,14,14 deco
      generic @17,533,238,30
       generic @25,539,26.21,18
        heading @25,539,26.21,18 t="Bots"
-      button #new-bot @225,533,30,30 lb="New bot" tab tip="New bot (⌘N)"
-       image @232,540,16,16 deco
+      button #new-bot @229,535,26,26 lb="New bot" tab tip="New bot (⌘N)"
+       image @235,541,14,14 deco
      generic @17,575,238,62
       generic #li-b5 @17,575,238,30
        generic @17,575,238,30
@@ -121,18 +121,18 @@ generic @0,0,1000,760
          generic @25,580,20,20
           text @29.04,582.5,11.93,15 t="W"
          text @53,581,194,18 t="Wren"
-        generic @221,575,30,30
-         button #bot-more-b5 @221,575,30,30 lb="More actions: Wren" tab tip="More actions"
-          image @228,582,16,16 deco
+        generic @225,575,26,30
+         button #bot-more-b5 @225,577,26,26 lb="More actions: Wren" tab tip="More actions"
+          image @231,583,14,14 deco
       generic #li-b6 @17,607,238,30
        generic @17,607,238,30
         button #bot-b6 @17,607,238,30 lb="Sedge" tab tip="Alt+↑ and Alt+↓ move it"
          generic @25,612,20,20
           text @31.03,614.5,7.93,15 t="S"
          text @53,613,194,18 t="Sedge"
-        generic @221,607,30,30
-         button #bot-more-b6 @221,607,30,30 lb="More actions: Sedge" tab tip="More actions"
-          image @228,614,16,16 deco
+        generic @225,607,26,30
+         button #bot-more-b6 @225,609,26,26 lb="More actions: Sedge" tab tip="More actions"
+          image @231,615,14,14 deco
    generic @9,602,254,1
    generic @9,603,254,102
     button #new-conversation @17,607,238,30 lb="New conversation" tab
@@ -156,113 +156,113 @@ generic @0,0,1000,760
  generic @264,0,736,760
   generic #sheet @264,8,728,744
    generic @264,8,728,744
-    generic #header @264,8,728,81
-     generic @288,16,680,71
-      generic @288,16,680,71
-       generic @288,16,680,36
-        generic @288,16,680,36
-         generic #page-menu @300,16,668,20
-          heading @300,16,60.43,20 t="Add-ons"
-         text @300,36,668,16 t="What your bots can use."
-       generic @288,52,680,35
-        tablist #page-menu-list @288,52,680,34 lb="Pages of Add-ons"
-         tab #page-menu-list:0 @288,52,95.93,34 lb="Connectors"
-          generic @288,56,95.93,24
-           text @288,56,95.93,24 t="Connectors"
-          generic @288,84,95.93,2
-         tab #page-menu-list:1 @387.93,52,56.73,34 lb="Skills"
-          generic @387.93,56,56.73,24
-           text @387.93,56,56.73,24 t="Skills"
-          generic @387.93,84,56.73,2
-         tab #page-menu-list:2 @448.66,52,97.99,34 lb="Workplaces" tab
-          generic @448.66,56,97.99,24
-           text @448.66,56,97.99,24 t="Workplaces"
-          generic #page-menu-list:2:bar @448.66,84,97.99,2
-         tab #page-menu-list:3 @550.65,52,139.28,34 lb="Bundles & Recipes"
-          generic @550.65,56,139.28,24
-           text @550.65,56,139.28,24 t="Bundles & Recipes"
-          generic @550.65,84,139.28,2
-        generic @288,86,680,1
-    generic #addons-page-body @264,89,728,663 sc=0,0,0,0 end
-     generic @288,89,680,616
-      generic @288,89,680,616
-       generic @288,89,680,24
-       generic @288,113,680,18
-        heading @288,113,680,18 t="Installed"
-       generic @288,131,680,8
-       generic @288,139,680,388
-        generic #workplace-field-notes @288,139,680,256
-         generic @304,147,648,50
-          generic @304,147,606,50
-           heading @304,147,606,18 t="field-notes"
-           text @304,165,606,16 t="1.2.0, Keeps field notes and answers questions about them."
-           text @304,181,606,16 t="By Orchard Society (not checked)"
-          generic @922,157,30,30
-           generic @922,157,30,30
-            button #workplace-field-notes-more @922,157,30,30 lb="More actions: field-notes" tab tip="More actions"
-             image @929,164,16,16 deco
-         disclosure #addons:workplaces:open:field-notes @304,209,648,178
-          summary #addons:workplaces:open:field-notes/summary @304,209,648,18 lb="On in 1 of 2 projects" tab
-           image @304,212,12,12 deco
-           generic @320,209,113.32,18
-            text @320,209,113.32,18 t="On in 1 of 2 projects"
-          generic #addons:workplaces:open:field-notes/body @304,227,648,160
-           generic @304,227,648,160
-            generic @304,227,648,80
-             text @304,227,648,16 t="Program: field-notes-server --stdio"
-             text @304,243,648,16 t="Needs: Folders: notes; Commands: sort"
-             text @304,259,648,16 t="Skills: note-taking"
-             text @304,275,648,16 t="Roles: scribe.md"
-             text @304,291,648,16 t="From the catalog, pinned to aaaaaaaaaaaa"
-            generic @304,307,648,80
-             generic @304,315,648,30
-              switch #workplace-field-notes-p1 @304,319,86.41,18 lb="Orchard" ck tab
-               generic @304,320,28,16
-                generic #workplace-field-notes-p1:pre @307,328,12,0
-                generic #workplace-field-notes-p1:knob @319,323,10,10
-                generic #workplace-field-notes-p1:post @329,328,0,0
-               text @340,320,50.41,16 t="Orchard"
-             generic @304,349,648,30
-              switch #workplace-field-notes-p2 @304,353,79.14,18 lb="Harbor" ck=false dis
-               generic @304,354,28,16 dis
-                generic #workplace-field-notes-p2:pre @307,362,0,0 dis
-                generic #workplace-field-notes-p2:knob @307,357,10,10 dis
-                generic #workplace-field-notes-p2:post @317,362,12,0 dis
-               text @340,354,43.14,16 t="Harbor" dis
-              text @395.14,353,150.8,18 t="Has a connector of its own"
-        generic #workplace-tide-tables @288,399,680,128
-         generic @304,407,648,82
-          generic @304,407,417.01,82
-           heading @304,407,417.01,18 t="tide-tables"
-           text @304,425,417.01,16 t="0.9.0, Reads the tide tables and says when the harbour is passable."
-           text @304,441,417.01,16 t="By Orchard Society (not checked)"
-           alert @304,457,417.01,32 t="Its files changed since they were approved, so it is off in every project until you approve it."
-          generic @733.01,433,218.99,30
-           button #workplace-tide-tables-approve @733.01,435,180.99,26 lb="Approve the files of tide-tables as they are" tab
-            text @741.01,440.5,164.99,15 t="Approve the files as they are"
-           generic @922,433,30,30
-            button #workplace-tide-tables-more @922,433,30,30 lb="More actions: tide-tables" tab tip="More actions"
-             image @929,440,16,16 deco
-         disclosure #addons:workplaces:open:tide-tables @304,501,648,18
-          summary #addons:workplaces:open:tide-tables/summary @304,501,648,18 lb="On in 0 of 2 projects" tab
-           image @304,504,12,12 deco
-           generic @320,501,115.31,18
-            text @320,501,115.31,18 t="On in 0 of 2 projects"
-       generic @288,527,680,24
-       generic @288,551,680,26
-        heading @288,555,552.1,18 t="Catalog"
-        generic @852.1,551,115.9,26
-         button #catalog-workplaces-load @852.1,551,115.9,26 lb="Show the catalog" tab
-          text @860.1,556.5,99.9,15 t="Show the catalog"
-       generic @288,577,680,8
-       text @288,585,680,18 t="A list in Bate's repository on GitHub. Reading it contacts GitHub, so it waits until you ask."
-       generic @288,603,680,24
-       generic @288,627,680,26
-        heading @288,631,561.37,18 t="From a folder"
-        generic @861.37,627,106.63,26
-         button #workplaces-choose @861.37,627,106.63,26 lb="Choose folder…" tab
-          text @869.37,632.5,90.63,15 t="Choose folder…"
-       generic @288,653,680,8
-       text @288,661,680,36 t="A folder with a workplace.json in it (docs/workplaces.md). You see its size and hosts before anything is fetched."
-       generic @288,697,680,8
+    generic #header @264,8,728,65
+     generic @276,16,692,55
+      generic @276,16,692,20
+       generic @276,16,692,20
+        generic @276,16,692,20
+         generic #page-menu @288,16,60.43,20
+          heading @288,16,60.43,20 t="Add-ons"
+         text @360.43,18,137.12,16 t="What your bots can use."
+      generic @276,36,692,35
+       tablist #page-menu-list @276,36,692,34 lb="Pages of Add-ons"
+        tab #page-menu-list:0 @276,36,95.93,34 lb="Connectors"
+         generic @276,40,95.93,24
+          text @276,40,95.93,24 t="Connectors"
+         generic @276,68,95.93,2
+        tab #page-menu-list:1 @375.93,36,56.73,34 lb="Skills"
+         generic @375.93,40,56.73,24
+          text @375.93,40,56.73,24 t="Skills"
+         generic @375.93,68,56.73,2
+        tab #page-menu-list:2 @436.66,36,97.99,34 lb="Workplaces" tab
+         generic @436.66,40,97.99,24
+          text @436.66,40,97.99,24 t="Workplaces"
+         generic #page-menu-list:2:bar @436.66,68,97.99,2
+        tab #page-menu-list:3 @538.65,36,139.28,34 lb="Bundles & Recipes"
+         generic @538.65,40,139.28,24
+          text @538.65,40,139.28,24 t="Bundles & Recipes"
+         generic @538.65,68,139.28,2
+       generic @276,70,692,1
+    generic #addons-page-body @264,73,728,679 sc=0,0,0,0 end
+     generic @288,73,680,616
+      generic @288,73,680,616
+       generic @288,73,680,24
+       generic @288,97,680,18
+        heading @288,97,680,18 t="Installed"
+       generic @288,115,680,8
+       generic @288,123,680,388
+        generic #workplace-field-notes @288,123,680,256
+         generic @304,131,648,50
+          generic @304,131,604,50
+           heading @304,131,604,18 t="field-notes"
+           text @304,149,604,16 t="1.2.0, Keeps field notes and answers questions about them."
+           text @304,165,604,16 t="By Orchard Society (not checked)"
+          generic @920,140,32,32
+           generic @920,140,32,32
+            button #workplace-field-notes-more @920,140,32,32 lb="More actions: field-notes" tab tip="More actions"
+             image @929,149,14,14 deco
+         disclosure #addons:workplaces:open:field-notes @304,193,648,178
+          summary #addons:workplaces:open:field-notes/summary @304,193,648,18 lb="On in 1 of 2 projects" tab
+           image @304,196,12,12 deco
+           generic @320,193,113.32,18
+            text @320,193,113.32,18 t="On in 1 of 2 projects"
+          generic #addons:workplaces:open:field-notes/body @304,211,648,160
+           generic @304,211,648,160
+            generic @304,211,648,80
+             text @304,211,648,16 t="Program: field-notes-server --stdio"
+             text @304,227,648,16 t="Needs: Folders: notes; Commands: sort"
+             text @304,243,648,16 t="Skills: note-taking"
+             text @304,259,648,16 t="Roles: scribe.md"
+             text @304,275,648,16 t="From the catalog, pinned to aaaaaaaaaaaa"
+            generic @304,291,648,80
+             generic @304,299,648,30
+              switch #workplace-field-notes-p1 @304,303,86.41,18 lb="Orchard" ck tab
+               generic @304,304,28,16
+                generic #workplace-field-notes-p1:pre @307,312,12,0
+                generic #workplace-field-notes-p1:knob @319,307,10,10
+                generic #workplace-field-notes-p1:post @329,312,0,0
+               text @340,304,50.41,16 t="Orchard"
+             generic @304,333,648,30
+              switch #workplace-field-notes-p2 @304,337,79.14,18 lb="Harbor" ck=false dis
+               generic @304,338,28,16 dis
+                generic #workplace-field-notes-p2:pre @307,346,0,0 dis
+                generic #workplace-field-notes-p2:knob @307,341,10,10 dis
+                generic #workplace-field-notes-p2:post @317,346,12,0 dis
+               text @340,338,43.14,16 t="Harbor" dis
+              text @395.14,337,150.8,18 t="Has a connector of its own"
+        generic #workplace-tide-tables @288,383,680,128
+         generic @304,391,648,82
+          generic @304,391,415.01,82
+           heading @304,391,415.01,18 t="tide-tables"
+           text @304,409,415.01,16 t="0.9.0, Reads the tide tables and says when the harbour is passable."
+           text @304,425,415.01,16 t="By Orchard Society (not checked)"
+           alert @304,441,415.01,32 t="Its files changed since they were approved, so it is off in every project until you approve it."
+          generic @731.01,416,220.99,32
+           button #workplace-tide-tables-approve @731.01,419,180.99,26 lb="Approve the files of tide-tables as they are" tab
+            text @739.01,424.5,164.99,15 t="Approve the files as they are"
+           generic @920,416,32,32
+            button #workplace-tide-tables-more @920,416,32,32 lb="More actions: tide-tables" tab tip="More actions"
+             image @929,425,14,14 deco
+         disclosure #addons:workplaces:open:tide-tables @304,485,648,18
+          summary #addons:workplaces:open:tide-tables/summary @304,485,648,18 lb="On in 0 of 2 projects" tab
+           image @304,488,12,12 deco
+           generic @320,485,115.31,18
+            text @320,485,115.31,18 t="On in 0 of 2 projects"
+       generic @288,511,680,24
+       generic @288,535,680,26
+        heading @288,539,552.1,18 t="Catalog"
+        generic @852.1,535,115.9,26
+         button #catalog-workplaces-load @852.1,535,115.9,26 lb="Show the catalog" tab
+          text @860.1,540.5,99.9,15 t="Show the catalog"
+       generic @288,561,680,8
+       text @288,569,680,18 t="A list in Bate's repository on GitHub. Reading it contacts GitHub, so it waits until you ask."
+       generic @288,587,680,24
+       generic @288,611,680,26
+        heading @288,615,561.37,18 t="From a folder"
+        generic @861.37,611,106.63,26
+         button #workplaces-choose @861.37,611,106.63,26 lb="Choose folder…" tab
+          text @869.37,616.5,90.63,15 t="Choose folder…"
+       generic @288,637,680,8
+       text @288,645,680,36 t="A folder with a workplace.json in it (docs/workplaces.md). You see its size and hosts before anything is fetched."
+       generic @288,681,680,8
   generic @992,8,8,744

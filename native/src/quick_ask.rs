@@ -20,7 +20,6 @@ use crate::ask;
 use crate::chat::Item;
 use crate::controls::{self, Tip, words};
 use crate::forms::{self, Kind};
-use crate::icons::{Glyph, sign_icon};
 use crate::resource::{Failure, Resource};
 use crate::settings_quick::display;
 use crate::state::{Bot, Open};
@@ -33,8 +32,8 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use weft::{
-    Act, Align, Anchor, ColorExt, Cx, El, Justify, KeyEvent, Proxy, Role, Runtime, Window,
-    WindowLevel, WindowPlace, col, el, row, text, text_area,
+    Act, Align, Anchor, Cx, El, Justify, KeyEvent, Proxy, Role, Runtime, Window, WindowLevel,
+    WindowPlace, col, el, row, text, text_area,
 };
 
 type V = El<App>;
@@ -446,7 +445,8 @@ pub fn runtime(mut app: App, size: (f32, f32), scale: f32, dark: bool) -> Runtim
     app.panel = Some(Panel::new(None, None));
     // The panel shows no screen of the window's.
     app.land = false;
-    let mut rt = Runtime::new(app, view as fn(&App, &Cx) -> V, size, scale, dark);
+    let view = view as fn(&App, &Cx) -> V;
+    let mut rt = Runtime::new_with_fonts(app, view, size, scale, dark, crate::window::fonts());
     prepare(&mut rt);
     rt
 }
@@ -1089,26 +1089,8 @@ fn asking(app: &App, cx: &Cx, k: &Tokens, panel: &Panel, root: V) -> V {
         body = body.child(error_line(k, &why));
     }
     let ready = can_send(app);
-    let send_button = controls::button(k, "quick-send".to_owned(), "Send", false)
-        .h(CONTROL_H)
-        .pad_xy(SPACE_3, 0.0)
-        .justify(Justify::Center)
-        .fill(if ready { k.ink } else { k.bg_soft_2 })
-        .disabled(!ready)
-        .child(
-            text("Send")
-                .font_size(SIZE_UI)
-                .line_height(LEADING)
-                .weight(500)
-                .color(if ready { k.on_ink } else { k.fg_muted }),
-        );
-    let send_button = if ready {
-        send_button
-            .hover_fill(k.ink.mix(k.bg, 0.16))
-            .on_press(|app: &mut App| send(app))
-    } else {
-        send_button
-    };
+    let send_button = forms::action(k, "quick-send", "Send", Kind::Primary, false, ready)
+        .on_press(|app: &mut App| send(app));
     body.child(
         row()
             .shrink(0.0)
@@ -1149,13 +1131,15 @@ fn pill(k: &Tokens, key: &str, content: V, off: &str, press: impl Fn(&mut App) +
         .fill(k.bg_soft_2)
         .child(content)
         .child(
-            controls::button(k, format!("{key}-off"), off, false)
-                .h(CONTROL_H_SMALL)
-                .pad_xy(SPACE_2, 0.0)
-                .justify(Justify::Center)
-                .hover_fill(k.bg_hover)
-                .on_press(press)
-                .child(sign_icon(Glyph::X, k.fg)),
+            controls::icon(
+                k,
+                format!("{key}-off"),
+                off,
+                crate::icons::Glyph::X,
+                true,
+                false,
+            )
+            .on_press(press),
         )
 }
 
@@ -1291,22 +1275,16 @@ fn answering(app: &App, cx: &Cx, k: &Tokens, panel: &Panel, root: V) -> V {
             .align(Align::Center)
             .gap(SPACE_1)
             .children(REFINEMENTS.iter().map(|&(suffix, label, prompt)| {
-                controls::button(k, format!("quick-refine-{suffix}"), label, false)
-                    .h(CONTROL_H_SMALL)
-                    .pad_xy(SPACE_2, 0.0)
-                    .radius(RADIUS_PILL)
-                    .fill(k.bg_soft_2)
-                    .hover_fill(k.bg_soft_3)
-                    .tip(prompt)
-                    .on_press(move |app: &mut App| refine(app, prompt))
-                    .child(
-                        text(label)
-                            .max_lines(1)
-                            .font_size(SIZE_SMALL)
-                            .line_height(LEADING_SMALL)
-                            .weight(500)
-                            .color(k.fg),
-                    )
+                forms::action(
+                    k,
+                    format!("quick-refine-{suffix}"),
+                    label,
+                    Kind::Fill,
+                    true,
+                    true,
+                )
+                .tip(prompt)
+                .on_press(move |app: &mut App| refine(app, prompt))
             }));
         foot = foot.child(chips);
     }
