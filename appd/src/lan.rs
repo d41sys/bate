@@ -1589,6 +1589,9 @@ mod tests {
     /// The commands that were refused to a device before the list was turned round: each is still
     /// refused. A new command goes in this list or in `ALLOWED_OVER_LAN`, never in neither.
     const REFUSED_OVER_LAN: &[&str] = &[
+        "list_rooms",
+        "set_room",
+        "delete_room",
         "lan_status",
         "set_lan",
         "pair_device",

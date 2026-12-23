@@ -14,7 +14,7 @@ use crate::vault::{Job, Look, Vault};
 use proto::brief::{ActionStatus, BriefCard, Risk};
 use proto::connectors::{Connector, Transport};
 use proto::permissions::{Grant, GrantScope, Kind, Level};
-use proto::projects::Project;
+use proto::projects::{Project, Room};
 use proto::routines::RoutineCard;
 use proto::routines::{ENDED_RESTART, Routine, RoutineRun};
 use proto::vault::ProposalStatus;
@@ -379,6 +379,10 @@ pub struct NewMail<'a> {
     pub at: u64,
     pub parent: Option<i64>,
     pub check: Option<&'a str>,
+    pub call: Option<&'a str>,
+    pub from_conversation: Option<&'a str>,
+    pub limit: Option<u64>,
+    pub round: u32,
 }
 
 /// A message from one bot to another, kept until it is answered and after.
@@ -402,6 +406,25 @@ pub struct Mail {
     /// The acceptance command that came with it, and how it went.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub check: Option<MailCheck>,
+    /// The sender's call that handed it over, and the two conversations it is between; the
+    /// worker's is none until it has the message.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub call: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub from_conversation: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub to_conversation: Option<String>,
+    /// Tokens used for it, what was handed on from it included.
+    pub tokens: u64,
+    /// Some engine that worked on it did not say what it used.
+    pub unreported: bool,
+    /// The most tokens it may use, as the sender's limit was when it was sent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u64>,
+    /// How many times answers to the sender had started a turn of its own that sent on, when
+    /// it was sent.
+    #[serde(skip)]
+    pub round: u32,
 }
 
 /// The acceptance command of a message (`message_bot`'s `check`).
@@ -443,7 +466,7 @@ fn room_row(r: &rusqlite::Row) -> Result<RoomEntry> {
     })
 }
 
-const MAIL: &str = "SELECT seq, from_bot, to_bot, text, state, answer, error, at, parent, check_cmd, check_state, check_note, check_out FROM mail";
+const MAIL: &str = "SELECT seq, from_bot, to_bot, text, state, answer, error, at, parent, check_cmd, check_state, check_note, check_out, call, from_conversation, to_conversation, tokens, unreported, cap, round FROM mail";
 
 fn mail_row(r: &rusqlite::Row) -> Result<Mail> {
     Ok(Mail {
@@ -462,6 +485,13 @@ fn mail_row(r: &rusqlite::Row) -> Result<Mail> {
             note: r.get(11).unwrap_or_default(),
             output: r.get(12).unwrap_or_default(),
         }),
+        call: r.get(13)?,
+        from_conversation: r.get(14)?,
+        to_conversation: r.get(15)?,
+        tokens: r.get(16)?,
+        unreported: r.get(17)?,
+        limit: r.get(18)?,
+        round: r.get(19)?,
     })
 }
 
@@ -614,7 +644,8 @@ CREATE TABLE IF NOT EXISTS quick_ask(id INTEGER PRIMARY KEY CHECK (id = 1), shor
 CREATE TABLE IF NOT EXISTS chatgpt(id INTEGER PRIMARY KEY CHECK (id = 1), host_id TEXT NOT NULL, client_id TEXT NOT NULL, access_token TEXT NOT NULL, refresh_token TEXT NOT NULL, expires_ms INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS channels(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, kind TEXT NOT NULL, token TEXT NOT NULL, allow_groups INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(bot, kind));
 CREATE TABLE IF NOT EXISTS chats(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, kind TEXT NOT NULL, chat TEXT NOT NULL, name TEXT NOT NULL, sender TEXT NOT NULL DEFAULT '', PRIMARY KEY(bot, kind, chat));
-CREATE TABLE IF NOT EXISTS mail(seq INTEGER PRIMARY KEY AUTOINCREMENT, from_bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, to_bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, text TEXT NOT NULL, state TEXT NOT NULL, answer TEXT, error TEXT, at INTEGER NOT NULL, parent INTEGER, check_cmd TEXT, check_state TEXT, check_note TEXT NOT NULL DEFAULT '', check_out TEXT NOT NULL DEFAULT '');
+CREATE TABLE IF NOT EXISTS mail(seq INTEGER PRIMARY KEY AUTOINCREMENT, from_bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, to_bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, text TEXT NOT NULL, state TEXT NOT NULL, answer TEXT, error TEXT, at INTEGER NOT NULL, parent INTEGER, check_cmd TEXT, check_state TEXT, check_note TEXT NOT NULL DEFAULT '', check_out TEXT NOT NULL DEFAULT '', call TEXT, from_conversation TEXT, to_conversation TEXT, tokens INTEGER NOT NULL DEFAULT 0, unreported INTEGER NOT NULL DEFAULT 0, cap INTEGER, round INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS rooms(id TEXT PRIMARY KEY, name TEXT NOT NULL, bots TEXT NOT NULL, lead TEXT);
 CREATE TABLE IF NOT EXISTS room(seq INTEGER PRIMARY KEY AUTOINCREMENT, project TEXT NOT NULL, author TEXT NOT NULL, to_bot TEXT NOT NULL, text TEXT NOT NULL, at INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS room_project ON room(project, seq);
 CREATE INDEX IF NOT EXISTS mail_to ON mail(to_bot, state, seq);
@@ -1237,6 +1268,23 @@ fn migrate(conn: &Connection) -> Result<()> {
         ] {
             tx.execute(&format!("ALTER TABLE mail ADD COLUMN {column}"), [])?;
         }
+    }
+    // And one before the person was shown a handover where it was asked for, and what it cost.
+    if !has_column(&tx, "mail", "call")? {
+        for column in [
+            "call TEXT",
+            "from_conversation TEXT",
+            "to_conversation TEXT",
+            "tokens INTEGER NOT NULL DEFAULT 0",
+            "unreported INTEGER NOT NULL DEFAULT 0",
+            "cap INTEGER",
+            "round INTEGER NOT NULL DEFAULT 0",
+        ] {
+            tx.execute(&format!("ALTER TABLE mail ADD COLUMN {column}"), [])?;
+        }
+    }
+    if !has_column(&tx, "token_limits", "handover")? {
+        tx.execute("ALTER TABLE token_limits ADD COLUMN handover INTEGER", [])?;
     }
     // A bot paused before Pause all was told apart is taken as paused one by one.
     if !has_column(&tx, "paused", "by_all")? {
@@ -2114,6 +2162,8 @@ pub struct TokenLimit {
     pub month: Option<u64>,
     pub everything: bool,
     pub daily_spend_cents: Option<u64>,
+    /// The most each piece of work the bot hands to another bot may use.
+    pub handover: Option<u64>,
 }
 
 impl Default for TokenLimit {
@@ -2123,6 +2173,7 @@ impl Default for TokenLimit {
             month: None,
             everything: false,
             daily_spend_cents: Some(crate::tokens::DEFAULT_DAILY_SPEND_CENTS),
+            handover: None,
         }
     }
 }
@@ -3559,7 +3610,7 @@ impl Store {
         let row = self
             .0
             .query_row(
-                "SELECT day, month, everything, daily_spend_cents FROM token_limits WHERE bot = ?1",
+                "SELECT day, month, everything, daily_spend_cents, handover FROM token_limits WHERE bot = ?1",
                 [bot],
                 |r| {
                     Ok(TokenLimit {
@@ -3567,6 +3618,7 @@ impl Store {
                         month: r.get(1)?,
                         everything: r.get(2)?,
                         daily_spend_cents: r.get(3)?,
+                        handover: r.get(4)?,
                     })
                 },
             )
@@ -3577,15 +3629,16 @@ impl Store {
     pub fn set_token_limit(&self, bot: &str, limit: &TokenLimit) -> Result<()> {
         self.0
             .execute(
-                "INSERT INTO token_limits(bot, day, month, everything, daily_spend_cents) \
-                 VALUES (?1, ?2, ?3, ?4, ?5) \
-                 ON CONFLICT(bot) DO UPDATE SET day = ?2, month = ?3, everything = ?4, daily_spend_cents = ?5",
+                "INSERT INTO token_limits(bot, day, month, everything, daily_spend_cents, handover) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6) \
+                 ON CONFLICT(bot) DO UPDATE SET day = ?2, month = ?3, everything = ?4, daily_spend_cents = ?5, handover = ?6",
                 params![
                     bot,
                     limit.day,
                     limit.month,
                     limit.everything,
-                    limit.daily_spend_cents
+                    limit.daily_spend_cents,
+                    limit.handover
                 ],
             )
             .map(drop)
@@ -5332,10 +5385,106 @@ impl Store {
     /// Stores a message; its number. `parent` is the message its sender was working on, if any.
     pub fn put_mail(&self, mail: NewMail) -> Result<i64> {
         self.0.execute(
-            "INSERT INTO mail(from_bot, to_bot, text, state, at, parent, check_cmd) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            params![mail.from, mail.to, mail.text, mail.state, mail.at, mail.parent, mail.check],
+            "INSERT INTO mail(from_bot, to_bot, text, state, at, parent, check_cmd, call, from_conversation, cap, round) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+            params![
+                mail.from,
+                mail.to,
+                mail.text,
+                mail.state,
+                mail.at,
+                mail.parent,
+                mail.check,
+                mail.call,
+                mail.from_conversation,
+                mail.limit,
+                mail.round
+            ],
         )?;
         Ok(self.0.last_insert_rowid())
+    }
+
+    /// The conversation the message `seq` was given to its worker in.
+    pub fn set_mail_conversation(&self, seq: i64, conversation: &str) -> Result<()> {
+        self.0
+            .execute(
+                "UPDATE mail SET to_conversation = ?2 WHERE seq = ?1",
+                params![seq, conversation],
+            )
+            .map(drop)
+    }
+
+    /// Counts what a model request used for the message `seq`, and for every message it goes on
+    /// from: a handover's cost holds what was handed on from it.
+    pub fn add_mail_tokens(&self, seq: i64, tokens: u64, unreported: bool) -> Result<()> {
+        self.0
+            .execute(
+                "WITH RECURSIVE up(seq, depth) AS (\
+                     SELECT ?1, 1 \
+                     UNION ALL \
+                     SELECT m.parent, up.depth + 1 FROM mail m JOIN up ON m.seq = up.seq \
+                     WHERE m.parent IS NOT NULL AND up.depth < 32\
+                 ) \
+                 UPDATE mail SET tokens = tokens + ?2, unreported = unreported OR ?3 \
+                 WHERE seq IN (SELECT seq FROM up)",
+                params![seq, tokens, unreported],
+            )
+            .map(drop)
+    }
+
+    /// The messages sent while working on the message `seq` that have no answer yet.
+    pub fn open_mail_under(&self, seq: i64) -> Result<Vec<Mail>> {
+        let mut stmt = self.0.prepare_cached(&format!(
+            "{MAIL} WHERE parent = ?1 AND state != 'answered' ORDER BY seq"
+        ))?;
+        stmt.query_map([seq], mail_row)?.collect()
+    }
+
+    /// The rooms of chosen bots, oldest first, with the bots that are still there.
+    pub fn rooms(&self) -> Result<Vec<Room>> {
+        let mut stmt = self
+            .0
+            .prepare_cached("SELECT id, name, bots, lead FROM rooms ORDER BY rowid")?;
+        let mut rooms: Vec<Room> = stmt
+            .query_map([], |r| {
+                Ok(Room {
+                    id: r.get(0)?,
+                    name: r.get(1)?,
+                    bots: parse(r.get(2)?)?,
+                    lead: r.get(3)?,
+                })
+            })?
+            .collect::<Result<_>>()?;
+        for room in &mut rooms {
+            let mut there = Vec::with_capacity(room.bots.len());
+            for id in std::mem::take(&mut room.bots) {
+                if self.bot(&id)?.is_some() {
+                    there.push(id);
+                }
+            }
+            room.bots = there;
+            room.lead = room.lead.take().filter(|l| room.bots.contains(l));
+        }
+        Ok(rooms)
+    }
+
+    pub fn put_room_of_bots(&self, room: &Room) -> Result<()> {
+        self.0
+            .execute(
+                "INSERT INTO rooms(id, name, bots, lead) VALUES (?1, ?2, ?3, ?4) \
+                 ON CONFLICT(id) DO UPDATE SET name = ?2, bots = ?3, lead = ?4",
+                params![room.id, room.name, json(&room.bots), room.lead],
+            )
+            .map(drop)
+    }
+
+    /// Removes a room of chosen bots and what was said in it.
+    pub fn delete_room_of_bots(&self, id: &str) -> Result<bool> {
+        let tx = self.0.unchecked_transaction()?;
+        tx.execute("DELETE FROM room WHERE project = ?1", [id])?;
+        let there = tx.execute("DELETE FROM rooms WHERE id = ?1", [id])? > 0;
+        tx.commit()?;
+        Ok(there)
     }
 
     /// Keeps how the acceptance command of the message `seq` stands.
