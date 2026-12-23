@@ -1935,9 +1935,9 @@ pub struct Core {
     mcp_inflight: HashMap<String, McpInflight>,
     /// Calls of installed agents that wait for another bot's answer, by their message id.
     agent_messages: HashMap<String, McpInflight>,
-    /// What the model of a bot was found not to take: tools, pictures. Kept while the service
-    /// runs and the bot has that model; an engine that starts anew finds it again.
-    model_limits: HashMap<String, BTreeSet<&'static str>>,
+    /// What each model a bot asked was found not to take (tools, pictures), by bot and model.
+    /// Kept while the service runs and the bot has that provider.
+    model_limits: HashMap<String, HashMap<String, BTreeSet<&'static str>>>,
     /// Brief approvals that wait for the page their action acts on to be read again.
     brief_looks: HashMap<String, BriefApproval>,
     /// Bots whose folder is on its way to the Trash: they take no command and start no engine.
@@ -4182,7 +4182,6 @@ impl Core {
                 )?;
                 // Kept once sent, so the bot's next engine starts with it too.
                 if let Some((model, effort)) = chosen {
-                    self.model_limits.remove(&bot);
                     self.store
                         .set_model(&bot, &model, effort.as_deref())
                         .map_err(internal)?;
@@ -7787,7 +7786,7 @@ impl Core {
             row["model"] = json!(model);
             row["effort"] = json!(effort);
         }
-        if let Some(limits) = self.model_limits.get(bot) {
+        if let Some(limits) = self.shown_limits(bot) {
             row["modelLacks"] = json!(limits);
         }
         if let Ok(Some(fallback)) = self.store.fallback_model(bot) {
@@ -15707,6 +15706,23 @@ impl Core {
     /// to, is fast with and is checked by. A bot with a profile of its own or an installed agent
     /// keeps them. With no provider to run on they wait for the next one, unless `left`: the
     /// person took the provider away.
+    /// What the bot's own model lacks: a fallback or helper model's limits are not the bot's.
+    fn shown_limits(&self, bot: &str) -> Option<&BTreeSet<&'static str>> {
+        let marks = self.model_limits.get(bot)?;
+        match self.store.model(bot) {
+            Ok(Some((model, _))) => marks.get(&model),
+            // The default model: any that is not one of the bot's others.
+            _ => {
+                let fallback = self.store.fallback_model(bot).ok().flatten();
+                let fast = self.store.fast_model(bot).ok().flatten();
+                marks
+                    .iter()
+                    .find(|(m, _)| Some(*m) != fallback.as_ref() && Some(*m) != fast.as_ref())
+                    .map(|(_, limits)| limits)
+            }
+        }
+    }
+
     fn follow_provider(&mut self, left: bool) {
         // Another server may take what this one did not.
         self.model_limits.clear();
@@ -17016,6 +17032,8 @@ impl Core {
                 if let Some(mark) = mark {
                     self.model_limits
                         .entry(bot.to_owned())
+                        .or_default()
+                        .entry(model.clone())
                         .or_default()
                         .insert(mark);
                     self.broadcast(&json!({"type": "bots_changed"}));

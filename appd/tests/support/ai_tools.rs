@@ -1016,3 +1016,49 @@ fn a_call_that_runs_past_its_time_ends_the_turns_authority() {
     );
     assert_refused(&bridge_tool(&bridge, "memory_list", json!({})), "no turn");
 }
+
+#[test]
+fn what_a_model_lacks_is_kept_for_that_model_and_shown_only_while_the_bot_has_it() {
+    let dirs = home("ai-marks");
+    let (_service, mut w, bot, _calls) = on_model(&dirs, |body| {
+        if body["model"] == "gemma" && body["tools"].is_array() {
+            (400, chat_refusal("gemma does not support tools"))
+        } else {
+            (200, chat_reply("Words."))
+        }
+    });
+    said_turn(&mut w, &bot, "n1", "hi");
+    assert_eq!(lacks(&mut w), json!(["tools"]));
+    w.ok("set_model", json!({"bot": bot, "model": "other"}));
+    said_turn(&mut w, &bot, "n2", "hi");
+    assert_eq!(lacks(&mut w), Value::Null);
+    // The engine asks gemma without tools and says nothing new; the mark is the service's.
+    w.ok("set_model", json!({"bot": bot, "model": "gemma"}));
+    said_turn(&mut w, &bot, "n3", "hi");
+    assert_eq!(lacks(&mut w), json!(["tools"]));
+}
+
+#[test]
+fn a_fallback_model_without_tools_does_not_mark_the_bot() {
+    let dirs = home("ai-fallback-marks");
+    let (_service, mut w, bot, _calls) = on_model(&dirs, |body| {
+        if body["model"] == "gemma" {
+            (
+                429,
+                chat_refusal("insufficient_quota: you exceeded your current quota"),
+            )
+        } else if body["tools"].is_array() {
+            (400, chat_refusal("spare does not support tools"))
+        } else {
+            (200, chat_reply("Words."))
+        }
+    });
+    w.ok("set_bot", json!({"bot": bot, "fallbackModel": "spare"}));
+    let (end, history) = said_turn(&mut w, &bot, "n1", "hi");
+    assert_eq!(end, "done", "{history:?}");
+    assert!(
+        json!(history).to_string().contains("spare takes no tools"),
+        "{history:?}"
+    );
+    assert_eq!(lacks(&mut w), Value::Null);
+}
