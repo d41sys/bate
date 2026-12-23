@@ -3,6 +3,7 @@
 
 mod acp;
 mod cli;
+mod document;
 mod files;
 mod loop_guard;
 mod mcp;
@@ -162,6 +163,11 @@ fn work_dir() -> PathBuf {
 fn main() {
     // Another engine in the same program: an installed agent in place of our own turns.
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|arg| arg == document::ARG) {
+        // The reader of one document, which the engine starts; its exit code says how it went.
+        #[allow(clippy::disallowed_methods)]
+        std::process::exit(document::child(args.get(1).map(String::as_str)));
+    }
     if args.first().is_some_and(|arg| arg == "acp") {
         // Top-level dispatch to the ACP engine mode; forward its exact process exit code.
         #[allow(clippy::disallowed_methods)]

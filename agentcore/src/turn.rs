@@ -1132,6 +1132,11 @@ fn is_untrusted_tool(mcp: &Servers, tool: &str) -> bool {
         || mcp.title(tool).is_some()
 }
 
+/// Whether `output` is the text `read` took out of a document: it is whoever sent the file.
+fn is_document_text(tool: &str, output: &str) -> bool {
+    tool == "read" && output.starts_with(crate::document::HEAD)
+}
+
 /// Parse user-attached image paths listed under `Attached:\n- <path>` (up to 4 images inside `work`).
 fn attached_images(work: &Path, text: &str) -> Vec<Value> {
     const MAX_IMAGES: usize = 4;
@@ -2269,7 +2274,9 @@ impl Turn {
             is_error,
             undo,
         });
-        let content = if skip.is_none() && is_untrusted_tool(mcp, &call.name) {
+        let content = if skip.is_none()
+            && (is_untrusted_tool(mcp, &call.name) || is_document_text(&call.name, &output))
+        {
             wrap_untrusted(&call.name, &self.session_nonce, &output)
         } else {
             output
@@ -3803,7 +3810,9 @@ impl Turn {
             is_error,
             undo: None,
         });
-        let content = if skip.is_none() && call.name == "web_fetch" {
+        let content = if skip.is_none()
+            && (call.name == "web_fetch" || is_document_text(&call.name, &output))
+        {
             wrap_untrusted(&call.name, &self.session_nonce, &output)
         } else {
             output

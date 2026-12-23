@@ -11093,3 +11093,91 @@ fn a_model_that_binds_its_thinking_to_the_prefix_never_stops_a_conversation() {
         }
     }
 }
+
+/// A made-up Office file: a zip of `parts`.
+fn zipped(parts: &[(&str, &str)]) -> Vec<u8> {
+    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let options = zip::write::SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Deflated);
+    for (name, content) in parts {
+        zip.start_file(*name, options).unwrap();
+        zip.write_all(content.as_bytes()).unwrap();
+    }
+    zip.finish().unwrap().into_inner()
+}
+
+/// The documents are read by a process of their own: one that unzips without end, or whose page
+/// tree holds itself, is a sentence, and the engine goes on.
+#[test]
+fn read_gives_a_documents_text_as_untrusted_data_and_a_hostile_one_does_not_stop_the_engine() {
+    let dir = workdir("documents");
+    let letter = "<w:document><w:p><w:t>Pay the gardener on Friday.</w:t></w:p></w:document>";
+    fs::write(
+        dir.join("letter.docx"),
+        zipped(&[("word/document.xml", letter)]),
+    )
+    .unwrap();
+    let bomb = format!("<w:t>{}</w:t>", "a".repeat(70 << 20));
+    fs::write(
+        dir.join("bomb.docx"),
+        zipped(&[("word/document.xml", &bomb)]),
+    )
+    .unwrap();
+    fs::write(
+        dir.join("loop.pdf"),
+        "%PDF-1.4\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n\
+         2 0 obj << /Type /Pages /Kids [2 0 R] /Count 2000000000 >> endobj\n\
+         trailer << /Root 1 0 R >>\n%%EOF\n",
+    )
+    .unwrap();
+    let read = |id: &str, path: &str| vec![call(id, "read", json!({"path": path}))];
+    let model = Model::serve(vec![
+        read("c1", "letter.docx"),
+        read("c2", "bomb.docx"),
+        read("c3", "loop.pdf"),
+        vec![text("Done.")],
+    ]);
+    let mut engine = Engine::start(&dir, &model);
+    engine.open_new();
+    engine.prompt("read them");
+    let mut outputs = Vec::new();
+    for _ in 0..3 {
+        answer(&mut engine, "Approve");
+        let events = engine.until(|e| matches!(e, Event::ToolEnd { .. }));
+        let Some(Event::ToolEnd {
+            output, is_error, ..
+        }) = events.last()
+        else {
+            panic!("no result");
+        };
+        outputs.push((output.clone(), *is_error));
+    }
+    let end = engine.until(is_turn_end);
+    assert!(matches!(
+        end.last(),
+        Some(Event::TurnEnd {
+            reason: TurnEnd::Done,
+            ..
+        })
+    ));
+
+    let (letter, failed) = &outputs[0];
+    assert!(!failed, "{letter}");
+    assert!(letter.starts_with("[Text of a Word document."), "{letter}");
+    assert!(
+        letter.contains("     1\tPay the gardener on Friday.\n"),
+        "{letter}"
+    );
+    let (bomb, failed) = &outputs[1];
+    assert!(*failed && bomb.contains("when unzipped"), "{bomb}");
+    let (endless, failed) = &outputs[2];
+    assert!(*failed && endless.contains("loop.pdf: "), "{endless}");
+
+    let requests = model.requests();
+    let told = requests[1]["messages"].as_array().unwrap().last().unwrap();
+    let told = told["content"].as_str().unwrap();
+    assert!(
+        told.starts_with("<untrusted_data source=\"read\""),
+        "{told}"
+    );
+}

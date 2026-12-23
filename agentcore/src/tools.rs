@@ -1,5 +1,6 @@
 //! The engine's tools: `read`, `write`, `edit`, `run`, `search`, `find_files`, `apply_patch`, `web_fetch`.
 
+use crate::document;
 use crate::files::{self, Binding, Change, Journal};
 use crate::safety::{WorkspaceIgnore, check_shell_hardline, check_workspace_path};
 use proto::permissions::Kind;
@@ -59,7 +60,7 @@ pub struct Control {
     /// When what is running must be over, whatever its own timeout allows.
     pub until: Mutex<Option<Instant>>,
     /// Process group of the running command.
-    group: Mutex<Option<i32>>,
+    pub(crate) group: Mutex<Option<i32>>,
     /// The question the turn waits on, so `answer` can refuse any other.
     pub question: Mutex<Option<String>>,
     /// The operation of the last `write`, `edit`, or `apply_patch` that changed a file (or may
@@ -120,7 +121,7 @@ pub fn definitions() -> Value {
     json!([
         tool(
             "read",
-            "Read a text file (lines come numbered), inspect an image (PNG/JPEG/GIF/WebP), or list a folder's entries.",
+            "Read a text file (lines come numbered), read the text of a PDF, .docx, .xlsx or .pptx file (pages, sheets and slides are named; `offset` and `limit` count its lines), inspect an image (PNG/JPEG/GIF/WebP), or list a folder's entries.",
             json!({"path": path,
             "offset": {"type": "integer", "description": "First line, from 1"},
             "limit": {"type": "integer", "description": "Most lines to return (default 2000)"}}),
@@ -291,43 +292,20 @@ pub fn run(
                     bytes.len()
                 ));
             }
+            let first = number("offset").unwrap_or(1).max(1) as usize;
+            let limit = number("limit").map_or(READ_LINES, |n| n as usize);
+            if let Some(kind) = document::kind(&p, head) {
+                let text = document::read(file.into_inner(), kind, control)
+                    .map_err(|why| format!("{}: {why}", p.display()))?;
+                // The line that says what the text is of stays first, whatever the range.
+                let (head, body) = text.split_once('\n').unwrap_or((&text, ""));
+                let lines = numbered(body.as_bytes(), first, limit, at(&p))?;
+                return Ok(format!("{head}\n{lines}"));
+            }
             if head.contains(&0) {
                 return Err(format!("{}: a binary file, not shown", p.display()));
             }
-            let first = number("offset").unwrap_or(1).max(1) as usize;
-            let limit = number("limit").map_or(READ_LINES, |n| n as usize);
-            let mut out = String::new();
-            let mut buf = Vec::new();
-            let (mut n, mut shown) = (0, 0); // the number of the line in `buf`; lines shown
-            while next_line(&mut file, &mut buf).map_err(at(&p))? {
-                n += 1;
-                if n < first {
-                    continue;
-                }
-                let line = String::from_utf8_lossy(&buf);
-                let line = match line.floor_char_boundary(LINE) {
-                    end if end < line.len() => {
-                        format!("{}[line cut at {LINE} bytes]", &line[..end])
-                    }
-                    _ => line.into_owned(),
-                };
-                if shown == limit || out.len() + line.len() > READ_CAP {
-                    let mut left = 1;
-                    while next_line(&mut file, &mut buf).map_err(at(&p))? {
-                        left += 1;
-                    }
-                    out.push_str(&format!("[{left} more lines; read on with offset {n}]"));
-                    return Ok(out);
-                }
-                out.push_str(&format!("{n:>6}\t{line}\n"));
-                shown += 1;
-            }
-            if shown == 0 && first > 1 {
-                return Err(format!(
-                    "offset {first} is past the end: the file has {n} lines"
-                ));
-            }
-            Ok(out)
+            numbered(file, first, limit, at(&p))
         }
         "write" => {
             let p = path("path", true)?;
@@ -1096,6 +1074,47 @@ fn indent_loose(content: &str, old: &str, new: &str, all: bool) -> Result<String
     }
     for l in &lines[cursor..] {
         out.push_str(l);
+    }
+    Ok(out)
+}
+
+/// `limit` lines of `file` from line `first` (from 1), numbered, held to [`READ_CAP`].
+fn numbered(
+    mut file: impl BufRead,
+    first: usize,
+    limit: usize,
+    at: impl Fn(io::Error) -> String,
+) -> Result<String, String> {
+    let mut out = String::new();
+    let mut buf = Vec::new();
+    let (mut n, mut shown) = (0, 0); // the number of the line in `buf`; lines shown
+    while next_line(&mut file, &mut buf).map_err(&at)? {
+        n += 1;
+        if n < first {
+            continue;
+        }
+        let line = String::from_utf8_lossy(&buf);
+        let line = match line.floor_char_boundary(LINE) {
+            end if end < line.len() => {
+                format!("{}[line cut at {LINE} bytes]", &line[..end])
+            }
+            _ => line.into_owned(),
+        };
+        if shown == limit || out.len() + line.len() > READ_CAP {
+            let mut left = 1;
+            while next_line(&mut file, &mut buf).map_err(&at)? {
+                left += 1;
+            }
+            out.push_str(&format!("[{left} more lines; read on with offset {n}]"));
+            return Ok(out);
+        }
+        out.push_str(&format!("{n:>6}\t{line}\n"));
+        shown += 1;
+    }
+    if shown == 0 && first > 1 {
+        return Err(format!(
+            "offset {first} is past the end: the file has {n} lines"
+        ));
     }
     Ok(out)
 }

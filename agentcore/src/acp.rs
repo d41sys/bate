@@ -5,7 +5,7 @@
 //! only translates.
 
 use crate::files::{self, Binding};
-use crate::tools::{OUTPUT_CAP, kill_group, lock};
+use crate::tools::{Control, OUTPUT_CAP, kill_group, lock};
 use proto::connectors::{Connector, Transport};
 use proto::deadlines;
 use proto::permissions::{APPROVE, DENY, Kind};
@@ -632,10 +632,29 @@ fn read_text_file_in(
         return Err(format!("{}: not a regular file", resolved.display()));
     }
     let mut reader = BufReader::new(file);
-    if reader.fill_buf().map_err(&at)?.contains(&0) {
+    let head = reader.fill_buf().map_err(&at)?;
+    let first = line.unwrap_or(1).max(1);
+    if let Some(kind) = crate::document::kind(&resolved, head) {
+        let text = crate::document::read(reader.into_inner(), kind, &Control::default())
+            .map_err(|why| format!("{}: {why}", resolved.display()))?;
+        let (head, body) = text.split_once('\n').unwrap_or((&text, ""));
+        let mut out = format!("{head}\n");
+        let lines = body
+            .split_inclusive('\n')
+            .skip(usize::try_from(first - 1).unwrap_or(usize::MAX))
+            .take(limit.map_or(usize::MAX, |n| usize::try_from(n).unwrap_or(usize::MAX)));
+        for line in lines {
+            out.push_str(line);
+            if out.len() >= OUTPUT_CAP {
+                out.truncate(out.floor_char_boundary(OUTPUT_CAP));
+                break;
+            }
+        }
+        return Ok(proto::safety::redact_tool_output(out));
+    }
+    if head.contains(&0) {
         return Err(format!("{}: a binary file, not shown", resolved.display()));
     }
-    let first = line.unwrap_or(1).max(1);
     let mut out = String::new();
     let mut buf = Vec::new();
     let mut line_no: u64 = 0;
