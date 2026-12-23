@@ -35917,6 +35917,64 @@ fn a_hung_call_holds_up_only_its_own_worker_and_what_is_taken_back_meanwhile_is_
 }
 
 #[test]
+fn a_brief_card_stored_with_message_bot_to_still_runs() {
+    build_engine();
+    let home = home("brief-to");
+    let card = json!({"title": "Triage", "summary": "Ready",
+        "actions": [proposed("a1", "message_bot", json!({"bot": "Bo", "text": "carry on"}))]});
+    let said = |text: &str| json!({"choices": [{"index": 0, "delta": {"content": text}}]});
+    let (url, requests) = scripted_model(vec![
+        tool_call_chunk("c1", "emit_brief_card", card),
+        said("Done."),
+        said("On it."),
+        said("Done."),
+    ]);
+    std::thread::spawn(move || requests.iter().count());
+    let start = || {
+        Service::start_with(&home, |c| {
+            c.env_remove("APPD_ENGINE")
+                .env_remove("BATE_MODEL_API_KEY")
+                .env("BATE_MODEL_BASE_URL", &url);
+        })
+    };
+    let mut service = start();
+    let mut w = Window::connect(&home);
+    let [ann, bo] = ["Ann", "Bo"].map(|name| {
+        let bot = named_bot(&mut w, name);
+        w.ok("set_model", json!({"bot": bot, "model": "m1"}));
+        bot
+    });
+    w.ok(
+        "set_project",
+        json!({"project": {"name": "Team", "bots": [ann, bo], "lead": ann}}),
+    );
+    w.ok("prompt", json!({"bot": ann, "nonce": "n1", "text": "go"}));
+    w.wait_for(|f| f["bot"] == ann.as_str() && f["entry"]["type"] == "turn_end");
+    let card = w.ok("list_briefs", json!({"bot": ann}))["briefs"][0].clone();
+    service.kill();
+    // As it was stored when the argument was still called `to`.
+    let db = rusqlite::Connection::open(home.join("app.db")).unwrap();
+    let shown = card["actions"][0]["preview"].as_str().unwrap();
+    let before = shown.replace("\nbot: Bo\ntext: carry on", "\ntext: carry on\nto: Bo");
+    assert_ne!(before, shown);
+    let changed = db
+        .execute(
+            "UPDATE brief_cards SET card = json_set(json_remove(json_set(card, \
+             '$.actions[0].arguments.to', 'Bo'), '$.actions[0].arguments.bot'), \
+             '$.actions[0].preview', ?1)",
+            [&before],
+        )
+        .unwrap();
+    assert_eq!(changed, 1);
+    drop(db);
+    let _again = start();
+    let mut w = Window::connect(&home);
+    let ran = w.ok("act_brief", decide(&ann, &card, "a1", "approve", 1));
+    assert_eq!(ran["dispatched"], true, "{ran}");
+    assert_eq!(action_of(&mut w, &ann, &card, "a1")["status"], "completed");
+}
+
+#[test]
 fn a_brief_card_of_delegated_work_is_held_to_who_asked_for_it_after_a_restart_too() {
     build_engine();
     let home = home("brief-delegated");

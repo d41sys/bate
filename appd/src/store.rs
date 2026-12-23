@@ -983,6 +983,35 @@ fn migrate_briefs(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
+/// `message_bot` named the other bot `to` before it was `bot`: a card that still waits is run
+/// with the name the service reads now.
+fn renamed_brief_arguments(conn: &Connection) -> Result<()> {
+    for (.., text) in brief_rows(conn, "instr(card, '\"message_bot\"') > 0")? {
+        let Ok(mut card) = serde_json::from_str::<BriefCard>(&text) else {
+            continue;
+        };
+        let mut changed = false;
+        for action in &mut card.actions {
+            if action.tool == "message_bot"
+                && action.status == ActionStatus::Pending
+                && !action.arguments.contains_key("bot")
+                && let Some(to) = action.arguments.remove("to")
+            {
+                action.arguments.insert("bot".into(), to);
+                // What the service added under the call stays as it was shown.
+                let added =
+                    (action.preview.rfind("\nRecipient: ")).map_or("", |at| &action.preview[at..]);
+                action.preview = proto::brief::shown_call(&action.tool, &action.arguments) + added;
+                changed = true;
+            }
+        }
+        if changed {
+            write_brief(conn, &card)?;
+        }
+    }
+    Ok(())
+}
+
 /// The service stopped while these were out: nothing says whether they took effect.
 fn interrupted_briefs(conn: &Connection) -> Result<()> {
     for (.., text) in brief_rows(conn, "instr(card, '\"executing\"') > 0")? {
@@ -2441,6 +2470,7 @@ impl Store {
         conn.execute("DELETE FROM questions", [])?;
         let tx = conn.unchecked_transaction()?;
         interrupted_briefs(&tx)?;
+        renamed_brief_arguments(&tx)?;
         lost_runs(&tx)?;
         tx.commit()?;
         move_secrets(&conn)?;
