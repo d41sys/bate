@@ -10,7 +10,9 @@ use crate::forms;
 use crate::state::Bot;
 use crate::tokens::*;
 use std::rc::Rc;
-use weft::{Align, Cx, Edges, El, Justify, Placement, Role, Span, col, el, rich, row, span};
+use weft::{
+    Align, Cx, Edges, El, Justify, Placement, Role, Span, col, el, rich, row, span, wrap_row,
+};
 
 type V = El<App>;
 
@@ -229,10 +231,12 @@ impl Row<'_> {
         });
         let mut body = match self.place {
             Place::End => {
-                let line = row()
+                // In a narrow window the control goes under the name rather than crush it.
+                let line = wrap_row()
                     .gap(SPACE_4)
+                    .line_gap(SPACE_2)
                     .align(Align::Center)
-                    .child(name.w(0.0).grow(1.0))
+                    .child(name.w(0.0).grow(1.0).min_w(NAME_MIN_W))
                     .child(
                         row()
                             .gap(SPACE_2)

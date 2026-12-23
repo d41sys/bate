@@ -601,31 +601,29 @@ fn nav(app: &App, k: &Tokens, narrow: bool) -> V {
         .gap(SPACE_0);
     for section in Section::ALL {
         let current = section == app.settings.current;
-        list = list.child(
-            controls::button(
-                k,
-                format!("settings-nav-{}", section.id()),
-                section.title(),
-                false,
-            )
-            .checked(current)
-            .w_full()
-            .min_h(CONTROL_H)
-            .pad_xy(SPACE_2, 0.0)
-            .gap(SPACE_2)
-            .justify(Justify::Start)
-            .fill(if current {
-                k.bg_current
-            } else {
-                weft::Color::TRANSPARENT
-            })
-            .hover_fill(k.bg_hover)
-            .on_press_with(move |app: &mut App, act| {
-                app.settings.current = section;
-                jump(act, section);
-            })
-            .child(words(section.title(), SIZE_UI, LEADING, k.fg).weight(400)),
-        );
+        let button = controls::button(
+            k,
+            format!("settings-nav-{}", section.id()),
+            section.title(),
+            false,
+        )
+        .checked(current)
+        .min_h(CONTROL_H)
+        .pad_xy(SPACE_2, 0.0)
+        .gap(SPACE_2)
+        .justify(Justify::Start)
+        .fill(if current {
+            k.bg_current
+        } else {
+            weft::Color::TRANSPARENT
+        })
+        .hover_fill(k.bg_hover)
+        .on_press_with(move |app: &mut App, act| {
+            app.settings.current = section;
+            jump(act, section);
+        })
+        .child(words(section.title(), SIZE_UI, LEADING, k.fg).weight(400));
+        list = list.child(if narrow { button } else { button.w_full() });
     }
     list
 }
