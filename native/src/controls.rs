@@ -158,9 +158,9 @@ pub fn action(
     small: bool,
     enabled: bool,
 ) -> V {
-    // A main button that cannot be pressed yet is not faded, since white on grey is not read: it
-    // is the quiet fill with quiet words.
-    let waits = !enabled && matches!(kind, Kind::Primary | Kind::Destroy);
+    // A filled button that cannot be pressed yet is not faded, which leaves its words hard to
+    // read: it is the quiet fill with quiet words.
+    let waits = !enabled && matches!(kind, Kind::Primary | Kind::Destroy | Kind::Fill);
     let (variant, danger) = match kind {
         _ if waits => (ButtonVariant::Secondary, false),
         Kind::Fill => (ButtonVariant::Secondary, false),
@@ -285,6 +285,10 @@ pub fn icon_of(
     .tip(label)
     .size(side, side)
     .radius(RADIUS_M);
+    // The same for a main button of one sign.
+    if disabled && matches!(kind, Kind::Primary | Kind::Destroy) {
+        return b.fill(k.tile_fill()).opacity(1.0);
+    }
     match variant {
         ButtonVariant::Ghost if !disabled => b.hover_fill(k.bg_hover),
         _ => b,

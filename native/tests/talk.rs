@@ -694,32 +694,22 @@ fn the_jump_button_follows_where_the_log_is_read_and_pressing_it_goes_to_the_end
 }
 
 #[test]
-fn the_button_is_over_the_foot_of_the_log_in_the_middle_and_takes_no_room() {
+fn the_button_is_in_the_message_boxs_row_and_takes_no_room_from_the_log() {
     let mut w = opened_on(Data::long(200), "b1");
+    let before = by_key(&mut w.rt, LOG);
     assert!(w.rt.scroll_by(LOG, 0.0, -2000.0));
     w.rt.finish_rows();
-    let (log, button, boxed) = (
+    let (log, button, send) = (
         by_key(&mut w.rt, LOG),
         by_key(&mut w.rt, JUMP),
-        by_key(&mut w.rt, "jump-box"),
+        by_key(&mut w.rt, "send"),
     );
-    assert_eq!(
-        boxed.h, 0.0,
-        "the box has no height: the log keeps its room"
-    );
+    close(log.h, before.h, "the log keeps its room");
+    assert!(button.y >= log.y + log.h - 0.01, "under the log");
     close(
-        button.x + button.w / 2.0,
-        log.x + log.w / 2.0,
-        "the button's middle",
-    );
-    assert!(
-        button.y + button.h <= log.y + log.h + 0.01,
-        "inside the log"
-    );
-    close(
-        log.y + log.h - (button.y + button.h),
-        8.0,
-        "the gap under the button",
+        button.y + button.h / 2.0,
+        send.y + send.h / 2.0,
+        "level with the box's other buttons",
     );
 }
 

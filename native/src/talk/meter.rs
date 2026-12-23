@@ -17,6 +17,8 @@ pub const METER: &str = "meter";
 pub const NEAR: f64 = 0.7;
 /// And from this one that of what has gone wrong.
 const FULL: f64 = 0.9;
+/// How thick the ring is.
+const RING: f32 = 2.5;
 
 /// How full the model's context is, when the engine has said; none before. The share is in words
 /// for whoever points at the ring or comes to it with the keyboard.
@@ -33,7 +35,7 @@ pub fn meter(app: &App, cx: &Cx, k: &Tokens) -> Option<V> {
         ProgressCircle::new(format!("{METER}-ring"), "Context used")
             .value(Some(full.part.clamp(0.0, 1.0)))
             .size(ICON)
-            .stroke(2.5)
+            .stroke(RING)
             .tone(tone)
             .build(kit)
     });
@@ -47,14 +49,14 @@ pub fn meter(app: &App, cx: &Cx, k: &Tokens) -> Option<V> {
     )
 }
 
-/// What opens the context window before the engine has said how full it is: there is no share to
-/// draw, so no ring that would read as an empty choice.
+/// What opens the context window before the engine has said how full it is: the ring with nothing
+/// in it, which claims no share.
 pub(crate) fn empty(k: &Tokens) -> V {
-    let sign = weft::icon(weft::Builtin::Brain)
-        .size(ICON)
-        .color(k.fg_muted)
-        .el();
-    pressed_ring(k, el().size(ICON, ICON).child(sign))
+    let ring = el()
+        .size(ICON, ICON)
+        .radius(RADIUS_PILL)
+        .border(RING, k.border);
+    pressed_ring(k, ring)
 }
 
 fn pressed_ring(k: &Tokens, ring: V) -> V {

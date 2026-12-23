@@ -853,6 +853,7 @@ impl App {
         self.runs.clear();
         self.calls.clear();
         self.whole.clear();
+        self.unfolded.clear();
         self.editing = None;
         self.rewind_keep_lesson = false;
         self.plan_mode = false;

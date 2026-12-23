@@ -1,10 +1,53 @@
 //! A call said in words: what it did, what it is doing, or what it was to do. Only a call that
 //! came back without an error is said as done.
 
-use crate::chat::{Call, Json, Part, aim};
+use crate::chat::{Call, Json, Part, aim, target};
 
 /// The most of a call's words a shut line holds, in characters.
 const LINE_CHARS: usize = 200;
+
+/// A call under Bate's own names. An installed agent names its own tools its own way
+/// (`agentcore/src/cli.rs`), and the tools Bate lends it after Bate's server: `mcp__bate__…`.
+pub fn own_name<'a>(tool: &'a str, args: &'a Json) -> (&'a str, &'a Json) {
+    if let Some(lent) = tool
+        .strip_prefix("mcp__bate__")
+        .or_else(|| tool.strip_prefix("bate__"))
+    {
+        // The Apple apps come through one tool, which names the app.
+        return match (lent, args.get("tool"), args.get("args")) {
+            ("apple", Some(Json::String(app)), Some(args)) => (app, args),
+            _ => (lent, args),
+        };
+    }
+    let tool = match tool.strip_prefix("mcp__").unwrap_or(tool) {
+        "Bash" | "bash" => "run",
+        "Read" => "read",
+        "Write" => "write",
+        "Edit" | "MultiEdit" | "NotebookEdit" => "edit",
+        "Grep" | "grep" => "search",
+        "Glob" | "glob" | "LS" | "ls" => "find_files",
+        "WebFetch" | "webfetch" => "web_fetch",
+        "WebSearch" | "websearch" => "web_search",
+        other => other,
+    };
+    (tool, args)
+}
+
+/// The verbs and the thing of a kind of call that acts on something, for when its arguments name
+/// nothing: "Read a file".
+fn nameless(tool: &str) -> Option<Phrase> {
+    let file = "a file";
+    Some(match tool {
+        "run" | "execute" => phrase("Ran", "Running", "run", "a command"),
+        "read" => phrase("Read", "Reading", "read", file),
+        "write" => phrase("Wrote", "Writing", "write", file),
+        "edit" => phrase("Edited", "Editing", "edit", file),
+        "delete" => phrase("Deleted", "Deleting", "delete", file),
+        "move" => phrase("Moved", "Moving", "move", file),
+        "fetch" | "web_fetch" => phrase("Opened", "Opening", "open", "a page"),
+        _ => return None,
+    })
+}
 
 /// How far a call has come.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -73,6 +116,10 @@ fn words(call: &Call) -> Option<Phrase> {
             tool,
         ));
     }
+    // With nothing to name, such a call is counted, never said as its tool twice over.
+    if nameless(&call.tool).is_some() && target(call).is_none() {
+        return None;
+    }
     let said = match call.tool.as_str() {
         "run" | "execute" => phrase("Ran", "Running", "run", &aim(call)),
         "read" => phrase("Read", "Reading", "read", &aim(call)),
@@ -127,6 +174,9 @@ fn words(call: &Call) -> Option<Phrase> {
         "message_bot" => phrase("Messaged", "Messaging", "message", arg(call, "bot")?),
         "memory_list" | "memory_read" => phrase("Read", "Reading", "read", "its memory"),
         "memory_write" => phrase("Wrote to", "Writing to", "write to", "its memory"),
+        "vault" | "list_peers" | "list_surfaces" | "read_surface" | "browser_vault_fill" => {
+            phrase("Used", "Using", "use", &call.tool)
+        }
         _ => return None,
     };
     Some(said)
@@ -262,6 +312,16 @@ fn at(state: State, said: Phrase) -> String {
 /// The name of an opened run's line for `call`: a command or a path as it is, what the other
 /// tools did in words, and in front of either how it went when it is not done or going.
 pub fn line(call: &Call, state: State) -> String {
+    if target(call).is_none()
+        && let Some(said) = nameless(&call.tool)
+    {
+        let title = arg(call, "title").filter(|t| !t.eq_ignore_ascii_case(&call.tool));
+        return shut(&match title {
+            Some(title) if matches!(state, State::Done | State::Going) => title.to_owned(),
+            Some(title) => at(state, phrase(title, title, title, "")),
+            None => at(state, said),
+        });
+    }
     let plain = matches!(state, State::Done | State::Going);
     let bare = matches!(
         call.tool.as_str(),

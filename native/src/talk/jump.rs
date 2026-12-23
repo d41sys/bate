@@ -1,4 +1,4 @@
-//! The way back to the latest message (`.jump`): a round button over the foot of the log while
+//! The way back to the latest message (`.jump`): a button in the message box while
 //! the person reads further up. Pressed, the log goes to its end and holds on to it again.
 //!
 //! Where the person reads is what the log's scroll view says (`El::on_scroll`, [`scrolled`]): as the
@@ -10,7 +10,7 @@ use crate::app::{App, LOG};
 use crate::controls::{self};
 use crate::icons::Glyph;
 use crate::tokens::*;
-use weft::{Act, Align, El, ScrollState, col};
+use weft::{Act, El, ScrollState};
 
 type V = El<App>;
 
@@ -57,33 +57,20 @@ pub fn to_end(_app: &mut App, act: &mut Act) {
     act.scroll_to_end(LOG);
 }
 
-/// `.jump button.round`: an arrow down on a raised round, over the log's foot, when the person
-/// reads further up. The box with no height is always there, so that what follows it in the sheet
-/// (the message box, and the focus in it) keeps its place whether the button shows or not.
-pub fn button(app: &App, k: &Tokens) -> V {
-    // As the page has it: a box with no height after the log, the button over the log's foot.
-    let mut jump = col()
-        .key("jump-box")
-        .h(0.0)
-        .shrink(0.0)
-        .align(Align::Center);
-    if app.talk.jump.away() && !app.shown.is_empty() {
-        jump = jump.child(
-            controls::icon(
-                k,
-                JUMP,
-                "Go to the latest message",
-                Glyph::ArrowDown,
-                false,
-                false,
-            )
-            .fill(k.bg_raised)
-            .shadows(shadow_2(k.scheme))
-            .hover_fill(k.fill_hover())
-            .on_press_with(|app: &mut App, act| to_end(app, act))
-            .absolute()
-            .bottom(SPACE_2),
-        );
-    }
-    jump
+/// An arrow down in the message box's row of controls, when the person reads further up: it
+/// covers no word and no link there, and the log keeps its room whether it shows or not.
+pub fn button(app: &App, k: &Tokens) -> Option<V> {
+    (app.talk.jump.away() && !app.shown.is_empty()).then(|| {
+        controls::icon(
+            k,
+            JUMP,
+            "Go to the latest message",
+            Glyph::ArrowDown,
+            false,
+            false,
+        )
+        .fill(k.fill())
+        .hover_fill(k.fill_hover())
+        .on_press_with(|app: &mut App, act| to_end(app, act))
+    })
 }

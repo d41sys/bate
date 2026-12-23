@@ -315,20 +315,11 @@ fn the_banner_has_the_padding_the_gap_and_the_small_button_of_the_stylesheet() {
 }
 
 #[test]
-fn the_button_to_the_latest_message_is_a_control_wide_and_a_gap_above_the_foot() {
+fn the_button_to_the_latest_message_is_a_control_wide_in_the_message_boxs_row() {
     let mut w = long_page(PAGE);
     assert!(w.rt.scroll_by(LOG, 0.0, -2000.0));
     w.rt.finish_rows();
-    let (log, button, boxed) = (
-        by_key(&mut w.rt, LOG),
-        by_key(&mut w.rt, JUMP),
-        by_key(&mut w.rt, "jump-box"),
-    );
-    close(
-        boxed.h,
-        px(&rule(".jump", "height")),
-        "the box has no height",
-    );
+    let (log, button) = (by_key(&mut w.rt, LOG), by_key(&mut w.rt, JUMP));
     let control = native::tokens::FIELD_H;
     close(button.w, control, "a control wide");
     close(button.h, control, "and as high");

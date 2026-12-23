@@ -875,7 +875,6 @@ fn sheet(app: &App, cx: &Cx, k: &Tokens) -> V {
         );
     }
     s = s.child(conversation(app, cx, k));
-    s = s.child(talk::jump_button(app, k));
     // What the bot asks, and what waits, is between the conversation and the message box, in the
     // column's width. The box keeps its place in the sheet whether there is any or not, so that the
     // focus in it is not lost when a question comes.
@@ -1613,7 +1612,7 @@ fn dot(color: Color) -> V {
 
 /// The head of a fold, as weft's disclosure row draws one: the chevron, the glyph and the words.
 /// The engine's `disclosure_with` makes it the control, with its keys and its states.
-fn fold_head(glyph: weft::Builtin, words: &str, open: bool, k: &Tokens) -> V {
+fn fold_head(mark: V, words: &str, open: bool, k: &Tokens) -> V {
     row()
         .gap(SPACE_2)
         .pad_xy(SPACE_1, SPACE_0)
@@ -1632,7 +1631,7 @@ fn fold_head(glyph: weft::Builtin, words: &str, open: bool, k: &Tokens) -> V {
             12.0,
             k.fg_muted,
         ))
-        .child(weft::icon(glyph).size(14.0).color(k.fg_muted).el())
+        .child(mark)
         .child(
             text(words)
                 .max_lines(1)
@@ -1645,6 +1644,23 @@ fn fold_head(glyph: weft::Builtin, words: &str, open: bool, k: &Tokens) -> V {
         )
         // However long the words are, the row ends where its column does.
         .min_w(0.0)
+}
+
+/// Whether the turn that the item at `at` is part of still runs: the bot works, the turn did not
+/// end, and no later message of the person's began another.
+fn turn_runs(app: &App, at: usize) -> bool {
+    app.working()
+        && !app.shown[at + 1..]
+            .iter()
+            .any(|s| matches!(s, Shown::Item(Item::User(_) | Item::Ended { .. })))
+        && app.shown[..at]
+            .iter()
+            .rev()
+            .find_map(|s| match s {
+                Shown::Item(Item::User(said)) => Some(said.took.is_none()),
+                _ => None,
+            })
+            .unwrap_or(true)
 }
 
 /// What was done between two replies, on one row: what and on what, how long the turn took, how
@@ -1660,22 +1676,30 @@ fn run(
 ) -> V {
     let turn_id = chat::turn_nonce_at(&app.shown, at);
     let room = column_room(app, cx);
-    let asked = live && !app.state.questions.is_empty();
-    let described = chat::describe(parts, live, asked);
+    // A call with no result still runs while its turn does, wherever its run now stands.
+    let going = live
+        || (parts
+            .iter()
+            .any(|p| matches!(p, Part::Tool(c) if c.output.is_none()))
+            && turn_runs(app, at));
+    let asked = going && !app.state.questions.is_empty();
+    let described = chat::describe(parts, going, asked);
     let open = app.runs.get(&id).copied().unwrap_or(live);
-    let one = call_words::one_call(parts, live, asked);
+    let one = call_words::one_call(parts, going, asked);
     let alone = one.is_some();
     let words = one.unwrap_or_else(|| run_words(&described));
-    let mut head = fold_head(
-        if described.failed > 0 {
-            weft::Builtin::Warning
-        } else {
-            weft::Builtin::Wrench
-        },
-        &words,
-        open,
-        k,
-    )
+    // One sign says it failed or waits, in that colour, beside the words.
+    let mark = if described.failed > 0 {
+        sign(Glyph::CircleAlert, 14.0, k.danger)
+    } else if described.waiting > 0 {
+        sign(Glyph::CircleAlert, 14.0, k.warn)
+    } else {
+        weft::icon(weft::Builtin::Wrench)
+            .size(14.0)
+            .color(k.fg_muted)
+            .el()
+    };
+    let mut head = fold_head(mark, &words, open, k)
     .label(words.clone())
     // Its words are cut where the column ends, so that the sign after them stays in sight.
     .max_w(room)
@@ -1689,15 +1713,12 @@ fn run(
                 .color(k.fg_muted),
         );
     }
-    // A tick only for what came back.
-    head = head.children(if described.failed > 0 {
-        Some(sign(Glyph::CircleAlert, 12.0, k.danger))
-    } else if described.waiting > 0 {
-        Some(sign(Glyph::CircleAlert, 12.0, k.warn))
-    } else if described.running {
+    // A tick only when everything came back well.
+    let clean = described.failed + described.waiting + described.unfinished == 0;
+    head = head.children(if described.running {
         Some(dot(k.accent))
     } else {
-        (described.unfinished == 0).then(|| sign(Glyph::CircleCheck, 12.0, k.fg_muted))
+        clean.then(|| sign(Glyph::CircleCheck, 12.0, k.fg_muted))
     });
     let body = if open {
         // No box of its own: each thing in it has one.
@@ -1712,7 +1733,7 @@ fn run(
             .children(
                 parts
                     .iter()
-                    .map(|part| part_row(app, part, alone, live, room - SPACE_4, k)),
+                    .map(|part| part_row(app, part, alone, going, room - SPACE_4, k)),
             )
     } else {
         col()
@@ -1796,16 +1817,15 @@ fn call_row(app: &App, call: &Call, alone: bool, live: bool, room: f32, k: &Toke
     let asked = live && !app.state.questions.is_empty();
     let state = call_words::state(call, live, asked);
     let name = call_words::line(call, state);
-    let mut head = fold_head(
-        if state == call_words::State::Failed {
-            weft::Builtin::Warning
-        } else {
-            weft::Builtin::SquareTerminal
-        },
-        &name,
-        open,
-        k,
-    )
+    let mark = match state {
+        call_words::State::Failed => sign(Glyph::CircleAlert, 14.0, k.danger),
+        call_words::State::Waiting => sign(Glyph::CircleAlert, 14.0, k.warn),
+        _ => weft::icon(weft::Builtin::SquareTerminal)
+            .size(14.0)
+            .color(k.fg_muted)
+            .el(),
+    };
+    let mut head = fold_head(mark, &name, open, k)
     .label(name.clone())
     .max_w(room);
     if state == call_words::State::Going {
@@ -2053,7 +2073,9 @@ fn composer(app: &App, cx: &Cx, k: &Tokens, bot: &Bot) -> V {
             "Stop the bot"
         };
         let queue_send = ready.then(|| {
-            let (label, tip) = if !app.state.questions.is_empty() {
+            // An installed agent's question stays: what is sent only waits its turn.
+            let denies = !app.state.questions.is_empty() && !agent;
+            let (label, tip) = if denies {
                 ("Send instead", "Send instead (Enter)")
             } else {
                 ("Queue message", "Queue message (Enter)")
@@ -2220,7 +2242,12 @@ fn composer(app: &App, cx: &Cx, k: &Tokens, bot: &Bot) -> V {
                         .child(dictate)
                         .children(plan_toggle)
                         .children(voice_status)
-                        .child(el().grow(1.0))
+                        .child(
+                            row()
+                                .grow(1.0)
+                                .justify(weft::Justify::Center)
+                                .children(talk::jump_button(app, k)),
+                        )
                         .children(context_ctl)
                         .children(model)
                         .children(queue_send)

@@ -16,7 +16,8 @@ pub const LIST: &str = "page-menu-list";
 
 /// The page's header: the title, the line under it and the tabs on one left edge of the
 /// content's column, and what is done from there at the end of the title's row. In a narrow
-/// window the button that opens the sidebar's drawer stands before all of them.
+/// window the button that opens the sidebar's drawer ends the title's row, so that the title
+/// still starts where the content does.
 pub fn header(
     app: &App,
     cx: &Cx,
@@ -49,16 +50,27 @@ pub fn header(
         .align(Align::Center)
         .child(words)
         .children(trailing);
-    let body = col().w(0.0).grow(1.0).child(line).children(tabs);
-    let mut top = row().gap(SPACE_2).align(Align::Start);
+    let mut top = row()
+        .gap(SPACE_2)
+        .align(Align::Start)
+        .child(line.w(0.0).grow(1.0));
     if crate::view::narrow(cx) {
         let open = app.drawer;
-        top = top.child(controls::kit_cx_small(k.scheme, |cx| {
+        // Out of the flow, so that a button higher than the title's line makes the header no higher.
+        let toggle = controls::kit_cx_small(k.scheme, |cx| {
             weft_kit::NavIcon::new("nav-toggle", "Open the sidebar")
                 .active(open)
                 .on_press(|app: &mut App, open| app.drawer = open)
                 .build(cx)
-        }));
+        });
+        top = top
+            .pad_edges(Edges {
+                left: 0.0,
+                top: 0.0,
+                right: FIELD_H + SPACE_2,
+                bottom: 0.0,
+            })
+            .child(toggle.absolute().right(0.0).top(0.0));
     }
     col()
         .key("header")
@@ -70,7 +82,14 @@ pub fn header(
             bottom: SPACE_0,
             left: SPACE_5 - inset,
         })
-        .child(top.w_full().max_w(THREAD_W + inset).child(body))
+        // The tabs and their line run under the drawer's button too.
+        .child(
+            col()
+                .w_full()
+                .max_w(THREAD_W + inset)
+                .child(top)
+                .children(tabs),
+        )
 }
 
 /// How far the words of a tab stand from the start of the strip (the kit's tab: its label's

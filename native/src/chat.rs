@@ -637,10 +637,11 @@ fn put(items: &mut Vec<Item>, row: &Row) -> bool {
                     }
                 }
             }
+            let (tool, args) = call_words::own_name(tool, args);
             items.push(Item::Tool(Call {
                 id,
                 call: call.clone(),
-                tool: tool.clone(),
+                tool: tool.to_owned(),
                 args: args.clone(),
                 ..Call::default()
             }));
@@ -1097,35 +1098,68 @@ fn first<'a>(values: impl IntoIterator<Item = Option<&'a Json>>) -> Option<&'a s
         .find_map(|v| v.as_str().filter(|s| !s.is_empty()))
 }
 
-/// What a call acted on, to name its row: the command, else the path, else what was searched for; the tool's name only when nothing else is known.
-pub fn aim(call: &Call) -> Cow<'_, str> {
+/// What a call acted on: the command or address, else the path or the files, else what was
+/// searched for. `None` when its arguments name none of them.
+pub fn target(call: &Call) -> Option<Cow<'_, str>> {
     let a = &call.args;
     if call.tool == "web_search" {
-        return match first([a.get("query")]) {
+        return Some(match first([a.get("query")]) {
             Some(query) => Cow::Owned(format!("Searched the web: {query}")),
             None => Cow::Borrowed("Searched the web"),
-        };
+        });
     }
     let input = a.get("rawInput");
     let raw = |key: &str| input.and_then(|i| i.get(key));
     if let Some(acted) = first([a.get("command"), raw("command"), a.get("url"), raw("url")]) {
-        return Cow::Borrowed(acted);
+        return Some(Cow::Borrowed(acted));
     }
     let located = match a.get("locations") {
         Some(Json::Array(locations)) => locations.first().and_then(|l| l.get("path")),
         _ => None,
     };
-    let path = first([a.get("path"), raw("path"), raw("file_path"), located]);
+    let path = first([
+        a.get("path"),
+        raw("path"),
+        raw("file_path"),
+        located,
+        a.get("file_path"),
+        a.get("filePath"),
+        raw("filePath"),
+        a.get("notebook_path"),
+    ]);
     if let Some(pattern) = first([a.get("pattern"), raw("pattern"), raw("query")]) {
-        return match path {
+        return Some(match path {
             Some(path) => Cow::Owned(format!("{pattern} in {path}")),
             None => Cow::Borrowed(pattern),
-        };
+        });
     }
-    Cow::Borrowed(
-        path.or_else(|| first([a.get("title"), a.get("action")]))
-            .unwrap_or(&call.tool),
-    )
+    if let Some(path) = path {
+        return Some(Cow::Borrowed(path));
+    }
+    let mut files = changes_of(a);
+    let file = files.next()?;
+    Some(match files.count() {
+        0 => Cow::Borrowed(file),
+        more => Cow::Owned(format!("{file} and {more} more")),
+    })
+}
+
+/// The files of a change that names several (`changes`, as Codex reports them).
+fn changes_of(args: &Json) -> impl Iterator<Item = &str> {
+    let changes = match args.get("changes") {
+        Some(Json::Array(changes)) => changes.as_slice(),
+        _ => &[],
+    };
+    changes.iter().filter_map(|c| first([c.get("path")]))
+}
+
+/// What a call acted on, to name its row: its [`target`], else its title or action; the tool's
+/// name only when nothing else is known.
+pub fn aim(call: &Call) -> Cow<'_, str> {
+    target(call).unwrap_or_else(|| {
+        let a = &call.args;
+        Cow::Borrowed(first([a.get("title"), a.get("action")]).unwrap_or(&call.tool))
+    })
 }
 
 /// What a call was given, to read: the text itself when it was given one text (a command, a path), else all of it as JSON.
@@ -1176,9 +1210,17 @@ pub fn changed_files(parts: &[Part]) -> Vec<String> {
                     && call.output.is_some()
                     && matches!(say(&call.tool), Key::Kind("write" | "edit" | "change")) =>
             {
-                Some(aim(call))
+                Some(call)
             }
             _ => None,
+        })
+        .flat_map(|call| {
+            let listed: Vec<Cow<str>> = changes_of(&call.args).map(Cow::Borrowed).collect();
+            if listed.is_empty() {
+                vec![aim(call)]
+            } else {
+                listed
+            }
         })
         .collect();
     let mut seen = HashSet::new();
