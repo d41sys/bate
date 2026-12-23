@@ -79,7 +79,8 @@ enum Asked {
         /// The load after a renewal: the agent cannot be used if it fails.
         renewed: bool,
     },
-    Prompt,
+    /// A prompt, and whether it carries Bate's context.
+    Prompt(bool),
     /// `session/set_config_option`: a refusal changes nothing.
     Config,
     /// `session/set_mode` to this mode.
@@ -1176,17 +1177,12 @@ impl Known {
     /// `agent` has an automatic reviewer decide, and `workspace-write` edits without asking.
     fn asking(self) -> &'static [&'static str] {
         match self {
-            Known::Claude | Known::Gemini => &[ASKING_MODE, "plan"],
+            // opencode is held to none, see `asks`.
+            Known::Claude | Known::Gemini | Known::Opencode => &[ASKING_MODE, "plan"],
             Known::Codex => &["read-only"],
-            // What it asks about in these is set by `OPENCODE_RULES`.
-            Known::Opencode => &["build", "plan"],
         }
     }
 }
-
-/// opencode allows its tools unless told otherwise: it asks before all but reading, and Bate's
-/// own tools, which ask for themselves.
-const OPENCODE_RULES: &str = r#"{"*":"ask","bash":"ask","edit":"ask","read":{"*":"allow","*.env":"ask","*.env.*":"ask"},"glob":"allow","grep":"allow","list":"allow","todowrite":"allow","bate_*":"allow"}"#;
 
 fn known(program: &str, args: &[String]) -> Option<Known> {
     let words: Vec<&str> = std::iter::once(program)
@@ -1258,6 +1254,9 @@ fn tool_args(call: &Value) -> Map<String, Value> {
     }
     args
 }
+
+const MORE_ACCESS: &str = "Refused: Codex asked for more access for the whole turn, not for one \
+                           action, and Bate does not give that.";
 
 fn pick_option(params: &Value, kinds: &[&str]) -> Option<Value> {
     let options = params["options"].as_array()?;
@@ -1411,6 +1410,9 @@ impl Bridge {
     /// only, any mode of another but those named for not asking.
     fn asks(&self, mode: &str) -> bool {
         match self.known {
+            // Its modes are the person's own agents, and its own settings say what each
+            // does without asking: Bate changes neither.
+            Some(Known::Opencode) => true,
             Some(known) => mode.is_empty() || known.asking().contains(&mode),
             None => !UNASKED_MODES.contains(&mode),
         }
@@ -1479,13 +1481,10 @@ impl Bridge {
         }
         if let Some((params, briefs)) = self.held.take() {
             if briefs {
-                // Only now has the agent been given them.
+                // Only a prompt that is sent carries them.
                 self.context_injected = true;
-                if let Some(mark) = self.unbriefed_mark() {
-                    let _ = std::fs::remove_file(mark);
-                }
             }
-            self.request("session/prompt", params, Asked::Prompt);
+            self.request("session/prompt", params, Asked::Prompt(briefs));
         }
     }
 
@@ -1992,7 +1991,7 @@ impl Bridge {
 
     fn answered(&mut self, asked: Asked, result: Result<&Value, String>) -> Result<(), String> {
         // An agent that names no count has nothing counted; the service says so.
-        if matches!(asked, Asked::Prompt)
+        if matches!(asked, Asked::Prompt(_))
             && let Ok(done) = &result
         {
             let tokens = usage(&done["usage"]);
@@ -2000,6 +1999,16 @@ impl Bridge {
                 reported: tokens.is_some(),
                 tokens: tokens.unwrap_or_default(),
             });
+        }
+        if matches!(asked, Asked::Prompt(true)) {
+            // A prompt the agent refused, as one not signed in does, gave it nothing.
+            if matches!(&result, Ok(done) if done["stopReason"] != "refusal") {
+                if let Some(mark) = self.unbriefed_mark() {
+                    let _ = std::fs::remove_file(mark);
+                }
+            } else {
+                self.context_injected = false;
+            }
         }
         match asked {
             Asked::Initialize { renew } => {
@@ -2093,8 +2102,8 @@ impl Bridge {
                     }
                 }
             }
-            Asked::Prompt if self.aborted => self.end_turn(TurnEnd::Aborted, None),
-            Asked::Prompt => match result.map(|r| r["stopReason"].as_str().unwrap_or("")) {
+            Asked::Prompt(_) if self.aborted => self.end_turn(TurnEnd::Aborted, None),
+            Asked::Prompt(_) => match result.map(|r| r["stopReason"].as_str().unwrap_or("")) {
                 Ok("end_turn") => self.end_turn(TurnEnd::Done, None),
                 Ok("cancelled") => self.end_turn(TurnEnd::Aborted, None),
                 Ok(other) => {
@@ -2313,6 +2322,29 @@ impl Bridge {
         }
         let call = &params["toolCall"];
         self.start_tool(call);
+        // Codex's request for additional permissions: each way to grant it covers the rest of
+        // the turn or longer, so there is no yes to give for one action.
+        let lasting = (params["options"].as_array().into_iter().flatten())
+            .any(|option| option["optionId"] == "allow_permissions_turn");
+        if lasting {
+            let option = pick_option(params, &["reject_once", "reject_always"]);
+            let outcome = match option {
+                Some(id) => json!({"outcome": "selected", "optionId": id}),
+                None => json!({"outcome": "cancelled"}),
+            };
+            let result = json!({"outcome": outcome});
+            self.send(&json!({"jsonrpc": "2.0", "id": request, "result": result}));
+            if let Some(id) = call["toolCallId"].as_str() {
+                self.started.retain(|started| started != id);
+                out(&Event::ToolEnd {
+                    call: id.to_owned(),
+                    output: MORE_ACCESS.to_owned(),
+                    is_error: true,
+                    undo: None,
+                });
+            }
+            return;
+        }
         self.questions += 1;
         let question = format!("q{}", self.questions);
         // Never fall back from `allow_once` to `allow_always`: a one-time approval in Bate must
@@ -2980,9 +3012,6 @@ fn spawn_agent(
     // The person's own `claude`, which the service names for Claude's adapter.
     passed.push("CLAUDE_CODE_EXECUTABLE");
     apply_child_env(&mut command, &passed);
-    if matches!(known(program, args), Some(Known::Opencode)) {
-        command.env("OPENCODE_PERMISSION", OPENCODE_RULES);
-    }
     command
         .args(args)
         .stdin(Stdio::piped())

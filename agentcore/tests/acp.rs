@@ -170,6 +170,7 @@ while IFS= read -r line; do
           result "$id" '{"stopReason":"end_turn"}' ;;
         *'hang'*) chunk agent_message_chunk "working" ;;
         *'stop early'*) result "$id" '{"stopReason":"max_tokens"}' ;;
+        *'refuse me'*) result "$id" '{"stopReason":"refusal"}' ;;
         *'count tokens'*) result "$id" '{"stopReason":"end_turn","usage":{"inputTokens":100,"outputTokens":20,"cachedReadTokens":40}}' ;;
         *'die'*) chunk agent_message_chunk "oh"; exit 3 ;;
         *)
@@ -2641,7 +2642,8 @@ say() { printf '%s\n' "$1"; }
 result() { say "{\"jsonrpc\":\"2.0\",\"id\":$1,\"result\":$2}"; }
 update() { say "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"s1\",\"update\":$1}}"; }
 end() { update "{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"$1\"}}"; result "$prompt" '{"stopReason":"end_turn"}'; }
-printf '%s' "$OPENCODE_PERMISSION" > env.log
+env | grep '^OPENCODE' > env.log
+printf '%s' "$*" > args.log
 . ./agent.env
 options=
 for m in $MODES; do options="$options${options:+,}{\"value\":\"$m\",\"name\":\"$m\"}"; done
@@ -2658,6 +2660,14 @@ while IFS= read -r line; do
       mode=$(printf '%s' "$line" | sed -n 's/.*"modeId":"\([^"]*\)".*/\1/p')
       update "{\"sessionUpdate\":\"config_option_update\",\"configOptions\":$(config "$mode")}"
       result "$id" '{}' ;;
+    *'"method":"session/prompt"'*'more access'*)
+      prompt=$id
+      say '{"jsonrpc":"2.0","id":901,"method":"session/request_permission","params":{"sessionId":"s1","toolCall":{"toolCallId":"p1","name":"request_permissions","kind":"other","status":"pending","title":"Additional sandbox permissions","rawInput":{"permissions":{"network":{"enabled":true}},"cwd":"/w"}},"options":[{"optionId":"allow_permissions_turn","name":"Yes, grant these permissions for this turn","kind":"allow_once"},{"optionId":"allow_permissions_turn_strict_auto_review","name":"Yes, grant for this turn with strict auto review","kind":"allow_once"},{"optionId":"allow_permissions_session","name":"Yes, grant these permissions for this session","kind":"allow_always"},{"optionId":"reject_permissions","name":"No, continue without permissions","kind":"reject_once"}]}}' ;;
+    '{"id":901,'*)
+      case "$line" in
+        *'"optionId":"reject_permissions"'*) end "went on without" ;;
+        *) end granted ;;
+      esac ;;
     *'"method":"session/prompt"'*)
       prompt=$id
       say '{"jsonrpc":"2.0","id":900,"method":"session/request_permission","params":{"sessionId":"s1","toolCall":{"toolCallId":"c1","kind":"execute","status":"pending","title":"touch ../x","rawInput":{"command":"touch ../x","cwd":"/w"}},"options":[{"optionId":"allow_once","name":"Yes, proceed","kind":"allow_once"},{"optionId":"allow_for_session","name":"Yes, and do not ask again for this command in this session","kind":"allow_always"},{"optionId":"cancel","name":"No, and tell Codex what to do differently","kind":"reject_once"}]}}' ;;
@@ -2752,13 +2762,6 @@ fn a_known_agent_is_moved_to_a_mode_in_which_the_person_decides() {
             "default",
         ),
         (
-            "opencode-own",
-            "OpenCode",
-            "mine",
-            "build plan mine",
-            "build",
-        ),
-        (
             "claude-dontask",
             "@agentclientprotocol/claude-agent-acp",
             "dontAsk",
@@ -2812,19 +2815,71 @@ fn codex_asks_the_person_and_yes_and_no_both_act() {
 }
 
 #[test]
-fn opencode_is_told_to_ask() {
+fn nothing_of_the_persons_opencode_configuration_is_overridden() {
+    // A mode of their own, which their default agent may be.
     let mut bridge = named(
-        "opencode-env",
+        "opencode-own",
         &["./opencode", "acp"],
         "OpenCode",
-        "build",
-        "build plan",
+        "mine",
+        "build plan mine",
     );
     bridge.prompt("run it");
     question(&mut bridge);
-    let env = fs::read_to_string(bridge.dir.join("env.log")).unwrap();
-    let rules: Value = serde_json::from_str(&env).unwrap();
-    assert_eq!(rules["*"], "ask", "{env}");
-    assert_eq!(rules["edit"], "ask", "{env}");
-    assert_eq!(rules["bash"], "ask", "{env}");
+    assert_eq!(fs::read_to_string(bridge.dir.join("env.log")).unwrap(), "");
+    assert_eq!(
+        fs::read_to_string(bridge.dir.join("args.log")).unwrap(),
+        "acp"
+    );
+    let log = bridge.log();
+    assert!(!log.contains("session/set_mode"), "{log}");
+    assert!(!log.contains("session/set_config_option"), "{log}");
+}
+
+#[test]
+fn codex_is_not_given_more_than_one_action_needs_and_the_person_is_told() {
+    let mut bridge = named(
+        "codex-grant",
+        &["/bin/sh", "agent.sh"],
+        "@agentclientprotocol/codex-acp",
+        "read-only",
+        CODEX_MODES,
+    );
+    bridge.prompt("more access");
+    let rest = bridge.rest();
+    let said = "Refused: Codex asked for more access for the whole turn, not for one action, and \
+                Bate does not give that.";
+    assert!(
+        rest.iter().any(|event| matches!(
+            event,
+            Event::ToolEnd { output, is_error: true, .. } if output == said
+        )),
+        "{rest:?}"
+    );
+    assert!(rest.contains(&text("went on without")), "{rest:?}");
+    assert!(
+        !rest.iter().any(|e| matches!(e, Event::Question { .. })),
+        "{rest:?}"
+    );
+}
+
+#[test]
+fn what_a_refused_prompt_carried_is_carried_by_the_next() {
+    for (name, refused) in [
+        ("context-error", "old claude"),
+        ("context-refusal", "refuse me"),
+    ] {
+        let mut bridge = Bridge::start(name);
+        let text = "never do X".to_owned();
+        assert_eq!(bridge.request(Op::Instructions { text }), None);
+        bridge.prompt(refused);
+        bridge.rest();
+        for _ in 0..2 {
+            bridge.turn("count tokens");
+            bridge.rest();
+        }
+        let sent = prompts(&bridge);
+        assert!(sent[1].contains("never do X"), "{name}: {sent:?}");
+        assert!(!sent[2].contains("never do X"), "{name}: {sent:?}");
+    }
 }
