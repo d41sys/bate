@@ -21146,6 +21146,7 @@ const ANSWERS_LATER: &[&str] = &[
     "read_change",
     "quick_context",
     "quick_shot",
+    "claude_code",
     "list_agents",
     "preview_agent",
     "install_agent",
@@ -35919,7 +35920,7 @@ fn a_hung_call_holds_up_only_its_own_worker_and_what_is_taken_back_meanwhile_is_
 fn a_brief_card_of_delegated_work_is_held_to_who_asked_for_it_after_a_restart_too() {
     build_engine();
     let home = home("brief-delegated");
-    let message = |to: &str| proposed(to, "message_bot", json!({"to": to, "text": "carry on"}));
+    let message = |to: &str| proposed(to, "message_bot", json!({"bot": to, "text": "carry on"}));
     let card = json!({"title": "Triage", "summary": "Ready",
         "actions": [message("Cy"), message("Ann"), send_action("p"), note_action("b")]});
     let said = |text: &str| json!({"choices": [{"index": 0, "delta": {"content": text}}]});
@@ -36835,7 +36836,7 @@ fn an_installed_agent_working_for_another_bot_is_held_to_that_bot() {
         &bridge_tool(
             &bridge,
             "message_bot",
-            json!({"to": "Ada", "text": "again"}),
+            json!({"bot": "Ada", "text": "again"}),
         ),
         "cycle",
     );
@@ -37211,8 +37212,8 @@ touch "$dir/done"
     let (bot, bridge) = bridged_bot(&mut w, &home);
     let call = call_in_background(
         &bridge,
-        "apple",
-        json!({"tool": "messages", "args": {"action": "send", "to": "+49100", "text": "hello"}}),
+        "messages",
+        json!({"action": "send", "to": "+49100", "text": "hello"}),
     );
     let question = card(&mut w, &bot);
     w.ok(
@@ -37584,9 +37585,10 @@ fn nothing_left_of_work_for_another_bot_acts_in_the_next_turn() {
     let sent = bridge_tool(
         &client_of(&asker_dir),
         "message_bot",
-        json!({"to": "Ada", "text": "START-BG"}),
+        json!({"bot": "Ada", "text": "START-BG"}),
     );
-    assert_eq!(sent["isError"], false, "{sent}");
+    // Ada's turn says nothing: the call answers with that once the turn has ended.
+    assert_eq!(sent["content"][0]["text"], "it ended without a reply");
     assert_eq!(s.entry("turn_end")["reason"], "done");
     let old = s.first_client();
     assert_started_anew(&mut s, old);
@@ -38244,7 +38246,7 @@ fn an_installed_agents_apple_tool_sends_nothing_in_a_run_nobody_started() {
         ),
         ("shortcuts", json!({"action": "run", "name": "Send Mail"})),
     ] {
-        let result = bridge_tool(&bridge, "apple", json!({"tool": tool, "args": args}));
+        let result = bridge_tool(&bridge, tool, args);
         assert_eq!(result["isError"], true, "{result}");
     }
     // Nothing of its own reaches the network, and it messages nobody.
@@ -38268,7 +38270,7 @@ fn an_installed_agents_apple_tool_sends_nothing_in_a_run_nobody_started() {
         ),
         ("browser", json!({"action": "look"})),
         ("read_surface", json!({"uri": "bate://table/inbox"})),
-        ("message_bot", json!({"to": "Peer", "text": "inbox"})),
+        ("message_bot", json!({"bot": "Peer", "text": "inbox"})),
     ] {
         let result = bridge_tool(&bridge, tool, args);
         assert_eq!(result["isError"], true, "{tool}: {result}");
@@ -38279,11 +38281,7 @@ fn an_installed_agents_apple_tool_sends_nothing_in_a_run_nobody_started() {
     assert!(apple_calls(&home).is_empty(), "{:?}", apple_calls(&home));
 
     // What it was granted, it reads, and the answer is marked as data.
-    let read = bridge_tool(
-        &bridge,
-        "apple",
-        json!({"tool": "mail", "args": {"action": "search"}}),
-    );
+    let read = bridge_tool(&bridge, "mail", json!({"action": "search"}));
     assert_eq!(read["isError"], false, "{read}");
     let text = read["content"][0]["text"].as_str().unwrap();
     assert!(
@@ -38305,7 +38303,7 @@ fn a_message_that_was_not_read_whole_is_not_drafted_from_by_any_route() {
         json!({"bot": bot, "kind": "connector", "level": "always"}),
     );
     let draft = |w: &mut Window, args: Value| {
-        let asked = call_in_background(&bridge, "apple", json!({"tool": "mail", "args": args}));
+        let asked = call_in_background(&bridge, "mail", args);
         let question = card(w, &bot);
         w.ok(
             "answer",

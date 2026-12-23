@@ -37,6 +37,7 @@ pub mod secrets;
 pub mod signer;
 pub mod skills;
 pub mod surfaces;
+pub mod tooldefs;
 pub mod undo;
 pub mod vault;
 

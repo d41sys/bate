@@ -834,7 +834,7 @@ mod tests {
         assert!(names.contains(&"memory_write"));
         assert!(names.contains(&"browser"));
         assert!(names.contains(&"desktop"));
-        assert!(names.contains(&"apple"));
+        assert!(names.contains(&"mail"));
         assert!(names.contains(&"list_surfaces"));
         assert!(names.contains(&"read_surface"));
         assert!(names.contains(&"list_peers"));

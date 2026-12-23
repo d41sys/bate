@@ -1686,6 +1686,14 @@ impl McpReply {
         }
     }
 
+    /// Gives an installed agent the pictures its call answers with; other callers have the
+    /// bot's filmstrip.
+    fn show(&self, images: Vec<proto::Image>) {
+        if let McpReply::Bridge { state, .. } = self {
+            *state.images.lock().unwrap_or_else(|e| e.into_inner()) = images;
+        }
+    }
+
     /// Whether the agent gave the call up.
     fn gone(&self) -> bool {
         matches!(self, McpReply::Bridge { state, .. } if state.gone.load(Ordering::SeqCst))
@@ -1921,6 +1929,8 @@ pub struct Core {
     mcp_pending: HashMap<String, McpPending>,
     /// In-flight browser calls started by the loopback MCP bridge, by request id.
     mcp_inflight: HashMap<String, McpInflight>,
+    /// Calls of installed agents that wait for another bot's answer, by their message id.
+    agent_messages: HashMap<String, McpInflight>,
     /// Brief approvals that wait for the page their action acts on to be read again.
     brief_looks: HashMap<String, BriefApproval>,
     /// Bots whose folder is on its way to the Trash: they take no command and start no engine.
@@ -2086,6 +2096,7 @@ impl Core {
             holds: HashMap::new(),
             mcp_pending: HashMap::new(),
             mcp_inflight: HashMap::new(),
+            agent_messages: HashMap::new(),
             brief_looks: HashMap::new(),
             deleting: HashSet::new(),
             forgets: 0,
@@ -2510,11 +2521,15 @@ impl Core {
                     } else {
                         inflight.reply
                     };
+                    let result = result.map(|out| {
+                        reply.show(out.images);
+                        out.text
+                    });
                     self.finish_mcp_bridge(
                         &inflight.bot,
                         &inflight.conversation,
                         inflight.call_id,
-                        result.map(|out| out.text),
+                        result,
                         reply,
                     );
                     return;
@@ -3808,12 +3823,41 @@ impl Core {
                 if !profile_scope.is_empty() && !browser::profile_name_ok(profile_scope) {
                     return Err(bad("`profile` must be 1 to 32 letters, digits, `-` or `_`"));
                 }
+                // An installed agent's card: nothing is kept for a call that was given up or
+                // may no longer run.
+                let bridged = asked.get("mcpBridge").is_some();
+                if bridged {
+                    let Some(pending) = self.mcp_pending.get(question) else {
+                        return Err((
+                            "no_such_question",
+                            format!("question `{question}` is not open"),
+                        ));
+                    };
+                    if pending.reply.gone() {
+                        self.give_up_card(question);
+                        return Err((
+                            "no_such_question",
+                            "the agent stopped waiting: nothing was saved".into(),
+                        ));
+                    }
+                    let turn = pending.reply.turn();
+                    self.mcp_gate(&bot, turn)
+                        .map_err(|why| ("not_allowed", why))?;
+                }
                 self.store
                     .put_secret_scoped(&bot, name, site, profile_scope, value)
                     .map_err(internal)?;
                 self.cache_secret(&bot, name, value);
                 self.on_secrets_changed(&bot);
                 self.broadcast(&json!({"type": "secrets_changed", "bot": bot}));
+                if bridged {
+                    let wanted = proto::secrets::Wanted {
+                        name: name.to_owned(),
+                        site: site.to_owned(),
+                    };
+                    self.finish_secret(question, &wanted);
+                    return Ok(Some(json!({})));
+                }
                 let op = Op::Answer {
                     question: question.into(),
                     choice: APPROVE.into(),
@@ -12846,21 +12890,26 @@ impl Core {
             }
             "list_peers" => Ok((Kind::Connector, "peers".into(), "List project peers".into())),
             "approve" => classify_approve(arguments),
+            "nothing_to_report" | "emit_brief_card" | "propose_routine" => {
+                Ok((Kind::Read, tool.to_owned(), tool.to_owned()))
+            }
             "message_bot" => {
-                let to = arg_str("to").ok_or("`to` is required")?;
-                if arg_str("text").is_none() {
-                    return Err("`text` is required".into());
-                }
+                let to = arg_str("bot").ok_or("`bot` is required")?;
+                let text = arg_str("text").ok_or("`text` is required")?;
                 let (peers, _) = self.peers_of(bot).map_err(|e| e.to_string())?;
                 let peer = peers
                     .iter()
                     .find(|p| p.id == to || p.name.eq_ignore_ascii_case(to))
                     .ok_or_else(|| format!("no peer bot `{to}` in this bot's project"))?;
-                Ok((
-                    Kind::Connector,
-                    format!("bot:{}", peer.id),
-                    format!("Message {}", peer.name),
-                ))
+                // The card says all of it, as the engine's does.
+                let title = match arg_str("check") {
+                    Some(check) => format!(
+                        "Message {}: {text}\nAcceptance command, run afterwards: {check}",
+                        peer.name
+                    ),
+                    None => format!("Message {}: {text}", peer.name),
+                };
+                Ok((Kind::Connector, format!("bot:{}", peer.id), title))
             }
             other => Err(format!("unknown tool `{other}`")),
         }
@@ -12925,6 +12974,7 @@ impl Core {
                 self.finish_mcp_bridge(bot, &i.conversation, i.call_id, refused, i.reply);
             }
         }
+        self.end_agent_messages(bot, reason, |reply| reply.turn().is_some());
         if let Some(bridge) = self.engines.get(bot).and_then(|r| r.mcp_bridge.as_ref()) {
             bridge.revoke();
         }
@@ -12933,6 +12983,7 @@ impl Core {
     /// Ends what was waiting or running for the calls the agent gave up. Nothing of them runs, a
     /// card says so, and the turn keeps its authority: the bot may ask again.
     fn give_up_calls(&mut self, bot: &str) {
+        self.end_agent_messages(bot, "the agent stopped waiting", McpReply::gone);
         let cards: Vec<String> = self
             .mcp_pending
             .iter()
@@ -13060,10 +13111,24 @@ impl Core {
         if self.reads_only(bot)
             && !matches!(
                 tool,
-                "memory_list" | "memory_read" | "apple" | "list_surfaces" | "list_peers"
+                "memory_list"
+                    | "memory_read"
+                    | "apple"
+                    | "list_surfaces"
+                    | "list_peers"
+                    | "emit_brief_card"
+                    | "nothing_to_report"
             )
         {
             return Some(DENY);
+        }
+        // Saying that there is nothing to say, putting a card up and drafting a routine act on
+        // nothing: the engine's own tools for them ask nothing either.
+        if matches!(
+            tool,
+            "nothing_to_report" | "emit_brief_card" | "propose_routine"
+        ) {
+            return Some(APPROVE);
         }
         // The notes vault asks its own questions (`vault_of`), and a proposal is itself what
         // the person is asked: no card stands before it.
@@ -13154,9 +13219,32 @@ impl Core {
         arguments: serde_json::Map<String, Value>,
         reply: McpReply,
     ) {
+        // An Apple app's tool, under the name Bate's own engine has for it.
+        let (tool, arguments) = if proto::apple::app(&tool).is_some() {
+            let mut wrapped = serde_json::Map::new();
+            wrapped.insert("tool".into(), Value::String(tool));
+            wrapped.insert("args".into(), Value::Object(arguments));
+            ("apple".to_owned(), wrapped)
+        } else {
+            (tool, arguments)
+        };
         if let Err(why) = self.mcp_gate(&bot, reply.turn()) {
             self.deliver_mcp_reply(reply, mcp_refusal(&tool, why));
             return;
+        }
+        // These are part of a turn: nothing outside one can ask with them.
+        if reply.turn().is_none()
+            && matches!(
+                tool.as_str(),
+                "request_secret" | "nothing_to_report" | "emit_brief_card"
+            )
+        {
+            let why = format!("`{tool}` is only for a bot's own turn");
+            self.deliver_mcp_reply(reply, Err(why));
+            return;
+        }
+        if tool == "request_secret" {
+            return self.ask_secret(bot, conversation, arguments, reply);
         }
         let (kind, target, title) = match self.classify_mcp_bridge(&bot, &tool, &arguments) {
             Ok(parsed) => parsed,
@@ -13282,6 +13370,11 @@ impl Core {
                 format!("question `{question}` is not open"),
             ));
         }
+        if pending.tool == "request_secret" && choice != DENY {
+            return Err(bad(
+                "a secret is given with `answer_secret`; here it can only be refused with `Deny`",
+            ));
+        }
         // Given up while the answer was on its way: nothing runs.
         if pending.reply.gone() {
             self.give_up_card(question);
@@ -13399,7 +13492,11 @@ impl Core {
                 })
                 .expect("serializable"),
             );
-            let refusal = mcp_refusal(&pending.tool, "denied by user".into());
+            let why = match pending.tool.as_str() {
+                "request_secret" => proto::secrets::REFUSED,
+                _ => "denied by user",
+            };
+            let refusal = mcp_refusal(&pending.tool, why.into());
             self.finish_mcp_bridge(bot, conversation, call_id, refusal, pending.reply);
         } else {
             // A card that carried a risk was answered `Approve` just now: that is a person
@@ -13677,8 +13774,18 @@ impl Core {
                         );
                         thread::spawn(move || {
                             let result = helper
-                                .call(&bot, call, full_path)
-                                .map(|text| browser::redact(&text, &secrets))
+                                .call_with_picture(&bot, call, full_path)
+                                .map(|(text, png)| {
+                                    reply.show(
+                                        png.map(|png| proto::Image {
+                                            media_type: "image/png".into(),
+                                            data: proto::base64::encode(&png),
+                                        })
+                                        .into_iter()
+                                        .collect(),
+                                    );
+                                    browser::redact(&text, &secrets)
+                                })
                                 .map_err(|err| browser::redact(&err, &secrets));
                             // Only this tool's answer is a window: what another tool
                             // read may only look like one.
@@ -13767,51 +13874,34 @@ impl Core {
                     .map_err(|e| e.to_string());
                 self.finish_mcp_bridge(bot, conversation, call_id, res, reply);
             }
-            "message_bot" => {
-                let to = arguments
-                    .get("to")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .trim();
-                let text = arguments
-                    .get("text")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .trim();
-                let res = self
-                    .peers_of(bot)
-                    .map_err(|e| e.to_string())
-                    .and_then(|(peers, _)| {
-                        let peer = peers
-                            .iter()
-                            .find(|p| p.id == to || p.name.eq_ignore_ascii_case(to))
-                            .ok_or_else(|| format!("no peer bot `{to}` in this bot's project"))?;
-                        // An approved Brief action goes on from the work that proposed it, and
-                        // an installed agent's message from the work its turn is for.
-                        let parent = match &reply {
-                            McpReply::Brief { mail, .. } => *mail,
-                            McpReply::Bridge { .. } => self.working_mail(bot),
-                            McpReply::Client { .. } => None,
-                        };
-                        self.check_chain(parent, &peer.id, &peer.name)?;
-                        let waits = NewMail {
-                            from: bot,
-                            to: &peer.id,
-                            text,
-                            state: "waiting",
-                            at: now_ms(),
-                            parent,
-                            check: None,
-                        };
-                        let seq = self.store.put_mail(waits).map_err(|e| e.to_string())?;
-                        self.broadcast(&json!({"type": "mail_changed"}));
-                        self.deliver_mail(&peer.id);
-                        Ok(format!("Sent message #{seq} to {}.", peer.name))
-                    });
-                // Nothing is sent when any of this fails.
-                let reply = if res.is_err() { reply.unsent() } else { reply };
+            "nothing_to_report" => {
+                let reason = arguments.get("reason").and_then(Value::as_str);
+                let reason = reason.unwrap_or("").chars().take(500).collect();
+                self.on_event(bot, Event::Silent { reason });
+                let said = Ok("Marked silent: nothing to report.".to_owned());
+                self.finish_mcp_bridge(bot, conversation, call_id, said, reply);
+            }
+            "emit_brief_card" => {
+                let res = proto::brief::parse_card(&arguments).map(|(title, summary, actions)| {
+                    let count = actions.len();
+                    self.on_event(
+                        bot,
+                        Event::BriefCard {
+                            id: String::new(),
+                            title,
+                            summary,
+                            actions,
+                        },
+                    );
+                    proto::brief::emitted_note(count)
+                });
                 self.finish_mcp_bridge(bot, conversation, call_id, res, reply);
             }
+            "propose_routine" => {
+                let res = self.propose_routine_for_agent(bot, &arguments);
+                self.finish_mcp_bridge(bot, conversation, call_id, res, reply);
+            }
+            "message_bot" => self.message_for_agent(bot, conversation, call_id, arguments, reply),
             other => self.finish_mcp_bridge(
                 bot,
                 conversation,
@@ -13820,6 +13910,215 @@ impl Core {
                 reply.unsent(),
             ),
         }
+    }
+
+    /// `propose_routine` of an installed agent: what Bate's own engine does with it, in one
+    /// place for what proposing a routine comes to mean.
+    fn propose_routine_for_agent(
+        &mut self,
+        _bot: &str,
+        arguments: &serde_json::Map<String, Value>,
+    ) -> Result<String, String> {
+        proto::routines::proposal_card(arguments)
+    }
+
+    /// `message_bot` of an installed agent. As for the engine, the call is answered with the
+    /// other bot's reply where that one is free now; else the message waits in its inbox.
+    fn message_for_agent(
+        &mut self,
+        bot: &str,
+        conversation: &str,
+        call_id: String,
+        arguments: serde_json::Map<String, Value>,
+        reply: McpReply,
+    ) {
+        let text_of = |key: &str| arguments.get(key).and_then(Value::as_str).map(str::trim);
+        let (to, text) = (
+            text_of("bot").unwrap_or_default(),
+            text_of("text").unwrap_or_default(),
+        );
+        let check = text_of("check").filter(|c| !c.is_empty());
+        let peer = self
+            .peers_of(bot)
+            .map_err(|e| e.to_string())
+            .and_then(|(peers, _)| {
+                peers
+                    .into_iter()
+                    .find(|p| p.id == to || p.name.eq_ignore_ascii_case(to))
+                    .ok_or_else(|| format!("no peer bot `{to}` in this bot's project"))
+            });
+        let peer = match peer {
+            Ok(peer) => peer,
+            Err(e) => {
+                return self.finish_mcp_bridge(bot, conversation, call_id, Err(e), reply.unsent());
+            }
+        };
+        if let McpReply::Bridge {
+            generation, state, ..
+        } = &reply
+        {
+            let (generation, state) = (*generation, state.clone());
+            // Not an id of the engine's: the answer comes back to this call (`send_reply`).
+            let message = format!("{AGENT_MESSAGE}{call_id}");
+            // The other bot takes as long as it takes, as a person does.
+            state.waiting.store(true, Ordering::SeqCst);
+            self.agent_messages.insert(
+                message.clone(),
+                McpInflight {
+                    bot: bot.to_owned(),
+                    conversation: conversation.to_owned(),
+                    call_id,
+                    cancelled: Arc::default(),
+                    not_sent: Arc::default(),
+                    reply,
+                },
+            );
+            match self.deliver_message(bot, generation, &message, &peer.id, text, check) {
+                Ok(None) => {}
+                Ok(Some(note)) => {
+                    self.answer_agent_message(&message, Ok(note));
+                }
+                Err(e) => {
+                    self.answer_agent_message(&message, Err(e));
+                }
+            }
+            return;
+        }
+        // An approved Brief action goes on from the work that proposed it.
+        let parent = match &reply {
+            McpReply::Brief { mail, .. } => *mail,
+            _ => None,
+        };
+        let res = self
+            .check_chain(parent, &peer.id, &peer.name)
+            .and_then(|()| {
+                let waits = NewMail {
+                    from: bot,
+                    to: &peer.id,
+                    text,
+                    state: "waiting",
+                    at: now_ms(),
+                    parent,
+                    check,
+                };
+                let seq = self.store.put_mail(waits).map_err(|e| e.to_string())?;
+                self.broadcast(&json!({"type": "mail_changed"}));
+                self.deliver_mail(&peer.id);
+                Ok(format!("Sent message #{seq} to {}.", peer.name))
+            });
+        // Nothing is sent when any of this fails.
+        let reply = if res.is_err() { reply.unsent() } else { reply };
+        self.finish_mcp_bridge(bot, conversation, call_id, res, reply);
+    }
+
+    /// Hands a bot's answer to the call of an agent that waits for it. `false`: none does.
+    fn answer_agent_message(&mut self, message: &str, reply: Result<String, String>) -> bool {
+        let Some(call) = self.agent_messages.remove(message) else {
+            return false;
+        };
+        self.finish_mcp_bridge(
+            &call.bot,
+            &call.conversation,
+            call.call_id,
+            reply,
+            call.reply,
+        );
+        true
+    }
+
+    /// Fails the calls of `bot` that wait for another bot's answer and that `ends` picks. The
+    /// answer, when it comes, is queued for the bot as a new prompt.
+    fn end_agent_messages(&mut self, bot: &str, why: &str, ends: impl Fn(&McpReply) -> bool) {
+        let ended: Vec<String> = self
+            .agent_messages
+            .iter()
+            .filter(|(_, c)| c.bot == bot && ends(&c.reply))
+            .map(|(k, _)| k.clone())
+            .collect();
+        for message in ended {
+            self.answer_agent_message(&message, Err(why.to_owned()));
+        }
+    }
+
+    /// `request_secret` of an installed agent: the engine's card, under the same rules. The
+    /// value goes from the person to the Keychain; the agent is told only that it was saved.
+    fn ask_secret(
+        &mut self,
+        bot: String,
+        conversation: String,
+        arguments: serde_json::Map<String, Value>,
+        reply: McpReply,
+    ) {
+        if self.reads_only(&bot) || self.read_only_turn(&bot).is_some() || self.studying(&bot) {
+            return self.deliver_mcp_reply(reply, Err(NOT_ALLOWED.into()));
+        }
+        let (wanted, why) = match proto::secrets::asked_for(&arguments) {
+            Ok(asked) => asked,
+            Err(e) => return self.deliver_mcp_reply(reply, Err(e)),
+        };
+        let qid = format!("mcp-{}", sys::random_hex(6));
+        let target = format!("secret:{}", wanted.name);
+        let mut entry = serde_json::to_value(Event::Question {
+            question: qid.clone(),
+            title: why.clone(),
+            options: vec![DENY.to_owned()],
+            kind: None,
+            target: None,
+            secret: Some(wanted),
+            risk: None,
+        })
+        .expect("serializable");
+        entry["mcpBridge"] = json!(true);
+        crate::log::redact_json_for_bot(&bot, &mut entry);
+        if let Err(e) = self.store.put_question(&conversation, &qid, &entry) {
+            log!("bot {bot}: secret question not stored: {e}");
+            return self.deliver_mcp_reply(reply, Err("could not open the card".into()));
+        }
+        self.record(&bot, &conversation, entry);
+        self.broadcast(&json!({"type": "bots_changed"}));
+        self.maybe_notify_push(crate::notify::EventKind::Approval, || {
+            crate::push::payload_for_question(&self.name_of(&bot), &why, true)
+        });
+        reply.set_waiting(true);
+        self.mcp_pending.insert(
+            qid,
+            McpPending {
+                bot,
+                conversation,
+                tool: "request_secret".into(),
+                arguments,
+                kind: Kind::Connector,
+                target,
+                title: why,
+                risk: None,
+                reply,
+            },
+        );
+    }
+
+    /// The person gave the secret an installed agent asked for, and it is saved: its call ends.
+    fn finish_secret(&mut self, question: &str, wanted: &proto::secrets::Wanted) {
+        let Some(p) = self.mcp_pending.remove(question) else {
+            return;
+        };
+        p.reply.set_waiting(false);
+        if let Err(e) = self.take_question(&p.bot, &p.conversation, question) {
+            log!("bot {}: question not closed: {e}", p.bot);
+        }
+        self.broadcast(&json!({"type": "bots_changed"}));
+        let call_id = format!("mcp-{}", sys::random_hex(6));
+        self.record(
+            &p.bot,
+            &p.conversation,
+            serde_json::to_value(Event::ToolStart {
+                call: call_id.clone(),
+                tool: "bate__request_secret".into(),
+                args: p.arguments,
+            })
+            .expect("serializable"),
+        );
+        let saved = Ok(proto::secrets::saved_note(wanted));
+        self.finish_mcp_bridge(&p.bot, &p.conversation, call_id, saved, p.reply);
     }
 
     fn scrub_mcp_result(
@@ -13920,6 +14219,7 @@ impl Core {
         if let Some(bridge) = self.engines.get(bot).and_then(|r| r.mcp_bridge.as_ref()) {
             bridge.revoke();
         }
+        self.end_agent_messages(bot, reason, |_| true);
         let pending_ids: Vec<String> = self
             .mcp_pending
             .iter()
@@ -14165,6 +14465,9 @@ impl Core {
         message: String,
         reply: Result<String, String>,
     ) -> bool {
+        if message.starts_with(AGENT_MESSAGE) {
+            return self.answer_agent_message(&message, reply);
+        }
         // A turn that is over has no message open: the answer would be dropped, so it is queued.
         if (self.engines.get(to)).is_none_or(|e| e.generation != generation || !e.busy) {
             return false;
@@ -20398,6 +20701,9 @@ impl Start {
 
 /// What a call that the permissions refuse is told.
 const NOT_ALLOWED: &str = "not allowed by this bot's permissions";
+
+/// What the id of an installed agent's message to a bot starts with; an engine's never does.
+const AGENT_MESSAGE: &str = "mcp:";
 
 /// The one choice of a card that only tells.
 const DISMISS: &str = "Dismiss";

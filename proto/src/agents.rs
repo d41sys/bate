@@ -202,7 +202,10 @@ impl Agent {
                 bridge: true,
                 ..direct
             },
-            Agent::Cli(Cli::Codex) => direct,
+            Agent::Cli(Cli::Codex) => Capabilities {
+                bridge: true,
+                ..direct
+            },
             Agent::Cli(Cli::Pi | Cli::Omp) => Capabilities {
                 resume: Resume::SessionFile,
                 ..direct

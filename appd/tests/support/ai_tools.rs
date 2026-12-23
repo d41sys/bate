@@ -315,3 +315,334 @@ fn the_claude_adapter_runs_the_persons_own_claude_and_a_missing_sign_in_is_an_in
         );
     }
 }
+
+/// The tools the bridge offers, by name: what they are for and what they take.
+fn bridge_tools(bridge: &(String, String)) -> Vec<(String, String, Value)> {
+    let (status, body) = call_agent_bridge(
+        bridge,
+        json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}),
+    );
+    assert_eq!(status, 200, "{body}");
+    let body: Value = serde_json::from_str(&body).unwrap();
+    body["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| {
+            (
+                t["name"].as_str().unwrap().to_owned(),
+                t["description"].as_str().unwrap().to_owned(),
+                t["inputSchema"].clone(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn every_ai_is_told_of_bates_tools_in_the_same_words() {
+    build_engine();
+    // What Bate's own engine offers its model.
+    let done = json!({"choices": [{"index": 0, "delta": {"content": "Done."}}]});
+    let (url, requests) = scripted_model(vec![done]);
+    let own = home("ai-table-own");
+    let _own = Service::start_with(&own, |c| {
+        c.env_remove("APPD_ENGINE")
+            .env_remove("BATE_MODEL_API_KEY")
+            .env("BATE_MODEL_BASE_URL", &url)
+            .env("APPD_LAN_PORT", "0");
+    });
+    let mut w = Window::connect(&own);
+    let bot = w.create_bot();
+    let peer = w.ok("create_bot", json!({"name": "Bee"}))["bot"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    w.ok(
+        "set_project",
+        json!({"project": {"name": "Team", "bots": [bot, peer], "lead": bot}}),
+    );
+    w.ok("set_model", json!({"bot": bot, "model": "m1"}));
+    w.send("prompt", json!({"bot": bot, "nonce": "n1", "text": "hi"}));
+    let request = requests.recv_timeout(TIMEOUT).unwrap();
+    let engine: Vec<(String, String, Value)> = request["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| {
+            let f = &t["function"];
+            (
+                f["name"].as_str().unwrap().to_owned(),
+                f["description"].as_str().unwrap().to_owned(),
+                f["parameters"].clone(),
+            )
+        })
+        .collect();
+
+    // And what an installed agent is offered.
+    let installed = home("ai-table-installed");
+    let _installed = Service::start(&installed);
+    let mut w = Window::connect(&installed);
+    let (_, bridge) = bridged_bot(&mut w, &installed);
+    let agent = bridge_tools(&bridge);
+
+    // An agent has these of its own, or they are the engine's way of running itself.
+    let agents_own = [
+        "read",
+        "write",
+        "edit",
+        "apply_patch",
+        "bash",
+        "run",
+        "search",
+        "find_files",
+        "web_fetch",
+        "plan",
+        "agent",
+        "fan_out",
+        "check_back",
+        "load_tool_schema",
+    ];
+    // These an agent needs and the engine does not: it reads the notes and the Surfaces as
+    // its own files and prompt. `vault` is offered by the engine only to a bot given the
+    // notes vault.
+    let bridge_only = [
+        "memory_list",
+        "memory_read",
+        "memory_write",
+        "list_surfaces",
+        "read_surface",
+        "list_peers",
+        "vault",
+        "approve",
+    ];
+    let shared: Vec<&(String, String, Value)> = engine
+        .iter()
+        .filter(|t| !agents_own.contains(&t.0.as_str()))
+        .collect();
+    for tool in &shared {
+        assert!(
+            agent.iter().any(|a| a == *tool),
+            "{}: the engine offers {tool:?}",
+            tool.0
+        );
+    }
+    let mut more: Vec<&str> = agent
+        .iter()
+        .map(|a| a.0.as_str())
+        .filter(|name| !shared.iter().any(|t| t.0 == *name))
+        .collect();
+    more.sort_unstable();
+    let mut expected = bridge_only.to_vec();
+    expected.sort_unstable();
+    assert_eq!(more, expected);
+    let names: Vec<&str> = shared.iter().map(|t| t.0.as_str()).collect();
+    for name in [
+        "browser",
+        "browser_vault_fill",
+        "request_secret",
+        "desktop",
+        "mail",
+        "calendar",
+        "message_bot",
+        "propose_routine",
+        "emit_brief_card",
+        "nothing_to_report",
+    ] {
+        assert!(names.contains(&name), "{name}: {names:?}");
+    }
+}
+
+#[test]
+fn an_installed_agent_asks_for_a_secret_and_never_learns_it() {
+    let dirs = home("ai-secret");
+    let _service = Service::start(&dirs);
+    let mut w = Window::connect(&dirs);
+    let (bot, bridge) = bridged_bot(&mut w, &dirs);
+    let ask = json!({"name": "shop", "site": "https://shop.example.com/login",
+        "why": "Sign in to the shop"});
+    let value = format!("pw-{}", std::process::id());
+
+    let call = call_in_background(&bridge, "request_secret", ask.clone());
+    let question = card(&mut w, &bot);
+    let open = &questions(&mut w, &bot)[0];
+    assert_eq!(
+        open["secret"],
+        json!({"name": "shop", "site": "shop.example.com"})
+    );
+    assert_eq!(open["title"], "Sign in to the shop");
+    // A card for a secret is not approved by a press.
+    assert_eq!(
+        refusal(
+            &mut w,
+            "answer",
+            json!({"bot": bot, "question": question, "choice": "Approve"})
+        ),
+        "bad_request"
+    );
+    w.ok(
+        "answer_secret",
+        json!({"bot": bot, "question": question, "value": value}),
+    );
+    let result = call.join().unwrap();
+    assert_eq!(result["isError"], false, "{result}");
+    assert!(result.to_string().contains("vault:shop"), "{result}");
+    assert!(!result.to_string().contains(&value), "{result}");
+    assert!(questions(&mut w, &bot).is_empty());
+    let kept = w.ok("open_bot", json!({"bot": bot}));
+    assert!(!kept.to_string().contains(&value), "{kept}");
+
+    // Refused: said, and nothing is saved.
+    let call = call_in_background(&bridge, "request_secret", ask);
+    let question = card(&mut w, &bot);
+    w.ok(
+        "answer",
+        json!({"bot": bot, "question": question, "choice": "Deny"}),
+    );
+    assert_refused(&call.join().unwrap(), "refused to give the secret");
+
+    // What the engine refuses is refused here, with no card.
+    assert_refused(
+        &bridge_tool(
+            &bridge,
+            "request_secret",
+            json!({"name": "a b", "site": "x.com", "why": "no"}),
+        ),
+        "`name`",
+    );
+    assert!(questions(&mut w, &bot).is_empty());
+}
+
+#[test]
+fn an_installed_agent_puts_up_a_brief_card_and_says_when_there_is_nothing_to_report() {
+    let dirs = home("ai-brief");
+    let _service = Service::start(&dirs);
+    let mut w = Window::connect(&dirs);
+    let (bot, bridge) = bridged_bot(&mut w, &dirs);
+    let card = json!({"title": "Triage", "summary": "One reply is due",
+        "actions": [{"id": "a1", "label": "Note it", "preview": "Write a note",
+            "tool": "memory_write", "arguments": {"name": "n.md", "text": "x"}}]});
+    let put = bridge_tool(&bridge, "emit_brief_card", card);
+    assert_eq!(put["isError"], false, "{put}");
+    let briefs = w.ok("list_briefs", json!({"bot": bot}))["briefs"].clone();
+    assert_eq!(briefs[0]["title"], "Triage", "{briefs}");
+    assert_eq!(briefs[0]["actions"][0]["status"], "pending", "{briefs}");
+    assert_refused(
+        &bridge_tool(&bridge, "emit_brief_card", json!({"title": "x"})),
+        "summary",
+    );
+
+    let silent = bridge_tool(&bridge, "nothing_to_report", json!({"reason": "quiet"}));
+    assert_eq!(silent["isError"], false, "{silent}");
+    assert!(silent.to_string().contains("nothing to report"), "{silent}");
+
+    let drafted = bridge_tool(
+        &bridge,
+        "propose_routine",
+        json!({"name": "Morning", "prompt": "Look at the mail",
+            "schedule": {"frequency": "daily", "time": "09:00"}}),
+    );
+    assert_eq!(drafted["isError"], false, "{drafted}");
+    assert!(drafted.to_string().contains("not yet created"), "{drafted}");
+    assert_eq!(
+        w.ok("list_routines", json!({"bot": bot}))["routines"],
+        json!([])
+    );
+}
+
+#[test]
+fn an_installed_agent_waits_for_the_answer_of_the_bot_it_messages() {
+    let dirs = home("ai-message");
+    let _service = Service::start(&dirs);
+    let mut w = Window::connect(&dirs);
+    let (bot, bridge) = bridged_bot(&mut w, &dirs);
+    let peer = w.ok("create_bot", json!({"name": "Bee"}))["bot"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    w.ok(
+        "set_project",
+        json!({"project": {"name": "Team", "bots": [bot, peer], "lead": bot}}),
+    );
+    w.ok(
+        "set_permission",
+        json!({"bot": bot, "kind": "connector", "level": "ask"}),
+    );
+    // The card says all of it, the command that will test the work too.
+    let call = call_in_background(
+        &bridge,
+        "message_bot",
+        json!({"bot": "Bee", "text": "count the pears", "check": "test -e pears"}),
+    );
+    let question = card(&mut w, &bot);
+    let title = questions(&mut w, &bot)[0]["title"].to_string();
+    assert!(
+        title.contains("count the pears") && title.contains("test -e pears"),
+        "{title}"
+    );
+    w.ok(
+        "answer",
+        json!({"bot": bot, "question": question, "choice": "Deny"}),
+    );
+    assert_refused(&call.join().unwrap(), "denied");
+
+    let call = call_in_background(
+        &bridge,
+        "message_bot",
+        json!({"bot": "Bee", "text": "count the pears"}),
+    );
+    let question = card(&mut w, &bot);
+    w.ok(
+        "answer",
+        json!({"bot": bot, "question": question, "choice": "Approve"}),
+    );
+    let answered = call.join().unwrap();
+    assert_eq!(answered["isError"], false, "{answered}");
+    // The other bot's own words, not a note that the message was sent.
+    let reply = w.ok("open_bot", json!({"bot": peer}))["history"].to_string();
+    let said = answered["content"][0]["text"].as_str().unwrap();
+    assert!(!said.contains("Sent message"), "{said}");
+    assert!(said.contains("hello"), "{said}: {reply}");
+}
+
+#[test]
+fn an_installed_agent_gets_a_screenshot_as_a_picture_and_none_of_a_password_page() {
+    let dirs = home("ai-shot");
+    let chrome = headless_chrome(&dirs);
+    let _service = Service::start_with(&dirs, |c| {
+        c.env("APPD_ENGINE", dirs.join("fake-engine"))
+            .env("APPD_CHROME", &chrome)
+            .env("BATE_BROWSER_ALLOW_LOCAL", "1");
+    });
+    let mut w = Window::connect(&dirs);
+    let (bot, bridge) = bridged_bot(&mut w, &dirs);
+    for kind in ["browser_read", "browser_act", "connector"] {
+        w.ok(
+            "set_permission",
+            json!({"bot": bot, "kind": kind, "level": "always"}),
+        );
+    }
+    let (site, _) = web_site();
+    let open = json!({"action": "open", "url": format!("{site}/two")});
+    let opened = bridge_tool(&bridge, "browser", open);
+    assert_eq!(opened["isError"], false, "{opened}");
+    let shoot = json!({"action": "screenshot"});
+    let shot = bridge_tool(&bridge, "browser", shoot.clone());
+    assert_eq!(shot["isError"], false, "{shot}");
+    let picture = &shot["content"][1];
+    assert_eq!(picture["type"], "image", "{shot}");
+    assert_eq!(picture["mimeType"], "image/png", "{shot}");
+    assert!(!picture["data"].as_str().unwrap().is_empty());
+
+    // Once the site has a secret, its pages are not pictured: refused here as for the engine.
+    let ask = json!({"name": "shop", "site": "127.0.0.1", "why": "Sign in"});
+    let call = call_in_background(&bridge, "request_secret", ask);
+    let question = card(&mut w, &bot);
+    w.ok(
+        "answer_secret",
+        json!({"bot": bot, "question": question, "value": "kept-from-the-agent"}),
+    );
+    call.join().unwrap();
+    let shot = bridge_tool(&bridge, "browser", shoot);
+    assert!(shot.to_string().contains("No picture was taken"), "{shot}");
+    assert_eq!(shot["content"].as_array().unwrap().len(), 1, "{shot}");
+}

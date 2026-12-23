@@ -751,6 +751,36 @@ fn bridge_on(p: &TurnParams) -> bool {
     p.connectors.iter().any(|c| c.name == "bate" && c.enabled)
 }
 
+/// Names Bate's bridge to `codex` as an MCP server, by settings of this one run: nothing of the
+/// person's own files changes. Its token goes by the environment, not the command line. Bate asks
+/// the person about each call itself, and a question may stay open for days, so `codex` neither
+/// asks on top of that nor gives up after its usual minute.
+fn give_codex_the_bridge(cmd: &mut Command, connectors: &[Connector]) {
+    let bridge = connectors.iter().find_map(|c| match &c.transport {
+        Transport::Stdio { command, args, env } if c.name == "bate" && c.enabled => {
+            Some((command, args, env))
+        }
+        _ => None,
+    });
+    let Some((command, args, env)) = bridge else {
+        return;
+    };
+    cmd.envs(env);
+    let names: Vec<&String> = env.keys().collect();
+    // JSON's strings and arrays of strings are TOML's.
+    for (key, value) in [
+        ("command", json!(command)),
+        ("args", json!(args)),
+        ("env_vars", json!(names)),
+        ("default_tools_approval_mode", json!("approve")),
+        ("tool_timeout_sec", json!(7 * 24 * 60 * 60)),
+        // The permission prompt of `claude`.
+        ("disabled_tools", json!(["approve"])),
+    ] {
+        cmd.arg("-c").arg(format!("mcp_servers.bate.{key}={value}"));
+    }
+}
+
 fn build_cli_command(p: &TurnParams) -> io::Result<(Command, Option<TempConfig>)> {
     build_cli_command_in(p, &std::env::temp_dir())
 }
@@ -852,6 +882,9 @@ fn build_cli_command_in(
             cmd.args(["--json", "--skip-git-repo-check"]);
             if let Some(m) = &p.model {
                 cmd.args(["--model", m]);
+            }
+            if !p.mode.is_plan() {
+                give_codex_the_bridge(&mut cmd, &p.connectors);
             }
         }
         Kind::Pi | Kind::Omp => {
@@ -1579,6 +1612,50 @@ mod tests {
         assert!(
             build_cli_command(&sample_turn_params(Kind::OpenCode, TurnMode::Act, None)).is_ok()
         );
+    }
+
+    #[test]
+    fn codex_gets_bates_tools_for_one_run_and_no_secret_in_its_command_line() {
+        let mut params = sample_turn_params(Kind::Codex, TurnMode::Act, None);
+        params.connectors = vec![Connector {
+            name: "bate".into(),
+            enabled: true,
+            transport: Transport::Stdio {
+                command: "/Applications/Bate \"x\".app/appd".into(),
+                args: vec!["mcp".into(), "serve".into()],
+                env: [("BATE_MCP_BRIDGE_TOKEN".to_owned(), "t0ken".to_owned())]
+                    .into_iter()
+                    .collect(),
+            },
+            oauth: false,
+            client_id: None,
+            signed_in: None,
+            tool_filter: None,
+        }];
+        let (cmd, _) = build_cli_command(&params).unwrap();
+        let args: Vec<&str> = cmd.get_args().map(|a| a.to_str().unwrap()).collect();
+        for setting in [
+            r#"mcp_servers.bate.command="/Applications/Bate \"x\".app/appd""#,
+            r#"mcp_servers.bate.args=["mcp","serve"]"#,
+            r#"mcp_servers.bate.env_vars=["BATE_MCP_BRIDGE_TOKEN"]"#,
+            r#"mcp_servers.bate.default_tools_approval_mode="approve""#,
+            r#"mcp_servers.bate.tool_timeout_sec=604800"#,
+        ] {
+            assert!(
+                args.windows(2).any(|w| w == ["-c", setting]),
+                "{setting}: {args:?}"
+            );
+        }
+        assert!(!args.iter().any(|a| a.contains("t0ken")), "{args:?}");
+        let token = cmd
+            .get_envs()
+            .find(|(name, _)| *name == "BATE_MCP_BRIDGE_TOKEN")
+            .and_then(|(_, value)| value);
+        assert_eq!(token.and_then(|v| v.to_str()), Some("t0ken"));
+        // A planning turn has no tools of Bate's.
+        params.mode = TurnMode::Plan;
+        let (cmd, _) = build_cli_command(&params).unwrap();
+        assert!(!format!("{cmd:?}").contains("mcp_servers"));
     }
 
     #[test]

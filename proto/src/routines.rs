@@ -1207,6 +1207,35 @@ fn parse_clock_time(raw: &str) -> Result<String, String> {
     Ok(format!("{hour24:02}:{m:02}"))
 }
 
+/// Validates a `propose_routine` call, from Bate's own engine or an installed agent, and returns
+/// a read-only proposal card for the user. Never writes to disk, runs commands, or creates a
+/// routine by itself.
+pub fn proposal_card(args: &serde_json::Map<String, serde_json::Value>) -> Result<String, String> {
+    let mut proposal: RoutineProposal =
+        serde_json::from_value(serde_json::Value::Object(args.clone()))
+            .map_err(|e| format!("Invalid routine proposal: {e}"))?;
+    validate_proposal(&proposal)?;
+    proposal.name = proposal.name.trim().to_owned();
+    proposal.prompt = proposal.prompt.trim().to_owned();
+    proposal.schedule.time = proposal.schedule.time.trim().to_owned();
+    proposal.precheck = proposal
+        .precheck
+        .take()
+        .map(|c| c.trim().to_owned())
+        .filter(|c| !c.is_empty());
+    proposal.rationale = proposal
+        .rationale
+        .take()
+        .map(|r| r.trim().to_owned())
+        .filter(|r| !r.is_empty());
+    let payload = serde_json::to_string_pretty(&proposal)
+        .map_err(|e| format!("Could not format routine proposal: {e}"))?;
+    Ok(format!(
+        "Proposed routine (not yet created — user confirmation required):\nName: {}\n```json\n{}\n```",
+        proposal.name, payload
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
