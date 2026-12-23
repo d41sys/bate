@@ -207,7 +207,7 @@ generic @0,0,900,760
             generic @399.04,53,4,0
             generic @403.04,44,48.21,18
              text @412.04,45.5,30.21,15 t="Done"
-           text @304,62,295.88,16 t="Every day from 08:00"
+           text @304,62,295.88,16 t="Every day at 08:00, this Mac's time"
            text @304,78,295.88,16 t="Next run: Tomorrow 11:45. Last: Today 11:45"
            text @304,94,295.88,16 t="Used 18,840 tokens"
            text @304,110,295.88,16 t="From a paired chat: write /run Morning digest"

@@ -13,7 +13,7 @@ use jiff::tz::{AmbiguousOffset, TimeZone};
 use jiff::{SignedDuration, Span, Timestamp, Unit};
 use proto::routines::{
     ActiveHours, Frequency, Schedule, SchedulePreview, Weekday, canonical_schedule,
-    parse_natural_schedule,
+    parse_natural_schedule, schedule_words,
 };
 
 const MAX_INTERVAL: u32 = 99;
@@ -152,16 +152,16 @@ pub fn words(schedule: &Schedule) -> Result<String, String> {
         .timezone
         .as_deref()
         .ok_or("schedule has no time zone")?;
-    let when = match schedule.run_at_ms {
+    let at = match schedule.run_at_ms {
         Some(ms) if schedule.frequency == Frequency::Once => {
             let at = timestamp(ms)
                 .ok_or("clock out of range")?
                 .to_zoned(zone_of(schedule)?);
-            format!("Once, on {}", at.strftime("%a %-d %b %Y at %H:%M"))
+            Some(format!("on {}", at.strftime("%a %-d %b %Y at %H:%M")))
         }
-        _ => canonical_schedule(schedule),
+        _ => None,
     };
-    Ok(format!("{when}, {zone} time"))
+    Ok(schedule_words(schedule, at.as_deref(), Some(zone)))
 }
 
 fn resolve_zone(timezone: Option<&str>) -> Result<(String, TimeZone), String> {

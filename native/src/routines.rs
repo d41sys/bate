@@ -19,11 +19,11 @@ use crate::icons::{Glyph, sign};
 use crate::later::Later;
 use crate::resource::Resource;
 use crate::state::Bot;
-use crate::times::{self, Calendar, Schedule};
+use crate::times::{self, Calendar};
 use crate::tokens::*;
 use proto::routines::{
-    Frequency as ProtoFrequency, MissWhy, SchedulePreview, Weekday, leading_schedule,
-    parse_natural_schedule,
+    Frequency as ProtoFrequency, MissWhy, Schedule, SchedulePreview, Weekday, leading_schedule,
+    parse_natural_schedule, schedule_words,
 };
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -1347,15 +1347,17 @@ fn row_of(app: &App, k: &Tokens, cx: &Cx, bot: &Bot, r: &Routine) -> V {
     } else if let Some(a) = &r.after {
         let name = app.state.bots.iter().find(|b| b.id == a.bot);
         after_text(a, name.map(|b| b.name.as_str()))
-    } else if let Some(s) = r
-        .schedule
-        .as_ref()
-        .filter(|s| s.frequency == times::Frequency::Once)
-        && let Some(ms) = s.run_at_ms.filter(|&ms| ms > 0)
-    {
-        format!("Once · {}", day(ms as i64))
+    } else if let Some(s) = &r.schedule {
+        match s
+            .run_at_ms
+            .filter(|&ms| s.frequency == ProtoFrequency::Once && ms > 0)
+        {
+            // A moment the window writes is in the Mac's zone, whichever the schedule names.
+            Some(ms) => schedule_words(s, Some(&day(ms as i64)), None),
+            None => schedule_words(s, None, s.timezone.as_deref()),
+        }
     } else {
-        times::when(r.schedule.as_ref())
+        "Not on a schedule".to_owned()
     };
     let mut lines = vec![title, addons::small(k, &when)];
     if let Some(c) = &r.last_check {
@@ -2212,17 +2214,29 @@ fn runs(app: &App, d: &Dialog) -> Option<String> {
         let date = typed(app, "date").trim();
         times::parse_date(date)?;
         let time = typed(app, "time").trim();
-        return Some(format!("Runs: Once on {date} at {time}, this Mac's time"));
+        let schedule = proto::routines::Schedule {
+            frequency: ProtoFrequency::Once,
+            interval: 1,
+            days_of_week: Vec::new(),
+            month_day: None,
+            month: None,
+            time: time.to_owned(),
+            timezone: None,
+            run_at_ms: None,
+        };
+        let at = format!("on {date} at {time}");
+        return Some(format!(
+            "Runs: {}",
+            schedule_words(&schedule, Some(&at), None)
+        ));
     }
     let routine = routine_of(app, d).ok()?;
     let schedule: proto::routines::Schedule =
         serde_json::from_value(routine["schedule"].clone()).ok()?;
-    let words = proto::routines::canonical_schedule(&schedule);
-    let zone = match schedule.timezone.as_deref() {
-        Some(zone) => format!("{zone} time"),
-        None => "this Mac's time".to_owned(),
-    };
-    Some(format!("Runs: {words}, {zone}"))
+    Some(format!(
+        "Runs: {}",
+        schedule_words(&schedule, None, schedule.timezone.as_deref())
+    ))
 }
 
 const WEEKDAYS: [(Weekday, &str, &str); 7] = [

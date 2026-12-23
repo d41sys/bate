@@ -572,21 +572,20 @@ pub fn facts(p: &Preview) -> Vec<String> {
             }
         })
         .collect();
-    let routines = p
-        .routines
-        .iter()
-        .map(|r| {
-            let schedule = r
-                .schedule
-                .as_ref()
-                .and_then(|s| serde_json::from_value::<crate::times::Schedule>(s.clone()).ok());
-            format!(
-                "{} ({})",
-                r.name,
-                crate::times::when(schedule.as_ref()).to_lowercase()
-            )
-        })
-        .collect();
+    let routines =
+        p.routines
+            .iter()
+            .map(|r| {
+                let schedule = r.schedule.as_ref().and_then(|s| {
+                    serde_json::from_value::<proto::routines::Schedule>(s.clone()).ok()
+                });
+                let when = schedule.map_or_else(
+                    || "not on a schedule".to_owned(),
+                    |s| proto::routines::schedule_words(&s, None, s.timezone.as_deref()),
+                );
+                format!("{} ({when})", r.name)
+            })
+            .collect();
     let connectors = p
         .connectors
         .iter()
@@ -1020,7 +1019,7 @@ mod file_tests {
             [
                 "Instructions: 120 characters",
                 "Skills: Tidy, Fetch (runs scripts; by Ada, not checked)",
-                "Routines (off until you turn them on): Morning (every day from 08:00), Loose (not on a schedule)",
+                "Routines (off until you turn them on): Morning (Every day at 08:00, this Mac's time), Loose (not on a schedule)",
                 "Notes: 3",
                 "Connectors (off until you turn them on): Wiki at https://wiki.example",
             ]

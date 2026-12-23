@@ -929,6 +929,20 @@ pub fn canonical_schedule(s: &Schedule) -> String {
     }
 }
 
+/// When a schedule runs, in words, with the zone its clock is read in: the one wording of a
+/// schedule, wherever a person reads it. `at` is the moment of a one-shot, written in `zone`;
+/// without it a one-shot says only its time of day. No `zone`: the Mac's.
+pub fn schedule_words(s: &Schedule, at: Option<&str>, zone: Option<&str>) -> String {
+    let when = match at {
+        Some(at) if s.frequency == Frequency::Once => format!("Once, {at}"),
+        _ => canonical_schedule(s),
+    };
+    match zone {
+        Some(zone) => format!("{when}, {zone} time"),
+        None => format!("{when}, this Mac's time"),
+    }
+}
+
 /// Deterministically parses a plain-English schedule into a [`ParsedSchedule`].
 ///
 /// Supports intervals (`"every 15 minutes"`, `"every 2 hours"`), daily/weekday/weekend schedules
@@ -1539,6 +1553,55 @@ mod tests {
             precheck: None,
             rationale: Some("Keeps the morning brief automatic.".into()),
         }
+    }
+
+    #[test]
+    fn a_schedule_is_said_with_its_days_and_zone() {
+        let said = |json: &str, at: Option<&str>| {
+            let s: Schedule = serde_json::from_str(json).expect("a schedule");
+            schedule_words(&s, at, s.timezone.as_deref())
+        };
+        for (schedule, words) in [
+            (
+                r#"{"frequency":"minutes","interval":5,"time":"00:00"}"#,
+                "Every 5 minutes",
+            ),
+            (
+                r#"{"frequency":"hourly","interval":3,"time":"08:00"}"#,
+                "Every 3 hours from 08:00",
+            ),
+            (
+                r#"{"frequency":"daily","time":"08:00"}"#,
+                "Every day at 08:00",
+            ),
+            (
+                r#"{"frequency":"weekly","time":"09:00","daysOfWeek":["fri","mon","tue","wed","thu"]}"#,
+                "Weekdays at 09:00",
+            ),
+            (
+                r#"{"frequency":"weekly","interval":2,"time":"09:30","daysOfWeek":["wed"]}"#,
+                "Every 2 weeks on Wed at 09:30",
+            ),
+            (
+                r#"{"frequency":"monthly","time":"10:00","monthDay":1}"#,
+                "Monthly on the 1st at 10:00",
+            ),
+            (
+                r#"{"frequency":"yearly","time":"10:00","month":3,"monthDay":5}"#,
+                "Yearly on 03-05 at 10:00",
+            ),
+            (r#"{"frequency":"once","time":"14:30"}"#, "Once at 14:30"),
+            (r#"{"frequency":"once"}"#, "Once"),
+        ] {
+            assert_eq!(said(schedule, None), format!("{words}, this Mac's time"));
+        }
+        assert_eq!(
+            said(
+                r#"{"frequency":"once","timezone":"Asia/Tokyo"}"#,
+                Some("on 1 May at 09:00")
+            ),
+            "Once, on 1 May at 09:00, Asia/Tokyo time"
+        );
     }
 
     #[test]
