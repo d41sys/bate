@@ -69,6 +69,7 @@ use crate::{
 
 mod awake;
 mod missed;
+use missed::often;
 mod notes;
 mod routine_cards;
 mod study;
@@ -10036,13 +10037,17 @@ impl Core {
             .collect();
         let mut missed = self.store.misses().map_err(internal)?;
         missed.sort_by_key(|(_, _, miss)| std::cmp::Reverse(miss.due_ms));
-        let missed: Vec<Value> = (missed.into_iter())
-            .map(|(bot, routine, miss)| {
-                let name = names.get(&(bot.clone(), routine.clone()));
-                json!({"bot": bot, "routine": routine, "name": name, "miss": miss})
-            })
-            .collect();
-        Ok(json!({"briefs": briefs, "runs": runs, "spend": spend, "missed": missed}))
+        let mut told = Vec::new();
+        for (bot, routine, miss) in missed {
+            match names.get(&(bot.clone(), routine.clone())) {
+                Some(name) => {
+                    told.push(json!({"bot": bot, "routine": routine, "name": name, "miss": miss}));
+                }
+                // Its routine is gone, deleted by a build that did not know of the notice.
+                None => _ = self.store.delete_miss(&bot, &routine).map_err(internal)?,
+            }
+        }
+        Ok(json!({"briefs": briefs, "runs": runs, "spend": spend, "missed": told}))
     }
 
     fn is_paused(&self, bot: &str) -> bool {
@@ -18857,15 +18862,10 @@ impl Core {
         let check = match gate {
             Gate::Skip(reason, detail) => {
                 let how = Started::Skipped(skip_text(reason, detail.as_deref()));
-                match (due, reason) {
-                    (Some(due), "limit") => {
-                        self.note_miss(bot, &r, (due, due), 1, MissWhy::Limit);
-                    }
-                    // Its own command said there is nothing to do.
-                    (Some(_), "precheck") if covers => {
-                        self.forget_miss(bot, r.id.as_deref().unwrap_or_default());
-                    }
-                    _ => {}
+                if let Some(due) = due
+                    && let Some(why) = self.why_skipped(bot, reason, due, covers)
+                {
+                    self.note_miss(bot, &r, (due, due), 1, why);
                 }
                 self.skip_run(bot, r, reason, detail, by.as_deref(), due);
                 self.tell(bot, &reply, &how);
@@ -18952,7 +18952,8 @@ impl Core {
         }
         let how = match sent {
             Ok(()) => {
-                if covers {
+                // One that runs by minutes or hours is caught up once it has run.
+                if covers || (due.is_some() && often(&r)) {
                     self.forget_miss(bot, &at.routine);
                 }
                 Started::Run
@@ -19069,6 +19070,9 @@ impl Core {
             if r.enabled && r.until_ms.is_some_and(|until| now >= until) {
                 r.enabled = false;
                 self.tell_of_expired(&bot, &mut r);
+                if let Err(e) = self.end_waiting(&bot, &r) {
+                    log!("bot {bot}: routine not settled at its end: {e}");
+                }
                 r.next_run_ms = None;
                 if let Err(e) = self.store.put_routine(&bot, &r) {
                     log!("bot {bot}: routine not disabled at until_ms: {e}");
@@ -19131,25 +19135,36 @@ impl Core {
                 let why = self.why_late(detail.latest_ms);
                 self.note_miss(&bot, &r, times, count, why);
                 self.record_missed(&bot, &mut r, times, count);
-            } else {
-                // Of the times before the newest one, one run stands for all.
+            } else if catch_up {
+                // One run stands for all of them; it starts when nothing holds it back.
+                let why = self.why_late(detail.latest_ms);
+                self.note_miss(&bot, &r, times, count, why);
                 if count > 1 {
                     self.record_missed(&bot, &mut r, times, count - 1);
+                } else if let Err(e) = self.store.put_routine(&bot, &r) {
+                    log!("bot {bot}: routine {id} not stored: {e}");
                 }
+            } else {
                 let due = detail.latest_ms;
+                // The times before the newest one do not run. Told before the schedule moves
+                // on, so that a crash between loses neither.
+                if count > 1 {
+                    let before = slots.catch_up_detail(times.0.saturating_sub(1), due - 1);
+                    let before = (times.0, before.map_or(times.0, |d| d.latest_ms));
+                    let why = self.why_late(before.1);
+                    self.note_miss(&bot, &r, before, count - 1, why);
+                    self.record_missed(&bot, &mut r, before, count - 1);
+                }
                 let waited = self.store.miss(&bot, &id).ok().flatten();
                 let waited = waited.is_some_and(|miss| miss.waiting);
-                if catch_up {
-                    if let Err(e) = self.store.put_routine(&bot, &r) {
-                        log!("bot {bot}: routine {id} not stored: {e}");
-                    }
-                    let why = self.why_late(due);
-                    self.note_miss(&bot, &r, times, count, why);
-                } else if self.is_paused(&bot) {
-                    self.note_miss(&bot, &r, times, count, MissWhy::Paused);
+                if self.is_paused(&bot) {
+                    self.note_miss(&bot, &r, (due, due), 1, MissWhy::Paused);
                     self.skip_run(&bot, r, "paused", None, None, Some(due));
                 } else if !self.free(&bot) {
                     // The prompt would be refused, or would end a hand-off card that waits for the person.
+                    if !often(&r) {
+                        self.note_miss(&bot, &r, (due, due), 1, MissWhy::Busy);
+                    }
                     self.skip_run(&bot, r, "busy", None, None, Some(due));
                 } else {
                     let nonce = format!("routine-{id}-{newest}");
@@ -19321,6 +19336,34 @@ impl Core {
 
     /// Why `bot` may not make a model request now, if it used up its token limit or daily USD
     /// spend cap. Daily spend cap hard-stops all turns once exceeded.
+    /// Whether a run of `r` at `at` would be held back, by any check made before a run starts
+    /// but the precheck's own answer.
+    fn routine_held(&self, bot: &str, r: &Routine, at: u64) -> bool {
+        let runs = self.store.runs(bot, r.id.as_deref().unwrap_or_default());
+        let (failures, last) = runs.map_or((0, 0), |runs| health(&runs));
+        at < last + hold_ms(failures)
+            || self.token_stop(bot, true).is_some()
+            || r.active_hours
+                .as_ref()
+                .is_some_and(|hours| !schedule::now_in_active_hours(r.schedule.as_ref(), hours, at))
+            || self.cooldown_remaining_ms(bot, r, at).is_some()
+            || r.precheck.is_some()
+                && (self.store.level(bot, Kind::Run)).is_ok_and(|level| level == Level::Never)
+            || self.signed_out(bot).is_some()
+    }
+
+    /// Whether it is the daily spend limit that stops the bot.
+    fn spend_stop(&self, bot: &str) -> bool {
+        let (today, _) = tokens::days(now_ms(), &TimeZone::system());
+        match (
+            self.store.token_limit(bot),
+            self.store.usage(bot, &today, &today, None),
+        ) {
+            (Ok(limit), Ok((used, _))) => tokens::spend_reached(&limit, used).is_some(),
+            _ => false,
+        }
+    }
+
     fn token_stop(&self, bot: &str, unattended: bool) -> Option<String> {
         let limit = match self.store.token_limit(bot) {
             Ok(limit) => limit,

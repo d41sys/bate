@@ -1420,7 +1420,7 @@ fn row_of(app: &App, k: &Tokens, cx: &Cx, bot: &Bot, r: &Routine) -> V {
         lines.push(addons::small(
             k,
             &format!(
-                "This Mac is set to sleep after {} idle, so it will probably be asleep then if nobody is using it.",
+                "With nobody at it, this Mac sleeps after about {}, so it will probably be asleep then.",
                 addons::counted(min as usize, "minute", "minutes")
             ),
         ));
@@ -1460,11 +1460,14 @@ fn row_of(app: &App, k: &Tokens, cx: &Cx, bot: &Bot, r: &Routine) -> V {
             );
         }
     }
+    // The notice has a Run now of its own.
+    let mut notice_runs = false;
     if let Some(miss) = &r.miss {
         let ran_since = r.last_run.as_ref().is_some_and(|last| {
             last.at_ms as u64 > miss.due_ms
                 && matches!(last.outcome.as_str(), "done" | "sent" | "silent")
         });
+        notice_runs = !ran_since;
         lines.push(crate::missed::block(
             app,
             k,
@@ -1507,7 +1510,7 @@ fn row_of(app: &App, k: &Tokens, cx: &Cx, bot: &Bot, r: &Routine) -> V {
     let (id, bot_id) = (r.id.clone(), bot.id.clone());
     let dry_run = {
         let (id, bot) = (id.clone(), bot_id.clone());
-        addons::button(k, format!("routine-{id}-dry-run"), "Test run", "Test run").on_press(
+        addons::button(k, format!("routine-{id}-dry-run"), "Preview", "Preview").on_press(
             move |app: &mut App| {
                 let dkey = dry_run_key(&bot, &id);
                 app.routines.dry_run_open = Some(id.clone());
@@ -1518,7 +1521,7 @@ fn row_of(app: &App, k: &Tokens, cx: &Cx, bot: &Bot, r: &Routine) -> V {
     };
     let test = {
         let (id, bot) = (id.clone(), bot_id.clone());
-        addons::button(k, format!("routine-{id}-test"), "Test", "Test").on_press(
+        addons::button(k, format!("routine-{id}-test"), "Run now", "Run now").on_press(
             move |app: &mut App| {
                 run(
                     app,
@@ -1597,7 +1600,14 @@ fn row_of(app: &App, k: &Tokens, cx: &Cx, bot: &Bot, r: &Routine) -> V {
     addons::tile(
         k,
         format!("routine-{id}"),
-        addons::tile_line(addons::what_of(lines), vec![dry_run, test, switch, menu]),
+        addons::tile_line(
+            addons::what_of(lines),
+            [dry_run]
+                .into_iter()
+                .chain((!notice_runs).then_some(test))
+                .chain([switch, menu])
+                .collect(),
+        ),
         more,
     )
 }
@@ -1610,7 +1620,7 @@ fn dry_run_preview(app: &App, k: &Tokens, bot: &str, id: &str) -> V {
     let close = addons::button(
         k,
         format!("routine-{id}-dry-run-close"),
-        "Close dry-run preview",
+        "Close the preview",
         "Close",
     )
     .on_press(move |app: &mut App| {
@@ -1645,7 +1655,7 @@ fn dry_run_preview(app: &App, k: &Tokens, bot: &str, id: &str) -> V {
                 .gap(SPACE_2)
                 .align(Align::Center)
                 .child(
-                    words("Running dry-run…", SIZE_UI, LEADING, k.fg_muted)
+                    words("Getting the preview…", SIZE_UI, LEADING, k.fg_muted)
                         .w(0.0)
                         .grow(1.0),
                 )
@@ -2753,8 +2763,8 @@ fn after_miss_field(flow: &mut Flow, app: &App, cx: &Cx, k: &Tokens, d: &Dialog)
     flow.p(note(
         k,
         match shown {
-            "run" => "One run, however many times were missed, as soon as the bot can take it, also after a pause or the token limit.",
-            "tell" => "Nothing runs by itself. Today and this page say what did not run, with Run now.",
+            "run" => "One run, however many times were missed, as soon as nothing holds it back: a pause, a limit or its active hours.",
+            "tell" => "A missed time is not run later. Today and this page say what did not run.",
             _ => "Up to 6 hours late it runs once. Later it does not. Today and this page say so.",
         },
     ));

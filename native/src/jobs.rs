@@ -72,6 +72,7 @@ fn terms(recipe: &Recipe) -> Vec<String> {
     if recipe.schedule.is_none() && recipe.watch.is_none() {
         said.push("It has no schedule: you run it from Routines.".to_owned());
     }
+    said.extend(recipe.after_miss().map(str::to_owned));
     said.extend(recipe.allows());
     said
 }

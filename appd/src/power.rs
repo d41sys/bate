@@ -151,24 +151,43 @@ pub fn idle_sleep() -> IdleSleep {
     parse_pmset(&printed)
 }
 
+/// The Mac does not sleep by itself while its display is on, so the later of the two times
+/// counts, and a display that never sleeps says nothing.
 fn parse_pmset(printed: &str) -> IdleSleep {
     let mut found = IdleSleep::default();
-    let mut battery = false;
+    let (mut at, mut system, mut display) = (None, None, None);
+    let mut close = |at: Option<bool>, system: Option<u32>, display: Option<u32>| {
+        let minutes = match (system, display) {
+            (Some(0), _) => Some(0),
+            (Some(_), Some(0)) => None,
+            (Some(system), display) => Some(system.max(display.unwrap_or(0))),
+            (None, _) => None,
+        };
+        match at {
+            Some(true) => found.battery = minutes,
+            Some(false) => found.power = minutes,
+            // Another source, such as a UPS.
+            None => {}
+        }
+    };
     for line in printed.lines() {
         if !line.starts_with(char::is_whitespace) {
-            battery = line.starts_with("Battery Power");
+            close(at, system.take(), display.take());
+            at = match line.trim_end() {
+                "Battery Power:" => Some(true),
+                "AC Power:" => Some(false),
+                _ => None,
+            };
         }
         let mut words = line.split_whitespace();
-        if words.next() == Some("sleep")
-            && let Some(minutes) = words.next().and_then(|m| m.parse().ok())
-        {
-            *if battery {
-                &mut found.battery
-            } else {
-                &mut found.power
-            } = Some(minutes);
-        }
+        let into = match words.next() {
+            Some("sleep") => &mut system,
+            Some("displaysleep") => &mut display,
+            _ => continue,
+        };
+        *into = words.next().and_then(|m| m.parse().ok());
     }
+    close(at, system, display);
     found
 }
 
@@ -178,12 +197,12 @@ mod tests {
 
     #[test]
     fn the_sleep_time_of_each_source_is_read_and_the_display_and_disk_times_are_not() {
-        let printed = "Battery Power:\n disksleep 10\n sleep                1\n displaysleep 2\nAC Power:\n sleep 0\n";
+        let printed = "Battery Power:\n disksleep 10\n sleep                1\n displaysleep 2\nAC Power:\n sleep 0\nUPS Power:\n sleep 5\n";
         assert_eq!(
             parse_pmset(printed),
             IdleSleep {
                 power: Some(0),
-                battery: Some(1)
+                battery: Some(2)
             }
         );
         // A desktop Mac names no battery.

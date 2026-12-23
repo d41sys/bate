@@ -40,7 +40,7 @@ pub fn group(app: &App, k: &Tokens) -> V {
             k,
             "Keep this Mac awake",
             Some(
-                "While a bot works, or a routine is due within 30 minutes. The display still sleeps as you have set it.",
+                "While a bot works, or a routine is due within 30 minutes. A routine or a watch that runs every 30 minutes or less keeps it awake only while a bot works, not in between. The display still sleeps as you have set it.",
             ),
             controls_of(
                 app,
@@ -83,7 +83,7 @@ pub fn group(app: &App, k: &Tokens) -> V {
         }
         rows.push(forms::note(
             k,
-            "A closed lid, or choosing Sleep, still puts the Mac to sleep, and Bate cannot wake a Mac that sleeps. Your energy settings are not changed. Activity Monitor shows when Bate’s service prevents sleep.",
+            "A closed lid, or choosing Sleep, still puts the Mac to sleep, and Bate cannot wake a Mac that sleeps. Your energy settings are not changed.",
         ));
     }
     forms::group(k, Section::General.id(), Section::General.title(), rows)

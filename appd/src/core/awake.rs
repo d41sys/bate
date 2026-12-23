@@ -10,12 +10,22 @@ const SOON_MS: u64 = 30 * 60_000;
 const SOURCE_FOR: Duration = Duration::from_secs(2);
 const SETTINGS_FOR: Duration = Duration::from_secs(60);
 
+/// One that runs again so soon holds the Mac only while it works: held for the next time, it
+/// would never be let go.
+fn every_half_hour_or_less(r: &Routine) -> bool {
+    r.watch.as_ref().is_some_and(|w| w.every <= 30)
+        || (r.schedule.as_ref())
+            .is_some_and(|s| s.frequency == Frequency::Minutes && s.interval <= 30)
+}
+
 /// What the person chose, what is held, and what the Mac last said.
 #[derive(Default)]
 pub(super) struct Awake {
     enabled: bool,
     on_battery: bool,
     held: Option<power::Hold>,
+    /// macOS refused the last hold asked for.
+    refused: bool,
     battery: Option<(Instant, bool)>,
     idle: power::IdleSleep,
     idle_read: Option<Instant>,
@@ -53,14 +63,24 @@ impl Core {
         let need = self.awake.enabled
             && (self.awake.on_battery || !self.awake.battery())
             && (self.a_bot_works() || self.a_routine_is_soon());
-        if need != self.awake.held.is_some() {
+        let held = self.awake.held.is_some();
+        if need != held {
             self.awake.held = match need {
+                // Refused, it is asked again at the next look; said once.
                 true => power::Hold::new()
-                    .map_err(|e| log!("the Mac is not kept awake: {e}"))
+                    .map_err(|e| {
+                        if !self.awake.refused {
+                            log!("the Mac is not kept awake: {e}");
+                        }
+                        self.awake.refused = true;
+                    })
                     .ok(),
                 false => None,
             };
-            self.broadcast(&json!({"type": "awake_changed"}));
+            self.awake.refused &= need && self.awake.held.is_none();
+            if held != self.awake.held.is_some() {
+                self.broadcast(&json!({"type": "awake_changed"}));
+            }
         }
         match self.awake.enabled {
             true => TICK,
@@ -71,6 +91,7 @@ impl Core {
     /// A turn that waits for the person's answer is not work: it may wait all night.
     fn a_bot_works(&self) -> bool {
         !self.starting.is_empty()
+            || (self.holds.values()).any(|h| matches!(h.stage, Stage::Running(_)))
             || self.engines.iter().any(|(bot, r)| {
                 (self.occupied(bot) || r.compacting > 0)
                     && !self.store.has_questions(bot).unwrap_or(false)
@@ -84,7 +105,14 @@ impl Core {
             Vec::new()
         });
         all.iter().any(|(bot, r)| {
-            r.enabled && r.next_run_ms.is_some_and(|at| at <= soon) && !self.is_paused(bot)
+            r.next_run_ms.is_some_and(|at| {
+                r.enabled
+                    && at <= soon
+                    && !every_half_hour_or_less(r)
+                    && r.until_ms.is_none_or(|until| at < until)
+                    && !self.is_paused(bot)
+                    && !self.routine_held(bot, r, at.max(now_ms()))
+            })
         })
     }
 

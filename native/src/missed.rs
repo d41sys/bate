@@ -6,16 +6,25 @@ use crate::times::{Calendar, day_time};
 use crate::tokens::*;
 use proto::routines::{Miss, MissWhy};
 use serde_json::json;
-use weft::{El, col, wrap_row};
+use weft::{El, col, row, wrap_row};
 
 type V = El<App>;
 
+/// What is said before a routine is made that is not run late.
+pub const TOLD: &str = "If a time is missed, Bate tells you and does not run it later.";
+
 fn because(why: MissWhy) -> &'static str {
     match why {
-        MissWhy::Asleep => "This Mac was asleep.",
+        MissWhy::Asleep => "This Mac was asleep, or its clock was set forward.",
         MissWhy::NotRunning => "Bate was not running.",
         MissWhy::Paused => "The bot was paused.",
         MissWhy::Limit => "The bot had reached its token limit.",
+        MissWhy::SpendCap => "The bot had reached its daily spend cap.",
+        MissWhy::Busy => "The bot was busy.",
+        MissWhy::SignedOut => "A connector needed a sign-in.",
+        MissWhy::Backoff => "It was held back after failed runs.",
+        MissWhy::Precheck => "Its check said not to run.",
+        MissWhy::Ended => "The routine reached its end first.",
     }
 }
 
@@ -28,12 +37,12 @@ pub fn says(miss: &Miss, cal: &impl Calendar, now: i64) -> String {
         n => format!("Did not run {n} times. The last was due: {due}. {why}"),
     };
     if miss.waiting {
-        said.push_str(" It runs once as soon as the bot can take it.");
+        said.push_str(" It runs once as soon as nothing holds it back.");
     }
     said
 }
 
-/// The words, and Run now and Dismiss. `keys` is where what the service answers is kept, one
+/// The words, and Run now (not once it has run since) and Dismiss. `keys` is where what the service answers is kept, one
 /// for each place that shows the buttons; `list` is read again after either.
 #[expect(clippy::too_many_arguments, reason = "one caller each, all plain")]
 pub fn block(
@@ -69,10 +78,12 @@ pub fn block(
             }
         })
     };
+    // Something to look at: it is marked, and said in the page's own ink.
     let mut block = col()
         .key(id.to_owned())
         .gap(SPACE_1)
-        .child(crate::addons::small(k, &said));
+        .child(row().child(crate::routines::badge(k, "Missed", false, k.fg, SPACE_2)))
+        .child(crate::addons::small(k, &said).color(k.fg));
     // Why the last press did not run it.
     if let Some(why) = (saves.output(&key))
         .and_then(|out| out["skipped"].as_str())
@@ -83,10 +94,9 @@ pub fn block(
     if let Some(why) = saves.error(&key) {
         block = block.child(forms::error(k, why));
     }
-    block.child(
-        wrap_row()
-            .gap(SPACE_2)
-            .child(button("run", "Run now", "run_routine"))
-            .child(button("dismiss", "Dismiss", "dismiss_missed_run")),
-    )
+    let mut answers = wrap_row().gap(SPACE_2);
+    if !ran_since {
+        answers = answers.child(button("run", "Run now", "run_routine"));
+    }
+    block.child(answers.child(button("dismiss", "Dismiss", "dismiss_missed_run")))
 }

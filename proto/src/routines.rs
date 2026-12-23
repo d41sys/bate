@@ -341,6 +341,18 @@ pub enum MissWhy {
     Paused,
     /// The bot had used its token limit.
     Limit,
+    /// The bot had reached its daily spend limit.
+    SpendCap,
+    /// The bot was in another turn.
+    Busy,
+    /// A connector of the bot needed a sign-in.
+    SignedOut,
+    /// Held back after runs that failed.
+    Backoff,
+    /// The routine's own check said not to.
+    Precheck,
+    /// The routine reached its end while its one run still waited.
+    Ended,
 }
 
 /// The times a routine did not run that the person has not answered: one for a routine, however

@@ -84,7 +84,7 @@ A prompt that a bot runs on a schedule or when something triggers it.
 _Avoid_: job, automation, cron
 
 **Missed run**:
-A time at which a routine was to run and did not: the Mac was asleep, Bate was not running, the bot was paused or at its token limit. The person is told once for a routine, until they run it or dismiss it.
+A time at which a routine was to run, did not and will not by itself: the Mac was asleep, Bate was not running, the bot was busy, paused or at a limit, among others. The person is told once for a routine, until they run it or dismiss it; a routine that runs by minutes or hours is also caught up by its next run.
 _Avoid_: skipped job, failed run
 
 **Recipe**:

@@ -2,10 +2,17 @@
 //! routine however long they were away, and the one run of a routine set to catch up.
 
 use super::*;
-use proto::routines::{AfterMiss, Miss, MissWhy};
+use proto::routines::{AfterMiss, Frequency, Miss, MissWhy};
 
 /// A time handled this much after it was due was not run on time.
 pub(super) const LATE_MS: u64 = 2 * 60_000;
+
+/// Whether `r` runs by minutes or hours, so that its next run is soon.
+pub(super) fn often(r: &Routine) -> bool {
+    r.schedule
+        .as_ref()
+        .is_some_and(|s| matches!(s.frequency, Frequency::Minutes | Frequency::Hourly))
+}
 
 impl Core {
     /// Why a time `due` was not run when it was: the service was not up then, or it was and
@@ -33,7 +40,8 @@ impl Core {
             log!("bot {bot}: routine {id}: {e}");
             None
         });
-        let waiting = r.enabled && r.after_miss == Some(AfterMiss::Run);
+        // Its own check said no: asking it again and again would not be one run.
+        let waiting = r.enabled && r.after_miss == Some(AfterMiss::Run) && why != MissWhy::Precheck;
         let miss = match old {
             // The same time again, told for another reason.
             Some(old) if old.due_ms >= due => Miss {
@@ -139,6 +147,47 @@ impl Core {
         }
     }
 
+    /// The routine reached its end: a run it still waited to make is not made, and is said so.
+    pub(super) fn end_waiting(&mut self, bot: &str, r: &Routine) -> rusqlite::Result<()> {
+        let id = r.id.as_deref().unwrap_or_default();
+        self.waiting.remove(&(bot.to_owned(), id.to_owned()));
+        match self.store.miss(bot, id)? {
+            Some(miss) if miss.waiting => {
+                let miss = Miss {
+                    why: MissWhy::Ended,
+                    waiting: false,
+                    ..miss
+                };
+                self.store.put_miss(bot, id, &miss)
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// What to say of a time `due` that was skipped for `reason`, when it is one that did not
+    /// run and will not run; a rule the person set for a time that came on time is not.
+    /// `covers`: the start was the catch-up run.
+    pub(super) fn why_skipped(
+        &self,
+        bot: &str,
+        reason: &str,
+        due: u64,
+        covers: bool,
+    ) -> Option<MissWhy> {
+        let late = now_ms().saturating_sub(due) > LATE_MS;
+        match reason {
+            "limit" => Some(match self.spend_stop(bot) {
+                true => MissWhy::SpendCap,
+                false => MissWhy::Limit,
+            }),
+            "signed_out" => Some(MissWhy::SignedOut),
+            "backoff" => Some(MissWhy::Backoff),
+            "precheck" if late || covers => Some(MissWhy::Precheck),
+            "active_hours" | "cooldown" if late => Some(self.why_late(due)),
+            _ => None,
+        }
+    }
+
     /// Starts the one catch-up run of each routine that waits for one and whose bot can take
     /// it now. A paused bot, or one at its token limit, is waited for.
     pub(super) fn run_waiting(&mut self) {
@@ -151,7 +200,7 @@ impl Core {
             .collect();
         for (bot, id) in ready {
             // An earlier one of this pass may have taken the bot.
-            if !self.free(&bot) || self.is_paused(&bot) || self.token_stop(&bot, true).is_some() {
+            if !self.free(&bot) || self.is_paused(&bot) {
                 continue;
             }
             let found = self.store.routines_without_tokens(&bot).and_then(|all| {
@@ -159,7 +208,13 @@ impl Core {
                 Ok((r, self.store.miss(&bot, &id)?))
             });
             let (r, miss) = match found {
-                Ok((Some(r), Some(miss))) if miss.waiting && r.enabled => (r, miss),
+                // Held back, by anything a run would be held by: it keeps waiting.
+                Ok((Some(r), Some(miss))) if miss.waiting && r.enabled => {
+                    if self.routine_held(&bot, &r, now_ms()) {
+                        continue;
+                    }
+                    (r, miss)
+                }
                 Ok(_) => {
                     self.waiting.remove(&(bot, id));
                     continue;
