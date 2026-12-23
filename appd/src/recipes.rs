@@ -101,37 +101,101 @@ pub fn answer(recipe: &Recipe, routine: &mut Routine, answer: &str) -> Result<()
     }
 }
 
-/// Whether `routine` already holds `answer` to what `recipe` asks.
-pub fn holds_answer(recipe: &Recipe, routine: &Routine, answer: &str) -> bool {
+/// Where the answer a routine holds stands next to the one the person now gives.
+pub enum Held {
+    /// The routine holds this answer already, whatever was written around it.
+    Same,
+    /// It holds another, at a place that is known: `replace_answer` puts the new one there.
+    Another,
+    /// It cannot be said for sure where the old one is: what is true, and what to do.
+    Lost(&'static str),
+}
+
+const QUESTION: &str = "\nThe question: ";
+
+/// The places in `prompt` where the question `q` stands whole: after it comes the end, or
+/// something that does not run on with its last word.
+fn asked_at<'a>(prompt: &'a str, q: &'a str) -> impl Iterator<Item = usize> + 'a {
+    let said = format!("{QUESTION}{q}");
+    let len = said.len();
+    let at: Vec<usize> = (prompt.match_indices(&said))
+        .filter(|(i, _)| !prompt[i + len..].starts_with(char::is_alphanumeric))
+        .map(|(i, _)| i + QUESTION.len())
+        .collect();
+    at.into_iter()
+}
+
+/// The question the last install put into the routine.
+fn question_left(routine: &Routine) -> Option<String> {
+    let left = routine.recipe_left.as_deref()?;
+    // What `left` writes: the name, the prompt, the schedule and the watch.
+    let left: Vec<serde_json::Value> = serde_json::from_str(left).ok()?;
+    Some(left.get(1)?.as_str()?.split_once(QUESTION)?.1.to_owned())
+}
+
+/// What `routine` holds of what `recipe` asks, `answer` being what the person now says.
+pub fn held(recipe: &Recipe, routine: &Routine, answer: &str) -> Held {
     let answer = answer.trim();
     match recipe.asks {
-        None => true,
-        Some(Asks::Url) => (routine.watch.as_ref())
-            .and_then(|w| w.arguments.get("url"))
-            .is_some_and(|url| url == answer),
+        None => Held::Same,
+        Some(Asks::Url) => match routine.watch.as_ref() {
+            None => Held::Lost(
+                "no longer watches a page. Nothing was installed: set the watch and its address in the routine",
+            ),
+            Some(watch) => match watch.arguments.get("url") {
+                Some(url) if url == answer => Held::Same,
+                Some(_) => Held::Another,
+                None => Held::Lost(
+                    "its watch has no address where Bate put it. Nothing was installed: change the address in the routine",
+                ),
+            },
+        },
         Some(Asks::Question) => {
-            let said = format!("\nThe question: {answer}");
-            routine.prompt.ends_with(&said) || routine.prompt.contains(&format!("{said}\n"))
+            let prompt = &routine.prompt;
+            let left = question_left(routine);
+            let typed = (prompt.match_indices(&format!("{QUESTION}{answer}"))).any(|(i, said)| {
+                let after = &prompt[i + said.len()..];
+                after.is_empty() || after.starts_with('\n')
+            });
+            if typed
+                || (left.as_deref() == Some(answer) && asked_at(prompt, answer).next().is_some())
+            {
+                return Held::Same;
+            }
+            match left {
+                Some(old) if asked_at(prompt, &old).count() == 1 => Held::Another,
+                None if !prompt.contains(QUESTION) => Held::Lost(
+                    "has no question in it. Nothing was installed: add your question to the routine's prompt",
+                ),
+                _ => Held::Lost(
+                    "its question is not where Bate put it. Nothing was installed: change the question in the routine",
+                ),
+            }
         }
     }
 }
 
-/// Puts `answer` in place of the one `routine` holds; `new` is what an install would make.
-pub fn replace_answer(
-    recipe: &Recipe,
-    routine: &mut Routine,
-    new: &Routine,
-    answer: &str,
-) -> Result<(), String> {
-    if routine.watch.is_none() {
-        routine.watch = new.watch.clone();
+/// Puts `answer` in place of the old one and changes nothing else; only where `held` says
+/// `Another`.
+pub fn replace_answer(recipe: &Recipe, routine: &mut Routine, answer: &str) {
+    let answer = answer.trim();
+    match recipe.asks {
+        None => {}
+        Some(Asks::Url) => {
+            if let Some(watch) = &mut routine.watch {
+                watch.arguments.insert("url".into(), answer.into());
+            }
+        }
+        Some(Asks::Question) => {
+            let Some(old) = question_left(routine) else {
+                return;
+            };
+            let found = asked_at(&routine.prompt, &old).next();
+            if let Some(at) = found {
+                routine.prompt.replace_range(at..at + old.len(), answer);
+            }
+        }
     }
-    if recipe.asks == Some(Asks::Question)
-        && let Some(at) = routine.prompt.rfind("\nThe question: ")
-    {
-        routine.prompt.truncate(at);
-    }
-    self::answer(recipe, routine, answer)
 }
 
 /// Parses a plain-text YAML-frontmatter Markdown recipe (`--- ... ---\n<body>`).

@@ -44315,6 +44315,126 @@ fn installing_again_with_another_answer_over_a_changed_routine_asks_first() {
     }
 }
 
+/// The one routine of `bot` that the recipe `id` installed, with `change` made to it by hand.
+fn changed_job(w: &mut Window, bot: &str, id: &str, change: impl FnOnce(&mut Value)) -> Value {
+    let mut routine = listed_routines(w, bot)
+        .into_iter()
+        .find(|r| r["recipe"] == id)
+        .unwrap();
+    change(&mut routine);
+    w.ok("set_routine", json!({"bot": bot, "routine": routine}))["routine"].clone()
+}
+
+fn brief_bot_with_the_web(w: &mut Window) -> String {
+    let bot = w.create_bot();
+    for bundle in ["browser", "web-search-fetch"] {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .join("plugins")
+            .join(bundle);
+        w.ok("install_plugin", json!({"path": path}));
+    }
+    bot
+}
+
+#[test]
+fn replacing_a_question_keeps_every_other_word_of_the_prompt() {
+    let home = home("routine-jobs-words");
+    let _service = brief_service(&home);
+    let mut w = Window::connect(&home);
+    let bot = brief_bot_with_the_web(&mut w);
+    let install =
+        |answer: &str| json!({"bot": bot, "recipeId": "research-scout", "answer": answer});
+    w.ok("install_recipe", install("Why old tides?"));
+    let made = changed_job(&mut w, &bot, "research-scout", |r| {
+        let prompt = r["prompt"].as_str().unwrap().to_owned();
+        r["prompt"] = json!(format!(
+            "{prompt} Be brief.\nSave the report under reports/."
+        ));
+    });
+    // The same question with words added after it is the same question.
+    let same = w.ok("install_recipe", install("Why old tides?"));
+    assert_eq!(same["routine"]["prompt"], made["prompt"], "{same}");
+    let refused = w.err("install_recipe", install("Why new tides?"));
+    assert_eq!(refused["code"], "answer_differs", "{refused}");
+    let mut again = install("Why new tides?");
+    again["replaceAnswer"] = json!(true);
+    let now = w.ok("install_recipe", again)["routine"]["prompt"].clone();
+    let want = made["prompt"]
+        .as_str()
+        .unwrap()
+        .replace("Why old tides?", "Why new tides?");
+    assert_eq!(now.as_str().unwrap(), want);
+    assert!(want.ends_with("Why new tides? Be brief.\nSave the report under reports/."));
+
+    // A question rewritten in the routine is nobody's to guess at.
+    let made = changed_job(&mut w, &bot, "research-scout", |r| {
+        let prompt = r["prompt"].as_str().unwrap().to_owned();
+        r["prompt"] = json!(prompt.replace("Why new tides?", "What moves the sea?"));
+    });
+    for replace in [false, true] {
+        let mut again = install("Why third tides?");
+        again["replaceAnswer"] = json!(replace);
+        let refused = w.err("install_recipe", again);
+        assert_eq!(refused["code"], "answer_unplaced", "{refused}");
+        let why = refused["error"].as_str().unwrap();
+        assert!(why.contains("change the question in the routine"), "{why}");
+    }
+    let kept = changed_job(&mut w, &bot, "research-scout", |_| {});
+    assert_eq!(kept["prompt"], made["prompt"]);
+}
+
+#[test]
+fn a_job_installed_before_it_asked_a_question_is_said_to_have_none() {
+    let home = home("routine-jobs-none");
+    let _service = brief_service(&home);
+    let mut w = Window::connect(&home);
+    let bot = brief_bot_with_the_web(&mut w);
+    w.ok(
+        "install_recipe",
+        json!({"bot": bot, "markdown": "---\nid: research-scout\nname: Research Scout\ndescription: d\n---\nResearch the question.\n"}),
+    );
+    changed_job(&mut w, &bot, "research-scout", |r| {
+        r["name"] = json!("My scout");
+    });
+    let refused = w.err(
+        "install_recipe",
+        json!({"bot": bot, "recipeId": "research-scout", "answer": "Why tides?",
+            "replaceAnswer": true}),
+    );
+    assert_eq!(refused["code"], "answer_unplaced", "{refused}");
+    let why = refused["error"].as_str().unwrap();
+    assert!(why.contains("has no question"), "{why}");
+}
+
+#[test]
+fn a_watch_the_person_removed_is_not_put_back() {
+    let home = home("routine-jobs-unwatched");
+    let _service = brief_service(&home);
+    let mut w = Window::connect(&home);
+    let bot = brief_bot_with_the_web(&mut w);
+    let old = "https://news.example.org/old";
+    w.ok(
+        "install_recipe",
+        json!({"bot": bot, "recipeId": "page-watch", "answer": old}),
+    );
+    changed_job(&mut w, &bot, "page-watch", |r| {
+        r["watch"] = Value::Null;
+        r["chat"] = json!(true);
+    });
+    for answer in [old, "https://news.example.org/new"] {
+        let refused = w.err(
+            "install_recipe",
+            json!({"bot": bot, "recipeId": "page-watch", "answer": answer,
+                "replaceAnswer": true}),
+        );
+        assert_eq!(refused["code"], "answer_unplaced", "{refused}");
+    }
+    let kept = changed_job(&mut w, &bot, "page-watch", |_| {});
+    assert!(kept["watch"].is_null(), "{kept}");
+}
+
 #[test]
 fn a_proposal_whose_one_time_has_passed_is_not_created() {
     let home = home("routine-card-expired");

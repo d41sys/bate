@@ -16906,8 +16906,18 @@ impl Core {
         // needs to run. One they switched off stays off.
         let changes_kept = installed.is_some_and(|r| !crate::recipes::as_left(r, &recipe, &new));
         // An answer they did not give this routine is not dropped without a word.
-        let differs = changes_kept
-            && installed.is_some_and(|r| !crate::recipes::holds_answer(&recipe, r, &answer));
+        let held =
+            (installed.filter(|_| changes_kept)).map(|r| crate::recipes::held(&recipe, r, &answer));
+        let differs = match held {
+            None | Some(crate::recipes::Held::Same) => false,
+            Some(crate::recipes::Held::Another) => true,
+            Some(crate::recipes::Held::Lost(why)) => {
+                return Err((
+                    "answer_unplaced",
+                    format!("`{}` has your changes on this bot and {why}.", recipe.name),
+                ));
+            }
+        };
         if differs && !replace_answer {
             let other = match recipe.asks {
                 Some(crate::recipes::Asks::Url) => "watches another page",
@@ -16932,8 +16942,7 @@ impl Core {
             routine.schedule = new.schedule;
             routine.watch = new.watch;
         } else if differs {
-            crate::recipes::replace_answer(&recipe, &mut routine, &new, &answer)
-                .map_err(|why| ("answer_needed", why))?;
+            crate::recipes::replace_answer(&recipe, &mut routine, &answer);
         }
         routine.recipe_left = Some(note);
         let routine = serde_json::to_value(routine).expect("serializable");
