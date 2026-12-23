@@ -361,7 +361,7 @@ while IFS= read -r line; do
         *late*) ;;
         *) text=$(printf '%s' "$line" | sed 's/.*"text":"\([^"]*\)".*/\1/'); echo "{\"type\":\"steered\",\"text\":\"$text\"}" ;;
       esac ;;
-    *'"type":"abort"'*) rm -f pending_apple pending_apple_replay; [ -e die ] && exit 1; echo "$ok"; [ -e hold-abort ] || echo '{"type":"turn_end","reason":"aborted"}' ;;
+    *'"type":"abort"'*) rm -f pending_apple pending_apple_replay; [ -e die ] && exit 1; echo "$ok"; [ -e reports.jsonl ] && cat reports.jsonl; [ -e hold-abort ] || echo '{"type":"turn_end","reason":"aborted"}' ;;
     *'"type":"compact"'*) sleep 0.3; echo '{"type":"context","used":7,"size":100}'; echo "$ok" ;;
     *'"type":"side_ask"'*)
       printf '%s\n' "$line" >> side_asks.log

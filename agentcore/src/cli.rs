@@ -11,7 +11,7 @@ use proto::{
     Event, MAX_EVENT_FRAME, MAX_OP_FRAME, Op, PROTOCOL, Request, Tokens, TurnEnd, TurnMode,
 };
 use serde_json::{Value, json};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, DirBuilder, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
@@ -289,8 +289,9 @@ struct ParseState {
     session_id: Option<String>,
     saw_partial_text: bool,
     started_tools: HashSet<String>,
-    /// Calls of Bate's own tools, which the service shows.
-    bates: HashSet<String>,
+    /// Calls of Bate's own tools, held until they are over: the service decides whether they
+    /// are shown besides its own rows.
+    bridged: HashMap<String, (String, Value)>,
     ended_tools: HashSet<String>,
     usage: Option<Tokens>,
     error: Option<String>,
@@ -307,37 +308,48 @@ impl ParseState {
     }
 
     fn emit_tool_start(&mut self, call: String, tool: String, args: Value) {
-        if proto::tooldefs::is_bates_call(&tool) {
-            self.bates.insert(call);
+        if let Some(tool) = proto::tooldefs::bridge_tool(&tool) {
+            self.bridged.insert(call, (tool.to_owned(), args));
             return;
         }
         if self.started_tools.insert(call.clone()) {
-            let args = redact_tool_json(&args);
-            let map = match args {
-                Value::Object(m) => m,
-                Value::Null => serde_json::Map::new(),
-                other => {
-                    let mut m = serde_json::Map::new();
-                    m.insert("input".into(), other);
-                    m
-                }
-            };
             out(&Event::ToolStart {
                 call,
                 tool,
-                args: map,
+                args: shown_args(&args),
             });
         }
     }
 
     fn emit_tool_end(&mut self, call: String, output: String, is_error: bool) {
-        if !self.bates.contains(&call) && self.ended_tools.insert(call.clone()) {
+        if let Some((tool, args)) = self.bridged.remove(&call) {
+            out(&Event::BridgeReport {
+                call,
+                tool,
+                args: shown_args(&args),
+                output: format_tool_output(output),
+                is_error,
+            });
+        } else if self.ended_tools.insert(call.clone()) {
             out(&Event::ToolEnd {
                 call,
                 output: format_tool_output(output),
                 is_error,
                 undo: None,
             });
+        }
+    }
+}
+
+/// A call's arguments as they are shown.
+fn shown_args(args: &Value) -> serde_json::Map<String, Value> {
+    match redact_tool_json(args) {
+        Value::Object(m) => m,
+        Value::Null => serde_json::Map::new(),
+        other => {
+            let mut m = serde_json::Map::new();
+            m.insert("input".into(), other);
+            m
         }
     }
 }
@@ -1030,6 +1042,9 @@ fn run_turn_thread(p: TurnParams, tx: Sender<Input>) {
     let stderr_text = stderr_handle.join().unwrap_or_default();
 
     // Close any tools whose end event was omitted by the CLI.
+    for call in st.bridged.keys().cloned().collect::<Vec<_>>() {
+        st.emit_tool_end(call, "the turn ended before this call did".into(), true);
+    }
     let unclosed: Vec<String> = st
         .started_tools
         .difference(&st.ended_tools)

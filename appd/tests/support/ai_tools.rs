@@ -368,6 +368,11 @@ fn cards_that_wait_never_take_every_connection_of_the_bridge() {
     let why = refused["content"][0]["text"].as_str().unwrap();
     assert!(why.contains("already wait"), "{why}");
     assert_eq!(questions(&mut w, &bot).len(), 24);
+    let history = w.ok("open_bot", json!({"bot": bot}))["history"].to_string();
+    assert!(
+        history.contains("more.md") && history.contains("already wait"),
+        "the refused call has its row: {history}"
+    );
     // Cancels and other requests still get through.
     assert!(!bridge_tools(&bridge).is_empty());
     assert_eq!(
@@ -506,6 +511,11 @@ fn every_ai_is_told_of_bates_tools_in_the_same_words() {
     let mut w = Window::connect(&installed);
     let (_, bridge) = bridged_bot(&mut w, &installed);
     let agent = bridge_tools(&bridge);
+    // The engine knows each by the agent's structured name of it.
+    for (name, ..) in &agent {
+        let own = format!("mcp__bate__{name}");
+        assert_eq!(proto::tooldefs::bridge_tool(&own), Some(name.as_str()));
+    }
 
     // An agent has these of its own, or they are the engine's way of running itself.
     let agents_own = [
@@ -1035,6 +1045,80 @@ fn claude_is_asked_to_think_the_way_its_model_takes_and_a_refused_level_is_said(
     assert_eq!(
         said,
         ["claude-opus-4-7 did not take the thinking level, so it was asked without one."]
+    );
+}
+
+/// What the transcript of `bot` shows of calls: each row's tool.
+fn call_rows(w: &mut Window, bot: &str) -> Vec<String> {
+    w.ok("open_bot", json!({"bot": bot}))["history"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row["entry"]["type"] == "tool_start")
+        .map(|row| row["entry"]["tool"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+#[test]
+fn an_agents_report_is_dropped_only_for_a_call_that_has_the_services_row() {
+    let (home, _service, mut w, bot, bridge) = impatient("ai-reports");
+    assert!(bridge_tool(&bridge, "memory_list", json!({}))["isError"] != true);
+    assert_refused(&bridge_tool(&bridge, "message_bot", json!({})), "required");
+    let report = |call: &str, tool: &str, args: Value| {
+        json!({"type": "bridge_report", "call": call, "tool": tool, "args": args,
+            "output": format!("said {call}"), "isError": false})
+        .to_string()
+    };
+    let reports = [
+        report("same", "memory_list", json!({})),
+        report("refused", "message_bot", json!({})),
+        // The bridge received one call of this, not two.
+        report("again", "memory_list", json!({})),
+        report("never", "browser", json!({"action": "look"})),
+    ];
+    fs::write(
+        home.join("bots").join(&bot).join("reports.jsonl"),
+        reports.join("\n") + "\n",
+    )
+    .unwrap();
+    w.ok("abort", json!({"bot": bot}));
+    w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "turn_end");
+    assert_eq!(
+        call_rows(&mut w, &bot),
+        [
+            "bate__memory_list",
+            "bate__message_bot",
+            "mcp__bate__memory_list",
+            "mcp__bate__browser"
+        ]
+    );
+}
+
+#[test]
+fn a_waiting_call_that_the_bridge_refuses_later_has_its_row() {
+    let (_home, _service, mut w, bot, bridge) = impatient("ai-refused-late");
+    let closed = call_in_background(&bridge, "memory_write", note("closed.md"));
+    card(&mut w, &bot);
+    w.ok(
+        "set_permission",
+        json!({"bot": bot, "kind": "write", "level": "never"}),
+    );
+    assert_eq!(closed.join().unwrap()["isError"], true);
+    w.ok(
+        "set_permission",
+        json!({"bot": bot, "kind": "write", "level": "ask"}),
+    );
+    let ended = call_in_background(&bridge, "memory_write", note("ended.md"));
+    card(&mut w, &bot);
+    w.ok("abort", json!({"bot": bot}));
+    assert_eq!(ended.join().unwrap()["isError"], true);
+    let history = w.ok("open_bot", json!({"bot": bot}))["history"].to_string();
+    for name in ["closed.md", "ended.md"] {
+        assert!(history.contains(name), "{name}: {history}");
+    }
+    assert_eq!(
+        call_rows(&mut w, &bot),
+        ["bate__memory_write", "bate__memory_write"]
     );
 }
 

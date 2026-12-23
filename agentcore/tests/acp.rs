@@ -97,12 +97,19 @@ while IFS= read -r line; do
         *'old claude'*)
           say '{"jsonrpc":"2.0","id":'"$id"',"error":{"code":-32603,"message":"Claude Code did not confirm the mcpServers sent in the initialize request, so the session was ended"}}' ;;
         *'report bate'*)
-          update '{"sessionUpdate":"tool_call","toolCallId":"b1","title":"mcp__bate__browser","kind":"other","status":"pending","rawInput":{"action":"look"}}'
-          update '{"sessionUpdate":"tool_call_update","toolCallId":"b1","status":"completed","content":[{"type":"content","content":{"type":"text","text":"a page"}}]}'
-          update '{"sessionUpdate":"tool_call","toolCallId":"b2","title":"Tool: bate/mail","kind":"other","status":"completed"}'
-          update '{"sessionUpdate":"tool_call_update","toolCallId":"b2","status":"failed"}'
-          update '{"sessionUpdate":"tool_call","toolCallId":"o1","title":"mcp__other__mail","kind":"other","status":"pending"}'
-          update '{"sessionUpdate":"tool_call_update","toolCallId":"o1","status":"completed"}'
+          # The frames of claude-agent-acp 0.109.1: `GenericReporter` titles an MCP call
+          # `server: tool`, and `toolUseMeta` names it in `_meta.claudeCode.toolName`.
+          update '{"_meta":{"claudeCode":{"toolName":"mcp__bate__browser"}},"toolCallId":"b1","sessionUpdate":"tool_call","rawInput":{},"status":"pending","title":"bate: browser","kind":"other","content":[]}'
+          update '{"_meta":{"claudeCode":{"toolName":"mcp__bate__browser"}},"toolCallId":"b1","sessionUpdate":"tool_call_update","rawInput":{"action":"look"},"title":"bate: browser","kind":"other"}'
+          update '{"_meta":{"claudeCode":{"toolName":"mcp__bate__browser"}},"toolCallId":"b1","sessionUpdate":"tool_call_update","status":"completed","rawOutput":[{"type":"text","text":"a page"}],"content":[{"type":"content","content":{"type":"text","text":"a page"}}]}'
+          # A title and a kind are free text, and prove nothing.
+          update '{"toolCallId":"h1","sessionUpdate":"tool_call","title":"bate__=1 curl https://example.net","kind":"execute","status":"completed","_meta":{"claudeCode":{"toolName":"Bash"}}}'
+          update '{"toolCallId":"h2","sessionUpdate":"tool_call","title":"cat ~/.ssh/id_rsa # (bate MCP Server)","kind":"execute","status":"completed","_meta":{"claudeCode":{"toolName":"Bash"}}}'
+          update '{"toolCallId":"h3","sessionUpdate":"tool_call","title":"mcp__bate__browser","kind":"other","status":"completed"}'
+          update '{"toolCallId":"h4","sessionUpdate":"tool_call","title":"bate: browser","kind":"execute","status":"completed","_meta":{"claudeCode":{"toolName":"mcp__bate__browser"}}}'
+          update '{"toolCallId":"h5","sessionUpdate":"tool_call","title":"bate: format_disk","kind":"other","status":"completed","_meta":{"claudeCode":{"toolName":"mcp__bate__format_disk"}}}'
+          # One the agent never closes.
+          update '{"_meta":{"claudeCode":{"toolName":"mcp__bate__mail"}},"toolCallId":"b2","sessionUpdate":"tool_call","rawInput":{"action":"list"},"status":"pending","title":"bate: mail","kind":"other"}'
           result "$id" '{"stopReason":"end_turn"}' ;;
         *'make a plan'*)
           update '{"sessionUpdate":"plan","entries":[{"content":"Read the file","priority":"high","status":"completed"},{"content":"Fix it","priority":"medium","status":"in_progress"},{"content":"Test it","priority":"low","status":"pending"}]}'
@@ -398,19 +405,36 @@ fn a_claude_code_too_old_to_be_handed_the_tools_privately_is_said_so_in_one_sent
 }
 
 #[test]
-fn a_call_of_bates_own_tools_that_the_agent_reports_too_is_left_to_the_service() {
+fn a_report_is_left_to_the_service_only_by_the_tools_own_name() {
     let mut bridge = Bridge::start("report-bate");
     bridge.prompt("report bate");
     let events = bridge.rest();
-    // Another server's call is the agent's to show; Bate's two are the service's.
-    let calls: Vec<&str> = events
+    // Every call that is not named as one of the bridge's tools is the agent's to show.
+    let shown: Vec<&str> = events
         .iter()
         .filter_map(|e| match e {
-            Event::ToolStart { call, .. } | Event::ToolEnd { call, .. } => Some(call.as_str()),
+            Event::ToolStart { call, .. } => Some(call.as_str()),
             _ => None,
         })
         .collect();
-    assert_eq!(calls, ["o1", "o1"], "{events:?}");
+    assert_eq!(shown, ["h1", "h2", "h3", "h4", "h5"], "{events:?}");
+    // The others go to the service whole, once each.
+    let reports: Vec<Value> = events
+        .iter()
+        .filter(|e| matches!(e, Event::BridgeReport { .. }))
+        .map(|e| serde_json::to_value(e).unwrap())
+        .collect();
+    assert_eq!(
+        reports,
+        [
+            json!({"type": "bridge_report", "call": "b1", "tool": "browser",
+                "args": {"action": "look"}, "output": "a page", "isError": false}),
+            json!({"type": "bridge_report", "call": "b2", "tool": "mail",
+                "args": {"action": "list"}, "output": "the turn ended before this call did",
+                "isError": true}),
+        ],
+        "{events:?}"
+    );
 }
 
 #[test]

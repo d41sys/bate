@@ -13,7 +13,7 @@ use proto::pipe::{set_nonblocking, write_bounded};
 use proto::safety::apply_child_env;
 #[cfg(test)]
 use proto::safety::is_sensitive_env_name;
-use proto::tooldefs::is_bates_call;
+use proto::tooldefs::bridge_tool;
 use proto::{Event, MAX_EVENT_FRAME, MAX_OP_FRAME, Op, PROTOCOL, Request, Tokens, TurnEnd};
 use serde_json::{Map, Value, json};
 use std::collections::{HashMap, VecDeque};
@@ -227,6 +227,33 @@ struct Keeping {
     deadline: Instant,
 }
 
+/// A call the agent names as one of the bridge's tools, held until it is over: the service has
+/// its own row for a call it received, and decides whether this one is shown too.
+struct Bridged {
+    call: String,
+    tool: String,
+    args: Map<String, Value>,
+}
+
+impl Bridged {
+    /// Takes the arguments from a later report of the call: a streamed one begins without.
+    fn take_args(&mut self, report: &Value) {
+        if let Some(args) = report["rawInput"].as_object().filter(|a| !a.is_empty()) {
+            self.args.clone_from(args);
+        }
+    }
+
+    fn over(self, output: String, is_error: bool) {
+        out(&Event::BridgeReport {
+            call: self.call,
+            tool: self.tool,
+            args: self.args,
+            output,
+            is_error,
+        });
+    }
+}
+
 struct Bridge {
     agent: ChildStdin,
     tx: SyncSender<Input>,
@@ -273,7 +300,7 @@ struct Bridge {
     /// Tool calls shown as started.
     started: Vec<String>,
     /// The agent's ids of its calls of Bate's own tools, which the service shows.
-    bates: Vec<String>,
+    bridged: Vec<Bridged>,
     /// Output streamed while a tool call is still in progress, keyed by `toolCallId`.
     in_progress_output: HashMap<String, String>,
     /// Plans shown, to give each an id of its own.
@@ -1655,6 +1682,9 @@ impl Bridge {
         self.aborted = false;
         self.cancel_deadline = None;
         self.in_progress_output.clear();
+        for held in std::mem::take(&mut self.bridged) {
+            held.over("the turn ended before this call did".into(), true);
+        }
         // A call the agent never finished is shown as ended with the turn.
         for call in std::mem::take(&mut self.started) {
             out(&Event::ToolEnd {
@@ -1854,12 +1884,22 @@ impl Bridge {
             return;
         };
         if self.started.iter().any(|started| started == id)
-            || self.bates.iter().any(|ours| ours == id)
+            || self.bridged.iter().any(|held| held.call == id)
         {
             return;
         }
-        if call["title"].as_str().is_some_and(is_bates_call) {
-            self.bates.push(id.to_owned());
+        // A command is shown, whatever it is called.
+        let named = (call["_meta"]["claudeCode"]["toolName"].as_str())
+            .and_then(bridge_tool)
+            .filter(|_| call["kind"] != "execute");
+        if let Some(tool) = named {
+            let mut held = Bridged {
+                call: id.to_owned(),
+                tool: tool.to_owned(),
+                args: Map::new(),
+            };
+            held.take_args(call);
+            self.bridged.push(held);
             return;
         }
         self.started.push(id.to_owned());
@@ -1893,15 +1933,28 @@ impl Bridge {
                 let Some(id) = update["toolCallId"].as_str() else {
                     return;
                 };
-                if self.bates.iter().any(|ours| ours == id) {
+                let status = update["status"].as_str();
+                if let Some(at) = self.bridged.iter().position(|held| held.call == id) {
+                    self.bridged[at].take_args(update);
+                    if let Some("completed" | "failed") = status {
+                        let mut output = text_of(&update["content"]);
+                        cap_output(&mut output);
+                        self.bridged
+                            .remove(at)
+                            .over(output, status == Some("failed"));
+                    }
                     return;
                 }
-                let status = update["status"].as_str();
                 match status {
                     Some("completed" | "failed") => {
                         let failed = status == Some("failed");
                         // Some agents report a call only when it is over.
                         self.start_tool(update);
+                        if let Some(at) = self.bridged.iter().position(|held| held.call == id) {
+                            let mut output = text_of(&update["content"]);
+                            cap_output(&mut output);
+                            return self.bridged.remove(at).over(output, failed);
+                        }
                         let streamed = self.in_progress_output.remove(id).unwrap_or_default();
                         let mut output = text_of(&update["content"]);
                         if !streamed.is_empty() {
@@ -2684,7 +2737,7 @@ fn start(program: &str, args: &[String]) -> io::Result<(Child, Bridge, mpsc::Rec
         terminals: HashMap::new(),
         next_terminal: 0,
         started: Vec::new(),
-        bates: Vec::new(),
+        bridged: Vec::new(),
         in_progress_output: HashMap::new(),
         plans: 0,
         aborted: false,

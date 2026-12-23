@@ -381,6 +381,16 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         undo: Option<String>,
     },
+    /// An installed agent's own report of a call that it names as one of the tools of Bate's
+    /// bridge, once the call is over. The service shows it only when it has no row of its own
+    /// for that call. Not part of the transcript.
+    BridgeReport {
+        call: String,
+        tool: String,
+        args: Map<String, Value>,
+        output: String,
+        is_error: bool,
+    },
     /// Files that a `write`, `edit` or `apply_patch` (or a note after compacting) is about to
     /// change, as they are now. The engine waits until the service sends `keep_result` for
     /// `operation` and changes nothing unless every copy is on disk. `operation` is the first

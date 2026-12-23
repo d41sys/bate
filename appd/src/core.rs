@@ -1620,6 +1620,9 @@ struct Running {
     /// Carried from an admitted untrusted routine prompt into `Event::TurnStart` so `TurnStart`
     /// resets `untrusted_turn` cleanly without losing webhook/watch origin.
     pending_untrusted_turn: bool,
+    /// The calls of the bridge that got a row in this turn and that no report of the agent has
+    /// been matched with: the tool's name and its arguments.
+    bridge_rows: Vec<(String, serde_json::Map<String, Value>)>,
     /// Model id last resolved for an answered `token` request or fallback in this turn.
     last_model: Option<String>,
     /// Attribution source for the in-flight `token` request (`chat`, `routine:<id>`,
@@ -8405,6 +8408,7 @@ impl Core {
                 answering_questions: HashSet::new(),
                 untrusted_turn: false,
                 pending_untrusted_turn: false,
+                bridge_rows: Vec::new(),
                 last_model: None,
                 last_token_source: None,
                 risk_approvals: VecDeque::new(),
@@ -13095,7 +13099,14 @@ impl Core {
             self.broadcast(&json!({"type": "bots_changed"}));
         }
         let refusal = mcp_refusal(&p.tool, reason.to_owned());
-        self.deliver_mcp_reply(p.reply, refusal);
+        self.refuse_mcp(
+            &p.bot,
+            &p.conversation,
+            &p.tool,
+            p.arguments,
+            refusal,
+            p.reply,
+        );
     }
 
     /// What stops every call of the bot, whatever it is for.
@@ -13258,8 +13269,8 @@ impl Core {
             (tool, arguments)
         };
         if let Err(why) = self.mcp_gate(&bot, reply.turn()) {
-            self.deliver_mcp_reply(reply, mcp_refusal(&tool, why));
-            return;
+            let refusal = mcp_refusal(&tool, why);
+            return self.refuse_mcp(&bot, &conversation, &tool, arguments, refusal, reply);
         }
         // These are part of a turn: nothing outside one can ask with them.
         if reply.turn().is_none()
@@ -13268,9 +13279,8 @@ impl Core {
                 "request_secret" | "nothing_to_report" | "emit_brief_card"
             )
         {
-            let why = format!("`{tool}` is only for a bot's own turn");
-            self.deliver_mcp_reply(reply, Err(why));
-            return;
+            let why = Err(format!("`{tool}` is only for a bot's own turn"));
+            return self.refuse_mcp(&bot, &conversation, &tool, arguments, why, reply);
         }
         if tool == "request_secret" {
             return self.ask_secret(bot, conversation, arguments, reply);
@@ -13280,13 +13290,7 @@ impl Core {
             Err(why) => {
                 // Shown like any call: the agent's own report of it is not.
                 let call_id = format!("mcp-{}", sys::random_hex(6));
-                let start = Event::ToolStart {
-                    call: call_id.clone(),
-                    tool: format!("bate__{tool}"),
-                    args: shown_mcp_args(&tool, arguments),
-                };
-                let start = serde_json::to_value(start).expect("serializable");
-                self.record(&bot, &conversation, start);
+                self.record_bridge_call(&bot, &conversation, &call_id, &tool, arguments);
                 let refusal = mcp_refusal(&tool, why);
                 self.finish_mcp_bridge(&bot, &conversation, call_id, refusal, reply);
                 return;
@@ -13305,16 +13309,7 @@ impl Core {
             Some(DENY) => {
                 self.read_refused(&bot, kind, &target);
                 let call_id = format!("mcp-{}", sys::random_hex(6));
-                self.record(
-                    &bot,
-                    &conversation,
-                    serde_json::to_value(Event::ToolStart {
-                        call: call_id.clone(),
-                        tool: format!("bate__{tool}"),
-                        args: shown_mcp_args(&tool, arguments),
-                    })
-                    .expect("serializable"),
-                );
+                self.record_bridge_call(&bot, &conversation, &call_id, &tool, arguments);
                 let refusal = mcp_refusal(&tool, NOT_ALLOWED.into());
                 self.finish_mcp_bridge(&bot, &conversation, call_id, refusal, reply);
             }
@@ -13325,7 +13320,8 @@ impl Core {
                 self.run_mcp_bridge_tool(&bot, &conversation, tool, arguments, reply, false);
             }
             _ if self.bridge_crowded(&bot, &reply) => {
-                self.deliver_mcp_reply(reply, Err(CROWDED.into()));
+                let why = Err(CROWDED.into());
+                self.refuse_mcp(&bot, &conversation, &tool, arguments, why, reply);
             }
             _ => {
                 let qid = format!("mcp-{}", sys::random_hex(6));
@@ -13350,7 +13346,8 @@ impl Core {
                 attach_question_warnings(&mut entry, &inspect);
                 if let Err(e) = self.store.put_question(&conversation, &qid, &entry) {
                     log!("bot {bot}: mcp question not stored: {e}");
-                    self.deliver_mcp_reply(reply, Err("could not open approval card".into()));
+                    let why = Err("could not open approval card".into());
+                    self.refuse_mcp(&bot, &conversation, &tool, arguments, why, reply);
                     return;
                 }
                 self.record(&bot, &conversation, entry);
@@ -13524,16 +13521,8 @@ impl Core {
         );
         if choice == DENY {
             let call_id = format!("mcp-{}", sys::random_hex(6));
-            self.record(
-                bot,
-                conversation,
-                serde_json::to_value(Event::ToolStart {
-                    call: call_id.clone(),
-                    args: shown_mcp_args(&pending.tool, pending.arguments),
-                    tool: format!("bate__{}", pending.tool),
-                })
-                .expect("serializable"),
-            );
+            let args = pending.arguments;
+            self.record_bridge_call(bot, conversation, &call_id, &pending.tool, args);
             let why = match pending.tool.as_str() {
                 "request_secret" => proto::secrets::REFUSED,
                 _ => "denied by user",
@@ -13567,22 +13556,12 @@ impl Core {
         confirmed: bool,
     ) {
         let call_id = format!("mcp-{}", sys::random_hex(6));
-        let full_tool = format!("bate__{tool}");
-        if is_untrusted_tool(&full_tool)
+        if is_untrusted_tool(&format!("bate__{tool}"))
             && let Some(r) = self.engines.get_mut(bot)
         {
             r.untrusted_turn = true;
         }
-        self.record(
-            bot,
-            conversation,
-            serde_json::to_value(Event::ToolStart {
-                call: call_id.clone(),
-                tool: full_tool,
-                args: shown_mcp_args(&tool, arguments.clone()),
-            })
-            .expect("serializable"),
-        );
+        self.record_bridge_call(bot, conversation, &call_id, &tool, arguments.clone());
         match tool.as_str() {
             "approve" => {
                 // The CLI gets its own input back, as the allow answer needs it; the transcript
@@ -14117,14 +14096,26 @@ impl Core {
         reply: McpReply,
     ) {
         if self.reads_only(&bot) || self.read_only_turn(&bot).is_some() || self.studying(&bot) {
-            return self.deliver_mcp_reply(reply, Err(NOT_ALLOWED.into()));
+            let why = Err(NOT_ALLOWED.into());
+            return self.refuse_mcp(&bot, &conversation, "request_secret", arguments, why, reply);
         }
         if self.bridge_crowded(&bot, &reply) {
-            return self.deliver_mcp_reply(reply, Err(CROWDED.into()));
+            let why = Err(CROWDED.into());
+            return self.refuse_mcp(&bot, &conversation, "request_secret", arguments, why, reply);
         }
         let (wanted, why) = match proto::secrets::asked_for(&arguments) {
             Ok(asked) => asked,
-            Err(e) => return self.deliver_mcp_reply(reply, Err(e)),
+            Err(e) => {
+                let why = Err(e);
+                return self.refuse_mcp(
+                    &bot,
+                    &conversation,
+                    "request_secret",
+                    arguments,
+                    why,
+                    reply,
+                );
+            }
         };
         let qid = format!("mcp-{}", sys::random_hex(6));
         let target = format!("secret:{}", wanted.name);
@@ -14142,7 +14133,8 @@ impl Core {
         crate::log::redact_json_for_bot(&bot, &mut entry);
         if let Err(e) = self.store.put_question(&conversation, &qid, &entry) {
             log!("bot {bot}: secret question not stored: {e}");
-            return self.deliver_mcp_reply(reply, Err("could not open the card".into()));
+            let why = Err("could not open the card".into());
+            return self.refuse_mcp(&bot, &conversation, "request_secret", arguments, why, reply);
         }
         self.record(&bot, &conversation, entry);
         self.broadcast(&json!({"type": "bots_changed"}));
@@ -14177,16 +14169,8 @@ impl Core {
         }
         self.broadcast(&json!({"type": "bots_changed"}));
         let call_id = format!("mcp-{}", sys::random_hex(6));
-        self.record(
-            &p.bot,
-            &p.conversation,
-            serde_json::to_value(Event::ToolStart {
-                call: call_id.clone(),
-                tool: "bate__request_secret".into(),
-                args: p.arguments,
-            })
-            .expect("serializable"),
-        );
+        let args = p.arguments;
+        self.record_bridge_call(&p.bot, &p.conversation, &call_id, "request_secret", args);
         let saved = Ok(proto::secrets::saved_note(wanted));
         self.finish_mcp_bridge(&p.bot, &p.conversation, call_id, saved, p.reply);
     }
@@ -14256,6 +14240,53 @@ impl Core {
         }
     }
 
+    /// The row a call of the bridge begins in the transcript, and the note of it that the
+    /// agent's own report of the call is matched against.
+    fn record_bridge_call(
+        &mut self,
+        bot: &str,
+        conversation: &str,
+        call_id: &str,
+        tool: &str,
+        args: serde_json::Map<String, Value>,
+    ) {
+        // As the agent names it: an Apple app's call by the app.
+        let named = match (tool, args.get("tool"), args.get("args")) {
+            ("apple", Some(Value::String(app)), Some(Value::Object(own))) => {
+                (app.clone(), own.clone())
+            }
+            _ => (tool.to_owned(), args.clone()),
+        };
+        if let Some(r) = self.engines.get_mut(bot) {
+            r.bridge_rows.push(named);
+        }
+        let start = Event::ToolStart {
+            call: call_id.to_owned(),
+            tool: format!("bate__{tool}"),
+            args: shown_mcp_args(tool, args),
+        };
+        let start = serde_json::to_value(start).expect("serializable");
+        self.record(bot, conversation, start);
+    }
+
+    /// Answers a call that nothing of will run. One over the bridge has its row first.
+    fn refuse_mcp(
+        &mut self,
+        bot: &str,
+        conversation: &str,
+        tool: &str,
+        args: serde_json::Map<String, Value>,
+        result: Result<String, String>,
+        reply: McpReply,
+    ) {
+        if !matches!(reply, McpReply::Bridge { .. }) {
+            return self.deliver_mcp_reply(reply, result);
+        }
+        let call_id = format!("mcp-{}", sys::random_hex(6));
+        self.record_bridge_call(bot, conversation, &call_id, tool, args);
+        self.finish_mcp_bridge(bot, conversation, call_id, result, reply);
+    }
+
     fn finish_mcp_bridge(
         &mut self,
         bot: &str,
@@ -14312,7 +14343,8 @@ impl Core {
                     }));
                     closed_any = true;
                 }
-                self.deliver_mcp_reply(p.reply, Err(reason.to_owned()));
+                let why = Err(reason.to_owned());
+                self.refuse_mcp(&p.bot, &p.conversation, &p.tool, p.arguments, why, p.reply);
             }
         }
         if closed_any {
@@ -16090,7 +16122,55 @@ impl Core {
         self.broadcast(&json!({"type": "connectors_changed", "bot": bot}));
     }
 
+    /// An agent's report of a call it names as one of the bridge's tools: left out when the
+    /// transcript has the service's own row of that very call, one report for one row, and
+    /// shown when there is any doubt.
+    fn on_bridge_report(
+        &mut self,
+        bot: &str,
+        call: String,
+        tool: String,
+        args: serde_json::Map<String, Value>,
+        output: String,
+        is_error: bool,
+    ) {
+        let same = proto::safety::redact_tool_json(&Value::Object(args.clone()));
+        let row = self.engines.get_mut(bot).and_then(|r| {
+            let at = r.bridge_rows.iter().position(|(name, own)| {
+                *name == tool
+                    && proto::safety::redact_tool_json(&Value::Object(own.clone())) == same
+            })?;
+            Some(r.bridge_rows.swap_remove(at))
+        });
+        if row.is_some() {
+            return;
+        }
+        let start = Event::ToolStart {
+            call: call.clone(),
+            tool: format!("mcp__bate__{tool}"),
+            args,
+        };
+        self.on_event(bot, start);
+        let end = Event::ToolEnd {
+            call,
+            output,
+            is_error,
+            undo: None,
+        };
+        self.on_event(bot, end);
+    }
+
     fn on_event(&mut self, bot: &str, mut ev: Event) {
+        if let Event::BridgeReport {
+            call,
+            tool,
+            args,
+            output,
+            is_error,
+        } = ev
+        {
+            return self.on_bridge_report(bot, call, tool, args, output, is_error);
+        }
         if let Event::BriefCard {
             id,
             title,
@@ -16755,6 +16835,7 @@ impl Core {
                 };
                 r.approved_once.clear();
                 r.answering_questions.clear();
+                r.bridge_rows.clear();
                 if r.busy
                     && !r.aborted
                     && !r.tools_off

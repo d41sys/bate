@@ -105,36 +105,30 @@ pub fn vault() -> Value {
             "required": ["action"]}})
 }
 
-/// Whether an installed agent's name for a call of its own says it is a call of a tool of
-/// Bate's bridge (`mcp__bate__browser`, `Tool: bate/browser`, `browser (bate MCP Server)`).
-/// The service shows such a call itself, so the agent's report of it is not shown again.
-pub fn is_bates_call(title: &str) -> bool {
-    ["mcp__bate__", "mcp.bate.", "Tool: bate/", "bate__"]
-        .iter()
-        .any(|prefix| title.starts_with(prefix))
-        || title.ends_with("(bate MCP Server)")
-        // `opencode` joins the server's name and the tool's with one underscore.
-        || title.strip_prefix("bate_").is_some_and(|tool| {
-            [
-                "browser",
-                "browser_vault_fill",
-                "desktop",
-                "message_bot",
-                "request_secret",
-                "emit_brief_card",
-                "nothing_to_report",
-                "propose_routine",
-                "memory_list",
-                "memory_read",
-                "memory_write",
-                "list_surfaces",
-                "read_surface",
-                "list_peers",
-                "vault",
-            ]
-            .contains(&tool)
-                || crate::apple::app(tool).is_some()
-        })
+/// The tool of Bate's bridge that `name` is, when `name` is an agent's structured name for it
+/// (`mcp__bate__browser`): exactly, and of a tool the bridge offers. A title is free text, which
+/// whatever steers a model can write, and is never asked.
+pub fn bridge_tool(name: &str) -> Option<&str> {
+    let tool = name.strip_prefix("mcp__bate__")?;
+    let offered = [
+        "approve",
+        "browser",
+        "browser_vault_fill",
+        "desktop",
+        "message_bot",
+        "request_secret",
+        "emit_brief_card",
+        "nothing_to_report",
+        "propose_routine",
+        "memory_list",
+        "memory_read",
+        "memory_write",
+        "list_surfaces",
+        "read_surface",
+        "list_peers",
+        "vault",
+    ];
+    (offered.contains(&tool) || crate::apple::app(tool).is_some()).then_some(tool)
 }
 
 /// The definition of one Apple app's tool.
