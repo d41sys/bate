@@ -50,3 +50,53 @@ pub fn starts_old_adapter(command: &[String]) -> bool {
                 || (base == ADAPTER && old_version)
         })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::starts_old_adapter;
+
+    fn starts(command: &[&str]) -> bool {
+        starts_old_adapter(&command.iter().map(|w| (*w).to_owned()).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn an_old_adapter_is_recognised_only_where_it_is_the_command_that_is_run() {
+        for command in [
+            &["claude-code-acp"][..],
+            &["/opt/bin/claude-code-acp", "--verbose"],
+            &["npx", "@zed-industries/claude-code-acp"],
+            &["npx", "-y", "@zed-industries/claude-agent-acp@0.23.1"],
+            &["bunx", "@zed-industries/claude-code-acp"],
+            &["pnpm", "dlx", "@zed-industries/claude-code-acp"],
+            &[
+                "env",
+                "CLAUDE_CONFIG_DIR=/x",
+                "npx",
+                "@agentclientprotocol/claude-agent-acp@0.107.0",
+            ],
+            &["ssh", "build-box", "npx", "@zed-industries/claude-code-acp"],
+            &["ssh", "-i", "/k", "-p", "22", "build-box", "claude-code-acp"],
+            &["docker", "run", "-i", "my-image", "claude-code-acp"],
+            &["docker", "run", "--rm", "-e", "A=1", "-v", "/a:/b", "img", "claude-code-acp"],
+            &["/usr/local/bin/docker", "exec", "-i", "box", "claude-code-acp"],
+        ] {
+            assert!(starts(command), "{command:?}");
+        }
+        for command in [
+            &["claude-agent-acp"][..],
+            &["npx", "@agentclientprotocol/claude-agent-acp@0.109.1"],
+            &["opencode", "acp", "--cwd", "/Users/a/dev/claude-code-acp"],
+            &["/Users/a/dev/claude-code-acp/agent"],
+            &["node", "/x/node_modules/@zed-industries/claude-code-acp/dist/index.js"],
+            &["npx", "--cache", "claude-code-acp", "opencode"],
+            &["env", "NAME=claude-code-acp", "opencode"],
+            &["ssh", "claude-code-acp", "opencode"],
+            &["docker", "run", "claude-code-acp"],
+            &["docker", "run", "-v", "claude-code-acp", "img", "agent"],
+            &["docker", "pull", "claude-code-acp"],
+            &["/bin/sh", "-c", "exec claude-code-acp"],
+        ] {
+            assert!(!starts(command), "{command:?}");
+        }
+    }
+}

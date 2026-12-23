@@ -80,9 +80,10 @@ enum Asked {
         renewed: bool,
     },
     Prompt,
-    /// Config or mode updates (`session/set_config_option`, `session/set_mode`): responses are
-    /// absorbed without failing the bridge.
-    Ignore,
+    /// `session/set_config_option`: a refusal changes nothing.
+    Config,
+    /// `session/set_mode` to this mode.
+    Mode(String),
 }
 
 /// A permission the agent waits for (`session/request_permission`).
@@ -287,6 +288,14 @@ struct Bridge {
     desired_effort: Option<String>,
     config_options: Vec<Value>,
     available_modes: Vec<String>,
+    /// The agent's mode, as it last said; empty when it names none.
+    mode: String,
+    /// The `session/prompt` of the turn, held until the agent has confirmed that it asks.
+    held: Option<Value>,
+    /// When the agent's answer about its mode or settings is overdue.
+    confirm_by: Option<Instant>,
+    /// Why the agent must be stopped: it acts without asking and does not stop doing so.
+    unsafe_agent: Option<&'static str>,
     last_sent_model: Option<String>,
     last_sent_effort: Option<String>,
     last_sent_mode: Option<String>,
@@ -1119,11 +1128,28 @@ fn session_meta() -> Value {
         "settingSources": [],
         "mcpServersDelivery": "initialize",
         "settingsDelivery": "initialize",
+        // Or `claude` is started able to leave every question out.
+        "allowDangerouslySkipPermissions": false,
     }}})
 }
 
 /// Modes of an agent in which it acts without asking for it.
 const UNASKED_MODES: [&str; 4] = ["auto", "acceptEdits", "bypassPermissions", "dontAsk"];
+/// The mode in which an agent asks.
+const ASKING_MODE: &str = "default";
+
+const NOT_SWITCHED: &str = "Nothing was sent: the agent is set to act without asking, and it did \
+    not switch back to asking first.";
+const NO_ASKING_MODE: &str = "Nothing was sent: the agent is set to act without asking and offers \
+    no mode in which it asks.";
+const UNCONFIRMED: &str = "Nothing was sent: the agent did not confirm a change of its settings, \
+    so it is not known whether it still asks before it acts.";
+const LEFT_ASKING: &str = "The agent began to act without asking and did not switch back, so Bate \
+    stopped it.";
+
+fn unasked(mode: &str) -> bool {
+    UNASKED_MODES.contains(&mode)
+}
 
 fn has_memory_entries(prompt: &str) -> bool {
     prompt.contains("\n\n## ") || prompt.contains("\n\nNot shown here, read them when needed: ")
@@ -1272,6 +1298,8 @@ impl Bridge {
     fn reset_session_config(&mut self) {
         self.config_options.clear();
         self.available_modes.clear();
+        self.mode.clear();
+        self.confirm_by = None;
         self.last_sent_model = None;
         self.last_sent_effort = None;
         self.last_sent_mode = None;
@@ -1283,11 +1311,20 @@ impl Bridge {
             return false;
         };
         self.config_options = options.clone();
+        let mode = (options.iter())
+            .find(|o| o["id"] == "mode" || o["category"] == "mode")
+            .and_then(|o| o["currentValue"].as_str());
+        if let Some(mode) = mode {
+            self.mode_is(mode);
+        }
         true
     }
 
     /// Captures advertised mode ids from `value["modes"]["availableModes"]`, when present.
     fn capture_modes(&mut self, value: &Value) {
+        if let Some(mode) = value["modes"]["currentModeId"].as_str() {
+            mode.clone_into(&mut self.mode);
+        }
         let Some(modes) = value
             .get("modes")
             .and_then(|m| m.get("availableModes"))
@@ -1301,20 +1338,97 @@ impl Bridge {
             .collect();
     }
 
-    /// Leaves a mode the opened session starts in that acts without asking: what the agent may
-    /// do is asked of the bot's permissions.
-    fn ask_again(&mut self, session: &str, opened: &Value) {
-        let current = opened["modes"]["currentModeId"].as_str().unwrap_or("");
-        if !UNASKED_MODES.contains(&current) || !self.available_modes.iter().any(|m| m == "default")
-        {
+    /// The agent says which mode it is in. Left to act without asking in a turn that is under
+    /// way, it is set back.
+    fn mode_is(&mut self, mode: &str) {
+        if self.mode == mode {
             return;
         }
-        self.last_sent_mode = Some("default".into());
+        mode.clone_into(&mut self.mode);
+        if unasked(mode) && self.turn && !self.aborted && self.held.is_none() {
+            self.ask_again();
+            if !self.settling() {
+                self.unsafe_agent = Some(LEFT_ASKING);
+            }
+        }
+    }
+
+    /// Asks an agent that acts without asking to ask again, if it offers to and was not asked.
+    fn ask_again(&mut self) {
+        let asked = (self.asked.values()).any(|a| matches!(a, Asked::Mode(m) if m == ASKING_MODE));
+        let offered = self.available_modes.iter().any(|m| m == ASKING_MODE);
+        if !unasked(&self.mode) || asked || !offered {
+            return;
+        }
+        let Some(session) = self.session.clone() else {
+            return;
+        };
+        self.last_sent_mode = Some(ASKING_MODE.into());
+        if self.turn {
+            self.expect_confirmation();
+        }
         self.request(
             "session/set_mode",
-            json!({"sessionId": session, "modeId": "default"}),
-            Asked::Ignore,
+            json!({"sessionId": session, "modeId": ASKING_MODE}),
+            Asked::Mode(ASKING_MODE.into()),
         );
+    }
+
+    fn expect_confirmation(&mut self) {
+        self.confirm_by
+            .get_or_insert_with(|| Instant::now() + deadlines::AGENT_MODE.get());
+    }
+
+    /// Whether an answer that may change what the agent asks about is still to come.
+    fn settling(&self) -> bool {
+        let has_modes = !self.mode.is_empty() || !self.available_modes.is_empty();
+        (self.asked.values()).any(|a| match a {
+            Asked::Mode(_) => true,
+            Asked::Config => has_modes,
+            _ => false,
+        })
+    }
+
+    /// Sends the held prompt once the agent has confirmed that it asks; ends the turn, with
+    /// nothing sent, when it cannot.
+    fn send_held(&mut self) {
+        if self.held.is_none() {
+            return;
+        }
+        self.ask_again();
+        if self.settling() {
+            return self.expect_confirmation();
+        }
+        self.confirm_by = None;
+        if unasked(&self.mode) {
+            let why = if self.available_modes.iter().any(|m| m == ASKING_MODE) {
+                NOT_SWITCHED
+            } else {
+                NO_ASKING_MODE
+            };
+            return self.end_turn(TurnEnd::Error, Some(why.into()));
+        }
+        if let Some(params) = self.held.take() {
+            self.request("session/prompt", params, Asked::Prompt);
+        }
+    }
+
+    /// The agent did not answer about its mode or settings in time.
+    fn unconfirmed(&mut self) {
+        self.confirm_by = None;
+        // A later prompt asks again.
+        self.asked
+            .retain(|_, a| !matches!(a, Asked::Mode(_) | Asked::Config));
+        if self.held.is_some() {
+            let why = if unasked(&self.mode) {
+                NOT_SWITCHED
+            } else {
+                UNCONFIRMED
+            };
+            self.end_turn(TurnEnd::Error, Some(why.into()));
+        } else if self.turn && unasked(&self.mode) {
+            self.unsafe_agent = Some(LEFT_ASKING);
+        }
     }
 
     /// Applies any desired model, effort, or mode against the open session's advertised ACP options.
@@ -1337,7 +1451,7 @@ impl Bridge {
                 self.request(
                     "session/set_config_option",
                     json!({"sessionId": &sid, "configId": config_id, "value": model}),
-                    Asked::Ignore,
+                    Asked::Config,
                 );
             }
         }
@@ -1357,7 +1471,7 @@ impl Bridge {
                 self.request(
                     "session/set_config_option",
                     json!({"sessionId": &sid, "configId": config_id, "value": effort}),
-                    Asked::Ignore,
+                    Asked::Config,
                 );
             }
         }
@@ -1376,14 +1490,15 @@ impl Bridge {
         } else {
             None
         };
-        if let Some(mode_id) = mode_id
+        // Never asked to stop asking.
+        if let Some(mode_id) = mode_id.filter(|m| !unasked(m))
             && self.last_sent_mode.as_deref() != Some(mode_id.as_str())
         {
             self.last_sent_mode = Some(mode_id.clone());
             self.request(
                 "session/set_mode",
-                json!({"sessionId": &sid, "modeId": mode_id}),
-                Asked::Ignore,
+                json!({"sessionId": &sid, "modeId": &mode_id}),
+                Asked::Mode(mode_id),
             );
         }
     }
@@ -1464,8 +1579,8 @@ impl Bridge {
                             }));
                         }
                         blocks.push(json!({"type": "text", "text": text}));
-                        let params = json!({"sessionId": session, "prompt": blocks});
-                        self.request("session/prompt", params, Asked::Prompt);
+                        self.held = Some(json!({"sessionId": session, "prompt": blocks}));
+                        self.send_held();
                     }
                     Err(e) => respond(id, Err(e)),
                 }
@@ -1475,7 +1590,10 @@ impl Bridge {
             Op::Abort => {
                 respond(id, Ok(()));
                 self.cancel_terminals();
-                if self.turn {
+                if self.held.is_some() {
+                    // The agent has nothing of this turn to stop.
+                    self.end_turn(TurnEnd::Aborted, None);
+                } else if self.turn {
                     self.aborted = true;
                     self.cancel_deadline
                         .get_or_insert_with(|| Instant::now() + cancel_timeout());
@@ -1648,6 +1766,7 @@ impl Bridge {
         self.context_injected = false;
         self.reset_session_config();
         self.permissions.clear();
+        self.held = None;
         self.keeping.clear();
         self.unstored.clear();
         self.started.clear();
@@ -1680,6 +1799,8 @@ impl Bridge {
         self.close_permissions();
         self.turn = false;
         self.aborted = false;
+        self.held = None;
+        self.confirm_by = None;
         self.cancel_deadline = None;
         self.in_progress_output.clear();
         for held in std::mem::take(&mut self.bridged) {
@@ -1833,10 +1954,10 @@ impl Bridge {
                         if let Ok(res) = result {
                             self.capture_config_options(res);
                             self.capture_modes(res);
-                            self.ask_again(&session, res);
                         }
                         self.context_injected = was_loaded;
                         self.session = Some(session.clone());
+                        self.ask_again();
                         self.renewing = false;
                         self.sync_config();
                         respond(op, Ok(()));
@@ -1864,9 +1985,31 @@ impl Bridge {
                 }
                 Err(e) => self.end_turn(TurnEnd::Error, Some(e)),
             },
-            Asked::Ignore => {
+            Asked::Config => {
                 if let Ok(res) = result {
                     self.capture_config_options(res);
+                }
+                self.send_held();
+            }
+            Asked::Mode(mode) => {
+                match result {
+                    Ok(_) => self.mode = mode,
+                    Err(why) => eprintln!("the agent did not change its mode: {why}"),
+                }
+                if self.held.is_some() {
+                    // Once refused, it is not asked again for this prompt.
+                    if unasked(&self.mode) {
+                        self.end_turn(TurnEnd::Error, Some(NOT_SWITCHED.into()));
+                    } else {
+                        self.send_held();
+                    }
+                } else {
+                    if !self.settling() {
+                        self.confirm_by = None;
+                    }
+                    if self.turn && !self.aborted && unasked(&self.mode) {
+                        self.unsafe_agent = Some(LEFT_ASKING);
+                    }
                 }
             }
         }
@@ -1916,6 +2059,12 @@ impl Bridge {
             return;
         }
         let update = &params["update"];
+        if update["sessionUpdate"] == "current_mode_update" {
+            if let Some(mode) = update["currentModeId"].as_str() {
+                self.mode_is(mode);
+            }
+            return;
+        }
         if update["sessionUpdate"] == "config_option_update" {
             if self.capture_config_options(update) {
                 self.sync_config();
@@ -2462,12 +2611,17 @@ impl Bridge {
     /// The next moment something the service owes is overdue.
     fn due(&self) -> Option<Instant> {
         let keeping = self.keeping.values().map(|k| k.deadline);
-        keeping.chain(self.unstored.values().copied()).min()
+        (keeping.chain(self.unstored.values().copied()))
+            .chain(self.confirm_by)
+            .min()
     }
 
     /// Gives up what the service did not answer in time.
     fn overdue(&mut self) {
         let now = Instant::now();
+        if self.confirm_by.is_some_and(|d| d <= now) {
+            self.unconfirmed();
+        }
         let late: Vec<String> = self
             .keeping
             .iter()
@@ -2791,6 +2945,10 @@ fn start(program: &str, args: &[String]) -> io::Result<(Child, Bridge, mpsc::Rec
         desired_effort: None,
         config_options: Vec::new(),
         available_modes: Vec::new(),
+        mode: String::new(),
+        held: None,
+        confirm_by: None,
+        unsafe_agent: None,
         last_sent_model: None,
         last_sent_effort: None,
         last_sent_mode: None,
@@ -2845,6 +3003,12 @@ pub fn run(args: &[String]) -> i32 {
             break;
         }
         bridge.overdue();
+        if let Some(why) = bridge.unsafe_agent {
+            eprintln!("{why}");
+            forced = Some((TurnEnd::Error, Some(why.to_owned())));
+            code = 1;
+            break;
+        }
         let deadline = [bridge.cancel_deadline, bridge.due()]
             .into_iter()
             .flatten()

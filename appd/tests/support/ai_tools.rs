@@ -283,16 +283,10 @@ fn claude_on_this_mac_says_what_it_finds_of_claude_and_of_the_program_that_conne
         refused.to_string().contains("claude-agent-acp"),
         "{refused}"
     );
-    // Typed by hand, it is recognised however its name is written.
+    // Typed by hand, it is recognised where it is the command that is run.
     for command in [
         &["npx", "@zed-industries/claude-code-acp"][..],
-        &["npx", "-y", "@zed-industries/claude-agent-acp"],
-        &["npx", "@agentclientprotocol/claude-agent-acp@0.107.0"],
-        &[
-            "node",
-            "/x/node_modules/@zed-industries/claude-code-acp/dist/index.js",
-        ],
-        &["/bin/sh", "-c", "exec claude-code-acp"],
+        &["ssh", "build-box", "claude-code-acp"],
     ] {
         let refused = w.err("set_agent", json!({"bot": bot, "command": command}));
         let said = refused.to_string();
@@ -1417,4 +1411,46 @@ fn claude_on_the_shells_own_path_is_typed_by_its_name() {
     let mut w = Window::connect(&home);
     let found = w.ok("claude_code", json!({}));
     assert_eq!(found["typed"], "claude", "{found}");
+}
+
+#[test]
+fn a_command_saved_before_that_starts_an_old_adapter_stays_as_it_is_and_does_not_start() {
+    let home = home("old-wrapper");
+    let stored = r#"["env","CLAUDE_CONFIG_DIR=/x","npx","@agentclientprotocol/claude-agent-acp@0.107.0"]"#;
+    let bot = {
+        let _service = Service::start(&home);
+        let mut w = Window::connect(&home);
+        let bot = w.create_bot();
+        w.ok(
+            "set_agent",
+            json!({"bot": bot, "command": ["some-agent"], "wholeDisk": true}),
+        );
+        bot
+    };
+    rusqlite::Connection::open(home.join("app.db"))
+        .unwrap()
+        .execute(
+            "UPDATE agents SET command = ?2 WHERE bot = ?1",
+            rusqlite::params![bot, stored],
+        )
+        .unwrap();
+    let _service = Service::start_with(&home, |c| {
+        c.env("PATH", "/usr/bin:/bin");
+    });
+    let mut w = Window::connect(&home);
+    let said = w
+        .err(
+            "prompt",
+            json!({"bot": bot, "nonce": "n1", "text": "hello"}),
+        )
+        .to_string();
+    assert!(said.contains("shows your secrets"), "{said}");
+    assert!(said.contains("Settings, under Engine"), "{said}");
+    let kept: String = rusqlite::Connection::open(home.join("app.db"))
+        .unwrap()
+        .query_row("SELECT command FROM agents WHERE bot = ?1", [&bot], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(kept, stored);
 }

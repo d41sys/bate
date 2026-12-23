@@ -22,12 +22,22 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 /// is ignored; with `advertise-config`, `session/new`
 /// advertises `configOptions` and `modes`; with `late-config`, `session/new` emits a
 /// `config_option_update` before answering.
+///
+/// The modes are claude-agent-acp 0.109.1's. With `unasked`, a conversation is opened and reopened
+/// in `auto`; with `no-default`, so and with no mode that asks; with `asks`, in `default` with a
+/// model to change. `session/set_mode` is refused with `mode-fails` and not answered with
+/// `mode-silent`. With `downgrade`, a change of model leaves `acceptEdits`.
 const AGENT: &str = r#"#!/bin/sh
 echo $$ > agent.pid
 session=s1
 late_ask=0
 say() { printf '%s\n' "$1"; }
 result() { say "{\"jsonrpc\":\"2.0\",\"id\":$1,\"result\":$2}"; }
+auto='{"id":"auto","name":"Auto"},'
+asking='{"id":"default","name":"Manual"},'
+rest='{"id":"acceptEdits","name":"Accept Edits"},{"id":"plan","name":"Plan Mode"}'
+modes() { say "\"modes\":{\"currentModeId\":\"$1\",\"availableModes\":[$2$rest]}"; }
+drifted=0
 update() { say "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"$session\",\"update\":$1}}"; }
 chunk() { update "{\"sessionUpdate\":\"$1\",\"content\":{\"type\":\"text\",\"text\":\"$2\"}}"; }
 echo "not json: a banner"
@@ -42,7 +52,13 @@ while IFS= read -r line; do
         result "$id" '{"protocolVersion":1,"agentCapabilities":{"loadSession":true},"authMethods":[{"id":"login","name":"Login","description":"run `agent login` in a terminal"}]}'
       fi ;;
     *'"method":"session/new"'*)
-      if [ -e signed-out ]; then
+      if [ -e no-default ]; then
+        result "$id" "{\"sessionId\":\"s1\",$(modes auto "$auto")}"
+      elif [ -e unasked ]; then
+        result "$id" "{\"sessionId\":\"s1\",$(modes auto "$auto$asking")}"
+      elif [ -e asks ]; then
+        result "$id" "{\"sessionId\":\"s1\",$(modes default "$auto$asking"),\"configOptions\":[{\"id\":\"model\",\"category\":\"model\",\"options\":[{\"value\":\"m2\",\"name\":\"M2\"}]}]}"
+      elif [ -e signed-out ]; then
         say "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":-32000,\"message\":\"Authentication required\"}}"
       elif [ -e advertise-config ]; then
         result "$id" '{"sessionId":"s1","configOptions":[{"id":"model","name":"Model","category":"model","type":"select","currentValue":"m1","options":[{"value":"m1","name":"M1"},{"value":"m2","name":"M2"}]},{"id":"thought_level","name":"Effort","category":"thought_level","type":"select","currentValue":"low","options":[{"value":"low","name":"Low"},{"value":"high","name":"High"}]}],"modes":{"currentModeId":"default","availableModes":[{"id":"default","name":"Default"},{"id":"plan","name":"Plan"}]}}'
@@ -60,13 +76,33 @@ while IFS= read -r line; do
         [ -e slow-load ] && sleep 0.3
         session=$(printf '%s' "$line" | sed -n 's/.*"sessionId":"\([^"]*\)".*/\1/p')
         chunk agent_message_chunk "words from before"
-        result "$id" null
+        if [ -e unasked ]; then
+          result "$id" "{$(modes auto "$auto$asking")}"
+        else
+          result "$id" null
+        fi
       fi ;;
-    *'"method":"session/set_config_option"'*) result "$id" '{}' ;;
-    *'"method":"session/set_mode"'*) result "$id" '{}' ;;
+    *'"method":"session/set_config_option"'*)
+      [ -e downgrade ] && update '{"sessionUpdate":"current_mode_update","currentModeId":"acceptEdits"}'
+      result "$id" '{}' ;;
+    *'"method":"session/set_mode"'*)
+      if [ -e mode-fails ]; then
+        say "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":-32603,\"message\":\"Invalid Mode\"}}"
+      elif [ ! -e mode-silent ]; then
+        update '{"sessionUpdate":"config_option_update","configOptions":[{"id":"mode","category":"mode","type":"select","currentValue":"default","options":[{"value":"default","name":"Manual"}]}]}'
+        result "$id" '{}'
+        if [ "$drifted" = 1 ]; then
+          drifted=0
+          chunk agent_message_chunk "asking again"
+          result "$prompt" '{"stopReason":"end_turn"}'
+        fi
+      fi ;;
     *'"method":"session/prompt"'*)
       prompt=$id
       case "$line" in
+        *'drift'*)
+          drifted=1
+          update '{"sessionUpdate":"current_mode_update","currentModeId":"acceptEdits"}' ;;
         *'use a tool'*)
           update '{"sessionUpdate":"tool_call","toolCallId":"t1","title":"List files","kind":"execute","status":"pending","rawInput":{"command":"ls -la"}}'
           say '{"jsonrpc":"2.0","id":900,"method":"session/request_permission","params":{"sessionId":"s1","toolCall":{"toolCallId":"t1","title":"List files","kind":"execute","rawInput":{"command":"ls -la"}},"options":[{"optionId":"ever","name":"Always allow","kind":"allow_always"},{"optionId":"yes","name":"Allow","kind":"allow_once"},{"optionId":"no","name":"Reject","kind":"reject_once"}]}}' ;;
@@ -2370,4 +2406,144 @@ fn a_claude_adapter_too_old_to_hide_secrets_is_never_run() {
         let _ = fs::remove_file(dir.join("ran"));
     }
     let _ = fs::remove_dir_all(&dir);
+}
+
+const NOT_SWITCHED: &str = "Nothing was sent: the agent is set to act without asking, and it did \
+    not switch back to asking first.";
+
+fn mark<'a>(files: &'a [&'a str]) -> impl FnOnce(&Path) + 'a {
+    move |dir| {
+        for file in files {
+            fs::write(dir.join(file), "").unwrap();
+        }
+    }
+}
+
+/// A turn of `bridge` ends saying `why`, and the agent was never given the prompt.
+fn nothing_is_sent(bridge: &mut Bridge, why: &str) {
+    assert_eq!(bridge.rest(), [end(TurnEnd::Error, Some(why))]);
+    let log = bridge.log();
+    assert!(!log.contains("session/prompt"), "{log}");
+}
+
+#[test]
+fn no_prompt_goes_to_an_agent_that_has_not_confirmed_a_mode_that_asks() {
+    for (name, files, why) in [
+        ("mode-fails", &["unasked", "mode-fails"][..], NOT_SWITCHED),
+        ("mode-silent", &["unasked", "mode-silent"], NOT_SWITCHED),
+        (
+            "no-default",
+            &["no-default"],
+            "Nothing was sent: the agent is set to act without asking and offers no mode in which \
+             it asks.",
+        ),
+    ] {
+        let mut bridge =
+            Bridge::start_custom(name, AGENT, &[("BATE_ACP_MODE_MS", "300")], mark(files));
+        bridge.prompt("hello");
+        nothing_is_sent(&mut bridge, why);
+    }
+}
+
+#[test]
+fn a_prompt_waits_for_the_switch_back_and_then_goes() {
+    let mut bridge = Bridge::start_in("mode-switched", mark(&["unasked"]));
+    bridge.prompt("count tokens");
+    assert_eq!(bridge.rest(), [end(TurnEnd::Done, None)]);
+    let log = bridge.log();
+    let (switch, prompt) = (log.find("session/set_mode"), log.find("session/prompt"));
+    assert!(switch < prompt && switch.is_some(), "{log}");
+    assert_eq!(
+        bridge.method_request("session/new")["params"]["_meta"]["claudeCode"]["options"]
+            ["allowDangerouslySkipPermissions"],
+        false
+    );
+}
+
+#[test]
+fn a_conversation_loaded_again_is_asked_about_the_same() {
+    let mut bridge = Bridge::start_in("mode-load", mark(&["unasked", "mode-fails"]));
+    assert_eq!(
+        bridge.request(Op::Open {
+            bot: "b".into(),
+            session: "s1".into()
+        }),
+        None
+    );
+    assert!(matches!(bridge.next(), Event::Session { .. }));
+    bridge.turn("hello");
+    nothing_is_sent(&mut bridge, NOT_SWITCHED);
+    // Started anew for changed connectors, with the conversation loaded in it.
+    assert_eq!(
+        bridge.request(Op::Renew {
+            connectors: Vec::new(),
+            load: true
+        }),
+        None
+    );
+    assert!(matches!(bridge.next(), Event::Session { .. }));
+    bridge.turn("hello");
+    nothing_is_sent(&mut bridge, NOT_SWITCHED);
+}
+
+#[test]
+fn a_change_of_model_that_leaves_asking_is_set_back_before_the_prompt() {
+    for (name, files) in [
+        ("downgrade", &["asks", "downgrade"][..]),
+        ("downgrade-fails", &["asks", "downgrade", "mode-fails"]),
+    ] {
+        let mut bridge = Bridge::start_in(name, mark(files));
+        assert_eq!(bridge.request(Op::Start { bot: "b".into() }), None);
+        assert!(matches!(bridge.next(), Event::Session { .. }));
+        assert_eq!(
+            bridge.request(Op::SetModel {
+                model: "m2".into(),
+                effort: None
+            }),
+            None
+        );
+        bridge.turn("count tokens");
+        if files.contains(&"mode-fails") {
+            nothing_is_sent(&mut bridge, NOT_SWITCHED);
+        } else {
+            assert_eq!(bridge.rest(), [end(TurnEnd::Done, None)]);
+            let log = bridge.log();
+            let (switch, prompt) = (log.find("session/set_mode"), log.find("session/prompt"));
+            assert!(switch < prompt && switch.is_some(), "{log}");
+        }
+    }
+}
+
+#[test]
+fn an_agent_that_leaves_asking_by_itself_is_set_back_or_stopped() {
+    let mut bridge = Bridge::start_in("drift", mark(&["asks"]));
+    bridge.prompt("drift");
+    assert_eq!(
+        bridge.rest(),
+        [text("asking again"), end(TurnEnd::Done, None)]
+    );
+
+    let stopped = "The agent began to act without asking and did not switch back, so Bate stopped \
+                   it.";
+    for (name, file) in [("drift-fails", "mode-fails"), ("drift-silent", "mode-silent")] {
+        let mut bridge = Bridge::start_custom(
+            name,
+            AGENT,
+            &[("BATE_ACP_MODE_MS", "300")],
+            mark(&["asks", file]),
+        );
+        bridge.prompt("drift");
+        assert_eq!(bridge.rest(), [end(TurnEnd::Error, Some(stopped))]);
+        // The engine ends with it, so nothing more reaches the agent.
+        assert!(!matches!(bridge.engine.output.recv(), Ok(Some(_))));
+    }
+}
+
+#[test]
+fn a_prompt_that_waits_for_the_switch_can_be_stopped() {
+    let mut bridge = Bridge::start_in("mode-abort", mark(&["unasked", "mode-silent"]));
+    bridge.prompt("hello");
+    assert_eq!(bridge.request(Op::Abort), None);
+    assert_eq!(bridge.rest(), [end(TurnEnd::Aborted, None)]);
+    assert!(!bridge.log().contains("session/prompt"));
 }

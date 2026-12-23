@@ -7887,30 +7887,68 @@ fn outbox_row_from(r: &rusqlite::Row<'_>) -> Result<OutboxRow> {
 mod tests {
 
     #[test]
-    fn a_bot_on_the_old_claude_connection_is_moved_to_the_new() {
+    fn a_bot_on_the_old_claude_connection_is_moved_to_the_new_and_told_once() {
         let dir = std::env::temp_dir().join(format!("appd-store-adapter-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let store = Store::open(&dir.join("app.db")).unwrap();
-        store.create_bot("b1", "Ada", 1).unwrap();
-        store.create_bot("b2", "Bee", 1).unwrap();
-        let old = ["claude-code-acp".to_owned()];
-        let other = [
-            "npx".to_owned(),
-            "@zed-industries/claude-code-acp".to_owned(),
+        let commands = [
+            r#"["claude-code-acp"]"#,
+            r#"["ssh","build-box","npx","@zed-industries/claude-code-acp"]"#,
+            r#"["docker","run","-i","my-image","claude-code-acp"]"#,
+            r#"["env","CLAUDE_CONFIG_DIR=/x","npx","@agentclientprotocol/claude-agent-acp@0.107.0"]"#,
+            r#"["opencode","acp","--cwd","/Users/a/dev/claude-code-acp"]"#,
+            r#"["/opt/claude-code-acp"]"#,
+            r#"["claude-code-acp","--x"]"#,
         ];
-        store.set_agent("b1", Some(&old), false).unwrap();
-        store.set_agent("b2", Some(&other), false).unwrap();
+        for (i, command) in commands.iter().enumerate() {
+            let bot = format!("b{i}");
+            store.create_bot(&bot, &bot, 1).unwrap();
+            let words: Vec<String> = serde_json::from_str(command).unwrap();
+            store.set_agent(&bot, Some(&words), false).unwrap();
+            store
+                .0
+                .execute(
+                    "UPDATE agents SET command = ?2 WHERE bot = ?1",
+                    [&bot, *command],
+                )
+                .unwrap();
+        }
         drop(store);
+        // Opened twice: what was said is said once.
+        drop(Store::open(&dir.join("app.db")).unwrap());
         let store = Store::open(&dir.join("app.db")).unwrap();
-        assert_eq!(
-            store.agent("b1").unwrap(),
-            Some(vec!["claude-agent-acp".to_owned()])
-        );
-        assert_eq!(
-            store.agent("b2").unwrap(),
-            Some(vec!["claude-agent-acp".to_owned()])
-        );
+        for (i, command) in commands.iter().enumerate() {
+            let bot = format!("b{i}");
+            let kept: String = store
+                .0
+                .query_row("SELECT command FROM agents WHERE bot = ?1", [&bot], |r| {
+                    r.get(0)
+                })
+                .unwrap();
+            let told: Vec<String> = store
+                .0
+                .prepare(
+                    "SELECT entry FROM transcript JOIN conversations \
+                     ON conversations.id = transcript.conversation WHERE bot = ?1",
+                )
+                .unwrap()
+                .query_map([&bot], |r| r.get(0))
+                .unwrap()
+                .collect::<std::result::Result<_, _>>()
+                .unwrap();
+            if i == 0 {
+                assert_eq!(kept, r#"["claude-agent-acp"]"#);
+                assert_eq!(told.len(), 1, "{told:?}");
+                let said = &told[0];
+                assert!(said.contains(r#""type":"notice""#), "{said}");
+                assert!(said.contains("claude-code-acp to claude-agent-acp"), "{said}");
+                assert!(said.contains("Settings, under Engine"), "{said}");
+            } else {
+                assert_eq!(&kept, command);
+                assert!(told.is_empty(), "{told:?}");
+            }
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
