@@ -4918,18 +4918,14 @@ impl Core {
                 Ok(Some(json!({})))
             }
             "list_room" => {
-                let project = self.room_of(f)?;
+                let project = self.room_of(client, f)?;
                 let id = project.id.as_deref().unwrap_or_default();
                 Ok(Some(
                     json!({"room": self.store.room(id, ROOM_SHOWN).map_err(internal)?}),
                 ))
             }
             "send_room" => {
-                // A device has no rooms of chosen bots.
-                if f.get("roomId").is_some_and(|v| !v.is_null()) && self.is_device(client) {
-                    return Err(("forbidden", "not from a device".into()));
-                }
-                let project = self.room_of(f)?;
+                let project = self.room_of(client, f)?;
                 let id = project.id.clone().unwrap_or_default();
                 let named = match f.get("to") {
                     None | Some(Value::Null) => None,
@@ -10929,9 +10925,13 @@ impl Core {
     }
 
     /// The room `roomId` names, or the project `projectId` does, as a room's commands see it.
-    fn room_of(&self, f: &Value) -> Result<Project, Refusal> {
+    fn room_of(&self, client: u64, f: &Value) -> Result<Project, Refusal> {
         if f.get("roomId").is_none_or(Value::is_null) {
             return self.project_by_id(f);
+        }
+        // A device has no rooms of chosen bots.
+        if self.is_device(client) {
+            return Err(("forbidden", "not from a device".into()));
         }
         let id = str_field(f, "roomId")?;
         let room = self

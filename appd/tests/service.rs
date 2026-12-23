@@ -45676,3 +45676,57 @@ fn an_installed_agent_hands_work_over_the_bridge_and_says_where_tokens_are_not_k
     let m = list.last().unwrap();
     assert_eq!(m["stops"], false, "{m}");
 }
+
+#[test]
+fn a_device_can_neither_read_nor_write_a_room_of_chosen_bots() {
+    let home = home("handover-room-device");
+    let _service = Service::start_with(&home, |c| {
+        c.env("APPD_LAN_PORT", "0");
+    });
+    let mut w = Window::connect(&home);
+    let (a, b) = (w.create_bot(), w.create_bot());
+    let id = w.ok("set_room", json!({"room": {"name": "Desk", "bots": [a, b]}}))["room"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let port = w.ok("set_lan", json!({"on": true}))["port"]
+        .as_u64()
+        .unwrap();
+    let code = w.ok("pair_device", json!({}))["code"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let mut device = Device::new(port);
+    let body = json!({"code": code, "name": "Phone"}).to_string();
+    let (status, _, cookie) = device.call("POST", "/api/pair", &body, true);
+    assert_eq!(status, 200);
+    device.cookie = Some(cookie.unwrap().split(';').next().unwrap().to_owned());
+    let session: Value = serde_json::from_str(&device.post("/api/session", "").1).unwrap();
+    let session = session["session"].as_str().unwrap().to_owned();
+    for (n, (command, mut frame)) in [
+        ("hello", json!({"protocol": 1})),
+        ("list_room", json!({"roomId": id})),
+        ("send_room", json!({"roomId": id, "text": "hi"})),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let n = n.to_string();
+        frame["id"] = n.clone().into();
+        frame["type"] = command.into();
+        let path = format!("/api/send?session={session}");
+        assert_eq!(device.post(&path, &frame.to_string()).0, 200);
+        let answer = (0..10).find_map(|_| {
+            let path = format!("/api/recv?session={session}");
+            let (_, body, _) = device.call("GET", &path, "", true);
+            let lines: Vec<Value> = serde_json::from_str(&body).unwrap();
+            lines
+                .into_iter()
+                .find(|v| v["type"] == "response" && v["id"] == n)
+        });
+        let answer = answer.expect("an answer");
+        if command != "hello" {
+            assert_eq!(answer["code"], "forbidden", "{command}");
+        }
+    }
+}
