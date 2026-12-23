@@ -3,7 +3,6 @@
 size 760 700
 press project-p1
 wait
-press page-menu
 press page-menu-list:2
 wait
 press surface-surface://orchard/trees

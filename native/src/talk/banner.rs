@@ -65,9 +65,9 @@ pub fn banner(app: &App, k: &Tokens, bot: &Bot) -> Option<V> {
     let mut out = col()
         .key("paused-box")
         .shrink(0.0)
-        .child(column_in(crate::starters::lane(app), line));
+        .child(column_in(crate::tokens::THREAD_W, line));
     if let Some(failure) = forms::failure(app, k, RESUME_KEY) {
-        out = out.child(column_in(crate::starters::lane(app), failure));
+        out = out.child(column_in(crate::tokens::THREAD_W, failure));
     }
     Some(out.pad_xy(0.0, SPACE_2))
 }
@@ -120,9 +120,9 @@ pub fn browser_banner(app: &App, k: &Tokens, bot: &Bot) -> Option<V> {
     let mut out = col()
         .key("browser-taken-box")
         .shrink(0.0)
-        .child(column_in(crate::starters::lane(app), line));
+        .child(column_in(crate::tokens::THREAD_W, line));
     if let Some(failure) = forms::failure(app, k, HAND_BACK_KEY) {
-        out = out.child(column_in(crate::starters::lane(app), failure));
+        out = out.child(column_in(crate::tokens::THREAD_W, failure));
     }
     Some(out.pad_xy(0.0, SPACE_1))
 }
@@ -162,6 +162,6 @@ pub fn ephemeral_banner(app: &App, k: &Tokens) -> Option<V> {
             .key("ephemeral-box")
             .shrink(0.0)
             .pad_xy(0.0, SPACE_1)
-            .child(column_in(crate::starters::lane(app), line)),
+            .child(column_in(crate::tokens::THREAD_W, line)),
     )
 }

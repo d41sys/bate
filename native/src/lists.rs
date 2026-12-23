@@ -113,7 +113,6 @@ pub fn open_list(app: &App, cx: &Cx, k: &Tokens) -> Option<V> {
     match app.popover? {
         Popover::Conversations => Some(conversations_list(app, k, tall)),
         Popover::Model => Some(model_list(app, cx, k, tall)),
-        Popover::Pages => crate::pages::menu(app, cx),
         Popover::Context => Some(crate::talk::context_popover(app, k)),
         Popover::Export => Some(export_popover(app, k)),
     }
@@ -767,7 +766,7 @@ pub fn attached(app: &App, k: &Tokens) -> Option<V> {
             .key(key)
             .gap(SPACE_1)
             .align(Align::Center)
-            .max_w(CHAT_W)
+            .max_w(THREAD_W)
             .pad_edges(weft::Edges {
                 top: SPACE_0,
                 right: SPACE_0,

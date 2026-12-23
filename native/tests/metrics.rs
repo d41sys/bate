@@ -24,57 +24,24 @@ fn body_font() -> (f32, f32) {
 }
 
 #[test]
-fn the_sidebar_has_the_width_the_padding_and_the_rows_of_the_stylesheet() {
+fn the_rows_of_the_sidebar_have_one_height_and_one_gap() {
     let mut w = page_sized(PAGE);
-    let columns = rule(".app", "grid-template-columns");
-    close(
-        by_key(&mut w.rt, "sidebar").w,
-        px(&words(&columns)[0]),
-        "sidebar width",
-    );
-    let pad = rule(".sidebar", "padding");
-    let pad = words(&pad);
-    let (pad_y, pad_x) = (px(&pad[0]), px(&pad[1]));
-    let row = by_key(&mut w.rt, "bot-b5");
-    close(
-        row.h,
-        px(&rule(".sidebar .row", "min-height")),
-        "a bot's row",
-    );
-    close(row.x, pad_x, "the sidebar's side padding");
-    close(
-        row.w,
-        px(&words(&columns)[0]) - 2.0 * pad_x,
-        "a row's width",
-    );
-    let heading = by_text(&mut w.rt, "Projects");
-    close(
-        heading.x,
-        pad_x + px(&words(&rule(".sidebar h2", "margin"))[1]),
-        "a heading's left margin",
-    );
-    close(
-        heading.y,
-        // `.app`'s padding, the sidebar's, the Today and Activity rows, the sidebar's gap, then the
-        // heading:
-        // its line is the height of the round button beside it (`.round`'s width, a control's
-        // height), and `h2` is in the middle of it.
-        px(&words(&rule(".app", "padding"))[0])
-            + pad_y
-            // Today's row is as tall as the other rows of the sidebar's foot: a control.
-            + native::tokens::CONTROL_H
-            + native::tokens::SPACE_0
-            + px(&rule(".sidebar .row", "min-height"))
-            + px(&rule(".sidebar", "gap"))
-            + (px(&rule("button.round", "width")) - px(&rule(".sidebar h2", "line-height"))) / 2.0,
-        "the first heading's top",
-    );
-    let new = by_key(&mut w.rt, "new-conversation");
-    close(
-        new.h,
-        px(&rule(".sidebar .foot .new", "min-height")),
-        "the new conversation row",
-    );
+    let rows: Vec<_> = ["today", "activity", "addons", "settings", "bot-b5"]
+        .iter()
+        .map(|key| by_key(&mut w.rt, key))
+        .collect();
+    for row in &rows {
+        close(row.h, native::tokens::CONTROL_H, "a row's height");
+        close(row.x, rows[0].x, "a row's start");
+        close(row.w, rows[0].w, "a row's width");
+    }
+    for pair in [(0, 1), (2, 3)] {
+        close(
+            rows[pair.1].y - (rows[pair.0].y + rows[pair.0].h),
+            native::tokens::SPACE_0,
+            "the gap between two rows",
+        );
+    }
 }
 
 #[test]
@@ -98,13 +65,8 @@ fn the_text_of_the_sidebar_has_the_sizes_of_the_stylesheet() {
 }
 
 #[test]
-fn the_header_is_as_tall_as_the_stylesheet_says() {
+fn the_title_of_the_header_has_the_size_of_the_stylesheet() {
     let mut w = page_sized(PAGE);
-    close(
-        by_key(&mut w.rt, "header").h,
-        px(&rule("main > header", "min-height")),
-        "header",
-    );
     let title = by_text_under(&mut w.rt, "header", "Maple");
     check_text(
         &mut w.rt,
@@ -116,12 +78,13 @@ fn the_header_is_as_tall_as_the_stylesheet_says() {
     );
 }
 
-/// The conversation's column is `--chat-w` wide at most and in the middle of the main area, whose
+/// The conversation's column is `--thread-w` wide at most, the width of every page's content, and
+/// in the middle of the main area, whose
 /// padding (`main`) is on both sides; the message box and the messages share it.
 #[test]
 fn the_column_is_centred_and_as_wide_as_the_chat_width_at_most() {
     let main_pad = px(&words(&rule("main", "padding"))[1]);
-    let chat_w = px("var(--chat-w)");
+    let chat_w = px("var(--thread-w)");
     let side_w = px(&words(&rule(".app", "grid-template-columns"))[0]);
     let app_pad = words(&rule(".app", "padding"))
         .iter()
@@ -130,6 +93,11 @@ fn the_column_is_centred_and_as_wide_as_the_chat_width_at_most() {
     let (right, left) = (app_pad[1], app_pad[3]);
     for width in [1568.0, 1200.0, 900.0, 700.0] {
         let mut w = page_sized((width, 917.0));
+        let side_w = if width < native::tokens::DRAWER_W {
+            0.0
+        } else {
+            side_w
+        };
         let main_x = side_w + left;
         let main_w = width - side_w - left - right;
         let room = main_w - 2.0 * main_pad;

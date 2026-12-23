@@ -140,7 +140,6 @@ pub enum Popover {
     /// The open bot's model and thinking effort.
     Model,
     /// The pages of the screen shown, from its title.
-    Pages,
     /// Read-only context window breakdown (`context_report`).
     Context,
     /// Export options (`format`, `includeTools`, `includeThinking`).
@@ -153,6 +152,9 @@ pub struct Typed {
     pub value: String,
     pub shown: bool,
 }
+
+/// What is shown: the screen, and whose.
+pub type Place = (Screen, Option<String>, Option<String>, Option<String>);
 
 /// What one window holds.
 pub struct App {
@@ -176,6 +178,9 @@ pub struct App {
     pub calls: HashMap<i64, bool>,
     /// Long messages the person opened.
     pub whole: HashMap<i64, bool>,
+    /// Where the narrow window's sidebar drawer was opened: it is open while that is still what
+    /// is shown, so going anywhere from it closes it.
+    pub drawer: Option<Place>,
     /// What is typed in the message box.
     pub text: String,
     /// When true, the next prompt is sent with `"mode": "plan"` (read-only planning turn).
@@ -288,6 +293,17 @@ pub fn should_mark_seen(
 }
 
 impl App {
+    /// What is shown now.
+    pub fn place(&self) -> Place {
+        let open = self.state.open.as_ref();
+        (
+            self.screen,
+            open.map(|o| o.bot.clone()),
+            open.and_then(|o| o.conversation.clone()),
+            self.project.clone(),
+        )
+    }
+
     /// `want` is a bot to open as soon as the service answers; `now` is the moment the times are
     /// said against, or `None` to follow the system's clock.
     pub fn new(bridge: Bridge, zone: Zone, now: Option<i64>, want: Option<&str>) -> App {
@@ -305,6 +321,7 @@ impl App {
             runs: HashMap::new(),
             calls: HashMap::new(),
             whole: HashMap::new(),
+            drawer: None,
             text: String::new(),
             plan_mode: false,
             rewind_keep_lesson: false,

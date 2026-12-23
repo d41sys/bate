@@ -80,11 +80,6 @@ fn the_model_list_looks_as_it_did() {
 }
 
 #[test]
-fn the_menu_of_a_title_looks_as_it_did() {
-    run("menu", &[]);
-}
-
-#[test]
 fn a_tip_looks_as_it_did() {
     run("tip", &[]);
 }
@@ -118,7 +113,6 @@ fn every_script_in_the_folder_is_run_by_a_test() {
             "hover",
             "light",
             "markdown",
-            "menu",
             "model",
             "model-effort",
             "queue",

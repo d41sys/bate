@@ -141,6 +141,7 @@ fn a_project_is_made_from_its_folder_name_and_bots_and_then_opened() {
             json!({"project": {"name": "pears2", "folder": "/work/pears", "bots": ["b5"], "hosts": []}})
         ]
     );
+    native::window::rest(&mut w.rt);
     assert!(!has_key(&mut w.rt, "project-dialog"), "the dialog shut");
     assert_eq!(
         w.rt.state().project().map(|p| p.name.as_str()),

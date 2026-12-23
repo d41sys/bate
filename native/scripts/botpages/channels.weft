@@ -4,7 +4,6 @@ size 900 760
 press bot-b1
 wait
 settle
-press page-menu
 press page-menu-list:3
 wait
 settle

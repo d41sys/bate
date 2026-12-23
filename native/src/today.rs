@@ -19,7 +19,7 @@ use crate::view::avatar;
 use proto::brief::{ActionStatus, BriefCard};
 use serde::Deserialize;
 use serde_json::json;
-use weft::{Align, Edges, El, col, row};
+use weft::{Align, Cx, Edges, El, col, row};
 
 type V = El<App>;
 
@@ -154,8 +154,19 @@ pub fn pause_report(app: &App) -> Vec<String> {
     says
 }
 
-pub fn view(app: &App, k: &Tokens) -> V {
-    let header = forms::page_header(k, "Today", None, Vec::new());
+pub fn view(app: &App, cx: &Cx, k: &Tokens) -> V {
+    let header = crate::pages::header(
+        app,
+        cx,
+        k,
+        crate::pages::title(k, "Today", None),
+        Some(crate::pages::line(
+            k,
+            "What needs you, and what your bots did.",
+        )),
+        Vec::new(),
+        None,
+    );
     let content = match app.state.pages.value::<Listed>(LISTED) {
         Some(listed) => sections(app, k, &listed),
         None => col()

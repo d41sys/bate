@@ -15,7 +15,6 @@ use crate::changes;
 use crate::chat::{self, Call, Item, Part, Said, Shown, Status};
 use crate::controls::{self, Tip, mono};
 use crate::conversations;
-use crate::forms;
 use crate::icons::{Glyph, sign, sign_icon};
 use crate::later;
 use crate::lists;
@@ -58,12 +57,31 @@ fn breathing() -> Transition {
         .scale(0.7)
 }
 
+/// The window is too narrow for the sidebar beside the page.
+pub(crate) fn narrow(cx: &Cx) -> bool {
+    cx.size().0 < DRAWER_W
+}
+
+/// The width the sidebar takes beside the page.
+pub(crate) fn side_taken(cx: &Cx) -> f32 {
+    if narrow(cx) { 0.0 } else { SIDE_W }
+}
+
+/// The ground of the window, which its cards sit on.
+fn ground(k: &Tokens) -> Color {
+    if k.scheme.is_dark() { k.bg } else { k.bg_side }
+}
+
 /// What a bubble of the person's is a share of: the room the conversation's column has (the
-/// column is `w_full().max_w(CHAT_W)`, so it is the room up to `CHAT_W`).
+/// column is `w_full().max_w(THREAD_W)`, so it is the room up to `THREAD_W`).
 fn column_room(app: &App, cx: &Cx) -> f32 {
     let (w, _) = cx.size();
-    (w - SIDE_W - SPACE_2 - changes::taken(app, cx) - crate::pane::taken(app, cx) - 2.0 * SPACE_5)
-        .clamp(0.0, CHAT_W)
+    (w - side_taken(cx)
+        - SPACE_2
+        - changes::taken(app, cx)
+        - crate::pane::taken(app, cx)
+        - 2.0 * SPACE_5)
+        .clamp(0.0, THREAD_W)
 }
 
 pub fn view(app: &App, cx: &Cx) -> V {
@@ -80,11 +98,41 @@ pub fn view(app: &App, cx: &Cx) -> V {
         main = main.child(pane);
     }
     // A day turns over without the service saying anything: every window looks each minute.
-    let mut window = row()
-        .on_interval(60.0, App::tick)
-        .fill(k.bg_side)
-        .child(sidebar(app, cx, &k))
-        .child(main.child(el().w(SPACE_2).shrink(0.0)));
+    let mut window = row().on_interval(60.0, App::tick).fill(ground(&k));
+    if !narrow(cx) {
+        window = window.child(
+            col()
+                .w(SIDE_W)
+                .shrink(0.0)
+                .pad_edges(Edges {
+                    top: SPACE_2,
+                    right: 0.0,
+                    bottom: SPACE_2,
+                    left: SPACE_2,
+                })
+                .child(
+                    sidebar(app, cx, &k)
+                        .grow(1.0)
+                        .h(0.0)
+                        .fill(k.bg_raised)
+                        .border(1.0, k.border)
+                        .radius(RADIUS_L)
+                        .clip(),
+                ),
+        );
+    }
+    let mut window = window.child(main.child(el().w(SPACE_2).shrink(0.0)));
+    if narrow(cx) && app.drawer == Some(app.place()) {
+        let width = (cx.size().0 - 4.0 * SPACE_6).min(SIDE_W);
+        let sheet = weft_kit::Sheet::new("nav-drawer", "Bate", weft_kit::Edge::Left)
+            .close_label("Close")
+            .size(width)
+            // The drawer's body has no height of its own to share out: the rows are given one.
+            .child(sidebar(app, cx, &k).h((cx.size().1 - 5.0 * SPACE_6).max(0.0)))
+            .on_dismiss(|app: &mut App, _| app.drawer = None)
+            .build(cx);
+        window = window.children(sheet);
+    }
     // A pane too wide for the row floats over all of it, with the scrim that closes it.
     for over in changes::overlay(app, cx, &k) {
         window = window.child(over);
@@ -282,11 +330,17 @@ fn bot_row(app: &App, cx: &Cx, k: &Tokens, bot: &Bot, order: &Reorder<App>, inde
         RowState::Unread => r = r.child(badge("New reply", k.bg_soft, k.fg_muted)),
         RowState::Idle => {}
     }
+    let line = col()
+        .shrink(0.0)
+        .child(order.item(cx, index, row_key.clone(), r))
+        .child(more(app, cx, k, bot, &row_key));
+    let chosen = app.state.open.as_ref().is_some_and(|o| o.bot == bot.id);
     col()
         .key(format!("li-{}", bot.id))
         .shrink(0.0)
-        .child(order.item(cx, index, row_key.clone(), r))
-        .child(more(app, cx, k, bot, &row_key))
+        .gap(SPACE_0)
+        .child(line)
+        .children(chosen.then(|| talks(app, k)).flatten())
 }
 
 /// The drag and the Alt+arrows of one list of bots, named `list`: the bot at `from` goes to where
@@ -474,14 +528,54 @@ fn talks(app: &App, k: &Tokens) -> Option<V> {
             ),
         );
     }
-    // The heading and the list are two children of the sidebar: its gap is between them.
+    // A line down the side ties them to the bot they are under.
     Some(
-        col()
-            .gap(SPACE_3)
+        row()
             .shrink(0.0)
-            .child(heading("Conversations", Some(live), None, k))
-            .child(list),
+            .gap(SPACE_2)
+            .pad_edges(Edges {
+                top: SPACE_0,
+                right: 0.0,
+                bottom: SPACE_2,
+                left: SPACE_4,
+            })
+            .child(el().w(1.0).shrink(0.0).fill(k.border_strong))
+            .child(
+                col()
+                    .w(0.0)
+                    .grow(1.0)
+                    .gap(SPACE_0)
+                    .child(heading("Conversations", Some(live), None, k))
+                    .child(list),
+            ),
     )
+}
+
+/// The first thing in the sidebar: what opens the command palette, shaped as the field it is.
+fn search_field(cx: &Cx, k: &Tokens) -> V {
+    controls::kit_cx_window(k.scheme, cx.size(), |cx| {
+        weft_kit::InputShell::new()
+            .key("search")
+            .role(Role::Button)
+            .label("Search and commands")
+            .size(weft_kit::InputSize::Small)
+            .leading_icon(weft::Builtin::Search)
+            .child(
+                text("Search")
+                    .font_size(SIZE_UI)
+                    .line_height(LEADING)
+                    .color(k.fg_muted)
+                    .w(0.0)
+                    .grow(1.0),
+            )
+            .trailing(weft_kit::Kbd::new(["⌘", "K"]).build(cx))
+            .build(cx)
+    })
+    .shrink(0.0)
+    .cursor(Cursor::Pointer)
+    .focusable()
+    .focus_ring(k.accent)
+    .on_press(|app: &mut App| crate::palette::open(app))
 }
 
 fn sidebar(app: &App, cx: &Cx, k: &Tokens) -> V {
@@ -495,6 +589,7 @@ fn sidebar(app: &App, cx: &Cx, k: &Tokens) -> V {
         projects = projects.child(
             col()
                 .shrink(0.0)
+                .gap(SPACE_0)
                 .child({
                     let id = project.id.clone();
                     let current = app.screen.of_project()
@@ -529,48 +624,16 @@ fn sidebar(app: &App, cx: &Cx, k: &Tokens) -> V {
             .enumerate()
             .map(|(i, &b)| bot_row(app, cx, k, &state.bots[b], &order, i)),
     );
-    // The foot's rows are `li`s a step apart, and the new conversation's has a margin under it.
     let mut foot = col().gap(SPACE_0).shrink(0.0);
     if state.open.is_some() {
         foot = foot.child(
-            col()
-                .pad_edges(Edges {
-                    top: 0.0,
-                    right: 0.0,
-                    bottom: SPACE_2,
-                    left: 0.0,
+            side_row(k, "new-conversation".to_owned(), "New conversation", false)
+                .on_press_with(|app: &mut App, act| {
+                    app.new_conversation();
+                    act.focus(COMPOSER);
                 })
-                .child(
-                    row()
-                        .key("new-conversation")
-                        .role(Role::Button)
-                        .label("New conversation")
-                        .h(ROW_H)
-                        .shrink(0.0)
-                        .gap(SPACE_2)
-                        .radius(RADIUS_PILL)
-                        .fill(k.fill())
-                        .hover_fill(k.fill_hover())
-                        .pressed_scale(0.98)
-                        .animate(Motion::ease(FAST))
-                        .cursor(Cursor::Pointer)
-                        .focusable()
-                        .focus_ring(k.accent)
-                        .align(Align::Center)
-                        .justify(Justify::Center)
-                        .on_press_with(|app: &mut App, act| {
-                            app.new_conversation();
-                            act.focus(COMPOSER);
-                        })
-                        .child(sign_icon(Glyph::NewConversation, k.fg))
-                        .child(
-                            text("New conversation")
-                                .font_size(SIZE_UI)
-                                .line_height(LEADING)
-                                .weight(500)
-                                .color(k.fg),
-                        ),
-                ),
+                .child(sign_icon(Glyph::NewConversation, k.fg_muted))
+                .child(name_text("New conversation", k)),
         );
     }
     foot = foot.child(
@@ -637,48 +700,65 @@ fn sidebar(app: &App, cx: &Cx, k: &Tokens) -> V {
             )),
             k,
         ))
-        .child(loose)
-        .children(talks(app, k));
+        .child(loose);
     let rows = col()
         .key("sidebar")
         .grow(1.0)
         .h(0.0)
         .scroll_y()
-        .pad_xy(SPACE_2, SPACE_2 + SPACE_1)
+        .pad_xy(SPACE_2, SPACE_2)
         .child(above)
         .child(el().grow(1.0).min_h(SPACE_3).shrink(0.0))
         .child(foot);
     col()
-        .w(SIDE_W)
-        .shrink(0.0)
+        .child(
+            col()
+                .shrink(0.0)
+                .pad_edges(Edges {
+                    top: SPACE_2,
+                    right: SPACE_2,
+                    bottom: 0.0,
+                    left: SPACE_2,
+                })
+                .child(search_field(cx, k)),
+        )
         .child(rows)
         .children((!state.bots.is_empty()).then(|| pause_all(app, k)))
 }
 
-/// Pause all and Resume all, always in reach under the sidebar's rows, and what the last one did.
+/// Pause all while a bot may work, Resume all while one is paused, under the sidebar's rows and
+/// in the look of them, and what the last press did.
 fn pause_all(app: &App, k: &Tokens) -> V {
     let idle = !app.state.pages.saves.busy(crate::palette::PAUSE);
     let button = |key: &str, words: &str, paused: bool| {
-        forms::action(k, key, words, forms::Kind::Fill, true, idle)
-            .grow(1.0)
-            .on_press(move |app: &mut App| crate::palette::pause(app, None, paused))
+        let r = side_row(k, key.to_owned(), words, false)
+            .disabled(!idle)
+            .child(sign_icon(
+                if paused { Glyph::Stop } else { Glyph::Retry },
+                k.fg_muted,
+            ))
+            .child(name_text(words, k));
+        if idle {
+            r.on_press(move |app: &mut App| crate::palette::pause(app, None, paused))
+        } else {
+            r
+        }
     };
+    let running = app.state.bots.iter().any(|b| !b.paused);
+    let paused = app.state.bots.iter().any(|b| b.paused);
     col()
         .key("pause-bar")
         .shrink(0.0)
-        .gap(SPACE_1)
+        .gap(SPACE_0)
         .pad_xy(SPACE_2, SPACE_2)
-        .child(
-            row()
-                .gap(SPACE_2)
-                .child(button("pause-all", "Pause all", true))
-                .child(button("resume-all", "Resume all", false)),
-        )
+        .children(running.then(|| button("pause-all", "Pause all", true)))
+        .children(paused.then(|| button("resume-all", "Resume all", false)))
         .children(today::pause_report(app).into_iter().map(|says| {
             text(says)
                 .font_size(SIZE_SMALL)
                 .line_height(LEADING_SMALL)
                 .color(k.fg_muted)
+                .pad_xy(SPACE_2, 0.0)
         }))
 }
 
@@ -710,20 +790,29 @@ fn sheet(app: &App, cx: &Cx, k: &Tokens) -> V {
         Screen::Today if crate::first_run::showing(app) => {
             return s.child(crate::first_run::body(app, k));
         }
-        Screen::Today => return s.child(today::view(app, k)),
+        Screen::Today => return s.child(today::view(app, cx, k)),
         Screen::Activity => {
             return s
-                .child(forms::page_header(
+                .child(plain_header(
+                    app,
+                    cx,
                     k,
                     "Activity",
-                    None,
+                    "What your bots are doing and what needs you.",
                     activity::header_tabs(app, k),
                 ))
                 .child(activity::body(app, k));
         }
         Screen::Settings => {
             return s
-                .child(forms::page_header(k, "Settings", None, Vec::new()))
+                .child(plain_header(
+                    app,
+                    cx,
+                    k,
+                    "Settings",
+                    "How Bate works on this Mac.",
+                    Vec::new(),
+                ))
                 .child(settings::screen(app, cx, k));
         }
         Screen::Addons => return s.child(addons::screen(app, cx, k)),
@@ -732,29 +821,43 @@ fn sheet(app: &App, cx: &Cx, k: &Tokens) -> V {
                 return s.child(note("Loading…", k));
             };
             return s
-                .child(header(app, bot, k, Some("Settings")))
+                .child(header(app, cx, bot, k))
                 .child(bot_settings::screen(app, cx, k, bot));
         }
         Screen::NewBot => {
             return s
-                .child(forms::page_header(k, "New bot", None, Vec::new()))
+                .child(plain_header(
+                    app,
+                    cx,
+                    k,
+                    "New bot",
+                    "Start from a card, or write your own.",
+                    Vec::new(),
+                ))
                 .child(crate::newbot::body(app, cx, k));
         }
         Screen::Projects => {
             return s
-                .child(forms::page_header(k, "Projects", None, Vec::new()))
+                .child(plain_header(
+                    app,
+                    cx,
+                    k,
+                    "Projects",
+                    "Folders that bots work on together.",
+                    Vec::new(),
+                ))
                 .child(crate::projects::body(app, cx, k));
         }
         Screen::Routines | Screen::Memory | Screen::Channels => {
             let Some(bot) = app.bot() else {
                 return s.child(note("Loading…", k));
             };
-            let (page, body) = match app.screen {
-                Screen::Routines => ("Routines", crate::routines::body(app, cx, k, bot)),
-                Screen::Memory => ("Memory", crate::memory::body(app, cx, k, bot)),
-                _ => ("Channels", crate::channels::body(app, cx, k, bot)),
+            let body = match app.screen {
+                Screen::Routines => crate::routines::body(app, cx, k, bot),
+                Screen::Memory => crate::memory::body(app, cx, k, bot),
+                _ => crate::channels::body(app, cx, k, bot),
             };
-            return s.child(header(app, bot, k, Some(page))).child(body);
+            return s.child(header(app, cx, bot, k)).child(body);
         }
         Screen::Room
         | Screen::ProjectBots
@@ -764,22 +867,16 @@ fn sheet(app: &App, cx: &Cx, k: &Tokens) -> V {
             let Some(project) = app.project() else {
                 return s.child(note("Loading…", k));
             };
-            let (page, body) = match app.screen {
-                Screen::Room => (None, crate::room::body(app, cx, k, project)),
-                Screen::ProjectBots => {
-                    (Some("Bots"), crate::project_bots::body(app, cx, k, project))
-                }
-                Screen::Surfaces => (Some("Surfaces"), crate::surfaces::body(app, cx, k, project)),
-                Screen::ProjectMemory => (
-                    Some("Memory"),
-                    crate::memory::project_body(app, cx, k, project),
-                ),
-                _ => (
-                    Some("Settings"),
-                    crate::project_settings::body(app, cx, k, project),
-                ),
+            let body = match app.screen {
+                Screen::Room => crate::room::body(app, cx, k, project),
+                Screen::ProjectBots => crate::project_bots::body(app, cx, k, project),
+                Screen::Surfaces => crate::surfaces::body(app, cx, k, project),
+                Screen::ProjectMemory => crate::memory::project_body(app, cx, k, project),
+                _ => crate::project_settings::body(app, cx, k, project),
             };
-            return s.child(pages::project_header(k, project, page)).child(body);
+            return s
+                .child(pages::project_header(app, cx, k, project))
+                .child(body);
         }
         Screen::Chat => {}
     }
@@ -789,7 +886,7 @@ fn sheet(app: &App, cx: &Cx, k: &Tokens) -> V {
         }
         return s.child(crate::first_run::body(app, k));
     };
-    let mut head = header(app, bot, k, None);
+    let mut head = header(app, cx, bot, k);
     if let Some(find) = talk::find_bar(app, k) {
         // Group the find bar with the header so opening or closing it does not shift the
         // composer's sibling position in the sheet and drop its focus on reconcile.
@@ -812,7 +909,7 @@ fn sheet(app: &App, cx: &Cx, k: &Tokens) -> V {
     // column's width. The box keeps its place in the sheet whether there is any or not, so that the
     // focus in it is not lost when a question comes.
     let mut waiting = col().key("asks").shrink(0.0);
-    let lane = starters::lane(app);
+    let lane = THREAD_W;
     for q in &app.state.questions {
         waiting = waiting.child(
             col()
@@ -983,45 +1080,57 @@ fn version_banner(notice: &str, dismiss_key: String, k: &Tokens) -> V {
     )
 }
 
-/// `main > header`: the project's name before the bot's title (its face and name, a button whose
-/// menu lists the pages), and the conversation's chip at the end.
-pub(crate) fn header(app: &App, bot: &Bot, k: &Tokens, page: Option<&str>) -> V {
-    let mut who = row().gap(0.0).align(Align::Center).w(0.0).grow(1.0);
+/// The header of a page with no tabs and no face.
+fn plain_header(app: &App, cx: &Cx, k: &Tokens, title: &str, line: &str, trailing: Vec<V>) -> V {
+    pages::header(
+        app,
+        cx,
+        k,
+        pages::title(k, title, None),
+        Some(pages::line(k, line)),
+        trailing,
+        None,
+    )
+}
+
+/// The header of a bot's pages: the project's name before the bot's face and name, how the bot
+/// stands under them, the conversation's chip at the end of the chat, and the pages as tabs.
+pub(crate) fn header(app: &App, cx: &Cx, bot: &Bot, k: &Tokens) -> V {
+    let mut who = row().align(Align::Center).min_w(0.0);
     if let Some(project) = &bot.project {
         who = who.child(crate::projects::crumb(k, project));
     }
-    who = who.child(pages::title(
-        k,
-        &bot.name,
-        Some(avatar(bot, AVATAR, k)),
-        page,
-    ));
+    who = who.child(pages::title(k, &bot.name, Some(avatar(bot, AVATAR, k))));
+    let stands = match nav::row_state(bot, app.state.unread.contains(&bot.id)) {
+        RowState::Working => "Working…",
+        RowState::Waiting => "Waiting for you",
+        RowState::Paused => "Paused",
+        RowState::Unread | RowState::Idle => "Ready",
+    };
+    let mut trailing = Vec::new();
     if let Some(profile) = nav::profile_badge(bot.browser_profile.as_deref()) {
-        who = who.child(
-            row()
-                .shrink(0.0)
-                .pad_edges(Edges {
-                    top: 0.0,
-                    right: 0.0,
-                    bottom: 0.0,
-                    left: SPACE_2,
-                })
-                .child(
-                    profile_pill_button("header-browser-profile".to_owned(), &profile, k)
-                        .tip(format!("Browser profile: {profile} — click to switch"))
-                        .on_press(|app: &mut App| {
-                            crate::palette::open_with_query(app, "Switch browser profile");
-                        }),
-                ),
+        trailing.push(
+            profile_pill_button("header-browser-profile".to_owned(), &profile, k)
+                .tip(format!("Browser profile: {profile} — click to switch"))
+                .on_press(|app: &mut App| {
+                    crate::palette::open_with_query(app, "Switch browser profile");
+                }),
         );
     }
-    let mut head = pages::header(true).child(who);
-    if page.is_none()
+    if app.screen == Screen::Chat
         && let Some(chip) = lists::conversation_chip(app, k)
     {
-        head = head.child(chip.on_press(|app: &mut App| app.toggle(Popover::Conversations)));
+        trailing.push(chip.on_press(|app: &mut App| app.toggle(Popover::Conversations)));
     }
-    head
+    pages::header(
+        app,
+        cx,
+        k,
+        who,
+        Some(pages::line(k, stands)),
+        trailing,
+        pages::tabs(app, cx, k),
+    )
 }
 
 // ---- The conversation ----
@@ -1180,10 +1289,10 @@ fn message(app: &App, cx: &Cx, i: usize) -> V {
     frame
 }
 
-/// The conversation's column: as wide as the sheet leaves room for up to `CHAT_W`, in the middle
+/// The conversation's column: as wide as the sheet leaves room for up to `THREAD_W`, in the middle
 /// of the room, with the sheet's padding at its two edges.
 pub(crate) fn column(inner: V) -> V {
-    column_in(CHAT_W, inner)
+    column_in(THREAD_W, inner)
 }
 
 /// `column`, `lane` wide at most: the column of a fresh conversation is a page's.
@@ -2019,7 +2128,7 @@ fn composer(app: &App, cx: &Cx, k: &Tokens, bot: &Bot) -> V {
         .shrink(0.0)
         .child(el().h(SPACE_2).shrink(0.0))
         .child(column_in(
-            starters::lane(app),
+            THREAD_W,
             col()
                 .key(BOX)
                 .gap(SPACE_1)

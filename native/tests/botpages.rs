@@ -196,7 +196,6 @@ fn a_bot_with_no_routine_says_what_a_routine_is_and_offers_the_first() {
 #[test]
 fn before_the_list_is_in_the_page_says_it_is_loading() {
     let mut w = open("b1");
-    assert!(w.rt.press_key("page-menu"));
     assert!(w.rt.press_key("page-menu-list:1"));
     native::window::rest(&mut w.rt);
     assert!(

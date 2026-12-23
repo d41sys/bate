@@ -48,12 +48,6 @@ pub fn fresh(app: &App) -> bool {
     app.state.loaded && app.shown.is_empty() && !(app.working() && app.state.questions.is_empty())
 }
 
-/// How wide the column of the box, what waits above it and the starters is: a page's column while
-/// the conversation is fresh, else the conversation's.
-pub fn lane(app: &App) -> f32 {
-    if fresh(app) { THREAD_W } else { CHAT_W }
-}
-
 /// What the conversation's place holds while it is fresh: the bot's face and the line for the
 /// hour, at the foot of the room above the box, so that the group of this, the box and the
 /// starters is in the middle of the page.

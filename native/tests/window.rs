@@ -426,7 +426,7 @@ fn the_system_switching_between_light_and_dark_keeps_bates_colours() {
         };
         let close = |a: [u8; 3], b: [u8; 3]| a.iter().zip(b).all(|(x, y)| x.abs_diff(y) <= 1);
         assert!(
-            close(side, rgb(k.bg_side)),
+            close(side, rgb(if dark { k.bg } else { k.bg_side })),
             "{scheme:?}: the sidebar is {side:?}"
         );
         assert!(
@@ -1886,6 +1886,8 @@ fn enter_in_the_secret_field_saves_and_deny_refuses_it() {
 fn narrow(bot: &str) -> World {
     let mut w = world();
     w.rt.resize((520.0, 760.0), 1.0);
+    // Too narrow for the sidebar: it is the drawer behind the header's button.
+    assert!(w.rt.press_key("nav-toggle"));
     assert!(w.rt.press_key(&format!("bot-{bot}")));
     let id = bot.to_owned();
     settle(&mut w.rt, move |a| {

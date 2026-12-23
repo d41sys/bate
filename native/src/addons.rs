@@ -615,16 +615,15 @@ pub fn screen(app: &App, cx: &Cx, k: &Tokens) -> V {
     weft::col()
         .grow(1.0)
         .h(0.0)
-        .child(
-            pages::header(true).child(row().w(0.0).grow(1.0).align(Align::Center).child(
-                pages::title(
-                    k,
-                    "Add-ons",
-                    None,
-                    (tab != Tab::Connectors).then(|| tab.name()),
-                ),
-            )),
-        )
+        .child(pages::header(
+            app,
+            cx,
+            k,
+            pages::title(k, "Add-ons", None),
+            Some(pages::line(k, "What your bots can use.")),
+            Vec::new(),
+            pages::tabs(app, cx, k),
+        ))
         .child(page_body("addons-page-body", THREAD_W, body))
         .children(sheet::view(app, cx, k))
 }

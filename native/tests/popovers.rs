@@ -213,50 +213,6 @@ fn a_list_is_not_there_in_a_screen_that_has_no_chip() {
     assert!(!has_key(&mut w.rt, "model-popover"));
 }
 
-// ---- The menu of a title ----
-
-#[test]
-fn the_arrow_keys_move_through_a_menu_and_enter_picks() {
-    let mut w = opened("b1");
-    press(&mut w, "page-menu");
-    assert_eq!(
-        focused(&mut w),
-        "page-menu-list:0",
-        "the first item has the focus"
-    );
-    assert!(key(&mut w, "ArrowDown"));
-    assert_eq!(focused(&mut w), "page-menu-list:1");
-    assert!(key(&mut w, "Enter"));
-    assert_eq!(w.rt.state().screen, Screen::Routines);
-    assert!(!has_key(&mut w.rt, "page-menu-list"), "the menu closed");
-}
-
-#[test]
-fn escape_closes_a_menu_and_gives_the_focus_back_to_where_it_was() {
-    let mut w = opened("b1");
-    let before = focused(&mut w);
-    press(&mut w, "page-menu");
-    assert!(key(&mut w, "Escape"));
-    assert!(!has_key(&mut w.rt, "page-menu-list"));
-    assert_eq!(focused(&mut w), before);
-    assert_eq!(w.rt.state().screen, Screen::Chat);
-    assert!(
-        requests_of(&w.service, "abort").is_empty(),
-        "Escape was the menu's, not a bot's stop"
-    );
-}
-
-#[test]
-fn the_title_says_the_page_when_it_is_not_the_first_and_has_a_chevron() {
-    let mut w = opened("b1");
-    let chat = node_of(&mut w.rt, "page-menu").expect("the title");
-    assert_eq!(chat["label"], "Maple");
-    go_page(&mut w, SETTINGS_PAGE);
-    let settings = node_of(&mut w.rt, "page-menu").expect("the title");
-    assert_eq!(settings["label"], "Maple Settings");
-    assert!(shows(&mut w.rt, "Settings"));
-}
-
 // ---- Tooltips ----
 
 #[test]

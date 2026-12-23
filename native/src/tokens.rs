@@ -190,6 +190,8 @@ pub const AVATAR: f32 = 20.0;
 pub const AVATAR_CHAT: f32 = 24.0;
 pub const ICON: f32 = 16.0;
 pub const SIDE_W: f32 = 264.0;
+/// Below this window width the sidebar is a drawer, opened from the page's header.
+pub const DRAWER_W: f32 = 760.0;
 /// The least the name of a row is given before the row's control or buttons go under it.
 pub const NAME_MIN_W: f32 = 180.0;
 /// Below this a window has no room for a list beside a page.

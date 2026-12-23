@@ -225,11 +225,10 @@ pub const SETTINGS_PAGE: usize = 4;
 
 /// A page of the menu the title opens (`pages`): the title is pressed, then the item.
 pub fn go_page(w: &mut World, item: usize) {
-    press(w, "page-menu");
     press(w, &format!("page-menu-list:{item}"));
 }
 
-/// A page of Add-ons, by name, from its title's menu.
+/// A page of Add-ons, by name, from its tab.
 pub fn go_addons_page(w: &mut World, name: &str) {
     let item = ["Connectors", "Skills", "Workplaces", "Bundles & Recipes"]
         .iter()

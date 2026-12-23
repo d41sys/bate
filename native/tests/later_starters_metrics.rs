@@ -25,6 +25,9 @@ fn body_font() -> (f32, f32) {
 /// The window at `size` with the plum conversation of `b1` open: two later turns wait in it.
 fn plums(size: (f32, f32)) -> World {
     let mut w = page_sized_with(size, "b1");
+    if size.0 < native::tokens::DRAWER_W {
+        press(&mut w, "nav-toggle");
+    }
     press(&mut w, "talk-c-b1-plums");
     settle(&mut w.rt, |a| {
         a.state.loaded && native::later::listed(a).len() == 2 && a.state.idle()
@@ -226,8 +229,8 @@ fn the_column_of_an_empty_conversation_is_as_wide_as_a_page() {
     let boxed = node_bounds(&mut w, "box");
     close(
         boxed.w,
-        px(&rule(".chat.fresh > :not(.items)", "max-width")),
-        ".chat.fresh > :not(.items) max-width",
+        px("var(--thread-w)"),
+        "the width of every page's content",
     );
     // And in the middle of the sheet.
     let sheet = node_bounds(&mut w, "sheet");
@@ -236,11 +239,11 @@ fn the_column_of_an_empty_conversation_is_as_wide_as_a_page() {
         right(sheet) - right(boxed),
         "the box is in the middle",
     );
-    // A conversation with something said keeps the wider column.
+    // A conversation with something said is in the same column.
     let mut said = page_sized(PAGE);
     close(
         node_bounds(&mut said, "box").w,
-        px(&rule("main:has(> .chat) > *", "max-width")),
+        px("var(--thread-w)"),
         "the conversation's column",
     );
 }

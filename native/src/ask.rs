@@ -538,7 +538,7 @@ pub fn queue(waiting: &[Queued], k: &Tokens) -> V {
                 .key(format!("queued-{}", p.nonce))
                 .gap(SPACE_1)
                 .align(Align::Center)
-                .max_w(CHAT_W)
+                .max_w(THREAD_W)
                 .min_w(0.0)
                 .pad_edges(Edges {
                     top: SPACE_0,

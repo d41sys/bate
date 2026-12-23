@@ -350,7 +350,7 @@ pub fn bar(app: &App, k: &Tokens) -> Option<V> {
         )
         .on_press_with(close_find);
     let mut bar = col().key("find-box").shrink(0.0).child(column_in(
-        crate::starters::lane(app),
+        crate::tokens::THREAD_W,
         row()
             .key(BAR)
             .role(Role::Group)
@@ -372,10 +372,7 @@ pub fn bar(app: &App, k: &Tokens) -> Option<V> {
             .child(done),
     ));
     if let Some(message) = app.state.pages.error(FIND_KEY) {
-        bar = bar.child(column_in(
-            crate::starters::lane(app),
-            forms::error(k, message),
-        ));
+        bar = bar.child(column_in(crate::tokens::THREAD_W, forms::error(k, message)));
     }
     Some(bar)
 }

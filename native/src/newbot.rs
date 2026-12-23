@@ -161,7 +161,7 @@ fn import(app: &mut App) {
 /// How many cards fit in a row of the page's column (`repeat(auto-fit, minmax(--popover-w, 1fr))`).
 fn columns(cx: &Cx) -> usize {
     let (w, _) = cx.size();
-    let room = (w - SIDE_W - SPACE_2 - 2.0 * SPACE_5).clamp(0.0, THREAD_W);
+    let room = (w - crate::view::side_taken(cx) - SPACE_2 - 2.0 * SPACE_5).clamp(0.0, THREAD_W);
     (((room + SPACE_2) / (POPOVER_W + SPACE_2)).floor() as usize).max(1)
 }
 

@@ -1,14 +1,11 @@
-//! A page's title is a button, and its menu lists the pages: `PageMenu` of `main.tsx`, which is
-//! `RowMenu` given a `title` (`button.title`, `.menu.title` of `style.css`). A bot's pages are
-//! Chat, Routines, Memory, Channels and Settings; a project's are Room, Bots, Surfaces, Memory and
-//! Settings; Add-ons has Connectors, Skills and Workplaces.
+//! A page's header: its title, one line under it, what is done from there, and the pages of a
+//! bot, a project or Add-ons as tabs. It sits on the same column as the page's content.
 
 use crate::addons::{self, Tab};
-use crate::app::{App, Popover, Screen};
+use crate::app::{App, Screen};
 use crate::controls;
-use crate::icons::{Glyph, sign};
 use crate::tokens::*;
-use weft::{Align, Cx, Edges, El, MenuItem, Role, row, text};
+use weft::{Align, Cx, Edges, El, Role, col, row, text};
 
 type V = El<App>;
 
@@ -17,50 +14,62 @@ pub const TITLE: &str = "page-menu";
 /// The key of the menu.
 pub const LIST: &str = "page-menu-list";
 
-/// `main > header`: the row at the sheet's start edge. The title's padding is taken back on the
-/// left, so that its first sign starts on the column's edge (`.who.titled > :first-child`); not
-/// when something else (a project's name) is before it.
-pub fn header(title_first: bool) -> V {
-    let start = if title_first {
-        SPACE_5 - SPACE_2
-    } else {
-        SPACE_5
-    };
-    row()
+/// The page's header: the title and the line under it on the content's own column, what is done
+/// from there at its end, and the tabs under both. In a narrow window it starts with the button
+/// that opens the sidebar's drawer.
+pub fn header(
+    app: &App,
+    cx: &Cx,
+    k: &Tokens,
+    title: V,
+    sub: Option<V>,
+    trailing: Vec<V>,
+    tabs: Option<V>,
+) -> V {
+    let mut words = col().w(0.0).grow(1.0).gap(SPACE_0).child(title);
+    words = words.children(sub);
+    let mut top = row().gap(SPACE_2).align(Align::Center);
+    if crate::view::narrow(cx) {
+        let open = app.drawer == Some(app.place());
+        top = top.child(controls::kit_cx_small(k.scheme, |cx| {
+            weft_kit::NavIcon::new("nav-toggle", "Open the sidebar")
+                .active(open)
+                .on_press(|app: &mut App, open| app.drawer = open.then(|| app.place()))
+                .build(cx)
+        }));
+    }
+    top = top.child(words).children(trailing);
+    col()
         .key("header")
-        .h(HEAD_H)
         .shrink(0.0)
-        .pad_edges(Edges {
-            top: 0.0,
-            right: SPACE_5,
-            bottom: 0.0,
-            left: start,
-        })
-        .gap(SPACE_2)
         .align(Align::Center)
+        .pad_edges(Edges {
+            top: SPACE_3,
+            right: SPACE_5,
+            bottom: SPACE_2,
+            left: SPACE_5,
+        })
+        .child(
+            col()
+                .w_full()
+                .max_w(THREAD_W)
+                .gap(SPACE_2)
+                .child(top)
+                .children(tabs),
+        )
 }
 
-/// `button.title`: the face (a bot's avatar, or nothing), the title in the head's size, the page
-/// when it is not the first, and a chevron. Pressed, it opens the menu of pages.
-pub fn title(k: &Tokens, name: &str, face: Option<V>, page: Option<&str>) -> V {
-    let label = match page {
-        Some(page) => format!("{name} {page}"),
-        None => name.to_owned(),
-    };
-    let mut b = controls::button(k, TITLE.to_owned(), &label, false)
-        .role(Role::Button)
-        .h(CONTROL_H)
-        .shrink(1.0)
-        .min_w(0.0)
-        .pad_xy(SPACE_2, 0.0)
+/// The page's name, a heading, with its face before it (a bot's).
+pub fn title(k: &Tokens, name: &str, face: Option<V>) -> V {
+    let mut r = row()
+        .key(TITLE)
         .gap(SPACE_2)
-        .hover_fill(k.bg_hover)
-        .on_press(|app: &mut App| app.toggle(Popover::Pages));
-    if let Some(face) = face {
-        b = b.child(face);
-    }
-    b = b.child(
+        .min_w(0.0)
+        .align(Align::Center);
+    r = r.children(face);
+    r.child(
         text(name)
+            .role(Role::Heading)
             .max_lines(1)
             .font_size(SIZE_HEAD)
             .letter_spacing(SIZE_HEAD * TRACKING_HEAD)
@@ -68,85 +77,77 @@ pub fn title(k: &Tokens, name: &str, face: Option<V>, page: Option<&str>) -> V {
             .weight(WEIGHT_STRONG)
             .color(k.fg)
             .shrink(1.0),
-    );
-    if let Some(page) = page {
-        b = b.child(
-            text(page)
-                .max_lines(1)
-                .font_size(SIZE_HEAD)
-                .letter_spacing(SIZE_HEAD * TRACKING_HEAD)
-                .line_height(LEADING_HEAD)
-                .color(k.fg_muted)
-                .shrink(1.0),
-        );
-    }
-    b.child(sign(Glyph::ChevronDown, SIZE_SMALL, k.fg_muted).shrink(0.0))
+    )
 }
 
-/// The menu of the pages of the screen shown, when it is open: the one shown is checked.
-pub fn menu(app: &App, cx: &Cx) -> Option<V> {
-    let (label, items) = match app.screen {
-        s if s.of_bot() => {
-            let name = app.bot()?.name.as_str();
-            let item = |name: &'static str, to: Screen| {
-                MenuItem::new(name)
-                    .checked(app.screen == to)
-                    .on_press(move |app: &mut App| app.go(to))
-            };
-            (
-                format!("Pages of {name}"),
-                vec![
-                    item("Chat", Screen::Chat),
-                    item("Routines", Screen::Routines),
-                    item("Memory", Screen::Memory),
-                    item("Channels", Screen::Channels),
-                    item("Settings", Screen::BotSettings),
-                ],
-            )
-        }
-        s if s.of_project() => {
-            let name = app.project()?.name.as_str();
-            let item = |name: &'static str, to: Screen| {
-                MenuItem::new(name)
-                    .checked(app.screen == to)
-                    .on_press(move |app: &mut App| app.go(to))
-            };
-            (
-                format!("Pages of {name}"),
-                vec![
-                    item("Room", Screen::Room),
-                    item("Bots", Screen::ProjectBots),
-                    item("Surfaces", Screen::Surfaces),
-                    item("Memory", Screen::ProjectMemory),
-                    item("Settings", Screen::ProjectSettings),
-                ],
-            )
-        }
-        Screen::Addons => {
-            let items = Tab::ALL
-                .iter()
-                .map(|&tab| {
-                    MenuItem::new(tab.name())
-                        .checked(tab == app.addons.tab)
-                        .on_press(move |app: &mut App| addons::show(app, tab))
-                })
-                .collect();
-            ("Pages of Add-ons".to_owned(), items)
-        }
+/// The one quiet line under a title.
+pub fn line(k: &Tokens, words: impl Into<String>) -> V {
+    text(words.into())
+        .max_lines(1)
+        .font_size(SIZE_SMALL)
+        .line_height(LEADING)
+        .color(k.fg_muted)
+}
+
+/// The pages of what is shown, as tabs: a bot's, a project's or those of Add-ons. A tab's key is
+/// `{LIST}:{index}`.
+pub fn tabs(app: &App, cx: &Cx, k: &Tokens) -> Option<V> {
+    let (label, names, screens): (String, Vec<&str>, Vec<Screen>) = match app.screen {
+        s if s.of_bot() => (
+            format!("Pages of {}", app.bot()?.name),
+            vec!["Chat", "Routines", "Memory", "Channels", "Settings"],
+            vec![
+                Screen::Chat,
+                Screen::Routines,
+                Screen::Memory,
+                Screen::Channels,
+                Screen::BotSettings,
+            ],
+        ),
+        s if s.of_project() => (
+            format!("Pages of {}", app.project()?.name),
+            vec!["Room", "Bots", "Surfaces", "Memory", "Settings"],
+            vec![
+                Screen::Room,
+                Screen::ProjectBots,
+                Screen::Surfaces,
+                Screen::ProjectMemory,
+                Screen::ProjectSettings,
+            ],
+        ),
+        Screen::Addons => (
+            "Pages of Add-ons".to_owned(),
+            Tab::ALL.iter().map(|t| t.name()).collect(),
+            Vec::new(),
+        ),
         _ => return None,
     };
-    Some(weft::menu(cx, LIST, TITLE, items, |app: &mut App| app.close_popover()).label(label))
+    let selected = if app.screen == Screen::Addons {
+        Tab::ALL.iter().position(|&t| t == app.addons.tab)
+    } else {
+        screens.iter().position(|&s| s == app.screen)
+    };
+    let on_select = move |app: &mut App, _: &mut weft::Act, at: usize| match screens.get(at) {
+        Some(&to) => app.go(to),
+        None => addons::show(app, Tab::ALL[at]),
+    };
+    Some(controls::kit_cx_window(k.scheme, cx.size(), |cx| {
+        weft_kit::Tabs::new(LIST, label, names)
+            .selected(selected.unwrap_or(0))
+            .on_select(on_select)
+            .build(cx)
+    }))
 }
 
-/// `main > header` of a project's page: its name as the title (a button whose menu lists the
-/// pages) and, past the Room, the page's name.
-pub fn project_header(k: &Tokens, project: &crate::state::Project, page: Option<&str>) -> V {
-    header(true).child(
-        row()
-            .gap(SPACE_1)
-            .align(Align::Center)
-            .w(0.0)
-            .grow(1.0)
-            .child(title(k, &project.name, None, page)),
+/// The header of a project's page: its name, its folder and its pages.
+pub fn project_header(app: &App, cx: &Cx, k: &Tokens, project: &crate::state::Project) -> V {
+    header(
+        app,
+        cx,
+        k,
+        title(k, &project.name, None),
+        Some(line(k, project.folder.clone())),
+        Vec::new(),
+        tabs(app, cx, k),
     )
 }

@@ -515,7 +515,7 @@ fn composer(app: &App, cx: &Cx, k: &Tokens, project: &Project, members: &[&Bot])
     if let Some((start, matches)) = mention(app, members) {
         place = place.child(mentions(app, k, start, &matches));
     }
-    column_in(CHAT_W, place.child(boxed))
+    column_in(THREAD_W, place.child(boxed))
 }
 
 /// `.hints`: what a message does, in the small size.
@@ -553,7 +553,7 @@ fn hints(k: &Tokens, lead: Option<&Bot>, count: usize) -> V {
         }
     }
     column_in(
-        CHAT_W,
+        THREAD_W,
         r.pad_xy(SPACE_3, 0.0).pad_edges(weft::Edges {
             top: SPACE_1,
             ..weft::Edges::default()
@@ -611,12 +611,12 @@ pub fn body(app: &App, cx: &Cx, k: &Tokens, project: &Project) -> V {
     };
     if let Some(why) = failure {
         c = c.child(column_in(
-            CHAT_W,
+            THREAD_W,
             forms::error(k, &why).key("room-error").pad_xy(0.0, SPACE_1),
         ));
     }
     for b in members.iter().filter(|b| b.busy) {
-        c = c.child(column_in(CHAT_W, working(k, b).w_full()).pad_xy(0.0, SPACE_1));
+        c = c.child(column_in(THREAD_W, working(k, b).w_full()).pad_xy(0.0, SPACE_1));
     }
     c.child(el().h(SPACE_2).shrink(0.0))
         .child(composer(app, cx, k, project, &members))

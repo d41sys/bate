@@ -13,7 +13,6 @@ use crate::forms::{self, Kind};
 use crate::resource::Resource;
 use crate::reveal::{self, Piece};
 use crate::routines::{badge, disclosure};
-use crate::starters;
 use crate::tokens::*;
 use serde::Deserialize;
 use serde_json::json;
@@ -348,7 +347,7 @@ pub fn banner(app: &App, k: &Tokens, bot: &str) -> Option<V> {
         out
     };
     let line = disclosure(app, k, OPEN, &said, 0.0, vec![summary], inside, |_| {});
-    let lane = starters::lane(app);
+    let lane = THREAD_W;
     // `.mail` has a margin of `--space-2` under it.
     Some(
         col()

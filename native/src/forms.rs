@@ -634,45 +634,6 @@ pub fn tile(k: &Tokens, content: Vec<V>) -> V {
         .children(content)
 }
 
-/// `main > header` of a page that is not a conversation: its title at the sheet's start edge, the
-/// name of its own page after it in the quiet colour, and what it does at the end.
-pub fn page_header(k: &Tokens, title: &str, page: Option<&str>, trailing: Vec<V>) -> V {
-    let mut name = row()
-        .gap(SPACE_2)
-        .align(Align::Center)
-        .w(0.0)
-        .grow(1.0)
-        .child(
-            text(title)
-                .role(Role::Heading)
-                .max_lines(1)
-                .font_size(SIZE_HEAD)
-                .letter_spacing(SIZE_HEAD * TRACKING_HEAD)
-                .line_height(LEADING_HEAD)
-                .weight(WEIGHT_STRONG)
-                .color(k.fg),
-        );
-    if let Some(page) = page {
-        name = name.child(
-            text(page)
-                .max_lines(1)
-                .font_size(SIZE_HEAD)
-                .letter_spacing(SIZE_HEAD * TRACKING_HEAD)
-                .line_height(LEADING_HEAD)
-                .color(k.fg_muted),
-        );
-    }
-    row()
-        .key("header")
-        .h(HEAD_H)
-        .shrink(0.0)
-        .pad_xy(SPACE_5, 0.0)
-        .gap(SPACE_2)
-        .align(Align::Center)
-        .child(name)
-        .children(trailing)
-}
-
 /// What is under a page's header: a column that scrolls, `--space-5` in from the sheet's edges, its
 /// content no wider than `max_w`.
 pub fn page(key: &str, max_w: f32, content: V) -> V {
