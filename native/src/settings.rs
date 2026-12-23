@@ -91,13 +91,14 @@ pub enum Section {
     Voice,
     Shortcuts,
     Vault,
+    General,
     Updates,
     Notifications,
     Report,
 }
 
 impl Section {
-    pub const ALL: [Section; 13] = [
+    pub const ALL: [Section; 14] = [
         Section::Appearance,
         Section::ChatGpt,
         Section::Claude,
@@ -108,6 +109,7 @@ impl Section {
         Section::Voice,
         Section::Shortcuts,
         Section::Vault,
+        Section::General,
         Section::Updates,
         Section::Notifications,
         Section::Report,
@@ -117,6 +119,7 @@ impl Section {
     pub fn id(self) -> &'static str {
         match self {
             Section::Appearance => "appearance",
+            Section::General => "general",
             Section::ChatGpt => "chatgpt",
             Section::Claude => "claude",
             Section::Model => "model",
@@ -135,6 +138,7 @@ impl Section {
     pub fn title(self) -> &'static str {
         match self {
             Section::Appearance => "Appearance",
+            Section::General => "General",
             Section::ChatGpt => "ChatGPT",
             Section::Claude => "Claude API key",
             Section::Model => "Model server",
@@ -285,6 +289,12 @@ pub fn enter(app: &mut App) -> Vec<String> {
     app.watch(lan_resource());
     watch(app, HELPER, "get_helper", &["helper_changed"]);
     watch(app, QUICK, "get_quick_ask", &["quick_ask_changed"]);
+    watch(
+        app,
+        crate::settings_general::AWAKE,
+        "get_awake",
+        &["awake_changed"],
+    );
     watch(
         app,
         SHORTCUTS,
@@ -492,6 +502,7 @@ pub fn small(k: &Tokens, key: &str, label: &str, kind: Kind, enabled: bool) -> V
 pub fn screen(app: &App, cx: &Cx, k: &Tokens) -> V {
     let section = match app.settings.current {
         Section::Appearance => appearance(app, cx, k),
+        Section::General => crate::settings_general::group(app, k),
         Section::ChatGpt => chatgpt(app, k),
         Section::Claude => claude(cx, app, k),
         Section::Model => model(cx, app, k),

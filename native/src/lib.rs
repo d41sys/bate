@@ -75,6 +75,8 @@ pub mod settings;
 #[cfg(feature = "gui")]
 pub mod settings_devices;
 #[cfg(feature = "gui")]
+pub mod settings_general;
+#[cfg(feature = "gui")]
 pub mod settings_helper;
 #[cfg(feature = "gui")]
 pub mod settings_quick;
@@ -136,6 +138,8 @@ pub mod first_run;
 pub mod mail;
 #[cfg(feature = "gui")]
 pub mod memory;
+#[cfg(feature = "gui")]
+pub mod missed;
 #[cfg(feature = "gui")]
 pub mod nav_fixture;
 #[cfg(feature = "gui")]
