@@ -8,12 +8,12 @@
 //! here; an Office file is a zip of XML, of which only the parts that hold text are opened by
 //! name, no document type definition is accepted and no external target is looked at.
 
-use crate::tools::{Control, kill_group, lock};
+use crate::tools::{Control, LINE};
 use quick_xml::events::{BytesStart, Event};
 use std::fmt::Write as _;
 use std::fs::File;
 use std::io::{self, BufReader, Cursor, Read, Write};
-use std::os::unix::process::{CommandExt, ExitStatusExt};
+use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::thread;
@@ -38,6 +38,8 @@ const MAX_MEMORY: u64 = 512 << 20;
 const WAIT: Duration = Duration::from_secs(30);
 /// The exit code of a reader that printed why it refuses the file.
 const REFUSED: i32 = 3;
+/// The most a reader prints that is taken: the text, its head line and the breaks of long lines.
+const MAX_PRINTED: u64 = (MAX_TEXT + MAX_TEXT / LINE + 4096) as u64;
 
 /// What every text of a document starts with: the turn wraps such a result as untrusted data.
 pub const HEAD: &str = "[Text of a ";
@@ -113,36 +115,48 @@ pub fn read(mut file: File, kind: Kind, control: &Control) -> Result<String, Str
         ));
     }
     io::Seek::rewind(&mut file).map_err(failed)?;
-    let mut child = Command::new(std::env::current_exe().map_err(failed)?)
+    let mut reader = Command::new(std::env::current_exe().map_err(failed)?);
+    // It stays in the engine's own process group, so what stops the group stops it too.
+    reader
         .args([ARG, kind.arg()])
         .env_clear()
         .current_dir("/")
-        .stdin(Stdio::from(file))
+        .stdin(Stdio::from(file));
+    supervise(&mut reader, WAIT, MAX_MEMORY, control)
+}
+
+/// Runs the reading process to its end, stopping it at an abort, after `wait` or when it holds
+/// more than `memory` bytes. Gives what it printed, or why there is no text.
+fn supervise(
+    reader: &mut Command,
+    wait: Duration,
+    memory: u64,
+    control: &Control,
+) -> Result<String, String> {
+    let failed = |e: io::Error| format!("the document could not be read: {e}");
+    let mut child = reader
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .process_group(0)
         .spawn()
         .map_err(failed)?;
-    let group = child.id() as i32;
-    *lock(&control.group) = Some(group);
     let mut pipe = child.stdout.take().expect("piped");
-    let reader = thread::spawn(move || {
+    let printed = thread::spawn(move || {
         let mut out = Vec::new();
         (&mut pipe)
-            .take(MAX_TEXT as u64 + 4096)
+            .take(MAX_PRINTED)
             .read_to_end(&mut out)
             .map(|_| out)
     });
+    let pid = child.id() as i32;
     let started = Instant::now();
-    let limit = control.left(WAIT);
+    let limit = control.left(wait);
     let mut stopped = None;
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status,
             Ok(None) => {}
             Err(e) => {
-                kill_group(group);
-                *lock(&control.group) = None;
+                let _ = child.kill();
                 return Err(failed(e));
             }
         }
@@ -154,19 +168,22 @@ pub fn read(mut file: File, kind: Kind, control: &Control) -> Result<String, Str
                     "reading the document took more than {} s, so it was stopped",
                     limit.as_secs()
                 ))
-            } else if footprint(group) > MAX_MEMORY {
-                Some(TOO_MUCH_MEMORY.to_owned())
+            } else if footprint(pid) > memory {
+                Some(format!(
+                    "reading the document needed more than {} MiB of memory, so it was stopped",
+                    memory >> 20
+                ))
             } else {
                 None
             };
             if stopped.is_some() {
-                kill_group(group);
+                // A child that is gone already only says so.
+                let _ = child.kill();
             }
         }
         thread::sleep(Duration::from_millis(5));
     };
-    *lock(&control.group) = None;
-    let out = reader
+    let out = printed
         .join()
         .map_err(|_| "the document could not be read".to_owned())?
         .map_err(failed)?;
@@ -186,9 +203,6 @@ pub fn read(mut file: File, kind: Kind, control: &Control) -> Result<String, Str
         ),
     }
 }
-
-const TOO_MUCH_MEMORY: &str =
-    "reading the document needed more than 512 MiB of memory, so it was stopped";
 
 /// The memory the process holds now; 0 when it cannot be told.
 #[cfg(target_os = "macos")]
@@ -214,6 +228,7 @@ fn footprint(_pid: i32) -> u64 {
 
 /// The reading process: the file on stdin, the text (or why there is none) on stdout.
 pub fn child(arg: Option<&str>) -> i32 {
+    leave_with_the_engine();
     limit(libc::RLIMIT_CPU, WAIT.as_secs());
     #[cfg(not(target_os = "macos"))]
     limit(libc::RLIMIT_AS, MAX_MEMORY * 2);
@@ -225,18 +240,71 @@ pub fn child(arg: Option<&str>) -> i32 {
         .lock()
         .take(MAX_FILE + 1)
         .read_to_end(&mut bytes);
-    let (code, text) = match read {
-        Ok(_) => match extract(kind, &bytes) {
+    // The file is in memory and stdout is open: from here on nothing else is needed.
+    let (code, text) = match (read, confine()) {
+        (Ok(_), Ok(())) => match extract(kind, &bytes) {
             Ok(text) => (0, text),
             Err(why) => (REFUSED, why),
         },
-        Err(e) => (REFUSED, format!("the file could not be read: {e}")),
+        (Err(e), _) => (REFUSED, format!("the file could not be read: {e}")),
+        (_, Err(why)) => (REFUSED, why),
     };
     let mut out = io::stdout().lock();
     match out.write_all(text.as_bytes()).and_then(|()| out.flush()) {
         Ok(()) => code,
         Err(_) => 2,
     }
+}
+
+/// Ends this process when the engine that started it is gone: nothing else would stop it then.
+fn leave_with_the_engine() {
+    // SAFETY: a plain syscall that cannot fail.
+    let engine = unsafe { libc::getppid() };
+    thread::spawn(move || {
+        loop {
+            // SAFETY: as above; `_exit` ends the process without running anything of it.
+            if engine == 1 || unsafe { libc::getppid() } != engine {
+                // SAFETY: as above.
+                unsafe { libc::_exit(2) };
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+    });
+}
+
+/// Takes away from this process the files of the person, all writing and the network, before it
+/// looks into the document.
+/// A process that is in a sandbox already (the engine of a bot with a folder limit) may not
+/// enter another one and keeps that; one that is in none and cannot enter one reads nothing.
+#[cfg(target_os = "macos")]
+fn confine() -> Result<(), String> {
+    use std::ffi::{c_char, c_int};
+    unsafe extern "C" {
+        fn sandbox_init(profile: *const c_char, flags: u64, error: *mut *mut c_char) -> c_int;
+        fn sandbox_check(pid: libc::pid_t, operation: *const c_char, kind: c_int, ...) -> c_int;
+    }
+    let mut error = std::ptr::null_mut();
+    // SAFETY: the profile ends in a NUL and `error` is a place for the pointer to its complaint,
+    // which this short-lived process does not free.
+    let entered = unsafe { sandbox_init(PROFILE.as_ptr(), 0, &mut error) };
+    // SAFETY: with no operation the call takes no more arguments: it asks whether this process
+    // is in a sandbox at all.
+    if entered == 0 || unsafe { sandbox_check(libc::getpid(), std::ptr::null(), 0) } == 1 {
+        Ok(())
+    } else {
+        Err("the reader of documents could not be confined, so nothing was read".to_owned())
+    }
+}
+
+/// Nothing but the system's own frameworks and fonts can be opened: PDFKit ends without seeing
+/// what is there (metadata), and finds no text in a PDF with no font of its own without them.
+#[cfg(target_os = "macos")]
+const PROFILE: &std::ffi::CStr = c"(version 1)(deny default)(allow file-read-metadata)(allow file-read* (subpath \"/System/Library\") (subpath \"/Library/Fonts\"))";
+
+/// Elsewhere there is no such sandbox to enter.
+#[cfg(not(target_os = "macos"))]
+fn confine() -> Result<(), String> {
+    Ok(())
 }
 
 fn limit(resource: libc::c_int, most: u64) {
@@ -282,7 +350,35 @@ pub fn extract(kind: Kind, bytes: &[u8]) -> Result<String, String> {
     if out.0[head..].trim().is_empty() {
         return Err(format!("the {} has no text", kind.name()));
     }
-    Ok(out.0)
+    Ok(folded(out.0))
+}
+
+/// `text` with no line longer than `read` shows: a longer one (a paragraph, a row) is broken,
+/// at a space or a tab where there is one, else between two characters.
+fn folded(text: String) -> String {
+    if text.split('\n').all(|line| line.len() <= LINE) {
+        return text;
+    }
+    let mut out = String::with_capacity(text.len() + text.len() / LINE);
+    for line in text.split_inclusive('\n') {
+        let mut rest = line;
+        while rest.trim_end_matches('\n').len() > LINE {
+            let end = rest.floor_char_boundary(LINE);
+            // The break takes the place of the space it is made at.
+            let at = rest[..end]
+                .rfind([' ', '\t'])
+                .or_else(|| rest[end..].starts_with([' ', '\t']).then_some(end));
+            let (cut, on) = match at {
+                Some(space) if space > 0 => (space, space + 1),
+                _ => (end, end),
+            };
+            out.push_str(&rest[..cut]);
+            out.push('\n');
+            rest = &rest[on..];
+        }
+        out.push_str(rest);
+    }
+    out
 }
 
 enum Stop {
@@ -582,7 +678,19 @@ fn office(kind: Kind, bytes: &[u8], out: &mut Text) -> Result<(), Stop> {
 /// table is one line, its cells apart by tabs.
 fn words(parts: &mut Parts, name: &str, out: &mut Text) -> Result<(), Stop> {
     let (mut in_text, mut cells, mut tab_stops) = (false, 0usize, 0usize);
+    // Inside what says the same a second time: the drawing for older programs, and where moved
+    // text was before.
+    let mut again = 0usize;
     parts.walk(name, |node| match node {
+        Node::Open("Fallback" | "moveFrom", _) => {
+            again += 1;
+            Ok(())
+        }
+        Node::Close("Fallback" | "moveFrom") => {
+            again = again.saturating_sub(1);
+            Ok(())
+        }
+        _ if again > 0 => Ok(()),
         Node::Open("t", _) => {
             in_text = true;
             Ok(())
@@ -743,7 +851,7 @@ fn shared_strings(parts: &mut Parts) -> Result<Vec<String>, Stop> {
 }
 
 /// For each cell style, whether it shows its number as a date or a time.
-fn date_styles(parts: &mut Parts) -> Result<Vec<bool>, Stop> {
+fn date_styles(parts: &mut Parts) -> Result<Vec<Format>, Stop> {
     let mut styles = Vec::new();
     if !parts.has("xl/styles.xml") {
         return Ok(styles);
@@ -756,7 +864,7 @@ fn date_styles(parts: &mut Parts) -> Result<Vec<bool>, Stop> {
                 if let Some(id) = attribute(e, "numFmtId").and_then(|i| i.parse::<u32>().ok()) {
                     own.insert(
                         id,
-                        is_date_format(&attribute(e, "formatCode").unwrap_or_default()),
+                        format_of(&attribute(e, "formatCode").unwrap_or_default()),
                     );
                 }
             }
@@ -766,12 +874,14 @@ fn date_styles(parts: &mut Parts) -> Result<Vec<bool>, Stop> {
                 let id = attribute(e, "numFmtId")
                     .and_then(|i| i.parse::<u32>().ok())
                     .unwrap_or(0);
-                // 14 to 22 and 45 to 47 are the built-in formats of dates and times.
-                let date = own
-                    .get(&id)
-                    .copied()
-                    .unwrap_or(matches!(id, 14..=22 | 45..=47));
-                styles.push(date);
+                // The built-in formats: 14 to 22, 45 and 47 are dates and times of day, 46 is
+                // `[h]:mm:ss`.
+                let format = own.get(&id).copied().unwrap_or(match id {
+                    14..=22 | 45 | 47 => Format::Date,
+                    46 => Format::Duration,
+                    _ => Format::Number,
+                });
+                styles.push(format);
             }
             _ => {}
         }
@@ -780,27 +890,62 @@ fn date_styles(parts: &mut Parts) -> Result<Vec<bool>, Stop> {
     Ok(styles)
 }
 
-/// Whether a number format writes a date or a time: it names a year, month, day, hour or second
-/// outside quoted words, brackets and escaped characters.
-fn is_date_format(code: &str) -> bool {
-    let (mut quoted, mut bracketed, mut escaped) = (false, false, false);
-    code.chars().any(|c| {
+/// What a cell's number stands for, by the format it is shown in.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Format {
+    Number,
+    /// A date, a time of day, or both.
+    Date,
+    /// A length of time, which may be more than a day.
+    Duration,
+}
+
+/// A number format writes a date or a time when it names a year, month, day, hour or second
+/// outside quoted words, brackets and escaped characters; hours, minutes or seconds in brackets
+/// (`[h]:mm`) count a length of time.
+fn format_of(code: &str) -> Format {
+    let (mut quoted, mut escaped, mut date) = (false, false, false);
+    let mut bracket: Option<String> = None;
+    for c in code.chars() {
         if escaped {
             escaped = false;
-            return false;
+            continue;
+        }
+        if let Some(inside) = &mut bracket {
+            if c != ']' {
+                inside.push(c.to_ascii_lowercase());
+                continue;
+            }
+            if ["h", "m", "s"]
+                .iter()
+                .any(|unit| !inside.is_empty() && inside.trim_start_matches(unit).is_empty())
+            {
+                return Format::Duration;
+            }
+            bracket = None;
+            continue;
         }
         match c {
-            '\\' | '_' | '*' => escaped = true,
             '"' => quoted = !quoted,
-            '[' if !quoted => bracketed = true,
-            ']' if !quoted => bracketed = false,
-            _ => {
-                return !quoted
-                    && !bracketed
-                    && matches!(c.to_ascii_lowercase(), 'y' | 'm' | 'd' | 'h' | 's');
-            }
+            _ if quoted => {}
+            '\\' | '_' | '*' => escaped = true,
+            '[' => bracket = Some(String::new()),
+            _ => date |= matches!(c.to_ascii_lowercase(), 'y' | 'm' | 'd' | 'h' | 's'),
         }
-        false
+    }
+    if date { Format::Date } else { Format::Number }
+}
+
+/// A count of days as hours and minutes, `36:00`, with seconds when there are any.
+fn duration(days: f64) -> Option<String> {
+    if !(0.0..2_958_466.0).contains(&days) {
+        return None;
+    }
+    let seconds = (days * 86_400.0).round() as i64;
+    let (hours, minutes, seconds) = (seconds / 3_600, seconds / 60 % 60, seconds % 60);
+    Some(match seconds {
+        0 => format!("{hours}:{minutes:02}"),
+        _ => format!("{hours}:{minutes:02}:{seconds:02}"),
     })
 }
 
@@ -851,7 +996,7 @@ fn rows(
     parts: &mut Parts,
     name: &str,
     strings: &[String],
-    dates: &[bool],
+    formats: &[Format],
     from_1904: bool,
     out: &mut Text,
 ) -> Result<(), Stop> {
@@ -894,10 +1039,14 @@ fn rows(
                         .ok_or_else(broken)?,
                     "b" => if value == "1" { "TRUE" } else { "FALSE" }.to_owned(),
                     _ if value.is_empty() && !formula.is_empty() => format!("={formula}"),
-                    "" | "n" if dates.get(style) == Some(&true) => value
+                    "" | "n" => value
                         .parse()
                         .ok()
-                        .and_then(|n| date(n, from_1904))
+                        .and_then(|n| match formats.get(style) {
+                            Some(Format::Date) => date(n, from_1904),
+                            Some(Format::Duration) => duration(n),
+                            _ => None,
+                        })
                         .unwrap_or_else(|| value.clone()),
                     _ => value.clone(),
                 };
@@ -1120,6 +1269,73 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_long_paragraph_or_row_is_broken_into_lines_that_can_all_be_read() {
+        let words = "plum ".repeat(1_000).trim_end().to_owned();
+        let cjk = "\u{6885}".repeat(3_000);
+        let document = format!(
+            "<w:document><w:p><w:t>{words}</w:t></w:p><w:p><w:t>{cjk}</w:t></w:p></w:document>"
+        );
+        let text = body(Kind::Docx, &[("word/document.xml", &document)]);
+        assert!(
+            text.lines().all(|l| l.len() <= crate::tools::LINE),
+            "a line is longer than `read` shows"
+        );
+        // Broken at spaces where there are any, and never inside a character.
+        assert!(
+            text.lines()
+                .take_while(|l| l.starts_with("plum"))
+                .all(|l| l.ends_with("plum")),
+            "a word is cut in two"
+        );
+        let all: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+        assert_eq!(all, "plum".repeat(1_000) + &cjk);
+    }
+
+    #[test]
+    fn a_duration_is_hours_and_not_a_date() {
+        let text = body(
+            Kind::Xlsx,
+            &[
+                (
+                    "xl/workbook.xml",
+                    r#"<workbook><sheets><sheet name="Hours" r:id="r1"/></sheets></workbook>"#,
+                ),
+                (
+                    "xl/_rels/workbook.xml.rels",
+                    r#"<Relationships><Relationship Id="r1" Target="sheet1.xml"/></Relationships>"#,
+                ),
+                (
+                    "xl/styles.xml",
+                    r#"<styleSheet><numFmts><numFmt numFmtId="164" formatCode="[h]:mm"/><numFmt numFmtId="165" formatCode="[mm]:ss"/><numFmt numFmtId="166" formatCode="[$-409]d/m/yyyy"/></numFmts><cellXfs><xf numFmtId="164"/><xf numFmtId="165"/><xf numFmtId="46"/><xf numFmtId="166"/></cellXfs></styleSheet>"#,
+                ),
+                (
+                    "xl/sheet1.xml",
+                    r#"<worksheet><sheetData><row r="1"><c r="A1" s="0"><v>1.5</v></c><c r="B1" s="1"><v>0.0010416666666666667</v></c><c r="C1" s="2"><v>2</v></c><c r="D1" s="3"><v>46086</v></c></row></sheetData></worksheet>"#,
+                ),
+            ],
+        );
+        assert_eq!(
+            text,
+            "[sheet: Hours]\nrow 1: 36:00\t0:01:30\t48:00\t2026-03-05\n"
+        );
+    }
+
+    #[test]
+    fn text_kept_twice_in_a_word_file_is_read_once() {
+        let document = concat!(
+            "<w:document><w:p><mc:AlternateContent><mc:Choice><w:t>boxed</w:t></mc:Choice>",
+            "<mc:Fallback><w:t>boxed</w:t></mc:Fallback></mc:AlternateContent></w:p>",
+            "<w:p><w:moveFrom><w:r><w:t>moved</w:t></w:r></w:moveFrom></w:p>",
+            "<w:p><w:moveTo><w:r><w:t>moved</w:t></w:r></w:moveTo></w:p></w:document>",
+        );
+        let text = body(Kind::Docx, &[("word/document.xml", document)]);
+        assert_eq!(
+            text.split_whitespace().collect::<Vec<_>>(),
+            ["boxed", "moved"]
+        );
+    }
+
+    #[test]
     fn a_long_document_is_cut_and_says_so() {
         let document = format!(
             "<w:document><w:p><w:t>{}</w:t></w:p></w:document>",
@@ -1157,6 +1373,100 @@ pub(crate) mod tests {
         let why = refused(Kind::Pdf, &pdf_file(&["secret"], &locked));
         assert!(why.contains("password"), "{why}");
         assert!(refused(Kind::Pdf, b"%PDF-1.7\nnothing more").contains("broken"));
+    }
+
+    /// Run again as a process of its own, which gives up its rights as the reader does: what it
+    /// may still do is asked there, not in the test runner.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_reading_process_can_open_no_file_of_the_person_write_nothing_and_reach_no_network() {
+        const INSIDE: &str = "BATE_TEST_CONFINED";
+        let Some(folder) = std::env::var_os(INSIDE) else {
+            let folder = std::env::temp_dir().join(format!("bate-confine-{}", std::process::id()));
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(folder.join("secret"), "secret").unwrap();
+            let done = Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "--nocapture"])
+                .arg("document::tests::the_reading_process_can_open_no_file_of_the_person_write_nothing_and_reach_no_network")
+                .env(INSIDE, &folder)
+                .output()
+                .unwrap();
+            std::fs::remove_dir_all(&folder).unwrap();
+            assert!(
+                done.status.success(),
+                "{}",
+                String::from_utf8_lossy(&done.stderr)
+            );
+            return;
+        };
+        let folder = std::path::PathBuf::from(folder);
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        confine().unwrap();
+        assert!(
+            std::fs::read(folder.join("secret")).is_err(),
+            "a file was read"
+        );
+        assert!(
+            std::fs::write(folder.join("new"), "x").is_err(),
+            "a file was written"
+        );
+        assert!(
+            std::net::TcpStream::connect(address).is_err(),
+            "the network was reached"
+        );
+        assert!(
+            Command::new("/bin/ls").status().is_err(),
+            "a program was started"
+        );
+    }
+
+    /// The supervisor of the reading process, with a shell in the reader's place.
+    fn supervised(
+        script: &str,
+        wait: u64,
+        memory: u64,
+        control: &Control,
+    ) -> Result<String, String> {
+        let mut reader = Command::new("/bin/sh");
+        reader.args(["-c", script]);
+        supervise(&mut reader, Duration::from_secs(wait), memory, control)
+    }
+
+    #[test]
+    fn a_reader_that_takes_too_long_too_much_or_is_aborted_is_stopped() {
+        let free = Control::default();
+        assert_eq!(
+            supervised("echo text", 30, MAX_MEMORY, &free),
+            Ok("text\n".into())
+        );
+        let late = supervised("exec sleep 30", 0, MAX_MEMORY, &free).unwrap_err();
+        assert!(late.contains("took more than"), "{late}");
+        #[cfg(target_os = "macos")]
+        {
+            let grown = supervised("exec sleep 30", 30, 1, &free).unwrap_err();
+            assert!(grown.contains("memory"), "{grown}");
+        }
+        let aborted = Control::default();
+        aborted.abort();
+        assert_eq!(
+            supervised("exec sleep 30", 30, MAX_MEMORY, &aborted),
+            Err("Aborted by the user".into())
+        );
+    }
+
+    #[test]
+    fn a_reader_that_dies_says_so_in_a_true_sentence() {
+        let free = Control::default();
+        let crashed = supervised("kill -SEGV $$", 30, MAX_MEMORY, &free).unwrap_err();
+        assert!(
+            crashed.contains("stopped: the file is probably broken"),
+            "{crashed}"
+        );
+        let spun = supervised("kill -XCPU $$", 30, MAX_MEMORY, &free).unwrap_err();
+        assert!(spun.contains("processor time"), "{spun}");
+        let refused = supervised("printf 'no text'; exit 3", 30, MAX_MEMORY, &free);
+        assert_eq!(refused, Err("no text".into()));
     }
 
     #[test]

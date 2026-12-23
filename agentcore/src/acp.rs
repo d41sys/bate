@@ -57,6 +57,11 @@ enum Input {
     Agent(u32, Value),
     /// The agent closed its output, or sent a line that is too long.
     AgentGone(u32),
+    /// An `fs/read_text_file` is done, on the thread it ran on.
+    FileRead {
+        read: u64,
+        result: Result<String, String>,
+    },
     /// A `terminal/wait_for_exit` waiter completed on a background thread.
     TerminalReply {
         request_id: Value,
@@ -267,6 +272,11 @@ struct Bridge {
     /// Active client-managed terminals, keyed by `terminalId`.
     terminals: HashMap<String, Terminal>,
     next_terminal: u64,
+    /// The reads of files that run, by number: the agent's request each one answers.
+    reads: HashMap<u64, Value>,
+    next_read: u64,
+    /// What stops the reads that run.
+    reading: Arc<Control>,
     /// Tool calls shown as started.
     started: Vec<String>,
     /// Output streamed while a tool call is still in progress, keyed by `toolCallId`.
@@ -287,6 +297,7 @@ struct Bridge {
 
 impl Drop for Bridge {
     fn drop(&mut self) {
+        self.reading.abort();
         self.cleanup_terminals();
     }
 }
@@ -610,8 +621,13 @@ fn check_terminal_hardline_inner(
     Ok(())
 }
 
-fn read_text_file(path: &str, line: Option<u64>, limit: Option<u64>) -> Result<String, String> {
-    read_text_file_in(&crate::work_dir(), path, line, limit)
+fn read_text_file(
+    path: &str,
+    line: Option<u64>,
+    limit: Option<u64>,
+    control: &Control,
+) -> Result<String, String> {
+    read_text_file_in(&crate::work_dir(), path, line, limit, control)
 }
 
 fn read_text_file_in(
@@ -619,6 +635,7 @@ fn read_text_file_in(
     path: &str,
     line: Option<u64>,
     limit: Option<u64>,
+    control: &Control,
 ) -> Result<String, String> {
     let resolved = check_acp_path_in(work, path, false)?;
     let at = |e: io::Error| format!("{}: {e}", resolved.display());
@@ -635,7 +652,7 @@ fn read_text_file_in(
     let head = reader.fill_buf().map_err(&at)?;
     let first = line.unwrap_or(1).max(1);
     if let Some(kind) = crate::document::kind(&resolved, head) {
-        let text = crate::document::read(reader.into_inner(), kind, &Control::default())
+        let text = crate::document::read(reader.into_inner(), kind, control)
             .map_err(|why| format!("{}: {why}", resolved.display()))?;
         let (head, body) = text.split_once('\n').unwrap_or((&text, ""));
         let mut out = format!("{head}\n");
@@ -1612,6 +1629,7 @@ impl Bridge {
 
     /// Calls off every permission the agent waits for, in the agent and for the service.
     fn close_permissions(&mut self) {
+        self.cancel_reads();
         self.unstored.clear();
         let waiting: Vec<String> = self.keeping.keys().cloned().collect();
         for operation in waiting {
@@ -1627,6 +1645,25 @@ impl Bridge {
                     self.send_error(&request_id, -32000, "Request cancelled");
                 }
             }
+        }
+    }
+
+    /// Stops the reads that run and answers each as cancelled.
+    fn cancel_reads(&mut self) {
+        std::mem::take(&mut self.reading).abort();
+        for (_, request) in std::mem::take(&mut self.reads) {
+            self.send_error(&request, -32000, "Request cancelled");
+        }
+    }
+
+    /// Answers the request a read was made for, unless it was cancelled meanwhile.
+    fn file_read(&mut self, read: u64, result: Result<String, String>) {
+        let Some(request) = self.reads.remove(&read) else {
+            return;
+        };
+        match result {
+            Ok(content) => self.send_result(&request, json!({"content": content})),
+            Err(e) => self.send_error(&request, -32000, &e),
         }
     }
 
@@ -2260,11 +2297,17 @@ impl Bridge {
 
     fn execute_client_action(&mut self, request_id: Value, action: ClientAction) {
         match action {
+            // Off the loop: a large document takes seconds, and Stop is handled meanwhile.
             ClientAction::ReadTextFile { path, line, limit } => {
-                match read_text_file(&path, line, limit) {
-                    Ok(content) => self.send_result(&request_id, json!({"content": content})),
-                    Err(e) => self.send_error(&request_id, -32000, &e),
-                }
+                self.next_read += 1;
+                let read = self.next_read;
+                self.reads.insert(read, request_id);
+                let (control, tx) = (Arc::clone(&self.reading), self.tx.clone());
+                thread::spawn(move || {
+                    let result = read_text_file(&path, line, limit, &control);
+                    // The loop is gone: there is nobody to tell.
+                    let _ = tx.send(Input::FileRead { read, result });
+                });
             }
             ClientAction::WriteTextFile { binding, content } => {
                 if let Err(e) = self.start_write(request_id.clone(), binding, content) {
@@ -2597,6 +2640,9 @@ fn start(program: &str, args: &[String]) -> io::Result<(Child, Bridge, mpsc::Rec
         questions: 0,
         terminals: HashMap::new(),
         next_terminal: 0,
+        reads: HashMap::new(),
+        next_read: 0,
+        reading: Arc::default(),
         started: Vec::new(),
         in_progress_output: HashMap::new(),
         plans: 0,
@@ -2715,6 +2761,7 @@ pub fn run(args: &[String]) -> i32 {
                 bridge.renewing = true;
                 bridge.initialize(Some((id, session)));
             }
+            Input::FileRead { read, result } => bridge.file_read(read, result),
             Input::Op(request) if bridge.renewing => waiting.push_back(request),
             Input::Op(Request { id, op }) => bridge.op(id, op),
             Input::Closed => break,
@@ -3220,7 +3267,7 @@ mod tests {
         let ledger = files::tests::Ledger::default();
         assert!(files::apply(vec![change], &ledger).1.is_ok());
         assert_eq!(
-            read_text_file_in(&root, "plain.txt", None, None).unwrap(),
+            read_text_file_in(&root, "plain.txt", None, None, &Control::default()).unwrap(),
             "safe content\n"
         );
 
@@ -3228,7 +3275,8 @@ mod tests {
         let synthetic_tok = ["ghp_", "A1b2C3d4E5f6G7h8I9j0", "K1l2M3n4O5p6Q7r8"].concat();
         let leaked_doc = format!("prefix {synthetic_tok} suffix\n");
         fs::write(root.join("doc.txt"), &leaked_doc).unwrap();
-        let read_back = read_text_file_in(&root, "doc.txt", None, None).unwrap();
+        let read_back =
+            read_text_file_in(&root, "doc.txt", None, None, &Control::default()).unwrap();
         assert!(
             !read_back.contains(&synthetic_tok),
             "secret leaked in read_text_file: {read_back:?}"

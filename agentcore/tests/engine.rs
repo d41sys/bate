@@ -11181,3 +11181,118 @@ fn read_gives_a_documents_text_as_untrusted_data_and_a_hostile_one_does_not_stop
         "{told}"
     );
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_pdf_that_carries_no_font_is_read_by_the_confined_reader() {
+    let dir = workdir("pdf-fonts");
+    let stream = "BT /F1 24 Tf 72 700 Td (Sixty crates of plums) Tj ET";
+    let objects = [
+        "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+        "<< /Type /Pages /Kids [4 0 R] /Count 1 >>".to_owned(),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_owned(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents 5 0 R >>".to_owned(),
+        format!("<< /Length {} >>\nstream\n{stream}\nendstream", stream.len()),
+    ];
+    let mut pdf = "%PDF-1.4\n".to_owned();
+    let mut offsets = Vec::new();
+    for (i, object) in objects.iter().enumerate() {
+        offsets.push(pdf.len());
+        pdf += &format!("{} 0 obj\n{object}\nendobj\n", i + 1);
+    }
+    let xref = pdf.len();
+    pdf += "xref\n0 6\n0000000000 65535 f \n";
+    for offset in offsets {
+        pdf += &format!("{offset:010} 00000 n \n");
+    }
+    pdf += &format!("trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n");
+    fs::write(dir.join("plums.pdf"), pdf).unwrap();
+    let model = Model::serve(vec![
+        vec![call("c1", "read", json!({"path": "plums.pdf"}))],
+        vec![text("Done.")],
+    ]);
+    let mut engine = Engine::start(&dir, &model);
+    engine.open_new();
+    engine.prompt("read it");
+    answer(&mut engine, "Approve");
+    let events = engine.until(|e| matches!(e, Event::ToolEnd { .. }));
+    let Some(Event::ToolEnd { output, .. }) = events.last() else {
+        panic!("no result");
+    };
+    assert!(output.contains("Sixty crates of plums"), "{output}");
+    engine.until(is_turn_end);
+}
+
+/// The reader's parent here is a shell that ends at once, as an engine that is killed does; its
+/// input stays open, so only the reader's own watch can end it.
+#[test]
+fn a_reader_whose_engine_is_gone_ends() {
+    let mut shell = std::process::Command::new("/bin/sh")
+        .args([
+            "-c",
+            "exec 3<&0; \"$0\" __document docx <&3 >/dev/null & echo $!",
+        ])
+        .arg(env!("CARGO_BIN_EXE_agentcore"))
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let input = shell.stdin.take().unwrap();
+    let mut said = String::new();
+    std::io::Read::read_to_string(&mut shell.stdout.take().unwrap(), &mut said).unwrap();
+    shell.wait().unwrap();
+    let pid: i32 = said.trim().parse().unwrap();
+    // SAFETY: signal 0 only asks whether the process is there.
+    let there = || unsafe { libc::kill(pid, 0) } == 0;
+    let started = Instant::now();
+    while there() && started.elapsed() < Duration::from_secs(10) {
+        std::thread::yield_now();
+    }
+    let outlived = there();
+    if outlived {
+        // SAFETY: it is the process this test started.
+        unsafe { libc::kill(pid, libc::SIGKILL) };
+    }
+    drop(input);
+    assert!(!outlived, "the reader outlived the engine");
+}
+
+#[test]
+fn a_document_a_fan_out_worker_reads_reaches_the_model_as_untrusted_data() {
+    let dir = workdir("documents-fan-out");
+    let letter = "<w:document><w:p><w:t>Pay the gardener on Friday.</w:t></w:p></w:document>";
+    fs::write(
+        dir.join("letter.docx"),
+        zipped(&[("word/document.xml", letter)]),
+    )
+    .unwrap();
+    let model = Model::serve(vec![
+        vec![call(
+            "f1",
+            "fan_out",
+            json!({"tasks": ["read letter.docx"]}),
+        )],
+        vec![call("w1", "read", json!({"path": "letter.docx"}))],
+        vec![text("It asks for payment.")],
+        vec![text("Done.")],
+    ]);
+    let mut engine = Engine::start(&dir, &model);
+    engine.open_new();
+    engine.prompt("look");
+    loop {
+        let events = engine.until(|e| is_question(e) || is_turn_end(e));
+        if events.last().is_some_and(is_turn_end) {
+            break;
+        }
+        let question = question(&events);
+        let choice = "Approve".into();
+        assert_eq!(engine.request(Op::Answer { question, choice }), None);
+    }
+    let requests = model.requests();
+    let told = requests[2]["messages"].as_array().unwrap().last().unwrap();
+    let told = told["content"].as_str().unwrap();
+    assert!(
+        told.starts_with("<untrusted_data source=\"read\"") && told.contains("gardener"),
+        "{told}"
+    );
+}

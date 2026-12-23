@@ -28,7 +28,7 @@ pub const IMAGE_CAP: u64 = 5 << 20;
 const READ_CAP: usize = 256 << 10;
 const READ_LINES: usize = 2000;
 /// Most bytes `read` shows of one line: one minified line must not fill the result.
-const LINE: usize = 2000;
+pub(crate) const LINE: usize = 2000;
 /// Most lines `search` returns, and most bytes of each.
 const MATCHES: usize = 200;
 const MATCH_LINE: usize = 500;
@@ -60,7 +60,7 @@ pub struct Control {
     /// When what is running must be over, whatever its own timeout allows.
     pub until: Mutex<Option<Instant>>,
     /// Process group of the running command.
-    pub(crate) group: Mutex<Option<i32>>,
+    group: Mutex<Option<i32>>,
     /// The question the turn waits on, so `answer` can refuse any other.
     pub question: Mutex<Option<String>>,
     /// The operation of the last `write`, `edit`, or `apply_patch` that changed a file (or may
