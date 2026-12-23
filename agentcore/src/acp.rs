@@ -13,6 +13,7 @@ use proto::pipe::{set_nonblocking, write_bounded};
 use proto::safety::apply_child_env;
 #[cfg(test)]
 use proto::safety::is_sensitive_env_name;
+use proto::tooldefs::is_bates_call;
 use proto::{Event, MAX_EVENT_FRAME, MAX_OP_FRAME, Op, PROTOCOL, Request, Tokens, TurnEnd};
 use serde_json::{Map, Value, json};
 use std::collections::{HashMap, VecDeque};
@@ -271,6 +272,8 @@ struct Bridge {
     next_terminal: u64,
     /// Tool calls shown as started.
     started: Vec<String>,
+    /// The agent's ids of its calls of Bate's own tools, which the service shows.
+    bates: Vec<String>,
     /// Output streamed while a tool call is still in progress, keyed by `toolCallId`.
     in_progress_output: HashMap<String, String>,
     /// Plans shown, to give each an id of its own.
@@ -1832,7 +1835,13 @@ impl Bridge {
         let Some(id) = call["toolCallId"].as_str() else {
             return;
         };
-        if self.started.iter().any(|started| started == id) {
+        if self.started.iter().any(|started| started == id)
+            || self.bates.iter().any(|ours| ours == id)
+        {
+            return;
+        }
+        if call["title"].as_str().is_some_and(is_bates_call) {
+            self.bates.push(id.to_owned());
             return;
         }
         self.started.push(id.to_owned());
@@ -1866,6 +1875,9 @@ impl Bridge {
                 let Some(id) = update["toolCallId"].as_str() else {
                     return;
                 };
+                if self.bates.iter().any(|ours| ours == id) {
+                    return;
+                }
                 let status = update["status"].as_str();
                 match status {
                     Some("completed" | "failed") => {
@@ -2653,6 +2665,7 @@ fn start(program: &str, args: &[String]) -> io::Result<(Child, Bridge, mpsc::Rec
         terminals: HashMap::new(),
         next_terminal: 0,
         started: Vec::new(),
+        bates: Vec::new(),
         in_progress_output: HashMap::new(),
         plans: 0,
         aborted: false,

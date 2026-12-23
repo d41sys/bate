@@ -1750,15 +1750,20 @@ fn call_row(app: &App, call: &Call, live: bool, k: &Tokens) -> V {
                     .as_deref()
                     .map(|o| detail(format!("call-{id}:output"), "Output", o, k)),
             )
+            .children(crate::call_pictures::shown(app, id, &call.pictures, k))
     } else {
         col()
     };
+    let pictures = call.pictures.clone();
     let out = weft::disclosure_with(
         format!("call-{id}"),
         head,
         open,
         move |app: &mut App, to| {
             app.calls.insert(id, to);
+            if to {
+                crate::call_pictures::ask(app, &pictures);
+            }
         },
         shown,
     );

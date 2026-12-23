@@ -1,0 +1,83 @@
+//! The pictures of a call's result, in its opened row. The service keeps them as frames of the
+//! bot's step filmstrip; they are asked for when the row is opened.
+
+use crate::app::App;
+use crate::tokens::{LEADING_SMALL, SIZE_SMALL, Tokens};
+use serde_json::{Value, json};
+use std::collections::{HashMap, HashSet};
+
+const KEY: &str = "call-picture:";
+const HEIGHT: f32 = 240.0;
+
+/// The pictures that came, by frame; `None`: that frame cannot be shown.
+#[derive(Default)]
+pub struct Pictures {
+    asked: HashSet<String>,
+    came: HashMap<String, Option<weft::Picture>>,
+}
+
+/// Asks for the frames that are not there yet.
+pub fn ask(app: &mut App, frames: &[String]) {
+    let Some(bot) = app.state.open.as_ref().map(|o| o.bot.clone()) else {
+        return;
+    };
+    for frame in frames {
+        if app.call_pictures.asked.insert(frame.clone()) {
+            app.read_now(
+                &format!("{KEY}{frame}"),
+                "get_step_frame",
+                json!({"bot": bot, "frameId": frame}),
+            );
+        }
+    }
+}
+
+/// Takes in the frames that have arrived: each is made into a picture once.
+pub fn after_lines(app: &mut App) {
+    let Pictures { asked, came } = &mut app.call_pictures;
+    for frame in asked.iter() {
+        if came.contains_key(frame) {
+            continue;
+        }
+        let key = format!("{KEY}{frame}");
+        if let Some(reply) = app.state.pages.get(&key) {
+            came.insert(frame.clone(), picture(reply));
+        } else if app.state.pages.error(&key).is_some() {
+            came.insert(frame.clone(), None);
+        }
+    }
+}
+
+fn picture(reply: &Value) -> Option<weft::Picture> {
+    let bytes = crate::attach::unbase64(reply["data"].as_str()?)?;
+    weft::Picture::validate_bytes(&bytes).ok()?;
+    Some(weft::Picture::from_bytes(bytes))
+}
+
+/// What the opened row of a call with `frames` shows of them.
+pub fn shown(app: &App, call: i64, frames: &[String], k: &Tokens) -> Vec<weft::El<App>> {
+    frames
+        .iter()
+        .enumerate()
+        .map(|(n, frame)| match app.call_pictures.came.get(frame) {
+            Some(Some(picture)) => weft::image::<App>(picture)
+                .key(format!("call-{call}:picture-{n}"))
+                .label(format!("Picture {} of the result", n + 1))
+                .fit(weft::ImageFit::Contain)
+                .w_full()
+                .h(HEIGHT),
+            Some(None) => crate::controls::words(
+                "This picture cannot be shown.",
+                SIZE_SMALL,
+                LEADING_SMALL,
+                k.fg_muted,
+            ),
+            None => crate::controls::words(
+                "Loading the picture…",
+                SIZE_SMALL,
+                LEADING_SMALL,
+                k.fg_muted,
+            ),
+        })
+        .collect()
+}

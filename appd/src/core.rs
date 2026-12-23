@@ -310,6 +310,8 @@ pub enum Msg {
         generation: u64,
         label: String,
         frames: Vec<filmstrip::Staged>,
+        /// The call whose result the pictures are.
+        call: Option<String>,
     },
     /// What came of an action in one of the user's Apple apps.
     Applied {
@@ -1547,6 +1549,8 @@ struct Running {
     blocked: Option<String>,
     /// Next step index for visual audit filmstrip frames recorded in the running turn.
     filmstrip_step: u32,
+    /// The engine's call of `browser` or `desktop` that runs: its pictures are that call's.
+    picture_call: Option<String>,
     /// True when the running routine turn was triggered by a webhook (`POST /hooks/<token>`).
     routine_webhook: bool,
     /// Set when the engine's model request was refused for the bot's token limit, with the
@@ -2526,6 +2530,7 @@ impl Core {
                         inflight.reply
                     };
                     let result = result.map(|out| {
+                        self.film_pictures(&inflight.bot, &out, inflight.call_id.clone());
                         reply.show(out.images);
                         out.text
                     });
@@ -2547,22 +2552,8 @@ impl Core {
                 }
                 let (output, images, error) = match result {
                     Ok(out) => {
-                        if !out.images.is_empty() && !self.deleting.contains(&bot) {
-                            let (images, text) = (out.images.clone(), out.text.clone());
-                            let (tx, bot, dir) =
-                                (self.tx.clone(), bot.clone(), paths::bot_dir(&bot));
-                            std::thread::spawn(move || {
-                                let frames = stage_browser_frames(&dir, &images);
-                                if !frames.is_empty() {
-                                    let _ = tx.send(Msg::BrowserFramesStaged {
-                                        bot,
-                                        generation,
-                                        label: browser_filmstrip_label(&text),
-                                        frames,
-                                    });
-                                }
-                            });
-                        }
+                        let call = self.engines.get(&bot).and_then(|r| r.picture_call.clone());
+                        self.film_pictures(&bot, &out, call.unwrap_or_default());
                         (Some(out.text), out.images, None)
                     }
                     Err(e) => (None, Vec::new(), Some(e)),
@@ -2582,7 +2573,8 @@ impl Core {
                 generation,
                 label,
                 frames,
-            } => self.commit_staged_frames(&bot, generation, &label, frames),
+                call,
+            } => self.commit_staged_frames(&bot, generation, &label, frames, call),
             Msg::Applied {
                 bot,
                 generation,
@@ -2647,6 +2639,7 @@ impl Core {
                     generation,
                     label.as_deref().unwrap_or("Desktop screenshot"),
                     staged,
+                    self.engines.get(&bot).and_then(|r| r.picture_call.clone()),
                 );
                 if self
                     .engines
@@ -8377,6 +8370,7 @@ impl Core {
                 reads_only: false,
                 blocked: None,
                 filmstrip_step: 0,
+                picture_call: None,
                 routine_webhook: false,
                 cut_read: Arc::default(),
                 limited: None,
@@ -13258,7 +13252,17 @@ impl Core {
         let (kind, target, title) = match self.classify_mcp_bridge(&bot, &tool, &arguments) {
             Ok(parsed) => parsed,
             Err(why) => {
-                self.deliver_mcp_reply(reply, mcp_refusal(&tool, why));
+                // Shown like any call: the agent's own report of it is not.
+                let call_id = format!("mcp-{}", sys::random_hex(6));
+                let start = Event::ToolStart {
+                    call: call_id.clone(),
+                    tool: format!("bate__{tool}"),
+                    args: shown_mcp_args(&tool, arguments),
+                };
+                let start = serde_json::to_value(start).expect("serializable");
+                self.record(&bot, &conversation, start);
+                let refusal = mcp_refusal(&tool, why);
+                self.finish_mcp_bridge(&bot, &conversation, call_id, refusal, reply);
                 return;
             }
         };
@@ -13781,10 +13785,31 @@ impl Core {
                             self.tx.clone(),
                             self.desktop.clone(),
                         );
+                        let film = self.engines.get(&bot).map(|r| r.generation);
+                        let label = match &call {
+                            proto::desktop::Call::Screenshot { app, .. } => {
+                                format!("Screenshot: {app}")
+                            }
+                            _ => "Desktop screenshot".to_owned(),
+                        };
                         thread::spawn(move || {
                             let result = helper
                                 .call_with_picture(&bot, call, full_path)
                                 .map(|(text, png)| {
+                                    let staged = film.zip(png.clone()).and_then(|(film, png)| {
+                                        let png = filmstrip::fit(png)?;
+                                        let dir = paths::bot_dir(&bot);
+                                        Some((film, filmstrip::stage(&dir, &png).ok()?))
+                                    });
+                                    if let Some((generation, frame)) = staged {
+                                        let _ = tx.send(Msg::BrowserFramesStaged {
+                                            bot: bot.clone(),
+                                            generation,
+                                            label,
+                                            frames: vec![frame],
+                                            call: Some(call_id.clone()),
+                                        });
+                                    }
                                     reply.show(
                                         png.map(|png| proto::Image {
                                             media_type: "image/png".into(),
@@ -15259,12 +15284,39 @@ impl Core {
     /// Stores the rows of frames staged by a thread of its own for `bot`'s current step and
     /// removes, on a thread of its own, the files evicted or not stored. Frames for a bot that
     /// is being deleted or a stale turn are only removed.
+    /// Puts the pictures of a browser result into the bot's filmstrip, as the call `call`'s; the
+    /// files are written on a thread of their own.
+    fn film_pictures(&self, bot: &str, out: &browser::Output, call: String) {
+        let Some(generation) = self.engines.get(bot).map(|r| r.generation) else {
+            return;
+        };
+        if out.images.is_empty() || self.deleting.contains(bot) {
+            return;
+        }
+        let (images, label) = (out.images.clone(), browser_filmstrip_label(&out.text));
+        let (tx, bot, dir) = (self.tx.clone(), bot.to_owned(), paths::bot_dir(bot));
+        std::thread::spawn(move || {
+            let frames = stage_browser_frames(&dir, &images);
+            if !frames.is_empty() {
+                let call = Some(call).filter(|c| !c.is_empty());
+                let _ = tx.send(Msg::BrowserFramesStaged {
+                    bot,
+                    generation,
+                    label,
+                    frames,
+                    call,
+                });
+            }
+        });
+    }
+
     fn commit_staged_frames(
         &mut self,
         bot: &str,
         generation: u64,
         label: &str,
         frames: Vec<filmstrip::Staged>,
+        call: Option<String>,
     ) {
         if frames.is_empty() {
             return;
@@ -15276,7 +15328,8 @@ impl Core {
             routine: r.routine.as_ref().map(|r| r.routine.as_str()),
             step: &mut r.filmstrip_step,
         });
-        let remove = settle_staged_frames(
+        let conversation = run.as_ref().map(|r| r.conversation.to_owned());
+        let (stored, remove) = settle_staged_frames(
             &self.store,
             bot,
             run,
@@ -15288,6 +15341,13 @@ impl Core {
         );
         if !remove.is_empty() {
             std::thread::spawn(move || filmstrip::remove_files(&dir, &remove));
+        }
+        // The call's row shows them.
+        if let (Some(call), Some(conversation)) = (call, conversation)
+            && !stored.is_empty()
+        {
+            let entry = json!({"type": "tool_pictures", "call": call, "frames": stored});
+            self.record(bot, &conversation, entry);
         }
     }
 
@@ -16581,6 +16641,11 @@ impl Core {
             Event::TurnStart { .. } => r.said.clear(),
             Event::ToolStart { tool, .. } => {
                 r.said.clear();
+                if matches!(tool.as_str(), "browser" | "desktop")
+                    && let Event::ToolStart { call, .. } = &ev
+                {
+                    r.picture_call = Some(call.clone());
+                }
                 if is_untrusted_tool(tool) {
                     r.untrusted_turn = true;
                 }
@@ -21612,8 +21677,8 @@ fn commit_browser_frames(
     label: &str,
     staged: Vec<filmstrip::Staged>,
     now: u64,
-) -> (usize, Vec<String>) {
-    let mut recorded = 0usize;
+) -> (Vec<String>, Vec<String>) {
+    let mut recorded = Vec::new();
     let mut drop = Vec::new();
     for frame in staged {
         match filmstrip::commit(
@@ -21627,10 +21692,10 @@ fn commit_browser_frames(
             now,
             filmstrip::MAX_FILMSTRIP_BYTES,
         ) {
-            Ok((_, evicted)) => {
+            Ok((stored, evicted)) => {
                 drop.extend(evicted);
                 *step_index = step_index.saturating_add(1);
-                recorded += 1;
+                recorded.push(stored.id);
             }
             Err(e) => {
                 log!("bot {bot}: step frame not stored: {e}");
@@ -21662,10 +21727,10 @@ fn settle_staged_frames(
     label: &str,
     frames: Vec<filmstrip::Staged>,
     now: u64,
-) -> Vec<String> {
+) -> (Vec<String>, Vec<String>) {
     let Some(run) = run.filter(|r| r.generation == generation && !deleting) else {
         log!("bot {bot}: staged step frames dropped: the bot or its turn is gone");
-        return frames.into_iter().map(|f| f.filename).collect();
+        return (Vec::new(), frames.into_iter().map(|f| f.filename).collect());
     };
     let conversation = (!run.conversation.is_empty()).then_some(run.conversation);
     commit_browser_frames(
@@ -21678,7 +21743,6 @@ fn settle_staged_frames(
         frames,
         now,
     )
-    .1
 }
 
 /// The core thread never waits (`docs/agents/contract.md`). This reads the service's source and
@@ -22000,7 +22064,7 @@ mod waits {
         // A bot being deleted, and a turn that is not the one that took the picture: no row,
         // and the file is among those to remove.
         for (deleting, run_generation) in [(true, 1), (false, 2)] {
-            let remove = settle(&mut step, deleting, run_generation, &bot_dir);
+            let (_, remove) = settle(&mut step, deleting, run_generation, &bot_dir);
             assert_eq!(remove.len(), 1);
             assert_eq!((rows(), step), (0, 5));
             assert_eq!(files(&bot_dir), 1);
@@ -22010,7 +22074,7 @@ mod waits {
 
         // A bot that is gone altogether.
         let staged = vec![super::filmstrip::stage(&bot_dir, &png).expect("stage")];
-        let remove =
+        let (_, remove) =
             super::settle_staged_frames(&store, &bot.id, None, false, 1, "Shot", staged, 2_000);
         assert_eq!((remove.len(), rows()), (1, 0));
         super::filmstrip::remove_files(&bot_dir, &remove);
@@ -22080,7 +22144,7 @@ mod waits {
             2_000,
         );
         assert!(drop.is_empty());
-        assert_eq!(recorded, 2);
+        assert_eq!(recorded.len(), 2);
         assert_eq!(step, 2);
 
         let frames = store

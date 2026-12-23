@@ -848,13 +848,25 @@ fn dispatch_call(
     let state = Arc::new(CallState::default());
     let calls = || ctx.calls.lock().unwrap_or_else(PoisonError::into_inner);
     calls().push((turn, call.id.clone(), state.clone()));
-    let result = wait_for_call(stream, ctx, turn, call, streamed, &state, tool, arguments);
+    let (reply_tx, reply_rx) = mpsc::channel();
+    let sent = ctx.tx.send(Msg::McpBridgeCall(BridgeCall {
+        bot: ctx.bot.clone(),
+        generation: ctx.generation,
+        tool,
+        arguments,
+        turn,
+        state: state.clone(),
+        reply: reply_tx,
+    }));
+    let result = match sent {
+        Ok(()) => wait_for_call(stream, ctx, turn, call, streamed, &state, &reply_rx),
+        Err(_) => Err("the service is stopping".to_owned()),
+    };
     calls().retain(|(_, _, s)| !Arc::ptr_eq(s, &state));
     let images = std::mem::take(&mut *state.images.lock().unwrap_or_else(PoisonError::into_inner));
     (result, images)
 }
 
-#[allow(clippy::too_many_arguments)]
 fn wait_for_call(
     stream: &TcpStream,
     ctx: &BridgeCtx,
@@ -862,21 +874,8 @@ fn wait_for_call(
     call: &Call,
     streamed: &mut bool,
     state: &Arc<CallState>,
-    tool: String,
-    arguments: Map<String, Value>,
+    reply_rx: &mpsc::Receiver<Result<String, String>>,
 ) -> Result<String, String> {
-    let (reply_tx, reply_rx) = mpsc::channel();
-    ctx.tx
-        .send(Msg::McpBridgeCall(BridgeCall {
-            bot: ctx.bot.clone(),
-            generation: ctx.generation,
-            tool,
-            arguments,
-            turn,
-            state: state.clone(),
-            reply: reply_tx,
-        }))
-        .map_err(|_| "the service is stopping".to_owned())?;
     let mut deadline = Instant::now() + ctx.call_timeout;
     let mut next_ping = Instant::now() + ctx.ping;
     let mut pings = 0;

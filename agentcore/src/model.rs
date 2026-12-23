@@ -1087,13 +1087,20 @@ impl Provider {
                 effective_ask.web_search = false;
             }
             let seen: Vec<Value>;
-            if no_images && pictured(ask) {
-                seen = ask
-                    .messages
-                    .iter()
-                    .chain(ask.last)
-                    .map(unpictured)
-                    .collect();
+            let called = no_tools && ask.messages.iter().chain(ask.last).any(tooled);
+            if called || (no_images && pictured(ask)) {
+                // What the conversation holds that this model would refuse is put in words.
+                let in_words = |message: &Value| {
+                    let mut message = match no_images {
+                        true => unpictured(message),
+                        false => message.clone(),
+                    };
+                    if no_tools {
+                        untooled(&mut message);
+                    }
+                    message
+                };
+                seen = ask.messages.iter().chain(ask.last).map(in_words).collect();
                 effective_ask.messages = &seen;
                 effective_ask.last = None;
             }
@@ -1492,6 +1499,49 @@ fn unpictured(message: &Value) -> Value {
         fields.insert("content".into(), text.into());
     }
     message
+}
+
+fn tooled(message: &Value) -> bool {
+    message["role"] == "tool"
+        || message["tool_calls"]
+            .as_array()
+            .is_some_and(|c| !c.is_empty())
+}
+
+/// Puts a call or its result, from before the bot's model was one that takes no tools, into
+/// words any model takes.
+fn untooled(message: &mut Value) {
+    if !tooled(message) {
+        return;
+    }
+    let result = message["role"] == "tool";
+    let Some(fields) = message.as_object_mut() else {
+        return;
+    };
+    let text = fields.get("content").and_then(Value::as_str).unwrap_or("");
+    let text = if result {
+        format!("[A tool answered]\n{text}")
+    } else {
+        let names: Vec<&str> = (fields.get("tool_calls").and_then(Value::as_array))
+            .into_iter()
+            .flatten()
+            .filter_map(|c| c["function"]["name"].as_str())
+            .collect();
+        format!("{text}\n[Called the tools: {}]", names.join(", "))
+    };
+    fields.insert("content".into(), text.into());
+    if result {
+        fields.insert("role".into(), "user".into());
+    }
+    for field in [
+        "tool_calls",
+        "tool_call_id",
+        "name",
+        "reasoning_items",
+        "thinking_blocks",
+    ] {
+        fields.remove(field);
+    }
 }
 
 /// Whether the Claude model `model` takes adaptive thinking: Claude 4.6 and later, of which 4.7

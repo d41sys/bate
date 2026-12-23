@@ -94,6 +94,14 @@ while IFS= read -r line; do
           mv grandchild.pid.tmp grandchild.pid
           chunk agent_message_chunk "spawned"
           result "$id" '{"stopReason":"end_turn"}' ;;
+        *'report bate'*)
+          update '{"sessionUpdate":"tool_call","toolCallId":"b1","title":"mcp__bate__browser","kind":"other","status":"pending","rawInput":{"action":"look"}}'
+          update '{"sessionUpdate":"tool_call_update","toolCallId":"b1","status":"completed","content":[{"type":"content","content":{"type":"text","text":"a page"}}]}'
+          update '{"sessionUpdate":"tool_call","toolCallId":"b2","title":"Tool: bate/mail","kind":"other","status":"completed"}'
+          update '{"sessionUpdate":"tool_call_update","toolCallId":"b2","status":"failed"}'
+          update '{"sessionUpdate":"tool_call","toolCallId":"o1","title":"mcp__other__mail","kind":"other","status":"pending"}'
+          update '{"sessionUpdate":"tool_call_update","toolCallId":"o1","status":"completed"}'
+          result "$id" '{"stopReason":"end_turn"}' ;;
         *'make a plan'*)
           update '{"sessionUpdate":"plan","entries":[{"content":"Read the file","priority":"high","status":"completed"},{"content":"Fix it","priority":"medium","status":"in_progress"},{"content":"Test it","priority":"low","status":"pending"}]}'
           update '{"sessionUpdate":"plan","entries":[]}'
@@ -372,6 +380,22 @@ fn a_turn_is_the_agents_words_and_thoughts() {
     bridge.turn("again");
     assert_eq!(bridge.rest().last(), Some(&end(TurnEnd::Done, None)));
     assert_eq!(bridge.request(Op::Stop), None);
+}
+
+#[test]
+fn a_call_of_bates_own_tools_that_the_agent_reports_too_is_left_to_the_service() {
+    let mut bridge = Bridge::start("report-bate");
+    bridge.prompt("report bate");
+    let events = bridge.rest();
+    // Another server's call is the agent's to show; Bate's two are the service's.
+    let calls: Vec<&str> = events
+        .iter()
+        .filter_map(|e| match e {
+            Event::ToolStart { call, .. } | Event::ToolEnd { call, .. } => Some(call.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(calls, ["o1", "o1"], "{events:?}");
 }
 
 #[test]

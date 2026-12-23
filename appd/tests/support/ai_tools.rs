@@ -632,6 +632,33 @@ fn an_installed_agent_gets_a_screenshot_as_a_picture_and_none_of_a_password_page
     assert_eq!(picture["type"], "image", "{shot}");
     assert_eq!(picture["mimeType"], "image/png", "{shot}");
     assert!(!picture["data"].as_str().unwrap().is_empty());
+    // The picture is in the step filmstrip too, and the call's row can find it there.
+    eventually("the call's picture", || {
+        let history = w.ok("open_bot", json!({"bot": bot}))["history"].clone();
+        history
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["entry"]["type"] == "tool_pictures")
+    });
+    let history = w.ok("open_bot", json!({"bot": bot}))["history"].clone();
+    let entries: Vec<&Value> = history
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| &i["entry"])
+        .collect();
+    let shown = entries
+        .iter()
+        .find(|e| e["type"] == "tool_pictures")
+        .unwrap();
+    let call = entries
+        .iter()
+        .find(|e| e["type"] == "tool_start" && e["args"]["action"] == "screenshot")
+        .unwrap();
+    assert_eq!(shown["call"], call["call"], "{history}");
+    let frames = w.ok("list_step_frames", json!({"bot": bot}))["frames"].clone();
+    assert_eq!(frames[0]["id"], shown["frames"][0], "{frames}");
 
     // Once the site has a secret, its pages are not pictured: refused here as for the engine.
     let ask = json!({"name": "shop", "site": "127.0.0.1", "why": "Sign in"});
@@ -645,6 +672,12 @@ fn an_installed_agent_gets_a_screenshot_as_a_picture_and_none_of_a_password_page
     let shot = bridge_tool(&bridge, "browser", shoot);
     assert!(shot.to_string().contains("No picture was taken"), "{shot}");
     assert_eq!(shot["content"].as_array().unwrap().len(), 1, "{shot}");
+    let frames = w.ok("list_step_frames", json!({"bot": bot}))["frames"].clone();
+    assert_eq!(
+        frames.as_array().unwrap().len(),
+        1,
+        "no picture of it kept: {frames}"
+    );
 }
 
 /// A service with Bate's own engine and one bot on the made-up model `gemma` of a chat server
@@ -880,5 +913,74 @@ fn claude_is_asked_to_think_the_way_its_model_takes_and_a_refused_level_is_said(
     assert_eq!(
         said,
         ["claude-sonnet-4-6 did not take the thinking level, so it was asked without one."]
+    );
+}
+
+#[test]
+fn a_call_the_bridge_refuses_at_once_still_has_its_row() {
+    let dirs = home("ai-refused-row");
+    let _service = Service::start(&dirs);
+    let mut w = Window::connect(&dirs);
+    let (bot, bridge) = bridged_bot(&mut w, &dirs);
+    assert_refused(&bridge_tool(&bridge, "message_bot", json!({})), "required");
+    let history = w.ok("open_bot", json!({"bot": bot}))["history"].to_string();
+    assert!(
+        history.contains("bate__message_bot") && history.contains("required"),
+        "{history}"
+    );
+}
+
+#[test]
+fn a_conversation_with_calls_and_pictures_goes_on_on_a_model_that_takes_neither() {
+    let dirs = home("ai-history");
+    // `gemma` takes both; `plain` refuses tools, calls, their results and pictures.
+    let (_service, mut w, bot, calls) = on_model(&dirs, |body| {
+        let said = body["messages"].to_string();
+        if body["model"] == "plain" {
+            if body["tools"].is_array()
+                || said.contains("\"tool_calls\"")
+                || said.contains("\"role\":\"tool\"")
+            {
+                return (400, chat_refusal("plain does not support tools"));
+            }
+            if said.contains("image_url") {
+                return (400, chat_refusal("plain does not support image input"));
+            }
+            return (200, chat_reply("Still here."));
+        }
+        if said.contains("\"role\":\"tool\"") {
+            return (200, chat_reply("Written."));
+        }
+        let call = json!({"choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0,
+            "id": "c1", "type": "function", "function": {"name": "run",
+            "arguments": "{\"command\":\"echo hi\"}"}}]}, "finish_reason": "tool_calls"}]});
+        (200, format!("data: {call}\n\ndata: [DONE]\n\n"))
+    });
+    w.ok(
+        "set_permission",
+        json!({"bot": bot, "kind": "run", "level": "always"}),
+    );
+    let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+    let id = w.send(
+        "attach",
+        json!({"bot": bot, "name": "dot.png", "data": png, "last": true}),
+    );
+    w.wait_for(|f| f["type"] == "response" && f["id"] == id.as_str());
+    let (end, _) = said_turn(
+        &mut w,
+        &bot,
+        "n1",
+        "look\n\nAttached:\n- attachments/dot.png",
+    );
+    assert_eq!(end, "done");
+    w.ok("set_model", json!({"bot": bot, "model": "plain"}));
+    let (end, history) = said_turn(&mut w, &bot, "n2", "and now?");
+    assert_eq!(end, "done", "{history:?}");
+    assert!(json!(history).to_string().contains("Still here."));
+    let calls = calls.lock().unwrap();
+    let last = calls.last().unwrap().body["messages"].to_string();
+    assert!(
+        last.contains("Called the tools: run") && last.contains("A tool answered"),
+        "{last}"
     );
 }

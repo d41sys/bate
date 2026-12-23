@@ -207,6 +207,11 @@ pub enum Entry {
         #[serde(default)]
         args: Json,
     },
+    /// The filmstrip's frames of the pictures a call's result held.
+    ToolPictures {
+        call: String,
+        frames: Vec<String>,
+    },
     #[serde(rename_all = "camelCase")]
     ToolEnd {
         call: String,
@@ -302,6 +307,8 @@ pub struct Call {
     pub args: Json,
     pub output: Option<String>,
     pub is_error: Option<bool>,
+    /// The filmstrip's frames of its result's pictures.
+    pub pictures: Vec<String>,
     pub undo: Option<String>,
     pub undone: bool,
 }
@@ -620,7 +627,19 @@ fn put(items: &mut Vec<Item>, row: &Row) -> bool {
                 text: delta.clone(),
             }),
         },
+        Entry::ToolPictures { call, frames } => {
+            let of = items.iter_mut().rev().find_map(|item| match item {
+                Item::Tool(c) if c.call == *call => Some(c),
+                _ => None,
+            });
+            if let Some(c) = of {
+                c.pictures.extend(frames.iter().cloned());
+            }
+        }
         Entry::ToolStart { call, tool, args } => {
+            let Some((tool, args)) = own_call(tool, args) else {
+                return true;
+            };
             // A newer plan takes the place of the same bot's older one in this turn: one checklist, kept current.
             if tool == "plan" {
                 for i in (0..items.len()).rev() {
@@ -639,7 +658,7 @@ fn put(items: &mut Vec<Item>, row: &Row) -> bool {
             items.push(Item::Tool(Call {
                 id,
                 call: call.clone(),
-                tool: tool.clone(),
+                tool: tool.to_owned(),
                 args: args.clone(),
                 ..Call::default()
             }));
@@ -960,6 +979,20 @@ pub fn has_undoable_changes(parts: &[Part]) -> bool {
         Part::Tool(c) => c.undo.is_some() && !c.undone && c.is_error != Some(true),
         Part::Thinking { .. } => false,
     })
+}
+
+/// The name and arguments of a call as Bate's own engine has them. The service stores a call of
+/// Bate's bridge as `bate__<tool>`, an Apple app's as `bate__apple` with the app as `tool`.
+/// `None`: the permission prompt of an agent, which is no call of its own.
+fn own_call<'a>(tool: &'a str, args: &'a Json) -> Option<(&'a str, &'a Json)> {
+    let Some(name) = tool.strip_prefix("bate__") else {
+        return Some((tool, args));
+    };
+    match (name, args.get("tool"), args.get("args")) {
+        ("approve", ..) => None,
+        ("apple", Some(Json::String(app)), Some(args)) => Some((app, args)),
+        _ => Some((name, args)),
+    }
 }
 
 /// How a kind of call is counted and said.

@@ -289,6 +289,8 @@ struct ParseState {
     session_id: Option<String>,
     saw_partial_text: bool,
     started_tools: HashSet<String>,
+    /// Calls of Bate's own tools, which the service shows.
+    bates: HashSet<String>,
     ended_tools: HashSet<String>,
     usage: Option<Tokens>,
     error: Option<String>,
@@ -305,6 +307,10 @@ impl ParseState {
     }
 
     fn emit_tool_start(&mut self, call: String, tool: String, args: Value) {
+        if proto::tooldefs::is_bates_call(&tool) {
+            self.bates.insert(call);
+            return;
+        }
         if self.started_tools.insert(call.clone()) {
             let args = redact_tool_json(&args);
             let map = match args {
@@ -325,7 +331,7 @@ impl ParseState {
     }
 
     fn emit_tool_end(&mut self, call: String, output: String, is_error: bool) {
-        if self.ended_tools.insert(call.clone()) {
+        if !self.bates.contains(&call) && self.ended_tools.insert(call.clone()) {
             out(&Event::ToolEnd {
                 call,
                 output: format_tool_output(output),
@@ -333,6 +339,17 @@ impl ParseState {
                 undo: None,
             });
         }
+    }
+}
+
+/// The tool of a `codex` MCP call; one of Bate's bridge is named with it.
+fn codex_mcp_tool(item: &Value) -> String {
+    let tool = (item["tool"].as_str())
+        .or_else(|| item["name"].as_str())
+        .unwrap_or("mcp");
+    match item["server"].as_str() {
+        Some("bate") => format!("mcp__bate__{tool}"),
+        _ => tool.to_owned(),
     }
 }
 
@@ -490,11 +507,7 @@ fn handle_codex(v: &Value, st: &mut ParseState) {
                     st.emit_tool_start(id, "run".into(), json!({"command": cmd}));
                 }
                 "mcp_tool_call" => {
-                    let tool = item["tool"]
-                        .as_str()
-                        .or_else(|| item["name"].as_str())
-                        .unwrap_or("mcp")
-                        .to_owned();
+                    let tool = codex_mcp_tool(item);
                     let args = item["arguments"].clone();
                     st.emit_tool_start(id, tool, args);
                 }
@@ -543,11 +556,7 @@ fn handle_codex(v: &Value, st: &mut ParseState) {
                         id
                     };
                     if !st.started_tools.contains(&call) {
-                        let tool = item["tool"]
-                            .as_str()
-                            .or_else(|| item["name"].as_str())
-                            .unwrap_or("mcp")
-                            .to_owned();
+                        let tool = codex_mcp_tool(item);
                         let args = item["arguments"].clone();
                         st.emit_tool_start(call.clone(), tool, args);
                     }
