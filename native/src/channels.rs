@@ -201,7 +201,7 @@ fn remove_chat(app: &mut App, bot: &str, kind: &str, chat: &str) {
 }
 
 /// The screen's body, under its header.
-pub fn body(app: &App, _cx: &Cx, k: &Tokens, bot: &Bot) -> V {
+pub fn body(app: &App, cx: &Cx, k: &Tokens, bot: &Bot) -> V {
     let pages = &app.state.pages;
     let list = key(&bot.id, "list");
     let channels = channels_of(app, &bot.id);
@@ -226,14 +226,14 @@ pub fn body(app: &App, _cx: &Cx, k: &Tokens, bot: &Bot) -> V {
         flow.p(addons::error_line(k, why).key("channels-error"));
     }
     for c in channels.iter().flatten() {
-        one(&mut flow, app, k, bot, c);
+        one(cx, &mut flow, app, k, bot, c);
     }
     page("channels-page", flow.col())
 }
 
 /// One kind's `<form class="fields stack">`: its blocks are the page's, so that their margins
 /// collapse with those of the blocks around them.
-fn one(flow: &mut Flow, app: &App, k: &Tokens, bot: &Bot, c: &Channel) {
+fn one(cx: &Cx, flow: &mut Flow, app: &App, k: &Tokens, bot: &Bot, c: &Channel) {
     let name = name_of(&c.kind);
     let (token, kind, bot_id) = (
         key(&bot.id, &format!("token-{}", c.kind)),
@@ -260,7 +260,8 @@ fn one(flow: &mut Flow, app: &App, k: &Tokens, bot: &Bot, c: &Channel) {
                 if !text.trim().is_empty() {
                     set_token(app, &b, &kd, &text);
                 }
-            }),
+            })
+            .build(cx),
     );
     if c.has_token {
         field_col = field_col.child(addons::inline(

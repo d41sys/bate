@@ -125,7 +125,7 @@ struct StepAsk {
 fn content(app: &App, ui: &Cx, ask: &Ask, k: &Tokens) -> Option<Content> {
     match ask {
         Ask::Connector(a) => connectors::sheet(app, ui, k, a),
-        Ask::Skill(a) => skills::sheet(app, k, a),
+        Ask::Skill(a) => skills::sheet(ui, app, k, a),
         Ask::Workplace(a) => workplaces::sheet(app, k, a),
     }
 }

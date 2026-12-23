@@ -12,10 +12,12 @@ use crate::tokens::*;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use weft::{
-    Align, Color, Cursor, Cx, El, Justify, Role, Shadow, col, row, text, text_area, text_field,
-    wrap_row,
+    Act, Align, Color, Cursor, Cx, El, Justify, Role, Shadow, col, row, text, text_area,
+    text_field, wrap_row,
 };
-use weft_kit::{Button, ButtonSize, ButtonVariant, Card, Select, Switch, SwitchSize};
+use weft_kit::{
+    Button, ButtonSize, ButtonVariant, Card, InputShell, InputSize, Select, Switch, SwitchSize,
+};
 
 type V = El<App>;
 
@@ -333,17 +335,91 @@ pub fn bare_switch(
     .size(SWITCH_W, SWITCH_H)
 }
 
-/// The look of a text field and a text area: a neutral Zinc fill with a crisp 1 px hairline edge
-/// and a clear focus ring.
-fn fielded(field: V, k: &Tokens) -> V {
-    field
-        .radius(RADIUS_M)
-        .fill(k.bg_field)
-        .shadow(Shadow::inset(0.0, 0.0, 0.0, 1.0, k.border))
-        .font_size(SIZE_UI)
-        .line_height(LEADING)
-        .color(k.fg)
-        .focus_ring(k.accent)
+/// A text field or a text area before its frame: what a caller sets on the field itself, then
+/// [`Field::build`] puts the kit's input shell round it. The field keeps its key, which is what
+/// takes the focus; the shell is keyed `<key>:box`.
+pub struct Field {
+    key: String,
+    field: V,
+    area: bool,
+}
+
+impl Field {
+    /// Plain words on the page's own field look, in no form.
+    fn new(key: &str, field: V, area: bool, k: &Tokens) -> Field {
+        Field {
+            key: key.to_owned(),
+            field: field
+                .grow(1.0)
+                .min_w(0.0)
+                .font_size(SIZE_UI)
+                .line_height(LEADING)
+                .color(k.fg)
+                .focus_ring(Color::TRANSPARENT),
+            area,
+        }
+    }
+
+    pub fn placeholder(mut self, words: &str) -> Field {
+        self.field = self.field.placeholder(words);
+        self
+    }
+
+    pub fn max_len(mut self, max: usize) -> Field {
+        self.field = self.field.max_len(max);
+        self
+    }
+
+    /// The words the field shows, where they are not what is typed or saved under its key.
+    pub fn value(mut self, words: &str) -> Field {
+        self.field = self.field.value(words);
+        self
+    }
+
+    pub fn disabled(mut self, on: bool) -> Field {
+        self.field = self.field.disabled(on);
+        self
+    }
+
+    pub fn masked(mut self, on: bool) -> Field {
+        self.field = self.field.masked(on);
+        self
+    }
+
+    pub fn on_change(mut self, run: impl Fn(&mut App, &mut Act, &str) + 'static) -> Field {
+        self.field = self.field.on_change(run);
+        self
+    }
+
+    pub fn on_submit(mut self, run: impl Fn(&mut App, &mut Act) + 'static) -> Field {
+        self.field = self.field.on_submit(run);
+        self
+    }
+
+    /// The field in its frame, as wide as what holds it.
+    pub fn build(self, cx: &Cx) -> V {
+        let frame = format!("{}:box", self.key);
+        let shell = InputShell::new()
+            .key(frame.clone())
+            .size(InputSize::Small)
+            .multiline(self.area)
+            .focused(cx.focus_within(&frame));
+        // `input` and `textarea` of the page: a control high, and 8 above and below the words of
+        // an area, the line's one px in it.
+        if self.area {
+            shell
+                .pad_y(SPACE_2 - 1.0)
+                .child(self.field)
+                .build(cx)
+                .w_full()
+        } else {
+            shell
+                .child(self.field.h_full())
+                .build(cx)
+                .h(CONTROL_H)
+                .w_full()
+        }
+    }
 }
 
 /// Overwrites the allocated bytes of `s` with NUL bytes and clears it so sensitive input
@@ -367,60 +443,48 @@ pub fn secret_field(
     label: &str,
     value: &str,
     on_change: impl Fn(&mut App, &mut weft::Act, &str) + 'static,
-) -> V {
-    fielded(
-        text_field(key.to_owned())
-            .label(label)
-            .value(value)
-            .masked(true)
-            .on_change(on_change)
-            .h(CONTROL_H)
-            .pad_xy(SPACE_3, 0.0),
-        k,
-    )
+) -> Field {
+    let field = text_field(key.to_owned())
+        .label(label)
+        .value(value)
+        .masked(true)
+        .on_change(on_change);
+    Field::new(key, field, false, k)
 }
 
 /// `input`: one line, `--control-h` high. It shows what is typed under `key`, else `saved`; the
 /// caller sets the width, the placeholder and what Enter does.
-pub fn field(app: &App, k: &Tokens, key: &str, label: &str, saved: &str) -> V {
+pub fn field(app: &App, k: &Tokens, key: &str, label: &str, saved: &str) -> Field {
     let typed = key.to_owned();
-    fielded(
-        text_field(key.to_owned())
-            .label(label)
-            .value(app.forms.value(key, saved))
-            .on_change(move |app: &mut App, _, new| {
-                app.state.pages.saves.edit(&typed);
-                app.forms.set(&typed, new)
-            })
-            .h(CONTROL_H)
-            .pad_xy(SPACE_3, 0.0),
-        k,
-    )
+    let field = text_field(key.to_owned())
+        .label(label)
+        .value(app.forms.value(key, saved))
+        .on_change(move |app: &mut App, _, new| {
+            app.state.pages.saves.edit(&typed);
+            app.forms.set(&typed, new)
+        });
+    Field::new(key, field, false, k)
 }
 
 /// `input type=number`: digits only.
-pub fn number(app: &App, k: &Tokens, key: &str, label: &str, saved: &str) -> V {
+pub fn number(app: &App, k: &Tokens, key: &str, label: &str, saved: &str) -> Field {
     let typed = key.to_owned();
-    fielded(
-        text_field(key.to_owned())
-            .label(label)
-            .value(app.forms.value(key, saved))
-            .max_len(9)
-            .on_change(move |app: &mut App, _, new| {
-                app.state.pages.saves.edit(&typed);
-                let digits: String = new.chars().filter(char::is_ascii_digit).collect();
-                app.forms.set(&typed, &digits)
-            })
-            .h(CONTROL_H)
-            .pad_xy(SPACE_3, 0.0),
-        k,
-    )
+    let field = text_field(key.to_owned())
+        .label(label)
+        .value(app.forms.value(key, saved))
+        .max_len(9)
+        .on_change(move |app: &mut App, _, new| {
+            app.state.pages.saves.edit(&typed);
+            let digits: String = new.chars().filter(char::is_ascii_digit).collect();
+            app.forms.set(&typed, &digits)
+        });
+    Field::new(key, field, false, k)
 }
 
 /// `textarea`: `rows` lines are shown, as `rows` of the page's element does, and it scrolls past
 /// them. It has the handle of `resize: vertical` (`textarea` in `style.css`): dragged, it is as
 /// short as a control (`min-height: var(--control-h)`) and as tall as `RESIZE_MAX_H`.
-pub fn area(app: &App, k: &Tokens, key: &str, label: &str, saved: &str, rows: u32) -> V {
+pub fn area(app: &App, k: &Tokens, key: &str, label: &str, saved: &str, rows: u32) -> Field {
     area_under(app, k, key, key, label, saved, rows)
 }
 
@@ -434,22 +498,19 @@ pub fn area_under(
     label: &str,
     saved: &str,
     rows: u32,
-) -> V {
+) -> Field {
     let typed = key.to_owned();
-    fielded(
-        text_area(id.to_owned())
-            .label(label)
-            .value(app.forms.value(key, saved))
-            .on_change(move |app: &mut App, _, new| {
-                app.state.pages.saves.edit(&typed);
-                app.forms.set(&typed, new)
-            })
-            .min_rows(rows)
-            .max_rows(rows)
-            .resizable(CONTROL_H, RESIZE_MAX_H)
-            .pad_xy(SPACE_3, SPACE_2),
-        k,
-    )
+    let field = text_area(id.to_owned())
+        .label(label)
+        .value(app.forms.value(key, saved))
+        .on_change(move |app: &mut App, _, new| {
+            app.state.pages.saves.edit(&typed);
+            app.forms.set(&typed, new)
+        })
+        .min_rows(rows)
+        .max_rows(rows)
+        .resizable(CONTROL_H, RESIZE_MAX_H);
+    Field::new(id, field, true, k)
 }
 
 /// The tallest a person can drag a text area to. The page's has no limit but the window's; weft

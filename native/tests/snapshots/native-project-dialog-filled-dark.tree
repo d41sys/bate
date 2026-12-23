@@ -200,21 +200,24 @@ generic @0,0,1000,900
      generic @164,70,672,80
       text #projects:dialog:folder-label @164,70,672,18 t="Folder"
       generic @164,92,672,38
-       textbox #projects:dialog:folder @164,96,542.88,30 lb="Folder" v="/work/pears" ph="Pick one, or type its whole path" sel=[11,11] caret=11 tab sc=0,0,0,0 end
+       generic #projects:dialog:folder:box @164,96,542.88,30
+        textbox #projects:dialog:folder @174,97,522.88,28 lb="Folder" v="/work/pears" ph="Pick one, or type its whole path" sel=[11,11] caret=11 tab sc=0,0,0,0 end
        button #dialog-choose-folder @714.88,96,121.12,30 lb="Choose folder…" tab
         text @726.88,103,97.12,16 t="Choose folder…"
       text @164,134,672,16 t="Its bots work in this folder. Leave it empty and Bate makes one."
      generic @164,150,672,12
      generic @164,162,672,52
       text #projects:dialog:name-label @164,162,672,18 t="Name"
-      textbox #projects:dialog:name @164,184,672,30 lb="Name" v="pears" tab sc=0,0,0,0 end
+      generic #projects:dialog:name:box @164,184,672,30
+       textbox #projects:dialog:name @174,185,652,28 lb="Name" v="pears" tab sc=0,0,0,0 end
      generic @164,214,672,12
      group @164,226,672,328 lb="Bots in it: 3 of 20"
       heading @164,226,672,24 t="Bots in it: 3 of 20"
       generic @164,250,672,304
        generic @164,250,672,52
         text #projects:dialog:query-label @164,250,672,18 t="Find a bot"
-        textbox #projects:dialog:query @164,272,672,30 lb="Find a bot" v="" tab sc=0,0,0,0 end
+        generic #projects:dialog:query:box @164,272,672,30
+         textbox #projects:dialog:query @174,273,652,28 lb="Find a bot" v="" tab sc=0,0,0,0 end
        generic @164,302,672,252
         checkbox #dialog-bot-b1 @164,310,672,36 lb="Maple" ck=false dis
          generic @172,318.5,20,19 dis
@@ -270,13 +273,15 @@ generic @0,0,1000,900
        generic @164,590,672,60
         text #projects:dialog:botname-label @164,590,672,18 t="Name"
         generic @164,612,672,38
-         textbox #projects:dialog:botname @164,616,615.25,30 lb="Name of a new bot" v="" foc tab sc=0,0,0,0 end
+         generic #projects:dialog:botname:box @164,616,615.25,30
+          textbox #projects:dialog:botname @174,617,595.25,28 lb="Name of a new bot" v="" foc tab sc=0,0,0,0 end
          button #dialog-add-name @787.25,616,48.75,30 lb="Add" dis
           text @799.25,623,24.75,16 t="Add" dis
        generic @164,650,672,60
         text #projects:dialog:rolepath-label @164,650,672,18 t="Or from a role file"
         generic @164,672,672,38
-         textbox #projects:dialog:rolepath @164,676,502.56,30 lb="Role file" v="" ph="Pick one, or type its whole path" tab sc=0,0,0,0 end
+         generic #projects:dialog:rolepath:box @164,676,502.56,30
+          textbox #projects:dialog:rolepath @174,677,482.56,28 lb="Role file" v="" ph="Pick one, or type its whole path" tab sc=0,0,0,0 end
          button #dialog-choose-role @674.56,676,104.68,30 lb="Choose file…" tab
           text @686.56,683,80.68,16 t="Choose file…"
          button #dialog-add-role @787.25,676,48.75,30 lb="Add" dis

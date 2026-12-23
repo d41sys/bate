@@ -206,7 +206,8 @@ generic @0,0,900,760
          text @820.42,154.5,39.58,15 t="Reload"
       generic @288,179,580,8
       generic #bot:b1-filter-bar @288,187,580,38
-       textbox #notes:bot:b1:filter @288,191,580,30 lb="Filter notes" v="" ph="Filter notes…" tab sc=0,0,0,0 end
+       generic #notes:bot:b1:filter:box @288,191,580,30
+        textbox #notes:bot:b1:filter @298,192,560,28 lb="Filter notes" v="" ph="Filter notes…" tab sc=0,0,0,0 end
       generic @288,225,580,8
       generic @288,233,580,104
        generic #bot:b1-firmware-layout.md @288,233,580,50
@@ -255,7 +256,8 @@ generic @0,0,900,760
          text @820.42,446.5,39.58,15 t="Reload"
       generic @288,471,580,8
       generic #project:p1-filter-bar @288,479,580,38
-       textbox #notes:project:p1:filter @288,483,580,30 lb="Filter notes" v="" ph="Filter notes…" tab sc=0,0,0,0 end
+       generic #notes:project:p1:filter:box @288,483,580,30
+        textbox #notes:project:p1:filter @298,484,560,28 lb="Filter notes" v="" ph="Filter notes…" tab sc=0,0,0,0 end
       generic @288,517,580,8
       generic @288,525,580,104
        generic #project:p1-findings.md @288,525,580,50
@@ -292,7 +294,8 @@ generic @0,0,900,760
          image @844,663,14,14 deco
       generic @288,687,580,8
       generic #memory-search-bar @288,695,580,30
-       textbox #memory:search:query @288,695,515.68,30 lb="Search memory" v="" ph="Search notes by keyword…" tab sc=0,0,0,0 end
+       generic #memory:search:query:box @288,695,515.68,30
+        textbox #memory:search:query @298,696,495.68,28 lb="Search memory" v="" ph="Search notes by keyword…" tab sc=0,0,0,0 end
        button #memory-search-go @811.68,697,56.32,26 lb="Search" dis
         text @819.68,702,40.32,16 t="Search" dis
       generic @288,725,580,8

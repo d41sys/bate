@@ -592,7 +592,7 @@ pub(crate) fn page_body(key: &str, max_w: f32, content: V) -> V {
 }
 
 /// `.find`: a search box that takes the line.
-pub fn find(app: &App, k: &Tokens, key: &str, label: &str, placeholder: &str) -> V {
+pub fn find(cx: &Cx, app: &App, k: &Tokens, key: &str, label: &str, placeholder: &str) -> V {
     row()
         .pad_xy(0.0, SPACE_1)
         .gap(SPACE_2)
@@ -600,6 +600,7 @@ pub fn find(app: &App, k: &Tokens, key: &str, label: &str, placeholder: &str) ->
         .child(
             forms::field(app, k, key, label, "")
                 .placeholder(placeholder)
+                .build(cx)
                 .w(0.0)
                 .grow(1.0),
         )

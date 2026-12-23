@@ -195,18 +195,21 @@ generic @0,0,1000,1500
          generic @305,182,646,38
           generic @305,192,35.25,18
            text @305,192,35.25,18 t="Name"
-          textbox #psettings:name @356.25,186,594.75,30 lb="Name" v="Orchard" sel=[7,7] caret=7 tab sc=0,0,0,0 end
+          generic #psettings:name:box @356.25,186,594.75,30
+           textbox #psettings:name @366.25,187,574.75,28 lb="Name" v="Orchard" sel=[7,7] caret=7 tab sc=0,0,0,0 end
          generic @305,220,646,64
           generic @305,224,646,18
            text @305,224,646,18 t="Folder"
           generic @305,250,646,30
-           textbox #psettings:folder @305,250,516.88,30 lb="Folder" v="orchard" ph="Pick one, or type its whole path" sel=[7,7] caret=7 tab sc=0,0,0,0 end
+           generic #psettings:folder:box @305,250,516.88,30
+            textbox #psettings:folder @315,251,496.88,28 lb="Folder" v="orchard" ph="Pick one, or type its whole path" sel=[7,7] caret=7 tab sc=0,0,0,0 end
            button #psettings-choose-folder @829.88,250,121.12,30 lb="Choose folder…" tab
             text @841.88,257,97.12,16 t="Choose folder…"
          generic @305,284,646,158
           generic @305,288,646,18
            text @305,288,646,18 t="Instructions for all its bots, after their own"
-          textbox #psettings:instructions @305,314,646,124 lb="Instructions" v="" multi tab sc=0,0,0,0 end
+          generic #psettings:instructions:box @305,314,646,124
+           textbox #psettings:instructions @315,322,626,108 lb="Instructions" v="" multi tab sc=0,0,0,0 end
          generic @305,442,646,38
           generic @305,452,410,18
            text @305,452,410,18 t="Lead, who gets a room message with no @name"
@@ -225,7 +228,8 @@ generic @0,0,1000,1500
           generic @305,548,646,34
            text @305,548,646,18 t="Hosts its bots with a network limit may also reach"
            text @305,566,646,16 t="One host per line: example.com, *.example.com (its subdomains), 10.0.0.5:8080. Without a port, 80 and 443."
-          textbox #psettings:hosts @305,590,646,70 lb="Hosts" v="" ph="example.com" multi tab sc=0,0,0,0 end
+          generic #psettings:hosts:box @305,590,646,70
+           textbox #psettings:hosts @315,598,626,54 lb="Hosts" v="" ph="example.com" multi tab sc=0,0,0,0 end
       generic @288,673,680,24
       generic #group-workplace @288,697,680,130
        heading @288,697,680,18 t="Workplace"
@@ -250,12 +254,14 @@ generic @0,0,1000,1500
          generic @305,882,646,38
           generic @305,892,35.25,18
            text @305,892,35.25,18 t="Name"
-          textbox #psettings:connector-name @356.25,886,594.75,30 lb="Name" v="" ph="notes" dis sc=0,0,0,0 end
+          generic #psettings:connector-name:box @356.25,886,594.75,30
+           textbox #psettings:connector-name @366.25,887,574.75,28 lb="Name" v="" ph="notes" dis sc=0,0,0,0 end
          generic @305,920,646,112
           generic @305,924,646,66
            text @305,924,646,18 t="Program and arguments"
            text @305,942,646,48 t="Bate runs it once for the project, limited to the project's folder and a folder of its own, and every bot of the project gets its tools. It serves MCP over HTTP on the unix socket named in BATE_MCP_SOCKET. Arguments are split at spaces; leave it empty for no connector."
-          textbox #psettings:connector-line @305,998,646,30 lb="Program and arguments" v="" ph="python3 server.py" dis sc=0,0,0,0 end
+          generic #psettings:connector-line:box @305,998,646,30
+           textbox #psettings:connector-line @315,999,626,28 lb="Program and arguments" v="" ph="python3 server.py" dis sc=0,0,0,0 end
       generic @288,1041,680,16
       generic @288,1057,680,30
        button #psettings-save @288,1057,53.79,30 lb="Save" tab

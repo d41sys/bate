@@ -9,7 +9,7 @@ use crate::tokens::*;
 use proto::brief::BriefCard;
 use serde::Deserialize;
 use serde_json::json;
-use weft::{Align, El, col, row};
+use weft::{Align, Cx, El, col, row};
 
 type V = El<App>;
 
@@ -114,7 +114,7 @@ fn show(app: &mut App, open: Open) {
 }
 
 /// `card`, as Today draws it, with what Study offers for it.
-pub fn offer(app: &App, k: &Tokens, card_view: V, card: &BriefCard) -> V {
+pub fn offer(cx: &Cx, app: &App, k: &Tokens, card_view: V, card: &BriefCard) -> V {
     let Some(bot) = app.state.bots.iter().find(|b| b.id == card.bot) else {
         return card_view;
     };
@@ -132,7 +132,7 @@ pub fn offer(app: &App, k: &Tokens, card_view: V, card: &BriefCard) -> V {
         brief: card.id.clone(),
     };
     if app.study.as_ref() == Some(&open) {
-        return card_view.child(panel(app, k, open));
+        return card_view.child(panel(cx, app, k, open));
     }
     let id = format!("today-study-{}-{}", card.bot, card.id);
     card_view.child(
@@ -143,7 +143,7 @@ pub fn offer(app: &App, k: &Tokens, card_view: V, card: &BriefCard) -> V {
     )
 }
 
-fn panel(app: &App, k: &Tokens, open: Open) -> V {
+fn panel(cx: &Cx, app: &App, k: &Tokens, open: Open) -> V {
     let saves = &app.state.pages.saves;
     let mut out = col()
         .key("today-study-panel")
@@ -194,7 +194,7 @@ fn panel(app: &App, k: &Tokens, open: Open) -> V {
     let saved = p.topic.clone().unwrap_or_default();
     out = out
         .child(forms::note(k, "Topic"))
-        .child(forms::field(app, k, &topic_key, "Topic", &saved));
+        .child(forms::field(app, k, &topic_key, "Topic", &saved).build(cx));
     if let Some(why) = &p.topic_held {
         out = out.child(forms::note(k, why));
     }
@@ -247,7 +247,7 @@ fn panel(app: &App, k: &Tokens, open: Open) -> V {
     let focus_key = open.key("focus");
     out = out
         .child(forms::note(k, "What to focus on (optional)"))
-        .child(forms::area(app, k, &focus_key, "What to focus on", "", 2))
+        .child(forms::area(app, k, &focus_key, "What to focus on", "", 2).build(cx))
         .child(forms::note(
             k,
             &format!(

@@ -332,7 +332,8 @@ generic @0,0,1000,760
           text @852.17,435.5,107.83,15 t="Reload the catalog"
        generic @288,456,680,8
        generic @288,464,680,38
-        textbox #addons:catalog:connectors:query @288,468,680,30 lb="Search the catalog" v="" ph="Search the catalog" tab sc=0,0,0,0 end
+        generic #addons:catalog:connectors:query:box @288,468,680,30
+         textbox #addons:catalog:connectors:query @298,469,660,28 lb="Search the catalog" v="" ph="Search the catalog" tab sc=0,0,0,0 end
        generic @288,502,680,8
        generic @288,510,680,184
         generic #catalog-connectors-row-calendar @288,510,680,98

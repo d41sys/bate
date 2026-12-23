@@ -159,9 +159,10 @@ pub fn tokens(cx: Ctx<'_>) -> V {
         let saved_day = usage.limit.day.map(|n| n.to_string()).unwrap_or_default();
         let saved_month = usage.limit.month.map(|n| n.to_string()).unwrap_or_default();
         let day = forms::number(cx.app, k, &cx.key("limit-day"), "Limit per day", &saved_day)
-            .w(CONTROL_W_SHORT)
             .placeholder("No limit")
-            .on_submit(|app: &mut App, _| save(app));
+            .on_submit(|app: &mut App, _| save(app))
+            .build(cx.ui)
+            .w(CONTROL_W_SHORT);
         let month = forms::number(
             cx.app,
             k,
@@ -169,9 +170,10 @@ pub fn tokens(cx: Ctx<'_>) -> V {
             "Limit per month",
             &saved_month,
         )
-        .w(CONTROL_W_SHORT)
         .placeholder("No limit")
-        .on_submit(|app: &mut App, _| save(app));
+        .on_submit(|app: &mut App, _| save(app))
+        .build(cx.ui)
+        .w(CONTROL_W_SHORT);
         let id = cx.bot.id.clone();
         let stops = cx.select(
             "limit-stops",

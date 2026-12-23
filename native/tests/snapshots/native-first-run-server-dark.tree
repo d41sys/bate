@@ -162,13 +162,16 @@ generic @0,0,1000,700
           generic @472,328,312,238
            generic @484,332,288,52
             text @484,332,288,18 t="URL"
-            textbox #first-url @484,354,288,30 lb="URL" v="" ph="http://127.0.0.1:1234/v1" tab sc=0,0,0,0 end
+            generic #first-url:box @484,354,288,30
+             textbox #first-url @494,355,268,28 lb="URL" v="" ph="http://127.0.0.1:1234/v1" tab sc=0,0,0,0 end
            generic @484,396,288,52
             text @484,396,288,18 t="Model"
-            textbox #first-model @484,418,288,30 lb="Model" v="" ph="the model's name" tab sc=0,0,0,0 end
+            generic #first-model:box @484,418,288,30
+             textbox #first-model @494,419,268,28 lb="Model" v="" ph="the model's name" tab sc=0,0,0,0 end
            generic @484,460,288,52
             text @484,460,288,18 t="API key"
-            password #first-key @484,482,288,30 lb="API key" mask len=0 ph="optional" tab sc=0,0,0,0 end
+            generic #first-key:box @484,482,288,30
+             password #first-key @494,483,268,28 lb="API key" mask len=0 ph="optional" tab sc=0,0,0,0 end
            button #first-run-server @484,524,288,30 lb="Use this server" dis
             text @581.46,530,93.07,18 t="Use this server" dis
       button #first-run-later @472,578,312,30 lb="Set up later" tab

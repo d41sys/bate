@@ -464,6 +464,7 @@ pub fn body(app: &App, cx: &Cx, k: &Tokens) -> V {
                     forms::field(app, k, PATH_FIELD, "Bundle path", "")
                         .placeholder("/path/to/bundle.mcpb")
                         .on_submit(|app: &mut App, _| request_preview(app))
+                        .build(cx)
                         .w_full(),
                 ),
         )
@@ -481,6 +482,7 @@ pub fn body(app: &App, cx: &Cx, k: &Tokens) -> V {
                         .placeholder("64-character lowercase hex digest")
                         .max_len(64)
                         .on_submit(|app: &mut App, _| request_preview(app))
+                        .build(cx)
                         .w_full(),
                 ),
         )

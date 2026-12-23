@@ -135,10 +135,11 @@ fn colour(cx: Ctx<'_>, current: &str) -> V {
         "Colour as #rrggbb",
         &cx.bot.color,
     )
-    .w(CONTROL_W_SHORT)
     .placeholder("#rrggbb")
     .max_len(7)
-    .on_submit(|app: &mut App, _| save(app));
+    .on_submit(|app: &mut App, _| save(app))
+    .build(cx.ui)
+    .w(CONTROL_W_SHORT);
     let mut line = row()
         .gap(SPACE_2)
         .align(weft::Align::Center)
@@ -219,7 +220,8 @@ pub fn the_bot(cx: Ctx<'_>) -> V {
     let valid = look.fields(&cx.bot.id).is_some();
     let name = forms::field(cx.app, k, &cx.key("name"), "Name", &cx.bot.name)
         .max_len(NAME_MAX)
-        .on_submit(|app: &mut App, _| save(app));
+        .on_submit(|app: &mut App, _| save(app))
+        .build(cx.ui);
     let instructions = forms::area(
         cx.app,
         k,
@@ -229,7 +231,8 @@ pub fn the_bot(cx: Ctx<'_>) -> V {
         6,
     )
     .placeholder("What this bot is for and how it should answer")
-    .max_len(INSTRUCTIONS_MAX);
+    .max_len(INSTRUCTIONS_MAX)
+    .build(cx.ui);
     let rounds = forms::number(
         cx.app,
         k,
@@ -237,8 +240,9 @@ pub fn the_bot(cx: Ctx<'_>) -> V {
         "Tool rounds per turn",
         &cx.bot.step_limit.to_string(),
     )
-    .w(CONTROL_W_SHORT)
-    .on_submit(|app: &mut App, _| save(app));
+    .on_submit(|app: &mut App, _| save(app))
+    .build(cx.ui)
+    .w(CONTROL_W_SHORT);
     let mut buttons = vec![
         forms::action(k, cx.key("save"), "Save", Kind::Primary, false, valid)
             .on_press(|app: &mut App| save(app)),

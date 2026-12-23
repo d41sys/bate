@@ -224,7 +224,8 @@ generic @0,0,1000,760
       generic @164,116,672,304
        generic @164,116,672,52
         text #pbots:dialog:query-label @164,116,672,18 t="Find a bot"
-        textbox #pbots:dialog:query @164,138,672,30 lb="Find a bot" v="" foc tab sc=0,0,0,0 end
+        generic #pbots:dialog:query:box @164,138,672,30
+         textbox #pbots:dialog:query @174,139,652,28 lb="Find a bot" v="" foc tab sc=0,0,0,0 end
        generic @164,168,672,252
         checkbox #dialog-bot-b1 @164,176,672,36 lb="Maple" ck tab
          generic @172,184.5,20,19
@@ -279,13 +280,15 @@ generic @0,0,1000,760
        generic @164,456,672,60
         text #pbots:dialog:botname-label @164,456,672,18 t="Name"
         generic @164,478,672,38
-         textbox #pbots:dialog:botname @164,482,615.25,30 lb="Name of a new bot" v="" tab sc=0,0,0,0 end
+         generic #pbots:dialog:botname:box @164,482,615.25,30
+          textbox #pbots:dialog:botname @174,483,595.25,28 lb="Name of a new bot" v="" tab sc=0,0,0,0 end
          button #dialog-add-name @787.25,482,48.75,30 lb="Add" dis
           text @799.25,489,24.75,16 t="Add" dis
        generic @164,516,672,60
         text #pbots:dialog:rolepath-label @164,516,672,18 t="Or from a role file"
         generic @164,538,672,38
-         textbox #pbots:dialog:rolepath @164,542,502.56,30 lb="Role file" v="" ph="Pick one, or type its whole path" tab sc=0,0,0,0 end
+         generic #pbots:dialog:rolepath:box @164,542,502.56,30
+          textbox #pbots:dialog:rolepath @174,543,482.56,28 lb="Role file" v="" ph="Pick one, or type its whole path" tab sc=0,0,0,0 end
          button #dialog-choose-role @674.56,542,104.68,30 lb="Choose file…" tab
           text @686.56,549,80.68,16 t="Choose file…"
          button #dialog-add-role @787.25,542,48.75,30 lb="Add" dis

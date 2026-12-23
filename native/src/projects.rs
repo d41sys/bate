@@ -782,7 +782,8 @@ pub fn dialog(app: &App, cx: &Cx, k: &Tokens) -> Vec<V> {
         let folder_key = d.key("folder");
         let folder = forms::field(app, k, &folder_key, "Folder", "")
             .placeholder("Pick one, or type its whole path")
-            .on_submit(|app: &mut App, _| go(app));
+            .on_submit(|app: &mut App, _| go(app))
+            .build(cx);
         flow.push(
             SPACE_3,
             SPACE_3,
@@ -799,10 +800,11 @@ pub fn dialog(app: &App, cx: &Cx, k: &Tokens) -> Vec<V> {
         );
         let name_key = d.key("name");
         let field = forms::field(app, k, &name_key, "Name", "")
-            .value(&name)
             .max_len(80)
-            .w_full()
-            .on_submit(|app: &mut App, _| go(app));
+            .on_submit(|app: &mut App, _| go(app))
+            .value(&name)
+            .build(cx)
+            .w_full();
         flow.push(
             SPACE_3,
             SPACE_3,
@@ -819,7 +821,9 @@ pub fn dialog(app: &App, cx: &Cx, k: &Tokens) -> Vec<V> {
             k,
             "Find a bot",
             &key,
-            forms::field(app, k, &key, "Find a bot", "").w_full(),
+            forms::field(app, k, &key, "Find a bot", "")
+                .build(cx)
+                .w_full(),
             None,
         ));
     }
@@ -859,7 +863,8 @@ pub fn dialog(app: &App, cx: &Cx, k: &Tokens) -> Vec<V> {
     let botname_key = d.key("botname");
     let botname = forms::field(app, k, &botname_key, "Name of a new bot", "")
         .max_len(80)
-        .on_submit(|app: &mut App, _| add_name(app));
+        .on_submit(|app: &mut App, _| add_name(app))
+        .build(cx);
     let typed = app.forms.value(&botname_key, "").trim().is_empty();
     make = make.child(field_block(
         k,
@@ -891,7 +896,8 @@ pub fn dialog(app: &App, cx: &Cx, k: &Tokens) -> Vec<V> {
                 let path = app.forms.value(&key, "").to_owned();
                 add_role(app, &path);
             }
-        });
+        })
+        .build(cx);
     make = make.child(field_block(
         k,
         "Or from a role file",

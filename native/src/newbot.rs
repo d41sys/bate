@@ -318,18 +318,20 @@ pub fn body(app: &App, cx: &Cx, k: &Tokens) -> V {
             k,
             "Name",
             forms::field(app, k, NAME, "Name", "")
-                .w_full()
                 .max_len(80)
-                .on_submit(|app: &mut App, _| create(app)),
+                .on_submit(|app: &mut App, _| create(app))
+                .build(cx)
+                .w_full(),
         ))
         .child(gap(SPACE_3))
         .child(labelled(
             k,
             "Purpose",
             forms::area(app, k, PURPOSE, "Purpose", "", 3)
-                .w_full()
                 .max_len(8000)
-                .placeholder("What this bot is for and how it should answer"),
+                .placeholder("What this bot is for and how it should answer")
+                .build(cx)
+                .w_full(),
         ))
         .child(gap(SPACE_3))
         .child(labelled(k, "Icon", picker(app, k)))

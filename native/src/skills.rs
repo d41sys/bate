@@ -258,7 +258,7 @@ pub fn opened(app: &mut App) {
 }
 
 /// What the sheet of `ask` shows.
-pub fn sheet(app: &App, k: &Tokens, ask: &Ask) -> Option<Content> {
+pub fn sheet(cx: &Cx, app: &App, k: &Tokens, ask: &Ask) -> Option<Content> {
     Some(match ask {
         Ask::Install {
             preview,
@@ -401,7 +401,8 @@ pub fn sheet(app: &App, k: &Tokens, ask: &Ask) -> Option<Content> {
                 ))
                 .child(
                     forms::field(app, k, RECORD_URL, "Starting address (optional)", "")
-                        .placeholder("https://example.com"),
+                        .placeholder("https://example.com")
+                        .build(cx),
                 );
             Content {
                 title: "Record a skill".to_owned(),
@@ -462,7 +463,7 @@ pub fn sheet(app: &App, k: &Tokens, ask: &Ask) -> Option<Content> {
                 .child(crate::controls::words(
                     "SKILL.md", SIZE_SMALL, LEADING, k.fg_muted,
                 ))
-                .child(forms::area(app, k, REVIEW_MD, "SKILL.md", "", 12));
+                .child(forms::area(app, k, REVIEW_MD, "SKILL.md", "", 12).build(cx));
             let ready = !markdown.trim().is_empty();
             Content {
                 title: "Review recorded skill".to_owned(),
@@ -703,11 +704,11 @@ pub fn body(app: &App, cx: &Cx, k: &Tokens) -> V {
         flow.push(SPACE_2, SPACE_2, addons::rows(local_tiles));
     }
     catalog::add(
+        cx,
         &mut flow,
         app,
         k,
-        "skills",
-        Some("No skills are listed yet."),
+        ("skills", Some("No skills are listed yet.")),
         |e| {
             vec![addons::small(
                 k,

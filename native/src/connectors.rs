@@ -732,7 +732,7 @@ pub fn sheet(app: &App, ui: &Cx, k: &Tokens, ask: &Ask) -> Option<Content> {
                 facts: Vec::new(),
                 may: may(&draft),
                 agree: None,
-                fields: fields(app, ui, k, listed.as_ref()),
+                fields: fields(ui, app, ui, k, listed.as_ref()),
                 who: Some(who(app, &draft, &[])),
                 action: "Add".to_owned(),
                 danger: false,
@@ -822,7 +822,7 @@ fn labelled(k: &Tokens, label: &str, control: V) -> V {
 }
 
 /// The fields a new connector has of its own.
-fn fields(app: &App, ui: &Cx, k: &Tokens, listed: Option<&Value>) -> Vec<(f32, f32, V)> {
+fn fields(cx: &Cx, app: &App, ui: &Cx, k: &Tokens, listed: Option<&Value>) -> Vec<(f32, f32, V)> {
     let f = form(app);
     let mut out: Vec<(f32, f32, V)> = Vec::new();
     let fill: Vec<String> = listed.map(|e| strings(&e["fill"])).unwrap_or_default();
@@ -848,7 +848,8 @@ fn fields(app: &App, ui: &Cx, k: &Tokens, listed: Option<&Value>) -> Vec<(f32, f
             "Name",
             forms::field(app, k, NAME, "Name", "")
                 .max_len(40)
-                .on_submit(submit),
+                .on_submit(submit)
+                .build(cx),
         ),
     ));
     out.push((
@@ -877,7 +878,8 @@ fn fields(app: &App, ui: &Cx, k: &Tokens, listed: Option<&Value>) -> Vec<(f32, f
                 "Program",
                 forms::field(app, k, COMMAND, "Program", "")
                     .placeholder("npx")
-                    .on_submit(submit),
+                    .on_submit(submit)
+                    .build(cx),
             ),
         ));
         out.push((
@@ -897,7 +899,7 @@ fn fields(app: &App, ui: &Cx, k: &Tokens, listed: Option<&Value>) -> Vec<(f32, f
             labelled(
                 k,
                 "Arguments, one on each line",
-                forms::area(app, k, ARGS, "Arguments, one on each line", "", 3),
+                forms::area(app, k, ARGS, "Arguments, one on each line", "", 3).build(cx),
             ),
         ));
         out.push((
@@ -906,7 +908,7 @@ fn fields(app: &App, ui: &Cx, k: &Tokens, listed: Option<&Value>) -> Vec<(f32, f
             labelled(
                 k,
                 "Environment, KEY=VALUE on each line",
-                forms::area(app, k, ENV, "Environment, KEY=VALUE on each line", "", 3),
+                forms::area(app, k, ENV, "Environment, KEY=VALUE on each line", "", 3).build(cx),
             ),
         ));
         if let Err(why) = parse_env_lines(&f.env) {
@@ -921,7 +923,8 @@ fn fields(app: &App, ui: &Cx, k: &Tokens, listed: Option<&Value>) -> Vec<(f32, f
                 "Address",
                 forms::field(app, k, URL, "Address", "")
                     .placeholder("https://example.com/mcp")
-                    .on_submit(submit),
+                    .on_submit(submit)
+                    .build(cx),
             ),
         ));
         out.push((
@@ -938,7 +941,8 @@ fn fields(app: &App, ui: &Cx, k: &Tokens, listed: Option<&Value>) -> Vec<(f32, f
                     "Client ID (optional)",
                     forms::field(app, k, CLIENT_ID, "Client ID (optional)", "")
                         .placeholder("app-client-id")
-                        .on_submit(submit),
+                        .on_submit(submit)
+                        .build(cx),
                 ),
             ));
         }
@@ -955,7 +959,8 @@ fn fields(app: &App, ui: &Cx, k: &Tokens, listed: Option<&Value>) -> Vec<(f32, f
                     "Headers, Header: Value on each line",
                     "",
                     3,
-                ),
+                )
+                .build(cx),
             ),
         ));
         if let Err(why) = parse_header_lines(&f.headers) {
@@ -1314,11 +1319,11 @@ pub fn body(app: &App, cx: &Cx, k: &Tokens) -> V {
     }
     flow.push(SPACE_2, SPACE_2, addons::rows(tiles));
     catalog::add(
+        cx,
         &mut flow,
         app,
         k,
-        "connectors",
-        None,
+        ("connectors", None),
         |e| {
             let address = transport_of(&e["transport"]).map(|t| address(&t));
             let mut lines = vec![addons::small_code(k, &address.unwrap_or_default())];

@@ -253,10 +253,10 @@ fn the_dialog_is_a_thread_wide_card_with_the_forms_margins_and_the_prompts_four_
     let card = by_key(&mut w.rt, "routines-dialog");
     close(card.w, token("thread-w"), ".sheet > form width");
     let (_, leading) = body_font();
-    let name = by_key(&mut w.rt, "routines:dialog:name");
+    let name = by_key(&mut w.rt, "routines:dialog:name:box");
     close(name.h, token("control-h"), "input min-height");
     close(name.x - card.x, token("space-5"), ".sheet > form padding");
-    let prompt = by_key(&mut w.rt, "routines:dialog:prompt");
+    let prompt = by_key(&mut w.rt, "routines:dialog:prompt:box");
     close(
         prompt.h,
         4.0 * leading + 2.0 * token("space-2"),
@@ -366,7 +366,7 @@ fn a_note_that_is_open_has_a_form_with_the_stacked_labels_and_twelve_rows() {
     let (_, leading) = body_font();
     let form = by_key(&mut w.rt, "bot:b1-form");
     let label = by_text_under(&mut w.rt, "bot:b1-form", "Text");
-    let area = by_key(&mut w.rt, "notes:bot:b1:text");
+    let area = by_key(&mut w.rt, "notes:bot:b1:text:box");
     close(
         label.y - form.y,
         token("space-3"),
@@ -528,7 +528,7 @@ fn the_channels_heading_and_fields_have_the_margins_of_the_stylesheet() {
         px(&words(&rule("p", "margin"))[0]),
         "p margin collapses",
     );
-    let field = by_key(&mut w.rt, "channels:b1:token-telegram");
+    let field = by_key(&mut w.rt, "channels:b1:token-telegram:box");
     close(field.h, token("control-h"), "input min-height");
     let label = by_text(&mut w.rt, "Telegram bot token");
     close(

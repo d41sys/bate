@@ -332,7 +332,8 @@ generic @0,0,1000,760
           text @852.17,435.5,107.83,15 t="Reload the catalog"
        generic @288,456,680,8
        generic @288,464,680,38
-        textbox #addons:catalog:connectors:query @288,468,680,30 lb="Search the catalog" v="" ph="Search the catalog" tab sc=0,0,0,0 end
+        generic #addons:catalog:connectors:query:box @288,468,680,30
+         textbox #addons:catalog:connectors:query @298,469,660,28 lb="Search the catalog" v="" ph="Search the catalog" tab sc=0,0,0,0 end
        generic @288,502,680,8
        generic @288,510,680,184
         generic #catalog-connectors-row-calendar @288,510,680,98
@@ -387,7 +388,8 @@ generic @0,0,1000,760
      generic @165,137,670,12
      generic @165,149,670,52
       text @165,149,670,18 t="Name"
-      textbox #addons:sheet:name @165,171,670,30 lb="Name" v="files" sel=[5,5] caret=5 foc tab sc=0,0,0,0 end
+      generic #addons:sheet:name:box @165,171,670,30
+       textbox #addons:sheet:name @175,173,650,26 lb="Name" v="files" sel=[5,5] caret=5 foc tab sc=0,0,0,0 end
      generic @165,201,670,12
      generic @165,213,670,52
       text @165,213,670,18 t="Reached"
@@ -399,7 +401,8 @@ generic @0,0,1000,760
      generic @165,265,670,12
      generic @165,277,670,52
       text @165,277,670,18 t="Program"
-      textbox #addons:sheet:command @165,299,670,30 lb="Program" v="npx" ph="npx" sel=[3,3] caret=3 tab sc=0,0,0,0 end
+      generic #addons:sheet:command:box @165,299,670,30
+       textbox #addons:sheet:command @175,300,650,28 lb="Program" v="npx" ph="npx" sel=[3,3] caret=3 tab sc=0,0,0,0 end
      generic @165,329,670,12
      generic @165,341,670,30
       button #addons:sheet:choose @165,341,104.68,30 lb="Choose file…" tab
@@ -407,11 +410,13 @@ generic @0,0,1000,760
      generic @165,371,670,12
      generic @165,383,670,92
       text @165,383,670,18 t="Arguments, one on each line"
-      textbox #addons:sheet:args @165,405,670,70 lb="Arguments, one on each line" v="files-mcp\n--root\n" sel=[17,17] caret=17 multi tab sc=0,0,0,0 end
+      generic #addons:sheet:args:box @165,405,670,70
+       textbox #addons:sheet:args @175,413,650,54 lb="Arguments, one on each line" v="files-mcp\n--root\n" sel=[17,17] caret=17 multi tab sc=0,0,0,0 end
      generic @165,475,670,12
      generic @165,487,670,92
       text @165,487,670,18 t="Environment, KEY=VALUE on each line"
-      textbox #addons:sheet:env @165,509,670,70 lb="Environment, KEY=VALUE on each line" v="" multi tab sc=0,0,0,0 end
+      generic #addons:sheet:env:box @165,509,670,70
+       textbox #addons:sheet:env @175,517,650,54 lb="Environment, KEY=VALUE on each line" v="" multi tab sc=0,0,0,0 end
      generic @165,579,670,12
      heading @165,591,670,18 t="Made by"
      generic @165,609,670,8

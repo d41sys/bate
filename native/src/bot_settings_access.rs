@@ -168,6 +168,7 @@ fn extra_folders_rows(cx: Ctx<'_>) -> Vec<V> {
         "",
     )
     .placeholder("Pick a folder, or type its full path")
+    .build(cx.ui)
     .w(0.0)
     .grow(1.0);
     let pick_btn = forms::action(
@@ -292,7 +293,8 @@ pub fn files_and_network(cx: Ctx<'_>) -> V {
             &bot.network.clone().unwrap_or_default().join("\n"),
             4,
         )
-        .placeholder("example.com");
+        .placeholder("example.com")
+        .build(cx.ui);
         rows.push(
             row_of(cx, "Hosts")
                 .hint(Hint::Plain(format!("{HOSTS_HINT} The hosts of the bot's project are added. A tool that ignores the proxy Bate sets cannot connect. The bot's model is reached as before. Needs the folder limit (not the whole disk).")))

@@ -11,7 +11,7 @@ use crate::tokens::*;
 use crate::view::avatar;
 use proto::brief::{ActionStatus, BriefAction, BriefCard, Risk};
 use serde_json::{Map, Value, json};
-use weft::{Align, El, Role, col, el, row, text, wrap_row};
+use weft::{Align, Cx, El, Role, col, el, row, text, wrap_row};
 
 type V = El<App>;
 
@@ -143,7 +143,7 @@ pub fn after_lines(app: &mut App) {
 
 /// A card of any bot, with its bot, when it was proposed, the way to its conversation and every
 /// action; `place` starts the keys of its elements.
-pub fn card(app: &App, k: &Tokens, place: &str, card: &BriefCard) -> V {
+pub fn card(cx: &Cx, app: &App, k: &Tokens, place: &str, card: &BriefCard) -> V {
     let bot = app.state.bots.iter().find(|b| b.id == card.bot);
     let bot_name = bot.map_or(card.bot.as_str(), |b| b.name.as_str());
     let when = times::day_time(&app.zone, card.at_ms as i64, app.now);
@@ -195,13 +195,21 @@ pub fn card(app: &App, k: &Tokens, place: &str, card: &BriefCard) -> V {
         )
         .child(small(k, &card.summary));
     for act in &card.actions {
-        out = out.child(action(app, k, place, &card.bot, &card.id, act));
+        out = out.child(action(cx, app, k, place, &card.bot, &card.id, act));
     }
     out
 }
 
 /// The row of one action of the card `card` of `bot`; `place` starts its elements' keys.
-pub fn action(app: &App, k: &Tokens, place: &str, bot: &str, card: &str, act: &BriefAction) -> V {
+pub fn action(
+    cx: &Cx,
+    app: &App,
+    k: &Tokens,
+    place: &str,
+    bot: &str,
+    card: &str,
+    act: &BriefAction,
+) -> V {
     let of = Of {
         bot: bot.to_owned(),
         card: card.to_owned(),
@@ -280,7 +288,7 @@ pub fn action(app: &App, k: &Tokens, place: &str, bot: &str, card: &str, act: &B
             let id = format!("{element}-field-{name}");
             out = out
                 .child(small(k, name))
-                .child(forms::area_under(app, k, &id, &key, name, &saved, 3));
+                .child(forms::area_under(app, k, &id, &key, name, &saved, 3).build(cx));
         }
         let (at, key) = (of.clone(), of.key());
         let buttons = if pending {

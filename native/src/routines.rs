@@ -1444,7 +1444,7 @@ fn row_of(app: &App, k: &Tokens, cx: &Cx, bot: &Bot, r: &Routine) -> V {
     }
     if !r.id.is_empty() {
         more.push(past_runs(app, k, &bot.id, &r.id));
-        more.push(notepad(app, k, &bot.id, &r.id));
+        more.push(notepad(cx, app, k, &bot.id, &r.id));
     }
     addons::tile(
         k,
@@ -1581,7 +1581,7 @@ fn save_notepad_entry(app: &mut App, bot: &str, id: &str) {
 }
 
 /// Durable routine scratchpad/notepad disclosure (`get_routine_notepad` / `set_routine_notepad`).
-fn notepad(app: &App, k: &Tokens, bot: &str, id: &str) -> V {
+fn notepad(cx: &Cx, app: &App, k: &Tokens, bot: &str, id: &str) -> V {
     let (toggle_bot, toggle_id) = (bot.to_owned(), id.to_owned());
     disclosure(
         app,
@@ -1692,13 +1692,15 @@ fn notepad(app: &App, k: &Tokens, bot: &str, id: &str) -> V {
                         .placeholder("last_seen_id")
                         .max_len(64)
                         .on_submit(move |app: &mut App, _| save_notepad_entry(app, &sb, &si))
+                        .build(cx)
                         .w_full(),
                 ))
                 .child(labelled(
                     k,
                     "Value",
                     forms::area(app, k, &val_f, "Notepad value", "", 3)
-                        .placeholder("Value remembered across routine runs"),
+                        .placeholder("Value remembered across routine runs")
+                        .build(cx),
                 ));
             let mut buttons = vec![
                 forms::action(
@@ -2087,7 +2089,8 @@ fn dialog(app: &App, cx: &Cx, k: &Tokens, bot: &Bot, d: &Dialog) -> V {
             "Name",
             forms::field(app, k, &field_key("name"), "Name", "")
                 .max_len(80)
-                .on_submit(submit),
+                .on_submit(submit)
+                .build(cx),
         ),
     );
     flow.push(
@@ -2096,7 +2099,9 @@ fn dialog(app: &App, cx: &Cx, k: &Tokens, bot: &Bot, d: &Dialog) -> V {
         labelled(
             k,
             "Prompt",
-            forms::area(app, k, &field_key("prompt"), "Prompt", "", 4).max_len(8000),
+            forms::area(app, k, &field_key("prompt"), "Prompt", "", 4)
+                .max_len(8000)
+                .build(cx),
         ),
     );
     flow.push(SPACE_3, SPACE_1, sheet_heading(k, "What starts it"));
@@ -2131,7 +2136,8 @@ fn dialog(app: &App, cx: &Cx, k: &Tokens, bot: &Bot, d: &Dialog) -> V {
                     .placeholder("e.g. every weekday at 9:30 AM America/New_York")
                     .max_len(160)
                     .on_change(|app: &mut App, _, new| on_describe_change(app, new))
-                    .on_submit(submit),
+                    .on_submit(submit)
+                    .build(cx),
             ),
         );
         if !d.preview_input.is_empty() {
@@ -2170,6 +2176,7 @@ fn dialog(app: &App, cx: &Cx, k: &Tokens, bot: &Bot, d: &Dialog) -> V {
                                 .placeholder("YYYY-MM-DD")
                                 .max_len(10)
                                 .on_submit(submit)
+                                .build(cx)
                                 .w(0.0)
                                 .grow(1.0),
                         )
@@ -2185,7 +2192,8 @@ fn dialog(app: &App, cx: &Cx, k: &Tokens, bot: &Bot, d: &Dialog) -> V {
                     forms::field(app, k, &field_key("time"), "At", "")
                         .placeholder("09:00")
                         .max_len(5)
-                        .on_submit(submit),
+                        .on_submit(submit)
+                        .build(cx),
                 ),
             );
         } else {
@@ -2201,6 +2209,7 @@ fn dialog(app: &App, cx: &Cx, k: &Tokens, bot: &Bot, d: &Dialog) -> V {
                         .align(Align::Center)
                         .child(
                             forms::number(app, k, &field_key("interval"), "Every", "")
+                                .build(cx)
                                 .w(0.0)
                                 .grow(1.0),
                         )
@@ -2216,7 +2225,8 @@ fn dialog(app: &App, cx: &Cx, k: &Tokens, bot: &Bot, d: &Dialog) -> V {
                     forms::field(app, k, &field_key("time"), "From", "")
                         .placeholder("09:00")
                         .max_len(5)
-                        .on_submit(submit),
+                        .on_submit(submit)
+                        .build(cx),
                 ),
             );
         }
@@ -2361,7 +2371,8 @@ fn dialog(app: &App, cx: &Cx, k: &Tokens, bot: &Bot, d: &Dialog) -> V {
                 "",
             )
             .max_len(500)
-            .on_submit(submit),
+            .on_submit(submit)
+            .build(cx),
         ),
     );
     if !typed(app, "precheck").trim().is_empty() {
@@ -2386,7 +2397,8 @@ fn dialog(app: &App, cx: &Cx, k: &Tokens, bot: &Bot, d: &Dialog) -> V {
             )
             .placeholder(
                 "{\"type\": \"object\", \"properties\": {\"summary\": {\"type\": \"string\"}}}",
-            ),
+            )
+            .build(cx),
         ),
     );
     if !typed(app, "output_schema").trim().is_empty() {
@@ -2587,7 +2599,9 @@ fn watch_fields(flow: &mut Flow, app: &App, cx: &Cx, k: &Tokens, bot: &Bot, d: &
                 labelled(
                     k,
                     "Tool",
-                    forms::field(app, k, &field_key("tool"), "Tool", "").max_len(64),
+                    forms::field(app, k, &field_key("tool"), "Tool", "")
+                        .max_len(64)
+                        .build(cx),
                 ),
             );
             if !d.connector.is_empty() {
@@ -2607,7 +2621,7 @@ fn watch_fields(flow: &mut Flow, app: &App, cx: &Cx, k: &Tokens, bot: &Bot, d: &
         labelled(
             k,
             "Arguments, as JSON",
-            forms::area(app, k, &field_key("args"), "Arguments, as JSON", "", 2),
+            forms::area(app, k, &field_key("args"), "Arguments, as JSON", "", 2).build(cx),
         ),
     );
     flow.push(
@@ -2616,7 +2630,7 @@ fn watch_fields(flow: &mut Flow, app: &App, cx: &Cx, k: &Tokens, bot: &Bot, d: &
         labelled(
             k,
             "Look every, in minutes",
-            forms::number(app, k, &field_key("every"), "Look every, in minutes", ""),
+            forms::number(app, k, &field_key("every"), "Look every, in minutes", "").build(cx),
         ),
     );
     flow.p(note(

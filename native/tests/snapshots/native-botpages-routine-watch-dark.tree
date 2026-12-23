@@ -344,11 +344,13 @@ generic @0,0,900,760
      generic @114,58,672,12
      generic @114,70,672,52
       text @114,70,672,18 t="Name"
-      textbox #routines:dialog:name @114,92,672,30 lb="Name" v="New issues" sel=[10,10] caret=10 foc tab sc=0,0,0,0 end
+      generic #routines:dialog:name:box @114,92,672,30
+       textbox #routines:dialog:name @124,93,652,28 lb="Name" v="New issues" sel=[10,10] caret=10 foc tab sc=0,0,0,0 end
      generic @114,122,672,12
      generic @114,134,672,110
       text @114,134,672,18 t="Prompt"
-      textbox #routines:dialog:prompt @114,156,672,88 lb="Prompt" v="A tracker issue was opened or changed: say what it needs." sel=[57,57] caret=57 multi tab sc=0,0,0,0 end
+      generic #routines:dialog:prompt:box @114,156,672,88
+       textbox #routines:dialog:prompt @124,164,652,72 lb="Prompt" v="A tracker issue was opened or changed: say what it needs." sel=[57,57] caret=57 multi tab sc=0,0,0,0 end
      generic @114,244,672,12
      heading @114,256,672,18 t="What starts it"
      generic @114,274,672,12
@@ -395,21 +397,25 @@ generic @0,0,900,760
      generic @114,542,672,12
      generic @114,554,672,74
       text @114,554,672,18 t="Arguments, as JSON"
-      textbox #routines:dialog:args @114,576,672,52 lb="Arguments, as JSON" v="{\"state\":\"open\"}" sel=[16,16] caret=16 multi tab sc=0,0,0,0 end
+      generic #routines:dialog:args:box @114,576,672,52
+       textbox #routines:dialog:args @124,584,652,36 lb="Arguments, as JSON" v="{\"state\":\"open\"}" sel=[16,16] caret=16 multi tab sc=0,0,0,0 end
      generic @114,628,672,12
      generic @114,640,672,52
       text @114,640,672,18 t="Look every, in minutes"
-      textbox #routines:dialog:every @114,662,672,30 lb="Look every, in minutes" v="15" sel=[2,2] caret=2 tab sc=0,0,0,0 end
+      generic #routines:dialog:every:box @114,662,672,30
+       textbox #routines:dialog:every @124,663,652,28 lb="Look every, in minutes" v="15" sel=[2,2] caret=2 tab sc=0,0,0,0 end
      generic @114,692,672,12
      text @114,704,672,72 t="Bate calls the tool itself, without a model, and starts the routine when the answer is not the one before, with the answer in front of the prompt. The first answer is only kept. The bot must be able to use this tool without asking (its level for connectors is Always, or the tool is allowed) and it must not be blocked; a tool that would ask is refused. A call that fails never starts the routine."
      generic @114,776,672,12
      generic @114,788,672,52
       text @114,788,672,18 t="Check first, with a command"
-      textbox #routines:dialog:precheck @114,810,672,30 lb="Check first, with a command" v="" tab sc=0,0,0,0 end
+      generic #routines:dialog:precheck:box @114,810,672,30
+       textbox #routines:dialog:precheck @124,811,652,28 lb="Check first, with a command" v="" tab sc=0,0,0,0 end
      generic @114,840,672,12
      generic @114,852,672,110
       text @114,852,672,18 t="Output schema (JSON, optional)"
-      textbox #routines:dialog:output_schema @114,874,672,88 lb="Output schema (JSON, optional)" v="" ph="{\"type\": \"object\", \"properties\": {\"summary\": {\"type\": \"string\"}}}" multi tab sc=0,0,0,0 end
+      generic #routines:dialog:output_schema:box @114,874,672,88
+       textbox #routines:dialog:output_schema @124,882,652,72 lb="Output schema (JSON, optional)" v="" ph="{\"type\": \"object\", \"properties\": {\"summary\": {\"type\": \"string\"}}}" multi tab sc=0,0,0,0 end
      generic @114,962,672,12
      generic @114,974,672,52
       text @114,974,672,18 t="Send final reply to"

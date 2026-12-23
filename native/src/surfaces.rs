@@ -698,7 +698,7 @@ pub fn body(app: &App, _cx: &Cx, k: &Tokens, project: &Project) -> V {
 // ---- The surface in the pane ----
 
 /// A button of the surface's tools: small ghost buttons for the pager, plain ones for the tools.
-fn tools(app: &App, k: &Tokens, p: &Part) -> V {
+fn tools(cx: &Cx, app: &App, k: &Tokens, p: &Part) -> V {
     let selected = app.projects.pane.view.selected.clone();
     let mut r = wrap_row()
         .key("surface-tools")
@@ -724,8 +724,9 @@ fn tools(app: &App, k: &Tokens, p: &Part) -> V {
                         forms::field(app, k, &key, &a.label, "")
                             .placeholder(&a.label)
                             .max_len(2000)
-                            .min_w(CONTROL_W)
-                            .on_submit(move |app: &mut App, _| submit2(app)),
+                            .on_submit(move |app: &mut App, _| submit2(app))
+                            .build(cx)
+                            .min_w(CONTROL_W),
                     )
                     .child(
                         forms::action(
@@ -1352,7 +1353,7 @@ fn frame_surface(
 }
 
 /// The surface that is open, drawn as the pane's content.
-pub fn view(app: &App, k: &Tokens) -> V {
+pub fn view(cx: &Cx, app: &App, k: &Tokens) -> V {
     let Some(p) = part(app) else {
         let why = app.state.pages.error(READ);
         return match why {
@@ -1373,7 +1374,7 @@ pub fn view(app: &App, k: &Tokens) -> V {
         .key("surface")
         .grow(1.0)
         .h(0.0)
-        .child(tools(app, k, &p));
+        .child(tools(cx, app, k, &p));
     if let Some(why) = app.state.pages.error(READ) {
         c = c.child(
             forms::error(k, why)

@@ -203,7 +203,8 @@ generic @0,0,900,760
        generic @288,219,580,18
         image @288,220,16,16 deco
         text @312,219,116.86,18 t="Telegram bot token"
-       password #channels:b1:token-telegram @288,241,580,30 lb="Telegram bot token" mask len=0 ph="saved" tab sc=0,0,0,0 end
+       generic #channels:b1:token-telegram:box @288,241,580,30
+        password #channels:b1:token-telegram @298,242,560,28 lb="Telegram bot token" mask len=0 ph="saved" tab sc=0,0,0,0 end
        text @288,275,580,18 t="A saved token is never shown again; enter a new one to change it."
       generic @288,293,580,12
       generic @288,305,580,30
@@ -233,7 +234,8 @@ generic @0,0,900,760
        generic @288,489,580,18
         image @288,490,16,16 deco
         text @312,489,107.63,18 t="Discord bot token"
-       password #channels:b1:token-discord @288,511,580,30 lb="Discord bot token" mask len=0 ph="" tab sc=0,0,0,0 end
+       generic #channels:b1:token-discord:box @288,511,580,30
+        password #channels:b1:token-discord @298,512,560,28 lb="Discord bot token" mask len=0 ph="" tab sc=0,0,0,0 end
       generic @288,541,580,12
       generic @288,553,580,30
        button #channels-discord-save @288,553,53.79,30 lb="Save" dis

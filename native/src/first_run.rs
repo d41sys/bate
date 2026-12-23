@@ -15,7 +15,7 @@ use crate::tokens::*;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::path::PathBuf;
-use weft::{Align, ColorExt, El, Justify, Role, TextAlign, col, row, text};
+use weft::{Align, ColorExt, Cx, El, Justify, Role, TextAlign, col, row, text};
 
 type V = El<App>;
 
@@ -286,7 +286,7 @@ fn open_server(app: &mut App) {
 
 /// What is in the middle of the window when no bot is open: the card of the first run, or what to
 /// do next.
-pub fn body(app: &App, k: &Tokens) -> V {
+pub fn body(cx: &Cx, app: &App, k: &Tokens) -> V {
     let page = &app.shell.first_run;
     let mut centre = col()
         .key("empty")
@@ -310,7 +310,7 @@ pub fn body(app: &App, k: &Tokens) -> V {
             .gap(0.0)
             .on_scroll(|app: &mut App, at| app.shell.first_run.more_below = !at.at_end)
             .child(col().grow(1.0))
-            .child(card(app, k))
+            .child(card(cx, app, k))
             .child(col().grow(1.0));
         // The line has its place whether it is said or not: were it added only when there is
         // more, it could make the view too low for a card that fits without it.
@@ -433,7 +433,7 @@ fn fold(
 }
 
 /// The fields of another model server.
-fn server_fields(app: &App, k: &Tokens) -> V {
+fn server_fields(cx: &Cx, app: &App, k: &Tokens) -> V {
     let typed = |key| app.forms.typed(key).unwrap_or_default().trim().is_empty();
     let ready = !typed(URL) && !typed(MODEL);
     let labelled = |label: &str, field: V| {
@@ -446,23 +446,28 @@ fn server_fields(app: &App, k: &Tokens) -> V {
         .gap(SPACE_3)
         .child(labelled(
             "URL",
-            forms::field(app, k, URL, "URL", "").placeholder("http://127.0.0.1:1234/v1"),
+            forms::field(app, k, URL, "URL", "")
+                .placeholder("http://127.0.0.1:1234/v1")
+                .build(cx),
         ))
         .child(labelled(
             "Model",
-            forms::field(app, k, MODEL, "Model", "").placeholder("the model's name"),
+            forms::field(app, k, MODEL, "Model", "")
+                .placeholder("the model's name")
+                .build(cx),
         ))
         .child(labelled(
             "API key",
             forms::field(app, k, API_KEY, "API key", "")
                 .placeholder("optional")
-                .masked(true),
+                .masked(true)
+                .build(cx),
         ))
         .child(use_button(app, k, ready))
 }
 
 /// `.first-run`: one card with the three ways to a model.
-fn card(app: &App, k: &Tokens) -> V {
+fn card(cx: &Cx, app: &App, k: &Tokens) -> V {
     let chatgpt = controls::button(
         k,
         "first-run-chatgpt".to_owned(),
@@ -529,7 +534,7 @@ fn card(app: &App, k: &Tokens) -> V {
                     CLAUDE_FOLD,
                     "Claude API key",
                     "Claude models, billed by Anthropic.",
-                    || crate::claude_key::form(app, k),
+                    || crate::claude_key::form(cx, app, k),
                 ))
                 .child(fold(
                     app,
@@ -537,7 +542,7 @@ fn card(app: &App, k: &Tokens) -> V {
                     FOLD,
                     "Another model server",
                     "A local or hosted server, by its address.",
-                    || server_fields(app, k),
+                    || server_fields(cx, app, k),
                 )),
         )
         .child(

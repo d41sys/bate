@@ -1005,6 +1005,7 @@ fn search_section(flow: &mut Flow, app: &App, cx: &Cx, k: &Tokens, default_which
                 .placeholder("Search notes by keyword…")
                 .max_len(200)
                 .on_submit(move |app: &mut App, _| run_search(app, &w_submit))
+                .build(cx)
                 .w(0.0)
                 .grow(1.0),
         )
@@ -1227,9 +1228,15 @@ fn section(
         Some(rows) => {
             let filter = typed_filter(app, &id);
             if !rows.is_empty() {
-                let mut bar =
-                    addons::find(app, k, &filter_key(&id), "Filter notes", "Filter notes…")
-                        .key(format!("{id}-filter-bar"));
+                let mut bar = addons::find(
+                    cx,
+                    app,
+                    k,
+                    &filter_key(&id),
+                    "Filter notes",
+                    "Filter notes…",
+                )
+                .key(format!("{id}-filter-bar"));
                 if !filter.is_empty() {
                     let clear_id = id.clone();
                     bar = bar.child(
@@ -1257,12 +1264,12 @@ fn section(
                 tiles.push(addons::tile(
                     k,
                     format!("{id}-new"),
-                    editor_form(&part),
+                    editor_form(cx, &part),
                     Vec::new(),
                 ));
             }
             for n in &visible {
-                tiles.push(note_row(&part, n));
+                tiles.push(note_row(cx, &part, n));
             }
             if !tiles.is_empty() {
                 flow.push(SPACE_2, SPACE_2, addons::rows(tiles));
@@ -1280,11 +1287,11 @@ fn section(
         flow.push(SPACE_3, 0.0, deleted_list(&part, &gone));
     }
     if matches!(which, Which::Bot(_)) {
-        flow.push(SPACE_3, 0.0, forget_section(&part));
+        flow.push(SPACE_3, 0.0, forget_section(cx, &part));
     }
 }
 
-fn note_row(part: &Part, n: &Note) -> V {
+fn note_row(cx: &Cx, part: &Part, n: &Note) -> V {
     let (k, id) = (part.k, &part.id);
     let first = note_first(part.app, id, n);
     let is_open = part.open() == Some(n.name.as_str());
@@ -1373,7 +1380,7 @@ fn note_row(part: &Part, n: &Note) -> V {
     };
     let mut more = Vec::new();
     if is_open {
-        more.push(editor_form(part));
+        more.push(editor_form(cx, part));
     } else if let Some(e) = part.error_at(&n.name) {
         more.push(e);
     }
@@ -1412,7 +1419,7 @@ fn app_first(app: &App, id: &str, name: &str) -> String {
 
 /// The note's `<form class="fields stack">`: its name when it is new, its text, Save, Discard
 /// changes, and the lines that say how it stands.
-fn editor_form(part: &Part) -> V {
+fn editor_form(cx: &Cx, part: &Part) -> V {
     let (app, k, id) = (part.app, part.k, &part.id);
     let new = part.open() == Some("");
     let mut flow = Flow::new();
@@ -1427,7 +1434,7 @@ fn editor_form(part: &Part) -> V {
                 .child(words("Name", SIZE_UI, LEADING, k.fg))
                 .child(
                     forms::field(app, k, &key, "Name", "")
-                        .on_submit(move |app: &mut App, _| save(app, &w)),
+                        .on_submit(move |app: &mut App, _| save(app, &w)).build(cx),
                 )
                 .child(addons::inline(
                     k,
@@ -1442,7 +1449,7 @@ fn editor_form(part: &Part) -> V {
         col()
             .gap(SPACE_1)
             .child(words(text_label, SIZE_UI, LEADING, k.fg))
-            .child(forms::area(app, k, &text_key(id), text_label, "", 12))
+            .child(forms::area(app, k, &text_key(id), text_label, "", 12).build(cx))
             .child(addons::inline(k, "A note is at most 64 KiB.")),
     );
     let t = part.target();
@@ -1674,7 +1681,7 @@ fn deleted_list(part: &Part, gone: &[Deleted]) -> V {
 }
 
 /// Two-step "Forget a topic…" disclosure for a bot: dry-run preview first, then explicit confirm.
-fn forget_section(part: &Part) -> V {
+fn forget_section(cx: &Cx, part: &Part) -> V {
     let (app, k, id) = (part.app, part.k, &part.id);
     disclosure(
         app,
@@ -1704,8 +1711,6 @@ fn forget_section(part: &Part) -> V {
             let field = forms::field(app, k, &fkey, "Topic to forget", "")
                 .placeholder("Topic to forget…")
                 .max_len(200)
-                .w(0.0)
-                .grow(1.0)
                 .on_change(move |app: &mut App, _, new| {
                     app.forms.set(&fkey, new);
                     let t = target(app, &tid);
@@ -1713,7 +1718,10 @@ fn forget_section(part: &Part) -> V {
                     t.forget_error.clear();
                     t.forget_status.clear();
                 })
-                .on_submit(move |app: &mut App, _| forget_request(app, &w_submit, true));
+                .on_submit(move |app: &mut App, _| forget_request(app, &w_submit, true))
+                .build(cx)
+                .w(0.0)
+                .grow(1.0);
 
             let w_prev = part.which.clone();
             let preview_btn = forms::action(

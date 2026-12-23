@@ -493,14 +493,14 @@ pub fn screen(app: &App, cx: &Cx, k: &Tokens) -> V {
     let section = match app.settings.current {
         Section::Appearance => appearance(app, cx, k),
         Section::ChatGpt => chatgpt(app, k),
-        Section::Claude => claude(app, k),
-        Section::Model => model(app, k),
+        Section::Claude => claude(cx, app, k),
+        Section::Model => model(cx, app, k),
         // The paired devices follow their group, `--space-5` below it, as any group does.
         Section::Devices => col().gap(SPACE_5).children(devices::groups(app, k)),
         Section::Helper => helper::group(app, k),
         Section::Quick => quick::group(app, cx, k),
         Section::Voice => voice::group(app, cx, k),
-        Section::Shortcuts => shortcuts::group(app, k),
+        Section::Shortcuts => shortcuts::group(cx, app, k),
         Section::Vault => vault::group(app, k),
         Section::Updates => updates::group(app, k),
         Section::Notifications => notifications(app, cx, k),
@@ -737,7 +737,7 @@ fn claude_saved(app: &App) -> bool {
 
 /// A saved key with its two changes, or the fields that add one. The key is the model server's:
 /// there is one of the two at a time.
-fn claude(app: &App, k: &Tokens) -> V {
+fn claude(cx: &Cx, app: &App, k: &Tokens) -> V {
     let mut rows = Vec::new();
     rows.extend(loading(app, k, PROVIDER));
     rows.extend(load_problem(app, k, PROVIDER));
@@ -785,7 +785,7 @@ fn claude(app: &App, k: &Tokens) -> V {
                 None
             };
             rows.extend(hint.map(|hint| forms::note(k, hint).pad_xy(0.0, SPACE_1)));
-            rows.push(claude_key::form(app, k).pad_xy(0.0, SPACE_2));
+            rows.push(claude_key::form(cx, app, k).pad_xy(0.0, SPACE_2));
             if saved {
                 rows.push(forms::actions(vec![
                     forms::action(
@@ -1014,7 +1014,7 @@ fn save_profile_form(app: &mut App) {
     }
 }
 
-fn provider_profiles_panel(app: &App, k: &Tokens, profiles: &[ProviderProfile]) -> V {
+fn provider_profiles_panel(cx: &Cx, app: &App, k: &Tokens, profiles: &[ProviderProfile]) -> V {
     let mut header = row()
         .gap(SPACE_2)
         .align(Align::Center)
@@ -1145,6 +1145,7 @@ fn provider_profiles_panel(app: &App, k: &Tokens, profiles: &[ProviderProfile]) 
                             .placeholder("local-server")
                             .max_len(40)
                             .on_submit(|app: &mut App, _| save_profile_form(app))
+                            .build(cx)
                             .w_full(),
                     ),
             );
@@ -1159,6 +1160,7 @@ fn provider_profiles_panel(app: &App, k: &Tokens, profiles: &[ProviderProfile]) 
                             .placeholder("Local server")
                             .max_len(80)
                             .on_submit(|app: &mut App, _| save_profile_form(app))
+                            .build(cx)
                             .w_full(),
                     ),
             )
@@ -1170,6 +1172,7 @@ fn provider_profiles_panel(app: &App, k: &Tokens, profiles: &[ProviderProfile]) 
                         forms::field(app, k, PROFILE_URL, "Profile URL", "")
                             .placeholder("http://127.0.0.1:1234/v1")
                             .on_submit(|app: &mut App, _| save_profile_form(app))
+                            .build(cx)
                             .w_full(),
                     ),
             )
@@ -1187,6 +1190,7 @@ fn provider_profiles_panel(app: &App, k: &Tokens, profiles: &[ProviderProfile]) 
                             .placeholder("optional")
                             .max_len(200)
                             .on_submit(|app: &mut App, _| save_profile_form(app))
+                            .build(cx)
                             .w_full(),
                     ),
             )
@@ -1217,6 +1221,7 @@ fn provider_profiles_panel(app: &App, k: &Tokens, profiles: &[ProviderProfile]) 
                             "optional"
                         })
                         .on_submit(|app: &mut App, _| save_profile_form(app))
+                        .build(cx)
                         .w_full(),
                     ),
             );
@@ -1314,13 +1319,10 @@ fn edit_model_field(app: &mut App, key: &str, new: &str) {
     app.forms.set(key, new);
 }
 
-/// A text field whose edit takes the "Saved" of the change `saves` away. Its words start
-/// `--space-3` in, as the stylesheet's `input` padding has them, which the caret's room is part of.
-fn typed_field(app: &App, k: &Tokens, key: &'static str, label: &str, saved: &str) -> V {
+/// A text field whose edit takes the "Saved" of the change `saves` away.
+fn typed_field(app: &App, k: &Tokens, key: &'static str, label: &str, saved: &str) -> forms::Field {
     forms::field(app, k, key, label, saved)
-        .pad_xy(SPACE_3 - CARET_ROOM, 0.0)
         .on_change(move |app: &mut App, _, new| edit_model_field(app, key, new))
-        .w_full()
 }
 
 /// Saves the server and the key as typed: a key left empty keeps the saved one.
@@ -1356,7 +1358,7 @@ fn server_url<'a>(app: &App, provider: &'a Provider) -> &'a str {
     }
 }
 
-fn model(app: &App, k: &Tokens) -> V {
+fn model(cx: &Cx, app: &App, k: &Tokens) -> V {
     let mut rows = Vec::new();
     rows.extend(loading(app, k, PROVIDER));
     rows.extend(load_problem(app, k, PROVIDER));
@@ -1370,7 +1372,8 @@ fn model(app: &App, k: &Tokens) -> V {
         }
         let url = typed_field(app, k, URL, "URL", server_url(app, &provider))
             .placeholder("http://127.0.0.1:1234/v1")
-            .on_submit(|app: &mut App, _| save(app));
+            .on_submit(|app: &mut App, _| save(app))
+            .build(cx);
         let place = match (provider.has_key && !claude, provider.from_env) {
             (true, true) => "(key from the environment)",
             (true, false) => "(key saved; enter new to change)",
@@ -1379,7 +1382,8 @@ fn model(app: &App, k: &Tokens) -> V {
         let key = typed_field(app, k, KEY, "API key", "")
             .masked(true)
             .placeholder(place)
-            .on_submit(|app: &mut App, _| save(app));
+            .on_submit(|app: &mut App, _| save(app))
+            .build(cx);
         rows.push(with_error(
             app,
             k,
@@ -1432,7 +1436,7 @@ fn model(app: &App, k: &Tokens) -> V {
         rows.extend(run_problem(app, k, REMOVE));
     }
     if let Some(profiles) = app.state.pages.get(PROVIDERS).map(parse_provider_profiles) {
-        rows.push(provider_profiles_panel(app, k, &profiles));
+        rows.push(provider_profiles_panel(cx, app, k, &profiles));
     }
     forms::group(k, Section::Model.id(), Section::Model.title(), rows)
 }
@@ -1520,17 +1524,19 @@ fn notifications(app: &App, cx: &Cx, k: &Tokens) -> V {
             "Quiet hours start",
             &policy.quiet_start,
         )
-        .pad_xy(SPACE_3 - CARET_ROOM, 0.0)
-        .w(CONTROL_W_SHORT)
         .placeholder("22:00")
         .on_change(|app: &mut App, _, new| edit_quiet_field(app, QUIET_START, new))
-        .on_submit(|app: &mut App, _| save_quiet(app));
+        .on_submit(|app: &mut App, _| save_quiet(app))
+        .build(cx)
+        .pad_xy(SPACE_3 - CARET_ROOM, 0.0)
+        .w(CONTROL_W_SHORT);
         let end_field = forms::field(app, k, QUIET_END, "Quiet hours end", &policy.quiet_end)
-            .pad_xy(SPACE_3 - CARET_ROOM, 0.0)
-            .w(CONTROL_W_SHORT)
             .placeholder("08:00")
             .on_change(|app: &mut App, _, new| edit_quiet_field(app, QUIET_END, new))
-            .on_submit(|app: &mut App, _| save_quiet(app));
+            .on_submit(|app: &mut App, _| save_quiet(app))
+            .build(cx)
+            .pad_xy(SPACE_3 - CARET_ROOM, 0.0)
+            .w(CONTROL_W_SHORT);
         rows.push(with_error(
             app,
             k,

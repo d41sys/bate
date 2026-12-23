@@ -254,7 +254,9 @@ pub fn body(app: &App, cx: &Cx, k: &Tokens, project: &Project) -> V {
             "Name",
             None,
             Place::Field,
-            forms::field(app, k, &key("name"), "Name", &project.name).max_len(80),
+            forms::field(app, k, &key("name"), "Name", &project.name)
+                .max_len(80)
+                .build(cx),
         ),
         setting(
             k,
@@ -263,7 +265,8 @@ pub fn body(app: &App, cx: &Cx, k: &Tokens, project: &Project) -> V {
             Place::Under,
             find(
                 forms::field(app, k, FOLDER, "Folder", &project.folder)
-                    .placeholder("Pick one, or type its whole path"),
+                    .placeholder("Pick one, or type its whole path")
+                    .build(cx),
                 forms::action(
                     k,
                     "psettings-choose-folder",
@@ -293,7 +296,8 @@ pub fn body(app: &App, cx: &Cx, k: &Tokens, project: &Project) -> V {
                 project.instructions.as_deref().unwrap_or_default(),
                 6,
             )
-            .max_len(8000),
+            .max_len(8000)
+            .build(cx),
         ),
     ];
     let leads: Vec<(String, String)> = std::iter::once((String::new(), "The first bot".to_owned()))
@@ -330,7 +334,9 @@ pub fn body(app: &App, cx: &Cx, k: &Tokens, project: &Project) -> V {
         "Hosts its bots with a network limit may also reach",
         Some(hint(k, HOSTS_HINT)),
         Place::Under,
-        forms::area(app, k, &key("hosts"), "Hosts", &form.hosts, 3).placeholder("example.com"),
+        forms::area(app, k, &key("hosts"), "Hosts", &form.hosts, 3)
+            .placeholder("example.com")
+            .build(cx),
     )];
 
     let mut workplace = Vec::new();
@@ -433,7 +439,7 @@ pub fn body(app: &App, cx: &Cx, k: &Tokens, project: &Project) -> V {
             )
             .placeholder("notes")
             .max_len(40)
-            .disabled(own),
+            .disabled(own).build(cx),
         ),
         setting(
             k,
@@ -457,7 +463,7 @@ pub fn body(app: &App, cx: &Cx, k: &Tokens, project: &Project) -> V {
                 &form.line,
             )
             .placeholder("python3 server.py")
-            .disabled(own),
+            .disabled(own).build(cx),
         ),
     ];
 

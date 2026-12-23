@@ -1267,6 +1267,7 @@ fn answering(app: &App, cx: &Cx, k: &Tokens, panel: &Panel, root: V) -> V {
         .child(answer);
     if let Some(q) = app.state.questions.first() {
         body = body.child(ask::card(
+            cx,
             app,
             q,
             Some((bot_id.clone(), conversation.clone())),

@@ -218,12 +218,14 @@ generic @0,0,900,760
             generic @305,108,35.25,18
              text @305,108,35.25,18 t="Name"
             generic @356.25,102,494.75,30
-             textbox #bot:b1:name @356.25,102,494.75,30 lb="Name" v="Maple" sel=[5,5] caret=5 tab sc=0,0,0,0 end
+             generic #bot:b1:name:box @356.25,102,494.75,30
+              textbox #bot:b1:name @366.25,103,474.75,28 lb="Name" v="Maple" sel=[5,5] caret=5 tab sc=0,0,0,0 end
           generic @305,136,546,158
            generic @305,140,546,18
             text @305,140,546,18 t="Instructions"
            generic @305,166,546,124
-            textbox #bot:b1:instructions @305,166,546,124 lb="Instructions" v="You look after the notes about the orchard. Keep them short, and group them by tree." ph="What this bot is for and how it should answer" sel=[84,84] caret=84 multi tab sc=0,0,0,0 end
+            generic #bot:b1:instructions:box @305,166,546,124
+             textbox #bot:b1:instructions @315,174,526,108 lb="Instructions" v="You look after the notes about the orchard. Keep them short, and group them by tree." ph="What this bot is for and how it should answer" sel=[84,84] caret=84 multi tab sc=0,0,0,0 end
           generic @305,294,546,98
            generic @305,298,546,18
             text @305,298,546,18 t="Icon"
@@ -287,7 +289,8 @@ generic @0,0,900,760
              text @305,396,418,18 t="Tool rounds per turn"
              text @305,414,418,16 t="A turn stops after this many; the chat then offers Continue."
             generic @739,398,112,30
-             textbox #bot:b1:rounds @739,398,112,30 lb="Tool rounds per turn" v="30" sel=[2,2] caret=2 tab sc=0,0,0,0 end
+             generic #bot:b1:rounds:box @739,398,112,30
+              textbox #bot:b1:rounds @749,399,92,28 lb="Tool rounds per turn" v="30" sel=[2,2] caret=2 tab sc=0,0,0,0 end
           generic @305,434,546,38
            generic @305,438,546,30
             generic @305,444,270,18
@@ -296,7 +299,8 @@ generic @0,0,900,760
              generic @591,438,260,30
               generic #bot:b1:swatch @591,438,60,30
                generic @595,442,52,22
-              textbox #bot:b1:color @659,438,112,30 lb="Colour as #rrggbb" v="#7c5cd6" ph="#rrggbb" sel=[7,7] caret=7 tab sc=0,0,0,0 end
+              generic #bot:b1:color:box @659,438,112,30
+               textbox #bot:b1:color @669,439,92,28 lb="Colour as #rrggbb" v="#7c5cd6" ph="#rrggbb" sel=[7,7] caret=7 tab sc=0,0,0,0 end
               button #bot:b1:no-colour @779,440,72,26 lb="No colour" tab
                text @787,445.5,56,15 t="No colour"
           generic @305,472,546,46
@@ -358,14 +362,16 @@ generic @0,0,900,760
              text @305,978,418,18 t="Limit per day"
              text @305,996,418,16 t="Input and output tokens, counted from midnight. Empty: no limit."
             generic @739,980,112,30
-             textbox #bot:b1:limit-day @739,980,112,30 lb="Limit per day" v="500000" ph="No limit" sel=[6,6] caret=6 tab sc=0,0,0,0 end
+             generic #bot:b1:limit-day:box @739,980,112,30
+              textbox #bot:b1:limit-day @749,981,92,28 lb="Limit per day" v="500000" ph="No limit" sel=[6,6] caret=6 tab sc=0,0,0,0 end
           generic @305,1016,546,42
            generic @305,1020,546,34
             generic @305,1020,418,34
              text @305,1020,418,18 t="Limit per month"
              text @305,1038,418,16 t="Counted from the 1st. Empty: no limit."
             generic @739,1022,112,30
-             textbox #bot:b1:limit-month @739,1022,112,30 lb="Limit per month" v="6000000" ph="No limit" sel=[7,7] caret=7 tab sc=0,0,0,0 end
+             generic #bot:b1:limit-month:box @739,1022,112,30
+              textbox #bot:b1:limit-month @749,1023,92,28 lb="Limit per month" v="6000000" ph="No limit" sel=[7,7] caret=7 tab sc=0,0,0,0 end
           generic @305,1058,546,74
            generic @305,1062,546,66
             generic @305,1062,310,66

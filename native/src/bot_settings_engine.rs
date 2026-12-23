@@ -281,6 +281,7 @@ pub fn fast_routing_rows(cx: Ctx<'_>) -> Vec<V> {
         )
         .placeholder("fast-model-name")
         .on_submit(|app: &mut App, _| save_fast_model(app))
+        .build(cx.ui)
         .grow(1.0)
         .w(0.0);
         let save = forms::action(
@@ -728,6 +729,7 @@ pub fn engine(cx: Ctx<'_>) -> Option<V> {
         )
         .placeholder(EXAMPLE_COMMAND)
         .on_submit(|app: &mut App, _| save_command(app))
+        .build(cx.ui)
         .grow(1.0)
         .w(0.0);
         let save = forms::action(k, cx.key("save-agent"), "Save", Kind::Primary, false, true)

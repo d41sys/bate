@@ -198,11 +198,13 @@ generic @0,0,1180,760
        generic @358,348,720,12
        generic @358,360,720,52
         text @358,360,720,18 t="Name"
-        textbox #newbot:name @358,382,720,30 lb="Name" v="Researcher" foc tab sc=0,0,0,0 end
+        generic #newbot:name:box @358,382,720,30
+         textbox #newbot:name @368,384,700,26 lb="Name" v="Researcher" foc tab sc=0,0,0,0 end
        generic @358,412,720,12
        generic @358,424,720,92
         text @358,424,720,18 t="Purpose"
-        textbox #newbot:purpose @358,446,720,70 lb="Purpose" v="Finds things out and reports what it found, with where each fact came from." ph="What this bot is for and how it should answer" multi tab sc=0,0,0,0 end
+        generic #newbot:purpose:box @358,446,720,70
+         textbox #newbot:purpose @368,454,700,54 lb="Purpose" v="Finds things out and reports what it found, with where each fact came from." ph="What this bot is for and how it should answer" multi tab sc=0,0,0,0 end
        generic @358,516,720,12
        generic @358,528,720,86
         text @358,528,720,18 t="Icon"

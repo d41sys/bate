@@ -254,7 +254,8 @@ generic @0,0,1000,760
           text @852.17,313.5,107.83,15 t="Reload the catalog"
        generic @288,334,680,8
        generic @288,342,680,38
-        textbox #addons:catalog:workplaces:query @288,346,680,30 lb="Search the catalog" v="" ph="Search the catalog" tab sc=0,0,0,0 end
+        generic #addons:catalog:workplaces:query:box @288,346,680,30
+         textbox #addons:catalog:workplaces:query @298,347,660,28 lb="Search the catalog" v="" ph="Search the catalog" tab sc=0,0,0,0 end
        generic @288,380,680,8
        generic @288,388,680,238
         generic #catalog-workplaces-row-field-notes @288,388,680,82

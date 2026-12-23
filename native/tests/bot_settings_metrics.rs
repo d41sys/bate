@@ -128,7 +128,7 @@ fn a_setting_has_the_height_the_padding_and_the_lines_of_the_stylesheet() {
     );
     // The control is at the row's end, and a number box is `.short` wide.
     let group = by_key(&mut w.rt, "group-tokens");
-    let day = by_key(&mut w.rt, &k("b1", "limit-day"));
+    let day = by_key(&mut w.rt, &format!("{}:box", k("b1", "limit-day")));
     close(
         day.x + day.w,
         group.x + group.w - CARD_SIDE,
@@ -161,7 +161,7 @@ fn a_wide_setting_has_its_control_under_its_title_a_row_gap_below() {
         &mut w.rt,
         "One host per line: example.com, *.example.com (its subdomains), 10.0.0.5:8080. Without a port, 80 and 443. The hosts of the bot's project are added. A tool that ignores the proxy Bate sets cannot connect. The bot's model is reached as before. Needs the folder limit (not the whole disk).",
     );
-    let hosts = by_key(&mut w.rt, &k("b5", "hosts"));
+    let hosts = by_key(&mut w.rt, &format!("{}:box", k("b5", "hosts")));
     // A hint of one or two lines: the control is under its last line.
     let lines = (hint.h / px(&rule(".what > small", "line-height"))).round();
     assert!(lines >= 1.0);
@@ -174,7 +174,7 @@ fn a_wide_setting_has_its_control_under_its_title_a_row_gap_below() {
     let group = by_key(&mut w.rt, "group-files");
     assert!(hint.w <= group.w + 0.01);
     let mut w = maple();
-    let area = by_key(&mut w.rt, &k("b1", "instructions"));
+    let area = by_key(&mut w.rt, &format!("{}:box", k("b1", "instructions")));
     let column = by_key(&mut w.rt, "group-bot");
     close(
         area.w,
@@ -260,19 +260,19 @@ fn a_text_area_and_a_box_have_the_height_and_the_padding_of_the_stylesheet() {
     let lines = 6.0;
     let pad = px(&words(&rule("textarea", "padding"))[0]);
     let line = px(&rule("textarea", "line-height"));
-    let area = by_key(&mut w.rt, &k("b1", "instructions"));
+    let area = by_key(&mut w.rt, &format!("{}:box", k("b1", "instructions")));
     close(
         area.h,
         lines * line + 2.0 * pad,
         "six lines of the text area (rows=6)",
     );
-    let name = by_key(&mut w.rt, &k("b1", "name"));
+    let name = by_key(&mut w.rt, &format!("{}:box", k("b1", "name")));
     let selector =
         "input:not([type=checkbox], [type=radio], [type=file], [type=range]), select, textarea";
     close(name.h, px(&rule(selector, "min-height")), "a one-line box");
     // The hosts' box has four lines.
     let mut w = settings("b5");
-    let hosts = by_key(&mut w.rt, &k("b5", "hosts"));
+    let hosts = by_key(&mut w.rt, &format!("{}:box", k("b5", "hosts")));
     close(
         hosts.h,
         4.0 * line + 2.0 * pad,

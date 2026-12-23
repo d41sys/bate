@@ -797,7 +797,7 @@ fn sheet(app: &App, cx: &Cx, k: &Tokens) -> V {
     match app.screen {
         // With no model to answer with, the first screen is the card that gets one.
         Screen::Today if crate::first_run::showing(app) => {
-            return s.child(crate::first_run::body(app, k));
+            return s.child(crate::first_run::body(cx, app, k));
         }
         Screen::Today => return s.child(today::view(app, cx, k)),
         Screen::Activity => {
@@ -810,7 +810,7 @@ fn sheet(app: &App, cx: &Cx, k: &Tokens) -> V {
                     "What your bots are doing and what needs you.",
                     activity::header_tabs(app, k),
                 ))
-                .child(activity::body(app, k));
+                .child(activity::body(cx, app, k));
         }
         Screen::Settings => {
             return s
@@ -893,7 +893,7 @@ fn sheet(app: &App, cx: &Cx, k: &Tokens) -> V {
         if app.state.open.is_some() {
             return s.child(note("Loading…", k));
         }
-        return s.child(crate::first_run::body(app, k));
+        return s.child(crate::first_run::body(cx, app, k));
     };
     let mut head = header(app, cx, bot, k);
     if let Some(find) = talk::find_bar(app, k) {
@@ -924,7 +924,7 @@ fn sheet(app: &App, cx: &Cx, k: &Tokens) -> V {
             col()
                 .shrink(0.0)
                 .pad_xy(0.0, SPACE_1)
-                .child(column_in(lane, ask::card(app, q, None, true, k))),
+                .child(column_in(lane, ask::card(cx, app, q, None, true, k))),
         );
     }
     waiting = waiting.children(crate::shell::keychain_notice(app, k).map(|b| column_in(lane, b)));
@@ -1283,7 +1283,7 @@ fn message(app: &App, cx: &Cx, i: usize) -> V {
             inner = inner.child(run(app, *id, turn_id, parts, live, &k));
         }
         Shown::Plan { id, steps } => inner = inner.child(plan(*id, steps, &k)),
-        Shown::Item(item) => inner = inner.child(line(app, item, latest, &k)),
+        Shown::Item(item) => inner = inner.child(line(cx, app, item, latest, &k)),
     }
     let mut frame = column(inner);
     if app.talk.find.marked == Some(item.id()) {
@@ -1763,7 +1763,7 @@ fn call_row(app: &App, call: &Call, live: bool, k: &Tokens) -> V {
 }
 
 /// What is not a reply, a run, a plan or the person's: one quiet line, or a card.
-fn line(app: &App, item: &Item, latest: bool, k: &Tokens) -> V {
+fn line(cx: &Cx, app: &App, item: &Item, latest: bool, k: &Tokens) -> V {
     let quiet = |words: String| {
         text(words)
             .font_size(SIZE_UI)
@@ -1901,7 +1901,7 @@ fn line(app: &App, item: &Item, latest: bool, k: &Tokens) -> V {
                 );
             if let Some(bot) = app.state.open.as_ref().map(|o| o.bot.as_str()) {
                 for act in actions {
-                    card = card.child(brief::action(app, k, "brief", bot, brief_id, act));
+                    card = card.child(brief::action(cx, app, k, "brief", bot, brief_id, act));
                 }
             }
             card

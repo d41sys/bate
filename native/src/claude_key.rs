@@ -10,7 +10,7 @@ use crate::icons::{Glyph, sign};
 use crate::tokens::*;
 use serde::Deserialize;
 use serde_json::json;
-use weft::{Act, Align, El, Role, col, rich, row, span, text};
+use weft::{Act, Align, Cx, El, Role, col, rich, row, span, text};
 
 type V = El<App>;
 
@@ -315,12 +315,13 @@ fn models(app: &App, k: &Tokens, list: &Listed) -> V {
 }
 
 /// The fields of a Claude key, in the order they are filled.
-pub fn form(app: &App, k: &Tokens) -> V {
+pub fn form(cx: &Cx, app: &App, k: &Tokens) -> V {
     let key = forms::field(app, k, KEY, "Claude API key", "")
         .placeholder("sk-ant-…")
         .masked(true)
         .on_change(|app: &mut App, _, new| retyped(app, KEY, new))
         .on_submit(|app: &mut App, _| list(app))
+        .build(cx)
         .w_full();
     let mut form = col()
         .key("claude-form")
@@ -376,6 +377,7 @@ pub fn form(app: &App, k: &Tokens) -> V {
         .placeholder("the model's name")
         .on_change(|app: &mut App, _, new| retyped(app, NAME, new))
         .on_submit(|app: &mut App, _| check(app))
+        .build(cx)
         .w_full();
     form.child(labelled(k, "Model", name)).child(
         row()

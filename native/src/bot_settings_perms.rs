@@ -506,6 +506,7 @@ pub fn secrets(cx: Ctx<'_>) -> V {
                             .placeholder("portal_password")
                             .max_len(64)
                             .on_submit(move |app: &mut App, _| submit_secret_form(app, &b1))
+                            .build(cx.ui)
                             .w_full(),
                     ),
             )
@@ -517,6 +518,7 @@ pub fn secrets(cx: Ctx<'_>) -> V {
                         forms::field(cx.app, k, &cx.key("secret-site"), "Secret site", "")
                             .placeholder("example.com")
                             .on_submit(move |app: &mut App, _| submit_secret_form(app, &b2))
+                            .build(cx.ui)
                             .w_full(),
                     ),
             )
@@ -537,6 +539,7 @@ pub fn secrets(cx: Ctx<'_>) -> V {
                         )
                         .placeholder("Stored in Keychain; never shown again")
                         .on_submit(move |app: &mut App, _| submit_secret_form(app, &b3))
+                        .build(cx.ui)
                         .w_full(),
                     ),
             );

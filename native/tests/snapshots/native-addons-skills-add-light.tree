@@ -265,7 +265,8 @@ generic @0,0,1000,760
           text @852.17,493.5,107.83,15 t="Reload the catalog"
        generic @288,514,680,8
        generic @288,522,680,38
-        textbox #addons:catalog:skills:query @288,526,680,30 lb="Search the catalog" v="" ph="Search the catalog" tab sc=0,0,0,0 end
+        generic #addons:catalog:skills:query:box @288,526,680,30
+         textbox #addons:catalog:skills:query @298,527,660,28 lb="Search the catalog" v="" ph="Search the catalog" tab sc=0,0,0,0 end
        generic @288,560,680,8
        generic @288,568,680,152
         generic #catalog-skills-row-frost-watch @288,568,680,82

@@ -477,7 +477,7 @@ fn aside(app: &App, cx: &Cx, k: &Tokens, width: f32, overlay: bool) -> V {
                 .on_press(|app: &mut App| close(app)),
         );
     let inner = match &app.projects.pane.open {
-        Some(Shown::Surface { .. }) => surfaces::view(app, k),
+        Some(Shown::Surface { .. }) => surfaces::view(cx, app, k),
         _ => file(app, cx, k),
     };
     col()

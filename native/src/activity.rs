@@ -16,7 +16,7 @@ use proto::risk::RiskCategory;
 use serde::Deserialize;
 use serde_json::json;
 use weft::motion::Motion;
-use weft::{Align, Cursor, El, Role, col, row, text};
+use weft::{Align, Cursor, Cx, El, Role, col, row, text};
 
 type V = El<App>;
 
@@ -125,9 +125,9 @@ pub fn all_briefs(app: &App) -> (Vec<BriefCard>, bool, Option<String>) {
 }
 
 /// The screen's body, under the header: live activity groups or Briefs History.
-pub fn body(app: &App, k: &Tokens) -> V {
+pub fn body(cx: &Cx, app: &App, k: &Tokens) -> V {
     if app.activity.tab == Tab::Briefs {
-        return briefs_body(app, k);
+        return briefs_body(cx, app, k);
     }
     let mut groups = col().gap(SPACE_0).shrink(0.0).pad_xy(SPACE_5, 0.0);
     match app.state.attention.as_deref() {
@@ -139,7 +139,7 @@ pub fn body(app: &App, k: &Tokens) -> V {
             for (section, title, members) in attention::grouped(items) {
                 let mut cards = col().gap(SPACE_2).shrink(0.0);
                 for item in members {
-                    cards = cards.child(card(app, item, section, k));
+                    cards = cards.child(card(cx, app, item, section, k));
                 }
                 groups = groups.child(
                     col()
@@ -181,7 +181,7 @@ fn quiet(words: &str, k: &Tokens) -> V {
     )
 }
 
-fn briefs_body(app: &App, k: &Tokens) -> V {
+fn briefs_body(cx: &Cx, app: &App, k: &Tokens) -> V {
     let (cards, loading, error) = all_briefs(app);
     let mut list = col()
         .key("activity-briefs-list")
@@ -200,7 +200,7 @@ fn briefs_body(app: &App, k: &Tokens) -> V {
         return quiet(msg, k);
     }
     for card in cards {
-        list = list.child(brief::card(app, k, "activity-brief", &card));
+        list = list.child(brief::card(cx, app, k, "activity-brief", &card));
     }
     col()
         .key("activity-briefs")
@@ -213,7 +213,7 @@ fn briefs_body(app: &App, k: &Tokens) -> V {
 }
 
 /// `.attention > li`: the button that opens the conversation, and the questions it has.
-fn card(app: &App, item: &AttentionItem, section: Section, k: &Tokens) -> V {
+fn card(cx: &Cx, app: &App, item: &AttentionItem, section: Section, k: &Tokens) -> V {
     let Some(bot) = app.state.bots.iter().find(|b| b.id == item.bot) else {
         return col().shrink(0.0);
     };
@@ -339,6 +339,7 @@ fn card(app: &App, item: &AttentionItem, section: Section, k: &Tokens) -> V {
         .child(open);
     for q in &item.questions {
         card = card.child(ask::card(
+            cx,
             app,
             q,
             Some((item.bot.clone(), item.conversation.clone())),

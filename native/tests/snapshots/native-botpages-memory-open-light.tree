@@ -206,7 +206,8 @@ generic @0,0,900,760
          text @820.42,154.5,39.58,15 t="Reload"
       generic @288,179,580,8
       generic #bot:b1-filter-bar @288,187,580,38
-       textbox #notes:bot:b1:filter @288,191,580,30 lb="Filter notes" v="" ph="Filter notes…" tab sc=0,0,0,0 end
+       generic #notes:bot:b1:filter:box @288,191,580,30
+        textbox #notes:bot:b1:filter @298,192,560,28 lb="Filter notes" v="" ph="Filter notes…" tab sc=0,0,0,0 end
       generic @288,225,580,8
       generic @288,233,580,584
        generic #bot:b1-firmware-layout.md @288,233,580,188
@@ -254,7 +255,8 @@ generic @0,0,900,760
          generic @304,479,548,12
          generic @304,491,548,276
           text @304,491,548,18 t="Text"
-          textbox #notes:bot:b1:text @304,513,548,232 lb="Text" v="# Update check\n\nAsks `updates.example.net` every 6 hours.\nA line more. " sel=[71,71] caret=71 multi foc tab sc=0,0,0,0 end
+          generic #notes:bot:b1:text:box @304,513,548,232
+           textbox #notes:bot:b1:text @314,521,528,216 lb="Text" v="# Update check\n\nAsks `updates.example.net` every 6 hours.\nA line more. " sel=[71,71] caret=71 multi foc tab sc=0,0,0,0 end
           text @304,749,548,18 t="A note is at most 64 KiB."
          generic @304,767,548,12
          generic @304,779,548,30
@@ -289,7 +291,8 @@ generic @0,0,900,760
          text @820.42,926.5,39.58,15 t="Reload"
       generic @288,951,580,8
       generic #project:p1-filter-bar @288,959,580,38
-       textbox #notes:project:p1:filter @288,963,580,30 lb="Filter notes" v="" ph="Filter notes…" tab sc=0,0,0,0 end
+       generic #notes:project:p1:filter:box @288,963,580,30
+        textbox #notes:project:p1:filter @298,964,560,28 lb="Filter notes" v="" ph="Filter notes…" tab sc=0,0,0,0 end
       generic @288,997,580,8
       generic @288,1005,580,104
        generic #project:p1-findings.md @288,1005,580,50
@@ -326,7 +329,8 @@ generic @0,0,900,760
          image @844,1143,14,14 deco
       generic @288,1167,580,8
       generic #memory-search-bar @288,1175,580,30
-       textbox #memory:search:query @288,1175,515.68,30 lb="Search memory" v="" ph="Search notes by keyword…" tab sc=0,0,0,0 end
+       generic #memory:search:query:box @288,1175,515.68,30
+        textbox #memory:search:query @298,1176,495.68,28 lb="Search memory" v="" ph="Search notes by keyword…" tab sc=0,0,0,0 end
        button #memory-search-go @811.68,1177,56.32,26 lb="Search" dis
         text @819.68,1182,40.32,16 t="Search" dis
       generic @288,1205,580,8

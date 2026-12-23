@@ -160,7 +160,7 @@ fn a_search_is_a_field_of_the_height_of_the_stylesheet() {
     let mut w = on_page("Connectors");
     press(&mut w, "catalog-connectors-load");
     quiet(&mut w);
-    let search = by_key(&mut w.rt, "addons:catalog:connectors:query");
+    let search = by_key(&mut w.rt, "addons:catalog:connectors:query:box");
     close(search.h, px(&rule(FIELD, "min-height")), "the search");
     let rows = by_key(&mut w.rt, "catalog-connectors-row-calendar");
     close(
@@ -306,7 +306,7 @@ fn the_fields_of_the_sheet_are_a_label_over_a_box_with_the_gap_of_the_stylesheet
     let mut w = on_page("Connectors");
     press(&mut w, "connectors-new");
     let label = by_text(&mut w.rt, "Name");
-    let field = by_key(&mut w.rt, "addons:sheet:name");
+    let field = by_key(&mut w.rt, "addons:sheet:name:box");
     close(
         field.y - (label.y + label.h),
         px(&rule(".fields.stack label, .fields.stack .field", "gap")),
@@ -339,7 +339,7 @@ fn the_fields_of_the_sheet_are_a_label_over_a_box_with_the_gap_of_the_stylesheet
     close(reached.w, field.w, "a select is as wide as a box");
     // The program's arguments are a box of lines: padding as `textarea` says.
     choose(&mut w, "addons:sheet:type", "by running a program");
-    let args = by_key(&mut w.rt, "addons:sheet:args");
+    let args = by_key(&mut w.rt, "addons:sheet:args:box");
     assert!(args.h > field.h, "a box of lines is higher than a line");
 }
 

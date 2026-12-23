@@ -4,6 +4,7 @@
 use crate::app::App;
 use crate::chat::Question;
 use crate::controls::{self, Tip};
+use crate::forms;
 use crate::icons::{Glyph, sign};
 use crate::reveal::{self, Piece};
 use crate::state::Queued;
@@ -11,8 +12,8 @@ use crate::tokens::*;
 use proto::risk::{RiskCategory, RiskSummary};
 use weft::motion::Motion;
 use weft::{
-    Align, Color, ColorExt, Cursor, Edges, El, Justify, Role, Span, col, el, rich, row, span, text,
-    text_field, wrap_row,
+    Align, Color, ColorExt, Cursor, Cx, Edges, El, Justify, Role, Span, col, el, rich, row, span,
+    text, wrap_row,
 };
 
 type V = El<App>;
@@ -255,6 +256,7 @@ fn risk_summary(q: &Question, risk: &RiskSummary, fill: Color, k: &Tokens) -> V 
 /// the open one, as on a card of Activity; `framed` is false there too, where the card of the
 /// conversation is the box. A secret is typed into the card, hidden, and goes in `answer_secret`.
 pub fn card(
+    cx: &Cx,
     app: &App,
     q: &Question,
     place: Option<(String, String)>,
@@ -377,7 +379,7 @@ pub fn card(
             .line_height(LEADING)
             .color(k.fg_muted),
         );
-        c = c.child(secret_field(app, q, place.clone(), k));
+        c = c.child(secret_field(cx, app, q, place.clone(), k));
     }
     // The ones that allow, in the order offered; Deny apart, at the end. A secret is given, not
     // allowed: its card offers Save and Deny. High-risk cards offer only Allow once and Deny.
@@ -413,26 +415,28 @@ fn give(app: &mut App, question: &str, place: &Option<(String, String)>) {
 }
 
 /// The box the secret is typed in, dots by default, and the button that shows it.
-fn secret_field(app: &App, q: &Question, place: Option<(String, String)>, k: &Tokens) -> V {
+fn secret_field(
+    cx: &Cx,
+    app: &App,
+    q: &Question,
+    place: Option<(String, String)>,
+    k: &Tokens,
+) -> V {
     let shown = app.secret_shown(&q.question);
     let (typed, toggled, entered) = (q.question.clone(), q.question.clone(), q.question.clone());
-    let field = text_field(format!("secret-{}", q.question))
-        .label("The secret")
-        .masked(!shown)
-        .value(app.typed(&q.question))
-        .max_len(proto::secrets::MAX_VALUE)
-        .on_change(move |app: &mut App, _, new| app.type_secret(&typed, new))
-        .on_submit(move |app: &mut App, _| give(app, &entered, &place))
-        .w(0.0)
-        .grow(1.0)
-        .h(CONTROL_H)
-        .pad_xy(SPACE_3, 0.0)
-        .radius(RADIUS_M)
-        .fill(k.bg_field)
-        .font_size(SIZE_UI)
-        .line_height(LEADING)
-        .color(k.fg)
-        .focus_ring(k.accent);
+    let field = forms::secret_field(
+        k,
+        &format!("secret-{}", q.question),
+        "The secret",
+        app.typed(&q.question),
+        move |app: &mut App, _, new| app.type_secret(&typed, new),
+    )
+    .masked(!shown)
+    .max_len(proto::secrets::MAX_VALUE)
+    .on_submit(move |app: &mut App, _| give(app, &entered, &place))
+    .build(cx)
+    .w(0.0)
+    .grow(1.0);
     let toggle = controls::button(
         k,
         format!("secret-show-{}", q.question),

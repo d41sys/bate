@@ -282,7 +282,7 @@ fn a_row_of_settings_has_the_height_the_lines_and_the_control_at_its_end_of_the_
 fn a_field_under_its_title_is_as_wide_as_the_column_and_a_control_high() {
     let mut w = shown();
     category(&mut w, "model");
-    let field = by_key(&mut w.rt, "settings:url");
+    let field = by_key(&mut w.rt, "settings:url:box");
     let group = by_key(&mut w.rt, "group-model");
     close(
         field.w,
@@ -350,7 +350,7 @@ fn the_buttons_of_a_form_and_of_a_row_have_the_sizes_of_the_stylesheet() {
     );
     close(font, size, "a button's font size");
     // `.actions` has `--space-2` above and below the buttons, under the last field.
-    let key = by_key(&mut w.rt, "settings:key");
+    let key = by_key(&mut w.rt, "settings:key:box");
     let setting_pad = px(&words(&rule(".setting", "padding"))[0]);
     close(
         save.y - (key.y + key.h),

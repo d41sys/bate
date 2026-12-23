@@ -253,7 +253,8 @@ generic @0,0,1000,760
      generic @165,85,670,12
      generic @165,97,670,52
       text @165,97,670,18 t="Name"
-      textbox #addons:sheet:name @165,119,670,30 lb="Name" v="" tab sc=0,0,0,0 end
+      generic #addons:sheet:name:box @165,119,670,30
+       textbox #addons:sheet:name @175,120,650,28 lb="Name" v="" tab sc=0,0,0,0 end
      generic @165,149,670,12
      generic @165,161,670,52
       text @165,161,670,18 t="Reached"
@@ -265,7 +266,8 @@ generic @0,0,1000,760
      generic @165,213,670,12
      generic @165,225,670,52
       text @165,225,670,18 t="Address"
-      textbox #addons:sheet:url @165,247,670,30 lb="Address" v="" ph="https://example.com/mcp" tab sc=0,0,0,0 end
+      generic #addons:sheet:url:box @165,247,670,30
+       textbox #addons:sheet:url @175,248,650,28 lb="Address" v="" ph="https://example.com/mcp" tab sc=0,0,0,0 end
      generic @165,277,670,12
      checkbox #addons:sheet:oauth @165,289,670,16 lb="The server signs me in" ck=false tab
       generic @165,289,16,16
@@ -274,7 +276,8 @@ generic @0,0,1000,760
      generic @165,305,670,12
      generic @165,317,670,92
       text @165,317,670,18 t="Headers, Header: Value on each line"
-      textbox #addons:sheet:headers @165,339,670,70 lb="Headers, Header: Value on each line" v="" multi tab sc=0,0,0,0 end
+      generic #addons:sheet:headers:box @165,339,670,70
+       textbox #addons:sheet:headers @175,347,650,54 lb="Headers, Header: Value on each line" v="" multi tab sc=0,0,0,0 end
      generic @165,409,670,12
      heading @165,421,670,18 t="Made by"
      generic @165,439,670,8

@@ -168,7 +168,7 @@ pub fn view(app: &App, cx: &Cx, k: &Tokens) -> V {
         None,
     );
     let content = match app.state.pages.value::<Listed>(LISTED) {
-        Some(listed) => sections(app, k, &listed),
+        Some(listed) => sections(cx, app, k, &listed),
         None => col()
             .gap(SPACE_2)
             .child(forms::loading(app, k, LISTED).unwrap_or_else(|| forms::note(k, "Loading…"))),
@@ -193,7 +193,7 @@ pub fn view(app: &App, cx: &Cx, k: &Tokens) -> V {
         .child(forms::page("today-page", THREAD_W, content))
 }
 
-fn sections(app: &App, k: &Tokens, listed: &Listed) -> V {
+fn sections(cx: &Cx, app: &App, k: &Tokens, listed: &Listed) -> V {
     if app.state.bots.is_empty() {
         return forms::note(k, "No bots yet. Make one with ⌘N.");
     }
@@ -213,12 +213,12 @@ fn sections(app: &App, k: &Tokens, listed: &Listed) -> V {
         .child(group(
             "today-brief",
             "Today's brief",
-            todays(app, k, listed),
+            todays(cx, app, k, listed),
         ))
         .child(group(
             "today-pending",
             "Pending decisions",
-            pending(app, k, listed),
+            pending(cx, app, k, listed),
         ));
     if !changes.is_empty() {
         page = page.child(group("today-notes", "Note changes", changes));
@@ -235,11 +235,11 @@ fn quiet(k: &Tokens, says: &str) -> V {
     words(says, SIZE_UI, LEADING, k.fg_muted)
 }
 
-fn todays(app: &App, k: &Tokens, listed: &Listed) -> Vec<V> {
+fn todays(cx: &Cx, app: &App, k: &Tokens, listed: &Listed) -> Vec<V> {
     let day = app.today.day_start;
     let cards: Vec<V> = (listed.briefs.iter())
         .filter(|c| c.at_ms as i64 >= day)
-        .map(|c| study::offer(app, k, brief::card(app, k, "today-brief", c), c))
+        .map(|c| study::offer(cx, app, k, brief::card(cx, app, k, "today-brief", c), c))
         .collect();
     if !cards.is_empty() {
         return cards;
@@ -277,7 +277,7 @@ fn whose(app: &App, k: &Tokens, id: &str, says: &str) -> V {
 
 /// How many decisions wait, then the approvals turns wait for, then the older cards that still
 /// have a decision to make or made one today. Today's own cards are decided above.
-fn pending(app: &App, k: &Tokens, listed: &Listed) -> Vec<V> {
+fn pending(cx: &Cx, app: &App, k: &Tokens, listed: &Listed) -> Vec<V> {
     let mut out = Vec::new();
     let mut approvals = 0;
     for item in app.state.attention.iter().flatten() {
@@ -290,7 +290,7 @@ fn pending(app: &App, k: &Tokens, listed: &Listed) -> Vec<V> {
         // The tile is the card's box, shaped as a Brief card: the question adds no inset.
         content.extend(
             (item.questions.iter())
-                .map(|q| ask::card(app, q, at.clone(), false, k).pad_edges(Edges::all(0.0))),
+                .map(|q| ask::card(cx, app, q, at.clone(), false, k).pad_edges(Edges::all(0.0))),
         );
         out.push(
             forms::tile(k, content)
@@ -319,7 +319,7 @@ fn pending(app: &App, k: &Tokens, listed: &Listed) -> Vec<V> {
     out.extend(
         (listed.briefs.iter())
             .filter(|c| (c.at_ms as i64) < day)
-            .map(|c| study::offer(app, k, brief::card(app, k, "today-brief", c), c)),
+            .map(|c| study::offer(cx, app, k, brief::card(cx, app, k, "today-brief", c), c)),
     );
     if let Some(says) = notes::waiting(app, day) {
         out.push(quiet(k, &says));
