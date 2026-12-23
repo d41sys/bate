@@ -256,6 +256,15 @@ pub enum Entry {
         #[serde(default)]
         actions: Vec<proto::brief::BriefAction>,
     },
+    /// A routine the bot proposed; `status` and `routineId` are what became of it.
+    #[serde(rename_all = "camelCase")]
+    RoutineCard {
+        id: String,
+        proposal: proto::routines::RoutineProposal,
+        when: String,
+        status: proto::routines::CardStatus,
+        routine_id: Option<String>,
+    },
     Fork {
         nonce: String,
     },
@@ -366,6 +375,13 @@ pub enum Item {
         summary: String,
         actions: Vec<proto::brief::BriefAction>,
     },
+    RoutineCard {
+        id: i64,
+        card: String,
+        proposal: proto::routines::RoutineProposal,
+        when: String,
+        status: proto::routines::CardStatus,
+    },
 }
 
 impl Item {
@@ -382,6 +398,7 @@ impl Item {
             | Item::Retrying { id, .. }
             | Item::Fallback { id, .. }
             | Item::BriefCard { id, .. }
+            | Item::RoutineCard { id, .. }
             | Item::RewindLesson { id, .. }
             | Item::Forked { id } => *id,
         }
@@ -400,6 +417,7 @@ impl Item {
             Item::Retrying { .. } => "retrying",
             Item::Fallback { .. } => "fallback",
             Item::BriefCard { .. } => "brief_card",
+            Item::RoutineCard { .. } => "routine_card",
             Item::RewindLesson { .. } => "rewind_lesson",
             Item::Forked { .. } => "forked",
         }
@@ -605,6 +623,19 @@ fn put(items: &mut Vec<Item>, row: &Row) -> bool {
             title: title.clone(),
             summary: summary.clone(),
             actions: actions.clone(),
+        }),
+        Entry::RoutineCard {
+            id: card,
+            proposal,
+            when,
+            status,
+            routine_id: _,
+        } => items.push(Item::RoutineCard {
+            id,
+            card: card.clone(),
+            proposal: proposal.clone(),
+            when: when.clone(),
+            status: *status,
         }),
         Entry::Text { delta } => match items.last_mut() {
             Some(Item::Reply { text, .. }) => text.push_str(delta),

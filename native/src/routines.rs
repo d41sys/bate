@@ -92,6 +92,15 @@ pub struct Dialog {
     error: String,
     /// The save is on its way: the dialog closes when it went.
     saving: bool,
+    /// The proposal's card this was opened from, with `Edit first`: saving settles that card.
+    card: Option<String>,
+}
+
+impl Dialog {
+    /// A routine the service already has is edited; any other is new.
+    fn editing(&self) -> bool {
+        self.edit.as_ref().is_some_and(|e| e["id"].is_string())
+    }
 }
 
 #[derive(Debug, Default)]
@@ -626,6 +635,39 @@ fn run(app: &mut App, bot: &str, done: bool, command: &str, fields: Value) {
     app.run(&key, command, fields, &[]);
 }
 
+/// `Edit first` on a proposal's card: the dialog, filled with what was proposed, over the
+/// conversation. Saving creates what it then holds and settles the card.
+pub fn edit_proposal(app: &mut App, card: &str, p: &proto::routines::RoutineProposal) {
+    app.routines = Page::default();
+    let seed = json!({"name": p.name, "prompt": p.prompt, "enabled": true,
+        "schedule": p.schedule, "precheck": p.precheck});
+    open_dialog(app, Some(seed));
+    if let Some(d) = &mut app.routines.ask {
+        d.card = Some(card.to_owned());
+    }
+}
+
+/// `Make this a routine` on a finished turn: the dialog with that message as the prompt, named
+/// after its first line, each day at 09:00 until the person says otherwise.
+pub fn from_message(app: &mut App, prompt: &str) {
+    app.routines = Page::default();
+    let first = prompt.trim().lines().next().unwrap_or_default();
+    let mut name: String = first.chars().take(60).collect();
+    if name.len() < first.len() {
+        name.truncate(name.rfind(' ').unwrap_or(name.len()));
+        name.push('…');
+    }
+    let seed = json!({"name": name, "prompt": prompt.trim(), "enabled": true,
+        "schedule": {"frequency": "daily", "time": "09:00"}});
+    open_dialog(app, Some(seed));
+}
+
+/// The dialog, where it was opened from the conversation.
+pub fn over_chat(app: &App, cx: &Cx, k: &Tokens, bot: &Bot) -> Option<V> {
+    let d = app.routines.ask.as_ref()?;
+    Some(dialog(app, cx, k, bot, d))
+}
+
 /// The dialog opens for a new routine (`edit` none) or for `edit`.
 fn open_dialog(app: &mut App, edit: Option<Value>) {
     let Some(bot) = open_bot(app) else {
@@ -745,6 +787,7 @@ fn open_dialog(app: &mut App, edit: Option<Value>) {
         edit,
         error: String::new(),
         saving: false,
+        card: None,
     });
     app.state.unwatch(&preview_key(&bot));
     app.state.pages.saves.clear(&dialog_key(&bot));
@@ -1043,12 +1086,16 @@ fn save(app: &mut App) {
             }
             let key = dialog_key(&bot);
             let list = list_key(&bot);
-            app.run(
-                &key,
-                "set_routine",
-                json!({"bot": bot, "routine": routine}),
-                &[&list],
-            );
+            let mut fields = json!({"bot": bot, "routine": routine});
+            let card = app.routines.ask.as_ref().and_then(|d| d.card.clone());
+            let command = match card {
+                Some(card) => {
+                    fields["card"] = json!(card);
+                    "create_proposed_routine"
+                }
+                None => "set_routine",
+            };
+            app.run(&key, command, fields, &[&list]);
         }
     }
 }
@@ -2060,6 +2107,23 @@ fn note(k: &Tokens, s: &str) -> V {
     addons::note(k, s)
 }
 
+/// When the routine the dialog holds runs, in words. Said where the controls do not show all
+/// of it: a proposal's card, or a routine that runs on some days of the week only.
+fn runs(app: &App, d: &Dialog) -> Option<String> {
+    let days = d.frequency == "weekly" && !d.days_of_week.is_empty();
+    if d.frequency == "once" || !(days || d.card.is_some()) {
+        return None;
+    }
+    let routine = routine_of(app, d).ok()?;
+    let schedule: proto::routines::Schedule =
+        serde_json::from_value(routine["schedule"].clone()).ok()?;
+    let words = proto::routines::canonical_schedule(&schedule);
+    Some(match schedule.timezone.as_deref() {
+        Some(zone) => format!("Runs: {words}, {zone} time"),
+        None => format!("Runs: {words}"),
+    })
+}
+
 fn dialog(app: &App, cx: &Cx, k: &Tokens, bot: &Bot, d: &Dialog) -> V {
     let sx = Ctx {
         app,
@@ -2074,7 +2138,7 @@ fn dialog(app: &App, cx: &Cx, k: &Tokens, bot: &Bot, d: &Dialog) -> V {
         SPACE_2,
         sheet_title(
             k,
-            if d.edit.is_some() {
+            if d.editing() {
                 "Edit routine"
             } else {
                 "New routine"
@@ -2142,6 +2206,8 @@ fn dialog(app: &App, cx: &Cx, k: &Tokens, bot: &Bot, d: &Dialog) -> V {
         );
         if !d.preview_input.is_empty() {
             flow.push(SPACE_2, SPACE_3, schedule_preview_banner(app, k, bot, d));
+        } else if let Some(said) = runs(app, d) {
+            flow.push(SPACE_2, SPACE_3, note(k, &said).key("routines-dialog-runs"));
         }
         let unit_select = forms::select(
             app,
@@ -2453,7 +2519,7 @@ fn dialog(app: &App, cx: &Cx, k: &Tokens, bot: &Bot, d: &Dialog) -> V {
         flow.p(addons::error_line(k, &why).key("routines-dialog-error"));
     }
     let can = ready(app, d) && !d.saving;
-    let label = if d.edit.is_some() { "Save" } else { "Add" };
+    let label = if d.editing() { "Save" } else { "Add" };
     let go = go_button(k, "routines-go", label, can, save);
     let actions = row().gap(SPACE_2).align(Align::Center).child(go).child(
         forms::action(k, "routines-cancel", "Cancel", Kind::Fill, false, true)
@@ -2462,7 +2528,7 @@ fn dialog(app: &App, cx: &Cx, k: &Tokens, bot: &Bot, d: &Dialog) -> V {
     sheet(
         sx,
         "routines-dialog".to_owned(),
-        if d.edit.is_some() {
+        if d.editing() {
             "Edit routine"
         } else {
             "New routine"

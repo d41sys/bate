@@ -278,9 +278,11 @@ generic @0,0,820,700
        generic @288,64,500,84
         generic @413,72,375,38
          text @429,80,343,22 t="Yes, please. Start with the plums and keep it short."
-        generic @648.21,114,139.79,26
-         generic @648.21,114,104,26
-          button #copy-17 @648.21,114,26,26 lb="Copy the message" tab tip="Copy the message"
+        generic @622.21,114,165.79,26
+         generic @622.21,114,130,26
+          button #copy-17 @622.21,114,26,26 lb="Copy the message" tab tip="Copy the message"
+           image @628.21,120,14,14 deco
+          button #routine-17 @648.21,114,26,26 lb="Make this a routine" tab tip="Make this a routine: the bot gets this message on a schedule you choose"
            image @654.21,120,14,14 deco
           button #retry-17 @674.21,114,26,26 lb="Retry" tab tip="Retry: send it again"
            image @680.21,120,14,14 deco
@@ -327,9 +329,11 @@ generic @0,0,820,700
        generic @288,342,500,84
         generic @561.14,350,226.86,38
          text @577.14,358,194.86,22 t="Link the plums from the index."
-        generic @646.25,392,141.75,26
-         generic @646.25,392,104,26
-          button #copy-24 @646.25,392,26,26 lb="Copy the message" tab tip="Copy the message"
+        generic @620.25,392,167.75,26
+         generic @620.25,392,130,26
+          button #copy-24 @620.25,392,26,26 lb="Copy the message" tab tip="Copy the message"
+           image @626.25,398,14,14 deco
+          button #routine-24 @646.25,392,26,26 lb="Make this a routine" tab tip="Make this a routine: the bot gets this message on a schedule you choose"
            image @652.25,398,14,14 deco
           button #retry-24 @672.25,392,26,26 lb="Retry" tab tip="Retry: send it again"
            image @678.25,398,14,14 deco

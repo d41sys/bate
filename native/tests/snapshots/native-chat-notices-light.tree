@@ -278,9 +278,11 @@ generic @0,0,1000,700
        generic @288,212,680,84
         generic @609.21,220,358.79,38
          text @625.21,228,326.79,22 t="Yes, please. Start with the plums and keep it short."
-        generic @828.21,262,139.79,26
-         generic @828.21,262,104,26
-          button #copy-17 @828.21,262,26,26 lb="Copy the message" tab tip="Copy the message"
+        generic @802.21,262,165.79,26
+         generic @802.21,262,130,26
+          button #copy-17 @802.21,262,26,26 lb="Copy the message" tab tip="Copy the message"
+           image @808.21,268,14,14 deco
+          button #routine-17 @828.21,262,26,26 lb="Make this a routine" tab tip="Make this a routine: the bot gets this message on a schedule you choose"
            image @834.21,268,14,14 deco
           button #retry-17 @854.21,262,26,26 lb="Retry" tab tip="Retry: send it again"
            image @860.21,268,14,14 deco

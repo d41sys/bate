@@ -246,6 +246,7 @@ pub struct App {
     pub talk: crate::talk::Page,
     pub later: crate::later::Page,
     pub routines: crate::routines::Page,
+    pub jobs: crate::jobs::Page,
     pub memory: crate::memory::Page,
     pub channels: crate::channels::Page,
     pub mail: crate::mail::Page,
@@ -363,6 +364,7 @@ impl App {
             talk: Default::default(),
             later: Default::default(),
             routines: Default::default(),
+            jobs: Default::default(),
             memory: Default::default(),
             channels: Default::default(),
             mail: Default::default(),
@@ -497,6 +499,7 @@ impl App {
         crate::later::follow(self);
         crate::mail::follow(self);
         crate::routines::sync(self);
+        crate::jobs::sync(self);
         crate::memory::sync(self);
         crate::channels::sync(self);
         self.refold();
@@ -820,6 +823,8 @@ impl App {
     fn leave_screen(&mut self) -> Screen {
         self.drawer = false;
         let shown = std::mem::replace(&mut self.screen, Screen::Chat);
+        // A routine's dialog over the conversation belongs to the bot that was open.
+        self.routines.ask = None;
         if shown == Screen::Settings {
             crate::claude_key::end(self);
             crate::forms::wipe_string(&mut self.settings.profile_api_key);

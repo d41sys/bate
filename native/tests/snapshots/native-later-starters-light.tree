@@ -199,47 +199,47 @@ generic @0,0,900,720
           text @592.4,66,75.66,24 t="Settings"
          generic @592.4,94,75.66,2
        generic @288,96,580,1
-   generic #log @264,99,628,207.5
-    generic #greeting @264,238.5,628,68
-     generic @448.76,242.5,36,36
-      text @458.52,249.5,16.47,22 t="M"
-     text @500.76,238.5,230.48,44 t="Good evening."
-   generic #jump-box @264,306.5,628,0
-   generic #asks @264,306.5,628,0
-   generic @264,306.5,628,122
-    generic @264,306.5,628,8
-    generic @264,314.5,628,114
-     generic #box @288,314.5,580,114
-      textbox #composer @300,322.5,556,64 v="" ph="Message Maple" multi foc tab sc=0,0,0,0 end
-      generic @300,390.5,556,30
-       button #attach @300,390.5,30,30 lb="Attach files" tab tip="Attach files"
-        image @307,397.5,16,16 deco
-       button #dictate @334,390.5,30,30 lb="Dictate" tab tip="Dictate with the system's Dictation (on this Mac)"
-        image @341,397.5,16,16 deco
-       checkbox #plan-mode-toggle @368,390.5,56.99,30 lb="Plan mode off" ck=false tab tip="Plan mode: read-only planning turn without mutating tools"
-        image @376,399.5,12,12 deco
-        text @392,397.5,24.99,16 t="Plan"
-       generic @428.99,405.5,228.75,0
-       button #context-button @661.74,390.5,61.47,30 lb="Inspect context window" tab
-        text @669.74,397.5,45.47,16 t="Context"
-       button #model-chip @727.22,390.5,94.78,30 lb="Model: model-one. This bot" tab tip="This bot uses model-one. Other bots keep their own."
-        text @735.22,397.5,62.78,16 t="model-one"
-        image @802,399.5,12,12 deco
-       button #send @826,390.5,30,30 lb="Send" dis tip="Send (Enter)"
-        image @833,397.5,16,16 deco dis
-   generic #starters-foot @264,428.5,628,283.5
-    generic @264,428.5,628,80
-     generic #starters @288,428.5,580,80
-      button #starter-plan-a-task @357.53,444.5,115.77,30 lb="Plan a task" tab
-       image @369.53,451.5,16,16 deco
-       text @389.53,450.5,71.77,18 t="Plan a task"
-      button #starter-explain-a-file @485.3,444.5,126.89,30 lb="Explain a file" tab
-       image @497.3,451.5,16,16 deco
-       text @517.3,450.5,82.89,18 t="Explain a file"
-      button #starter-review-my-changes @624.19,444.5,174.28,30 lb="Review my changes" tab
-       image @636.19,451.5,16,16 deco
-       text @656.19,450.5,130.28,18 t="Review my changes"
-      button #starter-write-a-first-draft @499.64,478.5,156.72,30 lb="Write a first draft" tab
-       image @511.64,485.5,16,16 deco
-       text @531.64,484.5,112.72,18 t="Write a first draft"
+   generic #log @264,99,628,224.5
+    generic #greeting @264,255.5,628,68
+     generic @448.76,259.5,36,36
+      text @458.52,266.5,16.47,22 t="M"
+     text @500.76,255.5,230.48,44 t="Good evening."
+   generic #jump-box @264,323.5,628,0
+   generic #asks @264,323.5,628,0
+   generic @264,323.5,628,122
+    generic @264,323.5,628,8
+    generic @264,331.5,628,114
+     generic #box @288,331.5,580,114
+      textbox #composer @300,339.5,556,64 v="" ph="Message Maple" multi foc tab sc=0,0,0,0 end
+      generic @300,407.5,556,30
+       button #attach @300,407.5,30,30 lb="Attach files" tab tip="Attach files"
+        image @307,414.5,16,16 deco
+       button #dictate @334,407.5,30,30 lb="Dictate" tab tip="Dictate with the system's Dictation (on this Mac)"
+        image @341,414.5,16,16 deco
+       checkbox #plan-mode-toggle @368,407.5,56.99,30 lb="Plan mode off" ck=false tab tip="Plan mode: read-only planning turn without mutating tools"
+        image @376,416.5,12,12 deco
+        text @392,414.5,24.99,16 t="Plan"
+       generic @428.99,422.5,228.75,0
+       button #context-button @661.74,407.5,61.47,30 lb="Inspect context window" tab
+        text @669.74,414.5,45.47,16 t="Context"
+       button #model-chip @727.22,407.5,94.78,30 lb="Model: model-one. This bot" tab tip="This bot uses model-one. Other bots keep their own."
+        text @735.22,414.5,62.78,16 t="model-one"
+        image @802,416.5,12,12 deco
+       button #send @826,407.5,30,30 lb="Send" dis tip="Send (Enter)"
+        image @833,414.5,16,16 deco dis
+   generic #starters-foot @264,445.5,628,266.5 sc=0,0,0,0 end
+    generic @264,445.5,628,46
+     generic #starters @288,445.5,580,46
+      button #starter-brief-me @294.38,461.5,99.38,30 lb="Brief me" tab
+       image @306.38,468.5,16,16 deco
+       text @326.38,467.5,55.38,18 t="Brief me"
+      button #starter-set-up-a-routine @405.76,461.5,148.47,30 lb="Set up a routine" tab
+       image @417.76,468.5,16,16 deco
+       text @437.76,467.5,104.47,18 t="Set up a routine"
+      button #starter-read-a-web-page @566.23,461.5,156.5,30 lb="Read a web page" tab
+       image @578.23,468.5,16,16 deco
+       text @598.23,467.5,112.5,18 t="Read a web page"
+      button #starter-explain-a-file @734.73,461.5,126.89,30 lb="Explain a file" tab
+       image @746.73,468.5,16,16 deco
+       text @766.73,467.5,82.89,18 t="Explain a file"
   generic @892,8,8,704

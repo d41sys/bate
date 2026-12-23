@@ -1001,8 +1001,9 @@ fn sheet(app: &App, cx: &Cx, k: &Tokens) -> V {
     }
     s = s.child(waiting).child(composer(app, cx, k, bot));
     if starters::fresh(app) {
-        s = s.child(starters::foot(k, lane));
+        s = s.child(starters::foot(app, cx, k, lane, &bot.id));
     }
+    s = s.children(crate::routines::over_chat(app, cx, k, bot));
     // Files held over the chat land in the message box (`onDrop` of `.chat`).
     s.on_drop(|app: &mut App, ev| app.dropped(ev))
 }
@@ -1422,6 +1423,20 @@ fn user_message(app: &App, said: &Said, colw: f32, k: &Tokens) -> Vec<V> {
         said.text.clone(),
         k,
     ));
+    if said.took.is_some() && !said.past {
+        let words = said.text.clone();
+        actions = actions.child(
+            controls::tool(
+                k,
+                format!("routine-{}", said.id),
+                "Make this a routine",
+                Glyph::CalendarClock,
+                false,
+            )
+            .tip("Make this a routine: the bot gets this message on a schedule you choose")
+            .on_press(move |app: &mut App| crate::routines::from_message(app, &words)),
+        );
+    }
     // Retry, Edit and Fork go back in the conversation: not past what it has been taken back to,
     // and not for an installed agent's.
     if !said.past && app.can_go_back() {
@@ -1886,6 +1901,18 @@ fn line(cx: &Cx, app: &App, item: &Item, latest: bool, k: &Tokens) -> V {
         } => quiet(format!(
             "Switched to fallback model {to} ({from} failed: {error})."
         )),
+        Item::RoutineCard {
+            card,
+            proposal,
+            when,
+            status,
+            ..
+        } => match app.state.open.as_ref() {
+            Some(open) => {
+                crate::routine_card::view(app, k, &open.bot, card, proposal, when, *status)
+            }
+            None => col(),
+        },
         Item::BriefCard {
             brief_id,
             title,

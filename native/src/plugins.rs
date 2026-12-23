@@ -90,12 +90,17 @@ pub struct PermissionDiff {
     pub added_secrets: Vec<String>,
 }
 
-#[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Recipe {
     pub id: String,
     pub name: String,
     pub description: String,
+    pub offer: String,
+    /// The bots that have it.
+    pub installed: Vec<String>,
+    pub schedule: Option<Value>,
+    pub watch: Option<Value>,
     pub prompt: String,
     pub plugins: Vec<String>,
     /// The Apple apps it reads without asking once installed.
@@ -106,7 +111,7 @@ pub struct Recipe {
 impl Recipe {
     /// What installing it allows, said before the person does: `None` for one that asks for
     /// nothing.
-    fn allows(&self) -> Option<String> {
+    pub(crate) fn allows(&self) -> Option<String> {
         if self.reads.is_empty() {
             return None;
         }
@@ -132,7 +137,7 @@ fn label(app: &str) -> String {
     name
 }
 
-#[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
 #[serde(default, rename_all = "camelCase")]
 pub struct RecipesListed {
     pub recipes: Vec<Recipe>,
@@ -247,7 +252,7 @@ pub fn after_lines(app: &mut App) {
 }
 
 /// What is said once a recipe is installed, with what the install left as the person had it.
-fn installed_notice(answer: &Value) -> String {
+pub(crate) fn installed_notice(answer: &Value) -> String {
     let name = answer["recipe"]["name"]
         .as_str()
         .or(answer["routine"]["name"].as_str())
