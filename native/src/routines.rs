@@ -68,6 +68,8 @@ pub struct Dialog {
     chat: bool,
     frequency: String,
     days_of_week: Vec<Weekday>,
+    /// The day ticked for a stored week that names none.
+    anchor_day: Option<Weekday>,
     month_day: Option<u32>,
     month: Option<u32>,
     timezone: Option<String>,
@@ -541,6 +543,8 @@ pub struct Routine {
     /// A run nobody started only reads.
     pub read_only: bool,
     pub schedule: Option<Schedule>,
+    /// The date the schedule counts from, in its own zone.
+    pub anchor: Option<String>,
     pub after: Option<After>,
     pub webhook: bool,
     pub chat: bool,
@@ -763,16 +767,26 @@ fn open_dialog(app: &mut App, edit: Option<Value>) {
         .as_ref()
         .and_then(|v| v.get("schedule"))
         .and_then(|s| serde_json::from_value(s.clone()).ok());
+    // A week saved without days runs on the day it counts from.
+    let anchor_day = existing_proto_schedule
+        .as_ref()
+        .filter(|s| frequency == "weekly" && s.days_of_week.is_empty())
+        .and_then(|_| times::parse_date(r.anchor.as_deref()?))
+        .map(|date| WEEKDAYS[times::weekday_from_monday(date)].0);
     app.routines.ask = Some(Dialog {
+        anchor_day,
         scheduled: blank || r.schedule.is_some(),
         after: r.after.is_some(),
         watching: r.watch.is_some(),
         webhook: r.webhook,
         chat: r.chat,
         frequency,
-        days_of_week: existing_proto_schedule
-            .as_ref()
-            .map_or_else(Vec::new, |s| s.days_of_week.clone()),
+        days_of_week: match anchor_day {
+            Some(day) => vec![day],
+            None => existing_proto_schedule
+                .as_ref()
+                .map_or_else(Vec::new, |s| s.days_of_week.clone()),
+        },
         month_day: existing_proto_schedule.as_ref().and_then(|s| s.month_day),
         month: existing_proto_schedule.as_ref().and_then(|s| s.month),
         timezone: existing_proto_schedule
@@ -1058,6 +1072,15 @@ fn routine_of(app: &App, d: &Dialog) -> Result<Value, String> {
                 if let Some(tz) = d.timezone.as_deref().filter(|t| !t.is_empty()) {
                     schedule.insert("timezone".into(), json!(tz));
                 }
+            }
+        }
+        // Naming the day it already counts from would start the count again.
+        if d.anchor_day.is_some_and(|day| d.days_of_week == [day]) {
+            let mut unnamed = schedule.clone();
+            unnamed.remove("daysOfWeek");
+            let stored = d.edit.as_ref().and_then(|v| v["schedule"].as_object());
+            if stored == Some(&unnamed) {
+                schedule = unnamed;
             }
         }
         r.insert("schedule".into(), Value::Object(schedule));

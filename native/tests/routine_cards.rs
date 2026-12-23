@@ -484,3 +484,52 @@ fn a_new_address_is_asked_about_before_it_takes_the_place_of_the_old_one() {
     });
     assert_eq!(second["answer"], "https://news.example.org/new");
 }
+
+fn ticked(w: &mut World, key: &str) -> bool {
+    let tree = w.rt.tree();
+    find(&tree, &|n| n["key"] == key).is_some_and(|n| n["checked"] == true)
+}
+
+/// The Routines page of `b1` with one weekly routine saved without days, anchored on a
+/// Wednesday in its own zone, its dialog open.
+fn editing_a_week_without_days() -> (World, Value) {
+    let mut w = world();
+    let schedule = json!({"frequency": "weekly", "interval": 2, "time": "08:00",
+        "timezone": "Asia/Tokyo"});
+    w.service.answer(
+        "list_routines",
+        json!({"routines": [{"id": "r1", "name": "Tidy", "prompt": "Tidy the notes.",
+            "enabled": true, "schedule": schedule, "anchor": "2026-06-03"}]}),
+    );
+    press(&mut w, "bot-b1");
+    settle(&mut w.rt, |a| a.state.idle());
+    w.rt.finish_rows();
+    go_page(&mut w, 1);
+    settle(&mut w.rt, |a| a.state.idle());
+    w.rt.finish_rows();
+    press(&mut w, "routine-r1-more");
+    press(&mut w, "routine-r1-menu:0");
+    w.rt.finish_rows();
+    (w, schedule)
+}
+
+#[test]
+fn a_weekly_routine_saved_without_days_shows_its_day_and_keeps_its_timing() {
+    let (mut w, schedule) = editing_a_week_without_days();
+    assert!(ticked(&mut w, "routines-day-wed"));
+    assert!(!ticked(&mut w, "routines-day-mon"));
+    assert!(!shows(&mut w.rt, "Choose at least one day."));
+    type_into(&mut w, "routines:dialog:prompt", " Say what changed.");
+    press(&mut w, "routines-go");
+    let saved = sent(&w, |r| r["type"] == "set_routine");
+    assert_eq!(saved["routine"]["schedule"], schedule);
+
+    // A new time starts the count again, so the day is then written out.
+    let (mut w, _) = editing_a_week_without_days();
+    assert!(w.rt.focus("routines:dialog:time"));
+    assert!(w.rt.select_all());
+    type_into(&mut w, "routines:dialog:time", "10:00");
+    press(&mut w, "routines-go");
+    let saved = sent(&w, |r| r["type"] == "set_routine");
+    assert_eq!(saved["routine"]["schedule"]["daysOfWeek"], json!(["wed"]));
+}
