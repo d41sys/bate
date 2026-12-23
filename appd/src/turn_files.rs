@@ -3,23 +3,66 @@
 //! Only a file the service kept a copy for is known here, so a path from a window names nothing by
 //! itself. Each time, the file is looked at again: it is where the change left it, no link is in
 //! the way, its bytes are bytes the bot wrote, and it is in a folder the bot may still change.
-//! Opening never runs a program: what could is only shown in the Finder.
+//! Opening never runs a program: what could is only shown in the Finder. The app is chosen by the
+//! kind of the name, asked about an empty file of the service's own, and then given the file, so
+//! what is at the path when macOS gets there is handed to that app and not run.
 
 use crate::desktop;
-use proto::undo::{MAX_FILE, digest};
+use proto::undo::{MAX_FILE, hex};
+use ring::digest::{Context, SHA256};
 use serde_json::{Value, json};
 use std::ffi::CString;
 use std::fs;
-use std::io::Read;
+use std::io::{self, Read};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
 
 type Refusal = (&'static str, String);
 
 /// Most files of one turn that are listed.
 const MAX_FILES: usize = 50;
+/// The largest file whose bytes are compared with what the bot left.
+const MAX_HASH: u64 = 64 * MAX_FILE;
+/// How long macOS may take to say which app opens a kind of file.
+const ASK_WAIT: Duration = Duration::from_secs(10);
+
+/// Asks Launch Services which app opens the file at `argv[0]`: its path and its identifier.
+const APP_FOR: &str = r#"function run(argv) {
+  ObjC.import("AppKit");
+  const app = $.NSWorkspace.sharedWorkspace.URLForApplicationToOpenURL($.NSURL.fileURLWithPath(argv[0]));
+  if (app.isNil()) return "";
+  const bundle = $.NSBundle.bundleWithURL(app);
+  const id = bundle.isNil() ? "" : ObjC.unwrap(bundle.bundleIdentifier) || "";
+  return ObjC.unwrap(app.path) + "\n" + id;
+}"#;
+
+/// Apps that run what they are given, or install it, by identifier in lower case.
+const RUNS_FILES: &[&str] = &[
+    "co.zeit.hyper",
+    "com.apple.applescript.editor",
+    "com.apple.archiveutility",
+    "com.apple.automator",
+    "com.apple.diskimagemounter",
+    "com.apple.installer",
+    "com.apple.jarlauncher",
+    "com.apple.scripteditor2",
+    "com.apple.shortcuts",
+    "com.apple.terminal",
+    "com.github.wez.wezterm",
+    "com.googlecode.iterm2",
+    "com.mitchellh.ghostty",
+    "com.raphaelamorim.rio",
+    "dev.warp.warp-stable",
+    "io.alacritty",
+    "net.kovidgoyal.kitty",
+    "org.alacritty",
+    "org.python.pythonlauncher",
+    "org.tabby",
+];
 
 /// One file a turn changed.
 pub struct Changed {
@@ -36,6 +79,13 @@ pub struct Rights {
     pub whole_disk: bool,
     /// The notes vault, links followed, when there is one.
     pub vault: Option<PathBuf>,
+}
+
+/// What it takes to open a file.
+pub struct Opener {
+    /// A folder of the service's own for the empty files the app is asked about.
+    pub probes: PathBuf,
+    pub osascript: PathBuf,
 }
 
 /// The file as it is, when it may be acted on; else why not.
@@ -63,23 +113,114 @@ fn look(file: &Changed, rights: &Rights) -> Result<Found, &'static str> {
     if proto::dir::real_path(path).ok().as_deref() != Some(path) {
         return Err("A folder on its way was replaced by a link, which is not followed.");
     }
+    if is_alias(path) {
+        return Err("It is a Finder alias, which is not followed.");
+    }
     let opened = fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(path)
         .map_err(|_| "It cannot be read.")?;
-    let mut bytes = Vec::new();
-    opened
-        .take(MAX_FILE + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|_| "It cannot be read.")?;
-    if bytes.len() as u64 > MAX_FILE || !file.left.contains(&digest(&bytes)) {
+    let (sum, bytes) = hashed(opened).map_err(|_| "It cannot be read.")?;
+    let Some(sum) = sum else {
+        return Err("It is over 64 MiB, too large to check that it is what the bot wrote.");
+    };
+    if !file.left.contains(&sum) {
         return Err("It has changed since the bot wrote it.");
     }
     Ok(Found {
-        bytes: bytes.len() as u64,
+        bytes,
         only_shown: only_shown(path, meta.permissions().mode()),
     })
+}
+
+/// The digest of what `file` holds, read piece by piece, and how much that is; no digest when it
+/// is more than [`MAX_HASH`].
+fn hashed(mut file: impl Read) -> io::Result<(Option<String>, u64)> {
+    let mut hash = Context::new(&SHA256);
+    let mut chunk = vec![0; 64 << 10];
+    let mut bytes = 0u64;
+    loop {
+        let n = file.read(&mut chunk)?;
+        if n == 0 {
+            return Ok((Some(hex(hash.finish().as_ref())), bytes));
+        }
+        bytes += n as u64;
+        if bytes > MAX_HASH {
+            return Ok((None, bytes));
+        }
+        hash.update(&chunk[..n]);
+    }
+}
+
+/// Whether the Finder takes the file for an alias: it then opens what the alias names.
+fn is_alias(path: &Path) -> bool {
+    let mut info = [0u8; 32];
+    let Ok(path) = CString::new(path.as_os_str().as_bytes()) else {
+        return true;
+    };
+    // SAFETY: both strings end in a NUL and the buffer is as long as is said.
+    let size = unsafe {
+        libc::getxattr(
+            path.as_ptr(),
+            c"com.apple.FinderInfo".as_ptr(),
+            info.as_mut_ptr().cast(),
+            info.len(),
+            0,
+            libc::XATTR_NOFOLLOW,
+        )
+    };
+    // The Finder's flags are the ninth and tenth bytes; `kIsAlias` is their highest bit.
+    size >= 10 && info[8] & 0x80 != 0
+}
+
+/// The app that opens files of this extension, or why the file is only shown.
+fn app_for(extension: &str, opener: &Opener) -> Result<String, String> {
+    let unknown = || "macOS could not say which app opens it, so it is only shown in Finder.";
+    let probe = opener.probes.join(format!("probe.{extension}"));
+    fs::create_dir_all(&opener.probes)
+        .and_then(|()| fs::write(&probe, b""))
+        .map_err(|_| unknown())?;
+    let answer = asked(&opener.osascript, &probe).ok_or_else(unknown)?;
+    if answer.trim().is_empty() {
+        return Err("No app on this Mac opens this kind of file.".to_owned());
+    }
+    let (app, id) = answer.trim_end().split_once('\n').ok_or_else(unknown)?;
+    if id.is_empty() || RUNS_FILES.contains(&id.to_ascii_lowercase().as_str()) {
+        let app = name(Path::new(app));
+        return Err(format!(
+            "On this Mac such a file opens with {}, which could run it, so it is only shown in Finder.",
+            app.strip_suffix(".app").unwrap_or(&app)
+        ));
+    }
+    Ok(app.to_owned())
+}
+
+/// What [`APP_FOR`] says of `probe`.
+fn asked(osascript: &Path, probe: &Path) -> Option<String> {
+    let mut child = {
+        let _spawning = crate::sys::SPAWN.lock().unwrap_or_else(|e| e.into_inner());
+        Command::new(osascript)
+            .args(["-l", "JavaScript", "-e", APP_FOR, "--"])
+            .arg(probe)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .ok()?
+    };
+    let started = Instant::now();
+    // The answer is two short lines: it cannot fill the pipe before the program ends.
+    while child.try_wait().ok()?.is_none() {
+        if started.elapsed() >= ASK_WAIT {
+            let _ = child.kill();
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    let done = child.wait_with_output().ok()?;
+    done.status
+        .success()
+        .then(|| String::from_utf8_lossy(&done.stdout).into_owned())
 }
 
 fn extension(path: &Path) -> String {
@@ -199,18 +340,32 @@ pub enum Action {
 }
 
 /// Looks at the file again and does `action`. Answers `{path, opens, note?}`.
-pub fn act(file: &Changed, rights: &Rights, action: Action) -> Result<Value, Refusal> {
+pub fn act(
+    file: &Changed,
+    rights: &Rights,
+    opener: &Opener,
+    action: Action,
+) -> Result<Value, Refusal> {
     let found = look(file, rights).map_err(|why| ("refused", why.to_owned()))?;
+    let mut note = found.only_shown.map(str::to_owned);
+    let mut app = None;
+    if action != Action::Reveal && note.is_none() {
+        match app_for(&extension(&file.path), opener) {
+            Ok(found) => app = Some(found),
+            Err(why) => note = Some(why),
+        }
+    }
     if action == Action::Open
-        && let Some(why) = found.only_shown
+        && let Some(why) = note
     {
-        return Err(("refused", why.to_owned()));
+        return Err(("refused", why));
     }
     if action != Action::Check {
         let mut open = Command::new(desktop::opener());
-        if action == Action::Reveal {
-            open.arg("-R");
-        }
+        match app {
+            Some(app) => open.args(["-a", &app]),
+            None => open.arg("-R"),
+        };
         let done = open
             .arg(&file.path)
             .stdin(Stdio::null())
@@ -221,8 +376,8 @@ pub fn act(file: &Changed, rights: &Rights, action: Action) -> Result<Value, Ref
             return Err(("open_failed", "macOS could not open it.".to_owned()));
         }
     }
-    let mut answer = json!({"path": file.path, "opens": found.only_shown.is_none()});
-    if let Some(note) = found.only_shown {
+    let mut answer = json!({"path": file.path, "opens": note.is_none()});
+    if let Some(note) = note {
         answer["note"] = json!(note);
     }
     Ok(answer)
@@ -257,5 +412,90 @@ mod tests {
         }
         assert_eq!(only_shown(Path::new("/nowhere/Report.PDF"), 0o644), None);
         assert!(only_shown(Path::new("/nowhere/notes.txt"), 0o755).is_some());
+    }
+
+    /// A folder of the test's own, links followed, removed when it ends.
+    struct Folder(PathBuf);
+
+    impl Folder {
+        fn new(name: &str) -> Folder {
+            let folder =
+                std::env::temp_dir().join(format!("bate-turn-files-{name}-{}", std::process::id()));
+            fs::create_dir_all(&folder).unwrap();
+            Folder(folder.canonicalize().unwrap())
+        }
+
+        /// The file `name` with `bytes`, as the bot left it, and where it may be opened from.
+        fn left(&self, name: &str, bytes: &[u8]) -> (Changed, Rights) {
+            let path = self.0.join(name);
+            fs::write(&path, bytes).unwrap();
+            let left = vec![proto::undo::digest(bytes)];
+            let rights = Rights {
+                roots: vec![self.0.clone()],
+                whole_disk: false,
+                vault: None,
+            };
+            (Changed { path, left }, rights)
+        }
+    }
+
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn set_attribute(path: &Path, name: &std::ffi::CStr, value: &[u8]) {
+        let path = CString::new(path.as_os_str().as_bytes()).unwrap();
+        // SAFETY: both strings end in a NUL and the value is as long as is said.
+        let done = unsafe {
+            libc::setxattr(
+                path.as_ptr(),
+                name.as_ptr(),
+                value.as_ptr().cast(),
+                value.len(),
+                0,
+                0,
+            )
+        };
+        assert_eq!(done, 0, "{}", io::Error::last_os_error());
+    }
+
+    #[test]
+    fn a_large_file_the_bot_wrote_is_not_called_changed_and_a_huge_one_is_called_too_large() {
+        let folder = Folder::new("large");
+        let (file, rights) = folder.left("large.txt", &vec![b'a'; 3 << 20]);
+        let found = look(&file, &rights).map_err(str::to_owned).unwrap();
+        assert_eq!(found.bytes, 3 << 20);
+        fs::File::options()
+            .write(true)
+            .open(&file.path)
+            .unwrap()
+            .set_len(MAX_HASH + 1)
+            .unwrap();
+        let why = look(&file, &rights).err().unwrap();
+        assert!(why.contains("too large to check"), "{why}");
+    }
+
+    #[test]
+    fn an_alias_is_refused_and_a_file_that_names_its_own_program_is_only_shown() {
+        let folder = Folder::new("attributes");
+        let (file, rights) = folder.left("alias.txt", b"one");
+        let mut info = [0u8; 32];
+        info[8] = 0x80;
+        set_attribute(&file.path, c"com.apple.FinderInfo", &info);
+        let why = look(&file, &rights).err().unwrap();
+        assert!(why.contains("alias"), "{why}");
+
+        for (name, attribute) in [
+            ("with.txt", c"com.apple.LaunchServices.OpenWith"),
+            ("fork.txt", c"com.apple.ResourceFork"),
+        ] {
+            let (file, rights) = folder.left(name, b"two");
+            set_attribute(&file.path, attribute, b"x");
+            let found = look(&file, &rights).map_err(str::to_owned).unwrap();
+            let why = found.only_shown.expect(name);
+            assert!(why.contains("chooses the program"), "{why}");
+        }
     }
 }

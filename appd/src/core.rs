@@ -5104,8 +5104,12 @@ impl Core {
                     "no_such_change",
                     "Bate has no record of that turn changing this file".to_owned(),
                 ))?;
+                let opener = turn_files::Opener {
+                    probes: paths::home().join("openwith"),
+                    osascript: apple::Tools::system(None).osascript,
+                };
                 self.reply_later(client, id, "turn_file", move || {
-                    turn_files::act(&file, &rights, action)
+                    turn_files::act(&file, &rights, &opener, action)
                 });
                 Ok(None)
             }

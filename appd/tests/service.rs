@@ -43637,10 +43637,32 @@ fn a_turns_files_are_listed_and_opened_only_while_they_are_what_the_bot_left() {
     )
     .unwrap();
     fs::set_permissions(&opener, fs::Permissions::from_mode(0o755)).unwrap();
+    // Which app opens a kind of file: notes what it was asked about, then says what the test
+    // left in `app`, after doing what it left in `before`.
+    let resolver = home.join("resolver");
+    let (asked, app, before) = (
+        home.join("asked.log"),
+        home.join("app"),
+        home.join("before"),
+    );
+    fs::write(
+        &resolver,
+        format!(
+            "#!/bin/sh\nfor last; do :; done\necho \"$last\" >> {}\n[ -f {before} ] && sh {before}\ncat {}\n",
+            asked.display(),
+            app.display(),
+            before = before.display(),
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&resolver, fs::Permissions::from_mode(0o755)).unwrap();
+    let editor = "/Applications/TextEdit.app";
+    fs::write(&app, format!("{editor}\ncom.apple.TextEdit\n")).unwrap();
     let _service = Service::start_with(&home, |c| {
         c.env_remove("APPD_ENGINE")
             .env_remove("BATE_MODEL_API_KEY")
             .env("BATE_MODEL_BASE_URL", &url)
+            .env("BATE_OSASCRIPT", &resolver)
             .env("APPD_OPEN", &opener);
     });
     let mut w = Window::connect(&home);
@@ -43699,12 +43721,54 @@ fn a_turns_files_are_listed_and_opened_only_while_they_are_what_the_bot_left() {
     );
     w.ok("turn_file", press(&path("run.sh"), "reveal"));
     let log = format!(
-        "{}\n-R {}\n-R {}\n",
+        "-a {editor} {}\n-R {}\n-R {}\n",
         path("report.md"),
         path("report.md"),
         path("run.sh")
     );
     assert_eq!(text_of(&opened), log);
+    // The app was asked about an empty file of the service's own, never about the bot's.
+    let probes = text_of(&asked);
+    assert!(
+        probes.lines().all(|p| p.ends_with("/openwith/probe.md")),
+        "{probes}"
+    );
+
+    // Swapped for a link to a script while the app is looked up: the document app is still the
+    // one that is given the path, so nothing is run.
+    let script = dir.join("x.command");
+    fs::write(&script, "echo ran").unwrap();
+    let report = path("report.md");
+    fs::rename(&report, dir.join("kept.md")).unwrap();
+    fs::copy(dir.join("kept.md"), &report).unwrap();
+    fs::write(
+        &before,
+        format!("rm '{report}' && ln -s '{}' '{report}'\n", script.display()),
+    )
+    .unwrap();
+    w.ok("turn_file", press(&report, "open"));
+    assert_eq!(text_of(&opened), format!("{log}-a {editor} {report}\n"));
+    fs::remove_file(&before).unwrap();
+    fs::remove_file(&report).unwrap();
+    fs::rename(dir.join("kept.md"), &report).unwrap();
+    fs::write(&opened, &log).unwrap();
+
+    // An app that would run the file, or none: the file is only shown.
+    for (said, words) in [
+        (
+            "/System/Applications/Utilities/Terminal.app\ncom.apple.Terminal\n",
+            "opens with Terminal",
+        ),
+        ("", "No app on this Mac"),
+    ] {
+        fs::write(&app, said).unwrap();
+        let checked = w.ok("turn_file", press(&report, "check"));
+        assert_eq!(checked["opens"], false, "{checked}");
+        let reply = w.err("turn_file", press(&report, "open"));
+        assert!(reply["error"].as_str().unwrap().contains(words), "{reply}");
+    }
+    assert_eq!(text_of(&opened), log);
+    fs::write(&app, format!("{editor}\ncom.apple.TextEdit\n")).unwrap();
 
     // Only what that turn changed, named as it was given.
     for other in [
@@ -43751,4 +43815,57 @@ fn a_turns_files_are_listed_and_opened_only_while_they_are_what_the_bot_left() {
     );
     assert!(why(&mut w, "report.md").contains("vault"));
     assert_eq!(text_of(&opened), log, "nothing refused was opened");
+}
+
+#[test]
+fn a_file_the_turn_removed_or_whose_change_was_undone_is_not_listed() {
+    build_engine();
+    let call = |id: &str, name: &str, args: Value| {
+        json!({"choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "id": id,
+            "type": "function", "function": {"name": name, "arguments": args.to_string()}}]}}]})
+    };
+    let (url, _requests) = scripted_model(vec![
+        call("c1", "write", json!({"path": "kept.txt", "content": "one"})),
+        call(
+            "c2",
+            "write",
+            json!({"path": "removed.txt", "content": "two"}),
+        ),
+        call(
+            "c3",
+            "apply_patch",
+            json!({"patch": "*** Begin Patch\n*** Delete File: removed.txt\n*** End Patch\n"}),
+        ),
+        json!({"choices": [{"index": 0, "delta": {"content": "Done."}}]}),
+    ]);
+    let home = home("turn-files-gone");
+    let _service = Service::start_with(&home, |c| {
+        c.env_remove("APPD_ENGINE")
+            .env_remove("BATE_MODEL_API_KEY")
+            .env("BATE_MODEL_BASE_URL", &url);
+    });
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    w.ok("set_model", json!({"bot": bot, "model": "m1"}));
+    w.ok(
+        "set_permission",
+        json!({"bot": bot, "kind": "write", "level": "always"}),
+    );
+    w.ok(
+        "prompt",
+        json!({"bot": bot, "nonce": "turn-1", "text": "write"}),
+    );
+    let end = w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "turn_end");
+    assert_eq!(end["entry"]["reason"], "done", "{end}");
+    let names = |w: &mut Window| {
+        w.ok("turn_files", json!({"bot": bot, "turnId": "turn-1"}))["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|f| f["name"].as_str().map(str::to_owned))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(names(&mut w), ["kept.txt"]);
+    w.ok("undo_turn", json!({"bot": bot, "turnId": "turn-1"}));
+    assert_eq!(names(&mut w), Vec::<String>::new());
 }
