@@ -53,11 +53,17 @@ fn general_keeps_the_mac_awake_and_says_what_that_cannot_do() {
     quiet(&mut w);
     category(&mut w, "general");
     quiet(&mut w);
-    assert!(said(&mut w, "A closed lid, or choosing Sleep, still puts the Mac to sleep"));
+    assert!(said(
+        &mut w,
+        "A closed lid, or choosing Sleep, still puts the Mac to sleep"
+    ));
     assert!(!said(&mut w, "Holding this Mac awake now."));
     press(&mut w, "settings-awake");
     quiet(&mut w);
-    assert_eq!(only(&w, "set_awake"), json!({"enabled": true, "onBattery": false}));
+    assert_eq!(
+        only(&w, "set_awake"),
+        json!({"enabled": true, "onBattery": false})
+    );
     assert!(said(&mut w, "Holding this Mac awake now."));
     press(&mut w, "settings-awake-battery");
     quiet(&mut w);
@@ -86,10 +92,16 @@ fn a_routine_says_what_did_not_run_and_when_the_mac_will_be_asleep() {
         .answer("list_routines", json!({"routines": [missed_routine()]}));
     go_page(&mut w, ROUTINES);
     quiet(&mut w);
-    assert!(said(&mut w, "Did not run 2 times. The last was due: Yesterday"));
+    assert!(said(
+        &mut w,
+        "Did not run 2 times. The last was due: Yesterday"
+    ));
     assert!(said(&mut w, "This Mac was asleep."));
     assert!(said(&mut w, "Next run: Tomorrow"));
-    assert!(said(&mut w, "This Mac is set to sleep after 10 minutes idle"));
+    assert!(said(
+        &mut w,
+        "This Mac is set to sleep after 10 minutes idle"
+    ));
     press(&mut w, "routine-r7-missed-dismiss");
     quiet(&mut w);
     assert_eq!(
@@ -114,7 +126,11 @@ fn the_dialog_chooses_what_happens_after_a_miss() {
     press(&mut w, "routine-r7-more");
     press(&mut w, "routine-r7-menu:0");
     assert_eq!(chosen(&mut w.rt, "routines:dialog:after-miss"), "Tell me");
-    choose(&mut w, "routines:dialog:after-miss", "Run it once when back");
+    choose(
+        &mut w,
+        "routines:dialog:after-miss",
+        "Run it once when back",
+    );
     press(&mut w, "routines-go");
     quiet(&mut w);
     assert_eq!(only(&w, "set_routine")["routine"]["afterMiss"], "run");

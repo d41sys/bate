@@ -114,7 +114,7 @@ pub fn on_battery() -> bool {
     let battery = kind.is_null() || {
         // SAFETY: a string `info` owns, which it is read under.
         let kind = unsafe { CFString::wrap_under_get_rule(kind) };
-        kind.to_string() != "AC Power"
+        kind != "AC Power"
     };
     // SAFETY: `IOPSCopyPowerSourcesInfo` hands the caller the reference.
     unsafe { CFRelease(info) };

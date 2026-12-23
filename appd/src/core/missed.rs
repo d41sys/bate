@@ -36,7 +36,11 @@ impl Core {
         let waiting = r.enabled && r.after_miss == Some(AfterMiss::Run);
         let miss = match old {
             // The same time again, told for another reason.
-            Some(old) if old.due_ms >= due => Miss { why, waiting, ..old },
+            Some(old) if old.due_ms >= due => Miss {
+                why,
+                waiting,
+                ..old
+            },
             Some(old) => Miss {
                 first_due_ms: old.first_due_ms.min(first),
                 due_ms: due,

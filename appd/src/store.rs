@@ -16,7 +16,7 @@ use proto::connectors::{Connector, Transport};
 use proto::permissions::{Grant, GrantScope, Kind, Level};
 use proto::projects::Project;
 use proto::routines::RoutineCard;
-use proto::routines::{Miss, ENDED_RESTART, Routine, RoutineRun};
+use proto::routines::{ENDED_RESTART, Miss, Routine, RoutineRun};
 use proto::vault::ProposalStatus;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};

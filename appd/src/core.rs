@@ -24,8 +24,8 @@ use proto::permissions::{
 use proto::projects::{Peer, Project, ProjectConnector};
 use proto::risk::{BrowserContext, DesktopContext, RiskSummary};
 use proto::routines::{
-    After, AfterMiss, MissWhy, AfterOutcome, Backoff, Check, ENDED_PAUSED, ENDED_STOPPED, Frequency, Routine,
-    RoutineRun, RunOutcome, Watch,
+    After, AfterMiss, AfterOutcome, Backoff, Check, ENDED_PAUSED, ENDED_STOPPED, Frequency,
+    MissWhy, Routine, RoutineRun, RunOutcome, Watch,
 };
 use proto::{
     ConnectorHealthState, Engine, EngineInput, Event, MAX_STEP_LIMIT, Op, PROTOCOL, STEP_LIMIT,
