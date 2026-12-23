@@ -3,12 +3,14 @@
 //! and 10-minute idle hibernation.
 
 use crate::{egress, limit, paths, sys};
+use proto::deadlines;
+use proto::pipe::{retire, set_nonblocking, write_bounded};
 use ring::digest;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, HashMap};
 use std::fs::{self, File};
-use std::io::{self, BufReader, Read, Seek, SeekFrom, Write};
+use std::io::{self, BufReader, Read, Seek, SeekFrom};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Component, Path, PathBuf};
@@ -904,9 +906,13 @@ fn is_forbidden_plugin_env(name: &str) -> bool {
 
 /// Running stdio MCP plugin process managed by `PluginSupervisor`.
 struct RunningPlugin {
-    child: Child,
-    stdin: ChildStdin,
+    /// Taken when the worker is let go.
+    child: Option<Child>,
+    /// `None` once nothing more can be written to it.
+    stdin: Option<ChildStdin>,
     replies: Receiver<Value>,
+    /// How long it may take to read a message.
+    write_limit: Duration,
     next_id: u64,
     last_used: Instant,
 }
@@ -1000,11 +1006,13 @@ impl RunningPlugin {
             })?
         };
         let stdin = child.stdin.take().expect("piped stdin");
+        set_nonblocking(&stdin).map_err(|e| format!("cannot start plugin `{}`: {e}", plugin.id))?;
         let stdout = child.stdout.take().expect("piped stdout");
         let replies = spawn_stdout_reader(stdout, proto::MAX_EVENT_FRAME);
         let mut proc = Self {
-            child,
-            stdin,
+            child: Some(child),
+            stdin: Some(stdin),
+            write_limit: deadlines::PIPE_WRITE.get(),
             replies,
             next_id: 1,
             last_used: Instant::now(),
@@ -1020,13 +1028,31 @@ impl RunningPlugin {
         )
         .map_err(|e| e.to_string())?;
         let notif = json!({"jsonrpc": "2.0", "method": "notifications/initialized"});
-        let _ = writeln!(proc.stdin, "{notif}");
-        let _ = proc.stdin.flush();
+        proc.write(&notif).map_err(|e| e.to_string())?;
         Ok(proc)
     }
 
     fn alive(&mut self) -> bool {
-        matches!(self.child.try_wait(), Ok(None))
+        self.stdin.is_some()
+            && self
+                .child
+                .as_mut()
+                .is_some_and(|c| matches!(c.try_wait(), Ok(None)))
+    }
+
+    /// Writes one message, giving up on a plugin that does not read it.
+    fn write(&mut self, message: &Value) -> Result<(), CallError> {
+        let line = format!("{message}\n");
+        let limit = self.write_limit;
+        let written = match &mut self.stdin {
+            Some(pipe) => write_bounded(pipe, line.as_bytes(), limit),
+            None => Err(io::ErrorKind::BrokenPipe.into()),
+        };
+        written.map_err(|e| {
+            // Part of the message may be in the pipe: the worker is not used again.
+            self.stdin = None;
+            CallError::Unknown(format!("plugin write failed: {e}"))
+        })
     }
 
     fn request(&mut self, method: &str, params: Value) -> Result<Value, CallError> {
@@ -1035,11 +1061,9 @@ impl RunningPlugin {
         let id = self.next_id;
         self.next_id += 1;
         let msg = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
-        writeln!(self.stdin, "{msg}").map_err(|e| Unknown(format!("plugin write failed: {e}")))?;
-        self.stdin
-            .flush()
-            .map_err(|e| Unknown(format!("plugin flush failed: {e}")))?;
+        // The write is part of the call's time, not added to it.
         let deadline = Instant::now() + CALL_TIMEOUT;
+        self.write(&msg)?;
         loop {
             let rem = deadline.saturating_duration_since(Instant::now());
             if rem.is_zero() {
@@ -1080,9 +1104,11 @@ impl RunningPlugin {
 
 impl Drop for RunningPlugin {
     fn drop(&mut self) {
-        kill_process_group(self.child.id());
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        // Closing its input asks it to end; it is waited for and, if need be, killed elsewhere.
+        self.stdin = None;
+        if let Some(child) = self.child.take() {
+            retire(child);
+        }
     }
 }
 
@@ -1397,6 +1423,47 @@ done
             extra_env: &[],
         };
         call_tool(sup, call, || Ok(()))
+    }
+
+    #[test]
+    fn a_plugin_that_stops_reading_fails_the_call_at_the_write_deadline_and_is_replaced() {
+        let root = std::env::temp_dir().join(format!("bate-plugin-deaf-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let (app, work) = (root.join("app"), root.join("work"));
+        fs::create_dir_all(&app).unwrap();
+        fs::create_dir_all(&work).unwrap();
+        let plugin = installed_at(&root, 1);
+        // Answers the handshake, then reads no more.
+        let server = plugin.dir.join("server.sh");
+        fs::write(
+            &server,
+            r#"#!/bin/sh
+read -r line
+printf '{"jsonrpc":"2.0","id":1,"result":{}}\n'
+read -r line
+exec /bin/sleep 60
+"#,
+        )
+        .unwrap();
+        let mut proc = RunningPlugin::spawn(&plugin, &work, &[], Some(&app)).unwrap();
+        assert_eq!(proc.write_limit, deadlines::PIPE_WRITE.default);
+        proc.write_limit = Duration::from_millis(300);
+        let (done, called) = mpsc::channel();
+        let caller = thread::spawn(move || {
+            let big = "x".repeat(1 << 20);
+            let failed = proc.request("tools/call", json!({"big": big}));
+            done.send(failed.unwrap_err().to_string()).unwrap();
+            assert!(!proc.alive(), "a half written worker is not used again");
+        });
+        let why = called
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the write ends at its deadline");
+        assert!(
+            why.contains("did not read the message within 300 ms"),
+            "{why}"
+        );
+        caller.join().unwrap();
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]

@@ -31,8 +31,11 @@ use serde_json::{Value, json};
 /// A prompt `secret <name> <site>` asks the person for that secret (a `question` with `secret`, options `Deny` only);
 /// `browse fill <n> <name> [go]` types it into element n. Every line the engine is given is logged to `input.log`.
 /// A prompt `change <path> <word>` writes `<word>` to the file (a full path), as the engine's `write`
-/// does: it sends `kept` with the text the file had (`null`: none) and a hash of the new one, then the
-/// call's `tool_end` naming the copy `k-<nonce>`.
+/// does: it sends `keep` with the text the file had (`null`: none) and a hash of the new one, writes
+/// only once `keep_result` says so, then sends `changed` and the call's `tool_end` naming the copy
+/// `k-<nonce>`. `crash_change <before|after> <path> <word>` exits once the copy is kept, before or
+/// after writing; `half_change <path> <other> <word>` writes the first of two files, says `holding`
+/// and sleeps.
 /// A prompt `work` starts a turn that runs until `abort`. Each `steer` is logged to `steers.log` and
 /// answered; unless its text has `late` in it, the engine then takes it into the turn (`steered`).
 /// A session named `slow-…` or `slowgone-…` is opened (or refused) only once the file `go` is
@@ -55,7 +58,24 @@ use serde_json::{Value, json};
 const FAKE_ENGINE: &str = r#"#!/bin/sh
 printf '%s\n' "$*" >> args.log
 printf '%s\n' "$PATH" >> path.log
+env | grep '^BATE_' >> env.log
 echo '{"type":"ready","protocol":1}'
+# Asks the service to keep the copies `$2` of the operation `$1`; fails when it did not.
+keep() {
+  echo "{\"type\":\"keep\",\"operation\":\"$1\",\"copies\":[$2]}"
+  IFS= read -r kept
+  printf '%s\n' "$kept" >> input.log
+  echo "{\"type\":\"response\",\"id\":\"$(printf '%s' "$kept" | sed 's/^{"id":"\([^"]*\)".*/\1/')\"}"
+  case "$kept" in *'"error":"'*) return 1 ;; esac
+}
+changed() { echo "{\"type\":\"changed\",\"operation\":\"$1\",\"files\":[$2]}"; }
+# The copy `$1` of the file `$2`, which is to hold `$3`; and that the copy `$1`'s file is changed.
+copy() {
+  if [ -e "$2" ]; then e="\"$(base64 < "$2" | tr -d '\n')\""; else e=null; fi
+  if [ $# -gt 2 ]; then a="\"$(printf '%s' "$3" | shasum -a 256 | cut -d' ' -f1)\""; else a=null; fi
+  printf '{"id":"%s","path":"%s","earlier":%s,"after":%s}' "$1" "$2" "$e" "$a"
+}
+done_() { printf '{"id":"%s","state":"done"}' "$1"; }
 held() { : > holding; n=0; while [ ! -e go ] && [ "$n" -lt 200 ]; do sleep 0.05; n=$((n + 1)); done; }
 while IFS= read -r line; do
   id=$(printf '%s' "$line" | sed 's/^{"id":"\([^"]*\)".*/\1/')
@@ -133,48 +153,72 @@ while IFS= read -r line; do
         *'"text":"untrusted_change '*)
           rest=$(printf '%s' "$line" | sed 's/.*untrusted_change \([^"]*\)".*/\1/')
           path=${rest%% *}; content=${rest#* }
-          if [ -e "$path" ]; then earlier="\"$(cat "$path")\""; else earlier=null; fi
-          printf '%s' "$content" > "$path"
-          after=$(printf '%s' "$content" | shasum -a 256 | cut -d' ' -f1)
           echo "$ok"; echo "{\"type\":\"turn_start\",\"nonce\":\"$nonce\"}"
           echo "{\"type\":\"tool_start\",\"call\":\"u-$nonce\",\"tool\":\"web_fetch\",\"args\":{\"url\":\"https://example.invalid\"}}"
           echo "{\"type\":\"tool_end\",\"call\":\"u-$nonce\",\"output\":\"fetched\",\"isError\":false}"
           echo "{\"type\":\"tool_start\",\"call\":\"c-$nonce\",\"tool\":\"write\",\"args\":{\"path\":\"$path\"}}"
-          echo "{\"type\":\"kept\",\"id\":\"k-$nonce\",\"path\":\"$path\",\"earlier\":$earlier,\"after\":\"$after\"}"
+          if keep "k-$nonce" "$(copy "k-$nonce" "$path" "$content")"; then
+            printf '%s' "$content" > "$path"; changed "k-$nonce" "$(done_ "k-$nonce")"
+          fi
           echo "{\"type\":\"tool_end\",\"call\":\"c-$nonce\",\"output\":\"wrote\",\"isError\":false,\"undo\":\"k-$nonce\"}"
           echo '{"type":"turn_end","reason":"done"}' ;;
+        *'"text":"crash_change '*)
+          set -- $(printf '%s' "$line" | sed 's/.*crash_change \([^"]*\)".*/\1/')
+          echo "$ok"; echo "{\"type\":\"turn_start\",\"nonce\":\"$nonce\"}"
+          keep "k-$nonce" "$(copy "k-$nonce" "$2" "$3")" || continue
+          [ "$1" = after ] && printf '%s' "$3" > "$2"
+          [ "$1" = other ] && printf 'other' > "$2"
+          printf 'half' > "${2%/*}/.bate-k-$nonce"
+          exit 1 ;;
+        *'"text":"skip_first '*)
+          set -- $(printf '%s' "$line" | sed 's/.*skip_first \([^"]*\)".*/\1/')
+          echo "$ok"; echo "{\"type\":\"turn_start\",\"nonce\":\"$nonce\"}"
+          echo "{\"type\":\"tool_start\",\"call\":\"c-$nonce\",\"tool\":\"apply_patch\",\"args\":{}}"
+          keep "k-$nonce" "$(copy "k-$nonce" "$1" "$3"),$(copy "k-$nonce-2" "$2" "$3")" || continue
+          printf '%s' "$3" > "$2"
+          changed "k-$nonce" "{\"id\":\"k-$nonce\",\"state\":\"not_done\"},$(done_ "k-$nonce-2")"
+          echo "{\"type\":\"tool_end\",\"call\":\"c-$nonce\",\"output\":\"stopped\",\"isError\":true,\"undo\":\"k-$nonce\"}"
+          echo '{"type":"turn_end","reason":"done"}' ;;
+        *'"text":"half_change '*)
+          set -- $(printf '%s' "$line" | sed 's/.*half_change \([^"]*\)".*/\1/')
+          echo "$ok"; echo "{\"type\":\"turn_start\",\"nonce\":\"$nonce\"}"
+          keep "k-$nonce" "$(copy "k-$nonce" "$1" "$3"),$(copy "k-$nonce-2" "$2" "$3")" || continue
+          printf '%s' "$3" > "$1"; : > holding; exec sleep 5 ;;
         *'"text":"change '*|*'\n\nchange '*)
           rest=$(printf '%s' "$line" | sed 's/.*change \([^"]*\)".*/\1/')
           path=${rest%% *}; content=${rest#* }
-          if [ -e "$path" ]; then earlier="\"$(cat "$path")\""; else earlier=null; fi
-          printf '%s' "$content" > "$path"
-          after=$(printf '%s' "$content" | shasum -a 256 | cut -d' ' -f1)
           echo "$ok"; echo "{\"type\":\"turn_start\",\"nonce\":\"$nonce\"}"
           echo "{\"type\":\"tool_start\",\"call\":\"c-$nonce\",\"tool\":\"write\",\"args\":{\"path\":\"$path\"}}"
-          echo "{\"type\":\"kept\",\"id\":\"k-$nonce\",\"path\":\"$path\",\"earlier\":$earlier,\"after\":\"$after\"}"
-          echo "{\"type\":\"tool_end\",\"call\":\"c-$nonce\",\"output\":\"wrote\",\"isError\":false,\"undo\":\"k-$nonce\"}"
+          if keep "k-$nonce" "$(copy "k-$nonce" "$path" "$content")"; then
+            printf '%s' "$content" > "$path"; changed "k-$nonce" "$(done_ "k-$nonce")"
+            echo "{\"type\":\"tool_end\",\"call\":\"c-$nonce\",\"output\":\"wrote\",\"isError\":false,\"undo\":\"k-$nonce\"}"
+          else
+            echo "{\"type\":\"tool_end\",\"call\":\"c-$nonce\",\"output\":\"not kept\",\"isError\":true}"
+          fi
           echo '{"type":"turn_end","reason":"done"}' ;;
         *'"text":"remove '*)
           path=$(printf '%s' "$line" | sed 's/.*"text":"remove \([^"]*\)".*/\1/')
-          earlier="\"$(cat "$path")\""; rm -f "$path"
           echo "$ok"; echo "{\"type\":\"turn_start\",\"nonce\":\"$nonce\"}"
           echo "{\"type\":\"tool_start\",\"call\":\"c-$nonce\",\"tool\":\"apply_patch\",\"args\":{}}"
-          echo "{\"type\":\"kept\",\"id\":\"k-$nonce\",\"path\":\"$path\",\"earlier\":$earlier,\"after\":null}"
+          if keep "k-$nonce" "$(copy "k-$nonce" "$path")"; then
+            rm -f "$path"; changed "k-$nonce" "$(done_ "k-$nonce")"
+          fi
           echo "{\"type\":\"tool_end\",\"call\":\"c-$nonce\",\"output\":\"D $path\",\"isError\":false,\"undo\":\"k-$nonce\"}"
           echo '{"type":"turn_end","reason":"done"}' ;;
         *'"text":"patch '*|*'\n\npatch '*|*'"text":"patch_lost '*)
           set -- $(printf '%s' "$line" | sed 's/.*patch[_a-z]* \([^"]*\)".*/\1/')
           # `patch_lost`: the service cannot keep the second copy, whose id is the first's.
           case "$line" in *'patch_lost '*) two="k-$nonce-1" ;; *) two="k-$nonce-2" ;; esac
-          edited="\"$(cat "$1")\""; printf 'patched' > "$1"; sum=$(printf 'patched' | shasum -a 256 | cut -d' ' -f1)
-          printf 'made' > "$2"; made=$(printf 'made' | shasum -a 256 | cut -d' ' -f1)
-          removed="\"$(cat "$3")\""; rm -f "$3"
+          copies="$(copy "k-$nonce-1" "$1" patched),$(copy "$two" "$2" made),$(copy "k-$nonce-3" "$3")"
           echo "$ok"; echo "{\"type\":\"turn_start\",\"nonce\":\"$nonce\"}"
           echo "{\"type\":\"tool_start\",\"call\":\"c-$nonce\",\"tool\":\"apply_patch\",\"args\":{}}"
-          echo "{\"type\":\"kept\",\"id\":\"k-$nonce-1\",\"path\":\"$1\",\"earlier\":$edited,\"after\":\"$sum\",\"copies\":3}"
-          echo "{\"type\":\"kept\",\"id\":\"$two\",\"path\":\"$2\",\"earlier\":null,\"after\":\"$made\",\"change\":\"k-$nonce-1\"}"
-          echo "{\"type\":\"kept\",\"id\":\"k-$nonce-3\",\"path\":\"$3\",\"earlier\":$removed,\"after\":null,\"change\":\"k-$nonce-1\"}"
-          echo "{\"type\":\"tool_end\",\"call\":\"c-$nonce\",\"output\":\"patched\",\"isError\":false,\"undo\":\"k-$nonce-1\"}"
+          if keep "k-$nonce-1" "$copies"; then
+            printf 'patched' > "$1"; printf 'made' > "$2"; rm -f "$3"
+            changed "k-$nonce-1" "$(done_ "k-$nonce-1"),$(done_ "$two"),$(done_ "k-$nonce-3")"
+            echo "{\"type\":\"tool_end\",\"call\":\"c-$nonce\",\"output\":\"patched\",\"isError\":false,\"undo\":\"k-$nonce-1\"}"
+          else
+            echo "{\"type\":\"tool_end\",\"call\":\"c-$nonce\",\"output\":\"not kept\",\"isError\":true}"
+          fi
           echo '{"type":"turn_end","reason":"done"}' ;;
         *'"text":"tell '*)
           to=$(printf '%s' "$line" | sed 's/.*"text":"tell \([^ ]*\) .*/\1/')
@@ -360,6 +404,8 @@ while IFS= read -r line; do
     *) echo "$ok" ;;
   esac
 done
+# It left by itself: its input was closed.
+if [ -e mark-left ]; then : > left; fi
 "#;
 
 const TIMEOUT: Duration = Duration::from_secs(10);
@@ -2922,6 +2968,16 @@ fn a_conversation_the_engine_cannot_open_gets_nothing_meant_for_it() {
         "nonce",
         "n3"
     ));
+    // The person sees why, in the conversation that could not be opened.
+    let notices: String = (entries_of(&mut w, &bot, &first).iter())
+        .filter(|e| e["type"] == "notice")
+        .filter_map(|e| e["text"].as_str().map(str::to_owned))
+        .collect();
+    assert!(
+        notices.contains("Nothing was removed from disk")
+            && notices.contains("cannot open that conversation"),
+        "{notices}"
+    );
     fs::remove_file(bot_dir.join("refuse-start")).unwrap();
     w.ok(
         "prompt",
@@ -15622,7 +15678,7 @@ fn one_undo_puts_back_every_file_a_patch_changed_and_none_while_one_changed_sinc
 }
 
 #[test]
-fn a_patch_whose_copies_the_service_did_not_all_keep_is_not_undone_in_part() {
+fn a_patch_whose_copies_the_service_cannot_all_keep_changes_nothing() {
     let home = home("undo-lost");
     let _service = Service::start(&home);
     let mut w = Window::connect(&home);
@@ -15641,26 +15697,572 @@ fn a_patch_whose_copies_the_service_did_not_all_keep_is_not_undone_in_part() {
     w.ok("prompt", json!({"bot": bot, "nonce": "n1", "text": text}));
     let end = w.wait_for(|f| f["entry"]["type"] == "tool_end" && f["entry"]["call"] == "c-n1");
     w.wait_for(|f| f["entry"]["type"] == "turn_end");
-    let id = end["entry"]["undo"].as_str().expect("an id").to_owned();
-    let as_the_patch_left_them = || {
-        assert_eq!(text_of(&edited), "patched");
-        assert_eq!(text_of(&made), "made");
-        assert!(!removed.exists());
-    };
-    as_the_patch_left_them();
-    // The two copies that are kept are not undone without the third, even when insisting.
-    for force in [false, true] {
-        assert_eq!(
-            refused(
-                &mut w,
-                "undo_change",
-                json!({"bot": bot, "change": id, "force": force})
-            ),
-            "no_such_change"
+    assert_eq!(end["entry"]["isError"], true, "{end}");
+    assert_eq!(text_of(&edited), "old");
+    assert!(!made.exists());
+    assert_eq!(text_of(&removed), "bye");
+    // None of the copies stayed: there is nothing to undo.
+    assert_eq!(
+        refused(
+            &mut w,
+            "undo_change",
+            json!({"bot": bot, "change": "k-n1-1"})
+        ),
+        "no_such_change"
+    );
+}
+
+/// The notice in the bot's conversation that names `path`.
+fn notice_about(w: &mut Window, path: &Path) -> String {
+    let path = path.to_str().unwrap();
+    let frame = w.wait_for(|f| {
+        f["entry"]["type"] == "notice" && f["entry"]["text"].as_str().unwrap_or("").contains(path)
+    });
+    frame["entry"]["text"].as_str().unwrap().to_owned()
+}
+
+fn input_log(home: &Path, bot: &str) -> String {
+    fs::read_to_string(home.join("bots").join(bot).join("input.log")).unwrap_or_default()
+}
+
+#[test]
+fn a_change_whose_copy_cannot_be_stored_is_not_made() {
+    let home = home("keep-refused");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    let file = home
+        .join("bots")
+        .join(&bot)
+        .canonicalize()
+        .unwrap()
+        .join("a.txt");
+    fs::write(&file, "old").unwrap();
+    refuse_kept_copies(&home);
+    let text = format!("change {} new", file.display());
+    w.ok("prompt", json!({"bot": bot, "nonce": "n1", "text": text}));
+    w.wait_for(|f| f["entry"]["type"] == "turn_end");
+    assert_eq!(text_of(&file), "old");
+    assert!(
+        input_log(&home, &bot).contains("no room"),
+        "the engine is told why"
+    );
+}
+
+#[test]
+fn a_change_there_is_no_room_to_keep_is_not_made() {
+    let home = home("keep-full");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    let dir = home.join("bots").join(&bot).canonicalize().unwrap();
+    let file = dir.join("a.txt");
+    fs::write(&file, "old").unwrap();
+    // A change that is being made holds all the room, and is not dropped to make more.
+    let db = rusqlite::Connection::open(home.join("app.db")).unwrap();
+    db.execute(
+        "INSERT INTO file_copies(id, bot, conversation, path, earlier, who, at, state) \
+         VALUES ('held', ?1, '', '/held', zeroblob(52428000), 'bot', 0, 'pending')",
+        [&bot],
+    )
+    .unwrap();
+    let text = format!("change {} new", file.display());
+    w.ok("prompt", json!({"bot": bot, "nonce": "n1", "text": text}));
+    w.wait_for(|f| f["entry"]["type"] == "turn_end");
+    assert_eq!(text_of(&file), "old");
+    let held: i64 = db
+        .query_row(
+            "SELECT COUNT(*) FROM file_copies WHERE id = 'held'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(held, 1);
+}
+
+#[test]
+fn a_change_cut_off_by_the_engine_dying_is_recorded_as_it_turned_out() {
+    let home = home("keep-crash");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    let dir = home.join("bots").join(&bot).canonicalize().unwrap();
+    for (nonce, when) in [("n1", "before"), ("n2", "after")] {
+        let file = dir.join(format!("{when}.txt"));
+        fs::write(&file, "old").unwrap();
+        let text = format!("crash_change {when} {} new", file.display());
+        w.ok("prompt", json!({"bot": bot, "nonce": nonce, "text": text}));
+        let said = notice_about(&mut w, &file);
+        let id = format!("k-{nonce}");
+        assert!(
+            !dir.join(format!(".bate-{id}")).exists(),
+            "what the cut write left is removed"
         );
-        as_the_patch_left_them();
+        if when == "before" {
+            assert!(said.contains("not changed"), "{said}");
+            let args = json!({"bot": bot, "change": id});
+            assert_eq!(refused(&mut w, "undo_change", args), "no_such_change");
+        } else {
+            assert!(said.ends_with(": changed"), "{said}");
+            w.ok("undo_change", json!({"bot": bot, "change": id}));
+            assert_eq!(text_of(&file), "old");
+        }
     }
-    assert!(!history(&mut w, &bot).iter().any(|e| e["type"] == "undone"));
+}
+
+#[test]
+fn a_change_cut_off_by_the_service_dying_is_recorded_at_the_next_start() {
+    let home = home("keep-restart");
+    let mut service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    let dir = home.join("bots").join(&bot).canonicalize().unwrap();
+    let (first, second) = (dir.join("a.txt"), dir.join("b.txt"));
+    fs::write(&first, "old").unwrap();
+    fs::write(&second, "old").unwrap();
+    let text = format!("half_change {} {} new", first.display(), second.display());
+    w.ok("prompt", json!({"bot": bot, "nonce": "n1", "text": text}));
+    eventually("the first file written", || dir.join("holding").exists());
+    drop(w);
+    service.kill();
+
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let mut said = String::new();
+    eventually("the notice", || {
+        said = history(&mut w, &bot)
+            .iter()
+            .filter(|e| e["type"] == "notice")
+            .filter_map(|e| e["text"].as_str())
+            .collect();
+        said.contains(first.to_str().unwrap())
+    });
+    assert!(
+        said.contains(&format!("{}: changed", first.display()))
+            && said.contains(&format!("{}: not changed", second.display())),
+        "{said}"
+    );
+    // Only the file that was changed is put back.
+    w.ok("undo_change", json!({"bot": bot, "change": "k-n1"}));
+    assert_eq!(text_of(&first), "old");
+    assert_eq!(text_of(&second), "old");
+}
+
+#[test]
+fn an_undo_that_stops_part_way_says_what_became_of_each_file() {
+    let home = home("undo-partial");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    let dir = home.join("bots").join(&bot).canonicalize().unwrap();
+    let locked = dir.join("locked");
+    fs::create_dir(&locked).unwrap();
+    let (edited, made, removed) = (dir.join("a.txt"), locked.join("b.txt"), dir.join("c.txt"));
+    fs::write(&edited, "old").unwrap();
+    fs::write(&removed, "bye").unwrap();
+    let text = format!(
+        "patch {} {} {}",
+        edited.display(),
+        made.display(),
+        removed.display()
+    );
+    w.ok("prompt", json!({"bot": bot, "nonce": "n1", "text": text}));
+    w.wait_for(|f| f["entry"]["type"] == "turn_end");
+    // Nothing can be removed from the folder of the second file.
+    let mode = |m| fs::set_permissions(&locked, fs::Permissions::from_mode(m)).unwrap();
+    mode(0o500);
+    let args = json!({"bot": bot, "change": "k-n1-1"});
+    let asked = w.send("undo_change", args.clone());
+    let reply = w.wait_for(|f| f["type"] == "response" && f["id"] == asked.as_str());
+    mode(0o700);
+    assert_eq!(reply["code"], "partial_undo", "{reply}");
+    let file = |path: &Path, state: &str| json!({"path": path, "state": state});
+    assert_eq!(
+        reply["files"],
+        json!([
+            file(&edited, "restored"),
+            file(&made, "not_restored"),
+            file(&removed, "not_restored")
+        ]),
+        "{reply}"
+    );
+    assert_eq!(text_of(&edited), "old");
+    assert_eq!(text_of(&made), "made");
+    assert!(!removed.exists());
+    // Asked again, the rest is put back.
+    w.ok("undo_change", args);
+    assert_eq!(text_of(&edited), "old");
+    assert!(!made.exists());
+    assert_eq!(text_of(&removed), "bye");
+}
+
+#[test]
+fn every_engine_gets_the_deadlines_the_service_was_given() {
+    let home = home("deadline-env");
+    let _service = Service::start_with(&home, |c| {
+        c.env("APPD_ENGINE", home.join("fake-engine"));
+        for var in proto::deadlines::VARS {
+            c.env(var, "60000");
+        }
+    });
+    let mut w = Window::connect(&home);
+    // The two ways an engine is started: under the folder limit, and with the whole disk.
+    for (nonce, whole) in [("n1", false), ("n2", true)] {
+        let bot = w.create_bot();
+        w.ok("set_disk_access", json!({"bot": bot, "wholeDisk": whole}));
+        w.ok(
+            "prompt",
+            json!({"bot": bot, "nonce": nonce, "text": "say hi"}),
+        );
+        turn_ended(&mut w);
+        let env = text_of(home.join("bots").join(&bot).join("env.log"));
+        for var in proto::deadlines::VARS {
+            assert!(
+                env.contains(&format!("{var}=60000")),
+                "{whole} {var}: {env}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_stopped_engine_is_let_end_by_itself() {
+    let home = home("engine-left");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    let dir = home.join("bots").join(&bot);
+    w.ok(
+        "prompt",
+        json!({"bot": bot, "nonce": "n1", "text": "say hi"}),
+    );
+    turn_ended(&mut w);
+    fs::write(dir.join("mark-left"), "").unwrap();
+    w.ok("set_disk_access", json!({"bot": bot, "wholeDisk": true}));
+    // Killed at once it could not end its connectors: it has its input closed.
+    eventually("the engine leaving", || dir.join("left").exists());
+}
+
+#[test]
+fn a_file_that_is_not_text_is_put_back_byte_for_byte_and_so_is_an_older_copy() {
+    let home = home("undo-bytes");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    let dir = home.join("bots").join(&bot).canonicalize().unwrap();
+    let bytes: &[u8] = b"\x89PNG\r\n\x1a\n\0\xff\xfe\n\n";
+    let (changed, removed) = (dir.join("a.png"), dir.join("b.png"));
+    fs::write(&changed, bytes).unwrap();
+    fs::write(&removed, bytes).unwrap();
+    for (nonce, text) in [
+        ("n1", format!("change {} new", changed.display())),
+        ("n2", format!("remove {}", removed.display())),
+    ] {
+        w.ok("prompt", json!({"bot": bot, "nonce": nonce, "text": text}));
+        turn_ended(&mut w);
+    }
+    // Undone after both: the prompt that follows an undo says so before its own text.
+    for change in ["k-n1", "k-n2"] {
+        w.ok("undo_change", json!({"bot": bot, "change": change}));
+    }
+    assert_eq!(fs::read(&changed).unwrap(), bytes);
+    assert_eq!(fs::read(&removed).unwrap(), bytes);
+
+    // A row as an earlier version wrote it: no state, no turn.
+    fs::write(&changed, "after").unwrap();
+    let db = rusqlite::Connection::open(home.join("app.db")).unwrap();
+    db.execute(
+        "INSERT INTO file_copies(id, bot, conversation, path, earlier, after_sum, who, at) \
+         VALUES ('old', ?1, '', ?2, ?3, ?4, 'bot', 0)",
+        rusqlite::params![
+            bot,
+            changed.to_str().unwrap(),
+            bytes,
+            proto::undo::digest(b"after")
+        ],
+    )
+    .unwrap();
+    w.ok("undo_change", json!({"bot": bot, "change": "old"}));
+    assert_eq!(fs::read(&changed).unwrap(), bytes);
+}
+
+#[test]
+fn a_change_is_not_settled_while_the_engine_that_was_making_it_may_still_write() {
+    let home = home("keep-orphan");
+    let mut service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    let dir = home.join("bots").join(&bot).canonicalize().unwrap();
+    let (first, second) = (dir.join("a.txt"), dir.join("b.txt"));
+    fs::write(&first, "old").unwrap();
+    fs::write(&second, "old").unwrap();
+    let text = format!("half_change {} {} new", first.display(), second.display());
+    w.ok("prompt", json!({"bot": bot, "nonce": "n1", "text": text}));
+    eventually("the first file written", || dir.join("holding").exists());
+    drop(w);
+    service.kill();
+
+    // The test stands for the old engine: it holds the bot's folder, and writes late.
+    let held = proto::dir::hold(&dir, TIMEOUT).unwrap().unwrap();
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let notices = |w: &mut Window| -> String {
+        (history(w, &bot).iter())
+            .filter(|e| e["type"] == "notice")
+            .filter_map(|e| e["text"].as_str().map(str::to_owned))
+            .collect()
+    };
+    eventually("the service waiting", || {
+        notices(&mut w).contains("still changing files")
+    });
+    assert!(!notices(&mut w).contains(first.to_str().unwrap()));
+    fs::write(&second, "new").unwrap();
+    drop(held);
+    eventually("the outcome", || {
+        notices(&mut w).contains(&format!("{}: changed", second.display()))
+    });
+    w.ok("undo_change", json!({"bot": bot, "change": "k-n1"}));
+    assert_eq!(text_of(&first), "old");
+    assert_eq!(text_of(&second), "old");
+}
+
+#[test]
+fn a_file_that_ends_neither_as_before_nor_as_meant_is_said_to_be_unknown() {
+    let home = home("keep-unknown");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    let file = home
+        .join("bots")
+        .join(&bot)
+        .canonicalize()
+        .unwrap()
+        .join("a.txt");
+    fs::write(&file, "old").unwrap();
+    let text = format!("crash_change other {} new", file.display());
+    w.ok("prompt", json!({"bot": bot, "nonce": "n1", "text": text}));
+    let said = notice_about(&mut w, &file);
+    assert!(said.contains("neither as before nor as meant"), "{said}");
+    let args = json!({"bot": bot, "change": "k-n1"});
+    assert_eq!(refused(&mut w, "undo_change", args), "changed");
+    w.ok(
+        "undo_change",
+        json!({"bot": bot, "change": "k-n1", "force": true}),
+    );
+    assert_eq!(text_of(&file), "old");
+}
+
+#[test]
+fn an_undo_that_a_restart_cut_off_can_be_asked_again() {
+    let home = home("undo-cut");
+    let mut service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    let dir = home.join("bots").join(&bot).canonicalize().unwrap();
+    let (edited, made, removed) = (dir.join("a.txt"), dir.join("b.txt"), dir.join("c.txt"));
+    fs::write(&edited, "old").unwrap();
+    fs::write(&removed, "bye").unwrap();
+    let text = format!(
+        "patch {} {} {}",
+        edited.display(),
+        made.display(),
+        removed.display()
+    );
+    w.ok("prompt", json!({"bot": bot, "nonce": "n1", "text": text}));
+    turn_ended(&mut w);
+    drop(w);
+    service.kill();
+    // What a service that stopped after the first file leaves.
+    fs::write(&edited, "old").unwrap();
+    let db = rusqlite::Connection::open(home.join("app.db")).unwrap();
+    db.execute("UPDATE file_copies SET state = 'undoing'", [])
+        .unwrap();
+
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let undoing = "SELECT COUNT(*) FROM file_copies WHERE state = 'undoing'";
+    let left: i64 = db.query_row(undoing, [], |r| r.get(0)).unwrap();
+    assert_eq!(left, 0, "the copies would never be dropped");
+    // The file already put back is no longer as the call left it: the person insists.
+    let args = json!({"bot": bot, "change": "k-n1-1"});
+    assert_eq!(refused(&mut w, "undo_change", args), "changed");
+    w.ok(
+        "undo_change",
+        json!({"bot": bot, "change": "k-n1-1", "force": true}),
+    );
+    assert_eq!(text_of(&edited), "old");
+    assert!(!made.exists());
+    assert_eq!(text_of(&removed), "bye");
+}
+
+#[test]
+fn a_turn_undo_that_stops_part_way_says_what_became_of_each_file_and_can_go_on() {
+    let home = home("undo-turn-partial");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    let dir = home.join("bots").join(&bot).canonicalize().unwrap();
+    let locked = dir.join("locked");
+    fs::create_dir(&locked).unwrap();
+    let (edited, made, removed) = (dir.join("a.txt"), locked.join("b.txt"), dir.join("c.txt"));
+    fs::write(&edited, "old").unwrap();
+    fs::write(&removed, "bye").unwrap();
+    let text = format!(
+        "patch {} {} {}",
+        edited.display(),
+        made.display(),
+        removed.display()
+    );
+    w.ok("prompt", json!({"bot": bot, "nonce": "n1", "text": text}));
+    turn_ended(&mut w);
+    let mode = |m| fs::set_permissions(&locked, fs::Permissions::from_mode(m)).unwrap();
+    mode(0o500);
+    let args = json!({"bot": bot, "turnId": "n1"});
+    let asked = w.send("undo_turn", args.clone());
+    let reply = w.wait_for(|f| f["type"] == "response" && f["id"] == asked.as_str());
+    mode(0o700);
+    assert_eq!(reply["code"], "partial_undo", "{reply}");
+    let states: Vec<(&str, &str)> = (reply["files"].as_array().unwrap().iter())
+        .map(|f| (f["path"].as_str().unwrap(), f["state"].as_str().unwrap()))
+        .collect();
+    // Newest first: the removed file comes back before the made one cannot be removed.
+    assert_eq!(
+        states,
+        [
+            (removed.to_str().unwrap(), "restored"),
+            (made.to_str().unwrap(), "not_restored"),
+            (edited.to_str().unwrap(), "not_restored"),
+        ]
+    );
+    w.ok("undo_turn", args);
+    assert_eq!(text_of(&edited), "old");
+    assert!(!made.exists());
+    assert_eq!(text_of(&removed), "bye");
+}
+
+#[test]
+fn a_turn_undo_records_a_call_whose_first_file_was_not_reached() {
+    let home = home("undo-skipped");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    let dir = home.join("bots").join(&bot).canonicalize().unwrap();
+    let (first, second) = (dir.join("a.txt"), dir.join("b.txt"));
+    fs::write(&first, "old").unwrap();
+    fs::write(&second, "old").unwrap();
+    let text = format!("skip_first {} {} new", first.display(), second.display());
+    w.ok("prompt", json!({"bot": bot, "nonce": "n1", "text": text}));
+    turn_ended(&mut w);
+    w.ok("undo_turn", json!({"bot": bot, "turnId": "n1"}));
+    assert_eq!(text_of(&second), "old");
+    let entries = history(&mut w, &bot);
+    assert!(
+        entries
+            .iter()
+            .any(|e| e["type"] == "undone" && e["undo"] == "k-n1"),
+        "{entries:?}"
+    );
+}
+
+#[test]
+fn undo_works_when_the_store_is_full_and_force_replaces_what_cannot_be_kept() {
+    let home = home("undo-full");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    let dir = home.join("bots").join(&bot).canonicalize().unwrap();
+    let (first, second) = (dir.join("a.txt"), dir.join("b.txt"));
+    for (nonce, file) in [("n1", &first), ("n2", &second)] {
+        fs::write(file, "old").unwrap();
+        let text = format!("change {} new", file.display());
+        w.ok("prompt", json!({"bot": bot, "nonce": nonce, "text": text}));
+        turn_ended(&mut w);
+    }
+    // Copies that are not dropped to make room hold all of it.
+    let db = rusqlite::Connection::open(home.join("app.db")).unwrap();
+    db.execute(
+        "INSERT INTO file_copies(id, bot, conversation, path, earlier, who, at, state) \
+         VALUES ('held', ?1, '', '/held', zeroblob(52428000), 'bot', 0, 'pending')",
+        [&bot],
+    )
+    .unwrap();
+    let done = w.ok("undo_change", json!({"bot": bot, "change": "k-n1"}));
+    assert_eq!(done, json!({}));
+    assert_eq!(text_of(&first), "old");
+
+    // Grown past what can be kept: only `force` replaces it, and the answer says so.
+    fs::write(&second, vec![b'x'; proto::undo::MAX_FILE as usize + 1]).unwrap();
+    let args = json!({"bot": bot, "change": "k-n2"});
+    assert_eq!(refused(&mut w, "undo_change", args), "changed");
+    let done = w.ok(
+        "undo_change",
+        json!({"bot": bot, "change": "k-n2", "force": true}),
+    );
+    assert_eq!(done, json!({"notKept": [second.to_str().unwrap()]}));
+    assert_eq!(text_of(&second), "old");
+    let said = history(&mut w, &bot);
+    assert!(
+        said.iter()
+            .any(|e| e["type"] == "notice"
+                && e["text"].as_str().unwrap().contains("too large to keep")),
+        "{said:?}"
+    );
+}
+
+#[test]
+fn a_question_is_said_to_be_stored_and_one_that_cannot_be_is_said_not_to_be() {
+    let home = home("asked");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    w.ok(
+        "prompt",
+        json!({"bot": bot, "nonce": "n1", "text": "do run ls"}),
+    );
+    w.wait_for(|f| f["entry"]["type"] == "question");
+    eventually("the engine told", || {
+        input_log(&home, &bot).contains("\"type\":\"asked\"")
+    });
+    let asked = |log: &str| {
+        (log.lines())
+            .filter(|l| l.contains("\"type\":\"asked\""))
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    let first = asked(&input_log(&home, &bot));
+    assert!(
+        first[0].contains("q-n1") && !first[0].contains("\"error\":\""),
+        "{first:?}"
+    );
+    w.ok(
+        "answer",
+        json!({"bot": bot, "question": "q-n1", "choice": "Deny"}),
+    );
+    w.ok("abort", json!({"bot": bot}));
+
+    let db = rusqlite::Connection::open(home.join("app.db")).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER no_questions BEFORE INSERT ON questions \
+         BEGIN SELECT RAISE(ABORT, 'no room'); END;",
+    )
+    .unwrap();
+    let other = w.create_bot();
+    w.ok(
+        "prompt",
+        json!({"bot": other, "nonce": "n2", "text": "do run ls"}),
+    );
+    let said = w.wait_for(|f| {
+        f["entry"]["type"] == "notice"
+            && f["entry"]["text"]
+                .as_str()
+                .unwrap_or("")
+                .contains("question")
+    });
+    assert!(said.to_string().contains("could not be saved"), "{said}");
+    eventually("the engine told", || {
+        asked(&input_log(&home, &other)).len() == 1
+    });
+    assert!(asked(&input_log(&home, &other))[0].contains("\"error\":\""));
 }
 
 #[test]

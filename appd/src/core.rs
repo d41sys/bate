@@ -17,6 +17,7 @@ use jiff::tz::TimeZone;
 use proto::agents::{self, Agent, Cli, cli_rest};
 use proto::brief::{ActionStatus, BriefAction, BriefCard, Risk};
 use proto::connectors::{Connector, Transport};
+use proto::deadlines;
 use proto::permissions::{
     ALWAYS, APPROVE, BROWSER_TARGET, CONVERSATION, DENY, Grant, GrantScope, Kind, Level,
 };
@@ -49,9 +50,9 @@ use crate::mcp_bridge::{
 };
 use crate::proxy::{self, Upstream};
 use crate::store::{
-    AnsweredBy, ApprovalScope, BriefClaim, CheckWith, Conversation, Decision, DismissOutbox, Kept,
-    Ledger, MailCheck, NewMail, OwnedOwner, Owner, ProviderProfile, Queued, Store,
-    prompt_text_hash,
+    AnsweredBy, ApprovalScope, BriefClaim, CheckWith, Conversation, CopyState, Decision,
+    DismissOutbox, Kept, Ledger, MailCheck, NewMail, OwnedOwner, Owner, ProviderProfile, Queued,
+    Store, prompt_text_hash,
 };
 use crate::sys::{self, log, now_ms};
 use crate::tokens;
@@ -147,6 +148,8 @@ pub enum Msg {
         bot_id: String,
         result: Result<botfile::Checked, Refusal>,
     },
+    /// What the files of unfinished changes turned out to hold.
+    Recovered(Vec<(Kept, proto::undo::State)>),
     /// A single-change undo finished off the core thread.
     ChangeUndone {
         client: u64,
@@ -292,6 +295,10 @@ pub enum Msg {
     },
     /// The helper app connected, quit, or its permissions changed.
     HelperChanged,
+    /// An engine was stopped by a command: what waits for the bot goes on.
+    Drain(String),
+    /// Recovery waits for an engine that may still write, for these `(bot, conversation)`.
+    RecoveryWaits(Vec<(String, String)>),
     /// A project's connector program ended; `why` says how.
     ProjectExited {
         id: String,
@@ -392,6 +399,7 @@ pub enum Msg {
         /// Distinct root copies (`change.is_none()`) as `(conversation, root_id)`, to record
         /// `{"type": "undone", "undo": root_id}` in the transcript on success.
         roots: Vec<(String, String)>,
+        copies: Vec<Kept>,
         outcome: undo::TurnUndoOutcome,
     },
     /// The service was asked to stop.
@@ -427,6 +435,7 @@ impl Msg {
             Msg::SkillInstalled { .. } => "SkillInstalled".into(),
             Msg::WorkplaceApproved { .. } => "WorkplaceApproved".into(),
             Msg::BotImported { .. } => "BotImported".into(),
+            Msg::Recovered(..) => "Recovered".into(),
             Msg::ChangeUndone { .. } => "ChangeUndone".into(),
             Msg::MemorySearchSynced { .. } => "MemorySearchSynced".into(),
             Msg::MemoryForgotten { .. } => "MemoryForgotten".into(),
@@ -471,6 +480,8 @@ impl Msg {
             Msg::KeychainAsked => "KeychainAsked".into(),
             Msg::UpdateDue => "UpdateDue".into(),
             Msg::HelperChanged => "HelperChanged".into(),
+            Msg::Drain(_) => "Drain".into(),
+            Msg::RecoveryWaits(_) => "RecoveryWaits".into(),
             Msg::Shutdown => "Shutdown".into(),
         }
     }
@@ -1299,7 +1310,7 @@ enum Settles {
 }
 
 /// How long an engine that runs an ACP agent has to end the agent and exit.
-const ACP_STOP: Duration = Duration::from_secs(10);
+const ENGINE_STOP: Duration = Duration::from_secs(10);
 /// Most pending one-shot user approvals retained per engine turn.
 const MAX_APPROVED_ONCE: usize = 64;
 /// Maximum byte length of a rewound-branch lesson stored in transcripts and returned in RPC responses.
@@ -1946,6 +1957,11 @@ impl Core {
             let lost = "the service restarted before it answered".to_owned();
             self.answer_mail(mail.seq, Err(lost), None);
         }
+        // What the service was in the middle of when it stopped.
+        if let Err(e) = self.store.end_lost_undos() {
+            log!("unfinished undos not ended: {e}");
+        }
+        self.recover_changes(None);
         // Sweep expired off-the-record conversations once on startup before draining queues.
         let _ = self.sweep_expired_ephemeral();
         let mut bots = self.store.queued_bots().unwrap_or_default();
@@ -2223,6 +2239,8 @@ impl Core {
                 if let Ok(mut sup) = self.plugins.try_lock() {
                     sup.stop_all();
                 }
+                // Each plugin has its grace to end before the service does.
+                proto::pipe::reap();
                 for id in self.servers.keys().cloned().collect::<Vec<_>>() {
                     self.stop_server(&id);
                 }
@@ -2402,6 +2420,14 @@ impl Core {
                 }
             }
             Msg::HelperChanged => self.broadcast(&json!({"type": "helper_changed"})),
+            Msg::Drain(bot) => self.drain_queue(&bot),
+            Msg::RecoveryWaits(waits) => {
+                for (bot, conversation) in waits {
+                    let text = "An engine of this bot is still changing files. Bate looks at them \
+                                once it has stopped.";
+                    self.record(&bot, &conversation, json!({"type": "notice", "text": text}));
+                }
+            }
             Msg::Models {
                 client,
                 id,
@@ -2474,47 +2500,33 @@ impl Core {
                 command,
                 result,
             } => self.reply(client, &id, command, result),
+            Msg::Recovered(found) => self.on_recovered(found),
             Msg::TurnUndone {
                 client,
                 id,
                 bot,
                 turn_id,
                 roots,
+                copies,
                 outcome,
             } => {
                 self.undoing.remove(&bot);
-                for b in &outcome.backups {
-                    if let Err(e) = self.store.keep(Owner::Bot(&bot), b) {
-                        log!("bot {bot}: undo version not kept: {e}");
-                    }
+                self.undo_ended(&bot, &copies);
+                if let Some(copy) = copies.first() {
+                    self.say_not_kept(&bot, &copy.conversation, &outcome.not_kept);
+                }
+                if let Err(undo::Failure::Partial { error, files }) = outcome.result {
+                    let failure = (
+                        error.as_str(),
+                        files.as_slice(),
+                        outcome.not_kept.as_slice(),
+                    );
+                    self.undo_stopped(client, &id, "undo_turn", &bot, &copies, failure);
+                    return self.drain_queue(&bot);
                 }
                 let reply = match outcome.result {
                     Ok(()) => match self.store.set_turn_undone(&bot, &turn_id, now_ms()) {
                         Ok(_) => {
-                            let place = memory::Place::bot(&bot);
-                            let now = now_ms();
-                            let mut synced_notes = HashSet::new();
-                            if let Ok(reverted_copies) = self.store.turn_copies(&bot, &turn_id) {
-                                for copy in &reverted_copies {
-                                    if let Some(name) = place.note_name_of(&copy.path)
-                                        && synced_notes.insert(name.clone())
-                                    {
-                                        match &copy.earlier {
-                                            Some(bytes) => {
-                                                let sha = proto::undo::digest(bytes);
-                                                let _ = self.store.upsert_memory_provenance(
-                                                    &bot, &name, &sha, "user", now,
-                                                );
-                                            }
-                                            None => {
-                                                let _ = self
-                                                    .store
-                                                    .delete_memory_provenance(&bot, &name);
-                                            }
-                                        }
-                                    }
-                                }
-                            }
                             for (conversation, root_id) in roots {
                                 self.record(
                                     &bot,
@@ -2522,19 +2534,11 @@ impl Core {
                                     json!({"type": "undone", "undo": root_id}),
                                 );
                             }
-                            self.broadcast(&json!({"type": "memory_changed", "bot": bot}));
-                            if let Ok(Some(Project {
-                                id: Some(project), ..
-                            })) = self.project_of(&bot)
-                            {
-                                self.broadcast(
-                                    &json!({"type": "memory_changed", "projectId": project}),
-                                );
-                            }
-                            Ok(json!({
-                                "turnId": turn_id,
-                                "reverted": outcome.reverted,
-                            }))
+                            self.restored_notes(&bot, copies.iter());
+                            Ok(with_not_kept(
+                                json!({"turnId": turn_id, "reverted": outcome.reverted}),
+                                &outcome.not_kept,
+                            ))
                         }
                         Err(e) => Err(internal(e)),
                     },
@@ -2542,6 +2546,7 @@ impl Core {
                         Err(("changed", format!("{path} is no longer as the bot left it")))
                     }
                     Err(undo::Failure::Other(e)) => Err(("internal", e)),
+                    Err(undo::Failure::Partial { .. }) => unreachable!("answered above"),
                 };
                 self.reply(client, &id, "undo_turn", reply);
                 self.drain_queue(&bot);
@@ -2684,6 +2689,18 @@ impl Core {
                 outcome,
             } => {
                 self.undoing.remove(&bot);
+                self.undo_ended(&bot, &copies);
+                self.say_not_kept(&bot, &conversation, &outcome.not_kept);
+                if let Err(undo::Failure::Partial { error, files }) = outcome.result {
+                    return self.undo_stopped(
+                        client,
+                        &id,
+                        "undo_change",
+                        &bot,
+                        &copies,
+                        (&error, &files, &outcome.not_kept),
+                    );
+                }
                 let reply = match outcome.result {
                     Ok(()) => {
                         if self.deleting.contains(&bot)
@@ -2693,42 +2710,14 @@ impl Core {
                         } else {
                             match self.store.set_undone(&change_id, now_ms()) {
                                 Ok(()) => {
-                                    let place = memory::Place::bot(&bot);
-                                    let now = now_ms();
-                                    for copy in &copies {
-                                        if let Some(name) = place.note_name_of(&copy.path) {
-                                            match &copy.earlier {
-                                                Some(bytes) => {
-                                                    let sha = proto::undo::digest(bytes);
-                                                    let _ = self.store.upsert_memory_provenance(
-                                                        &bot, &name, &sha, "user", now,
-                                                    );
-                                                }
-                                                None => {
-                                                    let _ = self
-                                                        .store
-                                                        .delete_memory_provenance(&bot, &name);
-                                                }
-                                            }
-                                        }
-                                    }
                                     self.record(
                                         &bot,
                                         &conversation,
                                         json!({"type": "undone", "undo": change_id}),
                                     );
                                     // It may be a note.
-                                    self.broadcast(&json!({"type": "memory_changed", "bot": bot}));
-                                    if let Ok(Some(Project {
-                                        id: Some(project), ..
-                                    })) = self.project_of(&bot)
-                                    {
-                                        self.broadcast(&json!({
-                                            "type": "memory_changed",
-                                            "projectId": project,
-                                        }));
-                                    }
-                                    Ok(json!({}))
+                                    self.restored_notes(&bot, copies.iter());
+                                    Ok(with_not_kept(json!({}), &outcome.not_kept))
                                 }
                                 Err(e) => Err(internal(e)),
                             }
@@ -2738,6 +2727,7 @@ impl Core {
                         Err(("changed", format!("{path} is no longer as the bot left it")))
                     }
                     Err(undo::Failure::Other(e)) => Err(("internal", e)),
+                    Err(undo::Failure::Partial { .. }) => unreachable!("answered above"),
                 };
                 self.reply(client, &id, "undo_change", reply);
             }
@@ -3062,8 +3052,82 @@ impl Core {
                 json!({"id": id, "type": "response", "command": command, "success": false, "error": error, "code": code})
             }
         };
+        self.send_frame(client, &frame);
+    }
+
+    /// The reply to an undo that put only some of its files back: which.
+    fn undo_stopped(
+        &mut self,
+        client: u64,
+        id: &Value,
+        command: &str,
+        bot: &str,
+        copies: &[Kept],
+        (error, files, not_kept): (&str, &[undo::FileOutcome], &[String]),
+    ) {
+        let restored =
+            |c: &&Kept| (files.iter()).any(|f| f.state == "restored" && f.path == c.path);
+        for copy in copies.iter().filter(restored) {
+            // The first copy of a path says what it held before the turn.
+            let earlier = copies.iter().find(|c| c.path == copy.path);
+            let sum = earlier.and_then(|c| c.earlier.as_deref().map(proto::undo::digest));
+            if let Err(e) = self.store.set_put_back(&copy.id, sum.as_deref()) {
+                log!("bot {bot}: copy not updated: {e}");
+            }
+        }
+        self.restored_notes(bot, copies.iter().filter(restored));
+        let frame = json!({
+            "id": id, "type": "response", "command": command, "success": false,
+            "code": "partial_undo",
+            "error": format!("not every file was put back: {error}"),
+            "files": files,
+        });
+        self.send_frame(client, &with_not_kept(frame, not_kept));
+    }
+
+    /// Says in the conversation which versions an undo with `force` replaced without keeping.
+    fn say_not_kept(&mut self, bot: &str, conversation: &str, paths: &[String]) {
+        for path in paths {
+            let text = format!(
+                "The version of {path} that the undo replaced was too large to keep, so it \
+                 cannot be brought back."
+            );
+            self.record(bot, conversation, json!({"type": "notice", "text": text}));
+        }
+    }
+
+    /// Records that the user now wrote the notes among the files of `copies`, which were put
+    /// back (the first copy of a path says as what), and says that they changed.
+    fn restored_notes<'a>(&mut self, bot: &str, copies: impl Iterator<Item = &'a Kept>) {
+        let place = memory::Place::bot(bot);
+        let now = now_ms();
+        let mut synced = HashSet::new();
+        for copy in copies {
+            if let Some(name) = place.note_name_of(&copy.path)
+                && synced.insert(name.clone())
+            {
+                let _ = match &copy.earlier {
+                    Some(bytes) => {
+                        let sha = proto::undo::digest(bytes);
+                        self.store
+                            .upsert_memory_provenance(bot, &name, &sha, "user", now)
+                    }
+                    None => self.store.delete_memory_provenance(bot, &name).map(drop),
+                };
+            }
+        }
+        self.broadcast(&json!({"type": "memory_changed", "bot": bot}));
+        if let Ok(Some(Project {
+            id: Some(project), ..
+        })) = self.project_of(bot)
+        {
+            self.broadcast(&json!({"type": "memory_changed", "projectId": project}));
+        }
+    }
+
+    fn send_frame(&mut self, client: u64, frame: &Value) {
         if let Some(c) = self.clients.get(&client)
-            && !c.handle.send(&encode(&frame))
+            && !c.handle.send(&encode(frame))
         {
             c.handle.close();
             self.clients.remove(&client);
@@ -4831,8 +4895,8 @@ impl Core {
                     .map_err(internal)?;
                 // A list is read for each connection; the system's rule is set when an engine
                 // starts, so the idle one is stopped.
-                if switched && let Some(r) = self.engines.get_mut(&bot) {
-                    let _ = r.child.kill();
+                if switched {
+                    self.stop_engine(&bot);
                 }
                 // Likewise its browser, which is held to the proxy, or not, from its start; its
                 // Chrome closes with the handle.
@@ -4864,9 +4928,7 @@ impl Core {
                         .map_err(internal)?;
                     // The limit is set when an engine starts: the idle one is stopped, and the
                     // next thing the bot does starts one under the new rule.
-                    if let Some(r) = self.engines.get_mut(&bot) {
-                        let _ = r.child.kill();
-                    }
+                    self.stop_engine(&bot);
                     self.broadcast(&json!({"type": "bots_changed"}));
                 }
                 Ok(Some(json!({})))
@@ -5132,9 +5194,7 @@ impl Core {
                     for c in self.store.conversations(&bot).map_err(internal)? {
                         self.store.clear_session(&c.id).map_err(internal)?;
                     }
-                    if let Some(r) = self.engines.get_mut(&bot) {
-                        let _ = r.child.kill();
-                    }
+                    self.stop_engine(&bot);
                     self.broadcast(&json!({"type": "bots_changed"}));
                 }
                 Ok(Some(json!({})))
@@ -5404,7 +5464,7 @@ impl Core {
             "attach" => {
                 let bot = self.bot_of(f)?;
                 let full_path = self.project_of(&bot).map_err(internal)?.is_some();
-                let data = attach::base64(str_field(f, "data")?)
+                let data = proto::base64::decode(str_field(f, "data")?)
                     .ok_or_else(|| bad("`data` must be base64"))?;
                 let last = f.get("last").and_then(Value::as_bool).unwrap_or(false);
                 let uploads = &mut self
@@ -5835,9 +5895,7 @@ impl Core {
                             .map_err(internal)?;
                         // Folder mounts are set when an engine starts: stop an idle engine so the
                         // next turn launches under the updated sandbox rules.
-                        if let Some(r) = self.engines.get_mut(&bot) {
-                            let _ = r.child.kill();
-                        }
+                        self.stop_engine(&bot);
                     }
                 }
                 self.broadcast(&json!({"type": "bots_changed"}));
@@ -6748,6 +6806,7 @@ impl Core {
                                     copies: 1,
                                     turn_id: None,
                                     undone: false,
+                                    state: CopyState::Done,
                                 };
                                 store.keep(Owner::Bot(&bot), &copy).map_err(internal)?;
                             }
@@ -8470,9 +8529,7 @@ impl Core {
             ));
         }
         for bot in users {
-            if let Some(r) = self.engines.get_mut(&bot) {
-                let _ = r.child.kill();
-            }
+            self.stop_engine(&bot);
         }
         Ok(())
     }
@@ -8638,13 +8695,39 @@ impl Core {
         }
     }
 
+    /// The copies of the files a turn changed, when the turn can be undone.
+    fn turn_to_undo(&self, bot: &str, turn_id: &str) -> Result<Vec<Kept>, Refusal> {
+        let mut copies = self.store.turn_copies(bot, turn_id).map_err(internal)?;
+        undo::validate_turn_copies(&copies).map_err(Self::turn_error_refusal)?;
+        if copies.iter().any(|k| k.state == CopyState::Pending) {
+            return Err(("busy", "a change of that turn is still being made".into()));
+        }
+        // A file a change did not get to has nothing to put back.
+        copies.retain(|k| k.state != CopyState::NotDone);
+        Ok(copies)
+    }
+
+    /// Holds the bot and the copies while an undo runs off this thread.
+    fn undo_begins(&mut self, bot: &str, copies: &[Kept]) -> Result<(), Refusal> {
+        let ids: Vec<String> = copies.iter().map(|k| k.id.clone()).collect();
+        self.store.set_undoing(&ids, true).map_err(internal)?;
+        self.undoing.insert(bot.to_owned());
+        Ok(())
+    }
+
+    fn undo_ended(&mut self, bot: &str, copies: &[Kept]) {
+        let ids: Vec<String> = copies.iter().map(|k| k.id.clone()).collect();
+        if let Err(e) = self.store.set_undoing(&ids, false) {
+            log!("bot {bot}: copies not updated: {e}");
+        }
+    }
+
     /// `preview_undo_turn`: pre-flight conflict check for undoing every kept file change of a
     /// turn, run off the core thread.
     fn preview_undo_turn(&mut self, client: u64, id: &Value, f: &Value) -> Reply {
         let bot = self.bot_of(f)?;
         let turn_id = str_field(f, "turnId")?.to_owned();
-        let copies = self.store.turn_copies(&bot, &turn_id).map_err(internal)?;
-        undo::validate_turn_copies(&copies).map_err(Self::turn_error_refusal)?;
+        let copies = self.turn_to_undo(&bot, &turn_id)?;
         let roots = self.undo_roots(&bot);
         let whole = self.store.whole_disk(&bot).map_err(internal)?;
         self.reply_later(client, id, "preview_undo_turn", move || {
@@ -8653,6 +8736,7 @@ impl Core {
                     ("changed", format!("{path} is no longer as the bot left it"))
                 }
                 undo::Failure::Other(msg) => ("internal", msg),
+                undo::Failure::Partial { error, .. } => ("internal", error),
             })?;
             let can_undo = !files.iter().any(|file| file.conflict);
             Ok(json!({
@@ -8679,27 +8763,41 @@ impl Core {
         if !self.free(&bot) {
             return Err(("busy", "the bot is in a turn; stop it first".into()));
         }
-        let copies = self.store.turn_copies(&bot, &turn_id).map_err(internal)?;
-        undo::validate_turn_copies(&copies).map_err(Self::turn_error_refusal)?;
+        let copies = self.turn_to_undo(&bot, &turn_id)?;
+        // Each call that changed a file, by its first copy's id: that copy's own file may be
+        // one the call did not get to.
         let mut seen_roots = HashSet::new();
         let mut root_ids = Vec::new();
-        for k in copies.iter().filter(|k| k.change.is_none()) {
-            if seen_roots.insert(k.id.clone()) {
-                root_ids.push((k.conversation.clone(), k.id.clone()));
+        for k in &copies {
+            let call = k.change.as_ref().unwrap_or(&k.id);
+            if seen_roots.insert(call.clone()) {
+                root_ids.push((k.conversation.clone(), call.clone()));
             }
         }
         let roots = self.undo_roots(&bot);
         let whole = self.store.whole_disk(&bot).map_err(internal)?;
-        self.undoing.insert(bot.clone());
-        let (tx, id) = (self.tx.clone(), id.clone());
+        self.undo_begins(&bot, &copies)?;
+        let (tx, id, db_path) = (self.tx.clone(), id.clone(), paths::db());
         thread::spawn(move || {
-            let outcome = undo::undo_turn(&copies, &roots, whole, force);
+            let outcome = match Store::open_writer(&db_path) {
+                Ok(store) => undo::undo_turn(&copies, &roots, whole, force, &mut |b| {
+                    store
+                        .keep_replaced(Owner::Bot(&bot), b)
+                        .map_err(|e| e.to_string())
+                }),
+                Err(e) => undo::TurnUndoOutcome {
+                    reverted: 0,
+                    not_kept: Vec::new(),
+                    result: Err(undo::Failure::Other(format!("the store is not open: {e}"))),
+                },
+            };
             let _ = tx.send(Msg::TurnUndone {
                 client,
                 id,
                 bot,
                 turn_id,
                 roots: root_ids,
+                copies,
                 outcome,
             });
         });
@@ -8730,20 +8828,26 @@ impl Core {
         if kept.undone {
             return Err(bad("that change was undone already"));
         }
+        if copies.iter().any(|k| k.state == CopyState::Pending) {
+            return Err(("busy", "that change is still being made".into()));
+        }
         let conversation = kept.conversation.clone();
         // The folders the bot may change; a link in them is looked through now, and never again.
         let roots = self.undo_roots(&bot);
         let whole = self.store.whole_disk(&bot).map_err(internal)?;
-        self.undoing.insert(bot.clone());
+        self.undo_begins(&bot, &copies)?;
         let (tx, id, db_path) = (self.tx.clone(), id.clone(), paths::db());
         thread::spawn(move || {
             // Each version is kept here, from a connection of its own, before its file is
             // replaced: a copy that cannot be stored leaves the file as it is.
             let outcome = match Store::open_writer(&db_path) {
-                Ok(store) => undo::undo_change(&copies, &roots, whole, force, |b| {
-                    store.keep(Owner::Bot(&bot), b).map_err(|e| e.to_string())
+                Ok(store) => undo::undo_change(&copies, &roots, whole, force, &mut |b| {
+                    store
+                        .keep_replaced(Owner::Bot(&bot), b)
+                        .map_err(|e| e.to_string())
                 }),
                 Err(e) => undo::ChangeUndoOutcome {
+                    not_kept: Vec::new(),
                     result: Err(undo::Failure::Other(format!("the store is not open: {e}"))),
                 },
             };
@@ -8782,6 +8886,187 @@ impl Core {
         ))
     }
 
+    /// Says in the conversation that something the person was to see could not be stored.
+    fn unsaved(&mut self, bot: &str, conversation: &str, what: &str, e: impl std::fmt::Display) {
+        log!("bot {bot}: {what} not stored: {e}");
+        let text = format!("A {what} of the bot could not be saved: {e}");
+        self.record(bot, conversation, json!({"type": "notice", "text": text}));
+    }
+
+    /// Writes to `bot`'s engine what it waits for but nobody else does.
+    fn tell_engine(&mut self, bot: &str, op: Op) {
+        self.counter += 1;
+        let id = self.counter.to_string();
+        if let Some(r) = self.engines.get_mut(bot) {
+            r.waiting.insert(id.clone(), Waiter::Quiet);
+            write_op(bot, r, &id, &op);
+        }
+    }
+
+    /// Stores what the files of an operation are now, and only then lets the engine change them.
+    fn on_keep(&mut self, bot: &str, operation: &str, copies: &[proto::undo::Copy]) {
+        let (conversation, turn_id) = self.engines.get(bot).map_or_else(
+            || (String::new(), None),
+            |r| (r.conversation.clone(), r.turn_id.clone()),
+        );
+        let at = now_ms();
+        let too_long = |c: &proto::undo::Copy| {
+            (c.earlier.as_ref()).is_some_and(|e| e.len() as u64 > proto::undo::MAX_FILE)
+        };
+        let kept: Vec<Kept> = copies
+            .iter()
+            .enumerate()
+            .map(|(i, c)| Kept {
+                id: c.id.clone(),
+                conversation: conversation.clone(),
+                path: c.path.clone(),
+                earlier: c.earlier.clone(),
+                after: c.after.clone(),
+                who: "bot",
+                at,
+                bot: None,
+                change: (i > 0).then(|| copies[0].id.clone()),
+                copies: if i > 0 { 1 } else { copies.len() as u32 },
+                turn_id: turn_id.clone(),
+                undone: false,
+                state: CopyState::Pending,
+            })
+            .collect();
+        let error = if copies.iter().any(too_long) {
+            Some("a file is too long to keep".to_owned())
+        } else {
+            (self.store.keep_all(Owner::Bot(bot), &kept).err()).map(|e| e.to_string())
+        };
+        if let Some(e) = &error {
+            log!("bot {bot}: copies not kept, so no file is changed: {e}");
+        }
+        let operation = operation.to_owned();
+        self.tell_engine(bot, Op::KeepResult { operation, error });
+    }
+
+    /// What became of the files of an operation.
+    fn on_changed(&mut self, bot: &str, files: &[proto::undo::Outcome]) {
+        for file in files {
+            match self.store.settle_copy(bot, &file.id, file.state.into()) {
+                Ok(true) => self.note_provenance(bot, &file.id, file.state),
+                Ok(false) => log!("bot {bot}: no copy `{}` waits for its change", file.id),
+                Err(e) => log!("bot {bot}: copy `{}` not updated: {e}", file.id),
+            }
+        }
+    }
+
+    /// Records who wrote the note that the copy `id` is of, if it is one and it was changed.
+    fn note_provenance(&self, bot: &str, id: &str, state: proto::undo::State) {
+        if state == proto::undo::State::NotDone {
+            return;
+        }
+        let Ok(Some(copy)) = self.store.kept(id) else {
+            return;
+        };
+        let place = memory::Place::bot(bot);
+        let Some(name) = place.note_name_of(&copy.path) else {
+            return;
+        };
+        let origin = if self.engines.get(bot).is_some_and(|r| r.untrusted_turn) {
+            "untrusted_turn"
+        } else {
+            "bot"
+        };
+        let done = state == proto::undo::State::Done;
+        let sha = (copy.after.clone().filter(|_| done))
+            .or_else(|| memory::sha256(&place, &name).ok().flatten());
+        match sha {
+            Some(sha) => {
+                let _ = self
+                    .store
+                    .upsert_memory_provenance(bot, &name, &sha, origin, now_ms());
+            }
+            None => {
+                let _ = self.store.delete_memory_provenance(bot, &name);
+            }
+        }
+    }
+
+    /// Finds out what became of the changes that nobody will say the end of (the engine or the
+    /// service stopped in the middle), of `bot` or of every bot. The files are read off this
+    /// thread.
+    fn recover_changes(&self, bot: Option<&str>) {
+        let pending = self.store.pending_copies(bot).unwrap_or_else(|e| {
+            log!("unfinished changes not read: {e}");
+            Vec::new()
+        });
+        if pending.is_empty() {
+            return;
+        }
+        let mut bots: HashMap<String, Vec<Kept>> = HashMap::new();
+        for copy in pending {
+            if let Some(bot) = &copy.bot {
+                bots.entry(bot.clone()).or_default().push(copy);
+            }
+        }
+        for (bot, copies) in bots {
+            let tx = self.tx.clone();
+            thread::spawn(move || {
+                // An engine holds its bot's folder while it changes files. One that outlives
+                // the service may still write, and what it was making is not settled before.
+                let held = proto::dir::hold_alone(&paths::bot_dir(&bot), || {
+                    let mut waits: Vec<(String, String)> = (copies.iter())
+                        .map(|c| (bot.clone(), c.conversation.clone()))
+                        .collect();
+                    waits.dedup();
+                    let _ = tx.send(Msg::RecoveryWaits(waits));
+                });
+                if let Err(e) = &held {
+                    log!("bot {bot}: its folder cannot be held: {e}");
+                }
+                let found = copies
+                    .into_iter()
+                    .map(|copy| {
+                        let state = undo::recover(&copy);
+                        (copy, state)
+                    })
+                    .collect();
+                let _ = tx.send(Msg::Recovered(found));
+            });
+        }
+    }
+
+    /// Records what `recover_changes` found, and says it in each conversation it is about.
+    fn on_recovered(&mut self, found: Vec<(Kept, proto::undo::State)>) {
+        let mut said: Vec<(String, String, String)> = Vec::new();
+        for (copy, state) in found {
+            let Some(bot) = &copy.bot else { continue };
+            // The engine may have said it meanwhile, or the bot may be gone.
+            if !self
+                .store
+                .settle_copy(bot, &copy.id, state.into())
+                .unwrap_or(false)
+            {
+                continue;
+            }
+            self.note_provenance(bot, &copy.id, state);
+            let became = match state {
+                proto::undo::State::Done => "changed",
+                proto::undo::State::NotDone => "not changed",
+                proto::undo::State::Unknown => "neither as before nor as meant, look at it",
+            };
+            let line = format!("\n{}: {became}", copy.path);
+            match said
+                .iter_mut()
+                .find(|(b, c, _)| b == bot && *c == copy.conversation)
+            {
+                Some((.., text)) => text.push_str(&line),
+                None => {
+                    let text = format!("The bot stopped while it was changing files.{line}");
+                    said.push((bot.clone(), copy.conversation.clone(), text));
+                }
+            }
+        }
+        for (bot, conversation, text) in said {
+            self.record(&bot, &conversation, json!({"type": "notice", "text": text}));
+        }
+    }
+
     /// Keeps the note as it is, before the user's change replaces or removes it.
     fn keep_note(&self, owner: Owner, place: &memory::Place, name: &str) -> Result<(), Refusal> {
         let bytes = memory::current(place, name).map_err(|e| ("internal", e.to_string()))?;
@@ -8799,6 +9084,7 @@ impl Core {
             copies: 1,
             turn_id: None,
             undone: false,
+            state: CopyState::Done,
         };
         self.store.keep(owner, &copy).map_err(internal)
     }
@@ -15166,66 +15452,13 @@ impl Core {
             // Not for the transcript either: the tool call is there.
             return self.on_browser(bot, request.clone(), action);
         }
-        if let Event::Kept {
-            id,
-            path,
-            earlier,
-            after,
-            change,
-            copies,
-        } = &ev
-        {
-            // Not for the transcript: the `undo` of the call's `tool_end` names it, or its `change`.
-            let (conversation, turn_id) = self.engines.get(bot).map_or_else(
-                || (String::new(), None),
-                |r| (r.conversation.clone(), r.turn_id.clone()),
-            );
-            let now = now_ms();
-            let copy = Kept {
-                id: id.clone(),
-                conversation,
-                path: path.clone(),
-                earlier: earlier.clone().map(String::into_bytes),
-                after: after.clone(),
-                who: "bot",
-                at: now,
-                bot: None,
-                change: change.clone(),
-                copies: copies.unwrap_or(1),
-                turn_id,
-                undone: false,
-            };
-            let too_long = copy
-                .earlier
-                .as_ref()
-                .is_some_and(|e| e.len() as u64 > proto::undo::MAX_FILE);
-            if too_long {
-                log!("bot {bot}: a copy over the bound was not kept");
-            } else if let Err(e) = self.store.keep(Owner::Bot(bot), &copy) {
-                log!("bot {bot}: copy not kept: {e}");
-            }
-            let place = memory::Place::bot(bot);
-            if let Some(name) = place.note_name_of(path) {
-                let origin = if self.engines.get(bot).is_some_and(|r| r.untrusted_turn) {
-                    "untrusted_turn"
-                } else {
-                    "bot"
-                };
-                let sha = after
-                    .clone()
-                    .or_else(|| memory::sha256(&place, &name).ok().flatten());
-                match sha {
-                    Some(sha) => {
-                        let _ = self
-                            .store
-                            .upsert_memory_provenance(bot, &name, &sha, origin, now);
-                    }
-                    None => {
-                        let _ = self.store.delete_memory_provenance(bot, &name);
-                    }
-                }
-            }
-            return;
+        // Not for the transcript: the `undo` of the call's `tool_end` names it, or its `change`.
+        // They hold the files' text, and go no further than the store.
+        if let Event::Keep { operation, copies } = &ev {
+            return self.on_keep(bot, operation, copies);
+        }
+        if let Event::Changed { files, .. } = &ev {
+            return self.on_changed(bot, files);
         }
         if let Event::Desktop { request, action } = &ev {
             return self.on_desktop(bot, request.clone(), action);
@@ -15609,6 +15842,7 @@ impl Core {
                 actions,
             } => {
                 let conversation = r.conversation.clone();
+                let held = conversation.clone();
                 let mail = self.working_mail(bot);
                 // Who the work is for bounds what an approval may do: unread, the card is not
                 // kept at all.
@@ -15625,12 +15859,12 @@ impl Core {
                             askers,
                             mail,
                         };
-                        if let Err(e) = self.store.put_brief(&card) {
-                            log!("bot {bot}: brief card not stored: {e}");
+                        match self.store.put_brief(&card) {
+                            Ok(_) => self.brief_changed(&card),
+                            Err(e) => self.unsaved(bot, &card.conversation, "brief card", e),
                         }
-                        self.brief_changed(&card);
                     }
-                    Err(e) => log!("bot {bot}: brief card not stored: {e}"),
+                    Err(e) => self.unsaved(bot, &held, "brief card", e),
                 }
             }
             Event::Silent { reason } => {
@@ -15668,8 +15902,22 @@ impl Core {
                 let mut entry = with_context(&ev);
                 crate::log::redact_json_for_bot(bot, &mut entry);
                 let conversation = r.conversation.clone();
-                if let Err(e) = self.store.put_question(&conversation, question, &entry) {
-                    log!("bot {bot}: question not stored: {e}");
+                // The engine does nothing about the question until it hears that it is stored.
+                let error = (self
+                    .store
+                    .put_question(&conversation, question, &entry)
+                    .err())
+                .map(|e| e.to_string());
+                let asked = Op::Asked {
+                    question: question.clone(),
+                    error: error.clone(),
+                };
+                self.counter += 1;
+                let id = self.counter.to_string();
+                r.waiting.insert(id.clone(), Waiter::Quiet);
+                write_op(bot, r, &id, &asked);
+                if let Some(e) = error {
+                    return self.unsaved(bot, &conversation, "question", e);
                 }
                 let chat_call = match &r.call {
                     Some(Call {
@@ -16725,6 +16973,11 @@ impl Core {
                 );
                 match self.store.clear_session(&opened) {
                     Ok(()) => {
+                        let text = format!(
+                            "Bate could not open what the bot remembers of this conversation, \
+                             so the bot goes on here without it. Nothing was removed from disk. {why}"
+                        );
+                        self.record(bot, &opened, json!({"type": "notice", "text": text}));
                         let start = Op::Start { bot: bot.into() };
                         match self.send_op(bot, start, Waiter::Open(opened.clone())) {
                             Ok(()) => return,
@@ -16744,6 +16997,16 @@ impl Core {
         self.release_held(bot, Some(&why));
     }
 
+    /// Stops an idle engine of the bot, so that the next one starts under what changed. It
+    /// ends by itself in its own time; what waits for the bot goes on after the command that
+    /// stopped it.
+    fn stop_engine(&mut self, bot: &str) {
+        if self.engines.contains_key(bot) {
+            self.on_engine_gone(bot);
+            let _ = self.tx.send(Msg::Drain(bot.to_owned()));
+        }
+    }
+
     fn on_engine_gone(&mut self, bot: &str) {
         let Some(mut r) = self.engines.remove(bot) else {
             return;
@@ -16756,13 +17019,7 @@ impl Core {
         }
         self.cancel_mcp_bridge(bot, "the bot stopped");
         self.remote_codes.retain(|_, (b, _, _)| b.as_str() != bot);
-        if r.acp {
-            end_acp_engine(bot.to_owned(), r.child, r.input);
-        } else {
-            let _ = r.child.kill();
-            let status = r.child.wait();
-            log!("bot {bot}: engine stopped ({status:?})");
-        }
+        end_engine(bot.to_owned(), r.child, r.input);
         let ended = r.busy.then(|| (std::mem::take(&mut r.said), r.depth));
         if r.busy {
             // Close the turn in the transcript, so history never shows a reply still running.
@@ -16922,6 +17179,7 @@ impl Core {
                 depth,
             );
         }
+        self.recover_changes(Some(bot));
         self.broadcast(&json!({"type": "engine_stopped", "bot": bot}));
         self.broadcast(&json!({"type": "bots_changed"}));
     }
@@ -18815,7 +19073,7 @@ impl Core {
                 && r.compacting == 0
             {
                 r.conversation.clear();
-                let _ = r.child.kill();
+                self.stop_engine(&bot);
             }
             if let Some(sess) = session.filter(|s| {
                 !s.is_empty()
@@ -18987,12 +19245,23 @@ impl Core {
     }
 }
 
-/// Ends an engine that runs an ACP agent. The agent has a process group of its own, which only
-/// the engine program ends: its input is closed, and it is killed only if it does not go.
-fn end_acp_engine(bot: String, mut child: Child, input: EngineInput) {
+/// An undo's answer, naming the files whose replaced version is not kept, if any.
+fn with_not_kept(mut answer: Value, not_kept: &[String]) -> Value {
+    if !not_kept.is_empty() {
+        answer["notKept"] = json!(not_kept);
+    }
+    answer
+}
+
+/// Lets an engine go, on a thread of its own: its input is closed, and it is killed only if it
+/// does not leave. Killed at once it could not end what it runs in process groups of their own:
+/// its connectors, and an installed agent.
+fn end_engine(bot: String, mut child: Child, input: EngineInput) {
     drop(input);
+    // The engine gives its connectors `KILL_GRACE` once its turn has ended.
+    let grace = ENGINE_STOP.max(deadlines::KILL_GRACE.get() * 2);
     thread::spawn(move || {
-        let deadline = Instant::now() + ACP_STOP;
+        let deadline = Instant::now() + grace;
         while matches!(child.try_wait(), Ok(None)) && Instant::now() < deadline {
             thread::sleep(Duration::from_millis(20));
         }
@@ -19927,7 +20196,7 @@ fn stage_browser_frames(bot_dir: &Path, images: &[proto::Image]) -> Vec<filmstri
     images
         .iter()
         .filter_map(|image| {
-            let bytes = filmstrip::fit(attach::base64(&image.data)?)?;
+            let bytes = filmstrip::fit(proto::base64::decode(&image.data)?)?;
             filmstrip::stage(bot_dir, &bytes).ok()
         })
         .collect()
@@ -20045,16 +20314,11 @@ mod waits {
     ];
 
     /// The waits left on the core thread: the method, the call, and why it may stay.
-    const ALLOWED: [(&str, &str, &str); 4] = [
+    const ALLOWED: [(&str, &str, &str); 3] = [
         (
             "run",
             ".recv_timeout(",
             "the loop's own wait for the next message",
-        ),
-        (
-            "on_engine_gone",
-            ".wait()",
-            "reaps an engine it has just killed",
         ),
         (
             "install_if_idle",

@@ -869,7 +869,7 @@ pub fn parse_screenshot_image(
             "screenshot exceeds the {max_bytes}-byte size limit"
         ));
     }
-    let decoded = crate::attach::base64(raw)
+    let decoded = proto::base64::decode(raw)
         .filter(|bytes| !bytes.is_empty())
         .ok_or_else(|| "the browser returned invalid base64 screenshot data".to_owned())?;
     if decoded.len() > max_bytes {

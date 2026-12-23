@@ -1,10 +1,11 @@
 //! Undo of a bot's file change: puts the earlier content back, or removes a file the change
 //! made. The service does it, never the bot's engine, and a bot can swap anything in its own
 //! folder for a link at any moment, so every folder on the way is opened without following a
-//! link (`sys::Dir`) and the file is replaced by a new one, not written through.
+//! link (`proto::dir::Dir`) and the file is replaced by a new one, not written through.
 
-use crate::store::Kept;
-use crate::sys::{Dir, now_ms, random_hex};
+use crate::store::{CopyState, Kept};
+use crate::sys::{now_ms, random_hex};
+use proto::dir::Dir;
 use proto::undo::MAX_FILE;
 use ring::digest::{Context, SHA256};
 use serde::Serialize;
@@ -19,6 +20,19 @@ pub enum Failure {
     /// The file at this path is no longer as the change left it.
     Changed(String),
     Other(String),
+    /// Putting several files back stopped part way, at `error`: what became of each.
+    Partial {
+        error: String,
+        files: Vec<FileOutcome>,
+    },
+}
+
+/// What became of one file of an undo that failed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct FileOutcome {
+    pub path: String,
+    /// `restored`, `not_restored`, or `unknown`: neither as it was nor as it is to be.
+    pub state: &'static str,
 }
 
 /// Why a turn's kept copies cannot be previewed or undone.
@@ -41,17 +55,18 @@ pub struct TurnFilePreview {
     pub reason: Option<String>,
 }
 
-/// Result of running a turn undo off the core thread. `backups` holds `"user"` versions of any
-/// files replaced before completion (or before a mid-apply I/O failure) so the core thread can
-/// persist them in SQLite.
+/// Result of running a turn undo off the core thread.
 pub struct TurnUndoOutcome {
     pub reverted: usize,
-    pub backups: Vec<Kept>,
+    /// Files replaced whose version was too large to keep (only with `force`).
+    pub not_kept: Vec<String>,
     pub result: Result<(), Failure>,
 }
 
 /// Result of running a single-change undo off the core thread.
 pub struct ChangeUndoOutcome {
+    /// As `TurnUndoOutcome::not_kept`.
+    pub not_kept: Vec<String>,
     pub result: Result<(), Failure>,
 }
 
@@ -60,6 +75,9 @@ impl From<io::Error> for Failure {
         Failure::Other(e.to_string())
     }
 }
+
+/// Keeps the version of a file that an undo is about to replace.
+pub type Keep<'a> = dyn FnMut(&Kept) -> Result<(), String> + 'a;
 
 /// The folder that holds `path` (held open) and the file's name in it. `path` must be full and
 /// lie in one of `roots` (the folders the bot may reach, with no link in them), or anywhere
@@ -189,6 +207,11 @@ fn inspect_path(
     }
 }
 
+/// Whether the file holds what it is to hold: there is nothing to put back.
+fn is_back(now: &Now, earlier: Option<&[u8]>) -> bool {
+    now.sum == earlier.map(proto::undo::digest)
+}
+
 fn conflict_reason(now: &Now, expected_after: Option<&str>) -> Option<String> {
     if now.sum.as_deref() == expected_after {
         return None;
@@ -209,8 +232,13 @@ pub fn validate_turn_copies(copies: &[Kept]) -> Result<(), TurnError> {
     if copies.is_empty() {
         return Err(TurnError::Missing("no kept changes for that turn"));
     }
-    let undone_count = copies.iter().filter(|k| k.undone).count();
-    if undone_count == copies.len() {
+    // A file a change did not get to is never marked undone.
+    let changed = || copies.iter().filter(|k| k.state != CopyState::NotDone);
+    let undone_count = changed().filter(|k| k.undone).count();
+    if changed().next().is_none() {
+        return Err(TurnError::Missing("no kept changes for that turn"));
+    }
+    if undone_count == changed().count() {
         return Err(TurnError::AlreadyUndone("that turn was undone already"));
     }
     if undone_count > 0 {
@@ -308,167 +336,196 @@ pub fn preview_turn(
     Ok(files)
 }
 
-/// Reverts every collapsed file touched in a turn. Inspects all collapsed files before touching
-/// any on disk; without `force`, any conflict aborts with `Failure::Changed` and zero mutations.
-pub fn undo_turn(copies: &[Kept], roots: &[PathBuf], whole: bool, force: bool) -> TurnUndoOutcome {
-    let collapsed = collapse_turn_copies(copies);
-    let mut found = Vec::with_capacity(collapsed.len());
-    for target in collapsed {
-        let (place, now) = match inspect_path(target.path, roots, whole) {
-            Ok(pair) => pair,
-            Err(e) => {
-                return TurnUndoOutcome {
-                    reverted: 0,
-                    backups: Vec::new(),
-                    result: Err(e.into()),
-                };
-            }
-        };
-        if !force && now.sum.as_deref() != target.expected_after {
-            return TurnUndoOutcome {
-                reverted: 0,
-                backups: Vec::new(),
-                result: Err(Failure::Changed(target.path.to_owned())),
-            };
-        }
-        found.push((target, place, now));
-    }
+/// One file to put back.
+struct Step<'a> {
+    path: &'a str,
+    conversation: &'a str,
+    earlier: Option<&'a [u8]>,
+    /// What the change left.
+    after: Option<&'a str>,
+}
 
-    let mut reverted = 0usize;
-    let mut backups = Vec::new();
-    for (target, place, now) in found {
-        // Nothing to remove where the turn created a file that is no longer there.
-        if target.earlier.is_none() && now.sum.is_none() {
+/// What `put_back` did.
+#[derive(Default)]
+struct PutBack {
+    reverted: usize,
+    not_kept: Vec<String>,
+}
+
+/// Puts each file of `steps` back, in order. All are looked at before any is touched: without
+/// `force` a file changed since leaves every one of them as it is. With it, a file too large to
+/// keep the version of is replaced all the same, and named: the person said to.
+fn put_back(
+    steps: &[Step],
+    roots: &[PathBuf],
+    whole: bool,
+    force: bool,
+    keep: &mut Keep,
+) -> (PutBack, Result<(), Failure>) {
+    let mut done = PutBack::default();
+    let mut found = Vec::with_capacity(steps.len());
+    for step in steps {
+        let (place, now) = match inspect_path(step.path, roots, whole) {
+            Ok(pair) => pair,
+            Err(e) => return (done, Err(e.into())),
+        };
+        if !force && now.sum.as_deref() != step.after {
+            return (done, Err(Failure::Changed(step.path.to_owned())));
+        }
+        if !force && now.sum.is_some() && now.bytes.is_none() {
+            let why = format!(
+                "{} is too large to keep the version that would be replaced",
+                step.path
+            );
+            return (done, Err(Failure::Other(why)));
+        }
+        found.push((step, place, now));
+    }
+    for (i, (step, place, now)) in found.iter().enumerate() {
+        // Nothing to do where it is as it was already (or was made and is gone).
+        if is_back(now, step.earlier) {
             continue;
         }
-        let (dir, name) = match place {
-            Some(place) => place,
-            None => match parent(target.path, roots, whole, true) {
-                Ok(place) => place,
-                Err(e) => {
-                    return TurnUndoOutcome {
-                        reverted,
-                        backups,
-                        result: Err(e.into()),
-                    };
-                }
-            },
-        };
-        let applied = match target.earlier {
-            Some(bytes) => dir.put(&name, bytes, now.mode.or(Some(0o644))),
-            None => dir.remove(&name).map(|_| ()),
-        };
-        if let Err(e) = applied {
-            return TurnUndoOutcome {
-                reverted,
-                backups,
-                result: Err(e.into()),
-            };
+        if let Err(e) = put_one(step, place.as_ref(), now, roots, whole, keep) {
+            let error = format!("{}: {e}", step.path);
+            if steps.len() == 1 {
+                return (done, Err(Failure::Other(error)));
+            }
+            let files = found
+                .iter()
+                .enumerate()
+                .map(|(j, (step, ..))| FileOutcome {
+                    path: step.path.to_owned(),
+                    state: match inspect_path(step.path, roots, whole) {
+                        Ok((_, after)) if is_back(&after, step.earlier) => "restored",
+                        // One that was not reached is as it was found.
+                        Ok((_, after)) if j != i || after.sum == now.sum => "not_restored",
+                        _ => "unknown",
+                    },
+                })
+                .collect();
+            return (done, Err(Failure::Partial { error, files }));
         }
-        if let Some(bytes) = now.bytes {
-            backups.push(Kept {
-                id: random_hex(8),
-                conversation: target.conversation.to_owned(),
-                path: target.path.to_owned(),
-                earlier: Some(bytes),
-                after: None,
-                who: "user",
-                at: now_ms(),
-                change: None,
-                copies: 1,
-                turn_id: None,
-                bot: None,
-                undone: false,
-            });
+        done.reverted += 1;
+        if now.sum.is_some() && now.bytes.is_none() {
+            done.not_kept.push(step.path.to_owned());
         }
-        reverted += 1;
     }
+    (done, Ok(()))
+}
 
+/// Puts one file back, which was found as `now`: its version is kept first, and it is looked at
+/// again right before, so a folder or a file swapped since is not written over.
+fn put_one(
+    step: &Step,
+    place: Option<&(Dir, String)>,
+    now: &Now,
+    roots: &[PathBuf],
+    whole: bool,
+    keep: &mut Keep,
+) -> Result<(), String> {
+    let text = |e: io::Error| e.to_string();
+    // The version on disk is kept before it is replaced: if it cannot be kept, the file is
+    // left as it is.
+    if let Some(bytes) = &now.bytes {
+        let backup = Kept {
+            id: random_hex(8),
+            conversation: step.conversation.to_owned(),
+            path: step.path.to_owned(),
+            earlier: Some(bytes.clone()),
+            after: None,
+            who: "user",
+            at: now_ms(),
+            change: None,
+            copies: 1,
+            turn_id: None,
+            bot: None,
+            undone: false,
+            state: CopyState::Done,
+        };
+        keep(&backup).map_err(|e| format!("the version was not kept: {e}"))?;
+    }
+    let (dir, name) = parent(step.path, roots, whole, step.earlier.is_some()).map_err(text)?;
+    let moved = match place {
+        Some((found, _)) => found.id().map_err(text)? != dir.id().map_err(text)?,
+        None => false,
+    };
+    if moved || look(&dir, &name).map_err(text)?.sum != now.sum {
+        return Err("changed while it was being undone".into());
+    }
+    match step.earlier {
+        Some(bytes) => dir.put(&name, bytes, now.mode.or(Some(0o644))),
+        None => dir.remove(&name).and_then(|_| dir.sync()),
+    }
+    .map_err(text)
+}
+
+/// Reverts every collapsed file touched in a turn.
+pub fn undo_turn(
+    copies: &[Kept],
+    roots: &[PathBuf],
+    whole: bool,
+    force: bool,
+    keep: &mut Keep,
+) -> TurnUndoOutcome {
+    let steps: Vec<Step> = collapse_turn_copies(copies)
+        .into_iter()
+        .map(|c| Step {
+            path: c.path,
+            conversation: c.conversation,
+            earlier: c.earlier,
+            after: c.expected_after,
+        })
+        .collect();
+    let (done, result) = put_back(&steps, roots, whole, force, keep);
     TurnUndoOutcome {
-        reverted,
-        backups,
-        result: Ok(()),
+        reverted: done.reverted,
+        not_kept: done.not_kept,
+        result,
     }
 }
 
 /// Undoes the change whose copies are `copies` (every file of one call) off the core thread.
-/// Without `force`, only while each file is as the change left it: all are looked at before any
-/// is touched, so a file changed since leaves every one of them as it is.
 pub fn undo_change(
     copies: &[Kept],
     roots: &[PathBuf],
     whole: bool,
     force: bool,
-    mut keep: impl FnMut(&Kept) -> Result<(), String>,
+    keep: &mut Keep,
 ) -> ChangeUndoOutcome {
-    let mut found = Vec::with_capacity(copies.len());
-    for kept in copies {
-        let (place, now) = match inspect_path(&kept.path, roots, whole) {
-            Ok(pair) => pair,
-            Err(e) => {
-                return ChangeUndoOutcome {
-                    result: Err(e.into()),
-                };
-            }
-        };
-        if !force && now.sum != kept.after {
-            return ChangeUndoOutcome {
-                result: Err(Failure::Changed(kept.path.clone())),
-            };
-        }
-        found.push((kept, place, now));
+    let steps: Vec<Step> = copies
+        .iter()
+        .map(|kept| Step {
+            path: &kept.path,
+            conversation: &kept.conversation,
+            earlier: kept.earlier.as_deref(),
+            after: kept.after.as_deref(),
+        })
+        .collect();
+    let (done, result) = put_back(&steps, roots, whole, force, keep);
+    ChangeUndoOutcome {
+        not_kept: done.not_kept,
+        result,
     }
-    for (kept, place, now) in found {
-        let earlier = kept.earlier.as_deref();
-        // Nothing to remove where the change made a file that is not there (forced).
-        if earlier.is_none() && now.sum.is_none() {
-            continue;
-        }
-        let (dir, name) = match place {
-            Some(place) => place,
-            None => match parent(&kept.path, roots, whole, true) {
-                Ok(place) => place,
-                Err(e) => {
-                    return ChangeUndoOutcome {
-                        result: Err(e.into()),
-                    };
-                }
-            },
-        };
-        // The version on disk is kept before it is replaced: if it cannot be kept, the file is
-        // left as it is.
-        if let Some(bytes) = now.bytes {
-            let backup = Kept {
-                id: random_hex(8),
-                conversation: kept.conversation.clone(),
-                path: kept.path.clone(),
-                earlier: Some(bytes),
-                after: None,
-                who: "user",
-                at: now_ms(),
-                change: None,
-                copies: 1,
-                turn_id: None,
-                bot: None,
-                undone: false,
-            };
-            if let Err(e) = keep(&backup) {
-                return ChangeUndoOutcome {
-                    result: Err(Failure::Other(format!("the version was not kept: {e}"))),
-                };
-            }
-        }
-        let applied = match earlier {
-            Some(bytes) => dir.put(&name, bytes, now.mode.or(Some(0o644))),
-            None => dir.remove(&name).map(|_| ()),
-        };
-        if let Err(e) = applied {
-            return ChangeUndoOutcome {
-                result: Err(e.into()),
-            };
-        }
+}
+
+/// What the file of a change nobody said the end of holds now, after removing what a write that
+/// was cut off left beside it.
+pub fn recover(copy: &Kept) -> proto::undo::State {
+    use proto::undo::State;
+    let Ok((place, now)) = inspect_path(&copy.path, &[], true) else {
+        return State::Unknown;
+    };
+    if let Some((dir, _)) = place {
+        let _ = dir.remove(&proto::undo::staged_name(&copy.id));
     }
-    ChangeUndoOutcome { result: Ok(()) }
+    if now.sum == copy.after {
+        State::Done
+    } else if is_back(&now, copy.earlier.as_deref()) {
+        State::NotDone
+    } else {
+        State::Unknown
+    }
 }
 
 #[cfg(test)]
@@ -531,7 +588,19 @@ mod tests {
             turn_id: Some("turn-1".into()),
             bot: Some("b1".into()),
             undone,
+            state: CopyState::Done,
         }
+    }
+
+    /// Undoes the turn in `root`, giving the versions it kept.
+    fn undone(copies: &[Kept], root: &Path, force: bool) -> (TurnUndoOutcome, Vec<Kept>) {
+        let mut backups = Vec::new();
+        let roots = [root.to_owned()];
+        let out = undo_turn(copies, &roots, false, force, &mut |k| {
+            backups.push(k.clone());
+            Ok(())
+        });
+        (out, backups)
     }
 
     #[test]
@@ -625,12 +694,12 @@ mod tests {
             ]
         );
 
-        let out = undo_turn(&copies, std::slice::from_ref(&root), false, false);
+        let (out, backups) = undone(&copies, &root, false);
         assert_eq!(out.result, Ok(()));
         assert_eq!(out.reverted, 2);
-        assert_eq!(out.backups.len(), 2);
+        assert_eq!(backups.len(), 2);
         assert!(
-            out.backups
+            backups
                 .iter()
                 .all(|k| k.who == "user" && k.turn_id.is_none())
         );
@@ -661,24 +730,23 @@ mod tests {
         assert_eq!(preview[1].path, a.to_str().unwrap());
 
         // Without force: ZERO files touched on disk.
-        let refused = undo_turn(&copies, std::slice::from_ref(&root), false, false);
+        let (refused, backups) = undone(&copies, &root, false);
         assert_eq!(
             refused.result,
             Err(Failure::Changed(b.to_str().unwrap().to_owned()))
         );
         assert_eq!(refused.reverted, 0);
-        assert!(refused.backups.is_empty());
+        assert!(backups.is_empty());
         assert_eq!(std::fs::read(&a).unwrap(), b"v1");
         assert_eq!(std::fs::read(&b).unwrap(), b"external");
 
         // With force: both files revert and replaced disk bytes are captured as user versions.
-        let forced = undo_turn(&copies, std::slice::from_ref(&root), false, true);
+        let (forced, backups) = undone(&copies, &root, true);
         assert_eq!(forced.result, Ok(()));
         assert_eq!(forced.reverted, 2);
         assert_eq!(std::fs::read(&a).unwrap(), b"v0");
         assert_eq!(std::fs::read(&b).unwrap(), b"b0");
-        let replaced_b = forced
-            .backups
+        let replaced_b = backups
             .iter()
             .find(|k| k.path == b.to_str().unwrap())
             .expect("replaced b.txt version kept");
@@ -714,7 +782,7 @@ mod tests {
             Err(Failure::Other(_))
         ));
         for force in [false, true] {
-            let out = undo_turn(&copies, std::slice::from_ref(&root), false, force);
+            let (out, _) = undone(&copies, &root, force);
             assert!(matches!(out.result, Err(Failure::Other(_))));
             assert_eq!(out.reverted, 0);
             assert_eq!(std::fs::read(&outside_file).unwrap(), b"v1");
@@ -727,7 +795,7 @@ mod tests {
         let preview = preview_turn(&copies, std::slice::from_ref(&root), false).unwrap();
         assert_eq!(preview.len(), 1);
         assert!(preview[0].conflict);
-        let refused = undo_turn(&copies, std::slice::from_ref(&root), false, false);
+        let (refused, _) = undone(&copies, &root, false);
         assert_eq!(
             refused.result,
             Err(Failure::Changed(target.to_str().unwrap().to_owned()))
@@ -735,7 +803,7 @@ mod tests {
         assert_eq!(std::fs::read(&outside_file).unwrap(), b"v1");
 
         // With force: replaces the link itself with a plain file, never writing through it.
-        let forced = undo_turn(&copies, std::slice::from_ref(&root), false, true);
+        let (forced, _) = undone(&copies, &root, true);
         assert_eq!(forced.result, Ok(()));
         assert_eq!(forced.reverted, 1);
         assert_eq!(std::fs::read(&outside_file).unwrap(), b"v1");

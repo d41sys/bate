@@ -269,7 +269,7 @@ fn build_changed(recorded: Option<&str>, current: &str) -> bool {
 fn record_build(build: &str) -> io::Result<()> {
     let run_dir = paths::run_dir();
     sys::create_private_dir(&run_dir)?;
-    sys::Dir::open(&run_dir)?.put(LAUNCH_AGENT_BUILD, build.as_bytes(), Some(0o600))
+    proto::dir::Dir::open(&run_dir)?.put(LAUNCH_AGENT_BUILD, build.as_bytes(), Some(0o600))
 }
 
 /// Registers the agent for `appd` with this process's environment and makes
@@ -486,7 +486,7 @@ fn fnv1a(bytes: &[u8]) -> u32 {
 fn write_plist(dir: &Path, file_name: &str, plist: &str) -> io::Result<()> {
     fs::create_dir_all(dir)?;
     // launchd refuses a plist that others can write.
-    sys::Dir::open(&fs::canonicalize(dir)?)?.put(file_name, plist.as_bytes(), Some(0o644))
+    proto::dir::Dir::open(&fs::canonicalize(dir)?)?.put(file_name, plist.as_bytes(), Some(0o644))
 }
 
 #[cfg(test)]

@@ -910,7 +910,7 @@ fn skills_of(bot: &str) -> Result<Vec<FileSkill>, String> {
 }
 
 fn collect(
-    dir: &sys::Dir,
+    dir: &proto::dir::Dir,
     prefix: &str,
     depth: usize,
     files: &mut Vec<SkillFile>,

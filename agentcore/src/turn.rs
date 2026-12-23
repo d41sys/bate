@@ -1,5 +1,6 @@
 //! One turn: model call, tool calls, model call, … until the model stops calling tools.
 
+use crate::files::{Binding, Journal};
 use crate::loop_guard::{LoopAction, LoopGuard, apply_nudge};
 use crate::mcp::Servers;
 use crate::model::{
@@ -10,11 +11,13 @@ use crate::session::Session;
 use crate::tools::{self, Control, lock};
 use crate::{Out, Work};
 use proto::connectors::Connector;
+use proto::deadlines;
 use proto::permissions::{APPROVE, DENY, Kind};
 use proto::projects::Peer;
 use proto::risk::{BrowserContext, DesktopContext, RiskSummary};
 use proto::{
-    CheckResult, ContextCategory, ContextReport, ContextSegment, Event, TurnEnd, TurnMode,
+    CheckResult, ContextCategory, ContextReport, ContextSegment, Event, MAX_EVENT_FRAME, TurnEnd,
+    TurnMode,
 };
 use serde_json::{Map, Value, json};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -127,6 +130,9 @@ pub struct Turn {
 /// What the turn waited for: the id of the question or message, then the choice or the
 /// other bot's reply, or why there is none.
 pub type Answer = (String, Result<String, String>);
+
+/// Before a question's id in an `Answer`: the service has stored the question.
+pub const STORED: &str = "stored:";
 
 pub const OPTIONS: [&str; 2] = [APPROVE, DENY];
 /// Most recent messages a compaction leaves as they are.
@@ -1611,6 +1617,11 @@ impl Turn {
             .map(|calls| self.out.interrupted(calls))
             .and_then(|()| session.mark_prompt(&nonce).map_err(saved))
             .and_then(|()| self.turn(session, mcp, &nonce, text));
+        // The turn's end is on disk before it is said.
+        let turn = match session.sync() {
+            Ok(()) => turn,
+            Err(e) => turn.and(Err(saved(e))),
+        };
         let (reason, error) = match turn {
             Ok((reason, error)) => (reason, error),
             Err(e) => (TurnEnd::Error, Some(e)),
@@ -1684,6 +1695,7 @@ impl Turn {
         }
         append_conditional_blocks(&mut user_msg, &cond_prompt);
         session.push(user_msg).map_err(saved)?;
+        session.sync().map_err(saved)?;
         self.refresh_context_snapshot(session, mcp, None);
         loop {
             let tools = self.tools(mcp, 0);
@@ -2212,28 +2224,7 @@ impl Turn {
         };
         let output = proto::safety::redact_tool_output(output);
         let image = lock(&self.control.image).take();
-        // The copies go before the result, which names the first; the others name it in
-        // `change`, and the first says how many there are, so one undo puts back every file
-        // the call changed. A call that changed a file it could not keep, or whose copies
-        // cannot all be named, sends none and offers no undo: never one for some files only.
-        let kept_list = std::mem::take(&mut *lock(&self.control.kept));
-        let named: Option<Vec<_>> = kept_list
-            .into_iter()
-            .map(|k| Some((crate::session::new_id().ok()?, k?)))
-            .collect();
-        let named = named.unwrap_or_default();
-        let copies = u32::try_from(named.len()).ok().filter(|&n| n > 1);
-        let undo = named.first().map(|(id, _)| id.clone());
-        for (n, (id, k)) in named.into_iter().enumerate() {
-            self.out.send(&Event::Kept {
-                id,
-                path: k.path,
-                earlier: k.earlier,
-                after: k.after,
-                change: if n == 0 { None } else { undo.clone() },
-                copies: if n == 0 { copies } else { None },
-            });
-        }
+        let undo = lock(&self.control.undo).take();
         self.out.send(&Event::ToolEnd {
             call: id,
             output: output.clone(),
@@ -3054,19 +3045,7 @@ impl Turn {
         }
         if extract_notes
             && !durable_facts.is_empty()
-            && let Err(e) =
-                crate::memory::append_compacted_notes(&self.dir, &durable_facts, |kept| {
-                    if let Ok(id) = crate::session::new_id() {
-                        self.out.send(&Event::Kept {
-                            id,
-                            path: kept.path,
-                            earlier: kept.earlier,
-                            after: kept.after,
-                            change: None,
-                            copies: None,
-                        });
-                    }
-                })
+            && let Err(e) = crate::memory::append_compacted_notes(&self.dir, &durable_facts, self)
         {
             eprintln!("compacted notes were not saved: {e}");
         }
@@ -3189,24 +3168,24 @@ impl Turn {
                 .and_then(Value::as_str)
                 .ok_or("`patch` must be text")?;
             let approved = tools::patch_targets(&self.work, &self.dir, patch)?;
+            let named = |b: &Binding| b.path.to_string_lossy().into_owned();
             if self.ephemeral
                 && approved
                     .iter()
-                    .any(|path| self.is_memory_write_target(path))
+                    .any(|b| self.is_memory_write_target(&named(b)))
             {
                 return Err(EPHEMERAL_MEMORY_ERR.into());
             }
-            for path in &approved {
+            for path in approved.iter().map(named) {
                 let title = format!("Apply patch to {path}");
-                self.allowed(Kind::Write, path.clone(), title)?;
+                self.allowed(Kind::Write, path, title)?;
             }
             // Planned again: written only if it still changes exactly the files approved.
-            let res = tools::apply_patch(&self.work, &self.dir, patch, &approved, &self.control);
+            let res =
+                tools::apply_patch(&self.work, &self.dir, patch, &approved, &self.control, self);
             if res.is_ok() {
                 let mut touched = lock(&self.control.touched);
-                for path in approved {
-                    touched.push(PathBuf::from(path));
-                }
+                touched.extend(approved.into_iter().map(|b| b.path));
             }
             return res;
         }
@@ -3232,13 +3211,32 @@ impl Turn {
         {
             return Err(EPHEMERAL_MEMORY_ERR.into());
         }
-        let action = match &connector {
+        let mut action = match &connector {
             Some(title) => Some((Kind::Connector, tool.to_owned(), title.clone())),
             None => tools::action(tool, args),
         };
+        // A change is authorised for the file the path leads to now, and made only to that.
+        let mut bound = None;
+        if connector.is_none()
+            && matches!(tool, "write" | "edit")
+            && let Some(raw) = args.get("path").and_then(Value::as_str)
+        {
+            let binding = tools::bind_target(&self.work, raw);
+            // Through a link, what is asked about is the file it leads to.
+            if let Ok(binding) = &binding
+                && binding.path != self.work.join(raw)
+                && let Some((_, target, title)) = &mut action
+            {
+                *target = binding.path.to_string_lossy().into_owned();
+                title.push_str(&format!(" → {target}"));
+            }
+            bound = Some(binding);
+        }
         if let Some((kind, target, title)) = action {
             self.allowed(kind, target, title)?;
         }
+        // Why the file cannot be changed is said once the person allowed it, as the tool's result.
+        let bound = bound.transpose()?;
         match connector {
             Some(_) => {
                 let res = mcp.call(tool, args, &self.control);
@@ -3248,7 +3246,8 @@ impl Turn {
                 res
             }
             None => {
-                let res = tools::run(tool, args, &self.work, &self.dir, &self.control);
+                let authorised = bound.as_ref().map(|b| (b, self as &dyn Journal));
+                let res = tools::run(tool, args, &self.work, &self.dir, &self.control, authorised);
                 if res.is_ok()
                     && matches!(tool, "read" | "write" | "edit")
                     && let Some(raw) = args.get("path").and_then(Value::as_str)
@@ -3694,7 +3693,14 @@ impl Turn {
                 if let Some((kind, target, title)) = tools::action(&call.name, &args) {
                     self.allowed(kind, target, title)?;
                 }
-                tools::run(&call.name, &args, &self.work, &self.dir, &self.control)
+                tools::run(
+                    &call.name,
+                    &args,
+                    &self.work,
+                    &self.dir,
+                    &self.control,
+                    None,
+                )
             })
         };
         let (output, is_error) = match result {
@@ -3817,9 +3823,10 @@ impl Turn {
             secret: None,
             risk,
         });
-        match self.answer(&id) {
+        match self.reply_of(&id) {
             Some(Ok(choice)) if choice == APPROVE => Ok(()),
-            Some(_) => Err("The user denied this action.".into()),
+            Some(Err(why)) => Err(unsaved(&why)),
+            Some(Ok(_)) => Err("The user denied this action.".into()),
             None => Err("Aborted by the user".into()),
         }
     }
@@ -3854,12 +3861,13 @@ impl Turn {
             }),
             risk: None,
         });
-        match self.answer(&id) {
+        match self.reply_of(&id) {
             Some(Ok(choice)) if choice == APPROVE => Ok(format!(
                 "Saved. You never see the value. Use `browser_vault_fill` with `secret_ref: \"{}\"` (or the browser's `type` action with `secret: \"{name}\"`); it fills the value only on {host}.",
                 proto::secrets::vault_ref(name)
             )),
-            Some(_) => Err("The person refused to give the secret.".into()),
+            Some(Err(why)) => Err(unsaved(&why)),
+            Some(Ok(_)) => Err("The person refused to give the secret.".into()),
             None => Err("Aborted by the user".into()),
         }
     }
@@ -3872,7 +3880,7 @@ impl Turn {
             request: id.clone(),
             args: args.clone(),
         });
-        match self.answer(&id) {
+        match self.reply_of(&id) {
             Some(result) => result,
             None => Err("Aborted by the user".into()),
         }
@@ -3900,7 +3908,7 @@ impl Turn {
             request: id.clone(),
             check,
         });
-        match self.answer(&id) {
+        match self.reply_of(&id) {
             Some(answer) => answer,
             None => Err("Aborted by the user".into()),
         }
@@ -3916,19 +3924,86 @@ impl Turn {
         id
     }
 
-    /// Waits for the answer to `id`; `None` when the turn was aborted meanwhile.
+    /// Waits for the answer to `id`; `None` when the turn was aborted meanwhile. For what the
+    /// person or another program takes its time over: no deadline.
     fn answer(&self, id: &str) -> Option<Result<String, String>> {
+        self.wait_until(id, None)
+    }
+
+    /// Waits for what the service only has to store or look up: it has `ACK` for that. For a
+    /// question, `ACK` is the time to say it is stored (`asked`), or to answer it; after
+    /// `asked` the person has as long as it takes.
+    fn reply_of(&self, id: &str) -> Option<Result<String, String>> {
+        self.wait_until(id, Some(Instant::now() + deadlines::ACK.get()))
+    }
+
+    fn wait_until(
+        &self,
+        id: &str,
+        mut deadline: Option<Instant>,
+    ) -> Option<Result<String, String>> {
         let rx = lock(&self.answers.rx);
         let answer = loop {
             match rx.recv_timeout(Duration::from_millis(100)) {
                 Ok((to, answer)) if to == id => break Some(answer),
+                Ok((to, _)) if to.strip_prefix(STORED) == Some(id) => deadline = None,
                 Ok(_) => {}
                 Err(RecvTimeoutError::Timeout) if !self.control.aborted() => {}
                 Err(_) => break None,
             }
+            if deadline.is_some_and(|d| Instant::now() >= d) {
+                break Some(Err("the service did not answer in time".into()));
+            }
         };
         *lock(&self.control.question) = None;
         answer
+    }
+}
+
+/// What the model is told when the person could not be asked.
+fn unsaved(why: &str) -> String {
+    format!("The question could not be saved, so nothing was done: {why}")
+}
+
+impl Journal for Turn {
+    fn home(&self) -> &Path {
+        &self.dir
+    }
+
+    fn keep(&self, operation: &str, copies: Vec<proto::undo::Copy>) -> Result<(), String> {
+        const TOO_MUCH: &str = "the change holds more than undo can keep";
+        let bytes: usize = copies
+            .iter()
+            .filter_map(|c| c.earlier.as_ref())
+            .map(Vec::len)
+            .sum();
+        if bytes as u64 > proto::undo::MAX_KEPT {
+            return Err(TOO_MUCH.into());
+        }
+        let event = Event::Keep {
+            operation: operation.to_owned(),
+            copies,
+        };
+        // As base64 and beside the paths it takes more: a frame over the bound ends the engine.
+        if bytes > MAX_EVENT_FRAME / 8
+            && serde_json::to_vec(&event).map_or(true, |v| v.len() >= MAX_EVENT_FRAME)
+        {
+            return Err(TOO_MUCH.into());
+        }
+        let _guard = lock(&self.answers.handshake);
+        *lock(&self.control.question) = Some(operation.to_owned());
+        self.out.send(&event);
+        match self.reply_of(operation) {
+            Some(result) => result.map(drop),
+            None => Err("aborted by the user".into()),
+        }
+    }
+
+    fn changed(&self, operation: &str, files: Vec<proto::undo::Outcome>) {
+        self.out.send(&Event::Changed {
+            operation: operation.to_owned(),
+            files,
+        });
     }
 }
 

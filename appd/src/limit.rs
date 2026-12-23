@@ -2,12 +2,13 @@
 //! and the folder of its project by the operating system (macOS `sandbox-exec`), not by the
 //! engine's good behaviour.
 
-use crate::{paths, sys};
+use crate::paths;
 use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
+use std::sync::LazyLock;
 
 /// Everything is allowed except what is named here. Later rules win.
 /// - Writing: only inside the bot's folder and its project's folder.
@@ -122,7 +123,7 @@ pub(crate) const UPDATE_KEY: &str = "BATE_UPDATE_KEY";
 /// The `BATE_*` settings an engine itself reads. Other `BATE_*` variables belong to the service
 /// (signing keys, channel endpoints, internal test hooks) and must not cross into limited
 /// processes.
-const ALLOWED_BATE: &[&str] = &[
+const ENGINE_SETTINGS: &[&str] = &[
     "BATE_MODEL",
     "BATE_MODEL_CONTEXT",
     "BATE_MODEL_IDLE_MS",
@@ -140,6 +141,10 @@ const ALLOWED_BATE: &[&str] = &[
     "BATE_FALLBACK_COOLDOWN_MS",
 ];
 
+/// `ENGINE_SETTINGS` and every deadline's variable.
+static ALLOWED_BATE: LazyLock<Vec<&str>> =
+    LazyLock::new(|| [ENGINE_SETTINGS, proto::deadlines::VARS].concat());
+
 /// Where the engine is told its working folder.
 const WORK: &str = "BATE_WORK_DIR";
 
@@ -155,7 +160,7 @@ fn allowed_env(name: &str) -> bool {
 /// Creates or opens `folder/.tmp` without following symlinks and forces mode `0o700` on the
 /// opened directory descriptor.
 fn prepare_tmp(folder: &Path) -> io::Result<PathBuf> {
-    let dir = sys::Dir::open(folder)?;
+    let dir = proto::dir::Dir::open(folder)?;
     let tmp = match dir.subdir(".tmp", true) {
         Ok(d) => d,
         Err(e) if matches!(e.raw_os_error(), Some(libc::ENOTDIR | libc::ELOOP)) => {
@@ -595,7 +600,7 @@ fn command_inner(
             ));
         }
         let mut command = Command::new(program);
-        proto::safety::apply_child_env(&mut command, ALLOWED_BATE);
+        proto::safety::apply_child_env(&mut command, &ALLOWED_BATE);
         command.current_dir(folder).env(WORK, work);
         return Ok(command);
     }
@@ -1139,6 +1144,9 @@ mod tests {
             "BATE_FALLBACK_API_KEY",
         ] {
             assert!(allowed_env(allowed), "{allowed} should be allowed");
+        }
+        for deadline in proto::deadlines::VARS {
+            assert!(allowed_env(deadline), "{deadline} should be allowed");
         }
         for blocked in [
             "BATE_MODEL_API_KEY",

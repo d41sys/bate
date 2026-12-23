@@ -69,6 +69,7 @@ pub enum DismissOutbox {
 }
 
 /// A file as it was before a change (`file_copies`, see "Undo" in PROTOCOL.md).
+#[derive(Clone)]
 pub struct Kept {
     /// What the engine named it, or the service for a copy of its own.
     pub id: String,
@@ -93,11 +94,58 @@ pub struct Kept {
     /// Output only: the bot whose copy it is, and whether the change was undone.
     pub bot: Option<String>,
     pub undone: bool,
+    pub state: CopyState,
+}
+
+/// How far the change that a copy was made for has come (`file_copies.state`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CopyState {
+    /// Kept, and the change may be being made.
+    Pending,
+    /// The file was changed (and every copy the service made of its own).
+    #[default]
+    Done,
+    /// The file is as it was: there is nothing to undo.
+    NotDone,
+    /// Neither as before nor as meant.
+    Unknown,
+    /// An undo is putting it back.
+    Undoing,
+}
+
+impl CopyState {
+    const ALL: [CopyState; 5] = [
+        CopyState::Pending,
+        CopyState::Done,
+        CopyState::NotDone,
+        CopyState::Unknown,
+        CopyState::Undoing,
+    ];
+
+    fn as_str(self) -> &'static str {
+        match self {
+            CopyState::Pending => "pending",
+            CopyState::Done => "done",
+            CopyState::NotDone => "not_done",
+            CopyState::Unknown => "unknown",
+            CopyState::Undoing => "undoing",
+        }
+    }
+}
+
+impl From<proto::undo::State> for CopyState {
+    fn from(state: proto::undo::State) -> CopyState {
+        match state {
+            proto::undo::State::Done => CopyState::Done,
+            proto::undo::State::NotDone => CopyState::NotDone,
+            proto::undo::State::Unknown => CopyState::Unknown,
+        }
+    }
 }
 
 /// The columns `kept_row` reads.
-const KEPT_COLUMNS: &str =
-    "id, bot, conversation, path, earlier, after_sum, who, at, undone_at, change, copies, turn_id";
+const KEPT_COLUMNS: &str = "id, bot, conversation, path, earlier, after_sum, who, at, undone_at, change, copies, turn_id, \
+     state";
 
 fn kept_row(r: &rusqlite::Row) -> Result<Kept> {
     Ok(Kept {
@@ -117,6 +165,12 @@ fn kept_row(r: &rusqlite::Row) -> Result<Kept> {
         change: r.get(9)?,
         copies: r.get(10)?,
         turn_id: r.get(11)?,
+        state: {
+            let state = r.get::<_, String>(12)?;
+            (CopyState::ALL.into_iter())
+                .find(|s| s.as_str() == state)
+                .unwrap_or(CopyState::Unknown)
+        },
     })
 }
 
@@ -543,7 +597,7 @@ CREATE TABLE IF NOT EXISTS room(seq INTEGER PRIMARY KEY AUTOINCREMENT, project T
 CREATE INDEX IF NOT EXISTS room_project ON room(project, seq);
 CREATE INDEX IF NOT EXISTS mail_to ON mail(to_bot, state, seq);
 CREATE INDEX IF NOT EXISTS mail_from ON mail(from_bot);
-CREATE TABLE IF NOT EXISTS file_copies(n INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, bot TEXT REFERENCES bots(id) ON DELETE CASCADE, project TEXT REFERENCES projects(id) ON DELETE CASCADE, conversation TEXT NOT NULL, path TEXT NOT NULL, earlier BLOB, after_sum TEXT, who TEXT NOT NULL, at INTEGER NOT NULL, undone_at INTEGER, told INTEGER NOT NULL DEFAULT 0, change TEXT, copies INTEGER NOT NULL DEFAULT 1, turn_id TEXT);
+CREATE TABLE IF NOT EXISTS file_copies(n INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, bot TEXT REFERENCES bots(id) ON DELETE CASCADE, project TEXT REFERENCES projects(id) ON DELETE CASCADE, conversation TEXT NOT NULL, path TEXT NOT NULL, earlier BLOB, after_sum TEXT, who TEXT NOT NULL, at INTEGER NOT NULL, undone_at INTEGER, told INTEGER NOT NULL DEFAULT 0, change TEXT, copies INTEGER NOT NULL DEFAULT 1, turn_id TEXT, state TEXT NOT NULL DEFAULT 'done');
 CREATE INDEX IF NOT EXISTS file_copies_path ON file_copies(path);
 CREATE TABLE IF NOT EXISTS seen(conversation TEXT PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE, seq INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS search_items(seq INTEGER PRIMARY KEY, conversation TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE, at INTEGER NOT NULL, kind TEXT NOT NULL, text TEXT NOT NULL);
@@ -1050,6 +1104,13 @@ fn migrate(conn: &Connection) -> Result<()> {
     }
     if !has_column(&tx, "file_copies", "turn_id")? {
         tx.execute("ALTER TABLE file_copies ADD COLUMN turn_id TEXT", [])?;
+    }
+    // Copies kept before were of changes already made.
+    if !has_column(&tx, "file_copies", "state")? {
+        tx.execute(
+            "ALTER TABLE file_copies ADD COLUMN state TEXT NOT NULL DEFAULT 'done'",
+            [],
+        )?;
     }
     tx.execute(
         "CREATE INDEX IF NOT EXISTS file_copies_turn ON file_copies(bot, turn_id, n)",
@@ -6262,39 +6323,147 @@ impl Store {
         )? > 0)
     }
 
-    /// Keeps a copy and drops the owner's oldest ones while they hold more than
-    /// `proto::undo::MAX_KEPT` (a copy counts its bytes and `ENTRY` more).
+    /// Keeps one copy: see `keep_all`.
     pub fn keep(&self, owner: Owner, k: &Kept) -> Result<()> {
+        self.keep_all(owner, std::slice::from_ref(k))
+    }
+
+    /// Keeps the version of a file that the person's undo is about to replace. They asked for
+    /// it, so there is room for it, also when the copies being undone fill the store: nothing is
+    /// dropped for it now, and the next `keep_all` drops the oldest.
+    pub fn keep_replaced(&self, owner: Owner, k: &Kept) -> Result<()> {
+        self.insert_copies(owner, std::slice::from_ref(k), false)
+    }
+
+    /// Keeps `copies` all at once and on the disk, and drops the owner's oldest ones while they
+    /// hold more than `proto::undo::MAX_KEPT` (a copy counts its bytes and `ENTRY` more). Copies
+    /// of a change that is being made or undone are never dropped. Keeps none, with an error,
+    /// when there is not the room for every one of `copies`.
+    pub fn keep_all(&self, owner: Owner, copies: &[Kept]) -> Result<()> {
+        self.insert_copies(owner, copies, true)
+    }
+
+    fn insert_copies(&self, owner: Owner, copies: &[Kept], bounded: bool) -> Result<()> {
         let (bot, project) = match owner {
             Owner::Bot(id) => (Some(id), None),
             Owner::Project(id) => (None, Some(id)),
         };
+        // The file is changed once this returns: what was there has to be past the drive's cache.
+        self.0.pragma_update(None, "fullfsync", true)?;
+        let kept = (|| {
+            let tx = self.0.unchecked_transaction()?;
+            let mut insert = tx.prepare_cached(
+                "INSERT INTO file_copies(id, bot, project, conversation, path, earlier, after_sum, who, at, change, copies, turn_id, state) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+            )?;
+            for k in copies {
+                insert.execute(params![
+                    k.id,
+                    bot,
+                    project,
+                    k.conversation,
+                    k.path,
+                    k.earlier,
+                    k.after,
+                    k.who,
+                    k.at,
+                    k.change,
+                    k.copies,
+                    k.turn_id,
+                    k.state.as_str()
+                ])?;
+            }
+            drop(insert);
+            if !bounded {
+                return tx.commit();
+            }
+            tx.execute(
+                "DELETE FROM file_copies WHERE state NOT IN ('pending', 'undoing') AND n IN \
+                 (SELECT n FROM (SELECT n, SUM(COALESCE(LENGTH(earlier), 0) + ?3) \
+                 OVER (ORDER BY state IN ('pending', 'undoing') DESC, n DESC) AS total \
+                 FROM file_copies WHERE bot IS ?1 AND project IS ?2) WHERE total > ?4)",
+                params![bot, project, proto::undo::ENTRY, proto::undo::MAX_KEPT],
+            )?;
+            let held: u64 = tx.query_row(
+                "SELECT COALESCE(SUM(COALESCE(LENGTH(earlier), 0) + ?3), 0) FROM file_copies \
+                 WHERE bot IS ?1 AND project IS ?2",
+                params![bot, project, proto::undo::ENTRY],
+                |r| r.get(0),
+            )?;
+            let mut all = true;
+            for k in copies {
+                all &= tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM file_copies WHERE id = ?1)",
+                    [&k.id],
+                    |r| r.get::<_, bool>(0),
+                )?;
+            }
+            if !all || held > proto::undo::MAX_KEPT {
+                // Dropped with the transaction: nothing is kept, and nothing older is lost.
+                return Err(rusqlite::Error::SqliteFailure(
+                    rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_FULL),
+                    Some("there is not the room to keep it for undo".into()),
+                ));
+            }
+            tx.commit()
+        })();
+        self.0.pragma_update(None, "fullfsync", false)?;
+        kept
+    }
+
+    /// Records what became of a file of `bot`'s change; true if its copy was waiting for that.
+    pub fn settle_copy(&self, bot: &str, id: &str, state: CopyState) -> Result<bool> {
+        Ok(self.0.execute(
+            "UPDATE file_copies SET state = ?3 WHERE id = ?1 AND bot = ?2 AND state = 'pending'",
+            params![id, bot, state.as_str()],
+        )? > 0)
+    }
+
+    /// Marks the copies `ids` as being put back (they are not dropped meanwhile), or, with
+    /// `false`, as done again.
+    pub fn set_undoing(&self, ids: &[String], undoing: bool) -> Result<()> {
+        let (from, to) = match undoing {
+            true => (CopyState::Done, CopyState::Undoing),
+            false => (CopyState::Undoing, CopyState::Done),
+        };
         let tx = self.0.unchecked_transaction()?;
-        tx.execute(
-            "INSERT INTO file_copies(id, bot, project, conversation, path, earlier, after_sum, who, at, change, copies, turn_id) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
-            params![
-                k.id,
-                bot,
-                project,
-                k.conversation,
-                k.path,
-                k.earlier,
-                k.after,
-                k.who,
-                k.at,
-                k.change,
-                k.copies,
-                k.turn_id
-            ],
-        )?;
-        tx.execute(
-            "DELETE FROM file_copies WHERE n IN (SELECT n FROM (SELECT n, \
-             SUM(COALESCE(LENGTH(earlier), 0) + ?3) OVER (ORDER BY n DESC) AS total \
-             FROM file_copies WHERE bot IS ?1 AND project IS ?2) WHERE total > ?4)",
-            params![bot, project, proto::undo::ENTRY, proto::undo::MAX_KEPT],
-        )?;
+        for id in ids {
+            tx.execute(
+                "UPDATE file_copies SET state = ?3 WHERE id = ?1 AND state = ?2",
+                params![id, from.as_str(), to.as_str()],
+            )?;
+        }
         tx.commit()
+    }
+
+    /// Records that an undo put the file of the copy `id` back to what hashes to `sum` (none:
+    /// removed it), so that asking for the rest again finds it as expected.
+    pub fn set_put_back(&self, id: &str, sum: Option<&str>) -> Result<()> {
+        self.0
+            .execute(
+                "UPDATE file_copies SET after_sum = ?2 WHERE id = ?1",
+                params![id, sum],
+            )
+            .map(drop)
+    }
+
+    /// The copies of changes that nobody said the end of (of `bot`'s, or of every bot's).
+    pub fn pending_copies(&self, bot: Option<&str>) -> Result<Vec<Kept>> {
+        let mut stmt = self.0.prepare_cached(&format!(
+            "SELECT {KEPT_COLUMNS} FROM file_copies \
+             WHERE state = 'pending' AND bot IS NOT NULL AND (?1 IS NULL OR bot = ?1) ORDER BY n"
+        ))?;
+        stmt.query_map([bot], kept_row)?.collect()
+    }
+
+    /// An undo that the service stopped in the middle of can be asked for again.
+    pub fn end_lost_undos(&self) -> Result<()> {
+        self.0
+            .execute(
+                "UPDATE file_copies SET state = 'done' WHERE state = 'undoing'",
+                [],
+            )
+            .map(drop)
     }
 
     /// The copy `id`, whoever owns it.
@@ -6328,18 +6497,22 @@ impl Store {
         let copies: Vec<Kept> = std::iter::once(Ok(first))
             .chain(rest)
             .collect::<Result<_>>()?;
-        Ok(if copies.len() == expected {
-            copies
-        } else {
-            Vec::new()
-        })
+        if copies.len() != expected {
+            return Ok(Vec::new());
+        }
+        // A file the change did not get to has nothing to put back.
+        Ok(copies
+            .into_iter()
+            .filter(|k| k.state != CopyState::NotDone)
+            .collect())
     }
 
     /// Marks the change `id` undone: its first copy and the others its call kept.
     pub fn set_undone(&self, id: &str, at: u64) -> Result<()> {
         self.0
             .execute(
-                "UPDATE file_copies SET undone_at = ?2 WHERE id = ?1 OR change = ?1",
+                "UPDATE file_copies SET undone_at = ?2 \
+                 WHERE (id = ?1 OR change = ?1) AND state != 'not_done'",
                 params![id, at],
             )
             .map(drop)
@@ -6361,7 +6534,8 @@ impl Store {
         let tx = self.0.unchecked_transaction()?;
         let updated = tx.execute(
             "UPDATE file_copies SET undone_at = ?3 \
-             WHERE who = 'bot' AND bot = ?1 AND turn_id = ?2 AND undone_at IS NULL",
+             WHERE who = 'bot' AND bot = ?1 AND turn_id = ?2 AND undone_at IS NULL \
+             AND state != 'not_done'",
             params![bot, turn_id, at],
         )?;
         tx.execute(
@@ -6382,7 +6556,7 @@ impl Store {
     pub fn versions(&self, path: &str) -> Result<Vec<Version>> {
         let mut stmt = self.0.prepare_cached(
             "SELECT id, at, LENGTH(earlier), who FROM file_copies \
-             WHERE path = ?1 AND earlier IS NOT NULL ORDER BY n DESC",
+             WHERE path = ?1 AND earlier IS NOT NULL AND state != 'not_done' ORDER BY n DESC",
         )?;
         stmt.query_map([path], |r| {
             Ok(Version {
@@ -6404,7 +6578,8 @@ impl Store {
     ) -> Result<Vec<(String, bool)>> {
         let mut stmt = self.0.prepare_cached(
             "SELECT path, earlier IS NULL FROM file_copies WHERE n IN (SELECT MIN(n) FROM file_copies \
-             WHERE bot = ?1 AND who = 'bot' AND (?2 IS NULL OR conversation = ?2) GROUP BY path) \
+             WHERE bot = ?1 AND who = 'bot' AND state != 'not_done' \
+             AND (?2 IS NULL OR conversation = ?2) GROUP BY path) \
              ORDER BY path",
         )?;
         stmt.query_map(params![bot, conversation], |r| Ok((r.get(0)?, r.get(1)?)))?
@@ -6423,7 +6598,7 @@ impl Store {
         self.0
             .query_row(
                 "SELECT earlier FROM file_copies WHERE bot = ?1 AND who = 'bot' AND path = ?3 \
-                 AND (?2 IS NULL OR conversation = ?2) ORDER BY n LIMIT 1",
+                 AND state != 'not_done' AND (?2 IS NULL OR conversation = ?2) ORDER BY n LIMIT 1",
                 params![bot, conversation, path],
                 |r| r.get(0),
             )
@@ -6434,7 +6609,8 @@ impl Store {
     pub fn latest_under(&self, dir: &str) -> Result<Vec<(String, Version)>> {
         let mut stmt = self.0.prepare_cached(
             "SELECT path, id, at, LENGTH(earlier), who FROM file_copies \
-             WHERE substr(path, 1, ?2) = ?1 AND earlier IS NOT NULL ORDER BY n DESC",
+             WHERE substr(path, 1, ?2) = ?1 AND earlier IS NOT NULL AND state != 'not_done' \
+             ORDER BY n DESC",
         )?;
         let prefix = format!("{dir}/");
         let rows = stmt.query_map(params![prefix, prefix.chars().count()], |r| {
@@ -7017,6 +7193,7 @@ mod tests {
             change: None,
             copies: 1,
             turn_id: None,
+            state: CopyState::Done,
             undone: false,
         };
         store.keep(Owner::Bot("b2"), &copy("other", 1)).unwrap();
@@ -9496,6 +9673,7 @@ mod tests {
                 change: None,
                 copies: 1,
                 turn_id: turn.map(str::to_owned),
+                state: CopyState::Done,
                 bot: None,
                 undone: false,
             }

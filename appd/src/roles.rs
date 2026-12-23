@@ -1,7 +1,7 @@
 //! Roles: files that describe ready-made bots a project can add. The format is in
 //! `docs/roles.md`.
 
-use crate::sys::Dir;
+use proto::dir::Dir;
 use proto::permissions::{Kind, Level};
 use serde::Serialize;
 use std::collections::HashMap;

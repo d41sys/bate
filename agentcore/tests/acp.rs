@@ -1351,7 +1351,7 @@ fn client_fs_write_text_file_is_permission_gated_and_emits_kept_undo() {
     );
     let canon_dir = bridge.dir.canonicalize().unwrap();
 
-    // Denied write must not touch disk or emit Event::Kept.
+    // A denied write does not touch disk and asks for no copy.
     bridge.prompt("write new");
     assert_eq!(
         bridge.next(),
@@ -1376,7 +1376,7 @@ fn client_fs_write_text_file_is_permission_gated_and_emits_kept_undo() {
     assert!(!bridge.dir.join("sub/created.txt").exists());
     assert_eq!(bridge.last_reply(912)["error"]["code"], -32000);
 
-    // Approved new file write creates parent dirs, writes content, and emits Event::Kept (earlier: None).
+    // An approved new file waits for the service to keep it, then is written with its folders.
     bridge.turn("write new");
     assert!(matches!(bridge.next(), Event::Question { question, .. } if question == "q2"));
     assert_eq!(
@@ -1386,32 +1386,16 @@ fn client_fs_write_text_file_is_permission_gated_and_emits_kept_undo() {
         }),
         None
     );
-    let events = bridge.rest();
-    assert_eq!(events.len(), 2, "{events:?}");
-    let Event::Kept {
-        id,
-        path,
-        earlier,
-        after,
-        change,
-        copies,
-    } = &events[0]
-    else {
-        panic!("expected Event::Kept, got {events:?}");
-    };
-    assert!(!id.is_empty());
-    assert_eq!(path, canon_dir.join("sub/created.txt").to_str().unwrap());
-    assert_eq!(earlier, &None);
-    assert_eq!(after, &Some(proto::undo::digest(b"fresh text")));
-    assert_eq!((change, copies), (&None, &None));
-    assert_eq!(events[1], end(TurnEnd::Done, None));
+    let copy = kept_write(&mut bridge, &bridge_path(&canon_dir, "sub/created.txt"));
+    assert_eq!(copy.earlier, None);
+    assert_eq!(copy.after, Some(proto::undo::digest(b"fresh text")));
     assert_eq!(
         fs::read_to_string(bridge.dir.join("sub/created.txt")).unwrap(),
         "fresh text"
     );
     assert_eq!(bridge.last_reply(912)["result"], json!({}));
 
-    // Approved overwrite emits Event::Kept with the previous content as `earlier`.
+    // An overwrite has the previous content kept.
     bridge.turn("write over");
     assert_eq!(
         bridge.next(),
@@ -1432,25 +1416,9 @@ fn client_fs_write_text_file_is_permission_gated_and_emits_kept_undo() {
         }),
         None
     );
-    let events = bridge.rest();
-    assert_eq!(events.len(), 2, "{events:?}");
-    let Event::Kept {
-        id,
-        path,
-        earlier,
-        after,
-        change,
-        copies,
-    } = &events[0]
-    else {
-        panic!("expected Event::Kept, got {events:?}");
-    };
-    assert!(!id.is_empty());
-    assert_eq!(path, canon_dir.join("existing.txt").to_str().unwrap());
-    assert_eq!(earlier.as_deref(), Some("old text"));
-    assert_eq!(after, &Some(proto::undo::digest(b"updated text")));
-    assert_eq!((change, copies), (&None, &None));
-    assert_eq!(events[1], end(TurnEnd::Done, None));
+    let copy = kept_write(&mut bridge, &bridge_path(&canon_dir, "existing.txt"));
+    assert_eq!(copy.earlier.as_deref(), Some(b"old text".as_slice()));
+    assert_eq!(copy.after, Some(proto::undo::digest(b"updated text")));
     assert_eq!(
         fs::read_to_string(bridge.dir.join("existing.txt")).unwrap(),
         "updated text"
@@ -2150,5 +2118,92 @@ fn an_agent_that_stops_reading_ends_the_turn_and_leaves_no_process() {
         assert_ne!(ended, TurnEnd::Done);
         // SAFETY: signal 0 only checks whether the process group still exists.
         assert_eq!(unsafe { libc::killpg(agent_pid, 0) }, -1);
+    }
+}
+
+fn bridge_path(dir: &Path, file: &str) -> String {
+    dir.join(file).to_str().unwrap().to_owned()
+}
+
+/// The `keep` of an approved write to `path`: nothing is written until it is answered, and the
+/// file is then reported changed and the turn ends.
+fn kept_write(bridge: &mut Bridge, path: &str) -> proto::undo::Copy {
+    let before = fs::read_to_string(path).ok();
+    let Event::Keep { operation, copies } = bridge.next() else {
+        panic!("expected a keep");
+    };
+    let [copy] = &copies[..] else {
+        panic!("expected one copy, got {copies:?}");
+    };
+    assert_eq!(copy.path, path);
+    assert_eq!(copy.id, operation);
+    assert_eq!(
+        fs::read_to_string(path).ok(),
+        before,
+        "written before it was kept"
+    );
+    let answer = Op::KeepResult {
+        operation,
+        error: None,
+    };
+    assert_eq!(bridge.request(answer), None);
+    let events = bridge.rest();
+    assert!(
+        matches!(&events[..], [Event::Changed { files, .. }, turn_end]
+            if files[0].state == proto::undo::State::Done && *turn_end == end(TurnEnd::Done, None)),
+        "{events:?}"
+    );
+    copy.clone()
+}
+
+#[test]
+fn a_client_write_whose_copy_the_service_cannot_keep_is_refused() {
+    let mut bridge = Bridge::start_custom(
+        "client-fs-unkept",
+        CLIENT_FS_AGENT,
+        &[("BATE_ACP_CLIENT_FS", "1"), ("BATE_ACK_MS", "300")],
+        |dir| {
+            fs::write(dir.join("existing.txt"), "old text").unwrap();
+        },
+    );
+    // Refused by the service, then never answered.
+    for (question, refusal) in [("q1", Some("no room")), ("q2", None)] {
+        if refusal.is_some() {
+            bridge.prompt("write over");
+        } else {
+            bridge.turn("write over");
+        }
+        assert!(matches!(bridge.next(), Event::Question { question: q, .. } if q == question));
+        assert_eq!(
+            bridge.request(Op::Answer {
+                question: question.into(),
+                choice: "Approve".into(),
+            }),
+            None
+        );
+        let Event::Keep { operation, .. } = bridge.next() else {
+            panic!("expected a keep");
+        };
+        if let Some(why) = refusal {
+            let answer = Op::KeepResult {
+                operation,
+                error: Some(why.into()),
+            };
+            assert_eq!(bridge.request(answer), None);
+        }
+        let events = bridge.rest();
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, Event::Changed { files, .. }
+                if files[0].state == proto::undo::State::NotDone)),
+            "{events:?}"
+        );
+        let said = bridge.last_reply(913)["error"]["message"].to_string();
+        assert!(said.contains("nothing was written"), "{said}");
+        assert_eq!(
+            fs::read_to_string(bridge.dir.join("existing.txt")).unwrap(),
+            "old text"
+        );
     }
 }

@@ -4,9 +4,12 @@
 //! agent's standard input and output. The agent keeps its own model, login and tools; this
 //! only translates.
 
+use crate::files::{self, Binding};
 use crate::tools::{OUTPUT_CAP, kill_group, lock};
 use proto::connectors::{Connector, Transport};
+use proto::deadlines;
 use proto::permissions::{APPROVE, DENY, Kind};
+use proto::pipe::{set_nonblocking, write_bounded};
 use proto::safety::apply_child_env;
 #[cfg(test)]
 use proto::safety::is_sensitive_env_name;
@@ -14,8 +17,7 @@ use proto::{Event, MAX_EVENT_FRAME, MAX_OP_FRAME, Op, PROTOCOL, Request, Tokens,
 use serde_json::{Map, Value, json};
 use std::collections::{HashMap, VecDeque};
 use std::fs;
-use std::io::{self, BufRead, BufReader, Read, Write};
-use std::os::fd::AsRawFd;
+use std::io::{self, BufRead, BufReader, Read};
 use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
@@ -98,7 +100,8 @@ enum ClientAction {
         limit: Option<u64>,
     },
     WriteTextFile {
-        path: String,
+        /// The file the write was asked about.
+        binding: Binding,
         content: String,
     },
     TerminalCreate {
@@ -216,11 +219,11 @@ impl Terminal {
     }
 }
 
-struct KeptWrite {
-    id: String,
-    path: String,
-    earlier: Option<String>,
-    after: String,
+/// A write that waits for the service to have kept what it replaces.
+struct Keeping {
+    request_id: Value,
+    prepared: files::Prepared,
+    deadline: Instant,
 }
 
 struct Bridge {
@@ -272,6 +275,10 @@ struct Bridge {
     aborted: bool,
     /// Deadline for the agent to finish an aborted turn before we escalate.
     cancel_deadline: Option<Instant>,
+    /// Writes waiting for `keep_result`, by operation.
+    keeping: HashMap<String, Keeping>,
+    /// Questions the service has neither said it stored nor answered, with the time it has.
+    unstored: HashMap<String, Instant>,
     /// A message did not reach the agent in time: nothing more is written, and it is stopped.
     stalled: bool,
 }
@@ -334,16 +341,6 @@ fn opt_str(params: &Value, key: &str) -> Result<Option<String>, String> {
             .as_str()
             .map(|s| Some(s.to_owned()))
             .ok_or_else(|| format!("`{key}` must be a string")),
-    }
-}
-
-fn earlier_text(path: &Path) -> Option<Option<String>> {
-    match fs::symlink_metadata(path) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Some(None),
-        Ok(m) if m.is_file() && m.len() <= proto::undo::MAX_FILE => {
-            fs::read_to_string(path).ok().map(Some)
-        }
-        _ => None,
     }
 }
 
@@ -674,43 +671,17 @@ fn read_text_file_in(
     Ok(proto::safety::redact_tool_output(out))
 }
 
-fn write_text_file(path: &str, content: &str) -> Result<Option<KeptWrite>, String> {
-    write_text_file_in(&crate::work_dir(), path, content)
-}
-
-fn write_text_file_in(work: &Path, path: &str, content: &str) -> Result<Option<KeptWrite>, String> {
+/// Binds the file the agent asks to write, for the question and the write. A link is not
+/// written through.
+fn bind_write(work: &Path, path: &str) -> Result<Binding, String> {
     let resolved = check_acp_path_in(work, path, true)?;
-    let before = earlier_text(&resolved);
-    if let Some(parent) = resolved.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+    if fs::symlink_metadata(&resolved).is_ok_and(|m| m.file_type().is_symlink()) {
+        return Err(format!(
+            "{}: a link, which is not written through",
+            resolved.display()
+        ));
     }
-    let mut file = fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(&resolved)
-        .map_err(|e| format!("{}: {e}", resolved.display()))?;
-    file.write_all(content.as_bytes())
-        .map_err(|e| format!("{}: {e}", resolved.display()))?;
-    let kept = before.and_then(|earlier| {
-        let real = resolved
-            .parent()?
-            .canonicalize()
-            .ok()?
-            .join(resolved.file_name()?);
-        let path = real.to_str()?.to_owned();
-        let id = crate::session::new_id().ok()?;
-        Some(KeptWrite {
-            id,
-            path,
-            earlier,
-            after: proto::undo::digest(content.as_bytes()),
-        })
-    });
-    Ok(kept)
+    files::bind(&resolved)
 }
 
 /// The agent's process group (equal to its pid), so neither it nor its children survive exit.
@@ -1175,44 +1146,6 @@ fn pick_option(params: &Value, kinds: &[&str]) -> Option<Value> {
     found.get("optionId").filter(|v| !v.is_null()).cloned()
 }
 
-/// Writes all of `bytes` to the pipe, which does not block, or gives up after [`WRITE_TIMEOUT`].
-fn write_bounded(pipe: &mut ChildStdin, mut bytes: &[u8]) -> io::Result<()> {
-    let deadline = Instant::now() + WRITE_TIMEOUT;
-    while !bytes.is_empty() {
-        match pipe.write(bytes) {
-            Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
-            Ok(n) => bytes = &bytes[n..],
-            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                let left = deadline.saturating_duration_since(Instant::now());
-                if left.is_zero() {
-                    return Err(io::ErrorKind::TimedOut.into());
-                }
-                let mut ready = libc::pollfd {
-                    fd: pipe.as_raw_fd(),
-                    events: libc::POLLOUT,
-                    revents: 0,
-                };
-                // SAFETY: one `pollfd` that lives for the call, on a pipe this function borrows.
-                unsafe { libc::poll(&mut ready, 1, left.as_millis() as libc::c_int + 1) };
-            }
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-            Err(e) => return Err(e),
-        }
-    }
-    Ok(())
-}
-
-fn set_nonblocking(pipe: &ChildStdin) -> io::Result<()> {
-    let fd = pipe.as_raw_fd();
-    // SAFETY: `fd` is open for as long as `pipe` is borrowed; these calls only read and set flags.
-    let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
-    // SAFETY: as above.
-    if flags < 0 || unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(())
-}
-
 impl Bridge {
     fn send(&mut self, message: &Value) {
         if self.stalled {
@@ -1221,7 +1154,7 @@ impl Bridge {
         let mut line = message.to_string();
         line.push('\n');
         // Any other failed write means the agent is gone; its closed output ends the program.
-        if let Err(e) = write_bounded(&mut self.agent, line.as_bytes()) {
+        if let Err(e) = write_bounded(&mut self.agent, line.as_bytes(), WRITE_TIMEOUT) {
             self.stalled = e.kind() == io::ErrorKind::TimedOut;
         }
     }
@@ -1479,8 +1412,27 @@ impl Bridge {
                     );
                 }
             }
+            Op::Asked { question, error } if self.permissions.contains_key(&question) => {
+                respond(id, Ok(()));
+                self.unstored.remove(&question);
+                if let Some(why) = error {
+                    self.not_stored(&question, &why);
+                }
+            }
+            Op::Asked { question, .. } => {
+                respond(id, Err(format!("question {question} is not open")))
+            }
+            Op::KeepResult { operation, error } => {
+                if self.keeping.contains_key(&operation) {
+                    respond(id, Ok(()));
+                    self.kept(&operation, error);
+                } else {
+                    respond(id, Err(format!("keep {operation} is not open")));
+                }
+            }
             Op::Answer { question, choice } => match self.permissions.remove(&question) {
                 Some(Pending::AgentPermission(p)) if choice == APPROVE || choice == DENY => {
+                    self.unstored.remove(&question);
                     respond(id, Ok(()));
                     let option = if choice == APPROVE { p.allow } else { p.reject };
                     let outcome = match option {
@@ -1493,6 +1445,7 @@ impl Bridge {
                 Some(Pending::ClientRequest { request_id, action })
                     if choice == APPROVE || choice == DENY =>
                 {
+                    self.unstored.remove(&question);
                     respond(id, Ok(()));
                     if choice == DENY {
                         self.send_error(&request_id, -32000, "Denied by user");
@@ -1618,6 +1571,8 @@ impl Bridge {
         self.context_injected = false;
         self.reset_session_config();
         self.permissions.clear();
+        self.keeping.clear();
+        self.unstored.clear();
         self.started.clear();
         self.in_progress_output.clear();
         self.aborted = false;
@@ -1626,6 +1581,11 @@ impl Bridge {
 
     /// Calls off every permission the agent waits for, in the agent and for the service.
     fn close_permissions(&mut self) {
+        self.unstored.clear();
+        let waiting: Vec<String> = self.keeping.keys().cloned().collect();
+        for operation in waiting {
+            self.kept(&operation, Some("the turn ended".into()));
+        }
         for (_, pending) in std::mem::take(&mut self.permissions) {
             match pending {
                 Pending::AgentPermission(p) => {
@@ -1959,6 +1919,8 @@ impl Bridge {
         self.permissions
             .insert(question.clone(), Pending::AgentPermission(permission));
         let (kind, target) = action(call);
+        self.unstored
+            .insert(question.clone(), Instant::now() + deadlines::ACK.get());
         out(&Event::Question {
             question,
             title: call["title"].as_str().unwrap_or("Use a tool").to_owned(),
@@ -1984,6 +1946,8 @@ impl Bridge {
             question.clone(),
             Pending::ClientRequest { request_id, action },
         );
+        self.unstored
+            .insert(question.clone(), Instant::now() + deadlines::ACK.get());
         out(&Event::Question {
             question,
             title,
@@ -2041,18 +2005,25 @@ impl Bridge {
                 let Some(content) = params["content"].as_str() else {
                     return self.send_error(&id, -32602, "`content` must be a string");
                 };
-                if let Err(e) = check_acp_path(path, true) {
-                    return self.send_error(&id, -32000, &e);
+                let work = crate::work_dir();
+                let binding = match bind_write(&work, path) {
+                    Ok(binding) => binding,
+                    Err(e) => return self.send_error(&id, -32000, &e),
+                };
+                let mut target = path.to_owned();
+                let mut title = format!("Write {path}");
+                // Through a link, what is asked about is the file it leads to.
+                if binding.path != work.join(path) {
+                    target = binding.path.to_string_lossy().into_owned();
+                    title.push_str(&format!(" → {target}"));
                 }
-                let path = path.to_owned();
                 let content = content.to_owned();
-                let title = format!("Write {path}");
                 self.ask_client_permission(
                     id,
                     Kind::Write,
-                    path.clone(),
+                    target,
                     title,
-                    ClientAction::WriteTextFile { path, content },
+                    ClientAction::WriteTextFile { binding, content },
                 );
             }
             "terminal/create" => {
@@ -2260,24 +2231,11 @@ impl Bridge {
                     Err(e) => self.send_error(&request_id, -32000, &e),
                 }
             }
-            ClientAction::WriteTextFile { path, content } => match write_text_file(&path, &content)
-            {
-                Ok(kept) => {
-                    if let Some(k) = kept {
-                        out(&Event::Kept {
-                            id: k.id,
-                            path: k.path,
-                            earlier: k.earlier,
-                            after: Some(k.after),
-                            // One file per write: no group to join or count.
-                            change: None,
-                            copies: None,
-                        });
-                    }
-                    self.send_result(&request_id, json!({}));
+            ClientAction::WriteTextFile { binding, content } => {
+                if let Err(e) = self.start_write(request_id.clone(), binding, content) {
+                    self.send_error(&request_id, -32000, &e);
                 }
-                Err(e) => self.send_error(&request_id, -32000, &e),
-            },
+            }
             ClientAction::TerminalCreate {
                 command,
                 args,
@@ -2293,6 +2251,117 @@ impl Bridge {
                     Err(e) => self.send_error(&request_id, -32000, &e),
                 }
             }
+        }
+    }
+
+    /// Has the service keep what the write replaces; `kept` writes.
+    fn start_write(
+        &mut self,
+        request_id: Value,
+        binding: Binding,
+        content: String,
+    ) -> Result<(), String> {
+        binding.check()?;
+        let change = files::Change {
+            label: binding.path.display().to_string(),
+            before: files::current(&binding.path)?,
+            after: Some(content.into_bytes()),
+            new_mode: None,
+            binding,
+        };
+        let Some(prepared) = files::prepare(&self.dir, vec![change])? else {
+            return Ok(());
+        };
+        let operation = prepared.operation.clone();
+        out(&Event::Keep {
+            operation: operation.clone(),
+            copies: prepared.copies.clone(),
+        });
+        let deadline = Instant::now() + deadlines::ACK.get();
+        self.keeping.insert(
+            operation,
+            Keeping {
+                request_id,
+                prepared,
+                deadline,
+            },
+        );
+        Ok(())
+    }
+
+    /// The write of `operation` goes on, or is given up for `error`.
+    fn kept(&mut self, operation: &str, error: Option<String>) {
+        let Some(keeping) = self.keeping.remove(operation) else {
+            return;
+        };
+        let (outcomes, result) = match error {
+            Some(why) => (
+                keeping.prepared.untouched(),
+                Err(format!(
+                    "the earlier content could not be kept, so nothing was written: {why}"
+                )),
+            ),
+            None => {
+                let applied = keeping.prepared.commit();
+                (applied.outcomes, applied.result)
+            }
+        };
+        out(&Event::Changed {
+            operation: operation.to_owned(),
+            files: outcomes,
+        });
+        match result {
+            Ok(()) => self.send_result(&keeping.request_id, json!({})),
+            Err(e) => self.send_error(&keeping.request_id, -32000, &e),
+        }
+    }
+
+    /// The next moment something the service owes is overdue.
+    fn due(&self) -> Option<Instant> {
+        let keeping = self.keeping.values().map(|k| k.deadline);
+        keeping.chain(self.unstored.values().copied()).min()
+    }
+
+    /// Gives up what the service did not answer in time.
+    fn overdue(&mut self) {
+        let now = Instant::now();
+        let late: Vec<String> = self
+            .keeping
+            .iter()
+            .filter(|(_, k)| k.deadline <= now)
+            .map(|(operation, _)| operation.clone())
+            .collect();
+        for operation in late {
+            self.kept(
+                &operation,
+                Some("the service did not answer in time".into()),
+            );
+        }
+        let late: Vec<String> = self
+            .unstored
+            .iter()
+            .filter(|(_, deadline)| **deadline <= now)
+            .map(|(question, _)| question.clone())
+            .collect();
+        for question in late {
+            self.not_stored(&question, "the service did not answer in time");
+        }
+    }
+
+    /// The question could not be saved: what it asked about does not happen.
+    fn not_stored(&mut self, question: &str, why: &str) {
+        self.unstored.remove(question);
+        let why = format!("The question could not be saved, so nothing was done: {why}");
+        match self.permissions.remove(question) {
+            Some(Pending::AgentPermission(p)) => {
+                eprintln!("{why}");
+                let result = json!({"outcome": {"outcome": "cancelled"}});
+                self.send_result(&p.request, result);
+            }
+            Some(Pending::ClientRequest { request_id, .. }) => {
+                self.send_error(&request_id, -32000, &why);
+            }
+            None => {}
         }
     }
 
@@ -2497,6 +2566,8 @@ fn start(program: &str, args: &[String]) -> io::Result<(Child, Bridge, mpsc::Rec
         plans: 0,
         aborted: false,
         cancel_deadline: None,
+        keeping: HashMap::new(),
+        unstored: HashMap::new(),
         stalled: false,
     };
     Ok((child, bridge, rx))
@@ -2534,7 +2605,12 @@ pub fn run(args: &[String]) -> i32 {
             code = 1;
             break;
         }
-        let next = match bridge.cancel_deadline {
+        bridge.overdue();
+        let deadline = [bridge.cancel_deadline, bridge.due()]
+            .into_iter()
+            .flatten()
+            .min();
+        let next = match deadline {
             None => inputs.recv().ok(),
             Some(deadline) => {
                 // Looked at before the queue: an agent that keeps talking cannot put it off.
@@ -2547,14 +2623,15 @@ pub fn run(args: &[String]) -> i32 {
                     Ok(input) => Some(input),
                     Err(RecvTimeoutError::Disconnected) => None,
                     Err(RecvTimeoutError::Timeout) => {
-                        if bridge.turn && bridge.aborted {
-                            eprintln!("the agent did not answer cancellation in time");
-                            let why =
-                                "the agent did not stop when asked, so its processes were killed";
-                            forced = Some((TurnEnd::Aborted, Some(why.to_owned())));
-                            break;
+                        if bridge.cancel_deadline.is_some_and(|d| d <= Instant::now()) {
+                            if bridge.turn && bridge.aborted {
+                                eprintln!("the agent did not answer cancellation in time");
+                                let why = "the agent did not stop when asked, so its processes were killed";
+                                forced = Some((TurnEnd::Aborted, Some(why.to_owned())));
+                                break;
+                            }
+                            bridge.cancel_deadline = None;
                         }
-                        bridge.cancel_deadline = None;
                         continue;
                     }
                 }
@@ -3090,13 +3167,22 @@ mod tests {
         let link = root.join("link.txt");
         symlink(&target, &link).unwrap();
         assert!(
-            write_text_file_in(&root, "link.txt", "overwritten").is_err(),
+            bind_write(&root, "link.txt").is_err(),
             "write_text_file must refuse writing through a symlink"
         );
         assert_eq!(fs::read_to_string(&target).unwrap(), "original");
 
         // Regular write succeeds.
-        assert!(write_text_file_in(&root, "plain.txt", "safe content\n").is_ok());
+        let binding = bind_write(&root, "plain.txt").unwrap();
+        let change = files::Change {
+            label: "plain.txt".into(),
+            before: None,
+            after: Some("safe content\n".into()),
+            new_mode: None,
+            binding,
+        };
+        let ledger = files::tests::Ledger::default();
+        assert!(files::apply(vec![change], &ledger).1.is_ok());
         assert_eq!(
             read_text_file_in(&root, "plain.txt", None, None).unwrap(),
             "safe content\n"

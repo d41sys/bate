@@ -1,12 +1,12 @@
 //! A bot's skills, for the window: installing a skill folder, listing, removing. Skills live
 //! in `skills/<name>/` in the bot's folder. The bot can write there and swap anything for a
-//! link at any moment, so, as with memory, the folder is held open (`sys::Dir`), and a skill is
+//! link at any moment, so, as with memory, the folder is held open (`proto::dir::Dir`), and a skill is
 //! copied in the service's own folder and moved in or out whole.
 
 use crate::memory::{folder, made};
-use crate::sys::Dir;
 use crate::sys::log;
 use crate::{download, login_path, paths, sys, workplaces};
+use proto::dir::Dir;
 use proto::skills::{self, DIR, FILE, Skill, SkillRequires};
 use ring::digest::{Context, SHA256};
 use serde::Serialize;

@@ -1089,7 +1089,7 @@ fn read_skill_state(db: &Path) -> SkillState {
 /// returns `CheckStatus::Fail` (so `healthy` stays true), and reports only declared names.
 fn check_skills(home: &Path, db: &Path, path_env: Option<&OsStr>) -> Check {
     const MAX_SHOWN: usize = 5;
-    let Ok(bots_dir) = sys::Dir::open(&home.join("bots")) else {
+    let Ok(bots_dir) = proto::dir::Dir::open(&home.join("bots")) else {
         return Check {
             name: "skills",
             status: CheckStatus::Ok,

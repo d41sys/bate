@@ -36,6 +36,8 @@ enum OpKind {
     CheckBackResult,
     AppleResult,
     Token,
+    KeepResult,
+    Asked,
     Stop,
 }
 
@@ -71,6 +73,8 @@ impl OpKind {
         Self::CheckBackResult,
         Self::AppleResult,
         Self::Token,
+        Self::KeepResult,
+        Self::Asked,
         Self::Stop,
     ];
 
@@ -183,6 +187,14 @@ impl OpKind {
                 checker: None,
                 error: None,
             },
+            Self::KeepResult => Op::KeepResult {
+                operation: String::new(),
+                error: None,
+            },
+            Self::Asked => Op::Asked {
+                question: String::new(),
+                error: None,
+            },
             Self::Stop => Op::Stop,
         }
     }
@@ -219,6 +231,8 @@ impl OpKind {
             Op::CheckBackResult { .. } => Self::CheckBackResult,
             Op::AppleResult { .. } => Self::AppleResult,
             Op::Token { .. } => Self::Token,
+            Op::KeepResult { .. } => Self::KeepResult,
+            Op::Asked { .. } => Self::Asked,
             Op::Stop => Self::Stop,
         }
     }
@@ -235,7 +249,8 @@ enum EventKind {
     Thinking,
     ToolStart,
     ToolEnd,
-    Kept,
+    Keep,
+    Changed,
     Question,
     Message,
     Browser,
@@ -271,7 +286,8 @@ impl EventKind {
         Self::Thinking,
         Self::ToolStart,
         Self::ToolEnd,
-        Self::Kept,
+        Self::Keep,
+        Self::Changed,
         Self::Question,
         Self::Message,
         Self::Browser,
@@ -329,13 +345,13 @@ impl EventKind {
                 is_error: false,
                 undo: None,
             },
-            Self::Kept => Event::Kept {
-                id: String::new(),
-                path: String::new(),
-                earlier: None,
-                after: None,
-                change: None,
-                copies: None,
+            Self::Keep => Event::Keep {
+                operation: String::new(),
+                copies: Vec::new(),
+            },
+            Self::Changed => Event::Changed {
+                operation: String::new(),
+                files: Vec::new(),
             },
             Self::Question => Event::Question {
                 question: String::new(),
@@ -461,7 +477,8 @@ impl EventKind {
             Event::Thinking { .. } => Self::Thinking,
             Event::ToolStart { .. } => Self::ToolStart,
             Event::ToolEnd { .. } => Self::ToolEnd,
-            Event::Kept { .. } => Self::Kept,
+            Event::Keep { .. } => Self::Keep,
+            Event::Changed { .. } => Self::Changed,
             Event::Question { .. } => Self::Question,
             Event::Message { .. } => Self::Message,
             Event::Browser { .. } => Self::Browser,

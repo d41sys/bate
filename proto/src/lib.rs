@@ -11,15 +11,19 @@ use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, Stdio};
 
 pub mod agents;
 pub mod apple;
+pub mod base64;
 pub mod brief;
 pub mod browser;
 pub mod connectors;
+pub mod deadlines;
 pub mod desktop;
+pub mod dir;
 pub mod keys;
 pub mod memory;
 pub mod net;
 pub mod paths;
 pub mod permissions;
+pub mod pipe;
 pub mod projects;
 pub mod qr;
 pub mod quick;
@@ -277,6 +281,19 @@ pub enum Op {
         connectors: Vec<connectors::Connector>,
         load: bool,
     },
+    /// What came of the open `keep` request: without `error`, every copy is on disk.
+    KeepResult {
+        operation: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
+    /// The service has stored the `question` and will ask (without `error`), or could not: then
+    /// the action does not run. A question the service answers by itself gets `answer` only.
+    Asked {
+        question: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
     /// Finish and exit.
     Stop,
 }
@@ -325,30 +342,24 @@ pub enum Event {
         call: String,
         output: String,
         is_error: bool,
-        /// The id of the first copy the call kept (`Kept`), which the window's Undo names: undoing
-        /// it undoes every file the call changed.
+        /// The `operation` of the call's `keep`, which the window's Undo names: undoing it
+        /// undoes every file the call changed.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         undo: Option<String>,
     },
-    /// The file a `write`, `edit` or `apply_patch` has just changed, as it was before, kept by
-    /// the service under `id` (`undo::MAX_FILE` at most; not for a file that was longer, a link
-    /// or one that is not text). Sent before the call's `tool_end`; not part of the transcript.
-    Kept {
-        id: String,
-        /// Full path of the file, with no link in the folders above it.
-        path: String,
-        /// Its text before; `null`: there was no file.
-        earlier: Option<String>,
-        /// `undo::digest` of the file as the change left it; `null`: the change removed it.
-        after: Option<String>,
-        /// Set on the copies after a call's first: that first copy's `id`, which the call's
-        /// `tool_end` names, so one undo puts back every file of the call.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        change: Option<String>,
-        /// Set on a call's first copy when the call kept more than one: how many it kept, so
-        /// the service can refuse to undo the call when it does not hold every one of them.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        copies: Option<u32>,
+    /// Files that a `write`, `edit` or `apply_patch` (or a note after compacting) is about to
+    /// change, as they are now. The engine waits until the service sends `keep_result` for
+    /// `operation` and changes nothing unless every copy is on disk. `operation` is the first
+    /// copy's id, which the call's `tool_end` names in `undo`: one undo puts back every file
+    /// of the operation. Not part of the transcript.
+    Keep {
+        operation: String,
+        copies: Vec<undo::Copy>,
+    },
+    /// What became of each file of `operation`, after `keep`. Not part of the transcript.
+    Changed {
+        operation: String,
+        files: Vec<undo::Outcome>,
     },
     /// The engine waits until the service sends `answer` for `question`.
     Question {

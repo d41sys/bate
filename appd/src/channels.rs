@@ -2085,7 +2085,7 @@ pub fn fetch_attachments(job: AttachmentJob, tx: Sender<Msg>) {
 
 fn save_inbox_file(
     bot: &str,
-    inbox: &sys::Dir,
+    inbox: &proto::dir::Dir,
     filename: &str,
     bytes: &[u8],
 ) -> std::io::Result<PathBuf> {

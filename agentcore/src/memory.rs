@@ -1,16 +1,16 @@
 //! Memory: what a bot keeps across conversations, as Markdown files in `memory/` in its folder.
 //! The user reads and edits the same files; the model sees them at the start of every turn.
 
+use crate::files::{self, Change, Journal};
 use proto::memory::{
     DIR, NoteScope, PROJECT, is_note_name, parse_frontmatter, strip_code_fences, today_utc_iso,
 };
 use serde_json::Value;
 use std::collections::HashSet;
 use std::fs::{self, File};
-use std::io::{self, Read, Write};
+use std::io::{self, Read};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Filename inside `memory/` where pre-compaction durable facts are appended.
 pub const COMPACTED_NOTES: &str = "compacted-notes.md";
@@ -851,12 +851,12 @@ pub fn extract_durable_notes(raw: &str) -> (String, Vec<DurableFact>) {
 }
 
 /// Appends deduplicated durable facts to `dir/memory/compacted-notes.md` with `O_NOFOLLOW`,
-/// single-link regular-file checks, a 32 KiB file cap, atomic temp+rename write, and invokes
-/// `before_commit` with the `Kept` record right before updating the target file.
+/// single-link regular-file checks and a 32 KiB file cap, as a change like any other: the
+/// version before is kept in `journal` first and the file is replaced whole.
 pub fn append_compacted_notes(
     dir: &Path,
     facts: &[DurableFact],
-    before_commit: impl FnOnce(crate::tools::Kept),
+    journal: &dyn Journal,
 ) -> io::Result<usize> {
     if facts.is_empty() {
         return Ok(0);
@@ -966,54 +966,24 @@ pub fn append_compacted_notes(
         return Ok(0);
     }
 
-    static NOTE_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
-    let seq = NOTE_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let tmp = mem_dir.join(format!(".compacted-notes.tmp-{}-{seq}", std::process::id()));
-    let mut file = fs::OpenOptions::new()
-        .create_new(true)
-        .write(true)
-        .mode(0o600)
-        .open(&tmp)?;
-    if let Err(e) = file
-        .write_all(updated.as_bytes())
-        .and_then(|()| file.flush())
-    {
-        drop(file);
-        let _ = fs::remove_file(&tmp);
-        return Err(e);
-    }
-    drop(file);
-
-    // Re-check target right before emitting `Event::Kept` and committing the atomic rename.
-    let target_ok = match fs::symlink_metadata(&target) {
-        Ok(m) => m.is_file() && m.nlink() == 1,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => true,
-        Err(_) => false,
-    };
-    if !fs::symlink_metadata(&mem_dir).is_ok_and(|m| m.is_dir()) || !target_ok {
-        let _ = fs::remove_file(&tmp);
+    let real = fs::canonicalize(&mem_dir)?.join(COMPACTED_NOTES);
+    let binding = files::bind(&real).map_err(io::Error::other)?;
+    if binding.path != real {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "compacted-notes.md changed unsafely before commit",
+            "compacted-notes.md is a symlink",
         ));
     }
-
-    let real_path = fs::canonicalize(&mem_dir)?
-        .join(COMPACTED_NOTES)
-        .to_str()
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "non-UTF-8 memory path"))?
-        .to_owned();
-    let kept = crate::tools::Kept {
-        path: real_path,
-        earlier,
-        after: Some(proto::undo::digest(updated.as_bytes())),
+    let change = Change {
+        binding,
+        label: format!("{DIR}/{COMPACTED_NOTES}"),
+        before: earlier.map(String::into_bytes),
+        after: Some(updated.into_bytes()),
+        new_mode: Some(0o600),
     };
-    before_commit(kept);
-
-    if let Err(e) = fs::rename(&tmp, &target) {
-        let _ = fs::remove_file(&tmp);
-        return Err(e);
-    }
+    files::apply(vec![change], journal)
+        .1
+        .map_err(io::Error::other)?;
     Ok(added)
 }
 
@@ -1187,33 +1157,34 @@ mod tests {
                 text: "Short PR descriptions".into(),
             },
         ];
-        let mut kept_records = Vec::new();
-        let added = append_compacted_notes(&folder, &facts, |k| kept_records.push(k)).unwrap();
+        let ledger = crate::files::tests::Ledger::default();
+        let records = || ledger.0.lock().unwrap().clone();
+        let added = append_compacted_notes(&folder, &facts, &ledger).unwrap();
         assert_eq!(added, 2);
-        assert_eq!(kept_records.len(), 1);
-        assert_eq!(kept_records[0].earlier, None);
+        assert_eq!(records().len(), 1);
+        assert_eq!(records()[0].earlier, None);
         let on_disk = fs::read_to_string(folder.join(DIR).join(COMPACTED_NOTES)).unwrap();
         assert_eq!(
-            kept_records[0].after.as_deref(),
+            records()[0].after.as_deref(),
             Some(proto::undo::digest(on_disk.as_bytes()).as_str())
         );
         assert!(on_disk.contains("- [decision] Use WAL mode\n"));
         assert!(on_disk.contains("- [preference] Short PR descriptions\n"));
 
         // Re-running with duplicates writes nothing and emits no Kept.
-        let added_dup = append_compacted_notes(&folder, &facts, |k| kept_records.push(k)).unwrap();
+        let added_dup = append_compacted_notes(&folder, &facts, &ledger).unwrap();
         assert_eq!(added_dup, 0);
-        assert_eq!(kept_records.len(), 1);
+        assert_eq!(records().len(), 1);
 
         // Appending one new fact records `earlier` as the previous content.
         let more = vec![DurableFact {
             kind: "fact",
             text: "Builds run in a shared target dir".into(),
         }];
-        let added_more = append_compacted_notes(&folder, &more, |k| kept_records.push(k)).unwrap();
+        let added_more = append_compacted_notes(&folder, &more, &ledger).unwrap();
         assert_eq!(added_more, 1);
-        assert_eq!(kept_records.len(), 2);
-        assert_eq!(kept_records[1].earlier.as_deref(), Some(on_disk.as_str()));
+        assert_eq!(records().len(), 2);
+        assert_eq!(records()[1].earlier.as_deref(), Some(on_disk.as_bytes()));
 
         // Symlink at `memory/compacted-notes.md` is rejected via O_NOFOLLOW.
         let outside = folder.join("outside.md");
@@ -1221,7 +1192,7 @@ mod tests {
         let target = folder.join(DIR).join(COMPACTED_NOTES);
         fs::remove_file(&target).unwrap();
         std::os::unix::fs::symlink(&outside, &target).unwrap();
-        let err = append_compacted_notes(&folder, &more, |_| panic!("must not emit Kept"));
+        let err = append_compacted_notes(&folder, &more, &ledger);
         assert!(err.is_err());
         assert_eq!(fs::read_to_string(&outside).unwrap(), "do not touch\n");
 
@@ -1231,7 +1202,7 @@ mod tests {
         fs::create_dir_all(&real_mem).unwrap();
         std::os::unix::fs::symlink(&real_mem, folder.join(DIR)).unwrap();
         assert!(!is_writable_memory_dir(&folder));
-        assert!(append_compacted_notes(&folder, &more, |_| panic!("must not emit Kept")).is_err());
+        assert!(append_compacted_notes(&folder, &more, &ledger).is_err());
 
         fs::remove_dir_all(&folder).unwrap();
     }
@@ -1346,10 +1317,8 @@ mod tests {
             kind: "fact",
             text: format!("use {}={}", "password", pad),
         }];
-        let added = append_compacted_notes(&folder, &direct_secret, |_| {
-            panic!("must not emit Kept for secret-only facts")
-        })
-        .unwrap();
+        let ledger = crate::files::tests::Ledger::default();
+        let added = append_compacted_notes(&folder, &direct_secret, &ledger).unwrap();
         assert_eq!(added, 0);
         assert!(!folder.join(DIR).join(COMPACTED_NOTES).exists());
 
@@ -1375,10 +1344,9 @@ mod tests {
                 fact.text
             );
         }
-        let mut kept_count = 0usize;
-        let added_benign = append_compacted_notes(&folder, &benign, |_| kept_count += 1).unwrap();
+        let added_benign = append_compacted_notes(&folder, &benign, &ledger).unwrap();
         assert_eq!(added_benign, 3);
-        assert_eq!(kept_count, 1);
+        assert_eq!(ledger.0.lock().unwrap().len(), 1);
 
         fs::remove_dir_all(&folder).unwrap();
     }
