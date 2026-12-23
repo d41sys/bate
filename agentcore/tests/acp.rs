@@ -2551,3 +2551,280 @@ fn a_prompt_that_waits_for_the_switch_can_be_stopped() {
     assert_eq!(bridge.rest(), [end(TurnEnd::Aborted, None)]);
     assert!(!bridge.log().contains("session/prompt"));
 }
+
+/// The prompts the agent was given.
+fn prompts(bridge: &Bridge) -> Vec<String> {
+    (bridge.log().lines())
+        .filter(|line| line.contains("\"method\":\"session/prompt\""))
+        .map(str::to_owned)
+        .collect()
+}
+
+#[test]
+fn what_a_prompt_that_never_went_carried_is_carried_by_the_next() {
+    for (name, block, reload) in [
+        ("context-stopped", "mode-silent", false),
+        ("context-refused", "mode-fails", false),
+        ("context-timed-out", "mode-silent", false),
+        ("context-reloaded", "mode-fails", true),
+    ] {
+        let mut bridge = Bridge::start_custom(
+            name,
+            AGENT,
+            &[("BATE_ACP_MODE_MS", "300")],
+            mark(&["unasked", block]),
+        );
+        let text = "never do X".to_owned();
+        assert_eq!(bridge.request(Op::Instructions { text }), None);
+        bridge.prompt("count tokens");
+        if name == "context-stopped" {
+            assert_eq!(bridge.request(Op::Abort), None);
+        }
+        assert!(matches!(bridge.rest()[..], [Event::TurnEnd { .. }]));
+        assert_eq!(prompts(&bridge), [""; 0]);
+        fs::remove_file(bridge.dir.join(block)).unwrap();
+        if reload {
+            // As the service does for changed connectors, or for an engine started again.
+            assert_eq!(
+                bridge.request(Op::Renew {
+                    connectors: Vec::new(),
+                    load: true
+                }),
+                None
+            );
+            assert!(matches!(bridge.next(), Event::Session { .. }));
+        }
+        bridge.turn("count tokens");
+        assert_eq!(bridge.rest(), [end(TurnEnd::Done, None)]);
+        let sent = prompts(&bridge);
+        assert!(sent[0].contains("never do X"), "{name}: {sent:?}");
+        // And once.
+        bridge.turn("count tokens");
+        bridge.rest();
+        let sent = prompts(&bridge);
+        assert!(!sent[1].contains("never do X"), "{name}: {sent:?}");
+    }
+}
+
+#[test]
+fn a_change_of_settings_that_is_not_answered_stops_the_prompt_and_is_sent_again() {
+    let mut bridge = Bridge::start_custom(
+        "config-silent",
+        AGENT,
+        &[("BATE_ACP_MODE_MS", "300")],
+        mark(&["asks", "config-silent"]),
+    );
+    assert_eq!(bridge.request(Op::Start { bot: "b".into() }), None);
+    assert!(matches!(bridge.next(), Event::Session { .. }));
+    let model = "m2".to_owned();
+    assert_eq!(
+        bridge.request(Op::SetModel {
+            model,
+            effort: None
+        }),
+        None
+    );
+    let why = "Nothing was sent: the agent did not confirm a change of its settings, so it is not \
+               known whether it still asks before it acts.";
+    for times in 1..=2 {
+        bridge.turn("hello");
+        nothing_is_sent(&mut bridge, why);
+        let asked = bridge.log().matches("session/set_config_option").count();
+        assert_eq!(asked, times);
+    }
+}
+
+/// An agent that says it is `$NAME`, opens its conversation in `$MODE` of `$MODES` and, asked to
+/// run a command, asks with the frames of codex-acp 2.9.0.
+const NAMED_AGENT: &str = r#"#!/bin/sh
+say() { printf '%s\n' "$1"; }
+result() { say "{\"jsonrpc\":\"2.0\",\"id\":$1,\"result\":$2}"; }
+update() { say "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"s1\",\"update\":$1}}"; }
+end() { update "{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"$1\"}}"; result "$prompt" '{"stopReason":"end_turn"}'; }
+printf '%s' "$OPENCODE_PERMISSION" > env.log
+. ./agent.env
+options=
+for m in $MODES; do options="$options${options:+,}{\"value\":\"$m\",\"name\":\"$m\"}"; done
+config() { say "[{\"id\":\"mode\",\"category\":\"mode\",\"type\":\"select\",\"currentValue\":\"$1\",\"options\":[$options]}]"; }
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> agent.log
+  id=$(printf '%s' "$line" | sed -n 's/^{"id":\([0-9]*\),.*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      result "$id" "{\"protocolVersion\":1,\"agentInfo\":{\"name\":\"$NAME\",\"version\":\"1\"},\"agentCapabilities\":{}}" ;;
+    *'"method":"session/new"'*)
+      result "$id" "{\"sessionId\":\"s1\",\"configOptions\":$(config "$MODE")}" ;;
+    *'"method":"session/set_mode"'*)
+      mode=$(printf '%s' "$line" | sed -n 's/.*"modeId":"\([^"]*\)".*/\1/p')
+      update "{\"sessionUpdate\":\"config_option_update\",\"configOptions\":$(config "$mode")}"
+      result "$id" '{}' ;;
+    *'"method":"session/prompt"'*)
+      prompt=$id
+      say '{"jsonrpc":"2.0","id":900,"method":"session/request_permission","params":{"sessionId":"s1","toolCall":{"toolCallId":"c1","kind":"execute","status":"pending","title":"touch ../x","rawInput":{"command":"touch ../x","cwd":"/w"}},"options":[{"optionId":"allow_once","name":"Yes, proceed","kind":"allow_once"},{"optionId":"allow_for_session","name":"Yes, and do not ask again for this command in this session","kind":"allow_always"},{"optionId":"cancel","name":"No, and tell Codex what to do differently","kind":"reject_once"}]}}' ;;
+    '{"id":900,'*)
+      case "$line" in
+        *'"optionId":"allow_once"'*) end ran ;;
+        *'"optionId":"cancel"'*) end "did not run" ;;
+      esac ;;
+  esac
+done
+"#;
+
+/// A bridge whose agent is `NAMED_AGENT`, run as `program`.
+fn named(test: &str, program: &[&str], name: &str, mode: &str, modes: &str) -> Bridge {
+    let dir = std::env::temp_dir().join(format!("bate-acp-{test}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let vars = format!("NAME='{name}'\nMODE='{mode}'\nMODES='{modes}'\n");
+    fs::write(dir.join("agent.env"), vars).unwrap();
+    for script in ["agent.sh", "opencode"] {
+        fs::write(dir.join(script), NAMED_AGENT).unwrap();
+        let run = fs::Permissions::from_mode(0o755);
+        fs::set_permissions(dir.join(script), run).unwrap();
+    }
+    let mut command = Command::new(env!("CARGO_BIN_EXE_agentcore"));
+    command.arg("acp").args(program).current_dir(&dir);
+    let mut bridge = Bridge {
+        engine: Engine::run(command).unwrap(),
+        dir,
+        sent: 0,
+        usage: Vec::new(),
+    };
+    assert!(matches!(bridge.next(), Event::Ready { .. }));
+    bridge
+}
+
+/// The question the agent's request becomes, after the row of the call it is about.
+fn question(bridge: &mut Bridge) -> Event {
+    loop {
+        match bridge.next() {
+            Event::ToolStart { .. } => {}
+            event => {
+                assert!(matches!(event, Event::Question { .. }), "{event:?}");
+                return event;
+            }
+        }
+    }
+}
+
+const CODEX_MODES: &str = "read-only workspace-write agent agent-full-access";
+
+#[test]
+fn a_known_agent_is_moved_to_a_mode_in_which_the_person_decides() {
+    let codex = "@agentclientprotocol/codex-acp";
+    let gemini = "gemini-cli";
+    for (test, name, mode, modes, target) in [
+        ("codex-review", codex, "agent", CODEX_MODES, "read-only"),
+        (
+            "codex-full",
+            codex,
+            "agent-full-access",
+            CODEX_MODES,
+            "read-only",
+        ),
+        // A permission profile of the person's own.
+        (
+            "codex-profile",
+            codex,
+            "permission-profile:x",
+            CODEX_MODES,
+            "read-only",
+        ),
+        (
+            "codex-writes",
+            codex,
+            "workspace-write",
+            CODEX_MODES,
+            "read-only",
+        ),
+        (
+            "gemini-edit",
+            gemini,
+            "autoEdit",
+            "default autoEdit yolo",
+            "default",
+        ),
+        (
+            "gemini-yolo",
+            gemini,
+            "yolo",
+            "default autoEdit yolo",
+            "default",
+        ),
+        (
+            "opencode-own",
+            "OpenCode",
+            "mine",
+            "build plan mine",
+            "build",
+        ),
+        (
+            "claude-dontask",
+            "@agentclientprotocol/claude-agent-acp",
+            "dontAsk",
+            "default dontAsk",
+            "default",
+        ),
+    ] {
+        let mut bridge = named(test, &["/bin/sh", "agent.sh"], name, mode, modes);
+        bridge.prompt("run it");
+        question(&mut bridge);
+        let switched = bridge.method_request("session/set_mode");
+        assert_eq!(switched["params"]["modeId"], target, "{test}");
+    }
+}
+
+#[test]
+fn codex_asks_the_person_and_yes_and_no_both_act() {
+    for (choice, said) in [(APPROVE, "ran"), (DENY, "did not run")] {
+        let mut bridge = named(
+            &format!("codex-{said}").replace(' ', "-"),
+            &["/bin/sh", "agent.sh"],
+            "@agentclientprotocol/codex-acp",
+            "agent",
+            CODEX_MODES,
+        );
+        bridge.prompt("run it");
+        let Event::Question {
+            question,
+            kind,
+            target,
+            ..
+        } = question(&mut bridge)
+        else {
+            panic!("no question");
+        };
+        assert_eq!(kind, Some(Kind::Run));
+        assert_eq!(target.as_deref(), Some("touch ../x"));
+        let asked = Op::Asked {
+            question: question.clone(),
+            error: None,
+        };
+        assert_eq!(bridge.request(asked), None);
+        let answer = Op::Answer {
+            question,
+            choice: choice.into(),
+        };
+        assert_eq!(bridge.request(answer), None);
+        let rest = bridge.rest();
+        assert!(rest.contains(&text(said)), "{rest:?}");
+    }
+}
+
+#[test]
+fn opencode_is_told_to_ask() {
+    let mut bridge = named(
+        "opencode-env",
+        &["./opencode", "acp"],
+        "OpenCode",
+        "build",
+        "build plan",
+    );
+    bridge.prompt("run it");
+    question(&mut bridge);
+    let env = fs::read_to_string(bridge.dir.join("env.log")).unwrap();
+    let rules: Value = serde_json::from_str(&env).unwrap();
+    assert_eq!(rules["*"], "ask", "{env}");
+    assert_eq!(rules["edit"], "ask", "{env}");
+    assert_eq!(rules["bash"], "ask", "{env}");
+}

@@ -1514,6 +1514,27 @@ impl Bridge {
         }
     }
 
+    /// Where it is noted, on disk, that the open conversation has not yet been given Bate's
+    /// context: it may be reopened by an engine started later.
+    fn unbriefed_mark(&self) -> Option<PathBuf> {
+        let session = self.session.as_deref()?;
+        let name: String = (session.chars())
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '-' {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .take(128)
+            .collect();
+        Some(
+            self.dir
+                .join(".agentcore")
+                .join(format!("unbriefed-{name}")),
+        )
+    }
+
     /// Applies any desired model, effort, or mode against the open session's advertised ACP options.
     fn sync_config(&mut self) {
         if self.opening {
