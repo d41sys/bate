@@ -27,6 +27,9 @@ const MAX_OUTPUT: usize = 1 << 16;
 
 static COMBINED: OnceLock<OsString> = OnceLock::new();
 static WARMING: AtomicBool = AtomicBool::new(false);
+/// The folders the person's own Terminal looks in, as far as the shell said; unset where it did
+/// not.
+static SHELL_OWN: OnceLock<OsString> = OnceLock::new();
 
 /// The combined `PATH`, read from the shell once per run, at the first call. That call waits for
 /// the shell (up to `WAIT`): the caller must not be the thread that answers requests, unless a
@@ -60,6 +63,21 @@ pub fn current_nonblocking() -> OsString {
     let own = env::var_os("PATH").unwrap_or_default();
     let own = join(&own, local_bin().as_os_str());
     fallback_path(Some(&own), &crate::adapters::bin_dir())
+}
+
+/// What the person types in Terminal to run the `claude` found at `claude`: its name, or its
+/// place where their shell was not seen to look in the folder the installer put it in. Call
+/// after [`get`].
+pub fn typed_claude(claude: Option<&Path>) -> &'static str {
+    let local = local_bin();
+    let on_shell = SHELL_OWN
+        .get()
+        .is_some_and(|path| env::split_paths(path).any(|dir| dir == local));
+    if !on_shell && claude.and_then(Path::parent) == Some(local.as_path()) {
+        "~/.local/bin/claude"
+    } else {
+        "claude"
+    }
 }
 
 /// Where Anthropic's installer puts `claude`, without adding it to the shell's `PATH`; looked in
@@ -120,6 +138,7 @@ fn login_paths() -> OsString {
     let count = |p: &OsStr| env::split_paths(p).filter(|d| d.is_absolute()).count();
     match from_shell() {
         Ok(shell) => {
+            let _ = SHELL_OWN.set(shell.clone());
             let all = join(&own, &shell);
             let own_count = count(&own);
             log!(

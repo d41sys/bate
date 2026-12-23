@@ -255,8 +255,8 @@ fn claude_on_this_mac_says_what_it_finds_of_claude_and_of_the_program_that_conne
     let none = json!({"name": "claude-agent-acp", "version": null, "old": null});
     assert_eq!(
         w.ok("claude_code", json!({})),
-        json!({"claude": null, "version": null, "tooOld": false, "signedIn": null,
-            "command": null, "adapter": none})
+        json!({"claude": null, "typed": "claude", "version": null, "tooOld": false,
+            "signedIn": null, "command": null, "adapter": none})
     );
     // Installed by the person since: found when asked again.
     let claude = claude_program(&bin, "2.1.330", "1");
@@ -270,7 +270,8 @@ fn claude_on_this_mac_says_what_it_finds_of_claude_and_of_the_program_that_conne
     claude_adapter(&bin, "0.108.0");
     assert_eq!(
         w.ok("claude_code", json!({})),
-        json!({"claude": claude, "version": "2.1.330", "tooOld": false, "signedIn": false,
+        json!({"claude": claude, "typed": "claude", "version": "2.1.330", "tooOld": false,
+            "signedIn": false,
             "command": ["claude-agent-acp"], "adapter": none})
     );
     let bot = w.create_bot();
@@ -451,10 +452,25 @@ done
 
 #[test]
 fn the_claude_adapter_runs_the_persons_own_claude_and_a_missing_sign_in_is_an_instruction() {
+    signed_out_on("ai-claude-signin", false, "claude");
+}
+
+#[test]
+fn a_claude_the_persons_shell_does_not_find_is_named_by_its_place() {
+    signed_out_on("ai-claude-signin-local", true, "~/.local/bin/claude");
+}
+
+/// A bot on Claude Code whose sign-in is missing, with `claude` on the shell's `PATH`, or only
+/// where Anthropic's installer puts it: the person is told to run `typed`.
+fn signed_out_on(name: &str, installed_only: bool, typed: &str) {
     build_engine();
-    let dirs = home("ai-claude-signin");
-    let bin = home("ai-claude-signin-bin");
-    let claude = program(&bin, "claude");
+    let dirs = home(name);
+    let bin = home(&format!("{name}-bin"));
+    let claude = if installed_only {
+        program(&dirs.join(".local/bin"), "claude")
+    } else {
+        program(&bin, "claude")
+    };
     let adapter = bin.join("claude-agent-acp");
     fs::write(&adapter, CLAUDE_STAND_IN).unwrap();
     fs::set_permissions(&adapter, fs::Permissions::from_mode(0o755)).unwrap();
@@ -462,12 +478,15 @@ fn the_claude_adapter_runs_the_persons_own_claude_and_a_missing_sign_in_is_an_in
     // Only the stand-ins and the system's own programs: never a `claude` the tester has.
     let _service = Service::start_with(&dirs, |c| {
         c.env_remove("APPD_ENGINE")
-            .env("PATH", format!("{}:/usr/bin:/bin", bin.display()));
+            .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+            .env("HOME", &*dirs);
     });
     let mut w = Window::connect(&dirs);
-    const SAY: &str = "Claude Code is not signed in on this Mac. Open Terminal, run `claude` and \
-        sign in there with your own account, then send your message again. Your own Claude Code \
-        settings, deny rules, hooks and key helpers do not apply in Bate.";
+    let say = format!(
+        "Claude Code is not signed in on this Mac. Open Terminal, run `{typed}` and sign in there \
+         with your own account, then send your message again. Your own Claude Code settings, deny \
+         rules, hooks and key helpers do not apply in Bate."
+    );
     for (n, flag) in ["signed-out-prompt", "signed-out-new"]
         .into_iter()
         .enumerate()
@@ -482,7 +501,7 @@ fn the_claude_adapter_runs_the_persons_own_claude_and_a_missing_sign_in_is_an_in
             text.contains("Authentication required") || text.contains("not signed in")
         });
         let text = said.to_string();
-        assert!(text.contains(SAY), "{flag} ({prompt}): {text}");
+        assert!(text.contains(&say), "{flag} ({prompt}): {text}");
         assert!(!text.contains("Authentication required"), "{flag}: {text}");
         assert_eq!(
             fs::read_to_string(dirs.join("bots").join(&bot).join("claude-exe")).unwrap(),
@@ -1356,4 +1375,22 @@ fn claude_code_is_found_where_anthropics_installer_puts_it() {
     let claude = claude_program(&home.join(".local/bin"), "2.1.330", "0");
     let found = w.ok("claude_code", json!({}));
     assert_eq!(found["claude"], json!(claude), "{found}");
+    // Their Terminal does not find it by its name.
+    assert_eq!(found["typed"], "~/.local/bin/claude", "{found}");
+}
+
+#[test]
+fn claude_on_the_shells_own_path_is_typed_by_its_name() {
+    let home = home("ai-claude-on-path");
+    let local = home.join(".local/bin");
+    claude_program(&local, "2.1.330", "0");
+    shell_with_path(&home, &format!("{}:/usr/bin:/bin", local.display()));
+    let _service = Service::start_with(&home, |c| {
+        c.env("APPD_ENGINE", home.join("fake-engine"))
+            .env("PATH", "/usr/bin:/bin")
+            .env("HOME", &*home);
+    });
+    let mut w = Window::connect(&home);
+    let found = w.ok("claude_code", json!({}));
+    assert_eq!(found["typed"], "claude", "{found}");
 }

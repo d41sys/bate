@@ -276,7 +276,7 @@ struct Bridge {
     /// How to sign in, as the agent says it.
     sign_in: String,
     /// What the person is told when a known agent says it is not signed in.
-    signed_out: Option<&'static str>,
+    signed_out: Option<String>,
     /// The bot's own folder: holds its `memory/` and `skills/`.
     dir: PathBuf,
     connectors: Vec<Connector>,
@@ -1744,8 +1744,8 @@ impl Bridge {
                                     .to_owned(),
                             )
                         } else {
-                            Err(match self.signed_out.filter(|_| signed_out) {
-                                Some(words) => words.to_owned(),
+                            Err(match self.signed_out.as_ref().filter(|_| signed_out) {
+                                Some(words) => words.clone(),
                                 None => why.to_owned(),
                             })
                         }
@@ -1818,7 +1818,8 @@ impl Bridge {
                         .ok_or("the agent opened no conversation".to_owned()),
                     // The agent's own login: say how, in the agent's words.
                     (Err(e), _)
-                        if !self.sign_in.is_empty() && self.signed_out != Some(e.as_str()) =>
+                        if !self.sign_in.is_empty()
+                            && self.signed_out.as_deref() != Some(e.as_str()) =>
                     {
                         Err(format!(
                             "{e}. If the agent is not signed in: {}",
@@ -2610,12 +2611,16 @@ const AUTH_REQUIRED: i32 = -32000;
 
 /// How the person signs in to a known agent: in Terminal, with the agent's own program. Bate
 /// never starts that and never sees the sign-in.
-fn signed_out_words(program: &str) -> Option<&'static str> {
-    Some(match Path::new(program).file_name()?.to_str()? {
+fn signed_out_words(program: &str) -> Option<String> {
+    let words = match Path::new(program).file_name()?.to_str()? {
         "claude-agent-acp" => {
-            "Claude Code is not signed in on this Mac. Open Terminal, run `claude` and sign in \
-             there with your own account, then send your message again. Your own Claude Code \
-             settings, deny rules, hooks and key helpers do not apply in Bate."
+            // The service says so where the person's Terminal does not find `claude` by name.
+            let claude = std::env::var("BATE_CLAUDE_TYPED").unwrap_or_else(|_| "claude".into());
+            return Some(format!(
+                "Claude Code is not signed in on this Mac. Open Terminal, run `{claude}` and sign \
+                 in there with your own account, then send your message again. Your own Claude \
+                 Code settings, deny rules, hooks and key helpers do not apply in Bate."
+            ));
         }
         "codex-acp" => {
             "Codex is not signed in on this Mac. Open Terminal, run `codex login` and sign in \
@@ -2630,7 +2635,8 @@ fn signed_out_words(program: &str) -> Option<&'static str> {
              sign in there, then send your message again."
         }
         _ => return None,
-    })
+    };
+    Some(words.to_owned())
 }
 
 /// How long an adapter may take to say its version.

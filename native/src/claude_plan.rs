@@ -45,6 +45,8 @@ const NODE_PAGE: &str = "https://nodejs.org/en/download";
 #[serde(rename_all = "camelCase")]
 struct Found {
     claude: Option<String>,
+    /// What the person types in Terminal to run it.
+    typed: Option<String>,
     version: Option<String>,
     #[serde(default)]
     too_old: bool,
@@ -262,6 +264,14 @@ fn opens(k: &Tokens, key: &str, words_of: &str, kind: Kind, url: &'static str) -
         .on_press_with(move |_: &mut App, act: &mut Act| act.open_url(url))
 }
 
+/// `short` where their Terminal finds `claude` by name, else `long`, as the service says.
+fn typed(found: &Found, short: &'static str, long: &'static str) -> &'static str {
+    match found.typed.as_deref() {
+        Some("~/.local/bin/claude") => long,
+        _ => short,
+    }
+}
+
 /// The word to type in Terminal, with a button that copies it.
 fn word(app: &App, k: &Tokens, word: &'static str) -> V {
     let copied = app.shell.claude_plan.copied == Some(word);
@@ -280,7 +290,10 @@ fn word(app: &App, k: &Tokens, word: &'static str) -> V {
         .child(
             button(
                 k,
-                &format!("claude-plan-copy-{}", word.replace(' ', "-")),
+                &format!(
+                    "claude-plan-copy-{}",
+                    word.trim_start_matches("~/.local/bin/").replace(' ', "-")
+                ),
                 if copied { "Copied" } else { "Copy" },
                 Kind::Fill,
                 true,
@@ -383,7 +396,11 @@ fn install_step(app: &App, k: &Tokens, found: &Found, stands: Stands) -> V {
         );
         vec![
             paragraph(k, &old),
-            word(app, k, "claude update"),
+            word(
+                app,
+                k,
+                typed(found, "claude update", "~/.local/bin/claude update"),
+            ),
             paragraph(k, "Then press Check again."),
             wrap_row().child(opens(
                 k,
@@ -520,7 +537,7 @@ fn sign_in_step(app: &App, k: &Tokens, found: &Found, stands: Stands) -> V {
         };
         vec![
             paragraph(k, &format!("{lead} {TERMINAL}")),
-            word(app, k, "claude"),
+            word(app, k, typed(found, "claude", "~/.local/bin/claude")),
             paragraph(
                 k,
                 &format!(

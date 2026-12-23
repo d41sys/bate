@@ -8294,6 +8294,9 @@ impl Core {
                 if is_claude_adapter(agent)
                     && let Some(claude) = project_server::on_path_in(login_path::get(), "claude")
                 {
+                    // What the person is told to type where its sign-in is missing.
+                    let typed = login_path::typed_claude(Some(&claude));
+                    command.env("BATE_CLAUDE_TYPED", typed);
                     command.env("CLAUDE_CODE_EXECUTABLE", claude);
                 }
             }

@@ -2,7 +2,7 @@
 //! whether it is signed in by its documented commands, and nothing else. Bate starts no session,
 //! begins no sign-in and reads no credential.
 
-use crate::{project_server, sys};
+use crate::{login_path, project_server, sys};
 use proto::{claude, safety};
 use serde_json::{Value, json};
 use std::ffi::OsStr;
@@ -19,7 +19,7 @@ const WAIT: Duration = Duration::from_secs(10);
 /// The most output read from them.
 const MOST: u64 = 16 * 1024;
 
-/// `{claude, version, tooOld, signedIn}` for the `claude` on `path`. `signedIn` is `null` where
+/// `{claude, typed, version, tooOld, signedIn}` for the `claude` on `path`. `signedIn` is `null` where
 /// it cannot be told: no `claude`, one too old to be asked, or a sign-in that Bate's own way of
 /// starting it would not find.
 pub fn found(path: &OsStr) -> Value {
@@ -36,6 +36,7 @@ pub fn found(path: &OsStr) -> Value {
         .and_then(|at| signed_in(at, path));
     json!({
         "claude": own,
+        "typed": login_path::typed_claude(own.as_deref()),
         "version": version.map(|[a, b, c]| format!("{a}.{b}.{c}")),
         "tooOld": too_old,
         "signedIn": signed_in,

@@ -28,6 +28,8 @@ struct Mac {
     connection: bool,
     /// The version of a connection on this Mac that is too old to be run.
     old: Option<&'static str>,
+    /// What the person types in Terminal to run `claude`.
+    typed: &'static str,
 }
 
 const READY: Mac = Mac {
@@ -36,6 +38,7 @@ const READY: Mac = Mac {
     signed_in: Some(true),
     connection: true,
     old: None,
+    typed: "claude",
 };
 const NOTHING: Mac = Mac {
     claude: None,
@@ -43,6 +46,7 @@ const NOTHING: Mac = Mac {
     signed_in: None,
     connection: false,
     old: None,
+    typed: "claude",
 };
 
 fn answering(service: &Fixture, mac: Mac) -> Arc<Mutex<Mac>> {
@@ -53,6 +57,7 @@ fn answering(service: &Fixture, mac: Mac) -> Arc<Mutex<Mac>> {
         json!({"claude": now.claude.map(|_| "/Users/me/.local/bin/claude"),
             "version": now.claude, "tooOld": now.too_old, "signedIn": now.signed_in,
             "command": now.connection.then(|| json!(["claude-agent-acp"])),
+            "typed": now.typed,
             "adapter": {"name": "claude-agent-acp", "version": null, "old": now.old}})
     });
     service.answer(
@@ -408,6 +413,39 @@ fn a_bot_already_on_claude_code_gets_the_disk_on_the_press_that_allows_it() {
     says(&mut w, &["the bot is in a turn; stop it first"]);
     assert_eq!(stands(&mut w)[3], "to do now");
     assert!(!disabled(&mut w, "claude-plan-disk"));
+}
+
+#[test]
+fn what_copy_takes_works_where_the_persons_terminal_does_not_find_claude() {
+    let installed_only = Mac {
+        typed: "~/.local/bin/claude",
+        ..READY
+    };
+    for (mac, button, line) in [
+        (
+            Mac {
+                signed_in: Some(false),
+                ..installed_only
+            },
+            "claude-plan-copy-claude",
+            "~/.local/bin/claude",
+        ),
+        (
+            Mac {
+                claude: Some("2.1.300"),
+                too_old: true,
+                signed_in: None,
+                ..installed_only
+            },
+            "claude-plan-copy-claude-update",
+            "~/.local/bin/claude update",
+        ),
+    ] {
+        let (mut w, _) = first_run(mac);
+        says(&mut w, &[line]);
+        press(&mut w, button);
+        assert_eq!(w.rt.clipboard().as_deref(), Some(line));
+    }
 }
 
 /// Writes every state of the setup, at the window's widths, to `BATE_PICS`, where one is asked
