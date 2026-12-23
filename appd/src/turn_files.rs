@@ -89,7 +89,8 @@ pub struct Rights {
     pub vault: Option<PathBuf>,
     /// The folder the bot works in, links followed: `list_changes` names files from here.
     pub work: Option<PathBuf>,
-    /// The files some bot has written inside an app.
+    /// The files some bot has written inside an app: needed only to choose the app for one
+    /// file, so the list of a turn's files leaves it empty.
     pub made: Vec<PathBuf>,
 }
 
@@ -424,7 +425,8 @@ pub fn act(
     }
     let opens = action == Action::Reveal && note.is_none() || app.is_some();
     if action == Action::Open && !opens {
-        return Err(("refused", note.unwrap_or_default()));
+        // Not `refused`: the file is as the bot left it, and can still be shown.
+        return Err(("only_shown", note.unwrap_or_default()));
     }
     if action != Action::Check {
         let mut open = Command::new(desktop::opener());

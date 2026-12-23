@@ -5136,7 +5136,18 @@ impl Core {
                         std::env::var_os("HOME").as_deref().map(Path::new),
                     ),
                 };
+                let db = paths::db();
                 self.reply_later(client, id, "turn_file", move || {
+                    let mut rights = rights;
+                    // Every bot's writes are looked through: here, not on `Core::run`.
+                    if action != turn_files::Action::Reveal {
+                        rights.made = Store::open_readonly(&db)
+                            .and_then(|store| store.written_in_apps())
+                            .map_err(internal)?
+                            .into_iter()
+                            .map(PathBuf::from)
+                            .collect();
+                    }
                     turn_files::act(&file, &rights, &opener, action)
                 });
                 Ok(None)
@@ -9067,13 +9078,7 @@ impl Core {
                 .map_err(internal)?
                 .map(|v| proto::dir::real_path(&v.path).unwrap_or(v.path)),
             work: self.changes_root(bot).ok(),
-            made: self
-                .store
-                .written_in_apps()
-                .map_err(internal)?
-                .into_iter()
-                .map(PathBuf::from)
-                .collect(),
+            made: Vec::new(),
         };
         Ok((files, rights))
     }

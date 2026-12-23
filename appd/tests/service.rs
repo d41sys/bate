@@ -9507,8 +9507,10 @@ fn a_bots_browser_reaches_only_the_hosts_of_its_network_limit() {
         &format!("open http://127.0.0.1:{a}/"),
     );
     assert!(page(&open).contains("hello"), "{open}");
-    // Another does not, as a page or as a tunnel, and is never reached.
-    for (nonce, scheme) in [("n2", "http"), ("n3", "https")] {
+    // Another does not, as a page or as a tunnel, and is never reached. The tunnel is tried
+    // first: Chrome loads an error page again by itself after a second, and a tunnel to this
+    // plain server, once the host is on the list, would hang the browser.
+    for (nonce, scheme) in [("n2", "https"), ("n3", "http")] {
         let refused = browse(
             &mut w,
             &home,
@@ -9564,6 +9566,8 @@ fn a_bots_browser_reaches_only_the_hosts_of_its_network_limit() {
         .next()
         .unwrap()
         .to_owned();
+    // Lifting the limit is refused in a turn, and a browser's result comes before its turn ends.
+    eventually("the turn to end", || bot_row(&mut w, &bot)["busy"] == false);
     w.ok("set_network", json!({"bot": bot, "hosts": null}));
     eventually("the held Chrome to end", || {
         !std::process::Command::new("kill")
@@ -43623,6 +43627,72 @@ fn a_server_is_removed_and_its_models_go_while_macos_would_ask_about_its_key() {
     eprintln!("Remove while the key is asked about: {reply}");
 }
 
+/// An app a bot wrote is not given a file, and what bots wrote inside apps is read only for a
+/// pressed file: a list does not wait on it, or fail with it.
+#[test]
+fn an_app_a_bot_wrote_is_not_given_a_file_and_listing_does_not_ask_for_them() {
+    build_engine();
+    let home = home("turn-files-app");
+    let person = home.join("person");
+    let app = person.join("Applications/Made.app");
+    fs::create_dir_all(app.join("Contents")).unwrap();
+    let app = app.canonicalize().unwrap();
+    let call = |id: &str, path: &str| {
+        tool_call_chunk(id, "write", json!({"path": path, "content": "words"}))
+    };
+    let (url, _requests) = scripted_model(vec![
+        call("c1", "note.txt"),
+        call("c2", app.join("Contents/Info.plist").to_str().unwrap()),
+        json!({"choices": [{"index": 0, "delta": {"content": "Done."}}]}),
+    ]);
+    let resolver = home.join("resolver");
+    fs::write(
+        &resolver,
+        format!("#!/bin/sh\necho '{}'\necho example.made\n", app.display()),
+    )
+    .unwrap();
+    fs::set_permissions(&resolver, fs::Permissions::from_mode(0o755)).unwrap();
+    let _service = Service::start_with(&home, |c| {
+        c.env_remove("APPD_ENGINE")
+            .env_remove("BATE_MODEL_API_KEY")
+            .env("BATE_MODEL_BASE_URL", &url)
+            .env("BATE_OSASCRIPT", &resolver)
+            .env("HOME", &person);
+    });
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    w.ok("set_model", json!({"bot": bot, "model": "m1"}));
+    w.ok("set_disk_access", json!({"bot": bot, "wholeDisk": true}));
+    w.ok(
+        "set_permission",
+        json!({"bot": bot, "kind": "write", "level": "always"}),
+    );
+    w.ok(
+        "prompt",
+        json!({"bot": bot, "nonce": "turn-1", "text": "write"}),
+    );
+    let end = w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "turn_end");
+    assert_eq!(end["entry"]["reason"], "done", "{end}");
+    let turn = json!({"bot": bot, "turnId": "turn-1"});
+    let files = w.ok("turn_files", turn.clone())["files"].clone();
+    let note = files[0]["path"].clone();
+    let check = json!({"bot": bot, "turnId": "turn-1", "path": note, "action": "check"});
+    let checked = w.ok("turn_file", check);
+    let said = checked["note"].as_str().unwrap_or_default();
+    assert!(said.contains("a bot could have written"), "{checked}");
+
+    // A row of what bots wrote inside apps that cannot be read.
+    let db = rusqlite::Connection::open(home.join("app.db")).unwrap();
+    db.busy_timeout(TIMEOUT).unwrap();
+    db.execute(
+        "INSERT INTO file_copies(id, bot, conversation, path, after_sum, who, at) \
+         VALUES ('bad', ?1, 'c', CAST(X'2F612E6170702FFF' AS TEXT), 'x', 'bot', 0)",
+        [&bot],
+    )
+    .unwrap();
+    assert_eq!(w.ok("turn_files", turn)["files"], files);
+}
+
 /// `turn_files` and `turn_file`: the files a turn changed, looked at again at each press, opened
 /// by a stand-in for `open`, and what could run only ever shown.
 #[test]
@@ -43744,9 +43814,10 @@ fn a_turns_files_are_listed_and_opened_only_while_they_are_what_the_bot_left() {
     for (name, action) in [("report.md", "open"), ("report.md", "reveal")] {
         w.ok("turn_file", press(&path(name), action));
     }
+    // Only shown is not unavailable: it has a code of its own.
     assert_eq!(
         refused(&mut w, "turn_file", press(&path("run.sh"), "open")),
-        "refused"
+        "only_shown"
     );
     w.ok("turn_file", press(&path("run.sh"), "reveal"));
     let log = format!(
@@ -43811,6 +43882,7 @@ fn a_turns_files_are_listed_and_opened_only_while_they_are_what_the_bot_left() {
         let checked = w.ok("turn_file", press(&chart, "check"));
         assert_eq!(checked["opens"], false, "{checked}");
         let reply = w.err("turn_file", press(&chart, "open"));
+        assert_eq!(reply["code"], "only_shown", "{reply}");
         assert!(reply["error"].as_str().unwrap().contains(words), "{reply}");
         assert_eq!(text_of(&opened), log);
     }
@@ -44746,6 +44818,54 @@ fn replacing_a_question_keeps_every_other_word_of_the_prompt() {
     }
     let kept = changed_job(&mut w, &bot, "research-scout", |_| {});
     assert_eq!(kept["prompt"], made["prompt"]);
+
+    // The question standing twice: there is no saying which of the two is meant.
+    let made = changed_job(&mut w, &bot, "research-scout", |r| {
+        let prompt = r["prompt"].as_str().unwrap().to_owned();
+        r["prompt"] = json!(format!(
+            "{prompt}\nThe question: Why new tides?\nThe question: Why new tides?"
+        ));
+    });
+    let mut again = install("Why third tides?");
+    again["replaceAnswer"] = json!(true);
+    let refused = w.err("install_recipe", again);
+    assert_eq!(refused["code"], "answer_unplaced", "{refused}");
+    let kept = changed_job(&mut w, &bot, "research-scout", |_| {});
+    assert_eq!(kept["prompt"], made["prompt"]);
+}
+
+#[test]
+fn a_question_with_no_end_of_its_own_is_replaced_only_where_its_line_ends() {
+    let home = home("routine-jobs-unended");
+    let _service = brief_service(&home);
+    let mut w = Window::connect(&home);
+    let bot = brief_bot_with_the_web(&mut w);
+    let install = |answer: &str| {
+        json!({"bot": bot, "recipeId": "research-scout", "answer": answer,
+            "replaceAnswer": true})
+    };
+    w.ok("install_recipe", install("Why tides"));
+    let made = changed_job(&mut w, &bot, "research-scout", |r| {
+        let prompt = r["prompt"].as_str().unwrap().to_owned();
+        r["prompt"] = json!(format!("{prompt} change"));
+    });
+    // Whether "change" is the question's or a note after it cannot be told.
+    let refused = w.err("install_recipe", install("New question"));
+    assert_eq!(refused["code"], "answer_unplaced", "{refused}");
+    // The same question is still the same.
+    let same = w.ok("install_recipe", install("Why tides"));
+    assert_eq!(same["routine"]["prompt"], made["prompt"], "{same}");
+    // With a line of its own after it, it is sure again.
+    changed_job(&mut w, &bot, "research-scout", |r| {
+        let prompt = r["prompt"].as_str().unwrap().to_owned();
+        r["prompt"] = json!(prompt.replace("Why tides change", "Why tides\nBe brief."));
+    });
+    let now = w.ok("install_recipe", install("New question"));
+    let prompt = now["routine"]["prompt"].as_str().unwrap();
+    assert!(
+        prompt.ends_with("The question: New question\nBe brief."),
+        "{prompt}"
+    );
 }
 
 #[test]

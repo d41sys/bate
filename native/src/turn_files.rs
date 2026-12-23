@@ -338,9 +338,15 @@ fn actions(app: &App, nonce: &str, at: usize, file: &Entry, k: &Tokens) -> V {
     let looked = app.state.pages.fetched(CHECK);
     let refused = refusal(app, nonce, file);
     let now = looked.and_then(|f| f.value.as_ref());
-    let opens = now.map_or(file.opens, |v| v["opens"] == Value::Bool(true));
-    let note = now
-        .and_then(|v| v["note"].as_str().map(str::to_owned))
+    // An Open may be asked before the look has answered: that it is only shown is not that it
+    // cannot be used.
+    let shown_only = (app.state.pages.saves.failure(ACT))
+        .filter(|failed| failed.code == "only_shown")
+        .map(|failed| failed.message.clone());
+    let opens = shown_only.is_none() && now.map_or(file.opens, |v| v["opens"] == Value::Bool(true));
+    let note = shown_only
+        .clone()
+        .or_else(|| now.and_then(|v| v["note"].as_str().map(str::to_owned)))
         .or_else(|| file.note.clone());
 
     let mut buttons = wrap_row()
@@ -395,9 +401,11 @@ fn actions(app: &App, nonce: &str, at: usize, file: &Entry, k: &Tokens) -> V {
         .radius(RADIUS_L)
         .shadows(shadow_2(k.scheme))
         .child(buttons);
-    // A refused Open is said once, as why the file cannot be used.
+    // A refused Open is said once, as why the file cannot be used, and one that is only shown
+    // as the note under it.
     if let Some(error) = app.state.pages.saves.error(ACT)
         && refused.as_deref() != Some(error)
+        && shown_only.as_deref() != Some(error)
     {
         out = out.child(small(error.to_owned(), k.danger).role(Role::Alert));
     }

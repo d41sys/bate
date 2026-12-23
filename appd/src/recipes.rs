@@ -125,6 +125,16 @@ fn asked_at<'a>(prompt: &'a str, q: &'a str) -> impl Iterator<Item = usize> + 'a
     at.into_iter()
 }
 
+/// Whether the question `q`, found at `at` in `prompt`, surely ends there. One with a mark of
+/// its own at its end does; else more words on its line may be the question made longer.
+fn ends_at(prompt: &str, at: usize, q: &str) -> bool {
+    q.ends_with(['.', '?', '!', '…', '。', '？', '！'])
+        || prompt[at + q.len()..]
+            .lines()
+            .next()
+            .is_none_or(|rest| rest.trim().is_empty())
+}
+
 /// The question the last install put into the routine.
 fn question_left(routine: &Routine) -> Option<String> {
     let left = routine.recipe_left.as_deref()?;
@@ -162,8 +172,12 @@ pub fn held(recipe: &Recipe, routine: &Routine, answer: &str) -> Held {
             {
                 return Held::Same;
             }
+            let once = |old: &str| {
+                let mut found = asked_at(prompt, old);
+                matches!((found.next(), found.next()), (Some(at), None) if ends_at(prompt, at, old))
+            };
             match left {
-                Some(old) if asked_at(prompt, &old).count() == 1 => Held::Another,
+                Some(old) if once(&old) => Held::Another,
                 None if !prompt.contains(QUESTION) => Held::Lost(
                     "has no question in it. Nothing was installed: add your question to the routine's prompt",
                 ),

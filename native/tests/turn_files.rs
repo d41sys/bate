@@ -157,6 +157,48 @@ fn a_fresh_look_replaces_an_old_refusal_and_a_gone_file_looks_gone() {
 }
 
 #[test]
+fn an_open_of_a_file_that_is_only_shown_leaves_it_usable_and_in_reach_of_finder() {
+    let mut w = world((1180.0, 900.0), false);
+    let words = "It is only shown in Finder, because no app on this Mac opens this kind of file.";
+    // Open is pressed before the look at the file has answered.
+    w.service.hold("turn_file");
+    press(&mut w, "file-n3-1");
+    w.service.refuse("turn_file", "only_shown", words);
+    press(&mut w, "turn-file-open");
+    w.service
+        .wait_request(|r| r["type"] == "turn_file" && r["action"] == "open");
+    w.service.release("turn_file");
+    settle(&mut w.rt, |a| a.state.idle());
+    rest(&mut w.rt);
+    assert_eq!(chip(&mut w, 1), "harvest-plan.xlsx, Spreadsheet · 12.3 KiB");
+    assert!(!has_key(&mut w.rt, "turn-file-open"));
+    assert!(has_key(&mut w.rt, "turn-file-reveal"));
+    let said = texts(&mut w.rt);
+    assert_eq!(said.iter().filter(|t| *t == words).count(), 1, "{said:?}");
+}
+
+#[test]
+fn a_turn_that_also_proposed_a_routine_has_its_card_and_under_it_the_files() {
+    let mut w = world((1180.0, 900.0), false);
+    w.service.say(
+        "b1",
+        json!({"type": "routine_card", "id": "abc", "status": "pending", "routineId": null,
+            "when": "Every day at 08:00, UTC time",
+            "proposal": {"name": "Index", "prompt": "Check the index.",
+                "schedule": {"frequency": "daily", "interval": 1, "time": "08:00", "timezone": "UTC"}}}),
+    );
+    settle(&mut w.rt, |a| {
+        a.shown.iter().any(|i| i.kind() == "routine_card") && a.state.idle()
+    });
+    w.rt.finish_rows();
+    assert_eq!(chip(&mut w, 0), "index.md, Text · 214 B");
+    let card = bounds(&mut w, "routine-card-abc-create");
+    assert!(bounds(&mut w, "file-n3-0").1 > card.1);
+    act(&mut w, "file-n3-0");
+    assert!(has_key(&mut w.rt, "turn-file-open") && has_key(&mut w.rt, "routine-card-abc-create"));
+}
+
+#[test]
 fn copy_path_takes_the_path_and_changes_shows_that_file_first_and_open() {
     let mut w = world((1280.0, 900.0), false);
     act(&mut w, "file-n3-4");
