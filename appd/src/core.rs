@@ -15294,9 +15294,15 @@ impl Core {
                     .oauth_key(&bot, &name, &sys::random_hex(16))
                     .and_then(|_| self.store.set_tokens(&bot, &name, tokens.as_deref()));
                 match kept {
-                    // Signed in or out: the engine gains or loses the connector.
-                    Ok(_) if had.is_some() != tokens.is_some() => self.connectors_changed(&bot),
-                    Ok(_) => {}
+                    Ok(_) => {
+                        // Over ended tokens too: what the last start found is not so any more.
+                        self.signed_out_seen.remove(&bot);
+                        self.held_seen.get_mut().clear();
+                        // Signed in or out: the engine gains or loses the connector.
+                        if had.is_some() != tokens.is_some() {
+                            self.connectors_changed(&bot);
+                        }
+                    }
                     Err(e) => log!("bot {bot}: sign-in of connector {name} not stored: {e}"),
                 }
             }

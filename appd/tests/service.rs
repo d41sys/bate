@@ -7042,6 +7042,8 @@ struct Remote {
     ends: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// `/token` gives no tokens.
     refuses: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// `/token` gives no refresh token.
+    bare: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Remote {
@@ -7058,6 +7060,8 @@ impl Remote {
         );
         let (base, log, life) = (format!("http://{host}"), seen.clone(), lifetime.clone());
         let (end, refuse) = (ends.clone(), refuses.clone());
+        let bare = Arc::new(AtomicBool::new(false));
+        let no_refresh = bare.clone();
         std::thread::spawn(move || {
             let mut tokens = 0;
             for stream in listener.incoming().flatten() {
@@ -7135,13 +7139,12 @@ impl Remote {
                     "/token" => {
                         log.lock().unwrap().push(format!("token {body}"));
                         tokens += 1;
-                        (
-                            200,
-                            "",
-                            json!({"access_token": format!("access-{tokens}"),
-                                "refresh_token": format!("refresh-{tokens}"),
-                                "expires_in": life.load(Ordering::SeqCst)}),
-                        )
+                        let mut given = json!({"access_token": format!("access-{tokens}"),
+                            "expires_in": life.load(Ordering::SeqCst)});
+                        if !no_refresh.load(Ordering::SeqCst) {
+                            given["refresh_token"] = json!(format!("refresh-{tokens}"));
+                        }
+                        (200, "", given)
                     }
                     "/mcp" if method == "GET" => (401, "", json!({"error": "invalid_token"})),
                     "/mcp" => {
@@ -7175,6 +7178,7 @@ impl Remote {
             lifetime,
             ends,
             refuses,
+            bare,
         }
     }
 
@@ -46163,4 +46167,72 @@ fn a_routine_every_25_minutes_says_the_mac_will_be_asleep_though_keeping_awake_i
     eventually("the warning", || {
         routine_row(&mut w, &bot, &id)["sleepsAfterMin"] == 10
     });
+}
+
+/// Signs `notes` of `bot` in as a browser that comes back with a code would.
+fn sign_in_notes(w: &mut Window, bot: &str) {
+    let address = w.ok("sign_in_connector", json!({"bot": bot, "name": "notes"}))["url"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let field = |name: &str| {
+        let query = address.split_once('?').unwrap().1;
+        (query.split('&'))
+            .find_map(|pair| pair.strip_prefix(&format!("{name}=")))
+            .unwrap_or_else(|| panic!("no {name} in {address}"))
+            .replace("%3A", ":")
+            .replace("%2F", "/")
+    };
+    let back = field("redirect_uri");
+    let host = back
+        .strip_prefix("http://")
+        .unwrap()
+        .split('/')
+        .next()
+        .unwrap();
+    let page = raw_http(
+        host,
+        &format!(
+            "GET /oauth/callback?code=the-code&state={} HTTP/1.1\r\nhost: {host}\r\n\r\n",
+            field("state")
+        ),
+    );
+    assert!(page.contains("Signed in"), "{page}");
+}
+
+#[test]
+fn signing_in_again_over_an_ended_token_lets_the_waiting_run_go() {
+    use std::sync::atomic::Ordering;
+    let home = home("miss-signed-in-again");
+    set_clock(&home, BEFORE_DST);
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    let remote = Remote::start();
+    let url = format!("http://{}/mcp", remote.host);
+    w.ok(
+        "set_connector",
+        json!({"bot": bot, "connector": {"name": "notes", "enabled": true, "oauth": true,
+            "transport": {"type": "http", "url": url, "headers": {}}}}),
+    );
+    // A token that has ended, with nothing to renew it with: signed out, with tokens stored.
+    remote.lifetime.store(0, Ordering::SeqCst);
+    remote.bare.store(true, Ordering::SeqCst);
+    sign_in_notes(&mut w, &bot);
+    new_routine(&mut w, &bot, "Brief", daily_at_nine(), Some("run"));
+    set_clock(&home, BEFORE_DST + 10 * HOUR);
+    eventually("waiting for the sign-in", || {
+        misses(&mut w)
+            .first()
+            .is_some_and(|m| m["miss"]["waiting"] == true && m["miss"]["why"] == "signed_out")
+    });
+    assert_eq!(prompt_count(&home, &bot), 0);
+
+    remote.lifetime.store(3600, Ordering::SeqCst);
+    sign_in_notes(&mut w, &bot);
+    eventually("the run that waited", || {
+        misses(&mut w);
+        prompt_count(&home, &bot) == 1
+    });
+    assert!(misses(&mut w).is_empty());
 }
