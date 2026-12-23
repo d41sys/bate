@@ -79,7 +79,7 @@ fn a_bots_title_is_a_menu_of_its_pages_and_chat_goes_back() {
     // With no bot open there is nothing to open settings of.
     let mut none = world();
     none.rt.update(|app, _| app.go(Screen::BotSettings));
-    assert_eq!(none.rt.state().screen, Screen::Chat);
+    assert_eq!(none.rt.state().screen, Screen::Today);
 }
 
 #[test]

@@ -83,6 +83,10 @@ _Avoid_: backup, archive, template
 A prompt that a bot runs on a schedule or when something triggers it.
 _Avoid_: job, automation, cron
 
+**Recipe**:
+A routine to install: its prompt, what starts it, the bundles it needs and which Apple apps it may read without asking.
+_Avoid_: template, workflow
+
 **Later turn**:
 A turn a bot sets for itself with `check_back`, in the conversation it is in, to run once at a time it names, from one minute to 90 days away. It starts with the bot's own note, under the bot's usual permissions.
 _Avoid_: reminder, timer, scheduled message
@@ -110,3 +114,15 @@ _Avoid_: popup, launcher
 **Secret**:
 A value, such as a password, that a person types into Bate for one site and a bot's browser may type there for it. The model is never shown it.
 _Avoid_: credential, key, token (a token is a channel's or a sign-in's)
+
+**Notes vault**:
+The one folder of a person's Markdown notes that they chose. No bot writes it: bots read it and propose changes through Bate, and only Bate writes a note. A bot given the vault reads it and proposes also in its scheduled routines and channel conversations, since a proposal writes nothing, so an answer in a channel can hold text from notes; a run that only reads gets nothing.
+_Avoid_: notes folder, workspace
+
+**Note proposal**:
+A new text a bot asks to give one note of the notes vault. It is written only after the person has seen the whole difference and approved it; if the note changes first, the proposal is stale and is shown again.
+_Avoid_: draft, pending edit
+
+**Study handoff**:
+What Bate gives the Study bot when the person presses Start Study on a Brief: which bot and card it was, a topic, what the person adds, and the start of the card's summary only if the person switched it on. Never what the card's actions hold. It starts one conversation, which proposes one new note with Bate's own record of this origin.
+_Avoid_: delegation, forwarding

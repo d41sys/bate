@@ -91,7 +91,8 @@ pub fn stage(bot_dir: &Path, bytes: &[u8]) -> Result<Staged, String> {
     check_filename(&filename)?;
     let sha256 = download::hex(ring::digest::digest(&ring::digest::SHA256, bytes).as_ref());
     // The bot folder is not made here: a bot being deleted must not get its folder back.
-    let root = sys::Dir::open(bot_dir).map_err(|e| format!("cannot open bot directory: {e}"))?;
+    let root =
+        proto::dir::Dir::open(bot_dir).map_err(|e| format!("cannot open bot directory: {e}"))?;
     let dir = root
         .subdir(DIR, true)
         .map_err(|e| format!("cannot open filmstrip directory: {e}"))?;
@@ -149,7 +150,7 @@ fn shrink(work: &Path, ext: &str, bytes: &[u8]) -> Option<Vec<u8>> {
 
 /// Removes staged or evicted frame files from `<bot_dir>/filmstrip/`.
 pub fn remove_files(bot_dir: &Path, filenames: &[String]) {
-    let Ok(root) = sys::Dir::open(bot_dir) else {
+    let Ok(root) = proto::dir::Dir::open(bot_dir) else {
         return;
     };
     let Ok(dir) = root.subdir(DIR, false) else {
@@ -210,7 +211,7 @@ pub fn commit(
 /// Reads bounded thumbnail bytes for `filename` strictly inside `<bot_dir>/filmstrip/`.
 pub fn read_frame_bytes(bot_dir: &Path, filename: &str) -> Result<Vec<u8>, String> {
     check_filename(filename)?;
-    let root = sys::Dir::open(bot_dir).map_err(|_| "step frame not found".to_owned())?;
+    let root = proto::dir::Dir::open(bot_dir).map_err(|_| "step frame not found".to_owned())?;
     let dir = root
         .subdir(DIR, false)
         .map_err(|_| "step frame not found".to_owned())?;
@@ -446,7 +447,7 @@ mod tests {
         assert_eq!(read_frame_bytes(&bot_dir, &png_name).unwrap(), png);
         assert_eq!(read_frame_bytes(&bot_dir, &jpg_name).unwrap(), jpg);
         assert_eq!(read_frame_bytes(&bot_dir, &webp_name).unwrap(), webp);
-        assert_eq!(crate::attach::base64(&encode_base64(&png)).unwrap(), png);
+        assert_eq!(proto::base64::decode(&encode_base64(&png)).unwrap(), png);
 
         let dir_mode = fs::metadata(bot_dir.join(DIR))
             .unwrap()

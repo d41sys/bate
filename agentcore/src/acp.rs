@@ -4,17 +4,20 @@
 //! agent's standard input and output. The agent keeps its own model, login and tools; this
 //! only translates.
 
+use crate::files::{self, Binding};
 use crate::tools::{OUTPUT_CAP, kill_group, lock};
 use proto::connectors::{Connector, Transport};
+use proto::deadlines;
 use proto::permissions::{APPROVE, DENY, Kind};
+use proto::pipe::{set_nonblocking, write_bounded};
 use proto::safety::apply_child_env;
 #[cfg(test)]
 use proto::safety::is_sensitive_env_name;
 use proto::{Event, MAX_EVENT_FRAME, MAX_OP_FRAME, Op, PROTOCOL, Request, Tokens, TurnEnd};
 use serde_json::{Map, Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::fs;
-use std::io::{self, BufRead, BufReader, Read, Write};
+use std::io::{self, BufRead, BufReader, Read};
 use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
@@ -43,14 +46,17 @@ const MAX_CANCEL_MS: u64 = 60_000;
 const MAX_TERMINALS: usize = 8;
 /// Most serialized bytes kept for one argument field in `Event::ToolStart`.
 const MAX_TOOL_ARGS: usize = 256 << 10;
+/// Longest one message may take to reach the agent. An agent that stops reading is stopped.
+const WRITE_TIMEOUT: Duration = Duration::from_secs(2);
 
 enum Input {
     Op(Request),
     /// The service closed our input.
     Closed,
-    Agent(Value),
+    /// A message of an agent, with how many renewals came before that agent.
+    Agent(u32, Value),
     /// The agent closed its output, or sent a line that is too long.
-    AgentGone,
+    AgentGone(u32),
     /// A `terminal/wait_for_exit` waiter completed on a background thread.
     TerminalReply {
         request_id: Value,
@@ -60,11 +66,17 @@ enum Input {
 
 /// What an answer from the agent, by the id we gave the request, is the answer to.
 enum Asked {
-    Initialize,
+    /// With `renew`, this is an agent started anew: the service's request with that id is
+    /// answered once the agent is ready, with the conversation named loaded again.
+    Initialize {
+        renew: Option<(String, Option<String>)>,
+    },
     /// `session/new` or `session/load`, for the service's request with this id.
     Session {
         op: String,
         loaded: Option<String>,
+        /// The load after a renewal: the agent cannot be used if it fails.
+        renewed: bool,
     },
     Prompt,
     /// Config or mode updates (`session/set_config_option`, `session/set_mode`): responses are
@@ -88,7 +100,8 @@ enum ClientAction {
         limit: Option<u64>,
     },
     WriteTextFile {
-        path: String,
+        /// The file the write was asked about.
+        binding: Binding,
         content: String,
     },
     TerminalCreate {
@@ -206,11 +219,11 @@ impl Terminal {
     }
 }
 
-struct KeptWrite {
-    id: String,
-    path: String,
-    earlier: Option<String>,
-    after: String,
+/// A write that waits for the service to have kept what it replaces.
+struct Keeping {
+    request_id: Value,
+    prepared: files::Prepared,
+    deadline: Instant,
 }
 
 struct Bridge {
@@ -222,11 +235,15 @@ struct Bridge {
     session: Option<String>,
     /// Between `turn_start` and `turn_end`.
     turn: bool,
+    /// The turn only reads: of what the agent asks, only its reads are called that.
+    reads_only: bool,
     /// The agent replays an old conversation: its updates are history, not a turn.
     loading: bool,
     /// A `session/new` or `session/load` is asked and not answered: the session is neither.
     opening: bool,
     can_load: bool,
+    /// The agent is being started anew: what the service asks waits until it is.
+    renewing: bool,
     takes_http: bool,
     /// How to sign in, as the agent says it.
     sign_in: String,
@@ -260,6 +277,12 @@ struct Bridge {
     aborted: bool,
     /// Deadline for the agent to finish an aborted turn before we escalate.
     cancel_deadline: Option<Instant>,
+    /// Writes waiting for `keep_result`, by operation.
+    keeping: HashMap<String, Keeping>,
+    /// Questions the service has neither said it stored nor answered, with the time it has.
+    unstored: HashMap<String, Instant>,
+    /// A message did not reach the agent in time: nothing more is written, and it is stopped.
+    stalled: bool,
 }
 
 impl Drop for Bridge {
@@ -320,16 +343,6 @@ fn opt_str(params: &Value, key: &str) -> Result<Option<String>, String> {
             .as_str()
             .map(|s| Some(s.to_owned()))
             .ok_or_else(|| format!("`{key}` must be a string")),
-    }
-}
-
-fn earlier_text(path: &Path) -> Option<Option<String>> {
-    match fs::symlink_metadata(path) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Some(None),
-        Ok(m) if m.is_file() && m.len() <= proto::undo::MAX_FILE => {
-            fs::read_to_string(path).ok().map(Some)
-        }
-        _ => None,
     }
 }
 
@@ -660,43 +673,17 @@ fn read_text_file_in(
     Ok(proto::safety::redact_tool_output(out))
 }
 
-fn write_text_file(path: &str, content: &str) -> Result<Option<KeptWrite>, String> {
-    write_text_file_in(&crate::work_dir(), path, content)
-}
-
-fn write_text_file_in(work: &Path, path: &str, content: &str) -> Result<Option<KeptWrite>, String> {
+/// Binds the file the agent asks to write, for the question and the write. A link is not
+/// written through.
+fn bind_write(work: &Path, path: &str) -> Result<Binding, String> {
     let resolved = check_acp_path_in(work, path, true)?;
-    let before = earlier_text(&resolved);
-    if let Some(parent) = resolved.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+    if fs::symlink_metadata(&resolved).is_ok_and(|m| m.file_type().is_symlink()) {
+        return Err(format!(
+            "{}: a link, which is not written through",
+            resolved.display()
+        ));
     }
-    let mut file = fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(&resolved)
-        .map_err(|e| format!("{}: {e}", resolved.display()))?;
-    file.write_all(content.as_bytes())
-        .map_err(|e| format!("{}: {e}", resolved.display()))?;
-    let kept = before.and_then(|earlier| {
-        let real = resolved
-            .parent()?
-            .canonicalize()
-            .ok()?
-            .join(resolved.file_name()?);
-        let path = real.to_str()?.to_owned();
-        let id = crate::session::new_id().ok()?;
-        Some(KeptWrite {
-            id,
-            path,
-            earlier,
-            after: proto::undo::digest(content.as_bytes()),
-        })
-    });
-    Ok(kept)
+    files::bind(&resolved)
 }
 
 /// The agent's process group (equal to its pid), so neither it nor its children survive exit.
@@ -1163,13 +1150,15 @@ fn pick_option(params: &Value, kinds: &[&str]) -> Option<Value> {
 
 impl Bridge {
     fn send(&mut self, message: &Value) {
+        if self.stalled {
+            return;
+        }
         let mut line = message.to_string();
         line.push('\n');
-        // A failed write means the agent is gone; its closed output ends the program.
-        let _ = self
-            .agent
-            .write_all(line.as_bytes())
-            .and_then(|()| self.agent.flush());
+        // Any other failed write means the agent is gone; its closed output ends the program.
+        if let Err(e) = write_bounded(&mut self.agent, line.as_bytes(), WRITE_TIMEOUT) {
+            self.stalled = e.kind() == io::ErrorKind::TimedOut;
+        }
     }
 
     fn send_result(&mut self, id: &Value, result: Value) {
@@ -1353,22 +1342,11 @@ impl Bridge {
                     Asked::Session {
                         op: id,
                         loaded: None,
+                        renewed: false,
                     },
                 );
             }
-            Op::Open { session, .. } if self.can_load => {
-                self.cancel_terminals();
-                self.loading = true;
-                self.opening = true;
-                self.reset_session_config();
-                let params =
-                    json!({"sessionId": session, "cwd": cwd, "mcpServers": self.servers()});
-                let asked = Asked::Session {
-                    op: id,
-                    loaded: Some(session),
-                };
-                self.request("session/load", params, asked);
-            }
+            Op::Open { session, .. } if self.can_load => self.load(id, session, false),
             Op::Open { .. } => {
                 self.cancel_terminals();
                 self.session = None;
@@ -1393,6 +1371,7 @@ impl Bridge {
                     Ok(session) => {
                         respond(id, Ok(()));
                         self.turn = true;
+                        self.reads_only = mode == proto::TurnMode::ReadOnly;
                         out(&Event::TurnStart { nonce });
                         let mut blocks = Vec::new();
                         if !self.context_injected {
@@ -1411,6 +1390,12 @@ impl Bridge {
                             blocks.push(json!({
                                 "type": "text",
                                 "text": "Plan mode (read-only): inspect and propose a concrete plan without modifying files, running commands, or performing external actions."
+                            }));
+                        }
+                        if self.reads_only {
+                            blocks.push(json!({
+                                "type": "text",
+                                "text": "This run only reads, since nobody started it: read what you need and propose what should be done on a card. Do not use the network, and write, run and send nothing."
                             }));
                         }
                         blocks.push(json!({"type": "text", "text": text}));
@@ -1436,8 +1421,27 @@ impl Bridge {
                     );
                 }
             }
+            Op::Asked { question, error } if self.permissions.contains_key(&question) => {
+                respond(id, Ok(()));
+                self.unstored.remove(&question);
+                if let Some(why) = error {
+                    self.not_stored(&question, &why);
+                }
+            }
+            Op::Asked { question, .. } => {
+                respond(id, Err(format!("question {question} is not open")))
+            }
+            Op::KeepResult { operation, error } => {
+                if self.keeping.contains_key(&operation) {
+                    respond(id, Ok(()));
+                    self.kept(&operation, error);
+                } else {
+                    respond(id, Err(format!("keep {operation} is not open")));
+                }
+            }
             Op::Answer { question, choice } => match self.permissions.remove(&question) {
                 Some(Pending::AgentPermission(p)) if choice == APPROVE || choice == DENY => {
+                    self.unstored.remove(&question);
                     respond(id, Ok(()));
                     let option = if choice == APPROVE { p.allow } else { p.reject };
                     let outcome = match option {
@@ -1450,6 +1454,7 @@ impl Bridge {
                 Some(Pending::ClientRequest { request_id, action })
                     if choice == APPROVE || choice == DENY =>
                 {
+                    self.unstored.remove(&question);
                     respond(id, Ok(()));
                     if choice == DENY {
                         self.send_error(&request_id, -32000, "Denied by user");
@@ -1497,7 +1502,9 @@ impl Bridge {
             | Op::BlockedTools { .. }
             | Op::RetryConnector { .. }
             | Op::StepLimit { .. }
-            | Op::WebSearch { .. } => respond(id, Ok(())),
+            | Op::WebSearch { .. }
+            // An agent of its own reaches the vault through the service's bridge.
+            | Op::Vault { .. } => respond(id, Ok(())),
             Op::Steer { .. } => {
                 respond(id, Err("this agent takes no message while it works".into()))
             }
@@ -1525,6 +1532,7 @@ impl Bridge {
             Op::BrowserResult { request, .. }
             | Op::DesktopResult { request, .. }
             | Op::AppleResult { request, .. }
+            | Op::VaultResult { request, .. }
             | Op::CheckBackResult { request, .. } => {
                 respond(id, Err(format!("request {request} is not open")))
             }
@@ -1532,12 +1540,64 @@ impl Bridge {
                 id,
                 Err("this agent manages its own models and tokens".into()),
             ),
-            Op::Stop => unreachable!("handled by the loop"),
+            Op::Stop | Op::Renew { .. } => unreachable!("handled by the loop"),
         }
+    }
+
+    fn load(&mut self, op: String, session: String, renewed: bool) {
+        self.cancel_terminals();
+        self.loading = true;
+        self.opening = true;
+        self.reset_session_config();
+        let cwd = crate::work_dir();
+        let params = json!({"sessionId": session, "cwd": cwd, "mcpServers": self.servers()});
+        let asked = Asked::Session {
+            op,
+            loaded: Some(session),
+            renewed,
+        };
+        self.request("session/load", params, asked);
+    }
+
+    fn initialize(&mut self, renew: Option<(String, Option<String>)>) {
+        let caps = json!({
+            "fs": {
+                "readTextFile": self.client_fs,
+                "writeTextFile": self.client_fs,
+            },
+            "terminal": self.client_fs,
+        });
+        let params = json!({"protocolVersion": ACP, "clientCapabilities": caps});
+        self.request("initialize", params, Asked::Initialize { renew });
+    }
+
+    /// Forgets all that was of the agent before: `agent` is a new one.
+    fn reset(&mut self, agent: ChildStdin) {
+        self.agent = agent;
+        self.asked.clear();
+        self.session = None;
+        self.loading = false;
+        self.opening = false;
+        self.can_load = false;
+        self.takes_http = false;
+        self.context_injected = false;
+        self.reset_session_config();
+        self.permissions.clear();
+        self.keeping.clear();
+        self.unstored.clear();
+        self.started.clear();
+        self.in_progress_output.clear();
+        self.aborted = false;
+        self.cancel_deadline = None;
     }
 
     /// Calls off every permission the agent waits for, in the agent and for the service.
     fn close_permissions(&mut self) {
+        self.unstored.clear();
+        let waiting: Vec<String> = self.keeping.keys().cloned().collect();
+        for operation in waiting {
+            self.kept(&operation, Some("the turn ended".into()));
+        }
         for (_, pending) in std::mem::take(&mut self.permissions) {
             match pending {
                 Pending::AgentPermission(p) => {
@@ -1625,7 +1685,7 @@ impl Bridge {
             });
         }
         match asked {
-            Asked::Initialize => {
+            Asked::Initialize { renew } => {
                 let result = result.map_err(|e| format!("the agent refused to start: {e}"))?;
                 if result["protocolVersion"] != ACP {
                     return Err(format!(
@@ -1643,9 +1703,21 @@ impl Bridge {
                     .filter_map(|m| m["description"].as_str().or(m["name"].as_str()))
                     .collect();
                 self.sign_in = ways.join("; or ");
-                out(&Event::Ready { protocol: PROTOCOL });
+                match renew {
+                    None => out(&Event::Ready { protocol: PROTOCOL }),
+                    Some((op, None)) => {
+                        self.renewing = false;
+                        respond(op, Ok(()));
+                    }
+                    Some((op, Some(session))) if self.can_load => self.load(op, session, true),
+                    Some(_) => return Err("the agent can no longer load a conversation".into()),
+                }
             }
-            Asked::Session { op, loaded } => {
+            Asked::Session {
+                op,
+                loaded,
+                renewed,
+            } => {
                 self.loading = false;
                 self.opening = false;
                 let was_loaded = loaded.is_some();
@@ -1670,9 +1742,14 @@ impl Bridge {
                         }
                         self.context_injected = was_loaded;
                         self.session = Some(session.clone());
+                        self.renewing = false;
                         self.sync_config();
                         respond(op, Ok(()));
                         out(&Event::Session { session });
+                    }
+                    // The service finds the engine gone, and the next one opens what it can.
+                    Err(e) if renewed => {
+                        return Err(format!("the conversation could not be loaded again: {e}"));
                     }
                     Err(e) => {
                         // Neither the old conversation nor the new one is open now.
@@ -1853,7 +1930,13 @@ impl Bridge {
         };
         self.permissions
             .insert(question.clone(), Pending::AgentPermission(permission));
-        let (kind, target) = action(call);
+        let (mut kind, mut target) = action(call);
+        // An agent's "search" may be a search of the web.
+        if self.reads_only && call["kind"] != "read" {
+            (kind, target) = (None, None);
+        }
+        self.unstored
+            .insert(question.clone(), Instant::now() + deadlines::ACK.get());
         out(&Event::Question {
             question,
             title: call["title"].as_str().unwrap_or("Use a tool").to_owned(),
@@ -1879,6 +1962,8 @@ impl Bridge {
             question.clone(),
             Pending::ClientRequest { request_id, action },
         );
+        self.unstored
+            .insert(question.clone(), Instant::now() + deadlines::ACK.get());
         out(&Event::Question {
             question,
             title,
@@ -1936,18 +2021,25 @@ impl Bridge {
                 let Some(content) = params["content"].as_str() else {
                     return self.send_error(&id, -32602, "`content` must be a string");
                 };
-                if let Err(e) = check_acp_path(path, true) {
-                    return self.send_error(&id, -32000, &e);
+                let work = crate::work_dir();
+                let binding = match bind_write(&work, path) {
+                    Ok(binding) => binding,
+                    Err(e) => return self.send_error(&id, -32000, &e),
+                };
+                let mut target = path.to_owned();
+                let mut title = format!("Write {path}");
+                // Through a link, what is asked about is the file it leads to.
+                if binding.path != work.join(path) {
+                    target = binding.path.to_string_lossy().into_owned();
+                    title.push_str(&format!(" → {target}"));
                 }
-                let path = path.to_owned();
                 let content = content.to_owned();
-                let title = format!("Write {path}");
                 self.ask_client_permission(
                     id,
                     Kind::Write,
-                    path.clone(),
+                    target,
                     title,
-                    ClientAction::WriteTextFile { path, content },
+                    ClientAction::WriteTextFile { binding, content },
                 );
             }
             "terminal/create" => {
@@ -2155,24 +2247,11 @@ impl Bridge {
                     Err(e) => self.send_error(&request_id, -32000, &e),
                 }
             }
-            ClientAction::WriteTextFile { path, content } => match write_text_file(&path, &content)
-            {
-                Ok(kept) => {
-                    if let Some(k) = kept {
-                        out(&Event::Kept {
-                            id: k.id,
-                            path: k.path,
-                            earlier: k.earlier,
-                            after: Some(k.after),
-                            // One file per write: no group to join or count.
-                            change: None,
-                            copies: None,
-                        });
-                    }
-                    self.send_result(&request_id, json!({}));
+            ClientAction::WriteTextFile { binding, content } => {
+                if let Err(e) = self.start_write(request_id.clone(), binding, content) {
+                    self.send_error(&request_id, -32000, &e);
                 }
-                Err(e) => self.send_error(&request_id, -32000, &e),
-            },
+            }
             ClientAction::TerminalCreate {
                 command,
                 args,
@@ -2188,6 +2267,117 @@ impl Bridge {
                     Err(e) => self.send_error(&request_id, -32000, &e),
                 }
             }
+        }
+    }
+
+    /// Has the service keep what the write replaces; `kept` writes.
+    fn start_write(
+        &mut self,
+        request_id: Value,
+        binding: Binding,
+        content: String,
+    ) -> Result<(), String> {
+        binding.check()?;
+        let change = files::Change {
+            label: binding.path.display().to_string(),
+            before: files::current(&binding.path)?,
+            after: Some(content.into_bytes()),
+            new_mode: None,
+            binding,
+        };
+        let Some(prepared) = files::prepare(&self.dir, vec![change])? else {
+            return Ok(());
+        };
+        let operation = prepared.operation.clone();
+        out(&Event::Keep {
+            operation: operation.clone(),
+            copies: prepared.copies.clone(),
+        });
+        let deadline = Instant::now() + deadlines::ACK.get();
+        self.keeping.insert(
+            operation,
+            Keeping {
+                request_id,
+                prepared,
+                deadline,
+            },
+        );
+        Ok(())
+    }
+
+    /// The write of `operation` goes on, or is given up for `error`.
+    fn kept(&mut self, operation: &str, error: Option<String>) {
+        let Some(keeping) = self.keeping.remove(operation) else {
+            return;
+        };
+        let (outcomes, result) = match error {
+            Some(why) => (
+                keeping.prepared.untouched(),
+                Err(format!(
+                    "the earlier content could not be kept, so nothing was written: {why}"
+                )),
+            ),
+            None => {
+                let applied = keeping.prepared.commit();
+                (applied.outcomes, applied.result)
+            }
+        };
+        out(&Event::Changed {
+            operation: operation.to_owned(),
+            files: outcomes,
+        });
+        match result {
+            Ok(()) => self.send_result(&keeping.request_id, json!({})),
+            Err(e) => self.send_error(&keeping.request_id, -32000, &e),
+        }
+    }
+
+    /// The next moment something the service owes is overdue.
+    fn due(&self) -> Option<Instant> {
+        let keeping = self.keeping.values().map(|k| k.deadline);
+        keeping.chain(self.unstored.values().copied()).min()
+    }
+
+    /// Gives up what the service did not answer in time.
+    fn overdue(&mut self) {
+        let now = Instant::now();
+        let late: Vec<String> = self
+            .keeping
+            .iter()
+            .filter(|(_, k)| k.deadline <= now)
+            .map(|(operation, _)| operation.clone())
+            .collect();
+        for operation in late {
+            self.kept(
+                &operation,
+                Some("the service did not answer in time".into()),
+            );
+        }
+        let late: Vec<String> = self
+            .unstored
+            .iter()
+            .filter(|(_, deadline)| **deadline <= now)
+            .map(|(question, _)| question.clone())
+            .collect();
+        for question in late {
+            self.not_stored(&question, "the service did not answer in time");
+        }
+    }
+
+    /// The question could not be saved: what it asked about does not happen.
+    fn not_stored(&mut self, question: &str, why: &str) {
+        self.unstored.remove(question);
+        let why = format!("The question could not be saved, so nothing was done: {why}");
+        match self.permissions.remove(question) {
+            Some(Pending::AgentPermission(p)) => {
+                eprintln!("{why}");
+                let result = json!({"outcome": {"outcome": "cancelled"}});
+                self.send_result(&p.request, result);
+            }
+            Some(Pending::ClientRequest { request_id, .. }) => {
+                self.send_error(&request_id, -32000, &why);
+            }
+            None => {}
         }
     }
 
@@ -2289,7 +2479,13 @@ impl Bridge {
     }
 }
 
-fn start(program: &str, args: &[String]) -> io::Result<(Child, Bridge, mpsc::Receiver<Input>)> {
+/// Starts the agent in a process group of its own; what it says arrives on `tx`, marked `life`.
+fn spawn_agent(
+    program: &str,
+    args: &[String],
+    life: u32,
+    tx: SyncSender<Input>,
+) -> io::Result<(Child, ChildStdin)> {
     let mut command = Command::new(program);
     apply_child_env(&mut command, &proto::safety::PROXY_ENV);
     command
@@ -2302,10 +2498,11 @@ fn start(program: &str, args: &[String]) -> io::Result<(Child, Bridge, mpsc::Rec
     let mut child = command.spawn()?;
     AGENT_PID.store(child.id() as i32, Ordering::SeqCst);
     let agent = child.stdin.take().expect("piped");
+    if let Err(e) = set_nonblocking(&agent) {
+        kill_child(&mut child);
+        return Err(e);
+    }
     let from_agent = child.stdout.take().expect("piped");
-    let (tx, rx) = mpsc::sync_channel(256);
-    let agent_tx: SyncSender<Input> = tx.clone();
-    let bridge_tx: SyncSender<Input> = tx.clone();
     thread::spawn(move || {
         let mut reader = BufReader::new(from_agent);
         let mut line = Vec::new();
@@ -2315,15 +2512,22 @@ fn start(program: &str, args: &[String]) -> io::Result<(Child, Bridge, mpsc::Rec
                 .take(MAX_LINE as u64 + 1)
                 .read_until(b'\n', &mut line);
             if !matches!(read, Ok(n) if n > 0 && n <= MAX_LINE) {
-                let _ = agent_tx.send(Input::AgentGone);
+                let _ = tx.send(Input::AgentGone(life));
                 return;
             }
             // Not JSON: some agents print a banner. Skipped.
             if let Ok(message) = serde_json::from_slice::<Value>(&line) {
-                let _ = agent_tx.send(Input::Agent(message));
+                let _ = tx.send(Input::Agent(life, message));
             }
         }
     });
+    Ok((child, agent))
+}
+
+fn start(program: &str, args: &[String]) -> io::Result<(Child, Bridge, mpsc::Receiver<Input>)> {
+    let (tx, rx) = mpsc::sync_channel(256);
+    let (child, agent) = spawn_agent(program, args, 0, tx.clone())?;
+    let bridge_tx: SyncSender<Input> = tx.clone();
     thread::spawn(move || {
         let mut stdin = io::stdin().lock();
         let mut buf = Vec::new();
@@ -2350,9 +2554,11 @@ fn start(program: &str, args: &[String]) -> io::Result<(Child, Bridge, mpsc::Rec
         asked: HashMap::new(),
         session: None,
         turn: false,
+        reads_only: false,
         loading: false,
         opening: false,
         can_load: false,
+        renewing: false,
         takes_http: false,
         sign_in: String::new(),
         dir: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
@@ -2377,6 +2583,9 @@ fn start(program: &str, args: &[String]) -> io::Result<(Child, Bridge, mpsc::Rec
         plans: 0,
         aborted: false,
         cancel_deadline: None,
+        keeping: HashMap::new(),
+        unstored: HashMap::new(),
+        stalled: false,
     };
     Ok((child, bridge, rx))
 }
@@ -2395,35 +2604,55 @@ pub fn run(args: &[String]) -> i32 {
             return 1;
         }
     };
-    let caps = json!({
-        "fs": {
-            "readTextFile": bridge.client_fs,
-            "writeTextFile": bridge.client_fs,
-        },
-        "terminal": bridge.client_fs,
-    });
-    let params = json!({"protocolVersion": ACP, "clientCapabilities": caps});
-    bridge.request("initialize", params, Asked::Initialize);
+    bridge.initialize(None);
+    let mut life = 0;
+    let mut waiting = VecDeque::new();
     let mut code = 0;
+    // How a turn ends that is cut off by force, once the agent's processes are gone.
+    let mut forced = None;
     loop {
-        let next = match bridge.cancel_deadline {
+        if bridge.stalled {
+            eprintln!("the agent `{program}` stopped reading");
+            forced = Some(if bridge.aborted {
+                (TurnEnd::Aborted, None)
+            } else {
+                let why = "the agent stopped reading, so its processes were killed";
+                (TurnEnd::Error, Some(why.to_owned()))
+            });
+            code = 1;
+            break;
+        }
+        bridge.overdue();
+        let deadline = [bridge.cancel_deadline, bridge.due()]
+            .into_iter()
+            .flatten()
+            .min();
+        let next = match deadline {
             None => inputs.recv().ok(),
-            Some(deadline) => match deadline
-                .checked_duration_since(Instant::now())
-                .map(|remaining| inputs.recv_timeout(remaining))
-            {
-                Some(Ok(input)) => Some(input),
-                Some(Err(RecvTimeoutError::Disconnected)) => None,
-                None | Some(Err(RecvTimeoutError::Timeout)) => {
-                    if bridge.turn && bridge.aborted {
-                        eprintln!("the agent did not answer cancellation in time");
-                        bridge.end_turn(TurnEnd::Aborted, None);
-                        break;
+            Some(deadline) => {
+                // Looked at before the queue: an agent that keeps talking cannot put it off.
+                let left = deadline.saturating_duration_since(Instant::now());
+                let received = match left.is_zero() {
+                    true => Err(RecvTimeoutError::Timeout),
+                    false => inputs.recv_timeout(left),
+                };
+                match received {
+                    Ok(input) => Some(input),
+                    Err(RecvTimeoutError::Disconnected) => None,
+                    Err(RecvTimeoutError::Timeout) => {
+                        if bridge.cancel_deadline.is_some_and(|d| d <= Instant::now()) {
+                            if bridge.turn && bridge.aborted {
+                                eprintln!("the agent did not answer cancellation in time");
+                                let why = "the agent did not stop when asked, so its processes were killed";
+                                forced = Some((TurnEnd::Aborted, Some(why.to_owned())));
+                                break;
+                            }
+                            bridge.cancel_deadline = None;
+                        }
+                        continue;
                     }
-                    bridge.cancel_deadline = None;
-                    continue;
                 }
-            },
+            }
         };
         let Some(input) = next else {
             break;
@@ -2433,16 +2662,53 @@ pub fn run(args: &[String]) -> i32 {
                 respond(id, Ok(()));
                 break;
             }
+            Input::Op(Request {
+                id,
+                op: Op::Renew { connectors, load },
+            }) => {
+                if bridge.turn {
+                    respond(id, Err("a turn is running".into()));
+                    continue;
+                }
+                let session = bridge.session.clone().filter(|_| load);
+                if session.is_some() && !bridge.can_load {
+                    respond(id, Err("this agent cannot load a conversation".into()));
+                    continue;
+                }
+                // The old agent and all of its group are gone before the new one is told its
+                // servers.
+                bridge.cancel_terminals();
+                kill_child(&mut child);
+                life += 1;
+                let agent = match spawn_agent(program, rest, life, bridge.tx.clone()) {
+                    Ok((new, agent)) => {
+                        child = new;
+                        agent
+                    }
+                    Err(e) => {
+                        eprintln!("cannot start the agent `{program}` again: {e}");
+                        code = 1;
+                        break;
+                    }
+                };
+                bridge.reset(agent);
+                bridge.connectors = connectors;
+                bridge.renewing = true;
+                bridge.initialize(Some((id, session)));
+            }
+            Input::Op(request) if bridge.renewing => waiting.push_back(request),
             Input::Op(Request { id, op }) => bridge.op(id, op),
             Input::Closed => break,
-            Input::Agent(message) => {
+            // What an agent that was ended had still to say.
+            Input::Agent(of, _) | Input::AgentGone(of) if of != life => {}
+            Input::Agent(_, message) => {
                 if let Err(e) = bridge.agent(message) {
                     eprintln!("{e}");
                     code = 1;
                     break;
                 }
             }
-            Input::AgentGone => {
+            Input::AgentGone(_) => {
                 eprintln!("the agent `{program}` stopped");
                 if bridge.turn {
                     bridge.end_turn(TurnEnd::Error, Some("the agent stopped".into()));
@@ -2454,9 +2720,19 @@ pub fn run(args: &[String]) -> i32 {
                 bridge.send_result(&request_id, result);
             }
         }
+        while !bridge.renewing
+            && let Some(Request { id, op }) = waiting.pop_front()
+        {
+            bridge.op(id, op);
+        }
     }
     bridge.cleanup_terminals();
     kill_child(&mut child);
+    if let Some((reason, error)) = forced
+        && bridge.turn
+    {
+        bridge.end_turn(reason, error);
+    }
     code
 }
 
@@ -2908,13 +3184,22 @@ mod tests {
         let link = root.join("link.txt");
         symlink(&target, &link).unwrap();
         assert!(
-            write_text_file_in(&root, "link.txt", "overwritten").is_err(),
+            bind_write(&root, "link.txt").is_err(),
             "write_text_file must refuse writing through a symlink"
         );
         assert_eq!(fs::read_to_string(&target).unwrap(), "original");
 
         // Regular write succeeds.
-        assert!(write_text_file_in(&root, "plain.txt", "safe content\n").is_ok());
+        let binding = bind_write(&root, "plain.txt").unwrap();
+        let change = files::Change {
+            label: "plain.txt".into(),
+            before: None,
+            after: Some("safe content\n".into()),
+            new_mode: None,
+            binding,
+        };
+        let ledger = files::tests::Ledger::default();
+        assert!(files::apply(vec![change], &ledger).1.is_ok());
         assert_eq!(
             read_text_file_in(&root, "plain.txt", None, None).unwrap(),
             "safe content\n"

@@ -1,25 +1,50 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { afterText, checkText, heldText, skipWhy, watchArguments, watchText, watchTools } from "./routines.ts";
+import { afterText, checkText, heldText, pauseReport, reasonClass, runNote, runWord, skipWhy, watchArguments, watchText, watchTools } from "./routines.ts";
 import { dayTime } from "./times.ts";
 
 test("a skipped run says why, and names the connector or the precheck's line", () => {
-  assert.equal(skipWhy({}), undefined);
-  assert.equal(skipWhy({ reason: "paused" }), "The bot was paused.");
-  assert.equal(skipWhy({ reason: "signed_out", detail: "notes" }), "The connector notes needs a sign-in.");
-  assert.equal(skipWhy({ reason: "precheck", detail: "nothing new" }), "The precheck stopped it: nothing new");
-  assert.equal(skipWhy({ reason: "limit", detail: "the bot used its limit of 50 tokens for today; it counts again from midnight" }), "The token limit stopped it: the bot used its limit of 50 tokens for today; it counts again from midnight.");
-  assert.equal(skipWhy({ reason: "busy" }), "The bot was busy.");
-  assert.equal(skipWhy({ reason: "backoff" }), "Held back: the last runs failed.");
-  assert.equal(skipWhy({ reason: "rate" }), "Held back: it already started 20 times in the last hour.");
-  assert.equal(skipWhy({ reason: "something new" }), "something new");
+  assert.equal(skipWhy({ outcome: "skipped" }), undefined);
+  assert.equal(skipWhy({ outcome: "skipped", reason: "paused" }), "The bot was paused.");
+  assert.equal(skipWhy({ outcome: "skipped", reason: "signed_out", detail: "notes" }), "The connector notes needs a sign-in.");
+  assert.equal(skipWhy({ outcome: "skipped", reason: "precheck", detail: "nothing new" }), "The precheck stopped it: nothing new");
+  assert.equal(skipWhy({ outcome: "skipped", reason: "limit", detail: "the bot used its limit of 50 tokens for today; it counts again from midnight" }), "The token limit stopped it: the bot used its limit of 50 tokens for today; it counts again from midnight.");
+  assert.equal(skipWhy({ outcome: "skipped", reason: "busy" }), "The bot was busy.");
+  assert.equal(skipWhy({ outcome: "skipped", reason: "backoff" }), "Held back: the last runs failed.");
+  assert.equal(skipWhy({ outcome: "skipped", reason: "rate" }), "Held back: it already started 20 times in the last hour.");
+  assert.equal(skipWhy({ outcome: "skipped", reason: "something new" }), "something new");
   // Missing or blank detail never interpolates "undefined".
-  assert.equal(skipWhy({ reason: "signed_out" }), "A connector needs a sign-in.");
-  assert.equal(skipWhy({ reason: "signed_out", detail: "   " }), "A connector needs a sign-in.");
-  assert.equal(skipWhy({ reason: "limit" }), "The token limit stopped it.");
-  assert.equal(skipWhy({ reason: "limit", detail: "" }), "The token limit stopped it.");
-  assert.equal(skipWhy({ reason: "precheck" }), "The precheck stopped it.");
-  assert.equal(skipWhy({ reason: "precheck", detail: "" }), "The precheck stopped it.");
+  assert.equal(skipWhy({ outcome: "skipped", reason: "signed_out" }), "A connector needs a sign-in.");
+  assert.equal(skipWhy({ outcome: "skipped", reason: "signed_out", detail: "   " }), "A connector needs a sign-in.");
+  assert.equal(skipWhy({ outcome: "skipped", reason: "limit" }), "The token limit stopped it.");
+  assert.equal(skipWhy({ outcome: "skipped", reason: "limit", detail: "" }), "The token limit stopped it.");
+  assert.equal(skipWhy({ outcome: "skipped", reason: "precheck" }), "The precheck stopped it.");
+  assert.equal(skipWhy({ outcome: "skipped", reason: "precheck", detail: "" }), "The precheck stopped it.");
+});
+
+test("a run says how it ended, and never says done of one that has not", () => {
+  assert.equal(runWord({ outcome: "sent", runId: "a" }), "Running");
+  assert.equal(runWord({ outcome: "sent" }), "Sent");
+  assert.equal(runWord({ outcome: "done", runId: "a" }), "Done");
+  assert.equal(runWord({ outcome: "silent", runId: "a" }), "Nothing to report");
+  assert.equal(runWord({ outcome: "limit", runId: "a" }), "Stopped");
+  assert.equal(skipWhy({ outcome: "failed", reason: "stopped" }), undefined);
+});
+
+test("an older sent run says its end was not recorded, and a silent run's reason is no error", () => {
+  assert.equal(runNote({ outcome: "sent" }), "How it ended was not recorded.");
+  assert.equal(runNote({ outcome: "sent", runId: "a" }), undefined);
+  assert.equal(runNote({ outcome: "done", runId: "a" }), undefined);
+  assert.equal(reasonClass({ outcome: "silent" }), undefined);
+  assert.equal(reasonClass({ outcome: "failed" }), "error");
+});
+
+test("Pause all and Resume all say which bots they could not change or left paused", () => {
+  const names: Record<string, string> = { a: "Ada", b: "Bo" };
+  const name = (id: string) => names[id] ?? id;
+  assert.equal(pauseReport({ paused: ["a"], failed: [] }, name), "");
+  assert.equal(pauseReport({ paused: [], failed: [{ bot: "b", message: "it cannot be written" }] }, name), "Bo: it cannot be written");
+  assert.equal(pauseReport({ resumed: ["a"], kept: ["b"], failed: [] }, name), "Still paused, because you paused it on its own: Bo.");
 });
 
 test("the badge of a held routine has the count and the next run, if there is one", () => {

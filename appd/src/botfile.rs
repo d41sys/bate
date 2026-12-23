@@ -158,6 +158,10 @@ struct FileRoutine {
     cooldown_secs: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     dedupe_history: Option<u32>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    read_only: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    reads: Vec<String>,
 }
 
 /// A connector without what signs it in: no headers, no environment, no tokens.
@@ -306,6 +310,8 @@ pub fn export_snapshot(
                 active_hours: r.active_hours,
                 cooldown_secs: r.cooldown_secs,
                 dedupe_history: r.dedupe_history,
+                read_only: r.read_only,
+                reads: r.reads,
             })
             .collect(),
         notes: if notes { notes_of(&bot)? } else { Vec::new() },
@@ -910,7 +916,7 @@ fn skills_of(bot: &str) -> Result<Vec<FileSkill>, String> {
 }
 
 fn collect(
-    dir: &sys::Dir,
+    dir: &proto::dir::Dir,
     prefix: &str,
     depth: usize,
     files: &mut Vec<SkillFile>,
@@ -1105,6 +1111,10 @@ fn check(file: BotFile, now: u64) -> Result<Checked, String> {
             active_hours: r.active_hours,
             cooldown_secs: r.cooldown_secs,
             dedupe_history: r.dedupe_history,
+            read_only: r.read_only,
+            reads: r.reads,
+            recipe: None,
+            recipe_left: None,
             backoff: None,
             after: None,
             until_ms: None,
@@ -1870,6 +1880,8 @@ pub fn build_manifest(bot_json: &[u8]) -> Result<BotManifest, String> {
             active_hours: routine.active_hours.clone(),
             cooldown_secs: routine.cooldown_secs,
             dedupe_history: routine.dedupe_history,
+            read_only: routine.read_only,
+            reads: routine.reads.clone(),
         };
         let hash = sha256_hex(&serde_json::to_vec(&canonical).map_err(err)?);
         routine_buckets
@@ -2146,6 +2158,8 @@ mod tests {
                     active_hours: None,
                     cooldown_secs: None,
                     dedupe_history: None,
+                    read_only: false,
+                    reads: Vec::new(),
                 },
                 FileRoutine {
                     name: "triage".into(),
@@ -2156,6 +2170,8 @@ mod tests {
                     active_hours: None,
                     cooldown_secs: None,
                     dedupe_history: None,
+                    read_only: false,
+                    reads: Vec::new(),
                 },
             ],
             notes: vec![
@@ -2375,6 +2391,8 @@ mod tests {
             active_hours: None,
             cooldown_secs: None,
             dedupe_history: None,
+            read_only: false,
+            reads: Vec::new(),
         });
 
         // Notes: change `alpha`, remove `beta`, add `gamma`.

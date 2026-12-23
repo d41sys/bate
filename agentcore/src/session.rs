@@ -8,6 +8,7 @@
 //!
 //! The file keeps everything; `messages` is what the model sees.
 
+use proto::dir::sync_file;
 use serde_json::{Value, json};
 use std::collections::{BTreeSet, HashSet, VecDeque};
 use std::fs::{self, File, OpenOptions};
@@ -218,6 +219,7 @@ impl Session {
             .create_new(true)
             .append(true)
             .open(&path)?;
+        sync_folder(&path)?;
         Ok(Session {
             id,
             path,
@@ -242,10 +244,15 @@ impl Session {
         }
         let path = dir.join(".agentcore/sessions").join(format!("{id}.jsonl"));
         let log = fs::read(&path)?;
-        let replayed = replay_full(&String::from_utf8_lossy(&log));
+        let whole = check_log(&path, &log)?;
+        let replayed = replay_full(&String::from_utf8_lossy(&log[..whole]));
         let mut file = OpenOptions::new().append(true).open(&path)?;
-        // A line cut by a kill, even inside a character, is ended so the next line starts clean.
-        if log.last().is_some_and(|&b| b != b'\n') {
+        // A line cut by a kill is dropped from the file, so the next line starts clean; a whole
+        // one that only lost its newline gets it.
+        if whole < log.len() {
+            file.set_len(whole as u64)?;
+            sync_file(&file)?;
+        } else if log.last().is_some_and(|&b| b != b'\n') {
             file.write_all(b"\n")?;
         }
         let bytes = size(&replayed.messages);
@@ -280,8 +287,20 @@ impl Session {
     fn write(&mut self, line: &Value) -> io::Result<usize> {
         let mut bytes = serde_json::to_vec(line)?;
         bytes.push(b'\n');
-        self.file.write_all(&bytes)?;
+        if let Err(e) = self.file.write_all(&bytes) {
+            // Part of the line may be there (a full disk): the next one must not follow it.
+            if let Ok(log) = fs::read(&self.path) {
+                let whole = log.iter().rposition(|&b| b == b'\n').map_or(0, |at| at + 1);
+                let _ = self.file.set_len(whole as u64);
+            }
+            return Err(e);
+        }
         Ok(bytes.len())
+    }
+
+    /// Has what is written so far reach the disk: at each turn's start and end.
+    pub fn sync(&self) -> io::Result<()> {
+        sync_file(&self.file)
     }
 
     /// Appends one message, on disk first.
@@ -308,6 +327,7 @@ impl Session {
     /// Replaces all but the last `kept` messages with `summary`, for the model only.
     pub fn compact(&mut self, summary: &str, kept: usize) -> io::Result<()> {
         self.write(&json!({"mark": "compaction", "summary": summary, "kept": kept}))?;
+        self.sync()?;
         summarise(&mut self.messages, summary, kept);
         self.bytes = size(&self.messages);
         self.measured = None;
@@ -317,6 +337,7 @@ impl Session {
     /// Appends a rewound-branch lesson marker so it survives restart and disappears if rewound earlier.
     pub fn append_lesson(&mut self, content: &str) -> io::Result<()> {
         self.write(&json!({"mark": "rewind_lesson", "content": content}))?;
+        self.sync()?;
         let msg = json!({"role": "user", "content": content});
         self.bytes += size_one(&msg);
         self.messages.push(msg);
@@ -409,6 +430,8 @@ impl Session {
                 .append(true)
                 .open(&path)?;
             file.write_all(kept.as_bytes())?;
+            sync_file(&file)?;
+            sync_folder(&path)?;
             (self.id, self.path, self.file) = (id, path, file);
         } else {
             // Written beside the file and renamed over it, so a kill leaves the old or the new one.
@@ -416,8 +439,10 @@ impl Session {
             let tmp = self.path.with_extension("tmp");
             fs::write(&tmp, kept)?;
             let file = OpenOptions::new().append(true).open(&tmp)?;
+            sync_file(&file)?;
             fs::rename(&tmp, &self.path)?;
             self.file = file;
+            sync_folder(&self.path)?;
         }
         let replayed = replay_full(kept);
         self.messages = replayed.messages;
@@ -451,6 +476,43 @@ impl Session {
         }
         Ok(open)
     }
+}
+
+/// Has a file made or renamed beside `path` reach the disk.
+fn sync_folder(path: &Path) -> io::Result<()> {
+    sync_file(&File::open(path.parent().expect("has a parent"))?)
+}
+
+/// How much of the log is records: all of it, or all but a last line that a kill cut short. A
+/// damaged line anywhere else is an error that names the file and the line; but what an earlier
+/// version left of a cut line (ended, then written on after) is passed over, as are empty lines.
+fn check_log(path: &Path, log: &[u8]) -> io::Result<usize> {
+    let mut start = 0;
+    for (n, line) in log.split_inclusive(|&b| b == b'\n').enumerate() {
+        let ended = line.ends_with(b"\n");
+        let text = String::from_utf8_lossy(line);
+        let text = text.trim();
+        if !text.is_empty()
+            && let Err(e) = serde_json::from_str::<Value>(text)
+        {
+            if !ended {
+                return Ok(start);
+            }
+            if !(text.starts_with('{') && e.is_eof()) {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("{}: line {}: damaged ({e})", path.display(), n + 1),
+                ));
+            }
+            eprintln!(
+                "{}: line {}: a line cut short, passed over",
+                path.display(),
+                n + 1
+            );
+        }
+        start += line.len();
+    }
+    Ok(log.len())
 }
 
 fn find_prompt_cut(text: &str, nonce: &str) -> io::Result<usize> {

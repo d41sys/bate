@@ -130,7 +130,7 @@ pub fn needed(app: &App) -> Option<bool> {
 }
 
 /// The first card is up: no model, nothing chosen, and "Set up later" was not pressed.
-fn showing(app: &App) -> bool {
+pub(crate) fn showing(app: &App) -> bool {
     needed(app) == Some(true) && !app.shell.first_run.later
 }
 
@@ -336,13 +336,15 @@ pub fn body(app: &App, k: &Tokens) -> V {
             .role(Role::Text)
             .shrink(0.0),
     );
-    if needed(app) == Some(true) && page.later {
-        centre = centre.child(
-            forms::action(k, "first-run-sign-in", "Sign in", Kind::Fill, false, true)
-                .on_press(sign_in_again),
-        );
-    }
-    centre
+    centre.children(sign_in_offer(app, k))
+}
+
+/// After "Set up later", the way back to it: on the empty chat and on Today.
+pub(crate) fn sign_in_offer(app: &App, k: &Tokens) -> Option<V> {
+    (needed(app) == Some(true) && app.shell.first_run.later).then(|| {
+        forms::action(k, "first-run-sign-in", "Sign in", Kind::Fill, false, true)
+            .on_press(sign_in_again)
+    })
 }
 
 /// `.first-run`: one card, one main button, and the model server's fields folded.
@@ -544,7 +546,7 @@ pub fn chat_banner(app: &App, k: &Tokens, bot: &Bot) -> Option<V> {
 /// Where the first run is the screen: no bot open, no project, and the card is up. For the sheet,
 /// which shows `body` then.
 pub fn is_screen(app: &App) -> bool {
-    app.screen == Screen::Chat && showing(app)
+    matches!(app.screen, Screen::Chat | Screen::Today) && showing(app)
 }
 
 #[cfg(test)]

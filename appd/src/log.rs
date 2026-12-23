@@ -461,6 +461,99 @@ pub fn redact_secrets(line: &str) -> String {
     out
 }
 
+/// The kind of secret `line` seems to hold, in words for the person, or `None`. It reads with
+/// the rules of [`redact_secrets`] and is less strict than the log: what a rule finds after a
+/// word, such as `basic` or `password:`, counts only if it does not read as the rest of a
+/// sentence.
+pub fn seems_secret(line: &str) -> Option<&'static str> {
+    let lower = line.to_ascii_lowercase();
+    let found = |matched: Option<Match>| match matched {
+        Some(Match::Replace { start, end }) => Some((start, end)),
+        _ => None,
+    };
+    line.char_indices().find_map(|(i, _)| {
+        if found(match_authorization(line, &lower, i))
+            .is_some_and(|(start, end)| !header_prose(&line[start..end]))
+        {
+            Some("an Authorization header")
+        } else if found(match_scheme_auth(line, &lower, i))
+            .is_some_and(|(start, end)| !plain_word(&line[start..end], true))
+        {
+            Some("a sign-in token after Basic or Bearer")
+        } else if found(match_webhook_path(line, &lower, i)).is_some_and(|(start, end)| {
+            let token = line[start..end].rsplit(':').next().unwrap_or_default();
+            !plain_word(token, false)
+        }) {
+            Some("a webhook address with its token")
+        } else if let Some((start, end)) = found(match_prefix_or_jwt(line, i)) {
+            match TOKEN_PREFIXES
+                .iter()
+                .find(|(prefix, _)| line[start..].starts_with(prefix))
+            {
+                Some((prefix, _)) => looks_random(&line[start + prefix.len()..end])
+                    .then_some("an API key or access token"),
+                None => Some("a signed token (JWT)"),
+            }
+        } else {
+            found(match_kv_secret(line, &lower, i))
+                .is_some_and(|(start, end)| !named_prose(line, start, end))
+                .then_some("a password or key written after its name")
+        }
+    })
+}
+
+/// Whether `text` reads as words of a sentence: letters, joined by no more than what joins
+/// words, with a capital inside at most once, as in `TypeScript`. A number stands alone or, with
+/// `numbered`, ends a word, as in `base64`.
+fn plain_word(text: &str, numbered: bool) -> bool {
+    // An underscore joins the words of a name; beside a digit it is a token's.
+    let digits = text.bytes().any(|b| b.is_ascii_digit());
+    text.split(|c: char| c.is_whitespace() || "-/'’.&+#,:;!?()\"`*…".contains(c))
+        .flat_map(|part| part.split(move |c| c == '_' && !digits))
+        .all(|part| {
+            let letters = part.trim_end_matches(|c: char| c.is_ascii_digit());
+            let number = part.len() - letters.len();
+            let humps = letters
+                .chars()
+                .zip(letters.chars().skip(1))
+                .filter(|(a, b)| a.is_lowercase() && b.is_uppercase())
+                .count();
+            number <= 4
+                && (number == 0 || numbered || letters.is_empty())
+                && letters.chars().all(|c| c.is_alphabetic() || !c.is_ascii())
+                && letters.chars().filter(char::is_ascii).count() <= 20
+                && humps <= 1
+        })
+}
+
+/// Whether what follows `Authorization:` is a sentence about it: more than one word, all plain.
+fn header_prose(value: &str) -> bool {
+    value.split_whitespace().nth(1).is_some() && plain_word(value, false)
+}
+
+/// Whether the value at `start..end`, written after `password:` or a like name, is the first
+/// words of a sentence: plain, not stuck to an `=`, and followed by another word. A value alone
+/// is taken for the secret.
+fn named_prose(line: &str, start: usize, end: usize) -> bool {
+    let before = line[..start].trim_end_matches(['"', '\'', '\\']);
+    let after = line[end..].trim_start_matches(['"', '\'', ',', '.', '?', '!', ':', ';', ')']);
+    !before.ends_with('=')
+        && plain_word(&line[start..end], false)
+        && after.starts_with(char::is_whitespace)
+        && after
+            .trim_start_matches(|c: char| !c.is_alphanumeric())
+            .starts_with(char::is_alphabetic)
+}
+
+/// Whether what follows a token's prefix is made as a key is, not as words are.
+fn looks_random(rest: &str) -> bool {
+    rest.bytes().any(|b| b.is_ascii_digit())
+        || rest
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .any(|run| run.len() >= 16)
+        || !plain_word(rest, false)
+}
+
 pub struct Log {
     dir: PathBuf,
     cap: u64,

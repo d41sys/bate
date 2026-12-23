@@ -65,42 +65,6 @@ pub fn save(bot: &str, name: &str, bytes: &[u8], full: bool) -> io::Result<Strin
     Err(io::Error::other(format!("too many files named {name}")))
 }
 
-/// Standard base64, padded or not (RFC 4648 §3.5 canonical); `None` if it is not.
-pub fn base64(text: &str) -> Option<Vec<u8>> {
-    let bytes = text.as_bytes();
-    let pad = bytes.iter().rev().take_while(|&&b| b == b'=').count();
-    if pad > 0 && (!bytes.len().is_multiple_of(4) || pad > 2) {
-        return None;
-    }
-    let body = &bytes[..bytes.len() - pad];
-    if body.len() % 4 == 1 {
-        return None;
-    }
-    let mut out = Vec::with_capacity(body.len() * 3 / 4);
-    let (mut bits, mut held) = (0u32, 0u32);
-    for &c in body {
-        let v = match c {
-            b'A'..=b'Z' => c - b'A',
-            b'a'..=b'z' => c - b'a' + 26,
-            b'0'..=b'9' => c - b'0' + 52,
-            b'+' => 62,
-            b'/' => 63,
-            _ => return None,
-        };
-        bits = (bits << 6) | u32::from(v);
-        held += 6;
-        if held >= 8 {
-            held -= 8;
-            out.push((bits >> held) as u8);
-        }
-    }
-    // RFC 4648 §3.5: unused trailing bits must be zero.
-    if held > 0 && (bits & ((1 << held) - 1)) != 0 {
-        return None;
-    }
-    Some(out)
-}
-
 /// Every line of `text` quoted, so nothing in it reads as a heading of the export.
 fn quoted(text: &str) -> String {
     text.lines().map(|line| format!("> {line}\n")).collect()
@@ -778,26 +742,6 @@ pub fn export_with(
 mod tests {
     use super::*;
     use serde_json::json;
-
-    #[test]
-    fn base64_decodes_and_refuses_what_is_not() {
-        assert_eq!(base64("aGVsbG8=").unwrap(), b"hello");
-        assert_eq!(base64("aGVsbG8").unwrap(), b"hello");
-        assert_eq!(base64("YQ==").unwrap(), b"a");
-        assert_eq!(base64("YQ").unwrap(), b"a");
-        assert_eq!(base64("YWI=").unwrap(), b"ab");
-        assert_eq!(base64("YWI").unwrap(), b"ab");
-        assert_eq!(base64("YWJj").unwrap(), b"abc");
-        assert_eq!(base64("").unwrap(), b"");
-        assert_eq!(base64("/+8=").unwrap(), [0xff, 0xef]);
-        for bad in [
-            "aGVsbG8*", "a", "YWJja", "=", "==", "===", "====", "YQ=", "YQ===", "Y===", "YWI==",
-            "YWJj=", "Y=Jj", "Y=J=", // Non-zero trailing bits (RFC 4648 §3.5).
-            "YR==", "YR", "YWJ=", "YWJ",
-        ] {
-            assert_eq!(base64(bad), None, "{bad:?}");
-        }
-    }
 
     #[test]
     fn only_plain_names_are_taken() {

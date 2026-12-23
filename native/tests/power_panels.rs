@@ -13,7 +13,7 @@
 
 mod support;
 
-use native::app::{App, picture_now};
+use native::app::{App, Screen, picture_now};
 use native::bot_settings_made_up;
 use native::botpages_made_up;
 use native::bridge::Bridge;
@@ -485,6 +485,7 @@ fn connector_retry_and_briefs_history_wire_exact_rpcs() {
             "brief": "br-1",
             "action": "act-1",
             "decision": "approve",
+            "revision": 1,
         })
     );
 }
@@ -613,4 +614,993 @@ fn plugins_and_recipes_panel_lists_previews_and_installs_bundles_and_recipes() {
         json!({"bot": "b1", "recipeId": "morning-brief"})
     );
     assert!(shows(&mut w.rt, "Installed Morning Brief."));
+}
+
+// ---- Today ----
+
+/// The local midnight of the made-up day, and 18:00 of the day before it.
+fn made_up_day() -> (i64, i64) {
+    let midnight = native::times::Fixed(0).ms(2026, 11, 30, 0, 0);
+    (midnight, midnight - 6 * 3_600_000)
+}
+
+fn brief_action(status: &str, revision: u32) -> Value {
+    json!({"id": "a1", "label": "Send frost alert", "preview": "To: team@orchard\nBody: Frost tonight.",
+        "tool": "probe__send_email", "arguments": {"body": "Frost tonight."},
+        "editableFields": ["body"], "risk": "high", "status": status, "revision": revision})
+}
+
+fn brief_card(id: &str, at: i64, actions: Vec<Value>) -> Value {
+    json!({"id": id, "bot": "b1", "conversation": "c-b1", "title": format!("Brief {id}"),
+        "summary": "Frost alert overnight.", "atMs": at, "actions": actions})
+}
+
+fn run_row(routine: &str, name: &str, at: i64, outcome: &str, more: Value) -> Value {
+    let mut run = json!({"atMs": at, "outcome": outcome});
+    for (key, value) in more.as_object().expect("an object") {
+        run[key] = value.clone();
+    }
+    json!({"bot": "b1", "routine": routine, "name": name, "run": run})
+}
+
+/// `world` whose service answers `list_today` with what is in the returned cell.
+fn today_world(listed: Value) -> (World, Arc<Mutex<Value>>) {
+    let mut w = world();
+    press(&mut w, "activity");
+    idle(&mut w);
+    let cell = Arc::new(Mutex::new(listed));
+    let given = Arc::clone(&cell);
+    w.service.answer_with("list_today", move |_, _| {
+        given.lock().expect("lock").clone()
+    });
+    press(&mut w, "today");
+    idle(&mut w);
+    (w, cell)
+}
+
+/// Waits until the window shows `words`: a frame the service sent is taken in when it comes.
+fn until_shown(w: &mut World, words: &str) {
+    let wanted = words.to_owned();
+    for _ in 0..200 {
+        if shows(&mut w.rt, &wanted) {
+            return;
+        }
+        w.service.send(json!({"type": "bots_changed"}));
+        idle(w);
+    }
+    panic!("`{words}` never shown: {:?}", texts(&mut w.rt));
+}
+
+#[test]
+fn today_is_the_first_screen_when_bots_exist_and_asks_for_the_local_day() {
+    let mut w = world();
+    idle(&mut w);
+    let asked = requests_of(&w.service, "list_today");
+    let (midnight, evening) = made_up_day();
+    assert_eq!(
+        fields_of(asked.first().expect("Today asked for its list")),
+        json!({"sinceMs": evening, "dayStartMs": midnight})
+    );
+    for key in ["today", "pause-all", "resume-all"] {
+        assert!(has_key(&mut w.rt, key), "{key}");
+    }
+    assert!(shows(&mut w.rt, "No brief yet today"));
+    // The made-up bots wait for one approval.
+    assert!(
+        has_key(&mut w.rt, "answer-q-bram-Approve"),
+        "{:?}",
+        texts(&mut w.rt)
+    );
+    assert!(shows(&mut w.rt, "No runs since 6 pm yesterday"));
+    assert!(shows(&mut w.rt, "Nothing spent today."));
+    press(&mut w, "activity");
+    assert!(!shows(&mut w.rt, "Nothing spent today."));
+    press(&mut w, "today");
+    idle(&mut w);
+    assert!(shows(&mut w.rt, "Nothing spent today."));
+}
+
+#[test]
+fn today_tells_each_run_as_it_stands_and_runs_one_again_once() {
+    let (midnight, evening) = made_up_day();
+    let night = evening + 3_600_000;
+    let (mut w, _) = today_world(json!({"briefs": [], "spend": [
+        {"bot": "b1", "input": 12_300, "cached": 0, "output": 400, "cents": 12}], "runs": [
+        run_row("r1", "Morning", midnight + 8, "done", json!({"runId": "1"})),
+        run_row("r2", "Watch", midnight + 7, "sent", json!({"runId": "2"})),
+        run_row("r3", "Older", midnight + 6, "sent", json!({})),
+        run_row("r4", "Quiet", midnight + 5, "silent", json!({"runId": "4"})),
+        run_row("r5", "Mail", night, "failed", json!({"error": "the model server refused"})),
+        run_row("r6", "Slept", night - 1, "missed", json!({"missedCount": 3})),
+        run_row("r7", "Long", night - 2, "limit", json!({"error": "stopped after 3 tool rounds"})),
+        run_row("r8", "Held", night - 3, "skipped", json!({"reason": "busy"})),
+        run_row("r9", "Midnight", midnight, "done", json!({"runId": "9"})),
+        run_row("r10", "Late", midnight - 1, "done", json!({"runId": "10"})),
+    ]}));
+    assert!(shows(&mut w.rt, "Maple") && shows(&mut w.rt, "≈ $0.12"));
+    // Newest first under the day each started in: each row says its own outcome and reason.
+    let all = texts(&mut w.rt);
+    let at = |words: &str| all.iter().position(|t| t == words).expect(words);
+    let section = &all[at("Overnight and scheduled runs") + 1..at("Today's spend")];
+    let told: Vec<&str> = (section.iter().map(String::as_str))
+        // The avatar, the bot, the time and the button of each row.
+        .filter(|t| !["M", "Maple", "Run again"].contains(t) && !t.contains(':'))
+        .collect();
+    #[rustfmt::skip]
+    assert_eq!(told, [
+        "Today",
+        "Morning", "Done",
+        "Watch", "Running",
+        "Older", "Sent", "How it ended was not recorded.",
+        "Quiet", "Nothing to report",
+        "Midnight", "Done",
+        "Overnight",
+        "Late", "Done",
+        "Mail", "Failed", "the model server refused",
+        "Slept", "Missed", "3 slots were missed.",
+        "Long", "Stopped", "stopped after 3 tool rounds",
+        "Held", "Skipped", "The bot was busy.",
+    ]);
+    // One in flight cannot be run again.
+    assert!(!has_key(&mut w.rt, "today-again-b1-r2"));
+    w.service.refuse("run_routine", "busy", "the bot is busy");
+    press(&mut w, "today-again-b1-r5");
+    idle(&mut w);
+    assert!(shows(&mut w.rt, "the bot is busy"));
+    w.service.answer("run_routine", json!({"skipped": null}));
+    w.rt.press_key("today-again-b1-r5");
+    w.rt.press_key("today-again-b1-r5");
+    idle(&mut w);
+    let ran = requests_of(&w.service, "run_routine");
+    assert_eq!(
+        ran.len(),
+        2,
+        "the refused one, and one more for two presses"
+    );
+    assert_eq!(fields_of(&ran[1]), json!({"bot": "b1", "routineId": "r5"}));
+}
+
+#[test]
+fn today_shows_every_pending_action_and_open_approval_and_decides_them_there() {
+    let (midnight, _) = made_up_day();
+    let mut briefs = vec![brief_card(
+        "new",
+        midnight + 1,
+        vec![brief_action("pending", 1)],
+    )];
+    briefs.extend((0..120).map(|n| {
+        brief_card(
+            &format!("old{n}"),
+            midnight - 90_000_000 - n,
+            vec![brief_action("pending", 1)],
+        )
+    }));
+    let (mut w, _) = today_world(json!({"briefs": briefs, "runs": [], "spend": []}));
+    assert!(has_key(&mut w.rt, "today-brief-new-a1-approve"));
+    assert!(has_key(&mut w.rt, "today-brief-old119-a1-approve"));
+    assert!(shows(&mut w.rt, "High risk"));
+    assert!(shows(&mut w.rt, "Body: Frost tonight."));
+
+    w.service.answer("act_brief", json!({}));
+    w.rt.press_key("today-brief-old119-a1-dismiss");
+    w.rt.press_key("today-brief-old119-a1-dismiss");
+    idle(&mut w);
+    let acted = requests_of(&w.service, "act_brief");
+    assert_eq!(acted.len(), 1, "two presses, one decision");
+    assert_eq!(
+        fields_of(&acted[0]),
+        json!({"bot": "b1", "brief": "old119", "action": "a1", "decision": "dismiss", "revision": 1})
+    );
+
+    // An approval another bot's turn waits for, answered from here.
+    w.service.change(|data| {
+        data.more_attention.push(json!({"bot": "b2", "conversation": "c-b2", "title": "Pruning",
+            "atMs": picture_now(), "busy": true, "line": "", "ended": null, "error": null,
+            "questions": [{"question": "q9", "title": "Run a command?", "options": ["Approve", "Deny"],
+                "kind": "run", "target": "pruner --now"}]}));
+    });
+    w.service.send(json!({"type": "question", "bot": "b2", "conversation": "c-b2", "question": "q9",
+        "title": "Run a command?", "options": ["Approve", "Deny"], "kind": "run", "target": "pruner --now"}));
+    until_shown(&mut w, "pruner --now");
+    w.rt.press_key("answer-q9-Approve");
+    idle(&mut w);
+    let answered = requests_of(&w.service, "answer");
+    assert_eq!(
+        answered.iter().map(fields_of).collect::<Vec<_>>(),
+        [json!({"bot": "b2", "conversation": "c-b2", "question": "q9", "choice": "Approve"})]
+    );
+}
+
+#[test]
+fn a_silent_day_says_that_it_ran_and_found_nothing() {
+    let (midnight, _) = made_up_day();
+    let (mut w, _) = today_world(json!({"briefs": [], "spend": [], "runs": [
+        run_row("r1", "Morning", midnight + 8, "silent", json!({"runId": "1"}))]}));
+    assert!(shows(&mut w.rt, "Morning ran and found nothing to report."));
+}
+
+#[test]
+fn an_edit_that_meets_a_newer_revision_keeps_what_was_typed_and_is_approved_as_shown() {
+    let (midnight, _) = made_up_day();
+    let card = |action: Value| json!({"briefs": [brief_card("c", midnight + 1, vec![action])], "runs": [], "spend": []});
+    let (mut w, listed) = today_world(card(brief_action("pending", 1)));
+    w.service.refuse(
+        "act_brief",
+        "stale_revision",
+        "the action changed since it was shown; read it again",
+    );
+    press(&mut w, "today-brief-c-a1-edit");
+    // What runs is not what is typed until it is saved: no approval while editing.
+    assert!(!has_key(&mut w.rt, "today-brief-c-a1-approve"));
+    type_into(&mut w, "today-brief-c-a1-field-body", " Cover the pears.");
+    press(&mut w, "today-brief-c-a1-save");
+    idle(&mut w);
+    assert!(shows(&mut w.rt, "the action changed since it was shown"));
+
+    let mut newer = brief_action("pending", 2);
+    newer["preview"] = json!("To: all@orchard\nBody: Frost tonight.");
+    *listed.lock().expect("lock") = card(newer);
+    w.service.answer("act_brief", json!({"dispatched": false}));
+    w.service.send(json!({"type": "brief_changed", "bot": "b1", "card": brief_card("c", midnight + 1, vec![])}));
+    until_shown(&mut w, "To: all@orchard");
+    let field = node_of(&mut w.rt, "today-brief-c-a1-field-body").expect("the editor stays");
+    assert_eq!(field["value"], "Frost tonight. Cover the pears.");
+    press(&mut w, "today-brief-c-a1-save");
+    idle(&mut w);
+    let edits = requests_of(&w.service, "act_brief");
+    assert_eq!(
+        fields_of(edits.last().expect("sent")),
+        json!({"bot": "b1", "brief": "c", "action": "a1", "decision": "edit", "revision": 2,
+            "arguments": {"body": "Frost tonight. Cover the pears."}})
+    );
+    // Saved: the editor closes, and the approval names the revision shown.
+    until_shown(&mut w, "To: all@orchard");
+    press(&mut w, "today-brief-c-a1-approve");
+    idle(&mut w);
+    let sent = requests_of(&w.service, "act_brief");
+    assert_eq!(sent.last().expect("sent")["decision"], "approve");
+    assert_eq!(sent.last().expect("sent")["revision"], 2);
+}
+
+#[test]
+fn a_brief_action_stands_the_same_in_chat_history_and_today_and_after_a_new_window() {
+    let (midnight, _) = made_up_day();
+    let entry = |action: Value| {
+        let mut e = brief_card("c", midnight + 1, vec![action]);
+        e["type"] = json!("brief_card");
+        json!({"seq": 900, "at": midnight + 1, "entry": e})
+    };
+    let listed = Arc::new(Mutex::new(brief_action("pending", 1)));
+    let serve = |service: &Fixture| {
+        let given = Arc::clone(&listed);
+        service.answer_with("list_today", move |_, _| {
+            json!({"briefs": [brief_card("c", midnight + 1, vec![given.lock().expect("lock").clone()])],
+                "runs": [], "spend": []})
+        });
+        let given = Arc::clone(&listed);
+        service.answer_with("list_briefs", move |_, request| match request["bot"] == "b1" {
+            true => json!({"briefs": [brief_card("c", midnight + 1, vec![given.lock().expect("lock").clone()])]}),
+            false => json!({"briefs": []}),
+        });
+    };
+    let mut w = world();
+    w.service.change(move |data| {
+        data.transcripts
+            .get_mut("b1")
+            .expect("b1 has one")
+            .push(entry(brief_action("pending", 1)));
+    });
+    serve(&w.service);
+    press(&mut w, "bot-b1");
+    idle(&mut w);
+    assert!(has_key(&mut w.rt, "brief-c-a1-approve"));
+
+    *listed.lock().expect("lock") = brief_action("uncertain", 1);
+    // As the service does: the card in the conversation is rewritten too.
+    let stored = entry(brief_action("uncertain", 1));
+    w.service.change(move |data| {
+        let rows = data.transcripts.get_mut("b1").expect("b1 has one");
+        *rows.last_mut().expect("the card") = stored;
+    });
+    w.service.send(json!({"type": "brief_changed", "bot": "b1",
+        "card": brief_card("c", midnight + 1, vec![brief_action("uncertain", 1)])}));
+    let words = "Outcome unknown: it may have happened";
+    until_shown(&mut w, words);
+    assert!(!has_key(&mut w.rt, "brief-c-a1-approve"));
+    press(&mut w, "today");
+    idle(&mut w);
+    assert!(shows(&mut w.rt, words));
+    assert!(!has_key(&mut w.rt, "today-brief-c-a1-approve"));
+    press(&mut w, "activity");
+    press(&mut w, "activity-tab-briefs");
+    idle(&mut w);
+    assert!(shows(&mut w.rt, words));
+    assert!(!has_key(&mut w.rt, "activity-brief-c-a1-approve"));
+
+    // A new window on the same service: the same.
+    let bridge = Bridge::start(w.service.socket().to_path_buf());
+    let app = App::new(bridge, Zone::Fixed(0), Some(picture_now()), None);
+    let rt = runtime(app, (1180.0, 760.0), 1.0, false);
+    let mut again = World {
+        rt,
+        service: w.service,
+    };
+    let listed_again = |w: &mut World| {
+        settle(&mut w.rt, |a| {
+            a.connected() && !a.state.bots.is_empty() && a.state.idle()
+        });
+        w.rt.finish_rows();
+    };
+    listed_again(&mut again);
+    assert!(shows(&mut again.rt, words), "{:?}", texts(&mut again.rt));
+    press(&mut again, "bot-b1");
+    settle(&mut again.rt, |a| a.state.loaded && a.state.idle());
+    again.rt.finish_rows();
+    assert!(shows(&mut again.rt, words), "{:?}", texts(&mut again.rt));
+    assert!(!has_key(&mut again.rt, "brief-c-a1-approve"));
+    press(&mut again, "activity");
+    press(&mut again, "activity-tab-briefs");
+    listed_again(&mut again);
+    assert!(shows(&mut again.rt, words), "{:?}", texts(&mut again.rt));
+    assert!(!has_key(&mut again.rt, "activity-brief-c-a1-approve"));
+}
+
+#[test]
+fn pause_all_and_resume_all_say_what_they_did_from_the_window_and_the_status_item() {
+    let mut w = world();
+    w.service.answer(
+        "set_paused",
+        json!({"paused": ["b1"], "failed": [{"bot": "b2", "message": "it cannot be written"}]}),
+    );
+    set_bot_paused(&mut w, "b1", true);
+    press(&mut w, "pause-all");
+    idle(&mut w);
+    until_shown(&mut w, "Paused 1 bot.");
+    assert!(
+        shows(&mut w.rt, "Could not pause Quill: it cannot be written"),
+        "{:?}",
+        texts(&mut w.rt)
+    );
+    w.service.answer(
+        "set_paused",
+        json!({"resumed": ["b1"], "kept": ["b2"], "failed": []}),
+    );
+    set_bot_paused(&mut w, "b1", false);
+    set_bot_paused(&mut w, "b2", true);
+    assert!(w.rt.press_tray_item(&["Resume All Bots"]));
+    idle(&mut w);
+    until_shown(&mut w, "Resumed 1 bot.");
+    assert!(shows(&mut w.rt, "Quill stays paused: paused on its own."));
+    let tray = w.rt.tray().expect("a status item").clone();
+    let lines: Vec<String> = (tray.menu.entries.iter())
+        .filter_map(|e| match e {
+            weft_platform::Entry::Item(i) => Some(i.title.clone()),
+            _ => None,
+        })
+        .collect();
+    assert!(lines.contains(&"Resumed 1 bot.".to_owned()), "{lines:?}");
+    assert!(
+        lines.contains(&"Quill stays paused: paused on its own.".to_owned()),
+        "{lines:?}"
+    );
+    assert!(w.rt.press_tray_item(&["Pause All Bots"]));
+    idle(&mut w);
+    let sent: Vec<Value> = requests_of(&w.service, "set_paused")
+        .iter()
+        .map(fields_of)
+        .collect();
+    assert_eq!(
+        sent,
+        [
+            json!({"paused": true}),
+            json!({"paused": false}),
+            json!({"paused": true})
+        ]
+    );
+}
+
+fn set_bot_paused(w: &mut World, bot: &str, paused: bool) {
+    let id = bot.to_owned();
+    w.service.change(move |data| {
+        let bot = data.bots.iter_mut().find(|b| b["id"] == id.as_str());
+        bot.expect("a made-up bot")["paused"] = json!(paused);
+    });
+    w.service.send(json!({"type": "bots_changed"}));
+}
+
+/// Waits until the window no longer shows `words`.
+fn until_gone(w: &mut World, words: &str) {
+    for _ in 0..200 {
+        if !shows(&mut w.rt, words) {
+            return;
+        }
+        w.service.send(json!({"type": "bots_changed"}));
+        idle(w);
+    }
+    panic!("`{words}` still shown: {:?}", texts(&mut w.rt));
+}
+
+#[test]
+fn what_pause_all_and_resume_all_said_goes_once_it_is_no_longer_so() {
+    let mut w = world();
+    let paused = json!({"paused": ["b1"], "failed": [{"bot": "b2", "message": "no room"}]});
+    w.service.answer("set_paused", paused.clone());
+    set_bot_paused(&mut w, "b1", true);
+    press(&mut w, "pause-all");
+    idle(&mut w);
+    until_shown(&mut w, "Paused 1 bot.");
+    assert!(shows(&mut w.rt, "Could not pause Quill: no room"));
+    // Resumed one by one, and the other paused from another window.
+    set_bot_paused(&mut w, "b1", false);
+    until_gone(&mut w, "Paused 1 bot.");
+    set_bot_paused(&mut w, "b2", true);
+    until_gone(&mut w, "Could not pause Quill");
+
+    w.service.answer(
+        "set_paused",
+        json!({"resumed": ["b1"], "kept": ["b2"], "failed": []}),
+    );
+    press(&mut w, "resume-all");
+    idle(&mut w);
+    until_shown(&mut w, "Quill stays paused");
+    set_bot_paused(&mut w, "b2", false);
+    until_gone(&mut w, "Quill stays paused");
+    assert!(shows(&mut w.rt, "Resumed 1 bot."));
+    set_bot_paused(&mut w, "b1", true);
+    until_gone(&mut w, "Resumed 1 bot.");
+
+    // A press that fails leaves no older report beside its error.
+    w.service.answer("set_paused", paused);
+    press(&mut w, "pause-all");
+    idle(&mut w);
+    until_shown(&mut w, "Paused 1 bot.");
+    w.service
+        .refuse("set_paused", "internal", "the store is locked");
+    press(&mut w, "pause-all");
+    idle(&mut w);
+    assert!(!shows(&mut w.rt, "Paused 1 bot."), "{:?}", texts(&mut w.rt));
+}
+
+/// The role of the element that shows exactly `words`.
+fn role_of(w: &mut World, words: &str) -> Value {
+    let tree = w.rt.tree();
+    let node = find(&tree, &|n| n["text"] == words);
+    node.unwrap_or_else(|| panic!("`{words}`: {:?}", texts(&mut w.rt)))["role"].clone()
+}
+
+#[test]
+fn the_reason_of_a_silent_run_is_no_error_on_today_or_in_the_routine_row() {
+    let (midnight, _) = made_up_day();
+    let reason = "Nothing new since yesterday.";
+    let (mut w, _) = today_world(json!({"briefs": [], "spend": [], "runs": [
+        run_row("r1", "Morning", midnight + 8, "silent", json!({"runId": "1", "error": reason})),
+        run_row("r2", "Mail", midnight + 7, "failed", json!({"error": "refused"}))]}));
+    assert_ne!(role_of(&mut w, reason), "alert");
+    assert_eq!(role_of(&mut w, "refused"), "alert");
+
+    botpages_made_up::install(&w.service);
+    w.service.answer(
+        "list_routines",
+        json!({"routines": [{"id": "r1", "name": "Morning", "prompt": "Look.", "enabled": true,
+            "lastRun": {"atMs": midnight + 8, "outcome": "silent", "runId": "1", "error": reason}}]}),
+    );
+    press(&mut w, "bot-b1");
+    idle(&mut w);
+    go_page(&mut w, 1);
+    idle(&mut w);
+    assert_ne!(role_of(&mut w, reason), "alert");
+}
+
+#[test]
+fn a_bot_opened_before_the_bots_are_listed_is_not_replaced_by_today() {
+    let service = Fixture::start(Data::sample());
+    let app = App::new(
+        Bridge::start(service.socket().to_path_buf()),
+        Zone::Fixed(0),
+        Some(picture_now()),
+        None,
+    );
+    let mut rt = runtime(app, (1180.0, 760.0), 1.0, false);
+    // A notification is clicked before anything is taken in.
+    rt.update(|app, _| app.open("b1"));
+    settle(&mut rt, |a| {
+        a.connected() && !a.state.bots.is_empty() && a.state.loaded && a.state.idle()
+    });
+    assert_eq!(rt.state().screen, Screen::Chat);
+}
+
+#[test]
+fn the_pending_decisions_say_which_of_them_activity_counts() {
+    let (midnight, _) = made_up_day();
+    let (mut w, _) = today_world(json!({"runs": [], "spend": [], "briefs": [
+        brief_card("new", midnight + 1, vec![brief_action("pending", 1)]),
+        brief_card("old", midnight - 90_000_000, vec![brief_action("pending", 1)])]}));
+    assert!(shows(&mut w.rt, "1 needs you"));
+    let says = "3 decisions wait for you: 1 approval, which Activity counts, \
+                and 2 Brief actions (1 in today's brief above).";
+    assert!(shows(&mut w.rt, says), "{:?}", texts(&mut w.rt));
+}
+
+#[test]
+fn an_approval_on_today_is_inset_as_the_brief_cards_beside_it() {
+    let (midnight, _) = made_up_day();
+    let (mut w, _) = today_world(json!({"runs": [], "spend": [], "briefs": [
+        brief_card("old", midnight - 90_000_000, vec![brief_action("pending", 1)])]}));
+    let brief = by_key(&mut w.rt, "today-brief-b1-old");
+    let asked = by_key(&mut w.rt, "today-ask-c-b3");
+    let brief_title = by_text_under(&mut w.rt, "today-brief-b1-old", "Brief old");
+    let asked_title = by_text_under(&mut w.rt, "today-ask-c-b3", "Run a command");
+    close(asked_title.x - asked.x, brief_title.x - brief.x, "left");
+    let below = |w: &mut World, of: Bounds, key: &str| {
+        let last = by_key(&mut w.rt, key);
+        of.y + of.h - (last.y + last.h)
+    };
+    let under_action = below(&mut w, brief, "today-study-b1-old");
+    let under_button = below(&mut w, asked, "answer-q-bram-Approve");
+    close(under_button, under_action, "bottom");
+}
+
+#[test]
+fn a_new_local_day_asks_for_its_own_times() {
+    let mut w = world();
+    idle(&mut w);
+    let mut second = World {
+        rt: runtime(w.rt.state().sibling(), (1180.0, 760.0), 1.0, false),
+        service: Fixture::start(Data::sample()),
+    };
+    settle(&mut second.rt, |a| {
+        a.connected() && !a.state.bots.is_empty() && a.state.idle()
+    });
+    let (midnight, _) = made_up_day();
+    let next = midnight + 86_400_000;
+    for (window, rt) in [("first", &mut w.rt), ("new", &mut second.rt)] {
+        let before = requests_of(&w.service, "list_today").len();
+        // The day turns over and the service says nothing: the minute's tick notices.
+        rt.update(|app, _| app.now += 86_400_000);
+        rt.advance(61.0);
+        settle(rt, |a| a.state.idle());
+        let asked = requests_of(&w.service, "list_today");
+        let asked: Vec<Value> = asked[before..].iter().map(fields_of).collect();
+        assert_eq!(
+            asked,
+            [json!({"sinceMs": next - 21_600_000, "dayStartMs": next})],
+            "the {window} window"
+        );
+    }
+}
+
+/// One proposed change of a note, as the service shows it.
+fn note_change(id: &str, status: &str, revision: u64, more: Value) -> Value {
+    let mut change = json!({"id": id, "bot": "b1", "path": "Projects/plan 2.md",
+        "status": status, "reason": null, "revision": revision, "isNew": false,
+        "newFolders": [], "notes": [], "diff": "@@ -1,2 +1,2 @@\n keep the pears\n-old line\n+new line\n",
+        "atMs": picture_now(), "changedAtMs": picture_now(), "canApprove": true, "canUndo": false,
+        "file": "/Users/made-up/Vault/Projects/plan 2.md"});
+    for (key, value) in more.as_object().expect("an object") {
+        change[key] = value.clone();
+    }
+    change
+}
+
+/// The window on Today, the service listing `changes` of a vault.
+fn notes_today(changes: Vec<Value>) -> World {
+    let mut w = world();
+    press(&mut w, "activity");
+    idle(&mut w);
+    w.service.answer_with("list_proposals", move |_, _| {
+        json!({"vault": {"vaultId": "v1", "path": "/Users/made-up/Vault", "bots": ["b1"],
+            "blocked": null}, "proposals": changes.clone()})
+    });
+    press(&mut w, "today");
+    idle(&mut w);
+    w
+}
+
+fn last_of(w: &World, command: &str) -> Value {
+    fields_of(requests_of(&w.service, command).last().expect("sent"))
+}
+
+#[test]
+fn today_shows_the_whole_diff_of_a_note_change_and_approves_the_revision_shown() {
+    let mut w = notes_today(vec![note_change("n1", "pending", 3, json!({}))]);
+    for words in [
+        "Note changes",
+        "Projects/plan 2.md",
+        "old line",
+        "new line",
+        "keep the pears",
+    ] {
+        assert!(shows(&mut w.rt, words), "{words}: {:?}", texts(&mut w.rt));
+    }
+    assert!(shows(&mut w.rt, "1 note change waits for you below."));
+    press(&mut w, "today-note-n1-approve");
+    idle(&mut w);
+    assert_eq!(
+        last_of(&w, "act_note"),
+        json!({"proposal": "n1", "decision": "approve", "revision": 3})
+    );
+    press(&mut w, "today-note-n1-dismiss");
+    idle(&mut w);
+    assert_eq!(last_of(&w, "act_note")["decision"], "dismiss");
+}
+
+#[test]
+fn a_stale_note_change_says_why_and_an_applied_one_is_undone_or_opened() {
+    let mut w = notes_today(vec![
+        note_change(
+            "n1",
+            "stale",
+            2,
+            json!({"reason": "The note changed since this was shown.",
+            "notes": ["The new text does not end with a new line."]}),
+        ),
+        note_change(
+            "n2",
+            "applied",
+            1,
+            json!({"canApprove": false, "canUndo": true}),
+        ),
+        note_change(
+            "n3",
+            "uncertain",
+            1,
+            json!({"canApprove": false,
+            "reason": "Bate stopped while writing it."}),
+        ),
+    ]);
+    for words in [
+        "The note changed since this was shown.",
+        "The new text does not end with a new line.",
+        "Bate stopped while writing it.",
+    ] {
+        assert!(shows(&mut w.rt, words), "{words}: {:?}", texts(&mut w.rt));
+    }
+    for key in [
+        "today-note-n2-approve",
+        "today-note-n3-approve",
+        "today-note-n3-undo",
+    ] {
+        assert!(!has_key(&mut w.rt, key), "{key}");
+    }
+    press(&mut w, "today-note-n1-approve");
+    idle(&mut w);
+    assert_eq!(last_of(&w, "act_note")["revision"], 2);
+    press(&mut w, "today-note-n2-undo");
+    idle(&mut w);
+    assert_eq!(
+        last_of(&w, "act_note"),
+        json!({"proposal": "n2", "decision": "undo", "revision": 1})
+    );
+    press(&mut w, "today-note-n2-open");
+    idle(&mut w);
+    assert_eq!(
+        w.rt.file_actions(),
+        [(
+            weft::FileAction::OpenFolder,
+            "/Users/made-up/Vault/Projects/plan 2.md".into()
+        )]
+    );
+}
+
+/// The service sends an empty reason when there is nothing to say: no tile of Today makes an
+/// alert of it.
+#[test]
+fn an_empty_reason_from_the_service_is_no_alert_on_today() {
+    let empty_alert = |w: &mut World| {
+        let tree = w.rt.tree();
+        find(&tree, &|n| n["role"] == "alert" && n["text"] == "").is_some()
+    };
+    let mut w = notes_today(vec![note_change("n1", "pending", 1, json!({"reason": ""}))]);
+    assert!(shows(&mut w.rt, "Projects/plan 2.md"));
+    assert!(!empty_alert(&mut w), "a note change");
+
+    let (midnight, _) = made_up_day();
+    let (mut w, _) = today_world(json!({"briefs": [], "spend": [], "runs": [
+        run_row("r1", "Mail", midnight + 8, "failed", json!({"error": ""}))]}));
+    assert!(shows(&mut w.rt, "Mail"));
+    assert!(!empty_alert(&mut w), "a run");
+}
+
+#[test]
+fn a_note_change_of_unknown_outcome_is_dismissed_and_an_applied_one_says_what_ends() {
+    let advice = "Before you dismiss it, open the note and see what it holds.";
+    let ends = "From an off-the-record conversation: when that expires, Undo goes with it.";
+    let mut w = notes_today(vec![
+        note_change(
+            "n1",
+            "uncertain",
+            4,
+            json!({"canApprove": false, "notes": [advice]}),
+        ),
+        note_change(
+            "n2",
+            "applied",
+            1,
+            json!({"canApprove": false, "canUndo": true, "diff": "", "notes": [ends]}),
+        ),
+    ]);
+    assert!(
+        shows(&mut w.rt, advice) && shows(&mut w.rt, ends),
+        "{:?}",
+        texts(&mut w.rt)
+    );
+    assert!(has_key(&mut w.rt, "today-note-n1-open"));
+    press(&mut w, "today-note-n1-dismiss");
+    idle(&mut w);
+    assert_eq!(
+        last_of(&w, "act_note"),
+        json!({"proposal": "n1", "decision": "dismiss", "revision": 4})
+    );
+}
+
+/// The button asks for a folder under `tag`, which the person answers with `path`.
+fn choose_vault_folder(w: &mut World, path: &str) {
+    press(w, "settings-vault-choose");
+    let panels = w.rt.pending_panels();
+    assert_eq!(panels.len(), 1, "one panel is asked for");
+    assert_eq!(panels[0].tag, "settings-vault");
+    let weft::PanelOptions::Open(options) = &panels[0].options else {
+        panic!("a folder is picked in an open panel");
+    };
+    assert!(options.directories && !options.multiple);
+    assert!(w.rt.answer_panel(vec![path.into()]));
+    idle(w);
+}
+
+#[test]
+fn choosing_a_vault_shows_what_it_takes_away_and_who_reads_it_before_it_is_used() {
+    let mut w = world();
+    let loss = "While a vault is set no bot can run a shortcut, which can write any file.";
+    w.service.answer(
+        "check_vault",
+        json!({"path": "/Users/made-up/Vault", "blockers": [], "losses": [loss],
+            "warnings": ["A program you run yourself can still change it."], "accept": "abc"}),
+    );
+    press(&mut w, "settings");
+    idle(&mut w);
+    choose_vault_folder(&mut w, "/Users/made-up/Vault");
+    assert_eq!(
+        last_of(&w, "check_vault"),
+        json!({"path": "/Users/made-up/Vault"})
+    );
+    for words in [loss, "A program you run yourself can still change it."] {
+        assert!(shows(&mut w.rt, words), "{words}: {:?}", texts(&mut w.rt));
+    }
+    assert!(requests_of(&w.service, "set_vault").is_empty());
+    press(&mut w, "settings-vault-bot-b1");
+    idle(&mut w);
+    press(&mut w, "settings-vault-use");
+    idle(&mut w);
+    assert_eq!(
+        last_of(&w, "set_vault"),
+        json!({"path": "/Users/made-up/Vault", "bots": ["b1"], "accept": "abc"})
+    );
+}
+
+#[test]
+fn a_folder_that_cannot_be_a_vault_says_which_bot_and_setting_and_is_not_offered() {
+    let mut w = world();
+    let what = "Bram has the whole disk, so turn it off first.";
+    w.service.answer(
+        "check_vault",
+        json!({"path": "/Users/made-up/Vault", "blockers": [{"bot": "b2", "what": what}],
+            "losses": [], "warnings": [], "accept": "abc"}),
+    );
+    press(&mut w, "settings");
+    idle(&mut w);
+    choose_vault_folder(&mut w, "/Users/made-up/Vault");
+    assert!(shows(&mut w.rt, what), "{:?}", texts(&mut w.rt));
+    assert!(!has_key(&mut w.rt, "settings-vault-use"));
+}
+
+#[test]
+fn a_chosen_vault_is_shared_or_left_from_settings() {
+    let mut w = world();
+    w.service.answer(
+        "get_vault",
+        json!({"vault": {"vaultId": "v1", "path": "/Users/made-up/Vault", "bots": ["b1"],
+            "blocked": "Bram has the whole disk, so turn it off first."}}),
+    );
+    press(&mut w, "settings");
+    idle(&mut w);
+    for words in ["/Users/made-up/Vault", "Bram has the whole disk"] {
+        assert!(shows(&mut w.rt, words), "{words}: {:?}", texts(&mut w.rt));
+    }
+    press(&mut w, "settings-vault-bot-b2");
+    idle(&mut w);
+    assert_eq!(last_of(&w, "set_vault_bots"), json!({"bots": ["b1", "b2"]}));
+    press(&mut w, "settings-vault-leave");
+    idle(&mut w);
+    assert_eq!(last_of(&w, "set_vault"), json!({"path": null}));
+}
+
+// ---- Start Study ----
+
+fn study_preview(more: Value) -> Value {
+    let mut p = json!({"sourceName": "Maple", "cardId": "k1", "cardAtMs": picture_now(),
+        "topic": "Frost protection", "topicHeld": null, "snippet": null, "snippetCut": false,
+        "snippetHeld": null, "study": "s1",
+        "needsStudyBot": false, "blockers": [], "folder": "Study", "started": null,
+        "deeptutor": "DeepTutor is not set up for Study: it goes on without it.",
+        "notes": ["It runs no command and controls no app."]});
+    for (key, value) in more.as_object().expect("an object") {
+        p[key] = value.clone();
+    }
+    p
+}
+
+/// Today with one Brief card of today, `preview_study` answered by what the cell holds.
+fn study_today(preview: Value) -> (World, Arc<Mutex<Value>>) {
+    let (midnight, _) = made_up_day();
+    let (w, _) = today_world(json!({"runs": [], "spend": [],
+        "briefs": [brief_card("k1", midnight + 1, vec![brief_action("pending", 1)])]}));
+    let cell = Arc::new(Mutex::new(preview));
+    let given = Arc::clone(&cell);
+    w.service.answer_with("preview_study", move |_, _| {
+        given.lock().expect("lock").clone()
+    });
+    (w, cell)
+}
+
+#[test]
+fn start_study_shows_what_is_handed_over_and_starts_once_with_what_was_shown() {
+    let (mut w, _) = study_today(study_preview(json!({})));
+    w.service.answer_with(
+        "start_study",
+        |_, _| json!({"bot": "b1", "conversation": "c-b1", "started": true}),
+    );
+    assert!(
+        has_key(&mut w.rt, "today-study-b1-k1"),
+        "{:?}",
+        texts(&mut w.rt)
+    );
+    assert!(requests_of(&w.service, "preview_study").is_empty());
+    press(&mut w, "today-study-b1-k1");
+    idle(&mut w);
+    assert_eq!(
+        last_of(&w, "preview_study"),
+        json!({"bot": "b1", "brief": "k1"})
+    );
+    for words in [
+        "From Maple, card k1",
+        "not handed over",
+        "Nothing is written until you approve it",
+        "can still carry words from mail",
+        "DeepTutor is not set up for Study",
+        "runs no command",
+    ] {
+        assert!(shows(&mut w.rt, words), "{words}: {:?}", texts(&mut w.rt));
+    }
+    assert!(
+        requests_of(&w.service, "start_study").is_empty(),
+        "nothing yet"
+    );
+    press(&mut w, "today-study-start");
+    // The button is off while the first press is on its way.
+    assert!(!w.rt.press_key("today-study-start"));
+    idle(&mut w);
+    let asked = requests_of(&w.service, "start_study");
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    assert_eq!(
+        fields_of(&asked[0]),
+        json!({"bot": "b1", "brief": "k1", "topic": "Frost protection"})
+    );
+    // The study is opened.
+    assert!(
+        !shows(&mut w.rt, "Nothing spent today."),
+        "{:?}",
+        texts(&mut w.rt)
+    );
+}
+
+#[test]
+fn the_cards_summary_is_shown_whole_and_goes_only_when_it_is_switched_on() {
+    let summary = "Frost is due on Friday night.\nCover the young pears.";
+    for switched_on in [false, true] {
+        let (mut w, _) = study_today(study_preview(json!({"snippet": summary})));
+        w.service.answer_with(
+            "start_study",
+            |_, _| json!({"bot": "b1", "conversation": "c-b1", "started": true}),
+        );
+        press(&mut w, "today-study-b1-k1");
+        idle(&mut w);
+        // The study's panel shows the text whole before anything is switched.
+        assert!(shows(&mut w.rt, summary), "{:?}", texts(&mut w.rt));
+        if switched_on {
+            press(&mut w, "study:b1:k1:snippet");
+            idle(&mut w);
+        }
+        press(&mut w, "today-study-start");
+        idle(&mut w);
+        let mut sent = json!({"bot": "b1", "brief": "k1", "topic": "Frost protection"});
+        if switched_on {
+            sent["snippet"] = json!(summary);
+        }
+        assert_eq!(last_of(&w, "start_study"), sent);
+    }
+    let why = "The card's summary cannot be added: it shares words.";
+    let (mut w, _) = study_today(study_preview(json!({"snippetHeld": why})));
+    press(&mut w, "today-study-b1-k1");
+    idle(&mut w);
+    assert!(shows(&mut w.rt, why), "{:?}", texts(&mut w.rt));
+    assert!(!w.rt.press_key("study:b1:k1:snippet"));
+}
+
+#[test]
+fn start_study_waits_for_a_topic_and_for_every_setting_it_names() {
+    let held = "The card's title is not filled in: it shares words. Type the topic.";
+    let (mut w, preview) = study_today(study_preview(json!({"topic": null, "topicHeld": held,
+        "study": null, "needsStudyBot": true, "blockers": ["There is no Study bot yet."]})));
+    press(&mut w, "today-study-b1-k1");
+    idle(&mut w);
+    for words in [held, "There is no Study bot yet."] {
+        assert!(shows(&mut w.rt, words), "{words}: {:?}", texts(&mut w.rt));
+    }
+    assert!(!w.rt.press_key("today-study-start"));
+    idle(&mut w);
+    assert!(requests_of(&w.service, "start_study").is_empty());
+
+    *preview.lock().expect("lock") = study_preview(json!({"topic": null, "topicHeld": held}));
+    w.service
+        .answer_with("add_study_bot", |_, _| json!({"bot": "s1"}));
+    press(&mut w, "today-study-add");
+    idle(&mut w);
+    assert_eq!(requests_of(&w.service, "add_study_bot").len(), 1);
+    assert_eq!(requests_of(&w.service, "preview_study").len(), 2);
+    assert!(!shows(&mut w.rt, "There is no Study bot yet."));
+    assert!(!w.rt.press_key("today-study-start"));
+    idle(&mut w);
+    assert!(
+        requests_of(&w.service, "start_study").is_empty(),
+        "no topic yet"
+    );
+    type_into(&mut w, "study:b1:k1:topic", "Frost");
+    type_into(&mut w, "study:b1:k1:focus", "Pears only");
+    press(&mut w, "today-study-start");
+    idle(&mut w);
+    assert_eq!(
+        last_of(&w, "start_study"),
+        json!({"bot": "b1", "brief": "k1", "topic": "Frost", "focus": "Pears only"})
+    );
+}
+
+#[test]
+fn a_studied_brief_is_opened_and_one_of_an_installed_agent_says_why_it_cannot_be_studied() {
+    let (mut w, _) = study_today(study_preview(
+        json!({"started": {"bot": "b1", "conversation": "c-b1"}}),
+    ));
+    press(&mut w, "today-study-b1-k1");
+    idle(&mut w);
+    assert!(
+        shows(&mut w.rt, "already started"),
+        "{:?}",
+        texts(&mut w.rt)
+    );
+    assert!(!has_key(&mut w.rt, "today-study-start"));
+    press(&mut w, "today-study-open");
+    idle(&mut w);
+    assert!(!shows(&mut w.rt, "Nothing spent today."));
+
+    let (mut w, _) = study_today(study_preview(json!({})));
+    w.service.answer_with(
+        "list_bots",
+        |_, _| json!({"bots": [{"id": "b1", "name": "Maple", "agent": ["opencode"]}]}),
+    );
+    w.service.send(json!({"type": "bots_changed"}));
+    until_shown(&mut w, "runs an installed agent");
+    assert!(!has_key(&mut w.rt, "today-study-b1-k1"));
+}
+
+#[test]
+fn a_line_of_a_note_change_that_wraps_is_shown_to_its_end() {
+    // Just too long for one line beside the numbers: measured without its padding it would fit.
+    let line = "a ".repeat(43);
+    let mut w = notes_today(vec![note_change(
+        "n1",
+        "pending",
+        1,
+        json!({"diff": format!("@@ -0,0 +1,2 @@\n+short\n+{line}\n")}),
+    )]);
+    let short = by_key(&mut w.rt, "note-line-n1-1").h;
+    assert_eq!(by_key(&mut w.rt, "note-line-n1-2").h, 2.0 * short);
 }

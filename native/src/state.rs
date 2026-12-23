@@ -773,6 +773,27 @@ impl State {
         requests
     }
 
+    /// Puts a Brief card's actions as they are now into the open conversation.
+    fn brief_changed(&mut self, frame: &Value) {
+        let Ok(card) = serde_json::from_value::<proto::brief::BriefCard>(frame["card"].clone())
+        else {
+            return;
+        };
+        if !self.is_open(&card.bot) {
+            return;
+        }
+        for item in &mut self.items {
+            if let chat::Item::BriefCard {
+                brief_id, actions, ..
+            } = item
+                && *brief_id == card.id
+            {
+                actions.clone_from(&card.actions);
+                self.revision += 1;
+            }
+        }
+    }
+
     /// A frame the service sends of its own accord.
     fn event(&mut self, frame: &Value) -> Vec<String> {
         let bot = frame["bot"].as_str().map(str::to_owned);
@@ -805,6 +826,10 @@ impl State {
                     self.unread.insert(bot);
                 }
                 self.transcript(frame);
+                Vec::new()
+            }
+            Some("brief_changed") => {
+                self.brief_changed(frame);
                 Vec::new()
             }
             Some("question_closed") => {
@@ -1103,39 +1128,6 @@ impl State {
             return Vec::new();
         };
         self.answer_to(target, question, choice)
-    }
-
-    /// Acts (`approve` or `dismiss`) on a declarative Actionable Brief Card action.
-    pub fn act_brief(&mut self, brief_id: &str, action_id: &str, decision: &str) -> Vec<String> {
-        let Some(mut fields) = self.target() else {
-            return Vec::new();
-        };
-        fields["brief"] = json!(brief_id);
-        fields["action"] = json!(action_id);
-        fields["decision"] = json!(decision);
-        vec![self.request(Asked::Other, "act_brief", fields)]
-    }
-
-    /// Acts (`approve` or `dismiss`) on a Brief Card belonging to an explicit `bot` (used from
-    /// Briefs History where any bot's briefs can be inspected without opening it first).
-    pub fn act_brief_for(
-        &mut self,
-        bot: &str,
-        brief_id: &str,
-        action_id: &str,
-        decision: &str,
-    ) -> Vec<String> {
-        if self.connection != Connection::Connected {
-            self.error = Some("not connected to the service".to_owned());
-            return Vec::new();
-        }
-        let fields = json!({
-            "bot": bot,
-            "brief": brief_id,
-            "action": action_id,
-            "decision": decision,
-        });
-        vec![self.request(Asked::Other, "act_brief", fields)]
     }
 
     /// `answer`, for a question of any conversation: a card of Activity names its own.
@@ -2896,6 +2888,38 @@ mod tests {
         data["queue"] = json!([{"nonce": "n9", "text": "later"}]);
         state.line(&ok(&find(&sent, "open_bot"), data));
         state
+    }
+
+    #[test]
+    fn a_brief_card_in_the_conversation_follows_what_becomes_of_its_actions() {
+        let mut state = asked_one();
+        let action = |status: &str, revision: u32| {
+            json!({"id": "a1", "label": "probe: send", "preview": "To: ada", "tool": "probe__send",
+                "status": status, "revision": revision})
+        };
+        state.line(
+            &json!({"type": "transcript", "bot": "b1", "conversation": "c1", "seq": 1, "at": 1,
+                "entry": {"type": "brief_card", "id": "card", "title": "Triage", "summary": "Ready",
+                    "actions": [action("pending", 1)]}})
+            .to_string(),
+        );
+        state.line(
+            &json!({"type": "brief_changed", "bot": "b1", "card": {"id": "card", "bot": "b1",
+                "conversation": "c1", "title": "Triage", "summary": "Ready", "atMs": 1,
+                "actions": [action("uncertain", 2)]}})
+            .to_string(),
+        );
+        let now = state
+            .items
+            .iter()
+            .find_map(|item| match item {
+                chat::Item::BriefCard { actions, .. } => {
+                    Some((actions[0].status, actions[0].revision))
+                }
+                _ => None,
+            })
+            .expect("the card is in the conversation");
+        assert_eq!(now, (proto::brief::ActionStatus::Uncertain, 2));
     }
 
     #[test]

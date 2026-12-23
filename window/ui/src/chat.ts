@@ -15,6 +15,8 @@ export type Entry =
   | { type: "fallback"; from: string; to: string; error: string }
   | { type: "turn_end"; reason: string; error?: string }
   | { type: "steered"; text: string }
+  // Something the service says of the conversation, such as why a waiting prompt was not run.
+  | { type: "notice"; text: string }
   // What the check of the bot's answer said; `note` is the check's own words.
   | { type: "checked"; result: CheckResult; note: string; by?: string }
   | { type: "fork"; nonce: string }
@@ -39,6 +41,7 @@ export type Item = { id: number } & (
   | { kind: "ended"; reason: string; error?: string }
   // A message the user put into the running turn; the bot saw it at this point.
   | { kind: "steered"; text: string }
+  | { kind: "notice"; text: string }
   | { kind: "checked"; result: CheckResult; note: string; by?: string }
   | { kind: "retrying"; attempt: number; of: number; waitMs: number; error: string }
   | { kind: "fallback"; from: string; to: string; error: string }
@@ -161,6 +164,9 @@ function put(items: Item[], { seq: id, at, entry }: Row) {
     }
     case "retry":
       items.push({ id, kind: "retrying", attempt: entry.attempt, of: entry.of, waitMs: entry.waitMs, error: entry.error });
+      break;
+    case "notice":
+      items.push({ id, kind: "notice", text: entry.text });
       break;
     case "fallback":
       items.push({ id, kind: "fallback", from: entry.from, to: entry.to, error: entry.error });

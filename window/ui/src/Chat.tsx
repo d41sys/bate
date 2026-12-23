@@ -861,6 +861,8 @@ function Row({ item, busy, working, since, firstOfDay, chosen, setFold, fixed, r
           The model did not answer ({item.error}). Trying again in {Math.max(1, Math.round(item.waitMs / 1000))} s (retry {item.attempt} of {item.of}).
         </p>
       );
+    case "notice":
+      return <p>{item.text}</p>;
     case "fallback":
       return (
         <p>

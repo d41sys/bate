@@ -1650,6 +1650,37 @@ pub fn format_run_approval_needed(
     card
 }
 
+/// `text` with nothing left in it that a messaging service would take for an address: such a
+/// service fetches one to show a preview, and the address itself can carry what was read. The
+/// colon of a `://`, and a dot inside a name or a path, are bracketed; a dot that ends a sentence, and one
+/// in a plain number, are left.
+pub fn without_addresses(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for word in text.split_inclusive(char::is_whitespace) {
+        // With a path, a port or three dots, digits after a dot are part of a host too.
+        let address = word.contains(['/', '?', '#', ':']) || word.matches('.').count() >= 3;
+        let mut chars = word.chars().peekable();
+        let mut first = true;
+        while let Some(c) = chars.next() {
+            let next = chars.peek().copied().filter(|n| !n.is_whitespace());
+            let splits = match c {
+                '.' => next.is_some_and(|n| n.is_alphabetic() || address && n.is_alphanumeric()),
+                // The other full stops a host name may be written with; in prose they end a
+                // sentence, and the next one begins right after.
+                '。' | '．' | '｡' => next.is_some_and(|n| n.is_ascii_alphanumeric()),
+                _ => false,
+            };
+            if splits && !first {
+                out.push_str("[.]");
+            } else {
+                out.push(c);
+            }
+            first = false;
+        }
+    }
+    out.replace("://", "[:]//")
+}
+
 /// Formats a structured completion summary for a routine run, scrubbing all active bot secrets
 /// (raw and URL/form-encoded) and marking hidden Unicode before bounding length.
 pub fn format_run_finished(
@@ -2085,7 +2116,7 @@ pub fn fetch_attachments(job: AttachmentJob, tx: Sender<Msg>) {
 
 fn save_inbox_file(
     bot: &str,
-    inbox: &sys::Dir,
+    inbox: &proto::dir::Dir,
     filename: &str,
     bytes: &[u8],
 ) -> std::io::Result<PathBuf> {
@@ -2548,6 +2579,27 @@ mod tests {
         match ws.read().unwrap() {
             Message::Text(text) => serde_json::from_str(&text).unwrap(),
             other => panic!("expected text frame, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn an_address_is_broken_and_ordinary_text_is_not() {
+        for (text, clean) in [
+            (
+                "see https://a.example/x?d=1.",
+                "see https[:]//a[.]example/x?d=1.",
+            ),
+            (
+                "(www.a.example)\nor 10.0.0.1",
+                "(www[.]a[.]example)\nor 10[.]0[.]0[.]1",
+            ),
+            ("x@a.example, a。example", "x@a[.]example, a[.]example"),
+            (
+                "It is 3.50. Done... 今天。明天",
+                "It is 3.50. Done... 今天。明天",
+            ),
+        ] {
+            assert_eq!(without_addresses(text), clean);
         }
     }
 

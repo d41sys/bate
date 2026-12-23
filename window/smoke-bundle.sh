@@ -23,6 +23,12 @@ do
     [ -f "$app/$rel" ] || fail "missing required file: $app/$rel"
 done
 
+# The starter recipes: a release build finds them here and nowhere else.
+for recipe in "$(dirname "$0")"/../recipes/*.md; do
+    rel="Contents/Resources/recipes/${recipe##*/}"
+    [ -f "$app/$rel" ] || fail "missing required file: $app/$rel"
+done
+
 [ -d "$app/Contents/Helpers/Bate Helper.app" ] || fail "missing helper bundle: $app/Contents/Helpers/Bate Helper.app"
 
 for bin in bate appd agentcore bate-voice; do
@@ -44,7 +50,12 @@ check_runtime() {
 
 check_runtime "$app"
 codesign -d --entitlements :- "$app" 2> /dev/null | grep -q 'com.apple.security.device.audio-input' || fail "microphone entitlement missing on: $app"
+check_apple_events() {
+    codesign -d --entitlements :- "$1" 2> /dev/null | grep -q 'com.apple.security.automation.apple-events' || fail "Apple events entitlement missing on: $1"
+}
+check_apple_events "$app"
 check_runtime "$app/Contents/MacOS/appd"
+check_apple_events "$app/Contents/MacOS/appd"
 check_runtime "$app/Contents/MacOS/agentcore"
 check_runtime "$app/Contents/MacOS/bate-voice"
 codesign -d --entitlements :- "$app/Contents/MacOS/bate-voice" 2> /dev/null | grep -q 'com.apple.security.device.audio-input' || fail "microphone entitlement missing on: $app/Contents/MacOS/bate-voice"

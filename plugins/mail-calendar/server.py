@@ -96,7 +96,8 @@ def draft_reply(to: str, subject: str, body: str) -> dict:
         "draft": {
             "id": "send-reply",
             "label": f"Send reply to {to}",
-            "preview": f"To: {to}\nSubject: {subject}\n\n{body[:1500]}",
+            # Bate shows the person every argument itself; this is no stand-in for the body.
+            "preview": f"To: {to}\nSubject: {subject}",
             "tool": "mail-calendar__send_email",
             "arguments": {"to": to, "subject": subject, "body": body},
             "editableFields": ["subject", "body"],
@@ -210,6 +211,8 @@ def handle(msg: dict):
             else:
                 raise ValueError(f"unknown tool: {name}")
             return {"jsonrpc": "2.0", "id": mid, "result": {"content": [{"type": "text", "text": text}], "isError": False}}
+        except subprocess.TimeoutExpired:
+            return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32000, "message": "timed out: the outcome is unknown"}}
         except Exception as e:
             return {"jsonrpc": "2.0", "id": mid, "result": {"content": [{"type": "text", "text": str(e)}], "isError": True}}
     return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32601, "message": f"unknown method: {method}"}}

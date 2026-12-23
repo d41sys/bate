@@ -108,7 +108,11 @@ pub struct Schedule {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RunOutcome {
+    /// The prompt was sent and the turn has not ended (`run_id` is set); or an earlier version
+    /// sent it and did not record how it ended (no `run_id`).
     Sent,
+    /// The turn ended and had something to report.
+    Done,
     Failed,
     /// The bot's turn stopped at its step limit, or at its token limit.
     Limit,
@@ -126,10 +130,17 @@ pub struct RoutineRun {
     /// Unix milliseconds when the service handled the slot.
     pub at_ms: u64,
     pub outcome: RunOutcome,
+    /// Names a run whose prompt the service was to send, from before it is sent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_id: Option<String>,
+    /// Unix milliseconds when that run ended.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended_at_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
     /// Why a `skipped` run was not run, in a word: `paused`, `signed_out`, `backoff`, `limit`,
-    /// `active_hours`, `cooldown`, `dedup`, `precheck`, `busy` or `rate`.
+    /// `active_hours`, `cooldown`, `dedup`, `precheck`, `busy` or `rate`. Of a `failed` run that
+    /// something other than the run ended: `stopped`, `paused` or `restart`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
     /// What `reason` is about: the connector that is signed out, or the first line the
@@ -157,6 +168,36 @@ pub struct RoutineRun {
     /// with no older one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub diff: Option<RunDiff>,
+}
+
+/// The `reason` of a `failed` run the person stopped, `Pause` stopped, or the service's own end
+/// cut short.
+pub const ENDED_STOPPED: &str = "stopped";
+pub const ENDED_PAUSED: &str = "paused";
+pub const ENDED_RESTART: &str = "restart";
+
+impl RoutineRun {
+    /// Whether the run is under way.
+    pub fn in_flight(&self) -> bool {
+        self.outcome == RunOutcome::Sent && self.run_id.is_some()
+    }
+
+    /// What the run says of its routine: `Some(true)` it failed, `Some(false)` it did not,
+    /// `None` it says nothing: it never ran, still runs, or was ended from outside.
+    pub fn failed(&self) -> Option<bool> {
+        match self.outcome {
+            RunOutcome::Skipped | RunOutcome::Missed => None,
+            RunOutcome::Sent if self.run_id.is_some() => None,
+            RunOutcome::Failed => {
+                let outside = [ENDED_STOPPED, ENDED_PAUSED, ENDED_RESTART];
+                let reason = self.reason.as_deref();
+                (!reason.is_some_and(|r| outside.contains(&r))).then_some(true)
+            }
+            RunOutcome::Sent | RunOutcome::Done | RunOutcome::Limit | RunOutcome::Silent => {
+                Some(false)
+            }
+        }
+    }
 }
 
 /// The changed leaves of a run's structured result against the run before.
@@ -347,6 +388,22 @@ pub struct Routine {
     /// Optional deadline (Unix ms): once passed, the routine auto-disables itself.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub until_ms: Option<u64>,
+    /// A run nobody started only reads: whatever acts is refused, with no card. Set by the
+    /// recipe that installed the routine; `set_routine` keeps it.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub read_only: bool,
+    /// The Apple apps its recipe reads: a run that could not read one of them failed. Set and
+    /// kept as `read_only` is.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reads: Vec<String>,
+    /// The id of the recipe that installed the routine: installing it again updates this one.
+    /// `set_routine` keeps it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recipe: Option<String>,
+    /// What installing `recipe` left in the routine, to tell what the person changed since.
+    /// Set by an install; `set_routine` keeps it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recipe_left: Option<String>,
     /// Output only: what the service saw at the last check of `watch`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_check: Option<Check>,
@@ -1811,10 +1868,33 @@ mod tests {
     }
 
     #[test]
+    fn a_run_in_flight_or_ended_from_outside_says_nothing_of_its_routine() {
+        let run = |outcome, run_id: Option<&str>, reason: Option<&str>| {
+            let mut run: RoutineRun =
+                serde_json::from_value(serde_json::json!({"atMs": 1, "outcome": "sent"})).unwrap();
+            run.outcome = outcome;
+            run.run_id = run_id.map(str::to_owned);
+            run.reason = reason.map(str::to_owned);
+            run.failed()
+        };
+        assert_eq!(run(RunOutcome::Sent, Some("a"), None), None);
+        for outside in [ENDED_STOPPED, ENDED_PAUSED, ENDED_RESTART] {
+            assert_eq!(run(RunOutcome::Failed, Some("a"), Some(outside)), None);
+        }
+        assert_eq!(run(RunOutcome::Failed, Some("a"), None), Some(true));
+        assert_eq!(run(RunOutcome::Done, Some("a"), None), Some(false));
+        // A run an earlier version recorded as sent counts as it did.
+        assert_eq!(run(RunOutcome::Sent, None, None), Some(false));
+        assert_eq!(run(RunOutcome::Skipped, None, Some("busy")), None);
+    }
+
+    #[test]
     fn routine_run_missed_aggregation_fields_round_trip_and_stay_optional() {
         let missed = RoutineRun {
             at_ms: 1_767_265_200_000,
             outcome: RunOutcome::Missed,
+            run_id: None,
+            ended_at_ms: None,
             error: None,
             reason: None,
             detail: None,

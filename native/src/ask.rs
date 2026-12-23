@@ -694,7 +694,7 @@ mod tests {
         let bridge = Bridge::start(service.socket().to_path_buf());
         let app = App::new(bridge, Zone::Fixed(0), Some(picture_now()), None);
         let mut rt = runtime(app, (1180.0, 760.0), 1.0, false);
-        settle(&mut rt, |a| a.connected() && !a.state.bots.is_empty());
+        settle(&mut rt, |a| a.connected() && a.state.listed);
         assert!(rt.press_key("bot-b3"));
         settle(&mut rt, |a| {
             a.state.loaded && a.state.open.as_ref().is_some_and(|o| o.bot == "b3")
@@ -735,7 +735,7 @@ mod tests {
         let bridge = Bridge::start(service.socket().to_path_buf());
         let app = App::new(bridge, Zone::Fixed(0), Some(picture_now()), None);
         let mut rt = runtime(app, (1180.0, 760.0), 1.0, false);
-        settle(&mut rt, |a| a.connected() && !a.state.bots.is_empty());
+        settle(&mut rt, |a| a.connected() && a.state.listed);
         assert!(rt.press_key("bot-b3"));
         settle(&mut rt, |a| {
             a.state.loaded && a.state.open.as_ref().is_some_and(|o| o.bot == "b3")

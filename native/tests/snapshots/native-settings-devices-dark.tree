@@ -1,126 +1,137 @@
 generic @0,0,1000,700
- generic #sidebar @0,0,264,700 sc=0,0,0,0 end
-  generic @8,12,248,554
-   button #activity @8,12,248,30 lb="Activity" tab
-    image @16,19,16,16 deco
-    text @40,18,114.6,18 t="Activity"
-    generic @162.6,18,85.4,18
-     text @170.6,18,69.4,18 t="1 needs you"
-   generic @8,54,248,30
-    generic @16,60,47.66,18
-     heading @16,60,47.66,18 t="Projects"
-    button #new-project @226,54,30,30 lb="New project" tab tip="New project"
-     image @233,61,16,16 deco
-   generic @8,96,248,186
-    generic @8,96,248,124
-     button #project-p1 @8,96,248,30 lb="Orchard" tab
-      image @16,103,16,16 deco
-      text @40,102,208,18 t="Orchard"
-     generic @8,126,248,94
-      generic #member-b1 @8,126,248,30
-       generic @8,126,12,30
-       generic #li-b1 @20,126,236,30
-        button #bot-b1 @20,126,236,30 lb="Maple" tab tip="Alt+↑ and Alt+↓ move it"
-         generic @28,131,20,20
-          text @32.63,133.5,10.74,15 t="M"
-         text @56,132,192,18 t="Maple"
-        generic @222,126,30,30
-         button #bot-more-b1 @222,126,30,30 lb="More actions: Maple" tab tip="More actions"
-          image @229,133,16,16 deco
-      generic #member-b2 @8,158,248,30
-       generic @8,158,12,30
-       generic #li-b2 @20,158,236,30
-        button #bot-b2 @20,158,236,30 lb="Quill" tab tip="Alt+↑ and Alt+↓ move it"
-         generic @28,163,20,20
-          text @33.31,165.5,9.37,15 t="Q"
-         text @56,164,111.86,18 t="Quill"
-         text @175.86,165.5,56.14,15 t="Working…"
-         generic #pulse-b2 @240,169,8,8
-        generic @222,158,30,30
-         button #bot-more-b2 @222,158,30,30 lb="More actions: Quill" tab tip="More actions"
-          image @229,165,16,16 deco
-      generic #member-b3 @8,190,248,30
-       generic @8,190,12,30
-       generic #li-b3 @20,190,236,30
-        button #bot-b3 @20,190,236,30 lb="Bram" tab tip="Alt+↑ and Alt+↓ move it"
-         generic @28,195,20,20
-          text @33.92,197.5,8.16,15 t="B"
-         text @56,196,105.96,18 t="Bram"
-         generic @169.96,196,78.04,18
-          text @177.96,196,62.04,18 t="Needs you"
-        generic @222,190,30,30
-         button #bot-more-b3 @222,190,30,30 lb="More actions: Bram" tab tip="More actions"
-          image @229,197,16,16 deco
-    generic @8,222,248,60
-     button #project-p2 @8,222,248,30 lb="Harbor" tab
-      image @16,229,16,16 deco
-      text @40,228,208,18 t="Harbor"
-     generic @8,252,248,30
-      generic #member-b4 @8,252,248,30
-       generic @8,252,12,30
-       generic #li-b4 @20,252,236,30
-        button #bot-b4 @20,252,236,30 lb="Moss" tab tip="Alt+↑ and Alt+↓ move it"
-         generic @28,257,20,20
-          text @32.63,259.5,10.74,15 t="M"
-         text @56,258,124.74,18 t="Moss"
-         generic @188.74,258,59.26,18
-          text @196.74,258,43.26,18 t="Paused"
-        generic @222,252,30,30
-         button #bot-more-b4 @222,252,30,30 lb="More actions: Moss" tab tip="More actions"
-          image @229,259,16,16 deco
-   generic @8,294,248,30
-    generic @16,300,26.21,18
-     heading @16,300,26.21,18 t="Bots"
-    button #new-bot @226,294,30,30 lb="New bot" tab tip="New bot (⌘N)"
-     image @233,301,16,16 deco
-   generic @8,336,248,62
-    generic #li-b5 @8,336,248,30
-     button #bot-b5 @8,336,248,30 lb="Wren" tab tip="Alt+↑ and Alt+↓ move it"
-      generic @16,341,20,20
-       text @20.04,343.5,11.93,15 t="W"
-      text @44,342,204,18 t="Wren"
-     generic @222,336,30,30
-      button #bot-more-b5 @222,336,30,30 lb="More actions: Wren" tab tip="More actions"
-       image @229,343,16,16 deco
-    generic #li-b6 @8,368,248,30
-     button #bot-b6 @8,368,248,30 lb="Sedge" tab tip="Alt+↑ and Alt+↓ move it"
-      generic @16,373,20,20
-       text @22.03,375.5,7.93,15 t="S"
-      text @44,374,204,18 t="Sedge"
-     generic @222,368,30,30
-      button #bot-more-b6 @222,368,30,30 lb="More actions: Sedge" tab tip="More actions"
-       image @229,375,16,16 deco
-   generic @8,410,248,156
-    generic @8,410,248,18
-     generic @16,410,98.58,18
-      heading @16,410,82.86,18 t="Conversations"
-      text @106.86,410,7.72,18 t="4"
-    generic @8,440,248,126
-     button #talk-c-b1-pears @8,440,248,30 lb="Pruning the pear trees" tab
-      text @16,446,162.32,18 t="Pruning the pear trees"
-      text @186.32,446,61.68,18 t="3 days ago"
-     button #talk-c-b1-frost @8,472,248,30 lb="Frost on the apple blossoms" tab
-      text @16,478,167.86,18 t="Frost on the apple blossoms"
-      text @191.86,478,56.14,18 t="Working…"
-     button #talk-c-b1 @8,504,248,30 lb="Notes about the orchard" tab
-      text @16,510,176.36,18 t="Notes about the orchard"
-      text @200.36,510,47.64,18 t="12 h ago"
-     button #talk-c-b1-plums @8,536,248,30 lb="Plum jam, three ways" tab
-      text @16,542,170.39,18 t="Plum jam, three ways"
-      text @194.39,542,53.61,18 t="1 day ago"
-  generic @8,566,248,14
-  generic @8,580,248,108
-   generic @8,580,248,44
-    button #new-conversation @8,580,248,36 lb="New conversation" tab
-     image @64.62,590,16,16 deco
-     text @88.62,589,110.77,18 t="New conversation"
-   generic @8,626,248,62
-    button #addons @8,626,248,30 lb="Add-ons" tab
-     image @16,633,16,16 deco
-     text @40,632,208,18 t="Add-ons"
-    button #settings @8,658,248,30 lb="Settings" tab
-     image @16,665,16,16 deco
-     text @40,664,208,18 t="Settings"
+ generic @0,0,264,700
+  generic #sidebar @0,0,264,658 sc=0,0,0,72
+   generic @8,12,248,586
+    generic @8,12,248,62
+     button #today @8,12,248,30 lb="Today" tab
+      image @16,19,16,16 deco
+      text @40,18,208,18 t="Today"
+     button #activity @8,44,248,30 lb="Activity" tab
+      image @16,51,16,16 deco
+      text @40,50,114.6,18 t="Activity"
+      generic @162.6,50,85.4,18
+       text @170.6,50,69.4,18 t="1 needs you"
+    generic @8,86,248,30
+     generic @16,92,47.66,18
+      heading @16,92,47.66,18 t="Projects"
+     button #new-project @226,86,30,30 lb="New project" tab tip="New project"
+      image @233,93,16,16 deco
+    generic @8,128,248,186
+     generic @8,128,248,124
+      button #project-p1 @8,128,248,30 lb="Orchard" tab
+       image @16,135,16,16 deco
+       text @40,134,208,18 t="Orchard"
+      generic @8,158,248,94
+       generic #member-b1 @8,158,248,30
+        generic @8,158,12,30
+        generic #li-b1 @20,158,236,30
+         button #bot-b1 @20,158,236,30 lb="Maple" tab tip="Alt+↑ and Alt+↓ move it"
+          generic @28,163,20,20
+           text @32.63,165.5,10.74,15 t="M"
+          text @56,164,192,18 t="Maple"
+         generic @222,158,30,30
+          button #bot-more-b1 @222,158,30,30 lb="More actions: Maple" tab tip="More actions"
+           image @229,165,16,16 deco
+       generic #member-b2 @8,190,248,30
+        generic @8,190,12,30
+        generic #li-b2 @20,190,236,30
+         button #bot-b2 @20,190,236,30 lb="Quill" tab tip="Alt+↑ and Alt+↓ move it"
+          generic @28,195,20,20
+           text @33.31,197.5,9.37,15 t="Q"
+          text @56,196,111.86,18 t="Quill"
+          text @175.86,197.5,56.14,15 t="Working…"
+          generic #pulse-b2 @240,201,8,8
+         generic @222,190,30,30
+          button #bot-more-b2 @222,190,30,30 lb="More actions: Quill" tab tip="More actions"
+           image @229,197,16,16 deco
+       generic #member-b3 @8,222,248,30
+        generic @8,222,12,30
+        generic #li-b3 @20,222,236,30
+         button #bot-b3 @20,222,236,30 lb="Bram" tab tip="Alt+↑ and Alt+↓ move it"
+          generic @28,227,20,20
+           text @33.92,229.5,8.16,15 t="B"
+          text @56,228,105.96,18 t="Bram"
+          generic @169.96,228,78.04,18
+           text @177.96,228,62.04,18 t="Needs you"
+         generic @222,222,30,30
+          button #bot-more-b3 @222,222,30,30 lb="More actions: Bram" tab tip="More actions"
+           image @229,229,16,16 deco
+     generic @8,254,248,60
+      button #project-p2 @8,254,248,30 lb="Harbor" tab
+       image @16,261,16,16 deco
+       text @40,260,208,18 t="Harbor"
+      generic @8,284,248,30
+       generic #member-b4 @8,284,248,30
+        generic @8,284,12,30
+        generic #li-b4 @20,284,236,30
+         button #bot-b4 @20,284,236,30 lb="Moss" tab tip="Alt+↑ and Alt+↓ move it"
+          generic @28,289,20,20
+           text @32.63,291.5,10.74,15 t="M"
+          text @56,290,124.74,18 t="Moss"
+          generic @188.74,290,59.26,18
+           text @196.74,290,43.26,18 t="Paused"
+         generic @222,284,30,30
+          button #bot-more-b4 @222,284,30,30 lb="More actions: Moss" tab tip="More actions"
+           image @229,291,16,16 deco
+    generic @8,326,248,30
+     generic @16,332,26.21,18
+      heading @16,332,26.21,18 t="Bots"
+     button #new-bot @226,326,30,30 lb="New bot" tab tip="New bot (⌘N)"
+      image @233,333,16,16 deco
+    generic @8,368,248,62
+     generic #li-b5 @8,368,248,30
+      button #bot-b5 @8,368,248,30 lb="Wren" tab tip="Alt+↑ and Alt+↓ move it"
+       generic @16,373,20,20
+        text @20.04,375.5,11.93,15 t="W"
+       text @44,374,204,18 t="Wren"
+      generic @222,368,30,30
+       button #bot-more-b5 @222,368,30,30 lb="More actions: Wren" tab tip="More actions"
+        image @229,375,16,16 deco
+     generic #li-b6 @8,400,248,30
+      button #bot-b6 @8,400,248,30 lb="Sedge" tab tip="Alt+↑ and Alt+↓ move it"
+       generic @16,405,20,20
+        text @22.03,407.5,7.93,15 t="S"
+       text @44,406,204,18 t="Sedge"
+      generic @222,400,30,30
+       button #bot-more-b6 @222,400,30,30 lb="More actions: Sedge" tab tip="More actions"
+        image @229,407,16,16 deco
+    generic @8,442,248,156
+     generic @8,442,248,18
+      generic @16,442,98.58,18
+       heading @16,442,82.86,18 t="Conversations"
+       text @106.86,442,7.72,18 t="4"
+     generic @8,472,248,126
+      button #talk-c-b1-pears @8,472,248,30 lb="Pruning the pear trees" tab
+       text @16,478,162.32,18 t="Pruning the pear trees"
+       text @186.32,478,61.68,18 t="3 days ago"
+      button #talk-c-b1-frost @8,504,248,30 lb="Frost on the apple blossoms" tab
+       text @16,510,167.86,18 t="Frost on the apple blossoms"
+       text @191.86,510,56.14,18 t="Working…"
+      button #talk-c-b1 @8,536,248,30 lb="Notes about the orchard" tab
+       text @16,542,176.36,18 t="Notes about the orchard"
+       text @200.36,542,47.64,18 t="12 h ago"
+      button #talk-c-b1-plums @8,568,248,30 lb="Plum jam, three ways" tab
+       text @16,574,170.39,18 t="Plum jam, three ways"
+       text @194.39,574,53.61,18 t="1 day ago"
+   generic @8,598,248,12
+   generic @8,610,248,108
+    generic @8,610,248,44
+     button #new-conversation @8,610,248,36 lb="New conversation" tab
+      image @64.62,620,16,16 deco
+      text @88.62,619,110.77,18 t="New conversation"
+    generic @8,656,248,62
+     button #addons @8,656,248,30 lb="Add-ons" tab
+      image @16,663,16,16 deco
+      text @40,662,208,18 t="Add-ons"
+     button #settings @8,688,248,30 lb="Settings" tab
+      image @16,695,16,16 deco
+      text @40,694,208,18 t="Settings"
+  generic #pause-bar @0,658,264,42
+   generic @8,666,248,26
+    button #pause-all @8,666,114.41,26 lb="Pause all" tab
+     text @39.46,671.5,51.49,15 t="Pause all"
+    button #resume-all @130.41,666,125.59,26 lb="Resume all" tab
+     text @161.86,671.5,62.68,15 t="Resume all"
  generic @264,0,736,700
   generic #sheet @264,8,728,684
    generic #header @264,8,728,52
@@ -144,15 +155,17 @@ generic @0,0,1000,700
       text @288,258,33.34,18 t="Voice"
      button #settings-nav-shortcuts @280,284,176,30 lb="Shortcuts" ck=false tab
       text @288,290,58.89,18 t="Shortcuts"
-     button #settings-nav-updates @280,316,176,30 lb="Updates" ck=false tab
-      text @288,322,51,18 t="Updates"
-     button #settings-nav-notifications @280,348,176,30 lb="Notifications" ck=false tab
-      text @288,354,76.64,18 t="Notifications"
-     button #settings-nav-report @280,380,176,30 lb="Bug report" ck=false tab
-      text @288,386,64.55,18 t="Bug report"
-    generic #settings-page @480,60,512,632 sc=0,502,0,1408
-     generic @480,-434,488,2008
-      generic @480,-434,488,2008
+     button #settings-nav-vault @280,316,176,30 lb="Notes vault" ck=false tab
+      text @288,322,68.57,18 t="Notes vault"
+     button #settings-nav-updates @280,348,176,30 lb="Updates" ck=false tab
+      text @288,354,51,18 t="Updates"
+     button #settings-nav-notifications @280,380,176,30 lb="Notifications" ck=false tab
+      text @288,386,76.64,18 t="Notifications"
+     button #settings-nav-report @280,412,176,30 lb="Bug report" ck=false tab
+      text @288,418,64.55,18 t="Bug report"
+    generic #settings-page @480,60,512,632 sc=0,502,0,1552
+     generic @480,-434,488,2152
+      generic @480,-434,488,2152
        generic @480,-434,488,80
         generic #anchor-appearance @480,-442,1,700
         generic #group-appearance @480,-434,488,80
@@ -337,77 +350,87 @@ generic @0,0,1000,700
           generic @480,1060,488,46
            button #settings-shortcuts-save @480,1068,53.79,30 lb="Save" tab
             text @492,1075,29.79,16 t="Save"
-       generic @480,1130,488,80
-        generic #anchor-updates @480,1122,1,700
-        generic #group-updates @480,1130,488,80
-         heading @480,1130,488,18 t="Updates"
-         generic @480,1152,488,58
-          generic @480,1152,488,58
-           generic @480,1156,260.46,50
-            text @480,1156,260.46,18 t="Bate 0.9.0"
-            text @480,1174,260.46,32 t="Version 0.9.1 is ready. Installs when no reply is running."
-           generic @756.46,1168,211.54,26
-            generic @756.46,1168,211.54,26
-             button #settings-check-update @756.46,1168,122.38,26 lb="Check for updates" tab
-              text @764.46,1173.5,106.38,15 t="Check for updates"
-             button #settings-install-update @886.84,1168,81.16,26 lb="Install 0.9.1" tab
-              text @894.84,1173.5,65.16,15 t="Install 0.9.1"
-       generic @480,1234,488,252
-        generic #anchor-notifications @480,1226,1,700
-        generic #group-notifications @480,1234,488,252
-         heading @480,1234,488,18 t="Notifications"
-         generic @480,1256,488,230
-          generic @480,1256,488,58
-           generic @480,1260,252,50
-            text @480,1260,252,18 t="Level"
-            text @480,1278,252,32 t="When Bate alerts you while the window is not in front."
-           generic @748,1270,220,30
-            generic @748,1270,220,30
-             generic @748,1270,220,30
-              combobox #settings-notify-level @748,1270,220,30 lb="Approvals only" tab
-               text @760,1277,174,16 t="Approvals only"
-               image @942,1278,14,14 deco
-          generic @480,1314,488,42
-           generic @480,1318,360,34
-            text @480,1318,360,18 t="Quiet hours start"
-            text @480,1336,360,16 t="Local 24-hour HH:MM (empty turns quiet hours off)."
-           generic @856,1320,112,30
-            textbox #settings:quiet-start @856,1320,112,30 lb="Quiet hours start" v="22:00" ph="22:00" sel=[5,5] caret=5 tab sc=0,0,0,0 end
-          generic @480,1356,488,42
-           generic @480,1360,360,34
-            text @480,1360,360,18 t="Quiet hours end"
-            text @480,1378,360,16 t="Local 24-hour HH:MM."
-           generic @856,1362,112,30
-            textbox #settings:quiet-end @856,1362,112,30 lb="Quiet hours end" v="08:00" ph="08:00" sel=[5,5] caret=5 tab sc=0,0,0,0 end
-          generic @480,1398,488,46
-           button #settings-notify-quiet-save @480,1406,53.79,30 lb="Save" tab
-            text @492,1413,29.79,16 t="Save"
-           button #settings-notify-quiet-clear @541.79,1406,56.66,30 lb="Clear" tab
-            text @553.79,1413,32.66,16 t="Clear"
-          generic @480,1444,488,42
-           generic @480,1448,255.84,34
-            text @480,1448,255.84,18 t="Snooze"
-            text @480,1466,255.84,16 t="Pause all notifications for a while."
-           generic @751.84,1452,216.16,26
-            generic @751.84,1452,216.16,26
-             generic @751.84,1452,216.16,26
-              button #settings-notify-snooze-1h @751.84,1452,51.52,26 lb="1 hour" tab
-               text @759.84,1457.5,35.52,15 t="1 hour"
-              button #settings-notify-snooze-tomorrow @811.36,1452,102.14,26 lb="Until tomorrow" tab
-               text @819.36,1457.5,86.14,15 t="Until tomorrow"
-              button #settings-notify-snooze-clear @921.5,1452,46.5,26 lb="Clear" dis
-               text @929.5,1457.5,30.5,15 t="Clear" dis
-       generic @480,1510,488,64
-        generic #anchor-report @480,1502,1,700
-        generic #anchor-end @480,71510,1,700
-        generic #group-report @480,1510,488,64
-         heading @480,1510,488,18 t="Bug report"
-         generic @480,1532,488,42
-          generic @480,1532,488,42
-           generic @480,1536,343.33,34
-            text @480,1536,343.33,18 t="Logs and a summary of the settings"
-            text @480,1554,343.33,16 t="Conversations are not included."
-           generic @839.33,1540,128.67,26
-            button #settings-report @839.33,1540,128.67,26 lb="Export a bug report" tab
-             text @847.33,1545.5,112.67,15 t="Export a bug report"
+       generic @480,1130,488,120
+        generic #anchor-vault @480,1122,1,700
+        generic #group-vault @480,1130,488,120
+         heading @480,1130,488,18 t="Notes vault"
+         generic @480,1152,488,98
+          text @480,1152,488,52 t="Bots read your notes through Bate and propose changes. Nothing is written until you approve it on Today."
+          generic @480,1204,488,46
+           generic @480,1204,488,46
+            button #settings-vault-choose @480,1212,121.12,30 lb="Choose folder…" tab
+             text @492,1219,97.12,16 t="Choose folder…"
+       generic @480,1274,488,80
+        generic #anchor-updates @480,1266,1,700
+        generic #group-updates @480,1274,488,80
+         heading @480,1274,488,18 t="Updates"
+         generic @480,1296,488,58
+          generic @480,1296,488,58
+           generic @480,1300,260.46,50
+            text @480,1300,260.46,18 t="Bate 0.9.0"
+            text @480,1318,260.46,32 t="Version 0.9.1 is ready. Installs when no reply is running."
+           generic @756.46,1312,211.54,26
+            generic @756.46,1312,211.54,26
+             button #settings-check-update @756.46,1312,122.38,26 lb="Check for updates" tab
+              text @764.46,1317.5,106.38,15 t="Check for updates"
+             button #settings-install-update @886.84,1312,81.16,26 lb="Install 0.9.1" tab
+              text @894.84,1317.5,65.16,15 t="Install 0.9.1"
+       generic @480,1378,488,252
+        generic #anchor-notifications @480,1370,1,700
+        generic #group-notifications @480,1378,488,252
+         heading @480,1378,488,18 t="Notifications"
+         generic @480,1400,488,230
+          generic @480,1400,488,58
+           generic @480,1404,252,50
+            text @480,1404,252,18 t="Level"
+            text @480,1422,252,32 t="When Bate alerts you while the window is not in front."
+           generic @748,1414,220,30
+            generic @748,1414,220,30
+             generic @748,1414,220,30
+              combobox #settings-notify-level @748,1414,220,30 lb="Approvals only" tab
+               text @760,1421,174,16 t="Approvals only"
+               image @942,1422,14,14 deco
+          generic @480,1458,488,42
+           generic @480,1462,360,34
+            text @480,1462,360,18 t="Quiet hours start"
+            text @480,1480,360,16 t="Local 24-hour HH:MM (empty turns quiet hours off)."
+           generic @856,1464,112,30
+            textbox #settings:quiet-start @856,1464,112,30 lb="Quiet hours start" v="22:00" ph="22:00" sel=[5,5] caret=5 tab sc=0,0,0,0 end
+          generic @480,1500,488,42
+           generic @480,1504,360,34
+            text @480,1504,360,18 t="Quiet hours end"
+            text @480,1522,360,16 t="Local 24-hour HH:MM."
+           generic @856,1506,112,30
+            textbox #settings:quiet-end @856,1506,112,30 lb="Quiet hours end" v="08:00" ph="08:00" sel=[5,5] caret=5 tab sc=0,0,0,0 end
+          generic @480,1542,488,46
+           button #settings-notify-quiet-save @480,1550,53.79,30 lb="Save" tab
+            text @492,1557,29.79,16 t="Save"
+           button #settings-notify-quiet-clear @541.79,1550,56.66,30 lb="Clear" tab
+            text @553.79,1557,32.66,16 t="Clear"
+          generic @480,1588,488,42
+           generic @480,1592,255.84,34
+            text @480,1592,255.84,18 t="Snooze"
+            text @480,1610,255.84,16 t="Pause all notifications for a while."
+           generic @751.84,1596,216.16,26
+            generic @751.84,1596,216.16,26
+             generic @751.84,1596,216.16,26
+              button #settings-notify-snooze-1h @751.84,1596,51.52,26 lb="1 hour" tab
+               text @759.84,1601.5,35.52,15 t="1 hour"
+              button #settings-notify-snooze-tomorrow @811.36,1596,102.14,26 lb="Until tomorrow" tab
+               text @819.36,1601.5,86.14,15 t="Until tomorrow"
+              button #settings-notify-snooze-clear @921.5,1596,46.5,26 lb="Clear" dis
+               text @929.5,1601.5,30.5,15 t="Clear" dis
+       generic @480,1654,488,64
+        generic #anchor-report @480,1646,1,700
+        generic #anchor-end @480,71654,1,700
+        generic #group-report @480,1654,488,64
+         heading @480,1654,488,18 t="Bug report"
+         generic @480,1676,488,42
+          generic @480,1676,488,42
+           generic @480,1680,343.33,34
+            text @480,1680,343.33,18 t="Logs and a summary of the settings"
+            text @480,1698,343.33,16 t="Conversations are not included."
+           generic @839.33,1684,128.67,26
+            button #settings-report @839.33,1684,128.67,26 lb="Export a bug report" tab
+             text @847.33,1689.5,112.67,15 t="Export a bug report"
   generic @992,8,8,684

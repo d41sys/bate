@@ -1,7 +1,7 @@
 //! Roles: files that describe ready-made bots a project can add. The format is in
 //! `docs/roles.md`.
 
-use crate::sys::Dir;
+use proto::dir::Dir;
 use proto::permissions::{Kind, Level};
 use serde::Serialize;
 use std::collections::HashMap;
@@ -33,7 +33,10 @@ pub struct Role {
 
 /// The roles that ship with the app, by the name the window asks for them under. Compiled in, as
 /// the catalog's lists are, so that the service finds them wherever it runs.
-const SHIPPED: [(&str, &str); 1] = [("lead", include_str!("../../roles/lead.md"))];
+const SHIPPED: [(&str, &str); 2] = [
+    ("lead", include_str!("../../roles/lead.md")),
+    ("study", include_str!("../../roles/study.md")),
+];
 
 /// The role that ships under `name`.
 pub fn shipped(name: &str) -> Result<Role, String> {

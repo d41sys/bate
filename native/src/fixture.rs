@@ -26,6 +26,49 @@ pub fn day_start() -> i64 {
     Fixed(0).ms(2026, 11, 30, 9, 30)
 }
 
+/// What `list_today` says in the pictures of a filled Today: today's Brief with an action that
+/// waits and one that is over, an older card that still waits, runs of today and of last night,
+/// and what two bots spent.
+pub fn filled_today() -> Value {
+    let at = |day: u32, hour: u32, minute: u32| Fixed(0).ms(2026, 11, day, hour, minute);
+    let action = |id: &str, status: &str, preview: &str| {
+        json!({"id": id, "label": "Send frost alert", "preview": preview,
+            "tool": "probe__send_email", "arguments": {"body": "Frost tonight."},
+            "editableFields": ["body"], "risk": "high", "status": status, "revision": 1})
+    };
+    let card = |id: &str, at: i64, actions: Vec<Value>| {
+        json!({"id": id, "bot": "b1", "conversation": "c-b1", "title": "Morning orchard brief",
+            "summary": "Frost alert overnight; watering paused.", "atMs": at, "actions": actions})
+    };
+    let run = |routine: &str, name: &str, run: Value| json!({"bot": "b1", "routine": routine, "name": name, "run": run});
+    json!({
+        "briefs": [
+            card("new", at(30, 6, 0), vec![
+                action("a1", "pending", "To: team@orchard\nBody: Frost tonight."),
+                action("a2", "completed", "To: ada@orchard\nBody: Done."),
+            ]),
+            card("old", at(29, 23, 0), vec![
+                action("a1", "pending", "To: team@orchard\nBody: An older one."),
+            ]),
+        ],
+        "runs": [
+            run("r1", "Now", json!({"atMs": at(30, 21, 40), "outcome": "sent", "runId": "1"})),
+            run("r2", "Morning digest", json!({"atMs": at(30, 7, 0), "outcome": "done", "runId": "2"})),
+            run("r3", "Watch", json!({"atMs": at(30, 6, 30), "outcome": "silent", "runId": "3",
+                "error": "Nothing new since yesterday."})),
+            run("r4", "Mail", json!({"atMs": at(29, 23, 30), "outcome": "failed", "runId": "4",
+                "error": "The model server refused the request."})),
+            run("r5", "Backup", json!({"atMs": at(29, 23, 0), "outcome": "skipped", "reason": "busy"})),
+            run("r6", "Harvest notes", json!({"atMs": at(29, 19, 0), "outcome": "missed",
+                "missedCount": 3, "firstMissedAtMs": at(29, 17, 0)})),
+        ],
+        "spend": [
+            {"bot": "b1", "input": 188_000, "cached": 0, "output": 400, "cents": 112},
+            {"bot": "b2", "input": 1_200, "cached": 0, "output": 40, "cents": 1},
+        ],
+    })
+}
+
 /// A picture of one pixel, base64, for a step frame the data gives no picture for.
 const ONE_PIXEL_PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
 
@@ -1326,6 +1369,9 @@ fn answer(shared: &Shared, request: &Value) -> (String, Vec<Value>) {
             items.extend(inner.data.more_attention.iter().cloned());
             json!({"items": items})
         }
+        "list_today" => json!({"briefs": [], "runs": [], "spend": []}),
+        "list_proposals" => json!({"vault": null, "proposals": []}),
+        "get_vault" => json!({"vault": null}),
         "list_changes" => sample_changes(),
         "read_change" => sample_change(request["path"].as_str().unwrap_or_default()),
         "preview_undo_turn" => {

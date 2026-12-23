@@ -108,7 +108,7 @@ fn save(file: &Path, saved: &Saved) -> Result<(), String> {
         sys::create_private_dir(dir)?;
         let bytes = serde_json::to_vec_pretty(saved)?;
         // Whole or not at all: written to a random temporary file in `dir`, then renamed over.
-        sys::Dir::open(dir)?.put(file_name, &bytes, Some(0o600))
+        proto::dir::Dir::open(dir)?.put(file_name, &bytes, Some(0o600))
     };
     write().map_err(|e| format!("cannot write {}: {e}", file.display()))
 }

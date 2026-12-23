@@ -10,6 +10,7 @@ use crate::app::{
 use crate::ask;
 use crate::attention;
 use crate::bot_settings;
+use crate::brief;
 use crate::changes;
 use crate::chat::{self, Call, Item, Part, Said, Shown, Status};
 use crate::controls::{self, Tip, mono};
@@ -26,6 +27,7 @@ use crate::starters;
 use crate::state::Bot;
 use crate::talk;
 use crate::times;
+use crate::today;
 use crate::tokens::*;
 use crate::voice::{self, VoiceState};
 use weft::motion::{Motion, Repeat, Transition};
@@ -77,7 +79,9 @@ pub fn view(app: &App, cx: &Cx) -> V {
     if let Some(pane) = crate::pane::pane(app, cx, &k) {
         main = main.child(pane);
     }
+    // A day turns over without the service saying anything: every window looks each minute.
     let mut window = row()
+        .on_interval(60.0, App::tick)
         .fill(k.bg_side)
         .child(sidebar(app, cx, &k))
         .child(main.child(el().w(SPACE_2).shrink(0.0)));
@@ -596,7 +600,19 @@ fn sidebar(app: &App, cx: &Cx, k: &Tokens) -> V {
     let above = col()
         .shrink(0.0)
         .gap(SPACE_3)
-        .child(activity_row(app, k))
+        .child(
+            col()
+                .gap(SPACE_0)
+                .child(foot_row(
+                    app,
+                    k,
+                    "today",
+                    "Today",
+                    Glyph::Clock,
+                    Screen::Today,
+                ))
+                .child(activity_row(app, k)),
+        )
         .child(heading(
             "Projects",
             None,
@@ -624,15 +640,47 @@ fn sidebar(app: &App, cx: &Cx, k: &Tokens) -> V {
         ))
         .child(loose)
         .children(talks(app, k));
-    col()
+    let rows = col()
         .key("sidebar")
-        .w(SIDE_W)
-        .shrink(0.0)
+        .grow(1.0)
+        .h(0.0)
         .scroll_y()
         .pad_xy(SPACE_2, SPACE_2 + SPACE_1)
         .child(above)
         .child(el().grow(1.0).min_h(SPACE_3).shrink(0.0))
-        .child(foot)
+        .child(foot);
+    col()
+        .w(SIDE_W)
+        .shrink(0.0)
+        .child(rows)
+        .children((!state.bots.is_empty()).then(|| pause_all(app, k)))
+}
+
+/// Pause all and Resume all, always in reach under the sidebar's rows, and what the last one did.
+fn pause_all(app: &App, k: &Tokens) -> V {
+    let idle = !app.state.pages.saves.busy(crate::palette::PAUSE);
+    let button = |key: &str, words: &str, paused: bool| {
+        forms::action(k, key, words, forms::Kind::Fill, true, idle)
+            .grow(1.0)
+            .on_press(move |app: &mut App| crate::palette::pause(app, None, paused))
+    };
+    col()
+        .key("pause-bar")
+        .shrink(0.0)
+        .gap(SPACE_1)
+        .pad_xy(SPACE_2, SPACE_2)
+        .child(
+            row()
+                .gap(SPACE_2)
+                .child(button("pause-all", "Pause all", true))
+                .child(button("resume-all", "Resume all", false)),
+        )
+        .children(today::pause_report(app).into_iter().map(|says| {
+            text(says)
+                .font_size(SIZE_SMALL)
+                .line_height(LEADING_SMALL)
+                .color(k.fg_muted)
+        }))
 }
 
 // ---- The sheet: the header, the conversation, the message box ----
@@ -659,6 +707,11 @@ fn sheet(app: &App, cx: &Cx, k: &Tokens) -> V {
         s = s.child(version_banner(&notice, dismiss_key, k));
     }
     match app.screen {
+        // With no model to answer with, the first screen is the card that gets one.
+        Screen::Today if crate::first_run::showing(app) => {
+            return s.child(crate::first_run::body(app, k));
+        }
+        Screen::Today => return s.child(today::view(app, k)),
         Screen::Activity => {
             return s
                 .child(forms::page_header(
@@ -1705,6 +1758,7 @@ fn line(app: &App, item: &Item, latest: bool, k: &Tokens) -> V {
             "The model did not answer ({error}). Trying again in {} s (retry {attempt} of {of}).",
             (wait_ms / 1000).max(1)
         )),
+        Item::Notice { text, .. } => quiet(text.clone()),
         Item::Fallback {
             from, to, error, ..
         } => quiet(format!(
@@ -1735,48 +1789,10 @@ fn line(app: &App, item: &Item, latest: bool, k: &Tokens) -> V {
                         .line_height(LEADING)
                         .color(k.fg_muted),
                 );
-            for act in actions {
-                let bid_a = brief_id.clone();
-                let aid_a = act.id.clone();
-                let bid_d = brief_id.clone();
-                let aid_d = act.id.clone();
-                let mut action_row = wrap_row()
-                    .gap(SPACE_2)
-                    .align(Align::Center)
-                    .child(
-                        text(format!("{} ({:?})", act.label, act.status))
-                            .font_size(SIZE_UI)
-                            .line_height(LEADING)
-                            .color(k.fg),
-                    );
-                if matches!(act.status, proto::brief::ActionStatus::Pending) {
-                    action_row = action_row
-                        .child(
-                            controls::small(
-                                k,
-                                format!("brief-{brief_id}-{}-approve", act.id),
-                                "Approve",
-                                "Approve",
-                                false,
-                            )
-                            .on_press(move |app: &mut App| {
-                                app.act_brief(&bid_a, &aid_a, "approve");
-                            }),
-                        )
-                        .child(
-                            controls::small(
-                                k,
-                                format!("brief-{brief_id}-{}-dismiss", act.id),
-                                "Dismiss",
-                                "Dismiss",
-                                false,
-                            )
-                            .on_press(move |app: &mut App| {
-                                app.act_brief(&bid_d, &aid_d, "dismiss");
-                            }),
-                        );
+            if let Some(bot) = app.state.open.as_ref().map(|o| o.bot.as_str()) {
+                for act in actions {
+                    card = card.child(brief::action(app, k, "brief", bot, brief_id, act));
                 }
-                card = card.child(action_row);
             }
             card
         }

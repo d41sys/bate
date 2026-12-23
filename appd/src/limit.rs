@@ -2,12 +2,14 @@
 //! and the folder of its project by the operating system (macOS `sandbox-exec`), not by the
 //! engine's good behaviour.
 
-use crate::{paths, sys};
+use crate::paths;
+use proto::dir::real_path;
 use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
+use std::sync::LazyLock;
 
 /// Everything is allowed except what is named here. Later rules win.
 /// - Writing: only inside the bot's folder and its project's folder.
@@ -122,7 +124,7 @@ pub(crate) const UPDATE_KEY: &str = "BATE_UPDATE_KEY";
 /// The `BATE_*` settings an engine itself reads. Other `BATE_*` variables belong to the service
 /// (signing keys, channel endpoints, internal test hooks) and must not cross into limited
 /// processes.
-const ALLOWED_BATE: &[&str] = &[
+const ENGINE_SETTINGS: &[&str] = &[
     "BATE_MODEL",
     "BATE_MODEL_CONTEXT",
     "BATE_MODEL_IDLE_MS",
@@ -140,6 +142,10 @@ const ALLOWED_BATE: &[&str] = &[
     "BATE_FALLBACK_COOLDOWN_MS",
 ];
 
+/// `ENGINE_SETTINGS` and every deadline's variable.
+static ALLOWED_BATE: LazyLock<Vec<&str>> =
+    LazyLock::new(|| [ENGINE_SETTINGS, proto::deadlines::VARS].concat());
+
 /// Where the engine is told its working folder.
 const WORK: &str = "BATE_WORK_DIR";
 
@@ -155,7 +161,7 @@ fn allowed_env(name: &str) -> bool {
 /// Creates or opens `folder/.tmp` without following symlinks and forces mode `0o700` on the
 /// opened directory descriptor.
 fn prepare_tmp(folder: &Path) -> io::Result<PathBuf> {
-    let dir = sys::Dir::open(folder)?;
+    let dir = proto::dir::Dir::open(folder)?;
     let tmp = match dir.subdir(".tmp", true) {
         Ok(d) => d,
         Err(e) if matches!(e.raw_os_error(), Some(libc::ENOTDIR | libc::ELOOP)) => {
@@ -373,10 +379,18 @@ fn holds_credentials(folder: &Path, user: Option<&Path>) -> bool {
     })
 }
 
+/// Whether `folder` is the user's home or above it. The data volume, where the home is, counts:
+/// `real_path` names what is on it from `/`, so its own path holds no other.
+fn above_the_home(folder: &Path, user: Option<&Path>) -> bool {
+    folder.parent().is_none()
+        || user.is_some_and(|home| home.starts_with(folder))
+        || cfg!(target_os = "macos") && Path::new("/System/Volumes/Data").starts_with(folder)
+}
+
 /// Why `folder` cannot be mounted as an extra folder, for a user whose home is `user` and a
 /// service whose data is in `app`.
 fn refused_extra_folder(folder: &Path, user: Option<&Path>, app: &Path) -> Option<&'static str> {
-    if folder.parent().is_none() || user.is_some_and(|home| home.starts_with(folder)) {
+    if above_the_home(folder, user) {
         Some("your home folder, or a folder above it, cannot be mounted as an extra folder")
     } else if holds_credentials(folder, user) {
         Some("that folder holds credential folders and cannot be mounted as an extra folder")
@@ -425,14 +439,12 @@ fn resolve_extra_folder_with_homes(
         PathBuf::from(chosen)
     };
     validate_extra_folder(&expanded)?;
-    let canonical = expanded
-        .canonicalize()
-        .map_err(|e| format!("{}: {e}", expanded.display()))?;
+    let canonical = real_path(&expanded).map_err(|e| format!("{}: {e}", expanded.display()))?;
     if !canonical.is_dir() {
         return Err(format!("{} is not a folder", canonical.display()));
     }
     validate_extra_folder(&canonical)?;
-    let real = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+    let real = |p: &Path| real_path(p).unwrap_or_else(|_| p.to_path_buf());
     let user_real = user.map(real);
     let app_real = real(app);
     if let Some(why) = refused_extra_folder(&canonical, user_real.as_deref(), &app_real) {
@@ -589,13 +601,18 @@ fn command_inner(
     egress: Option<&Egress>,
 ) -> io::Result<Command> {
     if whole_disk {
+        if crate::vault::protected().is_some() {
+            return Err(io::Error::other(
+                "nothing is started with the whole disk while a notes vault is set",
+            ));
+        }
         if egress.is_some() {
             return Err(io::Error::other(
                 "the network limit is the system's: not with the whole disk",
             ));
         }
         let mut command = Command::new(program);
-        proto::safety::apply_child_env(&mut command, ALLOWED_BATE);
+        proto::safety::apply_child_env(&mut command, &ALLOWED_BATE);
         command.current_dir(folder).env(WORK, work);
         return Ok(command);
     }
@@ -639,16 +656,16 @@ fn sandbox_command_with_extra(
             "at most {MAX_EXTRA_FOLDERS} extra folders per bot"
         )));
     }
-    let app = app.canonicalize()?;
+    let app = real_path(app)?;
     let user_home = std::env::var_os("HOME")
         .map(PathBuf::from)
-        .map(|p| p.canonicalize().unwrap_or(p));
+        .map(|p| real_path(&p).unwrap_or(p));
     // Validate extra folders before and after canonicalization so symlinks cannot escape into
     // sensitive credential directories, home root, or Bate's own data, and Seatbelt sees real paths.
     let mut resolved_extra = Vec::with_capacity(extra_folders.len());
     for extra in extra_folders {
         validate_extra_folder(&extra.path).map_err(io::Error::other)?;
-        let canonical = extra.path.canonicalize()?;
+        let canonical = real_path(&extra.path)?;
         // The stored path was canonical when it was chosen. A different one now means a link
         // was put in its place (or in a parent): the grant was for the folder the person saw.
         if canonical != extra.path {
@@ -680,15 +697,11 @@ fn sandbox_command_with_extra(
     }
     let extra_rules = extra_folder_rules(&resolved_extra).map_err(io::Error::other)?;
     // The system compares real paths: a link in any of these would make the rule miss.
-    let (program, folder, work) = (
-        program.canonicalize()?,
-        folder.canonicalize()?,
-        work.canonicalize()?,
-    );
+    let (program, folder, work) = (real_path(program)?, real_path(folder)?, real_path(work)?);
     let mut resolved_read_files = Vec::with_capacity(extra_read_files.len());
     for file in extra_read_files {
         validate_extra_folder(file).map_err(io::Error::other)?;
-        let canonical = file.canonicalize()?;
+        let canonical = real_path(file)?;
         validate_extra_folder(&canonical).map_err(io::Error::other)?;
         if canonical.starts_with(&app) && !canonical.starts_with(&folder) {
             return Err(io::Error::other(
@@ -707,7 +720,7 @@ fn sandbox_command_with_extra(
         param
     };
     // Without one, the program again: the sandbox needs a value, and that is let through anyway.
-    let read = read.map_or(Ok(program.clone()), Path::canonicalize)?;
+    let read = read.map_or(Ok(program.clone()), real_path)?;
     let mut policy = LandlockPolicy::for_bot(&program, &folder, &work, Some(&read), egress)
         .with_extra_folders(&resolved_extra);
     policy
@@ -715,10 +728,21 @@ fn sandbox_command_with_extra(
         .extend(resolved_read_files.iter().cloned());
     policy.validate(&app).map_err(io::Error::other)?;
     let mut command = Command::new("/usr/bin/sandbox-exec");
-    let profile = match egress {
-        Some(_) => [PROFILE, &extra_rules, &extra_file_rules, NETWORK].concat(),
-        None => [PROFILE, &extra_rules, &extra_file_rules].concat(),
-    };
+    // The notes vault: closed before this process's own grants, so that only a folder the
+    // person added reads it, and after them, so that nothing writes it.
+    let vault = crate::vault::protected();
+    let (closed, kept) =
+        vault.map_or_else(Default::default, |v| (v.rules_before(), v.rules_after()));
+    let network = if egress.is_some() { NETWORK } else { "" };
+    let profile = [
+        PROFILE,
+        &closed,
+        &extra_rules,
+        &extra_file_rules,
+        &kept,
+        network,
+    ]
+    .concat();
     command
         .args(["-p", &profile, "-D"])
         .arg(param("FOLDER", &folder))
@@ -770,13 +794,11 @@ pub fn project_folder(chosen: &str) -> Result<PathBuf, String> {
         return Err("give the folder's full path".into());
     }
     // The real path is what the limit is set on, and what is kept.
-    let folder = chosen
-        .canonicalize()
-        .map_err(|e| format!("{}: {e}", chosen.display()))?;
+    let folder = real_path(&chosen).map_err(|e| format!("{}: {e}", chosen.display()))?;
     if !folder.is_dir() {
         return Err(format!("{} is not a folder", folder.display()));
     }
-    let real = |path: PathBuf| path.canonicalize().unwrap_or(path);
+    let real = |path: PathBuf| real_path(&path).unwrap_or(path);
     match refused(&folder, user.map(real).as_deref(), &real(paths::home())) {
         Some(why) => Err(why.into()),
         None => Ok(folder),
@@ -786,7 +808,7 @@ pub fn project_folder(chosen: &str) -> Result<PathBuf, String> {
 /// Why `folder` cannot be a project's, for a user whose home is `user` and a service whose
 /// data is in `app`.
 fn refused(folder: &Path, user: Option<&Path>, app: &Path) -> Option<&'static str> {
-    if folder.parent().is_none() || user.is_some_and(|home| home.starts_with(folder)) {
+    if above_the_home(folder, user) {
         Some("your home folder, or a folder above it, cannot be a project's folder")
     } else if app.starts_with(folder) {
         Some("that folder holds Bate's own data")
@@ -1139,6 +1161,9 @@ mod tests {
             "BATE_FALLBACK_API_KEY",
         ] {
             assert!(allowed_env(allowed), "{allowed} should be allowed");
+        }
+        for deadline in proto::deadlines::VARS {
+            assert!(allowed_env(deadline), "{deadline} should be allowed");
         }
         for blocked in [
             "BATE_MODEL_API_KEY",
@@ -1680,6 +1705,20 @@ for name in [
         fs::write(&file, "hi").unwrap();
         symlink(&ssh, &link_to_ssh).unwrap();
         symlink(&fake_app, &link_to_app).unwrap();
+
+        // The data volume holds the home folder, whatever its own path says.
+        if cfg!(target_os = "macos") {
+            for above in ["/System/Volumes/Data", "/System/Volumes", "/System"] {
+                assert!(
+                    resolve_extra_folder_with_homes(above, Some(&fake_home), &fake_app).is_err(),
+                    "{above}"
+                );
+                assert!(
+                    refused(Path::new(above), Some(&fake_home), &fake_app).is_some(),
+                    "{above}"
+                );
+            }
+        }
 
         // Tilde expansion resolves to canonical path.
         let resolved =

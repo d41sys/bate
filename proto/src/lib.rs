@@ -9,16 +9,21 @@ use std::io::{self, BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, Stdio};
 
+pub mod agents;
 pub mod apple;
+pub mod base64;
 pub mod brief;
 pub mod browser;
 pub mod connectors;
+pub mod deadlines;
 pub mod desktop;
+pub mod dir;
 pub mod keys;
 pub mod memory;
 pub mod net;
 pub mod paths;
 pub mod permissions;
+pub mod pipe;
 pub mod projects;
 pub mod qr;
 pub mod quick;
@@ -33,6 +38,7 @@ pub mod signer;
 pub mod skills;
 pub mod surfaces;
 pub mod undo;
+pub mod vault;
 
 /// Engine protocol version this build speaks; an engine announces it in `ready`.
 pub const PROTOCOL: u32 = 1;
@@ -59,13 +65,18 @@ pub struct Request {
     pub op: Op,
 }
 
-/// Whether a turn may change files / run actions (`Act`) or is strictly read-only (`Plan`).
+/// Whether a turn may change files / run actions (`Act`), plans without changing anything
+/// (`Plan`), or is a run nobody started that only reads (`ReadOnly`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TurnMode {
     #[default]
     Act,
     Plan,
+    /// A run of a read-only routine that nobody started: the engine offers only tools that read
+    /// what is on this Mac, and nothing that reaches the network. The service's own to set: a
+    /// client's `mode` is `act` or `plan`.
+    ReadOnly,
 }
 
 impl TurnMode {
@@ -81,6 +92,7 @@ impl TurnMode {
         match self {
             Self::Act => "act",
             Self::Plan => "plan",
+            Self::ReadOnly => "read_only",
         }
     }
 
@@ -198,6 +210,16 @@ pub enum Op {
     StepLimit { steps: u32 },
     /// Whether the model provider's own web search tool is offered, where it has one; on until told otherwise.
     WebSearch { on: bool },
+    /// Whether this bot is offered the `vault` tool (the person's notes); off until told otherwise.
+    Vault { on: bool },
+    /// What came of the open `vault` request.
+    VaultResult {
+        request: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        output: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
     /// The bots this one may message: the whole list each time. `leads`: it leads its project.
     Peers {
         peers: Vec<projects::Peer>,
@@ -269,6 +291,26 @@ pub enum Op {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         error: Option<String>,
     },
+    /// `agentcore acp` only: end the agent and its whole process group and start it again, told
+    /// these servers; with `load`, load the open conversation again. An error: the agent cannot
+    /// load a conversation, and goes on as it was.
+    Renew {
+        connectors: Vec<connectors::Connector>,
+        load: bool,
+    },
+    /// What came of the open `keep` request: without `error`, every copy is on disk.
+    KeepResult {
+        operation: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
+    /// The service has stored the `question` and will ask (without `error`), or could not: then
+    /// the action does not run. A question the service answers by itself gets `answer` only.
+    Asked {
+        question: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
     /// Finish and exit.
     Stop,
 }
@@ -317,30 +359,24 @@ pub enum Event {
         call: String,
         output: String,
         is_error: bool,
-        /// The id of the first copy the call kept (`Kept`), which the window's Undo names: undoing
-        /// it undoes every file the call changed.
+        /// The `operation` of the call's `keep`, which the window's Undo names: undoing it
+        /// undoes every file the call changed.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         undo: Option<String>,
     },
-    /// The file a `write`, `edit` or `apply_patch` has just changed, as it was before, kept by
-    /// the service under `id` (`undo::MAX_FILE` at most; not for a file that was longer, a link
-    /// or one that is not text). Sent before the call's `tool_end`; not part of the transcript.
-    Kept {
-        id: String,
-        /// Full path of the file, with no link in the folders above it.
-        path: String,
-        /// Its text before; `null`: there was no file.
-        earlier: Option<String>,
-        /// `undo::digest` of the file as the change left it; `null`: the change removed it.
-        after: Option<String>,
-        /// Set on the copies after a call's first: that first copy's `id`, which the call's
-        /// `tool_end` names, so one undo puts back every file of the call.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        change: Option<String>,
-        /// Set on a call's first copy when the call kept more than one: how many it kept, so
-        /// the service can refuse to undo the call when it does not hold every one of them.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        copies: Option<u32>,
+    /// Files that a `write`, `edit` or `apply_patch` (or a note after compacting) is about to
+    /// change, as they are now. The engine waits until the service sends `keep_result` for
+    /// `operation` and changes nothing unless every copy is on disk. `operation` is the first
+    /// copy's id, which the call's `tool_end` names in `undo`: one undo puts back every file
+    /// of the operation. Not part of the transcript.
+    Keep {
+        operation: String,
+        copies: Vec<undo::Copy>,
+    },
+    /// What became of each file of `operation`, after `keep`. Not part of the transcript.
+    Changed {
+        operation: String,
+        files: Vec<undo::Outcome>,
     },
     /// The engine waits until the service sends `answer` for `question`.
     Question {
@@ -389,6 +425,12 @@ pub enum Event {
     Apple {
         request: String,
         tool: String,
+        args: Map<String, Value>,
+    },
+    /// Something to do with the person's notes (`vault` module), which the service does. The
+    /// engine waits until the service sends `vault_result` for `request`.
+    Vault {
+        request: String,
         args: Map<String, Value>,
     },
     /// The model set itself a later turn (`check_back`, with `minutes` or `at`, and `note`),

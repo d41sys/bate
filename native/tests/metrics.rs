@@ -55,11 +55,15 @@ fn the_sidebar_has_the_width_the_padding_and_the_rows_of_the_stylesheet() {
     );
     close(
         heading.y,
-        // `.app`'s padding, the sidebar's, the Activity row, the sidebar's gap, then the heading:
+        // `.app`'s padding, the sidebar's, the Today and Activity rows, the sidebar's gap, then the
+        // heading:
         // its line is the height of the round button beside it (`.round`'s width, a control's
         // height), and `h2` is in the middle of it.
         px(&words(&rule(".app", "padding"))[0])
             + pad_y
+            // Today's row is as tall as the other rows of the sidebar's foot: a control.
+            + native::tokens::CONTROL_H
+            + native::tokens::SPACE_0
             + px(&rule(".sidebar .row", "min-height"))
             + px(&rule(".sidebar", "gap"))
             + (px(&rule("button.round", "width")) - px(&rule(".sidebar h2", "line-height"))) / 2.0,

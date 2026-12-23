@@ -17,6 +17,7 @@ use crate::settings_helper as helper;
 use crate::settings_quick as quick;
 use crate::settings_shortcuts as shortcuts;
 use crate::settings_updates as updates;
+use crate::settings_vault as vault;
 use crate::settings_voice as voice;
 use crate::times::{self, Calendar};
 use crate::tokens::*;
@@ -81,13 +82,14 @@ pub enum Section {
     Quick,
     Voice,
     Shortcuts,
+    Vault,
     Updates,
     Notifications,
     Report,
 }
 
 impl Section {
-    pub const ALL: [Section; 11] = [
+    pub const ALL: [Section; 12] = [
         Section::Appearance,
         Section::ChatGpt,
         Section::Model,
@@ -96,6 +98,7 @@ impl Section {
         Section::Quick,
         Section::Voice,
         Section::Shortcuts,
+        Section::Vault,
         Section::Updates,
         Section::Notifications,
         Section::Report,
@@ -112,6 +115,7 @@ impl Section {
             Section::Quick => "quick",
             Section::Voice => "voice",
             Section::Shortcuts => "shortcuts",
+            Section::Vault => "vault",
             Section::Updates => "updates",
             Section::Notifications => "notifications",
             Section::Report => "report",
@@ -128,6 +132,7 @@ impl Section {
             Section::Quick => "Quick Ask",
             Section::Voice => "Voice",
             Section::Shortcuts => "Shortcuts",
+            Section::Vault => "Notes vault",
             Section::Updates => "Updates",
             Section::Notifications => "Notifications",
             Section::Report => "Bug report",
@@ -275,6 +280,7 @@ pub fn enter(app: &mut App) -> Vec<String> {
         "get_shortcuts_folder",
         &["shortcuts_folder_changed"],
     );
+    watch(app, vault::VAULT, "get_vault", &["vault_changed"]);
     watch(app, UPDATE, "get_update", &["update_changed"]);
     watch(
         app,
@@ -375,6 +381,7 @@ pub fn after_lines(app: &mut App) {
         return;
     }
     shortcuts::forget_when_saved(app);
+    vault::forget_when_saved(app);
     let saves = &app.state.pages.saves;
     if saves.saved(SAVE) || saves.saved(REMOVE) {
         app.forms.forget(URL);
@@ -521,6 +528,7 @@ pub fn screen(app: &App, cx: &Cx, k: &Tokens) -> V {
     sections.push(anchored(cx, Section::Quick, quick::group(app, cx, k)));
     sections.push(anchored(cx, Section::Voice, voice::group(app, cx, k)));
     sections.push(anchored(cx, Section::Shortcuts, shortcuts::group(app, k)));
+    sections.push(anchored(cx, Section::Vault, vault::group(app, k)));
     sections.push(anchored(cx, Section::Updates, updates::group(app, k)));
     sections.push(anchored(
         cx,

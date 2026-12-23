@@ -10,17 +10,47 @@ use crate::keychain;
 use crate::memory_vec;
 use crate::oauth::Tokens;
 use crate::sys::{log, random_hex};
+use crate::vault::{Job, Look, Vault};
+use proto::brief::{ActionStatus, BriefCard, Risk};
 use proto::connectors::{Connector, Transport};
 use proto::permissions::{Grant, GrantScope, Kind, Level};
 use proto::projects::Project;
-use proto::routines::{Routine, RoutineRun};
+use proto::routines::{ENDED_RESTART, Routine, RoutineRun};
+use proto::vault::ProposalStatus;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 pub type Result<T, E = rusqlite::Error> = std::result::Result<T, E>;
 
 pub struct Store(Connection);
+
+/// What replacing or removing a connector took away, for the service to tell.
+pub struct Replaced {
+    /// The grants that were removed: the conversation of each that was for one, and its target.
+    pub revoked: Vec<(Option<String>, String)>,
+    /// How many rows were removed, tools confirmed as reading among them.
+    pub removed: usize,
+    /// The sign-in is not kept.
+    pub signed_out: bool,
+    /// What it was signed in with.
+    pub tokens: Option<Tokens>,
+    /// Which map of the replaced connector the Keychain keeps.
+    secret: Option<ConnectorSecret>,
+}
+
+/// The person's approval of one revision of a Brief action, about to be dispatched.
+pub struct BriefClaim<'a> {
+    pub bot: &'a str,
+    pub card: &'a str,
+    pub action: &'a str,
+    pub revision: u32,
+    /// The permission and target the approval log records.
+    pub kind: Kind,
+    pub target: &'a str,
+    pub by: AnsweredBy,
+    pub at_ms: u64,
+}
 
 /// Whose file copies they are: what is kept is bounded for each, and goes with it.
 #[derive(Clone, Copy)]
@@ -55,6 +85,7 @@ pub enum DismissOutbox {
 }
 
 /// A file as it was before a change (`file_copies`, see "Undo" in PROTOCOL.md).
+#[derive(Clone)]
 pub struct Kept {
     /// What the engine named it, or the service for a copy of its own.
     pub id: String,
@@ -79,11 +110,58 @@ pub struct Kept {
     /// Output only: the bot whose copy it is, and whether the change was undone.
     pub bot: Option<String>,
     pub undone: bool,
+    pub state: CopyState,
+}
+
+/// How far the change that a copy was made for has come (`file_copies.state`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CopyState {
+    /// Kept, and the change may be being made.
+    Pending,
+    /// The file was changed (and every copy the service made of its own).
+    #[default]
+    Done,
+    /// The file is as it was: there is nothing to undo.
+    NotDone,
+    /// Neither as before nor as meant.
+    Unknown,
+    /// An undo is putting it back.
+    Undoing,
+}
+
+impl CopyState {
+    const ALL: [CopyState; 5] = [
+        CopyState::Pending,
+        CopyState::Done,
+        CopyState::NotDone,
+        CopyState::Unknown,
+        CopyState::Undoing,
+    ];
+
+    fn as_str(self) -> &'static str {
+        match self {
+            CopyState::Pending => "pending",
+            CopyState::Done => "done",
+            CopyState::NotDone => "not_done",
+            CopyState::Unknown => "unknown",
+            CopyState::Undoing => "undoing",
+        }
+    }
+}
+
+impl From<proto::undo::State> for CopyState {
+    fn from(state: proto::undo::State) -> CopyState {
+        match state {
+            proto::undo::State::Done => CopyState::Done,
+            proto::undo::State::NotDone => CopyState::NotDone,
+            proto::undo::State::Unknown => CopyState::Unknown,
+        }
+    }
 }
 
 /// The columns `kept_row` reads.
-const KEPT_COLUMNS: &str =
-    "id, bot, conversation, path, earlier, after_sum, who, at, undone_at, change, copies, turn_id";
+const KEPT_COLUMNS: &str = "id, bot, conversation, path, earlier, after_sum, who, at, undone_at, change, copies, turn_id, \
+     state";
 
 fn kept_row(r: &rusqlite::Row) -> Result<Kept> {
     Ok(Kept {
@@ -103,6 +181,12 @@ fn kept_row(r: &rusqlite::Row) -> Result<Kept> {
         change: r.get(9)?,
         copies: r.get(10)?,
         turn_id: r.get(11)?,
+        state: {
+            let state = r.get::<_, String>(12)?;
+            (CopyState::ALL.into_iter())
+                .find(|s| s.as_str() == state)
+                .unwrap_or(CopyState::Unknown)
+        },
     })
 }
 
@@ -514,7 +598,7 @@ CREATE INDEX IF NOT EXISTS brief_cards_bot ON brief_cards(bot, at);
 CREATE TABLE IF NOT EXISTS notification_prefs(id INTEGER PRIMARY KEY CHECK (id = 1), level TEXT NOT NULL, quiet_start TEXT NOT NULL, quiet_end TEXT NOT NULL, snooze_until_ms INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS step_limits(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE, steps INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS checks(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE, kind TEXT NOT NULL, with_what TEXT NOT NULL DEFAULT '');
-CREATE TABLE IF NOT EXISTS paused(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE);
+CREATE TABLE IF NOT EXISTS paused(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE, by_all INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS web_search(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE, enabled INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS providers(id INTEGER PRIMARY KEY CHECK (id = 1), url TEXT NOT NULL, key TEXT);
 CREATE TABLE IF NOT EXISTS provider_profiles(id TEXT PRIMARY KEY, name TEXT NOT NULL, url TEXT NOT NULL, default_model TEXT, has_key INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL);
@@ -529,7 +613,7 @@ CREATE TABLE IF NOT EXISTS room(seq INTEGER PRIMARY KEY AUTOINCREMENT, project T
 CREATE INDEX IF NOT EXISTS room_project ON room(project, seq);
 CREATE INDEX IF NOT EXISTS mail_to ON mail(to_bot, state, seq);
 CREATE INDEX IF NOT EXISTS mail_from ON mail(from_bot);
-CREATE TABLE IF NOT EXISTS file_copies(n INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, bot TEXT REFERENCES bots(id) ON DELETE CASCADE, project TEXT REFERENCES projects(id) ON DELETE CASCADE, conversation TEXT NOT NULL, path TEXT NOT NULL, earlier BLOB, after_sum TEXT, who TEXT NOT NULL, at INTEGER NOT NULL, undone_at INTEGER, told INTEGER NOT NULL DEFAULT 0, change TEXT, copies INTEGER NOT NULL DEFAULT 1, turn_id TEXT);
+CREATE TABLE IF NOT EXISTS file_copies(n INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, bot TEXT REFERENCES bots(id) ON DELETE CASCADE, project TEXT REFERENCES projects(id) ON DELETE CASCADE, conversation TEXT NOT NULL, path TEXT NOT NULL, earlier BLOB, after_sum TEXT, who TEXT NOT NULL, at INTEGER NOT NULL, undone_at INTEGER, told INTEGER NOT NULL DEFAULT 0, change TEXT, copies INTEGER NOT NULL DEFAULT 1, turn_id TEXT, state TEXT NOT NULL DEFAULT 'done');
 CREATE INDEX IF NOT EXISTS file_copies_path ON file_copies(path);
 CREATE TABLE IF NOT EXISTS seen(conversation TEXT PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE, seq INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS search_items(seq INTEGER PRIMARY KEY, conversation TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE, at INTEGER NOT NULL, kind TEXT NOT NULL, text TEXT NOT NULL);
@@ -555,12 +639,19 @@ CREATE INDEX IF NOT EXISTS delivery_outbox_due ON delivery_outbox(dead_lettered,
 CREATE INDEX IF NOT EXISTS delivery_outbox_bot ON delivery_outbox(bot, dead_lettered, id);
 CREATE TABLE IF NOT EXISTS memory_provenance(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, name TEXT NOT NULL, sha256 TEXT NOT NULL, origin TEXT NOT NULL, updated_at INTEGER NOT NULL, PRIMARY KEY(bot, name));
 CREATE TABLE IF NOT EXISTS conversation_drafts(conversation TEXT PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE, bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, text TEXT NOT NULL, updated_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS vaults(id TEXT PRIMARY KEY, path TEXT NOT NULL, ino INTEGER NOT NULL, active INTEGER NOT NULL DEFAULT 0, UNIQUE(path, ino));
+CREATE TABLE IF NOT EXISTS vault_bots(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE);
+CREATE TABLE IF NOT EXISTS note_proposals(id TEXT PRIMARY KEY, bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, conversation TEXT NOT NULL, vault TEXT NOT NULL REFERENCES vaults(id), path TEXT NOT NULL, base BLOB, content BLOB NOT NULL, folder INTEGER, made TEXT NOT NULL, status TEXT NOT NULL, reason TEXT NOT NULL, unreadable INTEGER NOT NULL, revision INTEGER NOT NULL, at INTEGER NOT NULL, changed_at INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS note_proposals_bot ON note_proposals(bot, status);
+CREATE TABLE IF NOT EXISTS study_bot(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE);
+CREATE TABLE IF NOT EXISTS study_handoffs(conversation TEXT PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE, bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, source TEXT NOT NULL, card TEXT NOT NULL, source_name TEXT NOT NULL, card_at INTEGER NOT NULL, topic TEXT NOT NULL, path TEXT NOT NULL, at INTEGER NOT NULL);
 ";
 
 /// What `PRAGMA user_version` holds: 0 before relations were foreign keys, 1 for those, 2 once
 /// a bot has many conversations and the transcript, the waiting prompts and the open questions
-/// belong to a conversation, 3 once `ledger` records a SHA-256 `text_hash` per prompt nonce.
-const SCHEMA_VERSION: i64 = 3;
+/// belong to a conversation, 3 once `ledger` records a SHA-256 `text_hash` per prompt nonce, 4
+/// once Brief actions have outcomes and revisions.
+const SCHEMA_VERSION: i64 = 4;
 
 /// Every table that holds rows of a bot, in its `bot` column, besides `bots`, `mail` and
 /// `conversations`. A test compares it with the schema: a new table with a `bot` column that is
@@ -606,6 +697,10 @@ const BOT_TABLES: &[&str] = &[
     "memory_provenance",
     "memory_vectors",
     "conversation_drafts",
+    "vault_bots",
+    "note_proposals",
+    "study_bot",
+    "study_handoffs",
 ];
 
 /// The tables that hold rows of a conversation, in their `conversation` column. A database of
@@ -628,7 +723,7 @@ fn old_version(conn: &Connection) -> Result<Option<i64>> {
 /// The move cannot be undone, and an older version cannot read its result: before it, keeps one
 /// copy of the database next to it, `<file>.before-N`, readable by its owner only, where N is
 /// one more than the version the database has (`before-1` holds one from before foreign keys,
-/// `before-2` one of version 1, `before-3` one of version 2). A copy that is already there is
+/// `before-2` one of version 1, `before-3` one of version 2, and so on). A copy that is already there is
 /// kept (a move that failed is tried again from the same database). Without the copy there is no
 /// move.
 fn back_up(conn: &Connection, path: &Path) -> Result<()> {
@@ -671,6 +766,321 @@ fn back_up(conn: &Connection, path: &Path) -> Result<()> {
         "{}: kept as it was before the move to version {SCHEMA_VERSION}",
         copy.display()
     );
+    Ok(())
+}
+
+/// A Study conversation and the card it was started from. What the note says of its origin
+/// comes from here, never from the bot.
+pub struct StudyHandoff {
+    pub conversation: String,
+    pub bot: String,
+    pub source: String,
+    pub card: String,
+    pub source_name: String,
+    pub card_at: u64,
+    pub topic: String,
+    /// Where the note is wanted: another name is taken when a note is there.
+    pub path: String,
+    pub at: u64,
+}
+
+/// The stored cards whose JSON `filter` picks: each row's owner and card.
+/// A change to a note that a bot proposed.
+#[derive(Clone, Debug)]
+pub struct Proposal {
+    pub bot: String,
+    pub conversation: String,
+    /// The id of the vault it was proposed for.
+    pub vault: String,
+    pub job: Job,
+    pub status: ProposalStatus,
+    /// Why it stands as it does, for the person; empty when there is nothing to say.
+    pub reason: String,
+    /// The note cannot be read as a note now: nothing can be approved.
+    pub unreadable: bool,
+    pub revision: u32,
+    pub at_ms: u64,
+    pub changed_ms: u64,
+}
+
+const PROPOSAL: &str = "id, bot, conversation, vault, path, base, content, folder, made, status, \
+                        reason, unreadable, revision, at, changed_at";
+
+/// Most settled proposals that are kept, with their earlier text.
+const KEPT_PROPOSALS: u32 = 100;
+
+fn proposal_row(r: &rusqlite::Row) -> Result<Proposal> {
+    Ok(Proposal {
+        bot: r.get(1)?,
+        conversation: r.get(2)?,
+        vault: r.get(3)?,
+        job: Job {
+            id: r.get(0)?,
+            content: r.get(6)?,
+            note: Look {
+                path: r.get(4)?,
+                base: r.get(5)?,
+                folder: r.get::<_, Option<i64>>(7)?.map(|ino| ino as u64),
+                missing: parse(r.get(8)?)?,
+            },
+        },
+        status: ProposalStatus::parse(&r.get::<_, String>(9)?)
+            .ok_or_else(|| refused("a proposal's status"))?,
+        reason: r.get(10)?,
+        unreadable: r.get(11)?,
+        revision: r.get(12)?,
+        at_ms: r.get(13)?,
+        changed_ms: r.get(14)?,
+    })
+}
+
+fn write_proposal(conn: &Connection, p: &Proposal) -> Result<()> {
+    conn.execute(
+        &format!(
+            "INSERT INTO note_proposals({PROPOSAL}) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15) \
+             ON CONFLICT(id) DO UPDATE SET path = ?5, base = ?6, folder = ?8, made = ?9, status = ?10, \
+             reason = ?11, unreadable = ?12, revision = ?13, changed_at = ?15"
+        ),
+        params![
+            p.job.id,
+            p.bot,
+            p.conversation,
+            p.vault,
+            p.job.note.path,
+            p.job.note.base,
+            p.job.content,
+            p.job.note.folder.map(|ino| ino as i64),
+            json(&p.job.note.missing),
+            p.status.name(),
+            p.reason,
+            p.unreadable,
+            p.revision,
+            p.at_ms,
+            p.changed_ms,
+        ],
+    )?;
+    // What waits or was not finished stays; the oldest of the rest goes.
+    conn.execute(
+        "DELETE FROM note_proposals WHERE id IN (SELECT id FROM note_proposals \
+         WHERE status IN ('applied', 'undone', 'dismissed', 'uncertain') \
+         ORDER BY changed_at DESC, rowid DESC LIMIT -1 OFFSET ?1)",
+        [KEPT_PROPOSALS],
+    )?;
+    Ok(())
+}
+
+fn brief_rows(conn: &Connection, filter: &str) -> Result<Vec<(String, String, String, String)>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT id, bot, conversation, card FROM brief_cards WHERE {filter}"
+    ))?;
+    stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+        .collect()
+}
+
+/// Writes a card into its owner's row, and its actions as they are now into the transcript entry
+/// that proposed them, so that a conversation read again shows what became of each. A row of
+/// another bot or conversation is left alone.
+fn write_brief(conn: &Connection, card: &BriefCard) -> Result<()> {
+    conn.execute(
+        "INSERT INTO brief_cards(id, bot, conversation, card, at) VALUES (?1, ?2, ?3, ?4, ?5) \
+         ON CONFLICT(id) DO UPDATE SET \
+         card = json_set(?4, '$.changedAtMs', CAST(unixepoch('subsec') * 1000 AS INTEGER)) \
+         WHERE bot = ?2 AND conversation = ?3",
+        params![card.id, card.bot, card.conversation, json(card), card.at_ms],
+    )?;
+    update_brief_entries(conn, card, |entry| entry["actions"] = json!(card.actions))
+}
+
+fn update_brief_entries(
+    conn: &Connection,
+    card: &BriefCard,
+    change: impl Fn(&mut Value),
+) -> Result<()> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT seq, entry FROM transcript WHERE conversation = ?1 \
+         AND json_extract(entry, '$.type') = 'brief_card' AND json_extract(entry, '$.id') = ?2",
+    )?;
+    let entries: Vec<(i64, Value)> = stmt
+        .query_map([&card.conversation, &card.id], |r| {
+            Ok((r.get(0)?, parse(r.get(1)?)?))
+        })?
+        .collect::<Result<_>>()?;
+    for (seq, mut entry) in entries {
+        change(&mut entry);
+        conn.execute(
+            "UPDATE transcript SET entry = ?1 WHERE seq = ?2",
+            params![entry.to_string(), seq],
+        )?;
+    }
+    Ok(())
+}
+
+/// Cards from before actions had outcomes. A card that names another owner than its row (card
+/// ids once began again at 1 with each engine, and a second bot's card took the first one's row)
+/// cannot be run. An action that reaches outside the bot (a plugin's, or a message, the browser,
+/// an app) may have been done whatever its stored status says, so it is never done again. What
+/// is left is shown as the call it is, not as the model described it.
+fn migrate_briefs(conn: &Connection) -> Result<()> {
+    for (id, bot, conversation, text) in brief_rows(conn, "1")? {
+        // A card that cannot be read cannot be run either.
+        let Ok(mut card) = serde_json::from_str::<BriefCard>(&text) else {
+            continue;
+        };
+        let owner: Option<String> = conn
+            .query_row(
+                "SELECT bot FROM conversations WHERE id = ?1",
+                [&conversation],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let conflicting = card.id != id
+            || card.bot != bot
+            || card.conversation != conversation
+            || owner.is_some_and(|owner| owner != bot);
+        (card.id, card.bot, card.conversation) = (id, bot, conversation);
+        for action in &mut card.actions {
+            if conflicting {
+                action.status = ActionStatus::Quarantined;
+                continue;
+            }
+            let outward = action.tool.contains("__")
+                || matches!(
+                    action.tool.as_str(),
+                    "message_bot" | "browser" | "apple" | "desktop"
+                );
+            if outward && action.status == ActionStatus::Pending {
+                action.status = ActionStatus::Uncertain;
+            }
+            // What may still be approved is described as the service describes it at approval.
+            let note = action.arguments.get("name").and_then(Value::as_str);
+            let (label, risk) = match note {
+                Some(name) if action.tool == "memory_write" => {
+                    (proto::brief::note_write_label(name.trim()), Risk::Low)
+                }
+                _ => (action.tool.clone(), Risk::High),
+            };
+            action.label = label.chars().take(proto::brief::MAX_LABEL).collect();
+            action.preview = proto::brief::shown_call(&action.tool, &action.arguments);
+            action.risk = risk;
+        }
+        conn.execute(
+            "UPDATE brief_cards SET card = ?1 WHERE id = ?2",
+            params![json(&card), card.id],
+        )?;
+        // The entry under a conflicting card's id is the first card: it is closed, not replaced.
+        update_brief_entries(conn, &card, |entry| {
+            if !conflicting {
+                entry["actions"] = json!(card.actions);
+            } else if let Some(actions) = entry["actions"].as_array_mut() {
+                for action in actions {
+                    action["status"] = json!(ActionStatus::Quarantined);
+                }
+            }
+        })?;
+    }
+    Ok(())
+}
+
+/// The service stopped while these were out: nothing says whether they took effect.
+fn interrupted_briefs(conn: &Connection) -> Result<()> {
+    for (.., text) in brief_rows(conn, "instr(card, '\"executing\"') > 0")? {
+        let Ok(mut card) = serde_json::from_str::<BriefCard>(&text) else {
+            continue;
+        };
+        for action in &mut card.actions {
+            if action.status == ActionStatus::Executing {
+                action.status = ActionStatus::Uncertain;
+            }
+        }
+        write_brief(conn, &card)?;
+    }
+    Ok(())
+}
+
+/// A run in flight when the service stopped has no one left to end it: it failed.
+fn lost_runs(conn: &Connection) -> Result<()> {
+    let now = crate::sys::now_ms();
+    for (table, column, run) in [
+        ("routine_runs", "run", "$"),
+        ("routines", "routine", "$.lastRun"),
+    ] {
+        conn.execute(
+            &format!(
+                "UPDATE {table} SET {column} = json_set({column}, '{run}.outcome', 'failed', \
+                 '{run}.reason', ?1, '{run}.error', ?2, '{run}.endedAtMs', ?3) \
+                 WHERE json_extract({column}, '{run}.outcome') = 'sent' \
+                 AND json_extract({column}, '{run}.runId') IS NOT NULL"
+            ),
+            params![
+                ENDED_RESTART,
+                "The service stopped before the run ended.",
+                now
+            ],
+        )?;
+    }
+    Ok(())
+}
+
+/// One settled permission question, to be logged.
+struct Approval<'a> {
+    bot: &'a str,
+    conversation: Option<&'a str>,
+    at_ms: u64,
+    kind: Kind,
+    target: &'a str,
+    decision: Decision,
+    scope: ApprovalScope,
+    answered_by: AnsweredBy,
+}
+
+/// Adds a row to the bot's approval log and drops what is over the limit; the caller's
+/// transaction makes the chain and the row one.
+fn append_approval(conn: &Connection, row: Approval) -> Result<()> {
+    let Approval {
+        bot,
+        conversation,
+        at_ms,
+        kind,
+        target,
+        decision,
+        scope,
+        answered_by,
+    } = row;
+    let kind = serde_json::to_value(kind)
+        .ok()
+        .and_then(|v| v.as_str().map(str::to_owned))
+        .unwrap_or_default();
+    let target = proto::safety::redact_tool_secrets(target).0;
+    let prev: String = conn
+        .query_row(
+            "SELECT hash FROM approval_log WHERE bot = ?1 ORDER BY id DESC LIMIT 1",
+            [bot],
+            |r| r.get(0),
+        )
+        .optional()?
+        .unwrap_or_default();
+    let (decision, scope, by) = (decision.as_str(), scope.as_str(), answered_by.as_str());
+    let hash = approval_hash(
+        &prev,
+        conversation,
+        at_ms,
+        &kind,
+        &target,
+        decision,
+        scope,
+        by,
+    );
+    conn.execute(
+        "INSERT INTO approval_log(bot, conversation, at, kind, target, decision, scope, answered_by, hash) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+        params![bot, conversation, at_ms, kind, target, decision, scope, by, hash],
+    )?;
+    conn.execute(
+        "DELETE FROM approval_log WHERE bot = ?1 AND id <= \
+         (SELECT id FROM approval_log WHERE bot = ?1 ORDER BY id DESC LIMIT 1 OFFSET ?2)",
+        params![bot, APPROVAL_LOG_KEEP],
+    )?;
     Ok(())
 }
 
@@ -740,6 +1150,13 @@ fn migrate(conn: &Connection) -> Result<()> {
         ] {
             tx.execute(&format!("ALTER TABLE mail ADD COLUMN {column}"), [])?;
         }
+    }
+    // A bot paused before Pause all was told apart is taken as paused one by one.
+    if !has_column(&tx, "paused", "by_all")? {
+        tx.execute(
+            "ALTER TABLE paused ADD COLUMN by_all INTEGER NOT NULL DEFAULT 0",
+            [],
+        )?;
     }
     if !has_column(&tx, "token_limits", "daily_spend_cents")? {
         tx.execute(
@@ -847,6 +1264,13 @@ fn migrate(conn: &Connection) -> Result<()> {
     if !has_column(&tx, "file_copies", "turn_id")? {
         tx.execute("ALTER TABLE file_copies ADD COLUMN turn_id TEXT", [])?;
     }
+    // Copies kept before were of changes already made.
+    if !has_column(&tx, "file_copies", "state")? {
+        tx.execute(
+            "ALTER TABLE file_copies ADD COLUMN state TEXT NOT NULL DEFAULT 'done'",
+            [],
+        )?;
+    }
     tx.execute(
         "CREATE INDEX IF NOT EXISTS file_copies_turn ON file_copies(bot, turn_id, n)",
         [],
@@ -921,6 +1345,9 @@ fn migrate(conn: &Connection) -> Result<()> {
     }
     if first_search {
         rebuild_search_index(&tx)?;
+    }
+    if old_version(&tx)?.is_some() {
+        migrate_briefs(&tx)?;
     }
     backfill_memory_vectors(&tx)?;
     tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
@@ -2007,6 +2434,10 @@ impl Store {
             [],
         )?;
         conn.execute("DELETE FROM questions", [])?;
+        let tx = conn.unchecked_transaction()?;
+        interrupted_briefs(&tx)?;
+        lost_runs(&tx)?;
+        tx.commit()?;
         move_secrets(&conn)?;
         Ok(Store(conn))
     }
@@ -2266,27 +2697,343 @@ impl Store {
         }
     }
 
-    /// Stores or replaces an Actionable Brief Card for `bot`.
-    pub fn put_brief(&self, card: &proto::brief::BriefCard) -> Result<()> {
+    /// The folder that is the notes vault now.
+    pub fn vault(&self) -> Result<Option<Vault>> {
         self.0
-            .execute(
-                "INSERT INTO brief_cards(id, bot, conversation, card, at) VALUES (?1, ?2, ?3, ?4, ?5) \
-                 ON CONFLICT(id) DO UPDATE SET card = ?4, at = ?5",
-                params![card.id, card.bot, card.conversation, json(card), card.at_ms],
+            .query_row("SELECT id, path, ino FROM vaults WHERE active", [], |r| {
+                Ok(Vault {
+                    id: r.get(0)?,
+                    path: r.get::<_, String>(1)?.into(),
+                    ino: r.get::<_, i64>(2)? as u64,
+                })
+            })
+            .optional()
+    }
+
+    /// Makes `vault` the notes vault, or none. The same folder at the same place keeps its id,
+    /// so that what was proposed for it may be decided again; the id is given back.
+    pub fn set_vault(&self, vault: Option<&Vault>) -> Result<Option<String>> {
+        let tx = self.0.unchecked_transaction()?;
+        tx.execute("UPDATE vaults SET active = 0", [])?;
+        let id = match vault {
+            Some(vault) => {
+                let path = vault.path.to_string_lossy();
+                tx.execute(
+                    "INSERT INTO vaults(id, path, ino) VALUES (?1, ?2, ?3) \
+                     ON CONFLICT(path, ino) DO NOTHING",
+                    params![random_hex(8), path, vault.ino as i64],
+                )?;
+                tx.execute(
+                    "UPDATE vaults SET active = 1 WHERE path = ?1 AND ino = ?2",
+                    params![path, vault.ino as i64],
+                )?;
+                Some(tx.query_row("SELECT id FROM vaults WHERE active", [], |r| r.get(0))?)
+            }
+            None => None,
+        };
+        tx.commit()?;
+        Ok(id)
+    }
+
+    /// Stores the folder of the active vault under `vault.path`, the system's spelling of it,
+    /// and moves what was proposed for it there; the id it has then.
+    pub fn respell_vault(&self, vault: &Vault) -> Result<String> {
+        let id = self.set_vault(Some(vault))?.unwrap_or_default();
+        self.0.execute(
+            "UPDATE note_proposals SET vault = ?1 WHERE vault = ?2",
+            params![id, vault.id],
+        )?;
+        Ok(id)
+    }
+
+    /// The bots that may read the vault and propose changes to it.
+    pub fn vault_bots(&self) -> Result<Vec<String>> {
+        let mut stmt = self
+            .0
+            .prepare_cached("SELECT bot FROM vault_bots ORDER BY bot")?;
+        stmt.query_map([], |r| r.get(0))?.collect()
+    }
+
+    pub fn set_vault_bots(&self, bots: &[String]) -> Result<()> {
+        let tx = self.0.unchecked_transaction()?;
+        tx.execute("DELETE FROM vault_bots", [])?;
+        for bot in bots {
+            tx.execute("INSERT OR IGNORE INTO vault_bots(bot) VALUES (?1)", [bot])?;
+        }
+        tx.commit()
+    }
+
+    /// The proposals that wait, run or may be undone, and the rest of the newest; newest first.
+    pub fn proposals(&self) -> Result<Vec<Proposal>> {
+        let mut stmt = self.0.prepare_cached(&format!(
+            "SELECT {PROPOSAL} FROM note_proposals ORDER BY at DESC, rowid DESC"
+        ))?;
+        stmt.query_map([], proposal_row)?.collect()
+    }
+
+    pub fn proposal(&self, id: &str) -> Result<Option<Proposal>> {
+        self.0
+            .query_row(
+                &format!("SELECT {PROPOSAL} FROM note_proposals WHERE id = ?1"),
+                [id],
+                proposal_row,
             )
-            .map(drop)
+            .optional()
+    }
+
+    /// Stores a new proposal, or what became of one. It is past the drive's cache when this
+    /// returns: the note may be written next, and the earlier bytes are kept here.
+    pub fn put_proposal(&self, p: &Proposal) -> Result<()> {
+        self.durably(|tx| write_proposal(tx, p))
+    }
+
+    /// Takes the proposal from the status and revision `from` has to `to` and puts the
+    /// person's decision on record, both or neither. False when it is no longer as `from`.
+    pub fn claim_proposal(
+        &self,
+        from: &Proposal,
+        to: ProposalStatus,
+        by: AnsweredBy,
+        at_ms: u64,
+    ) -> Result<bool> {
+        self.durably(|tx| {
+            let claimed = tx.execute(
+                "UPDATE note_proposals SET status = ?4, changed_at = ?5 \
+                 WHERE id = ?1 AND status = ?2 AND revision = ?3",
+                params![
+                    from.job.id,
+                    from.status.name(),
+                    from.revision,
+                    to.name(),
+                    at_ms
+                ],
+            )?;
+            if claimed == 0 {
+                return Ok(false);
+            }
+            let target = format!("vault:{}", from.job.note.path);
+            let row = Approval {
+                bot: &from.bot,
+                conversation: Some(&from.conversation),
+                at_ms,
+                kind: Kind::Write,
+                target: &target,
+                decision: Decision::Allowed,
+                scope: ApprovalScope::Once,
+                answered_by: by,
+            };
+            append_approval(tx, row)?;
+            Ok(true)
+        })
+    }
+
+    fn durably<T>(&self, write: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
+        self.0.pragma_update(None, "fullfsync", true)?;
+        let done = self.0.unchecked_transaction().and_then(|tx| {
+            let done = write(&tx)?;
+            tx.commit()?;
+            Ok(done)
+        });
+        self.0.pragma_update(None, "fullfsync", false)?;
+        done
+    }
+
+    /// Stores an Actionable Brief Card, or what became of one, for the bot it belongs to.
+    pub fn put_brief(&self, card: &BriefCard) -> Result<()> {
+        let tx = self.0.unchecked_transaction()?;
+        write_brief(&tx, card)?;
+        tx.commit()
+    }
+
+    /// Claims a pending action at the approved revision for dispatch and puts the person's
+    /// approval on record, both or neither. `None` when the action is not there to claim.
+    pub fn claim_brief(&self, claim: &BriefClaim) -> Result<Option<BriefCard>> {
+        let tx = self.0.unchecked_transaction()?;
+        let Some(mut card) = self.brief(claim.bot, claim.card)? else {
+            return Ok(None);
+        };
+        let Some(act) = card.actions.iter_mut().find(|a| {
+            a.id == claim.action
+                && a.status == ActionStatus::Pending
+                && a.revision == claim.revision
+        }) else {
+            return Ok(None);
+        };
+        act.status = ActionStatus::Executing;
+        write_brief(&tx, &card)?;
+        let row = Approval {
+            bot: claim.bot,
+            conversation: Some(&card.conversation),
+            at_ms: claim.at_ms,
+            kind: claim.kind,
+            target: claim.target,
+            decision: Decision::Allowed,
+            scope: ApprovalScope::Once,
+            answered_by: claim.by,
+        };
+        append_approval(&tx, row)?;
+        tx.commit()?;
+        Ok(Some(card))
     }
 
     /// Lists Actionable Brief Cards for `bot`, newest first (capped at 100).
-    pub fn list_briefs(&self, bot: &str) -> Result<Vec<proto::brief::BriefCard>> {
+    pub fn list_briefs(&self, bot: &str) -> Result<Vec<BriefCard>> {
         let mut stmt = self.0.prepare_cached(
             "SELECT card FROM brief_cards WHERE bot = ?1 ORDER BY at DESC LIMIT 100",
         )?;
         stmt.query_map([bot], |r| parse(r.get(0)?))?.collect()
     }
 
+    /// Every bot's cards that concern the day from `since_ms` on: proposed or changed in it,
+    /// and, however old, each with an action that waits or runs. Newest first, and not cut off.
+    pub fn today_briefs(&self, since_ms: u64) -> Result<Vec<BriefCard>> {
+        let mut stmt = self.0.prepare_cached(
+            "SELECT card FROM brief_cards WHERE at >= ?1 \
+             OR json_extract(card, '$.changedAtMs') >= ?1 \
+             OR EXISTS (SELECT 1 FROM json_each(card, '$.actions') \
+                        WHERE json_extract(value, '$.status') IN ('pending', 'executing')) \
+             ORDER BY at DESC, rowid DESC",
+        )?;
+        stmt.query_map([since_ms], |r| parse(r.get(0)?))?.collect()
+    }
+
+    /// Every bot's runs that started or ended since `since_ms`, and those in flight, as
+    /// `(bot, routine id, run)`, newest first.
+    pub fn runs_since(&self, since_ms: u64) -> Result<Vec<(String, String, RoutineRun)>> {
+        let mut stmt = self.0.prepare_cached(
+            "SELECT bot, routine, run FROM routine_runs \
+             WHERE json_extract(run, '$.atMs') >= ?1 OR json_extract(run, '$.endedAtMs') >= ?1 \
+             OR (json_extract(run, '$.outcome') = 'sent' \
+                 AND json_extract(run, '$.runId') IS NOT NULL) \
+             ORDER BY json_extract(run, '$.atMs') DESC, seq DESC",
+        )?;
+        stmt.query_map([since_ms], |r| {
+            Ok((r.get(0)?, r.get(1)?, parse(r.get(2)?)?))
+        })?
+        .collect()
+    }
+
+    /// What each bot's model requests used since `since_ms`, of the 90 days that are kept.
+    pub fn spend_since(&self, since_ms: u64) -> Result<Vec<(String, proto::Tokens)>> {
+        let mut stmt = self.0.prepare_cached(
+            "SELECT bot, SUM(input), SUM(cached), SUM(output) FROM token_events \
+             WHERE at >= ?1 GROUP BY bot ORDER BY bot",
+        )?;
+        stmt.query_map([since_ms], |r| {
+            let used = proto::Tokens {
+                input: r.get(1)?,
+                cached: r.get(2)?,
+                output: r.get(3)?,
+                ..proto::Tokens::default()
+            };
+            Ok((r.get(0)?, used))
+        })?
+        .collect()
+    }
+
     /// Fetches a single Brief Card by id for `bot`.
-    pub fn brief(&self, bot: &str, id: &str) -> Result<Option<proto::brief::BriefCard>> {
+    /// The bot "Add the Study bot" made, while it is there.
+    pub fn study_bot(&self) -> Result<Option<String>> {
+        self.0
+            .query_row("SELECT bot FROM study_bot", [], |r| r.get(0))
+            .optional()
+    }
+
+    pub fn set_study_bot(&self, bot: &str) -> Result<()> {
+        self.0
+            .execute("INSERT INTO study_bot(bot) VALUES (?1)", [bot])
+            .map(drop)
+    }
+
+    pub fn put_study_handoff(&self, h: &StudyHandoff) -> Result<()> {
+        self.0
+            .execute(
+                "INSERT INTO study_handoffs(conversation, bot, source, card, source_name, \
+                 card_at, topic, path, at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                params![
+                    h.conversation,
+                    h.bot,
+                    h.source,
+                    h.card,
+                    h.source_name,
+                    h.card_at as i64,
+                    h.topic,
+                    h.path,
+                    h.at as i64
+                ],
+            )
+            .map(drop)
+    }
+
+    /// What `conversation` was started from, if it is a study.
+    pub fn study_handoff(&self, conversation: &str) -> Result<Option<StudyHandoff>> {
+        self.0
+            .query_row(
+                "SELECT conversation, bot, source, card, source_name, card_at, topic, path, at \
+                 FROM study_handoffs WHERE conversation = ?1",
+                [conversation],
+                |r| {
+                    Ok(StudyHandoff {
+                        conversation: r.get(0)?,
+                        bot: r.get(1)?,
+                        source: r.get(2)?,
+                        card: r.get(3)?,
+                        source_name: r.get(4)?,
+                        card_at: r.get::<_, i64>(5)? as u64,
+                        topic: r.get(6)?,
+                        path: r.get(7)?,
+                        at: r.get::<_, i64>(8)? as u64,
+                    })
+                },
+            )
+            .optional()
+    }
+
+    /// The study of `source`'s card `card`: its bot and conversation.
+    pub fn study_conversation(&self, source: &str, card: &str) -> Result<Option<(String, String)>> {
+        self.0
+            .query_row(
+                "SELECT bot, conversation FROM study_handoffs WHERE source = ?1 AND card = ?2 \
+                 ORDER BY rowid LIMIT 1",
+                [source, card],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+    }
+
+    /// The calls in `conversation` of tools whose name starts with `prefix`: how many, and how
+    /// many came back without an error.
+    pub fn tool_calls(&self, conversation: &str, prefix: &str) -> Result<(usize, usize)> {
+        let mut stmt = self.0.prepare(
+            "SELECT entry FROM transcript WHERE conversation = ?1 \
+             AND json_extract(entry, '$.type') IN ('tool_start', 'tool_end') ORDER BY seq",
+        )?;
+        let entries = stmt.query_map([conversation], |r| parse::<serde_json::Value>(r.get(0)?))?;
+        // A model server may give a later call the id of an earlier one, so an end belongs to
+        // the start of that id before it, and to no other.
+        let mut open = HashSet::new();
+        let (mut asked, mut answered) = (0, 0);
+        for entry in entries {
+            let entry = entry?;
+            let call = entry["call"].as_str().unwrap_or_default().to_owned();
+            if entry["type"] == "tool_start" {
+                if entry["tool"]
+                    .as_str()
+                    .is_some_and(|t| t.starts_with(prefix))
+                {
+                    asked += 1;
+                    open.insert(call);
+                } else {
+                    open.remove(&call);
+                }
+            } else if open.remove(&call) && entry["isError"] == false {
+                answered += 1;
+            }
+        }
+        Ok((asked, answered))
+    }
+
+    pub fn brief(&self, bot: &str, id: &str) -> Result<Option<BriefCard>> {
         self.0
             .query_row(
                 "SELECT card FROM brief_cards WHERE bot = ?1 AND id = ?2",
@@ -2463,6 +3210,25 @@ impl Store {
             false => "DELETE FROM paused WHERE bot = ?1",
         };
         self.0.execute(sql, [bot]).map(drop)
+    }
+
+    /// `None` when `bot` is not paused; else whether Pause all paused it.
+    pub fn paused_by_all(&self, bot: &str) -> Result<Option<bool>> {
+        self.0
+            .query_row("SELECT by_all FROM paused WHERE bot = ?1", [bot], |r| {
+                r.get(0)
+            })
+            .optional()
+    }
+
+    /// Records whether Pause all paused `bot`, which is paused.
+    pub fn set_paused_by_all(&self, bot: &str, by_all: bool) -> Result<()> {
+        self.0
+            .execute(
+                "UPDATE paused SET by_all = ?2 WHERE bot = ?1",
+                params![bot, by_all],
+            )
+            .map(drop)
     }
 
     /// Adds one answered model request to what `bot` used on `day` (`YYYY-MM-DD`, local) in
@@ -3200,6 +3966,19 @@ impl Store {
         )
     }
 
+    /// `current_conversation` among those that are no study's.
+    pub fn current_conversation_apart(&self, bot: &str) -> Result<Option<String>> {
+        self.0
+            .query_row(
+                "SELECT id FROM conversations WHERE bot = ?1 AND id NOT IN \
+                 (SELECT conversation FROM study_handoffs) \
+                 ORDER BY ephemeral, archived, touched_at DESC, rowid DESC LIMIT 1",
+                [bot],
+                |r| r.get(0),
+            )
+            .optional()
+    }
+
     /// A new conversation of the bot, optionally off the record with a sliding expiry window.
     pub fn new_conversation_ephemeral(
         &self,
@@ -3274,6 +4053,12 @@ impl Store {
              AND json_extract(entry, '$.type') = 'prompt' AND json_extract(entry, '$.nonce') = ?3) ORDER BY seq",
             params![id, from, nonce],
         )?;
+        // A fork of a study carries what the card gave it, so it has the study's limits too.
+        tx.execute(
+            "INSERT INTO study_handoffs SELECT ?1, bot, source, card, source_name, card_at, \
+             topic, path, at FROM study_handoffs WHERE conversation = ?2",
+            params![id, from],
+        )?;
         give_title(&tx, &id)?;
         tx.commit()?;
         Ok(self.conversation(&id)?.expect("just inserted"))
@@ -3317,6 +4102,8 @@ impl Store {
             let mut stmt = tx.prepare(
                 "SELECT bot, id, session FROM conversations \
                  WHERE ephemeral != 0 AND expires_at IS NOT NULL AND expires_at <= ?1 \
+                 AND id NOT IN (SELECT conversation FROM note_proposals \
+                 WHERE status IN ('applying', 'undoing')) \
                  ORDER BY expires_at ASC, rowid ASC",
             )?;
             stmt.query_map([now], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
@@ -3335,6 +4122,7 @@ impl Store {
             if remaining <= 1 {
                 continue;
             }
+            tx.execute("DELETE FROM note_proposals WHERE conversation = ?1", [&id])?;
             tx.execute("DELETE FROM conversations WHERE id = ?1", [&id])?;
             deleted.push((bot, id, session));
         }
@@ -4704,6 +5492,20 @@ impl Store {
             .map(drop)
     }
 
+    /// Starts a change of several rows that is kept whole or not at all: `commit` or
+    /// `rollback` ends it.
+    pub fn begin(&self) -> Result<()> {
+        self.0.execute_batch("BEGIN IMMEDIATE")
+    }
+
+    pub fn commit(&self) -> Result<()> {
+        self.0.execute_batch("COMMIT")
+    }
+
+    pub fn rollback(&self) -> Result<()> {
+        self.0.execute_batch("ROLLBACK")
+    }
+
     /// Deletes a routine, its past runs and webhook deliveries, and forgets its Keychain secrets.
     pub fn delete_routine(&self, bot: &str, id: &str) -> Result<bool> {
         let row: Option<String> = self
@@ -4851,18 +5653,46 @@ impl Store {
     }
 
     /// Stores `routine` together with its `last_run` as a past run, in one transaction: a crash
-    /// cannot keep the run and lose the routine's next slot. `replace_last`: the run takes the
-    /// place of the newest one (a prompt recorded as sent that the engine then refused).
-    pub fn put_run(&self, bot: &str, routine: &Routine, replace_last: bool) -> Result<()> {
+    /// cannot keep the run and lose the routine's next slot. `folds`: the run is a skip that
+    /// takes the place of the newest one, if that is a skip of the same reason.
+    pub fn put_run(&self, bot: &str, routine: &Routine, folds: bool) -> Result<()> {
         let id = routine.id.as_deref().expect("stored routines have an id");
         let run = routine.last_run.as_ref().expect("the run to record");
         let tx = self.0.unchecked_transaction()?;
-        if replace_last {
-            self.replace_last_run(bot, id, run)?;
-        } else {
+        if !(folds && self.replace_skip(bot, id, run)?) {
             self.add_run(bot, id, run)?;
         }
         self.put_routine(bot, routine)?;
+        tx.commit()
+    }
+
+    /// The run of a routine that has `run_id`.
+    pub fn run(&self, bot: &str, routine: &str, run_id: &str) -> Result<Option<RoutineRun>> {
+        self.0
+            .query_row(
+                "SELECT run FROM routine_runs WHERE bot = ?1 AND routine = ?2 \
+                 AND json_extract(run, '$.runId') = ?3",
+                [bot, routine, run_id],
+                |r| parse(r.get(0)?),
+            )
+            .optional()
+    }
+
+    /// Puts `run`, which has a run id, in place of the run of that id: in the history, and as
+    /// the routine's last run if no later one took that place.
+    pub fn end_run(&self, bot: &str, routine: &str, run: &RoutineRun) -> Result<()> {
+        let tx = self.0.unchecked_transaction()?;
+        let values = params![bot, routine, run.run_id, json(run)];
+        tx.execute(
+            "UPDATE routine_runs SET run = ?4 WHERE bot = ?1 AND routine = ?2 \
+             AND json_extract(run, '$.runId') = ?3",
+            values,
+        )?;
+        tx.execute(
+            "UPDATE routines SET routine = json_set(routine, '$.lastRun', json(?4)) \
+             WHERE bot = ?1 AND id = ?2 AND json_extract(routine, '$.lastRun.runId') = ?3",
+            values,
+        )?;
         tx.commit()
     }
 
@@ -4881,14 +5711,17 @@ impl Store {
             .map(drop)
     }
 
-    fn replace_last_run(&self, bot: &str, routine: &str, run: &RoutineRun) -> Result<()> {
-        self.0
-            .execute(
-                "UPDATE routine_runs SET run = ?3 WHERE seq =
-                 (SELECT max(seq) FROM routine_runs WHERE bot = ?1 AND routine = ?2)",
-                params![bot, routine, json(run)],
-            )
-            .map(drop)
+    /// Puts the skip `run` in the place of the newest one, only if that one is a skip of the same
+    /// reason: a run that started is never replaced. Says whether it did.
+    fn replace_skip(&self, bot: &str, routine: &str, run: &RoutineRun) -> Result<bool> {
+        let replaced = self.0.execute(
+            "UPDATE routine_runs SET run = ?3 WHERE seq =
+             (SELECT max(seq) FROM routine_runs WHERE bot = ?1 AND routine = ?2)
+             AND json_extract(run, '$.outcome') = 'skipped'
+             AND json_extract(run, '$.reason') IS json_extract(?3, '$.reason')",
+            params![bot, routine, json(run)],
+        )?;
+        Ok(replaced > 0)
     }
 
     /// A routine's past runs, newest first.
@@ -5207,41 +6040,18 @@ impl Store {
         scope: ApprovalScope,
         answered_by: AnsweredBy,
     ) -> Result<()> {
-        let kind = serde_json::to_value(kind)
-            .ok()
-            .and_then(|v| v.as_str().map(str::to_owned))
-            .unwrap_or_default();
-        let target = proto::safety::redact_tool_secrets(target).0;
         let tx = self.0.unchecked_transaction()?;
-        let prev: String = tx
-            .query_row(
-                "SELECT hash FROM approval_log WHERE bot = ?1 ORDER BY id DESC LIMIT 1",
-                [bot],
-                |r| r.get(0),
-            )
-            .optional()?
-            .unwrap_or_default();
-        let (decision, scope, by) = (decision.as_str(), scope.as_str(), answered_by.as_str());
-        let hash = approval_hash(
-            &prev,
+        let row = Approval {
+            bot,
             conversation,
             at_ms,
-            &kind,
-            &target,
+            kind,
+            target,
             decision,
             scope,
-            by,
-        );
-        tx.execute(
-            "INSERT INTO approval_log(bot, conversation, at, kind, target, decision, scope, answered_by, hash) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-            params![bot, conversation, at_ms, kind, target, decision, scope, by, hash],
-        )?;
-        tx.execute(
-            "DELETE FROM approval_log WHERE bot = ?1 AND id <= \
-             (SELECT id FROM approval_log WHERE bot = ?1 ORDER BY id DESC LIMIT 1 OFFSET ?2)",
-            params![bot, APPROVAL_LOG_KEEP],
-        )?;
+            answered_by,
+        };
+        append_approval(&tx, row)?;
         tx.commit()
     }
 
@@ -5507,9 +6317,106 @@ impl Store {
         Ok(gone)
     }
 
-    /// Removes the grants, for good and for one conversation, and the tools confirmed as read-only,
-    /// for the tools of connector `name`; returns how many.
-    pub fn delete_connector_grants(&self, bot: &str, name: &str) -> Result<usize> {
+    /// Saves `c`, which may stand in for another connector of that name: a grant is for the
+    /// server the person saw, and a sign-in is for one server, so neither is kept for another.
+    ///
+    /// The Keychain is not part of a transaction, so this writes and removes nothing in it:
+    /// `env`/`headers` wait in the row, and what goes is left, until `settle_connector`, which
+    /// is for after the commit. A service that stops in between reads the row as it is.
+    pub fn replace_connector(&self, bot: &str, c: &Connector) -> Result<Replaced> {
+        let signs_in = self
+            .connectors(bot)?
+            .iter()
+            .any(|o| o.name == c.name && o.oauth && c.oauth && o.transport == c.transport);
+        let mut replaced = self.take_connector_grants(bot, &c.name)?;
+        if !signs_in {
+            replaced.signed_out = true;
+            replaced.tokens = self.tokens(bot, &c.name).ok().flatten();
+            self.0.execute(
+                "DELETE FROM oauth WHERE bot = ?1 AND name = ?2",
+                [bot, &c.name],
+            )?;
+        }
+        replaced.secret = self.connector_secret_kind(bot, &c.name)?;
+        self.write_connector(
+            bot,
+            &StoredConnector {
+                connector: c.clone(),
+                keychain_secret: None,
+            },
+        )?;
+        Ok(replaced)
+    }
+
+    /// The Keychain's part of a committed `replace_connector`: what waits in the row is moved
+    /// there, and what the connector no longer uses is removed. What the Keychain refuses is
+    /// left, and logged: the row names what is read.
+    pub fn settle_connector(&self, bot: &str, name: &str, replaced: &Replaced) {
+        let forget = |account: String| {
+            if let Err(e) = keychain::delete(&account) {
+                log!("{account} was not removed from the Keychain: {e}");
+            }
+        };
+        if replaced.signed_out {
+            forget(oauth_account(bot, name));
+        }
+        let now = match self.connectors(bot) {
+            Ok(all) => all.into_iter().find(|c| c.name == name),
+            Err(e) => return log!("bot {bot}: secrets of connector {name} not moved: {e}"),
+        };
+        // What the Keychain did not take is still in the row. Said here, once, not at each of
+        // the reads that try again.
+        match self.connectors_without_secrets(bot) {
+            Ok(rows) => {
+                if let Some(row) = rows.iter().find(|c| c.name == name) {
+                    let (kind, map) = connector_secret_map(row);
+                    if !map.is_empty() {
+                        log!(
+                            "{} stays in app.db: the Keychain did not keep it; it is moved at the next start",
+                            connector_secret_account(bot, name, kind)
+                        );
+                    }
+                }
+            }
+            Err(e) => log!("bot {bot}: secrets of connector {name} not checked: {e}"),
+        }
+        let used = (now.as_ref().map(connector_secret_map))
+            .filter(|(_, map)| !map.is_empty())
+            .map(|(kind, _)| kind);
+        if let Some(old) = replaced.secret
+            && used != Some(old)
+        {
+            forget(connector_secret_account(bot, name, old));
+        }
+    }
+
+    /// Removes what was granted to the tools of connector `name`, and says what that was.
+    pub fn take_connector_grants(&self, bot: &str, name: &str) -> Result<Replaced> {
+        let prefix = format!("{name}__");
+        let of_it = |g: &Grant| g.kind == Kind::Connector && g.target.starts_with(&prefix);
+        let mut revoked: Vec<(Option<String>, String)> = self
+            .grants(bot)?
+            .into_iter()
+            .filter(of_it)
+            .map(|g| (None, g.target))
+            .collect();
+        revoked.extend(
+            self.conversation_grants(bot)?
+                .into_iter()
+                .filter(|(_, _, g)| of_it(g))
+                .map(|(conversation, _, g)| (Some(conversation), g.target)),
+        );
+        let removed = self.delete_connector_grants(bot, name)?;
+        Ok(Replaced {
+            revoked,
+            removed,
+            signed_out: false,
+            tokens: None,
+            secret: None,
+        })
+    }
+
+    fn delete_connector_grants(&self, bot: &str, name: &str) -> Result<usize> {
         let prefix = format!("{name}__");
         let forever = self.0.execute(
             "DELETE FROM grants WHERE bot = ?1 AND kind = ?2 AND substr(target, 1, length(?3)) = ?3",
@@ -5529,7 +6436,8 @@ impl Store {
 
     fn migrate_connector_secret(&self, bot: &str, c: &Connector) -> bool {
         let (kind, map) = connector_secret_map(c);
-        if map.is_empty() {
+        // Not while a change may still be rolled back.
+        if map.is_empty() || !self.0.is_autocommit() {
             return false;
         }
         let payload = json(map);
@@ -5601,15 +6509,7 @@ impl Store {
     }
 
     pub fn put_connector(&self, bot: &str, c: &Connector) -> Result<()> {
-        let old_kind: Option<ConnectorSecret> = self
-            .0
-            .query_row(
-                "SELECT connector FROM connectors WHERE bot = ?1 AND name = ?2",
-                [bot, &c.name],
-                |r| parse::<StoredConnector>(r.get(0)?),
-            )
-            .optional()?
-            .and_then(|s| s.keychain_secret);
+        let old_kind = self.connector_secret_kind(bot, &c.name)?;
         let (new_kind, map) = connector_secret_map(c);
         if let Some(prev) = old_kind
             && prev != new_kind
@@ -5641,10 +6541,27 @@ impl Store {
                 keychain_secret: None,
             }
         };
+        self.write_connector(bot, &stored)
+    }
+
+    /// Which of the connector's maps its row says the Keychain keeps.
+    fn connector_secret_kind(&self, bot: &str, name: &str) -> Result<Option<ConnectorSecret>> {
+        Ok(self
+            .0
+            .query_row(
+                "SELECT connector FROM connectors WHERE bot = ?1 AND name = ?2",
+                [bot, name],
+                |r| parse::<StoredConnector>(r.get(0)?),
+            )
+            .optional()?
+            .and_then(|s| s.keychain_secret))
+    }
+
+    fn write_connector(&self, bot: &str, stored: &StoredConnector) -> Result<()> {
         self.0
             .execute(
                 "INSERT OR REPLACE INTO connectors(bot, name, connector) VALUES (?1, ?2, ?3)",
-                params![bot, c.name, json(&stored)],
+                params![bot, stored.connector.name, json(stored)],
             )
             .map(drop)
     }
@@ -5836,15 +6753,26 @@ impl Store {
     /// The key under which the engine reaches this connector through the service; `fresh` is
     /// kept when there is none yet.
     pub fn oauth_key(&self, bot: &str, name: &str, fresh: &str) -> Result<String> {
+        let kept = self
+            .0
+            .query_row(
+                "SELECT key FROM oauth WHERE bot = ?1 AND name = ?2",
+                [bot, name],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if let Some(key) = kept {
+            return Ok(key);
+        }
+        // A new row is no sign-in: what an earlier one left in the Keychain is not this one's,
+        // and goes before there is a row that names it. While it cannot go there is no row, so
+        // the next call tries again.
+        kc(keychain::delete(&oauth_account(bot, name)))?;
         self.0.execute(
-            "INSERT OR IGNORE INTO oauth(bot, name, key) VALUES (?1, ?2, ?3)",
+            "INSERT INTO oauth(bot, name, key) VALUES (?1, ?2, ?3)",
             [bot, name, fresh],
         )?;
-        self.0.query_row(
-            "SELECT key FROM oauth WHERE bot = ?1 AND name = ?2",
-            [bot, name],
-            |r| r.get(0),
-        )
+        Ok(fresh.to_owned())
     }
 
     /// The bot and connector a key is for.
@@ -6048,39 +6976,147 @@ impl Store {
         )? > 0)
     }
 
-    /// Keeps a copy and drops the owner's oldest ones while they hold more than
-    /// `proto::undo::MAX_KEPT` (a copy counts its bytes and `ENTRY` more).
+    /// Keeps one copy: see `keep_all`.
     pub fn keep(&self, owner: Owner, k: &Kept) -> Result<()> {
+        self.keep_all(owner, std::slice::from_ref(k))
+    }
+
+    /// Keeps the version of a file that the person's undo is about to replace. They asked for
+    /// it, so there is room for it, also when the copies being undone fill the store: nothing is
+    /// dropped for it now, and the next `keep_all` drops the oldest.
+    pub fn keep_replaced(&self, owner: Owner, k: &Kept) -> Result<()> {
+        self.insert_copies(owner, std::slice::from_ref(k), false)
+    }
+
+    /// Keeps `copies` all at once and on the disk, and drops the owner's oldest ones while they
+    /// hold more than `proto::undo::MAX_KEPT` (a copy counts its bytes and `ENTRY` more). Copies
+    /// of a change that is being made or undone are never dropped. Keeps none, with an error,
+    /// when there is not the room for every one of `copies`.
+    pub fn keep_all(&self, owner: Owner, copies: &[Kept]) -> Result<()> {
+        self.insert_copies(owner, copies, true)
+    }
+
+    fn insert_copies(&self, owner: Owner, copies: &[Kept], bounded: bool) -> Result<()> {
         let (bot, project) = match owner {
             Owner::Bot(id) => (Some(id), None),
             Owner::Project(id) => (None, Some(id)),
         };
+        // The file is changed once this returns: what was there has to be past the drive's cache.
+        self.0.pragma_update(None, "fullfsync", true)?;
+        let kept = (|| {
+            let tx = self.0.unchecked_transaction()?;
+            let mut insert = tx.prepare_cached(
+                "INSERT INTO file_copies(id, bot, project, conversation, path, earlier, after_sum, who, at, change, copies, turn_id, state) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+            )?;
+            for k in copies {
+                insert.execute(params![
+                    k.id,
+                    bot,
+                    project,
+                    k.conversation,
+                    k.path,
+                    k.earlier,
+                    k.after,
+                    k.who,
+                    k.at,
+                    k.change,
+                    k.copies,
+                    k.turn_id,
+                    k.state.as_str()
+                ])?;
+            }
+            drop(insert);
+            if !bounded {
+                return tx.commit();
+            }
+            tx.execute(
+                "DELETE FROM file_copies WHERE state NOT IN ('pending', 'undoing') AND n IN \
+                 (SELECT n FROM (SELECT n, SUM(COALESCE(LENGTH(earlier), 0) + ?3) \
+                 OVER (ORDER BY state IN ('pending', 'undoing') DESC, n DESC) AS total \
+                 FROM file_copies WHERE bot IS ?1 AND project IS ?2) WHERE total > ?4)",
+                params![bot, project, proto::undo::ENTRY, proto::undo::MAX_KEPT],
+            )?;
+            let held: u64 = tx.query_row(
+                "SELECT COALESCE(SUM(COALESCE(LENGTH(earlier), 0) + ?3), 0) FROM file_copies \
+                 WHERE bot IS ?1 AND project IS ?2",
+                params![bot, project, proto::undo::ENTRY],
+                |r| r.get(0),
+            )?;
+            let mut all = true;
+            for k in copies {
+                all &= tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM file_copies WHERE id = ?1)",
+                    [&k.id],
+                    |r| r.get::<_, bool>(0),
+                )?;
+            }
+            if !all || held > proto::undo::MAX_KEPT {
+                // Dropped with the transaction: nothing is kept, and nothing older is lost.
+                return Err(rusqlite::Error::SqliteFailure(
+                    rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_FULL),
+                    Some("there is not the room to keep it for undo".into()),
+                ));
+            }
+            tx.commit()
+        })();
+        self.0.pragma_update(None, "fullfsync", false)?;
+        kept
+    }
+
+    /// Records what became of a file of `bot`'s change; true if its copy was waiting for that.
+    pub fn settle_copy(&self, bot: &str, id: &str, state: CopyState) -> Result<bool> {
+        Ok(self.0.execute(
+            "UPDATE file_copies SET state = ?3 WHERE id = ?1 AND bot = ?2 AND state = 'pending'",
+            params![id, bot, state.as_str()],
+        )? > 0)
+    }
+
+    /// Marks the copies `ids` as being put back (they are not dropped meanwhile), or, with
+    /// `false`, as done again.
+    pub fn set_undoing(&self, ids: &[String], undoing: bool) -> Result<()> {
+        let (from, to) = match undoing {
+            true => (CopyState::Done, CopyState::Undoing),
+            false => (CopyState::Undoing, CopyState::Done),
+        };
         let tx = self.0.unchecked_transaction()?;
-        tx.execute(
-            "INSERT INTO file_copies(id, bot, project, conversation, path, earlier, after_sum, who, at, change, copies, turn_id) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
-            params![
-                k.id,
-                bot,
-                project,
-                k.conversation,
-                k.path,
-                k.earlier,
-                k.after,
-                k.who,
-                k.at,
-                k.change,
-                k.copies,
-                k.turn_id
-            ],
-        )?;
-        tx.execute(
-            "DELETE FROM file_copies WHERE n IN (SELECT n FROM (SELECT n, \
-             SUM(COALESCE(LENGTH(earlier), 0) + ?3) OVER (ORDER BY n DESC) AS total \
-             FROM file_copies WHERE bot IS ?1 AND project IS ?2) WHERE total > ?4)",
-            params![bot, project, proto::undo::ENTRY, proto::undo::MAX_KEPT],
-        )?;
+        for id in ids {
+            tx.execute(
+                "UPDATE file_copies SET state = ?3 WHERE id = ?1 AND state = ?2",
+                params![id, from.as_str(), to.as_str()],
+            )?;
+        }
         tx.commit()
+    }
+
+    /// Records that an undo put the file of the copy `id` back to what hashes to `sum` (none:
+    /// removed it), so that asking for the rest again finds it as expected.
+    pub fn set_put_back(&self, id: &str, sum: Option<&str>) -> Result<()> {
+        self.0
+            .execute(
+                "UPDATE file_copies SET after_sum = ?2 WHERE id = ?1",
+                params![id, sum],
+            )
+            .map(drop)
+    }
+
+    /// The copies of changes that nobody said the end of (of `bot`'s, or of every bot's).
+    pub fn pending_copies(&self, bot: Option<&str>) -> Result<Vec<Kept>> {
+        let mut stmt = self.0.prepare_cached(&format!(
+            "SELECT {KEPT_COLUMNS} FROM file_copies \
+             WHERE state = 'pending' AND bot IS NOT NULL AND (?1 IS NULL OR bot = ?1) ORDER BY n"
+        ))?;
+        stmt.query_map([bot], kept_row)?.collect()
+    }
+
+    /// An undo that the service stopped in the middle of can be asked for again.
+    pub fn end_lost_undos(&self) -> Result<()> {
+        self.0
+            .execute(
+                "UPDATE file_copies SET state = 'done' WHERE state = 'undoing'",
+                [],
+            )
+            .map(drop)
     }
 
     /// The copy `id`, whoever owns it.
@@ -6114,18 +7150,22 @@ impl Store {
         let copies: Vec<Kept> = std::iter::once(Ok(first))
             .chain(rest)
             .collect::<Result<_>>()?;
-        Ok(if copies.len() == expected {
-            copies
-        } else {
-            Vec::new()
-        })
+        if copies.len() != expected {
+            return Ok(Vec::new());
+        }
+        // A file the change did not get to has nothing to put back.
+        Ok(copies
+            .into_iter()
+            .filter(|k| k.state != CopyState::NotDone)
+            .collect())
     }
 
     /// Marks the change `id` undone: its first copy and the others its call kept.
     pub fn set_undone(&self, id: &str, at: u64) -> Result<()> {
         self.0
             .execute(
-                "UPDATE file_copies SET undone_at = ?2 WHERE id = ?1 OR change = ?1",
+                "UPDATE file_copies SET undone_at = ?2 \
+                 WHERE (id = ?1 OR change = ?1) AND state != 'not_done'",
                 params![id, at],
             )
             .map(drop)
@@ -6147,7 +7187,8 @@ impl Store {
         let tx = self.0.unchecked_transaction()?;
         let updated = tx.execute(
             "UPDATE file_copies SET undone_at = ?3 \
-             WHERE who = 'bot' AND bot = ?1 AND turn_id = ?2 AND undone_at IS NULL",
+             WHERE who = 'bot' AND bot = ?1 AND turn_id = ?2 AND undone_at IS NULL \
+             AND state != 'not_done'",
             params![bot, turn_id, at],
         )?;
         tx.execute(
@@ -6168,7 +7209,7 @@ impl Store {
     pub fn versions(&self, path: &str) -> Result<Vec<Version>> {
         let mut stmt = self.0.prepare_cached(
             "SELECT id, at, LENGTH(earlier), who FROM file_copies \
-             WHERE path = ?1 AND earlier IS NOT NULL ORDER BY n DESC",
+             WHERE path = ?1 AND earlier IS NOT NULL AND state != 'not_done' ORDER BY n DESC",
         )?;
         stmt.query_map([path], |r| {
             Ok(Version {
@@ -6190,7 +7231,8 @@ impl Store {
     ) -> Result<Vec<(String, bool)>> {
         let mut stmt = self.0.prepare_cached(
             "SELECT path, earlier IS NULL FROM file_copies WHERE n IN (SELECT MIN(n) FROM file_copies \
-             WHERE bot = ?1 AND who = 'bot' AND (?2 IS NULL OR conversation = ?2) GROUP BY path) \
+             WHERE bot = ?1 AND who = 'bot' AND state != 'not_done' \
+             AND (?2 IS NULL OR conversation = ?2) GROUP BY path) \
              ORDER BY path",
         )?;
         stmt.query_map(params![bot, conversation], |r| Ok((r.get(0)?, r.get(1)?)))?
@@ -6209,7 +7251,7 @@ impl Store {
         self.0
             .query_row(
                 "SELECT earlier FROM file_copies WHERE bot = ?1 AND who = 'bot' AND path = ?3 \
-                 AND (?2 IS NULL OR conversation = ?2) ORDER BY n LIMIT 1",
+                 AND state != 'not_done' AND (?2 IS NULL OR conversation = ?2) ORDER BY n LIMIT 1",
                 params![bot, conversation, path],
                 |r| r.get(0),
             )
@@ -6220,7 +7262,8 @@ impl Store {
     pub fn latest_under(&self, dir: &str) -> Result<Vec<(String, Version)>> {
         let mut stmt = self.0.prepare_cached(
             "SELECT path, id, at, LENGTH(earlier), who FROM file_copies \
-             WHERE substr(path, 1, ?2) = ?1 AND earlier IS NOT NULL ORDER BY n DESC",
+             WHERE substr(path, 1, ?2) = ?1 AND earlier IS NOT NULL AND state != 'not_done' \
+             ORDER BY n DESC",
         )?;
         let prefix = format!("{dir}/");
         let rows = stmt.query_map(params![prefix, prefix.chars().count()], |r| {
@@ -6803,6 +7846,7 @@ mod tests {
             change: None,
             copies: 1,
             turn_id: None,
+            state: CopyState::Done,
             undone: false,
         };
         store.keep(Owner::Bot("b2"), &copy("other", 1)).unwrap();
@@ -6831,6 +7875,8 @@ mod tests {
         let run = |at_ms, outcome| RoutineRun {
             at_ms,
             outcome,
+            run_id: None,
+            ended_at_ms: None,
             error: None,
             reason: None,
             detail: None,
@@ -6849,15 +7895,25 @@ mod tests {
         store
             .add_run("b1", "other", &run(1, RunOutcome::Sent))
             .unwrap();
-        store
-            .replace_last_run("b1", "r1", &run(999, RunOutcome::Failed))
-            .unwrap();
+        // A skip takes no place but an earlier skip's of the same reason.
+        let skip = |at_ms, reason: &str| RoutineRun {
+            reason: Some(reason.to_owned()),
+            ..run(at_ms, RunOutcome::Skipped)
+        };
+        assert!(!store.replace_skip("b1", "r1", &skip(999, "busy")).unwrap());
+        store.add_run("b1", "r1", &skip(999, "busy")).unwrap();
+        assert!(
+            !store
+                .replace_skip("b1", "r1", &skip(1000, "paused"))
+                .unwrap()
+        );
+        assert!(store.replace_skip("b1", "r1", &skip(1001, "busy")).unwrap());
 
         let runs = store.runs("b1", "r1").unwrap();
         assert_eq!(runs.len(), MAX_RUNS as usize);
-        assert_eq!(runs[0], run(999, RunOutcome::Failed));
-        assert_eq!(runs[1], run(MAX_RUNS as u64 + 4, RunOutcome::Sent));
-        assert_eq!(runs.last().unwrap().at_ms, 6);
+        assert_eq!(runs[0], skip(1001, "busy"));
+        assert_eq!(runs[1], run(MAX_RUNS as u64 + 5, RunOutcome::Sent));
+        assert_eq!(runs.last().unwrap().at_ms, 7);
         assert_eq!(
             store.runs("b1", "other").unwrap(),
             [run(1, RunOutcome::Sent)]
@@ -6968,7 +8024,7 @@ mod tests {
             store.set_fallback_model(id, "fallback-m").unwrap();
             store.set_fast_model(id, "fast-m").unwrap();
             store
-                .put_brief(&proto::brief::BriefCard {
+                .put_brief(&BriefCard {
                     id: format!("brief-{id}"),
                     bot: id.into(),
                     conversation: conversation[id].clone(),
@@ -6976,6 +8032,8 @@ mod tests {
                     summary: "S".into(),
                     actions: vec![],
                     at_ms: 1,
+                    askers: Vec::new(),
+                    mail: None,
                 })
                 .unwrap();
             store.set_blocked(id, "web__x", true).unwrap();
@@ -9280,6 +10338,7 @@ mod tests {
                 change: None,
                 copies: 1,
                 turn_id: turn.map(str::to_owned),
+                state: CopyState::Done,
                 bot: None,
                 undone: false,
             }

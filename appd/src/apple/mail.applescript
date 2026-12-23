@@ -33,7 +33,7 @@ on run argv
 		end if
 		if action is "read" then
 			set m to first message of inbox whose id is (theId as integer)
-			return my row({"from", sender of m}) & my row({"date", my isoDate(date received of m)}) & my row({"subject", subject of m}) & linefeed & my clip(content of m, 20000)
+			return my messageText(sender of m, my isoDate(date received of m), subject of m, content of m)
 		end if
 		set m to make new outgoing message with properties {subject:theSubject, content:theBody, visible:(action is "draft")}
 		repeat with addr in toList
