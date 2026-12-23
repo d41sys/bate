@@ -359,7 +359,7 @@ pub fn sheet(
         actions,
         focus,
     };
-    crate::dialog::dialog(cx.k, cx.ui.size(), ask, close)
+    crate::dialog::dialog(cx.k, cx.ui, ask, close)
 }
 
 /// `.sheet h3`.

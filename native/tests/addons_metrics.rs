@@ -349,9 +349,8 @@ fn a_checkbox_row_of_the_sheet_is_as_high_as_a_control() {
 
 #[test]
 fn a_line_parts_what_scrolls_from_the_buttons_under_it() {
-    let mut w = on_page("Skills");
-    press(&mut w, "skill-pruning-guide-more");
-    press(&mut w, "skill-pruning-guide-menu:0");
+    let mut w = on_page("Connectors");
+    press(&mut w, "connectors-new");
     quiet(&mut w);
     let body = by_key(&mut w.rt, "sheet-panel-body");
     let line = by_key(&mut w.rt, "sheet-panel-rule");

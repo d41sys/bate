@@ -1062,7 +1062,7 @@ pub fn dialog(app: &App, cx: &Cx, k: &Tokens) -> Vec<V> {
         actions,
         focus: None,
     };
-    crate::dialog::dialog(k, cx.size(), ask, close_dialog).into()
+    crate::dialog::dialog(k, cx, ask, close_dialog).into()
 }
 
 #[cfg(test)]

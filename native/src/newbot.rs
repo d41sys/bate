@@ -415,7 +415,7 @@ fn sheet(app: &App, cx: &Cx, k: &Tokens) -> Option<[V; 2]> {
         actions,
         focus: None,
     };
-    Some(crate::dialog::dialog(k, cx.size(), ask, |app| {
+    Some(crate::dialog::dialog(k, cx, ask, |app| {
         app.forms.set(ASKED, "")
     }))
 }

@@ -446,7 +446,6 @@ pub fn view(app: &App, cx: &Cx, k: &Tokens) -> Vec<V> {
     let Some(mut c) = content(app, cx, &open.ask, k) else {
         return Vec::new();
     };
-    let (window_w, window_h) = cx.size();
     let running = open.job.is_some();
     let ticked = &open.ticked;
 
@@ -550,7 +549,7 @@ pub fn view(app: &App, cx: &Cx, k: &Tokens) -> Vec<V> {
         actions,
         focus: None,
     };
-    crate::dialog::dialog(k, (window_w, window_h), ask, |app| {
+    crate::dialog::dialog(k, cx, ask, |app| {
         close(app);
     })
     .into()
