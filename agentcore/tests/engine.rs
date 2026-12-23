@@ -667,8 +667,9 @@ fn start_long_command(engine: &mut Engine, dir: &Path) -> i32 {
     );
     let pid_file = dir.join("pid");
     for _ in 0..200 {
-        if let Ok(pid) = fs::read_to_string(&pid_file).map(|p| p.trim().parse::<i32>()) {
-            return pid.unwrap();
+        let text = fs::read_to_string(&pid_file).unwrap_or_default();
+        if let Some(line) = text.strip_suffix('\n') {
+            return line.parse().unwrap();
         }
         thread::sleep(Duration::from_millis(25));
     }
