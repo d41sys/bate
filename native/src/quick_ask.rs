@@ -445,7 +445,8 @@ pub fn runtime(mut app: App, size: (f32, f32), scale: f32, dark: bool) -> Runtim
     app.panel = Some(Panel::new(None, None));
     // The panel shows no screen of the window's.
     app.land = false;
-    let mut rt = Runtime::new(app, view as fn(&App, &Cx) -> V, size, scale, dark);
+    let view = view as fn(&App, &Cx) -> V;
+    let mut rt = Runtime::new_with_fonts(app, view, size, scale, dark, crate::window::fonts());
     prepare(&mut rt);
     rt
 }
