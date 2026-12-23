@@ -167,14 +167,14 @@ generic @0,0,900,720
         text @744.24,32.5,23.93,15 t="Live"
        radio #activity-tab:1 @792.8,28,71.2,24 lb="Briefs" ck=false tab
         text @811.54,32.5,33.72,15 t="Briefs"
-   generic #activity @264,68,628,644 sc=0,0,0,44
-    generic @264,68,628,688
-     group #"group-Needs you" @288,68,580,286 lb="Needs you"
+   generic #activity @264,68,628,644 sc=0,0,0,8
+    generic @264,68,628,652
+     group #"group-Needs you" @288,68,580,250 lb="Needs you"
       generic @288,68,580,24
       heading @288,92,580,18 t="Needs you"
       generic @288,110,580,4
-      generic @288,114,580,240
-       generic #card-c-b3 @288,114,580,240
+      generic @288,114,580,204
+       generic #card-c-b3 @288,114,580,204
         button #open-c-b3 @296,118,564,54 lb="Bram, Notes about the orchard" tab
          generic @304,126,20,20
           text @309.92,128.5,8.16,15 t="B"
@@ -182,63 +182,63 @@ generic @0,0,900,720
           text @332,126,464.36,18 t="Bram"
           text @332,146,464.36,18 t="Notes about the orchard"
          text @804.36,126,47.64,18 t="12 h ago"
-        group #question-q-bram @296,172,564,174 lb="Run a command"
+        group #question-q-bram @296,172,564,138 lb="Run a command"
          generic @304,176,548,18 sc=0,0,0,0 end
           text @304,176,548,18 t="Run a command"
          generic @304,202,548,42
           generic @320,214,516,18 sc=0,0,0,0 end
            text @320,214,516,18 t="ls -la notes"
          text @304,252,548,18 t="In orchard"
-         generic @304,278,548,68
-          button #answer-q-bram-Approve @304,278,91.35,30 lb="Allow once" tab
-           text @316,284,67.35,18 t="Allow once"
-          button #answer-q-bram-Conversation @403.35,278,181.8,30 lb="Allow in this conversation" tab tip="Bate stops asking for this exact command in this conversation only. Another conversation, a fork and a routine's run still ask. Remove it in Settings."
-           text @415.35,284,157.8,18 t="Allow in this conversation"
-          button #answer-q-bram-Always @593.15,278,202.84,30 lb="Always allow ls -la notes" tab tip="Bate stops asking for this exact command. The bot still asks again for anything else. Remove it in Settings."
-           text @605.15,284,178.84,18 t="Always allow ls -la notes"
-          generic @803.99,293,48.01,0
-          button #answer-q-bram-Deny @304,316,55.69,30 lb="Deny" tab
-           text @316,322,31.69,18 t="Deny"
-     group #group-Working @288,356,580,132 lb="Working"
-      generic @288,356,580,24
-      heading @288,380,580,18 t="Working"
-      generic @288,398,580,4
-      generic @288,402,580,86
-       generic #card-c-b2 @288,402,580,86
-        button #open-c-b2 @296,406,564,74 lb="Quill, Notes about the orchard" tab
-         generic @304,414,20,20
-          text @309.31,416.5,9.37,15 t="Q"
-         generic @332,414,464.36,58
-          text @332,414,464.36,18 t="Quill"
-          text @332,434,464.36,18 t="Notes about the orchard"
-          text @332,454,464.36,18 t="Working…"
-         text @804.36,414,47.64,18 t="12 h ago"
-     group #"group-Done since you last looked" @288,490,580,132 lb="Done since you last looked"
-      generic @288,490,580,24
-      heading @288,514,580,18 t="Done since you last looked"
-      generic @288,532,580,4
-      generic @288,536,580,86
-       generic #card-c-b5 @288,536,580,86
-        button #open-c-b5 @296,540,564,74 lb="Wren, Packing list" tab
-         generic @304,548,20,20
-          text @308.04,550.5,11.93,15 t="W"
-         generic @332,548,450.69,58
-          text @332,548,450.69,18 t="Wren"
-          text @332,568,450.69,18 t="Packing list"
-          text @332,588,450.69,18 t="That is everything for the trip."
-         text @790.69,548,61.31,18 t="10 min ago"
-     group #group-Failed @288,624,580,132 lb="Failed"
-      generic @288,624,580,24
-      heading @288,648,580,18 t="Failed"
-      generic @288,666,580,4
-      generic @288,670,580,86
-       generic #card-c-b6 @288,670,580,86
-        button #open-c-b6 @296,674,564,74 lb="Sedge, Weekly report" tab
-         generic @304,682,20,20
-          text @310.03,684.5,7.93,15 t="S"
-         generic @332,682,469.92,58
-          text @332,682,469.92,18 t="Sedge"
-          text @332,702,469.92,18 t="Weekly report"
-          text @332,722,469.92,18 t="The model could not be reached."
-         text @809.92,682,42.08,18 t="2 h ago"
+         generic @304,278,548,32
+          button #answer-q-bram-Approve @304,278,91.35,32 lb="Allow once" tab
+           text @316,286,67.35,16 t="Allow once"
+          button #answer-q-bram-Conversation @403.35,278,181.8,32 lb="Allow in this conversation" tab tip="Bate stops asking for this exact command in this conversation only. Another conversation, a fork and a routine's run still ask. Remove it in Settings."
+           text @415.35,286,157.8,16 t="Allow in this conversation"
+          button #answer-q-bram-Always @593.15,278,175.18,32 lb="Always allow ls -la notes" tab tip="Bate stops asking for this exact command. The bot still asks again for anything else. Remove it in Settings."
+           text @605.15,286,151.18,16 t="Always allow ls -la notes"
+          generic @776.33,294,9.98,0
+          button #answer-q-bram-Deny @794.31,278,57.69,32 lb="Deny" tab
+           text @807.31,286,31.69,16 t="Deny"
+     group #group-Working @288,320,580,132 lb="Working"
+      generic @288,320,580,24
+      heading @288,344,580,18 t="Working"
+      generic @288,362,580,4
+      generic @288,366,580,86
+       generic #card-c-b2 @288,366,580,86
+        button #open-c-b2 @296,370,564,74 lb="Quill, Notes about the orchard" tab
+         generic @304,378,20,20
+          text @309.31,380.5,9.37,15 t="Q"
+         generic @332,378,464.36,58
+          text @332,378,464.36,18 t="Quill"
+          text @332,398,464.36,18 t="Notes about the orchard"
+          text @332,418,464.36,18 t="Working…"
+         text @804.36,378,47.64,18 t="12 h ago"
+     group #"group-Done since you last looked" @288,454,580,132 lb="Done since you last looked"
+      generic @288,454,580,24
+      heading @288,478,580,18 t="Done since you last looked"
+      generic @288,496,580,4
+      generic @288,500,580,86
+       generic #card-c-b5 @288,500,580,86
+        button #open-c-b5 @296,504,564,74 lb="Wren, Packing list" tab
+         generic @304,512,20,20
+          text @308.04,514.5,11.93,15 t="W"
+         generic @332,512,450.69,58
+          text @332,512,450.69,18 t="Wren"
+          text @332,532,450.69,18 t="Packing list"
+          text @332,552,450.69,18 t="That is everything for the trip."
+         text @790.69,512,61.31,18 t="10 min ago"
+     group #group-Failed @288,588,580,132 lb="Failed"
+      generic @288,588,580,24
+      heading @288,612,580,18 t="Failed"
+      generic @288,630,580,4
+      generic @288,634,580,86
+       generic #card-c-b6 @288,634,580,86
+        button #open-c-b6 @296,638,564,74 lb="Sedge, Weekly report" tab
+         generic @304,646,20,20
+          text @310.03,648.5,7.93,15 t="S"
+         generic @332,646,469.92,58
+          text @332,646,469.92,18 t="Sedge"
+          text @332,666,469.92,18 t="Weekly report"
+          text @332,686,469.92,18 t="The model could not be reached."
+         text @809.92,646,42.08,18 t="2 h ago"
   generic @892,8,8,704

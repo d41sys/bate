@@ -194,8 +194,8 @@ generic @0,0,900,720 hov
          text @592.4,82,75.66,24 t="Settings"
         generic @592.4,110,75.66,2
       generic @288,112,580,1
-   generic #log @264,121,628,469 hov sc=0,7800,0,9426
-    list #rows-b1-c-b1 @264,-7679,628,9895 hov ls=68,52,59
+   generic #log @264,121,628,469 hov sc=0,7869,0,9495
+    list #rows-b1-c-b1 @264,-7748,628,9964 hov ls=68,52,59
      generic #112 @264,-186,628,100 i=52
       generic @264,-186,628,16
       generic @264,-170,628,84

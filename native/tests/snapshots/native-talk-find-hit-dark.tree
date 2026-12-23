@@ -206,8 +206,8 @@ generic @0,0,900,720
         image @775.58,132,16,16 deco
        button #find-done @811.58,125,56.42,30 lb="Done" tab
         text @823.58,131,32.42,18 t="Done"
-   generic #log @264,159,628,431 sc=0,715.5,0,732
-    list #rows-b1-c-b1 @264,-556.5,628,1163 ls=8,3,7
+   generic #log @264,159,628,431 sc=0,784.5,0,805
+    list #rows-b1-c-b1 @264,-625.5,628,1236 ls=8,3,7
      generic #14 @264,-300.5,628,625 i=3
       generic @288,-300.5,580,625
        generic #m14 @288,-292.5,580,609
@@ -300,39 +300,38 @@ generic @0,0,900,720
            image @812.21,396.5,14,14 deco
          text @836.21,395.5,31.79,16 t="09:31"
        generic #marked @264,340.5,628,84
-     generic #19 @264,424.5,628,96 i=5
-      generic @288,424.5,580,96
+     generic #19 @264,424.5,628,100 i=5
+      generic @288,424.5,580,100
        generic @288,432.5,580,24
         generic @288,432.5,24,24
          text @293.99,436.5,12.03,16 t="M"
         text @320,435.5,38.27,18 t="Maple"
         text @366.27,435.5,17.63,18 t="7 s"
-       generic @288,460.5,580,52
-        disclosure #run-19 @288,460.5,580,26
-         summary #run-19/summary @288,460.5,108.75,26 lb="Wrote 1 file" tab
-          generic @288,471,13,5
-           generic @292,471,5,5
-          text @309,464.5,67.75,18 t="Wrote 1 file"
-          image @384.75,467.5,12,12 deco
-        generic @288,486.5,580,26
-         text @288,490.5,85.95,18 t="Changed 1 file"
-         button #see-changes-19 @381.95,486.5,90.05,26 lb="See changes" tab
-          text @389.95,492,74.05,15 t="See changes"
-     generic #21 @264,520.5,628,44 i=6
-      generic @288,520.5,580,44
-       generic #m21 @288,528.5,580,28
-        text #m21/b1 @288,528.5,580,28 t="Started the plum note; it needs a few more facts, so I stopped here."
-       generic @812,534.5,56,30
-        button #copy-reply-21 @814,536.5,26,26 lb="Copy the reply" tab tip="Copy the reply"
-         image @820,542.5,14,14 deco
-        button #read-21 @840,536.5,26,26 lb="Read aloud" tab tip="Read aloud"
-         image @846,542.5,14,14 deco
-     generic #22 @264,564.5,628,42 i=7
-      generic @288,564.5,580,42
-       generic @288,572.5,580,26
-        text @288,576.5,55.12,18 t="Stopped."
-        button #retry-turn @351.12,572.5,47.04,26 lb="Retry" tab
-         text @359.12,578,31.04,15 t="Retry"
+       generic @288,460.5,580,56
+        disclosure #run-19 @288,460.5,580,30
+         summary #run-19/summary @288,460.5,119.49,30 lb="Wrote 1 file" tab
+          image @292,469.5,12,12 deco
+          image @312,468.5,14,14 deco
+          text @334,466.5,69.49,18 t="Wrote 1 file"
+        generic @288,490.5,580,26
+         text @288,494.5,85.95,18 t="Changed 1 file"
+         button #see-changes-19 @381.95,490.5,90.05,26 lb="See changes" tab
+          text @389.95,496,74.05,15 t="See changes"
+     generic #21 @264,524.5,628,44 i=6
+      generic @288,524.5,580,44
+       generic #m21 @288,532.5,580,28
+        text #m21/b1 @288,532.5,580,28 t="Started the plum note; it needs a few more facts, so I stopped here."
+       generic @812,538.5,56,30
+        button #copy-reply-21 @814,540.5,26,26 lb="Copy the reply" tab tip="Copy the reply"
+         image @820,546.5,14,14 deco
+        button #read-21 @840,540.5,26,26 lb="Read aloud" tab tip="Read aloud"
+         image @846,546.5,14,14 deco
+     generic #22 @264,568.5,628,42 i=7
+      generic @288,568.5,580,42
+       generic @288,576.5,580,26
+        text @288,580.5,55.12,18 t="Stopped."
+        button #retry-turn @351.12,576.5,47.04,26 lb="Retry" tab
+         text @359.12,582,31.04,15 t="Retry"
    generic #jump-box @264,590,628,0
    generic #asks @264,590,628,0
    generic @264,590,628,122

@@ -11,8 +11,8 @@ use crate::tokens::*;
 use proto::risk::{RiskCategory, RiskSummary};
 use weft::motion::Motion;
 use weft::{
-    Align, Color, ColorExt, Cursor, Edges, El, Justify, Role, Shadow, Span, col, el, rich, row,
-    span, text, text_field, wrap_row,
+    Align, Color, ColorExt, Cursor, Edges, El, Justify, Role, Span, col, el, rich, row, span, text,
+    text_field, wrap_row,
 };
 
 type V = El<App>;
@@ -84,7 +84,8 @@ fn tip(q: &Question, choice: &str, keys: bool) -> Option<String> {
     }
 }
 
-/// One button of a card: `button`, with `.primary` and `.danger` for Allow once and Deny.
+/// One button of a card: weft's button, primary for Allow once, a ghost of danger for Deny,
+/// outlined for the rest.
 fn choice_button(
     q: &Question,
     choice: &str,
@@ -92,15 +93,6 @@ fn choice_button(
     keys: bool,
     k: &Tokens,
 ) -> V {
-    let primary = choice == "Approve";
-    let danger = choice == "Deny";
-    let (fill, hover, ink) = if primary {
-        (k.ink, k.ink.mix(k.bg, 0.16), k.on_ink)
-    } else if danger {
-        (Color::TRANSPARENT, k.danger.with_alpha(0.12), k.danger)
-    } else {
-        (k.fg.with_alpha(0.08), k.fg.with_alpha(0.14), k.fg)
-    };
     let label = match choice {
         "Always" => format!(
             "Always allow {}",
@@ -110,47 +102,24 @@ fn choice_button(
         ),
         other => choice_words(other).to_owned(),
     };
-    let words = if choice == "Always" {
-        let mut spans = vec![span("Always allow ")];
-        match q.target.as_deref() {
-            Some(target) => spans.push(span(short(target)).mono()),
-            None => spans.push(span("this action")),
-        }
-        rich(spans)
-    } else {
-        rich([span(label.clone())])
-    }
-    .max_lines(1)
-    .font_size(SIZE_UI)
-    .line_height(LEADING)
-    .weight(500)
-    .color(ink);
+    let (variant, danger) = match choice {
+        "Approve" => (weft_kit::ButtonVariant::Primary, false),
+        "Deny" => (weft_kit::ButtonVariant::Outline, true),
+        _ => (weft_kit::ButtonVariant::Secondary, false),
+    };
     let (id, picked) = (q.question.clone(), choice.to_owned());
-    let mut b = row()
-        .key(format!("answer-{}-{choice}", q.question))
-        .role(Role::Button)
-        .label(label)
-        .h(CONTROL_H)
-        .min_w(0.0)
-        .pad_xy(SPACE_3, 0.0)
-        .radius(RADIUS_M)
-        .fill(fill)
-        .hover_fill(hover)
-        .pressed_scale(0.98)
-        .animate(Motion::ease(FAST))
-        .cursor(Cursor::Pointer)
-        .focusable()
-        .focus_ring(k.accent)
-        .align(Align::Center)
-        .justify(Justify::Center)
-        .on_press(move |app: &mut App| match &place {
-            Some((bot, conversation)) => app.answer_in(bot, conversation, &id, &picked),
-            None => app.answer(&id, &picked),
-        })
-        .child(words.min_w(0.0).shrink(1.0));
-    if danger {
-        b = b.shadow(Shadow::inset(0.0, 0.0, 0.0, 1.0, k.danger.with_alpha(0.35)));
-    }
+    let mut b = controls::kit_cx(k.scheme, |cx| {
+        weft_kit::Button::new(format!("answer-{}-{choice}", q.question), label)
+            .variant(variant)
+            .danger(danger)
+            .size(weft_kit::ButtonSize::Small)
+            .on_press(move |app: &mut App, _| match &place {
+                Some((bot, conversation)) => app.answer_in(bot, conversation, &id, &picked),
+                None => app.answer(&id, &picked),
+            })
+            .build(cx)
+    })
+    .min_w(0.0);
     if let Some(tip) = tip(q, choice, keys) {
         b = b.tip(tip);
     }
@@ -307,20 +276,16 @@ pub fn card(
         .shrink(0.0)
         .gap(SPACE_2);
     if framed {
-        let mut shadows = shadow_1(k.scheme);
-        let (ring, surface) = match &q.risk {
-            Some(risk) => {
-                let (ink, _, bg) = risk_palette(risk.category, k);
-                (ink.with_alpha(0.42), bg)
-            }
-            None => (k.warn.with_alpha(0.32), k.bg_raised.mix(k.warn_soft, 0.35)),
+        // weft's card: a raised surface with a line round it, tinted by what is at stake.
+        let ring = match &q.risk {
+            Some(risk) => risk_palette(risk.category, k).0,
+            None => k.warn,
         };
-        shadows.push(Shadow::inset(0.0, 0.0, 0.0, 1.0, ring));
         c = c
             .pad(SPACE_4)
             .radius(RADIUS_L)
-            .fill(surface)
-            .shadows(shadows);
+            .fill(k.bg_raised)
+            .border(1.0, ring.with_alpha(0.45));
     } else {
         c = c.pad_edges(Edges {
             top: SPACE_1,

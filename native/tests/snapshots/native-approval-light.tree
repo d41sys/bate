@@ -185,7 +185,7 @@ generic @0,0,900,720
          text @592.4,82,75.66,24 t="Settings"
         generic @592.4,110,75.66,2
       generic @288,112,580,1
-   generic #log @264,121,628,259 sc=0,0,0,0 end
+   generic #log @264,121,628,293 sc=0,0,0,0 end
     list #rows-b3-c-b3 @264,121,628,172 ls=2,0,1
      generic #1 @264,121,628,100 i=0
       generic @264,121,628,16
@@ -225,27 +225,27 @@ generic @0,0,900,720
         generic #working-dot-1 @297.46,307.96,4.08,4.08
         generic #working-dot-2 @306.46,307.96,4.08,4.08
        text @315,301,60.21,18 t="Working…"
-   generic #jump-box @264,380,628,0
-   generic #asks @264,380,628,210
-    generic @264,380,628,210
-     generic @264,384,628,202
-      group #question-q-bram @288,384,580,202 lb="Run a command"
-       generic @304,400,548,18 sc=0,0,0,0 end
-        text @304,400,548,18 t="Run a command"
-       generic @304,426,548,42
-        generic @320,438,516,18 sc=0,0,0,0 end
-         text @320,438,516,18 t="ls -la notes"
-       text @304,476,548,18 t="In orchard"
-       generic @304,502,548,68
-        button #answer-q-bram-Approve @304,502,91.35,30 lb="Allow once" tab tip="Allow once (⌘Enter)"
-         text @316,508,67.35,18 t="Allow once"
-        button #answer-q-bram-Conversation @403.35,502,181.8,30 lb="Allow in this conversation" tab tip="Bate stops asking for this exact command in this conversation only. Another conversation, a fork and a routine's run still ask. Remove it in Settings."
-         text @415.35,508,157.8,18 t="Allow in this conversation"
-        button #answer-q-bram-Always @593.15,502,202.84,30 lb="Always allow ls -la notes" tab tip="Bate stops asking for this exact command. The bot still asks again for anything else. Remove it in Settings."
-         text @605.15,508,178.84,18 t="Always allow ls -la notes"
-        generic @803.99,517,48.01,0
-        button #answer-q-bram-Deny @304,540,55.69,30 lb="Deny" tab tip="Deny (Esc)"
-         text @316,546,31.69,18 t="Deny"
+   generic #jump-box @264,414,628,0
+   generic #asks @264,414,628,176
+    generic @264,414,628,176
+     generic @264,418,628,168
+      group #question-q-bram @288,418,580,168 lb="Run a command"
+       generic @305,435,546,18 sc=0,0,0,0 end
+        text @305,435,546,18 t="Run a command"
+       generic @305,461,546,42
+        generic @321,473,514,18 sc=0,0,0,0 end
+         text @321,473,514,18 t="ls -la notes"
+       text @305,511,546,18 t="In orchard"
+       generic @305,537,546,32
+        button #answer-q-bram-Approve @305,537,91.35,32 lb="Allow once" tab tip="Allow once (⌘Enter)"
+         text @317,545,67.35,16 t="Allow once"
+        button #answer-q-bram-Conversation @404.35,537,181.8,32 lb="Allow in this conversation" tab tip="Bate stops asking for this exact command in this conversation only. Another conversation, a fork and a routine's run still ask. Remove it in Settings."
+         text @416.35,545,157.8,16 t="Allow in this conversation"
+        button #answer-q-bram-Always @594.15,537,175.18,32 lb="Always allow ls -la notes" tab tip="Bate stops asking for this exact command. The bot still asks again for anything else. Remove it in Settings."
+         text @606.15,545,151.18,16 t="Always allow ls -la notes"
+        generic @777.33,553,7.98,0
+        button #answer-q-bram-Deny @793.31,537,57.69,32 lb="Deny" tab tip="Deny (Esc)"
+         text @806.31,545,31.69,16 t="Deny"
    generic @264,590,628,122
     generic @264,590,628,8
     generic @264,598,628,90

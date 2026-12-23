@@ -13,7 +13,7 @@ use crate::bot_settings;
 use crate::brief;
 use crate::changes;
 use crate::chat::{self, Call, Item, Part, Said, Shown, Status};
-use crate::controls::{self, Tip, mono};
+use crate::controls::{self, Tip};
 use crate::conversations;
 use crate::icons::{Glyph, sign, sign_icon};
 use crate::later;
@@ -32,7 +32,7 @@ use crate::voice::{self, VoiceState};
 use weft::motion::{Motion, Repeat, Transition};
 use weft::{
     Align, Color, ColorExt, Cursor, Cx, Edges, El, Justify, Reorder, Role, Shadow, col, el, list,
-    rich, row, span, text, text_area, wrap_row,
+    row, text, text_area, wrap_row,
 };
 use weft_md::{CodeHeader, MdStyle, Quote, TableRules};
 
@@ -1273,7 +1273,7 @@ fn message(app: &App, cx: &Cx, i: usize) -> V {
             let turn_id = chat::turn_nonce_at(&app.shown, i);
             inner = inner.child(run(app, *id, turn_id, parts, live, &k));
         }
-        Shown::Plan { steps, .. } => inner = inner.child(plan(steps, &k)),
+        Shown::Plan { id, steps } => inner = inner.child(plan(*id, steps, &k)),
         Shown::Item(item) => inner = inner.child(line(app, item, latest, &k)),
     }
     let mut frame = column(inner);
@@ -1546,47 +1546,23 @@ pub(crate) fn working(k: &Tokens) -> V {
         )
 }
 
-/// `.item.plan`: a mark for each step: to do, at it now, done.
-fn plan(steps: &[chat::Step], k: &Tokens) -> V {
-    col()
-        .gap(SPACE_1)
-        .pad_xy(0.0, SPACE_1)
-        .children(steps.iter().map(|s| {
-            let (glyph, ink) = match s.status {
-                Status::Done => (Glyph::CircleCheck, k.fg_muted),
-                Status::InProgress => (Glyph::CircleDot, k.accent),
-                Status::Pending => (Glyph::Circle, k.fg_muted),
-            };
-            let now = s.status == Status::InProgress;
-            row()
-                .gap(SPACE_2)
-                .align(Align::Center)
-                .child(sign(glyph, 14.0, ink))
-                .child(
-                    text(s.step.clone())
-                        .font_size(SIZE_UI)
-                        .line_height(LEADING)
-                        .weight(if now { WEIGHT_STRONG } else { 400 })
-                        .color(if now { k.fg } else { k.fg_muted })
-                        .w(0.0)
-                        .grow(1.0),
-                )
-        }))
+/// The bot's plan: weft's reasoning card with its steps, open.
+fn plan(id: i64, steps: &[chat::Step], k: &Tokens) -> V {
+    let steps: Vec<_> = steps
+        .iter()
+        .map(|s| match s.status {
+            Status::Done => weft_kit::ReasoningStep::done(s.step.clone()),
+            Status::InProgress => weft_kit::ReasoningStep::active(s.step.clone()),
+            Status::Pending => weft_kit::ReasoningStep::pending(s.step.clone()),
+        })
+        .collect();
+    controls::kit_cx(k.scheme, |cx| {
+        weft_kit::ReasoningCard::new(format!("plan-{id}"), "Plan", "")
+            .steps(steps)
+            .open(true)
+            .build(cx)
+    })
 }
-
-/// `.dot`: five px of colour with `--space-1` of room on each side.
-fn dot(color: Color, opacity: f32) -> V {
-    row().shrink(0.0).pad_xy(SPACE_1, 0.0).child(
-        el().size(5.0, 5.0)
-            .shrink(0.0)
-            .radius(2.5)
-            .fill(color)
-            .opacity(opacity),
-    )
-}
-
-/// Where a call's words begin: after its dot and its room, and the gap.
-const DOT_ROOM: f32 = 5.0 + 2.0 * SPACE_1 + SPACE_2;
 
 /// At most `SHOWN_CHARS` of a text, with a mark where it was cut.
 fn bounded(words: &str) -> String {
@@ -1596,69 +1572,91 @@ fn bounded(words: &str) -> String {
     }
 }
 
-/// A call's detail: behind a rule, not in a well.
-fn detail(words: &str, k: &Tokens) -> V {
-    let text = bounded(words);
-    let lines = text.split('\n').count() as f32;
-    let mut body = col()
-        .grow(1.0)
-        .w(0.0)
-        .pad_xy(SPACE_3, 0.0)
-        .child(mono(&text, SIZE_SMALL, LEADING, k.fg_muted));
-    if lines * LEADING > 8.0 * LEADING {
-        body = body.h(8.0 * LEADING).scroll_y();
-    }
-    row()
-        .pad_xy(0.0, SPACE_1)
-        .child(el().w(1.0).shrink(0.0).fill(k.border_strong))
-        .child(body)
+/// A call's detail in weft's code block, held in height, with its copy button.
+fn detail(key: String, label: &str, words: &str, k: &Tokens) -> V {
+    let words = bounded(words);
+    controls::kit_cx(k.scheme, |cx| {
+        weft_kit::CodeBlock::new(key, "", words)
+            .label(label)
+            .max_height(8.0 * LEADING)
+            .build(cx)
+    })
 }
 
-/// `.item.run`: one line that says what was done, which opens to a row for each call.
+/// A state's small mark.
+fn dot(color: Color) -> V {
+    el().size(6.0, 6.0).shrink(0.0).radius(3.0).fill(color)
+}
+
+/// The head of a fold, as weft's disclosure row draws one: the chevron, the glyph and the words.
+/// The engine's `disclosure_with` makes it the control, with its keys and its states.
+fn fold_head(glyph: weft::Builtin, words: &str, open: bool, k: &Tokens) -> V {
+    row()
+        .gap(SPACE_2)
+        .pad_xy(SPACE_1, SPACE_0)
+        .min_h(CONTROL_H)
+        .radius(RADIUS_M)
+        .align(Align::Center)
+        .hover_fill(k.bg_hover)
+        .cursor(Cursor::Pointer)
+        .focus_ring(k.accent)
+        .child(sign(
+            if open {
+                Glyph::ChevronDown
+            } else {
+                Glyph::ChevronRight
+            },
+            12.0,
+            k.fg_muted,
+        ))
+        .child(weft::icon(glyph).size(14.0).color(k.fg_muted).el())
+        .child(
+            text(words)
+                .max_lines(1)
+                .font_size(SIZE_UI)
+                .line_height(LEADING)
+                .weight(500)
+                .color(k.fg_muted)
+                .shrink(1.0),
+        )
+}
+
+/// What was done between two replies: one quiet line of weft's disclosure, which opens to a card
+/// with a row for each call and thought.
 fn run(app: &App, id: i64, turn_id: Option<&str>, parts: &[Part], live: bool, k: &Tokens) -> V {
     let described = chat::describe(parts, live);
     let open = app.runs.get(&id).copied().unwrap_or(live);
-    let mut summary = row()
-        .label(described.text.clone())
-        .gap(SPACE_2)
-        .pad_xy(0.0, SPACE_1)
-        .align(Align::Center)
-        .align_self(Align::Start)
-        .cursor(Cursor::Pointer)
-        .focus_ring(k.accent)
-        .child(if described.running {
-            dot(k.accent, 1.0)
-        } else if described.failed > 0 {
-            dot(k.danger, 1.0)
+    let words = if described.failed > 0 {
+        format!("{}, {} failed", described.text, described.failed)
+    } else {
+        described.text.clone()
+    };
+    let head = fold_head(
+        if described.failed > 0 {
+            weft::Builtin::Warning
         } else {
-            dot(k.fg_muted, 0.45)
-        })
-        .child({
-            let mut spans = vec![span(described.text).color(k.fg_muted)];
-            if described.failed > 0 {
-                spans.push(span(format!(", {} failed", described.failed)).color(k.danger));
-            }
-            rich(spans).font_size(SIZE_UI).line_height(LEADING)
-        });
-    summary = summary.child(sign(
-        if open {
-            Glyph::ChevronDown
-        } else {
-            Glyph::ChevronRight
+            weft::Builtin::Wrench
         },
-        12.0,
-        k.fg_muted,
-    ));
+        &words,
+        open,
+        k,
+    )
+    .label(described.text.clone())
+    .align_self(Align::Start);
     let body = if open {
         col()
-            .pad_xy(0.0, SPACE_0)
+            .shrink(0.0)
+            .pad(SPACE_1)
+            .radius(RADIUS_L)
+            .fill(k.bg_raised)
+            .border(1.0, k.border)
             .children(parts.iter().map(|part| part_row(app, part, live, k)))
     } else {
         col()
     };
     let mut out = col().child(weft::disclosure_with(
         format!("run-{id}"),
-        summary,
+        head,
         open,
         move |app: &mut App, to| {
             app.runs.insert(id, to);
@@ -1673,23 +1671,19 @@ fn run(app: &App, id: i64, turn_id: Option<&str>, parts: &[Part], live: bool, k:
 
 fn part_row(app: &App, part: &Part, live: bool, k: &Tokens) -> V {
     match part {
-        Part::Thinking { text: words, .. } => row()
-            .gap(SPACE_2)
-            .pad_xy(0.0, SPACE_0)
-            .child(
-                el().h(LEADING)
-                    .shrink(0.0)
-                    .center()
-                    .child(dot(k.fg_muted, 0.45)),
-            )
-            .child(
-                text(bounded(words))
-                    .font_size(SIZE_UI)
-                    .line_height(LEADING)
-                    .color(k.fg_muted)
-                    .w(0.0)
-                    .grow(1.0),
-            ),
+        Part::Thinking { id, text: words } => {
+            let (id, open) = (*id, app.calls.get(id).copied().unwrap_or(true));
+            let words = bounded(words);
+            controls::kit_cx(k.scheme, |cx| {
+                weft_kit::ReasoningCard::new(format!("thought-{id}"), "Thought", words)
+                    .bare(true)
+                    .open(open)
+                    .on_toggle(move |app: &mut App, _| {
+                        app.calls.insert(id, !open);
+                    })
+                    .build(cx)
+            })
+        }
         Part::Tool(call) => call_row(app, call, live, k),
     }
 }
@@ -1698,47 +1692,44 @@ fn call_row(app: &App, call: &Call, live: bool, k: &Tokens) -> V {
     let id = call.id;
     let open = app.calls.get(&id).copied().unwrap_or(false);
     let bad = call.is_error == Some(true);
-    let mark = if bad {
-        dot(k.danger, 1.0)
-    } else if live && call.output.is_none() {
-        dot(k.accent, 1.0)
-    } else {
-        dot(k.fg_muted, 0.45)
-    };
     let aim = chat::aim(call);
-    let head = row()
-        .label(aim.to_string())
-        .gap(SPACE_2)
-        .pad_xy(0.0, SPACE_0)
-        .align(Align::Start)
-        .cursor(Cursor::Pointer)
-        .focus_ring(k.accent)
-        .child(el().h(LEADING).shrink(0.0).center().child(mark))
-        .child(col().w(0.0).grow(1.0).child(
-            // The code and, as the summary's inline text, " failed" after it.
-            {
-                let mut spans = vec![span(bounded(&aim)).mono().size(SIZE_SMALL)];
-                if bad {
-                    spans.push(span(" failed").color(k.danger).size(SIZE_UI));
-                }
-                rich(spans)
-                    .font_size(SIZE_UI)
-                    .line_height(LEADING)
-                    .color(k.fg_muted)
-                    .max_lines(1)
-            },
-        ));
+    let mut head = fold_head(
+        if bad {
+            weft::Builtin::Warning
+        } else {
+            weft::Builtin::SquareTerminal
+        },
+        &bounded(&aim),
+        open,
+        k,
+    )
+    .label(aim.to_string());
+    if bad {
+        head = head.child(
+            text("failed")
+                .font_size(SIZE_SMALL)
+                .line_height(LEADING_SMALL)
+                .color(k.danger),
+        );
+    } else if live && call.output.is_none() {
+        head = head.child(dot(k.accent));
+    }
     let shown = if open {
         let given = chat::given(&call.args);
         col()
+            .gap(SPACE_1)
             .pad_edges(Edges {
                 top: 0.0,
-                right: 0.0,
-                bottom: 0.0,
-                left: DOT_ROOM,
+                right: SPACE_2,
+                bottom: SPACE_2,
+                left: SPACE_5,
             })
-            .child(detail(&given, k))
-            .children(call.output.as_deref().map(|o| detail(o, k)))
+            .child(detail(format!("call-{id}:given"), "Arguments", &given, k))
+            .children(
+                call.output
+                    .as_deref()
+                    .map(|o| detail(format!("call-{id}:output"), "Output", o, k)),
+            )
     } else {
         col()
     };
@@ -2127,6 +2118,8 @@ fn composer(app: &App, cx: &Cx, k: &Tokens, bot: &Bot) -> V {
     col()
         .shrink(0.0)
         .child(el().h(SPACE_2).shrink(0.0))
+        // Drawn as weft's input shell draws a field. Not built from it: the shell lays its
+        // children in a row, which measured the growing text area at one line.
         .child(column_in(
             THREAD_W,
             col()
