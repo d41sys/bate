@@ -13,7 +13,7 @@ type V = El<App>;
 /// What is said before a routine is made that is not run late.
 pub const TOLD: &str = "If a time is missed, Bate tells you and does not run it later.";
 
-fn because(why: MissWhy) -> &'static str {
+pub fn because(why: MissWhy) -> &'static str {
     match why {
         MissWhy::Asleep => "This Mac was asleep, or its clock was set forward.",
         MissWhy::NotRunning => "Bate was not running.",
@@ -23,7 +23,7 @@ fn because(why: MissWhy) -> &'static str {
         MissWhy::Busy => "The bot was busy.",
         MissWhy::SignedOut => "A connector needed a sign-in.",
         MissWhy::Backoff => "It was held back after failed runs.",
-        MissWhy::Precheck => "Its check said not to run.",
+        MissWhy::Precheck => "Its check could not run.",
         MissWhy::Ended => "The routine reached its end first.",
     }
 }

@@ -219,7 +219,7 @@ fn each_reason_is_said_as_what_it_was() {
         ("spend_cap", "The bot had reached its daily spend cap."),
         ("signed_out", "A connector needed a sign-in."),
         ("backoff", "It was held back after failed runs."),
-        ("precheck", "Its check said not to run."),
+        ("precheck", "Its check could not run."),
         ("ended", "The routine reached its end first."),
         (
             "asleep",
@@ -236,4 +236,44 @@ fn each_reason_is_said_as_what_it_was() {
         assert!(said(&mut w, words), "{why}: {:?}", texts(&mut w.rt));
         assert!(said(&mut w, "Missed"));
     }
+}
+
+#[test]
+fn a_past_run_that_was_slept_through_is_said_as_the_notice_says_it() {
+    let mut w = opened("b1");
+    w.service
+        .answer("list_routines", json!({"routines": [missed_routine()]}));
+    w.service.answer(
+        "list_routine_runs",
+        json!({"runs": [{"atMs": picture_now(), "outcome": "missed", "reason": "asleep",
+            "missedCount": 1}]}),
+    );
+    go_page(&mut w, ROUTINES);
+    quiet(&mut w);
+    press(&mut w, "routines:b1:runs-open:r7/summary");
+    quiet(&mut w);
+    assert!(said(
+        &mut w,
+        "A slot was missed. This Mac was asleep, or its clock was set forward."
+    ));
+}
+
+#[test]
+fn add_ons_says_a_routine_the_bot_has_keeps_its_own_choice() {
+    let mut w = world();
+    w.service.answer(
+        "list_recipes",
+        json!({"recipes": [
+            {"id": "morning-brief", "name": "Morning Brief", "prompt": "Brief me.",
+                "installed": ["b1"], "schedule": {"frequency": "daily", "time": "07:30"}}]}),
+    );
+    press(&mut w, "addons");
+    go_addons_page(&mut w, "Bundles & Recipes");
+    quiet(&mut w);
+    assert!(
+        said(&mut w, "The routine you have keeps its own choice."),
+        "{:?}",
+        texts(&mut w.rt)
+    );
+    assert!(!said(&mut w, "If a time is missed"));
 }

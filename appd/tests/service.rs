@@ -45919,3 +45919,248 @@ fn a_bot_file_carries_what_follows_a_miss() {
         "{after:?}"
     );
 }
+
+fn skips(w: &mut Window, bot: &str, id: &str) -> Vec<Value> {
+    (runs_of(w, bot, id).into_iter())
+        .filter(|r| r["outcome"] == "skipped")
+        .collect()
+}
+
+#[test]
+fn a_waiting_run_is_not_tried_while_it_is_held_back() {
+    let home = home("miss-not-tried");
+    set_clock(&home, BEFORE_DST);
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    let id = w.ok(
+        "set_routine",
+        json!({"bot": bot, "routine": {"name": "Day", "prompt": "look", "enabled": true,
+            "afterMiss": "run", "schedule": daily_at_nine(),
+            "activeHours": {"start": "08:00", "end": "17:00"}}}),
+    )["routine"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    set_clock(&home, BEFORE_DST + 20 * HOUR);
+    eventually("waiting", || {
+        misses(&mut w)
+            .first()
+            .is_some_and(|m| m["miss"]["waiting"] == true)
+    });
+    for _ in 0..3 {
+        misses(&mut w);
+    }
+    // It waits; a start that would only be skipped is not made.
+    assert_eq!(skips(&mut w, &bot, &id), Vec::<Value>::new());
+}
+
+#[test]
+fn a_run_held_back_after_failures_waits_and_is_made_once() {
+    let home = home("miss-backoff");
+    let start = BEFORE_DST + 8 * HOUR;
+    set_clock(&home, start);
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    let five = json!({"frequency": "minutes", "interval": 5, "time": "00:00", "timezone": "UTC"});
+    let id = w.ok(
+        "set_routine",
+        json!({"bot": bot, "routine": {"name": "Flaky", "prompt": "fall over", "enabled": true,
+            "afterMiss": "run", "schedule": five}}),
+    )["routine"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    for failed in 1..=3 {
+        set_clock(&home, start + failed as u64 * 5 * 60_000 + 1000);
+        eventually("the failed run", || {
+            let runs = runs_of(&mut w, &bot, &id);
+            prompt_count(&home, &bot) == failed && runs[0]["outcome"] == "failed"
+        });
+    }
+    set_clock(&home, start + 20 * 60_000 + 1000);
+    eventually("waiting", || {
+        misses(&mut w)
+            .first()
+            .is_some_and(|m| m["miss"]["waiting"] == true)
+    });
+    assert_eq!(misses(&mut w)[0]["miss"]["why"], "backoff");
+    assert_eq!(prompt_count(&home, &bot), 3);
+    // It waits: a start that would only be skipped again is not made.
+    let tried = skips(&mut w, &bot, &id);
+    for _ in 0..3 {
+        misses(&mut w);
+    }
+    assert_eq!(skips(&mut w, &bot, &id), tried);
+    set_clock(&home, start + 3 * HOUR + 1000);
+    eventually("the run", || {
+        misses(&mut w);
+        prompt_count(&home, &bot) == 4
+    });
+}
+
+#[test]
+fn a_run_in_its_cooldown_holds_nothing_and_waits() {
+    let home = home("miss-cooldown");
+    set_clock(&home, BEFORE_DST + 8 * HOUR);
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    w.ok("set_awake", json!({"enabled": true, "onBattery": false}));
+    let routine = json!({"name": "Brief", "prompt": "look", "enabled": true, "afterMiss": "run",
+        "schedule": daily_at_nine(), "cooldownSecs": 86400});
+    let id = w.ok("set_routine", json!({"bot": bot, "routine": routine}))["routine"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    w.ok("run_routine", json!({"bot": bot, "routineId": id}));
+    eventually("the run", || {
+        runs_of(&mut w, &bot, &id)
+            .first()
+            .is_some_and(|r| r["outcome"] == "done")
+    });
+    set_clock(&home, BEFORE_DST + 9 * HOUR - 10 * 60_000);
+    // The answer to the first question is given before the service has looked at the clock.
+    awake(&mut w);
+    assert_eq!(awake(&mut w)["holding"], false, "it would be skipped");
+    set_clock(&home, BEFORE_DST + 12 * HOUR);
+    eventually("waiting", || {
+        misses(&mut w)
+            .first()
+            .is_some_and(|m| m["miss"]["waiting"] == true)
+    });
+    assert_eq!(prompt_count(&home, &bot), 1);
+    set_clock(&home, BEFORE_DST + DAY + 8 * HOUR + 60_000);
+    eventually("the one run", || {
+        misses(&mut w);
+        prompt_count(&home, &bot) == 2
+    });
+}
+
+#[test]
+fn a_signed_out_connector_holds_the_run_back_until_it_is_gone() {
+    let home = home("miss-signed-out");
+    set_clock(&home, BEFORE_DST);
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    let notes = |enabled: bool| {
+        json!({"name": "notes", "enabled": enabled, "oauth": true,
+            "transport": {"type": "http", "url": "https://example.com/mcp", "headers": {}}})
+    };
+    w.ok(
+        "set_connector",
+        json!({"bot": bot, "connector": notes(true)}),
+    );
+    let id = new_routine(&mut w, &bot, "Brief", daily_at_nine(), Some("run"));
+    set_clock(&home, BEFORE_DST + 10 * HOUR);
+    eventually("waiting", || {
+        misses(&mut w)
+            .first()
+            .is_some_and(|m| m["miss"]["waiting"] == true && m["miss"]["why"] == "signed_out")
+    });
+    let tried = skips(&mut w, &bot, &id);
+    assert_eq!(tried.len(), 1, "{tried:?}");
+    for _ in 0..3 {
+        misses(&mut w);
+    }
+    assert_eq!(
+        skips(&mut w, &bot, &id),
+        tried,
+        "tried once, not over and over"
+    );
+    // Nor is the Mac held for the next one.
+    w.ok("set_awake", json!({"enabled": true, "onBattery": false}));
+    set_clock(&home, BEFORE_DST + DAY + 9 * HOUR - 10 * 60_000);
+    awake(&mut w);
+    assert_eq!(awake(&mut w)["holding"], false);
+    assert_eq!(prompt_count(&home, &bot), 0);
+    w.ok(
+        "set_connector",
+        json!({"bot": bot, "connector": notes(false)}),
+    );
+    eventually("the one run", || {
+        misses(&mut w);
+        prompt_count(&home, &bot) == 1
+    });
+}
+
+#[test]
+fn a_check_with_nothing_to_do_on_a_late_run_is_history_only() {
+    let home = home("miss-quiet-check");
+    set_clock(&home, BEFORE_DST);
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    let save = |w: &mut Window, name: &str, check: &str| {
+        w.ok(
+            "set_routine",
+            json!({"bot": bot, "routine": {"name": name, "prompt": "look", "enabled": true,
+                "afterMiss": "run", "schedule": daily_at_nine(), "precheck": check}}),
+        )["routine"]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let quiet = save(&mut w, "Quiet", "exit 1");
+    let broken = save(&mut w, "Broken", "kill -KILL $$");
+    set_clock(&home, BEFORE_DST + 10 * HOUR);
+    eventually("both checked", || {
+        misses(&mut w);
+        !skips(&mut w, &bot, &quiet).is_empty() && !skips(&mut w, &bot, &broken).is_empty()
+    });
+    let all = misses(&mut w);
+    assert_eq!(all.len(), 1, "{all:?}");
+    assert_eq!(
+        (&all[0]["name"], &all[0]["miss"]["why"]),
+        (&json!("Broken"), &json!("precheck"))
+    );
+}
+
+#[test]
+fn an_acceptance_command_holds_the_mac() {
+    let home = home("awake-acceptance");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let d = duo(&home, &mut w, "always", "always");
+    w.ok("set_awake", json!({"enabled": true, "onBattery": false}));
+    d.hand(
+        &mut w,
+        "n1",
+        "say done",
+        "echo $$ > pid; while [ ! -e gate ]; do sleep 0.05; done",
+    );
+    eventually("the command runs", || d.work.join("pid").exists());
+    // The turn that handed the work on is stopped: only the command is at work.
+    w.ok("abort", json!({"bot": d.ann}));
+    eventually("the sender free", || {
+        let bots = w.ok("list_bots", json!({}))["bots"].clone();
+        (bots.as_array().unwrap().iter()).any(|b| b["id"] == d.ann && b["busy"] == false)
+    });
+    awake(&mut w);
+    assert_eq!(awake(&mut w)["holding"], true);
+    fs::write(d.work.join("gate"), "").unwrap();
+    eventually("let go", || awake(&mut w)["holding"] == false);
+}
+
+#[test]
+fn a_routine_every_25_minutes_says_the_mac_will_be_asleep_though_keeping_awake_is_on() {
+    let home = home("awake-often-asleep");
+    set_clock(&home, BEFORE_DST + 60_000);
+    fs::create_dir_all(home.join("stand-ins/power")).unwrap();
+    fs::write(
+        home.join("stand-ins/power/pmset"),
+        "AC Power:\n displaysleep         5\n sleep                10\n",
+    )
+    .unwrap();
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    w.ok("set_awake", json!({"enabled": true, "onBattery": false}));
+    let often = json!({"frequency": "minutes", "interval": 25, "time": "00:00", "timezone": "UTC"});
+    let id = new_routine(&mut w, &bot, "Ping", often, None);
+    eventually("the warning", || {
+        routine_row(&mut w, &bot, &id)["sleepsAfterMin"] == 10
+    });
+}

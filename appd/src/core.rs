@@ -1997,6 +1997,12 @@ pub struct Core {
     /// The routines that wait to run once for times they missed, by bot and routine.
     waiting: HashSet<(String, String)>,
     awake: awake::Awake,
+    /// What `routine_held` last answered, for a tick: it reads run history, and is asked at
+    /// every message.
+    held_seen: std::cell::RefCell<HashMap<(String, String), awake::Held>>,
+    /// Bots whose last start found a connector signed out. Kept, since to find that out reads
+    /// the Keychain.
+    signed_out_seen: HashSet<String>,
     /// Earliest due time of any waiting later turn; 0 forces a recheck.
     later_due: u64,
     /// Earliest expiry of any off-the-record conversation; 0 forces a recheck.
@@ -2086,6 +2092,8 @@ impl Core {
             started_at: now_ms(),
             waiting,
             awake,
+            held_seen: Default::default(),
+            signed_out_seen: HashSet::new(),
             update_key,
             update: Updates::default(),
             installing: false,
@@ -3207,6 +3215,10 @@ impl Core {
                 let result = if !said_hello && command != "hello" {
                     Err(("hello_required", "send `hello` first".into()))
                 } else {
+                    // Whatever changes what holds a routine back is looked at anew.
+                    if !command.starts_with("get_") && !command.starts_with("list_") {
+                        self.held_seen.get_mut().clear();
+                    }
                     self.request(id, &req_id, &command, &frame)
                 };
                 match result {
@@ -14180,10 +14192,12 @@ impl Core {
         }
         match result {
             Ok(precheck::Checked::Passed(out)) => self.end_check(bot, "passed", "", &out),
-            Ok(precheck::Checked::Stopped { how, output }) if run == 1 && !self.is_paused(bot) => {
+            Ok(precheck::Checked::Stopped { how, output, .. })
+                if run == 1 && !self.is_paused(bot) =>
+            {
                 self.retry_handoff(bot, mail, how, output)
             }
-            Ok(precheck::Checked::Stopped { how, output }) => {
+            Ok(precheck::Checked::Stopped { how, output, .. }) => {
                 self.end_check(bot, "failed", &how, &output)
             }
             Err(e) => {
@@ -15307,6 +15321,8 @@ impl Core {
     }
 
     fn connectors_changed(&mut self, bot: &str) {
+        self.signed_out_seen.remove(bot);
+        self.held_seen.get_mut().clear();
         if self.engines.contains_key(bot) {
             let sent = self
                 .engine_connectors(bot)
@@ -18526,7 +18542,7 @@ impl Core {
             .or(r.next_run_ms);
         r.sleeps_after_min = next
             .filter(|_| r.enabled)
-            .and_then(|next| self.sleeps_before(next));
+            .and_then(|next| self.sleeps_before(bot, r, next));
     }
 
     /// Whether the routine is held to fewer runs, and when it next runs.
@@ -18577,7 +18593,12 @@ impl Core {
     /// `scheduled`: a slot of its schedule (or watch/after), the starts the back-off holds.
     /// `unattended`: true for everything except manual `run_routine` (`by == Some("user")`).
     fn gate(&mut self, bot: &str, r: &Routine, scheduled: bool, unattended: bool) -> Gate {
-        if let Some(name) = self.signed_out(bot) {
+        let signed_out = self.signed_out(bot);
+        match &signed_out {
+            Some(_) => self.signed_out_seen.insert(bot.to_owned()),
+            None => self.signed_out_seen.remove(bot),
+        };
+        if let Some(name) = signed_out {
             return Gate::Skip("signed_out", Some(name));
         }
         if scheduled {
@@ -18795,10 +18816,17 @@ impl Core {
         let gate = match result {
             Ok(precheck::Checked::Passed(out)) => Gate::Go(Some(out)),
             // The first line it printed, or how it ended if it printed none.
-            Ok(precheck::Checked::Stopped { how, output }) => Gate::Skip(
-                "precheck",
-                Some(precheck::first_line(&output).unwrap_or(how)),
-            ),
+            Ok(precheck::Checked::Stopped {
+                how,
+                output,
+                exited,
+            }) => {
+                let said = Some(precheck::first_line(&output).unwrap_or(how));
+                match exited {
+                    true => Gate::Quiet(said),
+                    false => Gate::Skip("precheck", said),
+                }
+            }
             Err(e) => Gate::Fail(format!("the precheck could not be started: {e}")),
         };
         self.finish_start(bot, start, gate);
@@ -18868,6 +18896,17 @@ impl Core {
                     self.note_miss(bot, &r, (due, due), 1, why);
                 }
                 self.skip_run(bot, r, reason, detail, by.as_deref(), due);
+                self.tell(bot, &reply, &how);
+                return how;
+            }
+            // It looked: for the run waited for, and for one that runs soon again, that is all
+            // there was to do.
+            Gate::Quiet(detail) => {
+                let how = Started::Skipped(skip_text("precheck", detail.as_deref()));
+                if due.is_some() && (covers || missed::often(&r)) {
+                    self.forget_miss(bot, r.id.as_deref().unwrap_or_default());
+                }
+                self.skip_run(bot, r, "precheck", detail, by.as_deref(), due);
                 self.tell(bot, &reply, &how);
                 return how;
             }
@@ -19268,6 +19307,7 @@ impl Core {
         };
         let now = now_ms();
         let (day, _) = tokens::days(now, &TimeZone::system());
+        self.held_seen.get_mut().clear();
         if let Err(e) = self
             .store
             .add_usage(bot, &day, &conversation, reported, used)
@@ -19339,17 +19379,34 @@ impl Core {
     /// Whether a run of `r` at `at` would be held back, by any check made before a run starts
     /// but the precheck's own answer.
     fn routine_held(&self, bot: &str, r: &Routine, at: u64) -> bool {
+        let key = (bot.to_owned(), r.id.clone().unwrap_or_default());
+        let now = now_ms();
+        // A time ahead is a question of its own; the present is asked again each tick.
+        let ahead = (at > now).then_some(at);
+        if let Some(seen) = self.held_seen.borrow().get(&key)
+            && seen.ahead == ahead
+            && (seen.made_at..seen.made_at + TICK.as_millis() as u64).contains(&now)
+        {
+            return seen.held;
+        }
         let runs = self.store.runs(bot, r.id.as_deref().unwrap_or_default());
         let (failures, last) = runs.map_or((0, 0), |runs| health(&runs));
-        at < last + hold_ms(failures)
+        let held = at < last + hold_ms(failures)
             || self.token_stop(bot, true).is_some()
-            || r.active_hours
-                .as_ref()
-                .is_some_and(|hours| !schedule::now_in_active_hours(r.schedule.as_ref(), hours, at))
+            || r.active_hours.as_ref().is_some_and(|hours| {
+                !schedule::now_in_active_hours(r.schedule.as_ref(), hours, at)
+            })
             || self.cooldown_remaining_ms(bot, r, at).is_some()
             || r.precheck.is_some()
                 && (self.store.level(bot, Kind::Run)).is_ok_and(|level| level == Level::Never)
-            || self.signed_out(bot).is_some()
+            || self.signed_out_seen.contains(bot);
+        let seen = awake::Held {
+            made_at: now,
+            ahead,
+            held,
+        };
+        self.held_seen.borrow_mut().insert(key, seen);
+        held
     }
 
     /// Whether it is the daily spend limit that stops the bot.
@@ -19399,6 +19456,7 @@ impl Core {
     /// Stores a routine whose `last_run` was just set, adds that run to its history (a skip that
     /// `folds` may take an earlier one's place, `Store::put_run`) and tells the windows.
     fn record_run(&mut self, bot: &str, routine: &Routine, folds: bool) {
+        self.held_seen.get_mut().clear();
         let mut scrubbed = routine.clone();
         if let Some(run) = scrubbed.last_run.as_mut() {
             self.scrub_run(bot, run);
@@ -20073,7 +20131,7 @@ impl Core {
                 }
                 self.reply_test_routine(testing.client, &testing.id, bot, data);
             }
-            Ok(precheck::Checked::Stopped { how, output }) => {
+            Ok(precheck::Checked::Stopped { how, output, .. }) => {
                 let scrubbed_out = self.scrub_str_for_bot(bot, &output);
                 let precheck_out = cap_utf8(&scrubbed_out, MAX_DRY_RUN_PRECHECK);
                 let detail = precheck::first_line(&scrubbed_out).unwrap_or(how);
@@ -20544,6 +20602,8 @@ enum Gate {
     Go(Option<String>),
     /// Not run: the reason (a word) and what it is about.
     Skip(&'static str, Option<String>),
+    /// The precheck ran and ended with a no: there is nothing to do.
+    Quiet(Option<String>),
     /// The precheck could not be started.
     Fail(String),
     /// The checks are done but for the precheck, which is this command.

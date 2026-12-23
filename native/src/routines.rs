@@ -22,7 +22,8 @@ use crate::state::Bot;
 use crate::times::{self, Calendar, Schedule};
 use crate::tokens::*;
 use proto::routines::{
-    Frequency as ProtoFrequency, SchedulePreview, Weekday, leading_schedule, parse_natural_schedule,
+    Frequency as ProtoFrequency, MissWhy, SchedulePreview, Weekday, leading_schedule,
+    parse_natural_schedule,
 };
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -480,10 +481,13 @@ impl Run {
                     .map(|at| format!(", the first {}", times::day_time(cal, at, now)))
                     .unwrap_or_default();
                 let why = match self.reason.as_deref() {
-                    Some("asleep") => " This Mac was asleep.",
-                    Some("not_running") => " Bate was not running.",
-                    _ => "",
+                    Some("asleep") => Some(MissWhy::Asleep),
+                    Some("not_running") => Some(MissWhy::NotRunning),
+                    _ => None,
                 };
+                let why = why
+                    .map(|why| format!(" {}", crate::missed::because(why)))
+                    .unwrap_or_default();
                 Some(match self.missed_count {
                     Some(n) if n > 1 => format!("{n} slots were missed{since}.{why}"),
                     _ => format!("A slot was missed{since}.{why}"),

@@ -18,6 +18,13 @@ fn every_half_hour_or_less(r: &Routine) -> bool {
             .is_some_and(|s| s.frequency == Frequency::Minutes && s.interval <= 30)
 }
 
+/// An answer of `routine_held`: when it was made, the time ahead it was about, and the answer.
+pub(super) struct Held {
+    pub(super) made_at: u64,
+    pub(super) ahead: Option<u64>,
+    pub(super) held: bool,
+}
+
 /// What the person chose, what is held, and what the Mac last said.
 #[derive(Default)]
 pub(super) struct Awake {
@@ -161,7 +168,7 @@ impl Core {
     /// The minutes after which the Mac sleeps with nobody at it, when that will probably have it
     /// asleep at `next`: the run is further off than that, and than any hold that would start
     /// before it.
-    pub(super) fn sleeps_before(&self, next: u64) -> Option<u32> {
+    pub(super) fn sleeps_before(&self, bot: &str, r: &Routine, next: u64) -> Option<u32> {
         let battery = power::on_battery();
         let minutes = if battery {
             self.awake.idle.battery
@@ -170,7 +177,11 @@ impl Core {
         };
         let minutes = minutes.filter(|&m| m > 0)?;
         let held = self.awake.enabled && (self.awake.on_battery || !battery);
-        let lead = if held { SOON_MS } else { 0 };
+        let ahead = held
+            && !every_half_hour_or_less(r)
+            && !self.is_paused(bot)
+            && !self.routine_held(bot, r, next);
+        let lead = if ahead { SOON_MS } else { 0 };
         (next > now_ms() + u64::from(minutes) * 60_000 + lead).then_some(minutes)
     }
 }
