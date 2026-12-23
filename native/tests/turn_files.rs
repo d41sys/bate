@@ -23,6 +23,7 @@ fn listed() -> Value {
             "note": "Opening this kind of file could run it, so it is only shown in Finder."},
         {"path": format!("{DIR}/old.pdf"), "name": "old.pdf", "kind": "PDF", "opens": false,
             "refused": "It was moved or removed."},
+        {"path": format!("{DIR}/notes/plums.md"), "name": "plums.md", "kind": "Text", "bytes": 41, "opens": true},
     ]})
 }
 
@@ -121,10 +122,71 @@ fn the_chat_says_which_files_bots_can_read_while_files_are_held_over_it() {
     rest(&mut w.rt);
     let said = texts(&mut w.rt)
         .into_iter()
-        .find(|t| t.starts_with("Attach files up to 25 MiB"))
+        .find(|t| t.starts_with("Attach files, up to 25 MiB each."))
         .expect("the kinds are said");
     for kind in ["PDF", ".docx", ".xlsx", ".pptx", "PNG"] {
         assert!(said.contains(kind), "{said}");
+    }
+}
+
+#[test]
+fn a_fresh_look_replaces_an_old_refusal_and_a_gone_file_looks_gone() {
+    let mut w = world((1180.0, 900.0), false);
+    // Moved away when it was listed, and back since: the look at it now is what counts.
+    act(&mut w, "file-n3-3");
+    assert!(
+        has_key(&mut w.rt, "turn-file-open"),
+        "it can be opened again"
+    );
+    assert!(!shows(&mut w.rt, "moved or removed"));
+    assert_eq!(chip(&mut w, 3), "old.pdf, PDF");
+    // And the other way round: there when listed, gone at the press.
+    w.service
+        .refuse("turn_file", "refused", "It was moved or removed.");
+    act(&mut w, "file-n3-0");
+    assert_eq!(chip(&mut w, 0), "index.md, Text · unavailable");
+    assert!(!has_key(&mut w.rt, "turn-file-open"));
+}
+
+#[test]
+fn copy_path_takes_the_path_and_changes_shows_that_file_first_and_open() {
+    let mut w = world((1280.0, 900.0), false);
+    act(&mut w, "file-n3-4");
+    act(&mut w, "turn-file-copy");
+    assert_eq!(
+        w.rt.clipboard().as_deref(),
+        Some(format!("{DIR}/notes/plums.md").as_str())
+    );
+    act(&mut w, "turn-file-changes");
+    let order = |w: &mut World| {
+        let tree = w.rt.tree();
+        let mut rows = Vec::new();
+        collect(&tree, &mut rows);
+        rows
+    };
+    assert_eq!(
+        order(&mut w)[0],
+        "file-notes/plums.md",
+        "{:?}",
+        order(&mut w)
+    );
+    assert!(shows(&mut w.rt, "Not ready until October."));
+    // Folded by the person, and asked for again: it opens.
+    press(&mut w, "file-notes/plums.md");
+    assert!(!shows(&mut w.rt, "Not ready until October."));
+    act(&mut w, "turn-file-changes");
+    assert!(shows(&mut w.rt, "Not ready until October."));
+}
+
+/// The keys of the changes pane's file rows, in order.
+fn collect(node: &Value, out: &mut Vec<String>) {
+    if let Some(key) = node["key"].as_str()
+        && key.starts_with("file-notes/")
+    {
+        out.push(key.to_owned());
+    }
+    for child in node["children"].as_array().into_iter().flatten() {
+        collect(child, out);
     }
 }
 
@@ -154,6 +216,10 @@ fn pictures() {
             shoot(&mut w, "pressed");
             act(&mut w, "file-n3-2");
             shoot(&mut w, "script");
+            w.service
+                .refuse("turn_file", "refused", "It was moved or removed.");
+            act(&mut w, "file-n3-0");
+            shoot(&mut w, "refused");
             w.rt.update(|app: &mut App, _| app.dropping = true);
             shoot(&mut w, "drop");
         }

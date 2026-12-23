@@ -185,13 +185,26 @@ pub fn chips(app: &App, i: usize, k: &Tokens) -> Option<V> {
         .label("Files of this turn")
         .gap(SPACE_1)
         .line_gap(SPACE_1);
-    let mut below = None;
     for (at, file) in listed.files.iter().enumerate() {
-        let is_open = pressed.is_some_and(|(_, path)| *path == file.path);
-        chips = chips.child(chip(turn.nonce, at, file, is_open, k));
-        if is_open {
-            below = Some(actions(app, turn.nonce, file, k));
+        if pressed.is_none_or(|(_, path)| *path != file.path) {
+            let gone = file.refused.is_some();
+            chips = chips.child(chip(turn.nonce, at, file, false, gone, k));
+            continue;
         }
+        // The pressed chip opens into a box of its own, in its place, with what can be done
+        // with that file.
+        let gone = refusal(app, file).is_some();
+        chips = chips.child(
+            col()
+                .key(format!("turn-file-box-{}", turn.nonce))
+                .w_full()
+                .gap(SPACE_2)
+                .pad_xy(SPACE_2, SPACE_2)
+                .radius(RADIUS_M)
+                .border(1.0, k.border)
+                .child(row().child(chip(turn.nonce, at, file, true, gone, k)))
+                .child(actions(app, turn.nonce, file, k)),
+        );
     }
     let mut out = col().gap(SPACE_2).pad_xy(0.0, SPACE_1).child(chips);
     if listed.more {
@@ -200,21 +213,32 @@ pub fn chips(app: &App, i: usize, k: &Tokens) -> Option<V> {
             k.fg_muted,
         ));
     }
-    Some(out.child(below.unwrap_or_else(col)))
+    Some(out)
 }
 
-fn chip(nonce: &str, at: usize, file: &Entry, is_open: bool, k: &Tokens) -> V {
+/// Why the pressed file cannot be acted on now. The newest look wins over the list, both ways:
+/// the file may have gone, or come back, since it was listed.
+fn refusal(app: &App, file: &Entry) -> Option<String> {
+    match app.state.pages.fetched(CHECK) {
+        Some(looked) if looked.error.is_some() => looked.error.as_ref().map(|e| e.message.clone()),
+        Some(looked) if looked.value.is_some() => None,
+        _ => file.refused.clone(),
+    }
+}
+
+/// `gone`: it cannot be acted on, and looks it.
+fn chip(nonce: &str, at: usize, file: &Entry, is_open: bool, gone: bool, k: &Tokens) -> V {
     let name = mark_plain(&file.name);
-    let about = match (&file.refused, file.bytes) {
-        (Some(_), _) => format!("{} · unavailable", file.kind),
-        (None, Some(bytes)) => format!("{} · {}", file.kind, crate::addons::size_text(bytes)),
-        (None, None) => file.kind.clone(),
+    let about = match (gone, file.bytes) {
+        (true, _) => format!("{} · unavailable", file.kind),
+        (false, Some(bytes)) => format!("{} · {}", file.kind, crate::addons::size_text(bytes)),
+        (false, None) => file.kind.clone(),
     };
     let (owned_nonce, path) = (nonce.to_owned(), file.path.clone());
-    let ink = if file.refused.is_some() {
-        k.fg_muted
+    let (ink, glyph) = if gone {
+        (k.fg_muted, Glyph::CircleAlert)
     } else {
-        k.fg
+        (k.fg, Glyph::FileText)
     };
     row()
         .key(format!("file-{nonce}-{at}"))
@@ -227,12 +251,21 @@ fn chip(nonce: &str, at: usize, file: &Entry, is_open: bool, k: &Tokens) -> V {
         .max_w(THREAD_W / 2.0)
         .pad_xy(SPACE_2, SPACE_0)
         .radius(RADIUS_M)
-        .fill(if is_open { k.bg_current } else { k.fill() })
+        // One that cannot be used is an outline with nothing in it.
+        .fill(if gone {
+            Color::TRANSPARENT
+        } else if is_open {
+            k.bg_current
+        } else {
+            k.fill()
+        })
         // The pressed one is ringed: its fill alone is faint, most of all in the dark.
         .border(
             1.0,
             if is_open {
                 k.fg_muted
+            } else if gone {
+                k.border
             } else {
                 Color::TRANSPARENT
             },
@@ -246,7 +279,7 @@ fn chip(nonce: &str, at: usize, file: &Entry, is_open: bool, k: &Tokens) -> V {
         .focusable()
         .focus_ring(k.accent)
         .tip(mark_plain(&file.path))
-        .child(sign(Glyph::FileText, 14.0, k.fg_muted))
+        .child(sign(glyph, 14.0, k.fg_muted))
         .child(
             text(name)
                 .max_lines(1)
@@ -262,10 +295,7 @@ fn chip(nonce: &str, at: usize, file: &Entry, is_open: bool, k: &Tokens) -> V {
 /// What can be done with the pressed file.
 fn actions(app: &App, nonce: &str, file: &Entry, k: &Tokens) -> V {
     let looked = app.state.pages.fetched(CHECK);
-    // The newest look wins over the list: the file may have changed since it was listed.
-    let refused = looked
-        .and_then(|f| f.error.as_ref().map(|e| e.message.clone()))
-        .or_else(|| file.refused.clone());
+    let refused = refusal(app, file);
     let now = looked.and_then(|f| f.value.as_ref());
     let opens = now.map_or(file.opens, |v| v["opens"] == Value::Bool(true));
     let note = now
@@ -290,7 +320,7 @@ fn actions(app: &App, nonce: &str, file: &Entry, k: &Tokens) -> V {
         }
         buttons = buttons.child(act("reveal", "turn-file-reveal", "Show in Finder"));
     }
-    let path = file.path.clone();
+    let (path, changed) = (file.path.clone(), file.path.clone());
     buttons = buttons
         .child(
             button("turn-file-copy", "Copy path")
@@ -298,7 +328,7 @@ fn actions(app: &App, nonce: &str, file: &Entry, k: &Tokens) -> V {
         )
         .child(
             button("turn-file-changes", "Changes")
-                .on_press(|app: &mut App| crate::changes::show(app)),
+                .on_press(move |app: &mut App| crate::changes::show_file(app, &changed)),
         );
     let mut out = col().gap(SPACE_1).child(buttons);
     if let Some(error) = app.state.pages.saves.error(ACT) {

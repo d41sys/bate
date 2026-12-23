@@ -1940,7 +1940,8 @@ fn line(cx: &Cx, app: &App, item: &Item, latest: bool, k: &Tokens) -> V {
 // ---- The message box ----
 
 /// What a person is told before attaching or dropping a file: what a bot can read of it.
-const ATTACH_KINDS: &str = "Attach files up to 25 MiB. Bots read text, code, PDF, .docx, .xlsx, .pptx and pictures (PNG, JPEG, GIF, WebP, up to 5 MiB).";
+const ATTACH_TIP: &str = "Attach text, code, PDF, Office files or pictures, up to 25 MiB each";
+const ATTACH_KINDS: &str = "Attach files, up to 25 MiB each. Bots read text and code, PDF, .docx, .xlsx, .pptx, and PNG, JPEG, GIF or WebP pictures up to 5 MiB.";
 
 /// `.composer`: a box that stands out from the sheet at the log's foot, with the words in the
 /// first row and the one round button under them, at the end.
@@ -2050,7 +2051,7 @@ fn composer(app: &App, cx: &Cx, k: &Tokens, bot: &Bot) -> V {
         k.fg_muted,
         false,
     )
-    .tip(ATTACH_KINDS)
+    .tip(ATTACH_TIP)
     .on_press_with(|app: &mut App, act| app.choose_files(act));
     let tip_hold;
     let (dictate_label, dictate_tip, dictate_fill, dictate_ink) = match app.voice_state() {

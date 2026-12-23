@@ -126,6 +126,8 @@ pub struct Page {
     round: u32,
     /// Changes whenever the rows of the list are other rows, so that the list is built afresh.
     epoch: u64,
+    /// The full path of the file the pane was asked to show: it is listed first, and open.
+    focus: Option<String>,
     /// Files the person opened or folded since the list came.
     folded: HashMap<String, bool>,
     /// Files whose diff was asked for since the list came.
@@ -261,6 +263,29 @@ pub fn show(app: &mut App) {
     app.changes.load(&subject);
     app.changes.open = Some(subject.clone());
     app.watch(list_resource(&subject));
+}
+
+/// The person asks to see what changed in one file of the conversation that is open.
+pub fn show_file(app: &mut App, path: &str) {
+    show(app);
+    app.changes.focus = Some(path.to_owned());
+    // It may have been folded, or the list may be drawn in another order already.
+    if let Some(listed) = focused(app) {
+        app.changes.folded.remove(&listed);
+    }
+    app.changes.epoch += 1;
+    after(app);
+}
+
+/// The listed file that is the one asked for, by the longest listed path that ends it.
+fn focused(app: &App) -> Option<String> {
+    let focus = std::path::Path::new(app.changes.focus.as_deref()?);
+    files_of(app)
+        .iter()
+        .filter_map(|f| f["path"].as_str())
+        .filter(|listed| focus.ends_with(listed))
+        .max_by_key(|listed| listed.len())
+        .map(str::to_owned)
 }
 
 /// The pane is closed, or another conversation is shown: what it asked for is forgotten, and so is
@@ -496,6 +521,9 @@ pub fn after(app: &mut App) {
         for path in stale {
             app.forms.forget(&format!("{COMPOSE}{path}"));
         }
+    }
+    if let Some(path) = focused(app) {
+        app.changes.folded.entry(path).or_insert(true);
     }
     let wanted: Vec<String> = paths
         .iter()
@@ -972,8 +1000,8 @@ struct Span {
 
 fn plan(app: &App) -> Vec<Span> {
     let files = files_of(app);
-    files
-        .iter()
+    shown_order(app)
+        .into_iter()
         .map(|f| {
             let path = f["path"].as_str().unwrap_or_default().to_owned();
             let open = app.changes.is_file_open(&path, files.len());
@@ -998,6 +1026,14 @@ fn plan(app: &App) -> Vec<Span> {
             }
         })
         .collect()
+}
+
+/// The files as the list has them: the one that was asked for first, then as the service gave them.
+fn shown_order(app: &App) -> Vec<&Value> {
+    let focus = focused(app);
+    let mut files: Vec<&Value> = files_of(app).iter().collect();
+    files.sort_by_key(|f| f["path"].as_str() != focus.as_deref());
+    files
 }
 
 /// What names row `i` of the list: the same for the same line of the same file wherever it is, so
@@ -1053,7 +1089,7 @@ enum Slot {
 fn slot_at(app: &App, i: usize) -> Option<(String, Slot)> {
     let files = files_of(app);
     let mut at = i;
-    for (n, file) in files.iter().enumerate() {
+    for (n, file) in shown_order(app).into_iter().enumerate() {
         let path = file["path"].as_str().unwrap_or_default().to_owned();
         if at == 0 {
             return Some((path, Slot::Summary { first: n == 0 }));

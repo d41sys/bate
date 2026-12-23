@@ -324,14 +324,14 @@ generic @0,0,900,720
    generic #jump-box @264,550,628,0
    generic #asks @264,550,628,40
     generic @264,550,628,40
-     status #drop-kinds @288,550,580,40 t="Attach files up to 25 MiB. Bots read text, code, PDF, .docx, .xlsx, .pptx and pictures (PNG, JPEG, GIF, WebP, up to 5 MiB)."
+     status #drop-kinds @288,550,580,40 t="Attach files, up to 25 MiB each. Bots read text and code, PDF, .docx, .xlsx, .pptx, and PNG, JPEG, GIF or WebP pictures up to 5 MiB."
    generic @264,590,628,122
     generic @264,590,628,8
     generic @264,598,628,90
      generic #box @288,598,580,90
       textbox #composer @300,606,556,40 v="" ph="Drop the files here to attach them" multi tab sc=0,0,0,0 end
       generic @300,650,556,30
-       button #attach @300,650,30,30 lb="Attach files" tab tip="Attach files up to 25 MiB. Bots read text, code, PDF, .docx, .xlsx, .pptx and pictures (PNG, JPEG, GIF, WebP, up to 5 MiB)."
+       button #attach @300,650,30,30 lb="Attach files" tab tip="Attach text, code, PDF, Office files or pictures, up to 25 MiB each"
         image @307,657,16,16 deco
        button #dictate @334,650,30,30 lb="Dictate" tab tip="Dictate with the system's Dictation (on this Mac)"
         image @341,657,16,16 deco
