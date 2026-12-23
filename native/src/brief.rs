@@ -11,7 +11,7 @@ use crate::tokens::*;
 use crate::view::avatar;
 use proto::brief::{ActionStatus, BriefAction, BriefCard, Risk};
 use serde_json::{Map, Value, json};
-use weft::{Align, El, Role, col, row, text};
+use weft::{Align, El, Role, col, el, row, text, wrap_row};
 
 type V = El<App>;
 
@@ -183,7 +183,8 @@ pub fn card(app: &App, k: &Tokens, place: &str, card: &BriefCard) -> V {
         .pad_xy(SPACE_4, SPACE_3)
         .gap(SPACE_2)
         .radius(RADIUS_L)
-        .fill(k.bg_soft)
+        .fill(k.bg_raised)
+        .border(1.0, k.border)
         .child(header)
         .child(
             text(&card.title)
@@ -212,36 +213,48 @@ pub fn action(app: &App, k: &Tokens, place: &str, bot: &str, card: &str, act: &B
         Risk::Medium => (weft_kit::Tone::Warning, "Medium risk"),
         Risk::High => (weft_kit::Tone::Danger, "High risk"),
     };
+    // A row of the card, over a line: what it is, how it stands, and (while there is still
+    // something to decide) what is at stake.
+    let open = matches!(
+        act.status,
+        ActionStatus::Pending | ActionStatus::Executing | ActionStatus::Uncertain
+    );
+    let state = match act.status {
+        ActionStatus::Pending => weft_kit::Tone::Warning,
+        ActionStatus::Executing => weft_kit::Tone::Accent,
+        ActionStatus::Completed => weft_kit::Tone::Success,
+        ActionStatus::Failed | ActionStatus::Uncertain | ActionStatus::Quarantined => {
+            weft_kit::Tone::Danger
+        }
+        ActionStatus::Dismissed => weft_kit::Tone::Neutral,
+    };
+    let pill = |words: &str, tone| {
+        controls::kit_cx_small(k.scheme, |cx| {
+            weft_kit::Tag::new(words).tone(tone).build(cx)
+        })
+        .shrink(0.0)
+    };
+    let mut head = wrap_row().gap(SPACE_2).align(Align::Center).child(
+        text(&act.label)
+            .font_size(SIZE_UI)
+            .line_height(LEADING)
+            .weight(if open { WEIGHT_STRONG } else { 400 })
+            .color(if open { k.fg } else { k.fg_muted })
+            .min_w(0.0)
+            .grow(1.0),
+    );
+    head = head.child(pill(status_words(act.status), state));
+    if open {
+        head = head.child(pill(risk, tone));
+    }
     let mut out = col()
         .key(element.clone())
         .role(Role::Group)
         .label(&act.label)
         .shrink(0.0)
-        .pad_xy(SPACE_3, SPACE_2)
         .gap(SPACE_1)
-        .radius(RADIUS_M)
-        .fill(k.bg_raised)
-        .child(
-            row()
-                .gap(SPACE_2)
-                .align(Align::Center)
-                .child(
-                    text(&act.label)
-                        .font_size(SIZE_UI)
-                        .line_height(LEADING)
-                        .weight(WEIGHT_STRONG)
-                        .color(k.fg)
-                        .w(0.0)
-                        .grow(1.0),
-                )
-                .child(
-                    controls::kit_cx(k.scheme, |cx| weft_kit::Tag::new(risk).tone(tone).build(cx))
-                        .shrink(0.0)
-                        .pad_xy(SPACE_2, 0.0)
-                        .radius(RADIUS_S),
-                ),
-        )
-        .child(small(k, status_words(act.status)));
+        .child(el().h(1.0).shrink(0.0).fill(k.border))
+        .child(head);
     // Whole, however long: the page it is on scrolls, and nothing of it is cut off.
     if !act.preview.trim().is_empty() {
         out = out.child(

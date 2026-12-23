@@ -1116,8 +1116,7 @@ fn the_pending_decisions_say_which_of_them_activity_counts() {
         brief_card("new", midnight + 1, vec![brief_action("pending", 1)]),
         brief_card("old", midnight - 90_000_000, vec![brief_action("pending", 1)])]}));
     assert!(shows(&mut w.rt, "1 needs you"));
-    let says = "3 decisions wait for you: 1 approval, which Activity counts, \
-                and 2 Brief actions (1 in today's brief above).";
+    let says = "3 decisions wait for you.";
     assert!(shows(&mut w.rt, says), "{:?}", texts(&mut w.rt));
 }
 

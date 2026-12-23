@@ -627,10 +627,12 @@ pub fn list_row(k: &Tokens, what: &str, hint: Option<&str>, buttons: Vec<V>) -> 
 pub fn tile(k: &Tokens, content: Vec<V>) -> V {
     col()
         .min_h(ROW_H_L)
-        .pad_xy(SPACE_4, SPACE_2)
+        // The card's line takes its px from the padding, so what is inside stays where it was.
+        .pad_xy(SPACE_4 - 1.0, SPACE_2 - 1.0)
         .gap(SPACE_1)
-        .radius(RADIUS_M)
-        .fill(k.bg_soft)
+        .radius(RADIUS_L)
+        .fill(k.bg_raised)
+        .border(1.0, k.border)
         .children(content)
 }
 

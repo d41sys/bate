@@ -16,7 +16,7 @@ use proto::risk::RiskCategory;
 use serde::Deserialize;
 use serde_json::json;
 use weft::motion::Motion;
-use weft::{Align, ColorExt, Cursor, El, Role, col, row, text};
+use weft::{Align, Cursor, El, Role, col, row, text};
 
 type V = El<App>;
 
@@ -324,13 +324,18 @@ fn card(app: &App, item: &AttentionItem, section: Section, k: &Tokens) -> V {
             left: SPACE_2,
         })
         .radius(RADIUS_L)
-        .fill(match (needs, risk) {
-            (true, Some(RiskCategory::Payment | RiskCategory::Delete)) => {
-                k.bg_raised.mix(k.diff_del, 0.55)
-            }
-            (true, _) => k.bg_raised.mix(k.warn_soft, 0.55),
-            (false, _) => k.bg_soft,
-        })
+        .fill(k.bg_raised)
+        // One card look; what needs the person has an edge of what is at stake.
+        .border(
+            1.0,
+            match (needs, risk) {
+                (true, Some(RiskCategory::Payment | RiskCategory::Delete)) => {
+                    k.danger.with_alpha(0.45)
+                }
+                (true, _) => k.warn.with_alpha(0.45),
+                (false, _) => k.border,
+            },
+        )
         .child(open);
     for q in &item.questions {
         card = card.child(ask::card(

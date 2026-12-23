@@ -279,13 +279,12 @@ fn whose(app: &App, k: &Tokens, id: &str, says: &str) -> V {
 /// have a decision to make or made one today. Today's own cards are decided above.
 fn pending(app: &App, k: &Tokens, listed: &Listed) -> Vec<V> {
     let mut out = Vec::new();
-    let (mut approvals, mut conversations) = (0, 0);
+    let mut approvals = 0;
     for item in app.state.attention.iter().flatten() {
         if item.questions.is_empty() {
             continue;
         }
         approvals += item.questions.len();
-        conversations += 1;
         let at = Some((item.bot.clone(), item.conversation.clone()));
         let mut content = vec![whose(app, k, &item.bot, &item.title)];
         // The tile is the card's box, shaped as a Brief card: the question adds no inset.
@@ -311,29 +310,9 @@ fn pending(app: &App, k: &Tokens, listed: &Listed) -> Vec<V> {
     };
     let actions = waiting(false);
     if actions > 0 {
-        // Activity's "needs you" counts the conversations that ask, not the Brief actions.
-        let asked = if approvals == 0 {
-            String::new()
-        } else {
-            let of = if approvals == conversations {
-                String::new()
-            } else {
-                format!(
-                    " as {}",
-                    addons::counted(conversations, "conversation", "conversations")
-                )
-            };
-            let approvals = addons::counted(approvals, "approval", "approvals");
-            format!("{approvals}, which Activity counts{of}, and ")
-        };
-        let above = match waiting(true) {
-            0 => String::new(),
-            n => format!(" ({n} in today's brief above)"),
-        };
         let says = format!(
-            "{} for you: {asked}{}{above}.",
+            "{} for you.",
             addons::counted(approvals + actions, "decision waits", "decisions wait"),
-            addons::counted(actions, "Brief action", "Brief actions"),
         );
         out.insert(0, quiet(k, &says));
     }
