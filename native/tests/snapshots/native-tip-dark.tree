@@ -329,7 +329,7 @@ generic @0,0,900,720 hov
      generic #box @288,598,580,90 hov
       textbox #composer @300,606,556,40 v="" ph="Message Maple" multi tab sc=0,0,0,0 end
       generic @300,650,556,30 hov
-       button #attach @300,650,30,30 lb="Attach files" hov tab tip="Attach files"
+       button #attach @300,650,30,30 lb="Attach files" hov tab tip="Attach files up to 25 MiB. Bots read text, code, PDF, .docx, .xlsx, .pptx and pictures (PNG, JPEG, GIF, WebP, up to 5 MiB)."
         image @307,657,16,16 deco hov
        button #dictate @334,650,30,30 lb="Dictate" tab tip="Dictate with the system's Dictation (on this Mac)"
         image @341,657,16,16 deco
@@ -348,5 +348,5 @@ generic @0,0,900,720 hov
         image @833,657,16,16 deco dis
     generic @264,688,628,24
   generic @892,8,8,704
- tooltip #weft-tooltip @271.15,613,87.7,31 lb="Attach files" ovl side="top"
-  text @283.15,621,63.7,15 t="Attach files"
+ tooltip #weft-tooltip @195,568,240,76 lb="Attach files up to 25 MiB. Bots read text, code, PDF, .docx, .xlsx, .pptx and pictures (PNG, JPEG, GIF, WebP, up to 5 MiB)." ovl side="top"
+  text @207,576,216,60 t="Attach files up to 25 MiB. Bots read text, code, PDF, .docx, .xlsx, .pptx and pictures (PNG, JPEG, GIF, WebP, up to 5 MiB)."

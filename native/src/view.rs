@@ -971,6 +971,18 @@ fn sheet(app: &App, cx: &Cx, k: &Tokens) -> V {
                 .child(column_in(lane, strip_panel)),
         );
     }
+    if app.dropping {
+        waiting = waiting.child(column_in(
+            lane,
+            text(ATTACH_KINDS)
+                .key("drop-kinds")
+                .role(Role::Status)
+                .font_size(SIZE_SMALL)
+                .line_height(LEADING_SMALL)
+                .color(k.fg_muted)
+                .pad_xy(0.0, SPACE_1),
+        ));
+    }
     if let Some(attached) = lists::attached(app, k) {
         waiting = waiting.child(column_in(lane, attached));
     }
@@ -1292,6 +1304,9 @@ fn message(app: &App, cx: &Cx, i: usize) -> V {
         }
         Shown::Plan { id, steps } => inner = inner.child(plan(*id, steps, &k)),
         Shown::Item(item) => inner = inner.child(line(cx, app, item, latest, &k)),
+    }
+    if let Some(files) = crate::turn_files::chips(app, i, &k) {
+        inner = inner.child(files);
     }
     let mut frame = column(inner);
     if app.talk.find.marked == Some(item.id()) {
@@ -1924,6 +1939,9 @@ fn line(cx: &Cx, app: &App, item: &Item, latest: bool, k: &Tokens) -> V {
 
 // ---- The message box ----
 
+/// What a person is told before attaching or dropping a file: what a bot can read of it.
+const ATTACH_KINDS: &str = "Attach files up to 25 MiB. Bots read text, code, PDF, .docx, .xlsx, .pptx and pictures (PNG, JPEG, GIF, WebP, up to 5 MiB).";
+
 /// `.composer`: a box that stands out from the sheet at the log's foot, with the words in the
 /// first row and the one round button under them, at the end.
 fn composer(app: &App, cx: &Cx, k: &Tokens, bot: &Bot) -> V {
@@ -2032,7 +2050,7 @@ fn composer(app: &App, cx: &Cx, k: &Tokens, bot: &Bot) -> V {
         k.fg_muted,
         false,
     )
-    .tip("Attach files")
+    .tip(ATTACH_KINDS)
     .on_press_with(|app: &mut App, act| app.choose_files(act));
     let tip_hold;
     let (dictate_label, dictate_tip, dictate_fill, dictate_ink) = match app.voice_state() {

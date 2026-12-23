@@ -98,6 +98,8 @@ pub mod talk;
 #[cfg(feature = "gui")]
 pub mod tokens;
 #[cfg(feature = "gui")]
+pub mod turn_files;
+#[cfg(feature = "gui")]
 pub mod view;
 #[cfg(feature = "gui")]
 pub mod window;

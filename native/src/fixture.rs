@@ -1402,6 +1402,7 @@ fn answer(shared: &Shared, request: &Value) -> (String, Vec<Value>) {
         "list_proposals" => json!({"vault": null, "proposals": []}),
         "get_vault" => json!({"vault": null}),
         "list_changes" => sample_changes(),
+        "turn_files" => json!({"files": []}),
         "read_change" => sample_change(request["path"].as_str().unwrap_or_default()),
         "preview_undo_turn" => {
             let turn_id = request["turnId"].as_str().unwrap_or_default();

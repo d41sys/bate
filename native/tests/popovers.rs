@@ -218,7 +218,12 @@ fn a_list_is_not_there_in_a_screen_that_has_no_chip() {
 #[test]
 fn the_controls_of_the_message_box_have_the_tips_of_the_page() {
     let mut w = opened("b1");
-    assert_eq!(tip(&mut w, "attach").as_deref(), Some("Attach files"));
+    assert_eq!(
+        tip(&mut w, "attach").as_deref(),
+        Some(
+            "Attach files up to 25 MiB. Bots read text, code, PDF, .docx, .xlsx, .pptx and pictures (PNG, JPEG, GIF, WebP, up to 5 MiB)."
+        )
+    );
     // Nothing to send: the button is dimmed (its tip is in the test of the tips of dimmed buttons).
     press(&mut w, "model-chip");
     assert!(key(&mut w, "Escape"));
@@ -431,7 +436,9 @@ fn a_tip_shows_after_the_pointer_has_rested_and_goes_with_it() {
     let mut w = opened("b1");
     assert_eq!(
         hover(&mut w, "attach").as_deref(),
-        Some("Attach files"),
+        Some(
+            "Attach files up to 25 MiB. Bots read text, code, PDF, .docx, .xlsx, .pptx and pictures (PNG, JPEG, GIF, WebP, up to 5 MiB)."
+        ),
         "the words of the page"
     );
     // A press on the button puts the tip away until the pointer has left and come back.

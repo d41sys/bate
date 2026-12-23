@@ -1,0 +1,313 @@
+//! The files a turn wrote or changed, as chips under its answer: name, kind and size; pressed,
+//! Open, Show in Finder, Copy path and the changes (see "Files of a turn" in `PROTOCOL.md`).
+//!
+//! The list of a turn is a watched resource (`turn_files`), asked once the turn has ended and
+//! again after an undo in it. A press asks the service to look at the file again (`turn_file`),
+//! and so does each of Open and Show in Finder; a refusal is said under the chips in the
+//! service's words. Nothing here touches the file.
+
+use crate::app::App;
+use crate::chat::{self, Item, Part, Shown};
+use crate::controls::{self, Tip};
+use crate::icons::{Glyph, sign};
+use crate::resource::Resource;
+use crate::reveal::mark_plain;
+use crate::tokens::*;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use weft::{Align, Color, Cursor, El, Role, col, row, text, wrap_row};
+
+type V = El<App>;
+
+/// Where the lists are kept (`State::pages`): one for each turn that changed files.
+const LISTS: &str = "turnfiles:";
+/// What the look at the pressed file answered.
+const CHECK: &str = "turnfile:check";
+/// The outcome of Open and Show in Finder.
+const ACT: &str = "turnfile:act";
+/// The turns of a long conversation whose files are asked about: the newest.
+const TURNS: usize = 30;
+
+#[derive(Debug, Default)]
+pub struct Page {
+    /// The turn and the path of the chip that is pressed.
+    open: Option<(String, String)>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct Entry {
+    pub path: String,
+    pub name: String,
+    pub kind: String,
+    #[serde(default)]
+    pub bytes: Option<u64>,
+    pub opens: bool,
+    #[serde(default)]
+    pub note: Option<String>,
+    #[serde(default)]
+    pub refused: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct Listed {
+    files: Vec<Entry>,
+    #[serde(default)]
+    more: bool,
+}
+
+/// What the calls of one turn say of its files.
+struct Turn<'a> {
+    nonce: &'a str,
+    /// The index of the turn's last shown item.
+    end: usize,
+    changes: usize,
+    undone: usize,
+}
+
+impl Turn<'_> {
+    /// An undo, or a call more, makes another key, so the list is asked again.
+    fn key(&self) -> String {
+        format!("{LISTS}{}:{}:{}", self.nonce, self.changes, self.undone)
+    }
+}
+
+/// The turn that ends at `end`, if it changed files.
+fn turn_ending(shown: &[Shown], end: usize) -> Option<Turn<'_>> {
+    let (mut changes, mut undone) = (0, 0);
+    for item in shown[..=end].iter().rev() {
+        match item {
+            Shown::Item(Item::User(said)) => {
+                return (changes > 0 && !said.nonce.is_empty()).then_some(Turn {
+                    nonce: &said.nonce,
+                    end,
+                    changes,
+                    undone,
+                });
+            }
+            Shown::Run { parts, .. } => {
+                changes += chat::changed_files(parts).len();
+                undone += parts
+                    .iter()
+                    .filter(|p| matches!(p, Part::Tool(call) if call.undone))
+                    .count();
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Whether the turn's last item is at `i`, and the turn is over.
+fn ends_at(app: &App, i: usize) -> bool {
+    match app.shown.get(i + 1) {
+        Some(next) => matches!(next, Shown::Item(Item::User(_))),
+        None => !app.working(),
+    }
+}
+
+/// Asks for the files of each ended turn that changed some and has not been asked about.
+pub fn follow(app: &mut App) {
+    let Some(bot) = app.state.open.as_ref().map(|o| o.bot.clone()) else {
+        return;
+    };
+    let wanted: Vec<(String, String)> = (0..app.shown.len())
+        .rev()
+        .filter(|&i| ends_at(app, i))
+        .filter_map(|i| turn_ending(&app.shown, i))
+        .take(TURNS)
+        .filter(|turn| !app.state.pages.is_watched(&turn.key()))
+        .map(|turn| (turn.key(), turn.nonce.to_owned()))
+        .collect();
+    for (key, nonce) in wanted {
+        let fields = json!({"bot": bot, "turnId": nonce});
+        app.watch(Resource::new(key, "turn_files", fields, &[]));
+    }
+}
+
+/// Another conversation is about to be shown.
+pub fn leave(app: &mut App) {
+    app.state.unwatch(LISTS);
+    app.state.unwatch("turnfile:");
+    app.turn_files.open = None;
+}
+
+/// A chip is pressed: its actions show, and the service looks at the file again.
+fn press(app: &mut App, nonce: &str, path: &str) {
+    let chip = (nonce.to_owned(), path.to_owned());
+    app.state.unwatch("turnfile:");
+    if app.turn_files.open.as_ref() == Some(&chip) {
+        app.turn_files.open = None;
+        return;
+    }
+    app.turn_files.open = Some(chip);
+    ask(app, nonce, path, "check");
+}
+
+fn ask(app: &mut App, nonce: &str, path: &str, action: &str) {
+    let Some(bot) = app.state.open.as_ref().map(|o| o.bot.clone()) else {
+        return;
+    };
+    let fields = json!({"bot": bot, "turnId": nonce, "path": path, "action": action});
+    if action == "check" {
+        app.read_now(CHECK, "turn_file", fields);
+    } else {
+        app.state.pages.saves.clear(ACT);
+        app.run(ACT, "turn_file", fields, &[]);
+    }
+}
+
+fn small(words: String, ink: Color) -> V {
+    text(words)
+        .font_size(SIZE_SMALL)
+        .line_height(LEADING_SMALL)
+        .color(ink)
+}
+
+/// The chips under the answer of the turn whose last item is `shown[i]`, if it changed files.
+pub fn chips(app: &App, i: usize, k: &Tokens) -> Option<V> {
+    if !ends_at(app, i) {
+        return None;
+    }
+    let turn = turn_ending(&app.shown, i)?;
+    debug_assert_eq!(turn.end, i);
+    let listed: Listed = app.state.pages.value(&turn.key())?;
+    if listed.files.is_empty() {
+        return None;
+    }
+    let pressed = app
+        .turn_files
+        .open
+        .as_ref()
+        .filter(|(nonce, _)| nonce == turn.nonce);
+    let mut chips = wrap_row()
+        .key(format!("turn-files-{}", turn.nonce))
+        .role(Role::Group)
+        .label("Files of this turn")
+        .gap(SPACE_1)
+        .line_gap(SPACE_1);
+    let mut below = None;
+    for (at, file) in listed.files.iter().enumerate() {
+        let is_open = pressed.is_some_and(|(_, path)| *path == file.path);
+        chips = chips.child(chip(turn.nonce, at, file, is_open, k));
+        if is_open {
+            below = Some(actions(app, turn.nonce, file, k));
+        }
+    }
+    let mut out = col().gap(SPACE_2).pad_xy(0.0, SPACE_1).child(chips);
+    if listed.more {
+        out = out.child(small(
+            "More files changed than are listed here.".to_owned(),
+            k.fg_muted,
+        ));
+    }
+    Some(out.child(below.unwrap_or_else(col)))
+}
+
+fn chip(nonce: &str, at: usize, file: &Entry, is_open: bool, k: &Tokens) -> V {
+    let name = mark_plain(&file.name);
+    let about = match (&file.refused, file.bytes) {
+        (Some(_), _) => format!("{} · unavailable", file.kind),
+        (None, Some(bytes)) => format!("{} · {}", file.kind, crate::addons::size_text(bytes)),
+        (None, None) => file.kind.clone(),
+    };
+    let (owned_nonce, path) = (nonce.to_owned(), file.path.clone());
+    let ink = if file.refused.is_some() {
+        k.fg_muted
+    } else {
+        k.fg
+    };
+    row()
+        .key(format!("file-{nonce}-{at}"))
+        .role(Role::Button)
+        .label(format!("{name}, {about}"))
+        .expanded(is_open)
+        .gap(SPACE_2)
+        .align(Align::Center)
+        .min_h(CONTROL_H_SMALL)
+        .max_w(THREAD_W / 2.0)
+        .pad_xy(SPACE_2, SPACE_0)
+        .radius(RADIUS_M)
+        .fill(if is_open { k.bg_current } else { k.fill() })
+        // The pressed one is ringed: its fill alone is faint, most of all in the dark.
+        .border(
+            1.0,
+            if is_open {
+                k.fg_muted
+            } else {
+                Color::TRANSPARENT
+            },
+        )
+        .hover_fill(if is_open {
+            k.bg_current
+        } else {
+            k.fill_hover()
+        })
+        .cursor(Cursor::Pointer)
+        .focusable()
+        .focus_ring(k.accent)
+        .tip(mark_plain(&file.path))
+        .child(sign(Glyph::FileText, 14.0, k.fg_muted))
+        .child(
+            text(name)
+                .max_lines(1)
+                .shrink(1.0)
+                .font_size(SIZE_UI)
+                .line_height(LEADING)
+                .color(ink),
+        )
+        .child(small(about, k.fg_muted).shrink(0.0))
+        .on_press(move |app: &mut App| press(app, &owned_nonce, &path))
+}
+
+/// What can be done with the pressed file.
+fn actions(app: &App, nonce: &str, file: &Entry, k: &Tokens) -> V {
+    let looked = app.state.pages.fetched(CHECK);
+    // The newest look wins over the list: the file may have changed since it was listed.
+    let refused = looked
+        .and_then(|f| f.error.as_ref().map(|e| e.message.clone()))
+        .or_else(|| file.refused.clone());
+    let now = looked.and_then(|f| f.value.as_ref());
+    let opens = now.map_or(file.opens, |v| v["opens"] == Value::Bool(true));
+    let note = now
+        .and_then(|v| v["note"].as_str().map(str::to_owned))
+        .or_else(|| file.note.clone());
+
+    let mut buttons = wrap_row()
+        .key("turn-file-actions")
+        .role(Role::Group)
+        .label(format!("Actions for {}", mark_plain(&file.name)))
+        .gap(SPACE_1)
+        .line_gap(SPACE_1)
+        .align(Align::Center);
+    let button = |key: &str, words: &str| controls::small(k, key.to_owned(), words, words, false);
+    if refused.is_none() {
+        let act = |action: &'static str, key: &str, words: &str| {
+            let (nonce, path) = (nonce.to_owned(), file.path.clone());
+            button(key, words).on_press(move |app: &mut App| ask(app, &nonce, &path, action))
+        };
+        if opens {
+            buttons = buttons.child(act("open", "turn-file-open", "Open"));
+        }
+        buttons = buttons.child(act("reveal", "turn-file-reveal", "Show in Finder"));
+    }
+    let path = file.path.clone();
+    buttons = buttons
+        .child(
+            button("turn-file-copy", "Copy path")
+                .on_press_with(move |_: &mut App, act| act.copy(path.clone())),
+        )
+        .child(
+            button("turn-file-changes", "Changes")
+                .on_press(|app: &mut App| crate::changes::show(app)),
+        );
+    let mut out = col().gap(SPACE_1).child(buttons);
+    if let Some(error) = app.state.pages.saves.error(ACT) {
+        out = out.child(small(error.to_owned(), k.danger).role(Role::Alert));
+    }
+    if let Some(words) = refused {
+        out = out.child(small(words, k.warn).role(Role::Status));
+    } else if let Some(words) = note {
+        out = out.child(small(words, k.fg_muted));
+    }
+    out
+}

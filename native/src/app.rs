@@ -241,6 +241,7 @@ pub struct App {
     pub workplaces: crate::workplaces::Page,
     pub plugins: crate::plugins::Page,
     pub changes: crate::changes::Page,
+    pub turn_files: crate::turn_files::Page,
     pub filmstrip: crate::filmstrip::Page,
     pub projects: crate::projects::Page,
     pub talk: crate::talk::Page,
@@ -358,6 +359,7 @@ impl App {
             workplaces: Default::default(),
             plugins: Default::default(),
             changes: Default::default(),
+            turn_files: Default::default(),
             filmstrip: Default::default(),
             projects: Default::default(),
             talk: Default::default(),
@@ -500,6 +502,7 @@ impl App {
         crate::memory::sync(self);
         crate::channels::sync(self);
         self.refold();
+        crate::turn_files::follow(self);
         if self.screen == Screen::BotSettings {
             crate::bot_settings::sync(self);
         }
@@ -854,6 +857,7 @@ impl App {
         self.close_popover();
         crate::talk::forget(self);
         crate::changes::forget(self);
+        crate::turn_files::leave(self);
         crate::filmstrip::forget(self);
         crate::later::leave(self);
         crate::later::follow(self);

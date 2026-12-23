@@ -374,7 +374,7 @@ generic @0,0,1280,760
      generic #box @288,638,472,90
       textbox #composer @300,646,448,40 v="" ph="Message Maple" multi tab sc=0,0,0,0 end
       generic @300,690,448,30
-       button #attach @300,690,30,30 lb="Attach files" tab tip="Attach files"
+       button #attach @300,690,30,30 lb="Attach files" tab tip="Attach files up to 25 MiB. Bots read text, code, PDF, .docx, .xlsx, .pptx and pictures (PNG, JPEG, GIF, WebP, up to 5 MiB)."
         image @307,697,16,16 deco
        button #dictate @334,690,30,30 lb="Dictate" tab tip="Dictate with the system's Dictation (on this Mac)"
         image @341,697,16,16 deco
