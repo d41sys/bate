@@ -12,9 +12,10 @@ use proto::safety::apply_child_env;
 use proto::safety::is_sensitive_env_name;
 use proto::{Event, MAX_EVENT_FRAME, MAX_OP_FRAME, Op, PROTOCOL, Request, Tokens, TurnEnd};
 use serde_json::{Map, Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::fs;
 use std::io::{self, BufRead, BufReader, Read, Write};
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
@@ -43,14 +44,17 @@ const MAX_CANCEL_MS: u64 = 60_000;
 const MAX_TERMINALS: usize = 8;
 /// Most serialized bytes kept for one argument field in `Event::ToolStart`.
 const MAX_TOOL_ARGS: usize = 256 << 10;
+/// Longest one message may take to reach the agent. An agent that stops reading is stopped.
+const WRITE_TIMEOUT: Duration = Duration::from_secs(2);
 
 enum Input {
     Op(Request),
     /// The service closed our input.
     Closed,
-    Agent(Value),
+    /// A message of an agent, with how many renewals came before that agent.
+    Agent(u32, Value),
     /// The agent closed its output, or sent a line that is too long.
-    AgentGone,
+    AgentGone(u32),
     /// A `terminal/wait_for_exit` waiter completed on a background thread.
     TerminalReply {
         request_id: Value,
@@ -60,11 +64,17 @@ enum Input {
 
 /// What an answer from the agent, by the id we gave the request, is the answer to.
 enum Asked {
-    Initialize,
+    /// With `renew`, this is an agent started anew: the service's request with that id is
+    /// answered once the agent is ready, with the conversation named loaded again.
+    Initialize {
+        renew: Option<(String, Option<String>)>,
+    },
     /// `session/new` or `session/load`, for the service's request with this id.
     Session {
         op: String,
         loaded: Option<String>,
+        /// The load after a renewal: the agent cannot be used if it fails.
+        renewed: bool,
     },
     Prompt,
     /// Config or mode updates (`session/set_config_option`, `session/set_mode`): responses are
@@ -227,6 +237,8 @@ struct Bridge {
     /// A `session/new` or `session/load` is asked and not answered: the session is neither.
     opening: bool,
     can_load: bool,
+    /// The agent is being started anew: what the service asks waits until it is.
+    renewing: bool,
     takes_http: bool,
     /// How to sign in, as the agent says it.
     sign_in: String,
@@ -260,6 +272,8 @@ struct Bridge {
     aborted: bool,
     /// Deadline for the agent to finish an aborted turn before we escalate.
     cancel_deadline: Option<Instant>,
+    /// A message did not reach the agent in time: nothing more is written, and it is stopped.
+    stalled: bool,
 }
 
 impl Drop for Bridge {
@@ -1161,15 +1175,55 @@ fn pick_option(params: &Value, kinds: &[&str]) -> Option<Value> {
     found.get("optionId").filter(|v| !v.is_null()).cloned()
 }
 
+/// Writes all of `bytes` to the pipe, which does not block, or gives up after [`WRITE_TIMEOUT`].
+fn write_bounded(pipe: &mut ChildStdin, mut bytes: &[u8]) -> io::Result<()> {
+    let deadline = Instant::now() + WRITE_TIMEOUT;
+    while !bytes.is_empty() {
+        match pipe.write(bytes) {
+            Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+            Ok(n) => bytes = &bytes[n..],
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                let left = deadline.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    return Err(io::ErrorKind::TimedOut.into());
+                }
+                let mut ready = libc::pollfd {
+                    fd: pipe.as_raw_fd(),
+                    events: libc::POLLOUT,
+                    revents: 0,
+                };
+                // SAFETY: one `pollfd` that lives for the call, on a pipe this function borrows.
+                unsafe { libc::poll(&mut ready, 1, left.as_millis() as libc::c_int + 1) };
+            }
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+
+fn set_nonblocking(pipe: &ChildStdin) -> io::Result<()> {
+    let fd = pipe.as_raw_fd();
+    // SAFETY: `fd` is open for as long as `pipe` is borrowed; these calls only read and set flags.
+    let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+    // SAFETY: as above.
+    if flags < 0 || unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
 impl Bridge {
     fn send(&mut self, message: &Value) {
+        if self.stalled {
+            return;
+        }
         let mut line = message.to_string();
         line.push('\n');
-        // A failed write means the agent is gone; its closed output ends the program.
-        let _ = self
-            .agent
-            .write_all(line.as_bytes())
-            .and_then(|()| self.agent.flush());
+        // Any other failed write means the agent is gone; its closed output ends the program.
+        if let Err(e) = write_bounded(&mut self.agent, line.as_bytes()) {
+            self.stalled = e.kind() == io::ErrorKind::TimedOut;
+        }
     }
 
     fn send_result(&mut self, id: &Value, result: Value) {
@@ -1353,22 +1407,11 @@ impl Bridge {
                     Asked::Session {
                         op: id,
                         loaded: None,
+                        renewed: false,
                     },
                 );
             }
-            Op::Open { session, .. } if self.can_load => {
-                self.cancel_terminals();
-                self.loading = true;
-                self.opening = true;
-                self.reset_session_config();
-                let params =
-                    json!({"sessionId": session, "cwd": cwd, "mcpServers": self.servers()});
-                let asked = Asked::Session {
-                    op: id,
-                    loaded: Some(session),
-                };
-                self.request("session/load", params, asked);
-            }
+            Op::Open { session, .. } if self.can_load => self.load(id, session, false),
             Op::Open { .. } => {
                 self.cancel_terminals();
                 self.session = None;
@@ -1532,8 +1575,53 @@ impl Bridge {
                 id,
                 Err("this agent manages its own models and tokens".into()),
             ),
-            Op::Stop => unreachable!("handled by the loop"),
+            Op::Stop | Op::Renew { .. } => unreachable!("handled by the loop"),
         }
+    }
+
+    fn load(&mut self, op: String, session: String, renewed: bool) {
+        self.cancel_terminals();
+        self.loading = true;
+        self.opening = true;
+        self.reset_session_config();
+        let cwd = crate::work_dir();
+        let params = json!({"sessionId": session, "cwd": cwd, "mcpServers": self.servers()});
+        let asked = Asked::Session {
+            op,
+            loaded: Some(session),
+            renewed,
+        };
+        self.request("session/load", params, asked);
+    }
+
+    fn initialize(&mut self, renew: Option<(String, Option<String>)>) {
+        let caps = json!({
+            "fs": {
+                "readTextFile": self.client_fs,
+                "writeTextFile": self.client_fs,
+            },
+            "terminal": self.client_fs,
+        });
+        let params = json!({"protocolVersion": ACP, "clientCapabilities": caps});
+        self.request("initialize", params, Asked::Initialize { renew });
+    }
+
+    /// Forgets all that was of the agent before: `agent` is a new one.
+    fn reset(&mut self, agent: ChildStdin) {
+        self.agent = agent;
+        self.asked.clear();
+        self.session = None;
+        self.loading = false;
+        self.opening = false;
+        self.can_load = false;
+        self.takes_http = false;
+        self.context_injected = false;
+        self.reset_session_config();
+        self.permissions.clear();
+        self.started.clear();
+        self.in_progress_output.clear();
+        self.aborted = false;
+        self.cancel_deadline = None;
     }
 
     /// Calls off every permission the agent waits for, in the agent and for the service.
@@ -1625,7 +1713,7 @@ impl Bridge {
             });
         }
         match asked {
-            Asked::Initialize => {
+            Asked::Initialize { renew } => {
                 let result = result.map_err(|e| format!("the agent refused to start: {e}"))?;
                 if result["protocolVersion"] != ACP {
                     return Err(format!(
@@ -1643,9 +1731,21 @@ impl Bridge {
                     .filter_map(|m| m["description"].as_str().or(m["name"].as_str()))
                     .collect();
                 self.sign_in = ways.join("; or ");
-                out(&Event::Ready { protocol: PROTOCOL });
+                match renew {
+                    None => out(&Event::Ready { protocol: PROTOCOL }),
+                    Some((op, None)) => {
+                        self.renewing = false;
+                        respond(op, Ok(()));
+                    }
+                    Some((op, Some(session))) if self.can_load => self.load(op, session, true),
+                    Some(_) => return Err("the agent can no longer load a conversation".into()),
+                }
             }
-            Asked::Session { op, loaded } => {
+            Asked::Session {
+                op,
+                loaded,
+                renewed,
+            } => {
                 self.loading = false;
                 self.opening = false;
                 let was_loaded = loaded.is_some();
@@ -1670,9 +1770,14 @@ impl Bridge {
                         }
                         self.context_injected = was_loaded;
                         self.session = Some(session.clone());
+                        self.renewing = false;
                         self.sync_config();
                         respond(op, Ok(()));
                         out(&Event::Session { session });
+                    }
+                    // The service finds the engine gone, and the next one opens what it can.
+                    Err(e) if renewed => {
+                        return Err(format!("the conversation could not be loaded again: {e}"));
                     }
                     Err(e) => {
                         // Neither the old conversation nor the new one is open now.
@@ -2289,7 +2394,13 @@ impl Bridge {
     }
 }
 
-fn start(program: &str, args: &[String]) -> io::Result<(Child, Bridge, mpsc::Receiver<Input>)> {
+/// Starts the agent in a process group of its own; what it says arrives on `tx`, marked `life`.
+fn spawn_agent(
+    program: &str,
+    args: &[String],
+    life: u32,
+    tx: SyncSender<Input>,
+) -> io::Result<(Child, ChildStdin)> {
     let mut command = Command::new(program);
     apply_child_env(&mut command, &proto::safety::PROXY_ENV);
     command
@@ -2302,10 +2413,11 @@ fn start(program: &str, args: &[String]) -> io::Result<(Child, Bridge, mpsc::Rec
     let mut child = command.spawn()?;
     AGENT_PID.store(child.id() as i32, Ordering::SeqCst);
     let agent = child.stdin.take().expect("piped");
+    if let Err(e) = set_nonblocking(&agent) {
+        kill_child(&mut child);
+        return Err(e);
+    }
     let from_agent = child.stdout.take().expect("piped");
-    let (tx, rx) = mpsc::sync_channel(256);
-    let agent_tx: SyncSender<Input> = tx.clone();
-    let bridge_tx: SyncSender<Input> = tx.clone();
     thread::spawn(move || {
         let mut reader = BufReader::new(from_agent);
         let mut line = Vec::new();
@@ -2315,15 +2427,22 @@ fn start(program: &str, args: &[String]) -> io::Result<(Child, Bridge, mpsc::Rec
                 .take(MAX_LINE as u64 + 1)
                 .read_until(b'\n', &mut line);
             if !matches!(read, Ok(n) if n > 0 && n <= MAX_LINE) {
-                let _ = agent_tx.send(Input::AgentGone);
+                let _ = tx.send(Input::AgentGone(life));
                 return;
             }
             // Not JSON: some agents print a banner. Skipped.
             if let Ok(message) = serde_json::from_slice::<Value>(&line) {
-                let _ = agent_tx.send(Input::Agent(message));
+                let _ = tx.send(Input::Agent(life, message));
             }
         }
     });
+    Ok((child, agent))
+}
+
+fn start(program: &str, args: &[String]) -> io::Result<(Child, Bridge, mpsc::Receiver<Input>)> {
+    let (tx, rx) = mpsc::sync_channel(256);
+    let (child, agent) = spawn_agent(program, args, 0, tx.clone())?;
+    let bridge_tx: SyncSender<Input> = tx.clone();
     thread::spawn(move || {
         let mut stdin = io::stdin().lock();
         let mut buf = Vec::new();
@@ -2353,6 +2472,7 @@ fn start(program: &str, args: &[String]) -> io::Result<(Child, Bridge, mpsc::Rec
         loading: false,
         opening: false,
         can_load: false,
+        renewing: false,
         takes_http: false,
         sign_in: String::new(),
         dir: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
@@ -2377,6 +2497,7 @@ fn start(program: &str, args: &[String]) -> io::Result<(Child, Bridge, mpsc::Rec
         plans: 0,
         aborted: false,
         cancel_deadline: None,
+        stalled: false,
     };
     Ok((child, bridge, rx))
 }
@@ -2395,35 +2516,49 @@ pub fn run(args: &[String]) -> i32 {
             return 1;
         }
     };
-    let caps = json!({
-        "fs": {
-            "readTextFile": bridge.client_fs,
-            "writeTextFile": bridge.client_fs,
-        },
-        "terminal": bridge.client_fs,
-    });
-    let params = json!({"protocolVersion": ACP, "clientCapabilities": caps});
-    bridge.request("initialize", params, Asked::Initialize);
+    bridge.initialize(None);
+    let mut life = 0;
+    let mut waiting = VecDeque::new();
     let mut code = 0;
+    // How a turn ends that is cut off by force, once the agent's processes are gone.
+    let mut forced = None;
     loop {
+        if bridge.stalled {
+            eprintln!("the agent `{program}` stopped reading");
+            forced = Some(if bridge.aborted {
+                (TurnEnd::Aborted, None)
+            } else {
+                let why = "the agent stopped reading, so its processes were killed";
+                (TurnEnd::Error, Some(why.to_owned()))
+            });
+            code = 1;
+            break;
+        }
         let next = match bridge.cancel_deadline {
             None => inputs.recv().ok(),
-            Some(deadline) => match deadline
-                .checked_duration_since(Instant::now())
-                .map(|remaining| inputs.recv_timeout(remaining))
-            {
-                Some(Ok(input)) => Some(input),
-                Some(Err(RecvTimeoutError::Disconnected)) => None,
-                None | Some(Err(RecvTimeoutError::Timeout)) => {
-                    if bridge.turn && bridge.aborted {
-                        eprintln!("the agent did not answer cancellation in time");
-                        bridge.end_turn(TurnEnd::Aborted, None);
-                        break;
+            Some(deadline) => {
+                // Looked at before the queue: an agent that keeps talking cannot put it off.
+                let left = deadline.saturating_duration_since(Instant::now());
+                let received = match left.is_zero() {
+                    true => Err(RecvTimeoutError::Timeout),
+                    false => inputs.recv_timeout(left),
+                };
+                match received {
+                    Ok(input) => Some(input),
+                    Err(RecvTimeoutError::Disconnected) => None,
+                    Err(RecvTimeoutError::Timeout) => {
+                        if bridge.turn && bridge.aborted {
+                            eprintln!("the agent did not answer cancellation in time");
+                            let why =
+                                "the agent did not stop when asked, so its processes were killed";
+                            forced = Some((TurnEnd::Aborted, Some(why.to_owned())));
+                            break;
+                        }
+                        bridge.cancel_deadline = None;
+                        continue;
                     }
-                    bridge.cancel_deadline = None;
-                    continue;
                 }
-            },
+            }
         };
         let Some(input) = next else {
             break;
@@ -2433,16 +2568,53 @@ pub fn run(args: &[String]) -> i32 {
                 respond(id, Ok(()));
                 break;
             }
+            Input::Op(Request {
+                id,
+                op: Op::Renew { connectors, load },
+            }) => {
+                if bridge.turn {
+                    respond(id, Err("a turn is running".into()));
+                    continue;
+                }
+                let session = bridge.session.clone().filter(|_| load);
+                if session.is_some() && !bridge.can_load {
+                    respond(id, Err("this agent cannot load a conversation".into()));
+                    continue;
+                }
+                // The old agent and all of its group are gone before the new one is told its
+                // servers.
+                bridge.cancel_terminals();
+                kill_child(&mut child);
+                life += 1;
+                let agent = match spawn_agent(program, rest, life, bridge.tx.clone()) {
+                    Ok((new, agent)) => {
+                        child = new;
+                        agent
+                    }
+                    Err(e) => {
+                        eprintln!("cannot start the agent `{program}` again: {e}");
+                        code = 1;
+                        break;
+                    }
+                };
+                bridge.reset(agent);
+                bridge.connectors = connectors;
+                bridge.renewing = true;
+                bridge.initialize(Some((id, session)));
+            }
+            Input::Op(request) if bridge.renewing => waiting.push_back(request),
             Input::Op(Request { id, op }) => bridge.op(id, op),
             Input::Closed => break,
-            Input::Agent(message) => {
+            // What an agent that was ended had still to say.
+            Input::Agent(of, _) | Input::AgentGone(of) if of != life => {}
+            Input::Agent(_, message) => {
                 if let Err(e) = bridge.agent(message) {
                     eprintln!("{e}");
                     code = 1;
                     break;
                 }
             }
-            Input::AgentGone => {
+            Input::AgentGone(_) => {
                 eprintln!("the agent `{program}` stopped");
                 if bridge.turn {
                     bridge.end_turn(TurnEnd::Error, Some("the agent stopped".into()));
@@ -2454,9 +2626,19 @@ pub fn run(args: &[String]) -> i32 {
                 bridge.send_result(&request_id, result);
             }
         }
+        while !bridge.renewing
+            && let Some(Request { id, op }) = waiting.pop_front()
+        {
+            bridge.op(id, op);
+        }
     }
     bridge.cleanup_terminals();
     kill_child(&mut child);
+    if let Some((reason, error)) = forced
+        && bridge.turn
+    {
+        bridge.end_turn(reason, error);
+    }
     code
 }
 

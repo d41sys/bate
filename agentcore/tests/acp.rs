@@ -787,7 +787,11 @@ fn abort_escalates_when_agent_ignores_cancellation() {
 
     let started = std::time::Instant::now();
     assert_eq!(bridge.request(Op::Abort), None);
-    assert_eq!(bridge.rest(), [end(TurnEnd::Aborted, None)]);
+    // A forced stop is told apart from an agent that stopped when asked.
+    let forced = "the agent did not stop when asked, so its processes were killed";
+    assert_eq!(bridge.rest(), [end(TurnEnd::Aborted, Some(forced))]);
+    // SAFETY: signal 0 only checks whether the process still exists.
+    assert_eq!(unsafe { libc::kill(agent_pid, 0) }, -1);
     assert_eq!(bridge.engine.output.recv().unwrap(), None);
     let status = bridge.engine.child.wait().unwrap();
     assert!(status.success(), "{status}");
@@ -803,9 +807,6 @@ fn abort_escalates_when_agent_ignores_cancellation() {
         stderr.contains("the agent did not answer cancellation in time"),
         "{stderr}"
     );
-    // The hung agent process was killed and reaped before `agentcore` exited.
-    // SAFETY: signal 0 only checks whether the process still exists.
-    assert_eq!(unsafe { libc::kill(agent_pid, 0) }, -1);
 }
 
 fn log_messages(bridge: &Bridge) -> Vec<Value> {
@@ -2118,4 +2119,36 @@ done
         "expected redaction notice in terminal/output: {term_out:?}"
     );
     assert_eq!(bridge.request(Op::Stop), None);
+}
+
+#[test]
+fn an_agent_that_stops_reading_ends_the_turn_and_leaves_no_process() {
+    // Opens a conversation and reads nothing more, so what is written to it stays in the pipe.
+    let deaf = AGENT.replace(
+        "result \"$id\" '{\"sessionId\":\"s1\"}'\n      fi ;;",
+        "result \"$id\" '{\"sessionId\":\"s1\"}'\n        exec /bin/sleep 600\n      fi ;;",
+    );
+    assert_ne!(deaf, AGENT);
+    for abort in [false, true] {
+        let mut bridge = Bridge::start_custom("deaf", &deaf, &[], |_| {});
+        // Far over what a pipe holds.
+        bridge.prompt(&"x".repeat(400_000));
+        let agent_pid: libc::pid_t = fs::read_to_string(bridge.dir.join("agent.pid"))
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        if abort {
+            bridge.engine.input.send("a1", &Op::Abort).unwrap();
+        }
+        let ended = loop {
+            match bridge.next() {
+                Event::TurnEnd { reason, .. } => break reason,
+                _ => continue,
+            }
+        };
+        assert_ne!(ended, TurnEnd::Done);
+        // SAFETY: signal 0 only checks whether the process group still exists.
+        assert_eq!(unsafe { libc::killpg(agent_pid, 0) }, -1);
+    }
 }

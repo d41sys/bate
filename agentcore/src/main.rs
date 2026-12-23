@@ -632,6 +632,7 @@ impl Engine {
                 }
                 self.respond(id, Ok(()));
             }
+            Op::Renew { .. } => self.respond(id, Err("only an ACP agent is started anew".into())),
             Op::Peers { peers, leads } => {
                 self.peers = (peers, leads);
                 self.respond(id, Ok(()));

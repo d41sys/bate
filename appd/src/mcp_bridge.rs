@@ -14,9 +14,9 @@ use std::collections::BTreeMap;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -56,6 +56,8 @@ pub struct BridgeCall {
     pub generation: u64,
     pub tool: String,
     pub arguments: Map<String, Value>,
+    /// The turn's authority the request came in under.
+    pub turn: u64,
     pub reply: Sender<Result<String, String>>,
 }
 
@@ -75,6 +77,7 @@ pub struct BridgeEvent {
     pub source: Option<String>,
     pub payload: Value,
     pub ts_ms: u64,
+    pub turn: u64,
     _guard: EventGuard,
 }
 
@@ -94,6 +97,7 @@ pub struct BridgeSecretRequest {
     pub generation: u64,
     pub name: String,
     pub host: String,
+    pub turn: u64,
     pub reply: Sender<Result<(), SecretError>>,
 }
 
@@ -144,10 +148,32 @@ pub fn resolve_bot_secret(
     })
 }
 
+/// What a bridge may do now. Its token lets an agent connect and list the tools; anything that
+/// acts needs the turn it came in under to run still.
+struct Authority {
+    token: String,
+    /// `Bearer <token>`; empty lets nothing in.
+    expected_auth: String,
+    /// Counts the turns opened and revoked: what was accepted before is refused after.
+    turn: u64,
+    live: bool,
+}
+
+impl Authority {
+    fn new_token(&mut self) {
+        self.token = sys::random_hex(32);
+        self.expected_auth = format!("Bearer {}", self.token);
+    }
+}
+
+fn lock(authority: &Mutex<Authority>) -> MutexGuard<'_, Authority> {
+    authority.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 /// Handle to a bot's running loopback MCP bridge. Dropping it stops the listener immediately.
 pub struct BridgeHandle {
     port: u16,
-    token: String,
+    authority: Arc<Mutex<Authority>>,
     stop: Arc<AtomicBool>,
     stdio: Option<(PathBuf, String, McpMode)>,
 }
@@ -158,7 +184,8 @@ struct BridgeCtx {
     bot: String,
     generation: u64,
     tx: Sender<Msg>,
-    expected_auth: Arc<String>,
+    authority: Arc<Mutex<Authority>>,
+    call_timeout: Duration,
     /// `Mcp-Session-Id: <id>\r\n`, sent on every successful POST reply.
     session_header: Arc<str>,
     stop: Arc<AtomicBool>,
@@ -192,7 +219,19 @@ impl BridgeHandle {
     ) -> io::Result<BridgeHandle> {
         let listener = TcpListener::bind(("127.0.0.1", 0))?;
         let port = listener.local_addr()?.port();
-        let token = sys::random_hex(32);
+        let mut authority = Authority {
+            token: String::new(),
+            expected_auth: String::new(),
+            turn: 0,
+            live: false,
+        };
+        authority.new_token();
+        let authority = Arc::new(Mutex::new(authority));
+        // Set by tests, which cannot wait out the real time.
+        let call_timeout = std::env::var("BATE_MCP_BRIDGE_CALL_MS")
+            .ok()
+            .and_then(|ms| ms.parse().ok())
+            .map_or(CALL_TIMEOUT, Duration::from_millis);
         let stop = Arc::new(AtomicBool::new(false));
         let open = Arc::new(AtomicUsize::new(0));
         let ctx = BridgeCtx {
@@ -200,7 +239,8 @@ impl BridgeHandle {
             bot,
             generation,
             tx,
-            expected_auth: Arc::new(format!("Bearer {token}")),
+            authority: authority.clone(),
+            call_timeout,
             session_header: format!("Mcp-Session-Id: {}\r\n", sys::random_hex(16)).into(),
             stop: stop.clone(),
             pending_events: Arc::new(AtomicUsize::new(0)),
@@ -227,7 +267,7 @@ impl BridgeHandle {
         });
         Ok(BridgeHandle {
             port,
-            token,
+            authority,
             stop,
             stdio,
         })
@@ -246,13 +286,46 @@ impl BridgeHandle {
         self.stdio.is_some()
     }
 
+    /// Gives the running turn its authority. What was let in before it, between turns, gets
+    /// none of it.
+    pub fn open_turn(&self) {
+        let mut authority = lock(&self.authority);
+        authority.live = true;
+        authority.turn += 1;
+    }
+
+    /// Ends the turn's authority: nothing accepted so far acts from here on. A token that is
+    /// handed out per turn stops letting anything in.
+    pub fn revoke(&self) {
+        let mut authority = lock(&self.authority);
+        authority.live = false;
+        authority.turn += 1;
+        if self.stdio.is_some() {
+            authority.expected_auth.clear();
+        }
+    }
+
+    /// Whether what came in under `turn` may still act.
+    pub fn live(&self, turn: u64) -> bool {
+        let authority = lock(&self.authority);
+        authority.live && authority.turn == turn
+    }
+
+    /// A new token, for the next turn of an engine that is given one each turn.
+    pub fn rotate(&self) {
+        lock(&self.authority).new_token();
+    }
+
     /// Synthetic MCP connector injected into an installed agent's `Op::Connectors` list.
     /// Never written to SQLite or global agent config files.
     pub fn connector(&self) -> Connector {
         if let Some((appd_exe, bot, mode)) = &self.stdio {
             let mut env = BTreeMap::new();
             env.insert(BRIDGE_URL_ENV.to_owned(), self.url());
-            env.insert(BRIDGE_TOKEN_ENV.to_owned(), self.token.clone());
+            env.insert(
+                BRIDGE_TOKEN_ENV.to_owned(),
+                lock(&self.authority).token.clone(),
+            );
             return Connector {
                 name: "bate".to_owned(),
                 enabled: true,
@@ -275,7 +348,8 @@ impl BridgeHandle {
             };
         }
         let mut headers = BTreeMap::new();
-        headers.insert("Authorization".to_owned(), format!("Bearer {}", self.token));
+        let bearer = format!("Bearer {}", lock(&self.authority).token);
+        headers.insert("Authorization".to_owned(), bearer);
         Connector {
             name: "bate".to_owned(),
             enabled: true,
@@ -386,18 +460,25 @@ fn handle_connection(stream: &TcpStream, ctx: &BridgeCtx) {
         write_json(stream, 404, &json!({"error": "not found"}));
         return;
     }
-    if !head
-        .auth
-        .as_deref()
-        .is_some_and(|h| token_matches(h, &ctx.expected_auth))
-    {
+    // The turn is read with the token: a request is of the turn it was let in under.
+    let admitted = {
+        let authority = lock(&ctx.authority);
+        head.auth
+            .as_deref()
+            .is_some_and(|h| {
+                !authority.expected_auth.is_empty() && token_matches(h, &authority.expected_auth)
+            })
+            .then_some(authority.turn)
+    };
+    let Some(turn) = admitted else {
         write_json(stream, 401, &json!({"error": "unauthorized"}));
         return;
-    }
+    };
     match head.method.as_str() {
         "POST" => {}
         // DELETE ends the session: it has no body, so it is not held to the JSON content type.
         "DELETE" => {
+            revoke_turn(ctx, turn);
             write_empty(stream, 204, "");
             return;
         }
@@ -469,7 +550,7 @@ fn handle_connection(stream: &TcpStream, ctx: &BridgeCtx) {
         }
         if rpc_method == "notifications/bate/event" {
             let params = obj.get("params").cloned().unwrap_or(Value::Null);
-            accept_bate_event(stream, ctx, &params);
+            accept_bate_event(stream, ctx, turn, &params);
             return;
         }
         write_empty(stream, 202, &ctx.session_header);
@@ -505,7 +586,7 @@ fn handle_connection(stream: &TcpStream, ctx: &BridgeCtx) {
                     "error": {"code": -32602, "message": "missing tool name"}
                 })
             } else {
-                match dispatch_call(ctx, tool, arguments) {
+                match dispatch_call(stream, ctx, turn, tool, arguments) {
                     Ok(text) => json!({
                         "jsonrpc": "2.0",
                         "id": id,
@@ -526,27 +607,29 @@ fn handle_connection(stream: &TcpStream, ctx: &BridgeCtx) {
             }
         }
         "bate/resolve_secret" => match parse_resolve_secret(&params) {
-            Ok((name, host)) => match dispatch_resolve_secret(ctx, name.clone(), host.clone()) {
-                // A reference only: the value never goes to the agent.
-                Ok(()) => json!({
-                    "jsonrpc": "2.0",
-                    "id": id,
-                    "result": {
-                        "name": name,
-                        "host": host,
-                    }
-                }),
-                Err(SecretError::Forbidden) => json!({
-                    "jsonrpc": "2.0",
-                    "id": id,
-                    "error": {"code": ERR_FORBIDDEN, "message": "forbidden"}
-                }),
-                Err(SecretError::Unavailable(msg)) => json!({
-                    "jsonrpc": "2.0",
-                    "id": id,
-                    "error": {"code": ERR_SERVER, "message": msg}
-                }),
-            },
+            Ok((name, host)) => {
+                match dispatch_resolve_secret(ctx, turn, name.clone(), host.clone()) {
+                    // A reference only: the value never goes to the agent.
+                    Ok(()) => json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": {
+                            "name": name,
+                            "host": host,
+                        }
+                    }),
+                    Err(SecretError::Forbidden) => json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "error": {"code": ERR_FORBIDDEN, "message": "forbidden"}
+                    }),
+                    Err(SecretError::Unavailable(msg)) => json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "error": {"code": ERR_SERVER, "message": msg}
+                    }),
+                }
+            }
             Err((code, message)) => json!({
                 "jsonrpc": "2.0",
                 "id": id,
@@ -564,7 +647,20 @@ fn handle_connection(stream: &TcpStream, ctx: &BridgeCtx) {
 
 /// Validates a `notifications/bate/event` notification and hands it to `Core`, bounded and
 /// without blocking on it.
-fn accept_bate_event(stream: &TcpStream, ctx: &BridgeCtx, params: &Value) {
+fn accept_bate_event(stream: &TcpStream, ctx: &BridgeCtx, turn: u64, params: &Value) {
+    let live = {
+        let authority = lock(&ctx.authority);
+        authority.live && authority.turn == turn
+    };
+    if !live {
+        let error = json!({"code": ERR_FORBIDDEN, "message": "no turn of this bot runs"});
+        write_json(
+            stream,
+            403,
+            &json!({"jsonrpc": "2.0", "id": Value::Null, "error": error}),
+        );
+        return;
+    }
     match parse_bate_event(params) {
         Ok((topic, source, payload, ts_ms)) => {
             if ctx.pending_events.fetch_add(1, Ordering::SeqCst) >= MAX_PENDING_EVENTS {
@@ -587,6 +683,7 @@ fn accept_bate_event(stream: &TcpStream, ctx: &BridgeCtx, params: &Value) {
                 source,
                 payload,
                 ts_ms,
+                turn,
                 _guard: EventGuard(ctx.pending_events.clone()),
             };
             if ctx.tx.send(Msg::McpBridgeEvent(event)).is_err() {
@@ -617,8 +714,32 @@ fn accept_bate_event(stream: &TcpStream, ctx: &BridgeCtx, params: &Value) {
     }
 }
 
+/// Asks `Core` to end the authority of `turn`: its caller is done with it.
+fn revoke_turn(ctx: &BridgeCtx, turn: u64) {
+    let _ = ctx.tx.send(Msg::McpBridgeRevoke {
+        bot: ctx.bot.clone(),
+        generation: ctx.generation,
+        turn,
+    });
+}
+
+/// Whether the caller closed its side while it waited for the answer.
+fn hung_up(stream: &TcpStream) -> bool {
+    if stream.set_nonblocking(true).is_err() {
+        return true;
+    }
+    let gone = match stream.peek(&mut [0]) {
+        Ok(read) => read == 0,
+        Err(e) => e.kind() != io::ErrorKind::WouldBlock,
+    };
+    let _ = stream.set_nonblocking(false);
+    gone
+}
+
 fn dispatch_call(
+    stream: &TcpStream,
     ctx: &BridgeCtx,
+    turn: u64,
     tool: String,
     arguments: Map<String, Value>,
 ) -> Result<String, String> {
@@ -629,21 +750,34 @@ fn dispatch_call(
             generation: ctx.generation,
             tool,
             arguments,
+            turn,
             reply: reply_tx,
         }))
         .map_err(|_| "the service is stopping".to_owned())?;
-    let deadline = Instant::now() + CALL_TIMEOUT;
+    let deadline = Instant::now() + ctx.call_timeout;
     loop {
         if ctx.stop.load(Ordering::SeqCst) {
             return Err("the bot stopped".to_owned());
         }
         let left = deadline.saturating_duration_since(Instant::now());
         if left.is_zero() {
+            revoke_turn(ctx, turn);
             return Err("timed out waiting for tool call".to_owned());
         }
         match reply_rx.recv_timeout(left.min(Duration::from_millis(200))) {
             Ok(result) => return result,
-            Err(RecvTimeoutError::Timeout) => continue,
+            Err(RecvTimeoutError::Timeout) => {
+                if hung_up(stream) {
+                    revoke_turn(ctx, turn);
+                    return Err("the caller hung up".to_owned());
+                }
+                // Revoked: an answer that was sent with the revocation still goes out.
+                if lock(&ctx.authority).turn != turn {
+                    return reply_rx
+                        .try_recv()
+                        .unwrap_or_else(|_| Err("the turn ended".to_owned()));
+                }
+            }
             Err(RecvTimeoutError::Disconnected) => return Err("the bot stopped".to_owned()),
         }
     }
@@ -743,7 +877,12 @@ fn parse_resolve_secret(params: &Value) -> Result<(String, String), (i64, String
     Ok((name.to_owned(), host))
 }
 
-fn dispatch_resolve_secret(ctx: &BridgeCtx, name: String, host: String) -> Result<(), SecretError> {
+fn dispatch_resolve_secret(
+    ctx: &BridgeCtx,
+    turn: u64,
+    name: String,
+    host: String,
+) -> Result<(), SecretError> {
     let (reply_tx, reply_rx) = mpsc::channel();
     ctx.tx
         .send(Msg::McpBridgeResolveSecret(BridgeSecretRequest {
@@ -751,6 +890,7 @@ fn dispatch_resolve_secret(ctx: &BridgeCtx, name: String, host: String) -> Resul
             generation: ctx.generation,
             name,
             host,
+            turn,
             reply: reply_tx,
         }))
         .map_err(|_| SecretError::Unavailable("the service is stopping".into()))?;
@@ -1154,6 +1294,18 @@ pub fn tool_schemas() -> Value {
 mod tests {
     use super::*;
 
+    #[test]
+    fn what_was_let_in_between_turns_does_not_act_in_the_next() {
+        let (tx, _rx) = mpsc::channel();
+        let bridge = BridgeHandle::start("b".into(), 1, tx).unwrap();
+        bridge.open_turn();
+        bridge.revoke();
+        // The turn a request's headers are read under, its body still to come.
+        let admitted = lock(&bridge.authority).turn;
+        bridge.open_turn();
+        assert!(!bridge.live(admitted));
+    }
+
     fn post_mcp_with(
         port: u16,
         host: Option<&str>,
@@ -1202,6 +1354,7 @@ mod tests {
     fn enforces_bearer_token_serves_mcp_and_shuts_down_on_drop() {
         let (tx, rx) = mpsc::channel();
         let bridge = BridgeHandle::start("b1".into(), 1, tx).unwrap();
+        bridge.open_turn();
         let port = bridge.port();
         let auth = match &bridge.connector().transport {
             Transport::Http { headers, .. } => headers["Authorization"].clone(),
@@ -1306,6 +1459,7 @@ mod tests {
     fn validates_origin_host_content_type_duplicate_cl_and_method_allow() {
         let (tx, _rx) = mpsc::channel();
         let bridge = BridgeHandle::start("b1".into(), 1, tx).unwrap();
+        bridge.open_turn();
         let port = bridge.port();
         let auth = match &bridge.connector().transport {
             Transport::Http { headers, .. } => headers["Authorization"].clone(),
@@ -1394,6 +1548,7 @@ mod tests {
     fn rejects_unauthenticated_request_before_reading_body() {
         let (tx, _rx) = mpsc::channel();
         let bridge = BridgeHandle::start("b1".into(), 1, tx).unwrap();
+        bridge.open_turn();
         let port = bridge.port();
 
         let started = Instant::now();
@@ -1419,6 +1574,7 @@ mod tests {
     fn enforces_jsonrpc_2_0_request_validation() {
         let (tx, _rx) = mpsc::channel();
         let bridge = BridgeHandle::start("b1".into(), 1, tx).unwrap();
+        bridge.open_turn();
         let port = bridge.port();
         let auth = match &bridge.connector().transport {
             Transport::Http { headers, .. } => headers["Authorization"].clone(),
@@ -1456,6 +1612,7 @@ mod tests {
     fn rejects_non_loopback_host_and_origin_header() {
         let (tx, _rx) = mpsc::channel();
         let bridge = BridgeHandle::start("b1".into(), 1, tx).unwrap();
+        bridge.open_turn();
         let port = bridge.port();
         let auth = match &bridge.connector().transport {
             Transport::Http { headers, .. } => headers["Authorization"].clone(),
@@ -1569,6 +1726,7 @@ mod tests {
     fn negotiates_streamable_http_session_version_get_and_delete() {
         let (tx, _rx) = mpsc::channel();
         let bridge = BridgeHandle::start("b2".into(), 1, tx).unwrap();
+        bridge.open_turn();
         let port = bridge.port();
         let auth = match &bridge.connector().transport {
             Transport::Http { headers, .. } => headers["Authorization"].clone(),
@@ -1690,6 +1848,7 @@ mod tests {
     fn notifications_bate_event_validates_bounds_and_forwards_non_blocking() {
         let (tx, rx) = mpsc::channel();
         let bridge = BridgeHandle::start("b1".into(), 7, tx).unwrap();
+        bridge.open_turn();
         let port = bridge.port();
         let auth = match &bridge.connector().transport {
             Transport::Http { headers, .. } => headers["Authorization"].clone(),
@@ -1857,6 +2016,7 @@ mod tests {
 
         let (tx, rx) = mpsc::channel();
         let bridge = BridgeHandle::start("bot-a".into(), 1, tx).unwrap();
+        bridge.open_turn();
         let port = bridge.port();
         let auth = match &bridge.connector().transport {
             Transport::Http { headers, .. } => headers["Authorization"].clone(),

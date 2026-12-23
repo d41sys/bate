@@ -74,6 +74,7 @@ while IFS= read -r line; do
     *'"type":"open"'*'"session":"gone-'*) echo "{\"type\":\"response\",\"id\":\"$id\",\"error\":\"cannot open that conversation\"}" ;;
     *'"type":"open"'*'"session":"slowgone-'*) held; echo "{\"type\":\"response\",\"id\":\"$id\",\"error\":\"cannot open that conversation\"}" ;;
     *'"type":"open"'*'"session":"slow-'*) held; echo "$ok" ;;
+    *'"type":"renew"'*) printf '%s\n' "$line" >> connectors.log; echo "$ok" ;;
     *'"type":"prompt"'*)
       printf '%s\n' "$line" >> prompts.log
       nonce=$(printf '%s' "$line" | sed 's/.*"nonce":"\([^"]*\)".*/\1/')
@@ -7694,19 +7695,13 @@ fn installed_agent_bridge(w: &mut Window, home: &Path, bot: &str) -> (String, St
         "set_agent",
         json!({"bot": bot, "command": ["opencode", "acp"]}),
     );
-    w.ok(
-        "prompt",
-        json!({"bot": bot, "nonce": "bridge-start", "text": "say ready"}),
-    );
-    w.wait_for(|f| {
-        f["type"] == "transcript" && f["bot"] == bot && f["entry"]["type"] == "turn_end"
-    });
+    work_turn(w, bot, "bridge-start");
     let connector = input_of(home, bot)
         .lines()
         .rev()
         .filter_map(|line| serde_json::from_str::<Value>(line).ok())
         // The installed agent's engine is the last one started: an earlier engine had no bridge.
-        .find(|f| f["type"] == "connectors")
+        .find(|f| f["type"] == "connectors" || f["type"] == "renew")
         .unwrap();
     let transport = &connector["connectors"]
         .as_array()
@@ -7721,6 +7716,19 @@ fn installed_agent_bridge(w: &mut Window, home: &Path, bot: &str) -> (String, St
             .unwrap()
             .to_owned(),
     )
+}
+
+/// A turn that runs until it is aborted: the only time an installed agent's bridge has
+/// authority.
+fn work_turn(w: &mut Window, bot: &str, nonce: &str) {
+    w.ok(
+        "prompt",
+        json!({"bot": bot, "nonce": nonce, "text": "work"}),
+    );
+    // Its bridge has authority from the turn's start, not from the prompt's admission.
+    w.wait_for(|f| {
+        f["type"] == "transcript" && f["bot"] == bot && f["entry"]["type"] == "turn_start"
+    });
 }
 
 fn call_agent_bridge((url, auth): &(String, String), request: Value) -> (u16, String) {
@@ -11417,8 +11425,9 @@ fn a_bots_desktop_actions_go_to_the_helper_app_and_its_answers_come_back() {
     );
     let log = home.join("bots").join(&bot).join("desktop.log");
     let results = || -> Vec<Value> {
-        let all = fs::read_to_string(&log).unwrap_or_default();
-        all.lines()
+        // Whole lines only: a long result is read while it is still being written.
+        complete_lines(&log)
+            .iter()
             .map(|l| serde_json::from_str(l).unwrap())
             .collect()
     };
@@ -11594,8 +11603,9 @@ fn denylisted_apps_cannot_be_targeted_via_desktop_and_context_is_bounded() {
     );
     let log = home.join("bots").join(&bot).join("desktop.log");
     let results = || -> Vec<Value> {
-        let all = fs::read_to_string(&log).unwrap_or_default();
-        all.lines()
+        // Whole lines only: a long result is read while it is still being written.
+        complete_lines(&log)
+            .iter()
             .map(|l| serde_json::from_str(l).unwrap())
             .collect()
     };
@@ -22937,8 +22947,7 @@ fn a_page_tool_call_through_the_loopback_bridge_is_confirmed_only_by_its_own_app
             json!({"bot": bot, "kind": kind, "level": "always"}),
         );
     }
-    w.ok("prompt", json!({"bot": bot, "nonce": "n1", "text": "hi"}));
-    w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "turn_end");
+    work_turn(&mut w, &bot, "n1");
     let log_path = home.join("bots").join(&bot).join("connectors.log");
     eventually("connectors logged", || log_path.exists());
     let op: Value = serde_json::from_str(
@@ -23062,8 +23071,7 @@ fn loopback_mcp_bridge_authenticates_enforces_approvals_and_shuts_down() {
 
     // Starting the installed-agent bot injects the loopback `bate` MCP bridge into Op::Connectors,
     // and sends `connectors` before `start` so ACP `session/new` receives `mcpServers` immediately.
-    w.ok("prompt", json!({"bot": bot, "nonce": "n1", "text": "hi"}));
-    w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "turn_end");
+    work_turn(&mut w, &bot, "n1");
 
     let ops: Vec<String> = fs::read_to_string(home.join("bots").join(&bot).join("ops.log"))
         .unwrap()
@@ -23325,6 +23333,7 @@ fn mock_approving_claude(dir: &Path, bot: &str) -> PathBuf {
 set -eu
 WORK="${BATE_WORK_DIR:-.}"
 printf '%s\n' "$*" > "$WORK/argv.log"
+printf '%s\n' "$$" > "$WORK/cli.pid"
 STATUS=connected
 [ -f "$WORK/status" ] && STATUS=$(/bin/cat "$WORK/status")
 printf '{"type":"system","subtype":"init","session_id":"s1","mcp_servers":[{"name":"bate","status":"%s"}]}\n' "$STATUS"
@@ -23337,6 +23346,7 @@ for a in "$@"; do
   if [ "$prev" = "--mcp-config" ]; then MCP_CFG="$a"; break; fi
   prev="$a"
 done
+[ -z "$MCP_CFG" ] || /bin/cat "$MCP_CFG" > "$WORK/mcp-cfg.json"
 if [ -n "$MCP_CFG" ] && [ -f "$WORK/calls.jsonl" ]; then
   APPD_BIN=$(/usr/bin/sed -n 's/.*"command": "\([^"]*\)".*/\1/p' "$MCP_CFG" | /usr/bin/head -n 1)
   BRIDGE_URL=$(/usr/bin/sed -n 's/.*"BATE_MCP_BRIDGE_URL": "\([^"]*\)".*/\1/p' "$MCP_CFG" | /usr/bin/head -n 1)
@@ -23552,7 +23562,8 @@ fn claude_cli_shell_and_web_tools_ask_the_person_through_the_approve_tool() {
     assert_eq!(answers[0]["behavior"], "deny", "{answers:?}");
     let argv = fs::read_to_string(dir.join("argv.log")).unwrap();
     assert!(!argv.contains("--permission-prompt-tool"), "{argv}");
-    assert!(!argv.contains("--strict-mcp-config"), "{argv}");
+    // No other server may pass for `bate`, in plan mode too.
+    assert!(argv.contains("--strict-mcp-config"), "{argv}");
     assert!(
         w.ok("open_bot", json!({"bot": bot}))["questions"]
             .as_array()
@@ -23586,8 +23597,7 @@ fn a_paused_bot_answers_the_approve_tool_deny_without_a_question() {
     let bot = w.create_bot();
     w.ok("set_disk_access", json!({"bot": bot, "wholeDisk": true}));
     w.ok("set_agent", json!({"bot": bot, "command": ["mock-acp"]}));
-    w.ok("prompt", json!({"bot": bot, "nonce": "n1", "text": "hi"}));
-    w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "turn_end");
+    work_turn(&mut w, &bot, "n1");
     let log = home.join("bots").join(&bot).join("connectors.log");
     eventually("connectors logged", || log.exists());
     let line = fs::read_to_string(&log)
@@ -35869,4 +35879,1252 @@ fn a_brief_approval_is_refused_in_plan_mode_and_its_card_warns_of_a_lookalike_ad
     w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "turn_end");
     w.ok("act_brief", decide(&bot, &card, "b", "approve", 1));
     assert!(note_exists(&home, &bot));
+}
+
+/// The `bate` server an installed agent's engine was last given, from the fake engine's log.
+fn given_bridge(home: &Path, bot: &str) -> (String, String) {
+    let connector = input_of(home, bot)
+        .lines()
+        .rev()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .find(|f| f["type"] == "connectors" || f["type"] == "renew")
+        .expect("connectors given to the engine");
+    let transport = &connector["connectors"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["name"] == "bate")
+        .expect("the bate server")["transport"];
+    (
+        transport["url"].as_str().unwrap().to_owned(),
+        transport["headers"]["Authorization"]
+            .as_str()
+            .unwrap()
+            .to_owned(),
+    )
+}
+
+/// The bridge given to the agent when it was started anew, once `old` lets nothing in.
+fn renewed_bridge(home: &Path, bot: &str, old: &(String, String)) -> (String, String) {
+    eventually("the agent to be started anew", || {
+        given_bridge(home, bot).1 != old.1
+    });
+    let list = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"});
+    assert_eq!(bridge_status(old, list), 401);
+    given_bridge(home, bot)
+}
+
+fn bridge_port(url: &str) -> u16 {
+    url.strip_prefix("http://127.0.0.1:")
+        .and_then(|u| u.strip_suffix("/mcp"))
+        .and_then(|u| u.parse().ok())
+        .expect("a loopback address")
+}
+
+fn tool_request(tool: &str, arguments: Value) -> Value {
+    json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": {"name": tool, "arguments": arguments}})
+}
+
+/// The `result` of one tool call on the bridge.
+fn bridge_tool(bridge: &(String, String), tool: &str, arguments: Value) -> Value {
+    let (status, body) = call_agent_bridge(bridge, tool_request(tool, arguments));
+    assert_eq!(status, 200, "{body}");
+    serde_json::from_str::<Value>(&body).unwrap()["result"].clone()
+}
+
+/// Whether the call was refused and says `why`.
+fn assert_refused(result: &Value, why: &str) {
+    assert_eq!(result["isError"], true, "{result}");
+    assert!(result.to_string().contains(why), "{why}: {result}");
+}
+
+/// The status of a request that may be refused before it is read; 0 when nothing listens.
+fn bridge_status(bridge: &(String, String), request: Value) -> u16 {
+    let config = ureq::Agent::config_builder()
+        .timeout_global(Some(TIMEOUT))
+        .proxy(None)
+        .http_status_as_error(false)
+        .build();
+    let request = ureq::http::Request::builder()
+        .method("POST")
+        .uri(bridge.0.as_str())
+        .header("authorization", bridge.1.as_str())
+        .header("content-type", "application/json")
+        .body(request.to_string())
+        .unwrap();
+    match ureq::Agent::from(config).run(request) {
+        Ok(response) => response.status().as_u16(),
+        Err(_) => 0,
+    }
+}
+
+fn questions(w: &mut Window, bot: &str) -> Vec<Value> {
+    w.ok("open_bot", json!({"bot": bot}))["questions"]
+        .as_array()
+        .unwrap()
+        .clone()
+}
+
+/// The one open approval card, once it is there.
+fn card(w: &mut Window, bot: &str) -> String {
+    eventually("an approval card", || !questions(w, bot).is_empty());
+    questions(w, bot)[0]["question"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+fn call_in_background(
+    bridge: &(String, String),
+    tool: &'static str,
+    arguments: Value,
+) -> std::thread::JoinHandle<Value> {
+    let bridge = bridge.clone();
+    std::thread::spawn(move || bridge_tool(&bridge, tool, arguments))
+}
+
+/// A bot on an installed agent over ACP (the fake engine), in a turn that runs, with its bridge.
+fn bridged_bot(w: &mut Window, home: &Path) -> (String, (String, String)) {
+    let bot = w.create_bot();
+    let bridge = installed_agent_bridge(w, home, &bot);
+    (bot, bridge)
+}
+
+fn note(name: &str) -> Value {
+    json!({"name": name, "text": "kept"})
+}
+
+fn assert_no_authority(bridge: &(String, String)) {
+    assert_refused(
+        &bridge_tool(bridge, "memory_write", note("late.md")),
+        "no turn",
+    );
+    let (status, body) = call_agent_bridge(
+        bridge,
+        json!({"jsonrpc": "2.0", "id": 2, "method": "bate/resolve_secret",
+            "params": {"name": "shop", "host": "shop.example.com"}}),
+    );
+    assert_eq!(status, 200);
+    let body: Value = serde_json::from_str(&body).unwrap();
+    assert!(
+        body["result"].is_null() && body["error"].is_object(),
+        "{body}"
+    );
+    assert_eq!(
+        bridge_status(
+            bridge,
+            json!({"jsonrpc": "2.0", "method": "notifications/bate/event",
+                "params": {"topic": "late"}}),
+        ),
+        403
+    );
+}
+
+#[test]
+fn a_bridge_has_authority_only_while_its_turn_runs() {
+    let home = home("bridge-turn");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let (bot, bridge) = bridged_bot(&mut w, &home);
+    w.ok(
+        "set_permission",
+        json!({"bot": bot, "kind": "write", "level": "always"}),
+    );
+    let write = bridge_tool(&bridge, "memory_write", note("in.md"));
+    assert_eq!(write["isError"], false, "{write}");
+
+    // Aborted: the agent is started anew, with a new token.
+    w.ok("abort", json!({"bot": bot}));
+    eventually("the turn to end", || bot_row(&mut w, &bot)["busy"] == false);
+    let bridge = renewed_bridge(&home, &bot, &bridge);
+    assert_no_authority(&bridge);
+    // The connection itself still answers: an agent keeps one server for its session.
+    let (status, body) = call_agent_bridge(
+        &bridge,
+        json!({"jsonrpc": "2.0", "id": 3, "method": "tools/list"}),
+    );
+    assert_eq!(status, 200);
+    assert!(body.contains("memory_write"), "{body}");
+
+    // Ended by itself.
+    w.ok(
+        "prompt",
+        json!({"bot": bot, "nonce": "n2", "text": "say ready"}),
+    );
+    w.wait_for(|f| {
+        f["type"] == "transcript" && f["bot"] == bot && f["entry"]["type"] == "turn_end"
+    });
+    eventually("the turn to end", || bot_row(&mut w, &bot)["busy"] == false);
+    assert_no_authority(&bridge);
+    assert!(
+        !w.ok("list_memory", json!({"bot": bot}))
+            .to_string()
+            .contains("late.md")
+    );
+    // The next turn has its authority.
+    work_turn(&mut w, &bot, "n3");
+    let write = bridge_tool(&bridge, "memory_write", note("again.md"));
+    assert_eq!(write["isError"], false, "{write}");
+}
+
+#[test]
+fn abort_closes_a_pending_bridge_approval_and_nothing_runs() {
+    let home = home("bridge-abort-card");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let (bot, bridge) = bridged_bot(&mut w, &home);
+    w.ok(
+        "set_permission",
+        json!({"bot": bot, "kind": "write", "level": "ask"}),
+    );
+    let call = call_in_background(&bridge, "memory_write", note("never.md"));
+    let question = card(&mut w, &bot);
+    w.ok("abort", json!({"bot": bot}));
+    assert_refused(&call.join().unwrap(), "stopped");
+    assert!(questions(&mut w, &bot).is_empty());
+    assert_eq!(
+        refusal(
+            &mut w,
+            "answer",
+            json!({"bot": bot, "question": question, "choice": "Approve"})
+        ),
+        "no_such_question"
+    );
+    assert_no_authority(&renewed_bridge(&home, &bot, &bridge));
+}
+
+#[test]
+fn a_bridge_call_that_times_out_ends_the_turns_authority() {
+    let home = home("bridge-timeout");
+    let _service = Service::start_with(&home, |c| {
+        c.env("APPD_ENGINE", home.join("fake-engine"))
+            .env("BATE_MCP_BRIDGE_CALL_MS", "1500");
+    });
+    let mut w = Window::connect(&home);
+    let (bot, bridge) = bridged_bot(&mut w, &home);
+    w.ok(
+        "set_permission",
+        json!({"bot": bot, "kind": "write", "level": "ask"}),
+    );
+
+    // Nobody answers in time.
+    assert_refused(
+        &bridge_tool(&bridge, "memory_write", note("slow.md")),
+        "timed out",
+    );
+    eventually("the card to close", || questions(&mut w, &bot).is_empty());
+    assert_refused(&bridge_tool(&bridge, "memory_list", json!({})), "no turn");
+    let notes = w.ok("list_memory", json!({"bot": bot})).to_string();
+    assert!(!notes.contains("slow.md"), "{notes}");
+}
+
+/// The call timeout is the real one here, longer than the test waits: only seeing the caller
+/// gone can close the card in time.
+#[test]
+fn a_bridge_call_whose_agent_hangs_up_ends_the_turns_authority() {
+    let home = home("bridge-hangup");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let (bot, bridge) = bridged_bot(&mut w, &home);
+    w.ok(
+        "set_permission",
+        json!({"bot": bot, "kind": "write", "level": "ask"}),
+    );
+    let body = tool_request("memory_write", note("gone.md")).to_string();
+    let port = bridge_port(&bridge.0);
+    let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+    write!(
+        stream,
+        "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\nAuthorization: {}\r\nContent-Length: {}\r\n\r\n{body}",
+        bridge.1,
+        body.len()
+    )
+    .unwrap();
+    card(&mut w, &bot);
+    drop(stream);
+    eventually("the card to close", || questions(&mut w, &bot).is_empty());
+    assert_refused(&bridge_tool(&bridge, "memory_list", json!({})), "no turn");
+    let notes = w.ok("list_memory", json!({"bot": bot})).to_string();
+    assert!(!notes.contains("gone.md"), "{notes}");
+}
+
+#[test]
+fn a_change_of_permissions_revokes_what_the_bridge_waits_for() {
+    let home = home("bridge-policy");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let (bot, bridge) = bridged_bot(&mut w, &home);
+    let level = |w: &mut Window, kind: &str, level: &str| {
+        w.ok(
+            "set_permission",
+            json!({"bot": bot, "kind": kind, "level": level}),
+        );
+    };
+    level(&mut w, "write", "ask");
+    let call = call_in_background(&bridge, "memory_write", note("no.md"));
+    let question = card(&mut w, &bot);
+    level(&mut w, "write", "never");
+    assert_refused(&call.join().unwrap(), "not allowed");
+    assert!(questions(&mut w, &bot).is_empty());
+    assert_eq!(
+        refusal(
+            &mut w,
+            "answer",
+            json!({"bot": bot, "question": question, "choice": "Approve"})
+        ),
+        "no_such_question"
+    );
+
+    // The `bate` server is a connector: with connectors off, nothing of it is left.
+    level(&mut w, "connector", "never");
+    assert_refused(
+        &bridge_tool(&bridge, "memory_list", json!({})),
+        "not allowed",
+    );
+    assert_eq!(
+        bridge_status(
+            &bridge,
+            json!({"jsonrpc": "2.0", "method": "notifications/bate/event",
+                "params": {"topic": "late"}}),
+        ),
+        403
+    );
+}
+
+#[test]
+fn an_installed_agent_working_for_another_bot_is_held_to_that_bot() {
+    let home = home("bridge-delegated");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let asker = w.create_bot();
+    let worker = w.ok("create_bot", json!({"name": "Bee"}))["bot"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    w.ok("set_disk_access", json!({"bot": worker, "wholeDisk": true}));
+    w.ok(
+        "set_agent",
+        json!({"bot": worker, "command": ["opencode", "acp"]}),
+    );
+    let project = json!({"name": "Team", "bots": [asker, worker], "lead": asker});
+    w.ok("set_project", json!({"project": project}));
+    for bot in [&asker, &worker] {
+        w.ok(
+            "set_permission",
+            json!({"bot": bot, "kind": "connector", "level": "always"}),
+        );
+    }
+    w.ok(
+        "set_permission",
+        json!({"bot": worker, "kind": "write", "level": "ask"}),
+    );
+    w.ok(
+        "prompt",
+        json!({"bot": asker, "nonce": "n1", "text": format!("tell {worker} work")}),
+    );
+    w.wait_for(|f| {
+        f["type"] == "transcript" && f["bot"] == worker && f["entry"]["type"] == "turn_start"
+    });
+    let bridge = given_bridge(&home, &worker);
+
+    // A card of the worker's closes when the bot that asked may no longer do the thing.
+    let call = call_in_background(&bridge, "memory_write", note("asked.md"));
+    card(&mut w, &worker);
+    w.ok(
+        "set_permission",
+        json!({"bot": asker, "kind": "write", "level": "never"}),
+    );
+    assert_refused(&call.join().unwrap(), "not allowed");
+    assert!(questions(&mut w, &worker).is_empty());
+    // And no call is let through on the worker's own permission.
+    w.ok(
+        "set_permission",
+        json!({"bot": worker, "kind": "write", "level": "always"}),
+    );
+    assert_refused(
+        &bridge_tool(&bridge, "memory_write", note("asked.md")),
+        "not allowed",
+    );
+    // A message goes on from the work it is part of: back to the asker is a cycle.
+    assert_refused(
+        &bridge_tool(
+            &bridge,
+            "message_bot",
+            json!({"to": "Ada", "text": "again"}),
+        ),
+        "cycle",
+    );
+}
+
+#[test]
+fn the_name_of_bates_own_tool_server_is_reserved() {
+    let home = home("bate-reserved");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    let connector = json!({"name": "bate", "enabled": true,
+        "transport": {"type": "http", "url": "http://127.0.0.1:9/mcp"}});
+    assert_eq!(
+        refusal(
+            &mut w,
+            "set_connector",
+            json!({"bot": bot, "connector": connector})
+        ),
+        "invalid_connector"
+    );
+}
+
+#[test]
+fn extra_arguments_that_loosen_an_installed_agent_are_refused_before_it_starts() {
+    let home = home("cli-extra-args");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    for command in [
+        json!([
+            "cli",
+            "claude",
+            "claude",
+            "--",
+            "--dangerously-skip-permissions"
+        ]),
+        json!(["cli", "claude", "--permission-mode", "bypassPermissions"]),
+        json!(["cli", "codex", "codex", "--sandbox", "danger-full-access"]),
+        json!(["cli", "codex", "-c", "sandbox_mode=danger-full-access"]),
+        json!(["cli", "pi", "--tools", "bash"]),
+        json!(["cli", "omp", "--auto-approve"]),
+        json!(["cli", "opencode", "--agent", "build"]),
+    ] {
+        assert_eq!(
+            refusal(&mut w, "set_agent", json!({"bot": bot, "command": command})),
+            "bad_request",
+            "{command}"
+        );
+    }
+    w.ok(
+        "set_agent",
+        json!({"bot": bot, "command": ["cli", "claude", "claude", "--model", "opus"]}),
+    );
+}
+
+#[test]
+fn a_plan_turn_is_refused_before_launch_where_plan_cannot_be_enforced() {
+    let home = home("cli-opencode-plan");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    w.ok(
+        "set_agent",
+        json!({"bot": bot, "command": ["cli", "opencode"]}),
+    );
+    assert_eq!(
+        refusal(
+            &mut w,
+            "prompt",
+            json!({"bot": bot, "nonce": "n1", "text": "plan it", "mode": "plan"})
+        ),
+        "not_supported"
+    );
+    assert!(!home.join("bots").join(&bot).join("args.log").exists());
+}
+
+/// An installed agent that speaks enough ACP: it keeps the `session/new` it was sent. With a
+/// file `mute-new` in the project's folder it never opens a conversation; with `deaf` it opens
+/// one and reads nothing more.
+const STALLING_AGENT: &str = r#"#!/bin/sh
+W="${BATE_WORK_DIR:-.}"
+printf '%s\n' "$$" > "$W/agent.pid"
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | /usr/bin/sed -n 's/^{"id":\([0-9]*\),.*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1,"agentCapabilities":{"mcpCapabilities":{"http":true}}}}\n' "$id" ;;
+    *'"method":"session/new"'*)
+      printf '%s\n' "$line" > "$W/new.tmp"; /bin/mv "$W/new.tmp" "$W/session.json"
+      [ -e "$W/mute-new" ] && exec /bin/sleep 600
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"s1"}}\n' "$id"
+      [ -e "$W/deaf" ] && exec /bin/sleep 600 ;;
+  esac
+done
+"#;
+
+struct Stalling {
+    w: Window,
+    bot: String,
+    dir: PathBuf,
+    _bin: Home,
+    _service: Service,
+    _home: Home,
+}
+
+fn stalling(name: &str, flag: &str) -> Stalling {
+    build_engine();
+    let dirs = home(name);
+    let bin = home(&format!("{name}-bin"));
+    let agent = bin.join("agent.sh");
+    fs::write(&agent, STALLING_AGENT).unwrap();
+    fs::set_permissions(&agent, fs::Permissions::from_mode(0o755)).unwrap();
+    let service = Service::start_with(&dirs, |c| {
+        c.env_remove("APPD_ENGINE");
+    });
+    let mut w = Window::connect(&dirs);
+    let bot = w.create_bot();
+    let dir = dirs.join("bots").join(&bot);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join(flag), "").unwrap();
+    w.ok("set_disk_access", json!({"bot": bot, "wholeDisk": true}));
+    w.ok("set_agent", json!({"bot": bot, "command": [agent]}));
+    Stalling {
+        w,
+        bot,
+        dir,
+        _bin: bin,
+        _service: service,
+        _home: dirs,
+    }
+}
+
+impl Stalling {
+    /// The bridge the agent was given, once it was asked for a conversation.
+    fn bridge(&self) -> (String, String) {
+        let log = self.dir.join("session.json");
+        eventually("the conversation to be asked for", || log.exists());
+        let asked: Value = serde_json::from_str(&fs::read_to_string(log).unwrap()).unwrap();
+        let server = &asked["params"]["mcpServers"][0];
+        assert_eq!(server["name"], "bate", "{asked}");
+        (
+            server["url"].as_str().unwrap().to_owned(),
+            server["headers"][0]["value"].as_str().unwrap().to_owned(),
+        )
+    }
+
+    fn assert_nothing_left(&self, bridge: &(String, String)) {
+        let pid: i32 = fs::read_to_string(self.dir.join("agent.pid"))
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        eventually("the agent's processes to go", || group_is_gone(pid));
+        eventually("the bridge to close", || {
+            std::net::TcpStream::connect(("127.0.0.1", bridge_port(&bridge.0))).is_err()
+        });
+    }
+}
+
+fn group_is_gone(pid: i32) -> bool {
+    // SAFETY: signal 0 only asks whether the process group exists.
+    let rc = unsafe { libc::killpg(pid, 0) };
+    rc != 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+}
+
+#[test]
+fn abort_while_an_installed_agent_starts_leaves_no_process_and_no_bridge() {
+    let mut s = stalling("acp-abort-start", "mute-new");
+    let prompt =
+        s.w.send("prompt", json!({"bot": s.bot, "nonce": "n1", "text": "hi"}));
+    let bridge = s.bridge();
+    s.w.ok("abort", json!({"bot": s.bot}));
+    s.assert_nothing_left(&bridge);
+    let reply =
+        s.w.wait_for(|f| f["type"] == "response" && f["id"] == prompt.as_str());
+    assert_eq!(reply["success"], false, "{reply}");
+}
+
+#[test]
+fn an_agent_that_stops_reading_cannot_keep_its_turn_processes_or_bridge() {
+    let mut s = stalling("acp-deaf", "deaf");
+    // Far over what a pipe holds.
+    let text = "x".repeat(400_000);
+    s.w.ok("prompt", json!({"bot": s.bot, "nonce": "n1", "text": text}));
+    let bridge = s.bridge();
+    let end =
+        s.w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "turn_end");
+    assert_eq!(end["entry"]["reason"], "error", "{end}");
+    s.assert_nothing_left(&bridge);
+}
+
+/// The bridge address and token in the last MCP config the mock `claude` was given.
+fn cli_bridge(dir: &Path) -> (String, String) {
+    let config: Value =
+        serde_json::from_str(&fs::read_to_string(dir.join("mcp-cfg.json")).unwrap()).unwrap();
+    let env = &config["mcpServers"]["bate"]["env"];
+    (
+        env["BATE_MCP_BRIDGE_URL"].as_str().unwrap().to_owned(),
+        format!("Bearer {}", env["BATE_MCP_BRIDGE_TOKEN"].as_str().unwrap()),
+    )
+}
+
+#[test]
+fn a_direct_engines_bridge_token_is_its_turns_alone_and_abort_leaves_nothing() {
+    build_engine();
+    let home = home("cli-token");
+    let bin = self::home("cli-token-bin");
+    let _service = Service::start_with(&home, |c| {
+        c.env_remove("APPD_ENGINE");
+    });
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    let dir = home.join("bots").join(&bot);
+    let mock = mock_approving_claude(&bin, &bot);
+    w.ok(
+        "set_agent",
+        json!({"bot": bot, "command": ["cli", "claude", mock]}),
+    );
+    let list = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"});
+    let ended = |w: &mut Window| {
+        w.wait_for(|f| {
+            f["type"] == "transcript" && f["bot"] == bot && f["entry"]["type"] == "turn_end"
+        })
+    };
+
+    w.ok("prompt", json!({"bot": bot, "nonce": "n1", "text": "go"}));
+    ended(&mut w);
+    let first = cli_bridge(&dir);
+    assert_eq!(bridge_status(&first, list.clone()), 401);
+
+    // A turn that waits for the person on the CLI's own permission prompt.
+    fs::write(
+        dir.join("calls.jsonl"),
+        approve_call(10, "Bash", json!({"command": "ls"})) + "\n",
+    )
+    .unwrap();
+    w.ok("prompt", json!({"bot": bot, "nonce": "n2", "text": "go"}));
+    let question = card(&mut w, &bot);
+    let second = cli_bridge(&dir);
+    assert_ne!(first.1, second.1);
+    assert_eq!(bridge_status(&first, list.clone()), 401);
+    assert_eq!(bridge_status(&second, list.clone()), 200);
+    let pid: i32 = fs::read_to_string(dir.join("cli.pid"))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+
+    w.ok("abort", json!({"bot": bot}));
+    assert_eq!(ended(&mut w)["entry"]["reason"], "aborted");
+    eventually("the CLI's processes to go", || group_is_gone(pid));
+    assert!(questions(&mut w, &bot).is_empty());
+    assert_eq!(bridge_status(&second, list), 401);
+    assert_eq!(
+        refusal(
+            &mut w,
+            "answer",
+            json!({"bot": bot, "question": question, "choice": "Approve"})
+        ),
+        "no_such_question"
+    );
+}
+
+/// Every direct engine: it writes which session a run used to `sid.log`. A session is the one
+/// named to resume, the session file, or else a new one of its own.
+const RESUMING_CLI: &str = r#"#!/bin/sh
+W="${BATE_WORK_DIR:-.}"
+sid="vendor-$$"
+prev=""
+for a in "$@"; do
+  [ "$a" = "--" ] && break
+  case "$prev" in --resume|resume|--session) sid="$a" ;; esac
+  prev="$a"
+done
+printf '%s\n' "$sid" >> "$W/sid.log"
+case "$0" in
+  *claude*) printf '{"type":"system","subtype":"init","session_id":"%s","mcp_servers":[{"name":"bate","status":"connected"}]}\n' "$sid"
+    printf '{"type":"result","is_error":false,"session_id":"%s"}\n' "$sid" ;;
+  *codex*) printf '{"type":"thread.started","thread_id":"%s"}\n' "$sid" ;;
+  *opencode*) printf '{"type":"text","sessionID":"%s","part":{"text":"ok"}}\n' "$sid" ;;
+  *) printf 'turn\n' >> "$sid" ;;
+esac
+"#;
+
+#[test]
+fn every_direct_engine_resumes_each_conversations_own_session_after_a_restart() {
+    build_engine();
+    let bin = home("cli-resume-bin");
+    for kind in ["claude", "codex", "opencode", "pi", "omp"] {
+        let home = home(&format!("cli-resume-{kind}"));
+        let mock = bin.join(format!("mock-{kind}"));
+        fs::write(&mock, RESUMING_CLI).unwrap();
+        fs::set_permissions(&mock, fs::Permissions::from_mode(0o755)).unwrap();
+        let start = || {
+            Service::start_with(&home, |c| {
+                c.env_remove("APPD_ENGINE");
+            })
+        };
+        let service = start();
+        let mut w = Window::connect(&home);
+        let bot = w.create_bot();
+        let dir = home.join("bots").join(&bot);
+        w.ok(
+            "set_agent",
+            json!({"bot": bot, "command": ["cli", kind, mock]}),
+        );
+        let mut n = 0;
+        // Which session the turn of `conversation` used.
+        let mut turn = |w: &mut Window, conversation: &Value| -> String {
+            n += 1;
+            w.ok(
+                "prompt",
+                json!({"bot": bot, "conversation": conversation, "nonce": format!("n{n}"), "text": "go"}),
+            );
+            let end = w.wait_for(|f| {
+                f["type"] == "transcript" && f["bot"] == bot && f["entry"]["type"] == "turn_end"
+            });
+            assert_eq!(end["entry"]["reason"], "done", "{kind}: {end}");
+            eventually("the turn to end", || bot_row(w, &bot)["busy"] == false);
+            let log = fs::read_to_string(dir.join("sid.log")).unwrap();
+            assert_eq!(log.lines().count(), n, "{kind}: {log}");
+            log.lines().last().unwrap().to_owned()
+        };
+        let another = |w: &mut Window| {
+            w.ok("new_conversation", json!({"bot": bot}));
+            w.ok("open_bot", json!({"bot": bot}))["conversation"].clone()
+        };
+        let a = w.ok("open_bot", json!({"bot": bot}))["conversation"].clone();
+        let a_session = turn(&mut w, &a);
+        let b = another(&mut w);
+        let b_session = turn(&mut w, &b);
+        assert_ne!(a_session, b_session, "{kind}");
+
+        drop(w);
+        drop(service);
+        let _service = start();
+        let mut w = Window::connect(&home);
+        assert_eq!(turn(&mut w, &a), a_session, "{kind}");
+        assert_eq!(turn(&mut w, &b), b_session, "{kind}");
+        // Two new conversations after the restart get sessions of their own.
+        let c = another(&mut w);
+        let c_session = turn(&mut w, &c);
+        let d = another(&mut w);
+        let d_session = turn(&mut w, &d);
+        let all = [&a_session, &b_session, &c_session, &d_session];
+        let distinct: std::collections::HashSet<_> = all.iter().collect();
+        assert_eq!(distinct.len(), 4, "{kind}: {all:?}");
+        assert_eq!(turn(&mut w, &c), c_session, "{kind}");
+    }
+}
+
+#[test]
+fn a_bridge_result_that_comes_after_its_turn_is_refused() {
+    let home = home("bridge-late");
+    let fake = home.join("fake-osascript");
+    fs::write(
+        &fake,
+        r#"#!/bin/sh
+dir=$(dirname "$0")
+touch "$dir/started"
+while [ ! -e "$dir/release" ]; do sleep 0.02; done
+echo 'app says late'
+touch "$dir/done"
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
+    let _service = Service::start_with(&home, |c| {
+        c.env("APPD_ENGINE", home.join("fake-engine"))
+            .env("BATE_OSASCRIPT", &fake);
+    });
+    let mut w = Window::connect(&home);
+    let (bot, bridge) = bridged_bot(&mut w, &home);
+    let call = call_in_background(
+        &bridge,
+        "apple",
+        json!({"tool": "messages", "args": {"action": "send", "to": "+49100", "text": "hello"}}),
+    );
+    let question = card(&mut w, &bot);
+    w.ok(
+        "answer",
+        json!({"bot": bot, "question": question, "choice": "Approve"}),
+    );
+    eventually("the app to be asked", || home.join("started").exists());
+    w.ok("abort", json!({"bot": bot}));
+    assert_refused(&call.join().unwrap(), "turn ended");
+    fs::write(home.join("release"), "").unwrap();
+    let ended = w.wait_for(|f| {
+        f["type"] == "transcript" && f["bot"] == bot && f["entry"]["type"] == "tool_end"
+    });
+    assert_eq!(ended["entry"]["isError"], true, "{ended}");
+    assert!(!ended.to_string().contains("app says late"), "{ended}");
+}
+
+/// The bot's transcript entries.
+fn transcript_of(w: &mut Window, bot: &str) -> Vec<Value> {
+    w.ok("open_bot", json!({"bot": bot}))["history"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["entry"].clone())
+        .collect()
+}
+
+#[test]
+fn a_plan_prompt_the_engine_cannot_run_is_not_queued() {
+    let home = home("plan-not-queued");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    w.ok(
+        "set_agent",
+        json!({"bot": bot, "command": ["cli", "opencode"]}),
+    );
+    work_turn(&mut w, &bot, "n1");
+    assert_eq!(
+        refusal(
+            &mut w,
+            "prompt",
+            json!({"bot": bot, "nonce": "n2", "text": "plan it", "mode": "plan"})
+        ),
+        "not_supported"
+    );
+    assert_eq!(w.ok("open_bot", json!({"bot": bot}))["queue"], json!([]));
+}
+
+#[test]
+fn a_queued_prompt_that_can_no_longer_run_leaves_the_queue_and_the_rest_go_on() {
+    let home = home("plan-unrunnable");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    work_turn(&mut w, &bot, "n1");
+    let plan = json!({"bot": bot, "nonce": "n2", "text": "say planned", "mode": "plan"});
+    assert_eq!(w.ok("prompt", plan)["queued"], true);
+    let after = json!({"bot": bot, "nonce": "n3", "text": "say after"});
+    assert_eq!(w.ok("prompt", after)["queued"], true);
+    // Stopped: the queue pauses, and the engine is switched to one that cannot enforce Plan.
+    w.ok("abort", json!({"bot": bot}));
+    eventually("the turn to end", || bot_row(&mut w, &bot)["busy"] == false);
+    w.ok(
+        "set_agent",
+        json!({"bot": bot, "command": ["cli", "opencode"]}),
+    );
+    // A prompt sent before the old engine is gone would go to it.
+    eventually("the old engine to stop", || {
+        fs::read_to_string(home.join("logs/appd.log"))
+            .unwrap_or_default()
+            .contains("engine stopped")
+    });
+    w.ok(
+        "prompt",
+        json!({"bot": bot, "nonce": "n4", "text": "say later"}),
+    );
+    eventually("what was behind it to run", || {
+        prompts_received(&home, &bot, "n4") == 1
+    });
+    assert_eq!(prompts_received(&home, &bot, "n3"), 1);
+    assert_eq!(prompts_received(&home, &bot, "n2"), 0);
+    let entries = transcript_of(&mut w, &bot);
+    assert!(
+        entries.iter().any(|e| e["type"] == "notice"
+            && e["text"]
+                .as_str()
+                .is_some_and(|t| t.contains("say planned") && t.contains("Plan mode"))),
+        "{entries:?}"
+    );
+}
+
+/// An installed agent that speaks ACP, keeps the server it was last given (`client.json`, its
+/// client, which a load replaces) and can keep working after a turn. A prompt with `START-BG`
+/// starts background work that, once there is a file `fire`, writes a note through Bate's tools
+/// twice: with what it held when it began and with the client as it is then. A prompt with
+/// `STAY` runs until it is cancelled. Files in its folder: `no-load` (it cannot load),
+/// `hold-load` (a load waits for `load-go`), `fail-load`, `fail-init`.
+const WORKING_AGENT: &str = r#"#!/bin/sh
+printf '%s\n' "$$" >> agents.pid
+url() { /usr/bin/sed -n 's/.*"url":"\([^"]*\)".*/\1/p' client.json; }
+auth() { /usr/bin/sed -n 's/.*"value":"\(Bearer [^"]*\)".*/\1/p' client.json; }
+call() {
+  /usr/bin/curl -s -m 5 --noproxy '*' -H "Authorization: $2" -H 'Content-Type: application/json' \
+    -d "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"memory_write\",\"arguments\":{\"name\":\"$3\",\"text\":\"x\"}}}" "$1" >> calls.log
+}
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | /usr/bin/sed -n 's/^{"id":\([0-9]*\),.*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      [ -e fail-init ] && exit 1
+      load=true; [ -e no-load ] && load=false
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":%s,"mcpCapabilities":{"http":true}}}}\n' "$id" "$load" ;;
+    *'"method":"session/new"'*|*'"method":"session/load"'*)
+      printf '%s\n' "$line" >> sessions.log
+      printf '%s\n' "$line" > client.tmp; /bin/mv client.tmp client.json
+      case "$line" in
+        *'"method":"session/new"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"s1"}}\n' "$id" ;;
+        *)
+          if [ -e hold-load ]; then while [ ! -e load-go ]; do /bin/sleep 0.02; done; fi
+          if [ -e fail-load ]; then printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32002,"message":"gone"}}\n' "$id"
+          else printf '{"jsonrpc":"2.0","id":%s,"result":null}\n' "$id"; fi ;;
+      esac ;;
+    *'"method":"session/prompt"'*)
+      prompt=$id
+      case "$line" in
+        *START-BG*)
+          held_url=$(url); held_auth=$(auth)
+          ( while [ ! -e fire ]; do /bin/sleep 0.02; done
+            call "$held_url" "$held_auth" bg-held.md
+            call "$(url)" "$(auth)" bg-reloaded.md
+            : > fired ) </dev/null >/dev/null 2>&1 &
+          printf '%s\n' "$!" > bg.pid.tmp; /bin/mv bg.pid.tmp bg.pid ;;
+      esac
+      case "$line" in
+        *STAY*) ;;
+        *) printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn"}}\n' "$id" ;;
+      esac ;;
+    *'"method":"session/cancel"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"cancelled"}}\n' "$prompt" ;;
+  esac
+done
+"#;
+
+/// A service that runs the real engine program with [`WORKING_AGENT`].
+struct Working {
+    w: Window,
+    bot: String,
+    dir: PathBuf,
+    agent: PathBuf,
+    _bin: Home,
+    service: Option<Service>,
+    home: Home,
+}
+
+fn real_engine(home: &Path) -> Service {
+    Service::start_with(home, |c| {
+        c.env_remove("APPD_ENGINE");
+    })
+}
+
+fn working_bot(w: &mut Window, home: &Path, agent: &Path, name: &str, flags: &[&str]) -> String {
+    let bot = w.ok("create_bot", json!({"name": name}))["bot"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let dir = home.join("bots").join(&bot);
+    fs::create_dir_all(&dir).unwrap();
+    for flag in flags {
+        fs::write(dir.join(flag), "").unwrap();
+    }
+    w.ok("set_disk_access", json!({"bot": bot, "wholeDisk": true}));
+    w.ok("set_agent", json!({"bot": bot, "command": [agent]}));
+    for kind in ["connector", "write"] {
+        w.ok(
+            "set_permission",
+            json!({"bot": bot, "kind": kind, "level": "always"}),
+        );
+    }
+    bot
+}
+
+impl Working {
+    fn new(name: &str, flags: &[&str]) -> Working {
+        build_engine();
+        let home = home(name);
+        let bin = self::home(&format!("{name}-bin"));
+        let agent = bin.join("agent.sh");
+        fs::write(&agent, WORKING_AGENT).unwrap();
+        fs::set_permissions(&agent, fs::Permissions::from_mode(0o755)).unwrap();
+        let service = real_engine(&home);
+        let mut w = Window::connect(&home);
+        let bot = working_bot(&mut w, &home, &agent, "Ada", flags);
+        let dir = home.join("bots").join(&bot);
+        Working {
+            w,
+            bot,
+            dir,
+            agent,
+            _bin: bin,
+            service: Some(service),
+            home,
+        }
+    }
+
+    fn restart_service(&mut self) {
+        self.service = None;
+        self.service = Some(real_engine(&self.home));
+        self.w = Window::connect(&self.home);
+    }
+
+    fn prompt(&mut self, nonce: &str, text: &str, mode: &str) -> Value {
+        self.w.ok(
+            "prompt",
+            json!({"bot": self.bot, "nonce": nonce, "text": text, "mode": mode}),
+        )
+    }
+
+    /// The next `entry` of the bot's transcript of this kind.
+    fn entry(&mut self, kind: &str) -> Value {
+        let bot = self.bot.clone();
+        self.w.wait_for(|f| {
+            f["type"] == "transcript" && f["bot"] == bot && f["entry"]["type"] == kind
+        })["entry"]
+            .clone()
+    }
+
+    fn turn(&mut self, nonce: &str, text: &str, mode: &str) {
+        self.prompt(nonce, text, mode);
+        let end = self.entry("turn_end");
+        assert_eq!(end["reason"], "done", "{end}");
+    }
+
+    fn running_turn(&mut self, nonce: &str) {
+        self.prompt(nonce, "STAY", "act");
+        self.entry("turn_start");
+    }
+
+    /// The process groups of every agent started so far.
+    fn agents(&self) -> Vec<i32> {
+        complete_lines(&self.dir.join("agents.pid"))
+            .iter()
+            .map(|line| line.parse().unwrap())
+            .collect()
+    }
+
+    /// The bridge in the client the agent holds now.
+    fn client(&self) -> (String, String) {
+        client_of(&self.dir)
+    }
+
+    /// The bridge the first agent was given: what it still holds once it was replaced.
+    fn first_client(&self) -> (String, String) {
+        bridge_in(&complete_lines(&self.dir.join("sessions.log"))[0])
+    }
+
+    /// Lets the background work go on, and holds that it gets nothing.
+    fn assert_background_gets_nothing(&mut self, old: i32) {
+        fs::write(self.dir.join("fire"), "").unwrap();
+        let fired = self.dir.join("fired");
+        eventually("the old agent to be gone, or its work to be done", || {
+            fired.exists() || group_is_gone(old)
+        });
+        let notes = self
+            .w
+            .ok("list_memory", json!({"bot": self.bot}))
+            .to_string();
+        assert!(!notes.contains("bg-"), "{notes}");
+        assert!(group_is_gone(old), "the old agent's processes still run");
+    }
+}
+
+fn client_of(dir: &Path) -> (String, String) {
+    bridge_in(&fs::read_to_string(dir.join("client.json")).unwrap())
+}
+
+/// The bridge named in a `session/new` or `session/load` request.
+fn bridge_in(line: &str) -> (String, String) {
+    let asked: Value = serde_json::from_str(line).unwrap();
+    let server = &asked["params"]["mcpServers"][0];
+    assert_eq!(server["name"], "bate", "{asked}");
+    (
+        server["url"].as_str().unwrap().to_owned(),
+        server["headers"][0]["value"].as_str().unwrap().to_owned(),
+    )
+}
+
+/// After a restricted turn: the agent was started anew, loaded the conversation, and has a new
+/// token; the old one lets nothing in.
+fn assert_started_anew(s: &mut Working, old: (String, String)) {
+    s.running_turn("next");
+    let first = s.agents()[0];
+    s.assert_background_gets_nothing(first);
+    let new = s.client();
+    assert_ne!(old.1, new.1);
+    assert_eq!(
+        bridge_status(
+            &old,
+            json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+        ),
+        401
+    );
+    let write = bridge_tool(&new, "memory_write", note("now.md"));
+    assert_eq!(write["isError"], false, "{write}");
+    let sessions = complete_lines(&s.dir.join("sessions.log"));
+    let last = sessions.last().unwrap();
+    assert!(
+        last.contains("session/load") && last.contains(r#""sessionId":"s1""#),
+        "{sessions:?}"
+    );
+}
+
+#[test]
+fn nothing_left_of_a_plan_turn_acts_in_the_next_turn() {
+    let mut s = Working::new("acp-after-plan", &[]);
+    s.turn("n1", "START-BG", "plan");
+    let old = s.first_client();
+    assert_started_anew(&mut s, old);
+}
+
+#[test]
+fn nothing_left_of_a_stopped_turn_acts_in_the_next_turn() {
+    let mut s = Working::new("acp-after-stop", &[]);
+    s.prompt("n1", "START-BG STAY", "act");
+    let bg = s.dir.join("bg.pid");
+    eventually("the background work to begin", || bg.exists());
+    let old = s.first_client();
+    s.w.ok("abort", json!({"bot": s.bot}));
+    assert_eq!(s.entry("turn_end")["reason"], "aborted");
+    assert_started_anew(&mut s, old);
+}
+
+#[test]
+fn nothing_left_of_work_for_another_bot_acts_in_the_next_turn() {
+    let mut s = Working::new("acp-after-delegated", &[]);
+    let asker = working_bot(&mut s.w, &s.home, &s.agent, "Bee", &[]);
+    let asker_dir = s.home.join("bots").join(&asker);
+    let project = json!({"name": "Team", "bots": [asker, s.bot], "lead": asker});
+    s.w.ok("set_project", json!({"project": project}));
+    s.w.ok(
+        "prompt",
+        json!({"bot": asker, "nonce": "a1", "text": "STAY"}),
+    );
+    s.w.wait_for(|f| {
+        f["type"] == "transcript" && f["bot"] == asker && f["entry"]["type"] == "turn_start"
+    });
+    let sent = bridge_tool(
+        &client_of(&asker_dir),
+        "message_bot",
+        json!({"to": "Ada", "text": "START-BG"}),
+    );
+    assert_eq!(sent["isError"], false, "{sent}");
+    assert_eq!(s.entry("turn_end")["reason"], "done");
+    let old = s.first_client();
+    assert_started_anew(&mut s, old);
+}
+
+#[test]
+fn an_ordinary_turn_restarts_nothing() {
+    let mut s = Working::new("acp-ordinary", &[]);
+    s.turn("n1", "hi", "act");
+    let old = s.client();
+    s.running_turn("n2");
+    assert_eq!(s.agents().len(), 1);
+    assert_eq!(complete_lines(&s.dir.join("sessions.log")).len(), 1);
+    assert_eq!(s.client(), old);
+    let write = bridge_tool(&old, "memory_write", note("now.md"));
+    assert_eq!(write["isError"], false, "{write}");
+}
+
+#[test]
+fn an_agent_that_cannot_load_has_no_bate_tools_until_a_new_conversation() {
+    let mut s = Working::new("acp-no-load", &["no-load"]);
+    s.turn("n1", "START-BG", "plan");
+    let notice = s.entry("notice");
+    assert!(
+        notice["text"]
+            .as_str()
+            .is_some_and(|t| t.contains("Bate's tools are off") && t.contains("load")),
+        "{notice}"
+    );
+    // The same process goes on, and nothing it holds does anything.
+    let old = s.client();
+    s.running_turn("n2");
+    assert_eq!(s.agents().len(), 1);
+    fs::write(s.dir.join("fire"), "").unwrap();
+    let fired = s.dir.join("fired");
+    eventually("the background work to be done", || fired.exists());
+    let call = tool_request("memory_write", note("off.md"));
+    assert_ne!(bridge_status(&old, call), 200);
+    let notes = s.w.ok("list_memory", json!({"bot": s.bot})).to_string();
+    assert!(
+        !notes.contains("bg-") && !notes.contains("off.md"),
+        "{notes}"
+    );
+
+    s.w.ok("abort", json!({"bot": s.bot}));
+    s.entry("turn_end");
+    s.w.ok("new_conversation", json!({"bot": s.bot}));
+    s.running_turn("n3");
+    let agents = s.agents();
+    assert_eq!(agents.len(), 2, "{agents:?}");
+    eventually("the old agent to go", || group_is_gone(agents[0]));
+    let write = bridge_tool(&s.client(), "memory_write", note("now.md"));
+    assert_eq!(write["isError"], false, "{write}");
+}
+
+#[test]
+fn a_prompt_that_arrives_while_the_agent_starts_anew_waits_for_it() {
+    let mut s = Working::new("acp-renew-prompt", &["hold-load"]);
+    s.turn("n1", "hi", "plan");
+    let dir = s.dir.clone();
+    eventually("the load to be asked for", || {
+        complete_lines(&dir.join("sessions.log")).len() == 2
+    });
+    assert_eq!(s.prompt("n2", "hi", "act")["queued"], true);
+    fs::write(s.dir.join("load-go"), "").unwrap();
+    assert_eq!(s.entry("turn_end")["reason"], "done");
+    assert_eq!(s.agents().len(), 2);
+}
+
+#[test]
+fn abort_while_the_agent_starts_anew_leaves_no_process() {
+    let mut s = Working::new("acp-renew-abort", &["hold-load"]);
+    s.prompt("n1", "STAY", "act");
+    s.entry("turn_start");
+    s.w.ok("abort", json!({"bot": s.bot}));
+    let dir = s.dir.clone();
+    eventually("the load to be asked for", || {
+        complete_lines(&dir.join("sessions.log")).len() == 2
+    });
+    let bridge = s.client();
+    s.w.ok("abort", json!({"bot": s.bot}));
+    let agents = s.agents();
+    eventually("every agent process to go", || {
+        agents.iter().all(|pid| group_is_gone(*pid))
+    });
+    eventually("the bridge to close", || {
+        std::net::TcpStream::connect(("127.0.0.1", bridge_port(&bridge.0))).is_err()
+    });
+    fs::remove_file(s.dir.join("hold-load")).unwrap();
+    s.turn("n2", "hi", "act");
+}
+
+#[test]
+fn a_load_that_fails_after_the_restart_does_not_stop_the_bot() {
+    let mut s = Working::new("acp-renew-load-fails", &["fail-load"]);
+    s.turn("n1", "hi", "plan");
+    let dir = s.dir.clone();
+    eventually("the second agent to be refused and gone", || {
+        let agents = complete_lines(&dir.join("agents.pid"));
+        agents.len() == 2 && agents.iter().all(|p| group_is_gone(p.parse().unwrap()))
+    });
+    s.turn("n2", "hi", "act");
+}
+
+#[test]
+fn an_agent_that_does_not_start_again_does_not_stop_the_bot() {
+    let mut s = Working::new("acp-renew-init-fails", &[]);
+    s.prompt("n1", "STAY", "act");
+    s.entry("turn_start");
+    fs::write(s.dir.join("fail-init"), "").unwrap();
+    s.w.ok("abort", json!({"bot": s.bot}));
+    let dir = s.dir.clone();
+    eventually("the second agent to fail and be gone", || {
+        let agents = complete_lines(&dir.join("agents.pid"));
+        agents.len() == 2 && agents.iter().all(|p| group_is_gone(p.parse().unwrap()))
+    });
+    fs::remove_file(s.dir.join("fail-init")).unwrap();
+    s.turn("n2", "hi", "act");
+}
+
+#[test]
+fn a_restriction_holds_over_a_restart_of_the_service() {
+    let mut s = Working::new("acp-renew-service", &["hold-load"]);
+    s.turn("n1", "START-BG", "plan");
+    let first = s.agents()[0];
+    let old = s.first_client();
+    s.restart_service();
+    fs::remove_file(s.dir.join("hold-load")).unwrap();
+    s.running_turn("n2");
+    s.assert_background_gets_nothing(first);
+    assert_ne!(s.client().1, old.1);
+}
+
+#[test]
+fn an_engine_the_service_stops_leaves_no_agent_process() {
+    let mut s = Working::new("acp-stopped-engine", &[]);
+    s.turn("n1", "START-BG", "act");
+    let dir = s.dir.clone();
+    eventually("the background work", || dir.join("bg.pid").exists());
+    let first = s.agents()[0];
+    // Moving the idle bot into a project stops its engine: the next one is sent its notes.
+    s.w.ok(
+        "set_project",
+        json!({"project": {"name": "Ops", "bots": [s.bot]}}),
+    );
+    eventually("the agent and its work to go", || group_is_gone(first));
 }

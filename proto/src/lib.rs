@@ -9,6 +9,7 @@ use std::io::{self, BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, Stdio};
 
+pub mod agents;
 pub mod apple;
 pub mod brief;
 pub mod browser;
@@ -268,6 +269,13 @@ pub enum Op {
         checker: Option<Checker>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         error: Option<String>,
+    },
+    /// `agentcore acp` only: end the agent and its whole process group and start it again, told
+    /// these servers; with `load`, load the open conversation again. An error: the agent cannot
+    /// load a conversation, and goes on as it was.
+    Renew {
+        connectors: Vec<connectors::Connector>,
+        load: bool,
     },
     /// Finish and exit.
     Stop,

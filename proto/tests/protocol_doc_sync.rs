@@ -21,6 +21,7 @@ enum OpKind {
     SideAsk,
     CallTool,
     Connectors,
+    Renew,
     RetryConnector,
     Instructions,
     SkillFolders,
@@ -55,6 +56,7 @@ impl OpKind {
         Self::SideAsk,
         Self::CallTool,
         Self::Connectors,
+        Self::Renew,
         Self::RetryConnector,
         Self::Instructions,
         Self::SkillFolders,
@@ -123,6 +125,10 @@ impl OpKind {
             },
             Self::Connectors => Op::Connectors {
                 connectors: Vec::new(),
+            },
+            Self::Renew => Op::Renew {
+                connectors: Vec::new(),
+                load: false,
             },
             Self::RetryConnector => Op::RetryConnector {
                 name: String::new(),
@@ -198,6 +204,7 @@ impl OpKind {
             Op::SideAsk { .. } => Self::SideAsk,
             Op::CallTool { .. } => Self::CallTool,
             Op::Connectors { .. } => Self::Connectors,
+            Op::Renew { .. } => Self::Renew,
             Op::RetryConnector { .. } => Self::RetryConnector,
             Op::Instructions { .. } => Self::Instructions,
             Op::SkillFolders { .. } => Self::SkillFolders,

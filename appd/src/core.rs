@@ -14,6 +14,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use jiff::tz::TimeZone;
+use proto::agents::{self, Agent, Cli, cli_rest};
 use proto::brief::{ActionStatus, BriefAction, BriefCard, Risk};
 use proto::connectors::{Connector, Transport};
 use proto::permissions::{
@@ -343,6 +344,12 @@ pub enum Msg {
     McpBridgeEvent(BridgeEvent),
     /// A scoped `bate/resolve_secret` request arriving over a bot's loopback bridge.
     McpBridgeResolveSecret(BridgeSecretRequest),
+    /// A caller of a bridge gave up on it: the turn's authority ends.
+    McpBridgeRevoke {
+        bot: String,
+        generation: u64,
+        turn: u64,
+    },
     /// Async completion of a Layer-1 plugin MCP tool call (`call_plugin_tool`).
     PluginToolDone {
         client: u64,
@@ -460,6 +467,7 @@ impl Msg {
             Msg::McpBridgeCall(..) => "McpBridgeCall".into(),
             Msg::McpBridgeEvent(..) => "McpBridgeEvent".into(),
             Msg::McpBridgeResolveSecret(..) => "McpBridgeResolveSecret".into(),
+            Msg::McpBridgeRevoke { .. } => "McpBridgeRevoke".into(),
             Msg::KeychainAsked => "KeychainAsked".into(),
             Msg::UpdateDue => "UpdateDue".into(),
             Msg::HelperChanged => "HelperChanged".into(),
@@ -917,51 +925,23 @@ struct KnownAgent {
 }
 
 /// Direct headless CLI kinds supported by `agentcore cli <kind> ...`.
-const DIRECT_CLI_KINDS: &[&str] = &[
-    "claude",
-    "claude-code",
-    "codex",
-    "pi",
-    "omp",
-    "oh-my-pi",
-    "opencode",
-];
-
-fn is_supported_cli_kind(kind: &str) -> bool {
-    DIRECT_CLI_KINDS
-        .iter()
-        .any(|k| k.eq_ignore_ascii_case(kind))
-}
-
-fn cli_default_bin(kind: &str) -> Option<&'static str> {
-    match kind.to_ascii_lowercase().as_str() {
-        "claude" | "claude-code" => Some("claude"),
-        "codex" => Some("codex"),
-        "pi" => Some("pi"),
-        "omp" | "oh-my-pi" => Some("omp"),
-        "opencode" => Some("opencode"),
-        _ => None,
-    }
-}
-
 /// If `command` configures a direct headless CLI engine (`["cli", "<kind>", ...]`), returns the
 /// arguments to pass after `agentcore cli`.
 fn direct_cli_args(command: &[String]) -> Option<&[String]> {
-    let first = command.first()?.as_str();
-    if first != "cli" {
-        return None;
-    }
-    let kind = command.get(1)?.as_str();
-    is_supported_cli_kind(kind).then_some(&command[1..])
+    matches!(Agent::of(command), Some(Agent::Cli(_))).then(|| &command[1..])
 }
 
 /// Returns the binary name or path that `agentcore cli <cli_args...>` will execute.
 fn direct_cli_program(cli_args: &[String]) -> Option<&str> {
-    let kind = cli_args.first()?.as_str();
-    match cli_args.get(1).map(String::as_str) {
-        None | Some("--") => cli_default_bin(kind),
-        Some(arg) if arg.starts_with('-') => cli_default_bin(kind),
-        Some(prog) => Some(prog),
+    let kind = Cli::parse(cli_args.first()?)?;
+    Some(cli_rest(&cli_args[1..]).0.unwrap_or(kind.default_bin()))
+}
+
+/// Refuses the extra arguments of a direct CLI engine that could loosen what it may do.
+fn check_cli_args(command: &[String]) -> Result<(), String> {
+    match Agent::of(command) {
+        Some(Agent::Cli(kind)) => kind.check_args(cli_rest(command.get(2..).unwrap_or_default()).1),
+        _ => Ok(()),
     }
 }
 
@@ -972,7 +952,10 @@ fn agent_lookup_program<'a>(command: &[&'a str]) -> &'a str {
     {
         return match command.get(2).copied() {
             Some(arg) if arg != "--" && !arg.starts_with('-') => arg,
-            _ => cli_default_bin(kind).unwrap_or(kind),
+            _ => match Cli::parse(kind) {
+                Some(kind) => kind.default_bin(),
+                None => kind,
+            },
         };
     }
     command[0]
@@ -1080,6 +1063,8 @@ enum Waiter {
     Open(String),
     /// The service's own `connectors`.
     Connectors,
+    /// The service's own `renew` of an installed agent.
+    Renew,
     /// A message from another bot or from a chat, sent on as a prompt.
     Peer { caller: Caller, prompt: Outgoing },
     /// A prompt from the bot's queue, sent now that the bot is free; it leaves the queue once
@@ -1313,6 +1298,8 @@ enum Settles {
     Steer(String, TurnMode),
 }
 
+/// How long an engine that runs an ACP agent has to end the agent and exit.
+const ACP_STOP: Duration = Duration::from_secs(10);
 /// Most pending one-shot user approvals retained per engine turn.
 const MAX_APPROVED_ONCE: usize = 64;
 /// Maximum byte length of a rewound-branch lesson stored in transcripts and returned in RPC responses.
@@ -1390,6 +1377,13 @@ struct Running {
     was: String,
     /// Per-session loopback MCP tool bridge for installed ACP agents; dropped when the engine stops.
     mcp_bridge: Option<BridgeHandle>,
+    /// The engine speaks ACP.
+    acp: bool,
+    /// The turn under way was told to stop: its bridge gets no authority back.
+    aborted: bool,
+    /// The installed agent could not be started anew after a limited turn: no turn gets the
+    /// bridge until it is, for a new conversation.
+    tools_off: bool,
     /// One-shot `(kind, target)` approvals granted by the user during the running turn; each
     /// entry is consumed once by `authorize_privileged` and cleared on turn end, abort, or exit.
     approved_once: Vec<(Kind, String)>,
@@ -1416,6 +1410,8 @@ struct Running {
 pub enum McpReply {
     Bridge {
         generation: u64,
+        /// The bridge's turn the call came in under.
+        turn: u64,
         reply: Sender<Result<String, String>>,
     },
     Client {
@@ -1453,6 +1449,14 @@ impl McpReply {
         }
     }
 
+    /// The bridge's turn, for a call that came over a bridge.
+    fn turn(&self) -> Option<u64> {
+        match self {
+            McpReply::Bridge { turn, .. } => Some(*turn),
+            McpReply::Client { .. } | McpReply::Brief { .. } => None,
+        }
+    }
+
     fn is_client(&self, id: u64) -> bool {
         matches!(self, McpReply::Client { client, .. } if *client == id)
     }
@@ -1466,6 +1470,7 @@ struct McpPending {
     arguments: serde_json::Map<String, Value>,
     kind: Kind,
     target: String,
+    title: String,
     risk: Option<RiskSummary>,
     reply: McpReply,
 }
@@ -2102,6 +2107,18 @@ impl Core {
             Msg::McpBridgeCall(call) => self.on_mcp_bridge_call(call),
             Msg::McpBridgeEvent(event) => self.on_mcp_bridge_event(event),
             Msg::McpBridgeResolveSecret(req) => self.on_mcp_bridge_resolve_secret(req),
+            Msg::McpBridgeRevoke {
+                bot,
+                generation,
+                turn,
+            } => {
+                if self.bridge_live(generation, turn) {
+                    self.revoke_turn(
+                        &bot,
+                        "the caller gave up on a call: the turn's authority ended",
+                    );
+                }
+            }
             Msg::PluginToolDone {
                 client,
                 id,
@@ -2190,6 +2207,16 @@ impl Core {
                     self.deliver_mcp_reply(reply, Err("the bot was deleted".into()));
                     return;
                 }
+                // A result that comes after its turn ended is not passed on.
+                let stale = reply
+                    .generation()
+                    .zip(reply.turn())
+                    .is_some_and(|(generation, turn)| !self.bridge_live(generation, turn));
+                let result = if stale {
+                    Err("the turn ended".into())
+                } else {
+                    result
+                };
                 self.finish_mcp_bridge(&bot, &conversation, call_id, result, reply);
             }
             Msg::Shutdown => {
@@ -3219,6 +3246,7 @@ impl Core {
                         if self.is_paused(&bot) {
                             return Err(refuse_paused());
                         }
+                        self.refuse_plan(&bot, mode)?;
                         if !waiting.is_empty() || !self.free(&bot) {
                             if waiting.len() >= QUEUE_MAX {
                                 return Err((
@@ -5083,11 +5111,11 @@ impl Core {
                         "`command` is a program and up to 63 arguments, or null for Bate's own engine",
                     ));
                 }
-                if let Some(c) = &command
-                    && c[0] == "cli"
-                    && direct_cli_args(c).is_none()
-                {
-                    return Err(bad("unsupported direct CLI engine kind"));
+                if let Some(c) = &command {
+                    if Agent::of(c).is_none() {
+                        return Err(bad("unsupported direct CLI engine kind"));
+                    }
+                    check_cli_args(c).map_err(bad)?;
                 }
                 if self.store.agent(&bot).map_err(internal)? != command {
                     if self.checking(&bot) || self.engines.get(&bot).is_some_and(|r| r.busy) {
@@ -5249,6 +5277,10 @@ impl Core {
                 }
                 self.store.set_level(&bot, kind, level).map_err(internal)?;
                 self.broadcast(&json!({"type": "permissions_changed", "bot": bot}));
+                if kind == Kind::Connector && level == Level::Never {
+                    self.revoke_turn(&bot, NOT_ALLOWED);
+                }
+                self.recheck_bridge_pending();
                 // A connector's row shows what is left to confirm only at this level.
                 if kind == Kind::Connector {
                     self.broadcast(&json!({"type": "connectors_changed", "bot": bot}));
@@ -5319,6 +5351,7 @@ impl Core {
                 self.store
                     .set_blocked(&bot, tool, blocked)
                     .map_err(internal)?;
+                self.recheck_bridge_pending();
                 self.broadcast(&json!({"type": "permissions_changed", "bot": bot}));
                 self.connectors_changed(&bot);
                 Ok(Some(json!({})))
@@ -7439,6 +7472,7 @@ impl Core {
             Some(c) => c.to_owned(),
             None => self.current_conversation(bot)?,
         };
+        self.refuse_plan(bot, prompt.mode)?;
         let nonce = prompt.nonce.clone();
         if let Some(existing) = self.store.ledger(bot, &nonce).map_err(internal)?
             && existing.conflicts_with(&prompt.text)
@@ -7510,6 +7544,21 @@ impl Core {
         sent
     }
 
+    /// Refuses a Plan turn of an engine that cannot enforce it (`not_supported`).
+    fn refuse_plan(&self, bot: &str, mode: TurnMode) -> Result<(), Refusal> {
+        if mode.is_plan()
+            && let Some(command) = self.store.agent(bot).map_err(internal)?
+            && Agent::of(&command).is_some_and(|a| a.capabilities().plan == agents::Plan::Refused)
+        {
+            return Err((
+                "not_supported",
+                "Plan mode cannot be enforced for this installed agent, so the turn is not started"
+                    .into(),
+            ));
+        }
+        Ok(())
+    }
+
     /// The conversation a request names, which must be the bot's; else the bot's current one.
     fn conversation_of(&self, f: &Value, bot: &str) -> Result<String, Refusal> {
         match f.get("conversation") {
@@ -7555,6 +7604,10 @@ impl Core {
         // No turn, no prompt on its way, no compaction: else the engine is not ours to move.
         if !self.free(bot) {
             return Err(("busy", "the bot is working in another conversation".into()));
+        }
+        // Another conversation of an agent whose tools are off: what it runs ends first.
+        if self.engines[bot].tools_off {
+            self.renew_agent(bot, false)?;
         }
         let op = self.open_op(bot, conversation)?;
         let r = self.engines.get_mut(bot).expect("engine just ensured");
@@ -7613,14 +7666,41 @@ impl Core {
 
     fn send_op(&mut self, bot: &str, op: Op, waiter: Waiter) -> Result<(), Refusal> {
         self.ensure_engine(bot, None)?;
+        if matches!(op, Op::Abort) {
+            self.engines
+                .get_mut(bot)
+                .expect("engine just ensured")
+                .aborted = true;
+            self.revoke_turn(bot, "the turn was stopped");
+        } else if matches!(op, Op::Prompt { .. }) && !self.engines[bot].busy {
+            self.engines
+                .get_mut(bot)
+                .expect("engine just ensured")
+                .aborted = false;
+            // A stdio `bate` server is started anew each turn, so each turn gets its own token.
+            if let Some(bridge) = &self.engines[bot].mcp_bridge
+                && bridge.is_stdio()
+            {
+                bridge.rotate();
+                let connectors = self.engine_connectors(bot).map_err(internal)?;
+                self.send_op(bot, Op::Connectors { connectors }, Waiter::Quiet)?;
+            }
+        }
         self.counter += 1;
         let id = self.counter.to_string();
         let r = self.engines.get_mut(bot).expect("engine just ensured");
+        // An agent that has not opened the conversation holds the prompt back, and may never
+        // answer: stopping it is the only way to stop that.
+        if matches!(op, Op::Abort) && r.acp && (!r.ready || r.opening > 0) {
+            write_op(bot, r, &id, &Op::Stop);
+            self.on_response(bot, waiter, None);
+            return Ok(());
+        }
         if matches!(op, Op::Abort | Op::Open { .. } | Op::Start { .. }) {
             r.approved_once.clear();
         }
         r.waiting.insert(id.clone(), waiter);
-        if matches!(op, Op::Open { .. } | Op::Start { .. }) {
+        if matches!(op, Op::Open { .. } | Op::Start { .. } | Op::Renew { .. }) {
             r.opening += 1;
         }
         if r.ready {
@@ -7629,6 +7709,18 @@ impl Core {
             r.queued.push((id, op));
         }
         Ok(())
+    }
+
+    /// Has the installed agent of `bot` ended, its whole process group with it, and started again
+    /// with a new token, so that nothing it still runs can use Bate's tools in a later turn. With
+    /// `load` it loads the open conversation again; an agent that cannot goes on, without them.
+    fn renew_agent(&mut self, bot: &str, load: bool) -> Result<(), Refusal> {
+        if let Some(bridge) = self.engines.get(bot).and_then(|r| r.mcp_bridge.as_ref()) {
+            bridge.rotate();
+        }
+        // The bridge of the running engine is among them.
+        let connectors = self.engine_connectors(bot).map_err(internal)?;
+        self.send_op(bot, Op::Renew { connectors, load }, Waiter::Renew)
     }
 
     /// Starts the bot's engine if it has none, with `conversation` open, else the current one.
@@ -7685,7 +7777,14 @@ impl Core {
         let extra_folders = self.store.extra_folders(bot).map_err(internal)?;
         let agent = self.store.agent(bot).map_err(internal)?;
         let cli_args = agent.as_deref().and_then(direct_cli_args);
-        if agent.is_some() && cli_args.is_none() && !whole_disk {
+        let installed = agent.as_deref().and_then(Agent::of);
+        if let Some(command) = &agent {
+            check_cli_args(command).map_err(|why| ("engine_failed", why))?;
+        }
+        if agent.is_some()
+            && !installed.is_some_and(|a| a.capabilities().confinement)
+            && !whole_disk
+        {
             return Err((
                 "engine_failed",
                 "an installed agent, its program and its login lie outside the folder this bot may read: give it the whole disk to run it"
@@ -7699,42 +7798,33 @@ impl Core {
         };
         self.counter += 1;
         let generation = self.counter;
-        // Of the direct CLI kinds only Claude reads connectors; the others get no bridge.
-        let mcp_bridge = if let Some(cli) = cli_args {
-            let reads_connectors = cli.first().is_some_and(|k| {
-                k.eq_ignore_ascii_case("claude") || k.eq_ignore_ascii_case("claude-code")
-            });
-            let bate_disabled = connectors.iter().any(|c| c.name == "bate" && !c.enabled);
-            let connector_never =
-                self.store.level(bot, Kind::Connector).map_err(internal)? == Level::Never;
-            if reads_connectors && !bate_disabled && !connector_never {
-                match std::env::current_exe() {
-                    Ok(appd_exe) => Some(
-                        BridgeHandle::start_stdio(
-                            bot.to_owned(),
-                            generation,
-                            self.tx.clone(),
-                            appd_exe,
-                            McpMode::All,
-                        )
-                        .map_err(failed)?,
-                    ),
-                    Err(_) => Some(
-                        BridgeHandle::start(bot.to_owned(), generation, self.tx.clone())
-                            .map_err(failed)?,
-                    ),
-                }
-            } else {
+        let mcp_bridge = match installed.filter(|a| a.capabilities().bridge) {
+            // A stdio server is not given to a CLI whose bot has connectors off.
+            Some(Agent::Cli(_))
+                if self.store.level(bot, Kind::Connector).map_err(internal)? == Level::Never =>
+            {
                 None
             }
-        } else if agent.is_some() {
-            Some(BridgeHandle::start(bot.to_owned(), generation, self.tx.clone()).map_err(failed)?)
-        } else {
-            None
+            Some(Agent::Cli(_)) => Some(
+                match std::env::current_exe() {
+                    Ok(appd_exe) => BridgeHandle::start_stdio(
+                        bot.to_owned(),
+                        generation,
+                        self.tx.clone(),
+                        appd_exe,
+                        McpMode::All,
+                    ),
+                    Err(_) => BridgeHandle::start(bot.to_owned(), generation, self.tx.clone()),
+                }
+                .map_err(failed)?,
+            ),
+            Some(Agent::Acp) => Some(
+                BridgeHandle::start(bot.to_owned(), generation, self.tx.clone()).map_err(failed)?,
+            ),
+            None => None,
         };
         let mut connectors = connectors;
         if let Some(bridge) = &mcp_bridge {
-            connectors.retain(|c| c.name != "bate");
             connectors.push(bridge.connector());
         }
         let egress = held.as_ref().map(|(proxy, key)| limit::Egress {
@@ -7903,6 +7993,9 @@ impl Core {
                 held: Vec::new(),
                 was: String::new(),
                 mcp_bridge,
+                acp: installed == Some(Agent::Acp),
+                aborted: false,
+                tools_off: false,
                 approved_once: Vec::new(),
                 answering_questions: HashSet::new(),
                 untrusted_turn: false,
@@ -9293,6 +9386,25 @@ impl Core {
             };
             match self.store.ledger(bot, &nonce) {
                 Ok(None) => {
+                    match self.refuse_plan(bot, mode) {
+                        Ok(()) => {}
+                        // It can never run as it is: it goes, so that what is behind it can.
+                        Err(("not_supported", why)) => {
+                            if let Err(e) = self.store.dequeue(bot, &nonce) {
+                                return log!("bot {bot}: queue not updated: {e}");
+                            }
+                            self.broadcast(&json!({"type": "queue_changed", "bot": bot, "conversation": conversation}));
+                            let said =
+                                format!("A waiting prompt was not run: {why}. It was: {text}");
+                            self.record(
+                                bot,
+                                &conversation,
+                                json!({"type": "notice", "text": said}),
+                            );
+                            continue;
+                        }
+                        Err((_, e)) => return log!("bot {bot}: queued prompt not sent: {e}"),
+                    }
                     let (text, caller) = self.room_prompt(bot, &nonce, text);
                     let caller = caller.or_else(|| self.answer_hold(&nonce));
                     let prompt = Outgoing { nonce, text, mode };
@@ -12077,25 +12189,14 @@ impl Core {
     /// MCP bridge through Bate's permissions, `Needs you` approval cards, pause/token limits, and
     /// transcript audit trail.
     fn on_mcp_bridge_call(&mut self, call: BridgeCall) {
-        let conversation = if call.generation == 0 {
-            match self.store.current_conversation(&call.bot) {
-                Ok(c) => c,
-                Err(_) => {
-                    let _ = call.reply.send(Err("no such bot".into()));
-                    return;
-                }
-            }
-        } else {
-            let Some(c) = self
-                .engines
-                .get(&call.bot)
-                .filter(|r| r.generation == call.generation)
-                .map(|r| r.conversation.clone())
-            else {
-                let _ = call.reply.send(Err("the bot stopped".into()));
-                return;
-            };
-            c
+        let Some(conversation) = self
+            .engines
+            .get(&call.bot)
+            .filter(|r| r.generation == call.generation)
+            .map(|r| r.conversation.clone())
+        else {
+            let _ = call.reply.send(Err("the bot stopped".into()));
+            return;
         };
         self.dispatch_mcp_call(
             call.bot,
@@ -12104,9 +12205,157 @@ impl Core {
             call.arguments,
             McpReply::Bridge {
                 generation: call.generation,
+                turn: call.turn,
                 reply: call.reply,
             },
         );
+    }
+
+    /// Whether the bridge of the engine `generation` still has the authority of its turn `turn`.
+    fn bridge_live(&self, generation: u64, turn: u64) -> bool {
+        self.engines.values().any(|r| {
+            r.generation == generation && r.mcp_bridge.as_ref().is_some_and(|b| b.live(turn))
+        })
+    }
+
+    /// Ends what the bot's bridge may do: its open cards close, its calls fail, and nothing that
+    /// came in before this acts. Cards and calls of socket clients and Briefs stay.
+    fn revoke_turn(&mut self, bot: &str, reason: &str) {
+        let pending: Vec<String> = self
+            .mcp_pending
+            .iter()
+            .filter(|(_, p)| p.bot == bot && p.reply.turn().is_some())
+            .map(|(k, _)| k.clone())
+            .collect();
+        for question in pending {
+            self.close_mcp_pending(&question, reason);
+        }
+        let inflight: Vec<String> = self
+            .mcp_inflight
+            .iter()
+            .filter(|(_, i)| i.bot == bot && i.reply.turn().is_some())
+            .map(|(k, _)| k.clone())
+            .collect();
+        for rid in inflight {
+            if let Some(i) = self.mcp_inflight.remove(&rid) {
+                i.cancelled.store(true, Ordering::SeqCst);
+                let refused = Err(reason.to_owned());
+                self.finish_mcp_bridge(bot, &i.conversation, i.call_id, refused, i.reply);
+            }
+        }
+        if let Some(bridge) = self.engines.get(bot).and_then(|r| r.mcp_bridge.as_ref()) {
+            bridge.revoke();
+        }
+    }
+
+    /// Closes an approval card of a bridge or client call without an answer of the person's.
+    fn close_mcp_pending(&mut self, question: &str, reason: &str) {
+        let Some(p) = self.mcp_pending.remove(question) else {
+            return;
+        };
+        if self
+            .store
+            .take_question(&p.conversation, question)
+            .unwrap_or(false)
+        {
+            self.broadcast(&json!({
+                "type": "question_closed",
+                "bot": p.bot,
+                "conversation": p.conversation,
+                "question": question,
+            }));
+            self.broadcast(&json!({"type": "bots_changed"}));
+        }
+        let refusal = mcp_refusal(&p.tool, reason.to_owned());
+        self.deliver_mcp_reply(p.reply, refusal);
+    }
+
+    /// What stops every call of the bot, whatever it is for.
+    fn mcp_gate(&self, bot: &str, turn: Option<u64>) -> Result<(), String> {
+        if self.is_paused(bot) {
+            return Err("the bot is paused".into());
+        }
+        if let Some(why) = self.token_stop(bot, false) {
+            return Err(why);
+        }
+        let Some(turn) = turn else {
+            return Ok(());
+        };
+        // The `bate` server is a connector of the bot.
+        match self.store.level(bot, Kind::Connector) {
+            Ok(Level::Never) => return Err(NOT_ALLOWED.into()),
+            Ok(_) => {}
+            Err(e) => return Err(format!("permissions not read: {e}")),
+        }
+        let generation = self.engines.get(bot).map(|r| r.generation);
+        if !generation.is_some_and(|g| self.bridge_live(g, turn)) {
+            return Err("no turn of this bot runs: the call is refused".into());
+        }
+        Ok(())
+    }
+
+    /// What the permissions say about one call, as they are now: asked when it arrives and again
+    /// when its card is answered. A bridge call is held to every bot the work is for.
+    fn mcp_decision(
+        &self,
+        bot: &str,
+        conversation: &str,
+        tool: &str,
+        (kind, target, title): (Kind, &str, &str),
+        high_risk: bool,
+        delegated: bool,
+    ) -> Option<&'static str> {
+        if tool != "list_peers" && self.plan_mode_denies(bot, kind, target, title) {
+            return Some(DENY);
+        }
+        if !delegated {
+            let conversation = Some(conversation);
+            return self.decide_alone_with_title(bot, kind, target, title, conversation, high_risk);
+        }
+        match self.askers(bot) {
+            Ok(askers) => {
+                // A bot that asked and is gone allows nothing.
+                if askers
+                    .iter()
+                    .any(|a| !matches!(self.store.bot(a), Ok(Some(_))))
+                {
+                    return Some(DENY);
+                }
+                self.decide_for_with_title(bot, &askers, kind, target, title, high_risk)
+            }
+            Err(e) => {
+                log!("bot {bot}: askers not read: {e}");
+                Some(DENY)
+            }
+        }
+    }
+
+    /// Closes the cards of bridge calls that the permissions, as they are now, refuse: a bot's
+    /// own, or one of the bots its work is for.
+    fn recheck_bridge_pending(&mut self) {
+        let refused: Vec<String> = self
+            .mcp_pending
+            .iter()
+            .filter(|(_, p)| {
+                p.reply.turn().is_some_and(|turn| {
+                    let call = (p.kind, p.target.as_str(), p.title.as_str());
+                    let high_risk = p.risk.is_some();
+                    self.mcp_gate(&p.bot, Some(turn)).is_err()
+                        || self.mcp_decision(
+                            &p.bot,
+                            &p.conversation,
+                            &p.tool,
+                            call,
+                            high_risk,
+                            true,
+                        ) == Some(DENY)
+                })
+            })
+            .map(|(k, _)| k.clone())
+            .collect();
+        for question in refused {
+            self.close_mcp_pending(&question, NOT_ALLOWED);
+        }
     }
 
     /// Authorizes and dispatches a local MCP tool call (either from an installed agent's loopback
@@ -12120,11 +12369,7 @@ impl Core {
         arguments: serde_json::Map<String, Value>,
         reply: McpReply,
     ) {
-        if self.is_paused(&bot) {
-            self.deliver_mcp_reply(reply, mcp_refusal(&tool, "the bot is paused".into()));
-            return;
-        }
-        if let Some(why) = self.token_stop(&bot, false) {
+        if let Err(why) = self.mcp_gate(&bot, reply.turn()) {
             self.deliver_mcp_reply(reply, mcp_refusal(&tool, why));
             return;
         }
@@ -12136,19 +12381,14 @@ impl Core {
             }
         };
         let risk = self.mcp_risk(&bot, &tool, &arguments);
-        let decision = if tool != "list_peers" && self.plan_mode_denies(&bot, kind, &target, &title)
-        {
-            Some(DENY)
-        } else {
-            self.decide_alone_with_title(
-                &bot,
-                kind,
-                &target,
-                &title,
-                Some(&conversation),
-                risk.is_some(),
-            )
-        };
+        let decision = self.mcp_decision(
+            &bot,
+            &conversation,
+            &tool,
+            (kind, &target, &title),
+            risk.is_some(),
+            reply.turn().is_some(),
+        );
         match decision {
             Some(DENY) => {
                 let call_id = format!("mcp-{}", sys::random_hex(6));
@@ -12162,7 +12402,7 @@ impl Core {
                     })
                     .expect("serializable"),
                 );
-                let refusal = mcp_refusal(&tool, "not allowed by this bot's permissions".into());
+                let refusal = mcp_refusal(&tool, NOT_ALLOWED.into());
                 self.finish_mcp_bridge(&bot, &conversation, call_id, refusal, reply);
             }
             Some(APPROVE) => {
@@ -12211,6 +12451,7 @@ impl Core {
                         arguments,
                         kind,
                         target,
+                        title,
                         risk,
                         reply,
                     },
@@ -12255,6 +12496,7 @@ impl Core {
             ));
         }
         let (pending_kind, pending_target) = (pending.kind, pending.target.clone());
+        let pending_title = pending.title.clone();
         let pending_high_risk = pending.risk.is_some();
         self.validate_live_approval(
             bot,
@@ -12275,6 +12517,31 @@ impl Core {
         }
         if choice != DENY && self.is_paused(bot) {
             return Err(refuse_paused());
+        }
+        // What the permissions say now, not when the card opened.
+        if choice != DENY {
+            let pending = &self.mcp_pending[question];
+            let turn = pending.reply.turn();
+            let call = (
+                pending_kind,
+                pending_target.as_str(),
+                pending_title.as_str(),
+            );
+            let refused = self.mcp_gate(bot, turn).err().or_else(|| {
+                let decision = self.mcp_decision(
+                    bot,
+                    conversation,
+                    &pending.tool,
+                    call,
+                    pending_high_risk,
+                    turn.is_some(),
+                );
+                (decision == Some(DENY)).then(|| NOT_ALLOWED.to_owned())
+            });
+            if let Some(why) = refused {
+                self.close_mcp_pending(question, &why);
+                return Err(("not_allowed", why));
+            }
         }
         let saved_grant = if saves {
             let (grant_target, scope) =
@@ -12696,10 +12963,12 @@ impl Core {
                             .iter()
                             .find(|p| p.id == to || p.name.eq_ignore_ascii_case(to))
                             .ok_or_else(|| format!("no peer bot `{to}` in this bot's project"))?;
-                        // An approved Brief action goes on from the work that proposed it.
+                        // An approved Brief action goes on from the work that proposed it, and
+                        // an installed agent's message from the work its turn is for.
                         let parent = match &reply {
                             McpReply::Brief { mail, .. } => *mail,
-                            _ => None,
+                            McpReply::Bridge { .. } => self.working_mail(bot),
+                            McpReply::Client { .. } => None,
                         };
                         self.check_chain(parent, &peer.id, &peer.name)?;
                         let waits = NewMail {
@@ -12825,6 +13094,9 @@ impl Core {
     /// Cancels all pending/in-flight MCP tool calls for `bot` when it is paused, its engine stops,
     /// or it is deleted.
     fn cancel_mcp_bridge(&mut self, bot: &str, reason: &str) {
+        if let Some(bridge) = self.engines.get(bot).and_then(|r| r.mcp_bridge.as_ref()) {
+            bridge.revoke();
+        }
         let pending_ids: Vec<String> = self
             .mcp_pending
             .iter()
@@ -12915,6 +13187,7 @@ impl Core {
             .engines
             .get(&event.bot)
             .is_none_or(|r| r.generation != event.generation)
+            || self.mcp_gate(&event.bot, Some(event.turn)).is_err()
         {
             return;
         }
@@ -12958,10 +13231,8 @@ impl Core {
                 .send(Err(SecretError::Unavailable("the bot stopped".into())));
             return;
         }
-        if self.is_paused(&req.bot) {
-            let _ = req
-                .reply
-                .send(Err(SecretError::Unavailable("the bot is paused".into())));
+        if let Err(why) = self.mcp_gate(&req.bot, Some(req.turn)) {
+            let _ = req.reply.send(Err(SecretError::Unavailable(why)));
             return;
         }
         let result = resolve_bot_secret(&self.store, &req.bot, &req.name, &req.host);
@@ -13382,14 +13653,12 @@ impl Core {
         if let Some(cp) = &self.cred_proxy {
             cp.revoke_bot_except(bot, &live);
         }
-        if let Some(bridge) = self.engines.get(bot).and_then(|r| r.mcp_bridge.as_ref()) {
-            let suppress_stdio = bridge.is_stdio()
-                && (connectors.iter().any(|c| c.name == "bate" && !c.enabled)
-                    || self.store.level(bot, Kind::Connector)? == Level::Never);
-            if !suppress_stdio {
-                connectors.retain(|c| c.name != "bate");
-                connectors.push(bridge.connector());
-            }
+        // `bate` is the daemon's own name: only the bridge it starts is given to an engine under it.
+        connectors.retain(|c| c.name != "bate");
+        if let Some(bridge) = self.engines.get(bot).and_then(|r| r.mcp_bridge.as_ref())
+            && !(bridge.is_stdio() && self.store.level(bot, Kind::Connector)? == Level::Never)
+        {
+            connectors.push(bridge.connector());
         }
         Ok(connectors)
     }
@@ -15050,7 +15319,14 @@ impl Core {
         {
             *reason = proto::TurnEnd::Limit;
         }
+        // Before anything else of the turn's end: nothing it left open acts after it.
+        if matches!(ev, Event::TurnEnd { .. }) {
+            self.revoke_turn(bot, "the turn ended");
+        }
         let mut ended = None;
+        // Work another bot asked for: read before the turn's end forgets who.
+        let delegated = matches!(ev, Event::TurnEnd { .. }) && self.working_mail(bot).is_some();
+        let mut renew = false;
         let r = self.engines.get_mut(bot).expect("checked by generation");
         match &ev {
             Event::TurnStart { .. } => r.said.clear(),
@@ -15112,6 +15388,27 @@ impl Core {
                 };
                 r.approved_once.clear();
                 r.answering_questions.clear();
+                if r.busy
+                    && !r.aborted
+                    && !r.tools_off
+                    && let Some(bridge) = &r.mcp_bridge
+                {
+                    bridge.open_turn();
+                }
+                if !r.busy {
+                    // An installed agent keeps the token it was given, so after a Plan turn,
+                    // work for another bot or a stopped turn it starts anew before the next.
+                    let stopped = r.aborted
+                        || matches!(
+                            ev,
+                            Event::TurnEnd {
+                                reason: proto::TurnEnd::Aborted,
+                                ..
+                            }
+                        );
+                    renew = r.acp && !r.tools_off && (stopped || delegated || r.mode.is_plan());
+                    r.aborted = false;
+                }
                 if r.busy {
                     r.untrusted_turn = std::mem::take(&mut r.pending_untrusted_turn);
                     r.limited = None;
@@ -15162,6 +15459,13 @@ impl Core {
                     // A question the turn asked cannot outlive it (an aborted turn leaves it unanswered).
                     let conversation = r.conversation.clone();
                     self.close_questions(bot, &conversation);
+                }
+                // Before anything of this turn's end sends the bot another prompt.
+                if renew && let Err((_, e)) = self.renew_agent(bot, true) {
+                    log!("bot {bot}: the agent is not started anew: {e}");
+                    if let Some(r) = self.engines.get_mut(bot) {
+                        r.tools_off = true;
+                    }
                 }
                 let already_sent_to = answered.as_ref().and_then(|c| match &c.caller {
                     Caller::Chat { kind, chat, .. } => Some((*kind, chat.clone())),
@@ -16102,6 +16406,21 @@ impl Core {
                     }
                 }
             }
+            Waiter::Renew => {
+                let Some(r) = self.engines.get_mut(bot) else {
+                    return;
+                };
+                r.opening = r.opening.saturating_sub(1);
+                r.tools_off = error.is_some();
+                if let Some(e) = error {
+                    let said = format!(
+                        "Bate's tools are off until a new conversation: {e}, so it was not started anew after a Plan turn, a stopped turn or work for another bot."
+                    );
+                    self.record(bot, &conversation, json!({"type": "notice", "text": said}));
+                }
+                self.release_held(bot, None);
+                self.drain_queue(bot);
+            }
             Waiter::Connectors => {
                 if let Some(e) = error {
                     log!("bot {bot}: engine refused the connectors: {e}");
@@ -16437,9 +16756,13 @@ impl Core {
         }
         self.cancel_mcp_bridge(bot, "the bot stopped");
         self.remote_codes.retain(|_, (b, _, _)| b.as_str() != bot);
-        let _ = r.child.kill();
-        let status = r.child.wait();
-        log!("bot {bot}: engine stopped ({status:?})");
+        if r.acp {
+            end_acp_engine(bot.to_owned(), r.child, r.input);
+        } else {
+            let _ = r.child.kill();
+            let status = r.child.wait();
+            log!("bot {bot}: engine stopped ({status:?})");
+        }
         let ended = r.busy.then(|| (std::mem::take(&mut r.said), r.depth));
         if r.busy {
             // Close the turn in the transcript, so history never shows a reply still running.
@@ -16574,6 +16897,7 @@ impl Core {
                     "The bot stopped before answering.",
                 ),
                 Waiter::Open(_)
+                | Waiter::Renew
                 | Waiter::Connectors
                 | Waiter::Decision
                 | Waiter::RemoteAnswer { .. }
@@ -18663,6 +18987,21 @@ impl Core {
     }
 }
 
+/// Ends an engine that runs an ACP agent. The agent has a process group of its own, which only
+/// the engine program ends: its input is closed, and it is killed only if it does not go.
+fn end_acp_engine(bot: String, mut child: Child, input: EngineInput) {
+    drop(input);
+    thread::spawn(move || {
+        let deadline = Instant::now() + ACP_STOP;
+        while matches!(child.try_wait(), Ok(None)) && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(20));
+        }
+        let _ = child.kill();
+        let status = child.wait();
+        log!("bot {bot}: engine stopped ({status:?})");
+    });
+}
+
 /// Writes a request for the engine, but holds one that belongs to a conversation while the
 /// engine has not yet said it opened that conversation: an agent switches only when it answers.
 fn dispatch(bot: &str, r: &mut Running, id: String, op: Op) {
@@ -18789,6 +19128,9 @@ impl Start {
         }
     }
 }
+
+/// What a call that the permissions refuse is told.
+const NOT_ALLOWED: &str = "not allowed by this bot's permissions";
 
 /// Most bytes of the `approve` tool's allow answer, input included.
 const APPROVE_ANSWER_MAX: usize = 4096;
@@ -19204,6 +19546,9 @@ pub fn check_connector_name(name: &str) -> Result<(), String> {
     // `<name>__<tool>` names a connector's tool: a name with `__` could pass for another's.
     if !name_ok || name.contains("__") {
         return Err("`name` must be 1 to 40 characters of a-z, 0-9, _ and -, without `__`".into());
+    }
+    if name == "bate" {
+        return Err("`bate` is the name of Bate's own tool server".into());
     }
     Ok(())
 }

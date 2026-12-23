@@ -1705,6 +1705,7 @@ fn line(app: &App, item: &Item, latest: bool, k: &Tokens) -> V {
             "The model did not answer ({error}). Trying again in {} s (retry {attempt} of {of}).",
             (wait_ms / 1000).max(1)
         )),
+        Item::Notice { text, .. } => quiet(text.clone()),
         Item::Fallback {
             from, to, error, ..
         } => quiet(format!(

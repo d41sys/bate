@@ -54,7 +54,7 @@ fn temp_dir(label: &str) -> TempDir {
 
 struct EngineProc {
     child: Child,
-    stdin: ChildStdin,
+    stdin: Option<ChildStdin>,
     events: Receiver<Event>,
     seq: u64,
 }
@@ -83,7 +83,7 @@ impl EngineProc {
         });
         let mut eng = EngineProc {
             child,
-            stdin,
+            stdin: Some(stdin),
             events: rx,
             seq: 0,
         };
@@ -97,7 +97,13 @@ impl EngineProc {
             id: format!("r{}", self.seq),
             op,
         };
-        proto::write_frame(&mut self.stdin, &req, MAX_OP_FRAME).unwrap();
+        proto::write_frame(self.stdin.as_mut().unwrap(), &req, MAX_OP_FRAME).unwrap();
+    }
+
+    /// Closes the engine's input, as a service that is gone does, and waits for it to exit.
+    fn close(&mut self) {
+        self.stdin = None;
+        self.child.wait().unwrap();
     }
 
     fn next_event(&mut self) -> Event {
@@ -413,7 +419,7 @@ fn cli_engine_codex_jsonl_and_multi_turn_resume() {
 printf '%s\n' "$*" >> "{}"
 echo '{{"type":"thread.started","thread_id":"thread-77"}}'
 echo '{{"type":"item.started","item":{{"id":"cmd_1","type":"command_execution","command":"ls"}}}}'
-echo '{{"type":"item.completed","item":{{"id":"cmd_1","type":"command_execution","command":"ls","aggregated_output":"a.txt\n","exit_code":0}}}}'
+echo '{{"type":"item.completed","item":{{"id":"cmd_1","type":"command_execution","command":"ls","aggregated_output":"a.txt","exit_code":0}}}}'
 echo '{{"type":"item.completed","item":{{"id":"msg_1","type":"agent_message","text":"Done checking."}}}}'
 echo '{{"type":"turn.completed","usage":{{"input_tokens":300,"cached_input_tokens":50,"output_tokens":20}}}}'
 "#,
@@ -601,11 +607,10 @@ printf '%s\n' '{{"type":"message_end","message":{{"role":"assistant","usage":{{"
         }
     }
 
-    let expected_session = bot_dir.canonicalize().unwrap().join("cli-pi-1.jsonl");
-    let session_flag = format!("--session {}", expected_session.display());
     let log = fs::read_to_string(&args_log).unwrap();
     let lines: Vec<&str> = log.lines().collect();
     assert_eq!(lines.len(), 2);
+    let session_flag = session_flag_of(lines[0], &bot_dir, "cli-pi-");
     assert!(lines[0].starts_with("-p --mode json"));
     assert!(lines[0].contains("--model pi-model"));
     assert!(lines[0].contains("--append-system-prompt be concise"));
@@ -727,10 +732,6 @@ printf '%s\n' '{{"type":"message_end","message":{{"role":"assistant","usage":{{"
     assert!(saw_reopened);
 
     let canonical_bot = bot_dir.canonicalize().unwrap();
-    let first_session = format!(
-        "--session {}",
-        canonical_bot.join("cli-omp-1.jsonl").display()
-    );
     let opened_session = format!(
         "--session {}",
         canonical_bot.join("saved-omp.jsonl").display()
@@ -739,11 +740,7 @@ printf '%s\n' '{{"type":"message_end","message":{{"role":"assistant","usage":{{"
     let lines: Vec<&str> = log.lines().collect();
     assert_eq!(lines.len(), 2);
     assert!(lines[0].starts_with("-p --mode json"));
-    assert!(
-        lines[0].contains(&first_session),
-        "turn 1 missing `{first_session}`: {}",
-        lines[0]
-    );
+    session_flag_of(lines[0], &bot_dir, "cli-omp-");
     assert!(
         lines[1].contains(&opened_session),
         "turn 2 missing `{opened_session}`: {}",
@@ -976,7 +973,7 @@ printf '%s\n' '{{"type":"result","is_error":false,"session_id":"sess-hard-1","us
     });
     let mut eng = EngineProc {
         child,
-        stdin,
+        stdin: Some(stdin),
         events: rx,
         seq: 0,
     };
@@ -1079,4 +1076,182 @@ printf '%s\n' '{{"type":"result","is_error":false,"session_id":"sess-hard-1","us
         }
     }
     assert!(eng.child.wait().unwrap().success());
+}
+
+/// The `--session <file>` of `line`: a file of the conversation's own in the bot's folder.
+fn session_flag_of(line: &str, bot_dir: &Path, prefix: &str) -> String {
+    let start = format!(
+        "--session {}/{prefix}",
+        bot_dir.canonicalize().unwrap().display()
+    );
+    let at = line
+        .find(&start)
+        .unwrap_or_else(|| panic!("missing `{start}`: {line}"));
+    let file = line[at + start.len()..].split_once(".jsonl").unwrap().0;
+    format!("{start}{file}.jsonl")
+}
+
+const CLI_KINDS: [&str; 5] = ["claude", "codex", "pi", "omp", "opencode"];
+
+fn prompt_op(text: &str, nonce: &str) -> Op {
+    Op::Prompt {
+        text: text.into(),
+        nonce: nonce.into(),
+        check: false,
+        check_back: false,
+        mode: proto::TurnMode::Act,
+        ephemeral: false,
+        output_schema: None,
+    }
+}
+
+#[test]
+fn cli_engine_refuses_extra_args_that_loosen_it_before_the_cli_starts() {
+    let dir = temp_dir("cli-extra-args");
+    let fake = dir.join("fake.sh");
+    let ran = dir.join("ran");
+    write_exec_script(&fake, &format!("#!/bin/sh\ntouch \"{}\"\n", ran.display()));
+    for (kind, args) in [
+        ("claude", &["--dangerously-skip-permissions"][..]),
+        ("claude", &["--permission-mode", "bypassPermissions"]),
+        ("claude", &["--allowedTools=Bash"]),
+        ("claude", &["--setting-sources", "user"]),
+        ("claude", &["--model", "--dangerously-skip-permissions"]),
+        ("codex", &["--dangerously-bypass-approvals-and-sandbox"]),
+        ("codex", &["--sandbox=danger-full-access"]),
+        ("codex", &["-c", "sandbox_mode=\"danger-full-access\""]),
+        ("codex", &["--profile", "loose"]),
+        ("pi", &["--tools", "bash"]),
+        ("pi", &["--session", "/tmp/other.jsonl"]),
+        ("omp", &["--auto-approve"]),
+        ("omp", &["-e", "/tmp/extension.ts"]),
+        ("opencode", &["--agent", "build"]),
+        ("opencode", &["--dangerously-skip-permissions"]),
+    ] {
+        let status = Command::new(env!("CARGO_BIN_EXE_agentcore"))
+            .args(["cli", kind])
+            .arg(&fake)
+            .arg("--")
+            .args(args)
+            .current_dir(&*dir)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .unwrap();
+        assert!(!status.success(), "{kind} took {args:?}");
+    }
+    assert!(!ran.exists());
+}
+
+#[test]
+fn cli_engine_abort_while_the_cli_starts_leaves_no_process() {
+    for kind in CLI_KINDS {
+        let dir = temp_dir("cli-abort-start");
+        let fake = dir.join("fake.sh");
+        let pid_file = dir.join("cli.pid");
+        write_exec_script(
+            &fake,
+            &format!(
+                "#!/bin/sh\necho $$ > \"{}\"\nexec /bin/sleep 600\n",
+                pid_file.display()
+            ),
+        );
+        let fake = fake.to_string_lossy().into_owned();
+        let mut eng = EngineProc::start(&dir, &dir, &["cli", kind, &fake]);
+        eng.send(Op::Start { bot: "b".into() });
+        eng.send(prompt_op("go", "n1"));
+        eng.send(Op::Abort);
+        loop {
+            if let Event::TurnEnd { reason, .. } = eng.next_event() {
+                assert_eq!(reason, TurnEnd::Aborted, "{kind}");
+                break;
+            }
+        }
+        if let Ok(pid) = fs::read_to_string(&pid_file)
+            && let Ok(pid) = pid.trim().parse()
+        {
+            assert!(process_is_gone(pid), "{kind}: the CLI still runs");
+        }
+    }
+}
+
+#[test]
+fn cli_engine_never_closes_an_unfinished_tool_as_successful() {
+    for (kind, started) in [
+        (
+            "claude",
+            r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Bash","input":{}}]}}"#,
+        ),
+        (
+            "codex",
+            r#"{"type":"item.started","item":{"id":"t1","type":"command_execution","command":"ls"}}"#,
+        ),
+        (
+            "pi",
+            r#"{"type":"tool_execution_start","toolCallId":"t1","toolName":"bash","args":{}}"#,
+        ),
+        (
+            "omp",
+            r#"{"type":"tool_execution_start","toolCallId":"t1","toolName":"bash","args":{}}"#,
+        ),
+        (
+            "opencode",
+            r#"{"type":"tool_use","sessionID":"s1","part":{"callID":"t1","tool":"bash","state":{"status":"running","input":{}}}}"#,
+        ),
+    ] {
+        let dir = temp_dir("cli-unfinished");
+        let fake = dir.join("fake.sh");
+        write_exec_script(&fake, &format!("#!/bin/sh\nprintf '%s\\n' '{started}'\n"));
+        let fake = fake.to_string_lossy().into_owned();
+        let mut eng = EngineProc::start(&dir, &dir, &["cli", kind, &fake]);
+        eng.send(Op::Start { bot: "b".into() });
+        eng.send(prompt_op("go", "n1"));
+        let mut ended = None;
+        loop {
+            match eng.next_event() {
+                Event::ToolEnd { is_error, .. } => ended = Some(is_error),
+                Event::TurnEnd { .. } => break,
+                _ => {}
+            }
+        }
+        assert_eq!(ended, Some(true), "{kind}");
+    }
+}
+
+/// The service closing the engine's input races the same start as `Stop`. A connector with very
+/// many variables, which `codex` does not read, makes the engine's own way out take long enough
+/// for a turn that was not told to stop to start its CLI.
+#[test]
+fn cli_engine_whose_input_closes_while_the_cli_starts_leaves_no_process() {
+    let dir = temp_dir("cli-closed-start");
+    let fake = dir.join("fake.sh");
+    // No `exec`: the script's own path stays in the process's command line.
+    write_exec_script(&fake, "#!/bin/sh\n/bin/sleep 20\n:\n");
+    let fake = fake.to_string_lossy().into_owned();
+    let env: serde_json::Map<String, Value> = (0..150_000)
+        .map(|n| (format!("V{n}"), json!("x")))
+        .collect();
+    let slow: proto::connectors::Connector = serde_json::from_value(json!({
+        "name": "slow", "enabled": true,
+        "transport": {"type": "stdio", "command": "true", "env": env},
+    }))
+    .unwrap();
+    for round in 0..5 {
+        let mut eng = EngineProc::start(&dir, &dir, &["cli", "codex", &fake]);
+        eng.send(Op::Connectors {
+            connectors: vec![slow.clone()],
+        });
+        eng.send(Op::Start { bot: "b".into() });
+        eng.send(prompt_op("go", "n1"));
+        eng.close();
+        let left = Command::new("pgrep").args(["-f", &fake]).output().unwrap();
+        if left.status.success() {
+            for pid in String::from_utf8_lossy(&left.stdout).split_whitespace() {
+                // SAFETY: a process group of this test's own script.
+                unsafe { libc::killpg(pid.parse().unwrap(), libc::SIGKILL) };
+            }
+            panic!("round {round}: the CLI outlived its engine");
+        }
+    }
 }
