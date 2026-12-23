@@ -79,7 +79,14 @@ fn operands<'a, 'w>(mut words: &'a [&'w str], valued: &[&str]) -> &'a [&'w str] 
 /// The program or package that `words` runs, through the programs that only run another.
 fn run<'w>(words: &[&'w str]) -> Option<&'w str> {
     let (&program, rest) = words.split_first()?;
-    let npm = ["-p", "--package", "--registry", "--cache", "--userconfig", "--prefix"];
+    let npm = [
+        "-p",
+        "--package",
+        "--registry",
+        "--cache",
+        "--userconfig",
+        "--prefix",
+    ];
     let next = match (base(program), rest.first().copied()) {
         ("env", _) => {
             let mut after = operands(rest, &["-u", "--unset", "-C", "--chdir", "-P"]);
@@ -89,9 +96,9 @@ fn run<'w>(words: &[&'w str]) -> Option<&'w str> {
             after
         }
         ("npx" | "bunx" | "pnpx", _) => operands(rest, &npm),
-        ("npm", Some("exec" | "x")) | ("pnpm" | "yarn", Some("dlx" | "exec")) | ("bun", Some("x")) => {
-            operands(&rest[1..], &npm)
-        }
+        ("npm", Some("exec" | "x"))
+        | ("pnpm" | "yarn", Some("dlx" | "exec"))
+        | ("bun", Some("x")) => operands(&rest[1..], &npm),
         ("nohup", _) => rest,
         ("nice", _) => operands(rest, &["-n"]),
         // The host, then the command.
@@ -107,9 +114,29 @@ fn run<'w>(words: &[&'w str]) -> Option<&'w str> {
         ("docker" | "podman", Some("run" | "exec")) => operands(
             &rest[1..],
             &[
-                "-e", "--env", "--env-file", "-v", "--volume", "--mount", "-w", "--workdir",
-                "--name", "--network", "-u", "--user", "-p", "--publish", "-h", "--hostname",
-                "--platform", "-m", "--memory", "--cpus", "-l", "--label", "--entrypoint",
+                "-e",
+                "--env",
+                "--env-file",
+                "-v",
+                "--volume",
+                "--mount",
+                "-w",
+                "--workdir",
+                "--name",
+                "--network",
+                "-u",
+                "--user",
+                "-p",
+                "--publish",
+                "-h",
+                "--hostname",
+                "--platform",
+                "-m",
+                "--memory",
+                "--cpus",
+                "-l",
+                "--label",
+                "--entrypoint",
             ],
         )
         .get(1..)?,
@@ -142,10 +169,34 @@ mod tests {
                 "@agentclientprotocol/claude-agent-acp@0.107.0",
             ],
             &["ssh", "build-box", "npx", "@zed-industries/claude-code-acp"],
-            &["ssh", "-i", "/k", "-p", "22", "build-box", "claude-code-acp"],
+            &[
+                "ssh",
+                "-i",
+                "/k",
+                "-p",
+                "22",
+                "build-box",
+                "claude-code-acp",
+            ],
             &["docker", "run", "-i", "my-image", "claude-code-acp"],
-            &["docker", "run", "--rm", "-e", "A=1", "-v", "/a:/b", "img", "claude-code-acp"],
-            &["/usr/local/bin/docker", "exec", "-i", "box", "claude-code-acp"],
+            &[
+                "docker",
+                "run",
+                "--rm",
+                "-e",
+                "A=1",
+                "-v",
+                "/a:/b",
+                "img",
+                "claude-code-acp",
+            ],
+            &[
+                "/usr/local/bin/docker",
+                "exec",
+                "-i",
+                "box",
+                "claude-code-acp",
+            ],
         ] {
             assert!(starts(command), "{command:?}");
         }
@@ -154,7 +205,10 @@ mod tests {
             &["npx", "@agentclientprotocol/claude-agent-acp@0.109.1"],
             &["opencode", "acp", "--cwd", "/Users/a/dev/claude-code-acp"],
             &["/Users/a/dev/claude-code-acp/agent"],
-            &["node", "/x/node_modules/@zed-industries/claude-code-acp/dist/index.js"],
+            &[
+                "node",
+                "/x/node_modules/@zed-industries/claude-code-acp/dist/index.js",
+            ],
             &["npx", "--cache", "claude-code-acp", "opencode"],
             &["env", "NAME=claude-code-acp", "opencode"],
             &["ssh", "claude-code-acp", "opencode"],

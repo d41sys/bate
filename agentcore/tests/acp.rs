@@ -2454,8 +2454,7 @@ fn a_prompt_waits_for_the_switch_back_and_then_goes() {
     let (switch, prompt) = (log.find("session/set_mode"), log.find("session/prompt"));
     assert!(switch < prompt && switch.is_some(), "{log}");
     assert_eq!(
-        bridge.method_request("session/new")["params"]["_meta"]["claudeCode"]["options"]
-            ["allowDangerouslySkipPermissions"],
+        bridge.method_request("session/new")["params"]["_meta"]["claudeCode"]["options"]["allowDangerouslySkipPermissions"],
         false
     );
 }
@@ -2525,7 +2524,10 @@ fn an_agent_that_leaves_asking_by_itself_is_set_back_or_stopped() {
 
     let stopped = "The agent began to act without asking and did not switch back, so Bate stopped \
                    it.";
-    for (name, file) in [("drift-fails", "mode-fails"), ("drift-silent", "mode-silent")] {
+    for (name, file) in [
+        ("drift-fails", "mode-fails"),
+        ("drift-silent", "mode-silent"),
+    ] {
         let mut bridge = Bridge::start_custom(
             name,
             AGENT,

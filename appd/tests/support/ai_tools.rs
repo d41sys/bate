@@ -1416,7 +1416,8 @@ fn claude_on_the_shells_own_path_is_typed_by_its_name() {
 #[test]
 fn a_command_saved_before_that_starts_an_old_adapter_stays_as_it_is_and_does_not_start() {
     let home = home("old-wrapper");
-    let stored = r#"["env","CLAUDE_CONFIG_DIR=/x","npx","@agentclientprotocol/claude-agent-acp@0.107.0"]"#;
+    let stored =
+        r#"["env","CLAUDE_CONFIG_DIR=/x","npx","@agentclientprotocol/claude-agent-acp@0.107.0"]"#;
     let bot = {
         let _service = Service::start(&home);
         let mut w = Window::connect(&home);

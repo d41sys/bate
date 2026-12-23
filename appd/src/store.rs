@@ -7951,7 +7951,10 @@ mod tests {
                 assert_eq!(told.len(), 1, "{told:?}");
                 let said = &told[0];
                 assert!(said.contains(r#""type":"notice""#), "{said}");
-                assert!(said.contains("claude-code-acp to claude-agent-acp"), "{said}");
+                assert!(
+                    said.contains("claude-code-acp to claude-agent-acp"),
+                    "{said}"
+                );
                 assert!(said.contains("Settings, under Engine"), "{said}");
             } else {
                 assert_eq!(&kept, command);
