@@ -33,12 +33,20 @@ pub enum McpCallError {
 /// without starting a service, while production connects over `appd.sock`.
 pub trait McpBackend {
     fn list_tools(&mut self, mode: McpMode) -> Result<Value, String>;
+    /// The `content` blocks of the tool's answer. While the call is under way, what the service
+    /// says of it is given to `relay`, under the caller's `progress` token.
     fn call_tool(
         &mut self,
         mode: McpMode,
         tool: &str,
         arguments: Map<String, Value>,
-    ) -> Result<String, McpCallError>;
+        progress: Option<&Value>,
+        relay: &mut dyn FnMut(&Value),
+    ) -> Result<Value, McpCallError>;
+}
+
+fn text_content(text: String) -> Value {
+    json!([{"type": "text", "text": text}])
 }
 
 /// Live backend forwarding MCP requests over `appd.sock` to the running Bate service.
@@ -113,7 +121,9 @@ impl McpBackend for DaemonBackend {
         mode: McpMode,
         tool: &str,
         arguments: Map<String, Value>,
-    ) -> Result<String, McpCallError> {
+        _progress: Option<&Value>,
+        _relay: &mut dyn FnMut(&Value),
+    ) -> Result<Value, McpCallError> {
         let (client, bot_id) = match self.ensure_connected() {
             Ok(pair) => pair,
             Err(e) => {
@@ -140,7 +150,7 @@ impl McpBackend for DaemonBackend {
                 if is_error {
                     Err(McpCallError::Tool(output))
                 } else {
-                    Ok(output)
+                    Ok(text_content(output))
                 }
             }
             Err(RpcError::Remote(error)) => Err(McpCallError::Tool(error)),
@@ -205,7 +215,14 @@ impl BridgeBackend {
         })
     }
 
-    fn rpc(&mut self, method: &str, params: Value) -> Result<Value, String> {
+    /// One request to the bridge. An answer that comes as an event stream is read as it comes:
+    /// each notification goes to `relay`, and the wait between two is bounded, not the whole.
+    fn rpc(
+        &mut self,
+        method: &str,
+        params: Value,
+        relay: &mut dyn FnMut(&Value),
+    ) -> Result<Value, String> {
         let id = self.next_id;
         self.next_id = self.next_id.wrapping_add(1);
         let body = serde_json::to_vec(&json!({
@@ -227,6 +244,7 @@ impl BridgeBackend {
              Host: 127.0.0.1:{}\r\n\
              Authorization: Bearer {}\r\n\
              Content-Type: application/json\r\n\
+             Accept: application/json, text/event-stream\r\n\
              Content-Length: {}\r\n\
              Connection: close\r\n\r\n",
             self.port,
@@ -254,6 +272,7 @@ impl BridgeBackend {
             .ok_or_else(|| "invalid HTTP status from Bate MCP bridge".to_owned())?;
 
         let mut content_length: Option<usize> = None;
+        let mut events = false;
         loop {
             let mut line = String::new();
             let n = reader
@@ -274,10 +293,19 @@ impl BridgeBackend {
                 }
                 content_length = Some(len);
             }
+            if let Some((name, value)) = line.split_once(':')
+                && name.trim().eq_ignore_ascii_case("content-type")
+            {
+                events = value.trim().starts_with("text/event-stream");
+            }
         }
 
         let buf_tail = reader.buffer().to_vec();
         let raw_stream = reader.into_inner().into_inner();
+        if events && status == 200 {
+            let mut reader = BufReader::new(io::Cursor::new(buf_tail).chain(raw_stream));
+            return read_events(&mut reader, relay);
+        }
         let mut resp_body = Vec::new();
         if let Some(len) = content_length {
             let take_buf = buf_tail.len().min(len);
@@ -313,7 +341,7 @@ impl BridgeBackend {
 
 impl McpBackend for BridgeBackend {
     fn list_tools(&mut self, mode: McpMode) -> Result<Value, String> {
-        let reply = self.rpc("tools/list", json!({}))?;
+        let reply = self.rpc("tools/list", json!({}), &mut |_| {})?;
         if let Some(err) = reply.get("error") {
             let msg = err
                 .get("message")
@@ -342,18 +370,21 @@ impl McpBackend for BridgeBackend {
         mode: McpMode,
         tool: &str,
         arguments: Map<String, Value>,
-    ) -> Result<String, McpCallError> {
+        progress: Option<&Value>,
+        relay: &mut dyn FnMut(&Value),
+    ) -> Result<Value, McpCallError> {
         if !mode.allows(tool) {
             return Err(McpCallError::Tool(format!(
                 "tool `{tool}` is not available in `{}` mode",
                 mode.as_str()
             )));
         }
+        let mut params = json!({"name": tool, "arguments": Value::Object(arguments)});
+        if let Some(token) = progress {
+            params["_meta"] = json!({"progressToken": token});
+        }
         let reply = self
-            .rpc(
-                "tools/call",
-                json!({"name": tool, "arguments": Value::Object(arguments)}),
-            )
+            .rpc("tools/call", params, relay)
             .map_err(McpCallError::Transport)?;
         if let Some(err) = reply.get("error") {
             let msg = err
@@ -363,25 +394,47 @@ impl McpBackend for BridgeBackend {
             return Err(McpCallError::Transport(msg.to_owned()));
         }
         let result = reply.get("result").unwrap_or(&Value::Null);
-        let text = result
-            .get("content")
-            .and_then(Value::as_array)
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(|item| item.get("text").and_then(Value::as_str))
-                    .collect::<Vec<_>>()
-                    .join("\n")
-            })
-            .unwrap_or_default();
+        let content = result.get("content").cloned().unwrap_or_else(|| json!([]));
         let is_error = result
             .get("isError")
             .and_then(Value::as_bool)
             .unwrap_or(false);
         if is_error {
+            let text = content
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|item| item["text"].as_str())
+                .collect::<Vec<_>>()
+                .join("\n");
             Err(McpCallError::Tool(text))
         } else {
-            Ok(text)
+            Ok(content)
         }
+    }
+}
+
+/// The answer of an event stream: the message with no `method`, after every one with.
+fn read_events(reader: &mut impl BufRead, relay: &mut dyn FnMut(&Value)) -> Result<Value, String> {
+    let mut line = String::new();
+    loop {
+        line.clear();
+        let read = reader
+            .take(MAX_WINDOW_FRAME as u64)
+            .read_line(&mut line)
+            .map_err(|e| format!("failed reading bridge body: {e}"))?;
+        if read == 0 {
+            return Err("Bate MCP bridge closed connection".into());
+        }
+        let Some(data) = line.strip_prefix("data: ") else {
+            continue;
+        };
+        let message: Value = serde_json::from_str(data.trim_end())
+            .map_err(|e| format!("invalid JSON from Bate MCP bridge: {e}"))?;
+        if message.get("method").is_none() {
+            return Ok(message);
+        }
+        relay(&message);
     }
 }
 
@@ -464,7 +517,12 @@ pub fn serve_stdio<R: BufRead, W: Write, B: McpBackend>(
         if trimmed.is_empty() {
             continue;
         }
-        if let Some(reply) = handle_line(trimmed, mode, backend) {
+        let mut relay = |message: &Value| {
+            // A client that left is found when the answer is written.
+            let _ = write_reply(&mut output, message);
+        };
+        let reply = handle_line(trimmed, mode, backend, &mut relay);
+        if let Some(reply) = reply {
             write_reply(&mut output, &reply)?;
         }
     }
@@ -527,7 +585,12 @@ fn write_reply<W: Write>(output: &mut W, reply: &Value) -> io::Result<()> {
 }
 
 /// Handles one JSON-RPC 2.0 MCP message. Returns `None` for notifications that require no reply.
-pub fn handle_line<B: McpBackend>(line: &str, mode: McpMode, backend: &mut B) -> Option<Value> {
+pub fn handle_line<B: McpBackend>(
+    line: &str,
+    mode: McpMode,
+    backend: &mut B,
+    relay: &mut dyn FnMut(&Value),
+) -> Option<Value> {
     let msg: Value = match serde_json::from_str(line) {
         Ok(v) => v,
         Err(_) => {
@@ -593,7 +656,7 @@ pub fn handle_line<B: McpBackend>(line: &str, mode: McpMode, backend: &mut B) ->
                 "error": {"code": -32603, "message": err}
             }),
         },
-        "tools/call" => handle_tool_call(id, &params, mode, backend),
+        "tools/call" => handle_tool_call(id, &params, mode, backend, relay),
         _ => json!({
             "jsonrpc": "2.0",
             "id": id,
@@ -608,6 +671,7 @@ fn handle_tool_call<B: McpBackend>(
     params: &Value,
     mode: McpMode,
     backend: &mut B,
+    relay: &mut dyn FnMut(&Value),
 ) -> Value {
     let Some(obj) = params.as_object() else {
         return json!({
@@ -649,14 +713,12 @@ fn handle_tool_call<B: McpBackend>(
             }
         });
     }
-    match backend.call_tool(mode, name, arguments) {
-        Ok(text) => json!({
+    let progress = obj.get("_meta").and_then(|meta| meta.get("progressToken"));
+    match backend.call_tool(mode, name, arguments, progress, relay) {
+        Ok(content) => json!({
             "jsonrpc": "2.0",
             "id": id,
-            "result": {
-                "content": [{"type": "text", "text": text}],
-                "isError": false
-            }
+            "result": {"content": content, "isError": false}
         }),
         Err(McpCallError::Tool(err)) => json!({
             "jsonrpc": "2.0",
@@ -710,10 +772,12 @@ mod tests {
             mode: McpMode,
             tool: &str,
             arguments: Map<String, Value>,
-        ) -> Result<String, McpCallError> {
+            _progress: Option<&Value>,
+            _relay: &mut dyn FnMut(&Value),
+        ) -> Result<Value, McpCallError> {
             self.calls.push((mode, tool.to_owned(), arguments));
             match &self.response {
-                Ok(s) => Ok(s.clone()),
+                Ok(s) => Ok(text_content(s.clone())),
                 Err(McpCallError::Tool(s)) => Err(McpCallError::Tool(s.clone())),
                 Err(McpCallError::Transport(s)) => Err(McpCallError::Transport(s.clone())),
             }
@@ -950,11 +1014,17 @@ mod tests {
         assert!(!names.contains(&"browser"));
 
         let out = backend
-            .call_tool(McpMode::Memory, "memory_list", Map::new())
+            .call_tool(
+                McpMode::Memory,
+                "memory_list",
+                Map::new(),
+                None,
+                &mut |_| {},
+            )
             .unwrap();
-        assert_eq!(out, "brief.md");
+        assert_eq!(out, text_content("brief.md".into()));
 
-        let blocked = backend.call_tool(McpMode::Memory, "browser", Map::new());
+        let blocked = backend.call_tool(McpMode::Memory, "browser", Map::new(), None, &mut |_| {});
         assert!(matches!(blocked, Err(McpCallError::Tool(_))));
 
         core.join().unwrap();

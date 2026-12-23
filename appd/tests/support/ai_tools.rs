@@ -89,3 +89,147 @@ fn an_agent_is_told_to_load_no_settings_of_the_folder_and_to_ask_before_it_acts(
         assert_eq!(request["params"]["modeId"], "default", "{request}");
     }
 }
+
+/// A tool call whose answer is read as it comes, as an agent that takes a stream reads it.
+fn streamed_call(
+    bridge: &(String, String),
+    tool: &str,
+    arguments: Value,
+) -> (std::net::TcpStream, BufReader<std::net::TcpStream>) {
+    let body = json!({"jsonrpc": "2.0", "id": 7, "method": "tools/call",
+        "params": {"name": tool, "arguments": arguments, "_meta": {"progressToken": "p1"}}})
+    .to_string();
+    let port = bridge_port(&bridge.0);
+    let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+    stream.set_read_timeout(Some(TIMEOUT)).unwrap();
+    write!(
+        stream,
+        "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\nAccept: application/json, text/event-stream\r\nAuthorization: {}\r\nContent-Length: {}\r\n\r\n{body}",
+        bridge.1,
+        body.len()
+    )
+    .unwrap();
+    let reader = BufReader::new(stream.try_clone().unwrap());
+    (stream, reader)
+}
+
+/// The next message of the stream.
+fn event(reader: &mut BufReader<std::net::TcpStream>) -> Value {
+    let mut line = String::new();
+    loop {
+        line.clear();
+        assert_ne!(reader.read_line(&mut line).unwrap(), 0, "the stream ended");
+        if let Some(data) = line.strip_prefix("data: ") {
+            return serde_json::from_str(data).unwrap();
+        }
+    }
+}
+
+/// A bot on an installed agent whose bridge gives a running call 300 ms and says every 100 ms
+/// that it waits, with writing asked about.
+fn impatient(name: &str) -> (Home, Service, Window, String, (String, String)) {
+    let home = home(name);
+    let service = Service::start_with(&home, |c| {
+        c.env("APPD_ENGINE", home.join("fake-engine"))
+            .env("BATE_MCP_BRIDGE_CALL_MS", "300")
+            .env("BATE_MCP_BRIDGE_PING_MS", "100");
+    });
+    let mut w = Window::connect(&home);
+    let (bot, bridge) = bridged_bot(&mut w, &home);
+    w.ok(
+        "set_permission",
+        json!({"bot": bot, "kind": "write", "level": "ask"}),
+    );
+    (home, service, w, bot, bridge)
+}
+
+#[test]
+fn an_approval_over_the_bridge_does_not_run_out_and_the_agent_hears_it_still_waits() {
+    let (_home, _service, mut w, bot, bridge) = impatient("ai-bridge-waits");
+    let (_stream, mut answer) = streamed_call(&bridge, "memory_write", note("slow.md"));
+    let question = card(&mut w, &bot);
+    // Ten signs of life are a second: three times what a running call may take.
+    for n in 1..=10 {
+        let ping = event(&mut answer);
+        assert_eq!(ping["method"], "notifications/progress", "{ping}");
+        assert_eq!(ping["params"]["progressToken"], "p1", "{ping}");
+        assert_eq!(ping["params"]["progress"], n, "{ping}");
+    }
+    w.ok(
+        "answer",
+        json!({"bot": bot, "question": question, "choice": "Approve"}),
+    );
+    let done = loop {
+        let message = event(&mut answer);
+        if message["id"] == 7 {
+            break message;
+        }
+    };
+    assert_eq!(done["result"]["isError"], false, "{done}");
+    let notes = w.ok("list_memory", json!({"bot": bot})).to_string();
+    assert!(notes.contains("slow.md"), "{notes}");
+}
+
+/// After the agent gave a waiting call up: its card says so, nothing ran or can run, and the bot
+/// may ask again.
+fn assert_given_up(w: &mut Window, bot: &str, question: &str, bridge: &(String, String)) {
+    eventually("the card to say the agent gave up", || {
+        questions(w, bot)
+            .iter()
+            .any(|q| q["gaveUp"] == true && q["question"] != question)
+    });
+    let told = questions(w, bot)[0].clone();
+    assert_eq!(told["options"], json!(["Dismiss"]), "{told}");
+    let title = told["title"].as_str().unwrap();
+    assert!(title.starts_with("The agent stopped waiting"), "{title}");
+    assert_eq!(
+        refusal(
+            w,
+            "answer",
+            json!({"bot": bot, "question": question, "choice": "Approve"})
+        ),
+        "no_such_question"
+    );
+    w.ok(
+        "answer",
+        json!({"bot": bot, "question": told["question"], "choice": "Dismiss"}),
+    );
+    assert!(questions(w, bot).is_empty());
+
+    let again = call_in_background(bridge, "memory_write", note("again.md"));
+    let question = card(w, bot);
+    w.ok(
+        "answer",
+        json!({"bot": bot, "question": question, "choice": "Approve"}),
+    );
+    let again = again.join().unwrap();
+    assert_eq!(again["isError"], false, "{again}");
+    let notes = w.ok("list_memory", json!({"bot": bot})).to_string();
+    assert!(!notes.contains("gone.md"), "{notes}");
+}
+
+#[test]
+fn an_agent_that_hangs_up_leaves_a_card_that_says_so_and_may_ask_again() {
+    let (_home, _service, mut w, bot, bridge) = impatient("ai-bridge-hangup");
+    let (stream, answer) = streamed_call(&bridge, "memory_write", note("gone.md"));
+    let question = card(&mut w, &bot);
+    stream.shutdown(std::net::Shutdown::Both).unwrap();
+    drop((stream, answer));
+    assert_given_up(&mut w, &bot, &question, &bridge);
+}
+
+#[test]
+fn an_agent_that_cancels_its_call_runs_nothing_late() {
+    let (_home, _service, mut w, bot, bridge) = impatient("ai-bridge-cancel");
+    let (_stream, _answer) = streamed_call(&bridge, "memory_write", note("gone.md"));
+    let question = card(&mut w, &bot);
+    assert_eq!(
+        bridge_status(
+            &bridge,
+            json!({"jsonrpc": "2.0", "method": "notifications/cancelled",
+                "params": {"requestId": 7}}),
+        ),
+        202
+    );
+    assert_given_up(&mut w, &bot, &question, &bridge);
+}

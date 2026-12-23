@@ -47,7 +47,7 @@ use crate::heartbeat::Heartbeat;
 use crate::hooks::{self, Hit};
 use crate::keychain;
 use crate::mcp_bridge::{
-    BridgeCall, BridgeEvent, BridgeHandle, BridgeSecretRequest, McpMode, SecretError,
+    BridgeCall, BridgeEvent, BridgeHandle, BridgeSecretRequest, CallState, McpMode, SecretError,
     resolve_bot_secret, tool_schemas_for,
 };
 use crate::proxy::{self, Upstream};
@@ -395,7 +395,11 @@ pub enum Msg {
     McpBridgeEvent(BridgeEvent),
     /// A scoped `bate/resolve_secret` request arriving over a bot's loopback bridge.
     McpBridgeResolveSecret(BridgeSecretRequest),
-    /// A caller of a bridge gave up on it: the turn's authority ends.
+    /// Callers of a bot's bridge gave up on calls (their `CallState` says which).
+    McpBridgeGaveUp {
+        bot: String,
+    },
+    /// A call over a bridge did not end in its time: the turn's authority ends.
     McpBridgeRevoke {
         bot: String,
         generation: u64,
@@ -526,6 +530,7 @@ impl Msg {
             Msg::McpBridgeCall(..) => "McpBridgeCall".into(),
             Msg::McpBridgeEvent(..) => "McpBridgeEvent".into(),
             Msg::McpBridgeResolveSecret(..) => "McpBridgeResolveSecret".into(),
+            Msg::McpBridgeGaveUp { .. } => "McpBridgeGaveUp".into(),
             Msg::McpBridgeRevoke { .. } => "McpBridgeRevoke".into(),
             Msg::KeychainAsked => "KeychainAsked".into(),
             Msg::UpdateDue => "UpdateDue".into(),
@@ -1611,6 +1616,7 @@ pub enum McpReply {
         generation: u64,
         /// The bridge's turn the call came in under.
         turn: u64,
+        state: Arc<CallState>,
         reply: Sender<Result<String, String>>,
     },
     Client {
@@ -1658,6 +1664,18 @@ impl McpReply {
 
     fn is_client(&self, id: u64) -> bool {
         matches!(self, McpReply::Client { client, .. } if *client == id)
+    }
+
+    /// The call waits for the person or a peer, or no longer does: see [`CallState::waiting`].
+    fn set_waiting(&self, waiting: bool) {
+        if let McpReply::Bridge { state, .. } = self {
+            state.waiting.store(waiting, Ordering::SeqCst);
+        }
+    }
+
+    /// Whether the agent gave the call up.
+    fn gone(&self) -> bool {
+        matches!(self, McpReply::Bridge { state, .. } if state.gone.load(Ordering::SeqCst))
     }
 }
 
@@ -2319,6 +2337,7 @@ impl Core {
             Msg::McpBridgeCall(call) => self.on_mcp_bridge_call(call),
             Msg::McpBridgeEvent(event) => self.on_mcp_bridge_event(event),
             Msg::McpBridgeResolveSecret(req) => self.on_mcp_bridge_resolve_secret(req),
+            Msg::McpBridgeGaveUp { bot } => self.give_up_calls(&bot),
             Msg::McpBridgeRevoke {
                 bot,
                 generation,
@@ -2327,7 +2346,7 @@ impl Core {
                 if self.bridge_live(generation, turn) {
                     self.revoke_turn(
                         &bot,
-                        "the caller gave up on a call: the turn's authority ended",
+                        "a call did not end in its time: the turn's authority ended",
                     );
                 }
             }
@@ -3585,6 +3604,15 @@ impl Core {
                         "forbidden",
                         "only Bate's own window on this Mac can approve a high-risk action".into(),
                     ));
+                }
+                if asked.get("gaveUp").is_some() {
+                    if choice != DISMISS {
+                        return Err(bad("`choice` must be `Dismiss`"));
+                    }
+                    self.take_question(&bot, &conversation, question)
+                        .map_err(internal)?;
+                    self.broadcast(&json!({"type": "bots_changed"}));
+                    return Ok(Some(json!({})));
                 }
                 if let Some(Value::Number(_)) = asked.get("handoff") {
                     let target = asked["target"].as_str().unwrap_or_default().to_owned();
@@ -12825,6 +12853,7 @@ impl Core {
             McpReply::Bridge {
                 generation: call.generation,
                 turn: call.turn,
+                state: call.state,
                 reply: call.reply,
             },
         );
@@ -12865,6 +12894,72 @@ impl Core {
         if let Some(bridge) = self.engines.get(bot).and_then(|r| r.mcp_bridge.as_ref()) {
             bridge.revoke();
         }
+    }
+
+    /// Ends what was waiting or running for the calls the agent gave up. Nothing of them runs, a
+    /// card says so, and the turn keeps its authority: the bot may ask again.
+    fn give_up_calls(&mut self, bot: &str) {
+        let cards: Vec<String> = self
+            .mcp_pending
+            .iter()
+            .filter(|(_, p)| p.bot == bot && p.reply.gone())
+            .map(|(k, _)| k.clone())
+            .collect();
+        for question in cards {
+            self.give_up_card(&question);
+        }
+        let running: Vec<String> = self
+            .mcp_inflight
+            .iter()
+            .filter(|(_, i)| i.bot == bot && i.reply.gone())
+            .map(|(k, _)| k.clone())
+            .collect();
+        for rid in running {
+            if let Some(i) = self.mcp_inflight.remove(&rid) {
+                i.cancelled.store(true, Ordering::SeqCst);
+                let refused = Err("the agent stopped waiting".to_owned());
+                self.finish_mcp_bridge(bot, &i.conversation, i.call_id, refused, i.reply);
+            }
+        }
+    }
+
+    /// Replaces an approval card whose agent gave up with one that says so.
+    fn give_up_card(&mut self, question: &str) {
+        let Some(p) = self.mcp_pending.remove(question) else {
+            return;
+        };
+        if let Err(e) = self.take_question(&p.bot, &p.conversation, question) {
+            log!("bot {}: question not closed: {e}", p.bot);
+        }
+        let said = format!(
+            "The agent stopped waiting before you answered. Nothing was run, and the bot can ask again. It had asked: {}",
+            p.title
+        );
+        let id = format!("mcp-{}", sys::random_hex(6));
+        let mut entry = serde_json::to_value(Event::Question {
+            question: id.clone(),
+            title: said.clone(),
+            options: vec![DISMISS.to_owned()],
+            kind: None,
+            target: Some(p.target.clone()),
+            secret: None,
+            risk: None,
+        })
+        .expect("serializable");
+        entry["gaveUp"] = json!(true);
+        if let Err(e) = self.store.put_question(&p.conversation, &id, &entry) {
+            log!("bot {}: question not stored: {e}", p.bot);
+        }
+        self.record(&p.bot, &p.conversation, entry);
+        // The card goes with its turn's end or its Dismiss; this line stays.
+        self.record(
+            &p.bot,
+            &p.conversation,
+            json!({"type": "notice", "text": said}),
+        );
+        self.broadcast(&json!({"type": "bots_changed"}));
+        let refusal = mcp_refusal(&p.tool, "the agent stopped waiting".into());
+        self.deliver_mcp_reply(p.reply, refusal);
     }
 
     /// Closes an approval card of a bridge or client call without an answer of the person's.
@@ -13099,6 +13194,7 @@ impl Core {
                 self.maybe_notify_push(crate::notify::EventKind::Approval, || {
                     crate::push::payload_for_question(&self.name_of(&bot), &title, false)
                 });
+                reply.set_waiting(true);
                 self.mcp_pending.insert(
                     qid,
                     McpPending {
@@ -13150,6 +13246,14 @@ impl Core {
             return Err((
                 "no_such_question",
                 format!("question `{question}` is not open"),
+            ));
+        }
+        // Given up while the answer was on its way: nothing runs.
+        if pending.reply.gone() {
+            self.give_up_card(question);
+            return Err((
+                "no_such_question",
+                "the agent stopped waiting: nothing was run".into(),
             ));
         }
         let (pending_kind, pending_target) = (pending.kind, pending.target.clone());
@@ -13209,6 +13313,7 @@ impl Core {
         };
         let logged_target = saved_grant.as_ref().map(|(target, _)| target.clone());
         let pending = self.mcp_pending.remove(question).expect("checked above");
+        pending.reply.set_waiting(false);
         self.take_question(bot, conversation, question)
             .map_err(internal)?;
         self.broadcast(&json!({"type": "bots_changed"}));
@@ -17268,7 +17373,8 @@ impl Core {
             Ok(open) => open,
             Err(e) => return log!("bot {bot}: store: {e}"),
         };
-        for q in open {
+        // A card that says an agent gave up stays until the person has seen it.
+        for q in open.iter().filter(|q| q.get("gaveUp").is_none()) {
             let q = q["question"].as_str().unwrap_or_default();
             if let Err(e) = self.take_question(bot, conversation, q) {
                 log!("bot {bot}: question not closed: {e}");
@@ -20258,6 +20364,9 @@ impl Start {
 
 /// What a call that the permissions refuse is told.
 const NOT_ALLOWED: &str = "not allowed by this bot's permissions";
+
+/// The one choice of a card that only tells.
+const DISMISS: &str = "Dismiss";
 
 /// Most bytes of the `approve` tool's allow answer, input included.
 const APPROVE_ANSWER_MAX: usize = 4096;

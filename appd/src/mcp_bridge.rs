@@ -23,8 +23,12 @@ use std::time::{Duration, Instant};
 const MAX_HEAD: u64 = 8 * 1024;
 const MAX_BODY: usize = 1024 * 1024;
 const READ_TIMEOUT: Duration = Duration::from_secs(10);
-/// Approval cards can wait for the person to click Allow once / Deny.
+/// How long a call that runs may take. A call that waits for the person (or for a peer's answer)
+/// has no limit of Bate's.
 const CALL_TIMEOUT: Duration = Duration::from_secs(180);
+/// How often a caller that takes a stream hears that its call is still waiting: well inside the
+/// time an agent waits for a first answer (60 s) and between two signs of life (5 minutes).
+const PING: Duration = Duration::from_secs(15);
 const SECRET_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_OPEN: usize = 32;
 const PROTOCOL_VERSION: &str = "2025-11-25";
@@ -58,8 +62,21 @@ pub struct BridgeCall {
     pub arguments: Map<String, Value>,
     /// The turn's authority the request came in under.
     pub turn: u64,
+    pub state: Arc<CallState>,
     pub reply: Sender<Result<String, String>>,
 }
+
+/// What `Core` and the connection of a call tell each other while it runs.
+#[derive(Default)]
+pub struct CallState {
+    /// Set by `Core` while the call waits for the person or a peer: its time does not run.
+    pub waiting: AtomicBool,
+    /// Set by the bridge when the caller gave the call up: nothing of it may run from here on.
+    pub gone: AtomicBool,
+}
+
+/// The calls under way, by the turn and the JSON-RPC id they came with.
+type Calls = Arc<Mutex<Vec<(u64, Value, Arc<CallState>)>>>;
 
 struct EventGuard(Arc<AtomicUsize>);
 
@@ -186,6 +203,8 @@ struct BridgeCtx {
     tx: Sender<Msg>,
     authority: Arc<Mutex<Authority>>,
     call_timeout: Duration,
+    ping: Duration,
+    calls: Calls,
     /// `Mcp-Session-Id: <id>\r\n`, sent on every successful POST reply.
     session_header: Arc<str>,
     stop: Arc<AtomicBool>,
@@ -228,10 +247,14 @@ impl BridgeHandle {
         authority.new_token();
         let authority = Arc::new(Mutex::new(authority));
         // Set by tests, which cannot wait out the real time.
-        let call_timeout = std::env::var("BATE_MCP_BRIDGE_CALL_MS")
-            .ok()
-            .and_then(|ms| ms.parse().ok())
-            .map_or(CALL_TIMEOUT, Duration::from_millis);
+        let millis = |name: &str, or| {
+            std::env::var(name)
+                .ok()
+                .and_then(|ms| ms.parse().ok())
+                .map_or(or, Duration::from_millis)
+        };
+        let call_timeout = millis("BATE_MCP_BRIDGE_CALL_MS", CALL_TIMEOUT);
+        let ping = millis("BATE_MCP_BRIDGE_PING_MS", PING);
         let stop = Arc::new(AtomicBool::new(false));
         let open = Arc::new(AtomicUsize::new(0));
         let ctx = BridgeCtx {
@@ -241,6 +264,8 @@ impl BridgeHandle {
             tx,
             authority: authority.clone(),
             call_timeout,
+            ping,
+            calls: Calls::default(),
             session_header: format!("Mcp-Session-Id: {}\r\n", sys::random_hex(16)).into(),
             stop: stop.clone(),
             pending_events: Arc::new(AtomicUsize::new(0)),
@@ -553,6 +578,15 @@ fn handle_connection(stream: &TcpStream, ctx: &BridgeCtx) {
             accept_bate_event(stream, ctx, turn, &params);
             return;
         }
+        if rpc_method == "notifications/cancelled" {
+            let wanted = &obj.get("params").unwrap_or(&Value::Null)["requestId"];
+            let calls = ctx.calls.lock().unwrap_or_else(PoisonError::into_inner);
+            for (of, id, state) in calls.iter() {
+                if *of == turn && id == wanted {
+                    state.gone.store(true, Ordering::SeqCst);
+                }
+            }
+        }
         write_empty(stream, 202, &ctx.session_header);
         return;
     }
@@ -586,24 +620,30 @@ fn handle_connection(stream: &TcpStream, ctx: &BridgeCtx) {
                     "error": {"code": -32602, "message": "missing tool name"}
                 })
             } else {
-                match dispatch_call(stream, ctx, turn, tool, arguments) {
-                    Ok(text) => json!({
-                        "jsonrpc": "2.0",
-                        "id": id,
-                        "result": {
-                            "content": [{"type": "text", "text": text}],
-                            "isError": false
-                        }
-                    }),
-                    Err(err) => json!({
-                        "jsonrpc": "2.0",
-                        "id": id,
-                        "result": {
-                            "content": [{"type": "text", "text": err}],
-                            "isError": true
-                        }
-                    }),
+                let call = Call {
+                    id: &id,
+                    takes_stream: head.takes_stream,
+                    progress: params["_meta"].get("progressToken"),
+                };
+                let mut streamed = false;
+                let (text, is_error) =
+                    match dispatch_call(stream, ctx, turn, &call, &mut streamed, tool, arguments) {
+                        Ok(text) => (text, false),
+                        Err(err) => (err, true),
+                    };
+                let reply = json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": {
+                        "content": [{"type": "text", "text": text}],
+                        "isError": is_error
+                    }
+                });
+                if streamed {
+                    let _ = write_event(stream, &reply);
+                    return;
                 }
+                reply
             }
         }
         "bate/resolve_secret" => match parse_resolve_secret(&params) {
@@ -736,10 +776,83 @@ fn hung_up(stream: &TcpStream) -> bool {
     gone
 }
 
+/// What the request of a tool call says about its caller.
+struct Call<'a> {
+    id: &'a Value,
+    /// The caller takes the answer as an event stream, and so can be told the call still waits.
+    takes_stream: bool,
+    progress: Option<&'a Value>,
+}
+
+/// One event of the stream that answers a call.
+fn write_event(mut stream: &TcpStream, message: &Value) -> io::Result<()> {
+    write!(stream, "event: message\ndata: {message}\n\n")?;
+    stream.flush()
+}
+
+/// Tells the caller its call is still under way, starting the stream the first time.
+fn keep_alive(
+    mut stream: &TcpStream,
+    ctx: &BridgeCtx,
+    call: &Call,
+    pings: u32,
+    started: &mut bool,
+) -> io::Result<()> {
+    if !*started {
+        let head = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\n{}Connection: close\r\n\r\n",
+            ctx.session_header
+        );
+        stream.write_all(head.as_bytes())?;
+        *started = true;
+    }
+    match call.progress {
+        Some(token) => write_event(
+            stream,
+            &json!({"jsonrpc": "2.0", "method": "notifications/progress",
+                "params": {"progressToken": token, "progress": pings, "message": "still under way"}}),
+        ),
+        None => {
+            stream.write_all(b": still under way\n\n")?;
+            stream.flush()
+        }
+    }
+}
+
+/// Ends the caller's part in a call: nothing of it may run, and `Core` says so on its card.
+fn gave_up(ctx: &BridgeCtx, state: &CallState) -> Result<String, String> {
+    state.gone.store(true, Ordering::SeqCst);
+    let _ = ctx.tx.send(Msg::McpBridgeGaveUp {
+        bot: ctx.bot.clone(),
+    });
+    Err("the caller stopped waiting: nothing was run".to_owned())
+}
+
 fn dispatch_call(
     stream: &TcpStream,
     ctx: &BridgeCtx,
     turn: u64,
+    call: &Call,
+    streamed: &mut bool,
+    tool: String,
+    arguments: Map<String, Value>,
+) -> Result<String, String> {
+    let state = Arc::new(CallState::default());
+    let calls = || ctx.calls.lock().unwrap_or_else(PoisonError::into_inner);
+    calls().push((turn, call.id.clone(), state.clone()));
+    let result = wait_for_call(stream, ctx, turn, call, streamed, &state, tool, arguments);
+    calls().retain(|(_, _, s)| !Arc::ptr_eq(s, &state));
+    result
+}
+
+#[allow(clippy::too_many_arguments)]
+fn wait_for_call(
+    stream: &TcpStream,
+    ctx: &BridgeCtx,
+    turn: u64,
+    call: &Call,
+    streamed: &mut bool,
+    state: &Arc<CallState>,
     tool: String,
     arguments: Map<String, Value>,
 ) -> Result<String, String> {
@@ -751,25 +864,44 @@ fn dispatch_call(
             tool,
             arguments,
             turn,
+            state: state.clone(),
             reply: reply_tx,
         }))
         .map_err(|_| "the service is stopping".to_owned())?;
-    let deadline = Instant::now() + ctx.call_timeout;
+    let mut deadline = Instant::now() + ctx.call_timeout;
+    let mut next_ping = Instant::now() + ctx.ping;
+    let mut pings = 0;
     loop {
         if ctx.stop.load(Ordering::SeqCst) {
             return Err("the bot stopped".to_owned());
+        }
+        if state.gone.load(Ordering::SeqCst) {
+            return gave_up(ctx, state);
+        }
+        if state.waiting.load(Ordering::SeqCst) {
+            deadline = Instant::now() + ctx.call_timeout;
+        }
+        if call.takes_stream && Instant::now() >= next_ping {
+            pings += 1;
+            if keep_alive(stream, ctx, call, pings, streamed).is_err() {
+                return gave_up(ctx, state);
+            }
+            next_ping += ctx.ping;
         }
         let left = deadline.saturating_duration_since(Instant::now());
         if left.is_zero() {
             revoke_turn(ctx, turn);
             return Err("timed out waiting for tool call".to_owned());
         }
-        match reply_rx.recv_timeout(left.min(Duration::from_millis(200))) {
+        let wait = left
+            .min(Duration::from_millis(200))
+            .min(ctx.ping)
+            .max(Duration::from_millis(1));
+        match reply_rx.recv_timeout(wait) {
             Ok(result) => return result,
             Err(RecvTimeoutError::Timeout) => {
                 if hung_up(stream) {
-                    revoke_turn(ctx, turn);
-                    return Err("the caller hung up".to_owned());
+                    return gave_up(ctx, state);
                 }
                 // Revoked: an answer that was sent with the revocation still goes out.
                 if lock(&ctx.authority).turn != turn {
@@ -924,6 +1056,8 @@ struct RawHead {
     origin: Option<String>,
     host: Option<String>,
     content_type: Option<String>,
+    /// `Accept` names `text/event-stream`.
+    takes_stream: bool,
 }
 
 type HeadReader<'a> = BufReader<io::Take<&'a TcpStream>>;
@@ -951,6 +1085,7 @@ fn read_head(stream: &TcpStream) -> Result<(RawHead, HeadReader<'_>), HttpErr> {
     let mut origin = None;
     let mut host = None;
     let mut content_type = None;
+    let mut takes_stream = false;
     loop {
         let mut line = String::new();
         let n = reader
@@ -991,6 +1126,7 @@ fn read_head(stream: &TcpStream) -> Result<(RawHead, HeadReader<'_>), HttpErr> {
                 host = Some(value);
             }
             "content-type" => content_type = Some(value),
+            "accept" => takes_stream |= value.contains("text/event-stream"),
             _ => {}
         }
     }
@@ -1004,6 +1140,7 @@ fn read_head(stream: &TcpStream) -> Result<(RawHead, HeadReader<'_>), HttpErr> {
             origin,
             host,
             content_type,
+            takes_stream,
         },
         reader,
     ))

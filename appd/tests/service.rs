@@ -36734,61 +36734,6 @@ fn abort_closes_a_pending_bridge_approval_and_nothing_runs() {
 }
 
 #[test]
-fn a_bridge_call_that_times_out_ends_the_turns_authority() {
-    let home = home("bridge-timeout");
-    let _service = Service::start_with(&home, |c| {
-        c.env("APPD_ENGINE", home.join("fake-engine"))
-            .env("BATE_MCP_BRIDGE_CALL_MS", "1500");
-    });
-    let mut w = Window::connect(&home);
-    let (bot, bridge) = bridged_bot(&mut w, &home);
-    w.ok(
-        "set_permission",
-        json!({"bot": bot, "kind": "write", "level": "ask"}),
-    );
-
-    // Nobody answers in time.
-    assert_refused(
-        &bridge_tool(&bridge, "memory_write", note("slow.md")),
-        "timed out",
-    );
-    eventually("the card to close", || questions(&mut w, &bot).is_empty());
-    assert_refused(&bridge_tool(&bridge, "memory_list", json!({})), "no turn");
-    let notes = w.ok("list_memory", json!({"bot": bot})).to_string();
-    assert!(!notes.contains("slow.md"), "{notes}");
-}
-
-/// The call timeout is the real one here, longer than the test waits: only seeing the caller
-/// gone can close the card in time.
-#[test]
-fn a_bridge_call_whose_agent_hangs_up_ends_the_turns_authority() {
-    let home = home("bridge-hangup");
-    let _service = Service::start(&home);
-    let mut w = Window::connect(&home);
-    let (bot, bridge) = bridged_bot(&mut w, &home);
-    w.ok(
-        "set_permission",
-        json!({"bot": bot, "kind": "write", "level": "ask"}),
-    );
-    let body = tool_request("memory_write", note("gone.md")).to_string();
-    let port = bridge_port(&bridge.0);
-    let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
-    write!(
-        stream,
-        "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\nAuthorization: {}\r\nContent-Length: {}\r\n\r\n{body}",
-        bridge.1,
-        body.len()
-    )
-    .unwrap();
-    card(&mut w, &bot);
-    drop(stream);
-    eventually("the card to close", || questions(&mut w, &bot).is_empty());
-    assert_refused(&bridge_tool(&bridge, "memory_list", json!({})), "no turn");
-    let notes = w.ok("list_memory", json!({"bot": bot})).to_string();
-    assert!(!notes.contains("gone.md"), "{notes}");
-}
-
-#[test]
 fn a_change_of_permissions_revokes_what_the_bridge_waits_for() {
     let home = home("bridge-policy");
     let _service = Service::start(&home);
