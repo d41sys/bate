@@ -22,7 +22,7 @@ use crate::state::Bot;
 use crate::times::{self, Calendar, Schedule};
 use crate::tokens::*;
 use proto::routines::{
-    Frequency as ProtoFrequency, SchedulePreview, Weekday, parse_natural_schedule,
+    Frequency as ProtoFrequency, SchedulePreview, Weekday, leading_schedule, parse_natural_schedule,
 };
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -92,6 +92,10 @@ pub struct Dialog {
     error: String,
     /// The save is on its way: the dialog closes when it went.
     saving: bool,
+    /// The dialog opened without a time: the person is asked for one.
+    ask_when: bool,
+    /// The dialog opened with a command: it stands above the schedule, where it is seen.
+    command_first: bool,
     /// The proposal's card this was opened from, with `Edit first`: saving settles that card.
     card: Option<String>,
 }
@@ -648,18 +652,31 @@ pub fn edit_proposal(app: &mut App, card: &str, p: &proto::routines::RoutineProp
 }
 
 /// `Make this a routine` on a finished turn: the dialog with that message as the prompt, named
-/// after its first line, each day at 09:00 until the person says otherwise.
-pub fn from_message(app: &mut App, prompt: &str) {
+/// after its first line. A schedule the message surely opens with fills the dialog and leaves the
+/// prompt; otherwise the dialog asks when.
+pub fn from_message(app: &mut App, message: &str) {
     app.routines = Page::default();
+    let (schedule, prompt) = match leading_schedule(message) {
+        Some((schedule, asked)) => (Some(schedule), asked),
+        None => (None, message.trim().to_owned()),
+    };
     let first = prompt.trim().lines().next().unwrap_or_default();
     let mut name: String = first.chars().take(60).collect();
     if name.len() < first.len() {
         name.truncate(name.rfind(' ').unwrap_or(name.len()));
         name.push('…');
     }
+    let ask = schedule.is_none();
+    let schedule = schedule.map_or_else(|| json!({"frequency": "daily"}), |s| json!(s));
     let seed = json!({"name": name, "prompt": prompt.trim(), "enabled": true,
-        "schedule": {"frequency": "daily", "time": "09:00"}});
+        "schedule": schedule});
     open_dialog(app, Some(seed));
+    if ask {
+        app.forms.set(&field_key("time"), "");
+        if let Some(d) = &mut app.routines.ask {
+            d.ask_when = true;
+        }
+    }
 }
 
 /// The dialog, where it was opened from the conversation.
@@ -705,13 +722,8 @@ fn open_dialog(app: &mut App, edit: Option<Value>) {
             .filter(|&ms| ms > 0)
     {
         let date = app.zone.iso_date(ms as i64);
-        let time = r
-            .schedule
-            .as_ref()
-            .map(|s| s.time.trim())
-            .filter(|t| !t.is_empty())
-            .map(str::to_owned)
-            .unwrap_or_else(|| times::clock(&app.zone, ms as i64));
+        // Date and time are both this Mac's, whatever zone the routine was set in.
+        let time = times::clock(&app.zone, ms as i64);
         (date.clone(), time.clone(), Some((date, time, ms)))
     } else {
         let time = r
@@ -787,6 +799,8 @@ fn open_dialog(app: &mut App, edit: Option<Value>) {
         edit,
         error: String::new(),
         saving: false,
+        ask_when: false,
+        command_first: r.precheck.is_some(),
         card: None,
     });
     app.state.unwatch(&preview_key(&bot));
@@ -984,12 +998,12 @@ fn routine_of(app: &App, d: &Dialog) -> Result<Value, String> {
         if d.frequency == "once" {
             let date_str = typed(app, "date").trim();
             let time_str = typed(app, "time").trim();
-            let run_at_ms = match &d.original_once {
-                Some((orig_date, orig_time, orig_ms))
-                    if orig_date == date_str && orig_time == time_str =>
-                {
-                    *orig_ms
-                }
+            let kept = d
+                .original_once
+                .as_ref()
+                .filter(|(date, time, _)| date == date_str && time == time_str);
+            let run_at_ms = match kept {
+                Some((.., ms)) => *ms,
                 _ => {
                     let (year, month, day) = times::parse_date(date_str)
                         .ok_or_else(|| "Enter a valid date (YYYY-MM-DD).".to_owned())?;
@@ -1004,7 +1018,13 @@ fn routine_of(app: &App, d: &Dialog) -> Result<Value, String> {
             };
             schedule.insert("frequency".into(), json!("once"));
             schedule.insert("interval".into(), json!(1));
-            schedule.insert("time".into(), json!(time_str));
+            // A stored time is in the routine's own zone, which may not be this Mac's: an
+            // unchanged one stays, and a changed one is worded again from the instant.
+            let zoned = d.timezone.as_deref().is_some_and(|z| !z.is_empty());
+            if kept.is_none() || !schedule.contains_key("time") {
+                let time = if zoned { "" } else { time_str };
+                schedule.insert("time".into(), json!(time));
+            }
             schedule.insert("runAtMs".into(), json!(run_at_ms));
             schedule.remove("daysOfWeek");
             schedule.remove("monthDay");
@@ -1014,12 +1034,12 @@ fn routine_of(app: &App, d: &Dialog) -> Result<Value, String> {
             schedule.insert("frequency".into(), json!(d.frequency));
             schedule.insert("interval".into(), json!(count(app, "interval")));
             schedule.insert("time".into(), json!(typed(app, "time")));
+            if d.frequency == "weekly" && !d.days_of_week.is_empty() {
+                schedule.insert("daysOfWeek".into(), json!(d.days_of_week));
+            } else {
+                schedule.remove("daysOfWeek");
+            }
             if d.described {
-                if d.frequency == "weekly" && !d.days_of_week.is_empty() {
-                    schedule.insert("daysOfWeek".into(), json!(d.days_of_week));
-                } else {
-                    schedule.remove("daysOfWeek");
-                }
                 if matches!(d.frequency.as_str(), "monthly" | "yearly")
                     && let Some(day) = d.month_day
                 {
@@ -2107,21 +2127,83 @@ fn note(k: &Tokens, s: &str) -> V {
     addons::note(k, s)
 }
 
-/// When the routine the dialog holds runs, in words. Said where the controls do not show all
-/// of it: a proposal's card, or a routine that runs on some days of the week only.
+/// When the routine the dialog holds runs, in words, with its time zone. Nothing while the
+/// fields do not yet say it.
 fn runs(app: &App, d: &Dialog) -> Option<String> {
-    let days = d.frequency == "weekly" && !d.days_of_week.is_empty();
-    if d.frequency == "once" || !(days || d.card.is_some()) {
+    if !time_ok(typed(app, "time").trim()) {
         return None;
+    }
+    if d.frequency == "once" {
+        let date = typed(app, "date").trim();
+        times::parse_date(date)?;
+        let time = typed(app, "time").trim();
+        return Some(format!("Runs: Once on {date} at {time}, this Mac's time"));
     }
     let routine = routine_of(app, d).ok()?;
     let schedule: proto::routines::Schedule =
         serde_json::from_value(routine["schedule"].clone()).ok()?;
     let words = proto::routines::canonical_schedule(&schedule);
-    Some(match schedule.timezone.as_deref() {
-        Some(zone) => format!("Runs: {words}, {zone} time"),
-        None => format!("Runs: {words}"),
-    })
+    let zone = match schedule.timezone.as_deref() {
+        Some(zone) => format!("{zone} time"),
+        None => "this Mac's time".to_owned(),
+    };
+    Some(format!("Runs: {words}, {zone}"))
+}
+
+const WEEKDAYS: [(Weekday, &str, &str); 7] = [
+    (Weekday::Mon, "mon", "Mon"),
+    (Weekday::Tue, "tue", "Tue"),
+    (Weekday::Wed, "wed", "Wed"),
+    (Weekday::Thu, "thu", "Thu"),
+    (Weekday::Fri, "fri", "Fri"),
+    (Weekday::Sat, "sat", "Sat"),
+    (Weekday::Sun, "sun", "Sun"),
+];
+
+/// The days of a weekly schedule; none chosen is the day it is first due.
+fn weekdays(k: &Tokens, chosen: &[Weekday]) -> V {
+    wrap_row()
+        .gap(SPACE_3)
+        .line_gap(SPACE_2)
+        .children(WEEKDAYS.map(|(day, key, word)| {
+            check(
+                k,
+                &format!("routines-day-{key}"),
+                word,
+                chosen.contains(&day),
+                true,
+                move |app| {
+                    edit(app, |d| {
+                        match d.days_of_week.iter().position(|x| *x == day) {
+                            Some(at) => drop(d.days_of_week.remove(at)),
+                            None => d.days_of_week.push(day),
+                        }
+                        d.days_of_week.sort();
+                    })
+                },
+            )
+        }))
+}
+
+fn precheck_fields(flow: &mut Flow, app: &App, cx: &Cx, k: &Tokens) {
+    let key = field_key("precheck");
+    let label = "Check first, with a command";
+    // A command saved on several lines is shown on them: one line would hide where they end.
+    let field = match typed(app, "precheck").contains('\n') {
+        true => forms::area(app, k, &key, label, "", 3),
+        false => forms::field(app, k, &key, label, "").on_submit(|app, _| save(app)),
+    };
+    flow.push(
+        SPACE_3,
+        SPACE_3,
+        labelled(k, label, field.max_len(500).build(cx)),
+    );
+    if !typed(app, "precheck").trim().is_empty() {
+        flow.p(note(
+            k,
+            "Runs before each run, without a model, in the bot's folder and under its limits. If it ends with 0, the bot runs and gets what it printed; any other end skips the run. Saving allows exactly this command for this routine, without asking again.",
+        ));
+    }
 }
 
 fn dialog(app: &App, cx: &Cx, k: &Tokens, bot: &Bot, d: &Dialog) -> V {
@@ -2168,6 +2250,9 @@ fn dialog(app: &App, cx: &Cx, k: &Tokens, bot: &Bot, d: &Dialog) -> V {
                 .build(cx),
         ),
     );
+    if d.command_first {
+        precheck_fields(&mut flow, app, cx, k);
+    }
     flow.push(SPACE_3, SPACE_1, sheet_heading(k, "What starts it"));
     flow.push(
         SPACE_3,
@@ -2208,13 +2293,27 @@ fn dialog(app: &App, cx: &Cx, k: &Tokens, bot: &Bot, d: &Dialog) -> V {
             flow.push(SPACE_2, SPACE_3, schedule_preview_banner(app, k, bot, d));
         } else if let Some(said) = runs(app, d) {
             flow.push(SPACE_2, SPACE_3, note(k, &said).key("routines-dialog-runs"));
+        } else if d.ask_when {
+            flow.push(SPACE_2, SPACE_3, note(k, "Choose when it runs."));
         }
+        // One of a unit is said as one.
+        let units = FREQUENCIES.map(|(value, words)| {
+            let one = count(app, "interval") == 1 && value != "once";
+            (
+                value,
+                if one {
+                    words.trim_end_matches('s')
+                } else {
+                    words
+                },
+            )
+        });
         let unit_select = forms::select(
             app,
             cx,
             &field_key("unit"),
             "Unit",
-            &FREQUENCIES,
+            &units,
             &d.frequency,
             |app, v| {
                 let v = v.to_owned();
@@ -2268,13 +2367,13 @@ fn dialog(app: &App, cx: &Cx, k: &Tokens, bot: &Bot, d: &Dialog) -> V {
                 SPACE_3,
                 labelled(
                     k,
-                    "Every",
+                    "Repeat every",
                     row()
                         .gap(SPACE_2)
                         .pad_xy(0.0, SPACE_1)
                         .align(Align::Center)
                         .child(
-                            forms::number(app, k, &field_key("interval"), "Every", "")
+                            forms::number(app, k, &field_key("interval"), "Repeat every", "")
                                 .build(cx)
                                 .w(0.0)
                                 .grow(1.0),
@@ -2282,13 +2381,24 @@ fn dialog(app: &App, cx: &Cx, k: &Tokens, bot: &Bot, d: &Dialog) -> V {
                         .child(unit_select),
                 ),
             );
+            if d.frequency == "weekly" {
+                flow.push(
+                    SPACE_3,
+                    SPACE_3,
+                    labelled(k, "On", weekdays(k, &d.days_of_week)),
+                );
+            }
+            let at = match d.frequency.as_str() {
+                "minutes" | "hourly" => "From",
+                _ => "At",
+            };
             flow.push(
                 SPACE_3,
                 SPACE_3,
                 labelled(
                     k,
-                    "From",
-                    forms::field(app, k, &field_key("time"), "From", "")
+                    at,
+                    forms::field(app, k, &field_key("time"), at, "")
                         .placeholder("09:00")
                         .max_len(5)
                         .on_submit(submit)
@@ -2423,29 +2533,8 @@ fn dialog(app: &App, cx: &Cx, k: &Tokens, bot: &Bot, d: &Dialog) -> V {
     if d.watching {
         watch_fields(&mut flow, app, cx, k, bot, d);
     }
-    flow.push(
-        SPACE_3,
-        SPACE_3,
-        labelled(
-            k,
-            "Check first, with a command",
-            forms::field(
-                app,
-                k,
-                &field_key("precheck"),
-                "Check first, with a command",
-                "",
-            )
-            .max_len(500)
-            .on_submit(submit)
-            .build(cx),
-        ),
-    );
-    if !typed(app, "precheck").trim().is_empty() {
-        flow.p(note(
-            k,
-            "Runs before each run, without a model, in the bot's folder and under its limits. If it ends with 0, the bot runs and gets what it printed; any other end skips the run. Saving allows exactly this command for this routine, without asking again.",
-        ));
+    if !d.command_first {
+        precheck_fields(&mut flow, app, cx, k);
     }
     flow.push(
         SPACE_3,

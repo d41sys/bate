@@ -1423,7 +1423,7 @@ fn user_message(app: &App, said: &Said, colw: f32, k: &Tokens) -> Vec<V> {
         said.text.clone(),
         k,
     ));
-    if said.took.is_some() && !said.past {
+    if said.own && said.took.is_some() && !said.past {
         let words = said.text.clone();
         actions = actions.child(
             controls::tool(

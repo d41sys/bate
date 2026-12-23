@@ -161,34 +161,117 @@ fn edit_first_opens_the_dialog_filled_and_add_settles_the_card_with_what_it_hold
     settle(&mut w.rt, |a| a.routines.ask.is_none());
 }
 
-#[test]
-fn a_finished_turn_can_be_made_a_routine_with_its_message_as_the_prompt() {
-    let mut w = opened("b1");
-    let said =
+/// `b5` with one finished turn of `text`: the person's own when `own`.
+fn said(text: &str, own: bool) -> (World, i64) {
+    let mut w = world();
+    let mut entry = json!({"type": "prompt", "nonce": "said", "text": text});
+    if own {
+        entry["own"] = json!(true);
+    }
+    let rows = [
+        entry,
+        json!({"type": "turn_start", "nonce": "said"}),
+        json!({"type": "turn_end", "reason": "done"}),
+    ];
+    w.service.change(|d| {
+        d.transcripts.insert(
+            "b5".into(),
+            (1..)
+                .zip(rows)
+                .map(|(seq, entry)| json!({"seq": seq, "at": seq * 1000, "entry": entry}))
+                .collect(),
+        );
+    });
+    assert!(w.rt.press_key("bot-b5"));
+    settle(&mut w.rt, |a| {
+        a.state.loaded && !a.shown.is_empty() && a.state.idle()
+    });
+    w.rt.finish_rows();
+    let id =
         w.rt.state()
             .shown
             .iter()
             .rev()
             .find_map(|i| match i {
-                native::chat::Shown::Item(native::chat::Item::User(s))
-                    if s.took.is_some() && !s.past =>
-                {
-                    Some(s.clone())
-                }
+                native::chat::Shown::Item(native::chat::Item::User(s)) => Some(s.id),
                 _ => None,
             })
-            .expect("a finished turn");
-    let tool = format!("routine-{}", said.id);
-    assert!(w.rt.press_key(&tool), "{tool}");
+            .unwrap();
+    (w, id)
+}
+
+fn value(w: &mut World, key: &str) -> Value {
+    node_of(&mut w.rt, key).unwrap_or_else(|| panic!("{key}"))["value"].clone()
+}
+
+fn make_routine_of(w: &mut World, id: i64) {
+    assert!(w.rt.press_key(&format!("routine-{id}")));
     native::window::rest(&mut w.rt);
-    let prompt = node_of(&mut w.rt, "routines:dialog:prompt").expect("the dialog");
-    assert_eq!(prompt["value"], said.text.trim());
-    assert!(shows(&mut w.rt, "New routine"));
+}
+
+#[test]
+fn only_what_the_person_wrote_can_be_made_a_routine() {
+    let (mut w, id) = said("[Routine: Job]\nCheck the mail.", false);
+    assert!(!has_key(&mut w.rt, &format!("routine-{id}")));
+    let (mut w, id) = said("Check the mail.", true);
+    assert!(has_key(&mut w.rt, &format!("routine-{id}")));
+}
+
+#[test]
+fn a_sure_schedule_in_the_message_fills_the_dialog_and_leaves_its_words_out() {
+    let (mut w, id) = said("Every weekday at 8, summarise my mail", true);
+    make_routine_of(&mut w, id);
+    assert_eq!(value(&mut w, "routines:dialog:prompt"), "Summarise my mail");
+    assert_eq!(value(&mut w, "routines:dialog:time"), "08:00");
+    assert!(shows(&mut w.rt, "Runs: Weekdays at 08:00, this Mac's time"));
     press(&mut w, "routines-go");
     let sent = sent(&w, |r| r["type"] == "set_routine");
-    assert_eq!(sent["routine"]["prompt"], said.text.trim());
-    assert_eq!(sent["routine"]["schedule"]["frequency"], "daily");
-    assert_eq!(sent["routine"]["schedule"]["time"], "09:00");
+    assert_eq!(sent["routine"]["schedule"]["frequency"], "weekly");
+    assert_eq!(
+        sent["routine"]["schedule"]["daysOfWeek"],
+        json!(["mon", "tue", "wed", "thu", "fri"])
+    );
+}
+
+#[test]
+fn a_message_that_says_no_sure_time_makes_the_dialog_ask_and_offers_the_weekdays() {
+    let (mut w, id) = said("Summarise my mail.", true);
+    make_routine_of(&mut w, id);
+    assert_eq!(value(&mut w, "routines:dialog:time"), "");
+    assert!(shows(&mut w.rt, "Choose when it runs."));
+    assert!(shows(&mut w.rt, "Repeat every"));
+    assert_eq!(chosen(&mut w.rt, "routines:dialog:unit"), "day");
+    assert!(!w.rt.press_key("routines-go"), "no time, no routine");
+    choose(&mut w, "routines:dialog:unit", "week");
+    for day in ["mon", "thu"] {
+        press(&mut w, &format!("routines-day-{day}"));
+    }
+    type_into(&mut w, "routines:dialog:time", "17:30");
+    assert!(shows(&mut w.rt, "Runs: Mon, Thu at 17:30, this Mac's time"));
+    press(&mut w, "routines-go");
+    let sent = sent(&w, |r| r["type"] == "set_routine");
+    assert_eq!(
+        sent["routine"]["schedule"]["daysOfWeek"],
+        json!(["mon", "thu"])
+    );
+}
+
+#[test]
+fn the_command_of_a_proposal_stands_above_the_schedule_when_edited_first() {
+    let mut w = carded();
+    let edit = button(&mut w, "edit");
+    press(&mut w, &edit);
+    w.rt.finish_rows();
+    let command = by_key(&mut w.rt, "routines:dialog:precheck");
+    let starts = by_text(&mut w.rt, "What starts it");
+    assert!(command.y < starts.y, "{command:?} {starts:?}");
+    press(&mut w, "routines-day-fri");
+    press(&mut w, "routines-go");
+    let sent = sent(&w, |r| r["type"] == "create_proposed_routine");
+    assert_eq!(
+        sent["routine"]["schedule"]["daysOfWeek"],
+        json!(["mon", "tue", "wed", "thu"])
+    );
 }
 
 fn recipes(installed: &[&str]) -> Value {
@@ -197,6 +280,7 @@ fn recipes(installed: &[&str]) -> Value {
             "reads": ["mail", "calendar"], "readOnly": true, "installed": installed,
             "schedule": {"frequency": "daily", "time": "07:30"}},
         {"id": "research-scout", "name": "Research Scout", "offer": "Researches your question.",
+            "asks": "question", "plugins": ["web-search-fetch", "browser"],
             "installed": []}]})
 }
 
@@ -287,11 +371,52 @@ fn an_empty_today_offers_the_jobs_no_bot_has() {
         texts(&mut w.rt)
     );
     press(&mut w, "jobs-research-scout-set-up");
+    assert!(shows(&mut w.rt, "Searches and reads the web"));
+    assert!(!shows(&mut w.rt, "Uses:"), "{:?}", texts(&mut w.rt));
+    assert!(shows(&mut w.rt, "Your question"));
+    assert!(
+        !w.rt.press_key("jobs-research-scout-install"),
+        "no question yet"
+    );
+    type_into(&mut w, "jobs:answer", "How do tides work?");
     press(&mut w, "jobs-research-scout-install");
     let sent = sent(&w, |r| r["type"] == "install_recipe");
+    assert_eq!(sent["answer"], "How do tides work?");
     assert_eq!(sent["recipeId"], "research-scout");
     assert!(
         sent["bot"].as_str().is_some_and(|b| !b.is_empty()),
         "{sent}"
     );
+}
+
+#[test]
+fn a_bot_that_cannot_do_a_job_is_told_which_kind_can() {
+    let mut listed = recipes(&[]);
+    for job in listed["recipes"].as_array_mut().unwrap() {
+        job["unable"] = json!(["b5"]);
+    }
+    let mut w = fresh(listed);
+    assert!(!has_key(&mut w.rt, "jobs-morning-brief"));
+    assert!(
+        shows(
+            &mut w.rt,
+            "Morning Brief and Research Scout need a bot on Bate's own engine."
+        ),
+        "{:?}",
+        texts(&mut w.rt)
+    );
+}
+
+#[test]
+fn the_terms_of_a_job_close_when_the_bot_is_changed() {
+    let mut w = fresh(recipes(&[]));
+    press(&mut w, "jobs-morning-brief-set-up");
+    assert!(has_key(&mut w.rt, "jobs-morning-brief-install"));
+    assert!(w.rt.press_key("bot-b1"));
+    native::window::rest(&mut w.rt);
+    assert!(w.rt.press_key("bot-b5"));
+    settle(&mut w.rt, |a| a.state.idle());
+    w.rt.finish_rows();
+    assert!(has_key(&mut w.rt, "jobs-morning-brief-set-up"));
+    assert!(!has_key(&mut w.rt, "jobs-morning-brief-install"));
 }

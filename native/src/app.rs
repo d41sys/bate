@@ -669,6 +669,8 @@ impl App {
             self.maybe_mark_seen();
             return;
         }
+        // A job's terms are about the bot they were opened in.
+        crate::jobs::close(self);
         self.flush_draft();
         // What was read aloud, and what was typed for a card, is for the bot it was in.
         self.stop_reading();

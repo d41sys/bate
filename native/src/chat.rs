@@ -191,6 +191,8 @@ pub enum Entry {
     Prompt {
         nonce: String,
         text: String,
+        #[serde(default)]
+        own: bool,
     },
     TurnStart {
         nonce: String,
@@ -297,6 +299,8 @@ pub struct Said {
     pub text: String,
     pub nonce: String,
     pub past: bool,
+    /// The person wrote it themselves: no routine, bot or chat sent it.
+    pub own: bool,
     pub at: Option<i64>,
     pub began: Option<i64>,
     pub took: Option<i64>,
@@ -595,7 +599,8 @@ fn put(items: &mut Vec<Item>, row: &Row) -> bool {
     let at = row.at;
     let placed = late(items, row).unwrap_or(true);
     match &row.entry {
-        Entry::Prompt { nonce, text } => items.push(Item::User(Said {
+        Entry::Prompt { nonce, text, own } => items.push(Item::User(Said {
+            own: *own,
             id,
             text: text.clone(),
             nonce: nonce.clone(),
@@ -1223,6 +1228,7 @@ mod tests {
     fn user(id: i64, text: &str, nonce: &str) -> Said {
         Said {
             id,
+            own: false,
             text: text.to_string(),
             nonce: nonce.to_string(),
             ..Said::default()
@@ -1432,6 +1438,7 @@ mod tests {
         let prompt = |nonce: &str, text: &str| Entry::Prompt {
             nonce: nonce.to_string(),
             text: text.to_string(),
+            own: false,
         };
         let entries = vec![
             prompt("n1", "fix it"),
@@ -1642,6 +1649,7 @@ mod tests {
                     Entry::Prompt {
                         nonce: "n1".to_string(),
                         text: "go".to_string(),
+                        own: false,
                     },
                     Entry::Thinking {
                         delta: "look first".to_string(),

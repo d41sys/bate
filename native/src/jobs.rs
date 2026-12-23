@@ -16,6 +16,7 @@ type V = El<App>;
 pub const LISTED: &str = "jobs:recipes";
 const INSTALL: &str = "jobs:install";
 const BOT_FIELD: &str = "jobs:bot";
+const ANSWER: &str = "jobs:answer";
 
 #[derive(Debug, Default)]
 pub struct Page {
@@ -34,7 +35,7 @@ pub fn resource() -> Resource {
         LISTED,
         "list_recipes",
         serde_json::json!({}),
-        &["routines_changed"],
+        &["routines_changed", "bots_changed"],
     )
 }
 
@@ -67,67 +68,80 @@ fn small(k: &Tokens, said: &str) -> V {
 
 /// What the person should know before the second press, besides what it may read.
 fn terms(recipe: &Recipe) -> Vec<String> {
-    let mut said = Vec::new();
-    if let Some(url) = recipe
-        .watch
-        .as_ref()
-        .and_then(|w| w["arguments"]["url"].as_str())
-    {
-        said.push(format!(
-            "It watches {url} until you change the address in its routine."
-        ));
-    } else if recipe.schedule.is_none() {
+    let mut said = recipe.uses();
+    if recipe.schedule.is_none() && recipe.watch.is_none() {
         said.push("It has no schedule: you run it from Routines.".to_owned());
-    }
-    if !recipe.plugins.is_empty() {
-        said.push(format!("Uses: {}", recipe.plugins.join(", ")));
     }
     said.extend(recipe.allows());
     said
+}
+
+/// Closes the terms that are open, with what was typed under them.
+pub fn close(app: &mut App) {
+    app.jobs.open = None;
+    app.forms.set(ANSWER, "");
 }
 
 fn install(app: &mut App, bot: &str, recipe: &str, grant: &[String]) {
     if app.state.pages.saves.busy(INSTALL) {
         return;
     }
-    let Ok(fields) = plugins::install_recipe_fields(bot, recipe, grant) else {
+    let Ok(mut fields) = plugins::install_recipe_fields(bot, recipe, grant) else {
         return;
     };
+    let answer = app.forms.value(ANSWER, "").trim();
+    if !answer.is_empty() {
+        fields["answer"] = serde_json::json!(answer);
+    }
     app.jobs.installing = bot.to_owned();
     app.jobs.done = None;
     app.state.pages.saves.edit(INSTALL);
     app.run(INSTALL, "install_recipe", fields, &[LISTED]);
 }
 
+/// "A", "A and B", "A, B and C".
+fn listed_names(names: &[&str]) -> String {
+    match names.split_last() {
+        Some((last, [])) => (*last).to_owned(),
+        Some((last, before)) => format!("{} and {last}", before.join(", ")),
+        None => String::new(),
+    }
+}
+
 /// The jobs to offer: in `bot`'s conversation those it has not; on Today (`None`) those no bot
 /// has, with the bot to be chosen. `None` when there is nothing to say.
 pub fn view(app: &App, cx: &Cx, k: &Tokens, bot: Option<&str>) -> Option<V> {
     let listed: RecipesListed = app.state.pages.value(LISTED)?;
-    let chosen = bot.map(str::to_owned).unwrap_or_else(|| {
-        let known = app.state.bots.iter().any(|b| b.id == app.jobs.bot);
-        match known {
-            true => app.jobs.bot.clone(),
-            false => app
-                .state
-                .bots
-                .first()
-                .map_or_else(String::new, |b| b.id.clone()),
+    let mut offered: Vec<(&Recipe, String)> = Vec::new();
+    let mut unable: Vec<&str> = Vec::new();
+    for recipe in &listed.recipes {
+        let had = match bot {
+            Some(bot) => recipe.installed.iter().any(|b| b == bot),
+            None => !recipe.installed.is_empty(),
+        };
+        if had {
+            continue;
         }
-    });
-    let offered: Vec<&Recipe> = listed
-        .recipes
-        .iter()
-        .filter(|r| match bot {
-            Some(bot) => !r.installed.iter().any(|b| b == bot),
-            None => r.installed.is_empty(),
-        })
-        .collect();
+        let can = |id: &str| !recipe.unable.iter().any(|b| b == id);
+        // The conversation's bot, or on Today the chosen one, or the first that can.
+        let to = match bot {
+            Some(bot) => Some(bot.to_owned()).filter(|b| can(b)),
+            None => (app.state.bots.iter())
+                .find(|b| b.id == app.jobs.bot && can(&b.id))
+                .or_else(|| app.state.bots.iter().find(|b| can(&b.id)))
+                .map(|b| b.id.clone()),
+        };
+        match to {
+            Some(to) => offered.push((recipe, to)),
+            None => unable.push(&recipe.name),
+        }
+    }
     let done = app
         .jobs
         .done
         .as_ref()
         .filter(|(on, _)| bot.is_none_or(|b| b == on));
-    if offered.is_empty() && done.is_none() {
+    if offered.is_empty() && unable.is_empty() && done.is_none() {
         return None;
     }
     let mut list = col()
@@ -136,15 +150,23 @@ pub fn view(app: &App, cx: &Cx, k: &Tokens, bot: Option<&str>) -> Option<V> {
         .label("Ready-made jobs")
         .shrink(0.0)
         .gap(SPACE_1);
-    if !offered.is_empty() {
+    if !offered.is_empty() || !unable.is_empty() {
         list = list.child(
             small(k, "Ready-made jobs")
                 .role(Role::Heading)
                 .pad_xy(SPACE_3, 0.0),
         );
     }
-    for recipe in offered {
-        list = list.child(job(app, cx, k, recipe, &chosen, bot.is_none()));
+    for (recipe, to) in offered {
+        list = list.child(job(app, cx, k, recipe, &to, bot.is_none()));
+    }
+    if !unable.is_empty() {
+        let need = if unable.len() == 1 { "needs" } else { "need" };
+        let said = format!(
+            "{} {need} a bot on Bate's own engine.",
+            listed_names(&unable)
+        );
+        list = list.child(small(k, &said).pad_xy(SPACE_3, 0.0));
     }
     if let Some((on, said)) = done {
         let mut line = row()
@@ -187,6 +209,7 @@ fn job(app: &App, cx: &Cx, k: &Tokens, recipe: &Recipe, bot: &str, choose: bool)
             forms::action(k, at("set-up"), "Set up…", Kind::Fill, true, true)
                 .label(format!("Set up {}", recipe.name))
                 .on_press(move |app: &mut App| {
+                    close(app);
                     app.jobs.open = Some(id.clone());
                     app.state.pages.saves.clear(INSTALL);
                 }),
@@ -205,11 +228,20 @@ fn job(app: &App, cx: &Cx, k: &Tokens, recipe: &Recipe, bot: &str, choose: bool)
     for said in terms(recipe) {
         tile = tile.child(small(k, &said));
     }
+    if let Some((label, example)) = recipe.question() {
+        tile = tile.child(small(k, label)).child(
+            forms::field(app, k, ANSWER, label, "")
+                .placeholder(example)
+                .max_len(2000)
+                .build(cx),
+        );
+    }
     if choose && app.state.bots.len() > 1 {
         let bots: Vec<(&str, &str)> = app
             .state
             .bots
             .iter()
+            .filter(|b| !recipe.unable.contains(&b.id))
             .map(|b| (b.id.as_str(), b.name.as_str()))
             .collect();
         tile = tile.child(
@@ -230,19 +262,19 @@ fn job(app: &App, cx: &Cx, k: &Tokens, recipe: &Recipe, bot: &str, choose: bool)
         None => "Install",
     };
     let (bot, grant, rid) = (bot.to_owned(), recipe.reads.clone(), id.clone());
-    let busy = app.state.pages.saves.busy(INSTALL);
+    let ready = !app.state.pages.saves.busy(INSTALL)
+        && (recipe.question().is_none() || !app.forms.value(ANSWER, "").trim().is_empty());
     tile.child(
         wrap_row()
             .gap(SPACE_2)
             .line_gap(SPACE_2)
             .child(
-                forms::action(k, at("install"), label, Kind::Primary, false, !busy)
+                forms::action(k, at("install"), label, Kind::Primary, false, ready)
                     .label(format!("{label} {}", recipe.name))
                     .on_press(move |app: &mut App| install(app, &bot, &rid, &grant)),
             )
             .child(
-                forms::action(k, at("cancel"), "Cancel", Kind::Ghost, false, true)
-                    .on_press(|app: &mut App| app.jobs.open = None),
+                forms::action(k, at("cancel"), "Cancel", Kind::Ghost, false, true).on_press(close),
             ),
     )
 }
