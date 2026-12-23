@@ -115,6 +115,21 @@ pub struct Recipe {
 }
 
 impl Recipe {
+    /// What follows a missed time of the routine this makes, if it has a schedule.
+    pub(crate) fn after_miss(&self, bot: &str) -> Option<&'static str> {
+        let often = matches!(
+            self.schedule.as_ref()?["frequency"].as_str(),
+            Some("minutes" | "hourly")
+        );
+        Some(if self.installed.iter().any(|has| has == bot) {
+            "The routine you have keeps its own choice."
+        } else if often && self.read_only {
+            "If a time is missed, it runs once when the bot can take it."
+        } else {
+            crate::missed::TOLD
+        })
+    }
+
     /// What the recipe works with, in words.
     pub(crate) fn uses(&self) -> Vec<String> {
         let read: Vec<String> = self.reads.iter().map(|app| label(app)).collect();
@@ -699,7 +714,11 @@ pub fn body(app: &App, cx: &Cx, k: &Tokens) -> V {
                     if !r.description.trim().is_empty() {
                         lines.push(addons::small(k, &r.description));
                     }
-                    for said in r.uses() {
+                    for said in r
+                        .uses()
+                        .into_iter()
+                        .chain(r.after_miss(&effective_recipe_bot(app)).map(str::to_owned))
+                    {
                         lines.push(addons::small(k, &said));
                     }
                     let missing: Vec<&str> = r

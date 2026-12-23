@@ -17,7 +17,8 @@ use std::sync::{Arc, Mutex};
 use support::*;
 use weft::{KeyEvent, SchemeChoice};
 
-const KEYS: [&str; 9] = [
+const KEYS: [&str; 10] = [
+    native::settings_general::AWAKE,
     settings::CHATGPT,
     settings::KEYCHAIN,
     settings::PROVIDER,
@@ -127,6 +128,7 @@ fn settings_shows_one_category_at_a_time_and_asks_for_what_each_shows() {
         "lan_status",
         "get_helper",
         "get_quick_ask",
+        "get_awake",
         "get_shortcuts_folder",
         "get_update",
         "get_notifications",

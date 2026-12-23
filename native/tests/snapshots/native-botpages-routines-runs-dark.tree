@@ -201,21 +201,21 @@ generic @0,0,900,760
        generic @288,91,580,666
         generic #routine-r1 @288,91,580,406
          generic @304,99,548,82
-          generic @304,99,319.42,82
-           generic @304,99,319.42,18
+          generic @304,99,295.88,82
+           generic @304,99,295.88,18
             heading @304,99,95.04,18 t="Morning digest"
             generic @399.04,108,4,0
             generic @403.04,99,48.21,18
              text @412.04,100.5,30.21,15 t="Done"
-           text @304,117,319.42,16 t="Every day from 08:00"
-           text @304,133,319.42,16 t="Next: Tomorrow 11:45. Last: Today 11:45"
-           text @304,149,319.42,16 t="Used 18,840 tokens"
-           text @304,165,319.42,16 t="From a paired chat: write /run Morning digest"
-          generic @635.42,124,216.58,32
-           button #routine-r1-dry-run @635.42,127,63.02,26 lb="Test run" tab
-            text @643.42,132.5,47.02,15 t="Test run"
-           button #routine-r1-test @706.44,127,40.56,26 lb="Test" tab
-            text @714.44,132.5,24.56,15 t="Test"
+           text @304,117,295.88,16 t="Every day from 08:00"
+           text @304,133,295.88,16 t="Next run: Tomorrow 11:45. Last: Today 11:45"
+           text @304,149,295.88,16 t="Used 18,840 tokens"
+           text @304,165,295.88,16 t="From a paired chat: write /run Morning digest"
+          generic @611.88,124,240.12,32
+           button #routine-r1-dry-run @611.88,127,61.66,26 lb="Preview" tab
+            text @619.88,132.5,45.66,15 t="Preview"
+           button #routine-r1-test @681.54,127,65.46,26 lb="Run now" tab
+            text @689.54,132.5,49.46,15 t="Run now"
            switch #routine-r1-on @755,131,57,18 lb="Morning digest" ck tab
             generic @755,132,28,16
              generic #routine-r1-on:pre @758,140,12,0
@@ -278,19 +278,19 @@ generic @0,0,900,760
             text @320,471,48.44,18 t="Notepad"
         generic #routine-r2 @288,501,580,126
          generic @304,509,548,50
-          generic @304,509,319.42,50
-           generic @304,509,319.42,18
+          generic @304,509,295.88,50
+           generic @304,509,295.88,18
             heading @304,509,117.38,18 t="Check Quill's work"
             generic @421.38,518,4,0
             generic @425.38,509,48.21,18
              text @434.38,510.5,30.21,15 t="Done"
-           text @304,527,319.42,16 t="After Quill finishes a turn"
-           text @304,543,319.42,16 t="Last: Today 18:45 (after another bot)"
-          generic @635.42,518,216.58,32
-           button #routine-r2-dry-run @635.42,521,63.02,26 lb="Test run" tab
-            text @643.42,526.5,47.02,15 t="Test run"
-           button #routine-r2-test @706.44,521,40.56,26 lb="Test" tab
-            text @714.44,526.5,24.56,15 t="Test"
+           text @304,527,295.88,16 t="After Quill finishes a turn"
+           text @304,543,295.88,16 t="Last: Today 18:45 (after another bot)"
+          generic @611.88,518,240.12,32
+           button #routine-r2-dry-run @611.88,521,61.66,26 lb="Preview" tab
+            text @619.88,526.5,45.66,15 t="Preview"
+           button #routine-r2-test @681.54,521,65.46,26 lb="Run now" tab
+            text @689.54,526.5,49.46,15 t="Run now"
            switch #routine-r2-on @755,525,57,18 lb="Check Quill's work" ck tab
             generic @755,526,28,16
              generic #routine-r2-on:pre @758,534,12,0
@@ -312,17 +312,17 @@ generic @0,0,900,760
             text @320,601,48.44,18 t="Notepad"
         generic #routine-r3 @288,631,580,126
          generic @304,639,548,50
-          generic @304,639,319.42,50
-           generic @304,639,319.42,18
+          generic @304,639,295.88,50
+           generic @304,639,295.88,18
             heading @304,639,71.32,18 t="New issues"
             generic @375.32,648,4,0
-           text @304,657,319.42,16 t="Watches tracker: list_issues, every 15 minutes"
-           text @304,673,319.42,16 t="Last check Today 21:25: no change"
-          generic @635.42,648,216.58,32
-           button #routine-r3-dry-run @635.42,651,63.02,26 lb="Test run" tab
-            text @643.42,656.5,47.02,15 t="Test run"
-           button #routine-r3-test @706.44,651,40.56,26 lb="Test" tab
-            text @714.44,656.5,24.56,15 t="Test"
+           text @304,657,295.88,16 t="Watches tracker: list_issues, every 15 minutes"
+           text @304,673,295.88,16 t="Last check Today 21:25: no change"
+          generic @611.88,648,240.12,32
+           button #routine-r3-dry-run @611.88,651,61.66,26 lb="Preview" tab
+            text @619.88,656.5,45.66,15 t="Preview"
+           button #routine-r3-test @681.54,651,65.46,26 lb="Run now" tab
+            text @689.54,656.5,49.46,15 t="Run now"
            switch #routine-r3-on @755,655,57,18 lb="New issues" ck=false tab
             generic @755,656,28,16
              generic #routine-r3-on:pre @758,664,0,0

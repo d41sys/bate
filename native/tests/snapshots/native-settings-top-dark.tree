@@ -188,12 +188,14 @@ generic @0,0,1000,700
        text @288,348,58.89,18 t="Shortcuts"
       button #settings-nav-vault @280,374,176,30 lb="Notes vault" ck=false tab
        text @288,380,68.57,18 t="Notes vault"
-      button #settings-nav-updates @280,406,176,30 lb="Updates" ck=false tab
-       text @288,412,51,18 t="Updates"
-      button #settings-nav-notifications @280,438,176,30 lb="Notifications" ck=false tab
-       text @288,444,76.64,18 t="Notifications"
-      button #settings-nav-report @280,470,176,30 lb="Bug report" ck=false tab
-       text @288,476,64.55,18 t="Bug report"
+      button #settings-nav-general @280,406,176,30 lb="General" ck=false tab
+       text @288,412,47.02,18 t="General"
+      button #settings-nav-updates @280,438,176,30 lb="Updates" ck=false tab
+       text @288,444,51,18 t="Updates"
+      button #settings-nav-notifications @280,470,176,30 lb="Notifications" ck=false tab
+       text @288,476,76.64,18 t="Notifications"
+      button #settings-nav-report @280,502,176,30 lb="Bug report" ck=false tab
+       text @288,508,64.55,18 t="Bug report"
      generic #settings-page @480,54,496,638 sc=0,0,0,0 end
       generic @480,62,488,98
        generic #settings-top @480,62,488,0

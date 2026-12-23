@@ -67,11 +67,12 @@ fn small(k: &Tokens, said: &str) -> V {
 }
 
 /// What the person should know before the second press, besides what it may read.
-fn terms(recipe: &Recipe) -> Vec<String> {
+fn terms(recipe: &Recipe, bot: &str) -> Vec<String> {
     let mut said = recipe.uses();
     if recipe.schedule.is_none() && recipe.watch.is_none() {
         said.push("It has no schedule: you run it from Routines.".to_owned());
     }
+    said.extend(recipe.after_miss(bot).map(str::to_owned));
     said.extend(recipe.allows());
     said
 }
@@ -217,7 +218,7 @@ fn job(app: &App, cx: &Cx, k: &Tokens, recipe: &Recipe, bot: &str, choose: bool)
     if !open {
         return tile;
     }
-    for said in terms(recipe) {
+    for said in terms(recipe, bot) {
         tile = tile.child(small(k, &said));
     }
     if let Some((label, example)) = recipe.question() {

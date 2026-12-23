@@ -1677,6 +1677,10 @@ mod tests {
         // Saving a routine can allow a command: only the person at this Mac says so.
         "create_proposed_routine",
         "dismiss_proposed_routine",
+        // Today's notices and the Mac's power are the person's at this Mac.
+        "dismiss_missed_run",
+        "get_awake",
+        "set_awake",
         "get_routine_notepad",
         "set_routine_notepad",
         "list_browser_profiles",

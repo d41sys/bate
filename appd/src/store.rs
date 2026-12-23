@@ -16,7 +16,7 @@ use proto::connectors::{Connector, Transport};
 use proto::permissions::{Grant, GrantScope, Kind, Level};
 use proto::projects::Project;
 use proto::routines::RoutineCard;
-use proto::routines::{ENDED_RESTART, Routine, RoutineRun};
+use proto::routines::{ENDED_RESTART, Miss, Routine, RoutineRun};
 use proto::vault::ProposalStatus;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
@@ -578,6 +578,8 @@ CREATE TABLE IF NOT EXISTS token_limits(bot TEXT PRIMARY KEY REFERENCES bots(id)
 CREATE TABLE IF NOT EXISTS blocked_tools(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, tool TEXT NOT NULL, PRIMARY KEY(bot, tool));
 CREATE TABLE IF NOT EXISTS read_tools(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, tool TEXT NOT NULL, PRIMARY KEY(bot, tool));
 CREATE TABLE IF NOT EXISTS routines(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, id TEXT NOT NULL, routine TEXT NOT NULL, webhook_hmac_header TEXT, webhook_rate_limit INTEGER, PRIMARY KEY(bot, id));
+CREATE TABLE IF NOT EXISTS routine_miss(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, routine TEXT NOT NULL, miss TEXT NOT NULL, PRIMARY KEY(bot, routine));
+CREATE TABLE IF NOT EXISTS keep_awake(id INTEGER PRIMARY KEY CHECK (id = 1), enabled INTEGER NOT NULL, on_battery INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS routine_runs(seq INTEGER PRIMARY KEY AUTOINCREMENT, bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, routine TEXT NOT NULL, run TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS routine_runs_of ON routine_runs(bot, routine, seq);
 CREATE TABLE IF NOT EXISTS webhook_deliveries(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, routine TEXT NOT NULL, delivery_id TEXT NOT NULL, seen_at INTEGER NOT NULL, PRIMARY KEY(bot, routine, delivery_id));
@@ -674,6 +676,7 @@ const BOT_TABLES: &[&str] = &[
     "blocked_tools",
     "read_tools",
     "routines",
+    "routine_miss",
     "routine_runs",
     "webhook_deliveries",
     "routine_dedup",
@@ -5820,6 +5823,7 @@ impl Store {
             "DELETE FROM routine_runs WHERE bot = ?1 AND routine = ?2",
             [bot, id],
         )?;
+        self.delete_miss(bot, id)?;
         self.0.execute(
             "DELETE FROM webhook_deliveries WHERE bot = ?1 AND routine = ?2",
             [bot, id],
@@ -6005,10 +6009,73 @@ impl Store {
             "UPDATE routine_runs SET run = ?3 WHERE seq =
              (SELECT max(seq) FROM routine_runs WHERE bot = ?1 AND routine = ?2)
              AND json_extract(run, '$.outcome') = 'skipped'
-             AND json_extract(run, '$.reason') IS json_extract(?3, '$.reason')",
+             AND json_extract(run, '$.reason') IS json_extract(?3, '$.reason')
+             AND (json_extract(run, '$.dueAtMs') IS NULL) = (json_extract(?3, '$.dueAtMs') IS NULL)",
             params![bot, routine, json(run)],
         )?;
         Ok(replaced > 0)
+    }
+
+    /// The times a routine did not run that wait for the person.
+    pub fn miss(&self, bot: &str, routine: &str) -> Result<Option<Miss>> {
+        self.0
+            .query_row(
+                "SELECT miss FROM routine_miss WHERE bot = ?1 AND routine = ?2",
+                [bot, routine],
+                |r| parse(r.get(0)?),
+            )
+            .optional()
+    }
+
+    /// Every one of them, by bot and routine.
+    pub fn misses(&self) -> Result<Vec<(String, String, Miss)>> {
+        let mut stmt = self
+            .0
+            .prepare_cached("SELECT bot, routine, miss FROM routine_miss")?;
+        stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, parse(r.get(2)?)?)))?
+            .collect()
+    }
+
+    pub fn put_miss(&self, bot: &str, routine: &str, miss: &Miss) -> Result<()> {
+        self.0
+            .execute(
+                "INSERT INTO routine_miss(bot, routine, miss) VALUES (?1, ?2, ?3) \
+                 ON CONFLICT(bot, routine) DO UPDATE SET miss = ?3",
+                params![bot, routine, json(miss)],
+            )
+            .map(drop)
+    }
+
+    /// Whether there was one.
+    pub fn delete_miss(&self, bot: &str, routine: &str) -> Result<bool> {
+        let gone = self.0.execute(
+            "DELETE FROM routine_miss WHERE bot = ?1 AND routine = ?2",
+            [bot, routine],
+        )?;
+        Ok(gone > 0)
+    }
+
+    /// Whether to keep the Mac awake, and also on battery.
+    pub fn keep_awake(&self) -> Result<(bool, bool)> {
+        Ok(self
+            .0
+            .query_row(
+                "SELECT enabled, on_battery FROM keep_awake WHERE id = 1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?
+            .unwrap_or_default())
+    }
+
+    pub fn set_keep_awake(&self, enabled: bool, on_battery: bool) -> Result<()> {
+        self.0
+            .execute(
+                "INSERT INTO keep_awake(id, enabled, on_battery) VALUES (1, ?1, ?2) \
+                 ON CONFLICT(id) DO UPDATE SET enabled = ?1, on_battery = ?2",
+                [enabled, on_battery],
+            )
+            .map(drop)
     }
 
     /// A routine's past runs, newest first.
@@ -8224,6 +8291,7 @@ mod tests {
             missed_count: None,
             first_missed_at_ms: None,
             diff: None,
+            due_at_ms: None,
         };
         for at in 1..=MAX_RUNS as u64 + 5 {
             store

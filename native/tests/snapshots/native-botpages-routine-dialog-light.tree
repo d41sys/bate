@@ -201,21 +201,21 @@ generic @0,0,900,760
        generic @288,91,580,418
         generic #routine-r1 @288,91,580,158
          generic @304,99,548,82
-          generic @304,99,319.42,82
-           generic @304,99,319.42,18
+          generic @304,99,295.88,82
+           generic @304,99,295.88,18
             heading @304,99,95.04,18 t="Morning digest"
             generic @399.04,108,4,0
             generic @403.04,99,48.21,18
              text @412.04,100.5,30.21,15 t="Done"
-           text @304,117,319.42,16 t="Every day from 08:00"
-           text @304,133,319.42,16 t="Next: Tomorrow 11:45. Last: Today 11:45"
-           text @304,149,319.42,16 t="Used 18,840 tokens"
-           text @304,165,319.42,16 t="From a paired chat: write /run Morning digest"
-          generic @635.42,124,216.58,32
-           button #routine-r1-dry-run @635.42,127,63.02,26 lb="Test run" tab
-            text @643.42,132.5,47.02,15 t="Test run"
-           button #routine-r1-test @706.44,127,40.56,26 lb="Test" tab
-            text @714.44,132.5,24.56,15 t="Test"
+           text @304,117,295.88,16 t="Every day from 08:00"
+           text @304,133,295.88,16 t="Next run: Tomorrow 11:45. Last: Today 11:45"
+           text @304,149,295.88,16 t="Used 18,840 tokens"
+           text @304,165,295.88,16 t="From a paired chat: write /run Morning digest"
+          generic @611.88,124,240.12,32
+           button #routine-r1-dry-run @611.88,127,61.66,26 lb="Preview" tab
+            text @619.88,132.5,45.66,15 t="Preview"
+           button #routine-r1-test @681.54,127,65.46,26 lb="Run now" tab
+            text @689.54,132.5,49.46,15 t="Run now"
            switch #routine-r1-on @755,131,57,18 lb="Morning digest" ck tab
             generic @755,132,28,16
              generic #routine-r1-on:pre @758,140,12,0
@@ -237,19 +237,19 @@ generic @0,0,900,760
             text @320,223,48.44,18 t="Notepad"
         generic #routine-r2 @288,253,580,126
          generic @304,261,548,50
-          generic @304,261,319.42,50
-           generic @304,261,319.42,18
+          generic @304,261,295.88,50
+           generic @304,261,295.88,18
             heading @304,261,117.38,18 t="Check Quill's work"
             generic @421.38,270,4,0
             generic @425.38,261,48.21,18
              text @434.38,262.5,30.21,15 t="Done"
-           text @304,279,319.42,16 t="After Quill finishes a turn"
-           text @304,295,319.42,16 t="Last: Today 18:45 (after another bot)"
-          generic @635.42,270,216.58,32
-           button #routine-r2-dry-run @635.42,273,63.02,26 lb="Test run" tab
-            text @643.42,278.5,47.02,15 t="Test run"
-           button #routine-r2-test @706.44,273,40.56,26 lb="Test" tab
-            text @714.44,278.5,24.56,15 t="Test"
+           text @304,279,295.88,16 t="After Quill finishes a turn"
+           text @304,295,295.88,16 t="Last: Today 18:45 (after another bot)"
+          generic @611.88,270,240.12,32
+           button #routine-r2-dry-run @611.88,273,61.66,26 lb="Preview" tab
+            text @619.88,278.5,45.66,15 t="Preview"
+           button #routine-r2-test @681.54,273,65.46,26 lb="Run now" tab
+            text @689.54,278.5,49.46,15 t="Run now"
            switch #routine-r2-on @755,277,57,18 lb="Check Quill's work" ck tab
             generic @755,278,28,16
              generic #routine-r2-on:pre @758,286,12,0
@@ -271,17 +271,17 @@ generic @0,0,900,760
             text @320,353,48.44,18 t="Notepad"
         generic #routine-r3 @288,383,580,126
          generic @304,391,548,50
-          generic @304,391,319.42,50
-           generic @304,391,319.42,18
+          generic @304,391,295.88,50
+           generic @304,391,295.88,18
             heading @304,391,71.32,18 t="New issues"
             generic @375.32,400,4,0
-           text @304,409,319.42,16 t="Watches tracker: list_issues, every 15 minutes"
-           text @304,425,319.42,16 t="Last check Today 21:25: no change"
-          generic @635.42,400,216.58,32
-           button #routine-r3-dry-run @635.42,403,63.02,26 lb="Test run" tab
-            text @643.42,408.5,47.02,15 t="Test run"
-           button #routine-r3-test @706.44,403,40.56,26 lb="Test" tab
-            text @714.44,408.5,24.56,15 t="Test"
+           text @304,409,295.88,16 t="Watches tracker: list_issues, every 15 minutes"
+           text @304,425,295.88,16 t="Last check Today 21:25: no change"
+          generic @611.88,400,240.12,32
+           button #routine-r3-dry-run @611.88,403,61.66,26 lb="Preview" tab
+            text @619.88,408.5,45.66,15 t="Preview"
+           button #routine-r3-test @681.54,403,65.46,26 lb="Run now" tab
+            text @689.54,408.5,49.46,15 t="Run now"
            switch #routine-r3-on @755,407,57,18 lb="New issues" ck=false tab
             generic @755,408,28,16
              generic #routine-r3-on:pre @758,416,0,0
@@ -344,8 +344,8 @@ generic @0,0,900,760
     generic @115,48.5,670,17
      heading #routines-dialog:title @115,48.5,670,17 t="New routine"
    generic @115,81.5,670,582
-    generic #routines-dialog-body @115,81.5,670,581 sc=0,0,0,279
-     generic @115,81.5,670,860
+    generic #routines-dialog-body @115,81.5,670,581 sc=0,0,0,375
+     generic @115,81.5,670,956
       generic @115,81.5,670,12
       generic @115,93.5,670,54
        text @115,93.5,670,18 t="Name"
@@ -387,44 +387,54 @@ generic @0,0,900,760
        generic #routines:dialog:time:box @115,531.5,670,32
         textbox #routines:dialog:time @125,532.5,650,30 lb="At" v="09:00" ph="09:00" sel=[5,5] caret=5 tab sc=0,0,0,0 end
       generic @115,563.5,670,12
-      checkbox #routines-after @115,575.5,670,16 lb="After another bot" ck=false tab
-       generic @115,575.5,16,16
-        generic @123,583.5,0,0
-       text @139,575.5,106.72,16 t="After another bot"
-      generic @115,591.5,670,12
-      checkbox #routines-webhook @115,603.5,670,16 lb="A web address" ck=false tab
-       generic @115,603.5,16,16
-        generic @123,611.5,0,0
-       text @139,603.5,91.18,16 t="A web address"
-      generic @115,619.5,670,12
-      checkbox #routines-chat @115,631.5,670,16 lb="A paired chat (Telegram, Discord), by writing /run and its name" ck=false tab
-       generic @115,631.5,16,16
-        generic @123,639.5,0,0
-       text @139,631.5,388.08,16 t="A paired chat (Telegram, Discord), by writing /run and its name"
-      generic @115,647.5,670,12
-      checkbox #routines-watching @115,659.5,670,16 lb="A change in a connected app" ck=false tab
-       generic @115,659.5,16,16
-        generic @123,667.5,0,0
-       text @139,659.5,179.4,16 t="A change in a connected app"
-      generic @115,675.5,670,12
-      generic @115,687.5,670,54
-       text @115,687.5,670,18 t="Check first, with a command"
-       generic #routines:dialog:precheck:box @115,709.5,670,32
-        textbox #routines:dialog:precheck @125,710.5,650,30 lb="Check first, with a command" v="" tab sc=0,0,0,0 end
-      generic @115,741.5,670,12
-      generic @115,753.5,670,110
-       text @115,753.5,670,18 t="Output schema (JSON, optional)"
-       generic #routines:dialog:output_schema:box @115,775.5,670,88
-        textbox #routines:dialog:output_schema @125,783.5,650,72 lb="Output schema (JSON, optional)" v="" ph="{\"type\": \"object\", \"properties\": {\"summary\": {\"type\": \"string\"}}}" multi tab sc=0,0,0,0 end
-      generic @115,863.5,670,12
-      generic @115,875.5,670,54
-       text @115,875.5,670,18 t="Send final reply to"
-       combobox #routines:dialog:deliver @115,897.5,670,32 lb="Nowhere (Bate only)" tab
-        generic #routines:dialog:deliver:body @128,897.5,622,32
-         text @128,905.5,622,16 t="Nowhere (Bate only)"
-        generic #routines:dialog:deliver:chevron @754,899.5,28,28
-         image @761,906.5,14,14 deco
-      generic @115,929.5,670,12
+      generic @115,575.5,670,54
+       text @115,575.5,670,18 t="If it is missed"
+       combobox #routines:dialog:after-miss @115,597.5,670,32 lb="Tell me" tab
+        generic #routines:dialog:after-miss:body @128,597.5,622,32
+         text @128,605.5,622,16 t="Tell me"
+        generic #routines:dialog:after-miss:chevron @754,599.5,28,28
+         image @761,606.5,14,14 deco
+      generic @115,629.5,670,12
+      text @115,641.5,670,18 t="A missed time is not run later. Today and this page say what did not run."
+      generic @115,659.5,670,12
+      checkbox #routines-after @115,671.5,670,16 lb="After another bot" ck=false tab
+       generic @115,671.5,16,16
+        generic @123,679.5,0,0
+       text @139,671.5,106.72,16 t="After another bot"
+      generic @115,687.5,670,12
+      checkbox #routines-webhook @115,699.5,670,16 lb="A web address" ck=false tab
+       generic @115,699.5,16,16
+        generic @123,707.5,0,0
+       text @139,699.5,91.18,16 t="A web address"
+      generic @115,715.5,670,12
+      checkbox #routines-chat @115,727.5,670,16 lb="A paired chat (Telegram, Discord), by writing /run and its name" ck=false tab
+       generic @115,727.5,16,16
+        generic @123,735.5,0,0
+       text @139,727.5,388.08,16 t="A paired chat (Telegram, Discord), by writing /run and its name"
+      generic @115,743.5,670,12
+      checkbox #routines-watching @115,755.5,670,16 lb="A change in a connected app" ck=false tab
+       generic @115,755.5,16,16
+        generic @123,763.5,0,0
+       text @139,755.5,179.4,16 t="A change in a connected app"
+      generic @115,771.5,670,12
+      generic @115,783.5,670,54
+       text @115,783.5,670,18 t="Check first, with a command"
+       generic #routines:dialog:precheck:box @115,805.5,670,32
+        textbox #routines:dialog:precheck @125,806.5,650,30 lb="Check first, with a command" v="" tab sc=0,0,0,0 end
+      generic @115,837.5,670,12
+      generic @115,849.5,670,110
+       text @115,849.5,670,18 t="Output schema (JSON, optional)"
+       generic #routines:dialog:output_schema:box @115,871.5,670,88
+        textbox #routines:dialog:output_schema @125,879.5,650,72 lb="Output schema (JSON, optional)" v="" ph="{\"type\": \"object\", \"properties\": {\"summary\": {\"type\": \"string\"}}}" multi tab sc=0,0,0,0 end
+      generic @115,959.5,670,12
+      generic @115,971.5,670,54
+       text @115,971.5,670,18 t="Send final reply to"
+       combobox #routines:dialog:deliver @115,993.5,670,32 lb="Nowhere (Bate only)" tab
+        generic #routines:dialog:deliver:body @128,993.5,622,32
+         text @128,1001.5,622,16 t="Nowhere (Bate only)"
+        generic #routines:dialog:deliver:chevron @754,995.5,28,28
+         image @761,1002.5,14,14 deco
+      generic @115,1025.5,670,12
     generic #routines-dialog-rule @115,662.5,670,1
    generic @115,679.5,670,32
     generic @115,679.5,123.33,32
