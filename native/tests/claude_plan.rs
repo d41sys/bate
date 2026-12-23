@@ -189,6 +189,27 @@ fn a_connection_too_old_to_be_run_is_not_called_installed() {
 }
 
 #[test]
+fn the_list_of_downloads_is_read_only_when_one_is_offered_and_that_is_said() {
+    let said = "To show what it would download, Bate reads its list of connections from the \
+                internet. Nothing is installed until you press the button.";
+    for mac in [READY, NOTHING] {
+        let (mut w, _) = first_run(mac);
+        assert!(requests_of(&w.service, "preview_agent").is_empty());
+        assert!(!shows(&mut w.rt, said));
+    }
+    let (mut w, _) = first_run(Mac {
+        connection: false,
+        ..READY
+    });
+    assert_eq!(requests_of(&w.service, "preview_agent").len(), 1);
+    says(&mut w, &[said]);
+    // Looking again asks again.
+    press(&mut w, "claude-plan-check");
+    done(&mut w);
+    assert_eq!(requests_of(&w.service, "preview_agent").len(), 2);
+}
+
+#[test]
 fn a_claude_code_too_old_is_said_before_anything_is_started() {
     let (mut w, mac) = first_run(Mac {
         claude: Some("2.1.300"),

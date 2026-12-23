@@ -100,8 +100,22 @@ pub fn look(app: &mut App) {
         app.state.pages.saves.clear(key);
     }
     app.state.pages.saves.forget_output(CHECK);
+    app.state.pages.saves.forget_output(PREVIEW);
     app.run(CHECK, "claude_code", json!({}), &[]);
-    app.run(PREVIEW, "preview_agent", json!({"name": CONNECTION}), &[]);
+}
+
+/// Asks what installing the connection would download, which the service reads from its list on
+/// the internet: only while step 2 offers the install.
+fn preview(app: &mut App) {
+    let saves = &app.state.pages.saves;
+    let asked = saves.busy(PREVIEW)
+        || saves.output(PREVIEW).is_some()
+        || saves.error(PREVIEW).is_some();
+    let offered = |found: Found| installed(&found) && found.command.is_none();
+    let checked = app.state.pages.saves.output(CHECK).is_some();
+    if !asked && checked && latest(app).is_some_and(offered) {
+        app.run(PREVIEW, "preview_agent", json!({"name": CONNECTION}), &[]);
+    }
 }
 
 /// Whether `agent` is Claude Code behind its adapter.
@@ -136,6 +150,7 @@ pub fn after_lines(app: &mut App) {
         app.state.pages.saves.forget_output(INSTALL);
         look(app);
     }
+    preview(app);
     let Some(step) = app.shell.claude_plan.step.clone() else {
         return;
     };
@@ -402,6 +417,11 @@ fn connect_step(app: &App, k: &Tokens, found: &Found, stands: Stands) -> V {
         ));
     }
     if stands == Stands::Now {
+        body.push(paragraph(
+            k,
+            "To show what it would download, Bate reads its list of connections from the internet. \
+             Nothing is installed until you press the button.",
+        ));
         let saves = &app.state.pages.saves;
         let preview =
             (saves.output(PREVIEW)).and_then(|v| serde_json::from_value::<Preview>(v.clone()).ok());
