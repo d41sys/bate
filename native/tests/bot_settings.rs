@@ -1143,7 +1143,12 @@ fn the_engine_is_the_bots_own_or_an_installed_agent_and_picking_one_saves_its_co
     press(&mut w, &engine);
     assert_eq!(
         options_of(&mut w.rt, &engine),
-        ["Bate's own engine", "Scout agent", "Other…"]
+        [
+            "Bate's own engine",
+            "Claude Code on this Mac, with your own Claude plan",
+            "Scout agent",
+            "Other…"
+        ]
     );
     assert!(w.rt.key_down(&KeyEvent::new("Escape")));
     native::window::rest(&mut w.rt);

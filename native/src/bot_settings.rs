@@ -113,6 +113,7 @@ pub fn enter(app: &mut App) -> Vec<String> {
             &["bots_changed"],
         ));
     }
+    crate::claude_plan::look(app);
     app.watch(Resource::new(
         key(&id, "agents"),
         "list_agents",

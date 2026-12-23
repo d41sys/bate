@@ -9,6 +9,7 @@ use crate::bot_settings_rows::{
     sheet_title, switch_row,
 };
 use crate::brand_icons::{BrandNamespace, brand_glyph};
+use crate::claude_plan;
 use crate::controls::{self, words};
 use crate::forms::{self, Kind};
 use crate::state::Bot;
@@ -383,6 +384,10 @@ pub fn provider_profile_row(
     )
 }
 
+/// The choice of Claude Code with the person's own plan, and what `list_agents` calls it.
+const CLAUDE_PLAN: &str = "claude-plan";
+const CLAUDE_LABEL: &str = "Claude Code";
+
 /// The choice that shows the bot's saved command: Bate's own for none, an installed agent (its
 /// label) for its exact command, else Other. A known agent that is not installed now is Other too.
 pub fn agent_choice(saved: Option<&[String]>, agents: &[Agent]) -> String {
@@ -498,7 +503,10 @@ fn adapter_rows(cx: Ctx<'_>, label: &str, adapter: &Adapter) -> Vec<V> {
         )
         .on_press(move |app: &mut App| ask(app, &name, &label, mode))
     };
-    let mark = || brand_glyph(BrandNamespace::Agent, &adapter.name, ICON, k.fg_muted);
+    let mark = || {
+        brand_glyph(BrandNamespace::Agent, &adapter.name, ICON, k.fg_muted)
+            .filter(|_| label != CLAUDE_LABEL)
+    };
     let mut out = Vec::new();
     match &adapter.version {
         None => out.push(
@@ -666,17 +674,24 @@ pub fn engine(cx: Ctx<'_>) -> Option<V> {
     let bot = cx.bot;
     let found = found(cx)?;
     let other = cx.app.forms.is_open(&cx.key("other"));
+    let plan_open = cx.app.forms.is_open(&cx.key("claude-plan"));
+    let on_claude = bot.agent.as_deref().is_some_and(claude_plan::is_claude);
     let choice = if other {
         OTHER.to_owned()
+    } else if plan_open || on_claude {
+        CLAUDE_PLAN.to_owned()
     } else {
         agent_choice(bot.agent.as_deref(), &found.agents)
     };
     let chosen = found.agents.iter().find(|a| a.label == choice);
     let mut options: Vec<(&str, &str)> = vec![(OWN, "Bate's own engine")];
+    options.push((CLAUDE_PLAN, claude_plan::CHOICE));
     options.extend(
         found
             .agents
             .iter()
+            // Claude Code behind its adapter is the choice above.
+            .filter(|a| !claude_plan::is_claude(&a.command))
             .map(|a| (a.label.as_str(), a.label.as_str())),
     );
     options.push((OTHER, "Other…"));
@@ -685,7 +700,12 @@ pub fn engine(cx: Ctx<'_>) -> Option<V> {
     let picker = cx.select("engine", "Engine", &options, &choice, move |app, value| {
         app.state.pages.saves.edit(&key(&id, "agent"));
         app.forms.set_open(&key(&id, "other"), value == OTHER);
-        if value == OTHER {
+        app.forms
+            .set_open(&key(&id, "claude-plan"), value == CLAUDE_PLAN);
+        if value == CLAUDE_PLAN {
+            claude_plan::look(app);
+        }
+        if value == OTHER || value == CLAUDE_PLAN {
             return;
         }
         let command = app
@@ -703,11 +723,13 @@ pub fn engine(cx: Ctx<'_>) -> Option<V> {
         );
     });
     let hint = chosen.map(|a| Hint::Rich(vec![code_span(k, &a.path)]));
-    let chosen_mark =
-        chosen.and_then(|a| brand_glyph(BrandNamespace::Agent, &a.label, ICON, k.fg_muted));
+    // No mark of Anthropic's on anything that runs Claude Code.
+    let chosen_mark = chosen
+        .filter(|a| a.label != CLAUDE_LABEL)
+        .and_then(|a| brand_glyph(BrandNamespace::Agent, &a.label, ICON, k.fg_muted));
     let mut row = row_of(cx, "Engine")
         .icon(chosen_mark)
-        .saved_if("agent", choice != OTHER);
+        .saved_if("agent", choice != OTHER && !plan_open);
     if choice != OTHER {
         row = row.failing("agent");
     }
@@ -715,6 +737,9 @@ pub fn engine(cx: Ctx<'_>) -> Option<V> {
         row = row.hint(hint);
     }
     let mut rows: Vec<V> = vec![row.control(picker)];
+    if choice == CLAUDE_PLAN {
+        rows.push(claude_plan::steps(cx.app, k, Some(bot)).pad_xy(0.0, SPACE_2));
+    }
     if let Some(notice) = engine_notice(bot.agent.as_deref(), bot.whole_disk) {
         rows.push(forms::note(k, &notice));
     }
@@ -756,7 +781,8 @@ pub fn engine(cx: Ctx<'_>) -> Option<V> {
     }
     for (n, missing) in found.missing.iter().enumerate() {
         let title = format!("{} (not installed)", missing.label);
-        let mark = brand_glyph(BrandNamespace::Agent, &missing.label, ICON, k.fg_muted);
+        let mark = brand_glyph(BrandNamespace::Agent, &missing.label, ICON, k.fg_muted)
+            .filter(|_| missing.label != CLAUDE_LABEL);
         match &missing.install {
             Some(install) => rows.push(
                 row_of(cx, &title)

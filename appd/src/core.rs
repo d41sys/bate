@@ -1104,6 +1104,19 @@ struct KnownAgent {
     adapter: Option<&'static str>,
 }
 
+/// The programs that connect Bate to Claude Code over ACP, the newer name first. The first is
+/// also the entry of `catalog/agents.json` Bate installs it from.
+const CLAUDE_ADAPTERS: [&str; 2] = ["claude-agent-acp", "claude-code-acp"];
+
+/// Whether `agent` is Claude Code behind one of its adapters.
+fn is_claude_adapter(agent: &[String]) -> bool {
+    agent.first().is_some_and(|program| {
+        Path::new(program)
+            .file_name()
+            .is_some_and(|name| CLAUDE_ADAPTERS.iter().any(|a| name == *a))
+    })
+}
+
 /// Direct headless CLI kinds supported by `agentcore cli <kind> ...`.
 /// If `command` configures a direct headless CLI engine (`["cli", "<kind>", ...]`), returns the
 /// arguments to pass after `agentcore cli`.
@@ -5444,6 +5457,21 @@ impl Core {
                 }
                 Ok(Some(json!({})))
             }
+            "claude_code" => {
+                // What a bot on the person's own Claude plan needs: found, never signed in to.
+                self.reply_later(client, id, "claude_code", || {
+                    let path = login_path::get();
+                    let on = |program| project_server::on_path_in(path, program);
+                    let adapter = CLAUDE_ADAPTERS.into_iter().find(|p| on(p).is_some());
+                    Ok(json!({
+                        "claude": on("claude"),
+                        "command": adapter.map(|program| [program]),
+                        "adapter": {"name": CLAUDE_ADAPTERS[0],
+                            "version": adapters::installed(CLAUDE_ADAPTERS[0])},
+                    }))
+                });
+                Ok(None)
+            }
             "list_agents" => {
                 // The first look reads the login shell's `PATH`, which can wait: not on this thread.
                 self.reply_later(client, id, "list_agents", || {
@@ -8199,6 +8227,12 @@ impl Core {
                     .arg("acp")
                     .args(agent)
                     .env("PATH", login_path::get());
+                // Their own `claude`, unchanged, in place of the copy the adapter carries.
+                if is_claude_adapter(agent)
+                    && let Some(claude) = project_server::on_path_in(login_path::get(), "claude")
+                {
+                    command.env("CLAUDE_CODE_EXECUTABLE", claude);
+                }
             }
             command
         })

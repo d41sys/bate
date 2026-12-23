@@ -1074,7 +1074,7 @@ fn a_bot_that_an_installed_agent_runs_says_its_memory_is_not_read() {
     let mut w = memory("b3");
     assert!(said(
         &mut w,
-        "An installed agent keeps its own memory: these notes, and the project's notes and instructions, do not reach it."
+        "An installed agent is given these notes and the project's when a new conversation starts, so a change reaches it in the next one. It also keeps a memory of its own."
     ));
     assert!(said(&mut w, "Bram's notes"));
 }

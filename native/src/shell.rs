@@ -107,6 +107,7 @@ pub struct Shell {
     pub dictation: Box<dyn Dictation>,
     pub first_run: first_run::Page,
     pub claude: crate::claude_key::Page,
+    pub claude_plan: crate::claude_plan::Page,
     /// The bots whose chosen model went with the model provider it belonged to, until the person
     /// puts the line away.
     pub models_reset: Vec<String>,
@@ -129,6 +130,7 @@ impl Default for Shell {
             dictation: Box::new(NoDictation),
             first_run: first_run::Page::default(),
             claude: crate::claude_key::Page::default(),
+            claude_plan: crate::claude_plan::Page::default(),
             models_reset: Vec::new(),
             active: false,
             dictation_error: None,
@@ -232,6 +234,7 @@ pub fn after_lines(app: &mut App, act: &mut Act) {
         notify::after_lines(app, act);
         crate::quick_ask::after_lines(app);
         first_run::after_lines(app);
+        crate::claude_plan::after_lines(app);
     }
     // Set up on the card or in Settings.
     if app.panel.is_none() {

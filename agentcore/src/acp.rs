@@ -247,6 +247,8 @@ struct Bridge {
     takes_http: bool,
     /// How to sign in, as the agent says it.
     sign_in: String,
+    /// What the person is told when a known agent says it is not signed in.
+    signed_out: Option<&'static str>,
     /// The bot's own folder: holds its `memory/` and `skills/`.
     dir: PathBuf,
     connectors: Vec<Connector>,
@@ -1687,7 +1689,16 @@ impl Bridge {
             (None, Some(id)) => {
                 let asked = id.as_u64().and_then(|id| self.asked.remove(&id));
                 let result = match message.get("error").filter(|e| !e.is_null()) {
-                    Some(error) => Err(error["message"].as_str().unwrap_or("it failed").to_owned()),
+                    Some(error) => {
+                        let why = error["message"].as_str().unwrap_or("it failed");
+                        // ACP's `auth_required`: the person signs in themselves, never here.
+                        let signed_out = error["code"] == AUTH_REQUIRED
+                            && why.to_ascii_lowercase().contains("authentication");
+                        Err(match self.signed_out.filter(|_| signed_out) {
+                            Some(words) => words.to_owned(),
+                            None => why.to_owned(),
+                        })
+                    }
                     None => Ok(&message["result"]),
                 };
                 match asked {
@@ -1755,10 +1766,14 @@ impl Bridge {
                         .map(str::to_owned)
                         .ok_or("the agent opened no conversation".to_owned()),
                     // The agent's own login: say how, in the agent's words.
-                    (Err(e), _) if !self.sign_in.is_empty() => Err(format!(
-                        "{e}. If the agent is not signed in: {}",
-                        self.sign_in
-                    )),
+                    (Err(e), _)
+                        if !self.sign_in.is_empty() && self.signed_out != Some(e.as_str()) =>
+                    {
+                        Err(format!(
+                            "{e}. If the agent is not signed in: {}",
+                            self.sign_in
+                        ))
+                    }
                     (Err(e), _) => Err(e.clone()),
                 };
                 match session {
@@ -2507,6 +2522,33 @@ impl Bridge {
     }
 }
 
+/// ACP's error code for an agent that needs a sign-in.
+const AUTH_REQUIRED: i32 = -32000;
+
+/// How the person signs in to a known agent: in Terminal, with the agent's own program. Bate
+/// never starts that and never sees the sign-in.
+fn signed_out_words(program: &str) -> Option<&'static str> {
+    Some(match Path::new(program).file_name()?.to_str()? {
+        "claude-agent-acp" | "claude-code-acp" => {
+            "Claude Code is not signed in on this Mac. Open Terminal, run `claude` and sign in \
+             there with your own account, then send your message again."
+        }
+        "codex-acp" => {
+            "Codex is not signed in on this Mac. Open Terminal, run `codex login` and sign in \
+             there, then send your message again."
+        }
+        "gemini" => {
+            "Gemini CLI is not signed in on this Mac. Open Terminal, run `gemini` and sign in \
+             there, then send your message again."
+        }
+        "opencode" => {
+            "opencode is not signed in on this Mac. Open Terminal, run `opencode auth login` and \
+             sign in there, then send your message again."
+        }
+        _ => return None,
+    })
+}
+
 /// Starts the agent in a process group of its own; what it says arrives on `tx`, marked `life`.
 fn spawn_agent(
     program: &str,
@@ -2515,7 +2557,10 @@ fn spawn_agent(
     tx: SyncSender<Input>,
 ) -> io::Result<(Child, ChildStdin)> {
     let mut command = Command::new(program);
-    apply_child_env(&mut command, &proto::safety::PROXY_ENV);
+    let mut passed = proto::safety::PROXY_ENV.to_vec();
+    // The person's own `claude`, which the service names for Claude's adapter.
+    passed.push("CLAUDE_CODE_EXECUTABLE");
+    apply_child_env(&mut command, &passed);
     command
         .args(args)
         .stdin(Stdio::piped())
@@ -2589,6 +2634,7 @@ fn start(program: &str, args: &[String]) -> io::Result<(Child, Bridge, mpsc::Rec
         renewing: false,
         takes_http: false,
         sign_in: String::new(),
+        signed_out: signed_out_words(program),
         dir: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
         connectors: Vec::new(),
         instructions: String::new(),

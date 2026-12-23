@@ -233,3 +233,85 @@ fn an_agent_that_cancels_its_call_runs_nothing_late() {
     );
     assert_given_up(&mut w, &bot, &question, &bridge);
 }
+
+#[test]
+fn claude_on_this_mac_says_what_it_finds_of_claude_and_of_the_program_that_connects_it() {
+    let home = home("ai-claude-found");
+    let bin = home.join("bin");
+    shell_with_path(&home, &bin.display().to_string());
+    let _service = Service::start_with(&home, |c| {
+        c.env("APPD_ENGINE", home.join("fake-engine"))
+            .env("PATH", &bin);
+    });
+    let mut w = Window::connect(&home);
+    assert_eq!(
+        w.ok("claude_code", json!({})),
+        json!({"claude": null, "command": null,
+            "adapter": {"name": "claude-agent-acp", "version": null}})
+    );
+    // Installed by the person since: found when asked again.
+    program(&bin, "claude");
+    program(&bin, "claude-code-acp");
+    assert_eq!(
+        w.ok("claude_code", json!({})),
+        json!({"claude": bin.join("claude"), "command": ["claude-code-acp"],
+            "adapter": {"name": "claude-agent-acp", "version": null}})
+    );
+}
+
+/// A Claude adapter that writes down which `claude` it was told to run, and is signed out where
+/// the file `signed-out-new` or `signed-out-prompt` lies in the bot's folder.
+const CLAUDE_STAND_IN: &str = r#"#!/bin/sh
+W="${BATE_WORK_DIR:-.}"
+printf '%s' "$CLAUDE_CODE_EXECUTABLE" > "$W/claude-exe"
+refused() { printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32000,"message":"Authentication required"}}\n' "$1"; }
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | /usr/bin/sed -n 's/^{"id":\([0-9]*\),.*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true,"mcpCapabilities":{"http":true}}}}\n' "$id" ;;
+    *'"method":"session/new"'*) if [ -e "$W/signed-out-new" ]; then refused "$id"; else printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"s1"}}\n' "$id"; fi ;;
+    *'"method":"session/prompt"'*) if [ -e "$W/signed-out-prompt" ]; then refused "$id"; else printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn"}}\n' "$id"; fi ;;
+  esac
+done
+"#;
+
+#[test]
+fn the_claude_adapter_runs_the_persons_own_claude_and_a_missing_sign_in_is_an_instruction() {
+    build_engine();
+    let dirs = home("ai-claude-signin");
+    let bin = home("ai-claude-signin-bin");
+    let claude = program(&bin, "claude");
+    let adapter = bin.join("claude-agent-acp");
+    fs::write(&adapter, CLAUDE_STAND_IN).unwrap();
+    fs::set_permissions(&adapter, fs::Permissions::from_mode(0o755)).unwrap();
+    shell_with_path(&dirs, &bin.display().to_string());
+    // Only the stand-ins and the system's own programs: never a `claude` the tester has.
+    let _service = Service::start_with(&dirs, |c| {
+        c.env_remove("APPD_ENGINE")
+            .env("PATH", format!("{}:/usr/bin:/bin", bin.display()));
+    });
+    let mut w = Window::connect(&dirs);
+    const SAY: &str = "Claude Code is not signed in on this Mac. Open Terminal, run `claude` and \
+        sign in there with your own account, then send your message again.";
+    for (n, flag) in ["signed-out-prompt", "signed-out-new"]
+        .into_iter()
+        .enumerate()
+    {
+        let bot = working_bot(&mut w, &dirs, &adapter, flag, &[flag]);
+        let prompt = w.send(
+            "prompt",
+            json!({"bot": bot, "nonce": format!("n{n}"), "text": "hi"}),
+        );
+        let said = w.wait_for(|f| {
+            let text = f.to_string();
+            text.contains("Authentication required") || text.contains("not signed in")
+        });
+        let text = said.to_string();
+        assert!(text.contains(SAY), "{flag} ({prompt}): {text}");
+        assert!(!text.contains("Authentication required"), "{flag}: {text}");
+        assert_eq!(
+            fs::read_to_string(dirs.join("bots").join(&bot).join("claude-exe")).unwrap(),
+            claude.display().to_string()
+        );
+    }
+}
