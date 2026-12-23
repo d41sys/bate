@@ -375,20 +375,13 @@ fn the_starters_have_the_margin_the_gap_and_the_buttons_of_the_stylesheet() {
         px(&rule("svg.solar", "width")),
         "a starter's sign is an icon",
     );
-    let said = by_text_under(&mut w.rt, &keys[0], "Plan a task");
+    let said = by_text_under(&mut w.rt, &keys[0], "Brief me");
     close(
         said.x - right(sign),
         px(&rule("button", "gap")),
         "button gap between sign and words",
     );
-    check_text(
-        &mut w.rt,
-        said,
-        "Plan a task",
-        size,
-        line,
-        ".prompts button",
-    );
+    check_text(&mut w.rt, said, "Brief me", size, line, ".prompts button");
     close(
         right(first) - right(said),
         pad_x,

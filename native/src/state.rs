@@ -794,6 +794,28 @@ impl State {
         }
     }
 
+    /// Puts what became of a proposed routine into the open conversation.
+    fn routine_card_changed(&mut self, frame: &Value) {
+        let Ok(card) =
+            serde_json::from_value::<proto::routines::RoutineCard>(frame["card"].clone())
+        else {
+            return;
+        };
+        if !self.is_open(&card.bot) {
+            return;
+        }
+        for item in &mut self.items {
+            if let chat::Item::RoutineCard {
+                card: id, status, ..
+            } = item
+                && *id == card.id
+            {
+                *status = card.status;
+                self.revision += 1;
+            }
+        }
+    }
+
     /// A frame the service sends of its own accord.
     fn event(&mut self, frame: &Value) -> Vec<String> {
         let bot = frame["bot"].as_str().map(str::to_owned);
@@ -826,6 +848,10 @@ impl State {
                     self.unread.insert(bot);
                 }
                 self.transcript(frame);
+                Vec::new()
+            }
+            Some("routine_card_changed") => {
+                self.routine_card_changed(frame);
                 Vec::new()
             }
             Some("brief_changed") => {

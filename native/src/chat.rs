@@ -191,6 +191,8 @@ pub enum Entry {
     Prompt {
         nonce: String,
         text: String,
+        #[serde(default)]
+        own: bool,
     },
     TurnStart {
         nonce: String,
@@ -256,6 +258,15 @@ pub enum Entry {
         #[serde(default)]
         actions: Vec<proto::brief::BriefAction>,
     },
+    /// A routine the bot proposed; `status` and `routineId` are what became of it.
+    #[serde(rename_all = "camelCase")]
+    RoutineCard {
+        id: String,
+        proposal: proto::routines::RoutineProposal,
+        when: String,
+        status: proto::routines::CardStatus,
+        routine_id: Option<String>,
+    },
     Fork {
         nonce: String,
     },
@@ -288,6 +299,8 @@ pub struct Said {
     pub text: String,
     pub nonce: String,
     pub past: bool,
+    /// The person wrote it themselves: no routine, bot or chat sent it.
+    pub own: bool,
     pub at: Option<i64>,
     pub began: Option<i64>,
     pub took: Option<i64>,
@@ -366,6 +379,13 @@ pub enum Item {
         summary: String,
         actions: Vec<proto::brief::BriefAction>,
     },
+    RoutineCard {
+        id: i64,
+        card: String,
+        proposal: Box<proto::routines::RoutineProposal>,
+        when: String,
+        status: proto::routines::CardStatus,
+    },
 }
 
 impl Item {
@@ -382,6 +402,7 @@ impl Item {
             | Item::Retrying { id, .. }
             | Item::Fallback { id, .. }
             | Item::BriefCard { id, .. }
+            | Item::RoutineCard { id, .. }
             | Item::RewindLesson { id, .. }
             | Item::Forked { id } => *id,
         }
@@ -400,6 +421,7 @@ impl Item {
             Item::Retrying { .. } => "retrying",
             Item::Fallback { .. } => "fallback",
             Item::BriefCard { .. } => "brief_card",
+            Item::RoutineCard { .. } => "routine_card",
             Item::RewindLesson { .. } => "rewind_lesson",
             Item::Forked { .. } => "forked",
         }
@@ -577,7 +599,8 @@ fn put(items: &mut Vec<Item>, row: &Row) -> bool {
     let at = row.at;
     let placed = late(items, row).unwrap_or(true);
     match &row.entry {
-        Entry::Prompt { nonce, text } => items.push(Item::User(Said {
+        Entry::Prompt { nonce, text, own } => items.push(Item::User(Said {
+            own: *own,
             id,
             text: text.clone(),
             nonce: nonce.clone(),
@@ -605,6 +628,19 @@ fn put(items: &mut Vec<Item>, row: &Row) -> bool {
             title: title.clone(),
             summary: summary.clone(),
             actions: actions.clone(),
+        }),
+        Entry::RoutineCard {
+            id: card,
+            proposal,
+            when,
+            status,
+            routine_id: _,
+        } => items.push(Item::RoutineCard {
+            id,
+            card: card.clone(),
+            proposal: Box::new(proposal.clone()),
+            when: when.clone(),
+            status: *status,
         }),
         Entry::Text { delta } => match items.last_mut() {
             Some(Item::Reply { text, .. }) => text.push_str(delta),
@@ -1192,6 +1228,7 @@ mod tests {
     fn user(id: i64, text: &str, nonce: &str) -> Said {
         Said {
             id,
+            own: false,
             text: text.to_string(),
             nonce: nonce.to_string(),
             ..Said::default()
@@ -1401,6 +1438,7 @@ mod tests {
         let prompt = |nonce: &str, text: &str| Entry::Prompt {
             nonce: nonce.to_string(),
             text: text.to_string(),
+            own: false,
         };
         let entries = vec![
             prompt("n1", "fix it"),
@@ -1611,6 +1649,7 @@ mod tests {
                     Entry::Prompt {
                         nonce: "n1".to_string(),
                         text: "go".to_string(),
+                        own: false,
                     },
                     Entry::Thinking {
                         delta: "look first".to_string(),

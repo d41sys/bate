@@ -78,6 +78,13 @@ impl Fixed {
     }
 }
 
+/// The weekday of a date, counted from Monday as 0.
+pub fn weekday_from_monday(date: (i32, u32, u32)) -> usize {
+    let (year, month, day) = date;
+    // 1970-01-01 was a Thursday.
+    (days_from_civil(year.into(), month.into(), day.into()) + 3).rem_euclid(7) as usize
+}
+
 /// Parses a strict `YYYY-MM-DD` calendar date (`year` 1970 to 9999, valid month and day).
 pub fn parse_date(text: &str) -> Option<(i32, u32, u32)> {
     let b = text.as_bytes();

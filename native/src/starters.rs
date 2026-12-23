@@ -6,32 +6,37 @@
 use crate::app::{App, COMPOSER, LOG};
 use crate::controls::words;
 use crate::icons::{Glyph, sign_icon};
+use crate::jobs;
 use crate::state::Bot;
 use crate::times::{self, Calendar};
 use crate::tokens::*;
 use crate::view;
-use weft::{Align, Cursor, Edges, El, Family, Justify, Role, col, row, text, wrap_row};
+use weft::{Align, Cursor, Cx, Edges, El, Family, Justify, Role, col, row, text, wrap_row};
 
 type V = El<App>;
 
 /// What an empty conversation offers under the box: the label, the words a press puts in the
 /// box, and the sign.
 pub const STARTERS: [(&str, &str, Glyph); 4] = [
-    ("Plan a task", "Help me plan this task: ", Glyph::ListChecks),
+    (
+        "Brief me",
+        "What is on my calendar today, and which unread mail needs an answer?",
+        Glyph::Inbox,
+    ),
+    (
+        "Set up a routine",
+        "Every weekday at 8, summarise my unread mail.",
+        Glyph::CalendarClock,
+    ),
+    (
+        "Read a web page",
+        "Read this page and tell me what matters in it: ",
+        Glyph::Search,
+    ),
     (
         "Explain a file",
         "Explain what this file does: ",
         Glyph::FileText,
-    ),
-    (
-        "Review my changes",
-        "Review the changes in this folder and list what could break.",
-        Glyph::Eye,
-    ),
-    (
-        "Write a first draft",
-        "Write a first draft of ",
-        Glyph::PenLine,
     ),
 ];
 
@@ -54,38 +59,47 @@ pub fn fresh(app: &App) -> bool {
 pub fn greeting(app: &App, k: &Tokens, bot: &Bot) -> V {
     // `.items` reaches past the column by `--space-5` at its start edge only, so the line is that
     // much off the middle of the box.
-    col().key(LOG).grow(1.0).justify(Justify::End).child(
-        row()
-            .key("greeting")
-            .gap(SPACE_4)
-            .align(Align::Center)
-            .justify(Justify::Center)
-            .pad_edges(Edges {
-                top: 0.0,
-                right: 0.0,
-                bottom: SPACE_5,
-                left: SPACE_5,
-            })
-            .child(view::avatar_sized(bot, SIZE_GREETING, SIZE_CHAT_HEAD, k))
-            .child(
-                text(times::greeting(app.zone.hour(app.now)))
-                    .max_lines(1)
-                    .family(Family::Serif)
-                    .font_size(SIZE_GREETING)
-                    .line_height(LEADING_GREETING)
-                    .letter_spacing(SIZE_GREETING * TRACKING_HEAD)
-                    .weight(500)
-                    .color(k.fg),
-            ),
-    )
+    col()
+        .key(LOG)
+        .grow(1.0)
+        .shrink(0.0)
+        .justify(Justify::End)
+        .child(
+            row()
+                .key("greeting")
+                .gap(SPACE_4)
+                .align(Align::Center)
+                .justify(Justify::Center)
+                .pad_edges(Edges {
+                    top: 0.0,
+                    right: 0.0,
+                    bottom: SPACE_5,
+                    left: SPACE_5,
+                })
+                .child(view::avatar_sized(bot, SIZE_GREETING, SIZE_CHAT_HEAD, k))
+                .child(
+                    text(times::greeting(app.zone.hour(app.now)))
+                        .max_lines(1)
+                        .family(Family::Serif)
+                        .font_size(SIZE_GREETING)
+                        .line_height(LEADING_GREETING)
+                        .letter_spacing(SIZE_GREETING * TRACKING_HEAD)
+                        .weight(500)
+                        .color(k.fg),
+                ),
+        )
 }
 
 /// `.prompts`: the starters in a row that wraps, in the middle, and what is under them: the
 /// room to the page's foot, which is `.chat.fresh`'s padding and the sheet's own.
-pub fn foot(k: &Tokens, lane: f32) -> V {
+pub fn foot(app: &App, cx: &Cx, k: &Tokens, lane: f32, bot: &str) -> V {
+    // It gives way, and scrolls, where the jobs are more than the window holds.
     col()
         .key("starters-foot")
         .grow(1.0)
+        .shrink(1.0)
+        .min_h(0.0)
+        .scroll_y()
         .pad_edges(Edges {
             top: 0.0,
             right: 0.0,
@@ -93,6 +107,10 @@ pub fn foot(k: &Tokens, lane: f32) -> V {
             left: 0.0,
         })
         .child(view::column_in(lane, prompts(k)))
+        .children(
+            jobs::view(app, cx, k, Some(bot))
+                .map(|jobs| view::column_in(lane, jobs.pad_xy(0.0, SPACE_4))),
+        )
 }
 
 fn prompts(k: &Tokens) -> V {

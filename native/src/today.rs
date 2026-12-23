@@ -87,6 +87,7 @@ pub fn enter(app: &mut App) -> Vec<String> {
     app.today = day_of(app);
     let mut lines = app.state.watch(resource(app.today));
     lines.extend(app.state.watch(notes::resource()));
+    lines.extend(app.state.watch(crate::jobs::resource()));
     lines.extend(study::enter(app));
     lines
 }
@@ -220,6 +221,10 @@ fn sections(cx: &Cx, app: &App, k: &Tokens, listed: &Listed) -> V {
             "Pending decisions",
             pending(cx, app, k, listed),
         ));
+    // No bot has done anything yet: what one could is offered, under what waits for the person.
+    if listed.briefs.is_empty() && listed.runs.is_empty() {
+        page = page.children(crate::jobs::view(app, cx, k, None));
+    }
     if !changes.is_empty() {
         page = page.child(group("today-notes", "Note changes", changes));
     }

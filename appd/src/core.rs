@@ -68,6 +68,7 @@ use crate::{
 };
 
 mod notes;
+mod routine_cards;
 mod study;
 
 use notes::{Listed, VaultAsker, VaultFound, vault_forbids};
@@ -77,6 +78,10 @@ pub struct PreparedRecipeInstall {
     pub recipe: crate::recipes::Recipe,
     pub connectors: Vec<Connector>,
     pub resolved_plugins: Vec<Value>,
+    /// What the person answered to what the recipe asks.
+    pub answer: String,
+    /// The person said that the answer takes the place of another in a routine they changed.
+    pub replace_answer: bool,
 }
 
 pub enum Msg {
@@ -607,8 +612,8 @@ const ROOM_SHOWN: usize = 200;
 /// grant the person gave for what it reads, the bundles it needs, and macOS's permission.
 fn prepare_recipe(
     source: Result<String, String>,
-    granted: &[String],
-    level: Level,
+    (granted, level): (&[String], Level),
+    (agent, answer): (Option<&[String]>, &str),
     bot: &str,
     sock: &str,
 ) -> Result<PreparedRecipeInstall, Refusal> {
@@ -619,6 +624,17 @@ fn prepare_recipe(
             .ok_or(("no_such_recipe", format!("no recipe `{rid}`")))?,
         Err(markdown) => crate::recipes::parse(&markdown).map_err(bad)?,
     };
+    if !crate::recipes::engine_can(agent, &recipe) {
+        return Err((
+            "unsupported_engine",
+            format!(
+                "`{}` needs a bot on Bate's own engine: this one runs an installed agent without the tools for it",
+                recipe.name
+            ),
+        ));
+    }
+    crate::recipes::answer(&recipe, &mut crate::recipes::to_routine(&recipe), answer)
+        .map_err(|why| ("answer_needed", why))?;
     if recipe.reads.iter().any(|app| !granted.contains(app)) {
         return Err((
             "permission_needed",
@@ -691,6 +707,8 @@ fn prepare_recipe(
         recipe,
         connectors,
         resolved_plugins,
+        answer: answer.to_owned(),
+        replace_answer: false,
     })
 }
 
@@ -1258,6 +1276,8 @@ enum Waiter {
     Queued {
         prompt: Outgoing,
         caller: Option<Caller>,
+        /// The person wrote it at their own window.
+        own: bool,
     },
     /// A later turn the bot set itself, `id` in the store, sent now that the bot is free. It
     /// leaves the store once the engine admits it. `chain`: the later turns in a row it is.
@@ -1735,11 +1755,13 @@ enum Caller {
 }
 
 /// Whether the prompt that `waiter` carries is one the person wrote (at a window, or in a room
-/// or a chat of a channel), not a routine's or another bot's.
+/// or a chat of a channel), not a routine's, the service's or another bot's.
 fn person_started(waiter: &Waiter) -> bool {
     match waiter {
         Waiter::Window { .. } => true,
-        Waiter::Queued { caller, .. } => matches!(caller, None | Some(Caller::Room { .. })),
+        Waiter::Queued { caller, own, .. } => {
+            *own && matches!(caller, None | Some(Caller::Room { .. }))
+        }
         Waiter::Peer { caller, .. } => matches!(
             caller,
             Caller::Room { .. } | Caller::Chat { routine: None, .. }
@@ -3527,7 +3549,7 @@ impl Core {
                                 ));
                             }
                             self.store
-                                .enqueue(&conversation, nonce, text, mode, false)
+                                .enqueue(&conversation, nonce, text, mode, false, true)
                                 .map_err(internal)?;
                             self.queue_paused.remove(&bot);
                             self.clear_draft(&bot, &conversation);
@@ -4417,6 +4439,8 @@ impl Core {
                 self.broadcast(&json!({"type": "routines_changed", "bot": bot}));
                 Ok(Some(json!({"routine": routine})))
             }
+            "create_proposed_routine" => self.create_proposed_routine(f),
+            "dismiss_proposed_routine" => self.dismiss_proposed_routine(f),
             "run_routine" => {
                 let bot = self.bot_of(f)?;
                 let rid = str_field(f, "routineId")?;
@@ -4467,6 +4491,7 @@ impl Core {
                 self.cancel_tests(Some(&bot), Some(id), None);
                 self.drain_queue(&bot);
                 self.next_due = 0;
+                self.routine_card_removed(&bot, id);
                 self.broadcast(&json!({"type": "routines_changed", "bot": bot}));
                 Ok(Some(json!({})))
             }
@@ -4761,7 +4786,7 @@ impl Core {
                     let nonce = format!("room-{seq}");
                     let conversation = self.conversation_apart(to)?;
                     self.store
-                        .enqueue(&conversation, &nonce, text, TurnMode::Act, false)
+                        .enqueue(&conversation, &nonce, text, TurnMode::Act, false, true)
                         .map_err(internal)?;
                     self.broadcast(&json!({"type": "room_changed", "projectId": id}));
                     self.broadcast(
@@ -4812,7 +4837,7 @@ impl Core {
                     let nonce = format!("room-{seq}");
                     for (_, conversation) in &deliveries {
                         self.store
-                            .enqueue(conversation, &nonce, text, TurnMode::Act, false)
+                            .enqueue(conversation, &nonce, text, TurnMode::Act, false, true)
                             .map_err(internal)?;
                     }
                     self.broadcast(&json!({"type": "room_changed", "projectId": id}));
@@ -7377,9 +7402,16 @@ impl Core {
                 Ok(None)
             }
             "list_recipes" => {
-                self.reply_later(client, id, "list_recipes", || {
-                    let recipes = crate::recipes::list_all();
-                    Ok(json!({"recipes": recipes}))
+                let routines = self.store.all_routines().map_err(internal)?;
+                let agents = (self.store.bots().map_err(internal)?.into_iter())
+                    .map(|b| {
+                        let agent = self.store.agent(&b.id)?;
+                        Ok((b.id, agent))
+                    })
+                    .collect::<rusqlite::Result<Vec<_>>>()
+                    .map_err(internal)?;
+                self.reply_later(client, id, "list_recipes", move || {
+                    Ok(json!({"recipes": crate::recipes::listed(&routines, &agents)}))
                 });
                 Ok(None)
             }
@@ -7394,16 +7426,36 @@ impl Core {
                     Some(v) => serde_json::from_value(v.clone())
                         .map_err(|_| bad("`grant` must be a list of `mail` and `calendar`"))?,
                 };
+                let answer = match f.get("answer") {
+                    None | Some(Value::Null) => String::new(),
+                    Some(_) => str_field(f, "answer")?.to_owned(),
+                };
+                let replace = match f.get("replaceAnswer") {
+                    None | Some(Value::Null) => false,
+                    Some(v) => v
+                        .as_bool()
+                        .ok_or_else(|| bad("`replaceAnswer` must be true or false"))?,
+                };
+                let agent = self.store.agent(&bot).map_err(internal)?;
                 let level = self.store.level(&bot, Kind::AppleRead).map_err(internal)?;
                 let sock = paths::socket().to_string_lossy().into_owned();
                 let (tx, id) = (self.tx.clone(), id.clone());
                 thread::spawn(move || {
-                    let result = prepare_recipe(source, &granted, level, &bot, &sock);
+                    let result = prepare_recipe(
+                        source,
+                        (&granted, level),
+                        (agent.as_deref(), &answer),
+                        &bot,
+                        &sock,
+                    );
                     let _ = tx.send(Msg::RecipeInstalled {
                         client,
                         id,
                         bot,
-                        result: result.map(Box::new),
+                        result: result.map(|mut prepared| {
+                            prepared.replace_answer = replace;
+                            Box::new(prepared)
+                        }),
                     });
                 });
                 Ok(None)
@@ -7813,13 +7865,30 @@ impl Core {
                 false => format!("[Bate] The user undid your change to {path}: it has its earlier content again.\n"),
             })
             .collect();
-        let text = if notice.is_empty() {
-            prompt.text.clone()
-        } else {
-            format!("{notice}\n{}", prompt.text)
-        };
+        let original = prompt.text.clone();
         let mut mode = prompt.mode;
         let waiter = waiter(prompt);
+        // What became of the routines it proposed here goes with the person's next message.
+        let settled = match person_started(&waiter) {
+            true => self
+                .store
+                .untold_routine_cards(&conversation)
+                .unwrap_or_else(|e| {
+                    log!("bot {bot}: settled proposals not read: {e}");
+                    Vec::new()
+                }),
+            false => Vec::new(),
+        };
+        let notice: String = notice
+            + &settled
+                .iter()
+                .map(|(_, line)| format!("{line}\n"))
+                .collect::<String>();
+        let text = if notice.is_empty() {
+            original
+        } else {
+            format!("{notice}\n{original}")
+        };
         // The engine is told too, so that it has nothing that reaches the network.
         if mode == TurnMode::Act && self.waiter_reads_only(bot, &waiter) {
             mode = TurnMode::ReadOnly;
@@ -7856,6 +7925,10 @@ impl Core {
                 let ids: Vec<String> = told.into_iter().map(|(id, ..)| id).collect();
                 if let Err(e) = self.store.set_told(&ids) {
                     log!("bot {bot}: undone changes not marked as told: {e}");
+                }
+                let ids: Vec<String> = settled.into_iter().map(|(id, _)| id).collect();
+                if let Err(e) = self.store.set_routine_cards_told(&ids) {
+                    log!("bot {bot}: settled proposals not marked as told: {e}");
                 }
             }
         }
@@ -7945,7 +8018,8 @@ impl Core {
     }
 
     /// The engine answered a prompt: admitted (`sent`, and into the transcript) or refused (forgotten).
-    fn settle_prompt(&mut self, bot: &str, p: &Outgoing, admitted: bool) {
+    /// `own`: the person wrote these words here, and no routine, bot or chat.
+    fn settle_prompt(&mut self, bot: &str, p: &Outgoing, admitted: bool, own: bool) {
         let stored = if admitted {
             let text_hash = prompt_text_hash(&p.text);
             self.store
@@ -7968,11 +8042,13 @@ impl Core {
             return;
         };
         if admitted {
-            let entry = if p.mode.is_plan() {
-                json!({"type": "prompt", "nonce": p.nonce, "text": p.text, "mode": p.mode.as_str()})
-            } else {
-                json!({"type": "prompt", "nonce": p.nonce, "text": p.text})
-            };
+            let mut entry = json!({"type": "prompt", "nonce": p.nonce, "text": p.text});
+            if p.mode.is_plan() {
+                entry["mode"] = json!(p.mode.as_str());
+            }
+            if own {
+                entry["own"] = json!(true);
+            }
             self.record(bot, &conversation, entry);
             // It is the one last used now.
             match self.store.touch_conversation(&conversation, now_ms()) {
@@ -10006,7 +10082,10 @@ impl Core {
     fn requeue(&mut self, bot: &str, conversation: &str, entries: Vec<(String, TurnMode)>) {
         for (text, mode) in entries.iter().rev() {
             let nonce = format!("steer-{}", sys::random_hex(4));
-            if let Err(e) = self.store.enqueue(conversation, &nonce, text, *mode, true) {
+            if let Err(e) = self
+                .store
+                .enqueue(conversation, &nonce, text, *mode, true, true)
+            {
                 log!("bot {bot}: steer not queued: {e}");
             }
         }
@@ -10033,6 +10112,7 @@ impl Core {
                 nonce,
                 text,
                 mode,
+                own,
             }) = first
             else {
                 if let Some((kind, chat, text)) = self.coalescer.drain_busy(bot) {
@@ -10071,7 +10151,11 @@ impl Core {
                     let caller = caller.or_else(|| self.answer_hold(&nonce));
                     let prompt = Outgoing { nonce, text, mode };
                     let sent = self.send_prompt_to(bot, Some(&conversation), prompt, |prompt| {
-                        Waiter::Queued { prompt, caller }
+                        Waiter::Queued {
+                            prompt,
+                            caller,
+                            own,
+                        }
                     });
                     if let Err((_, e)) = sent {
                         log!("bot {bot}: queued prompt not sent: {e}");
@@ -10473,6 +10557,7 @@ impl Core {
             &format!("answer-{seq}"),
             &text,
             TurnMode::Act,
+            false,
             false,
         ) {
             return log!("bot {}: answer {seq} not queued: {e}", mail.from);
@@ -12753,6 +12838,8 @@ impl Core {
                     proto::brief::note_write_label(name),
                 ))
             }
+            // A card and nothing else: the person's press makes the routine.
+            "propose_routine" => Ok((Kind::Read, "routine".into(), "Propose a routine".into())),
             "browser" => {
                 let parsed = browser::Action::parse(arguments)?;
                 let action = arg_str("action").unwrap_or("act");
@@ -13021,7 +13108,8 @@ impl Core {
         }
         // The notes vault asks its own questions (`vault_of`), and a proposal is itself what
         // the person is asked: no card stands before it.
-        if tool == "vault" {
+        // So is a routine proposal, which is a card with its own Create.
+        if tool == "vault" || tool == "propose_routine" {
             return Some(APPROVE);
         }
         let decided = self.permitted(
@@ -13406,6 +13494,10 @@ impl Core {
                     .expect("serializable"),
                 );
                 self.deliver_mcp_reply(reply, Ok(verdict));
+            }
+            "propose_routine" => {
+                let res = self.open_routine_card(bot, conversation, &arguments);
+                self.finish_mcp_bridge(bot, conversation, call_id, res, reply);
             }
             "memory_list" => {
                 let res = memory::list(&memory::Place::bot(bot))
@@ -16087,6 +16179,10 @@ impl Core {
             };
             return self.on_vault(bot, args, asker);
         }
+        if let Event::ProposeRoutine { request, args } = &ev {
+            // The card is the entry the transcript gets.
+            return self.on_propose_routine(bot, request.clone(), args);
+        }
         if let Event::CheckBack { request, args } = &ev {
             // Not for the transcript either: the tool call is there.
             return self.on_check_back(bot, request.clone(), args);
@@ -16873,6 +16969,8 @@ impl Core {
             recipe,
             connectors,
             resolved_plugins,
+            answer,
+            replace_answer,
         } = prepared;
         let existing = self.store.routines(bot).map_err(internal)?;
         // Its own routine, or one an earlier install made: never one the person wrote or changed.
@@ -16884,11 +16982,38 @@ impl Core {
                 })
             });
         let mut new = crate::recipes::to_routine(&recipe);
+        crate::recipes::answer(&recipe, &mut new, &answer).map_err(|why| ("answer_needed", why))?;
         new.recipe = Some(recipe.id.clone());
         clean_routine(&mut new).map_err(|e| ("invalid_routine", e))?;
         // What the person changed stays theirs; an install then renews only what the routine
         // needs to run. One they switched off stays off.
         let changes_kept = installed.is_some_and(|r| !crate::recipes::as_left(r, &recipe, &new));
+        // An answer they did not give this routine is not dropped without a word.
+        let held =
+            (installed.filter(|_| changes_kept)).map(|r| crate::recipes::held(&recipe, r, &answer));
+        let differs = match held {
+            None | Some(crate::recipes::Held::Same) => false,
+            Some(crate::recipes::Held::Another) => true,
+            Some(crate::recipes::Held::Lost(why)) => {
+                return Err((
+                    "answer_unplaced",
+                    format!("`{}` has your changes on this bot and {why}.", recipe.name),
+                ));
+            }
+        };
+        if differs && !replace_answer {
+            let other = match recipe.asks {
+                Some(crate::recipes::Asks::Url) => "watches another page",
+                _ => "asks another question",
+            };
+            return Err((
+                "answer_differs",
+                format!(
+                    "`{}` has your changes on this bot and {other}. Nothing was installed: install again to put the new one in; your other changes stay.",
+                    recipe.name
+                ),
+            ));
+        }
         let note = crate::recipes::left(&new);
         let mut routine = installed.cloned().unwrap_or_else(|| Routine {
             enabled: true,
@@ -16899,6 +17024,8 @@ impl Core {
             routine.prompt = new.prompt;
             routine.schedule = new.schedule;
             routine.watch = new.watch;
+        } else if differs {
+            crate::recipes::replace_answer(&recipe, &mut routine, &answer);
         }
         routine.recipe_left = Some(note);
         let routine = serde_json::to_value(routine).expect("serializable");
@@ -17399,7 +17526,7 @@ impl Core {
             } => {
                 match (&settles, &error) {
                     (Settles::Prompt(p), _) => {
-                        self.settle_prompt(bot, p, error.is_none());
+                        self.settle_prompt(bot, p, error.is_none(), true);
                         if error.is_none() {
                             self.set_chain(bot, offered);
                         }
@@ -17529,7 +17656,7 @@ impl Core {
                 untrusted,
                 webhook,
             } => {
-                self.settle_prompt(bot, &prompt, error.is_none());
+                self.settle_prompt(bot, &prompt, error.is_none(), false);
                 match error {
                     Some(e) => self.routine_failed(bot, &routine, e),
                     // Told at the end of the turn, if it stopped at its step limit.
@@ -17578,7 +17705,7 @@ impl Core {
                 }
             }
             Waiter::Peer { caller, prompt } => {
-                self.settle_prompt(bot, &prompt, error.is_none());
+                self.settle_prompt(bot, &prompt, error.is_none(), false);
                 match error {
                     Some(e) => {
                         self.chat_routine_failed(bot, &caller, &e);
@@ -17616,8 +17743,12 @@ impl Core {
                     }
                 }
             }
-            Waiter::Queued { prompt, caller } => {
-                self.settle_prompt(bot, &prompt, error.is_none());
+            Waiter::Queued {
+                prompt,
+                caller,
+                own,
+            } => {
+                self.settle_prompt(bot, &prompt, error.is_none(), own && caller.is_none());
                 match error {
                     None => {
                         if let Err(e) = self.store.dequeue(bot, &prompt.nonce) {
@@ -17637,7 +17768,7 @@ impl Core {
                 }
             }
             Waiter::Later { id, prompt, .. } => {
-                self.settle_prompt(bot, &prompt, error.is_none());
+                self.settle_prompt(bot, &prompt, error.is_none(), false);
                 match error {
                     None => {
                         if let Err((_, e)) = self.drop_later(bot, id) {
@@ -18191,6 +18322,12 @@ impl Core {
         // Output-only flag; always computed from authoritative Keychain state below.
         r.has_webhook_secret = false;
         clean_routine(&mut r).map_err(invalid)?;
+        // A command saved before this rule may stay as it is; a new one is one line.
+        if r.precheck != old.and_then(|o| o.precheck.clone())
+            && let Some(command) = &r.precheck
+        {
+            proto::routines::check_one_line(command).map_err(invalid)?;
+        }
         if !r.webhook && matches!(secret_action, SecretAction::Set(_)) {
             return Err(invalid("`webhookSecret` requires `webhook: true`".into()));
         }
@@ -20703,6 +20840,7 @@ fn own_chat_chain(waiter: &Waiter) -> Option<u32> {
         Waiter::Queued {
             prompt,
             caller: None,
+            ..
         } if !prompt.nonce.starts_with("answer-") => Some(0),
         Waiter::Later { chain, .. } => Some(*chain),
         _ => None,

@@ -467,13 +467,15 @@ fn edit_opens_the_dialog_with_the_routine_and_save_sends_it_back_with_the_change
     assert!(ticked(&mut w, "routines-scheduled"));
     assert!(!ticked(&mut w, "routines-after"));
     assert!(ticked(&mut w, "routines-chat"));
-    assert_eq!(chosen(&mut w.rt, "routines:dialog:unit"), "days");
+    assert_eq!(chosen(&mut w.rt, "routines:dialog:unit"), "day");
     assert!(
         w.rt.focus("routines:dialog:name"),
         "the name is where the cursor goes"
     );
     type_into(&mut w, "routines:dialog:name", " daily");
-    choose(&mut w, "routines:dialog:unit", "weeks");
+    choose(&mut w, "routines:dialog:unit", "week");
+    assert!(!w.rt.press_key("routines-go"), "a week needs a day");
+    press(&mut w, "routines-day-mon");
     press(&mut w, "routines-go");
     quiet(&mut w);
     let r = last(&w, "set_routine");
@@ -483,7 +485,7 @@ fn edit_opens_the_dialog_with_the_routine_and_save_sends_it_back_with_the_change
     assert_eq!(routine["enabled"], true);
     assert_eq!(
         routine["schedule"],
-        json!({"frequency": "weekly", "interval": 1, "time": "08:00"})
+        json!({"frequency": "weekly", "interval": 1, "time": "08:00", "daysOfWeek": ["mon"]})
     );
     assert_eq!(routine["chat"], true);
     assert_eq!(routine["webhook"], false);
@@ -514,7 +516,8 @@ fn a_new_routine_needs_a_name_and_a_prompt_and_add_sends_it_without_an_id() {
     type_into(&mut w, "routines:dialog:name", "Weekly tidy");
     assert!(!w.rt.press_key("routines-go"), "still no prompt");
     type_into(&mut w, "routines:dialog:prompt", "Tidy the notes.");
-    choose(&mut w, "routines:dialog:unit", "weeks");
+    choose(&mut w, "routines:dialog:unit", "week");
+    press(&mut w, "routines-day-mon");
     retype(&mut w, "routines:dialog:time", "");
     assert!(
         !w.rt.press_key("routines-go"),
@@ -529,7 +532,8 @@ fn a_new_routine_needs_a_name_and_a_prompt_and_add_sends_it_without_an_id() {
         r["routine"],
         json!({"name": "Weekly tidy", "prompt": "Tidy the notes.", "enabled": true,
             "webhook": false, "chat": false,
-            "schedule": {"frequency": "weekly", "interval": 1, "time": "07:30"}})
+            "schedule": {"frequency": "weekly", "interval": 1, "time": "07:30",
+                "daysOfWeek": ["mon"]}})
     );
     assert!(!has_key(&mut w.rt, "routines-dialog"));
     assert!(said(&mut w, "Weekly tidy"));
@@ -584,7 +588,7 @@ fn describe_schedule_previews_and_applies_parsed_fields_before_saving() {
     ));
     assert_eq!(node(&mut w, "routines:dialog:time")["value"], "09:30");
     assert_eq!(node(&mut w, "routines:dialog:interval")["value"], "1");
-    assert_eq!(chosen(&mut w.rt, "routines:dialog:unit"), "weeks");
+    assert_eq!(chosen(&mut w.rt, "routines:dialog:unit"), "week");
     press(&mut w, "routines-go");
     quiet(&mut w);
     let sent = last(&w, "set_routine");
@@ -613,11 +617,11 @@ fn describe_schedule_does_not_clobber_manual_unit_change_on_subsequent_sync() {
         "every weekday at 9:30 AM America/New_York",
     );
     quiet(&mut w);
-    assert_eq!(chosen(&mut w.rt, "routines:dialog:unit"), "weeks");
+    assert_eq!(chosen(&mut w.rt, "routines:dialog:unit"), "week");
 
     // Manually override the Unit dropdown after the preview has arrived.
-    choose(&mut w, "routines:dialog:unit", "days");
-    assert_eq!(chosen(&mut w.rt, "routines:dialog:unit"), "days");
+    choose(&mut w, "routines:dialog:unit", "day");
+    assert_eq!(chosen(&mut w.rt, "routines:dialog:unit"), "day");
 
     // Trigger subsequent sync() ticks from service frames; manual edit must NOT be reverted.
     w.service
@@ -625,7 +629,7 @@ fn describe_schedule_does_not_clobber_manual_unit_change_on_subsequent_sync() {
     quiet(&mut w);
     assert_eq!(
         chosen(&mut w.rt, "routines:dialog:unit"),
-        "days",
+        "day",
         "subsequent sync() must not revert manual dropdown edits"
     );
 

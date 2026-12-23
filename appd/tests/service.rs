@@ -41970,6 +41970,24 @@ fn the_cards_summary_goes_only_when_switched_on_and_exactly_as_shown() {
 }
 
 #[test]
+fn what_a_study_is_started_with_is_not_the_persons_message() {
+    let mut script = Studying::carded(json!({"title": "Kinematics revision", "summary": "s",
+        "actions": []}))
+    .to_vec();
+    script.extend([done_chunk("Understood.")]);
+    let mut s = Studying::new("study-own", script, |_| {});
+    let card = s.card();
+    let conversation = s.start(&card, json!({}));
+    let prompts: Vec<Value> = s
+        .entries(&conversation)
+        .into_iter()
+        .filter(|e| e["type"] == "prompt")
+        .collect();
+    assert_eq!(prompts.len(), 1, "{prompts:?}");
+    assert_ne!(prompts[0]["own"], true, "{prompts:?}");
+}
+
+#[test]
 fn only_the_studys_own_turns_carry_the_cards_record() {
     let card = json!({"title": "Pendulum", "summary": "s", "actions": []});
     let mut script = Studying::carded(card).to_vec();
@@ -43964,4 +43982,995 @@ fn a_file_the_turn_removed_or_whose_change_was_undone_is_not_listed() {
     assert_eq!(names(&mut w), ["kept.txt"]);
     w.ok("undo_turn", json!({"bot": bot, "turnId": "turn-1"}));
     assert_eq!(names(&mut w), Vec::<String>::new());
+}
+
+// ---- A routine a bot proposes: the person's card ----
+
+fn weekday_mail() -> Value {
+    json!({"name": "Weekday mail", "prompt": "Summarise my unread mail.",
+        "schedule": {"frequency": "weekly", "daysOfWeek": ["mon", "tue", "wed", "thu", "fri"], "time": "08:00"},
+        "precheck": "test -d .", "rationale": "You asked for it every weekday."})
+}
+
+/// A service with Bate's own engine and one bot whose model calls `propose_routine` with each of
+/// `proposals` in turn, one a prompt; further requests are answered with a word.
+fn proposing(
+    home: &Path,
+    proposals: &[Value],
+) -> (Service, Window, String, std::sync::mpsc::Receiver<Value>) {
+    build_engine();
+    let done = json!({"choices": [{"index": 0, "delta": {"content": "Done."}}]});
+    let mut script: Vec<Value> = proposals
+        .iter()
+        .flat_map(|p| {
+            [
+                tool_call_chunk("c1", "propose_routine", p.clone()),
+                done.clone(),
+            ]
+        })
+        .collect();
+    script.extend([done.clone(), done.clone()]);
+    let (url, requests) = scripted_model(script);
+    let service = start_proposing(home, &url);
+    let mut w = Window::connect(home);
+    let bot = w.create_bot();
+    w.ok("set_model", json!({"bot": bot, "model": "m1"}));
+    (service, w, bot, requests)
+}
+
+fn start_proposing(home: &Path, url: &str) -> Service {
+    Service::start_with(home, |c| {
+        c.env_remove("APPD_ENGINE")
+            .env_remove("BATE_MODEL_API_KEY")
+            .env("BATE_MODEL_BASE_URL", url);
+    })
+}
+
+/// Sends `text` and gives the frames' transcript entries of the turn.
+fn turn(w: &mut Window, bot: &str, nonce: &str, text: &str) -> Vec<Value> {
+    w.send("prompt", json!({"bot": bot, "nonce": nonce, "text": text}));
+    let mut entries = Vec::new();
+    loop {
+        let f = w.wait_for(|f| f["type"] == "transcript");
+        let done = f["entry"]["type"] == "turn_end";
+        entries.push(f["entry"].clone());
+        if done {
+            return entries;
+        }
+    }
+}
+
+fn card_of(entries: &[Value]) -> Value {
+    entries
+        .iter()
+        .find(|e| e["type"] == "routine_card")
+        .unwrap_or_else(|| panic!("no card in {entries:?}"))
+        .clone()
+}
+
+fn listed_routines(w: &mut Window, bot: &str) -> Vec<Value> {
+    w.ok("list_routines", json!({"bot": bot}))["routines"]
+        .as_array()
+        .unwrap()
+        .clone()
+}
+
+/// The card as a conversation read again shows it.
+fn card_again(w: &mut Window, bot: &str, card: &Value) -> Value {
+    w.ok("open_bot", json!({"bot": bot}))["history"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["entry"].clone())
+        .find(|e| e["type"] == "routine_card" && e["id"] == card["id"])
+        .expect("the card is in the history")
+}
+
+#[test]
+fn a_proposed_routine_is_a_card_that_only_the_persons_press_creates_and_only_once() {
+    let home = home("routine-card");
+    let (mut service, mut w, bot, requests) = proposing(&home, &[weekday_mail()]);
+    let entries = turn(&mut w, &bot, "n1", "Every weekday at 8, summarise my mail");
+
+    // What an ordinary model is given to reach for the tool.
+    let first = requests.recv_timeout(TIMEOUT).unwrap();
+    let tool = first["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["function"]["name"] == "propose_routine")
+        .expect("the tool is offered")["function"]
+        .clone();
+    let said = tool["description"].as_str().unwrap();
+    assert!(
+        said.contains("every weekday at 8") && said.contains("you create nothing"),
+        "{said}"
+    );
+    let system = first["messages"][0]["content"].as_str().unwrap();
+    assert!(system.contains("call `propose_routine`"), "{system}");
+    // The model hears that the person decides.
+    let second = requests.recv_timeout(TIMEOUT).unwrap();
+    let result = second["messages"].as_array().unwrap().last().unwrap()["content"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(result.contains("Nothing is created until"), "{result}");
+
+    let card = card_of(&entries);
+    assert_eq!(card["status"], "pending", "{card}");
+    assert_eq!(card["proposal"]["name"], "Weekday mail");
+    assert_eq!(card["proposal"]["prompt"], "Summarise my unread mail.");
+    assert_eq!(card["proposal"]["precheck"], "test -d .");
+    assert_eq!(
+        card["proposal"]["rationale"],
+        "You asked for it every weekday."
+    );
+    let when = card["when"].as_str().unwrap();
+    let zone = card["proposal"]["schedule"]["timezone"].as_str().unwrap();
+    assert_eq!(when, format!("Weekdays at 08:00, {zone} time"));
+    assert!(
+        listed_routines(&mut w, &bot).is_empty(),
+        "a proposal creates nothing"
+    );
+
+    // Another window presses Create: exactly what was shown is made.
+    let mut other = Window::connect(&home);
+    let made = other.ok(
+        "create_proposed_routine",
+        json!({"bot": bot, "card": card["id"]}),
+    );
+    let changed = w.wait_for(|f| f["type"] == "routine_card_changed");
+    assert_eq!(changed["card"]["status"], "created", "{changed}");
+    let routines = listed_routines(&mut w, &bot);
+    assert_eq!(routines.len(), 1, "{routines:?}");
+    for field in ["name", "prompt", "precheck", "schedule"] {
+        assert_eq!(routines[0][field], card["proposal"][field], "{field}");
+    }
+    assert_eq!(routines[0]["enabled"], true);
+    assert_eq!(made["card"]["status"], "created");
+    assert_eq!(made["card"]["routineId"], routines[0]["id"]);
+
+    // A second press, and one after a restart, make nothing more.
+    let again = w.err(
+        "create_proposed_routine",
+        json!({"bot": bot, "card": card["id"]}),
+    );
+    assert_eq!(again["code"], "already_settled", "{again}");
+    service.kill();
+    let done = json!({"choices": [{"index": 0, "delta": {"content": "Good."}}]});
+    let (url, told) = scripted_model(vec![done.clone(), done]);
+    let _service = start_proposing(&home, &url);
+    let mut w = Window::connect(&home);
+    let shown = card_again(&mut w, &bot, &card);
+    assert_eq!(shown["status"], "created", "{shown}");
+    assert_eq!(shown["routineId"], routines[0]["id"]);
+    let again = w.err(
+        "create_proposed_routine",
+        json!({"bot": bot, "card": card["id"]}),
+    );
+    assert_eq!(again["code"], "already_settled", "{again}");
+    assert_eq!(listed_routines(&mut w, &bot).len(), 1);
+
+    // The bot learns the result with the person's next message, once.
+    let said = |request: &Value| {
+        request["messages"].as_array().unwrap().last().unwrap()["content"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    // Another model server: the model is chosen again.
+    w.ok("set_model", json!({"bot": bot, "model": "m1"}));
+    turn(&mut w, &bot, "n2", "thanks");
+    let next = said(&told.recv_timeout(TIMEOUT).unwrap());
+    assert!(
+        next.starts_with("[Bate] The user created the routine \"Weekday mail\""),
+        "{next}"
+    );
+    assert!(next.ends_with("thanks"), "{next}");
+    turn(&mut w, &bot, "n3", "more");
+    assert_eq!(said(&told.recv_timeout(TIMEOUT).unwrap()), "more");
+}
+
+#[test]
+fn a_proposal_can_be_dismissed_or_edited_first_and_says_when_its_routine_is_gone() {
+    let home = home("routine-card-edit");
+    let (_service, mut w, bot, _requests) = proposing(&home, &[weekday_mail(), weekday_mail()]);
+    let dropped = card_of(&turn(&mut w, &bot, "n1", "every weekday"));
+    let kept = card_of(&turn(&mut w, &bot, "n2", "again"));
+    assert_ne!(dropped["id"], kept["id"]);
+
+    let said = w.ok(
+        "dismiss_proposed_routine",
+        json!({"bot": bot, "card": dropped["id"]}),
+    );
+    assert_eq!(said["card"]["status"], "dismissed");
+    let late = w.err(
+        "create_proposed_routine",
+        json!({"bot": bot, "card": dropped["id"]}),
+    );
+    assert_eq!(late["code"], "already_settled", "{late}");
+    assert!(listed_routines(&mut w, &bot).is_empty());
+
+    // Edit first: what the dialog shows is what is made, and the card is used up.
+    let edited = json!({"name": "Mail at nine", "prompt": "Only the urgent mail.", "enabled": true,
+        "schedule": {"frequency": "daily", "interval": 1, "time": "09:00"}});
+    let made = w.ok(
+        "create_proposed_routine",
+        json!({"bot": bot, "card": kept["id"], "routine": edited}),
+    );
+    let routines = listed_routines(&mut w, &bot);
+    assert_eq!(routines[0]["name"], "Mail at nine", "{routines:?}");
+    assert_eq!(routines[0]["precheck"], Value::Null);
+    let again = w.err(
+        "create_proposed_routine",
+        json!({"bot": bot, "card": kept["id"], "routine": edited}),
+    );
+    assert_eq!(again["code"], "already_settled");
+    assert_eq!(listed_routines(&mut w, &bot).len(), 1);
+    assert_eq!(card_again(&mut w, &bot, &kept)["status"], "created");
+
+    w.ok(
+        "delete_routine",
+        json!({"bot": bot, "routineId": made["card"]["routineId"]}),
+    );
+    assert_eq!(card_again(&mut w, &bot, &kept)["status"], "removed");
+    assert_eq!(card_again(&mut w, &bot, &dropped)["status"], "dismissed");
+}
+
+#[test]
+fn a_proposal_that_could_not_be_shown_truthfully_is_refused_to_the_model() {
+    let home = home("routine-card-refused");
+    let mut hidden = weekday_mail();
+    hidden["precheck"] = json!("test -d .\u{202e}");
+    let mut zone = weekday_mail();
+    zone["schedule"]["timezone"] = json!("Mars/Olympus");
+    let past = json!({"name": "Past", "prompt": "Run once.",
+        "schedule": {"frequency": "once", "runAtMs": 1_000_000}});
+    let (_service, mut w, bot, _requests) = proposing(&home, &[hidden, zone, past]);
+    for nonce in ["n1", "n2", "n3"] {
+        let entries = turn(&mut w, &bot, nonce, "go");
+        assert!(
+            !entries.iter().any(|e| e["type"] == "routine_card"),
+            "{entries:?}"
+        );
+        let ended = entries.iter().find(|e| e["type"] == "tool_end").unwrap();
+        assert_eq!(ended["isError"], true, "{ended}");
+    }
+    assert!(listed_routines(&mut w, &bot).is_empty());
+}
+
+#[test]
+fn an_installed_agent_proposes_a_routine_through_the_bridge() {
+    let home = home("routine-card-bridge");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    let listed = w.ok("mcp_tools", json!({"bot": bot, "mode": "all"}));
+    assert!(
+        listed["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["name"] == "propose_routine"),
+        "{listed}"
+    );
+    let said = w.ok(
+        "mcp_call",
+        json!({"bot": bot, "mode": "all", "tool": "propose_routine", "arguments": weekday_mail()}),
+    );
+    assert_eq!(said["isError"], false, "{said}");
+    assert!(
+        said["output"]
+            .as_str()
+            .unwrap()
+            .contains("Nothing is created until"),
+        "{said}"
+    );
+    let history = w.ok("open_bot", json!({"bot": bot}))["history"].clone();
+    let entries: Vec<Value> = history
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["entry"].clone())
+        .collect();
+    assert_eq!(card_of(&entries)["status"], "pending");
+    assert!(listed_routines(&mut w, &bot).is_empty());
+}
+
+#[test]
+fn a_ready_made_job_is_listed_as_installed_for_the_bot_that_has_it() {
+    let home = home("routine-jobs");
+    let _service = brief_service(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    let jobs = |w: &mut Window| w.ok("list_recipes", json!({}))["recipes"].clone();
+    let find = |jobs: &Value, id: &str| {
+        jobs.as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["id"] == id)
+            .unwrap_or_else(|| panic!("{id} in {jobs}"))
+            .clone()
+    };
+    let before = jobs(&mut w);
+    for id in ["morning-brief", "page-watch", "research-scout"] {
+        let job = find(&before, id);
+        assert!(!job["offer"].as_str().unwrap().is_empty(), "{job}");
+        assert!(job["installed"].as_array().unwrap().is_empty(), "{job}");
+    }
+    w.ok(
+        "install_recipe",
+        json!({"bot": bot, "recipeId": "morning-brief", "grant": ["mail", "calendar"]}),
+    );
+    let after = jobs(&mut w);
+    assert_eq!(find(&after, "morning-brief")["installed"], json!([bot]));
+    assert!(
+        find(&after, "page-watch")["installed"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+}
+
+// ---- What the review of the routine card asked for ----
+
+/// A card made over the bridge, which needs no model: the conversation's entry of it.
+fn bridge_card(w: &mut Window, bot: &str, proposal: Value) -> Value {
+    let said = w.ok(
+        "mcp_call",
+        json!({"bot": bot, "mode": "all", "tool": "propose_routine", "arguments": proposal}),
+    );
+    assert_eq!(said["isError"], false, "{said}");
+    w.ok("open_bot", json!({"bot": bot}))["history"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .rev()
+        .map(|row| row["entry"].clone())
+        .find(|e| e["type"] == "routine_card")
+        .expect("the card is in the history")
+}
+
+fn bridge_refusal(w: &mut Window, bot: &str, proposal: Value) -> String {
+    let said = w.err(
+        "mcp_call",
+        json!({"bot": bot, "mode": "all", "tool": "propose_routine", "arguments": proposal}),
+    );
+    said["error"].as_str().unwrap().to_owned()
+}
+
+fn say(w: &mut Window, bot: &str, nonce: &str, text: &str) {
+    w.ok("prompt", json!({"bot": bot, "nonce": nonce, "text": text}));
+    w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "turn_end");
+}
+
+fn card_in(w: &mut Window, bot: &str, conversation: &Value, card: &Value) -> Value {
+    w.ok(
+        "open_bot",
+        json!({"bot": bot, "conversation": conversation}),
+    )["history"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["entry"].clone())
+        .find(|e| e["type"] == "routine_card" && e["id"] == card["id"])
+        .expect("the card is in the history")
+}
+
+#[test]
+fn a_settled_card_is_settled_in_every_copy_of_its_conversation() {
+    let home = home("routine-card-fork");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    say(&mut w, &bot, "n1", "hi");
+    let made = bridge_card(&mut w, &bot, weekday_mail());
+    let dropped = bridge_card(&mut w, &bot, weekday_mail());
+    say(&mut w, &bot, "n2", "hi");
+    let old = w.ok("open_bot", json!({"bot": bot}))["conversation"].clone();
+    let fork =
+        w.ok("rewind", json!({"bot": bot, "entry": "n2", "fork": true}))["conversation"].clone();
+    w.ok("set_conversation", json!({"bot": bot, "conversation": old}));
+
+    let done = w.ok(
+        "create_proposed_routine",
+        json!({"bot": bot, "card": made["id"]}),
+    );
+    w.ok(
+        "dismiss_proposed_routine",
+        json!({"bot": bot, "card": dropped["id"]}),
+    );
+    for conversation in [&old, &fork] {
+        let entry = card_in(&mut w, &bot, conversation, &made);
+        assert_eq!(entry["status"], "created", "{entry}");
+        assert_eq!(entry["routineId"], done["card"]["routineId"]);
+        assert_eq!(
+            card_in(&mut w, &bot, conversation, &dropped)["status"],
+            "dismissed"
+        );
+    }
+    w.ok(
+        "delete_routine",
+        json!({"bot": bot, "routineId": done["card"]["routineId"]}),
+    );
+    for conversation in [&old, &fork] {
+        assert_eq!(
+            card_in(&mut w, &bot, conversation, &made)["status"],
+            "removed"
+        );
+    }
+}
+
+#[test]
+fn a_proposal_with_an_unseen_character_or_a_second_command_line_is_refused() {
+    let home = home("routine-card-unseen");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    for unseen in [
+        '\u{200b}',
+        '\u{feff}',
+        '\u{2060}',
+        '\u{ad}',
+        '\u{e0041}',
+        '\u{200d}',
+    ] {
+        let mut proposal = weekday_mail();
+        proposal["prompt"] = json!(format!("Summarise my{unseen} unread mail."));
+        let why = bridge_refusal(&mut w, &bot, proposal);
+        assert!(why.contains("cannot see"), "{unseen:?}: {why}");
+    }
+    let mut lines = weekday_mail();
+    lines["precheck"] = json!("echo ok\nrm -rf ~/x");
+    let why = bridge_refusal(&mut w, &bot, lines);
+    assert!(why.contains("one line"), "{why}");
+    // An emoji made of several, and a script that joins its letters, are words like any other.
+    let mut joined = weekday_mail();
+    joined["name"] = json!("Family 👨‍👩‍👧 mail");
+    joined["prompt"] = json!("نامه\u{200c}ها را بخوان");
+    bridge_card(&mut w, &bot, joined);
+    // And nobody saves two commands under one line.
+    let why = w.err(
+        "set_routine",
+        json!({"bot": bot, "routine": {"name": "Two", "prompt": "p", "enabled": true,
+            "schedule": {"frequency": "daily", "interval": 1, "time": "09:00"},
+            "precheck": "echo ok\nrm -rf ~/x"}}),
+    );
+    assert!(why["error"].as_str().unwrap().contains("one line"), "{why}");
+}
+
+#[test]
+fn a_secret_in_a_proposal_is_in_no_row_and_no_entry() {
+    let home = home("routine-card-secret");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    let secret = "zq-SECRET-value-4417";
+    w.ok(
+        "put_secret",
+        json!({"bot": bot, "name": "tok", "site": "127.0.0.1", "value": secret}),
+    );
+    let mut proposal = weekday_mail();
+    proposal["prompt"] = json!(format!("Log in with {secret}."));
+    proposal["precheck"] = json!(format!("test -n {secret}"));
+    let entry = bridge_card(&mut w, &bot, proposal);
+    assert!(!entry.to_string().contains(secret), "{entry}");
+    let db = rusqlite::Connection::open(home.join("app.db")).unwrap();
+    let row: String = db
+        .query_row("SELECT card FROM routine_cards", [], |r| r.get(0))
+        .unwrap();
+    assert!(!row.contains(secret), "{row}");
+}
+
+/// The texts the engine was sent, oldest first.
+fn engine_prompts(home: &Path, bot: &str) -> Vec<String> {
+    fs::read_to_string(home.join("bots").join(bot).join("prompts.log"))
+        .unwrap_or_default()
+        .lines()
+        .map(|line| {
+            serde_json::from_str::<Value>(line).unwrap()["text"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        })
+        .collect()
+}
+
+#[test]
+fn only_the_persons_next_message_carries_what_became_of_a_proposal() {
+    let home = home("routine-card-notice");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    let other = w.create_bot();
+    let folder =
+        Home(std::env::temp_dir().join(format!("appd-{}-notice-site", std::process::id())));
+    fs::create_dir_all(&folder.0).unwrap();
+    w.ok(
+        "set_project",
+        json!({"project": {"name": "Site", "folder": folder.0, "bots": [bot, other]}}),
+    );
+    say(&mut w, &bot, "n1", "say hi");
+    let routine = w.ok(
+        "set_routine",
+        json!({"bot": bot, "routine": {"name": "Job", "prompt": "say ran", "enabled": true,
+            "schedule": {"frequency": "daily", "interval": 1, "time": "09:00"}}}),
+    )["routine"]["id"]
+        .clone();
+    let dropped = bridge_card(&mut w, &bot, weekday_mail());
+    w.ok(
+        "dismiss_proposed_routine",
+        json!({"bot": bot, "card": dropped["id"]}),
+    );
+
+    w.ok("run_routine", json!({"bot": bot, "routineId": routine}));
+    eventually("the run", || engine_prompts(&home, &bot).len() == 2);
+    say(&mut w, &other, "o1", &format!("tell {bot} say from a peer"));
+    eventually("the peer's message", || {
+        engine_prompts(&home, &bot).len() == 3
+    });
+    eventually("the bot to be free", || {
+        w.ok("list_bots", json!({}))["bots"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|b| b["busy"] != true)
+    });
+    for text in &engine_prompts(&home, &bot)[1..] {
+        assert!(!text.contains("[Bate]"), "{text}");
+    }
+    say(&mut w, &bot, "n2", "say thanks");
+    let mine = engine_prompts(&home, &bot).pop().unwrap();
+    assert!(
+        mine.starts_with("[Bate] The user dismissed the routine \"Weekday mail\""),
+        "{mine}"
+    );
+
+    // Edit first: the bot hears that what it proposed was changed.
+    let kept = bridge_card(&mut w, &bot, weekday_mail());
+    let edited = json!({"name": "Mail at nine", "prompt": "Only urgent mail.", "enabled": true,
+        "schedule": {"frequency": "daily", "interval": 1, "time": "09:00"}});
+    w.ok(
+        "create_proposed_routine",
+        json!({"bot": bot, "card": kept["id"], "routine": edited}),
+    );
+    say(&mut w, &bot, "n3", "say ok");
+    let mine = engine_prompts(&home, &bot).pop().unwrap();
+    assert!(
+        mine.starts_with(
+            "[Bate] The user edited your proposal and created the routine \"Mail at nine\""
+        ),
+        "{mine}"
+    );
+
+    // What the person wrote is told apart from what the service sent for someone else.
+    let history = w.ok("open_bot", json!({"bot": bot}))["history"].clone();
+    let own: Vec<bool> = history
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row["entry"]["type"] == "prompt")
+        .map(|row| row["entry"]["own"] == true)
+        .collect();
+    assert_eq!(own, [true, false, false, true, true]);
+}
+
+#[test]
+fn a_rewound_proposal_is_not_counted_among_those_that_wait() {
+    let home = home("routine-card-rewound");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    for n in 1..=3 {
+        let nonce = format!("n{n}");
+        say(&mut w, &bot, &nonce, "say hi");
+        bridge_card(&mut w, &bot, weekday_mail());
+        // Retry and Edit both rewind the conversation to the message.
+        w.ok("rewind", json!({"bot": bot, "entry": nonce, "fork": false}));
+        eventually("the rewind", || {
+            w.ok("open_bot", json!({"bot": bot}))["history"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|row| row["entry"]["type"] != "routine_card")
+        });
+    }
+    bridge_card(&mut w, &bot, weekday_mail());
+    let db = rusqlite::Connection::open(home.join("app.db")).unwrap();
+    let rows: i64 = db
+        .query_row("SELECT count(*) FROM routine_cards", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(rows, 1, "what was rewound away is gone");
+}
+
+#[test]
+fn an_answer_another_bot_queued_is_not_the_persons_message() {
+    let home = home("routine-card-answer");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let d = duo(&home, &mut w, "always", "always");
+    w.ok(
+        "prompt",
+        json!({"bot": d.bo, "nonce": "w1", "text": "work"}),
+    );
+    eventually("Bo at work", || prompts_received(&home, &d.bo, "w1") == 1);
+    w.ok(
+        "prompt",
+        json!({"bot": d.ann, "nonce": "m1", "text": format!("tell {} say done", d.bo)}),
+    );
+    w.wait_for(|f| f["bot"] == d.ann.as_str() && f["entry"]["type"] == "turn_end");
+    let dropped = bridge_card(&mut w, &d.ann, weekday_mail());
+    w.ok(
+        "dismiss_proposed_routine",
+        json!({"bot": d.ann, "card": dropped["id"]}),
+    );
+    w.ok("abort", json!({"bot": d.bo}));
+    let prompts = home.join("bots").join(&d.ann).join("prompts.log");
+    eventually("the answer at Ann", || {
+        fs::read_to_string(&prompts).is_ok_and(|t| t.contains("\"nonce\":\"answer-"))
+    });
+    let sent = fs::read_to_string(&prompts).unwrap();
+    let answer = sent
+        .lines()
+        .find(|l| l.contains("\"nonce\":\"answer-"))
+        .unwrap();
+    assert!(!answer.contains("[Bate]"), "{answer}");
+    let own = |w: &mut Window| -> Vec<(String, bool)> {
+        w.ok("open_bot", json!({"bot": d.ann}))["history"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["entry"].clone())
+            .filter(|e| e["type"] == "prompt")
+            .map(|e| {
+                let word = e["nonce"].as_str().unwrap().split('-').next().unwrap();
+                (word.to_owned(), e["own"] == true)
+            })
+            .collect()
+    };
+    eventually("the answer in the history", || {
+        own(&mut w).iter().any(|(word, _)| word == "answer")
+    });
+    assert!(
+        own(&mut w).contains(&("answer".to_owned(), false)),
+        "{:?}",
+        own(&mut w)
+    );
+}
+
+#[test]
+fn installing_again_with_another_answer_over_a_changed_routine_asks_first() {
+    let home = home("routine-jobs-again");
+    let _service = brief_service(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    for bundle in ["browser", "web-search-fetch"] {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .join("plugins")
+            .join(bundle);
+        w.ok("install_plugin", json!({"path": path}));
+    }
+    for (id, old, new) in [
+        (
+            "page-watch",
+            "https://news.example.org/old",
+            "https://news.example.org/new",
+        ),
+        ("research-scout", "Why old tides?", "Why new tides?"),
+    ] {
+        let install = |answer: &str| json!({"bot": bot, "recipeId": id, "answer": answer});
+        let mut routine = w.ok("install_recipe", install(old))["routine"].clone();
+        routine["name"] = json!(format!("Mine {id}"));
+        w.ok("set_routine", json!({"bot": bot, "routine": routine}));
+        // The same answer again changes nothing and asks nothing.
+        let same = w.ok("install_recipe", install(old));
+        assert_eq!(same["changesKept"], true, "{same}");
+        let refused = w.err("install_recipe", install(new));
+        assert_eq!(refused["code"], "answer_differs", "{refused}");
+        let mut again = install(new);
+        again["replaceAnswer"] = json!(true);
+        let now = w.ok("install_recipe", again)["routine"].clone();
+        assert_eq!(now["name"], json!(format!("Mine {id}")), "{now}");
+        assert!(now.to_string().contains(new), "{now}");
+        assert!(!now.to_string().contains(old), "{now}");
+    }
+}
+
+/// The one routine of `bot` that the recipe `id` installed, with `change` made to it by hand.
+fn changed_job(w: &mut Window, bot: &str, id: &str, change: impl FnOnce(&mut Value)) -> Value {
+    let mut routine = listed_routines(w, bot)
+        .into_iter()
+        .find(|r| r["recipe"] == id)
+        .unwrap();
+    change(&mut routine);
+    w.ok("set_routine", json!({"bot": bot, "routine": routine}))["routine"].clone()
+}
+
+fn brief_bot_with_the_web(w: &mut Window) -> String {
+    let bot = w.create_bot();
+    for bundle in ["browser", "web-search-fetch"] {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .join("plugins")
+            .join(bundle);
+        w.ok("install_plugin", json!({"path": path}));
+    }
+    bot
+}
+
+#[test]
+fn replacing_a_question_keeps_every_other_word_of_the_prompt() {
+    let home = home("routine-jobs-words");
+    let _service = brief_service(&home);
+    let mut w = Window::connect(&home);
+    let bot = brief_bot_with_the_web(&mut w);
+    let install =
+        |answer: &str| json!({"bot": bot, "recipeId": "research-scout", "answer": answer});
+    w.ok("install_recipe", install("Why old tides?"));
+    let made = changed_job(&mut w, &bot, "research-scout", |r| {
+        let prompt = r["prompt"].as_str().unwrap().to_owned();
+        r["prompt"] = json!(format!(
+            "{prompt} Be brief.\nSave the report under reports/."
+        ));
+    });
+    // The same question with words added after it is the same question.
+    let same = w.ok("install_recipe", install("Why old tides?"));
+    assert_eq!(same["routine"]["prompt"], made["prompt"], "{same}");
+    let refused = w.err("install_recipe", install("Why new tides?"));
+    assert_eq!(refused["code"], "answer_differs", "{refused}");
+    let mut again = install("Why new tides?");
+    again["replaceAnswer"] = json!(true);
+    let now = w.ok("install_recipe", again)["routine"]["prompt"].clone();
+    let want = made["prompt"]
+        .as_str()
+        .unwrap()
+        .replace("Why old tides?", "Why new tides?");
+    assert_eq!(now.as_str().unwrap(), want);
+    assert!(want.ends_with("Why new tides? Be brief.\nSave the report under reports/."));
+
+    // A question rewritten in the routine is nobody's to guess at.
+    let made = changed_job(&mut w, &bot, "research-scout", |r| {
+        let prompt = r["prompt"].as_str().unwrap().to_owned();
+        r["prompt"] = json!(prompt.replace("Why new tides?", "What moves the sea?"));
+    });
+    for replace in [false, true] {
+        let mut again = install("Why third tides?");
+        again["replaceAnswer"] = json!(replace);
+        let refused = w.err("install_recipe", again);
+        assert_eq!(refused["code"], "answer_unplaced", "{refused}");
+        let why = refused["error"].as_str().unwrap();
+        assert!(why.contains("change the question in the routine"), "{why}");
+    }
+    let kept = changed_job(&mut w, &bot, "research-scout", |_| {});
+    assert_eq!(kept["prompt"], made["prompt"]);
+}
+
+#[test]
+fn a_job_installed_before_it_asked_a_question_is_said_to_have_none() {
+    let home = home("routine-jobs-none");
+    let _service = brief_service(&home);
+    let mut w = Window::connect(&home);
+    let bot = brief_bot_with_the_web(&mut w);
+    w.ok(
+        "install_recipe",
+        json!({"bot": bot, "markdown": "---\nid: research-scout\nname: Research Scout\ndescription: d\n---\nResearch the question.\n"}),
+    );
+    changed_job(&mut w, &bot, "research-scout", |r| {
+        r["name"] = json!("My scout");
+    });
+    let refused = w.err(
+        "install_recipe",
+        json!({"bot": bot, "recipeId": "research-scout", "answer": "Why tides?",
+            "replaceAnswer": true}),
+    );
+    assert_eq!(refused["code"], "answer_unplaced", "{refused}");
+    let why = refused["error"].as_str().unwrap();
+    assert!(why.contains("has no question"), "{why}");
+}
+
+#[test]
+fn a_watch_the_person_removed_is_not_put_back() {
+    let home = home("routine-jobs-unwatched");
+    let _service = brief_service(&home);
+    let mut w = Window::connect(&home);
+    let bot = brief_bot_with_the_web(&mut w);
+    let old = "https://news.example.org/old";
+    w.ok(
+        "install_recipe",
+        json!({"bot": bot, "recipeId": "page-watch", "answer": old}),
+    );
+    changed_job(&mut w, &bot, "page-watch", |r| {
+        r["watch"] = Value::Null;
+        r["chat"] = json!(true);
+    });
+    for answer in [old, "https://news.example.org/new"] {
+        let refused = w.err(
+            "install_recipe",
+            json!({"bot": bot, "recipeId": "page-watch", "answer": answer,
+                "replaceAnswer": true}),
+        );
+        assert_eq!(refused["code"], "answer_unplaced", "{refused}");
+    }
+    let kept = changed_job(&mut w, &bot, "page-watch", |_| {});
+    assert!(kept["watch"].is_null(), "{kept}");
+}
+
+#[test]
+fn a_proposal_whose_one_time_has_passed_is_not_created() {
+    let home = home("routine-card-expired");
+    let mut service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    let at = now_ms() + 3_600_000;
+    let card = bridge_card(
+        &mut w,
+        &bot,
+        json!({"name": "Once", "prompt": "Run once.",
+            "schedule": {"frequency": "once", "runAtMs": at}}),
+    );
+    service.kill();
+    let db = rusqlite::Connection::open(home.join("app.db")).unwrap();
+    db.execute(
+        "UPDATE routine_cards SET card = json_set(card, '$.proposal.schedule.runAtMs', 1000000)",
+        [],
+    )
+    .unwrap();
+    drop(db);
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let refused = w.err(
+        "create_proposed_routine",
+        json!({"bot": bot, "card": card["id"]}),
+    );
+    assert_eq!(refused["code"], "expired", "{refused}");
+    assert!(listed_routines(&mut w, &bot).is_empty());
+}
+
+#[test]
+fn a_routines_own_run_and_a_plan_turn_propose_nothing_and_few_cards_wait_at_once() {
+    let home = home("routine-card-limits");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    let routine = w.ok(
+        "set_routine",
+        json!({"bot": bot, "routine": {"name": "Job", "prompt": "do write out.txt", "enabled": true,
+            "schedule": {"frequency": "daily", "interval": 1, "time": "09:00"}}}),
+    )["routine"]["id"]
+        .clone();
+    w.ok("run_routine", json!({"bot": bot, "routineId": routine}));
+    w.wait_for(|f| f["entry"]["type"] == "question");
+    let why = bridge_refusal(&mut w, &bot, weekday_mail());
+    assert!(why.contains("already runs"), "{why}");
+    w.ok("abort", json!({"bot": bot}));
+    let other = w.create_bot();
+    w.ok(
+        "prompt",
+        // A turn that stays open.
+        json!({"bot": other, "nonce": "plan", "text": "check_back 5 later", "mode": "plan"}),
+    );
+    w.wait_for(|f| f["entry"]["type"] == "turn_start" && f["bot"] == json!(other));
+    let why = bridge_refusal(&mut w, &other, weekday_mail());
+    assert!(why.contains("Plan"), "{why}");
+    let third = w.create_bot();
+    for _ in 0..3 {
+        bridge_card(&mut w, &third, weekday_mail());
+    }
+    let why = bridge_refusal(&mut w, &third, weekday_mail());
+    assert!(why.contains("already waiting"), "{why}");
+}
+
+#[test]
+fn a_ready_made_job_goes_only_to_a_bot_whose_engine_can_do_it_and_asks_what_it_needs() {
+    let home = home("routine-jobs-engine");
+    let _service = brief_service(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    let agent = w.create_bot();
+    w.ok(
+        "set_agent",
+        json!({"bot": agent, "command": ["some-agent"]}),
+    );
+    let jobs = w.ok("list_recipes", json!({}))["recipes"].clone();
+    let job = |id: &str| {
+        jobs.as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["id"] == id)
+            .unwrap()
+            .clone()
+    };
+    for id in ["morning-brief", "page-watch", "research-scout"] {
+        assert_eq!(job(id)["unable"], json!([agent]), "{id}");
+        let refused = w.err(
+            "install_recipe",
+            json!({"bot": agent, "recipeId": id, "grant": ["mail", "calendar"],
+                "answer": "https://news.example.org"}),
+        );
+        assert_eq!(refused["code"], "unsupported_engine", "{id}: {refused}");
+    }
+    assert_eq!(job("page-watch")["asks"], "url");
+    assert!(!job("page-watch").to_string().contains("example.com"));
+    assert_eq!(job("research-scout")["asks"], "question");
+
+    for (id, answer) in [
+        ("page-watch", json!(null)),
+        ("page-watch", json!("notes")),
+        ("research-scout", json!("  ")),
+    ] {
+        let refused = w.err(
+            "install_recipe",
+            json!({"bot": bot, "recipeId": id, "answer": answer}),
+        );
+        assert_eq!(refused["code"], "answer_needed", "{id}: {refused}");
+    }
+    assert!(listed_routines(&mut w, &bot).is_empty());
+    for bundle in ["browser", "web-search-fetch"] {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .join("plugins")
+            .join(bundle);
+        w.ok("install_plugin", json!({"path": path}));
+    }
+    let watch = w.ok(
+        "install_recipe",
+        json!({"bot": bot, "recipeId": "page-watch", "answer": "https://news.example.org/prices"}),
+    )["routine"]
+        .clone();
+    assert_eq!(
+        watch["watch"]["arguments"]["url"],
+        "https://news.example.org/prices"
+    );
+    let scout = w.ok(
+        "install_recipe",
+        json!({"bot": bot, "recipeId": "research-scout", "answer": "How do tides work?"}),
+    )["routine"]
+        .clone();
+    assert!(
+        scout["prompt"]
+            .as_str()
+            .unwrap()
+            .ends_with("The question: How do tides work?"),
+        "{scout}"
+    );
+}
+
+#[test]
+fn an_off_the_record_conversation_takes_its_cards_with_it() {
+    let home = home("routine-card-ephemeral");
+    let mut service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    let kept = w.ok("open_bot", json!({"bot": bot}))["conversation"].clone();
+    let off =
+        w.ok("new_conversation", json!({"bot": bot, "ephemeral": true}))["conversation"].clone();
+    w.ok(
+        "mcp_call",
+        json!({"bot": bot, "conversation": off, "mode": "all", "tool": "propose_routine",
+            "arguments": weekday_mail()}),
+    );
+    assert_ne!(off, kept);
+    service.kill();
+    let db = rusqlite::Connection::open(home.join("app.db")).unwrap();
+    db.execute(
+        "UPDATE conversations SET expires_at = 1 WHERE ephemeral != 0",
+        [],
+    )
+    .unwrap();
+    drop(db);
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let db = rusqlite::Connection::open(home.join("app.db")).unwrap();
+    let left = |db: &rusqlite::Connection| -> i64 {
+        db.query_row("SELECT count(*) FROM routine_cards", [], |r| r.get(0))
+            .unwrap()
+    };
+    eventually("the sweep", || {
+        w.ok("list_bots", json!({}));
+        left(&db) == 0
+    });
 }

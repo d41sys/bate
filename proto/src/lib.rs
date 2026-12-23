@@ -261,6 +261,15 @@ pub enum Op {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         error: Option<String>,
     },
+    /// What came of the open `propose_routine` request: what the model is told, or why the
+    /// proposal is refused.
+    ProposeRoutineResult {
+        request: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        output: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
     /// What came of the open `apple` request: what the app returned, or why not.
     AppleResult {
         request: String,
@@ -437,6 +446,13 @@ pub enum Event {
     /// which the service stores. The engine waits until the service sends `check_back_result`
     /// for `request`. Not part of the transcript.
     CheckBack {
+        request: String,
+        args: Map<String, Value>,
+    },
+    /// The model proposed a routine (`propose_routine`), which the service checks and shows the
+    /// person as a card; only they create it. The engine waits until the service sends
+    /// `propose_routine_result` for `request`. Not part of the transcript.
+    ProposeRoutine {
         request: String,
         args: Map<String, Value>,
     },

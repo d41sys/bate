@@ -578,7 +578,7 @@ fn plugins_and_recipes_panel_lists_previews_and_installs_bundles_and_recipes() {
     assert!(shows(&mut w.rt, "Weather Kit"));
     assert!(shows(&mut w.rt, "Running"));
     assert!(shows(&mut w.rt, "Morning Brief"));
-    assert!(shows(&mut w.rt, "weather-kit (installed)"));
+    assert!(shows(&mut w.rt, "Uses the weather-kit add-on"));
 
     // Preview local .mcpb plugin bundle.
     type_into(&mut w, "addons:plugins:path", "/tmp/calendar-kit.mcpb");

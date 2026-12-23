@@ -58,6 +58,7 @@ pub mod forms;
 #[cfg(feature = "gui")]
 pub mod icons;
 #[cfg(feature = "gui")]
+pub mod jobs;
 pub mod later;
 #[cfg(feature = "gui")]
 pub mod lists;
@@ -156,6 +157,7 @@ pub mod quick_ask;
 #[cfg(feature = "gui")]
 pub mod room;
 #[cfg(feature = "gui")]
+pub mod routine_card;
 pub mod routines;
 #[cfg(feature = "gui")]
 pub mod shell;

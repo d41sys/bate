@@ -39,6 +39,8 @@ pub struct Page {
     pub plugin_notice: Option<String>,
     /// Confirmation note after installing a recipe.
     pub recipe_notice: Option<String>,
+    /// The bot and recipe of the last install pressed, which a refusal is about.
+    tried: (String, String),
 }
 
 #[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
@@ -90,23 +92,60 @@ pub struct PermissionDiff {
     pub added_secrets: Vec<String>,
 }
 
-#[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Recipe {
     pub id: String,
     pub name: String,
     pub description: String,
+    pub offer: String,
+    /// The bots that have it.
+    pub installed: Vec<String>,
+    pub schedule: Option<Value>,
+    pub watch: Option<Value>,
     pub prompt: String,
     pub plugins: Vec<String>,
     /// The Apple apps it reads without asking once installed.
     pub reads: Vec<String>,
     pub read_only: bool,
+    /// The bots whose engine cannot do it.
+    pub unable: Vec<String>,
+    /// What is asked before it is installed: `url` or `question`.
+    pub asks: Option<String>,
 }
 
 impl Recipe {
+    /// What the recipe works with, in words.
+    pub(crate) fn uses(&self) -> Vec<String> {
+        let read: Vec<String> = self.reads.iter().map(|app| label(app)).collect();
+        let mut said = Vec::new();
+        if !read.is_empty() {
+            said.push(format!("Reads {}", read.join(" and ")));
+        }
+        for id in &self.plugins {
+            match id.as_str() {
+                "apple" if !read.is_empty() => {}
+                "apple" => said.push("Uses your Apple apps".to_owned()),
+                "browser" => said.push("Opens web pages in Bate's browser".to_owned()),
+                "web-search-fetch" => said.push("Searches and reads the web".to_owned()),
+                other => said.push(format!("Uses the {other} add-on")),
+            }
+        }
+        said
+    }
+
+    /// The label and example of the field for what it asks.
+    pub(crate) fn question(&self) -> Option<(&'static str, &'static str)> {
+        match self.asks.as_deref() {
+            Some("url") => Some(("The web page to watch", "https://")),
+            Some("question") => Some(("Your question", "What should it find out?")),
+            _ => None,
+        }
+    }
+
     /// What installing it allows, said before the person does: `None` for one that asks for
     /// nothing.
-    fn allows(&self) -> Option<String> {
+    pub(crate) fn allows(&self) -> Option<String> {
         if self.reads.is_empty() {
             return None;
         }
@@ -132,7 +171,7 @@ fn label(app: &str) -> String {
     name
 }
 
-#[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
 #[serde(default, rename_all = "camelCase")]
 pub struct RecipesListed {
     pub recipes: Vec<Recipe>,
@@ -247,7 +286,7 @@ pub fn after_lines(app: &mut App) {
 }
 
 /// What is said once a recipe is installed, with what the install left as the person had it.
-fn installed_notice(answer: &Value) -> String {
+pub(crate) fn installed_notice(answer: &Value) -> String {
     let name = answer["recipe"]["name"]
         .as_str()
         .or(answer["routine"]["name"].as_str())
@@ -300,10 +339,17 @@ fn confirm_install(app: &mut App, path: &str, sha256: &str) {
     }
 }
 
-fn install_recipe(app: &mut App, recipe_id: &str, grant: &[String]) {
+fn install_recipe(app: &mut App, recipe_id: &str, grant: &[String], asked: Option<&str>) {
     let bot = effective_recipe_bot(app);
     match install_recipe_fields(&bot, recipe_id, grant) {
-        Ok(fields) => {
+        Ok(mut fields) => {
+            if let Some(field) = asked {
+                fields["answer"] = json!(app.forms.value(field, "").trim());
+            }
+            if replaces(app, &bot, recipe_id) {
+                fields["replaceAnswer"] = json!(true);
+            }
+            app.plugins.tried = (bot.clone(), recipe_id.to_owned());
             app.plugins.recipe_notice = None;
             app.state.pages.saves.edit(INSTALL_RECIPE_KEY);
             app.run(INSTALL_RECIPE_KEY, "install_recipe", fields, &[]);
@@ -312,6 +358,19 @@ fn install_recipe(app: &mut App, recipe_id: &str, grant: &[String]) {
             app.plugins.recipe_notice = Some(why);
         }
     }
+}
+
+/// Whether the last press was refused because this bot's routine holds another answer and
+/// changes of the person's: the next press says that the new one takes its place.
+fn replaces(app: &App, bot: &str, recipe_id: &str) -> bool {
+    app.plugins.tried.0 == bot
+        && app.plugins.tried.1 == recipe_id
+        && app
+            .state
+            .pages
+            .saves
+            .failure(INSTALL_RECIPE_KEY)
+            .is_some_and(|f| f.code == "answer_differs")
 }
 
 fn effective_recipe_bot(app: &App) -> String {
@@ -640,39 +699,69 @@ pub fn body(app: &App, cx: &Cx, k: &Tokens) -> V {
                     if !r.description.trim().is_empty() {
                         lines.push(addons::small(k, &r.description));
                     }
-                    if !r.plugins.is_empty() {
-                        let deps: Vec<String> = r
-                            .plugins
-                            .iter()
-                            .map(|pid| {
-                                if installed_ids.iter().any(|i| i == pid) {
-                                    format!("{pid} (installed)")
-                                } else {
-                                    pid.clone()
-                                }
-                            })
-                            .collect();
-                        lines.push(addons::small(k, &format!("Uses: {}", deps.join(", "))));
+                    for said in r.uses() {
+                        lines.push(addons::small(k, &said));
                     }
+                    let missing: Vec<&str> = r
+                        .plugins
+                        .iter()
+                        .map(String::as_str)
+                        .filter(|pid| !installed_ids.iter().any(|i| i == pid))
+                        .collect();
+                    if !missing.is_empty() {
+                        let ids = missing.join(", ");
+                        lines.push(addons::small(
+                            k,
+                            &format!("Install these add-ons first: {ids}"),
+                        ));
+                    }
+                    let able = !r.unable.contains(&target_bot);
+                    if !able {
+                        lines.push(addons::small(
+                            k,
+                            "This bot cannot do it: choose a bot on Bate's own engine.",
+                        ));
+                    }
+                    let field = format!("addons:recipe:answer:{}", r.id);
+                    let answered = !app.forms.value(&field, "").trim().is_empty();
+                    if let Some((label, example)) = r.question() {
+                        lines.push(addons::small(k, label));
+                        lines.push(
+                            forms::field(app, k, &field, label, "")
+                                .placeholder(example)
+                                .max_len(2000)
+                                .build(cx),
+                        );
+                    }
+                    let asked = r.question().map(|_| field);
                     let allows = r.allows();
+                    if let Some(said) = &allows {
+                        lines.push(addons::small(k, said));
+                    }
                     let install = match &allows {
-                        Some(said) => {
-                            lines.push(addons::small(k, said));
-                            "Allow and Install"
+                        _ if replaces(app, &effective_recipe_bot(app), &r.id) => {
+                            "Replace and Install"
                         }
+                        Some(_) => "Allow and Install",
                         None => "Install",
                     };
                     let (rid, grant) = (r.id.clone(), r.reads.clone());
+                    let filled = asked.is_none() || answered;
                     let btn = forms::action(
                         k,
                         format!("addons-recipe-install-{}", r.id),
                         install,
                         Kind::Fill,
                         true,
-                        can_install && !app.state.pages.saves.busy(INSTALL_RECIPE_KEY),
+                        can_install
+                            && able
+                            && filled
+                            && !app.state.pages.saves.busy(INSTALL_RECIPE_KEY),
                     )
                     .label(format!("{install} recipe {}", r.name))
-                    .on_press(move |app: &mut App| install_recipe(app, &rid, &grant));
+                    .on_press(move |app: &mut App| {
+                        install_recipe(app, &rid, &grant, asked.as_deref())
+                    });
                     addons::tile(
                         k,
                         format!("addons-recipe-{}", r.id),
