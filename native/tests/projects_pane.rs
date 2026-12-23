@@ -25,7 +25,7 @@ fn say(w: &mut World, key: &str, text: &str) {
 
 fn sent_all(w: &mut World) {
     settle(&mut w.rt, |a| a.state.idle());
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
 }
 
 // ---- Room ----------------------------------------------------------------------------------------
@@ -163,7 +163,7 @@ fn the_list_of_bots_is_over_the_box_and_takes_no_focus_from_it() {
     assert_eq!(focused(&w).as_deref(), Some("room-text"));
     // A press on the pointer's way elsewhere puts it away, and the box keeps the focus.
     w.rt.press_at(2.0, 2.0);
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     assert!(
         !has_key(&mut w.rt, "room-mentions"),
         "a press elsewhere puts it away"
@@ -368,7 +368,7 @@ fn click(w: &mut World, key: &str, clicks: u8) {
         clicks,
         weft_platform::Mods::default(),
     );
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
 }
 
 #[test]
@@ -444,7 +444,7 @@ fn the_head_of_a_table_stays_at_the_top_of_its_scroller_while_the_rows_pass() {
         "the head is over the rows"
     );
     assert!(w.rt.scroll_by("surface-body", 0.0, 900.0));
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     let after = by_text(&mut w.rt, "Planted");
     assert!(
         (after.y - head.y).abs() < 0.5,
@@ -684,7 +684,7 @@ fn escape_closes_the_pane_before_it_stops_a_bot() {
     let mut w = made_up();
     press(&mut w, "bot-b2");
     settle(&mut w.rt, |a| a.state.loaded && a.state.idle());
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     w.rt.update(|a, _| native::pane::show_surface(a, "p1", TREES, "Trees"));
     quiet(&mut w);
     assert!(has_key(&mut w.rt, "pane"));
@@ -753,7 +753,7 @@ fn the_grip_resizes_the_pane_by_the_arrow_keys_and_by_a_drag() {
     w.rt.pointer_down(x, y);
     w.rt.pointer_move(x - 60.0, y);
     w.rt.pointer_up(x - 60.0, y);
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     let dragged = by_key(&mut w.rt, "pane").w;
     assert!(
         (dragged - narrower - 60.0).abs() < 2.0,
@@ -779,11 +779,11 @@ fn only_one_pane_is_open_at_a_time_with_the_changes_pane() {
     let mut w = start(Data::with_changes());
     press(&mut w, "bot-b1");
     settle(&mut w.rt, |a| a.state.loaded && a.state.idle());
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     press(&mut w, "conversation-chip");
     press(&mut w, "foot-changes");
     settle(&mut w.rt, |a| a.state.idle());
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     assert_eq!(node(&mut w, "pane")["label"], "Changes");
     w.rt.update(|a, _| native::pane::show_surface(a, "p1", TREES, "Trees"));
     quiet(&mut w);
@@ -792,7 +792,7 @@ fn only_one_pane_is_open_at_a_time_with_the_changes_pane() {
     press(&mut w, "conversation-chip");
     press(&mut w, "foot-changes");
     settle(&mut w.rt, |a| a.state.idle());
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     assert_eq!(node(&mut w, "pane")["label"], "Changes");
     assert!(w.rt.state().projects.pane.open.is_none());
 }
@@ -864,7 +864,7 @@ fn a_link_to_a_file_in_a_reply_opens_it_in_the_pane() {
     let mut w = made_up();
     press(&mut w, "bot-b1");
     settle(&mut w.rt, |a| a.state.loaded && a.state.idle());
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     with_home(&mut w);
     let tree = w.rt.tree();
     let link = find(&tree, &|n| {

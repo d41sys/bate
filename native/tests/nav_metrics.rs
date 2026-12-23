@@ -15,7 +15,7 @@ use weft::KeyEvent;
 fn palette_open() -> World {
     let mut w = world();
     assert!(w.rt.key_down(&KeyEvent::new("k").cmd()));
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     w
 }
 
@@ -107,7 +107,7 @@ fn the_plus_beside_a_heading_is_a_round_control() {
 fn the_cards_of_a_new_bot_have_the_padding_of_the_stylesheet() {
     let mut w = world();
     assert!(w.rt.key_down(&KeyEvent::new("n").cmd()));
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     let padding = px(&words(&rule(".starters button", "padding"))[0]);
     let card = by_key(&mut w.rt, "newbot-card-researcher");
     let face = native_face(&mut w, "newbot-card-researcher");

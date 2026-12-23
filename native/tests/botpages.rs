@@ -43,14 +43,14 @@ fn open(bot: &str) -> World {
     settle(&mut w.rt, move |a| {
         a.state.loaded && a.state.open.as_ref().is_some_and(|o| o.bot == id) && a.state.idle()
     });
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     w
 }
 
 /// Waits for every request to be answered, then takes the rows in.
 fn quiet(w: &mut World) {
     settle(&mut w.rt, |a| a.state.idle());
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
 }
 
 /// `bot`'s page number `item` of its menu, everything it asks for in.
@@ -101,7 +101,7 @@ fn retype(w: &mut World, key: &str, words: &str) {
     } else {
         assert!(w.rt.type_text(words), "{key} takes text");
     }
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
 }
 
 /// What was typed into the field `key`.
@@ -198,7 +198,7 @@ fn before_the_list_is_in_the_page_says_it_is_loading() {
     let mut w = open("b1");
     assert!(w.rt.press_key("page-menu"));
     assert!(w.rt.press_key("page-menu-list:1"));
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     assert!(
         said(&mut w, "Loading routines…") || said_part(&mut w, "Morning digest"),
         "loading, or already in"
@@ -736,7 +736,7 @@ fn cancel_and_escape_close_the_dialog_and_send_nothing() {
         "a new dialog starts empty"
     );
     assert!(w.rt.key_down(&KeyEvent::new("Escape")));
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     assert!(!has_key(&mut w.rt, "routines-dialog"));
     assert_eq!(count(&w, "set_routine"), 0);
 }
@@ -1769,7 +1769,7 @@ fn a_channel_that_is_not_connected_says_why_and_the_service_can_change_it_by_a_f
             .get("channels:b1:list")
             .is_some_and(|v| v["channels"][0]["chats"][0]["name"] == "Ola")
     });
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     assert!(said(&mut w, "Ola"));
     assert!(!said_part(&mut w, "is not connected"));
 }
@@ -1888,7 +1888,7 @@ fn mail_that_arrives_is_added_when_the_service_says_so() {
             .get("mail:b1")
             .is_some_and(|v| v["mail"][0]["seq"] == 9)
     });
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     assert!(said(&mut w, "Messages with other bots, 1 open"));
 }
 
@@ -1901,7 +1901,7 @@ fn another_bots_mail_replaces_the_first_bots_when_it_is_opened() {
     settle(&mut w.rt, |a| {
         a.state.open.as_ref().is_some_and(|o| o.bot == "b5") && a.state.loaded && a.state.idle()
     });
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     assert!(!said_part(&mut w, "Messages with other bots"));
 }
 

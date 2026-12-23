@@ -399,6 +399,8 @@ pub fn sheet(
         );
     let mut scrim = weft::overlay()
         .key(format!("{key}-scrim"))
+        .enter(crate::controls::arrive())
+        .exit(crate::controls::arrive())
         .placement(Placement::default().margin(0.0))
         .on_dismiss(move |app: &mut App| dismiss(app))
         .size(window_w, window_h)
@@ -409,7 +411,7 @@ pub fn sheet(
     if let Some(focus) = focus {
         scrim = scrim.initial_focus(focus);
     }
-    scrim.child(card)
+    scrim.child(card.enter(crate::controls::rise()))
 }
 
 /// `.sheet > form > h2:first-child`.

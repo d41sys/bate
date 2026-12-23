@@ -105,6 +105,8 @@ pub fn popover(app: &App, k: &Tokens) -> V {
         .key(POPOVER)
         .role(Role::Dialog)
         .label("Context window breakdown")
+        .enter(crate::controls::arrive())
+        .exit(crate::controls::arrive())
         .anchor(anchor)
         .placement(
             Placement::default()

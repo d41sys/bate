@@ -550,6 +550,7 @@ pub fn screen(app: &App, cx: &Cx, k: &Tokens) -> V {
     // edge; the content starts `--space-2` lower, which is the page's own offset.
     row()
         .key("settings")
+        .enter(crate::controls::arrive())
         .grow(1.0)
         .h(0.0)
         .pad_edges(Edges {

@@ -36,17 +36,17 @@ impl Drop for Scratch {
 /// Waits for every request to be answered, then takes the rows in.
 fn quiet(w: &mut World) {
     settle(&mut w.rt, |a| a.state.idle() && !a.palette.waiting());
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
 }
 
 fn chord(w: &mut World, ev: KeyEvent) {
     assert!(w.rt.key_down(&ev), "the chord is taken");
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
 }
 
 fn key(w: &mut World, name: &str) {
     assert!(w.rt.key_down(&KeyEvent::new(name)), "{name} is taken");
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
 }
 
 fn open_palette(w: &mut World) {
@@ -171,7 +171,7 @@ fn a_press_on_the_scrim_closes_the_palette() {
     let scrim = by_key(&mut w.rt, palette::SCRIM);
     w.rt.pointer_down(scrim.x + 4.0, scrim.y + scrim.h - 4.0);
     w.rt.pointer_up(scrim.x + 4.0, scrim.y + scrim.h - 4.0);
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     assert!(!has_key(&mut w.rt, palette::PANEL));
 }
 
@@ -234,7 +234,7 @@ fn a_press_on_a_line_runs_it_and_the_pointer_chooses() {
     type_into(&mut w, palette::INPUT, "activity");
     let at = by_key(&mut w.rt, "palette-0");
     w.rt.pointer_move(at.x + 20.0, at.y + at.h / 2.0);
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     assert!(lines(&mut w)[0].chosen);
     press(&mut w, "palette-0");
     assert_eq!(screen(&w), Screen::Activity);
@@ -439,7 +439,7 @@ fn clearing_or_closing_ends_a_pause_that_was_going() {
     type_into(&mut w, palette::INPUT, "orchard");
     let round = w.rt.state().palette.round();
     w.rt.update(|app, _| palette::typed(app, ""));
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     assert!(
         !has_key(&mut w.rt, palette::SEARCHING),
         "nothing is searched for"
@@ -677,7 +677,7 @@ fn a_card_fills_the_form_and_the_form_makes_the_bot() {
     settle(&mut w.rt, |a| {
         a.state.bots.iter().any(|b| b.name == "Researcher") && a.state.idle()
     });
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     let made = requests_of(&w.service, "create_bot");
     assert_eq!(made.len(), 1);
     assert_eq!(made[0]["name"], "Researcher");
@@ -928,7 +928,7 @@ fn the_plus_beside_projects_asks_for_a_new_project() {
 /// The row of a bot has its `⋯` while the row has the focus.
 fn more_of(w: &mut World, bot: &str) {
     assert!(w.rt.focus(&format!("bot-{bot}")), "the row is there");
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     assert!(
         has_key(&mut w.rt, &format!("bot-more-{bot}")),
         "the ⋯ shows"
@@ -1070,13 +1070,13 @@ fn carry(w: &mut World, from: &str, to: &str, dy: f32) -> (f32, f32) {
     w.rt.pointer_down(x, y);
     w.rt.pointer_move(x, y + 6.0);
     w.rt.pointer_move(at.0, at.1);
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     at
 }
 
 fn let_go(w: &mut World, at: (f32, f32)) {
     w.rt.pointer_up(at.0, at.1);
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     quiet(w);
 }
 
@@ -1227,7 +1227,7 @@ fn the_palette_switches_browser_profile_when_the_open_bot_reports_one() {
     settle(&mut w.rt, |a| {
         a.bot().and_then(|b| b.browser_profile.as_deref()) == Some("work")
     });
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     open_palette(&mut w);
     type_into(&mut w, palette::INPUT, "browser profile");
     assert_eq!(
@@ -1259,7 +1259,7 @@ fn clicking_the_header_browser_profile_pill_opens_the_palette_filtered_to_profil
     settle(&mut w.rt, |a| {
         a.bot().and_then(|b| b.browser_profile.as_deref()) == Some("work")
     });
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
 
     assert!(has_key(&mut w.rt, "header-browser-profile"));
     press(&mut w, "header-browser-profile");

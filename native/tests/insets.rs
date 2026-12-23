@@ -102,7 +102,7 @@ fn the_icon_and_the_card_chosen_for_a_new_bot_are_ringed_the_same_way() {
 fn the_palettes_box_in_focus_has_a_two_pixel_line_of_the_accent_under_it() {
     let mut w = world();
     assert!(w.rt.key_down(&KeyEvent::new("k").cmd()));
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     let input = by_key(&mut w.rt, native::palette::INPUT);
     let boxed = by_key(&mut w.rt, "palette-box");
     assert!(boxed.y <= input.y && boxed.y + boxed.h >= input.y + input.h);

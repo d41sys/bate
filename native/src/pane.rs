@@ -347,6 +347,8 @@ pub fn pane(app: &App, cx: &Cx, k: &Tokens) -> Option<V> {
     Some(
         row()
             .key("pane-place")
+            .enter(crate::controls::slide())
+            .exit(crate::controls::arrive())
             .shrink(0.0)
             .child(grip(k, width))
             .child(aside(app, cx, k, width, false)),
@@ -368,9 +370,13 @@ pub fn overlay(app: &App, cx: &Cx, k: &Tokens) -> Vec<V> {
         .right(0.0)
         .bottom(0.0)
         .fill(k.scrim)
+        .enter(crate::controls::arrive())
+        .exit(crate::controls::arrive())
         .on_press(|app: &mut App| close(app));
     let sheet = weft::overlay()
         .key("pane-place")
+        .enter(crate::controls::slide())
+        .exit(crate::controls::arrive())
         .anchor_rect(Rect::new(window_w, 0.0, 0.0, window_h))
         .placement(Placement::default().side(Side::Left).gap(0.0).margin(0.0))
         .initial_focus(CLOSE)

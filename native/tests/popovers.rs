@@ -13,7 +13,7 @@ const WINDOW: (f32, f32) = (1180.0, 760.0);
 
 fn key(w: &mut World, name: &str) -> bool {
     let handled = w.rt.key_down(&KeyEvent::new(name));
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     handled
 }
 
@@ -132,8 +132,8 @@ fn a_list_stays_in_the_window_and_is_no_taller_than_the_room_it_has() {
 fn the_focus_goes_into_a_list_when_it_opens_and_back_to_where_it_was_when_it_goes() {
     let mut w = opened("b1");
     // The box takes the focus once the conversation is built: let that be done before looking.
-    w.rt.finish_rows();
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
+    native::window::rest(&mut w.rt);
     let before = focused(&mut w);
     press(&mut w, "model-chip");
     assert_eq!(focused(&mut w), "model-search");
@@ -176,7 +176,7 @@ fn a_press_outside_a_list_closes_it_and_does_nothing_else() {
     // On the row of another bot in the sidebar: it is under the list's catch, so it does not open.
     let other = by_key(&mut w.rt, "bot-b2");
     w.rt.press_at(other.x + other.w / 2.0, other.y + other.h / 2.0);
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     assert_eq!(w.rt.state().popover, None);
     assert!(!has_key(&mut w.rt, "conversations-popover"));
     assert_eq!(
@@ -208,7 +208,7 @@ fn a_list_is_not_there_in_a_screen_that_has_no_chip() {
     let mut w = opened("b1");
     press(&mut w, "model-chip");
     w.rt.update(|app, _| app.go(Screen::Activity));
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     assert_eq!(w.rt.state().popover, None);
     assert!(!has_key(&mut w.rt, "model-popover"));
 }
@@ -274,7 +274,7 @@ fn the_controls_of_the_message_box_have_the_tips_of_the_page() {
         app.text = "Hello".to_owned();
         act.focus(native::app::COMPOSER);
     });
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     assert_eq!(tip(&mut w, "send").as_deref(), Some("Send (Enter)"));
 }
 
@@ -367,7 +367,7 @@ fn the_model_chip_says_what_the_bot_uses_and_its_effort_in_the_pages_words() {
     native::window::settle(&mut w.rt, |a| {
         a.bot().is_some_and(|b| b.effort.as_deref() == Some("high"))
     });
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     assert_eq!(
         tip(&mut w, "model-chip").as_deref(),
         Some("This bot uses model-one, thinking high. Other bots keep their own.")
@@ -379,7 +379,7 @@ fn stop_says_esc_unless_a_question_waits_for_it() {
     let mut w = opened("b2");
     assert_eq!(tip(&mut w, "stop").as_deref(), Some("Stop the bot (Esc)"));
     let mut asked = opened("b3");
-    asked.rt.finish_rows();
+    native::window::rest(&mut asked.rt);
     // b3 has a question that waits, and its bot is not busy: the box has Send, and the card's
     // keys are Esc (Deny) and ⌘Enter (Allow once).
     assert_eq!(

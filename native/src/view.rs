@@ -155,6 +155,8 @@ fn side_row(k: &Tokens, key: String, name: &str, current: bool) -> V {
         .key(key)
         .role(Role::Button)
         .label(name)
+        .enter(crate::controls::arrive())
+        .exit(crate::controls::arrive())
         .h(CONTROL_H)
         .shrink(0.0)
         .pad_xy(SPACE_2, 0.0)
@@ -1120,7 +1122,11 @@ fn message(app: &App, cx: &Cx, i: usize) -> V {
     let before = i.checked_sub(1).and_then(|b| app.shown.get(b));
     let latest = i + 1 == app.shown.len();
     let live = app.working() && latest;
-    let mut inner = col().gap(SPACE_1).pad_xy(0.0, SPACE_2);
+    // A message that arrives fades in; one built as it is scrolled to does not play this.
+    let mut inner = col()
+        .gap(SPACE_1)
+        .pad_xy(0.0, SPACE_2)
+        .enter(crate::controls::arrive());
     if !matches!(item, Shown::Item(Item::User(_)))
         && let Some(head) = turn_head(app, before, &k)
     {

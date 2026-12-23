@@ -572,9 +572,11 @@ pub fn inner_rows(items: Vec<V>) -> V {
 pub(crate) fn page_body(key: &str, max_w: f32, content: V) -> V {
     col()
         .key(key.to_owned())
+        .enter(crate::controls::arrive())
         .grow(1.0)
         .h(0.0)
         .scroll_y()
+        .align(Align::Center)
         .pad_edges(weft::Edges {
             top: 0.0,
             right: SPACE_5,

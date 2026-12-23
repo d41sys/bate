@@ -4,7 +4,7 @@
 use crate::app::App;
 use crate::icons::Glyph;
 use crate::tokens::*;
-use weft::motion::Motion;
+use weft::motion::{Motion, Transition};
 use weft::{Align, Color, Cursor, Cx, El, Role, Scheme, TextSize, rich, row, span, text};
 use weft_kit::{Button, ButtonSize, ButtonVariant, IconButton};
 
@@ -28,6 +28,24 @@ pub fn kit_cx_sized<R>(scheme: Scheme, size: f32, line: f32, f: impl FnOnce(&Cx)
     t.text.md = ui_text;
     let cx = Cx::new(&t, (0.0, 0.0), 1.0, false);
     f(&cx)
+}
+
+/// How something comes and goes where it is: the kit's fade of a popover. With reduced motion the
+/// engine keeps a fade only and shortens it; nothing runs once it is there.
+pub fn arrive() -> Transition {
+    Transition::fade(Motion::ease(FAST))
+}
+
+/// How the card of a dialog comes in over its dim: the kit dialog's small rise.
+pub fn rise() -> Transition {
+    Transition::fade(Motion::ease(SLOW))
+        .scale(0.97)
+        .offset(0.0, 6.0)
+}
+
+/// How a pane comes in from the window's right edge.
+pub fn slide() -> Transition {
+    Transition::fade(Motion::ease(SLOW)).offset(24.0, 0.0)
 }
 
 /// [`kit_cx`] for a kit part that places itself against the window (a dialog and its scrim).

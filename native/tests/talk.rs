@@ -94,6 +94,7 @@ fn the_conversations_list_has_a_find_row_that_opens_the_bar() {
     press(&mut w, "conversation-chip");
     assert!(w.rt.press_key("foot-find"));
     w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     assert!(has_key(&mut w.rt, FIND), "the bar is open");
     assert!(
         !has_key(&mut w.rt, "foot-find"),

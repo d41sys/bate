@@ -429,6 +429,8 @@ fn mentions(app: &App, k: &Tokens, start: usize, matches: &[&Bot]) -> V {
         .key("room-mentions")
         .role(Role::ListBox)
         .label("Bots of this project")
+        .enter(crate::controls::arrive())
+        .exit(crate::controls::arrive())
         .no_focus()
         .anchor(BOX)
         .placement(

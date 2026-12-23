@@ -127,6 +127,8 @@ fn popover(k: &Tokens, key: &str, label: &str, anchor: &str, side: Side, gap: f3
         .key(key.to_owned())
         .role(Role::Dialog)
         .label(label)
+        .enter(crate::controls::arrive())
+        .exit(crate::controls::arrive())
         .anchor(anchor)
         .placement(Placement::default().side(side).cross(Cross::End).gap(gap))
         .on_dismiss(|app: &mut App| app.close_popover())

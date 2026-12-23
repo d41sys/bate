@@ -167,6 +167,7 @@ pub fn body(app: &App, k: &Tokens) -> V {
         .grow(1.0)
         .h(0.0)
         .scroll_y()
+        .enter(crate::controls::arrive())
         .align(Align::Center)
         .child(groups.w_full().max_w(THREAD_W + 2.0 * SPACE_5))
 }
@@ -206,6 +207,7 @@ fn briefs_body(app: &App, k: &Tokens) -> V {
         .grow(1.0)
         .h(0.0)
         .scroll_y()
+        .enter(crate::controls::arrive())
         .align(Align::Center)
         .child(list.w_full().max_w(THREAD_W + 2.0 * SPACE_5))
 }

@@ -98,7 +98,7 @@ fn pane_ready(w: &mut World) {
                 .all(|p| files > 5 || open(p))
         })
     });
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
 }
 
 /// From now on the service answers `command` with `data` only once the returned sender is told
@@ -115,7 +115,7 @@ fn hold(w: &World, command: &str, data: Value) -> mpsc::Sender<()> {
 
 fn escape(w: &mut World) {
     w.rt.key_down(&KeyEvent::new("Escape"));
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
 }
 
 // ---- Undo ----
@@ -142,7 +142,7 @@ fn a_write_that_kept_the_earlier_file_offers_undo_which_asks_the_service_and_the
                 if parts.iter().any(|p| matches!(p, native::chat::Part::Tool(c) if c.undone)))
         })
     });
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     assert!(shows(&mut w.rt, "Undone"));
     assert!(
         !has_key(&mut w.rt, "undo-19"),
@@ -171,7 +171,7 @@ fn a_file_that_is_no_longer_as_the_call_left_it_says_so_and_offers_undo_anyway_w
             .failure("undo:k7")
             .is_some_and(|f| f.code == "changed")
     });
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     assert!(shows(&mut w.rt, "No longer as the bot left it."));
     assert!(
         !has_key(&mut w.rt, "undo-26"),
@@ -193,7 +193,7 @@ fn a_file_that_is_no_longer_as_the_call_left_it_says_so_and_offers_undo_anyway_w
                 if parts.iter().any(|p| matches!(p, native::chat::Part::Tool(c) if c.undo.as_deref() == Some("k7") && c.undone)))
         })
     });
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     assert!(shows(&mut w.rt, "Undone"));
     assert!(!shows(&mut w.rt, "No longer as the bot left it."));
     assert!(!has_key(&mut w.rt, "undo-anyway-26"));
@@ -212,7 +212,7 @@ fn another_failure_shows_the_services_words_by_the_call_and_keeps_undo() {
     settle(&mut w.rt, |a| {
         a.state.pages.saves.error("undo:k6").is_some()
     });
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     assert!(shows(&mut w.rt, "that copy is no longer kept"));
     assert!(has_key(&mut w.rt, "undo-19"), "Undo is still offered");
     assert!(
@@ -229,7 +229,7 @@ fn another_failure_shows_the_services_words_by_the_call_and_keeps_undo() {
     w.service.answer("undo_change", json!({}));
     press(&mut w, "undo-19");
     settle(&mut w.rt, |a| a.state.pages.saves.saved("undo:k6"));
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     assert!(!shows(&mut w.rt, "that copy is no longer kept"));
     assert_eq!(requests_of(&w.service, "undo_change").len(), 2);
 }
@@ -248,7 +248,7 @@ fn undo_is_dimmed_while_the_request_is_on_its_way() {
     );
     release.send(()).expect("the service waits");
     settle(&mut w.rt, |a| !a.state.pages.saves.busy("undo:k6"));
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     assert_ne!(
         node(&mut w.rt, "undo-19")["disabled"],
         true,
@@ -272,7 +272,7 @@ fn a_failed_call_and_a_call_with_no_copy_have_no_undo() {
                 if parts.iter().any(|p| matches!(p, native::chat::Part::Tool(c) if c.call == "x2" && c.output.is_some())))
         }) && !a.working()
     });
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     open_runs(&mut w);
     for run in keys(&mut w.rt, "run-") {
         if run.ends_with("/summary") && !run.contains(PLUMS) && !run.contains(INDEX) {
@@ -310,7 +310,7 @@ fn undo_outcome_shows_a_dismissible_status_in_the_changes_pane_for_success_and_c
     settle(&mut w.rt, |a| {
         a.state.pages.saves.saved("undo:k6") && !a.state.pages.saves.busy("undo:k6")
     });
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     let status = node(&mut w.rt, "changes-undo-status");
     assert_eq!(status["role"], "status");
     assert!(shows(&mut w.rt, "Undid the file change."));
@@ -328,7 +328,7 @@ fn undo_outcome_shows_a_dismissible_status_in_the_changes_pane_for_success_and_c
             .failure("undo:k7")
             .is_some_and(|f| f.code == "changed")
     });
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     let alert = node(&mut w.rt, "changes-undo-status");
     assert_eq!(alert["role"], "alert");
     assert!(shows(
@@ -357,7 +357,7 @@ fn a_run_that_wrote_files_says_how_many_and_offers_see_changes_until_the_bot_wor
     say(json!({"type": "tool_end", "call": "y2", "output": "edited", "isError": false}));
     // While it works, no run says what it changed.
     settle(&mut w.rt, |a| a.working() && a.shown.len() > 12);
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     assert_eq!(
         count_of(&mut w.rt, "See changes"),
         0,
@@ -366,7 +366,7 @@ fn a_run_that_wrote_files_says_how_many_and_offers_see_changes_until_the_bot_wor
     w.service
         .say("b1", json!({"type": "turn_end", "reason": "done"}));
     settle(&mut w.rt, |a| !a.working());
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     assert_eq!(count_of(&mut w.rt, "Changed 2 files"), 1);
     assert_eq!(count_of(&mut w.rt, "See changes"), 3);
 }
@@ -513,7 +513,7 @@ fn a_file_that_cannot_be_read_says_why_in_its_place() {
     settle(&mut w.rt, |a| {
         a.state.pages.error("changes:file:notes/plums.md").is_some()
     });
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     assert!(shows(&mut w.rt, "the repository defines a Git filter"));
     assert!(!has_key(&mut w.rt, "error"), "not in the window's banner");
 }
@@ -532,7 +532,7 @@ fn the_pane_says_it_is_loading_until_the_list_has_come() {
     assert!(!shows(&mut w.rt, "No changes to show."));
     release.send(()).expect("the service waits");
     settle(&mut w.rt, |a| a.state.pages.get(LIST).is_some());
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     assert!(shows(&mut w.rt, "No changes to show."));
     assert!(!shows(&mut w.rt, "Loading the changes…"));
 }
@@ -548,7 +548,7 @@ fn a_list_that_cannot_be_read_says_why_where_the_source_would_be() {
     press(&mut w, "conversation-chip");
     press(&mut w, "foot-changes");
     settle(&mut w.rt, |a| a.state.pages.error(LIST).is_some());
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     assert!(
         texts(&mut w.rt)
             .iter()
@@ -618,7 +618,7 @@ fn a_long_list_has_its_files_closed_and_each_is_read_when_it_first_opens() {
     settle(&mut w.rt, |a| {
         a.state.pages.get("changes:file:f2.txt").is_some()
     });
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     assert!(shows(&mut w.rt, "+one in f2.txt"));
     // Folded and opened again it is not read again.
     press(&mut w, "file-f2.txt");
@@ -658,7 +658,7 @@ fn reload_lists_the_files_and_reads_the_open_ones_again() {
             .is_some_and(|l| l["files"].as_array().is_some_and(|f| f.len() == 1))
             && a.state.pages.get("changes:file:notes/plums.md").is_some()
     });
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     assert_eq!(requests_of(&w.service, "list_changes").len(), lists + 1);
     assert_eq!(requests_of(&w.service, "read_change").len(), reads + 1);
     assert!(!has_key(&mut w.rt, "file-notes/index.md"));
@@ -689,7 +689,7 @@ fn a_rewind_of_the_conversation_makes_the_pane_ask_again_and_one_of_another_does
             .get(LIST)
             .is_some_and(|l| l["source"] == "copies")
     });
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     assert_eq!(requests_of(&w.service, "list_changes").len(), lists + 1);
     assert!(
         requests_of(&w.service, "read_change").len() > reads,
@@ -738,7 +738,7 @@ fn another_conversation_closes_the_pane() {
     settle(&mut w.rt, |a| {
         a.state.open.as_ref().is_some_and(|o| o.bot == "b2")
     });
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     assert!(!has_key(&mut w.rt, "pane"));
     assert!(
         w.rt.state().state.pages.get(LIST).is_none(),
@@ -789,13 +789,13 @@ fn beside_the_conversation_it_takes_its_width_from_the_sheet_and_in_a_narrow_win
             .rt
             .press_at(file.x + file.w / 2.0, file.y + file.h / 2.0)
     );
-    narrow.rt.finish_rows();
+    native::window::rest(&mut narrow.rt);
     assert!(has_key(&mut narrow.rt, "pane"), "the pane stays");
     assert!(!shows(&mut narrow.rt, "+# Plums"), "the file folded");
     // ...and one on the conversation under the scrim closes it (the pane is an overlay: the press
     // goes no further than that).
     narrow.rt.press_at(20.0, 300.0);
-    narrow.rt.finish_rows();
+    native::window::rest(&mut narrow.rt);
     assert!(!has_key(&mut narrow.rt, "pane"));
     assert_eq!(narrow.rt.state().screen, native::app::Screen::Chat);
     open_pane(&mut narrow);
@@ -814,7 +814,7 @@ fn the_pane_is_resized_by_dragging_its_edge_or_with_the_arrow_keys_within_what_t
     w.rt.pointer_down(x, y);
     w.rt.pointer_move(x - 60.0, y);
     w.rt.pointer_up(x - 60.0, y);
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     close(
         by_key(&mut w.rt, "pane").w,
         540.0,
@@ -822,7 +822,7 @@ fn the_pane_is_resized_by_dragging_its_edge_or_with_the_arrow_keys_within_what_t
     );
     assert!(w.rt.focus("pane-grip"));
     w.rt.key_down(&KeyEvent::new("ArrowRight"));
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     close(
         by_key(&mut w.rt, "pane").w,
         516.0,
@@ -830,13 +830,13 @@ fn the_pane_is_resized_by_dragging_its_edge_or_with_the_arrow_keys_within_what_t
     );
     w.rt.key_down(&KeyEvent::new("ArrowLeft"));
     w.rt.key_down(&KeyEvent::new("ArrowLeft"));
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     // 1280 - 280 - 340 = 660 is all the conversation leaves.
     close(by_key(&mut w.rt, "pane").w, 564.0, "two steps wider");
     for _ in 0..10 {
         w.rt.key_down(&KeyEvent::new("ArrowLeft"));
     }
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     close(
         by_key(&mut w.rt, "pane").w,
         660.0,
@@ -845,7 +845,7 @@ fn the_pane_is_resized_by_dragging_its_edge_or_with_the_arrow_keys_within_what_t
     for _ in 0..30 {
         w.rt.key_down(&KeyEvent::new("ArrowRight"));
     }
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     close(
         by_key(&mut w.rt, "pane").w,
         240.0,
@@ -1000,7 +1000,7 @@ fn send_puts_all_comments_in_one_message_to_the_bot_and_clears_them_when_it_is_i
     );
     assert!(text.ends_with("Any more facts?"), "{text}");
     settle(&mut w.rt, |a| a.state.pages.saves.saved("changes:send"));
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     assert!(kept(&mut w.rt).is_empty());
     assert!(!has_key(&mut w.rt, "changes-comments"));
     assert!(shows(&mut w.rt, "Sent to the bot."));
@@ -1022,7 +1022,7 @@ fn a_send_the_service_refuses_keeps_the_comments_and_says_why_by_the_button() {
     settle(&mut w.rt, |a| {
         a.state.pages.saves.error("changes:send").is_some()
     });
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     assert!(shows(&mut w.rt, "the bot is still answering"));
     assert_eq!(
         kept(&mut w.rt).len() + usize::from(has_key(&mut w.rt, "changes-comments")),
@@ -1087,7 +1087,7 @@ fn dragging_over_the_numbers_of_lines_picks_all_of_them() {
     w.rt.pointer_move(x, (y0 + y1) / 2.0);
     w.rt.pointer_move(x, y1);
     w.rt.pointer_up(x, y1);
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     assert!(has_key(&mut w.rt, "compose-notes/plums.md"));
     assert_eq!(
         node(&mut w.rt, "changes:compose:notes/plums.md")["label"],
@@ -1113,7 +1113,7 @@ fn comments_outlast_the_pane_and_belong_to_their_conversation() {
             .as_ref()
             .is_some_and(|o| o.conversation.as_deref() == Some("c-b1-pears"))
     });
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     press(&mut w, "conversation-chip");
     press(&mut w, "foot-changes");
     pane_ready(&mut w);

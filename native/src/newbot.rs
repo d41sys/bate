@@ -488,6 +488,8 @@ fn sheet(app: &App, cx: &Cx, k: &Tokens) -> Option<V> {
     Some(
         overlay()
             .key("newbot-import-scrim")
+            .enter(crate::controls::arrive())
+            .exit(crate::controls::arrive())
             .placement(Placement::default().margin(0.0))
             .on_dismiss(|app: &mut App| app.forms.set(ASKED, ""))
             .size(window_w, window_h)
@@ -495,7 +497,7 @@ fn sheet(app: &App, cx: &Cx, k: &Tokens) -> Option<V> {
             .fill(k.scrim)
             .center()
             .on_press(|app: &mut App| app.forms.set(ASKED, ""))
-            .child(panel),
+            .child(panel.enter(crate::controls::rise())),
     )
 }
 

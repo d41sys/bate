@@ -525,6 +525,8 @@ pub fn view(app: &App, cx: &Cx, k: &Tokens) -> Vec<V> {
 
     let scrim = overlay()
         .key(SCRIM)
+        .enter(crate::controls::arrive())
+        .exit(crate::controls::arrive())
         .placement(Placement::default().margin(0.0))
         .on_dismiss(|app: &mut App| close(app))
         .initial_focus(INPUT)
@@ -534,7 +536,7 @@ pub fn view(app: &App, cx: &Cx, k: &Tokens) -> Vec<V> {
         .align(Align::Center)
         .on_press(|app: &mut App| close(app))
         .child(el().h(above).shrink(0.0))
-        .child(panel);
+        .child(panel.enter(crate::controls::rise()));
     vec![scrim]
 }
 

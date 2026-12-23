@@ -670,9 +670,11 @@ pub fn page_header(k: &Tokens, title: &str, page: Option<&str>, trailing: Vec<V>
 pub fn page(key: &str, max_w: f32, content: V) -> V {
     col()
         .key(key.to_owned())
+        .enter(controls::arrive())
         .grow(1.0)
         .h(0.0)
         .scroll_y()
+        .align(Align::Center)
         .pad_xy(SPACE_5, SPACE_2)
         .child(col().w_full().max_w(max_w).child(content))
 }

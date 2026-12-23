@@ -178,7 +178,7 @@ fn browser_profile_selector_lists_presets_and_saves_changes_via_set_bot() {
         .all(|n| a.state.pages.get(&k("b1", n)).is_some())
             && a.state.idle()
     });
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     assert_eq!(w.rt.state().screen, Screen::BotSettings);
     assert_eq!(
         the_request(&w, "list_browser_profiles"),
@@ -196,7 +196,7 @@ fn browser_profile_selector_lists_presets_and_saves_changes_via_set_bot() {
         ["Default", "Work", "Personal", "Dev", "client-a"]
     );
     assert!(w.rt.key_down(&KeyEvent::new("Escape")));
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
 
     choose(&mut w, &sel, "client-a");
     assert_eq!(
@@ -253,7 +253,7 @@ fn a_writable_folder_shows_the_protected_line_only_when_the_service_lists_protec
             .all(|n| a.state.pages.get(&k("b1", n)).is_some())
             && a.state.idle()
     });
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
 
     assert!(shows(&mut w.rt, "/Users/alice/plain"));
     assert!(shows(
@@ -287,7 +287,7 @@ fn extra_folders_hydrate_render_badges_and_save_via_set_bot() {
             .all(|n| a.state.pages.get(&k("b1", n)).is_some())
             && a.state.idle()
     });
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
 
     // Hydrated read-only folder renders with its path and Read-only badge.
     assert!(shows(&mut w.rt, "Extra folders"));
@@ -438,7 +438,7 @@ fn enter_in_the_name_saves_the_form_too() {
     let mut w = settings("b1");
     replace(&mut w, &k("b1", "name"), "Maples");
     assert!(w.rt.key_down(&KeyEvent::new("Enter")));
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     let sent = the_request(&w, "set_bot");
     assert_eq!(sent["name"], "Maples");
 }
@@ -509,7 +509,7 @@ fn what_was_typed_is_forgotten_when_the_screen_is_left() {
     go_page(&mut w, CHAT_PAGE);
     go_page(&mut w, SETTINGS_PAGE);
     settle(&mut w.rt, |a| a.state.idle());
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     assert_eq!(node(&mut w, &k("b1", "name"))["value"], "Maple");
 }
 
@@ -660,7 +660,7 @@ fn the_tokens_say_what_was_used_and_the_limits_are_saved_with_what_they_stop() {
     saved(&mut w, &k("b1", "limits"));
     // The limits are read again after they were saved, and the boxes hold what the service has.
     settle(&mut w.rt, |a| a.state.idle());
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     assert!(
         requests_of(&w.service, "get_usage").len() >= 2,
         "the usage is read again"
@@ -696,7 +696,7 @@ fn what_could_not_be_read_of_the_usage_is_said_in_its_group() {
     settle(&mut w.rt, |a| {
         a.state.pages.error(&k("b1", "usage")).is_some()
     });
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     assert!(shows(&mut w.rt, "Nothing was counted."));
 }
 
@@ -713,7 +713,7 @@ fn each_kind_has_its_level_and_a_choice_changes_it() {
         "what changes other apps is never always allowed"
     );
     assert!(w.rt.key_down(&KeyEvent::new("Escape")));
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     choose(&mut w, &k("b1", "perm-run"), "always");
     assert_eq!(
         the_request(&w, "set_permission"),
@@ -721,7 +721,7 @@ fn each_kind_has_its_level_and_a_choice_changes_it() {
     );
     saved(&mut w, &k("b1", "perm-run"));
     settle(&mut w.rt, |a| a.state.idle());
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     assert_eq!(
         chosen(&mut w.rt, &k("b1", "perm-run")),
         "always",
@@ -742,7 +742,7 @@ fn connectors_may_run_their_read_only_tools_without_a_question() {
     ));
     choose(&mut w, &k("b1", "perm-connector"), "ask me");
     settle(&mut w.rt, |a| a.state.idle());
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     assert_eq!(chosen(&mut w.rt, &k("b1", "perm-connector")), "ask me");
     press(&mut w, &k("b1", "perm-connector"));
     assert!(
@@ -762,7 +762,7 @@ fn a_bot_on_an_agent_is_not_offered_read_only_tools_unless_it_has_them() {
     );
     choose(&mut w, &k("b3", "perm-connector"), "ask me");
     settle(&mut w.rt, |a| a.state.idle());
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     press(&mut w, &k("b3", "perm-connector"));
     assert!(
         !options_of(&mut w.rt, &k("b3", "perm-connector"))
@@ -805,7 +805,7 @@ fn what_is_always_allowed_is_listed_and_a_grant_is_removed() {
             .value::<native::bot_settings_perms::Permissions>(&k("b1", "permissions"))
             .is_some_and(|p| p.grants.len() == 1)
     });
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     assert!(!shows(&mut w.rt, "ls -l"));
     press(&mut w, &k("b1", "grant-0"));
     settle(&mut w.rt, |a| {
@@ -814,7 +814,7 @@ fn what_is_always_allowed_is_listed_and_a_grant_is_removed() {
             .value::<native::bot_settings_perms::Permissions>(&k("b1", "permissions"))
             .is_some_and(|p| p.grants.is_empty())
     });
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     assert!(shows(
         &mut w.rt,
         "Nothing yet. Choose Always on a question and it shows here."
@@ -852,7 +852,7 @@ fn what_is_allowed_in_one_conversation_names_the_conversation_and_ends_with_it()
             .value::<native::bot_settings_perms::Permissions>(&k("b1", "permissions"))
             .is_some_and(|p| p.conversation_grants.is_empty())
     });
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     assert!(
         !has_key(&mut w.rt, "group-in-conversation"),
         "the group is there only while it has something"
@@ -891,7 +891,7 @@ fn a_history_that_does_not_match_its_record_is_said_so() {
             .value::<native::bot_settings_perms::Approvals>(&k("b1", "approvals"))
             .is_some_and(|p| !p.chain_ok)
     });
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     assert!(shows(&mut w.rt, "does not match its record"));
 }
 
@@ -915,7 +915,7 @@ fn a_conversation_with_no_title_yet_is_said_so() {
                     .is_some_and(|g| g.title.is_empty())
             })
     });
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     assert!(shows(
         &mut w.rt,
         " in a conversation with no title yet. It ends with that conversation."
@@ -941,7 +941,7 @@ fn a_blocked_tool_is_unblocked_and_the_group_goes_when_none_is_left() {
             .value::<native::bot_settings_perms::Permissions>(&k("b1", "permissions"))
             .is_some_and(|p| p.blocked.is_empty())
     });
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     assert!(!has_key(&mut w.rt, "group-blocked"));
 }
 
@@ -979,7 +979,7 @@ fn the_secrets_are_listed_by_name_and_site_and_removed() {
             .value::<native::bot_settings_perms::Secrets>(&k("b1", "secrets"))
             .is_some_and(|s| s.secrets.is_empty())
     });
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     assert!(shows(
         &mut w.rt,
         "Nothing yet. A bot asks for one in a card when a page needs a sign-in."
@@ -1128,7 +1128,7 @@ fn without_the_chatgpt_sign_in_the_search_says_it_needs_it() {
             .get(&k("b1", "chatgpt"))
             .is_some_and(|c| c["signedIn"] == false)
     });
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     assert!(shows(
         &mut w.rt,
         "Needs the ChatGPT sign-in: this bot runs on the model server, which has no search."
@@ -1146,7 +1146,7 @@ fn the_engine_is_the_bots_own_or_an_installed_agent_and_picking_one_saves_its_co
         ["Bate's own engine", "Scout agent", "Other…"]
     );
     assert!(w.rt.key_down(&KeyEvent::new("Escape")));
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     choose(&mut w, &engine, "Scout agent");
     assert_eq!(
         the_request(&w, "set_agent"),
@@ -1178,10 +1178,10 @@ fn a_list_opens_on_the_side_that_has_the_room() {
     assert!(list.y + list.h <= check.y + 0.01, "above the select");
     assert!(list.y >= 0.0, "inside the window");
     assert!(w.rt.key_down(&KeyEvent::new("Escape")));
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     // Scrolled up the window, it has the room: the list is under it.
     assert!(w.rt.wheel(700.0, 300.0, 0.0, -400.0));
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     let check = by_key(&mut w.rt, &key);
     assert!(
         check.y + check.h + 208.0 < window_h,
@@ -1271,7 +1271,7 @@ fn an_adapter_with_an_update_asks_what_it_would_fetch_and_installs_it() {
     settle(&mut w.rt, |a| {
         a.state.pages.get(&k("b3", "preview")).is_some()
     });
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     for words in [
         "Update the Scout agent adapter",
         "Lets Bate run Scout's agent program.",
@@ -1300,7 +1300,7 @@ fn an_adapter_with_an_update_asks_what_it_would_fetch_and_installs_it() {
                 .get(&k("b3", "agents"))
                 .is_some_and(|f| f["agents"][0]["adapter"]["version"] == "0.4.1")
     });
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     assert!(shows(&mut w.rt, "Version 0.4.1."));
     assert!(!shows(&mut w.rt, "Update the Scout agent adapter"));
     // Nothing newer is listed: a check says so, and opens nothing.
@@ -1311,7 +1311,7 @@ fn an_adapter_with_an_update_asks_what_it_would_fetch_and_installs_it() {
             .value::<native::bot_settings_engine::Preview>(&k("b3", "preview"))
             .is_some_and(|p| !p.update)
     });
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     assert!(shows(
         &mut w.rt,
         "Up to date: version 0.4.1 is the newest listed."
@@ -1344,7 +1344,7 @@ fn an_adapter_is_removed_after_the_sheet_asks() {
                 .get(&k("b3", "agents"))
                 .is_some_and(|f| f["agents"][0]["adapter"]["version"].is_null())
     });
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     // As on the page, an agent whose adapter is not installed has no adapter row.
     assert!(!shows(&mut w.rt, "Scout agent adapter, installed by Bate"));
     assert!(!has_key(&mut w.rt, &k("b3", "adapter-check-scout-agent")));
@@ -1357,7 +1357,7 @@ fn an_adapter_that_cannot_run_here_says_why_and_cannot_be_installed() {
     settle(&mut w.rt, |a| {
         a.state.pages.get(&k("b3", "preview")).is_some()
     });
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     assert!(shows(&mut w.rt, "Install the Other agent adapter"));
     assert!(shows(
         &mut w.rt,
@@ -1376,7 +1376,7 @@ fn a_refused_install_stays_in_the_sheet_with_the_reason() {
     settle(&mut w.rt, |a| {
         a.state.pages.get(&k("b3", "preview")).is_some()
     });
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     w.service
         .refuse("install_agent", "failed", "The download failed.");
     press(&mut w, &k("b3", "adapter-go"));
@@ -1397,7 +1397,7 @@ fn what_cannot_be_looked_at_says_why_by_the_adapters_row() {
     settle(&mut w.rt, |a| {
         a.state.pages.error(&k("b3", "preview")).is_some()
     });
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     assert!(shows(&mut w.rt, "The list is not reachable."));
     assert!(!has_key(&mut w.rt, &k("b3", "adapter-sheet")));
 }
@@ -1420,7 +1420,7 @@ fn the_engine_group_has_its_rows_even_when_the_agents_cannot_be_listed() {
     settle(&mut w.rt, |a| {
         a.state.pages.fetched(&k("b1", "agents")).is_some()
     });
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     assert!(has_key(&mut w.rt, "group-engine"));
     assert!(shows(&mut w.rt, "Bate's own engine"));
 }
@@ -1453,7 +1453,7 @@ fn the_model_server_picker_shows_changes_and_clears_the_saved_profile() {
     let mut w = World { rt, service };
     go_page(&mut w, SETTINGS_PAGE);
     settle(&mut w.rt, |a| a.state.idle());
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
 
     let picker = k("b1", "provider-profile");
     assert_eq!(chosen(&mut w.rt, &picker), "Local server (model-one)");
@@ -1546,7 +1546,7 @@ fn delete_removes_the_bot_and_the_window_has_no_bot_open() {
         a.screen == Screen::Chat && a.state.open.is_none()
     });
     settle(&mut w.rt, |a| !a.state.bots.iter().any(|b| b.id == "b1"));
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     assert!(shows(&mut w.rt, "Choose a bot or a project."));
     assert!(
         !has_key(&mut w.rt, "bot-b1"),
@@ -1566,7 +1566,7 @@ fn a_delete_is_done_when_its_reply_and_the_list_without_the_bot_are_taken_in_tog
         app.state.bots.retain(|b| b.id != "b1");
         app.take_in(act);
     });
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     assert_eq!(w.rt.state().screen, Screen::Chat);
     assert!(w.rt.state().state.open.is_none());
 }

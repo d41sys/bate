@@ -1103,6 +1103,8 @@ pub fn dialog(app: &App, cx: &Cx, k: &Tokens) -> Vec<V> {
     vec![
         weft::overlay()
             .key("dialog-scrim")
+            .enter(crate::controls::arrive())
+            .exit(crate::controls::arrive())
             .placement(Placement::default().margin(0.0))
             .on_dismiss(close_dialog)
             .size(window_w, window_h)
@@ -1110,7 +1112,7 @@ pub fn dialog(app: &App, cx: &Cx, k: &Tokens) -> Vec<V> {
             .fill(k.scrim)
             .center()
             .on_press(close_dialog)
-            .child(panel),
+            .child(panel.enter(crate::controls::rise())),
     ]
 }
 

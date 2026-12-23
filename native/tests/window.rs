@@ -47,13 +47,13 @@ fn a_press_on_a_bot_opens_its_conversation() {
     assert!(shows(&mut w.rt, "Started the plum note"));
     assert!(at_end(&mut w.rt), "a conversation opens at its end");
     assert!(w.rt.scroll_by(LOG, 0.0, -10000.0));
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     assert!(shows(
         &mut w.rt,
         "Can you tidy up the notes about the orchard"
     ));
     assert!(w.rt.scroll_to_end(LOG));
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     assert_eq!(
         placeholder(&mut w.rt),
         "Message Maple",
@@ -94,7 +94,7 @@ fn a_reply_that_streams_in_appears_and_the_log_stays_at_its_end() {
             |i| matches!(i, native::chat::Item::Reply { text, .. } if text.contains("number 24")),
         )
     });
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     // The reply is taller than the window: the message it answers is above what is drawn.
     assert!(
         w.rt.state()
@@ -130,7 +130,7 @@ fn a_reply_that_streams_in_appears_and_the_log_stays_at_its_end() {
     w.service
         .say("b1", json!({"type": "turn_end", "reason": "done"}));
     settle(&mut w.rt, |a| !a.state.running);
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     assert_eq!(workings(&mut w.rt), others);
     assert!(at_end(&mut w.rt));
 }
@@ -165,7 +165,7 @@ fn a_typed_message_is_sent_with_enter_and_reaches_the_service() {
             |i| matches!(i, native::chat::Item::User(s) if s.text == "Please water the pears."),
         )
     });
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     assert!(shows(&mut w.rt, "Please water the pears."));
     assert!(at_end(&mut w.rt), "the message the person sent is in view");
 }
@@ -209,7 +209,7 @@ fn stop_sends_stop_while_the_bot_works() {
     w.service
         .say("b1", json!({"type": "turn_start", "nonce": "n7"}));
     settle(&mut w.rt, |a| a.state.running);
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     assert!(w.rt.rect_of(STOP).is_some(), "the stop button shows");
     assert!(w.rt.press_key(STOP));
     let stop = w.service.wait_request(|r| r["type"] == "abort");
@@ -222,7 +222,7 @@ fn escape_stops_the_bot_too() {
     w.service
         .say("b1", json!({"type": "turn_start", "nonce": "n7"}));
     settle(&mut w.rt, |a| a.state.running);
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     assert!(w.rt.key_down(&KeyEvent::new("Escape")));
     w.service.wait_request(|r| r["type"] == "abort");
 }
@@ -292,13 +292,13 @@ fn what_is_shown_can_be_selected_and_copied() {
 fn a_run_of_calls_opens_to_its_calls_and_folds_again() {
     let mut w = opened("b1");
     assert!(w.rt.scroll_by(LOG, 0.0, -10000.0));
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     assert!(!shows(&mut w.rt, "ls notes | wc -l"));
     assert!(w.rt.press_key("run-3/summary"));
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     assert!(shows(&mut w.rt, "ls notes | wc -l"));
     assert!(w.rt.press_key("run-3/summary"));
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     assert!(!shows(&mut w.rt, "ls notes | wc -l"));
 }
 
@@ -314,7 +314,7 @@ fn a_conversation_can_be_started_anew() {
             .is_some_and(|o| o.conversation.as_deref() == Some("c-b1-new"))
             && a.state.loaded
     });
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     assert!(!shows(&mut w.rt, "Started the plum note"));
 }
 
@@ -718,7 +718,7 @@ fn a_question_that_waits_is_a_card_with_the_choices_and_a_press_sends_the_answer
     );
     // The card goes when the service says the question is closed, not before.
     settle(&mut w.rt, asks_nothing);
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     assert!(w.rt.rect_of("question-q-bram").is_none());
 }
 
@@ -733,7 +733,7 @@ fn marker_text_in_an_approval_does_not_make_risk_badges() {
             "options": ["Approve", "Deny"], "kind": "read", "target": target}),
     );
     settle(&mut w.rt, |a| !a.state.questions.is_empty());
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     assert!(shows(&mut w.rt, title));
     assert!(shows(&mut w.rt, target));
     let shown = texts(&mut w.rt);
@@ -767,7 +767,7 @@ fn a_question_that_comes_while_the_conversation_is_open_is_answered_with_the_key
     };
     w.service.say("b1", ask("q-live"));
     settle(&mut w.rt, |a| !a.state.questions.is_empty());
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     assert!(w.rt.rect_of("question-q-live").is_some());
     assert_eq!(
         placeholder(&mut w.rt),
@@ -831,7 +831,7 @@ fn enter_queues_while_a_turn_runs_and_option_enter_steers() {
     assert_eq!(queued["text"], "Then rake the leaves.");
     assert!(requests_of(&w.service, "steer").is_empty());
     settle(&mut w.rt, |a| a.state.queue.len() == 3);
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     assert!(
         shows(&mut w.rt, "Then rake the leaves."),
         "it waits in the queue"
@@ -879,7 +879,7 @@ fn a_message_that_waits_can_be_taken_out_of_the_queue() {
         (Some("b2"), Some("c-b2"), Some("n-q2"))
     );
     settle(&mut w.rt, |a| a.state.queue.len() == 1);
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     assert!(!shows(&mut w.rt, "And then count what is left."));
     assert!(shows(&mut w.rt, "Tell me when it is done."));
 }
@@ -921,7 +921,7 @@ fn the_sidebar_lists_the_open_bots_conversations_and_one_is_opened_by_a_press() 
                 .as_ref()
                 .is_some_and(|o| o.conversation.as_deref() == Some("c-b1-plums"))
     });
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     assert!(shows(&mut w.rt, "they hold their shape"));
     assert!(
         !shows(&mut w.rt, "Started the plum note"),
@@ -935,7 +935,7 @@ fn activity_says_how_many_need_the_person_and_opens_to_the_cards() {
     assert!(shows(&mut w.rt, "Activity"));
     assert!(shows(&mut w.rt, "1 needs you"));
     assert!(w.rt.press_key("activity"));
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     for words in [
         "Needs you",
         "Working",
@@ -962,7 +962,7 @@ fn activity_says_how_many_need_the_person_and_opens_to_the_cards() {
         (Some("b3"), Some("c-b3"), Some("q-bram"), Some("Deny"))
     );
     settle(&mut w.rt, |a| a.needs() == 0);
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     assert!(!shows(&mut w.rt, "1 needs you"));
     // A card opens its conversation: Quill's, which is working.
     assert!(w.rt.press_key("open-c-b2"));
@@ -1071,7 +1071,7 @@ fn retry_on_a_message_goes_back_to_before_it_and_sends_it_again() {
             .iter()
             .any(|(n, t)| *n == nonce && t == SECOND_MESSAGE)
     });
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     assert_eq!(
         prompts_of(w.rt.state())
             .iter()
@@ -1161,7 +1161,7 @@ fn edit_puts_the_message_in_the_box_and_sending_replaces_it() {
     assert_eq!(prompt["text"], written.trim());
     // The words stay in the box until the service has them; then it is empty and not editing.
     settle(&mut w.rt, |a| a.text.is_empty() && a.editing.is_none());
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     assert!(!shows(&mut w.rt, "Editing a message"));
     assert!(
         prompts_of(w.rt.state())
@@ -1202,7 +1202,7 @@ fn fork_makes_a_conversation_from_before_the_message_and_opens_it_with_the_words
                 .is_some_and(|o| o.conversation.as_deref() == Some("c-b1-fork"))
             && a.text == SECOND_MESSAGE
     });
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     let opened = w
         .service
         .wait_request(|r| r["type"] == "open_bot" && r["conversation"] == "c-b1-fork");
@@ -1233,7 +1233,7 @@ fn the_actions_that_go_back_are_not_offered_while_the_bot_works() {
 fn the_window_says_what_a_message_says_when_it_is_copied() {
     let mut w = opened("b1");
     assert!(w.rt.scroll_by(LOG, 0.0, -10000.0));
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     let key = tray_keys(&mut w.rt, "copy-")
         .first()
         .cloned()
@@ -1293,7 +1293,7 @@ fn read_aloud_speaks_the_reply_without_its_marks_and_stop_reading_stops_it() {
         ["Started the plum note; it needs a few more facts, so I stopped here."]
     );
     assert_eq!(w.rt.state().reading, Some(id));
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     assert_eq!(
         node(&mut w.rt, &key).expect("there")["label"],
         "Stop reading"
@@ -1334,7 +1334,7 @@ fn the_model_chip_lists_the_models_and_a_pick_sets_the_bots_model() {
     assert!(w.rt.press_key("model-chip"));
     w.service.wait_request(|r| r["type"] == "list_models");
     settle(&mut w.rt, |a| a.state.models.len() == 3);
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     for words in [
         "App default",
         "model-one",
@@ -1356,7 +1356,7 @@ fn the_model_chip_lists_the_models_and_a_pick_sets_the_bots_model() {
         a.bot()
             .is_some_and(|b| b.model.as_deref() == Some("model-two"))
     });
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     assert!(shows(&mut w.rt, "model-two"), "the chip says the model");
     // The effort goes with the model.
     assert!(w.rt.press_key("model-chip"));
@@ -1383,7 +1383,7 @@ fn the_model_chip_lists_the_models_and_a_pick_sets_the_bots_model() {
         a.bot().is_some_and(|b| b.effort.as_deref() == Some("high"))
     });
     // Another model keeps the effort, and the app's default has none.
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     assert!(w.rt.press_key("model-model-three"));
     settle(&mut w.rt, |a| {
         a.bot()
@@ -1414,7 +1414,7 @@ fn the_thinking_effort_waits_for_a_model_and_a_name_can_be_searched_for() {
     let mut w = opened_on(data, "b1");
     assert!(w.rt.press_key("model-chip"));
     settle(&mut w.rt, |a| a.state.models.len() == 3);
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     assert!(node(&mut w.rt, "effort").is_some_and(|n| n["disabled"] == true));
     assert!(
         !w.rt.press_key("effort"),
@@ -1427,7 +1427,7 @@ fn the_thinking_effort_waits_for_a_model_and_a_name_can_be_searched_for() {
         Some("model-search")
     );
     assert!(w.rt.type_text("THREE"));
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     assert!(node(&mut w.rt, "model-model-three").is_some());
     assert!(node(&mut w.rt, "model-model-one").is_none());
     assert!(w.rt.key_down(&KeyEvent::new("Enter")));
@@ -1459,11 +1459,12 @@ fn escape_and_a_press_outside_close_a_list() {
         w.rt.state().popover,
         Some(native::app::Popover::Conversations)
     );
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     // A real press outside the list closes it and goes no further (the list is under the header,
     // so the press is on the conversation: no row of it opens).
     w.rt.press_at(700.0, 300.0);
     assert_eq!(w.rt.state().popover, None);
+    native::window::rest(&mut w.rt);
     assert!(!has_key(&mut w.rt, "conversations-popover"));
     // One chip's press closes it again.
     assert!(w.rt.press_key("model-chip"));
@@ -1478,7 +1479,7 @@ fn the_conversation_chip_lists_the_conversations_and_a_press_opens_one() {
     let mut w = opened("b1");
     assert!(shows(&mut w.rt, "Notes about the orchard"));
     assert!(w.rt.press_key("conversation-chip"));
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     for words in [
         "Plum jam, three ways",
         "Pruning the pear trees",
@@ -1492,7 +1493,7 @@ fn the_conversation_chip_lists_the_conversations_and_a_press_opens_one() {
     // The archived one is not listed until asked for.
     assert!(node(&mut w.rt, "talk-c-b1-old").is_none());
     assert!(w.rt.press_key("show-archived"));
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     assert!(node(&mut w.rt, "talk-c-b1-old").is_some());
     assert!(w.rt.press_key("talk-pick-c-b1-plums"));
     let opened = w
@@ -1506,7 +1507,7 @@ fn the_conversation_chip_lists_the_conversations_and_a_press_opens_one() {
                 .as_ref()
                 .is_some_and(|o| o.conversation.as_deref() == Some("c-b1-plums"))
     });
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     assert_eq!(w.rt.state().popover, None, "the list closes");
     assert!(shows(&mut w.rt, "Which plums make the best jam?"));
 }
@@ -1516,7 +1517,7 @@ fn pin_archive_and_rename_send_what_changed_and_the_list_follows() {
     let mut w = opened("b1");
     assert!(w.rt.press_key("conversation-chip"));
     assert!(w.rt.press_key("talk-more-c-b1-plums"));
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     assert!(w.rt.press_key("talk-pin-c-b1-plums"));
     let set = w.service.wait_request(|r| r["type"] == "set_conversation");
     assert_eq!(
@@ -1531,9 +1532,9 @@ fn pin_archive_and_rename_send_what_changed_and_the_list_follows() {
     });
     // The actions are put away after one; the next is for the same list.
     assert_eq!(w.rt.state().acting, None);
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     assert!(w.rt.press_key("talk-more-c-b1-plums"));
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     assert!(w.rt.press_key("talk-archive-c-b1-plums"));
     let set = w
         .service
@@ -1548,16 +1549,16 @@ fn pin_archive_and_rename_send_what_changed_and_the_list_follows() {
             .iter()
             .any(|c| c.id == "c-b1-plums" && c.archived)
     });
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     assert!(
         node(&mut w.rt, "talk-c-b1-plums").is_none(),
         "an archived one leaves the list"
     );
     // Rename: a form with the field in it.
     assert!(w.rt.press_key("talk-more-c-b1-frost"));
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     assert!(w.rt.press_key("talk-rename-c-b1-frost"));
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     assert_eq!(
         w.rt.focused().map(|k| k.as_str().to_owned()).as_deref(),
         Some("rename")
@@ -1584,9 +1585,9 @@ fn pin_archive_and_rename_send_what_changed_and_the_list_follows() {
 fn export_compact_and_new_conversation_send_their_commands() {
     let mut w = opened("b1");
     assert!(w.rt.press_key("conversation-chip"));
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     assert!(w.rt.press_key("foot-export"));
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     assert!(w.rt.press_key("export-confirm"));
     let export = w.service.wait_request(|r| r["type"] == "export_chat");
     assert_eq!(
@@ -1601,11 +1602,11 @@ fn export_compact_and_new_conversation_send_their_commands() {
         })
     );
     settle(&mut w.rt, |a| a.state.saved.is_some());
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     assert!(shows(&mut w.rt, "Saved to"));
     assert!(shows(&mut w.rt, "/exports/c-b1.md"));
     assert!(w.rt.press_key("conversation-chip"));
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     assert!(w.rt.press_key("foot-compact"));
     let compact = w.service.wait_request(|r| r["type"] == "compact");
     assert_eq!(
@@ -1613,13 +1614,13 @@ fn export_compact_and_new_conversation_send_their_commands() {
         json!({"type": "compact", "bot": "b1", "conversation": "c-b1"})
     );
     settle(&mut w.rt, |a| a.state.compacted);
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     assert!(shows(
         &mut w.rt,
         "Done: the bot keeps the last four messages"
     ));
     assert!(w.rt.press_key("conversation-chip"));
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     assert!(w.rt.press_key("foot-new"));
     let made = w.service.wait_request(|r| r["type"] == "new_conversation");
     assert_eq!(made["bot"], "b1");
@@ -1629,7 +1630,7 @@ fn export_compact_and_new_conversation_send_their_commands() {
 fn compact_is_not_offered_while_the_bot_works() {
     let mut w = opened("b2");
     assert!(w.rt.press_key("conversation-chip"));
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     assert!(node(&mut w.rt, "foot-compact").is_some_and(|n| n["disabled"] == true));
     w.rt.press_key("foot-compact");
     assert!(requests_of(&w.service, "compact").is_empty());
@@ -1709,7 +1710,7 @@ fn an_attached_file_goes_up_in_parts_and_its_path_goes_with_the_message() {
         parts[1]["data"].as_str(),
         Some(native::attach::base64(&bytes[native::attach::PART..]).as_str())
     );
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     assert!(shows(&mut w.rt, "notes.txt"));
     // The path the service gave goes under the words; the list is empty again.
     assert!(w.rt.focus(native::app::COMPOSER));
@@ -1743,7 +1744,7 @@ fn files_pasted_into_the_box_are_attached_and_one_can_be_taken_out() {
         .filter_map(|r| r["name"].as_str().map(str::to_owned))
         .collect();
     assert_eq!(names, ["one.txt", "two.txt"], "one at a time, in order");
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     let id = w.rt.state().state.files[0].id;
     assert!(w.rt.press_key(&format!("file-remove-{id}")));
     assert_eq!(w.rt.state().state.files.len(), 1);
@@ -1761,7 +1762,7 @@ fn a_file_that_is_too_big_or_not_a_file_says_so_and_sends_nothing() {
     let mut w = opened("b1");
     attach_from(&mut w, vec![big, scratch.0.clone()]);
     settle(&mut w.rt, |a| a.state.files.len() == 2);
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     assert!(shows(&mut w.rt, "a file may be at most 25 MiB"));
     assert!(shows(&mut w.rt, "this is not a file"));
     assert!(attaches(&w.service).is_empty());
@@ -1822,7 +1823,7 @@ fn a_secret_is_typed_hidden_and_goes_in_answer_secret_and_nowhere_else() {
     assert!(w.rt.focus("secret-q-secret"));
     assert!(w.rt.type_text(&secret));
     // The field is a password field: its text is in no tree, and it is as long as what was typed.
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     let field = node(&mut w.rt, "secret-q-secret").expect("the field");
     assert_eq!(field["masked"], true);
     assert_eq!(field["length"], secret.chars().count());
@@ -1830,10 +1831,10 @@ fn a_secret_is_typed_hidden_and_goes_in_answer_secret_and_nowhere_else() {
     assert!(!tree.contains(&secret), "the secret is not in the tree");
     // A button shows it, and hides it again.
     assert!(w.rt.press_key("secret-show-q-secret"));
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     assert!(node(&mut w.rt, "secret-q-secret").expect("the field")["masked"] != true);
     assert!(w.rt.press_key("secret-show-q-secret"));
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     assert_eq!(
         node(&mut w.rt, "secret-q-secret").expect("the field")["masked"],
         true
@@ -1854,7 +1855,7 @@ fn a_secret_is_typed_hidden_and_goes_in_answer_secret_and_nowhere_else() {
     settle(&mut w.rt, |a| {
         a.state.questions.iter().all(|q| q.question != "q-secret")
     });
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     assert!(w.rt.rect_of("question-q-secret").is_none());
     assert!(!w.rt.tree().to_string().contains(&secret));
 }
@@ -1890,7 +1891,7 @@ fn narrow(bot: &str) -> World {
     settle(&mut w.rt, move |a| {
         a.state.loaded && a.state.open.as_ref().is_some_and(|o| o.bot == id)
     });
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     w
 }
 
@@ -1945,7 +1946,7 @@ fn files_held_over_the_chat_light_the_box_and_the_ones_let_go_are_attached() {
     let before = placeholder(&mut w.rt);
     assert_ne!(before, "Drop the files here to attach them");
     w.rt.drop_over(std::slice::from_ref(&one), over_the_box.0, over_the_box.1);
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     assert!(w.rt.state().dropping);
     assert_eq!(placeholder(&mut w.rt), "Drop the files here to attach them");
     w.rt.drop_over(
@@ -1953,12 +1954,12 @@ fn files_held_over_the_chat_light_the_box_and_the_ones_let_go_are_attached() {
         over_the_sidebar.0,
         over_the_sidebar.1,
     );
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     assert!(!w.rt.state().dropping, "they left the chat");
     assert_eq!(placeholder(&mut w.rt), before);
     w.rt.drop_over(std::slice::from_ref(&one), over_the_box.0, over_the_box.1);
     w.rt.drop_leave();
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     assert!(!w.rt.state().dropping, "the drag was cancelled");
     assert!(
         !w.rt
@@ -1972,7 +1973,7 @@ fn files_held_over_the_chat_light_the_box_and_the_ones_let_go_are_attached() {
     settle(&mut w.rt, |a| {
         a.state.files.len() == 1 && a.state.files[0].path.is_some()
     });
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     assert_eq!(placeholder(&mut w.rt), before);
     let names: Vec<String> = attaches(&w.service)
         .iter()
@@ -1987,7 +1988,7 @@ fn a_cancelled_panel_attaches_nothing() {
     let mut w = opened("b1");
     assert!(w.rt.press_key("attach"));
     assert!(w.rt.answer_panel(Vec::new()));
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     assert!(w.rt.state().state.files.is_empty());
     assert!(w.rt.pending_panels().is_empty());
     assert!(attaches(&w.service).is_empty());
@@ -2054,7 +2055,7 @@ fn a_link_in_a_reply_opens_in_the_browser_when_it_is_a_web_address() {
             .iter()
             .any(|i| matches!(i, native::chat::Item::Reply { text, .. } if text.contains("local")))
     });
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     let tree = w.rt.tree();
     let link = |label: &str| {
         let node = find(&tree, &|n| n["role"] == "link" && n["label"] == label)
@@ -2087,7 +2088,7 @@ fn live_action_status_strip_shows_active_tool_step_and_controls_only_while_runni
     w.service
         .say("b1", json!({"type": "turn_start", "nonce": "n-live"}));
     settle(&mut w.rt, |a| a.state.running);
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     assert!(!has_key(&mut w.rt, native::live_strip::STRIP));
 
     // Step 1 finishes, Step 2 (browser) is actively running: strip renders above composer.
@@ -2109,7 +2110,7 @@ fn live_action_status_strip_shows_active_tool_step_and_controls_only_while_runni
             .iter()
             .any(|i| matches!(i, native::chat::Item::Tool(c) if c.call == "c2"))
     });
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
 
     assert!(has_key(&mut w.rt, native::live_strip::STRIP));
     assert!(shows(&mut w.rt, "Browser · example.com"));
@@ -2138,7 +2139,7 @@ fn live_action_status_strip_shows_active_tool_step_and_controls_only_while_runni
     w.service
         .say("b1", json!({"type": "turn_end", "reason": "done"}));
     settle(&mut w.rt, |a| !a.state.running);
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     assert!(!has_key(&mut w.rt, native::live_strip::STRIP));
 }
 
@@ -2168,7 +2169,7 @@ fn live_action_status_strip_stays_hidden_when_bot_is_busy_elsewhere_or_turn_ende
                 .iter()
                 .any(|i| matches!(i, native::chat::Item::Tool(c) if c.call == "c-done"))
     });
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     assert!(has_key(&mut w.rt, native::live_strip::STRIP));
 
     // End the turn with `aborted` (which pushes `Item::Ended`), while marking the bot busy
@@ -2185,7 +2186,7 @@ fn live_action_status_strip_stays_hidden_when_bot_is_busy_elsewhere_or_turn_ende
                 .iter()
                 .any(|i| matches!(i, native::chat::Item::Ended { .. }))
     });
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
 
     assert!(w.rt.state().working(), "bot is busy elsewhere");
     assert!(
@@ -2240,6 +2241,6 @@ fn version_mismatch_banner_shows_only_on_mismatch_and_can_be_dismissed() {
 
     // Dismissing hides the banner for this version pair.
     assert!(w.rt.press_key("version-mismatch-dismiss"));
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     assert!(!has_key(&mut w.rt, "version-mismatch"));
 }
