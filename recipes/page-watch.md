@@ -2,6 +2,7 @@
 id: page-watch
 name: Page Watch
 description: Zero-token SHA-256 page change monitor that stays completely silent unless the watched target changes.
+offer: Reads one web page every 15 minutes and tells you only when it changes.
 plugins:
   - browser
 watch:

@@ -423,6 +423,61 @@ pub struct RoutineProposal {
     pub rationale: Option<String>,
 }
 
+/// What became of a proposal's card.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CardStatus {
+    /// Waiting for the person.
+    Pending,
+    /// The person created the routine from it.
+    Created,
+    /// The person said no.
+    Dismissed,
+    /// The routine it created was deleted since.
+    Removed,
+}
+
+/// A proposal as the service keeps and shows it. `proposal` is what `Create` makes: its
+/// `schedule` is the stored form (zone and days filled in) and `when` says it in words.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RoutineCard {
+    pub id: String,
+    pub bot: String,
+    pub conversation: String,
+    pub proposal: RoutineProposal,
+    pub when: String,
+    pub status: CardStatus,
+    /// The routine made from it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub routine_id: Option<String>,
+    pub at_ms: u64,
+}
+
+/// What a model is told `propose_routine` is for; Bate's engine and the bridge to installed
+/// agents give the same words.
+pub const PROPOSE_DESCRIPTION: &str = "Set up something that runs on a schedule. Call this whenever the user asks for work to happen later or repeatedly (\"every weekday at 8, summarise my mail\", \"each Friday\", \"tomorrow at 9\", \"remind me\"). It shows the user a card with your proposal and a Create button: you create nothing yourself, and nothing runs until they press it. Do not use cron, launchd, a shell loop or `check_back` for this. Use `schedule.frequency: \"once\"` with `runAtMs` (Unix ms) for a one-shot run, or `minutes`, `hourly`, `daily`, `weekly`, `monthly` or `yearly` with `time` (24 h `HH:MM`).";
+
+/// The JSON Schema of `propose_routine`'s arguments.
+pub fn proposal_parameters() -> Value {
+    serde_json::json!({"type": "object", "properties": {
+        "name": {"type": "string", "description": "Short single-line routine name (1 to 80 characters)"},
+        "prompt": {"type": "string", "description": "What you will be asked each time, written so that it needs nothing from this conversation; leave the schedule out of it (1 to 8000 characters)"},
+        "schedule": {"type": "object", "properties": {
+            "frequency": {"type": "string", "enum": ["once", "minutes", "hourly", "daily", "weekly", "monthly", "yearly"]},
+            "interval": {"type": "integer", "minimum": 1, "maximum": 1440, "description": "Every N units (default 1; 5 to 1440 for `minutes`, 1 to 99 for other recurring frequencies)"},
+            "daysOfWeek": {"type": "array", "items": {"type": "string", "enum": ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]}, "description": "For `weekly` only; every weekday is `weekly` with mon to fri"},
+            "monthDay": {"type": "integer", "minimum": 1, "maximum": 31, "description": "For `monthly` and `yearly`"},
+            "month": {"type": "integer", "minimum": 1, "maximum": 12, "description": "For `yearly` only"},
+            "time": {"type": "string", "description": "24 h `HH:MM` local to `timezone` (required for recurring schedules; optional for `once`)"},
+            "timezone": {"type": "string", "description": "IANA time zone name, such as `America/New_York`. Leave it out for this Mac's zone, unless the user named another"},
+            "runAtMs": {"type": "integer", "minimum": 1, "description": "For `once` only: Unix milliseconds when the one-shot routine runs"}},
+            "required": ["frequency"]},
+        "precheck": {"type": "string", "description": "Optional shell command run before each run, without a model: exit 0 runs you, any other exit skips (at most 500 characters)"},
+        "rationale": {"type": "string", "description": "Optional short explanation for why this routine helps (at most 500 characters)"}},
+        "required": ["name", "prompt", "schedule"]})
+}
+
 fn is_valid_hhmm(text: &str) -> bool {
     let Some((h, m)) = text.split_once(':') else {
         return false;

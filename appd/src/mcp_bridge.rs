@@ -1124,6 +1124,11 @@ pub fn tool_schemas_for(mode: McpMode) -> Value {
 pub fn tool_schemas() -> Value {
     json!([
         {
+            "name": "propose_routine",
+            "description": proto::routines::PROPOSE_DESCRIPTION,
+            "inputSchema": proto::routines::proposal_parameters()
+        },
+        {
             "name": "memory_list",
             "description": "List this bot's memory notes.",
             "inputSchema": {"type": "object", "properties": {}}

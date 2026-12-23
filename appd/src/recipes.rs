@@ -14,6 +14,9 @@ pub struct Recipe {
     pub id: String,
     pub name: String,
     pub description: String,
+    /// One line, shown where the job is offered: what it reads and what it does.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub offer: String,
     pub prompt: String,
     #[serde(default)]
     pub plugins: Vec<String>,
@@ -48,6 +51,7 @@ pub fn parse(text: &str) -> Result<Recipe, String> {
     let mut id = String::new();
     let mut name = String::new();
     let mut description = String::new();
+    let mut offer = String::new();
     let mut plugins = Vec::new();
     let mut reads = Vec::new();
     let mut read_only = false;
@@ -101,6 +105,7 @@ pub fn parse(text: &str) -> Result<Recipe, String> {
             (Section::Top, "id") => id = val,
             (Section::Top, "name") => name = val,
             (Section::Top, "description") => description = val,
+            (Section::Top, "offer") => offer = val,
             (Section::Top, "plugins") => match val.is_empty() {
                 true => sec = Section::Plugins,
                 false => plugins.extend(inline_list(&val)),
@@ -172,6 +177,7 @@ pub fn parse(text: &str) -> Result<Recipe, String> {
         id,
         name,
         description,
+        offer,
         prompt,
         plugins,
         reads,
@@ -311,6 +317,29 @@ pub fn list_all() -> Vec<Recipe> {
     }
     out.sort_by(|a, b| a.id.cmp(&b.id));
     out
+}
+
+/// The recipes as a window lists them, each with the bots that have it: `installed`, by the
+/// routines of every bot.
+pub fn listed(routines: &[(String, Routine)]) -> Vec<Value> {
+    list_all()
+        .iter()
+        .map(|recipe| {
+            let mut bots: Vec<&str> = routines
+                .iter()
+                .filter(|(_, r)| match &r.recipe {
+                    Some(id) => *id == recipe.id,
+                    None => installed_prompt(recipe, &r.prompt),
+                })
+                .map(|(bot, _)| bot.as_str())
+                .collect();
+            bots.sort_unstable();
+            bots.dedup();
+            let mut row = serde_json::to_value(recipe).expect("serializable");
+            row["installed"] = serde_json::json!(bots);
+            row
+        })
+        .collect()
 }
 
 #[cfg(test)]

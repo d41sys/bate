@@ -101,6 +101,69 @@ pub fn normalize(schedule: &Schedule) -> Result<Schedule, String> {
     Ok(s)
 }
 
+/// The stored form of a proposed schedule, with the days it would count from written out, so
+/// that what the person reads is all of it. A one-shot run must still be ahead of `now_ms`.
+pub fn proposed(schedule: &Schedule, now_ms: u64) -> Result<Schedule, String> {
+    let mut s = normalize(schedule)?;
+    let zone = zone_of(&s)?;
+    let at = |ms: u64| {
+        timestamp(ms)
+            .map(|t| t.to_zoned(zone.clone()))
+            .ok_or_else(|| "clock out of range".to_owned())
+    };
+    if let Some(run_at_ms) = s.run_at_ms {
+        if run_at_ms <= now_ms {
+            return Err(format!(
+                "`schedule.runAtMs` is in the past: it is now {now_ms}"
+            ));
+        }
+        let time = at(run_at_ms)?.time();
+        s.time = format!("{:02}:{:02}", time.hour(), time.minute());
+        return Ok(s);
+    }
+    let today = at(now_ms)?.date();
+    match s.frequency {
+        Frequency::Weekly if s.days_of_week.is_empty() => {
+            use jiff::civil::Weekday as Day;
+            s.days_of_week.push(match today.weekday() {
+                Day::Monday => Weekday::Mon,
+                Day::Tuesday => Weekday::Tue,
+                Day::Wednesday => Weekday::Wed,
+                Day::Thursday => Weekday::Thu,
+                Day::Friday => Weekday::Fri,
+                Day::Saturday => Weekday::Sat,
+                Day::Sunday => Weekday::Sun,
+            });
+        }
+        Frequency::Monthly | Frequency::Yearly => {
+            s.month_day.get_or_insert(today.day() as u32);
+            if s.frequency == Frequency::Yearly {
+                s.month.get_or_insert(today.month() as u32);
+            }
+        }
+        _ => {}
+    }
+    Ok(s)
+}
+
+/// When a stored schedule runs, in words, with its time zone.
+pub fn words(schedule: &Schedule) -> Result<String, String> {
+    let zone = schedule
+        .timezone
+        .as_deref()
+        .ok_or("schedule has no time zone")?;
+    let when = match schedule.run_at_ms {
+        Some(ms) if schedule.frequency == Frequency::Once => {
+            let at = timestamp(ms)
+                .ok_or("clock out of range")?
+                .to_zoned(zone_of(schedule)?);
+            format!("Once, on {}", at.strftime("%a %-d %b %Y at %H:%M"))
+        }
+        _ => canonical_schedule(schedule),
+    };
+    Ok(format!("{when}, {zone} time"))
+}
+
 fn resolve_zone(timezone: Option<&str>) -> Result<(String, TimeZone), String> {
     match timezone.map(str::trim) {
         None | Some("") => {

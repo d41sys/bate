@@ -67,6 +67,7 @@ use crate::{
 };
 
 mod notes;
+mod routine_cards;
 mod study;
 
 use notes::{Listed, VaultAsker, VaultFound, vault_forbids};
@@ -4416,6 +4417,8 @@ impl Core {
                 self.broadcast(&json!({"type": "routines_changed", "bot": bot}));
                 Ok(Some(json!({"routine": routine})))
             }
+            "create_proposed_routine" => self.create_proposed_routine(f),
+            "dismiss_proposed_routine" => self.dismiss_proposed_routine(f),
             "run_routine" => {
                 let bot = self.bot_of(f)?;
                 let rid = str_field(f, "routineId")?;
@@ -4466,6 +4469,7 @@ impl Core {
                 self.cancel_tests(Some(&bot), Some(id), None);
                 self.drain_queue(&bot);
                 self.next_due = 0;
+                self.routine_card_removed(&bot, id);
                 self.broadcast(&json!({"type": "routines_changed", "bot": bot}));
                 Ok(Some(json!({})))
             }
@@ -7342,9 +7346,9 @@ impl Core {
                 Ok(None)
             }
             "list_recipes" => {
-                self.reply_later(client, id, "list_recipes", || {
-                    let recipes = crate::recipes::list_all();
-                    Ok(json!({"recipes": recipes}))
+                let routines = self.store.all_routines().map_err(internal)?;
+                self.reply_later(client, id, "list_recipes", move || {
+                    Ok(json!({"recipes": crate::recipes::listed(&routines)}))
                 });
                 Ok(None)
             }
@@ -7778,13 +7782,30 @@ impl Core {
                 false => format!("[Bate] The user undid your change to {path}: it has its earlier content again.\n"),
             })
             .collect();
-        let text = if notice.is_empty() {
-            prompt.text.clone()
-        } else {
-            format!("{notice}\n{}", prompt.text)
-        };
+        let original = prompt.text.clone();
         let mut mode = prompt.mode;
         let waiter = waiter(prompt);
+        // What became of the routines it proposed here goes with the person's next message.
+        let settled = match person_started(&waiter) {
+            true => self
+                .store
+                .untold_routine_cards(&conversation)
+                .unwrap_or_else(|e| {
+                    log!("bot {bot}: settled proposals not read: {e}");
+                    Vec::new()
+                }),
+            false => Vec::new(),
+        };
+        let notice: String = notice
+            + &settled
+                .iter()
+                .map(|(_, line)| format!("{line}\n"))
+                .collect::<String>();
+        let text = if notice.is_empty() {
+            original
+        } else {
+            format!("{notice}\n{original}")
+        };
         // The engine is told too, so that it has nothing that reaches the network.
         if mode == TurnMode::Act && self.waiter_reads_only(bot, &waiter) {
             mode = TurnMode::ReadOnly;
@@ -7821,6 +7842,10 @@ impl Core {
                 let ids: Vec<String> = told.into_iter().map(|(id, ..)| id).collect();
                 if let Err(e) = self.store.set_told(&ids) {
                     log!("bot {bot}: undone changes not marked as told: {e}");
+                }
+                let ids: Vec<String> = settled.into_iter().map(|(id, _)| id).collect();
+                if let Err(e) = self.store.set_routine_cards_told(&ids) {
+                    log!("bot {bot}: settled proposals not marked as told: {e}");
                 }
             }
         }
@@ -12670,6 +12695,8 @@ impl Core {
                     proto::brief::note_write_label(name),
                 ))
             }
+            // A card and nothing else: the person's press makes the routine.
+            "propose_routine" => Ok((Kind::Read, "routine".into(), "Propose a routine".into())),
             "browser" => {
                 let parsed = browser::Action::parse(arguments)?;
                 let action = arg_str("action").unwrap_or("act");
@@ -12938,7 +12965,8 @@ impl Core {
         }
         // The notes vault asks its own questions (`vault_of`), and a proposal is itself what
         // the person is asked: no card stands before it.
-        if tool == "vault" {
+        // So is a routine proposal, which is a card with its own Create.
+        if tool == "vault" || tool == "propose_routine" {
             return Some(APPROVE);
         }
         let decided = self.permitted(
@@ -13323,6 +13351,10 @@ impl Core {
                     .expect("serializable"),
                 );
                 self.deliver_mcp_reply(reply, Ok(verdict));
+            }
+            "propose_routine" => {
+                let res = self.open_routine_card(bot, conversation, &arguments);
+                self.finish_mcp_bridge(bot, conversation, call_id, res, reply);
             }
             "memory_list" => {
                 let res = memory::list(&memory::Place::bot(bot))
@@ -16003,6 +16035,10 @@ impl Core {
                 request: request.clone(),
             };
             return self.on_vault(bot, args, asker);
+        }
+        if let Event::ProposeRoutine { request, args } = &ev {
+            // The card is the entry the transcript gets.
+            return self.on_propose_routine(bot, request.clone(), args);
         }
         if let Event::CheckBack { request, args } = &ev {
             // Not for the transcript either: the tool call is there.

@@ -2614,7 +2614,7 @@ fn a_plan_reaches_the_window_without_a_question_and_what_is_not_a_plan_is_refuse
 }
 
 #[test]
-fn propose_routine_validates_proposals_and_returns_a_card_without_side_effects() {
+fn propose_routine_checks_a_proposal_hands_it_to_the_service_and_tells_the_model_what_it_said() {
     let dir = workdir("propose-routine");
     let once_proposal = json!({
         "name": "Follow up once",
@@ -2672,10 +2672,28 @@ fn propose_routine_validates_proposals_and_returns_a_card_without_side_effects()
     let mut engine = Engine::start(&dir, &model);
     engine.open_new();
     engine.prompt("suggest a routine");
-    let events = engine.until(is_turn_end);
+    // The two well-formed ones reach the service; it answers each.
+    let mut events = Vec::new();
+    for (name, answer) in [
+        ("Follow up once", (Some("Shown to the user."), None)),
+        ("Morning brief", (None, Some("The time has passed."))),
+    ] {
+        events.extend(engine.until(|e| matches!(e, Event::ProposeRoutine { .. })));
+        let Some(Event::ProposeRoutine { request, args }) = events.last() else {
+            unreachable!()
+        };
+        assert_eq!(args["name"], name);
+        let op = Op::ProposeRoutineResult {
+            request: request.clone(),
+            output: answer.0.map(str::to_owned),
+            error: answer.1.map(str::to_owned),
+        };
+        assert_eq!(engine.request(op), None);
+    }
+    events.extend(engine.until(is_turn_end));
 
     assert!(offered(&model.requests()[0]).contains(&"propose_routine"));
-    // Read-only proposal card: no permission question, no service request, and no workspace writes.
+    // No permission question, no other service request, and no workspace writes.
     assert!(!events.iter().any(is_question), "{events:?}");
     assert!(
         !events.iter().any(|e| matches!(
@@ -2727,29 +2745,14 @@ fn propose_routine_validates_proposals_and_returns_a_card_without_side_effects()
             .collect::<Vec<_>>(),
         [
             ("c1", false),
-            ("c2", false),
+            ("c2", true),
             ("c3", true),
             ("c4", true),
             ("c5", true),
         ]
     );
-    assert!(
-        ended[0]
-            .2
-            .contains("Proposed routine (not yet created — user confirmation required):")
-            && ended[0].2.contains("\"frequency\": \"once\"")
-            && ended[0].2.contains("\"runAtMs\": 1767261600000"),
-        "{}",
-        ended[0].2
-    );
-    assert!(
-        ended[1]
-            .2
-            .contains("Proposed routine (not yet created — user confirmation required):")
-            && ended[1].2.contains("\"precheck\": \"test -f ready.flag\""),
-        "{}",
-        ended[1].2
-    );
+    assert_eq!(ended[0].2, "Shown to the user.");
+    assert_eq!(ended[1].2, "The time has passed.");
     assert!(ended[2].2.contains("runAtMs"), "{}", ended[2].2);
     assert!(ended[3].2.contains("name"), "{}", ended[3].2);
     assert!(ended[4].2.contains("schedule.time"), "{}", ended[4].2);

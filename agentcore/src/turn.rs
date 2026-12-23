@@ -436,6 +436,8 @@ const DESKTOP: &str = "desktop";
 const PLAN: &str = "plan";
 /// The read-only tool that drafts a routine proposal card for the person to review and confirm.
 const PROPOSE_ROUTINE: &str = "propose_routine";
+/// Added to the system prompt of an Act turn, so an ordinary model reaches for the tool.
+const ROUTINE_SYSTEM: &str = "\n\nWhen the user asks for something to happen on a schedule or repeatedly, call `propose_routine` with it instead of doing it once or writing a script for it. The user creates it from the card; until you are told they did, do not say it is set up.";
 /// The tool that asks the person for a secret for a site.
 const REQUEST_SECRET: &str = "request_secret";
 /// The tool that sets the bot a later turn in this conversation; the service stores it.
@@ -832,24 +834,11 @@ fn tool_list(
                     "required": ["bot", "text"]}}}));
         }
         list.push(plan_tool_definition());
-        list.push(json!({"type": "function", "function": {"name": PROPOSE_ROUTINE,
-            "description": "Draft a routine proposal card for the user to inspect and confirm before any routine is created. Read-only: never creates or modifies a routine by itself. Use `schedule.frequency: \"once\"` with `runAtMs` (Unix ms) for a one-shot run, or a recurring frequency (`minutes`, `hourly`, `daily`, `weekly`, `monthly`, `yearly`) with `time` (`HH:MM`).",
-            "parameters": {"type": "object", "properties": {
-                "name": {"type": "string", "description": "Short single-line routine name (1 to 80 characters)"},
-                "prompt": {"type": "string", "description": "Prompt the bot will run when the routine triggers (1 to 8000 characters)"},
-                "schedule": {"type": "object", "properties": {
-                    "frequency": {"type": "string", "enum": ["once", "minutes", "hourly", "daily", "weekly", "monthly", "yearly"]},
-                    "interval": {"type": "integer", "minimum": 1, "maximum": 1440, "description": "Every N units (default 1; 5 to 1440 for `minutes`, 1 to 99 for other recurring frequencies)"},
-                    "daysOfWeek": {"type": "array", "items": {"type": "string", "enum": ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]}, "description": "For `weekly` only"},
-                    "monthDay": {"type": "integer", "minimum": 1, "maximum": 31, "description": "For `monthly` and `yearly`"},
-                    "month": {"type": "integer", "minimum": 1, "maximum": 12, "description": "For `yearly` only"},
-                    "time": {"type": "string", "description": "24 h `HH:MM` local to `timezone` (required for recurring schedules; optional for `once`)"},
-                    "timezone": {"type": "string", "description": "IANA time zone name, e.g. `America/New_York` or `UTC`"},
-                    "runAtMs": {"type": "integer", "minimum": 1, "description": "For `once` only: Unix milliseconds when the one-shot routine runs"}},
-                    "required": ["frequency"]},
-                "precheck": {"type": "string", "description": "Optional shell precheck command (at most 500 characters)"},
-                "rationale": {"type": "string", "description": "Optional short explanation for why this routine helps (at most 500 characters)"}},
-                "required": ["name", "prompt", "schedule"]}}}));
+        list.push(
+            json!({"type": "function", "function": {"name": PROPOSE_ROUTINE,
+            "description": proto::routines::PROPOSE_DESCRIPTION,
+            "parameters": proto::routines::proposal_parameters()}}),
+        );
         list.push(json!({"type": "function", "function": {"name": EMIT_BRIEF_CARD,
             "description": "Emit an Actionable Brief Card with pre-drafted proposed actions that the user can Approve, Edit, or Dismiss in one click (e.g. morning brief replies, calendar drafts, or follow-ups). Never executes actions itself.",
             "parameters": {"type": "object", "properties": {
@@ -918,34 +907,6 @@ fn plan(args: &Map<String, Value>) -> Result<String, String> {
         }
     }
     Ok("Plan updated.".into())
-}
-
-/// Validates a `propose_routine` call and returns a read-only proposal card for the user.
-/// Never writes to disk, runs commands, or creates a routine by itself.
-fn propose_routine(args: &Map<String, Value>) -> Result<String, String> {
-    let mut proposal: proto::routines::RoutineProposal =
-        serde_json::from_value(Value::Object(args.clone()))
-            .map_err(|e| format!("Invalid routine proposal: {e}"))?;
-    proto::routines::validate_proposal(&proposal)?;
-    proposal.name = proposal.name.trim().to_owned();
-    proposal.prompt = proposal.prompt.trim().to_owned();
-    proposal.schedule.time = proposal.schedule.time.trim().to_owned();
-    proposal.precheck = proposal
-        .precheck
-        .take()
-        .map(|c| c.trim().to_owned())
-        .filter(|c| !c.is_empty());
-    proposal.rationale = proposal
-        .rationale
-        .take()
-        .map(|r| r.trim().to_owned())
-        .filter(|r| !r.is_empty());
-    let payload = serde_json::to_string_pretty(&proposal)
-        .map_err(|e| format!("Could not format routine proposal: {e}"))?;
-    Ok(format!(
-        "Proposed routine (not yet created — user confirmation required):\nName: {}\n```json\n{}\n```",
-        proposal.name, payload
-    ))
 }
 
 /// The definition of one Apple app's tool.
@@ -2665,6 +2626,7 @@ impl Turn {
             base.push_str(READS_ONLY_SYSTEM);
             return base;
         }
+        base.push_str(ROUTINE_SYSTEM);
         base.push_str(&connector_instructions(mcp));
         base.push_str(&deferred_catalog_prompt(mcp, &self.blocked_tools));
         base
@@ -3207,9 +3169,9 @@ impl Turn {
         if tool == PLAN {
             return plan(args);
         }
-        // Read-only proposal card: changes nothing until the person confirms.
+        // Changes nothing: the service shows the person a card.
         if tool == PROPOSE_ROUTINE {
-            return propose_routine(args);
+            return self.propose_routine(args);
         }
         if tool == REQUEST_SECRET {
             return self.request_secret(args);
@@ -3966,6 +3928,24 @@ impl Turn {
     fn set_later(&self, args: &Map<String, Value>) -> Result<String, String> {
         let id = self.wait_on("c");
         self.out.send(&Event::CheckBack {
+            request: id.clone(),
+            args: args.clone(),
+        });
+        match self.reply_of(&id) {
+            Some(result) => result,
+            None => Err("Aborted by the user".into()),
+        }
+    }
+
+    /// Hands a proposed routine to the service, which checks it and shows the person a card.
+    fn propose_routine(&self, args: &Map<String, Value>) -> Result<String, String> {
+        // The shape is said wrong here, before anything waits on the service.
+        let proposal: proto::routines::RoutineProposal =
+            serde_json::from_value(Value::Object(args.clone()))
+                .map_err(|e| format!("Invalid routine proposal: {e}"))?;
+        proto::routines::validate_proposal(&proposal)?;
+        let id = self.wait_on("r");
+        self.out.send(&Event::ProposeRoutine {
             request: id.clone(),
             args: args.clone(),
         });

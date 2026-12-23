@@ -1533,7 +1533,8 @@ impl Bridge {
             | Op::DesktopResult { request, .. }
             | Op::AppleResult { request, .. }
             | Op::VaultResult { request, .. }
-            | Op::CheckBackResult { request, .. } => {
+            | Op::CheckBackResult { request, .. }
+            | Op::ProposeRoutineResult { request, .. } => {
                 respond(id, Err(format!("request {request} is not open")))
             }
             Op::Token { .. } => respond(

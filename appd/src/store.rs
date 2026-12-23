@@ -15,6 +15,7 @@ use proto::brief::{ActionStatus, BriefCard, Risk};
 use proto::connectors::{Connector, Transport};
 use proto::permissions::{Grant, GrantScope, Kind, Level};
 use proto::projects::Project;
+use proto::routines::RoutineCard;
 use proto::routines::{ENDED_RESTART, Routine, RoutineRun};
 use proto::vault::ProposalStatus;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
@@ -595,6 +596,8 @@ CREATE TABLE IF NOT EXISTS fallback_models(bot TEXT PRIMARY KEY REFERENCES bots(
 CREATE TABLE IF NOT EXISTS fast_models(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE, model TEXT NOT NULL DEFAULT '', auto_route INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS brief_cards(id TEXT PRIMARY KEY, bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, conversation TEXT NOT NULL, card TEXT NOT NULL, at INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS brief_cards_bot ON brief_cards(bot, at);
+CREATE TABLE IF NOT EXISTS routine_cards(id TEXT PRIMARY KEY, bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, conversation TEXT NOT NULL, card TEXT NOT NULL, notice TEXT, at INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS routine_cards_bot ON routine_cards(bot, at);
 CREATE TABLE IF NOT EXISTS notification_prefs(id INTEGER PRIMARY KEY CHECK (id = 1), level TEXT NOT NULL, quiet_start TEXT NOT NULL, quiet_end TEXT NOT NULL, snooze_until_ms INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS step_limits(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE, steps INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS checks(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE, kind TEXT NOT NULL, with_what TEXT NOT NULL DEFAULT '');
@@ -681,6 +684,7 @@ const BOT_TABLES: &[&str] = &[
     "fallback_models",
     "fast_models",
     "brief_cards",
+    "routine_cards",
     "step_limits",
     "web_search",
     "checks",
@@ -2841,6 +2845,70 @@ impl Store {
         });
         self.0.pragma_update(None, "fullfsync", false)?;
         done
+    }
+
+    /// Stores a proposed routine's card, or what became of one, and writes it into the
+    /// transcript entry that showed it. `notice` is what the bot is told with the next message
+    /// in that conversation. A caller that needs both or neither holds a transaction.
+    pub fn put_routine_card(&self, card: &RoutineCard, notice: Option<&str>) -> Result<()> {
+        self.0.execute(
+            "INSERT INTO routine_cards(id, bot, conversation, card, notice, at) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6) \
+             ON CONFLICT(id) DO UPDATE SET card = ?4, notice = ?5 \
+             WHERE bot = ?2 AND conversation = ?3",
+            params![
+                card.id,
+                card.bot,
+                card.conversation,
+                json(card),
+                notice,
+                card.at_ms
+            ],
+        )?;
+        self.0.execute(
+            "UPDATE transcript SET entry = json_set(entry, '$.status', json(?3), '$.routineId', ?4) \
+             WHERE conversation = ?1 AND json_extract(entry, '$.type') = 'routine_card' \
+             AND json_extract(entry, '$.id') = ?2",
+            params![card.conversation, card.id, json(&card.status), card.routine_id],
+        )?;
+        Ok(())
+    }
+
+    /// The card `id` of `bot`.
+    pub fn routine_card(&self, bot: &str, id: &str) -> Result<Option<RoutineCard>> {
+        self.0
+            .query_row(
+                "SELECT card FROM routine_cards WHERE bot = ?1 AND id = ?2",
+                [bot, id],
+                |r| parse(r.get(0)?),
+            )
+            .optional()
+    }
+
+    /// The cards of `bot` that made the routine `routine`.
+    pub fn routine_cards_of(&self, bot: &str, routine: &str) -> Result<Vec<RoutineCard>> {
+        let mut stmt = self.0.prepare_cached(
+            "SELECT card FROM routine_cards WHERE bot = ?1 AND json_extract(card, '$.routineId') = ?2",
+        )?;
+        stmt.query_map([bot, routine], |r| parse(r.get(0)?))?
+            .collect()
+    }
+
+    /// What a conversation's bot has not been told of its proposals: the card's id and the line.
+    pub fn untold_routine_cards(&self, conversation: &str) -> Result<Vec<(String, String)>> {
+        let mut stmt = self.0.prepare_cached(
+            "SELECT id, notice FROM routine_cards WHERE conversation = ?1 AND notice IS NOT NULL ORDER BY rowid",
+        )?;
+        stmt.query_map([conversation], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect()
+    }
+
+    pub fn set_routine_cards_told(&self, ids: &[String]) -> Result<()> {
+        for id in ids {
+            self.0
+                .execute("UPDATE routine_cards SET notice = NULL WHERE id = ?1", [id])?;
+        }
+        Ok(())
     }
 
     /// Stores an Actionable Brief Card, or what became of one, for the bot it belongs to.

@@ -353,6 +353,7 @@ impl Engine {
             Op::AppleResult { .. } => 'a',
             Op::VaultResult { .. } => 'v',
             Op::CheckBackResult { .. } => 'c',
+            Op::ProposeRoutineResult { .. } => 'r',
             _ => 'm',
         };
         let saved = |e: io::Error| format!("cannot save the conversation: {e}");
@@ -737,13 +738,18 @@ impl Engine {
                 text,
                 error,
             }
-            // What the desktop, an app or a later turn did is waited on as a message is (`d…`, `a…` or `c…` in place of `m…`).
+            // What the desktop, an app, a later turn or a proposal did is waited on as a message is (`d…`, `a…`, `c…` or `r…` in place of `m…`).
             | Op::DesktopResult {
                 request: message,
                 output: text,
                 error,
             }
             | Op::CheckBackResult {
+                request: message,
+                output: text,
+                error,
+            }
+            | Op::ProposeRoutineResult {
                 request: message,
                 output: text,
                 error,

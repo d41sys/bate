@@ -2,6 +2,7 @@
 id: morning-brief
 name: Morning Brief
 description: Reads your calendar and inbox at 7:30 AM and puts one card in Needs you, with replies ready as drafts for you to approve. It sends nothing.
+offer: Reads your calendar and inbox at 7:30 each day and puts one card in Needs you. Sends nothing.
 reads:
   - mail
   - calendar

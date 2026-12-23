@@ -1670,6 +1670,9 @@ mod tests {
         "call_plugin_tool",
         "install_recipe",
         "test_routine",
+        // Saving a routine can allow a command: only the person at this Mac says so.
+        "create_proposed_routine",
+        "dismiss_proposed_routine",
         "get_routine_notepad",
         "set_routine_notepad",
         "list_browser_profiles",
