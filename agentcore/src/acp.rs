@@ -1659,16 +1659,16 @@ impl Bridge {
                         out(&Event::TurnStart { nonce });
                         let mut blocks = Vec::new();
                         let briefs = !self.context_injected;
-                        if briefs {
-                            if let Some(ctx) = build_bate_context(
+                        if briefs
+                            && let Some(ctx) = build_bate_context(
                                 &self.instructions,
                                 &self.skill_folders,
                                 &self.skills_off,
                                 &self.dir,
                                 &cwd,
-                            ) {
-                                blocks.push(json!({"type": "text", "text": ctx}));
-                            }
+                            )
+                        {
+                            blocks.push(json!({"type": "text", "text": ctx}));
                         }
                         if mode.is_plan() {
                             blocks.push(json!({
