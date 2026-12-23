@@ -7281,6 +7281,15 @@ impl Store {
         Ok(updated)
     }
 
+    /// The digests of everything `bot`'s own changes left at `path`.
+    pub fn left_at(&self, bot: &str, path: &str) -> Result<Vec<String>> {
+        let mut stmt = self.0.prepare_cached(
+            "SELECT after_sum FROM file_copies WHERE who = 'bot' AND bot = ?1 AND path = ?2 \
+             AND state != 'not_done' AND after_sum IS NOT NULL",
+        )?;
+        stmt.query_map([bot, path], |r| r.get(0))?.collect()
+    }
+
     /// The earlier versions of the file at `path` (those with content), newest first.
     pub fn versions(&self, path: &str) -> Result<Vec<Version>> {
         let mut stmt = self.0.prepare_cached(

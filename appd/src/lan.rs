@@ -1606,6 +1606,9 @@ mod tests {
         "undo_turn",
         "list_changes",
         "read_change",
+        // They open files on this Mac and say where they are.
+        "turn_files",
+        "turn_file",
         "set_network",
         "set_project",
         "delete_project",

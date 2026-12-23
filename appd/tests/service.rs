@@ -21142,6 +21142,8 @@ const ANSWERS_LATER: &[&str] = &[
     "act_surface",
     "list_changes",
     "read_change",
+    "turn_files",
+    "turn_file",
     "quick_context",
     "quick_shot",
     "list_agents",
@@ -43601,4 +43603,152 @@ fn a_server_is_removed_and_its_models_go_while_macos_would_ask_about_its_key() {
         assert_eq!(model_of_first_bot(&mut w), Value::Null);
     }
     eprintln!("Remove while the key is asked about: {reply}");
+}
+
+/// `turn_files` and `turn_file`: the files a turn changed, looked at again at each press, opened
+/// by a stand-in for `open`, and what could run only ever shown.
+#[test]
+fn a_turns_files_are_listed_and_opened_only_while_they_are_what_the_bot_left() {
+    build_engine();
+    let call = |id: &str, path: &str, content: &str| {
+        json!({"choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "id": id,
+            "type": "function", "function": {"name": "write",
+            "arguments": json!({"path": path, "content": content}).to_string()}}]}}]})
+    };
+    let said = |words: &str| json!({"choices": [{"index": 0, "delta": {"content": words}}]});
+    let (url, _requests) = scripted_model(vec![
+        call("c1", "report.md", "harvest"),
+        call("c2", "run.sh", "echo hi"),
+        call("c3", "linked.txt", "one"),
+        call("c4", "gone.txt", "two"),
+        call("c5", "edited.txt", "three"),
+        call("c6", "sub/deep.txt", "four"),
+        said("Written."),
+        call("c7", "report.md", "harvest, again"),
+        said("Rewritten."),
+    ]);
+    let folder = home("turn-files-folder");
+    let home = home("turn-files");
+    let opened = home.join("opened.log");
+    let opener = home.join("opener");
+    fs::write(
+        &opener,
+        format!("#!/bin/sh\necho \"$*\" >> {}\n", opened.display()),
+    )
+    .unwrap();
+    fs::set_permissions(&opener, fs::Permissions::from_mode(0o755)).unwrap();
+    let _service = Service::start_with(&home, |c| {
+        c.env_remove("APPD_ENGINE")
+            .env_remove("BATE_MODEL_API_KEY")
+            .env("BATE_MODEL_BASE_URL", &url)
+            .env("APPD_OPEN", &opener);
+    });
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    w.ok("set_model", json!({"bot": bot, "model": "m1"}));
+    w.ok(
+        "set_permission",
+        json!({"bot": bot, "kind": "write", "level": "always"}),
+    );
+    let project = w.ok(
+        "set_project",
+        json!({"project": {"name": "Site", "folder": folder.0, "bots": [bot]}}),
+    )["project"]["id"]
+        .clone();
+    let dir = folder.0.canonicalize().unwrap();
+    let path = |name: &str| dir.join(name).to_str().unwrap().to_owned();
+    for (nonce, text) in [("turn-1", "write them"), ("turn-2", "once more")] {
+        w.ok("prompt", json!({"bot": bot, "nonce": nonce, "text": text}));
+        let end = w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "turn_end");
+        assert_eq!(end["entry"]["reason"], "done", "{end}");
+    }
+
+    let listed = |w: &mut Window| {
+        w.ok("turn_files", json!({"bot": bot, "turnId": "turn-1"}))["files"]
+            .as_array()
+            .unwrap()
+            .clone()
+    };
+    let files = listed(&mut w);
+    let names: Vec<&str> = files.iter().filter_map(|f| f["name"].as_str()).collect();
+    assert_eq!(
+        names,
+        [
+            "report.md",
+            "run.sh",
+            "linked.txt",
+            "gone.txt",
+            "edited.txt",
+            "deep.txt"
+        ]
+    );
+    // A later turn of the bot's rewrote it: it is still the bot's text.
+    assert_eq!(files[0]["opens"], true, "{}", files[0]);
+    assert_eq!(files[0]["kind"], "Text");
+    assert_eq!(files[0]["bytes"], 14);
+    assert_eq!(files[1]["opens"], false, "{}", files[1]);
+    assert_eq!(files[1]["kind"], "Script");
+
+    let press = |name: &str, action: &str| json!({"bot": bot, "turnId": "turn-1", "path": name, "action": action});
+    for (name, action) in [("report.md", "open"), ("report.md", "reveal")] {
+        w.ok("turn_file", press(&path(name), action));
+    }
+    assert_eq!(
+        refused(&mut w, "turn_file", press(&path("run.sh"), "open")),
+        "refused"
+    );
+    w.ok("turn_file", press(&path("run.sh"), "reveal"));
+    let log = format!(
+        "{}\n-R {}\n-R {}\n",
+        path("report.md"),
+        path("report.md"),
+        path("run.sh")
+    );
+    assert_eq!(text_of(&opened), log);
+
+    // Only what that turn changed, named as it was given.
+    for other in [
+        "/etc/passwd".to_owned(),
+        format!("{}/sub/../report.md", dir.display()),
+        "report.md".to_owned(),
+    ] {
+        assert_eq!(
+            refused(&mut w, "turn_file", press(&other, "reveal")),
+            "no_such_change",
+            "{other}"
+        );
+    }
+
+    // Changed behind the bot's back: a link, nothing, other bytes, a linked folder.
+    let secret = home.join("secret.txt");
+    fs::write(&secret, "one").unwrap();
+    fs::remove_file(path("linked.txt")).unwrap();
+    std::os::unix::fs::symlink(&secret, path("linked.txt")).unwrap();
+    fs::remove_file(path("gone.txt")).unwrap();
+    fs::write(path("edited.txt"), "not the bot's").unwrap();
+    fs::rename(path("sub"), path("moved")).unwrap();
+    std::os::unix::fs::symlink(path("moved"), path("sub")).unwrap();
+    let why = |w: &mut Window, name: &str| {
+        let reply = w.err("turn_file", press(&path(name), "open"));
+        assert_eq!(reply["code"], "refused", "{reply}");
+        reply["error"].as_str().unwrap().to_owned()
+    };
+    assert!(why(&mut w, "linked.txt").contains("link"));
+    assert!(why(&mut w, "gone.txt").contains("moved or removed"));
+    assert!(why(&mut w, "edited.txt").contains("changed"));
+    assert!(why(&mut w, "sub/deep.txt").contains("folder"));
+    assert_eq!(listed(&mut w)[2]["opens"], false);
+
+    // The bot is out of the folder's project: the folder is not its to open from any more.
+    w.ok("delete_project", json!({"projectId": project}));
+    assert!(why(&mut w, "report.md").contains("may not change"));
+    // And the notes vault is never opened from here.
+    let vault = dir.to_str().unwrap();
+    let checked = w.ok("check_vault", json!({"path": vault}));
+    w.ok(
+        "set_vault",
+        json!({"path": vault, "bots": [], "accept": checked["accept"]}),
+    );
+    assert!(why(&mut w, "report.md").contains("vault"));
+    assert_eq!(text_of(&opened), log, "nothing refused was opened");
 }

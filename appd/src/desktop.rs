@@ -67,7 +67,7 @@ pub(crate) fn app(exe: &Path) -> &Path {
 }
 
 /// What starts apps: `$APPD_OPEN` (tests), else `open`.
-fn opener() -> PathBuf {
+pub(crate) fn opener() -> PathBuf {
     std::env::var_os("APPD_OPEN")
         .filter(|p| !p.is_empty())
         .map_or_else(|| "/usr/bin/open".into(), PathBuf::from)

@@ -58,6 +58,7 @@ use crate::store::{
 };
 use crate::sys::{self, log, now_ms};
 use crate::tokens;
+use crate::turn_files;
 use crate::{
     adapters, apple, botfile, browser, catalog, changes, desktop, egress, filmstrip, oauth,
     project_server, surfaces, workplaces,
@@ -5081,6 +5082,33 @@ impl Core {
                 });
                 Ok(None)
             }
+            "turn_files" => {
+                let bot = self.bot_of(f)?;
+                let (files, rights) = self.files_of_turn(&bot, str_field(f, "turnId")?)?;
+                self.reply_later(client, id, "turn_files", move || {
+                    Ok(turn_files::list(&files, &rights))
+                });
+                Ok(None)
+            }
+            "turn_file" => {
+                let bot = self.bot_of(f)?;
+                let action = match str_field(f, "action")? {
+                    "check" => turn_files::Action::Check,
+                    "open" => turn_files::Action::Open,
+                    "reveal" => turn_files::Action::Reveal,
+                    _ => return Err(bad("`action` must be `check`, `open` or `reveal`")),
+                };
+                let path = Path::new(str_field(f, "path")?);
+                let (files, rights) = self.files_of_turn(&bot, str_field(f, "turnId")?)?;
+                let file = files.into_iter().find(|file| file.path == path).ok_or((
+                    "no_such_change",
+                    "Bate has no record of that turn changing this file".to_owned(),
+                ))?;
+                self.reply_later(client, id, "turn_file", move || {
+                    turn_files::act(&file, &rights, action)
+                });
+                Ok(None)
+            }
             "set_network" => {
                 let bot = self.bot_of(f)?;
                 let hosts = match f.get("hosts") {
@@ -8917,6 +8945,46 @@ impl Core {
         dirs.into_iter()
             .filter_map(|dir| proto::dir::real_path(&dir).ok())
             .collect()
+    }
+
+    /// The files the turn changed and that are still meant to be there, in the order it first
+    /// touched them, and where the bot may have them opened from.
+    fn files_of_turn(
+        &self,
+        bot: &str,
+        turn_id: &str,
+    ) -> Result<(Vec<turn_files::Changed>, turn_files::Rights), Refusal> {
+        let copies = self.store.turn_copies(bot, turn_id).map_err(internal)?;
+        let mut last: Vec<(&str, bool)> = Vec::new();
+        for copy in &copies {
+            if copy.state != CopyState::Done || copy.undone {
+                continue;
+            }
+            let there = copy.after.is_some();
+            match last.iter_mut().find(|(path, _)| *path == copy.path) {
+                Some(file) => file.1 = there,
+                None => last.push((&copy.path, there)),
+            }
+        }
+        let mut files = Vec::new();
+        for (path, there) in last {
+            if there {
+                files.push(turn_files::Changed {
+                    path: path.into(),
+                    left: self.store.left_at(bot, path).map_err(internal)?,
+                });
+            }
+        }
+        let rights = turn_files::Rights {
+            roots: self.undo_roots(bot),
+            whole_disk: self.store.whole_disk(bot).map_err(internal)?,
+            vault: self
+                .store
+                .vault()
+                .map_err(internal)?
+                .map(|v| proto::dir::real_path(&v.path).unwrap_or(v.path)),
+        };
+        Ok((files, rights))
     }
 
     fn turn_error_refusal(e: undo::TurnError) -> Refusal {
