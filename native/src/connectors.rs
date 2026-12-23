@@ -903,6 +903,17 @@ fn fields(cx: &Cx, app: &App, ui: &Cx, k: &Tokens, listed: Option<&Value>) -> Ve
             ),
         ));
         out.push((
+            SPACE_1,
+            SPACE_2,
+            words(
+                "Do not type a password or key here: other programs on this Mac can read a \
+                 program's arguments. Put it under Environment.",
+                SIZE_SMALL,
+                LEADING_SMALL,
+                k.fg_muted,
+            ),
+        ));
+        out.push((
             SPACE_3,
             SPACE_3,
             labelled(
