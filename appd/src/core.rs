@@ -15781,21 +15781,29 @@ impl Core {
     /// to, is fast with and is checked by. A bot with a profile of its own or an installed agent
     /// keeps them. With no provider to run on they wait for the next one, unless `left`: the
     /// person took the provider away.
-    /// What the bot's own model lacks: a fallback or helper model's limits are not the bot's.
+    /// What the bot's own model lacks: what a fallback, helper or checking model lacks, or one the
+    /// bot had before, is not the bot's.
     fn shown_limits(&self, bot: &str) -> Option<&BTreeSet<&'static str>> {
         let marks = self.model_limits.get(bot)?;
-        match self.store.model(bot) {
-            Ok(Some((model, _))) => marks.get(&model),
-            // The default model: any that is not one of the bot's others.
-            _ => {
-                let fallback = self.store.fallback_model(bot).ok().flatten();
-                let fast = self.store.fast_model(bot).ok().flatten();
-                marks
-                    .iter()
-                    .find(|(m, _)| Some(*m) != fallback.as_ref() && Some(*m) != fast.as_ref())
-                    .map(|(_, limits)| limits)
-            }
+        marks.get(&self.own_model(bot)?)
+    }
+
+    /// The model `bot`'s turns are asked of, in the order its engine's requests for a token are
+    /// answered: the one chosen for it or by the environment, else the default of its provider
+    /// profile, of the ChatGPT plan, or of the model server.
+    fn own_model(&self, bot: &str) -> Option<String> {
+        if let Some(model) = self.model_of(bot) {
+            return Some(model);
         }
+        let profile = (self.store.bot_provider(bot).ok().flatten())
+            .and_then(|id| self.store.provider_profile(&id).ok().flatten());
+        if let Some(profile) = profile {
+            return profile.default_model;
+        }
+        if (self.store.chatgpt().ok().flatten()).is_some_and(|saved| saved.signed_in()) {
+            return self.plan_models.as_ref()?.first().map(|(model, _)| model.clone());
+        }
+        self.store.provider_model().ok().flatten()
     }
 
     fn follow_provider(&mut self, left: bool) {

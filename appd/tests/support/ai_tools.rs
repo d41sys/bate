@@ -1277,3 +1277,37 @@ fn a_fallback_model_without_tools_does_not_mark_the_bot() {
     );
     assert_eq!(lacks(&mut w), Value::Null);
 }
+
+#[test]
+fn a_bot_on_a_default_model_shows_only_what_that_model_lacks() {
+    let dirs = home("ai-default-marks");
+    build_engine();
+    let (url, _calls) = claude_stand_in(|call| {
+        if call.body["model"] == "gemma" && call.body["tools"].is_array() {
+            (400, chat_refusal("gemma does not support tools"))
+        } else {
+            (200, chat_reply("Words."))
+        }
+    });
+    let url = url.replace("/anthropic/v1", "/v1");
+    let _service = Service::start_with(&dirs, |c| {
+        c.env_remove("APPD_ENGINE")
+            .env_remove("BATE_MODEL_API_KEY")
+            .env_remove("BATE_MODEL")
+            .env("APPD_LAN_PORT", "0");
+    });
+    let mut w = Window::connect(&dirs);
+    let bot = w.create_bot();
+    let profile = |model: &str| {
+        json!({"providerId": "p1", "name": "Server", "url": url, "defaultModel": model})
+    };
+    w.ok("set_provider_profile", profile("gemma"));
+    w.ok("set_bot_provider", json!({"bot": bot, "providerId": "p1"}));
+    said_turn(&mut w, &bot, "n1", "hi");
+    assert_eq!(lacks(&mut w), json!(["tools"]));
+    // The default is another model now: what the one before lacked is not the bot's.
+    w.ok("set_provider_profile", profile("plain"));
+    assert_eq!(lacks(&mut w), Value::Null);
+    w.ok("set_provider_profile", profile("gemma"));
+    assert_eq!(lacks(&mut w), json!(["tools"]));
+}

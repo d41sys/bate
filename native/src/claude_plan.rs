@@ -108,9 +108,8 @@ pub fn look(app: &mut App) {
 /// the internet: only while step 2 offers the install.
 fn preview(app: &mut App) {
     let saves = &app.state.pages.saves;
-    let asked = saves.busy(PREVIEW)
-        || saves.output(PREVIEW).is_some()
-        || saves.error(PREVIEW).is_some();
+    let asked =
+        saves.busy(PREVIEW) || saves.output(PREVIEW).is_some() || saves.error(PREVIEW).is_some();
     let offered = |found: Found| installed(&found) && found.command.is_none();
     let checked = app.state.pages.saves.output(CHECK).is_some();
     if !asked && checked && latest(app).is_some_and(offered) {
