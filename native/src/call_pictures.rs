@@ -1,7 +1,9 @@
 //! The pictures of a call's result, in its opened row. The service keeps them as frames of the
-//! bot's step filmstrip; they are asked for when the row is opened.
+//! bot's step filmstrip; they are asked for when the row is opened, and as they come to a row
+//! that is open.
 
 use crate::app::App;
+use crate::chat::Item;
 use crate::tokens::{LEADING_SMALL, SIZE_SMALL, Tokens};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
@@ -14,6 +16,8 @@ const HEIGHT: f32 = 240.0;
 pub struct Pictures {
     asked: HashSet<String>,
     came: HashMap<String, Option<weft::Picture>>,
+    /// The revision of the conversation whose open rows were last looked through.
+    seen: u64,
 }
 
 /// Asks for the frames that are not there yet.
@@ -34,7 +38,20 @@ pub fn ask(app: &mut App, frames: &[String]) {
 
 /// Takes in the frames that have arrived: each is made into a picture once.
 pub fn after_lines(app: &mut App) {
-    let Pictures { asked, came } = &mut app.call_pictures;
+    if app.call_pictures.seen != app.state.revision {
+        app.call_pictures.seen = app.state.revision;
+        let new: Vec<String> = (app.state.items.iter())
+            .filter_map(|item| match item {
+                Item::Tool(call) if app.calls.get(&call.id) == Some(&true) => Some(&call.pictures),
+                _ => None,
+            })
+            .flatten()
+            .filter(|frame| !app.call_pictures.asked.contains(*frame))
+            .cloned()
+            .collect();
+        ask(app, &new);
+    }
+    let Pictures { asked, came, .. } = &mut app.call_pictures;
     for frame in asked.iter() {
         if came.contains_key(frame) {
             continue;

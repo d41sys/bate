@@ -98,3 +98,52 @@ fn the_opened_row_of_a_call_shows_its_pictures() {
         std::fs::write(path, weft_gfx::encode_png(&image)).expect("written");
     }
 }
+
+#[test]
+fn pictures_that_arrive_while_a_call_is_open_are_shown() {
+    let mut w = opened("b1");
+    let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+    w.service
+        .answer("get_step_frame", json!({"frame": {}, "data": png}));
+    for entry in [
+        json!({"type": "prompt", "nonce": "p", "text": "look at the page"}),
+        json!({"type": "tool_start", "call": "p1", "tool": "bate__browser",
+            "args": {"action": "screenshot"}}),
+    ] {
+        w.service.say("b1", entry);
+    }
+    let call = |a: &App| {
+        a.state.items.iter().find_map(|item| match item {
+            Item::Tool(call) if call.call == "p1" => Some(call.id),
+            _ => None,
+        })
+    };
+    settle(&mut w.rt, move |a| call(a).is_some());
+    w.rt.finish_rows();
+    let call = call(w.rt.state()).expect("the call");
+    let key = format!("call-{call}/summary");
+    if !w.rt.press_key(&key) {
+        press(&mut w, &format!("run-{call}/summary"));
+        press(&mut w, &key);
+    }
+    w.rt.finish_rows();
+    w.service.say(
+        "b1",
+        json!({"type": "tool_end", "call": "p1", "output": "A picture.", "isError": false}),
+    );
+    w.service.say(
+        "b1",
+        json!({"type": "tool_pictures", "call": "p1", "frames": ["f1"]}),
+    );
+    let picture = format!("call-{call}:picture-0");
+    let found = picture.clone();
+    settle(&mut w.rt, move |a| {
+        a.state
+            .items
+            .iter()
+            .any(|item| matches!(item, Item::Tool(c) if c.call == "p1" && !c.pictures.is_empty()))
+            && a.state.idle()
+    });
+    w.rt.finish_rows();
+    by_key(&mut w.rt, &found);
+}
