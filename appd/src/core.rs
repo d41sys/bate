@@ -2,7 +2,7 @@
 //! and one engine per active bot. Everything reaches it as a `Msg`.
 
 use std::borrow::Cow;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::fs;
 use std::io::{self, BufRead, Read};
 use std::path::{Path, PathBuf};
@@ -28,8 +28,8 @@ use proto::routines::{
     RoutineRun, RunOutcome, Watch,
 };
 use proto::{
-    ConnectorHealthState, Engine, EngineInput, Event, MAX_STEP_LIMIT, Op, PROTOCOL, STEP_LIMIT,
-    TurnMode, WINDOW_PROTOCOL, engine_program,
+    ConnectorHealthState, Engine, EngineInput, Event, MAX_STEP_LIMIT, ModelLimit, Op, PROTOCOL,
+    STEP_LIMIT, TurnMode, WINDOW_PROTOCOL, engine_program,
 };
 use ring::digest;
 use serde_json::{Value, json};
@@ -1931,6 +1931,9 @@ pub struct Core {
     mcp_inflight: HashMap<String, McpInflight>,
     /// Calls of installed agents that wait for another bot's answer, by their message id.
     agent_messages: HashMap<String, McpInflight>,
+    /// What the model of a bot was found not to take: tools, pictures. Kept while the service
+    /// runs and the bot has that model; an engine that starts anew finds it again.
+    model_limits: HashMap<String, BTreeSet<&'static str>>,
     /// Brief approvals that wait for the page their action acts on to be read again.
     brief_looks: HashMap<String, BriefApproval>,
     /// Bots whose folder is on its way to the Trash: they take no command and start no engine.
@@ -2097,6 +2100,7 @@ impl Core {
             mcp_pending: HashMap::new(),
             mcp_inflight: HashMap::new(),
             agent_messages: HashMap::new(),
+            model_limits: HashMap::new(),
             brief_looks: HashMap::new(),
             deleting: HashSet::new(),
             forgets: 0,
@@ -4185,6 +4189,7 @@ impl Core {
                 )?;
                 // Kept once sent, so the bot's next engine starts with it too.
                 if let Some((model, effort)) = chosen {
+                    self.model_limits.remove(&bot);
                     self.store
                         .set_model(&bot, &model, effort.as_deref())
                         .map_err(internal)?;
@@ -6608,6 +6613,7 @@ impl Core {
             }
             "set_bot_provider" => {
                 let bot = self.bot_of(f)?;
+                self.model_limits.remove(&bot);
                 let provider_id = match f.get("providerId") {
                     None | Some(Value::Null) => None,
                     Some(Value::String(s)) => {
@@ -7787,6 +7793,9 @@ impl Core {
         if let Ok(Some((model, effort))) = self.store.model(bot) {
             row["model"] = json!(model);
             row["effort"] = json!(effort);
+        }
+        if let Some(limits) = self.model_limits.get(bot) {
+            row["modelLacks"] = json!(limits);
         }
         if let Ok(Some(fallback)) = self.store.fallback_model(bot) {
             row["fallbackModel"] = json!(fallback);
@@ -15639,6 +15648,8 @@ impl Core {
     /// keeps them. With no provider to run on they wait for the next one, unless `left`: the
     /// person took the provider away.
     fn follow_provider(&mut self, left: bool) {
+        // Another server may take what this one did not.
+        self.model_limits.clear();
         if let Err(e) = self.try_follow_provider(left) {
             log!("the models of the old provider were not dropped: {e}");
         }
@@ -16905,6 +16916,47 @@ impl Core {
                     }
                     Err(e) => self.unsaved(bot, &held, "brief card", e),
                 }
+            }
+            Event::ModelLimit { model, limit } => {
+                let conversation = r.conversation.clone();
+                let (mark, said) = match limit {
+                    ModelLimit::Tools => (
+                        Some("tools"),
+                        format!(
+                            "{model} takes no tools, so the bot can only chat. Choose another \
+                             model to let it use them."
+                        ),
+                    ),
+                    ModelLimit::Images => (
+                        Some("images"),
+                        format!(
+                            "{model} takes no pictures, so it was given the text alone. Choose \
+                             another model to let it see them."
+                        ),
+                    ),
+                    ModelLimit::Effort => (
+                        None,
+                        format!(
+                            "{model} did not take the thinking level, so it was asked without one."
+                        ),
+                    ),
+                    ModelLimit::WrittenCall => (
+                        None,
+                        format!(
+                            "{model} wrote a tool call as text, so nothing was run. Choose a \
+                             model that can use tools."
+                        ),
+                    ),
+                };
+                if let Some(mark) = mark {
+                    self.model_limits
+                        .entry(bot.to_owned())
+                        .or_default()
+                        .insert(mark);
+                    self.broadcast(&json!({"type": "bots_changed"}));
+                }
+                self.record(bot, &conversation, json!({"type": "notice", "text": said}));
+                return;
             }
             Event::Silent { reason } => {
                 r.silent = Some(reason.clone());

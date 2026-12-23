@@ -72,7 +72,27 @@ pub fn conversation_chip(app: &App, k: &Tokens) -> Option<V> {
 pub fn model_chip(app: &App, k: &Tokens) -> V {
     let model = app.bot().and_then(|b| b.model.as_deref()).unwrap_or("");
     let effort = app.bot().and_then(|b| b.effort.as_deref()).unwrap_or("");
-    let tip = if model.is_empty() {
+    let lacks = |what: &str| {
+        app.bot()
+            .is_some_and(|b| b.model_lacks.iter().any(|l| l == what))
+    };
+    // A bot whose model takes no tools only talks; say so where the model is chosen.
+    let (mark, why) = if lacks("tools") {
+        (
+            Some("Chat only"),
+            "This model takes no tools, so the bot can only chat. Choose another model.",
+        )
+    } else if lacks("images") {
+        (
+            Some("No pictures"),
+            "This model takes no pictures. Choose another model to show it some.",
+        )
+    } else {
+        (None, "")
+    };
+    let tip = if mark.is_some() {
+        why.to_owned()
+    } else if model.is_empty() {
         "App default: this bot has no model of its own".to_owned()
     } else if effort.is_empty() {
         format!("This bot uses {model}. Other bots keep their own.")
@@ -84,26 +104,24 @@ pub fn model_chip(app: &App, k: &Tokens) -> V {
     } else {
         model
     };
-    chip(
-        k,
-        "model-chip",
-        format!(
-            "Model: {which}. {}",
-            if model.is_empty() {
-                "App default"
-            } else {
-                "This bot"
-            }
-        ),
+    let mut label = format!(
+        "Model: {which}. {}",
         if model.is_empty() {
             "App default"
         } else {
-            model
-        },
-        CONTROL_H,
-        None,
-    )
-    .tip(tip)
+            "This bot"
+        }
+    );
+    let mut shown = if model.is_empty() {
+        "App default".to_owned()
+    } else {
+        model.to_owned()
+    };
+    if let Some(mark) = mark {
+        label = format!("{label}. {why}");
+        shown = format!("{mark} · {shown}");
+    }
+    chip(k, "model-chip", label, &shown, CONTROL_H, None).tip(tip)
 }
 
 /// The list or menu that is open, as an overlay against what opened it. Where it is written does

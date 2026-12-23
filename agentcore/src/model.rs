@@ -3,8 +3,8 @@
 //! sign-in may call. The server, the key and which of the two come from the service, for
 //! each call.
 
-use proto::Tokens;
 use proto::deadlines;
+use proto::{ModelLimit, Tokens};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -662,7 +662,14 @@ fn anthropic_body(ask: &Ask) -> Value {
         body["tools"] = json!(tools);
     }
     if let Some(b) = budget {
-        body["thinking"] = json!({"type": "enabled", "budget_tokens": b});
+        if adaptive_thinking(ask.model) {
+            // Claude 4.7 and later send empty thinking text unless asked to summarise it.
+            body["thinking"] = json!({"type": "adaptive", "display": "summarized"});
+            let effort = ask.effort.filter(|e| *e != "minimal").unwrap_or("low");
+            body["output_config"] = json!({"effort": effort});
+        } else {
+            body["thinking"] = json!({"type": "enabled", "budget_tokens": b});
+        }
     }
     body
 }
@@ -868,6 +875,10 @@ struct Refusals {
     usage: bool,
     /// `reasoning_effort` / `reasoning`, taken without.
     effort: bool,
+    /// Tools: every later request is sent without them.
+    tools: bool,
+    /// Pictures, likewise.
+    images: bool,
 }
 
 impl Refused {
@@ -914,6 +925,8 @@ pub enum Delta<'a> {
         wait: Duration,
         error: &'a str,
     },
+    /// The server refused something, and the reply was had without it.
+    Limit(ModelLimit),
 }
 
 #[derive(Default)]
@@ -1054,23 +1067,42 @@ impl Provider {
         // The same for servers that refuse `reasoning_effort` / `reasoning` (issue #18).
         let mut tried_effort = None;
         let mut use_effort = ask.effort.is_some() && !refused.effort;
+        // Tools and pictures are left out only when the server's words say it takes none.
+        let (mut no_tools, mut no_images) = (refused.tools, refused.images);
+        let (mut tried_tools, mut tried_images) = (false, false);
+        let none = Value::Array(Vec::new());
         let mut last = false;
         loop {
             let mut streamed = false;
-            let effective_ask = if use_effort {
-                Ask { ..*ask }
-            } else {
-                Ask {
-                    effort: None,
-                    ..*ask
-                }
-            };
+            let mut effective_ask = Ask { ..*ask };
+            if !use_effort {
+                effective_ask.effort = None;
+            }
+            let offers_tools = ask.tools.as_array().is_some_and(|t| !t.is_empty());
+            let chat_only;
+            if no_tools && offers_tools {
+                chat_only = format!("{}\n\n{NO_TOOLS}", ask.system);
+                effective_ask.system = &chat_only;
+                effective_ask.tools = &none;
+                effective_ask.web_search = false;
+            }
+            let seen: Vec<Value>;
+            if no_images && pictured(ask) {
+                seen = ask
+                    .messages
+                    .iter()
+                    .chain(ask.last)
+                    .map(unpictured)
+                    .collect();
+                effective_ask.messages = &seen;
+                effective_ask.last = None;
+            }
             let once = self
                 .once(
                     base_url,
                     key,
                     api,
-                    (search, usage),
+                    (search && !no_tools, usage),
                     &effective_ask,
                     abort,
                     |d| {
@@ -1104,6 +1136,19 @@ impl Provider {
             {
                 self.refused.mark(base_url, ask.model, |r| r.effort = true);
                 eprintln!("reasoning effort is left out: {first}");
+                if once.is_ok() {
+                    on(Delta::Limit(ModelLimit::Effort));
+                }
+            }
+            if let Err(fail) = &once {
+                if !no_tools && offers_tools && refuses(&fail.why, TOOLS_REFUSED) {
+                    (no_tools, tried_tools) = (true, true);
+                    continue;
+                }
+                if !no_images && pictured(ask) && refuses(&fail.why, IMAGES_REFUSED) {
+                    (no_images, tried_images) = (true, true);
+                    continue;
+                }
             }
             let fail = match once {
                 // Any 400 may be `reasoning_effort`; if the request without it still fails, try next fallback.
@@ -1130,6 +1175,15 @@ impl Provider {
                     return Err(fail);
                 }
                 Ok(mut reply) => {
+                    // Said once, when the request without it has shown that it was the reason.
+                    if tried_tools {
+                        self.refused.mark(base_url, ask.model, |r| r.tools = true);
+                        on(Delta::Limit(ModelLimit::Tools));
+                    }
+                    if tried_images {
+                        self.refused.mark(base_url, ask.model, |r| r.images = true);
+                        on(Delta::Limit(ModelLimit::Images));
+                    }
                     reply.model = ask.model.to_owned();
                     return Ok(reply);
                 }
@@ -1369,6 +1423,101 @@ impl Provider {
 /// Whether `why`, a failed call's reason, is an HTTP 400 (and no other status).
 fn bad_request(why: &str) -> bool {
     why.starts_with("the model server answered 400")
+}
+
+/// What a model that takes no tools is told, under the instructions that speak of them.
+const NO_TOOLS: &str = "You have no tools with this model: none of those named above can be \
+     called. Answer in words, and say so when something needs a tool.";
+
+/// Words a model server uses when it takes no tools.
+const TOOLS_REFUSED: &[&str] = &[
+    "does not support tool",
+    "doesn't support tool",
+    "tools are not supported",
+    "tools is not supported",
+    "tools` is not supported",
+    "tools' is not supported",
+    "tool calling is not supported",
+    "tool use is not supported",
+    "tool use or function calling",
+    "support tool use",
+    "\"auto\" tool choice requires",
+    "does not support function call",
+    "function calling is not supported",
+    "unsupported parameter: 'tools'",
+    "unrecognized request argument supplied: tools",
+];
+
+/// Words a model server uses when it takes no pictures.
+const IMAGES_REFUSED: &[&str] = &[
+    "does not support image",
+    "doesn't support image",
+    "does not support vision",
+    "does not support multimodal",
+    "images are not supported",
+    "image input is not supported",
+    "support image input",
+    "not a multimodal model",
+    "is not multimodal",
+    "image_url is only supported",
+];
+
+/// Whether a refused request (400, or the 404 of a router with no endpoint for it) says one of
+/// `words`. Any other bad request is left as it is.
+fn refuses(why: &str, words: &[&str]) -> bool {
+    if !(bad_request(why) || why.starts_with("the model server answered 404")) {
+        return false;
+    }
+    let why = why.to_lowercase();
+    words.iter().any(|w| why.contains(w))
+}
+
+fn has_images(message: &Value) -> bool {
+    message["images"].as_array().is_some_and(|a| !a.is_empty())
+}
+
+fn pictured(ask: &Ask) -> bool {
+    ask.messages.iter().chain(ask.last).any(has_images)
+}
+
+/// `message` for a model that sees no pictures: without them, and saying one was there.
+fn unpictured(message: &Value) -> Value {
+    let mut message = message.clone();
+    if has_images(&message)
+        && let Some(fields) = message.as_object_mut()
+    {
+        fields.remove("images");
+        let text = fields.get("content").and_then(Value::as_str).unwrap_or("");
+        let text = format!("{text}\n[A picture was here. This model cannot see pictures.]");
+        fields.insert("content".into(), text.into());
+    }
+    message
+}
+
+/// Whether the Claude model `model` takes adaptive thinking: Claude 4.6 and later, of which 4.7
+/// and later refuse a token budget. Named `claude-<family>-<major>[-<minor>]`, however a server
+/// prefixes it; the older `claude-3-…` names and names not of this shape keep the budget.
+fn adaptive_thinking(model: &str) -> bool {
+    let Some((_, name)) = model.split_once("claude-") else {
+        return false;
+    };
+    let mut parts = name.split(['-', '.', '@', ':']);
+    if parts
+        .next()
+        .is_none_or(|family| family.parse::<u32>().is_ok())
+    {
+        return false;
+    }
+    let Some(major) = parts.next().and_then(|p| p.parse::<u32>().ok()) else {
+        return false;
+    };
+    // Eight digits after the major number are a date.
+    let minor = parts
+        .next()
+        .filter(|p| p.len() <= 2)
+        .and_then(|p| p.parse::<u32>().ok())
+        .unwrap_or(0);
+    (major, minor) >= (4, 6)
 }
 
 /// What a hosted search looked for: its query, else the first of its queries, else the page.

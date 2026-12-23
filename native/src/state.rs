@@ -82,6 +82,8 @@ pub struct Bot {
     pub fast_model: Option<String>,
     pub auto_route_fast: bool,
     pub provider_id: Option<String>,
+    /// `tools`, `images`: what the bot's model was found not to take.
+    pub model_lacks: Vec<String>,
     pub project: Option<BotProject>,
 }
 

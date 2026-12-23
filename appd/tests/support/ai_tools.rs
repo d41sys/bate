@@ -646,3 +646,239 @@ fn an_installed_agent_gets_a_screenshot_as_a_picture_and_none_of_a_password_page
     assert!(shot.to_string().contains("No picture was taken"), "{shot}");
     assert_eq!(shot["content"].as_array().unwrap().len(), 1, "{shot}");
 }
+
+/// A service with Bate's own engine and one bot on the made-up model `gemma` of a chat server
+/// that answers with what `answer` makes of each request.
+fn on_model(
+    home: &Path,
+    answer: impl Fn(&Value) -> (u16, String) + Send + Sync + 'static,
+) -> (
+    Service,
+    Window,
+    String,
+    std::sync::Arc<std::sync::Mutex<Vec<ClaudeCall>>>,
+) {
+    build_engine();
+    let (url, calls) = claude_stand_in(move |call| answer(&call.body));
+    let url = url.replace("/anthropic/v1", "/v1");
+    let service = Service::start_with(home, |c| {
+        c.env_remove("APPD_ENGINE")
+            .env_remove("BATE_MODEL_API_KEY")
+            .env("BATE_MODEL_BASE_URL", &url)
+            .env("APPD_LAN_PORT", "0");
+    });
+    let mut w = Window::connect(home);
+    let bot = w.create_bot();
+    w.ok("set_model", json!({"bot": bot, "model": "gemma"}));
+    (service, w, bot, calls)
+}
+
+fn chat_reply(text: &str) -> String {
+    let chunk = json!({"choices": [{"index": 0, "delta": {"content": text},
+        "finish_reason": "stop"}]});
+    format!("data: {chunk}\n\ndata: [DONE]\n\n")
+}
+
+fn chat_refusal(message: &str) -> String {
+    json!({"error": {"message": message, "type": "invalid_request_error"}}).to_string()
+}
+
+/// Sends `text` and waits for the turn's end: the reason, and the bot's history after it.
+fn said_turn(w: &mut Window, bot: &str, nonce: &str, text: &str) -> (Value, Vec<Value>) {
+    w.ok("prompt", json!({"bot": bot, "nonce": nonce, "text": text}));
+    let end = w.wait_for(|f| {
+        f["type"] == "transcript" && f["bot"] == bot && f["entry"]["type"] == "turn_end"
+    });
+    let history = w.ok("open_bot", json!({"bot": bot}))["history"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["entry"].clone())
+        .collect();
+    (end["entry"]["reason"].clone(), history)
+}
+
+fn notices(history: &[Value]) -> Vec<String> {
+    history
+        .iter()
+        .filter(|e| e["type"] == "notice")
+        .map(|e| e["text"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+fn lacks(w: &mut Window) -> Value {
+    w.ok("list_bots", json!({}))["bots"][0]["modelLacks"].clone()
+}
+
+#[test]
+fn a_model_that_takes_no_tools_is_said_once_and_the_bot_goes_on_as_chat_only() {
+    let dirs = home("ai-no-tools");
+    let (_service, mut w, bot, calls) = on_model(&dirs, |body| {
+        if body["tools"].is_array() {
+            (
+                400,
+                chat_refusal("registry.ollama.ai/library/gemma does not support tools"),
+            )
+        } else {
+            (200, chat_reply("Just words."))
+        }
+    });
+    let (end, history) = said_turn(&mut w, &bot, "n1", "hi");
+    assert_eq!(end, "done");
+    assert!(json!(history).to_string().contains("Just words."));
+    let said = notices(&history);
+    assert_eq!(
+        said,
+        [
+            "gemma takes no tools, so the bot can only chat. Choose another model to let it use them."
+        ]
+    );
+    assert_eq!(lacks(&mut w), json!(["tools"]));
+
+    let before = calls.lock().unwrap().len();
+    let (end, history) = said_turn(&mut w, &bot, "n2", "again");
+    assert_eq!(end, "done");
+    assert_eq!(notices(&history), said, "said once");
+    let calls = calls.lock().unwrap();
+    let later = &calls[before..];
+    assert_eq!(later.len(), 1, "no request is spent on tools again");
+    assert!(later[0].body["tools"].is_null(), "{}", later[0].body);
+    let system = later[0].body["messages"][0]["content"].as_str().unwrap();
+    assert!(system.contains("You have no tools"), "{system}");
+    drop(calls);
+
+    // Another model is asked afresh.
+    w.ok("set_model", json!({"bot": bot, "model": "other"}));
+    assert_eq!(lacks(&mut w), Value::Null);
+}
+
+#[test]
+fn another_bad_request_is_not_taken_for_a_model_without_tools() {
+    let dirs = home("ai-bad-request");
+    let (_service, mut w, bot, calls) = on_model(&dirs, |_| {
+        (
+            400,
+            chat_refusal("tools.0.function.parameters: the schema is not valid"),
+        )
+    });
+    let (end, history) = said_turn(&mut w, &bot, "n1", "hi");
+    assert_eq!(end, "error", "{history:?}");
+    assert!(notices(&history).iter().all(|n| !n.contains("tools, so")));
+    assert_eq!(lacks(&mut w), Value::Null);
+    let calls = calls.lock().unwrap();
+    assert!(
+        calls.iter().all(|c| c.body["tools"].is_array()),
+        "never asked without them"
+    );
+}
+
+#[test]
+fn a_model_that_takes_no_pictures_gets_the_text_and_the_person_is_told() {
+    let dirs = home("ai-no-images");
+    let (_service, mut w, bot, calls) = on_model(&dirs, |body| {
+        if body["messages"].to_string().contains("image_url") {
+            (400, chat_refusal("gemma does not support image input"))
+        } else {
+            (200, chat_reply("I read the text."))
+        }
+    });
+    let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+    let id = w.send(
+        "attach",
+        json!({"bot": bot, "name": "dot.png", "data": png, "last": true}),
+    );
+    w.wait_for(|f| f["type"] == "response" && f["id"] == id.as_str());
+    let (end, history) = said_turn(
+        &mut w,
+        &bot,
+        "n1",
+        "what is this\n\nAttached:\n- attachments/dot.png",
+    );
+    assert_eq!(end, "done", "{history:?}");
+    assert_eq!(
+        notices(&history),
+        [
+            "gemma takes no pictures, so it was given the text alone. Choose another model to let it see them."
+        ]
+    );
+    assert_eq!(lacks(&mut w), json!(["images"]));
+    let calls = calls.lock().unwrap();
+    let last = &calls.last().unwrap().body;
+    assert!(last["tools"].is_array(), "it keeps its tools: {last}");
+    assert!(last.to_string().contains("cannot see pictures"), "{last}");
+}
+
+#[test]
+fn a_tool_call_written_as_text_runs_nothing_and_is_said() {
+    let dirs = home("ai-written-call");
+    let written = r#"```json
+{"name": "run", "arguments": {"command": "touch ran"}}
+```"#;
+    let (_service, mut w, bot, calls) = on_model(&dirs, move |_| (200, chat_reply(written)));
+    let (end, history) = said_turn(&mut w, &bot, "n1", "do it");
+    assert_eq!(end, "done");
+    assert_eq!(
+        notices(&history),
+        ["gemma wrote a tool call as text, so nothing was run. Choose a model that can use tools."]
+    );
+    assert!(
+        history.iter().all(|e| e["type"] != "tool_start"),
+        "{history:?}"
+    );
+    assert!(!dirs.join("bots").join(&bot).join("ran").exists());
+    assert_eq!(calls.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn claude_is_asked_to_think_the_way_its_model_takes_and_a_refused_level_is_said() {
+    let (url, calls) = claude_stand_in(|call| {
+        let effort = &call.body["output_config"]["effort"];
+        if effort == "xhigh" {
+            (
+                400,
+                claude_error("invalid_request_error", "effort `xhigh` is not supported"),
+            )
+        } else {
+            (200, claude_reply("Done."))
+        }
+    });
+    let dirs = home("ai-thinking");
+    let _service = start_for_claude(&dirs);
+    let mut w = Window::connect(&dirs);
+    w.ok("set_provider", json!({"url": url, "key": "sk-ant-made-up"}));
+    let bot = w.create_bot();
+    let ask = |w: &mut Window, nonce: &str, model: &str, effort: &str| {
+        w.ok(
+            "set_model",
+            json!({"bot": bot, "model": model, "effort": effort}),
+        );
+        let (end, history) = said_turn(w, &bot, nonce, "hi");
+        assert_eq!(end, "done", "{history:?}");
+        let body = calls.lock().unwrap().last().unwrap().body.clone();
+        (body, notices(&history))
+    };
+    // Claude 4.6 and later: adaptive thinking and an effort, no budget.
+    let (body, said) = ask(&mut w, "n1", "claude-sonnet-5-5", "minimal");
+    assert_eq!(
+        body["thinking"],
+        json!({"type": "adaptive", "display": "summarized"}),
+        "{body}"
+    );
+    assert_eq!(body["output_config"], json!({"effort": "low"}), "{body}");
+    assert!(said.is_empty(), "{said:?}");
+    // Older ones keep the budget.
+    let (body, _) = ask(&mut w, "n2", "claude-haiku-4-5-20251001", "high");
+    assert_eq!(
+        body["thinking"],
+        json!({"type": "enabled", "budget_tokens": 8192}),
+        "{body}"
+    );
+    assert!(body["output_config"].is_null(), "{body}");
+    // A level the model refuses: asked without, and said.
+    let (body, said) = ask(&mut w, "n3", "claude-sonnet-4-6", "xhigh");
+    assert!(body["thinking"].is_null(), "{body}");
+    assert_eq!(
+        said,
+        ["claude-sonnet-4-6 did not take the thinking level, so it was asked without one."]
+    );
+}

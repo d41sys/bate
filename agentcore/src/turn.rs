@@ -17,8 +17,8 @@ use proto::projects::Peer;
 use proto::risk::{BrowserContext, DesktopContext, RiskSummary};
 use proto::tooldefs::{self, browser_schema, desktop_schema};
 use proto::{
-    CheckResult, ContextCategory, ContextReport, ContextSegment, Event, MAX_EVENT_FRAME, TurnEnd,
-    TurnMode,
+    CheckResult, ContextCategory, ContextReport, ContextSegment, Event, MAX_EVENT_FRAME,
+    ModelLimit, TurnEnd, TurnMode,
 };
 use serde_json::{Map, Value, json};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -1268,6 +1268,7 @@ fn event(d: Delta) -> Event {
         Delta::Text(t) => Event::Text { delta: t.into() },
         Delta::Thinking(t) => Event::Thinking { delta: t.into() },
         Delta::Search { .. } => unreachable!("shown as a tool call by `Turn::stream`"),
+        Delta::Limit(_) => unreachable!("sent with its model's name by `Turn::stream`"),
         Delta::Retry {
             attempt,
             wait,
@@ -1279,6 +1280,43 @@ fn event(d: Delta) -> Event {
             error: error.into(),
         },
     }
+}
+
+/// Whether `text`, a whole reply with no call in it, is a call of one of `tools` written out:
+/// a model that cannot make calls does this. Nothing of it is run.
+fn written_call(text: &str, tools: &Value) -> bool {
+    let mut text = text.trim();
+    if let Some(fenced) = text.strip_prefix("```").and_then(|t| t.strip_suffix("```")) {
+        // The rest of the fence's first line names its language.
+        text = fenced.split_once('\n').map_or("", |(_, body)| body.trim());
+    }
+    if ["<tool_call>", "<function=", "[TOOL_CALLS]", "<|tool_call"]
+        .iter()
+        .any(|mark| text.starts_with(mark))
+    {
+        return true;
+    }
+    if !text.starts_with(['{', '[']) {
+        return false;
+    }
+    let Ok(value) = serde_json::from_str::<Value>(text) else {
+        return false;
+    };
+    let call = value.get(0).unwrap_or(&value);
+    let call = if call["function"].is_object() {
+        &call["function"]
+    } else {
+        call
+    };
+    let Some(name) = call["name"].as_str().or_else(|| call["tool"].as_str()) else {
+        return false;
+    };
+    (call.get("arguments").is_some() || call.get("parameters").is_some())
+        && tools
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|t| t["function"]["name"] == name)
 }
 
 /// What the check of a turn's answer is given, and how far the checking has come.
@@ -1788,6 +1826,12 @@ impl Turn {
             self.refresh_context_snapshot(session, mcp, holds);
             if aborted {
                 return Ok((TurnEnd::Aborted, None));
+            }
+            if calls.is_empty() && written_call(&text, &tools) {
+                self.out.send(&Event::ModelLimit {
+                    model: reply_model.clone(),
+                    limit: ModelLimit::WrittenCall,
+                });
             }
             if calls.is_empty() {
                 // A `steer` that came during the last reply was accepted: the model must see it.
@@ -2310,6 +2354,10 @@ impl Turn {
             self.provider
                 .stream(ep_url, ep_key, ep_api, ep_ask, abort, |d| match d {
                     Delta::Retry { .. } => self.out.send(&event(d)),
+                    Delta::Limit(limit) => self.out.send(&Event::ModelLimit {
+                        model: ep_ask.model.to_owned(),
+                        limit,
+                    }),
                     // The provider ran it: shown like a tool call of ours, done at once.
                     Delta::Search { id, query, failed } => {
                         let mut args = Map::new();

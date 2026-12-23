@@ -286,6 +286,7 @@ enum EventKind {
     Silent,
     StructuredOutput,
     TurnEnd,
+    ModelLimit,
 }
 
 impl EventKind {
@@ -322,6 +323,7 @@ impl EventKind {
         Self::BriefCard,
         Self::RewindLesson,
         Self::Silent,
+        Self::ModelLimit,
         Self::StructuredOutput,
         Self::TurnEnd,
     ];
@@ -471,6 +473,10 @@ impl EventKind {
             Self::RewindLesson => Event::RewindLesson {
                 lesson: String::new(),
             },
+            Self::ModelLimit => Event::ModelLimit {
+                model: String::new(),
+                limit: proto::ModelLimit::Tools,
+            },
             Self::Silent => Event::Silent {
                 reason: String::new(),
             },
@@ -517,6 +523,7 @@ impl EventKind {
             Event::Checked { .. } => Self::Checked,
             Event::BriefCard { .. } => Self::BriefCard,
             Event::RewindLesson { .. } => Self::RewindLesson,
+            Event::ModelLimit { .. } => Self::ModelLimit,
             Event::Silent { .. } => Self::Silent,
             Event::StructuredOutput { .. } => Self::StructuredOutput,
             Event::TurnEnd { .. } => Self::TurnEnd,

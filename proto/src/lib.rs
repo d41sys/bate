@@ -316,6 +316,20 @@ pub enum Op {
     Stop,
 }
 
+/// See [`Event::ModelLimit`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ModelLimit {
+    /// The server refused tools: the model can only chat.
+    Tools,
+    /// The server refused pictures: the model gets the text alone.
+    Images,
+    /// The server refused the thinking level.
+    Effort,
+    /// The model wrote a tool call as text: nothing of it was run.
+    WrittenCall,
+}
+
 /// Every event an engine sends. Closed: an unknown `type` does not parse.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(
@@ -519,6 +533,12 @@ pub enum Event {
         from: String,
         to: String,
         error: String,
+    },
+    /// Something `model` does not take, or did that was not acted on. The service says it in a
+    /// plain sentence; the engine asked without it, so the turn went on.
+    ModelLimit {
+        model: String,
+        limit: ModelLimit,
     },
     /// What the check of the bot's answer said, with the check's own words in `note`, and the
     /// `by` that made it: a model's name, or a bot's (empty when none was reached). Part of the transcript, between the
