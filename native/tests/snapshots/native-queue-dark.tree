@@ -188,45 +188,42 @@ generic @0,0,900,720
          generic @592.4,94,75.66,2
        generic @288,96,580,1
    generic #log @264,99,628,451 sc=0,0,0,0 end
-    list #rows-b2-c-b2 @264,99,628,172 ls=2,0,1
-     generic #1 @264,99,628,100 i=0
+    list #rows-b2-c-b2 @264,99,628,114 ls=2,0,1
+     generic #1 @264,99,628,70 i=0
       generic @264,99,628,16
-      generic @264,115,628,84
-       generic @288,115,580,84
-        generic @597.73,123,270.27,38
-         text @613.73,131,238.27,22 t="Rename the crates in the barn folder."
-        generic @689.04,165,178.96,26
-         generic @689.04,165,104,26
-          button #copy-1 @689.04,165,26,26 lb="Copy the message" tab tip="Copy the message"
-           image @695.04,171,14,14 deco
-          button #retry-1 @715.04,165,26,26 lb="Retry" dis tip="Retry: send it again"
-           image @721.04,171,14,14 deco dis
-          button #edit-1 @741.04,165,26,26 lb="Edit" dis tip="Edit"
-           image @747.04,171,14,14 deco dis
-          button #fork-1 @767.04,165,26,26 lb="Fork" dis tip="Fork: a new conversation from before this message; this one stays as it is"
-           image @773.04,171,14,14 deco dis
-         text @797.04,170,70.96,16 t="Today 09:30"
-     generic #3 @264,199,628,72 i=1
-      generic @288,199,580,72
-       generic @288,207,580,24
-        generic @288,207,24,24
-         text @294.76,211,10.49,16 t="Q"
-        text @320,210,28.53,18 t="Quill"
-       generic #m3 @288,235,580,28
-        text #m3/b1 @288,235,580,28 t="I'll list the crates first, then rename each one."
-       generic @812,241,56,30
-        button #copy-reply-3 @814,243,26,26 lb="Copy the reply" tab tip="Copy the reply"
-         image @820,249,14,14 deco
-        button #read-3 @840,243,26,26 lb="Read aloud" dis tip="Read aloud"
-         image @846,249,14,14 deco dis
-    generic @264,271,628,34
-     generic @288,271,580,34
-      status @288,279,580,18 lb="Working…"
-       generic @288,285.5,23,5
-        generic #working-dot-0 @288,285.5,5,5
-        generic #working-dot-1 @297,285.5,5,5
-        generic #working-dot-2 @306,285.5,5,5
-       text @315,279,60.21,18 t="Working…"
+      generic @264,115,628,54
+       generic @288,115,580,54
+        generic @410.77,123,457.23,38
+         generic @410.77,135,178.96,26
+          generic @410.77,135,104,26
+           button #copy-1 @410.77,135,26,26 lb="Copy the message" tab tip="Copy the message"
+            image @416.77,141,14,14 deco
+           button #retry-1 @436.77,135,26,26 lb="Retry" dis tip="Retry: send it again"
+            image @442.77,141,14,14 deco dis
+           button #edit-1 @462.77,135,26,26 lb="Edit" dis tip="Edit"
+            image @468.77,141,14,14 deco dis
+           button #fork-1 @488.77,135,26,26 lb="Fork" dis tip="Fork: a new conversation from before this message; this one stays as it is"
+            image @494.77,141,14,14 deco dis
+          text @518.77,140,70.96,16 t="Today 09:30"
+         generic @597.73,123,270.27,38
+          text @613.73,131,238.27,22 t="Rename the crates in the barn folder."
+     generic #3 @264,169,628,44 i=1
+      generic @288,169,580,44
+       generic #m3 @288,177,580,28
+        text #m3/b1 @288,177,580,28 t="I'll list the crates first, then rename each one."
+       generic @812,183,56,30
+        button #copy-reply-3 @814,185,26,26 lb="Copy the reply" tab tip="Copy the reply"
+         image @820,191,14,14 deco
+        button #read-3 @840,185,26,26 lb="Read aloud" dis tip="Read aloud"
+         image @846,191,14,14 deco dis
+    generic @264,213,628,34
+     generic @288,213,580,34
+      status @288,221,580,18 lb="Working…"
+       generic @288,227.5,23,5
+        generic #working-dot-0 @288,227.5,5,5
+        generic #working-dot-1 @297,227.5,5,5
+        generic #working-dot-2 @306,227.5,5,5
+       text @315,221,60.21,18 t="Working…"
    generic #jump-box @264,550,628,0
    generic #asks @264,550,628,38
     generic @264,550,628,38

@@ -40,14 +40,13 @@ use weft_md::{CodeHeader, MdStyle, Quote, TableRules};
 
 type V = El<App>;
 
-/// How a reply's Markdown is set: what `.bubble` does to a quote (a soft block, not a bar), a block
-/// of code (no line round it, under a strip with its language and its Copy) and a table (one line
-/// under the head).
+/// How a reply's Markdown is set, as weft draws it: a quote with a bar at its start, code in a
+/// bordered block under a strip with its language and its Copy, a table ruled by its rows.
 pub const MARKDOWN: MdStyle = MdStyle {
-    quote: Quote::Soft,
-    code_border: false,
+    quote: Quote::Bar,
+    code_border: true,
     code_header: CodeHeader::Always,
-    table_rules: TableRules::HeadLine,
+    table_rules: TableRules::Grid,
 };
 
 /// The window is too narrow for the sidebar beside the page.
@@ -1145,7 +1144,7 @@ fn conversation(app: &App, cx: &Cx, k: &Tokens) -> V {
         );
     if app.show_working() {
         // After the list, not a row of it: a row that is built does not play how it comes in.
-        log = log.child(working_row(app, cx, k));
+        log = log.child(working_row(cx, k));
     }
     log
 }
@@ -1171,7 +1170,7 @@ fn row_text(app: &App, i: usize) -> String {
 fn message(app: &App, cx: &Cx, i: usize) -> V {
     let k = Tokens::of(cx.scheme());
     let item = app.shown.get(i).expect("a row of the list is a shown item");
-    let before = i.checked_sub(1).and_then(|b| app.shown.get(b));
+    let took = turn_took(app, i);
     let latest = i + 1 == app.shown.len();
     let live = app.working() && latest;
     // A message that arrives fades in; one built as it is scrolled to does not play this.
@@ -1179,11 +1178,6 @@ fn message(app: &App, cx: &Cx, i: usize) -> V {
         .gap(SPACE_1)
         .pad_xy(0.0, SPACE_2)
         .enter(crate::controls::arrive());
-    if !matches!(item, Shown::Item(Item::User(_)))
-        && let Some(head) = turn_head(app, before, &k)
-    {
-        inner = inner.child(head);
-    }
     let mut person = false;
     match item {
         Shown::Item(Item::User(said)) => {
@@ -1222,7 +1216,7 @@ fn message(app: &App, cx: &Cx, i: usize) -> V {
         }
         Shown::Run { id, parts } => {
             let turn_id = chat::turn_nonce_at(&app.shown, i);
-            inner = inner.child(run(app, *id, turn_id, parts, live, &k));
+            inner = inner.child(run(app, *id, turn_id, parts, took, live, &k));
         }
         Shown::Plan { id, steps } => inner = inner.child(plan(*id, steps, &k)),
         Shown::Item(item) => inner = inner.child(line(cx, app, item, latest, &k)),
@@ -1254,52 +1248,21 @@ pub(crate) fn column_in(lane: f32, inner: V) -> V {
         .child(inner.w_full().max_w(lane))
 }
 
-/// `.item .from`: who said it, for the first thing the bot does after a message of the person's
-/// (`before` is what is above it).
-fn turn_head(app: &App, before: Option<&Shown>, k: &Tokens) -> Option<V> {
-    if matches!(before, Some(b) if !matches!(b, Shown::Item(Item::User(_)))) {
-        return None;
-    }
-    let bot = app.bot()?;
-    let took = match before {
-        Some(Shown::Item(Item::User(Said {
+/// How long the turn took, when `shown[i]` is the first thing the bot did in it.
+fn turn_took(app: &App, i: usize) -> Option<String> {
+    match app.shown.get(i.checked_sub(1)?)? {
+        Shown::Item(Item::User(Said {
             took: Some(took), ..
-        }))) => Some(times::took(*took)),
+        })) => Some(times::took(*took)),
         _ => None,
-    };
-    Some(from_line(bot, took, k))
-}
-
-/// `.item .from`: who said it, at the head of the bot's turn.
-fn from_line(bot: &Bot, took: Option<String>, k: &Tokens) -> V {
-    let mut r = row()
-        .gap(SPACE_2)
-        .align(Align::Center)
-        .h(AVATAR_CHAT)
-        .child(avatar(bot, AVATAR_CHAT, k));
-    r = r.child(
-        text(&bot.name)
-            .font_size(SIZE_UI)
-            .line_height(LEADING)
-            .weight(WEIGHT_STRONG)
-            .color(k.fg),
-    );
-    if let Some(took) = took {
-        r = r.child(
-            text(took)
-                .font_size(SIZE_UI)
-                .line_height(LEADING)
-                .color(k.fg_muted),
-        );
     }
-    r
 }
 
-/// `.item.user`: a bubble at the end edge, and under it when it was said.
 fn user_message(app: &App, said: &Said, colw: f32, k: &Tokens) -> Vec<V> {
-    let long = chat::is_long(&said.text);
+    let (typed, files) = chat::attached(&said.text);
+    let long = chat::is_long(typed);
     let whole = app.whole.get(&said.id).copied().unwrap_or(false);
-    let mut body = text(said.text.clone())
+    let mut body = text(typed.to_owned())
         .font_size(SIZE_BUBBLE)
         .line_height(LEADING_BUBBLE)
         .color(k.fg);
@@ -1313,15 +1276,27 @@ fn user_message(app: &App, said: &Said, colw: f32, k: &Tokens) -> Vec<V> {
         .clip()
         .child(body);
     // At most three quarters of the column; one that is short is as wide as its words.
-    let lines = said.text.split('\n').count();
-    if lines > 1 || said.text.chars().count() as f32 * 7.2 > colw * 0.75 - 2.0 * SPACE_4 {
+    let lines = typed.split('\n').count();
+    if lines > 1 || typed.chars().count() as f32 * 7.2 > colw * 0.75 - 2.0 * SPACE_4 {
         bubble = bubble.w(colw * 0.75);
     }
     if long && !whole {
         bubble = bubble.h(BUBBLE_FOLDED_H);
     }
-    let mut out = vec![bubble];
+    let mut out = Vec::new();
+    if !files.is_empty() {
+        out.push(
+            wrap_row()
+                .gap(SPACE_1)
+                .line_gap(SPACE_1)
+                .justify(Justify::End)
+                .children(files.iter().map(|path| file_chip(path, k))),
+        );
+    }
+    // The bubble is put beside its actions further down, so that they take no height.
+    let mut bubble = (!typed.is_empty()).then_some(bubble);
     if long {
+        out.extend(bubble.take());
         let id = said.id;
         out.push(
             row()
@@ -1388,6 +1363,7 @@ fn user_message(app: &App, said: &Said, colw: f32, k: &Tokens) -> Vec<V> {
         .h(CONTROL_H_SMALL)
         .gap(SPACE_1)
         .align(Align::Center)
+        .shrink(0.0)
         .show_on_hover()
         .animate(Motion::ease(FAST))
         .child(actions);
@@ -1399,8 +1375,40 @@ fn user_message(app: &App, said: &Said, colw: f32, k: &Tokens) -> Vec<V> {
                 .color(k.fg_muted),
         );
     }
-    out.push(meta);
+    out.push(
+        row()
+            .gap(SPACE_2)
+            .align(Align::End)
+            .child(meta)
+            .children(bubble.map(|b| b.min_w(0.0).shrink(1.0))),
+    );
     out
+}
+
+/// A file that went with a message, by its name; the whole path is its tooltip.
+fn file_chip(path: &str, k: &Tokens) -> V {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    let name = crate::reveal::mark_plain(name);
+    row()
+        .role(Role::Group)
+        .label(format!("Attached file {name}"))
+        .gap(SPACE_2)
+        .align(Align::Center)
+        .h(CONTROL_H_SMALL)
+        .max_w(THREAD_W / 2.0)
+        .pad_xy(SPACE_2, 0.0)
+        .radius(RADIUS_M)
+        .fill(k.fill())
+        .tip(crate::reveal::mark_plain(path))
+        .child(sign(Glyph::FileText, 14.0, k.fg_muted))
+        .child(
+            text(name)
+                .max_lines(1)
+                .shrink(1.0)
+                .font_size(SIZE_UI)
+                .line_height(LEADING)
+                .color(k.fg),
+        )
 }
 
 /// Copy, a control wide, quiet until pointed at.
@@ -1457,14 +1465,9 @@ pub(crate) fn reply(app: &App, cx: &Cx, id: i64, words: &str) -> V {
     md.view(cx)
 }
 
-/// `.item.working`: three dots and a word under the last message while the bot works; the
-/// first thing the bot does after a message of the person's says who.
-fn working_row(app: &App, cx: &Cx, k: &Tokens) -> V {
-    let mut inner = col().gap(SPACE_1).pad_xy(0.0, SPACE_2);
-    if let Some(head) = turn_head(app, app.shown.last(), k) {
-        inner = inner.child(head);
-    }
-    column(inner.child(working(cx, k)))
+/// `.item.working`: three dots and a word under the last message while the bot works.
+fn working_row(cx: &Cx, k: &Tokens) -> V {
+    column(col().pad_xy(0.0, SPACE_2).child(working(cx, k)))
 }
 
 pub(crate) fn working(cx: &Cx, k: &Tokens) -> V {
@@ -1567,17 +1570,33 @@ fn fold_head(glyph: weft::Builtin, words: &str, open: bool, k: &Tokens) -> V {
         )
 }
 
-/// What was done between two replies: one quiet line of weft's disclosure, which opens to a card
-/// with a row for each call and thought.
-fn run(app: &App, id: i64, turn_id: Option<&str>, parts: &[Part], live: bool, k: &Tokens) -> V {
+/// What was done between two replies, on one row: what and on what, how long the turn took, how
+/// it went, and the way to the changed files. It opens to a card with a row for each call and
+/// thought.
+fn run(
+    app: &App,
+    id: i64,
+    turn_id: Option<&str>,
+    parts: &[Part],
+    took: Option<String>,
+    live: bool,
+    k: &Tokens,
+) -> V {
     let described = chat::describe(parts, live);
     let open = app.runs.get(&id).copied().unwrap_or(live);
-    let words = if described.failed > 0 {
-        format!("{}, {} failed", described.text, described.failed)
-    } else {
-        described.text.clone()
-    };
-    let head = fold_head(
+    let one = chat::one_call(parts, live);
+    let alone = one.is_some();
+    // The row's name leaves out how many failed, which its sign and words say.
+    let name = one.unwrap_or(described.text);
+    let mut words = name.clone();
+    if described.failed > 0 {
+        words = if alone {
+            format!("{words}, failed")
+        } else {
+            format!("{words}, {} failed", described.failed)
+        };
+    }
+    let mut head = fold_head(
         if described.failed > 0 {
             weft::Builtin::Warning
         } else {
@@ -1587,8 +1606,24 @@ fn run(app: &App, id: i64, turn_id: Option<&str>, parts: &[Part], live: bool, k:
         open,
         k,
     )
-    .label(described.text.clone())
+    .label(name)
     .align_self(Align::Start);
+    if let Some(took) = took {
+        head = head.child(
+            text(took)
+                .shrink(0.0)
+                .font_size(SIZE_SMALL)
+                .line_height(LEADING_SMALL)
+                .color(k.fg_muted),
+        );
+    }
+    head = head.child(if described.failed > 0 {
+        sign(Glyph::CircleAlert, 12.0, k.danger)
+    } else if described.running {
+        dot(k.accent)
+    } else {
+        sign(Glyph::CircleCheck, 12.0, k.fg_muted)
+    });
     let body = if open {
         col()
             .shrink(0.0)
@@ -1596,11 +1631,11 @@ fn run(app: &App, id: i64, turn_id: Option<&str>, parts: &[Part], live: bool, k:
             .radius(RADIUS_L)
             .fill(k.bg_raised)
             .border(1.0, k.border)
-            .children(parts.iter().map(|part| part_row(app, part, live, k)))
+            .children(parts.iter().map(|part| part_row(app, part, alone, live, k)))
     } else {
         col()
     };
-    let mut out = col().child(weft::disclosure_with(
+    let fold = weft::disclosure_with(
         format!("run-{id}"),
         head,
         open,
@@ -1608,14 +1643,21 @@ fn run(app: &App, id: i64, turn_id: Option<&str>, parts: &[Part], live: bool, k:
             app.runs.insert(id, to);
         },
         body,
-    ));
-    if let Some(changed) = changes::changed(app, id, turn_id, parts, k) {
-        out = out.child(changed);
+    );
+    match changes::changed(app, id, turn_id, parts, k) {
+        // Shut, the changes are at the end of the row; open, under the card.
+        Some(changed) if !open => wrap_row()
+            .gap(SPACE_2)
+            .align(Align::Center)
+            .child(fold)
+            .child(changed),
+        Some(changed) => col().child(fold).child(changed),
+        None => col().child(fold),
     }
-    out
 }
 
-fn part_row(app: &App, part: &Part, live: bool, k: &Tokens) -> V {
+/// `alone`: it is the run's only call, so its arguments and output show with the run.
+fn part_row(app: &App, part: &Part, alone: bool, live: bool, k: &Tokens) -> V {
     match part {
         Part::Thinking { id, text: words } => {
             let (id, open) = (*id, app.calls.get(id).copied().unwrap_or(true));
@@ -1630,13 +1672,13 @@ fn part_row(app: &App, part: &Part, live: bool, k: &Tokens) -> V {
                     .build(cx)
             })
         }
-        Part::Tool(call) => call_row(app, call, live, k),
+        Part::Tool(call) => call_row(app, call, alone, live, k),
     }
 }
 
-fn call_row(app: &App, call: &Call, live: bool, k: &Tokens) -> V {
+fn call_row(app: &App, call: &Call, alone: bool, live: bool, k: &Tokens) -> V {
     let id = call.id;
-    let open = app.calls.get(&id).copied().unwrap_or(false);
+    let open = app.calls.get(&id).copied().unwrap_or(alone);
     let bad = call.is_error == Some(true);
     let aim = chat::aim(call);
     let mut head = fold_head(
@@ -1730,35 +1772,20 @@ fn line(cx: &Cx, app: &App, item: &Item, latest: bool, k: &Tokens) -> V {
                 }
                 r
             }
-            "aborted" => {
-                let mut r = row()
-                    .gap(SPACE_2)
-                    .align(Align::Center)
-                    .child(quiet("Stopped.".to_owned()));
-                if let Some(b) = retry() {
-                    r = r.child(b);
-                }
-                r
-            }
             _ => {
+                let aborted = reason == "aborted";
+                let (ink, words) = if aborted {
+                    (k.fg_muted, "Stopped.".to_owned())
+                } else {
+                    let why = error.as_deref().unwrap_or(reason);
+                    (k.danger, format!("The reply failed: {why}"))
+                };
                 let mut r = row()
                     .gap(SPACE_2)
                     .align(Align::Center)
-                    .pad_xy(SPACE_3, SPACE_2)
-                    .radius(RADIUS_L)
-                    .fill(k.danger.with_alpha(0.08))
-                    .child(sign(Glyph::CircleAlert, 14.0, k.danger))
-                    .child(
-                        text(format!(
-                            "The reply failed: {}",
-                            error.as_deref().unwrap_or(reason)
-                        ))
-                        .font_size(SIZE_UI)
-                        .line_height(LEADING)
-                        .color(k.fg)
-                        .w(0.0)
-                        .grow(1.0),
-                    );
+                    .child(sign(Glyph::CircleAlert, 14.0, ink))
+                    // As wide as its words, so that Retry is right after them.
+                    .child(quiet(words).shrink(1.0).min_w(0.0));
                 if let Some(b) = retry() {
                     r = r.child(b);
                 }
@@ -1859,12 +1886,12 @@ fn composer(app: &App, cx: &Cx, k: &Tokens, bot: &Bot) -> V {
         "Drop the files here to attach them".to_owned()
     } else if bot.paused {
         "Resume the bot to send a message".to_owned()
+    } else if !app.state.questions.is_empty() {
+        "Or say what to do instead: that denies the request".to_owned()
     } else if working && agent {
         "Enter queues it for when the bot is done".to_owned()
     } else if working {
         "Enter queues it for when the bot is done, ⌥Enter steers the turn now".to_owned()
-    } else if !app.state.questions.is_empty() {
-        "Or say what to do instead: that denies the request".to_owned()
     } else {
         format!("Message {}", bot.name)
     };

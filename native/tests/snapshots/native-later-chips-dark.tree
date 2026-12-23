@@ -197,38 +197,34 @@ generic @0,0,900,720
          generic @592.4,94,75.66,2
        generic @288,96,580,1
    generic #log @264,99,628,417 sc=0,0,0,0 end
-    list #rows-b1-c-b1-plums @264,99,628,206 ls=2,0,1
-     generic #1 @264,99,628,100 i=0
+    list #rows-b1-c-b1-plums @264,99,628,148 ls=2,0,1
+     generic #1 @264,99,628,70 i=0
       generic @264,99,628,16
-      generic @264,115,628,84
-       generic @288,115,580,84
-        generic @623.78,123,244.22,38
-         text @639.78,131,212.22,22 t="Which plums make the best jam?"
-        generic @667.38,165,200.62,26
-         generic @667.38,165,104,26
-          button #copy-1 @667.38,165,26,26 lb="Copy the message" tab tip="Copy the message"
-           image @673.38,171,14,14 deco
-          button #retry-1 @693.38,165,26,26 lb="Retry" tab tip="Retry: send it again"
-           image @699.38,171,14,14 deco
-          button #edit-1 @719.38,165,26,26 lb="Edit" tab tip="Edit"
-           image @725.38,171,14,14 deco
-          button #fork-1 @745.38,165,26,26 lb="Fork" tab tip="Fork: a new conversation from before this message; this one stays as it is"
-           image @751.38,171,14,14 deco
-         text @775.38,170,92.62,16 t="Yesterday 20:45"
-     generic #3 @264,199,628,106 i=1
-      generic @288,199,580,106
-       generic @288,207,580,24
-        generic @288,207,24,24
-         text @293.99,211,12.03,16 t="M"
-        text @320,210,38.27,18 t="Maple"
-        text @366.27,210,18.54,18 t="8 s"
-       generic #m3 @288,235,580,28
-        text #m3/b1 @288,235,580,28 t="The late blue plums: they hold their shape."
-       generic @288,267,56,30
-        button #copy-reply-3 @290,269,26,26 lb="Copy the reply" tab tip="Copy the reply"
-         image @296,275,14,14 deco
-        button #read-3 @316,269,26,26 lb="Read aloud" tab tip="Read aloud"
-         image @322,275,14,14 deco
+      generic @264,115,628,54
+       generic @288,115,580,54
+        generic @415.16,123,452.84,38
+         generic @415.16,135,200.62,26
+          generic @415.16,135,104,26
+           button #copy-1 @415.16,135,26,26 lb="Copy the message" tab tip="Copy the message"
+            image @421.16,141,14,14 deco
+           button #retry-1 @441.16,135,26,26 lb="Retry" tab tip="Retry: send it again"
+            image @447.16,141,14,14 deco
+           button #edit-1 @467.16,135,26,26 lb="Edit" tab tip="Edit"
+            image @473.16,141,14,14 deco
+           button #fork-1 @493.16,135,26,26 lb="Fork" tab tip="Fork: a new conversation from before this message; this one stays as it is"
+            image @499.16,141,14,14 deco
+          text @523.16,140,92.62,16 t="Yesterday 20:45"
+         generic @623.78,123,244.22,38
+          text @639.78,131,212.22,22 t="Which plums make the best jam?"
+     generic #3 @264,169,628,78 i=1
+      generic @288,169,580,78
+       generic #m3 @288,177,580,28
+        text #m3/b1 @288,177,580,28 t="The late blue plums: they hold their shape."
+       generic @288,209,56,30
+        button #copy-reply-3 @290,211,26,26 lb="Copy the reply" tab tip="Copy the reply"
+         image @296,217,14,14 deco
+        button #read-3 @316,211,26,26 lb="Read aloud" tab tip="Read aloud"
+         image @322,217,14,14 deco
    generic #jump-box @264,516,628,0
    generic #asks @264,516,628,72
     generic @264,516,628,72

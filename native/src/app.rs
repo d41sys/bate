@@ -646,7 +646,10 @@ impl App {
     /// The mark that the bot works shows under the last message, unless that is a run of calls,
     /// which says so itself.
     pub fn show_working(&self) -> bool {
-        self.working() && !matches!(self.shown.last(), Some(Shown::Run { .. }))
+        // A bot that waits for the person says so in its header, once, and is not at work.
+        self.working()
+            && self.state.questions.is_empty()
+            && !matches!(self.shown.last(), Some(Shown::Run { .. }))
     }
 
     /// The bot works: a turn runs in the conversation shown, or the service says it is busy.

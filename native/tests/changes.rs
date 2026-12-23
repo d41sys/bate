@@ -342,9 +342,8 @@ fn undo_outcome_shows_a_dismissible_status_in_the_changes_pane_for_success_and_c
 // ---- The line under a run, and how the pane opens ----
 
 #[test]
-fn a_run_that_wrote_files_says_how_many_and_offers_see_changes_until_the_bot_works_again() {
+fn a_run_that_wrote_files_offers_see_changes_until_the_bot_works_again() {
     let mut w = world_at((1180.0, 760.0));
-    assert_eq!(count_of(&mut w.rt, "Changed 1 file"), 2);
     assert_eq!(count_of(&mut w.rt, "See changes"), 2);
     assert!(has_key(&mut w.rt, "see-changes-19") && has_key(&mut w.rt, "see-changes-26"));
     // A run that wrote two files says so in the plural.
@@ -367,7 +366,9 @@ fn a_run_that_wrote_files_says_how_many_and_offers_see_changes_until_the_bot_wor
         .say("b1", json!({"type": "turn_end", "reason": "done"}));
     settle(&mut w.rt, |a| !a.working());
     native::window::rest(&mut w.rt);
-    assert_eq!(count_of(&mut w.rt, "Changed 2 files"), 1);
+    // The run's own row says what was written; no second line counts it again.
+    assert_eq!(count_of(&mut w.rt, "Wrote 1 file, edited 1 file"), 1);
+    assert_eq!(count_of(&mut w.rt, "Changed 2 files"), 0);
     assert_eq!(count_of(&mut w.rt, "See changes"), 3);
 }
 

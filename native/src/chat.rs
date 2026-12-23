@@ -1074,6 +1074,35 @@ pub fn describe(parts: &[Part], live: bool) -> Described {
     }
 }
 
+/// A run of one call, said with what it acted on: "Wrote notes/plums.md". `None` for more calls
+/// than one, which are counted by [`describe`], and for a connector's tool.
+pub fn one_call(parts: &[Part], live: bool) -> Option<String> {
+    let mut calls = parts.iter().filter_map(|part| match part {
+        Part::Tool(call) => Some(call),
+        Part::Thinking { .. } => None,
+    });
+    let call = calls.next()?;
+    let Key::Kind(kind) = say(&call.tool) else {
+        return None;
+    };
+    // A search's aim says what was done by itself.
+    if calls.next().is_some() || call.tool == "web_search" || kind == "other" {
+        return None;
+    }
+    let (past, now, ..) = words(kind);
+    let verb = if live && call.output.is_none() {
+        now
+    } else {
+        past
+    };
+    let mut line = format!("{verb} {}", aim(call));
+    // Every verb is ASCII.
+    if let Some(first) = line.get_mut(..1) {
+        first.make_ascii_uppercase();
+    }
+    Some(line)
+}
+
 /// The first of the values that is a text with something in it.
 fn first<'a>(values: impl IntoIterator<Item = Option<&'a Json>>) -> Option<&'a str> {
     values
@@ -1123,6 +1152,27 @@ pub fn given(args: &Json) -> Cow<'_, str> {
     let mut out = String::new();
     args.pretty(0, &mut out);
     Cow::Owned(out)
+}
+
+/// A message of the person's apart from the files that went with it: the words, and the path of
+/// each line of the `Attached:` list the window wrote under them. A list of any other shape is
+/// words.
+pub fn attached(text: &str) -> (&str, Vec<&str>) {
+    let (words, list) = match text.strip_prefix("Attached:\n") {
+        Some(list) => ("", list),
+        None => match text.rsplit_once("\n\nAttached:\n") {
+            Some(parts) => parts,
+            None => return (text, Vec::new()),
+        },
+    };
+    let files: Option<Vec<&str>> = list
+        .lines()
+        .map(|line| line.strip_prefix("- attachments/").map(|_| &line[2..]))
+        .collect();
+    match files {
+        Some(files) if !files.is_empty() => (words, files),
+        _ => (text, Vec::new()),
+    }
 }
 
 /// Whether a message of the person's is cut until asked for: a pasted log would push the bot's answer out of sight.

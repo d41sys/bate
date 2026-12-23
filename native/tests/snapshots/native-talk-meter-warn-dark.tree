@@ -184,44 +184,40 @@ generic @0,0,900,720
          generic @592.4,84,75.66,2
        generic @288,86,580,1
    generic #log @264,89,628,499 sc=0,0,0,0 end
-    list #rows-b6-c-b6 @264,89,628,214 ls=3,0,2
-     generic #1 @264,89,628,100 i=0
+    list #rows-b6-c-b6 @264,89,628,156 ls=3,0,2
+     generic #1 @264,89,628,70 i=0
       generic @264,89,628,16
-      generic @264,105,628,84
-       generic @288,105,580,84
-        generic @681.6,113,186.4,38
-         text @697.6,121,154.4,22 t="Write the weekly report."
-        generic @689.04,155,178.96,26
-         generic @689.04,155,104,26
-          button #copy-1 @689.04,155,26,26 lb="Copy the message" tab tip="Copy the message"
-           image @695.04,161,14,14 deco
-          button #retry-1 @715.04,155,26,26 lb="Retry" tab tip="Retry: send it again"
-           image @721.04,161,14,14 deco
-          button #edit-1 @741.04,155,26,26 lb="Edit" tab tip="Edit"
-           image @747.04,161,14,14 deco
-          button #fork-1 @767.04,155,26,26 lb="Fork" tab tip="Fork: a new conversation from before this message; this one stays as it is"
-           image @773.04,161,14,14 deco
-         text @797.04,160,70.96,16 t="Today 09:30"
-     generic #3 @264,189,628,72 i=1
-      generic @288,189,580,72
-       generic @288,197,580,24
-        generic @288,197,24,24
-         text @295.57,201,8.86,16 t="S"
-        text @320,200,40.06,18 t="Sedge"
-        text @368.06,200,18.54,18 t="8 s"
-       generic #m3 @288,225,580,28
-        text #m3/b1 @288,225,580,28 t="I have the first two sections done."
-       generic @812,231,56,30
-        button #copy-reply-3 @814,233,26,26 lb="Copy the reply" tab tip="Copy the reply"
-         image @820,239,14,14 deco
-        button #read-3 @840,233,26,26 lb="Read aloud" tab tip="Read aloud"
-         image @846,239,14,14 deco
-     generic #4 @264,261,628,42 i=2
-      generic @288,261,580,42
-       generic @288,269,580,26
-        text @288,273,253.3,18 t="The turn stopped: it reached its step limit."
-        button #continue-turn @549.3,269,68.2,26 lb="Continue" tab
-         text @557.3,274.5,52.2,15 t="Continue"
+      generic @264,105,628,54
+       generic @288,105,580,54
+        generic @494.65,113,373.35,38
+         generic @494.65,125,178.96,26
+          generic @494.65,125,104,26
+           button #copy-1 @494.65,125,26,26 lb="Copy the message" tab tip="Copy the message"
+            image @500.65,131,14,14 deco
+           button #retry-1 @520.65,125,26,26 lb="Retry" tab tip="Retry: send it again"
+            image @526.65,131,14,14 deco
+           button #edit-1 @546.65,125,26,26 lb="Edit" tab tip="Edit"
+            image @552.65,131,14,14 deco
+           button #fork-1 @572.65,125,26,26 lb="Fork" tab tip="Fork: a new conversation from before this message; this one stays as it is"
+            image @578.65,131,14,14 deco
+          text @602.65,130,70.96,16 t="Today 09:30"
+         generic @681.6,113,186.4,38
+          text @697.6,121,154.4,22 t="Write the weekly report."
+     generic #3 @264,159,628,44 i=1
+      generic @288,159,580,44
+       generic #m3 @288,167,580,28
+        text #m3/b1 @288,167,580,28 t="I have the first two sections done."
+       generic @812,173,56,30
+        button #copy-reply-3 @814,175,26,26 lb="Copy the reply" tab tip="Copy the reply"
+         image @820,181,14,14 deco
+        button #read-3 @840,175,26,26 lb="Read aloud" tab tip="Read aloud"
+         image @846,181,14,14 deco
+     generic #4 @264,203,628,42 i=2
+      generic @288,203,580,42
+       generic @288,211,580,26
+        text @288,215,253.3,18 t="The turn stopped: it reached its step limit."
+        button #continue-turn @549.3,211,68.2,26 lb="Continue" tab
+         text @557.3,216.5,52.2,15 t="Continue"
    generic #jump-box @264,588,628,0
    generic #asks @264,588,628,0
    generic @264,588,628,124

@@ -184,36 +184,32 @@ generic @0,0,900,720
          generic @592.4,84,75.66,2
        generic @288,86,580,1
    generic #log @264,89,628,499 sc=0,0,0,0 end
-    list #rows-b5-c-b5 @264,89,628,186 ls=2,0,1
-     generic #1 @264,89,628,100 i=0
+    list #rows-b5-c-b5 @264,89,628,112 ls=2,0,1
+     generic #1 @264,89,628,70 i=0
       generic @264,89,628,16
-      generic @264,105,628,84
-       generic @288,105,580,84
-        generic @681.8,113,186.2,38
-         text @697.8,121,154.2,22 t="Pack the list for the trip."
-        generic @689.04,155,178.96,26
-         generic @689.04,155,104,26
-          button #copy-1 @689.04,155,26,26 lb="Copy the message" tab tip="Copy the message"
-           image @695.04,161,14,14 deco
-          button #retry-1 @715.04,155,26,26 lb="Retry" tab tip="Retry: send it again"
-           image @721.04,161,14,14 deco
-          button #edit-1 @741.04,155,26,26 lb="Edit" tab tip="Edit"
-           image @747.04,161,14,14 deco
-          button #fork-1 @767.04,155,26,26 lb="Fork" tab tip="Fork: a new conversation from before this message; this one stays as it is"
-           image @773.04,161,14,14 deco
-         text @797.04,160,70.96,16 t="Today 09:30"
-     generic #3 @264,189,628,86 i=1
-      generic @288,189,580,86
-       generic @288,197,580,24
-        generic @288,197,24,24
-         text @293.31,201,13.38,16 t="W"
-        text @320,200,33.04,18 t="Wren"
-        text @361.04,200,18.6,18 t="4 s"
-       generic @288,225,580,42
-        image @300,239,14,14 deco
-        text @322,237,478.96,18 t="The reply failed: The model could not be reached."
-        button #retry-turn @808.96,233,47.04,26 lb="Retry" tab
-         text @816.96,238.5,31.04,15 t="Retry"
+      generic @264,105,628,54
+       generic @288,105,580,54
+        generic @494.84,113,373.16,38
+         generic @494.84,125,178.96,26
+          generic @494.84,125,104,26
+           button #copy-1 @494.84,125,26,26 lb="Copy the message" tab tip="Copy the message"
+            image @500.84,131,14,14 deco
+           button #retry-1 @520.84,125,26,26 lb="Retry" tab tip="Retry: send it again"
+            image @526.84,131,14,14 deco
+           button #edit-1 @546.84,125,26,26 lb="Edit" tab tip="Edit"
+            image @552.84,131,14,14 deco
+           button #fork-1 @572.84,125,26,26 lb="Fork" tab tip="Fork: a new conversation from before this message; this one stays as it is"
+            image @578.84,131,14,14 deco
+          text @602.84,130,70.96,16 t="Today 09:30"
+         generic @681.8,113,186.2,38
+          text @697.8,121,154.2,22 t="Pack the list for the trip."
+     generic #3 @264,159,628,42 i=1
+      generic @288,159,580,42
+       generic @288,167,580,26
+        image @288,173,14,14 deco
+        text @310,171,300.54,18 t="The reply failed: The model could not be reached."
+        button #retry-turn @618.54,167,47.04,26 lb="Retry" tab
+         text @626.54,172.5,31.04,15 t="Retry"
    generic #jump-box @264,588,628,0
    generic #asks @264,588,628,0
    generic @264,588,628,124

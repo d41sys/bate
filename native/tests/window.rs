@@ -405,8 +405,8 @@ fn text_rect(rt: &mut Runtime<App>, words: &str) -> Rect {
     find(&rt.tree(), words).unwrap_or_else(|| panic!("`{words}` is not drawn"))
 }
 
-/// The sidebar and the sheet are drawn from the tokens by the scheme of the view; the soft block
-/// of a quote in a reply is drawn by the engine from the theme, so it shows whose theme is in.
+/// The sidebar and the sheet are drawn from the tokens by the scheme of the view; the bar of a
+/// quote in a reply is drawn by the engine from the theme, so it shows whose theme is in.
 #[test]
 fn the_system_switching_between_light_and_dark_keeps_bates_colours() {
     use native::tokens::Tokens;
@@ -420,7 +420,10 @@ fn the_system_switching_between_light_and_dark_keeps_bates_colours() {
         Scene::set_dark(&mut w.rt, dark);
         let k = Tokens::of(scheme);
         let at = text_rect(&mut w.rt, quote);
-        let (x, y) = ((at.x - 6.0) as usize, (at.y + at.h / 2.0) as usize);
+        // The bar stands the quote's padding before its words.
+        let bar = native::tokens::theme(scheme);
+        let x = (at.x - bar.prose.quote_pad_x - bar.prose.quote_bar / 2.0) as usize;
+        let y = (at.y + at.h / 2.0) as usize;
         let (Some(side), Some(panel)) = (pixel(&mut w.rt, 5, 300), pixel(&mut w.rt, x, y)) else {
             return;
         };
@@ -430,9 +433,9 @@ fn the_system_switching_between_light_and_dark_keeps_bates_colours() {
             "{scheme:?}: the sidebar is {side:?}"
         );
         assert!(
-            close(panel, rgb(k.bg_soft)),
-            "{scheme:?}: the quote's block is {panel:?}, not {:?}",
-            rgb(k.bg_soft)
+            close(panel, rgb(bar.colors.line_strong)),
+            "{scheme:?}: the quote's bar is {panel:?}, not {:?}",
+            rgb(bar.colors.line_strong)
         );
     }
 }

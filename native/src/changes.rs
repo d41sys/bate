@@ -1675,33 +1675,19 @@ pub fn changed(
     if app.working() {
         return None;
     }
-    let files = chat::changed_files(parts).len();
-    if files == 0 {
+    if chat::changed_files(parts).is_empty() {
         return None;
     }
-    let mut r = row()
-        .gap(SPACE_2)
-        .align(Align::Center)
-        .child(words(
-            if files == 1 {
-                "Changed 1 file".to_owned()
-            } else {
-                format!("Changed {files} files")
-            },
-            SIZE_UI,
-            LEADING,
-            k.fg_muted,
-        ))
-        .child(
-            controls::ghost(
-                k,
-                format!("see-changes-{id}"),
-                "See changes",
-                "See changes",
-                false,
-            )
-            .on_press(|app: &mut App| show(app)),
-        );
+    let mut r = row().gap(SPACE_1).align(Align::Center).shrink(0.0).child(
+        controls::ghost(
+            k,
+            format!("see-changes-{id}"),
+            "See changes",
+            "See changes",
+            false,
+        )
+        .on_press(|app: &mut App| show(app)),
+    );
     if let Some(turn) = turn_id.filter(|_| chat::has_undoable_changes(parts)) {
         let owned = turn.to_owned();
         r = r.child(
