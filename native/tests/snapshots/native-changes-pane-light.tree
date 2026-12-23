@@ -221,9 +221,9 @@ generic @0,0,1280,760
         text #m14/b9 @288,30,472,28 t="Tell me if you want the plums written up too."
        generic @704,36,56,30
         button #copy-reply-14 @706,38,26,26 lb="Copy the reply" tab tip="Copy the reply"
-         image @711,43,16,16 deco
+         image @712,44,14,14 deco
         button #read-14 @732,38,26,26 lb="Read aloud" tab tip="Read aloud"
-         image @737,43,16,16 deco
+         image @738,44,14,14 deco
      generic #17 @264,66,520,122 i=4
       generic @264,66,520,16
       generic @264,82,520,106
@@ -233,13 +233,13 @@ generic @0,0,1280,760
         generic @620.21,154,139.79,26
          generic @620.21,154,104,26
           button #copy-17 @620.21,154,26,26 lb="Copy the message" tab tip="Copy the message"
-           image @625.21,159,16,16 deco
+           image @626.21,160,14,14 deco
           button #retry-17 @646.21,154,26,26 lb="Retry" tab tip="Retry: send it again"
-           image @651.21,159,16,16 deco
+           image @652.21,160,14,14 deco
           button #edit-17 @672.21,154,26,26 lb="Edit" tab tip="Edit"
-           image @677.21,159,16,16 deco
+           image @678.21,160,14,14 deco
           button #fork-17 @698.21,154,26,26 lb="Fork" tab tip="Fork: a new conversation from before this message; this one stays as it is"
-           image @703.21,159,16,16 deco
+           image @704.21,160,14,14 deco
          text @728.21,159,31.79,16 t="09:31"
      generic #19 @264,188,520,96 i=5
       generic @288,188,472,96
@@ -267,9 +267,9 @@ generic @0,0,1280,760
         text #m21/b1 @288,292,472,56 t="Started the plum note; it needs a few more facts, so I stopped here."
        generic @704,326,56,30
         button #copy-reply-21 @706,328,26,26 lb="Copy the reply" tab tip="Copy the reply"
-         image @711,333,16,16 deco
+         image @712,334,14,14 deco
         button #read-21 @732,328,26,26 lb="Read aloud" tab tip="Read aloud"
-         image @737,333,16,16 deco
+         image @738,334,14,14 deco
      generic #22 @264,356,520,34 i=7
       generic @288,356,472,34
        generic @288,364,472,18
@@ -283,13 +283,13 @@ generic @0,0,1280,760
         generic @618.25,456,141.75,26
          generic @618.25,456,104,26
           button #copy-24 @618.25,456,26,26 lb="Copy the message" tab tip="Copy the message"
-           image @623.25,461,16,16 deco
+           image @624.25,462,14,14 deco
           button #retry-24 @644.25,456,26,26 lb="Retry" tab tip="Retry: send it again"
-           image @649.25,461,16,16 deco
+           image @650.25,462,14,14 deco
           button #edit-24 @670.25,456,26,26 lb="Edit" tab tip="Edit"
-           image @675.25,461,16,16 deco
+           image @676.25,462,14,14 deco
           button #fork-24 @696.25,456,26,26 lb="Fork" tab tip="Fork: a new conversation from before this message; this one stays as it is"
-           image @701.25,461,16,16 deco
+           image @702.25,462,14,14 deco
          text @726.25,461,33.75,16 t="09:33"
      generic #26 @264,490,520,96 i=9
       generic @288,490,472,96
@@ -317,9 +317,9 @@ generic @0,0,1280,760
         text #m28/b1 @288,594,472,28 t="The index links the plum note now."
        generic @704,600,56,30
         button #copy-reply-28 @706,602,26,26 lb="Copy the reply" tab tip="Copy the reply"
-         image @711,607,16,16 deco
+         image @712,608,14,14 deco
         button #read-28 @732,602,26,26 lb="Read aloud" tab tip="Read aloud"
-         image @737,607,16,16 deco
+         image @738,608,14,14 deco
    generic #jump-box @264,630,520,0
    generic #asks @264,630,520,0
    generic @264,630,520,122

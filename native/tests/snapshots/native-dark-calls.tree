@@ -159,13 +159,13 @@ generic @0,0,900,720
         generic @689.04,148,178.96,26
          generic @689.04,148,104,26
           button #copy-1 @689.04,148,26,26 lb="Copy the message" tab tip="Copy the message"
-           image @694.04,153,16,16 deco
+           image @695.04,154,14,14 deco
           button #retry-1 @715.04,148,26,26 lb="Retry" tab tip="Retry: send it again"
-           image @720.04,153,16,16 deco
+           image @721.04,154,14,14 deco
           button #edit-1 @741.04,148,26,26 lb="Edit" tab tip="Edit"
-           image @746.04,153,16,16 deco
+           image @747.04,154,14,14 deco
           button #fork-1 @767.04,148,26,26 lb="Fork" tab tip="Fork: a new conversation from before this message; this one stays as it is"
-           image @772.04,153,16,16 deco
+           image @773.04,154,14,14 deco
          text @797.04,153,70.96,16 t="Today 09:30"
      generic #3 @264,182,628,273 i=1
       generic @288,182,580,273
@@ -309,9 +309,9 @@ generic @0,0,900,720
         text #m14/b9 @288,1130,580,28 t="Tell me if you want the plums written up too."
        generic @812,1136,56,30
         button #copy-reply-14 @814,1138,26,26 lb="Copy the reply" tab tip="Copy the reply"
-         image @819,1143,16,16 deco
+         image @820,1144,14,14 deco
         button #read-14 @840,1138,26,26 lb="Read aloud" tab tip="Read aloud"
-         image @845,1143,16,16 deco
+         image @846,1144,14,14 deco
    generic #jump-box @264,590,628,0
     button #jump @563,552,30,30 lb="Go to the latest message" tab tip="Go to the latest message"
      image @570,559,16,16 deco

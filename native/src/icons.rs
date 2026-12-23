@@ -145,7 +145,7 @@ impl Glyph {
         )
     }
 
-    fn drawn(self) -> Icon {
+    pub(crate) fn drawn(self) -> Icon {
         static SET: LazyLock<Vec<Icon>> = LazyLock::new(|| {
             ALL.iter()
                 .map(|g| Icon::from_svg(g.name(), &g.svg()).expect("a Solar drawing is valid SVG"))

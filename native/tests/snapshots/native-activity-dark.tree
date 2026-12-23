@@ -40,7 +40,7 @@ generic @0,0,900,720
            text @33.31,197.5,9.37,15 t="Q"
           text @56,196,111.86,18 t="Quill"
           text @175.86,197.5,56.14,15 t="Working…"
-          generic #pulse-b2 @240.34,201.34,7.32,7.32
+          generic #pulse-b2 @240.09,201.09,7.82,7.82
          generic @222,190,30,30
           button #bot-more-b2 @222,190,30,30 lb="More actions: Quill" tab tip="More actions"
            image @229,197,16,16 deco
@@ -135,12 +135,14 @@ generic @0,0,900,720
  generic @264,0,636,720
   generic #sheet @264,8,628,704
    generic #header @264,8,628,52
-    generic @288,24,474.78,20
+    generic @288,24,420.6,20
      heading @288,24,53.09,20 t="Activity"
-    button #activity-tab-live @770.78,21,39.5,26 lb="Live" tab
-     text @778.78,26.5,23.5,15 t="Live"
-    button #activity-tab-briefs @818.28,21,49.72,26 lb="Briefs" tab
-     text @826.28,26.5,33.72,15 t="Briefs"
+    radiogroup #activity-tab @716.6,18,151.4,32 lb="Activity view"
+     radio #activity-tab:0 @720.6,22,71.2,24 lb="Live" ck tab
+      generic #activity-tab:pill:0 @720.6,22,71.2,24
+      text @744.24,26.5,23.93,15 t="Live"
+     radio #activity-tab:1 @792.8,22,71.2,24 lb="Briefs" ck=false tab
+      text @811.54,26.5,33.72,15 t="Briefs"
    generic #activity @264,60,628,652 sc=0,0,0,36
     generic @264,60,628,688
      group #"group-Needs you" @288,60,580,286 lb="Needs you"

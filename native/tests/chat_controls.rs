@@ -242,7 +242,7 @@ fn export_options_popover_sends_format_and_flags() {
     w.rt.finish_rows();
     assert!(shows(&mut w.rt, "Export conversation"));
 
-    assert!(w.rt.press_key("export-format-json"));
+    assert!(w.rt.press_key("export-format:1"));
     assert!(w.rt.press_key("export-include-tools"));
     assert!(w.rt.press_key("export-include-thinking"));
     assert!(w.rt.press_key("export-confirm"));

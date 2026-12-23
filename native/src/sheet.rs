@@ -21,7 +21,7 @@ use crate::view::avatar;
 use crate::{connectors, skills, workplaces};
 use serde_json::Value;
 use std::collections::VecDeque;
-use weft::{Align, Cx, El, Placement, Role, Scheme, col, el, rich, row, span};
+use weft::{Align, Cx, El, Role, Scheme, col, el, rich, row, span};
 
 type V = El<App>;
 
@@ -475,21 +475,11 @@ pub fn view(app: &App, cx: &Cx, k: &Tokens) -> Vec<V> {
         return Vec::new();
     };
     let (window_w, window_h) = cx.size();
-    // The scrim is the whole window, with `padding` round the card.
     let room = window_h - 2.0 * SPACE_4;
-    let actions_h = CONTROL_H + SPACE_2 + SPACE_4;
     let running = open.job.is_some();
     let ticked = &open.ticked;
 
     let mut flow = Flow::new();
-    flow.push(
-        SPACE_5,
-        SPACE_2,
-        words(&c.title, SIZE_TITLE, LEADING, k.fg)
-            .weight(WEIGHT_STRONG)
-            .role(Role::Heading)
-            .key("sheet-title"),
-    );
     if let Some(about) = &c.about {
         flow.p(paragraph(k, about));
     }
@@ -563,72 +553,43 @@ pub fn view(app: &App, cx: &Cx, k: &Tokens) -> Vec<V> {
     }
 
     let enabled = !running && can_go(&c, ticked);
-    let panel = col()
-        .key("sheet-panel")
-        .role(Role::Dialog)
-        .label(c.title.clone())
-        .w_full()
-        .max_w(THREAD_W)
-        .max_h(room)
-        .fill(k.bg_raised)
-        .radius(RADIUS_L)
-        .shadows(shadow_2(k.scheme))
-        .on_press(|_: &mut App| {})
+    let actions = row()
+        .key("sheet-actions")
+        .shrink(0.0)
+        .gap(SPACE_2)
+        .align(Align::Center)
+        .child(action_button(k, &c, enabled))
         .child(
-            col()
-                .key("sheet-body")
-                .scroll_y()
-                .shrink(1.0)
-                .max_h(room - actions_h - 1.0)
-                .pad_edges(weft::Edges {
-                    top: 0.0,
-                    right: SPACE_5,
-                    bottom: SPACE_3,
-                    left: SPACE_5,
-                })
-                .child(flow.col()),
-        )
-        .child(el().h(1.0).w_full().shrink(0.0).fill(k.border))
-        .child(
-            row()
-                .key("sheet-actions")
-                .shrink(0.0)
-                .gap(SPACE_2)
-                .align(Align::Center)
-                .pad_edges(weft::Edges {
-                    left: SPACE_5,
-                    right: SPACE_5,
-                    top: SPACE_2,
-                    bottom: SPACE_4,
-                })
-                .child(action_button(k, &c, enabled))
-                .child(
-                    crate::controls::button(k, "sheet-cancel".to_owned(), "Cancel", false)
-                        .h(CONTROL_H)
-                        .pad_xy(SPACE_3, 0.0)
-                        .fill(k.tile_fill())
-                        .hover_fill(k.tile_fill_hover())
-                        .on_press(|app: &mut App| {
-                            close(app);
-                        })
-                        .child(words("Cancel", SIZE_UI, LEADING, k.fg).weight(500)),
-                ),
+            crate::forms::action(
+                k,
+                "sheet-cancel",
+                "Cancel",
+                crate::forms::Kind::Fill,
+                false,
+                true,
+            )
+            .on_press(|app: &mut App| {
+                close(app);
+            }),
         );
-    let overlay = weft::overlay()
-        .key("sheet-scrim")
-        .placement(Placement::default().margin(0.0))
-        .on_dismiss(|app: &mut App| {
-            close(app);
-        })
-        .size(window_w, window_h)
-        .pad(SPACE_4)
-        .fill(k.scrim)
-        .center()
-        .on_press(|app: &mut App| {
-            close(app);
-        })
-        .child(panel);
-    vec![overlay]
+    let width = THREAD_W.min(window_w - 2.0 * SPACE_4);
+    // What the dialog has above and below what scrolls: its padding, the title and the actions.
+    let body = col()
+        .key("sheet-body")
+        .scroll_y()
+        .max_h(room - CONTROL_H - ROW_H - 2.0 * SPACE_5 - 2.0 * SPACE_4)
+        .child(flow.col());
+    crate::controls::kit_cx_window(k.scheme, (window_w, window_h), |cx| {
+        weft_kit::Dialog::new("sheet-panel", c.title.clone())
+            .size(width)
+            .child(body)
+            .child(actions)
+            .on_dismiss(|app: &mut App, _| {
+                close(app);
+            })
+            .build(cx)
+    })
+    .into()
 }
 
 #[cfg(test)]

@@ -13,6 +13,10 @@ use bot_settings_world::*;
 use common::{px, rule, words};
 use support::*;
 
+/// A group's rows are on the kit's card: its 1px line, then the padding.
+const CARD_SIDE: f32 = 17.0;
+const CARD_TOP: f32 = 9.0;
+
 /// `font: var(--size-ui)/var(--leading) ...` of `body`: size and line height.
 fn body_font() -> (f32, f32) {
     let font = rule("body", "font");
@@ -57,7 +61,7 @@ fn a_group_has_its_margin_above_it_and_its_heading_is_the_h2_of_the_stylesheet()
     // minimum, so its text starts at the padding).
     close(
         first.y,
-        title.y + title.h + below + px(&words(&rule(".setting", "padding"))[0]),
+        title.y + title.h + below + px(&words(&rule(".setting", "padding"))[0]) + CARD_TOP,
         "the first row under a heading",
     );
 }
@@ -93,7 +97,7 @@ fn a_setting_has_the_height_the_padding_and_the_lines_of_the_stylesheet() {
     let heading = by_text_under(&mut w.rt, "group-may", "What the bot may do");
     close(
         row_top,
-        heading.y + heading.h + px(&words(&rule(".group > h2", "margin"))[2]),
+        heading.y + heading.h + px(&words(&rule(".group > h2", "margin"))[2]) + CARD_TOP,
         "the first row begins under the heading",
     );
     // A hint is the small line under the title, with nothing between.
@@ -127,7 +131,7 @@ fn a_setting_has_the_height_the_padding_and_the_lines_of_the_stylesheet() {
     let day = by_key(&mut w.rt, &k("b1", "limit-day"));
     close(
         day.x + day.w,
-        group.x + group.w,
+        group.x + group.w - CARD_SIDE,
         "the control is at the end of the row",
     );
     close(
@@ -172,7 +176,11 @@ fn a_wide_setting_has_its_control_under_its_title_a_row_gap_below() {
     let mut w = maple();
     let area = by_key(&mut w.rt, &k("b1", "instructions"));
     let column = by_key(&mut w.rt, "group-bot");
-    close(area.w, column.w, "a text area has the row's whole width");
+    close(
+        area.w,
+        column.w - 2.0 * CARD_SIDE,
+        "a text area has the row's whole width",
+    );
 }
 
 #[test]
@@ -204,7 +212,7 @@ fn a_select_is_a_box_of_the_controls_width_and_height_at_the_end_of_its_row() {
         );
         close(
             select.x + select.w,
-            column.x + column.w,
+            column.x + column.w - CARD_SIDE,
             &format!("{name} is at the end of its row"),
         );
         // Words that do not fit in it make it wider: they are not cut.
@@ -332,7 +340,7 @@ fn a_switch_is_as_big_as_the_stylesheets_and_ends_its_row() {
     let group = by_key(&mut w.rt, "group-files");
     close(
         off.x + off.w,
-        group.x + group.w,
+        group.x + group.w - CARD_SIDE,
         "a switch is at the end of its row",
     );
     // Its row is as tall as the minimum when it has no hint.
@@ -376,10 +384,14 @@ fn the_rows_of_a_list_have_the_minimum_and_the_padding_of_the_stylesheet_without
     close(row.h, min.max(line + 2.0 * pad), ".rows li");
     close(
         row.x,
-        group.x,
+        group.x + CARD_SIDE,
         ".group-rows .rows li has no padding at its sides",
     );
-    close(row.w, group.w, "a list row has the column's width");
+    close(
+        row.w,
+        group.w - 2.0 * CARD_SIDE,
+        "a list row has the column's width",
+    );
     let gap = px(&words(&rule(".rows li", "gap"))[0]);
     assert!(gap > 0.0);
 }

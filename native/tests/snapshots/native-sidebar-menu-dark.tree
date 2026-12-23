@@ -221,9 +221,9 @@ generic @0,0,1180,760
         text #m14/b9 @288,312,860,28 t="Tell me if you want the plums written up too."
        generic @1092,318,56,30
         button #copy-reply-14 @1094,320,26,26 lb="Copy the reply" tab tip="Copy the reply"
-         image @1099,325,16,16 deco
+         image @1100,326,14,14 deco
         button #read-14 @1120,320,26,26 lb="Read aloud" tab tip="Read aloud"
-         image @1125,325,16,16 deco
+         image @1126,326,14,14 deco
      generic #17 @264,348,908,100 i=4
       generic @264,348,908,16
       generic @264,364,908,84
@@ -233,13 +233,13 @@ generic @0,0,1180,760
         generic @1008.21,414,139.79,26
          generic @1008.21,414,104,26
           button #copy-17 @1008.21,414,26,26 lb="Copy the message" tab tip="Copy the message"
-           image @1013.21,419,16,16 deco
+           image @1014.21,420,14,14 deco
           button #retry-17 @1034.21,414,26,26 lb="Retry" tab tip="Retry: send it again"
-           image @1039.21,419,16,16 deco
+           image @1040.21,420,14,14 deco
           button #edit-17 @1060.21,414,26,26 lb="Edit" tab tip="Edit"
-           image @1065.21,419,16,16 deco
+           image @1066.21,420,14,14 deco
           button #fork-17 @1086.21,414,26,26 lb="Fork" tab tip="Fork: a new conversation from before this message; this one stays as it is"
-           image @1091.21,419,16,16 deco
+           image @1092.21,420,14,14 deco
          text @1116.21,419,31.79,16 t="09:31"
      generic #19 @264,448,908,96 i=5
       generic @288,448,860,96
@@ -265,9 +265,9 @@ generic @0,0,1180,760
         text #m21/b1 @288,552,860,28 t="Started the plum note; it needs a few more facts, so I stopped here."
        generic @1092,558,56,30
         button #copy-reply-21 @1094,560,26,26 lb="Copy the reply" tab tip="Copy the reply"
-         image @1099,565,16,16 deco
+         image @1100,566,14,14 deco
         button #read-21 @1120,560,26,26 lb="Read aloud" tab tip="Read aloud"
-         image @1125,565,16,16 deco
+         image @1126,566,14,14 deco
      generic #22 @264,588,908,42 i=7
       generic @288,588,860,42
        generic @288,596,860,26

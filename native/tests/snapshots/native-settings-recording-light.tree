@@ -165,298 +165,312 @@ generic @0,0,1000,700
       text @288,418,76.64,18 t="Notifications"
      button #settings-nav-report @280,444,176,30 lb="Bug report" ck=false tab
       text @288,450,64.55,18 t="Bug report"
-    generic #settings-page @480,60,512,632 sc=0,1244,0,1760
-     generic @480,-1176,488,2360
-      generic @480,-1176,488,2360
-       generic @480,-1176,488,80
-        generic #anchor-appearance @480,-1184,1,700
-        generic #group-appearance @480,-1176,488,80
-         heading @480,-1176,488,18 t="Appearance"
-         generic @480,-1154,488,58
-          generic @480,-1154,488,58
-           generic @480,-1150,252,50
-            text @480,-1150,252,18 t="Colours"
-            text @480,-1132,252,32 t="Light or dark, or the same as macOS. Every Bate window changes at once."
-           generic @748,-1140,220,30
-            generic @748,-1140,220,30
-             generic @748,-1140,220,30
-              combobox #settings-look @748,-1140,220,30 lb="Same as macOS" tab
-               generic #settings-look:body @761,-1140,172,30
-                text @761,-1133,172,16 t="Same as macOS"
-               generic #settings-look:chevron @937,-1139,28,28
-                image @944,-1132,14,14 deco
-       generic @480,-1072,488,64
-        generic #anchor-chatgpt @480,-1080,1,700
-        generic #group-chatgpt @480,-1072,488,64
-         heading @480,-1072,488,18 t="ChatGPT"
-         generic @480,-1050,488,42
-          generic @480,-1050,488,42
-           generic @480,-1046,408.12,34
-            text @480,-1046,408.12,18 t="Signed in"
-            text @480,-1028,408.12,16 t="Every bot runs on your ChatGPT plan, not on the model server."
-           generic @904.12,-1042,63.88,26
-            button #settings-sign-out @904.12,-1042,63.88,26 lb="Sign out" tab
-             text @912.12,-1036.5,47.88,15 t="Sign out"
-       generic @480,-984,488,184
-        generic #anchor-claude @480,-992,1,700
-        generic #group-claude @480,-984,488,184
-         heading @480,-984,488,18 t="Claude API key"
-         generic @480,-962,488,162
-          text @480,-962,488,24 t="Not used while you are signed in to ChatGPT."
-          generic #claude-form @480,-938,488,138
-           generic @480,-930,488,52
-            text @480,-930,488,18 t="API key"
-            password #claude-key @480,-908,488,30 lb="Claude API key" mask len=0 ph="sk-ant-…" tab sc=0,0,0,0 end
-           text #claude-console @480,-866,488,16 t="Get a key in the Claude Console. Anthropic bills you for what the key uses."
-            link #claude-console/link-0 @571.39,-866,88.79,15 ~571.39,-866,88.79,15 lb="Claude Console" url="https://platform.claude.com/settings/keys" tab
-           button #claude-continue @480,-838,488,30 lb="Continue" dis
-            text @696.03,-832,55.94,18 t="Continue" dis
-       generic @480,-776,488,286
-        generic #anchor-model @480,-784,1,700
-        generic #group-model @480,-776,488,286
-         heading @480,-776,488,18 t="Model server"
-         generic @480,-754,488,264
-          generic @480,-754,488,96
-           generic @480,-750,488,50
-            text @480,-750,488,18 t="URL"
-            text @480,-732,488,32 t="For when you are not signed in to ChatGPT. http:// or https:// with a host, and no user name, password or query."
-           textbox #settings:url @480,-692,488,30 lb="URL" v="" ph="http://127.0.0.1:1234/v1" tab sc=0,0,0,0 end
-          generic @480,-658,488,80
-           generic @480,-654,488,34
-            text @480,-654,488,18 t="API key"
-            text @480,-636,488,16 t="Optional. A saved key is never shown again; enter a new one to change it."
-           password #settings:key @480,-612,488,30 lb="API key" mask len=0 ph="optional" tab sc=0,0,0,0 end
-          generic @480,-578,488,46
-           button #settings-save @480,-570,53.79,30 lb="Save" tab
-            text @492,-563,29.79,16 t="Save"
-          generic #settings-provider-profiles @480,-532,488,42
-           generic @480,-524,488,26
-            text @480,-519,400.43,16 t="Saved profiles"
-            button #settings-provider-add @888.43,-524,79.57,26 lb="Add profile" tab
-             text @896.43,-518.5,63.57,15 t="Add profile"
-       generic @480,-466,488,338
-        generic @480,-466,488,250
-         generic #anchor-devices @480,-474,1,700
-         generic #group-devices @480,-466,488,250
-          heading @480,-466,488,18 t="Other devices"
-          generic @480,-444,488,228
-           generic @480,-444,488,36
-            generic @480,-435,444,18
-             text @480,-435,444,18 t="Let devices on this network open Bate"
-            generic @940,-434,28,16
-             generic @940,-434,28,16
-              generic @940,-434,28,16
-               switch #settings-lan @940,-434,28,16 lb="Let devices on this network open Bate" ck tab
-                generic @940,-434,28,16
-                 generic #settings-lan:pre @943,-426,12,0
-                 generic #settings-lan:knob @955,-431,10,10
-                 generic #settings-lan:post @965,-426,0,0
-           generic @480,-408,488,42
-            generic @480,-404,472,34
-             text @480,-404,472,18 t="Open on the other device"
-             text @480,-386,472,16 t="https://192.168.1.20:8443 "
-            generic @968,-387,0,0
-             generic @968,-387,0,0
-           generic @480,-366,488,108
-            generic @480,-362,488,34
-             text @480,-362,488,18 t="Certificate fingerprint (SHA-256)"
-             text @480,-344,488,16 t="The browser warns about the certificate. Go on only if it shows this."
-            generic @480,-320,488,58
-             generic @480,-312,434.09,42
-              text @496,-300,402.09,18 t="AB:12:CD:34:EF:56:AB:12:CD:34:EF:56:AB:12:CD:34"
-             button #copy-fingerprint @922.09,-304,45.91,26 lb="Copy" tab
-              text @930.09,-298.5,29.91,15 t="Copy"
-           generic @480,-258,488,42
-            generic @480,-254,382.35,34
-             text @480,-254,382.35,18 t="Pairing"
-             text @480,-236,382.35,16 t="Shows a code to enter on the other device."
-            generic @878.35,-250,89.65,26
-             button #settings-pair @878.35,-250,89.65,26 lb="Pair a device" tab
-              text @886.35,-244.5,73.65,15 t="Pair a device"
-        generic #group-paired @480,-192,488,64
-         heading @480,-192,488,18 t="Paired devices"
-         generic @480,-170,488,42
-          generic @480,-170,488,42
-           generic @480,-166,410.07,34
-            text @480,-166,410.07,18 t="Sam's phone"
-            text @480,-148,410.07,16 t="Last seen Today 21:33"
-           generic @906.07,-162,61.93,26
-            button #settings-remove-device-dev1 @906.07,-162,61.93,26 lb="Remove Sam's phone" tab
-             text @914.07,-156.5,45.93,15 t="Remove"
-       generic @480,-104,488,148
-        generic #anchor-helper @480,-112,1,700
-        generic #group-helper @480,-104,488,148
-         heading @480,-104,488,18 t="Bate Helper"
-         generic @480,-82,488,126
-          generic @480,-82,488,42
-           generic @480,-78,327.2,34
-            text @480,-78,327.2,18 t="Accessibility"
-            text @480,-60,327.2,16 t="Read and control other apps: Allowed"
-           generic @823.2,-74,144.8,26
-            button #settings-open-accessibility @823.2,-74,144.8,26 lb="Open System Settings: Accessibility" tab
-             text @831.2,-68.5,128.8,15 t="Open System Settings"
-          generic @480,-40,488,42
-           generic @480,-36,327.2,34
-            text @480,-36,327.2,18 t="Screen Recording"
-            text @480,-18,327.2,16 t="Pictures of windows: Not allowed"
-           generic @823.2,-32,144.8,26
-            button #settings-open-screen_recording @823.2,-32,144.8,26 lb="Open System Settings: Screen Recording" tab
-             text @831.2,-26.5,128.8,15 t="Open System Settings"
-          generic @480,2,488,42
-           generic @480,6,327.2,34
-            text @480,6,327.2,18 t="Full Disk Access"
-            text @480,24,327.2,16 t="Read your Messages history: Not known yet"
-           generic @823.2,10,144.8,26
-            button #settings-open-full_disk_access @823.2,10,144.8,26 lb="Open System Settings: Full Disk Access" tab
-             text @831.2,15.5,128.8,15 t="Open System Settings"
-       generic @480,68,488,196
+    generic #settings-page @480,60,512,632 sc=0,1370,0,2028
+     generic @480,-1302,488,2628
+      generic @480,-1302,488,2628
+       generic @480,-1302,488,98
+        generic #anchor-appearance @480,-1310,1,700
+        generic #group-appearance @480,-1302,488,98
+         heading @480,-1302,488,18 t="Appearance"
+         generic @480,-1280,488,76
+          generic @481,-1279,486,74
+           generic @497,-1271,454,58
+            generic @497,-1267,218,50
+             text @497,-1267,218,18 t="Colours"
+             text @497,-1249,218,32 t="Light or dark, or the same as macOS. Every Bate window changes at once."
+            generic @731,-1257,220,30
+             generic @731,-1257,220,30
+              generic @731,-1257,220,30
+               combobox #settings-look @731,-1257,220,30 lb="Same as macOS" tab
+                generic #settings-look:body @744,-1257,172,30
+                 text @744,-1250,172,16 t="Same as macOS"
+                generic #settings-look:chevron @920,-1256,28,28
+                 image @927,-1249,14,14 deco
+       generic @480,-1180,488,82
+        generic #anchor-chatgpt @480,-1188,1,700
+        generic #group-chatgpt @480,-1180,488,82
+         heading @480,-1180,488,18 t="ChatGPT"
+         generic @480,-1158,488,60
+          generic @481,-1157,486,58
+           generic @497,-1149,454,42
+            generic @497,-1145,374.12,34
+             text @497,-1145,374.12,18 t="Signed in"
+             text @497,-1127,374.12,16 t="Every bot runs on your ChatGPT plan, not on the model server."
+            generic @887.12,-1141,63.88,26
+             button #settings-sign-out @887.12,-1141,63.88,26 lb="Sign out" tab
+              text @895.12,-1135.5,47.88,15 t="Sign out"
+       generic @480,-1074,488,202
+        generic #anchor-claude @480,-1082,1,700
+        generic #group-claude @480,-1074,488,202
+         heading @480,-1074,488,18 t="Claude API key"
+         generic @480,-1052,488,180
+          generic @481,-1051,486,178
+           text @497,-1043,454,24 t="Not used while you are signed in to ChatGPT."
+           generic #claude-form @497,-1019,454,138
+            generic @497,-1011,454,52
+             text @497,-1011,454,18 t="API key"
+             password #claude-key @497,-989,454,30 lb="Claude API key" mask len=0 ph="sk-ant-…" tab sc=0,0,0,0 end
+            text #claude-console @497,-947,454,16 t="Get a key in the Claude Console. Anthropic bills you for what the key uses."
+             link #claude-console/link-0 @588.39,-947,88.79,15 ~588.39,-947,88.79,15 lb="Claude Console" url="https://platform.claude.com/settings/keys" tab
+            button #claude-continue @497,-919,454,30 lb="Continue" dis
+             text @696.03,-913,55.94,18 t="Continue" dis
+       generic @480,-848,488,304
+        generic #anchor-model @480,-856,1,700
+        generic #group-model @480,-848,488,304
+         heading @480,-848,488,18 t="Model server"
+         generic @480,-826,488,282
+          generic @481,-825,486,280
+           generic @497,-817,454,96
+            generic @497,-813,454,50
+             text @497,-813,454,18 t="URL"
+             text @497,-795,454,32 t="For when you are not signed in to ChatGPT. http:// or https:// with a host, and no user name, password or query."
+            textbox #settings:url @497,-755,454,30 lb="URL" v="" ph="http://127.0.0.1:1234/v1" tab sc=0,0,0,0 end
+           generic @497,-721,454,80
+            generic @497,-717,454,34
+             text @497,-717,454,18 t="API key"
+             text @497,-699,454,16 t="Optional. A saved key is never shown again; enter a new one to change it."
+            password #settings:key @497,-675,454,30 lb="API key" mask len=0 ph="optional" tab sc=0,0,0,0 end
+           generic @497,-641,454,46
+            button #settings-save @497,-633,53.79,30 lb="Save" tab
+             text @509,-626,29.79,16 t="Save"
+           generic #settings-provider-profiles @497,-595,454,42
+            generic @497,-587,454,26
+             text @497,-582,366.43,16 t="Saved profiles"
+             button #settings-provider-add @871.43,-587,79.57,26 lb="Add profile" tab
+              text @879.43,-581.5,63.57,15 t="Add profile"
+       generic @480,-520,488,374
+        generic @480,-520,488,268
+         generic #anchor-devices @480,-528,1,700
+         generic #group-devices @480,-520,488,268
+          heading @480,-520,488,18 t="Other devices"
+          generic @480,-498,488,246
+           generic @481,-497,486,244
+            generic @497,-489,454,36
+             generic @497,-480,410,18
+              text @497,-480,410,18 t="Let devices on this network open Bate"
+             generic @923,-479,28,16
+              generic @923,-479,28,16
+               generic @923,-479,28,16
+                switch #settings-lan @923,-479,28,16 lb="Let devices on this network open Bate" ck tab
+                 generic @923,-479,28,16
+                  generic #settings-lan:pre @926,-471,12,0
+                  generic #settings-lan:knob @938,-476,10,10
+                  generic #settings-lan:post @948,-471,0,0
+            generic @497,-453,454,42
+             generic @497,-449,438,34
+              text @497,-449,438,18 t="Open on the other device"
+              text @497,-431,438,16 t="https://192.168.1.20:8443 "
+             generic @951,-432,0,0
+              generic @951,-432,0,0
+            generic @497,-411,454,108
+             generic @497,-407,454,34
+              text @497,-407,454,18 t="Certificate fingerprint (SHA-256)"
+              text @497,-389,454,16 t="The browser warns about the certificate. Go on only if it shows this."
+             generic @497,-365,454,58
+              generic @497,-357,400.09,42
+               text @513,-345,368.09,18 t="AB:12:CD:34:EF:56:AB:12:CD:34:EF:56:AB:12:CD:34"
+              button #copy-fingerprint @905.09,-349,45.91,26 lb="Copy" tab
+               text @913.09,-343.5,29.91,15 t="Copy"
+            generic @497,-303,454,42
+             generic @497,-299,348.35,34
+              text @497,-299,348.35,18 t="Pairing"
+              text @497,-281,348.35,16 t="Shows a code to enter on the other device."
+             generic @861.35,-295,89.65,26
+              button #settings-pair @861.35,-295,89.65,26 lb="Pair a device" tab
+               text @869.35,-289.5,73.65,15 t="Pair a device"
+        generic #group-paired @480,-228,488,82
+         heading @480,-228,488,18 t="Paired devices"
+         generic @480,-206,488,60
+          generic @481,-205,486,58
+           generic @497,-197,454,42
+            generic @497,-193,376.07,34
+             text @497,-193,376.07,18 t="Sam's phone"
+             text @497,-175,376.07,16 t="Last seen Today 21:33"
+            generic @889.07,-189,61.93,26
+             button #settings-remove-device-dev1 @889.07,-189,61.93,26 lb="Remove Sam's phone" tab
+              text @897.07,-183.5,45.93,15 t="Remove"
+       generic @480,-122,488,166
+        generic #anchor-helper @480,-130,1,700
+        generic #group-helper @480,-122,488,166
+         heading @480,-122,488,18 t="Bate Helper"
+         generic @480,-100,488,144
+          generic @481,-99,486,142
+           generic @497,-91,454,42
+            generic @497,-87,293.2,34
+             text @497,-87,293.2,18 t="Accessibility"
+             text @497,-69,293.2,16 t="Read and control other apps: Allowed"
+            generic @806.2,-83,144.8,26
+             button #settings-open-accessibility @806.2,-83,144.8,26 lb="Open System Settings: Accessibility" tab
+              text @814.2,-77.5,128.8,15 t="Open System Settings"
+           generic @497,-49,454,42
+            generic @497,-45,293.2,34
+             text @497,-45,293.2,18 t="Screen Recording"
+             text @497,-27,293.2,16 t="Pictures of windows: Not allowed"
+            generic @806.2,-41,144.8,26
+             button #settings-open-screen_recording @806.2,-41,144.8,26 lb="Open System Settings: Screen Recording" tab
+              text @814.2,-35.5,128.8,15 t="Open System Settings"
+           generic @497,-7,454,42
+            generic @497,-3,293.2,34
+             text @497,-3,293.2,18 t="Full Disk Access"
+             text @497,15,293.2,16 t="Read your Messages history: Not known yet"
+            generic @806.2,1,144.8,26
+             button #settings-open-full_disk_access @806.2,1,144.8,26 lb="Open System Settings: Full Disk Access" tab
+              text @814.2,6.5,128.8,15 t="Open System Settings"
+       generic @480,68,488,230
         generic #anchor-quick @480,60,1,700
-        generic #group-quick @480,68,488,196
+        generic #group-quick @480,68,488,230
          heading @480,68,488,18 t="Quick Ask"
-         generic @480,90,488,174
-          generic @480,90,488,58
-           generic @480,94,307.24,50
-            text @480,94,307.24,18 t="Shortcut"
-            text @480,112,307.24,32 t="Opens a small panel over any app, to ask a bot at once. Off until you set one. It needs Ctrl, Alt or Cmd."
-           generic @803.24,106,164.76,26
-            generic @803.24,106,164.76,26
-             generic @803.24,106,164.76,26
-              button #settings-shortcut @803.24,106,110.26,26 lb="Shortcut" foc tab
-               text @811.24,111.5,94.26,15 t="Press the keys…"
-              button #settings-shortcut-clear @921.5,106,46.5,26 lb="Clear" tab
-               text @929.5,111.5,30.5,15 t="Clear"
-          generic @480,148,488,58
-           generic @480,152,444,50
-            text @480,152,444,18 t="Use selected text"
-            text @480,170,444,32 t="The text selected in the front app goes with your question as a quote. macOS asks for Accessibility the first time."
-           generic @940,169,28,16
-            switch #settings-selection @940,169,28,16 lb="Use selected text" ck tab
-             generic @940,169,28,16
-              generic #settings-selection:pre @943,177,12,0
-              generic #settings-selection:knob @955,172,10,10
-              generic #settings-selection:post @965,177,0,0
-          generic @480,206,488,58
-           generic @480,210,444,50
-            text @480,210,444,18 t="Attach a screenshot"
-            text @480,228,444,32 t="The screen, or a window you pick, goes with your question as a picture. macOS asks for Screen Recording the first time."
-           generic @940,227,28,16
-            switch #settings-screenshot @940,227,28,16 lb="Attach a screenshot" ck=false tab
-             generic @940,227,28,16
-              generic #settings-screenshot:pre @943,235,0,0
-              generic #settings-screenshot:knob @943,230,10,10
-              generic #settings-screenshot:post @953,235,12,0
-       generic @480,288,488,96
-        generic #anchor-voice @480,280,1,700
-        generic #group-voice @480,288,488,96
-         heading @480,288,488,18 t="Voice"
-         generic @480,310,488,74
-          generic @480,310,488,74
-           generic @480,314,343.13,66
-            text @480,314,343.13,18 t="Hold to talk"
-            text @480,332,343.13,48 t="Hold the keys while Bate is in front to speak, and let go to stop. A quick tap keeps listening until the next tap. Esc cancels. It needs Ctrl, Alt or Cmd."
-           generic @839.13,334,128.87,26
-            generic @839.13,334,128.87,26
-             generic @839.13,334,128.87,26
-              button #settings-talk-shortcut @839.13,334,74.36,26 lb="Hold to talk shortcut" tab
-               text @847.13,339.5,58.36,15 t="⌃⌥Space"
-              button #settings-talk-shortcut-clear @921.5,334,46.5,26 lb="Clear" tab
-               text @929.5,339.5,30.5,15 t="Clear"
-       generic @480,408,488,164
-        generic #anchor-shortcuts @480,400,1,700
-        generic #group-shortcuts @480,408,488,164
-         heading @480,408,488,18 t="Shortcuts"
-         generic @480,430,488,142
-          generic @480,430,488,96
-           generic @480,434,488,50
-            text @480,434,488,18 t="Folder"
-            text @480,452,488,32 t="Bots list and run only the shortcuts in this folder of the Shortcuts app: its name or its identifier. Empty: every shortcut."
-           textbox #settings:shortcuts-folder @480,492,488,30 lb="Shortcuts folder" v="" ph="Every shortcut" tab sc=0,0,0,0 end
-          generic @480,526,488,46
-           button #settings-shortcuts-save @480,534,53.79,30 lb="Save" tab
-            text @492,541,29.79,16 t="Save"
-       generic @480,596,488,120
-        generic #anchor-vault @480,588,1,700
-        generic #group-vault @480,596,488,120
-         heading @480,596,488,18 t="Notes vault"
-         generic @480,618,488,98
-          text @480,618,488,52 t="Bots read your notes through Bate and propose changes. Nothing is written until you approve it on Today."
-          generic @480,670,488,46
-           generic @480,670,488,46
-            button #settings-vault-choose @480,678,121.12,30 lb="Choose folder…" tab
-             text @492,685,97.12,16 t="Choose folder…"
-       generic @480,740,488,80
-        generic #anchor-updates @480,732,1,700
-        generic #group-updates @480,740,488,80
-         heading @480,740,488,18 t="Updates"
-         generic @480,762,488,58
-          generic @480,762,488,58
-           generic @480,766,260.46,50
-            text @480,766,260.46,18 t="Bate 0.9.0"
-            text @480,784,260.46,32 t="Version 0.9.1 is ready. Installs when no reply is running."
-           generic @756.46,778,211.54,26
-            generic @756.46,778,211.54,26
-             button #settings-check-update @756.46,778,122.38,26 lb="Check for updates" tab
-              text @764.46,783.5,106.38,15 t="Check for updates"
-             button #settings-install-update @886.84,778,81.16,26 lb="Install 0.9.1" tab
-              text @894.84,783.5,65.16,15 t="Install 0.9.1"
-       generic @480,844,488,252
-        generic #anchor-notifications @480,836,1,700
-        generic #group-notifications @480,844,488,252
-         heading @480,844,488,18 t="Notifications"
-         generic @480,866,488,230
-          generic @480,866,488,58
-           generic @480,870,252,50
-            text @480,870,252,18 t="Level"
-            text @480,888,252,32 t="When Bate alerts you while the window is not in front."
-           generic @748,880,220,30
-            generic @748,880,220,30
-             generic @748,880,220,30
-              combobox #settings-notify-level @748,880,220,30 lb="Approvals only" tab
-               generic #settings-notify-level:body @761,880,172,30
-                text @761,887,172,16 t="Approvals only"
-               generic #settings-notify-level:chevron @937,881,28,28
-                image @944,888,14,14 deco
-          generic @480,924,488,42
-           generic @480,928,360,34
-            text @480,928,360,18 t="Quiet hours start"
-            text @480,946,360,16 t="Local 24-hour HH:MM (empty turns quiet hours off)."
-           generic @856,930,112,30
-            textbox #settings:quiet-start @856,930,112,30 lb="Quiet hours start" v="22:00" ph="22:00" sel=[5,5] caret=5 tab sc=0,0,0,0 end
-          generic @480,966,488,42
-           generic @480,970,360,34
-            text @480,970,360,18 t="Quiet hours end"
-            text @480,988,360,16 t="Local 24-hour HH:MM."
-           generic @856,972,112,30
-            textbox #settings:quiet-end @856,972,112,30 lb="Quiet hours end" v="08:00" ph="08:00" sel=[5,5] caret=5 tab sc=0,0,0,0 end
-          generic @480,1008,488,46
-           button #settings-notify-quiet-save @480,1016,53.79,30 lb="Save" tab
-            text @492,1023,29.79,16 t="Save"
-           button #settings-notify-quiet-clear @541.79,1016,56.66,30 lb="Clear" tab
-            text @553.79,1023,32.66,16 t="Clear"
-          generic @480,1054,488,42
-           generic @480,1058,255.84,34
-            text @480,1058,255.84,18 t="Snooze"
-            text @480,1076,255.84,16 t="Pause all notifications for a while."
-           generic @751.84,1062,216.16,26
-            generic @751.84,1062,216.16,26
-             generic @751.84,1062,216.16,26
-              button #settings-notify-snooze-1h @751.84,1062,51.52,26 lb="1 hour" tab
-               text @759.84,1067.5,35.52,15 t="1 hour"
-              button #settings-notify-snooze-tomorrow @811.36,1062,102.14,26 lb="Until tomorrow" tab
-               text @819.36,1067.5,86.14,15 t="Until tomorrow"
-              button #settings-notify-snooze-clear @921.5,1062,46.5,26 lb="Clear" dis
-               text @929.5,1067.5,30.5,15 t="Clear" dis
-       generic @480,1120,488,64
-        generic #anchor-report @480,1112,1,700
-        generic #anchor-end @480,71120,1,700
-        generic #group-report @480,1120,488,64
-         heading @480,1120,488,18 t="Bug report"
-         generic @480,1142,488,42
-          generic @480,1142,488,42
-           generic @480,1146,343.33,34
-            text @480,1146,343.33,18 t="Logs and a summary of the settings"
-            text @480,1164,343.33,16 t="Conversations are not included."
-           generic @839.33,1150,128.67,26
-            button #settings-report @839.33,1150,128.67,26 lb="Export a bug report" tab
-             text @847.33,1155.5,112.67,15 t="Export a bug report"
+         generic @480,90,488,208
+          generic @481,91,486,206
+           generic @497,99,454,74
+            generic @497,103,273.24,66
+             text @497,103,273.24,18 t="Shortcut"
+             text @497,121,273.24,48 t="Opens a small panel over any app, to ask a bot at once. Off until you set one. It needs Ctrl, Alt or Cmd."
+            generic @786.24,123,164.76,26
+             generic @786.24,123,164.76,26
+              generic @786.24,123,164.76,26
+               button #settings-shortcut @786.24,123,110.26,26 lb="Shortcut" foc tab
+                text @794.24,128.5,94.26,15 t="Press the keys…"
+               button #settings-shortcut-clear @904.5,123,46.5,26 lb="Clear" tab
+                text @912.5,128.5,30.5,15 t="Clear"
+           generic @497,173,454,58
+            generic @497,177,410,50
+             text @497,177,410,18 t="Use selected text"
+             text @497,195,410,32 t="The text selected in the front app goes with your question as a quote. macOS asks for Accessibility the first time."
+            generic @923,194,28,16
+             switch #settings-selection @923,194,28,16 lb="Use selected text" ck tab
+              generic @923,194,28,16
+               generic #settings-selection:pre @926,202,12,0
+               generic #settings-selection:knob @938,197,10,10
+               generic #settings-selection:post @948,202,0,0
+           generic @497,231,454,58
+            generic @497,235,410,50
+             text @497,235,410,18 t="Attach a screenshot"
+             text @497,253,410,32 t="The screen, or a window you pick, goes with your question as a picture. macOS asks for Screen Recording the first time."
+            generic @923,252,28,16
+             switch #settings-screenshot @923,252,28,16 lb="Attach a screenshot" ck=false tab
+              generic @923,252,28,16
+               generic #settings-screenshot:pre @926,260,0,0
+               generic #settings-screenshot:knob @926,255,10,10
+               generic #settings-screenshot:post @936,260,12,0
+       generic @480,322,488,114
+        generic #anchor-voice @480,314,1,700
+        generic #group-voice @480,322,488,114
+         heading @480,322,488,18 t="Voice"
+         generic @480,344,488,92
+          generic @481,345,486,90
+           generic @497,353,454,74
+            generic @497,357,309.13,66
+             text @497,357,309.13,18 t="Hold to talk"
+             text @497,375,309.13,48 t="Hold the keys while Bate is in front to speak, and let go to stop. A quick tap keeps listening until the next tap. Esc cancels. It needs Ctrl, Alt or Cmd."
+            generic @822.13,377,128.87,26
+             generic @822.13,377,128.87,26
+              generic @822.13,377,128.87,26
+               button #settings-talk-shortcut @822.13,377,74.36,26 lb="Hold to talk shortcut" tab
+                text @830.13,382.5,58.36,15 t="⌃⌥Space"
+               button #settings-talk-shortcut-clear @904.5,377,46.5,26 lb="Clear" tab
+                text @912.5,382.5,30.5,15 t="Clear"
+       generic @480,460,488,182
+        generic #anchor-shortcuts @480,452,1,700
+        generic #group-shortcuts @480,460,488,182
+         heading @480,460,488,18 t="Shortcuts"
+         generic @480,482,488,160
+          generic @481,483,486,158
+           generic @497,491,454,96
+            generic @497,495,454,50
+             text @497,495,454,18 t="Folder"
+             text @497,513,454,32 t="Bots list and run only the shortcuts in this folder of the Shortcuts app: its name or its identifier. Empty: every shortcut."
+            textbox #settings:shortcuts-folder @497,553,454,30 lb="Shortcuts folder" v="" ph="Every shortcut" tab sc=0,0,0,0 end
+           generic @497,587,454,46
+            button #settings-shortcuts-save @497,595,53.79,30 lb="Save" tab
+             text @509,602,29.79,16 t="Save"
+       generic @480,666,488,138
+        generic #anchor-vault @480,658,1,700
+        generic #group-vault @480,666,488,138
+         heading @480,666,488,18 t="Notes vault"
+         generic @480,688,488,116
+          generic @481,689,486,114
+           text @497,697,454,52 t="Bots read your notes through Bate and propose changes. Nothing is written until you approve it on Today."
+           generic @497,749,454,46
+            generic @497,749,454,46
+             button #settings-vault-choose @497,757,121.12,30 lb="Choose folder…" tab
+              text @509,764,97.12,16 t="Choose folder…"
+       generic @480,828,488,98
+        generic #anchor-updates @480,820,1,700
+        generic #group-updates @480,828,488,98
+         heading @480,828,488,18 t="Updates"
+         generic @480,850,488,76
+          generic @481,851,486,74
+           generic @497,859,454,58
+            generic @497,863,226.46,50
+             text @497,863,226.46,18 t="Bate 0.9.0"
+             text @497,881,226.46,32 t="Version 0.9.1 is ready. Installs when no reply is running."
+            generic @739.46,875,211.54,26
+             generic @739.46,875,211.54,26
+              button #settings-check-update @739.46,875,122.38,26 lb="Check for updates" tab
+               text @747.46,880.5,106.38,15 t="Check for updates"
+              button #settings-install-update @869.84,875,81.16,26 lb="Install 0.9.1" tab
+               text @877.84,880.5,65.16,15 t="Install 0.9.1"
+       generic @480,950,488,270
+        generic #anchor-notifications @480,942,1,700
+        generic #group-notifications @480,950,488,270
+         heading @480,950,488,18 t="Notifications"
+         generic @480,972,488,248
+          generic @481,973,486,246
+           generic @497,981,454,58
+            generic @497,985,218,50
+             text @497,985,218,18 t="Level"
+             text @497,1003,218,32 t="When Bate alerts you while the window is not in front."
+            generic @731,995,220,30
+             generic @731,995,220,30
+              generic @731,995,220,30
+               combobox #settings-notify-level @731,995,220,30 lb="Approvals only" tab
+                generic #settings-notify-level:body @744,995,172,30
+                 text @744,1002,172,16 t="Approvals only"
+                generic #settings-notify-level:chevron @920,996,28,28
+                 image @927,1003,14,14 deco
+           generic @497,1039,454,42
+            generic @497,1043,326,34
+             text @497,1043,326,18 t="Quiet hours start"
+             text @497,1061,326,16 t="Local 24-hour HH:MM (empty turns quiet hours off)."
+            generic @839,1045,112,30
+             textbox #settings:quiet-start @839,1045,112,30 lb="Quiet hours start" v="22:00" ph="22:00" sel=[5,5] caret=5 tab sc=0,0,0,0 end
+           generic @497,1081,454,42
+            generic @497,1085,326,34
+             text @497,1085,326,18 t="Quiet hours end"
+             text @497,1103,326,16 t="Local 24-hour HH:MM."
+            generic @839,1087,112,30
+             textbox #settings:quiet-end @839,1087,112,30 lb="Quiet hours end" v="08:00" ph="08:00" sel=[5,5] caret=5 tab sc=0,0,0,0 end
+           generic @497,1123,454,46
+            button #settings-notify-quiet-save @497,1131,53.79,30 lb="Save" tab
+             text @509,1138,29.79,16 t="Save"
+            button #settings-notify-quiet-clear @558.79,1131,56.66,30 lb="Clear" tab
+             text @570.79,1138,32.66,16 t="Clear"
+           generic @497,1169,454,42
+            generic @497,1173,221.84,34
+             text @497,1173,221.84,18 t="Snooze"
+             text @497,1191,221.84,16 t="Pause all notifications for a while."
+            generic @734.84,1177,216.16,26
+             generic @734.84,1177,216.16,26
+              generic @734.84,1177,216.16,26
+               button #settings-notify-snooze-1h @734.84,1177,51.52,26 lb="1 hour" tab
+                text @742.84,1182.5,35.52,15 t="1 hour"
+               button #settings-notify-snooze-tomorrow @794.36,1177,102.14,26 lb="Until tomorrow" tab
+                text @802.36,1182.5,86.14,15 t="Until tomorrow"
+               button #settings-notify-snooze-clear @904.5,1177,46.5,26 lb="Clear" dis
+                text @912.5,1182.5,30.5,15 t="Clear" dis
+       generic @480,1244,488,82
+        generic #anchor-report @480,1236,1,700
+        generic #anchor-end @480,71244,1,700
+        generic #group-report @480,1244,488,82
+         heading @480,1244,488,18 t="Bug report"
+         generic @480,1266,488,60
+          generic @481,1267,486,58
+           generic @497,1275,454,42
+            generic @497,1279,309.33,34
+             text @497,1279,309.33,18 t="Logs and a summary of the settings"
+             text @497,1297,309.33,16 t="Conversations are not included."
+            generic @822.33,1283,128.67,26
+             button #settings-report @822.33,1283,128.67,26 lb="Export a bug report" tab
+              text @830.33,1288.5,112.67,15 t="Export a bug report"
   generic @992,8,8,684

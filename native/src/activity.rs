@@ -6,7 +6,7 @@ use crate::app::{App, COMPOSER, Screen};
 use crate::ask;
 use crate::attention::{self, AttentionItem, Section};
 use crate::brief;
-use crate::forms::{self, Kind};
+use crate::forms::{self};
 use crate::icons::{Glyph, sign};
 use crate::resource::Resource;
 use crate::tokens::*;
@@ -92,26 +92,15 @@ pub fn after_lines(app: &mut App) {
 /// Trailing header buttons switching between Live Activity and Briefs History.
 pub fn header_tabs(app: &App, k: &Tokens) -> Vec<V> {
     let live = app.activity.tab == Tab::Live;
-    vec![
-        forms::action(
-            k,
-            "activity-tab-live",
-            "Live",
-            if live { Kind::Primary } else { Kind::Fill },
-            true,
-            true,
-        )
-        .on_press(|app: &mut App| show(app, Tab::Live)),
-        forms::action(
-            k,
-            "activity-tab-briefs",
-            "Briefs",
-            if !live { Kind::Primary } else { Kind::Fill },
-            true,
-            true,
-        )
-        .on_press(|app: &mut App| show(app, Tab::Briefs)),
-    ]
+    vec![crate::controls::kit_cx_small(k.scheme, |cx| {
+        weft_kit::Segmented::new("activity-tab", "Activity view", ["Live", "Briefs"])
+            .selected(Some(usize::from(!live)))
+            .size(weft_kit::ButtonSize::Small)
+            .on_select(|app: &mut App, _, at| {
+                show(app, if at == 0 { Tab::Live } else { Tab::Briefs })
+            })
+            .build(cx)
+    })]
 }
 
 /// Collects and sorts all loaded briefs across bots, newest first.

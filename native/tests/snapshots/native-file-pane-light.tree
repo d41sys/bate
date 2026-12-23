@@ -221,9 +221,9 @@ generic @0,0,1280,760
         text #m14/b9 @288,226,472,28 t="Tell me if you want the plums written up too."
        generic @704,232,56,30
         button #copy-reply-14 @706,234,26,26 lb="Copy the reply" tab tip="Copy the reply"
-         image @711,239,16,16 deco
+         image @712,240,14,14 deco
         button #read-14 @732,234,26,26 lb="Read aloud" tab tip="Read aloud"
-         image @737,239,16,16 deco
+         image @738,240,14,14 deco
      generic #17 @264,262,520,122 i=4
       generic @264,262,520,16
       generic @264,278,520,106
@@ -233,13 +233,13 @@ generic @0,0,1280,760
         generic @620.21,350,139.79,26
          generic @620.21,350,104,26
           button #copy-17 @620.21,350,26,26 lb="Copy the message" tab tip="Copy the message"
-           image @625.21,355,16,16 deco
+           image @626.21,356,14,14 deco
           button #retry-17 @646.21,350,26,26 lb="Retry" tab tip="Retry: send it again"
-           image @651.21,355,16,16 deco
+           image @652.21,356,14,14 deco
           button #edit-17 @672.21,350,26,26 lb="Edit" tab tip="Edit"
-           image @677.21,355,16,16 deco
+           image @678.21,356,14,14 deco
           button #fork-17 @698.21,350,26,26 lb="Fork" tab tip="Fork: a new conversation from before this message; this one stays as it is"
-           image @703.21,355,16,16 deco
+           image @704.21,356,14,14 deco
          text @728.21,355,31.79,16 t="09:31"
      generic #19 @264,384,520,96 i=5
       generic @288,384,472,96
@@ -265,9 +265,9 @@ generic @0,0,1280,760
         text #m21/b1 @288,488,472,56 t="Started the plum note; it needs a few more facts, so I stopped here."
        generic @704,522,56,30
         button #copy-reply-21 @706,524,26,26 lb="Copy the reply" tab tip="Copy the reply"
-         image @711,529,16,16 deco
+         image @712,530,14,14 deco
         button #read-21 @732,524,26,26 lb="Read aloud" tab tip="Read aloud"
-         image @737,529,16,16 deco
+         image @738,530,14,14 deco
      generic #22 @264,552,520,34 i=7
       generic @288,552,472,34
        generic @288,560,472,18
@@ -279,9 +279,9 @@ generic @0,0,1280,760
          link #m24/b1/link-0 @408.55,599,96.76,18 ~408.55,599,96.76,18 lb="the pear note" url="notes/pears.md" tab
        generic @704,600,56,30
         button #copy-reply-24 @706,602,26,26 lb="Copy the reply" tab tip="Copy the reply"
-         image @711,607,16,16 deco
+         image @712,608,14,14 deco
         button #read-24 @732,602,26,26 lb="Read aloud" tab tip="Read aloud"
-         image @737,607,16,16 deco
+         image @738,608,14,14 deco
    generic #jump-box @264,630,520,0
    generic #asks @264,630,520,0
    generic @264,630,520,122

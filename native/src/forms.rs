@@ -15,7 +15,7 @@ use weft::{
     Align, Color, Cursor, Cx, El, Justify, Role, Shadow, col, row, text, text_area, text_field,
     wrap_row,
 };
-use weft_kit::{Button, ButtonSize, ButtonVariant, Select, Switch, SwitchSize};
+use weft_kit::{Button, ButtonSize, ButtonVariant, Card, Select, Switch, SwitchSize};
 
 type V = El<App>;
 
@@ -157,9 +157,15 @@ pub fn action(
     }
 }
 
-/// `h2` over the rows of a group (`.group`): the heading in the quiet colour, then the rows with
-/// no well. Groups follow each other a `--space-5` apart (`stack`).
+/// A group of settings: its heading in the quiet colour, then its rows on a [`weft_kit::Card`],
+/// as the kit's settings cards are. Groups follow each other a `--space-5` apart (`stack`).
 pub fn group(k: &Tokens, id: &str, title: &str, rows: Vec<V>) -> V {
+    let card = kit_cx(k.scheme, |cx| {
+        Card::new()
+            .pad(0.0)
+            .child(col().pad_xy(SPACE_4, SPACE_2).children(rows))
+            .build(cx)
+    });
     col()
         .key(format!("group-{id}"))
         .gap(SPACE_1)
@@ -168,7 +174,7 @@ pub fn group(k: &Tokens, id: &str, title: &str, rows: Vec<V>) -> V {
                 .weight(500)
                 .role(Role::Heading),
         )
-        .child(col().children(rows))
+        .child(card)
 }
 
 /// Groups, headings and the like one under another, `--space-5` apart.
@@ -552,42 +558,6 @@ fn dropdown(
     } else {
         trigger.fill(k.bg_raised).hover_fill(k.bg_field)
     }
-}
-
-/// A choice among a few that the page makes with buttons, not a select: `options` are
-/// `(value, words)`; the one that is `current` is on the main colour. Pressing one runs `pick`
-/// with its value. The buttons are keyed `<key>-<value>`.
-pub fn choice(
-    k: &Tokens,
-    key: &str,
-    label: &str,
-    options: &[(&str, &str)],
-    current: &str,
-    pick: impl Fn(&mut App, &str) + Clone + 'static,
-) -> V {
-    let mut buttons = wrap_row()
-        .gap(SPACE_1)
-        .line_gap(SPACE_1)
-        .role(Role::Group)
-        .label(label);
-    for &(value, shown) in options {
-        let on = value == current;
-        let name = if value.is_empty() { "default" } else { value };
-        let (pick, value) = (pick.clone(), value.to_owned());
-        buttons = buttons.child(
-            action(
-                k,
-                format!("{key}-{name}"),
-                shown,
-                if on { Kind::Primary } else { Kind::Fill },
-                true,
-                true,
-            )
-            .checked(on)
-            .on_press(move |app: &mut App| pick(app, &value)),
-        );
-    }
-    buttons
 }
 
 /// `.codeblock`: a code, an address or a fingerprint, with its Copy button. Its words are

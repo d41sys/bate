@@ -40,7 +40,7 @@ generic @0,0,1000,760
            text @33.31,197.5,9.37,15 t="Q"
           text @56,196,111.86,18 t="Quill"
           text @175.86,197.5,56.14,15 t="Working…"
-          generic #pulse-b2 @240.36,201.36,7.27,7.27
+          generic #pulse-b2 @241.18,202.18,5.65,5.65
          generic @222,190,30,30
           button #bot-more-b2 @222,190,30,30 lb="More actions: Quill" tab tip="More actions"
            image @229,197,16,16 deco
@@ -331,41 +331,42 @@ generic @0,0,1000,760
        text @288,702,680,18 t="Product names and logos are trademarks of their respective owners, shown for identification only."
        generic @288,720,680,8
   generic @992,8,8,744
- generic #sheet-scrim @0,0,1000,760 ovl
-  dialog #sheet-panel @140,224.5,720,311 lb="Remove tracker"
-   generic #sheet-body @140,224.5,720,256 sc=0,0,0,0 end
-    generic @164,224.5,672,244
-     generic @164,224.5,672,24
-     heading #sheet-title @164,248.5,672,18 t="Remove tracker"
-     generic @164,266.5,672,8
-     text @164,274.5,672,36 t="This removes the connector from each bot ticked: its saved address, headers and environment, the sign-in if it has one, and the Always answers given for its tools. The server or program itself is not touched."
-     generic @164,310.5,672,12
-     group @164,322.5,672,134 lb="Remove from"
-      heading @164,322.5,672,16 t="Remove from"
-      generic @164,338.5,672,92
-       checkbox #sheet-who-b1 @164,346.5,672,36 lb="Maple" ck foc tab
-        generic @172,355,20,19
-         generic @176,358,13,13
-          image @177,359,11,11 deco
-        generic @200,354.5,20,20
-         text @204.63,357,10.74,15 t="M"
-        generic @228,355.5,600,18
-         text @228,355.5,600,18 t="Maple"
-       checkbox #sheet-who-b5 @164,386.5,672,36 lb="Wren" ck tab
-        generic @172,395,20,19
-         generic @176,398,13,13
-          image @177,399,11,11 deco
-        generic @200,394.5,20,20
-         text @204.04,397,11.93,15 t="W"
-        generic @228,395.5,600,18
-         text @228,395.5,600,18 t="Wren"
-      generic @164,430.5,672,26
-       button #sheet-all @164,430.5,84.38,26 lb="Select none" tab
-        text @172,436,68.38,15 t="Select none"
-     generic @164,456.5,672,12
-   generic @140,480.5,720,1
-   generic #sheet-actions @140,481.5,720,54
-    button #sheet-go @164,489.5,73.3,30 lb="Remove" tab
-     text @176,496.5,49.3,16 t="Remove"
-    button #sheet-cancel @245.3,489.5,66.58,30 lb="Cancel" tab
-     text @257.3,495.5,42.58,18 t="Cancel"
+ generic #sheet-panel:scrim @0,0,1000,760 ovl
+ dialog #sheet-panel @140,212,720,336 lb="Remove tracker" ovl
+  generic @165,237,670,286
+   generic @165,237,670,22
+    generic @165,237,670,22
+     heading #sheet-panel:title @165,237,670,22 t="Remove tracker"
+   generic #sheet-body @165,275,670,202 sc=0,0,0,0 end
+    generic @165,275,670,202
+     generic @165,275,670,8
+     text @165,283,670,36 t="This removes the connector from each bot ticked: its saved address, headers and environment, the sign-in if it has one, and the Always answers given for its tools. The server or program itself is not touched."
+     generic @165,319,670,12
+     group @165,331,670,134 lb="Remove from"
+      heading @165,331,670,16 t="Remove from"
+      generic @165,347,670,92
+       checkbox #sheet-who-b1 @165,355,670,36 lb="Maple" ck foc tab
+        generic @173,363.5,20,19
+         generic @177,366.5,13,13
+          image @178,367.5,11,11 deco
+        generic @201,363,20,20
+         text @205.63,365.5,10.74,15 t="M"
+        generic @229,364,598,18
+         text @229,364,598,18 t="Maple"
+       checkbox #sheet-who-b5 @165,395,670,36 lb="Wren" ck tab
+        generic @173,403.5,20,19
+         generic @177,406.5,13,13
+          image @178,407.5,11,11 deco
+        generic @201,403,20,20
+         text @205.04,405.5,11.93,15 t="W"
+        generic @229,404,598,18
+         text @229,404,598,18 t="Wren"
+      generic @165,439,670,26
+       button #sheet-all @165,439,84.38,26 lb="Select none" tab
+        text @173,444.5,68.38,15 t="Select none"
+     generic @165,465,670,12
+   generic #sheet-actions @165,493,670,30
+    button #sheet-go @165,493,73.3,30 lb="Remove" tab
+     text @177,500,49.3,16 t="Remove"
+    button #sheet-cancel @246.3,493,66.58,30 lb="Cancel" tab
+     text @258.3,500,42.58,16 t="Cancel"

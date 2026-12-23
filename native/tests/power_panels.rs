@@ -464,7 +464,7 @@ fn connector_retry_and_briefs_history_wire_exact_rpcs() {
     // 2. Briefs History tab in Activity -> list_briefs + act_brief.
     press(&mut w, "activity");
     idle(&mut w);
-    press(&mut w, "activity-tab-briefs");
+    press(&mut w, "activity-tab:1");
     idle(&mut w);
     let brief_reqs = requests_of(&w.service, "list_briefs");
     assert!(
@@ -912,7 +912,7 @@ fn a_brief_action_stands_the_same_in_chat_history_and_today_and_after_a_new_wind
     assert!(shows(&mut w.rt, words));
     assert!(!has_key(&mut w.rt, "today-brief-c-a1-approve"));
     press(&mut w, "activity");
-    press(&mut w, "activity-tab-briefs");
+    press(&mut w, "activity-tab:1");
     idle(&mut w);
     assert!(shows(&mut w.rt, words));
     assert!(!has_key(&mut w.rt, "activity-brief-c-a1-approve"));
@@ -939,7 +939,7 @@ fn a_brief_action_stands_the_same_in_chat_history_and_today_and_after_a_new_wind
     assert!(shows(&mut again.rt, words), "{:?}", texts(&mut again.rt));
     assert!(!has_key(&mut again.rt, "brief-c-a1-approve"));
     press(&mut again, "activity");
-    press(&mut again, "activity-tab-briefs");
+    press(&mut again, "activity-tab:1");
     listed_again(&mut again);
     assert!(shows(&mut again.rt, words), "{:?}", texts(&mut again.rt));
     assert!(!has_key(&mut again.rt, "activity-brief-c-a1-approve"));

@@ -13,8 +13,8 @@ use crate::models::EFFORTS;
 use crate::state::{Change, ExportFormat};
 use crate::tokens::*;
 use weft::{
-    Act, Align, Color, ColorExt, Cross, Cx, El, Justify, Placement, Role, Shadow, Side, Span, col,
-    overlay, rich, row, span, text, text_field, wrap_row,
+    Act, Align, Color, ColorExt, Cross, Cx, El, Justify, Placement, Role, Side, Span, col, overlay,
+    rich, row, span, text, text_field, wrap_row,
 };
 
 type V = El<App>;
@@ -401,29 +401,14 @@ fn conversations_list(app: &App, k: &Tokens, tall: f32) -> V {
 /// Popover for choosing `export_chat` options (`format`, `includeTools`, `includeThinking`).
 fn export_popover(app: &App, k: &Tokens) -> V {
     let opts = app.export_options;
-    let format_btn = |key: &str, label: &str, fmt: ExportFormat| {
-        let active = opts.format == fmt;
-        let b = controls::button(k, key.to_owned(), label, false)
-            .h(CONTROL_H)
-            .grow(1.0)
-            .w(0.0)
-            .justify(Justify::Center)
-            .fill(if active { k.bg_current } else { k.bg_soft })
-            .hover_fill(if active { k.bg_current } else { k.bg_hover })
-            .on_press(move |app: &mut App| app.export_options.format = fmt)
-            .child(
-                text(label)
-                    .font_size(SIZE_SMALL)
-                    .line_height(LEADING_SMALL)
-                    .weight(if active { WEIGHT_STRONG } else { 500 })
-                    .color(if active { k.fg } else { k.fg_muted }),
-            );
-        if active {
-            b.shadow(Shadow::inset(0.0, 0.0, 0.0, 1.0, k.accent))
-        } else {
-            b
-        }
-    };
+    let formats = [ExportFormat::Markdown, ExportFormat::Json];
+    let format = controls::kit_cx_small(k.scheme, |cx| {
+        weft_kit::Segmented::new("export-format", "Export format", ["Markdown", "JSON"])
+            .selected(formats.iter().position(|&f| f == opts.format))
+            .size(weft_kit::ButtonSize::Small)
+            .on_select(move |app: &mut App, _, at| app.export_options.format = formats[at])
+            .build(cx)
+    });
     let toggle_row = |key: &str, label: &str, checked: bool, on_press: fn(&mut App)| {
         controls::button(k, key.to_owned(), label, false)
             .role(Role::Checkbox)
@@ -448,16 +433,7 @@ fn export_popover(app: &App, k: &Tokens) -> V {
     )
     .pad(SPACE_3)
     .child(words("Export conversation", SIZE_UI, LEADING, k.fg).weight(WEIGHT_STRONG))
-    .child(
-        row()
-            .gap(SPACE_2)
-            .child(format_btn(
-                "export-format-markdown",
-                "Markdown",
-                ExportFormat::Markdown,
-            ))
-            .child(format_btn("export-format-json", "JSON", ExportFormat::Json)),
-    )
+    .child(format)
     .child(toggle_row(
         "export-include-tools",
         "Include tool calls",

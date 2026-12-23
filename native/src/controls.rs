@@ -2,11 +2,11 @@
 //! (none until pointed at) and the one-glyph button of a message's tray — built on `weft-kit`.
 
 use crate::app::App;
-use crate::icons::{Glyph, sign};
+use crate::icons::Glyph;
 use crate::tokens::*;
 use weft::motion::Motion;
 use weft::{Align, Color, Cursor, Cx, El, Role, Scheme, TextSize, rich, row, span, text};
-use weft_kit::{Button, ButtonSize, ButtonVariant};
+use weft_kit::{Button, ButtonSize, ButtonVariant, IconButton};
 
 type V = El<App>;
 
@@ -27,6 +27,19 @@ pub fn kit_cx_sized<R>(scheme: Scheme, size: f32, line: f32, f: impl FnOnce(&Cx)
     t.text.sm = ui_text;
     t.text.md = ui_text;
     let cx = Cx::new(&t, (0.0, 0.0), 1.0, false);
+    f(&cx)
+}
+
+/// [`kit_cx`] for a kit part that places itself against the window (a dialog and its scrim).
+pub fn kit_cx_window<R>(scheme: Scheme, window: (f32, f32), f: impl FnOnce(&Cx) -> R) -> R {
+    let mut t = theme(scheme);
+    let ui_text = TextSize {
+        size: SIZE_UI,
+        line: LEADING,
+    };
+    t.text.sm = ui_text;
+    t.text.md = ui_text;
+    let cx = Cx::new(&t, window, 1.0, false);
     f(&cx)
 }
 
@@ -116,11 +129,15 @@ pub fn ghost(k: &Tokens, key: String, label: &str, words: &str, disabled: bool) 
 /// `.item .actions button`: one sign, a control wide, quiet until pointed at. Its tooltip is its
 /// label (`data-tip`); a caller whose tip says more sets its own.
 pub fn tool(k: &Tokens, key: String, label: &str, glyph: Glyph, disabled: bool) -> V {
-    let b = button(k, key, label, disabled)
-        .tip(label)
-        .size(CONTROL_H_SMALL, CONTROL_H_SMALL)
-        .center()
-        .child(sign(glyph, ICON, k.fg_muted));
+    let b = kit_cx_small(k.scheme, |cx| {
+        IconButton::new(key, label, glyph.drawn())
+            .size(ButtonSize::Compact)
+            .disabled(disabled)
+            .build(cx)
+    })
+    .tip(label)
+    .size(CONTROL_H_SMALL, CONTROL_H_SMALL)
+    .radius(RADIUS_M);
     if disabled {
         b
     } else {

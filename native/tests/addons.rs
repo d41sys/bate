@@ -47,6 +47,8 @@ fn on_page(page: &str) -> World {
 }
 
 fn sheet_is_open(w: &mut World) -> bool {
+    // A sheet that was closed stays in the tree while it leaves.
+    native::window::rest(&mut w.rt);
     has_key(&mut w.rt, "sheet-panel")
 }
 
@@ -1023,12 +1025,11 @@ fn a_folder_without_a_manifest_is_refused_by_the_page() {
 #[test]
 fn the_sheet_closes_with_cancel_with_the_scrim_and_with_escape() {
     let mut w = on_page("Connectors");
-    for closer in ["cancel", "scrim", "press at the corner", "escape"] {
+    for closer in ["cancel", "press at the corner", "escape"] {
         press(&mut w, "connectors-new");
         assert!(sheet_is_open(&mut w));
         match closer {
             "cancel" => press(&mut w, "sheet-cancel"),
-            "scrim" => press(&mut w, "sheet-scrim"),
             // A real press on the scrim, far from the card.
             "press at the corner" => {
                 w.rt.press_at(4.0, 4.0);
@@ -1081,7 +1082,7 @@ fn the_actions_of_a_row_are_in_its_menu_which_closes_with_escape_and_with_an_ite
 fn the_sheet_holds_the_whole_window_and_the_focus_is_in_it() {
     let mut w = on_page("Connectors");
     press(&mut w, "connectors-new");
-    let scrim = by_key(&mut w.rt, "sheet-scrim");
+    let scrim = by_key(&mut w.rt, "sheet-panel:scrim");
     close(scrim.w, 1180.0, "the scrim is as wide as the window");
     close(scrim.x, 0.0, "from its edge");
     let focused = w.rt.focused().expect("the focus is in the sheet");
@@ -1103,7 +1104,9 @@ fn the_sheet_holds_the_whole_window_and_the_focus_is_in_it() {
 fn a_press_inside_the_sheet_does_not_close_it() {
     let mut w = on_page("Connectors");
     press(&mut w, "connectors-new");
-    press(&mut w, "sheet-panel");
+    let panel = by_key(&mut w.rt, "sheet-panel");
+    w.rt.press_at(panel.x + 4.0, panel.y + 4.0);
+    w.rt.finish_rows();
     assert!(sheet_is_open(&mut w));
 }
 

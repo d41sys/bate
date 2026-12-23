@@ -13,6 +13,10 @@ use native::settings;
 use native::window::settle;
 use serde_json::json;
 use support::*;
+
+/// A group's rows are on the kit's card: its 1px line, then the padding.
+const CARD_SIDE: f32 = 17.0;
+const CARD_TOP: f32 = 9.0;
 use weft_gfx::Cmd;
 
 const PAGE: (f32, f32) = (1568.0, 917.0);
@@ -193,7 +197,7 @@ fn a_group_has_the_heading_the_space_and_the_rows_of_the_stylesheet() {
     let row_pad = px(&words(&rule(".setting", "padding"))[0]);
     close(
         title.y - (heading.y + heading.h),
-        px(&words(&rule(".group > h2", "margin"))[2]) + row_pad,
+        px(&words(&rule(".group > h2", "margin"))[2]) + row_pad + CARD_TOP,
         "the room between a heading and its first row",
     );
     is_text(&mut w, title, "Colours", size, line, "a row's name");
@@ -266,7 +270,7 @@ fn a_row_of_settings_has_the_height_the_lines_and_the_control_at_its_end_of_the_
     // The control is at the row's end, and centred on it.
     close(
         button.x + button.w,
-        group.x + group.w,
+        group.x + group.w - CARD_SIDE,
         "the control is at the row's end",
     );
     let row_top = name.y - pad - ((row_h - (line + small_line + 2.0 * pad)) / 2.0);
@@ -278,7 +282,7 @@ fn a_row_of_settings_has_the_height_the_lines_and_the_control_at_its_end_of_the_
     // The next group starts a space below the row.
     close(
         by_key(&mut w.rt, "group-claude").y,
-        row_top + row_h + px(&words(&rule(".group", "margin-block"))[0]),
+        row_top + row_h + CARD_TOP + px(&words(&rule(".group", "margin-block"))[0]),
         "the row's height",
     );
     // A row with a short line has the row's minimum height.
@@ -299,7 +303,7 @@ fn a_field_under_its_title_is_as_wide_as_the_column_and_a_control_high() {
     let group = by_key(&mut w.rt, "group-model");
     close(
         field.w,
-        group.w,
+        group.w - 2.0 * CARD_SIDE,
         "a field with a hint is as wide as the column",
     );
     close(
@@ -418,7 +422,11 @@ fn a_code_has_the_padding_the_words_and_the_copy_button_of_the_stylesheet() {
     // `code`'s size: `max(.92em, --size-small)` of 13 is 12.
     let size = (0.92_f32 * body_font().0).max(px(&rule("small", "font-size")));
     is_text(&mut w, words_at, print, size, line, "a code's words");
-    close(words_at.x - group.x, pad_x, "the code's side padding");
+    close(
+        words_at.x - group.x,
+        pad_x + CARD_SIDE,
+        "the code's side padding",
+    );
     // The box is the line and the padding high, and `.codeblock` has a margin round it.
     let hint = under(
         &mut w,
@@ -442,7 +450,7 @@ fn a_code_has_the_padding_the_words_and_the_copy_button_of_the_stylesheet() {
     );
     close(
         copy.x + copy.w,
-        group.x + group.w,
+        group.x + group.w - CARD_SIDE,
         "Copy is at the end of the row",
     );
     let gap = px(&rule(".codeblock", "gap"));
@@ -526,7 +534,7 @@ fn a_note_and_an_error_are_the_size_and_have_the_room_of_the_stylesheet() {
     let pad = px(&words(&rule(".group-rows > p", "padding"))[0]);
     close(
         ask.y - (heading.y + heading.h),
-        px(&words(&rule(".group > h2", "margin"))[2]) + pad,
+        px(&words(&rule(".group > h2", "margin"))[2]) + pad + CARD_TOP,
         "the room above a note",
     );
     close(

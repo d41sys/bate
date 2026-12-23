@@ -159,13 +159,13 @@ generic @0,0,900,720 hov
         generic @726.94,-150,141.06,26
          generic @726.94,-150,104,26
           button #copy-112 @726.94,-150,26,26 lb="Copy the message" tab tip="Copy the message"
-           image @731.94,-145,16,16 deco
+           image @732.94,-144,14,14 deco
           button #retry-112 @752.94,-150,26,26 lb="Retry" tab tip="Retry: send it again"
-           image @757.94,-145,16,16 deco
+           image @758.94,-144,14,14 deco
           button #edit-112 @778.94,-150,26,26 lb="Edit" tab tip="Edit"
-           image @783.94,-145,16,16 deco
+           image @784.94,-144,14,14 deco
           button #fork-112 @804.94,-150,26,26 lb="Fork" tab tip="Fork: a new conversation from before this message; this one stays as it is"
-           image @809.94,-145,16,16 deco
+           image @810.94,-144,14,14 deco
          text @834.94,-145,33.06,16 t="09:37"
      generic #114 @264,-116,628,204 i=53
       generic @288,-116,580,204
@@ -197,9 +197,9 @@ generic @0,0,900,720 hov
         text #m114/b3 @288,52,580,28 t="It takes about a day."
        generic @812,58,56,30
         button #copy-reply-114 @814,60,26,26 lb="Copy the reply" tab tip="Copy the reply"
-         image @819,65,16,16 deco
+         image @820,66,14,14 deco
         button #read-114 @840,60,26,26 lb="Read aloud" tab tip="Read aloud"
-         image @845,65,16,16 deco
+         image @846,66,14,14 deco
      generic #116 @264,88,628,100 i=54
       generic @264,88,628,16
       generic @264,104,628,84
@@ -209,13 +209,13 @@ generic @0,0,900,720 hov
         generic @726.11,154,141.89,26
          generic @726.11,154,104,26
           button #copy-116 @726.11,154,26,26 lb="Copy the message" tab tip="Copy the message"
-           image @731.11,159,16,16 deco
+           image @732.11,160,14,14 deco
           button #retry-116 @752.11,154,26,26 lb="Retry" tab tip="Retry: send it again"
-           image @757.11,159,16,16 deco
+           image @758.11,160,14,14 deco
           button #edit-116 @778.11,154,26,26 lb="Edit" tab tip="Edit"
-           image @783.11,159,16,16 deco
+           image @784.11,160,14,14 deco
           button #fork-116 @804.11,154,26,26 lb="Fork" tab tip="Fork: a new conversation from before this message; this one stays as it is"
-           image @809.11,159,16,16 deco
+           image @810.11,160,14,14 deco
          text @834.11,159,33.89,16 t="09:38"
      generic #118 @264,188,628,204 i=55 hov
       generic @288,188,580,204 hov
@@ -247,9 +247,9 @@ generic @0,0,900,720 hov
         text #m118/b3 @288,356,580,28 t="It takes about a day."
        generic @812,362,56,30
         button #copy-reply-118 @814,364,26,26 lb="Copy the reply" tab tip="Copy the reply"
-         image @819,369,16,16 deco
+         image @820,370,14,14 deco
         button #read-118 @840,364,26,26 lb="Read aloud" tab tip="Read aloud"
-         image @845,369,16,16 deco
+         image @846,370,14,14 deco
      generic #120 @264,392,628,100 i=56
       generic @264,392,628,16
       generic @264,408,628,84
@@ -259,13 +259,13 @@ generic @0,0,900,720 hov
         generic @726.11,458,141.89,26
          generic @726.11,458,104,26
           button #copy-120 @726.11,458,26,26 lb="Copy the message" tab tip="Copy the message"
-           image @731.11,463,16,16 deco
+           image @732.11,464,14,14 deco
           button #retry-120 @752.11,458,26,26 lb="Retry" tab tip="Retry: send it again"
-           image @757.11,463,16,16 deco
+           image @758.11,464,14,14 deco
           button #edit-120 @778.11,458,26,26 lb="Edit" tab tip="Edit"
-           image @783.11,463,16,16 deco
+           image @784.11,464,14,14 deco
           button #fork-120 @804.11,458,26,26 lb="Fork" tab tip="Fork: a new conversation from before this message; this one stays as it is"
-           image @809.11,463,16,16 deco
+           image @810.11,464,14,14 deco
          text @834.11,463,33.89,16 t="09:38"
      generic #122 @264,492,628,204 i=57
       generic @288,492,580,204
@@ -297,9 +297,9 @@ generic @0,0,900,720 hov
         text #m122/b3 @288,660,580,28 t="It takes about a day."
        generic @812,666,56,30
         button #copy-reply-122 @814,668,26,26 lb="Copy the reply" tab tip="Copy the reply"
-         image @819,673,16,16 deco
+         image @820,674,14,14 deco
         button #read-122 @840,668,26,26 lb="Read aloud" tab tip="Read aloud"
-         image @845,673,16,16 deco
+         image @846,674,14,14 deco
      generic #124 @264,696,628,100 i=58
       generic @264,696,628,16
       generic @264,712,628,84
@@ -309,13 +309,13 @@ generic @0,0,900,720 hov
         generic @726.11,762,141.89,26
          generic @726.11,762,104,26
           button #copy-124 @726.11,762,26,26 lb="Copy the message" tab tip="Copy the message"
-           image @731.11,767,16,16 deco
+           image @732.11,768,14,14 deco
           button #retry-124 @752.11,762,26,26 lb="Retry" tab tip="Retry: send it again"
-           image @757.11,767,16,16 deco
+           image @758.11,768,14,14 deco
           button #edit-124 @778.11,762,26,26 lb="Edit" tab tip="Edit"
-           image @783.11,767,16,16 deco
+           image @784.11,768,14,14 deco
           button #fork-124 @804.11,762,26,26 lb="Fork" tab tip="Fork: a new conversation from before this message; this one stays as it is"
-           image @809.11,767,16,16 deco
+           image @810.11,768,14,14 deco
          text @834.11,767,33.89,16 t="09:38"
      generic #126 @264,796,628,204 i=59
       generic @288,796,580,204
@@ -347,9 +347,9 @@ generic @0,0,900,720 hov
         text #m126/b3 @288,964,580,28 t="It takes about a day."
        generic @812,970,56,30
         button #copy-reply-126 @814,972,26,26 lb="Copy the reply" tab tip="Copy the reply"
-         image @819,977,16,16 deco
+         image @820,978,14,14 deco
         button #read-126 @840,972,26,26 lb="Read aloud" tab tip="Read aloud"
-         image @845,977,16,16 deco
+         image @846,978,14,14 deco
    generic #jump-box @264,590,628,0
     button #jump @563,552,30,30 lb="Go to the latest message" tab tip="Go to the latest message"
      image @570,559,16,16 deco

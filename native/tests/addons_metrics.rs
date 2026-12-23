@@ -8,6 +8,7 @@ mod common;
 mod support;
 
 use common::{px, rule, words};
+use native::tokens::SPACE_4;
 use native::window::settle;
 use support::*;
 
@@ -19,7 +20,8 @@ const FIELD: &str =
 
 fn quiet(w: &mut World) {
     settle(&mut w.rt, |a| a.state.idle());
-    w.rt.finish_rows();
+    // The dialog comes in on the kit's motion.
+    native::window::rest(&mut w.rt);
 }
 
 fn on_page(page: &str) -> World {
@@ -174,7 +176,7 @@ fn the_sheet_is_a_raised_card_of_the_width_and_the_padding_of_the_stylesheet() {
     press(&mut w, "skill-pruning-guide-more");
     press(&mut w, "skill-pruning-guide-menu:1");
     let panel = by_key(&mut w.rt, "sheet-panel");
-    let scrim = by_key(&mut w.rt, "sheet-scrim");
+    let scrim = by_key(&mut w.rt, "sheet-panel:scrim");
     let width = rule(".sheet > form", "width").replace("min(", "");
     let thread = px(width.split(',').next().unwrap());
     close(panel.w, thread, "the width of the card");
@@ -190,25 +192,14 @@ fn the_sheet_is_a_raised_card_of_the_width_and_the_padding_of_the_stylesheet() {
     );
     let pad = words(&rule(".sheet > form", "padding"));
     let side = px(&pad[1]);
-    let title = by_key(&mut w.rt, "sheet-title");
+    let title = by_key(&mut w.rt, "sheet-panel:title");
     close(
         title.x - panel.x,
-        side,
+        side + 1.0,
         "the padding at the side of the card",
     );
-    // `h2:first-child` has the margin of `h2` above it, inside the card.
-    close(
-        title.y - panel.y,
-        px(&words(&rule("h2", "margin"))[0]),
-        "the space above the title",
-    );
-    text_matches(
-        &mut w.rt,
-        "Remove pruning-guide",
-        px(&rule(".sheet > form > h2:first-child", "font-size")),
-        px(&rule(".sheet > form > h2:first-child", "line-height")),
-        "the title",
-    );
+    // The kit dialog's title starts at the card's padding, inside its line.
+    close(title.y - panel.y, side + 1.0, "the space above the title");
     // The scrim is the page's whole area, with `padding` around the card.
     let edge = px(&rule(".sheet", "padding"));
     assert!(panel.w <= scrim.w - 2.0 * edge + 0.5);
@@ -221,7 +212,7 @@ fn a_narrow_window_keeps_the_card_inside_the_scrim_with_its_padding() {
     quiet(&mut w);
     press(&mut w, "connectors-new");
     let panel = by_key(&mut w.rt, "sheet-panel");
-    let scrim = by_key(&mut w.rt, "sheet-scrim");
+    let scrim = by_key(&mut w.rt, "sheet-panel:scrim");
     let edge = px(&rule(".sheet", "padding"));
     assert!(
         panel.w <= scrim.w - 2.0 * edge + 0.5,
@@ -247,12 +238,11 @@ fn the_blocks_of_the_sheet_are_spaced_as_the_stylesheet_spaces_them() {
         "sheet-panel",
         "Explains when and how to prune each kind of tree.",
     );
-    let title = by_key(&mut w.rt, "sheet-title");
-    // h2 margin-bottom and p margin-top meet: the larger of them is the space.
+    let title = by_key(&mut w.rt, "sheet-panel:title");
+    // The kit dialog's gap under its title, then the paragraph's margin.
     close(
         about.y - (title.y + title.h),
-        px(&words(&rule(".sheet > form > h2:first-child", "margin-bottom"))[0])
-            .max(px(&words(&rule("p", "margin"))[0])),
+        SPACE_4 + px(&words(&rule("p", "margin"))[0]),
         "the space under the title",
     );
     // `.sheet h3 { margin-top: space-3 }` over the p's margin below.
@@ -290,7 +280,6 @@ fn the_actions_of_the_sheet_are_buttons_of_the_stylesheet_at_the_foot_of_the_car
     let panel = by_key(&mut w.rt, "sheet-panel");
     let go = by_key(&mut w.rt, "sheet-go");
     let cancel = by_key(&mut w.rt, "sheet-cancel");
-    let pad = words(&rule(".sheet .actions", "padding"));
     close(go.h, px(&rule("button", "min-height")), "the action");
     close(cancel.h, go.h, "Cancel");
     close(go.y, cancel.y, "the buttons are in one line");
@@ -301,12 +290,13 @@ fn the_actions_of_the_sheet_are_buttons_of_the_stylesheet_at_the_foot_of_the_car
     );
     close(
         (panel.y + panel.h) - (go.y + go.h),
-        px(&pad[2]),
+        // The kit dialog pads the card evenly, inside its 1px line.
+        px(&words(&rule(".sheet > form", "padding"))[1]) + 1.0,
         "the space under the buttons",
     );
     close(
         go.x - panel.x,
-        px(&words(&rule(".sheet > form", "padding"))[1]),
+        px(&words(&rule(".sheet > form", "padding"))[1]) + 1.0,
         "the buttons start at the padding",
     );
 }
@@ -331,12 +321,12 @@ fn the_fields_of_the_sheet_are_a_label_over_a_box_with_the_gap_of_the_stylesheet
     let side = px(&words(&rule(".sheet > form", "padding"))[1]);
     close(
         field.x - panel.x,
-        side,
+        side + 1.0,
         "a box starts at the card's padding",
     );
     close(
         field.w,
-        panel.w - 2.0 * side,
+        panel.w - 2.0 * (side + 1.0),
         "a box is as wide as the card's content",
     );
     // `Reached` is a select under its label: a box as high as a field's, and as wide.

@@ -159,13 +159,13 @@ generic @0,0,900,720
         generic @667.38,126,200.62,26
          generic @667.38,126,104,26
           button #copy-1 @667.38,126,26,26 lb="Copy the message" tab tip="Copy the message"
-           image @672.38,131,16,16 deco
+           image @673.38,132,14,14 deco
           button #retry-1 @693.38,126,26,26 lb="Retry" tab tip="Retry: send it again"
-           image @698.38,131,16,16 deco
+           image @699.38,132,14,14 deco
           button #edit-1 @719.38,126,26,26 lb="Edit" tab tip="Edit"
-           image @724.38,131,16,16 deco
+           image @725.38,132,14,14 deco
           button #fork-1 @745.38,126,26,26 lb="Fork" tab tip="Fork: a new conversation from before this message; this one stays as it is"
-           image @750.38,131,16,16 deco
+           image @751.38,132,14,14 deco
          text @775.38,131,92.62,16 t="Yesterday 20:45"
      generic #3 @264,160,628,72 i=1
       generic @288,160,580,72
@@ -178,9 +178,9 @@ generic @0,0,900,720
         text #m3/b1 @288,196,580,28 t="The late blue plums: they hold their shape."
        generic @812,202,56,30
         button #copy-reply-3 @814,204,26,26 lb="Copy the reply" tab tip="Copy the reply"
-         image @819,209,16,16 deco
+         image @820,210,14,14 deco
         button #read-3 @840,204,26,26 lb="Read aloud" tab tip="Read aloud"
-         image @845,209,16,16 deco
+         image @846,210,14,14 deco
    generic #jump-box @264,518,628,0
    generic #asks @264,518,628,72
     generic @264,518,628,72

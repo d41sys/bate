@@ -146,13 +146,13 @@ generic @0,0,900,720
         generic @689.04,126,178.96,26
          generic @689.04,126,104,26
           button #copy-1 @689.04,126,26,26 lb="Copy the message" tab tip="Copy the message"
-           image @694.04,131,16,16 deco
+           image @695.04,132,14,14 deco
           button #retry-1 @715.04,126,26,26 lb="Retry" tab tip="Retry: send it again"
-           image @720.04,131,16,16 deco
+           image @721.04,132,14,14 deco
           button #edit-1 @741.04,126,26,26 lb="Edit" tab tip="Edit"
-           image @746.04,131,16,16 deco
+           image @747.04,132,14,14 deco
           button #fork-1 @767.04,126,26,26 lb="Fork" tab tip="Fork: a new conversation from before this message; this one stays as it is"
-           image @772.04,131,16,16 deco
+           image @773.04,132,14,14 deco
          text @797.04,131,70.96,16 t="Today 09:30"
      generic #3 @264,160,628,86 i=1
       generic @288,160,580,86

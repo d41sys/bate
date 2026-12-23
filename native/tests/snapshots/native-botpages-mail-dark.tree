@@ -277,9 +277,9 @@ generic @0,0,900,760
         text #m14/b9 @288,312,580,28 t="Tell me if you want the plums written up too."
        generic @812,318,56,30
         button #copy-reply-14 @814,320,26,26 lb="Copy the reply" tab tip="Copy the reply"
-         image @819,325,16,16 deco
+         image @820,326,14,14 deco
         button #read-14 @840,320,26,26 lb="Read aloud" tab tip="Read aloud"
-         image @845,325,16,16 deco
+         image @846,326,14,14 deco
      generic #17 @264,348,628,100 i=4
       generic @264,348,628,16
       generic @264,364,628,84
@@ -289,13 +289,13 @@ generic @0,0,900,760
         generic @728.21,414,139.79,26
          generic @728.21,414,104,26
           button #copy-17 @728.21,414,26,26 lb="Copy the message" tab tip="Copy the message"
-           image @733.21,419,16,16 deco
+           image @734.21,420,14,14 deco
           button #retry-17 @754.21,414,26,26 lb="Retry" tab tip="Retry: send it again"
-           image @759.21,419,16,16 deco
+           image @760.21,420,14,14 deco
           button #edit-17 @780.21,414,26,26 lb="Edit" tab tip="Edit"
-           image @785.21,419,16,16 deco
+           image @786.21,420,14,14 deco
           button #fork-17 @806.21,414,26,26 lb="Fork" tab tip="Fork: a new conversation from before this message; this one stays as it is"
-           image @811.21,419,16,16 deco
+           image @812.21,420,14,14 deco
          text @836.21,419,31.79,16 t="09:31"
      generic #19 @264,448,628,96 i=5
       generic @288,448,580,96
@@ -321,9 +321,9 @@ generic @0,0,900,760
         text #m21/b1 @288,552,580,28 t="Started the plum note; it needs a few more facts, so I stopped here."
        generic @812,558,56,30
         button #copy-reply-21 @814,560,26,26 lb="Copy the reply" tab tip="Copy the reply"
-         image @819,565,16,16 deco
+         image @820,566,14,14 deco
         button #read-21 @840,560,26,26 lb="Read aloud" tab tip="Read aloud"
-         image @845,565,16,16 deco
+         image @846,566,14,14 deco
      generic #22 @264,588,628,42 i=7
       generic @288,588,580,42
        generic @288,596,580,26
