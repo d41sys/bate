@@ -365,15 +365,12 @@ pub fn body(app: &App, cx: &Cx, k: &Tokens) -> V {
                         lines.push(addons::small(k, &needs));
                     }
                     let actions = if running {
-                        vec![
-                            controls::kit_cx(k.scheme, |cx| {
-                                weft_kit::Badge::new("Running")
-                                    .tone(weft_kit::Tone::Neutral)
-                                    .build(cx)
-                            })
-                            .pad_xy(SPACE_2, 0.0)
-                            .radius(RADIUS_S),
-                        ]
+                        vec![controls::badge(
+                            k.scheme,
+                            "Running",
+                            weft_kit::Tone::Neutral,
+                            SPACE_2,
+                        )]
                     } else {
                         Vec::new()
                     };

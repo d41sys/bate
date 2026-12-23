@@ -35,7 +35,7 @@ generic @0,0,900,720
           text @33.31,165.5,9.37,15 t="Q"
          text @56,164,111.86,18 t="Quill"
          text @175.86,165.5,56.14,15 t="Working…"
-         generic #pulse-b2 @240,169,8,8
+         generic #pulse-b2 @240.74,169.74,6.52,6.52
         generic @222,158,30,30
          button #bot-more-b2 @222,158,30,30 lb="More actions: Quill" tab tip="More actions"
           image @229,165,16,16 deco
@@ -305,6 +305,8 @@ generic @0,0,900,720
      text @542,568,260,18 t="model-three"
   generic @530,604,284,30
    text @542,610,51.85,18 t="Thinking"
-   combobox #effort @713.84,604,88.16,30 lb="default" tab
-    text @725.84,611,42.16,16 t="default"
-    image @776,612,14,14 deco
+   combobox #effort @711.84,604,90.16,30 lb="default" tab
+    generic #effort:body @724.84,604,42.16,30
+     text @724.84,611,42.16,16 t="default"
+    generic #effort:chevron @771,605,28,28
+     image @778,612,14,14 deco

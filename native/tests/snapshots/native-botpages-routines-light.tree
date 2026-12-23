@@ -35,7 +35,7 @@ generic @0,0,900,760
           text @33.31,165.5,9.37,15 t="Q"
          text @56,164,111.86,18 t="Quill"
          text @175.86,165.5,56.14,15 t="Working…"
-         generic #pulse-b2 @240,169,8,8
+         generic #pulse-b2 @240.34,169.34,7.32,7.32
         generic @222,158,30,30
          button #bot-more-b2 @222,158,30,30 lb="More actions: Quill" tab tip="More actions"
           image @229,165,16,16 deco
@@ -160,7 +160,9 @@ generic @0,0,900,760
             text @716.44,109.5,24.56,15 t="Test"
            switch #routine-r1-on @757,108,57,18 lb="Morning digest" ck tab
             generic @757,109,28,16
-             generic #routine-r1-on:knob @771,111,12,12
+             generic #routine-r1-on:pre @760,117,12,0
+             generic #routine-r1-on:knob @772,112,10,10
+             generic #routine-r1-on:post @782,117,0,0
             text @793,109,17.74,16 t="On"
            generic @822,102,30,30
             button #routine-r1-more @822,102,30,30 lb="More actions: Morning digest" tab tip="More actions"
@@ -192,7 +194,9 @@ generic @0,0,900,760
             text @716.44,255.5,24.56,15 t="Test"
            switch #routine-r2-on @757,254,57,18 lb="Check Quill's work" ck tab
             generic @757,255,28,16
-             generic #routine-r2-on:knob @771,257,12,12
+             generic #routine-r2-on:pre @760,263,12,0
+             generic #routine-r2-on:knob @772,258,10,10
+             generic #routine-r2-on:post @782,263,0,0
             text @793,255,17.74,16 t="On"
            generic @822,248,30,30
             button #routine-r2-more @822,248,30,30 lb="More actions: Check Quill's work" tab tip="More actions"
@@ -222,7 +226,9 @@ generic @0,0,900,760
             text @716.44,385.5,24.56,15 t="Test"
            switch #routine-r3-on @757,384,57,18 lb="New issues" ck=false tab
             generic @757,385,28,16
-             generic #routine-r3-on:knob @759,387,12,12
+             generic #routine-r3-on:pre @760,393,0,0
+             generic #routine-r3-on:knob @760,388,10,10
+             generic #routine-r3-on:post @770,393,12,0
             text @793,385,19.74,16 t="Off"
            generic @822,378,30,30
             button #routine-r3-more @822,378,30,30 lb="More actions: New issues" tab tip="More actions"

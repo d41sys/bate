@@ -217,11 +217,11 @@ fn a_select_is_a_box_of_the_controls_width_and_height_at_the_end_of_its_row() {
             px(&rule(selector, "min-height")),
             &format!("the height of {name}"),
         );
-        // `weft_kit::Select` reserves right padding (`--space-3` = 12) + 14 px chevron + `--space-2` (8) gap = 34 px.
+        // After the words `weft_kit::Select` has a gap of 6, the 28 px box of its chevron and an edge of 1.
         let words_at = by_text_under(&mut w.rt, &key, shown);
         close(
             select.x + select.w - (words_at.x + words_at.w),
-            34.0,
+            35.0,
             &format!("the padding after the words of {name}"),
         );
     }

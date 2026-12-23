@@ -519,7 +519,7 @@ fn the_check_is_chosen_among_off_its_own_model_a_model_and_a_bot_of_its_project(
     let check = k("b1", "check");
     assert_eq!(chosen(&mut w.rt, &check), "Bot Quill", "Quill checks it");
     assert!(
-        options_of(&mut w.rt, &check).is_empty(),
+        shut(&mut w.rt, &check),
         "the list is shut until the select is pressed"
     );
     press(&mut w, &check);
@@ -538,7 +538,7 @@ fn the_check_is_chosen_among_off_its_own_model_a_model_and_a_bot_of_its_project(
     );
     assert!(w.rt.key_down(&KeyEvent::new("Escape")));
     w.rt.finish_rows();
-    assert!(options_of(&mut w.rt, &check).is_empty(), "Escape shuts it");
+    assert!(shut(&mut w.rt, &check), "Escape shuts it");
     choose(&mut w, &check, "Model model-two");
     assert_eq!(
         the_request(&w, "set_bot"),

@@ -35,7 +35,7 @@ generic @0,0,900,720
           text @33.31,165.5,9.37,15 t="Q"
          text @56,164,111.86,18 t="Quill"
          text @175.86,165.5,56.14,15 t="Working…"
-         generic #pulse-b2 @240,169,8,8
+         generic #pulse-b2 @240.34,169.34,7.32,7.32
         generic @222,158,30,30
          button #bot-more-b2 @222,158,30,30 lb="More actions: Quill" tab tip="More actions"
           image @229,165,16,16 deco
@@ -305,23 +305,26 @@ generic @0,0,900,720
      text @542,568,260,18 t="model-three"
   generic @530,604,284,30
    text @542,610,51.85,18 t="Thinking"
-   combobox #effort @713.84,604,88.16,30 lb="default" tab
-    text @725.84,611,42.16,16 t="default"
-    image @776,612,14,14 deco
- listbox #effort:list @713.84,450,160,150 ovl side="top"
-  generic @713.84,450,160,150
-   option #effort:list:0 @718.84,455,150,28 lb="default" foc tab
-    image @728.84,461,16,16 deco
-    text @752.84,461,106,16 t="default"
-   option #effort:list:1 @718.84,483,150,28 lb="minimal" tab
-    generic @728.84,489,16,16
-    text @752.84,489,106,16 t="minimal"
-   option #effort:list:2 @718.84,511,150,28 lb="low" tab
-    generic @728.84,517,16,16
-    text @752.84,517,106,16 t="low"
-   option #effort:list:3 @718.84,539,150,28 lb="medium" tab
-    generic @728.84,545,16,16
-    text @752.84,545,106,16 t="medium"
-   option #effort:list:4 @718.84,567,150,28 lb="high" tab
-    generic @728.84,573,16,16
-    text @752.84,573,106,16 t="high"
+   combobox #effort @711.84,604,90.16,30 lb="default" tab
+    generic #effort:body @724.84,604,42.16,30
+     text @724.84,611,42.16,16 t="default"
+    generic #effort:chevron @771,605,28,28
+     image @778,612,14,14 deco
+ listbox #effort:list @711.84,452,100.38,148 ovl side="top"
+  generic @715.84,456,92.38,140
+   option #effort:list:0 @715.84,456,92.38,28 lb="default" foc tab
+    generic @725.84,462,16,16
+     image @726.84,463,14,14 deco
+    text @749.84,462,48.38,16 t="default"
+   option #effort:list:1 @715.84,484,92.38,28 lb="minimal" tab
+    generic @725.84,490,16,16
+    text @749.84,490,48.38,16 t="minimal"
+   option #effort:list:2 @715.84,512,92.38,28 lb="low" tab
+    generic @725.84,518,16,16
+    text @749.84,518,48.38,16 t="low"
+   option #effort:list:3 @715.84,540,92.38,28 lb="medium" tab
+    generic @725.84,546,16,16
+    text @749.84,546,48.38,16 t="medium"
+   option #effort:list:4 @715.84,568,92.38,28 lb="high" tab
+    generic @725.84,574,16,16
+    text @749.84,574,48.38,16 t="high"

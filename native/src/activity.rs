@@ -316,13 +316,7 @@ fn brief_history_card(app: &App, card: &BriefCard, k: &Tokens) -> V {
                             .w(0.0)
                             .grow(1.0),
                     )
-                    .child(
-                        controls::kit_cx(k.scheme, |cx| {
-                            weft_kit::Badge::new(risk_word).tone(risk_tone).build(cx)
-                        })
-                        .pad_xy(SPACE_2, 0.0)
-                        .radius(RADIUS_S),
-                    ),
+                    .child(controls::badge(k.scheme, risk_word, risk_tone, SPACE_2)),
             );
         if !act.preview.trim().is_empty() {
             act_row = act_row.child(

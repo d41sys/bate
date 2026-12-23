@@ -1808,7 +1808,7 @@ fn composer(app: &App, cx: &Cx, k: &Tokens, bot: &Bot) -> V {
     let words = text_area(COMPOSER)
         .value(&app.text)
         .placeholder(&placeholder)
-        .on_change(|app: &mut App, _, new| app.type_composer(new))
+        .on_change(|app: &mut App, act, new| app.type_composer(act, new))
         .on_key_with(|app: &mut App, act, ev| app.composer_key(act, ev))
         .on_paste(|app: &mut App, _, item| {
             if !item.files.is_empty() {

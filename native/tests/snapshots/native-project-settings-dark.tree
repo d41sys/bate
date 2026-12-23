@@ -35,7 +35,7 @@ generic @0,0,1000,1500
           text @33.31,165.5,9.37,15 t="Q"
          text @56,164,111.86,18 t="Quill"
          text @175.86,165.5,56.14,15 t="Working…"
-         generic #pulse-b2 @240,169,8,8
+         generic #pulse-b2 @240.34,169.34,7.32,7.32
         generic @222,158,30,30
          button #bot-more-b2 @222,158,30,30 lb="More actions: Quill" tab tip="More actions"
           image @229,165,16,16 deco
@@ -156,8 +156,10 @@ generic @0,0,1000,1500
           text @288,392,444,18 t="Lead, who gets a room message with no @name"
          generic @748,386,220,30
           combobox #psettings:lead @748,386,220,30 lb="The first bot" tab
-           text @760,393,174,16 t="The first bot"
-           image @942,394,14,14 deco
+           generic #psettings:lead:body @761,386,172,30
+            text @761,393,172,16 t="The first bot"
+           generic #psettings:lead:chevron @937,387,28,28
+            image @944,394,14,14 deco
       generic @288,420,680,24
       generic #group-network @288,444,680,142
        heading @288,444,680,18 t="Network"
@@ -177,8 +179,10 @@ generic @0,0,1000,1500
           text @288,654,444,16 t="A project has a workplace or a connector of its own, not both."
          generic @748,638,220,30
           combobox #psettings:workplace @748,638,220,30 lb="field-notes 1.2.0" tab
-           text @760,645,174,16 t="field-notes 1.2.0"
-           image @942,646,14,14 deco
+           generic #psettings:workplace:body @761,638,172,30
+            text @761,645,172,16 t="field-notes 1.2.0"
+           generic #psettings:workplace:chevron @937,639,28,28
+            image @944,646,14,14 deco
         text #psettings-needs @288,674,680,48 t="field-notes needs: Folders: notes; Commands: sort. Its program runs as this project's connector and reaches only the network hosts listed above; its skills go to every bot of the project."
       generic @288,722,680,24
       generic #group-connector @288,746,680,172

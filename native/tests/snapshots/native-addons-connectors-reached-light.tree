@@ -35,7 +35,7 @@ generic @0,0,1000,760
           text @33.31,165.5,9.37,15 t="Q"
          text @56,164,111.86,18 t="Quill"
          text @175.86,165.5,56.14,15 t="Working…"
-         generic #pulse-b2 @240,169,8,8
+         generic #pulse-b2 @240.34,169.34,7.32,7.32
         generic @222,158,30,30
          button #bot-more-b2 @222,158,30,30 lb="More actions: Quill" tab tip="More actions"
           image @229,165,16,16 deco
@@ -204,8 +204,10 @@ generic @0,0,1000,760
      generic @164,134,672,52
       text @164,134,672,18 t="Reached"
       combobox #addons:sheet:type @164,156,672,30 lb="over the web" tab
-       text @176,163,626,16 t="over the web"
-       image @810,164,14,14 deco
+       generic #addons:sheet:type:body @177,156,624,30
+        text @177,163,624,16 t="over the web"
+       generic #addons:sheet:type:chevron @805,157,28,28
+        image @812,164,14,14 deco
      generic @164,186,672,12
      generic @164,198,672,52
       text @164,198,672,18 t="Address"
@@ -289,11 +291,12 @@ generic @0,0,1000,760
      text @176,704,24.75,18 t="Add" dis
     button #sheet-cancel @220.75,698,66.58,30 lb="Cancel" tab
      text @232.75,704,42.58,18 t="Cancel"
- listbox #addons:sheet:type:list @164,190,672,66 ovl side="bottom"
-  generic @164,190,672,66
-   option #addons:sheet:type:list:0 @169,195,662,28 lb="over the web" foc tab
-    image @179,201,16,16 deco
-    text @203,201,618,16 t="over the web"
-   option #addons:sheet:type:list:1 @169,223,662,28 lb="by running a program" tab
-    generic @179,229,16,16
-    text @203,229,618,16 t="by running a program"
+ listbox #addons:sheet:type:list @164,190,672,64 ovl side="bottom"
+  generic @168,194,664,56
+   option #addons:sheet:type:list:0 @168,194,664,28 lb="over the web" foc tab
+    generic @178,200,16,16
+     image @179,201,14,14 deco
+    text @202,200,620,16 t="over the web"
+   option #addons:sheet:type:list:1 @168,222,664,28 lb="by running a program" tab
+    generic @178,228,16,16
+    text @202,228,620,16 t="by running a program"

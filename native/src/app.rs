@@ -24,6 +24,8 @@ use std::path::PathBuf;
 use weft::{Act, DropEvent, DropPhase, FileChoice, KeyEvent, OpenOptions, Proxy, WindowId};
 use weft_md::Markdown;
 
+/// How long typing in the message box pauses before the draft is saved, in seconds.
+const DRAFT_PAUSE: f32 = 0.45;
 /// The key of the message box.
 pub const COMPOSER: &str = "composer";
 /// The key of the box the message box is in: its ring is stronger while the focus is in it.
@@ -183,8 +185,6 @@ pub struct App {
     pub export_options: ExportOptions,
     /// Unsent composer text changed locally since the last `set_draft` flush.
     draft_dirty: bool,
-    /// Monotonic counter used to coalesce debounced `set_draft` saves.
-    draft_gen: u64,
     /// Last `state.draft_synced` generation applied to `self.text`.
     draft_seen_sync: u64,
     /// Last `(bot, conversation, text)` saved via `set_draft` to avoid echoing our own writes.
@@ -299,7 +299,6 @@ impl App {
             rewind_keep_lesson: false,
             export_options: ExportOptions::default(),
             draft_dirty: false,
-            draft_gen: 0,
             draft_seen_sync: 0,
             draft_last_sent: None,
             seen_sent: None,
@@ -893,7 +892,7 @@ impl App {
 
     /// Updates composer text and schedules a debounced `set_draft` sync (skipped while editing an
     /// earlier message so the saved conversation draft is not overwritten).
-    pub fn type_composer(&mut self, new: &str) {
+    pub fn type_composer(&mut self, act: &mut Act, new: &str) {
         if self.text == new {
             return;
         }
@@ -902,18 +901,7 @@ impl App {
             return;
         }
         self.draft_dirty = true;
-        self.draft_gen = self.draft_gen.wrapping_add(1);
-        let gen_id = self.draft_gen;
-        if let Some(proxy) = self.proxy.get().cloned() {
-            std::thread::spawn(move || {
-                std::thread::sleep(std::time::Duration::from_millis(450));
-                proxy.send(move |app: &mut App, _| {
-                    if app.draft_gen == gen_id && app.draft_dirty {
-                        app.flush_draft();
-                    }
-                });
-            });
-        }
+        act.after("draft", DRAFT_PAUSE, |app: &mut App, _| app.flush_draft());
     }
 
     /// Immediately persists any unsaved composer draft for the open conversation via `set_draft`.

@@ -323,6 +323,8 @@ fn a_conversation_can_be_started_anew() {
 #[test]
 fn a_window_the_service_says_nothing_to_draws_no_frame() {
     let mut w = world();
+    // The dot of a bot that works breathes for as long as it works, unless motion is reduced.
+    w.rt.set_reduced_motion(true);
     w.rt.frame();
     let before = w.rt.stats();
     assert!(!Scene::is_dirty(&w.rt), "nothing waits for a frame");
@@ -1409,7 +1411,7 @@ fn the_thinking_effort_waits_for_a_model_and_a_name_can_be_searched_for() {
         !w.rt.press_key("effort"),
         "a disabled select takes no press"
     );
-    assert!(options_of(&mut w.rt, "effort").is_empty());
+    assert!(shut(&mut w.rt, "effort"));
     // A search keeps the models that have what is typed; Enter takes the first.
     assert_eq!(
         w.rt.focused().map(|k| k.as_str().to_owned()).as_deref(),
