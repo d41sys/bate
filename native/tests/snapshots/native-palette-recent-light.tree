@@ -148,7 +148,7 @@ generic @0,0,1180,760
   generic #sheet @264,8,908,744
    generic #header @264,8,908,71
     generic @346,16,732,61
-     generic @346,16,732,61
+     generic @346,16,732,26
       generic @346,16,732,26
        generic @346,19,550.95,20
         generic @358,19,64.94,20
@@ -160,29 +160,29 @@ generic @0,0,1180,760
        button #conversation-chip @904.95,16,173.05,26 lb="Conversation: Notes about the orchard. Choose another" tab
         text @912.95,21,141.05,16 t="Notes about the orchard"
         image @1058,23,12,12 deco
-      generic @346,42,732,35
-       tablist #page-menu-list @346,42,732,34 lb="Pages of Wren"
-        tab #page-menu-list:0 @346,42,53.83,34 lb="Chat" tab
-         generic @346,46,53.83,24
-          text @346,46,53.83,24 t="Chat"
-         generic #page-menu-list:0:bar @346,74,53.83,2
-        tab #page-menu-list:1 @403.83,42,78.22,34 lb="Routines"
-         generic @403.83,46,78.22,24
-          text @403.83,46,78.22,24 t="Routines"
-         generic @403.83,74,78.22,2
-        tab #page-menu-list:2 @486.05,42,74.67,34 lb="Memory"
-         generic @486.05,46,74.67,24
-          text @486.05,46,74.67,24 t="Memory"
-         generic @486.05,74,74.67,2
-        tab #page-menu-list:3 @564.72,42,81.68,34 lb="Channels"
-         generic @564.72,46,81.68,24
-          text @564.72,46,81.68,24 t="Channels"
-         generic @564.72,74,81.68,2
-        tab #page-menu-list:4 @650.4,42,75.66,34 lb="Settings"
-         generic @650.4,46,75.66,24
-          text @650.4,46,75.66,24 t="Settings"
-         generic @650.4,74,75.66,2
-       generic @346,76,732,1
+     generic @346,42,732,35
+      tablist #page-menu-list @346,42,732,34 lb="Pages of Wren"
+       tab #page-menu-list:0 @346,42,53.83,34 lb="Chat" tab
+        generic @346,46,53.83,24
+         text @346,46,53.83,24 t="Chat"
+        generic #page-menu-list:0:bar @346,74,53.83,2
+       tab #page-menu-list:1 @403.83,42,78.22,34 lb="Routines"
+        generic @403.83,46,78.22,24
+         text @403.83,46,78.22,24 t="Routines"
+        generic @403.83,74,78.22,2
+       tab #page-menu-list:2 @486.05,42,74.67,34 lb="Memory"
+        generic @486.05,46,74.67,24
+         text @486.05,46,74.67,24 t="Memory"
+        generic @486.05,74,74.67,2
+       tab #page-menu-list:3 @564.72,42,81.68,34 lb="Channels"
+        generic @564.72,46,81.68,24
+         text @564.72,46,81.68,24 t="Channels"
+        generic @564.72,74,81.68,2
+       tab #page-menu-list:4 @650.4,42,75.66,34 lb="Settings"
+        generic @650.4,46,75.66,24
+         text @650.4,46,75.66,24 t="Settings"
+        generic @650.4,74,75.66,2
+      generic @346,76,732,1
    generic #log @264,79,908,549 sc=0,0,0,0 end
     list #rows-b5-c-b5 @264,79,908,132 ls=2,0,1
      generic #1 @264,79,908,70 i=0
@@ -211,7 +211,6 @@ generic @0,0,1180,760
         text @380,181,300.54,18 t="The reply failed: The model could not be reached."
         button #retry-turn @688.54,177,47.04,26 lb="Retry" tab
          text @696.54,182.5,31.04,15 t="Retry"
-   generic #jump-box @264,628,908,0
    generic #asks @264,628,908,0
    generic @264,628,908,124
     generic @264,628,908,8
@@ -229,7 +228,6 @@ generic @0,0,1180,760
        generic @502.99,704,400.22,0
        button #context-button @907.22,689,24,30 lb="Inspect context window" tab tip="Inspect context window"
         generic @911.22,696,16,16
-         image @911.22,696,16,16 deco
        button #model-chip @935.22,688,94.78,32 lb="Model: model-one. This bot" tab tip="This bot uses model-one. Other bots keep their own."
         text @943.22,696,62.78,16 t="model-one"
         image @1010,698,12,12 deco

@@ -157,7 +157,7 @@ generic @0,0,820,700
   generic #sheet @264,8,548,684
    generic #header @264,8,548,75
     generic @276,16,512,65
-     generic @276,16,512,65
+     generic @276,16,512,30
       generic @276,16,512,30
        generic @276,16,330.95,30
         generic @288,16,140.11,30
@@ -173,29 +173,29 @@ generic @0,0,820,700
        button #conversation-chip @614.95,18,173.05,26 lb="Conversation: Notes about the orchard. Choose another" tab
         text @622.95,23,141.05,16 t="Notes about the orchard"
         image @768,25,12,12 deco
-      generic @276,46,512,35
-       tablist #page-menu-list @276,46,512,34 lb="Pages of Maple"
-        tab #page-menu-list:0 @276,46,53.83,34 lb="Chat" tab
-         generic @276,50,53.83,24
-          text @276,50,53.83,24 t="Chat"
-         generic #page-menu-list:0:bar @276,78,53.83,2
-        tab #page-menu-list:1 @333.83,46,78.22,34 lb="Routines"
-         generic @333.83,50,78.22,24
-          text @333.83,50,78.22,24 t="Routines"
-         generic @333.83,78,78.22,2
-        tab #page-menu-list:2 @416.05,46,74.67,34 lb="Memory"
-         generic @416.05,50,74.67,24
-          text @416.05,50,74.67,24 t="Memory"
-         generic @416.05,78,74.67,2
-        tab #page-menu-list:3 @494.72,46,81.68,34 lb="Channels"
-         generic @494.72,50,81.68,24
-          text @494.72,50,81.68,24 t="Channels"
-         generic @494.72,78,81.68,2
-        tab #page-menu-list:4 @580.4,46,75.66,34 lb="Settings"
-         generic @580.4,50,75.66,24
-          text @580.4,50,75.66,24 t="Settings"
-         generic @580.4,78,75.66,2
-       generic @276,80,512,1
+     generic @276,46,512,35
+      tablist #page-menu-list @276,46,512,34 lb="Pages of Maple"
+       tab #page-menu-list:0 @276,46,53.83,34 lb="Chat" tab
+        generic @276,50,53.83,24
+         text @276,50,53.83,24 t="Chat"
+        generic #page-menu-list:0:bar @276,78,53.83,2
+       tab #page-menu-list:1 @333.83,46,78.22,34 lb="Routines"
+        generic @333.83,50,78.22,24
+         text @333.83,50,78.22,24 t="Routines"
+        generic @333.83,78,78.22,2
+       tab #page-menu-list:2 @416.05,46,74.67,34 lb="Memory"
+        generic @416.05,50,74.67,24
+         text @416.05,50,74.67,24 t="Memory"
+        generic @416.05,78,74.67,2
+       tab #page-menu-list:3 @494.72,46,81.68,34 lb="Channels"
+        generic @494.72,50,81.68,24
+         text @494.72,50,81.68,24 t="Channels"
+        generic @494.72,78,81.68,2
+       tab #page-menu-list:4 @580.4,46,75.66,34 lb="Settings"
+        generic @580.4,50,75.66,24
+         text @580.4,50,75.66,24 t="Settings"
+        generic @580.4,78,75.66,2
+      generic @276,80,512,1
    generic #log @264,83,548,485 sc=0,878,0,878 end
     list #rows-b1-c-b1 @264,-795,548,1363 ls=11,3,10
      generic #14 @264,-528,548,708 i=3
@@ -359,7 +359,6 @@ generic @0,0,820,700
          image @296,538,14,14 deco
         button #read-28 @316,532,26,26 lb="Read aloud" tab tip="Read aloud"
          image @322,538,14,14 deco
-   generic #jump-box @264,568,548,0
    generic #asks @264,568,548,0
    generic @264,568,548,124
     generic @264,568,548,8

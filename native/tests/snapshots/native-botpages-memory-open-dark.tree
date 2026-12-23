@@ -157,7 +157,7 @@ generic @0,0,900,760
   generic #sheet @264,8,628,744
    generic #header @264,8,628,75
     generic @276,16,592,65
-     generic @276,16,592,65
+     generic @276,16,592,30
       generic @276,16,592,30
        generic @276,16,592,30
         generic @288,16,140.11,30
@@ -170,29 +170,29 @@ generic @0,0,900,760
            text @362.07,23.5,10.74,15 t="M"
           heading @385.44,21,42.68,20 t="Maple"
         text @440.11,23,35.03,16 t="Ready"
-      generic @276,46,592,35
-       tablist #page-menu-list @276,46,592,34 lb="Pages of Maple"
-        tab #page-menu-list:0 @276,46,53.29,34 lb="Chat"
-         generic @276,50,53.29,24
-          text @276,50,53.29,24 t="Chat"
-         generic @276,78,53.29,2
-        tab #page-menu-list:1 @333.29,46,78.22,34 lb="Routines"
-         generic @333.29,50,78.22,24
-          text @333.29,50,78.22,24 t="Routines"
-         generic @333.29,78,78.22,2
-        tab #page-menu-list:2 @415.51,46,75.59,34 lb="Memory" tab
-         generic @415.51,50,75.59,24
-          text @415.51,50,75.59,24 t="Memory"
-         generic #page-menu-list:2:bar @415.51,78,75.59,2
-        tab #page-menu-list:3 @495.1,46,81.68,34 lb="Channels"
-         generic @495.1,50,81.68,24
-          text @495.1,50,81.68,24 t="Channels"
-         generic @495.1,78,81.68,2
-        tab #page-menu-list:4 @580.78,46,75.66,34 lb="Settings"
-         generic @580.78,50,75.66,24
-          text @580.78,50,75.66,24 t="Settings"
-         generic @580.78,78,75.66,2
-       generic @276,80,592,1
+     generic @276,46,592,35
+      tablist #page-menu-list @276,46,592,34 lb="Pages of Maple"
+       tab #page-menu-list:0 @276,46,53.29,34 lb="Chat"
+        generic @276,50,53.29,24
+         text @276,50,53.29,24 t="Chat"
+        generic @276,78,53.29,2
+       tab #page-menu-list:1 @333.29,46,78.22,34 lb="Routines"
+        generic @333.29,50,78.22,24
+         text @333.29,50,78.22,24 t="Routines"
+        generic @333.29,78,78.22,2
+       tab #page-menu-list:2 @415.51,46,75.59,34 lb="Memory" tab
+        generic @415.51,50,75.59,24
+         text @415.51,50,75.59,24 t="Memory"
+        generic #page-menu-list:2:bar @415.51,78,75.59,2
+       tab #page-menu-list:3 @495.1,46,81.68,34 lb="Channels"
+        generic @495.1,50,81.68,24
+         text @495.1,50,81.68,24 t="Channels"
+        generic @495.1,78,81.68,2
+       tab #page-menu-list:4 @580.78,46,75.66,34 lb="Settings"
+        generic @580.78,50,75.66,24
+         text @580.78,50,75.66,24 t="Settings"
+        generic @580.78,78,75.66,2
+      generic @276,80,592,1
    generic #memory-page @264,83,628,669 sc=0,0,0,455
     generic @288,83,580,1100
      generic @288,83,580,1100

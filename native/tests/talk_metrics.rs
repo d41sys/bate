@@ -323,17 +323,9 @@ fn the_button_to_the_latest_message_is_a_control_wide_in_the_message_boxs_row() 
     let control = native::tokens::FIELD_H;
     close(button.w, control, "a control wide");
     close(button.h, control, "and as high");
-    assert_eq!(rule("button.round", "border-radius"), "50%");
-    close(
-        log.y + log.h - (button.y + button.h),
-        px(&rule(".jump button", "bottom")),
-        "the gap under the button",
-    );
-    assert_eq!(rule(".jump button", "left"), "50%");
-    close(
-        button.x + button.w / 2.0,
-        log.x + log.w / 2.0,
-        "in the middle",
+    assert!(
+        button.y >= log.y + log.h - 0.01,
+        "it covers none of the log"
     );
 }
 

@@ -1700,10 +1700,10 @@ fn run(
             .el()
     };
     let mut head = fold_head(mark, &words, open, k)
-    .label(words.clone())
-    // Its words are cut where the column ends, so that the sign after them stays in sight.
-    .max_w(room)
-    .align_self(Align::Start);
+        .label(words.clone())
+        // Its words are cut where the column ends, so that the sign after them stays in sight.
+        .max_w(room)
+        .align_self(Align::Start);
     if let Some(took) = took {
         head = head.child(
             text(took)
@@ -1826,8 +1826,8 @@ fn call_row(app: &App, call: &Call, alone: bool, live: bool, room: f32, k: &Toke
             .el(),
     };
     let mut head = fold_head(mark, &name, open, k)
-    .label(name.clone())
-    .max_w(room);
+        .label(name.clone())
+        .max_w(room);
     if state == call_words::State::Going {
         head = head.child(dot(k.accent));
     }

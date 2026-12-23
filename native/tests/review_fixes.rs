@@ -679,3 +679,332 @@ fn keyed(node: &Value, part: &str) -> Vec<Bounds> {
     }
     out
 }
+
+// The second review.
+
+/// One finished call, as the CLI adapter (`agentcore/src/cli.rs`) or the ACP adapter
+/// (`acp.rs`) of an installed agent reports it, then the run opened.
+fn shut_and_open(tool: &str, args: Value) -> (String, String) {
+    let data = transcript(
+        "b6",
+        vec![
+            prompt(),
+            begin(),
+            start(tool, args),
+            done(false),
+            end("done"),
+        ],
+    );
+    let (_service, mut rt) = open(data, "b6");
+    let shut = said(&mut rt);
+    open_runs(&mut rt);
+    (shut, said(&mut rt))
+}
+
+fn open_runs(rt: &mut Runtime<App>) {
+    rt.update(|app, _| {
+        let ids: Vec<_> = app
+            .shown
+            .iter()
+            .filter_map(|s| match s {
+                native::chat::Shown::Run { id, .. } => Some(*id),
+                _ => None,
+            })
+            .collect();
+        for id in ids {
+            app.runs.insert(id, true);
+        }
+    });
+    rest(rt);
+}
+
+#[track_caller]
+fn each_says(shapes: &[(&str, Value, &str)]) {
+    for (tool, args, words) in shapes {
+        let (shut, _) = shut_and_open(tool, args.clone());
+        assert!(shut.lines().any(|l| l == *words), "{tool} {args}: {shut}");
+    }
+}
+
+#[test]
+fn the_file_changes_of_codex_name_their_files() {
+    // `file_change`: tool `edit`, the changed files in `changes`.
+    each_says(&[
+        (
+            "edit",
+            json!({"changes": [{"path": "src/a.rs", "kind": "update"}]}),
+            "Edited src/a.rs",
+        ),
+        (
+            "edit",
+            json!({"changes": [{"path": "src/a.rs", "kind": "update"}, {"path": "src/b.rs", "kind": "add"}]}),
+            "Edited src/a.rs and 1 more",
+        ),
+    ]);
+}
+
+#[test]
+fn the_capitalised_tools_of_the_claude_cli_are_said_as_bates_own() {
+    // `tool_use`: the CLI's own name and input.
+    each_says(&[
+        ("Read", json!({"file_path": "a.md"}), "Read a.md"),
+        (
+            "Write",
+            json!({"file_path": "a.md", "content": "x"}),
+            "Wrote a.md",
+        ),
+        (
+            "Edit",
+            json!({"file_path": "a.md", "old_string": "x", "new_string": "y"}),
+            "Edited a.md",
+        ),
+        ("Bash", json!({"command": "ls -la"}), "Ran ls -la"),
+        (
+            "Grep",
+            json!({"pattern": "TODO", "path": "src"}),
+            "Searched for TODO in src",
+        ),
+    ]);
+}
+
+#[test]
+fn the_tools_of_bates_bridge_are_said_under_their_own_names() {
+    // Claude CLI names a server's tool `mcp__<server>__<tool>`.
+    each_says(&[
+        (
+            "mcp__bate__browser",
+            json!({"action": "look"}),
+            "Looked at the page",
+        ),
+        (
+            "mcp__bate__apple",
+            json!({"tool": "mail", "args": {"action": "search", "query": "plums"}}),
+            "Searched Mail for plums",
+        ),
+        ("mcp__bate__list_peers", json!({}), "Used list_peers"),
+        (
+            "mcp__github__list_issues",
+            json!({}),
+            "Used github: list_issues",
+        ),
+    ]);
+}
+
+#[test]
+fn the_file_tools_of_opencode_name_their_files() {
+    // `tool_use`: the tool's name and its `state.input`.
+    each_says(&[
+        ("read", json!({"filePath": "a.md"}), "Read a.md"),
+        ("edit", json!({"filePath": "a.md"}), "Edited a.md"),
+        ("bash", json!({"command": "ls"}), "Ran ls"),
+    ]);
+}
+
+#[test]
+fn a_call_of_an_acp_agent_with_no_target_is_counted() {
+    // The tool is the ACP kind; the arguments are `title`, `rawInput` and `locations`.
+    for (tool, args, words, line) in [
+        ("read", json!({}), "Read 1 file", "Read a file"),
+        (
+            "edit",
+            json!({"rawInput": {}}),
+            "Edited 1 file",
+            "Edited a file",
+        ),
+        ("execute", json!({}), "Ran 1 command", "Ran a command"),
+        (
+            "edit",
+            json!({"title": "Edit the notes"}),
+            "Edited 1 file",
+            "Edit the notes",
+        ),
+    ] {
+        let (shut, opened) = shut_and_open(tool, args.clone());
+        assert!(shut.lines().any(|l| l == words), "{tool} {args}: {shut}");
+        assert!(opened.lines().any(|l| l == line), "{tool} {args}: {opened}");
+    }
+    each_says(&[(
+        "edit",
+        json!({"title": "Edit", "locations": [{"path": "a.md"}]}),
+        "Edited a.md",
+    )]);
+}
+
+#[test]
+fn a_call_that_still_runs_is_not_said_to_be_unfinished() {
+    let data = transcript(
+        "b6",
+        vec![
+            prompt(),
+            begin(),
+            start("run", json!({"command": "sleep 9"})),
+            json!({"type": "steered", "text": "And the pears."}),
+        ],
+    );
+    let (_service, mut rt) = open(data, "b6");
+    let words = said(&mut rt);
+    assert!(words.contains("Running sleep 9"), "{words}");
+    assert!(!words.contains("Not finished"), "{words}");
+}
+
+#[test]
+fn send_is_said_to_deny_only_when_it_does() {
+    let mut data = Data::sample();
+    let bot = data.bots.iter_mut().find(|b| b["id"] == "b3").expect("b3");
+    bot["agent"] = json!(["scout", "acp"]);
+    bot["busy"] = json!(true);
+    let (_service, mut rt) = open(data, "b3");
+    rt.focus("composer");
+    rt.type_text("Also the pears.");
+    rest(&mut rt);
+    let words = said(&mut rt);
+    assert!(words.contains("Queue message"), "{words}");
+    assert!(!words.contains("Send instead"), "{words}");
+}
+
+#[test]
+fn another_conversation_starts_with_every_detail_held() {
+    let (_service, mut rt) = open(Data::sample(), "b1");
+    rt.update(|app, _| {
+        app.unfolded.insert("call-4:output".into());
+        app.open("b6");
+    });
+    rest(&mut rt);
+    let mut held = true;
+    rt.update(|app, _| held = app.unfolded.is_empty());
+    assert!(held);
+}
+
+/// The tints of the signs drawn inside `area`, and where each starts.
+fn signs(rt: &mut Runtime<App>, area: Bounds) -> Vec<(f32, Option<weft::Color>)> {
+    rt.frame()
+        .cmds
+        .iter()
+        .filter_map(|c| match c {
+            Cmd::Image { rect, tint, .. }
+                if rect.x >= area.x - 0.5
+                    && rect.x + rect.w <= area.x + area.w + 0.5
+                    && rect.y >= area.y - 0.5
+                    && rect.y + rect.h <= area.y + area.h + 0.5 =>
+            {
+                Some((rect.x, *tint))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_failed_call_has_one_sign_in_the_colour_of_failure_beside_its_words() {
+    let data = transcript(
+        "b6",
+        vec![
+            prompt(),
+            begin(),
+            start("run", json!({"command": "nope"})),
+            done(true),
+            end("done"),
+        ],
+    );
+    let (_service, mut rt) = open(data, "b6");
+    let tree = rt.tree();
+    let row = bounds_of(find(&tree, &|n| n["label"] == "Failed: run nope").expect("the row"));
+    let words = by_text(&mut rt, "Failed: run nope");
+    let drawn = signs(&mut rt, row);
+    let danger = native::tokens::Tokens::of(Scheme::Light).danger;
+    // The chevron that opens the row, then the sign of failure, then the words.
+    assert_eq!(drawn.len(), 2, "{drawn:?}");
+    assert_eq!(drawn[1].1, Some(danger), "{drawn:?}");
+    assert!(drawn[1].0 < words.x, "{drawn:?} {words:?}");
+}
+
+#[test]
+fn the_way_to_the_latest_message_covers_nothing_that_is_read() {
+    let long: String = (1..80)
+        .map(|i| format!("Line {i} of the reply.\n\n"))
+        .collect();
+    let data = transcript(
+        "b6",
+        vec![
+            prompt(),
+            begin(),
+            json!({"type": "text", "delta": long}),
+            end("done"),
+        ],
+    );
+    let (_service, mut rt) = open(data, "b6");
+    assert!(rt.scroll_by(native::app::LOG, 0.0, -900.0));
+    rest(&mut rt);
+    let jump = by_key(&mut rt, native::talk::JUMP);
+    let log = by_key(&mut rt, native::app::LOG);
+    assert!(
+        jump.y >= log.y + log.h - 0.5,
+        "the button lies on the log: {jump:?} {log:?}"
+    );
+    let words = by_key(&mut rt, "composer");
+    assert!(
+        jump.y >= words.y + words.h - 0.5,
+        "nor on the message box's words"
+    );
+}
+
+#[test]
+fn in_a_narrow_window_the_title_starts_where_the_messages_do() {
+    let data = transcript(
+        "b6",
+        vec![
+            prompt(),
+            begin(),
+            json!({"type": "text", "delta": "Here it is."}),
+            end("done"),
+        ],
+    );
+    let (_service, mut rt) = open_at(data, "b6", (620.0, 700.0));
+    let title = by_key(&mut rt, native::pages::TITLE);
+    let reply = by_text(&mut rt, "Here it is.");
+    close(title.x, reply.x, "the title and the reply");
+    let toggle = by_key(&mut rt, "nav-toggle");
+    assert!(toggle.x + toggle.w <= 620.0 && toggle.x > title.x + title.w);
+}
+
+/// Whether anything drawn over the middle of `area`, no larger than it, is faded.
+fn faded(rt: &mut Runtime<App>, area: Bounds) -> bool {
+    let (x, y) = (area.x + area.w / 2.0, area.y + area.h / 2.0);
+    rt.frame().cmds.iter().any(|c| match c {
+        Cmd::PushLayer(layer) => {
+            let b = layer.bounds;
+            layer.opacity > 0.0
+                && layer.opacity < 1.0
+                && (b.x..b.x + b.w).contains(&x)
+                && (b.y..b.y + b.h).contains(&y)
+                && b.w <= area.w + 8.0
+                && b.h <= area.h + 8.0
+        }
+        _ => false,
+    })
+}
+
+#[test]
+fn a_button_that_cannot_be_pressed_yet_is_not_faded() {
+    let (_service, mut rt) = open(Data::sample(), "b1");
+    let send = by_key(&mut rt, "send");
+    assert!(!faded(&mut rt, send), "Send");
+    press_key(&mut rt, "new-project");
+    let add = by_key(&mut rt, "dialog-add-name");
+    assert!(!faded(&mut rt, add), "Add");
+}
+
+#[test]
+fn before_the_context_is_known_its_control_shows_an_empty_ring() {
+    let (_service, mut rt) = open(Data::sample(), "b5");
+    let button = by_key(&mut rt, "context-button");
+    assert!(signs(&mut rt, button).is_empty(), "a sign, not a ring");
+    let ring = rt.frame().cmds.iter().any(|c| {
+        matches!(c, Cmd::Border { rect, radii, .. }
+            if rect.w == native::tokens::ICON
+                && rect.h == rect.w
+                && radii.tl >= rect.w / 2.0
+                && (button.x..button.x + button.w).contains(&rect.x))
+    });
+    assert!(ring);
+}

@@ -158,31 +158,31 @@ generic @0,0,1000,760
    generic @264,8,728,744
     generic #header @264,8,728,65
      generic @276,16,692,55
-      generic @276,16,692,55
+      generic @276,16,692,20
        generic @276,16,692,20
         generic @276,16,692,20
          generic #page-menu @288,16,60.43,20
           heading @288,16,60.43,20 t="Add-ons"
          text @360.43,18,137.12,16 t="What your bots can use."
-       generic @276,36,692,35
-        tablist #page-menu-list @276,36,692,34 lb="Pages of Add-ons"
-         tab #page-menu-list:0 @276,36,97.21,34 lb="Connectors" tab
-          generic @276,40,97.21,24
-           text @276,40,97.21,24 t="Connectors"
-          generic #page-menu-list:0:bar @276,68,97.21,2
-         tab #page-menu-list:1 @377.21,36,56.73,34 lb="Skills"
-          generic @377.21,40,56.73,24
-           text @377.21,40,56.73,24 t="Skills"
-          generic @377.21,68,56.73,2
-         tab #page-menu-list:2 @437.94,36,96.64,34 lb="Workplaces"
-          generic @437.94,40,96.64,24
-           text @437.94,40,96.64,24 t="Workplaces"
-          generic @437.94,68,96.64,2
-         tab #page-menu-list:3 @538.58,36,139.28,34 lb="Bundles & Recipes"
-          generic @538.58,40,139.28,24
-           text @538.58,40,139.28,24 t="Bundles & Recipes"
-          generic @538.58,68,139.28,2
-        generic @276,70,692,1
+      generic @276,36,692,35
+       tablist #page-menu-list @276,36,692,34 lb="Pages of Add-ons"
+        tab #page-menu-list:0 @276,36,97.21,34 lb="Connectors" tab
+         generic @276,40,97.21,24
+          text @276,40,97.21,24 t="Connectors"
+         generic #page-menu-list:0:bar @276,68,97.21,2
+        tab #page-menu-list:1 @377.21,36,56.73,34 lb="Skills"
+         generic @377.21,40,56.73,24
+          text @377.21,40,56.73,24 t="Skills"
+         generic @377.21,68,56.73,2
+        tab #page-menu-list:2 @437.94,36,96.64,34 lb="Workplaces"
+         generic @437.94,40,96.64,24
+          text @437.94,40,96.64,24 t="Workplaces"
+         generic @437.94,68,96.64,2
+        tab #page-menu-list:3 @538.58,36,139.28,34 lb="Bundles & Recipes"
+         generic @538.58,40,139.28,24
+          text @538.58,40,139.28,24 t="Bundles & Recipes"
+         generic @538.58,68,139.28,2
+       generic @276,70,692,1
     generic #addons-page-body @264,73,728,679 sc=0,0,0,0 end
      generic @288,73,680,306
       generic @288,73,680,306
