@@ -94,6 +94,8 @@ while IFS= read -r line; do
           mv grandchild.pid.tmp grandchild.pid
           chunk agent_message_chunk "spawned"
           result "$id" '{"stopReason":"end_turn"}' ;;
+        *'old claude'*)
+          say '{"jsonrpc":"2.0","id":'"$id"',"error":{"code":-32603,"message":"Claude Code did not confirm the mcpServers sent in the initialize request, so the session was ended"}}' ;;
         *'report bate'*)
           update '{"sessionUpdate":"tool_call","toolCallId":"b1","title":"mcp__bate__browser","kind":"other","status":"pending","rawInput":{"action":"look"}}'
           update '{"sessionUpdate":"tool_call_update","toolCallId":"b1","status":"completed","content":[{"type":"content","content":{"type":"text","text":"a page"}}]}'
@@ -380,6 +382,19 @@ fn a_turn_is_the_agents_words_and_thoughts() {
     bridge.turn("again");
     assert_eq!(bridge.rest().last(), Some(&end(TurnEnd::Done, None)));
     assert_eq!(bridge.request(Op::Stop), None);
+}
+
+#[test]
+fn a_claude_code_too_old_to_be_handed_the_tools_privately_is_said_so_in_one_sentence() {
+    let mut bridge = Bridge::start("old-claude");
+    bridge.prompt("old claude");
+    let events = bridge.rest();
+    let update = "Update Claude Code: this version is too old to be given Bate's tools privately.";
+    assert_eq!(
+        events.last(),
+        Some(&end(TurnEnd::Error, Some(update))),
+        "{events:?}"
+    );
 }
 
 #[test]

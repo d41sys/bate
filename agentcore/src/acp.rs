@@ -1086,7 +1086,13 @@ fn find_config_option_id(
 /// of the person's home, which decide in the person's place and past Bate's permissions; an empty
 /// list of sources loads none, as `cli claude` is started. Other agents ignore `_meta`.
 fn session_meta() -> Value {
-    json!({"claudeCode": {"options": {"settingSources": []}}})
+    // Over stdin, not the command line, where any program on the Mac could read the bridge's
+    // token and the connectors' secrets.
+    json!({"claudeCode": {"options": {
+        "settingSources": [],
+        "mcpServersDelivery": "initialize",
+        "settingsDelivery": "initialize",
+    }}})
 }
 
 /// Modes of an agent in which it acts without asking for it.
@@ -1697,10 +1703,22 @@ impl Bridge {
                         // ACP's `auth_required`: the person signs in themselves, never here.
                         let signed_out = error["code"] == AUTH_REQUIRED
                             && why.to_ascii_lowercase().contains("authentication");
-                        Err(match self.signed_out.filter(|_| signed_out) {
-                            Some(words) => words.to_owned(),
-                            None => why.to_owned(),
-                        })
+                        // The Agent SDK ends the session when `claude` cannot take them so.
+                        let told = error.to_string();
+                        let old = told.contains("sent in the initialize request")
+                            || told.contains("MCP servers from initialize");
+                        if old {
+                            Err(
+                                "Update Claude Code: this version is too old to be given Bate's \
+                                 tools privately."
+                                    .to_owned(),
+                            )
+                        } else {
+                            Err(match self.signed_out.filter(|_| signed_out) {
+                                Some(words) => words.to_owned(),
+                                None => why.to_owned(),
+                            })
+                        }
                     }
                     None => Ok(&message["result"]),
                 };

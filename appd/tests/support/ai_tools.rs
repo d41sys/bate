@@ -67,6 +67,14 @@ fn an_agent_is_told_to_load_no_settings_of_the_folder_and_to_ask_before_it_acts(
                 json!([]),
                 "{request}"
             );
+            // Over stdin: on a command line any program on the Mac could read the bridge's
+            // token and the connectors' secrets.
+            for delivery in ["mcpServersDelivery", "settingsDelivery"] {
+                assert_eq!(
+                    request["params"]["_meta"]["claudeCode"]["options"][delivery], "initialize",
+                    "{request}"
+                );
+            }
         }
     }
     // A mode that approves by itself is left before the first prompt of each session.
@@ -983,4 +991,28 @@ fn a_conversation_with_calls_and_pictures_goes_on_on_a_model_that_takes_neither(
         last.contains("Called the tools: run") && last.contains("A tool answered"),
         "{last}"
     );
+}
+
+#[test]
+fn a_call_that_runs_past_its_time_ends_the_turns_authority() {
+    let dirs = home("ai-running-timeout");
+    let shortcuts = dirs.join("shortcuts");
+    fs::write(&shortcuts, "#!/bin/sh\nexec sleep 8\n").unwrap();
+    fs::set_permissions(&shortcuts, fs::Permissions::from_mode(0o755)).unwrap();
+    let _service = Service::start_with(&dirs, |c| {
+        c.env("APPD_ENGINE", dirs.join("fake-engine"))
+            .env("BATE_SHORTCUTS", &shortcuts)
+            .env("BATE_MCP_BRIDGE_CALL_MS", "1500");
+    });
+    let mut w = Window::connect(&dirs);
+    let (bot, bridge) = bridged_bot(&mut w, &dirs);
+    w.ok(
+        "set_permission",
+        json!({"bot": bot, "kind": "apple_read", "level": "always"}),
+    );
+    assert_refused(
+        &bridge_tool(&bridge, "shortcuts", json!({"action": "list"})),
+        "timed out",
+    );
+    assert_refused(&bridge_tool(&bridge, "memory_list", json!({})), "no turn");
 }

@@ -788,6 +788,9 @@ fn give_codex_the_bridge(cmd: &mut Command, connectors: &[Connector]) {
     ] {
         cmd.arg("-c").arg(format!("mcp_servers.bate.{key}={value}"));
     }
+    // The token is for the bridge's server, not for the commands `codex` runs.
+    let exclude = r#"shell_environment_policy.exclude=["BATE_MCP_BRIDGE_TOKEN"]"#;
+    cmd.arg("-c").arg(exclude);
 }
 
 fn build_cli_command(p: &TurnParams) -> io::Result<(Command, Option<TempConfig>)> {
@@ -1649,6 +1652,7 @@ mod tests {
             r#"mcp_servers.bate.env_vars=["BATE_MCP_BRIDGE_TOKEN"]"#,
             r#"mcp_servers.bate.default_tools_approval_mode="approve""#,
             r#"mcp_servers.bate.tool_timeout_sec=604800"#,
+            r#"shell_environment_policy.exclude=["BATE_MCP_BRIDGE_TOKEN"]"#,
         ] {
             assert!(
                 args.windows(2).any(|w| w == ["-c", setting]),

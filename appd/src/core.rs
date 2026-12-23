@@ -22081,7 +22081,7 @@ mod waits {
         assert_eq!(files(&bot_dir), 0);
 
         // A live turn: the row is stored with the step number, which advances; the file stays.
-        let remove = settle(&mut step, false, 1, &bot_dir);
+        let (_, remove) = settle(&mut step, false, 1, &bot_dir);
         assert!(remove.is_empty());
         let frames = store.list_step_frames(&bot.id, None, None, 10).unwrap();
         assert_eq!(frames.len(), 1);
