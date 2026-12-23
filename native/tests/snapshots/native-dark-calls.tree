@@ -204,11 +204,9 @@ generic @0,0,900,720
        generic @288,115,580,106
         generic @433,123,435,60
          text @449,131,403,44 t="Can you tidy up the notes about the orchard and tell me what you changed?"
-        generic @663.04,187,204.96,26
-         generic @663.04,187,130,26
-          button #copy-1 @663.04,187,26,26 lb="Copy the message" tab tip="Copy the message"
-           image @669.04,193,14,14 deco
-          button #routine-1 @689.04,187,26,26 lb="Make this a routine" tab tip="Make this a routine: the bot gets this message on a schedule you choose"
+        generic @689.04,187,178.96,26
+         generic @689.04,187,104,26
+          button #copy-1 @689.04,187,26,26 lb="Copy the message" tab tip="Copy the message"
            image @695.04,193,14,14 deco
           button #retry-1 @715.04,187,26,26 lb="Retry" tab tip="Retry: send it again"
            image @721.04,193,14,14 deco

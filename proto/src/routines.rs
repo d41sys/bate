@@ -543,11 +543,11 @@ pub fn validate_proposal(p: &RoutineProposal) -> Result<(), String> {
             }
         }
     }
-    if p.precheck
-        .as_deref()
-        .is_some_and(|c| c.trim().chars().count() > 500)
-    {
-        return Err("`precheck` must be at most 500 characters".into());
+    if let Some(command) = p.precheck.as_deref().map(str::trim) {
+        if command.chars().count() > 500 {
+            return Err("`precheck` must be at most 500 characters".into());
+        }
+        check_one_line(command)?;
     }
     if p.rationale
         .as_deref()
@@ -556,6 +556,84 @@ pub fn validate_proposal(p: &RoutineProposal) -> Result<(), String> {
         return Err("`rationale` must be at most 500 characters".into());
     }
     Ok(())
+}
+
+/// A pre-check is shown and edited on one line, so it is one line: the person never reads
+/// several commands as one.
+pub fn check_one_line(command: &str) -> Result<(), String> {
+    match command.contains(['\n', '\r']) {
+        true => {
+            Err("`precheck` is one line: join commands with && or put them in a script".to_owned())
+        }
+        false => Ok(()),
+    }
+}
+
+/// The schedule a message opens with, and what it asks besides: "Every weekday at 8, summarise
+/// my mail". `None` unless it is sure: the words before the first comma are a whole schedule with
+/// its time, and nothing after them speaks of time.
+pub fn leading_schedule(message: &str) -> Option<(Schedule, String)> {
+    let (head, rest) = message.trim().split_once(',')?;
+    let (head, rest) = (head.trim().to_lowercase(), rest.trim());
+    let opens = [
+        "every ",
+        "daily ",
+        "weekdays ",
+        "weekends ",
+        "weekly ",
+        "monthly ",
+    ];
+    if rest.is_empty() || !opens.iter().any(|w| head.starts_with(w)) {
+        return None;
+    }
+    // "at 8" is eight in the morning; "at 5" could be either, so it is not read.
+    let head = match head.rsplit_once(" at ") {
+        Some((days, hour)) if hour.parse::<u32>().is_ok_and(|h| (7..=23).contains(&h)) => {
+            format!("{days} at {hour}:00")
+        }
+        _ => head,
+    };
+    let schedule = parse_natural_schedule(&head, "").ok()?.schedule;
+    let repeats = matches!(schedule.frequency, Frequency::Minutes | Frequency::Hourly);
+    if !(repeats || head.contains(" at ")) || speaks_of_time(rest) {
+        return None;
+    }
+    let mut asked = rest.chars();
+    let first = asked.next()?;
+    Some((schedule, first.to_uppercase().chain(asked).collect()))
+}
+
+/// Whether `text` says anything more about when.
+fn speaks_of_time(text: &str) -> bool {
+    let text = text.to_lowercase();
+    let words: Vec<&str> = text.split(|c: char| !c.is_alphanumeric()).collect();
+    words.iter().any(|w| {
+        matches!(
+            w.trim_end_matches('s'),
+            "every"
+                | "each"
+                | "daily"
+                | "weekly"
+                | "monthly"
+                | "yearly"
+                | "hourly"
+                | "weekday"
+                | "weekend"
+                | "monday"
+                | "tuesday"
+                | "wednesday"
+                | "thursday"
+                | "friday"
+                | "saturday"
+                | "sunday"
+                | "tomorrow"
+                | "tonight"
+                | "except"
+                | "unless"
+        )
+    }) || words
+        .windows(2)
+        .any(|w| matches!(w[0], "at" | "until") && w[1].starts_with(|c: char| c.is_ascii_digit()))
 }
 
 /// Maximum allowed byte length for a plain-English schedule description.
@@ -689,6 +767,9 @@ pub fn canonical_schedule(s: &Schedule) -> String {
         Frequency::Yearly => match (s.interval, s.month, s.month_day) {
             (1, Some(m), Some(d)) => format!("Yearly on {m:02}-{d:02} at {}", s.time),
             (1, _, _) => format!("Yearly at {}", s.time),
+            (n, Some(m), Some(d)) => {
+                format!("Every {n} years on {m:02}-{d:02} at {}", s.time)
+            }
             (n, _, _) => format!("Every {n} years at {}", s.time),
         },
     }
@@ -1728,6 +1809,31 @@ mod tests {
 
         let minutes = sample_proposal(recurring_schedule(Frequency::Minutes));
         assert!(validate_proposal(&minutes).is_ok());
+    }
+
+    #[test]
+    fn only_a_sure_schedule_is_read_from_a_message() {
+        let (s, asked) = leading_schedule("Every weekday at 8, summarise my mail").unwrap();
+        assert_eq!(s.time, "08:00");
+        assert_eq!(s.days_of_week, WEEKDAYS_ALL);
+        assert_eq!(asked, "Summarise my mail");
+        for unsure in [
+            "Every weekday, summarise my mail",
+            "Every weekday at 8 summarise my mail",
+            "Summarise my mail every weekday at 8",
+            "Every day at 8, summarise my mail, but not on Fridays",
+            "Every time I ask, be brief",
+            "Every day at 5, stretch",
+            "Summarise my mail",
+        ] {
+            assert_eq!(leading_schedule(unsure), None, "{unsure}");
+        }
+        let mut yearly = recurring_schedule(Frequency::Yearly);
+        (yearly.interval, yearly.month, yearly.month_day) = (2, Some(3), Some(12));
+        assert_eq!(
+            canonical_schedule(&yearly),
+            format!("Every 2 years on 03-12 at {}", yearly.time)
+        );
     }
 
     #[test]

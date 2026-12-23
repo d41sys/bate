@@ -30,6 +30,75 @@ pub struct Recipe {
     pub schedule: Option<Schedule>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub watch: Option<Watch>,
+    /// The tools of Bate it cannot do its job without.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub needs: Vec<String>,
+    /// What the person is asked before it is installed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asks: Option<Asks>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Asks {
+    /// The web page it watches.
+    Url,
+    /// The question it answers.
+    Question,
+}
+
+/// Whether a bot run by `agent` (`None`: Bate's own engine) has every tool `recipe` needs.
+/// This is the one list of what each engine can do for a ready-made job: Bate's engine has all
+/// of it, an installed agent what Bate's tool server offers, where it is given that server.
+pub fn engine_can(agent: Option<&[String]>, recipe: &Recipe) -> bool {
+    let Some(command) = agent else {
+        return true;
+    };
+    let bridged = proto::agents::Agent::of(command).is_some_and(|a| a.capabilities().bridge);
+    let tools = crate::mcp_bridge::tool_schemas();
+    let has = |name: &str| {
+        bridged
+            && tools
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|t| t["name"] == name)
+    };
+    recipe.needs.iter().all(|tool| has(tool))
+}
+
+/// Puts the person's answer to what `recipe` asks into the routine it makes.
+pub fn answer(recipe: &Recipe, routine: &mut Routine, answer: &str) -> Result<(), String> {
+    let answer = answer.trim();
+    match recipe.asks {
+        None => Ok(()),
+        Some(Asks::Url) => {
+            let host = (answer.strip_prefix("https://"))
+                .or_else(|| answer.strip_prefix("http://"))
+                .unwrap_or_default();
+            let whole = !host.is_empty()
+                && !host.starts_with('/')
+                && !answer.contains(|c: char| c.is_whitespace() || c.is_control())
+                && answer.len() <= 2000;
+            match (&mut routine.watch, whole) {
+                (Some(watch), true) => {
+                    watch.arguments.insert("url".into(), answer.into());
+                    Ok(())
+                }
+                _ => Err(format!(
+                    "`{}` needs the web page to watch, as an address that starts with https://",
+                    recipe.name
+                )),
+            }
+        }
+        Some(Asks::Question) => {
+            if answer.is_empty() || answer.chars().count() > 2000 {
+                return Err(format!("`{}` needs your question", recipe.name));
+            }
+            routine.prompt = format!("{}\nThe question: {answer}", routine.prompt);
+            Ok(())
+        }
+    }
 }
 
 /// Parses a plain-text YAML-frontmatter Markdown recipe (`--- ... ---\n<body>`).
@@ -54,6 +123,8 @@ pub fn parse(text: &str) -> Result<Recipe, String> {
     let mut offer = String::new();
     let mut plugins = Vec::new();
     let mut reads = Vec::new();
+    let mut needs = Vec::new();
+    let mut asks = None;
     let mut read_only = false;
     let mut sched_freq: Option<Frequency> = None;
     let mut sched_time: Option<String> = None;
@@ -106,6 +177,14 @@ pub fn parse(text: &str) -> Result<Recipe, String> {
             (Section::Top, "name") => name = val,
             (Section::Top, "description") => description = val,
             (Section::Top, "offer") => offer = val,
+            (Section::Top, "needs") => needs.extend(inline_list(&val)),
+            (Section::Top, "asks") => {
+                asks = Some(match val.as_str() {
+                    "url" => Asks::Url,
+                    "question" => Asks::Question,
+                    _ => return Err("`asks` must be `url` or `question`".into()),
+                });
+            }
             (Section::Top, "plugins") => match val.is_empty() {
                 true => sec = Section::Plugins,
                 false => plugins.extend(inline_list(&val)),
@@ -184,6 +263,8 @@ pub fn parse(text: &str) -> Result<Recipe, String> {
         read_only,
         schedule,
         watch,
+        needs,
+        asks,
     })
 }
 
@@ -321,7 +402,10 @@ pub fn list_all() -> Vec<Recipe> {
 
 /// The recipes as a window lists them, each with the bots that have it: `installed`, by the
 /// routines of every bot.
-pub fn listed(routines: &[(String, Routine)]) -> Vec<Value> {
+pub fn listed(
+    routines: &[(String, Routine)],
+    agents: &[(String, Option<Vec<String>>)],
+) -> Vec<Value> {
     list_all()
         .iter()
         .map(|recipe| {
@@ -337,6 +421,12 @@ pub fn listed(routines: &[(String, Routine)]) -> Vec<Value> {
             bots.dedup();
             let mut row = serde_json::to_value(recipe).expect("serializable");
             row["installed"] = serde_json::json!(bots);
+            let unable: Vec<&str> = agents
+                .iter()
+                .filter(|(_, agent)| !engine_can(agent.as_deref(), recipe))
+                .map(|(bot, _)| bot.as_str())
+                .collect();
+            row["unable"] = serde_json::json!(unable);
             row
         })
         .collect()

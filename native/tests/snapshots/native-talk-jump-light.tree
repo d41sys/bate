@@ -204,11 +204,9 @@ generic @0,0,900,720 hov
        generic @288,-170,580,84
         generic @483.73,-162,384.27,38
          text @499.73,-154,352.27,22 t="Question 22: how does step 22 of the harvest plan go?"
-        generic @700.94,-120,167.06,26
-         generic @700.94,-120,130,26
-          button #copy-112 @700.94,-120,26,26 lb="Copy the message" tab tip="Copy the message"
-           image @706.94,-114,14,14 deco
-          button #routine-112 @726.94,-120,26,26 lb="Make this a routine" tab tip="Make this a routine: the bot gets this message on a schedule you choose"
+        generic @726.94,-120,141.06,26
+         generic @726.94,-120,104,26
+          button #copy-112 @726.94,-120,26,26 lb="Copy the message" tab tip="Copy the message"
            image @732.94,-114,14,14 deco
           button #retry-112 @752.94,-120,26,26 lb="Retry" tab tip="Retry: send it again"
            image @758.94,-114,14,14 deco
@@ -256,11 +254,9 @@ generic @0,0,900,720 hov
        generic @288,134,580,84
         generic @483.07,142,384.93,38
          text @499.07,150,352.93,22 t="Question 23: how does step 23 of the harvest plan go?"
-        generic @700.11,184,167.89,26
-         generic @700.11,184,130,26
-          button #copy-116 @700.11,184,26,26 lb="Copy the message" tab tip="Copy the message"
-           image @706.11,190,14,14 deco
-          button #routine-116 @726.11,184,26,26 lb="Make this a routine" tab tip="Make this a routine: the bot gets this message on a schedule you choose"
+        generic @726.11,184,141.89,26
+         generic @726.11,184,104,26
+          button #copy-116 @726.11,184,26,26 lb="Copy the message" tab tip="Copy the message"
            image @732.11,190,14,14 deco
           button #retry-116 @752.11,184,26,26 lb="Retry" tab tip="Retry: send it again"
            image @758.11,190,14,14 deco
@@ -308,11 +304,9 @@ generic @0,0,900,720 hov
        generic @288,438,580,84
         generic @483.02,446,384.98,38
          text @499.02,454,352.98,22 t="Question 24: how does step 24 of the harvest plan go?"
-        generic @700.11,488,167.89,26
-         generic @700.11,488,130,26
-          button #copy-120 @700.11,488,26,26 lb="Copy the message" tab tip="Copy the message"
-           image @706.11,494,14,14 deco
-          button #routine-120 @726.11,488,26,26 lb="Make this a routine" tab tip="Make this a routine: the bot gets this message on a schedule you choose"
+        generic @726.11,488,141.89,26
+         generic @726.11,488,104,26
+          button #copy-120 @726.11,488,26,26 lb="Copy the message" tab tip="Copy the message"
            image @732.11,494,14,14 deco
           button #retry-120 @752.11,488,26,26 lb="Retry" tab tip="Retry: send it again"
            image @758.11,494,14,14 deco
@@ -360,11 +354,9 @@ generic @0,0,900,720 hov
        generic @288,742,580,84
         generic @483.32,750,384.68,38
          text @499.32,758,352.68,22 t="Question 25: how does step 25 of the harvest plan go?"
-        generic @700.11,792,167.89,26
-         generic @700.11,792,130,26
-          button #copy-124 @700.11,792,26,26 lb="Copy the message" tab tip="Copy the message"
-           image @706.11,798,14,14 deco
-          button #routine-124 @726.11,792,26,26 lb="Make this a routine" tab tip="Make this a routine: the bot gets this message on a schedule you choose"
+        generic @726.11,792,141.89,26
+         generic @726.11,792,104,26
+          button #copy-124 @726.11,792,26,26 lb="Copy the message" tab tip="Copy the message"
            image @732.11,798,14,14 deco
           button #retry-124 @752.11,792,26,26 lb="Retry" tab tip="Retry: send it again"
            image @758.11,798,14,14 deco

@@ -5,6 +5,9 @@
 use super::*;
 use proto::routines::{CardStatus, RoutineCard, RoutineProposal};
 
+/// The proposals that may wait for the person in one conversation.
+const MOST_WAITING: usize = 3;
+
 /// Whether `text` would read otherwise than it is: a character the person cannot see, or one
 /// that changes the order it reads in.
 fn hides(text: &str) -> bool {
@@ -57,6 +60,28 @@ impl Core {
                 "Blocked: this run only reads, since nobody started it, and proposes no routine."
                     .into(),
             );
+        }
+        if let Some(engine) = self.engines.get(bot) {
+            if engine.routine.is_some() {
+                return Err(
+                    "This turn is a routine that already runs on its schedule: do what it asks and propose nothing."
+                        .into(),
+                );
+            }
+            if engine.mode.is_plan() {
+                return Err(
+                    "This turn is in Plan mode: say what you would propose instead.".into(),
+                );
+            }
+        }
+        let waiting = self
+            .store
+            .waiting_routine_cards(conversation)
+            .map_err(|e| format!("the proposals could not be read: {e}"))?;
+        if waiting >= MOST_WAITING {
+            return Err(format!(
+                "{waiting} proposals are already waiting for the user here: ask them to settle those first."
+            ));
         }
         // Before it is kept or shown: the card and the transcript hold the same words.
         let mut args = Value::Object(args.clone());

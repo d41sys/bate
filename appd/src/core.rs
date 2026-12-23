@@ -77,6 +77,8 @@ pub struct PreparedRecipeInstall {
     pub recipe: crate::recipes::Recipe,
     pub connectors: Vec<Connector>,
     pub resolved_plugins: Vec<Value>,
+    /// What the person answered to what the recipe asks.
+    pub answer: String,
 }
 
 pub enum Msg {
@@ -607,8 +609,8 @@ const ROOM_SHOWN: usize = 200;
 /// grant the person gave for what it reads, the bundles it needs, and macOS's permission.
 fn prepare_recipe(
     source: Result<String, String>,
-    granted: &[String],
-    level: Level,
+    (granted, level): (&[String], Level),
+    (agent, answer): (Option<&[String]>, &str),
     bot: &str,
     sock: &str,
 ) -> Result<PreparedRecipeInstall, Refusal> {
@@ -619,6 +621,17 @@ fn prepare_recipe(
             .ok_or(("no_such_recipe", format!("no recipe `{rid}`")))?,
         Err(markdown) => crate::recipes::parse(&markdown).map_err(bad)?,
     };
+    if !crate::recipes::engine_can(agent, &recipe) {
+        return Err((
+            "unsupported_engine",
+            format!(
+                "`{}` needs a bot on Bate's own engine: this one runs an installed agent without the tools for it",
+                recipe.name
+            ),
+        ));
+    }
+    crate::recipes::answer(&recipe, &mut crate::recipes::to_routine(&recipe), answer)
+        .map_err(|why| ("answer_needed", why))?;
     if recipe.reads.iter().any(|app| !granted.contains(app)) {
         return Err((
             "permission_needed",
@@ -691,6 +704,7 @@ fn prepare_recipe(
         recipe,
         connectors,
         resolved_plugins,
+        answer: answer.to_owned(),
     })
 }
 
@@ -7347,8 +7361,15 @@ impl Core {
             }
             "list_recipes" => {
                 let routines = self.store.all_routines().map_err(internal)?;
+                let agents = (self.store.bots().map_err(internal)?.into_iter())
+                    .map(|b| {
+                        let agent = self.store.agent(&b.id)?;
+                        Ok((b.id, agent))
+                    })
+                    .collect::<rusqlite::Result<Vec<_>>>()
+                    .map_err(internal)?;
                 self.reply_later(client, id, "list_recipes", move || {
-                    Ok(json!({"recipes": crate::recipes::listed(&routines)}))
+                    Ok(json!({"recipes": crate::recipes::listed(&routines, &agents)}))
                 });
                 Ok(None)
             }
@@ -7363,11 +7384,22 @@ impl Core {
                     Some(v) => serde_json::from_value(v.clone())
                         .map_err(|_| bad("`grant` must be a list of `mail` and `calendar`"))?,
                 };
+                let answer = match f.get("answer") {
+                    None | Some(Value::Null) => String::new(),
+                    Some(_) => str_field(f, "answer")?.to_owned(),
+                };
+                let agent = self.store.agent(&bot).map_err(internal)?;
                 let level = self.store.level(&bot, Kind::AppleRead).map_err(internal)?;
                 let sock = paths::socket().to_string_lossy().into_owned();
                 let (tx, id) = (self.tx.clone(), id.clone());
                 thread::spawn(move || {
-                    let result = prepare_recipe(source, &granted, level, &bot, &sock);
+                    let result = prepare_recipe(
+                        source,
+                        (&granted, level),
+                        (agent.as_deref(), &answer),
+                        &bot,
+                        &sock,
+                    );
                     let _ = tx.send(Msg::RecipeInstalled {
                         client,
                         id,
@@ -7935,7 +7967,8 @@ impl Core {
     }
 
     /// The engine answered a prompt: admitted (`sent`, and into the transcript) or refused (forgotten).
-    fn settle_prompt(&mut self, bot: &str, p: &Outgoing, admitted: bool) {
+    /// `own`: the person wrote these words here, and no routine, bot or chat.
+    fn settle_prompt(&mut self, bot: &str, p: &Outgoing, admitted: bool, own: bool) {
         let stored = if admitted {
             let text_hash = prompt_text_hash(&p.text);
             self.store
@@ -7958,11 +7991,13 @@ impl Core {
             return;
         };
         if admitted {
-            let entry = if p.mode.is_plan() {
-                json!({"type": "prompt", "nonce": p.nonce, "text": p.text, "mode": p.mode.as_str()})
-            } else {
-                json!({"type": "prompt", "nonce": p.nonce, "text": p.text})
-            };
+            let mut entry = json!({"type": "prompt", "nonce": p.nonce, "text": p.text});
+            if p.mode.is_plan() {
+                entry["mode"] = json!(p.mode.as_str());
+            }
+            if own {
+                entry["own"] = json!(true);
+            }
             self.record(bot, &conversation, entry);
             // It is the one last used now.
             match self.store.touch_conversation(&conversation, now_ms()) {
@@ -16826,6 +16861,7 @@ impl Core {
             recipe,
             connectors,
             resolved_plugins,
+            answer,
         } = prepared;
         let existing = self.store.routines(bot).map_err(internal)?;
         // Its own routine, or one an earlier install made: never one the person wrote or changed.
@@ -16837,6 +16873,7 @@ impl Core {
                 })
             });
         let mut new = crate::recipes::to_routine(&recipe);
+        crate::recipes::answer(&recipe, &mut new, &answer).map_err(|why| ("answer_needed", why))?;
         new.recipe = Some(recipe.id.clone());
         clean_routine(&mut new).map_err(|e| ("invalid_routine", e))?;
         // What the person changed stays theirs; an install then renews only what the routine
@@ -17352,7 +17389,7 @@ impl Core {
             } => {
                 match (&settles, &error) {
                     (Settles::Prompt(p), _) => {
-                        self.settle_prompt(bot, p, error.is_none());
+                        self.settle_prompt(bot, p, error.is_none(), true);
                         if error.is_none() {
                             self.set_chain(bot, offered);
                         }
@@ -17482,7 +17519,7 @@ impl Core {
                 untrusted,
                 webhook,
             } => {
-                self.settle_prompt(bot, &prompt, error.is_none());
+                self.settle_prompt(bot, &prompt, error.is_none(), false);
                 match error {
                     Some(e) => self.routine_failed(bot, &routine, e),
                     // Told at the end of the turn, if it stopped at its step limit.
@@ -17531,7 +17568,7 @@ impl Core {
                 }
             }
             Waiter::Peer { caller, prompt } => {
-                self.settle_prompt(bot, &prompt, error.is_none());
+                self.settle_prompt(bot, &prompt, error.is_none(), false);
                 match error {
                     Some(e) => {
                         self.chat_routine_failed(bot, &caller, &e);
@@ -17570,7 +17607,7 @@ impl Core {
                 }
             }
             Waiter::Queued { prompt, caller } => {
-                self.settle_prompt(bot, &prompt, error.is_none());
+                self.settle_prompt(bot, &prompt, error.is_none(), caller.is_none());
                 match error {
                     None => {
                         if let Err(e) = self.store.dequeue(bot, &prompt.nonce) {
@@ -17590,7 +17627,7 @@ impl Core {
                 }
             }
             Waiter::Later { id, prompt, .. } => {
-                self.settle_prompt(bot, &prompt, error.is_none());
+                self.settle_prompt(bot, &prompt, error.is_none(), false);
                 match error {
                     None => {
                         if let Err((_, e)) = self.drop_later(bot, id) {
@@ -18144,6 +18181,12 @@ impl Core {
         // Output-only flag; always computed from authoritative Keychain state below.
         r.has_webhook_secret = false;
         clean_routine(&mut r).map_err(invalid)?;
+        // A command saved before this rule may stay as it is; a new one is one line.
+        if r.precheck != old.and_then(|o| o.precheck.clone())
+            && let Some(command) = &r.precheck
+        {
+            proto::routines::check_one_line(command).map_err(invalid)?;
+        }
         if !r.webhook && matches!(secret_action, SecretAction::Set(_)) {
             return Err(invalid("`webhookSecret` requires `webhook: true`".into()));
         }

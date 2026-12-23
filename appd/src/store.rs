@@ -887,13 +887,16 @@ fn brief_rows(conn: &Connection, filter: &str) -> Result<Vec<(String, String, St
 /// that proposed them, so that a conversation read again shows what became of each. A row of
 /// another bot or conversation is left alone.
 fn write_brief(conn: &Connection, card: &BriefCard) -> Result<()> {
-    conn.execute(
+    let written = conn.execute(
         "INSERT INTO brief_cards(id, bot, conversation, card, at) VALUES (?1, ?2, ?3, ?4, ?5) \
          ON CONFLICT(id) DO UPDATE SET \
          card = json_set(?4, '$.changedAtMs', CAST(unixepoch('subsec') * 1000 AS INTEGER)) \
          WHERE bot = ?2 AND conversation = ?3",
         params![card.id, card.bot, card.conversation, json(card), card.at_ms],
     )?;
+    if written == 0 {
+        return Ok(());
+    }
     update_brief_entries(conn, card, |entry| entry["actions"] = json!(card.actions))
 }
 
@@ -902,12 +905,28 @@ fn update_brief_entries(
     card: &BriefCard,
     change: impl Fn(&mut Value),
 ) -> Result<()> {
+    let kind = "brief_card";
+    update_card_entries(conn, &card.bot, &card.conversation, kind, &card.id, change)
+}
+
+/// A card's row is what became of it, and every transcript entry that shows the card says the
+/// same: the one that proposed it and every copy, in a fork or any other conversation of the bot.
+/// `conversation`: the row's own, though it is another's.
+fn update_card_entries(
+    conn: &Connection,
+    bot: &str,
+    conversation: &str,
+    kind: &str,
+    id: &str,
+    change: impl Fn(&mut Value),
+) -> Result<()> {
     let mut stmt = conn.prepare_cached(
-        "SELECT seq, entry FROM transcript WHERE conversation = ?1 \
-         AND json_extract(entry, '$.type') = 'brief_card' AND json_extract(entry, '$.id') = ?2",
+        "SELECT seq, entry FROM transcript WHERE conversation IN \
+         (SELECT id FROM conversations WHERE bot = ?1 UNION SELECT ?2) \
+         AND json_extract(entry, '$.type') = ?3 AND json_extract(entry, '$.id') = ?4",
     )?;
     let entries: Vec<(i64, Value)> = stmt
-        .query_map([&card.conversation, &card.id], |r| {
+        .query_map([bot, conversation, kind, id], |r| {
             Ok((r.get(0)?, parse(r.get(1)?)?))
         })?
         .collect::<Result<_>>()?;
@@ -919,6 +938,17 @@ fn update_brief_entries(
         )?;
     }
     Ok(())
+}
+
+/// The cards that `conversation` made or shows, of the kind `kind` kept in `table`.
+fn cards_in(conn: &Connection, table: &str, kind: &str, conversation: &str) -> Result<Vec<String>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT id FROM {table} WHERE conversation = ?1 UNION \
+         SELECT json_extract(entry, '$.id') FROM transcript \
+         WHERE conversation = ?1 AND json_extract(entry, '$.type') = ?2"
+    ))?;
+    stmt.query_map([conversation, kind], |r| r.get(0))?
+        .collect()
 }
 
 /// Cards from before actions had outcomes. A card that names another owner than its row (card
@@ -2847,11 +2877,12 @@ impl Store {
         done
     }
 
-    /// Stores a proposed routine's card, or what became of one, and writes it into the
-    /// transcript entry that showed it. `notice` is what the bot is told with the next message
-    /// in that conversation. A caller that needs both or neither holds a transaction.
+    /// Stores a proposed routine's card, or what became of one, and writes it into every
+    /// transcript entry that shows it. `notice` is what the bot is told with the next message
+    /// in the conversation it was proposed in. A caller that needs both or neither holds a
+    /// transaction.
     pub fn put_routine_card(&self, card: &RoutineCard, notice: Option<&str>) -> Result<()> {
-        self.0.execute(
+        let written = self.0.execute(
             "INSERT INTO routine_cards(id, bot, conversation, card, notice, at) \
              VALUES (?1, ?2, ?3, ?4, ?5, ?6) \
              ON CONFLICT(id) DO UPDATE SET card = ?4, notice = ?5 \
@@ -2865,13 +2896,31 @@ impl Store {
                 card.at_ms
             ],
         )?;
-        self.0.execute(
-            "UPDATE transcript SET entry = json_set(entry, '$.status', json(?3), '$.routineId', ?4) \
-             WHERE conversation = ?1 AND json_extract(entry, '$.type') = 'routine_card' \
-             AND json_extract(entry, '$.id') = ?2",
-            params![card.conversation, card.id, json(&card.status), card.routine_id],
-        )?;
-        Ok(())
+        if written == 0 {
+            return Ok(());
+        }
+        let status = serde_json::to_value(card.status).expect("serializable");
+        update_card_entries(
+            &self.0,
+            &card.bot,
+            &card.conversation,
+            "routine_card",
+            &card.id,
+            |entry| {
+                entry["status"] = status.clone();
+                entry["routineId"] = json!(card.routine_id);
+            },
+        )
+    }
+
+    /// How many proposals of `conversation` still wait for the person.
+    pub fn waiting_routine_cards(&self, conversation: &str) -> Result<usize> {
+        self.0.query_row(
+            "SELECT count(*) FROM routine_cards \
+             WHERE conversation = ?1 AND json_extract(card, '$.status') = 'pending'",
+            [conversation],
+            |r| r.get(0),
+        )
     }
 
     /// The card `id` of `bot`.
@@ -4267,7 +4316,27 @@ impl Store {
                 continue;
             }
             tx.execute("DELETE FROM note_proposals WHERE conversation = ?1", [&id])?;
+            // Its cards hold its words, so they go with it, unless another conversation still
+            // shows one.
+            let mut gone = Vec::new();
+            for (table, kind) in [
+                ("routine_cards", "routine_card"),
+                ("brief_cards", "brief_card"),
+            ] {
+                let cards = cards_in(&tx, table, kind, &id)?;
+                gone.extend(cards.into_iter().map(|card| (table, kind, card)));
+            }
             tx.execute("DELETE FROM conversations WHERE id = ?1", [&id])?;
+            for (table, kind, card) in gone {
+                tx.execute(
+                    &format!(
+                        "DELETE FROM {table} WHERE id = ?1 AND bot = ?2 AND NOT EXISTS \
+                         (SELECT 1 FROM transcript WHERE json_extract(entry, '$.type') = ?3 \
+                         AND json_extract(entry, '$.id') = ?1)"
+                    ),
+                    params![card, bot, kind],
+                )?;
+            }
             deleted.push((bot, id, session));
         }
         tx.commit()?;
@@ -9363,6 +9432,65 @@ mod tests {
             1
         );
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_brief_card_settles_in_every_copy_and_goes_with_an_off_the_record_conversation() {
+        let dir = std::env::temp_dir().join(format!("appd-store-card-copies-{}", random_hex(4)));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Store::open(&dir.join("app.db")).unwrap();
+        store.create_bot("a", "a", 1).unwrap();
+        let kept = store.current_conversation("a").unwrap();
+        let passing = store.new_conversation_ephemeral("a", 2, true).unwrap().id;
+        let card = |id: &str, conversation: &str| BriefCard {
+            id: id.into(),
+            bot: "a".into(),
+            conversation: conversation.into(),
+            title: "T".into(),
+            summary: "S".into(),
+            actions: vec![],
+            at_ms: 1,
+            askers: Vec::new(),
+            mail: None,
+        };
+        let entry = serde_json::json!({"type": "brief_card", "id": "one", "actions": []});
+        store.append(&kept, 1, &entry).unwrap();
+        let prompt = serde_json::json!({"type": "prompt", "nonce": "n", "text": "t"});
+        store.append(&kept, 2, &prompt).unwrap();
+        let fork = store.fork_conversation(&kept, "n", 3).unwrap().id;
+        let mut settled = card("one", &kept);
+        settled.actions.push(proto::brief::BriefAction {
+            id: "x".into(),
+            tool: "memory_write".into(),
+            label: "l".into(),
+            preview: "p".into(),
+            arguments: serde_json::Map::new(),
+            editable_fields: Vec::new(),
+            status: ActionStatus::Dismissed,
+            revision: 1,
+            risk: Risk::Low,
+            install_generation: None,
+        });
+        store.put_brief(&settled).unwrap();
+        for conversation in [&kept, &fork] {
+            let shown: String = store
+                .0
+                .query_row(
+                    "SELECT entry FROM transcript WHERE conversation = ?1 \
+                     AND json_extract(entry, '$.type') = 'brief_card'",
+                    [conversation],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert!(shown.contains("dismissed"), "{conversation}: {shown}");
+        }
+        store.put_brief(&card("two", &passing)).unwrap();
+        store
+            .sweep_expired_conversations(u64::MAX / 4, &[])
+            .unwrap();
+        assert!(store.brief("a", "two").unwrap().is_none());
+        assert!(store.brief("a", "one").unwrap().is_some());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

@@ -191,11 +191,9 @@ generic @0,0,900,720
        generic @288,105,580,84
         generic @681.6,113,186.4,38
          text @697.6,121,154.4,22 t="Write the weekly report."
-        generic @663.04,155,204.96,26
-         generic @663.04,155,130,26
-          button #copy-1 @663.04,155,26,26 lb="Copy the message" tab tip="Copy the message"
-           image @669.04,161,14,14 deco
-          button #routine-1 @689.04,155,26,26 lb="Make this a routine" tab tip="Make this a routine: the bot gets this message on a schedule you choose"
+        generic @689.04,155,178.96,26
+         generic @689.04,155,104,26
+          button #copy-1 @689.04,155,26,26 lb="Copy the message" tab tip="Copy the message"
            image @695.04,161,14,14 deco
           button #retry-1 @715.04,155,26,26 lb="Retry" tab tip="Retry: send it again"
            image @721.04,161,14,14 deco
