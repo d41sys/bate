@@ -30,6 +30,7 @@ const PREVIEW: &str = "shell:claude-plan:preview";
 const INSTALL: &str = "shell:claude-plan:install";
 const CREATE: &str = "shell:claude-plan:create";
 const AGENT: &str = "shell:claude-plan:agent";
+const DISK: &str = "shell:claude-plan:disk";
 const NAMED: &str = "shell:claude-plan:named";
 
 /// The program the window installs, as the service names it.
@@ -95,7 +96,7 @@ fn latest(app: &App) -> Option<Found> {
 pub fn look(app: &mut App) {
     app.shell.claude_plan.found = latest(app);
     app.shell.claude_plan.copied = None;
-    for key in [CHECK, PREVIEW, INSTALL] {
+    for key in [CHECK, PREVIEW, INSTALL, DISK] {
         app.state.pages.saves.clear(key);
     }
     app.state.pages.saves.forget_output(CHECK);
@@ -498,7 +499,16 @@ fn sign_in_step(app: &App, k: &Tokens, found: &Found, stands: Stands) -> V {
     step(k, 3, stands, "Sign in to Claude, yourself", body)
 }
 
-fn disk_step(k: &Tokens, bot: Option<&Bot>, allowed: bool, stands: Stands) -> V {
+/// Whether pressing "Allow the whole disk" changes the bot there and then: a bot already on
+/// Claude Code has no button that would apply it later.
+fn disk_step(
+    app: &App,
+    k: &Tokens,
+    bot: Option<&Bot>,
+    uses: bool,
+    allowed: bool,
+    stands: Stands,
+) -> V {
     let mut body = Vec::new();
     if allowed {
         let waits = bot.is_some_and(|b| !b.whole_disk);
@@ -523,13 +533,22 @@ fn disk_step(k: &Tokens, bot: Option<&Bot>, allowed: bool, stands: Stands) -> V 
         } else {
             Kind::Fill
         };
-        body.push(
-            wrap_row().child(
-                button(k, "claude-plan-disk", "Allow the whole disk", now, true).on_press(
-                    move |app: &mut App| app.shell.claude_plan.allowed = Some(id.clone()),
-                ),
+        let free = !app.state.pages.saves.busy(DISK);
+        body.push(wrap_row().child(
+            button(k, "claude-plan-disk", "Allow the whole disk", now, free).on_press(
+                move |app: &mut App| match id.clone() {
+                    Some(bot) if uses => {
+                        let fields = json!({"bot": bot, "wholeDisk": true});
+                        app.state.pages.saves.clear(DISK);
+                        app.run(DISK, "set_disk_access", fields, &[]);
+                    }
+                    allowed => app.shell.claude_plan.allowed = Some(allowed),
+                },
             ),
-        );
+        ));
+        if let Some(why) = app.state.pages.saves.error(DISK) {
+            body.push(forms::error(k, why));
+        }
     }
     step(k, 4, stands, "Let the bot use your disk", body)
 }
@@ -560,8 +579,8 @@ pub fn steps(app: &App, k: &Tokens, bot: Option<&Bot>) -> V {
     let uses = bot.is_some_and(|b| b.agent.as_deref().is_some_and(is_claude));
     let made = (page.made.as_ref()).and_then(|made| app.state.bots.iter().find(|b| &b.id == made));
     let target = bot.map(|b| b.id.clone());
-    let allowed =
-        bot.or(made).is_some_and(|b| b.whole_disk) || page.allowed == Some(target.clone());
+    let allowed = bot.or(made).is_some_and(|b| b.whole_disk)
+        || (!uses && page.allowed == Some(target.clone()));
     // What is done, and whether what is not done holds the setting up back. A sign-in that cannot
     // be told does not: the first message shows it.
     let done = [
@@ -581,7 +600,7 @@ pub fn steps(app: &App, k: &Tokens, bot: Option<&Bot>) -> V {
         .child(install_step(app, k, &found, stands(0)))
         .child(connect_step(app, k, &found, stands(1)))
         .child(sign_in_step(app, k, &found, stands(2)))
-        .child(disk_step(k, bot, allowed, stands(3)))
+        .child(disk_step(app, k, bot, uses, allowed, stands(3)))
         .child(paragraph(
             k,
             "Your own Claude Code settings, deny rules, hooks and key helpers do not apply in Bate.",

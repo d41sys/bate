@@ -338,6 +338,43 @@ fn settings_and_a_bots_engine_offer_the_same_choice() {
     );
 }
 
+#[test]
+fn a_bot_already_on_claude_code_gets_the_disk_on_the_press_that_allows_it() {
+    let mut w = opened("b1");
+    w.service.change(|d| {
+        d.bots[0]["agent"] = json!(["claude-agent-acp"]);
+        d.bots[0]["wholeDisk"] = json!(false);
+    });
+    w.service.refuse(
+        "set_disk_access",
+        "busy",
+        "the bot is in a turn; stop it first",
+    );
+    answering(&w.service, READY);
+    w.rt.update(|app, _| {
+        shell::start(app);
+        app.state.bots[0].agent = Some(vec!["claude-agent-acp".to_owned()]);
+        app.state.bots[0].whole_disk = false;
+    });
+    done(&mut w);
+    go_page(&mut w, SETTINGS_PAGE);
+    done(&mut w);
+    says(&mut w, &["You are signed in to Claude Code."]);
+    assert_eq!(stands(&mut w)[3], "to do now");
+    press(&mut w, "claude-plan-disk");
+    done(&mut w);
+    let asked = requests_of(&w.service, "set_disk_access");
+    assert_eq!(asked.len(), 1);
+    assert_eq!(
+        (&asked[0]["bot"], &asked[0]["wholeDisk"]),
+        (&json!("b1"), &json!(true))
+    );
+    // Refused: no tick, why it was, and the button is there to press again.
+    says(&mut w, &["the bot is in a turn; stop it first"]);
+    assert_eq!(stands(&mut w)[3], "to do now");
+    assert!(!disabled(&mut w, "claude-plan-disk"));
+}
+
 /// Writes every state of the setup, at the window's widths, to `BATE_PICS`, where one is asked
 /// for.
 #[test]
