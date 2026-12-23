@@ -371,6 +371,15 @@ fn the_whole_disk_is_given_with_the_engine_or_not_at_all() {
 #[test]
 fn cards_that_wait_never_take_every_connection_of_the_bridge() {
     let (_home, _service, mut w, bot, bridge) = impatient("ai-bridge-crowd");
+    let peer = w.create_bot();
+    w.ok("set_bot", json!({"bot": peer, "name": "Peer"}));
+    let project = json!({"name": "Site", "bots": [bot, peer]});
+    w.ok("set_project", json!({"project": project}));
+    // Messages need no card of their own here: the wait is for the other bot.
+    w.ok(
+        "set_permission",
+        json!({"bot": bot, "kind": "connector", "level": "always"}),
+    );
     let mut held = Vec::new();
     for n in 0..24 {
         let (stream, answer) = streamed_call(&bridge, "memory_write", note(&format!("n{n}.md")));
@@ -389,6 +398,28 @@ fn cards_that_wait_never_take_every_connection_of_the_bridge() {
         history.contains("more.md") && history.contains("already wait"),
         "the refused call has its row: {history}"
     );
+    // Nor do the other calls that wait for someone: a secret asked for and a message to a bot
+    // that is busy are refused the same way.
+    for (tool, args, told) in [
+        (
+            "request_secret",
+            json!({"name": "GITHUB_TOKEN", "site": "api.github.com", "why": "read the issues"}),
+            "api.github.com",
+        ),
+        (
+            "message_bot",
+            json!({"bot": "Peer", "text": "a message too many"}),
+            "a message too many",
+        ),
+    ] {
+        let refused = call_in_background(&bridge, tool, args).join().unwrap();
+        assert_eq!(refused["isError"], true, "{tool}: {refused}");
+        let why = refused["content"][0]["text"].as_str().unwrap();
+        assert!(why.contains("already wait"), "{tool}: {why}");
+        let history = w.ok("open_bot", json!({"bot": bot}))["history"].to_string();
+        assert!(history.contains(told), "{tool} has its row: {history}");
+    }
+    assert_eq!(questions(&mut w, &bot).len(), 24);
     // Cancels and other requests still get through.
     assert!(!bridge_tools(&bridge).is_empty());
     assert_eq!(
@@ -1298,9 +1329,7 @@ fn a_bot_on_a_default_model_shows_only_what_that_model_lacks() {
     });
     let mut w = Window::connect(&dirs);
     let bot = w.create_bot();
-    let profile = |model: &str| {
-        json!({"providerId": "p1", "name": "Server", "url": url, "defaultModel": model})
-    };
+    let profile = |model: &str| json!({"providerId": "p1", "name": "Server", "url": url, "defaultModel": model});
     w.ok("set_provider_profile", profile("gemma"));
     w.ok("set_bot_provider", json!({"bot": bot, "providerId": "p1"}));
     said_turn(&mut w, &bot, "n1", "hi");

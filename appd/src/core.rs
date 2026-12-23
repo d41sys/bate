@@ -15801,7 +15801,11 @@ impl Core {
             return profile.default_model;
         }
         if (self.store.chatgpt().ok().flatten()).is_some_and(|saved| saved.signed_in()) {
-            return self.plan_models.as_ref()?.first().map(|(model, _)| model.clone());
+            return self
+                .plan_models
+                .as_ref()?
+                .first()
+                .map(|(model, _)| model.clone());
         }
         self.store.provider_model().ok().flatten()
     }
