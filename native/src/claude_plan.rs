@@ -37,6 +37,8 @@ const NAMED: &str = "shell:claude-plan:named";
 const CONNECTION: &str = "claude-agent-acp";
 /// Anthropic's own page about installing Claude Code.
 const INSTALL_PAGE: &str = "https://code.claude.com/docs/en/setup";
+/// The line that page gives for macOS.
+const INSTALL_LINE: &str = "curl -fsSL https://claude.ai/install.sh | bash";
 const NODE_PAGE: &str = "https://nodejs.org/en/download";
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -267,10 +269,13 @@ fn word(app: &App, k: &Tokens, word: &'static str) -> V {
         .gap(SPACE_2)
         .align(Align::Center)
         .child(
-            rich([code_span(k, word)])
-                .font_size(SIZE_UI)
-                .line_height(LEADING)
-                .color(k.fg),
+            // A long line wraps beside its button.
+            col().min_w(0.0).shrink(1.0).child(
+                rich([code_span(k, word)])
+                    .font_size(SIZE_UI)
+                    .line_height(LEADING)
+                    .color(k.fg),
+            ),
         )
         .child(
             button(
@@ -351,8 +356,17 @@ fn install_step(app: &App, k: &Tokens, found: &Found, stands: Stands) -> V {
         vec![
             paragraph(
                 k,
-                "Claude Code is Anthropic's program that runs Claude on this Mac. Install it as \
-                 Anthropic's page says, then come back and press Check again.",
+                &format!(
+                    "Claude Code is Anthropic's program that runs Claude on this Mac. Anthropic \
+                     installs it with one line. {TERMINAL}"
+                ),
+            ),
+            word(app, k, INSTALL_LINE),
+            paragraph(k, "When it has finished, press Check again."),
+            paragraph(
+                k,
+                "The Claude desktop app is not enough: it does not add the claude command that \
+                 Bate runs.",
             ),
             wrap_row().child(opens(
                 k,

@@ -1340,3 +1340,20 @@ fn a_bot_on_a_default_model_shows_only_what_that_model_lacks() {
     w.ok("set_provider_profile", profile("gemma"));
     assert_eq!(lacks(&mut w), json!(["tools"]));
 }
+
+#[test]
+fn claude_code_is_found_where_anthropics_installer_puts_it() {
+    let home = home("ai-claude-local");
+    // The installer puts `claude` in `~/.local/bin` and leaves the shell's own files alone.
+    shell_with_path(&home, "/usr/bin:/bin");
+    let _service = Service::start_with(&home, |c| {
+        c.env("APPD_ENGINE", home.join("fake-engine"))
+            .env("PATH", "/usr/bin:/bin")
+            .env("HOME", &*home);
+    });
+    let mut w = Window::connect(&home);
+    assert_eq!(w.ok("claude_code", json!({}))["claude"], Value::Null);
+    let claude = claude_program(&home.join(".local/bin"), "2.1.330", "0");
+    let found = w.ok("claude_code", json!({}));
+    assert_eq!(found["claude"], json!(claude), "{found}");
+}

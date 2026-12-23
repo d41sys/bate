@@ -485,7 +485,9 @@ impl Service {
         let mut appd = stand_ins::appd(home);
         // A keychain file of the test's own: never the login keychain. A test may override it.
         appd.env("APPD_KEYCHAIN", home.join("keychain"))
-            .env("SHELL", home.join("fake-shell"));
+            .env("SHELL", home.join("fake-shell"))
+            // Nothing of the person who runs the tests is looked up or run.
+            .env("HOME", "/var/empty");
         engine(&mut appd);
         let child = appd
             .env("APPD_HOME", home)
@@ -6067,7 +6069,11 @@ with open(os.path.join(os.path.dirname(sock), "net.json"), "w") as f:
 #[test]
 fn bots_of_a_project_work_in_its_folder_and_message_each_other() {
     let home = home("projects");
+    // The person's home, apart from the service's own.
+    let user_home = Home(home.with_extension("user"));
+    fs::create_dir_all(&user_home.0).unwrap();
     let _service = Service::start_with(&home, |c| {
+        c.env("HOME", &user_home.0);
         fs::create_dir_all(home.join("Trash")).unwrap();
         c.env("APPD_ENGINE", home.join("fake-engine"))
             .env("APPD_TRASH", home.join("Trash"));
@@ -6107,10 +6113,9 @@ fn bots_of_a_project_work_in_its_folder_and_message_each_other() {
 
     // A folder that would hand over the user's home or the service's own data is refused, and
     // so is one that is not there.
-    let user_home = std::env::var("HOME").unwrap();
     let inside = home.join("bots").join(&b);
     for bad in [
-        Path::new(&user_home),
+        &*user_home,
         Path::new("/"),
         &*home,
         &inside,
@@ -7681,7 +7686,7 @@ fn an_installed_agent_starts_with_the_shells_path_and_the_own_engine_keeps_the_s
     turn(&mut w, "n1");
     // Bate's own adapters come last.
     let combined = format!(
-        "{own}:{}:{}",
+        "{own}:{}:/var/empty/.local/bin:{}",
         tools.display(),
         home.join("agents/.bin").display()
     );

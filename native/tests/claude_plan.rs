@@ -149,6 +149,18 @@ fn a_mac_with_nothing_is_sent_to_anthropics_install_page_first() {
         w.rt.opened_urls(),
         ["https://code.claude.com/docs/en/setup"]
     );
+    // Anthropic's own line for Terminal, to be copied, and what is not enough.
+    says(
+        &mut w,
+        &["The Claude desktop app is not enough: it does not add the claude command that Bate \
+           runs."],
+    );
+    let line = "curl -fsSL https://claude.ai/install.sh | bash";
+    press(
+        &mut w,
+        &format!("claude-plan-copy-{}", line.replace(' ', "-")),
+    );
+    assert_eq!(w.rt.clipboard().as_deref(), Some(line));
 }
 
 #[test]
@@ -409,6 +421,14 @@ fn pictures_of_every_state() {
             "connection-missing",
             Mac {
                 connection: false,
+                ..READY
+            },
+        ),
+        (
+            "connection-too-old",
+            Mac {
+                connection: false,
+                old: Some("0.107.1"),
                 ..READY
             },
         ),

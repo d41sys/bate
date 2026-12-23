@@ -1,6 +1,6 @@
 //! The `PATH` an installed agent is looked up and started with: the service's own folders, then
-//! those its user's login shell adds, then the folder of the adapters Bate installed itself (so
-//! a copy the user has on their own `PATH` wins). Under launchd the service has only the system's; a program a
+//! those its user's login shell adds, then `~/.local/bin`, then the folder of the adapters Bate
+//! installed itself (so a copy the user has on their own `PATH` wins). Under launchd the service has only the system's; a program a
 //! Node version manager or `~/.local/bin` provides (and the `node` it runs on) is on the shell's.
 
 use std::ffi::{OsStr, OsString};
@@ -57,7 +57,16 @@ pub fn current_nonblocking() -> OsString {
                 let _ = COMBINED.get_or_init(combined);
             });
     }
-    fallback_path(env::var_os("PATH").as_deref(), &crate::adapters::bin_dir())
+    let own = env::var_os("PATH").unwrap_or_default();
+    let own = join(&own, local_bin().as_os_str());
+    fallback_path(Some(&own), &crate::adapters::bin_dir())
+}
+
+/// Where Anthropic's installer puts `claude`, without adding it to the shell's `PATH`; looked in
+/// after the shell's own folders.
+fn local_bin() -> PathBuf {
+    let home = env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+    home.join(".local/bin")
 }
 
 fn fallback_path(own: Option<&OsStr>, bin_dir: &Path) -> OsString {
@@ -100,7 +109,7 @@ pub fn is_executable_on_path(bin: &str, path_env: Option<&OsStr>) -> bool {
 }
 
 fn combined() -> OsString {
-    let all = login_paths();
+    let all = join(&login_paths(), local_bin().as_os_str());
     let mut dirs: Vec<PathBuf> = env::split_paths(&all).filter(|d| d.is_absolute()).collect();
     dirs.push(crate::adapters::bin_dir());
     env::join_paths(dirs).unwrap_or(all)
