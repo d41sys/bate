@@ -254,7 +254,7 @@ fn the_dialog_is_a_thread_wide_card_with_the_forms_margins_and_the_prompts_four_
     close(card.w, token("thread-w"), ".sheet > form width");
     let (_, leading) = body_font();
     let name = by_key(&mut w.rt, "routines:dialog:name:box");
-    close(name.h, token("control-h"), "input min-height");
+    close(name.h, native::tokens::FIELD_H, "input min-height");
     close(name.x - card.x, token("space-5"), ".sheet > form padding");
     let prompt = by_key(&mut w.rt, "routines:dialog:prompt:box");
     close(
@@ -394,7 +394,7 @@ fn a_note_that_is_open_has_a_form_with_the_stacked_labels_and_twelve_rows() {
         "small in a label",
     );
     let save = by_key(&mut w.rt, "bot:b1-save");
-    close(save.h, token("control-h"), "button min-height");
+    close(save.h, native::tokens::FIELD_H, "button min-height");
     close(
         save.y - bottom(hint),
         token("space-3"),
@@ -490,7 +490,7 @@ fn the_empty_notes_say_so_in_the_middle_with_a_button_under() {
         "No notes yet. The bot writes its own, or add one.",
     );
     let button = by_key(&mut w.rt, "bot:b1-add");
-    close(button.h, token("control-h"), "button min-height");
+    close(button.h, native::tokens::FIELD_H, "button min-height");
     let page = by_key(&mut w.rt, "memory-page");
     let centre = |b: Bounds| b.x + b.w / 2.0;
     assert!(
@@ -529,7 +529,7 @@ fn the_channels_heading_and_fields_have_the_margins_of_the_stylesheet() {
         "p margin collapses",
     );
     let field = by_key(&mut w.rt, "channels:b1:token-telegram:box");
-    close(field.h, token("control-h"), "input min-height");
+    close(field.h, native::tokens::FIELD_H, "input min-height");
     let label = by_text(&mut w.rt, "Telegram bot token");
     close(
         field.y - bottom(label),
@@ -547,7 +547,7 @@ fn the_channels_heading_and_fields_have_the_margins_of_the_stylesheet() {
     );
     close(hint.y - bottom(field), token("space-1"), "the hint's gap");
     let save = by_key(&mut w.rt, "channels-telegram-save");
-    close(save.h, token("control-h"), "button min-height");
+    close(save.h, native::tokens::FIELD_H, "button min-height");
     close(
         save.y - bottom(hint),
         token("space-3"),

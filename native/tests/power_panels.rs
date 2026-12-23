@@ -1117,7 +1117,7 @@ fn the_pending_decisions_say_which_of_them_activity_counts() {
         brief_card("new", midnight + 1, vec![brief_action("pending", 1)]),
         brief_card("old", midnight - 90_000_000, vec![brief_action("pending", 1)])]}));
     assert!(shows(&mut w.rt, "1 needs you"));
-    let says = "3 decisions wait for you.";
+    let says = "3 decisions wait for you: 2 below, 1 in today's brief above.";
     assert!(shows(&mut w.rt, says), "{:?}", texts(&mut w.rt));
 }
 
@@ -1494,6 +1494,19 @@ fn start_study_shows_what_is_handed_over_and_starts_once_with_what_was_shown() {
         "{:?}",
         texts(&mut w.rt)
     );
+}
+
+#[test]
+fn the_panel_of_a_study_has_an_edge() {
+    let (mut w, _) = study_today(study_preview(json!({})));
+    press(&mut w, "today-study-b1-k1");
+    idle(&mut w);
+    let panel = by_key(&mut w.rt, "today-study-panel");
+    let edged = w.rt.frame().cmds.iter().any(|c| {
+        matches!(c, weft_gfx::Cmd::Border { rect, .. }
+            if (rect.w - panel.w).abs() < 0.5 && (rect.h - panel.h).abs() < 0.5)
+    });
+    assert!(edged, "{panel:?}");
 }
 
 #[test]

@@ -12,7 +12,7 @@ generic @0,0,820,700
        text @210.77,25.5,11.11,15 t="⌘"
       generic @230.87,23,20.13,20
        text @236.87,25.5,8.13,15 t="K"
-   generic #sidebar @9,49,254,596 sc=0,0,0,106
+   generic #sidebar @9,49,254,493 sc=0,0,0,103
     generic @17,57,238,580
      generic @17,57,238,62
       button #today @17,57,238,30 lb="Today" tab
@@ -74,7 +74,7 @@ generic @0,0,820,700
              text @42.31,402.5,9.37,15 t="Q"
             text @65,401,101.86,18 t="Quill"
             text @174.86,402.5,56.14,15 t="Working…"
-            generic #pulse-b2 @239.2,406.2,7.6,7.6
+            generic #pulse-b2 @239,406,8,8
            generic @221,395,30,30
             button #bot-more-b2 @221,395,30,30 lb="More actions: Quill" tab tip="More actions"
              image @228,402,16,16 deco
@@ -133,68 +133,70 @@ generic @0,0,820,700
         generic @221,607,30,30
          button #bot-more-b6 @221,607,30,30 lb="More actions: Sedge" tab tip="More actions"
           image @228,614,16,16 deco
-    generic @17,637,238,12
-    generic @17,649,238,94
-     button #new-conversation @17,649,238,30 lb="New conversation" tab
-      image @25,656,16,16 deco
-      text @49,655,198,18 t="New conversation"
-     generic @17,681,238,62
-      button #addons @17,681,238,30 lb="Add-ons" tab
-       image @25,688,16,16 deco
-       text @49,687,198,18 t="Add-ons"
-      button #settings @17,713,238,30 lb="Settings" tab
-       image @25,720,16,16 deco
-       text @49,719,198,18 t="Settings"
+   generic @9,542,254,1
+   generic @9,543,254,102
+    button #new-conversation @17,547,238,30 lb="New conversation" tab
+     image @25,554,16,16 deco
+     text @49,553,198,18 t="New conversation"
+    generic @17,579,238,62
+     button #addons @17,579,238,30 lb="Add-ons" tab
+      image @25,586,16,16 deco
+      text @49,585,198,18 t="Add-ons"
+     button #settings @17,611,238,30 lb="Settings" tab
+      image @25,618,16,16 deco
+      text @49,617,198,18 t="Settings"
    generic #pause-bar @9,645,254,46
     generic @17,653,238,30
-     button #pause-all @17,653,175.82,30 lb="Pause all" tab
+     button #pause-all @17,653,166,30 lb="Pause all" tab
       image @25,660,16,16 deco
-      text @49,659,135.82,18 t="Pause all"
-     button #resume-all @192.82,655,62.18,26 lb="Resume all" tab
-      text @200.82,660.5,46.18,15 t="Resume"
+      text @49,659,126,18 t="Pause all"
+     generic @183,655,72,26
+      button #resume-all @192.82,655,62.18,26 lb="Resume all" tab
+       text @200.82,660.5,46.18,15 t="Resume"
  generic @264,0,556,700
   generic #sheet @264,8,548,684
-   generic #header @264,8,548,113
-    generic @288,20,500,93
-     generic @288,20,500,50
-      generic @288,20,318.95,50
-       generic @288,20,318.95,30
-        generic @288,20,77.44,30
-         button #crumb @288,20,65.1,30 lb="Orchard" tab
-          text @296,26,49.1,18 t="Orchard"
-         text @353.1,25,12.34,20 t="/"
-        generic #page-menu @365.44,25,70.68,20
-         generic @365.44,25,20,20
-          text @370.07,27.5,10.74,15 t="M"
-         heading @393.44,25,42.68,20 t="Maple"
-       text @288,52,318.95,18 t="Ready"
-      button #conversation-chip @614.95,32,173.05,26 lb="Conversation: Notes about the orchard. Choose another" tab
-       text @622.95,37,141.05,16 t="Notes about the orchard"
-       image @768,39,12,12 deco
-     generic @288,78,500,35
-      tablist #page-menu-list @288,78,500,34 lb="Pages of Maple"
-       tab #page-menu-list:0 @288,78,53.83,34 lb="Chat" tab
-        generic @288,82,53.83,24
-         text @288,82,53.83,24 t="Chat"
-        generic #page-menu-list:0:bar @288,110,53.83,2
-       tab #page-menu-list:1 @345.83,78,78.22,34 lb="Routines"
-        generic @345.83,82,78.22,24
-         text @345.83,82,78.22,24 t="Routines"
-        generic @345.83,110,78.22,2
-       tab #page-menu-list:2 @428.05,78,74.67,34 lb="Memory"
-        generic @428.05,82,74.67,24
-         text @428.05,82,74.67,24 t="Memory"
-        generic @428.05,110,74.67,2
-       tab #page-menu-list:3 @506.72,78,81.68,34 lb="Channels"
-        generic @506.72,82,81.68,24
-         text @506.72,82,81.68,24 t="Channels"
-        generic @506.72,110,81.68,2
-       tab #page-menu-list:4 @592.4,78,75.66,34 lb="Settings"
-        generic @592.4,82,75.66,24
-         text @592.4,82,75.66,24 t="Settings"
-        generic @592.4,110,75.66,2
-      generic @288,112,500,1
-   generic #log @264,121,548,449 sc=0,1079,0,1079 end
+   generic #header @264,8,548,91
+    generic @288,16,500,81
+     generic @288,16,500,81
+      generic @288,16,500,46
+       generic @288,16,318.95,46
+        generic @300,16,306.95,30
+         generic @300,16,69.44,30
+          button #crumb @300,16,49.1,30 lb="Orchard" tab
+           text @300,22,49.1,18 t="Orchard"
+          text @357.1,21,4.34,20 t="/"
+         generic #page-menu @369.44,21,70.68,20
+          generic @369.44,21,20,20
+           text @374.07,23.5,10.74,15 t="M"
+          heading @397.44,21,42.68,20 t="Maple"
+        text @300,46,306.95,16 t="Ready"
+       button #conversation-chip @614.95,26,173.05,26 lb="Conversation: Notes about the orchard. Choose another" tab
+        text @622.95,31,141.05,16 t="Notes about the orchard"
+        image @768,33,12,12 deco
+      generic @288,62,500,35
+       tablist #page-menu-list @288,62,500,34 lb="Pages of Maple"
+        tab #page-menu-list:0 @288,62,53.83,34 lb="Chat" tab
+         generic @288,66,53.83,24
+          text @288,66,53.83,24 t="Chat"
+         generic #page-menu-list:0:bar @288,94,53.83,2
+        tab #page-menu-list:1 @345.83,62,78.22,34 lb="Routines"
+         generic @345.83,66,78.22,24
+          text @345.83,66,78.22,24 t="Routines"
+         generic @345.83,94,78.22,2
+        tab #page-menu-list:2 @428.05,62,74.67,34 lb="Memory"
+         generic @428.05,66,74.67,24
+          text @428.05,66,74.67,24 t="Memory"
+         generic @428.05,94,74.67,2
+        tab #page-menu-list:3 @506.72,62,81.68,34 lb="Channels"
+         generic @506.72,66,81.68,24
+          text @506.72,66,81.68,24 t="Channels"
+         generic @506.72,94,81.68,2
+        tab #page-menu-list:4 @592.4,62,75.66,34 lb="Settings"
+         generic @592.4,66,75.66,24
+          text @592.4,66,75.66,24 t="Settings"
+         generic @592.4,94,75.66,2
+       generic @288,96,500,1
+   generic #log @264,99,548,471 sc=0,1057,0,1057 end
     list #rows-b1-c-b1 @264,-958,548,1528 ls=11,3,10
      generic #14 @264,-633,548,681 i=3
       generic @288,-633,500,681

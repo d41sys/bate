@@ -12,7 +12,7 @@ generic @0,0,900,720
        text @210.77,25.5,11.11,15 t="⌘"
       generic @230.87,23,20.13,20
        text @236.87,25.5,8.13,15 t="K"
-   generic #sidebar @9,49,254,616 sc=0,0,0,0 end
+   generic #sidebar @9,49,254,513 sc=0,0,0,0 end
     generic @17,57,238,484
      generic @17,57,238,62
       button #today @17,57,238,30 lb="Today" tab
@@ -54,7 +54,7 @@ generic @0,0,900,720
              text @42.31,244.5,9.37,15 t="Q"
             text @65,243,101.86,18 t="Quill"
             text @174.86,244.5,56.14,15 t="Working…"
-            generic #pulse-b2 @239.74,248.74,6.52,6.52
+            generic #pulse-b2 @239,248,8,8
            generic @221,237,30,30
             button #bot-more-b2 @221,237,30,30 lb="More actions: Quill" tab tip="More actions"
              image @228,244,16,16 deco
@@ -124,107 +124,109 @@ generic @0,0,900,720
         generic @221,511,30,30
          button #bot-more-b6 @221,511,30,30 lb="More actions: Sedge" tab tip="More actions"
           image @228,518,16,16 deco
-    generic @17,541,238,22
-    generic @17,563,238,94
-     button #new-conversation @17,563,238,30 lb="New conversation" tab
-      image @25,570,16,16 deco
-      text @49,569,198,18 t="New conversation"
-     generic @17,595,238,62
-      button #addons @17,595,238,30 lb="Add-ons" tab
-       image @25,602,16,16 deco
-       text @49,601,198,18 t="Add-ons"
-      button #settings @17,627,238,30 lb="Settings" tab
-       image @25,634,16,16 deco
-       text @49,633,198,18 t="Settings"
+   generic @9,562,254,1
+   generic @9,563,254,102
+    button #new-conversation @17,567,238,30 lb="New conversation" tab
+     image @25,574,16,16 deco
+     text @49,573,198,18 t="New conversation"
+    generic @17,599,238,62
+     button #addons @17,599,238,30 lb="Add-ons" tab
+      image @25,606,16,16 deco
+      text @49,605,198,18 t="Add-ons"
+     button #settings @17,631,238,30 lb="Settings" tab
+      image @25,638,16,16 deco
+      text @49,637,198,18 t="Settings"
    generic #pause-bar @9,665,254,46
     generic @17,673,238,30
-     button #pause-all @17,673,175.82,30 lb="Pause all" tab
+     button #pause-all @17,673,166,30 lb="Pause all" tab
       image @25,680,16,16 deco
-      text @49,679,135.82,18 t="Pause all"
-     button #resume-all @192.82,675,62.18,26 lb="Resume all" tab
-      text @200.82,680.5,46.18,15 t="Resume"
+      text @49,679,126,18 t="Pause all"
+     generic @183,675,72,26
+      button #resume-all @192.82,675,62.18,26 lb="Resume all" tab
+       text @200.82,680.5,46.18,15 t="Resume"
  generic @264,0,636,720
   generic #sheet @264,8,628,704
-   generic #header @264,8,628,113
-    generic @288,20,580,93
-     generic @288,20,580,50
-      generic @288,20,398.95,50
-       generic @288,20,398.95,30
-        generic @288,20,77.44,30
-         button #crumb @288,20,65.1,30 lb="Orchard" tab
-          text @296,26,49.1,18 t="Orchard"
-         text @353.1,25,12.34,20 t="/"
-        generic #page-menu @365.44,25,65.08,20
-         generic @365.44,25,20,20
-          text @371.35,27.5,8.16,15 t="B"
-         heading @393.44,25,37.08,20 t="Bram"
-       text @288,52,398.95,18 t="Waiting for you"
-      button #conversation-chip @694.95,32,173.05,26 lb="Conversation: Notes about the orchard. Choose another" tab
-       text @702.95,37,141.05,16 t="Notes about the orchard"
-       image @848,39,12,12 deco
-     generic @288,78,580,35
-      tablist #page-menu-list @288,78,580,34 lb="Pages of Bram"
-       tab #page-menu-list:0 @288,78,53.83,34 lb="Chat" tab
-        generic @288,82,53.83,24
-         text @288,82,53.83,24 t="Chat"
-        generic #page-menu-list:0:bar @288,110,53.83,2
-       tab #page-menu-list:1 @345.83,78,78.22,34 lb="Routines"
-        generic @345.83,82,78.22,24
-         text @345.83,82,78.22,24 t="Routines"
-        generic @345.83,110,78.22,2
-       tab #page-menu-list:2 @428.05,78,74.67,34 lb="Memory"
-        generic @428.05,82,74.67,24
-         text @428.05,82,74.67,24 t="Memory"
-        generic @428.05,110,74.67,2
-       tab #page-menu-list:3 @506.72,78,81.68,34 lb="Channels"
-        generic @506.72,82,81.68,24
-         text @506.72,82,81.68,24 t="Channels"
-        generic @506.72,110,81.68,2
-       tab #page-menu-list:4 @592.4,78,75.66,34 lb="Settings"
-        generic @592.4,82,75.66,24
-         text @592.4,82,75.66,24 t="Settings"
-        generic @592.4,110,75.66,2
-      generic @288,112,580,1
-   generic #log @264,121,628,293 sc=0,0,0,0 end
-    list #rows-b3-c-b3 @264,121,628,172 ls=2,0,1
-     generic #1 @264,121,628,100 i=0
-      generic @264,121,628,16
-      generic @264,137,628,84
-       generic @288,137,580,84
-        generic @679.06,145,188.94,38
-         text @695.06,153,156.94,22 t="Tidy up the notes folder."
-        generic @689.04,187,178.96,26
-         generic @689.04,187,104,26
-          button #copy-1 @689.04,187,26,26 lb="Copy the message" tab tip="Copy the message"
-           image @695.04,193,14,14 deco
-          button #retry-1 @715.04,187,26,26 lb="Retry" dis tip="Retry: send it again"
-           image @721.04,193,14,14 deco dis
-          button #edit-1 @741.04,187,26,26 lb="Edit" dis tip="Edit"
-           image @747.04,193,14,14 deco dis
-          button #fork-1 @767.04,187,26,26 lb="Fork" dis tip="Fork: a new conversation from before this message; this one stays as it is"
-           image @773.04,193,14,14 deco dis
-         text @797.04,192,70.96,16 t="Today 09:30"
-     generic #3 @264,221,628,72 i=1
-      generic @288,221,580,72
-       generic @288,229,580,24
-        generic @288,229,24,24
-         text @295.44,233,9.12,16 t="B"
-        text @320,232,33.16,18 t="Bram"
-       generic #m3 @288,257,580,28
-        text #m3/b1 @288,257,580,28 t="I need to look at what is in the notes folder first."
-       generic @812,263,56,30
-        button #copy-reply-3 @814,265,26,26 lb="Copy the reply" tab tip="Copy the reply"
-         image @820,271,14,14 deco
-        button #read-3 @840,265,26,26 lb="Read aloud" dis tip="Read aloud"
-         image @846,271,14,14 deco dis
-    generic @264,293,628,34
-     generic @288,293,580,34
-      status @288,301,580,18 lb="Working…"
-       generic @288,307.5,23,5
-        generic #working-dot-0 @288.46,307.96,4.08,4.08
-        generic #working-dot-1 @297.46,307.96,4.08,4.08
-        generic #working-dot-2 @306.46,307.96,4.08,4.08
-       text @315,301,60.21,18 t="Working…"
+   generic #header @264,8,628,91
+    generic @288,16,580,81
+     generic @288,16,580,81
+      generic @288,16,580,46
+       generic @288,16,398.95,46
+        generic @300,16,386.95,30
+         generic @300,16,69.44,30
+          button #crumb @300,16,49.1,30 lb="Orchard" tab
+           text @300,22,49.1,18 t="Orchard"
+          text @357.1,21,4.34,20 t="/"
+         generic #page-menu @369.44,21,65.08,20
+          generic @369.44,21,20,20
+           text @375.35,23.5,8.16,15 t="B"
+          heading @397.44,21,37.08,20 t="Bram"
+        text @300,46,386.95,16 t="Waiting for you"
+       button #conversation-chip @694.95,26,173.05,26 lb="Conversation: Notes about the orchard. Choose another" tab
+        text @702.95,31,141.05,16 t="Notes about the orchard"
+        image @848,33,12,12 deco
+      generic @288,62,580,35
+       tablist #page-menu-list @288,62,580,34 lb="Pages of Bram"
+        tab #page-menu-list:0 @288,62,53.83,34 lb="Chat" tab
+         generic @288,66,53.83,24
+          text @288,66,53.83,24 t="Chat"
+         generic #page-menu-list:0:bar @288,94,53.83,2
+        tab #page-menu-list:1 @345.83,62,78.22,34 lb="Routines"
+         generic @345.83,66,78.22,24
+          text @345.83,66,78.22,24 t="Routines"
+         generic @345.83,94,78.22,2
+        tab #page-menu-list:2 @428.05,62,74.67,34 lb="Memory"
+         generic @428.05,66,74.67,24
+          text @428.05,66,74.67,24 t="Memory"
+         generic @428.05,94,74.67,2
+        tab #page-menu-list:3 @506.72,62,81.68,34 lb="Channels"
+         generic @506.72,66,81.68,24
+          text @506.72,66,81.68,24 t="Channels"
+         generic @506.72,94,81.68,2
+        tab #page-menu-list:4 @592.4,62,75.66,34 lb="Settings"
+         generic @592.4,66,75.66,24
+          text @592.4,66,75.66,24 t="Settings"
+         generic @592.4,94,75.66,2
+       generic @288,96,580,1
+   generic #log @264,99,628,315 sc=0,0,0,0 end
+    list #rows-b3-c-b3 @264,99,628,172 ls=2,0,1
+     generic #1 @264,99,628,100 i=0
+      generic @264,99,628,16
+      generic @264,115,628,84
+       generic @288,115,580,84
+        generic @679.06,123,188.94,38
+         text @695.06,131,156.94,22 t="Tidy up the notes folder."
+        generic @689.04,165,178.96,26
+         generic @689.04,165,104,26
+          button #copy-1 @689.04,165,26,26 lb="Copy the message" tab tip="Copy the message"
+           image @695.04,171,14,14 deco
+          button #retry-1 @715.04,165,26,26 lb="Retry" dis tip="Retry: send it again"
+           image @721.04,171,14,14 deco dis
+          button #edit-1 @741.04,165,26,26 lb="Edit" dis tip="Edit"
+           image @747.04,171,14,14 deco dis
+          button #fork-1 @767.04,165,26,26 lb="Fork" dis tip="Fork: a new conversation from before this message; this one stays as it is"
+           image @773.04,171,14,14 deco dis
+         text @797.04,170,70.96,16 t="Today 09:30"
+     generic #3 @264,199,628,72 i=1
+      generic @288,199,580,72
+       generic @288,207,580,24
+        generic @288,207,24,24
+         text @295.44,211,9.12,16 t="B"
+        text @320,210,33.16,18 t="Bram"
+       generic #m3 @288,235,580,28
+        text #m3/b1 @288,235,580,28 t="I need to look at what is in the notes folder first."
+       generic @812,241,56,30
+        button #copy-reply-3 @814,243,26,26 lb="Copy the reply" tab tip="Copy the reply"
+         image @820,249,14,14 deco
+        button #read-3 @840,243,26,26 lb="Read aloud" dis tip="Read aloud"
+         image @846,249,14,14 deco dis
+    generic @264,271,628,34
+     generic @288,271,580,34
+      status @288,279,580,18 lb="Working…"
+       generic @288,285.5,23,5
+        generic #working-dot-0 @288,285.5,5,5
+        generic #working-dot-1 @297,285.5,5,5
+        generic #working-dot-2 @306,285.5,5,5
+       text @315,279,60.21,18 t="Working…"
    generic #jump-box @264,414,628,0
    generic #asks @264,414,628,176
     generic @264,414,628,176
@@ -243,9 +245,9 @@ generic @0,0,900,720
          text @416.35,545,157.8,16 t="Allow in this conversation"
         button #answer-q-bram-Always @594.15,537,175.18,32 lb="Always allow ls -la notes" tab tip="Bate stops asking for this exact command. The bot still asks again for anything else. Remove it in Settings."
          text @606.15,545,151.18,16 t="Always allow ls -la notes"
-        generic @777.33,553,7.98,0
-        button #answer-q-bram-Deny @793.31,537,57.69,32 lb="Deny" tab tip="Deny (Esc)"
-         text @806.31,545,31.69,16 t="Deny"
+        generic @777.33,537,73.67,32
+         button #answer-q-bram-Deny @793.31,537,57.69,32 lb="Deny" tab tip="Deny (Esc)"
+          text @806.31,545,31.69,16 t="Deny"
    generic @264,590,628,122
     generic @264,590,628,8
     generic @264,598,628,90

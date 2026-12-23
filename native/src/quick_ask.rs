@@ -1238,7 +1238,7 @@ fn answering(app: &App, cx: &Cx, k: &Tokens, panel: &Panel, root: V) -> V {
         ));
     }
     if working {
-        answer = answer.child(crate::view::working(k));
+        answer = answer.child(crate::view::working(cx, k));
     }
     match reply.ended {
         Some((reason, _)) if reason == "limit" => {

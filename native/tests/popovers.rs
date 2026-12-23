@@ -289,7 +289,7 @@ fn a_select_and_its_list_have_the_words_at_the_pages_size() {
     assert!(sizes.iter().all(|s| (s - ui).abs() < 0.01), "{sizes:?}");
     // The select is a control high, in the field's fill, with the words from the start.
     let at = by_key(&mut w.rt, "effort");
-    assert!((at.h - native::tokens::CONTROL_H).abs() < 0.01, "{at:?}");
+    assert!((at.h - native::tokens::FIELD_H).abs() < 0.01, "{at:?}");
     press(&mut w, "effort");
     for at in 0..3 {
         let sizes = sizes_in(&mut w, &format!("effort:list:{at}"));

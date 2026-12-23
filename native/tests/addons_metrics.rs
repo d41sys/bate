@@ -14,10 +14,6 @@ use support::*;
 
 /// `button.small`: a button in a row of a list.
 const SMALL: &str = "button.small, .setting .control:not(:has(> input:not([type=color], [type=checkbox]), > select)) > button";
-/// `input, select, textarea`: the line of a field.
-const FIELD: &str =
-    "input:not([type=checkbox], [type=radio], [type=file], [type=range]), select, textarea";
-
 fn quiet(w: &mut World) {
     settle(&mut w.rt, |a| a.state.idle());
     // The dialog comes in on the kit's motion.
@@ -161,7 +157,7 @@ fn a_search_is_a_field_of_the_height_of_the_stylesheet() {
     press(&mut w, "catalog-connectors-load");
     quiet(&mut w);
     let search = by_key(&mut w.rt, "addons:catalog:connectors:query:box");
-    close(search.h, px(&rule(FIELD, "min-height")), "the search");
+    close(search.h, native::tokens::FIELD_H, "the search");
     let rows = by_key(&mut w.rt, "catalog-connectors-row-calendar");
     close(
         rows.y - (search.y + search.h),
@@ -280,7 +276,7 @@ fn the_actions_of_the_sheet_are_buttons_of_the_stylesheet_at_the_foot_of_the_car
     let panel = by_key(&mut w.rt, "sheet-panel");
     let go = by_key(&mut w.rt, "sheet-go");
     let cancel = by_key(&mut w.rt, "sheet-cancel");
-    close(go.h, px(&rule("button", "min-height")), "the action");
+    close(go.h, native::tokens::FIELD_H, "the action");
     close(cancel.h, go.h, "Cancel");
     close(go.y, cancel.y, "the buttons are in one line");
     close(
@@ -312,11 +308,7 @@ fn the_fields_of_the_sheet_are_a_label_over_a_box_with_the_gap_of_the_stylesheet
         px(&rule(".fields.stack label, .fields.stack .field", "gap")),
         "the gap between a label and its box",
     );
-    close(
-        field.h,
-        px(&rule(FIELD, "min-height")),
-        "the height of a box",
-    );
+    close(field.h, native::tokens::FIELD_H, "the height of a box");
     let panel = by_key(&mut w.rt, "sheet-panel");
     let side = px(&words(&rule(".sheet > form", "padding"))[1]);
     close(
@@ -331,11 +323,7 @@ fn the_fields_of_the_sheet_are_a_label_over_a_box_with_the_gap_of_the_stylesheet
     );
     // `Reached` is a select under its label: a box as high as a field's, and as wide.
     let reached = by_key(&mut w.rt, "addons:sheet:type");
-    close(
-        reached.h,
-        px(&rule(FIELD, "min-height")),
-        "the height of a select",
-    );
+    close(reached.h, native::tokens::FIELD_H, "the height of a select");
     close(reached.w, field.w, "a select is as wide as a box");
     // The program's arguments are a box of lines: padding as `textarea` says.
     choose(&mut w, "addons:sheet:type", "by running a program");

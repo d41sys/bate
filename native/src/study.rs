@@ -151,7 +151,8 @@ fn panel(cx: &Cx, app: &App, k: &Tokens, open: Open) -> V {
         .pad_xy(SPACE_3, SPACE_2)
         .gap(SPACE_1)
         .radius(RADIUS_M)
-        .fill(k.bg_raised);
+        .fill(k.bg_raised)
+        .border(1.0, k.border);
     let cancel =
         || forms::action(k, "today-study-cancel", "Cancel", Kind::Fill, true, true).on_press(close);
     let asked = open.key("preview");

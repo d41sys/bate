@@ -483,58 +483,38 @@ fn the_message_boxs_ring_is_stronger_while_the_focus_is_in_it() {
 
 // ---- A working mark breathes, and holds still when motion is reduced ----
 
-/// The opacity the mark with `key` is drawn with: of the small layer that is centred where it is
-/// placed, in the window's space or, inside the conversation's scroller, in the scroller's own.
+/// The alpha the mark with `key` is filled with: of the rectangle drawn where it is placed, in
+/// the window's space or, inside the conversation's scroller, in the scroller's own.
 fn mark_opacity(rt: &mut Runtime<App>, key: &str) -> f32 {
     let at: Rect = rt.rect_of(key).expect("the mark is there");
-    let centre = (at.x + at.w / 2.0, at.y + at.h / 2.0);
-    let mut places = vec![centre];
+    let mut places = vec![(at.x, at.y)];
     if let (Some(log), Some((dx, dy))) = (rt.rect_of(LOG), rt.scroll_offset(LOG)) {
-        places.push((centre.0 - log.x + dx, centre.1 - log.y + dy));
+        places.push((at.x - log.x + dx, at.y - log.y + dy));
     }
     rt.frame()
         .cmds
         .iter()
         .find_map(|c| match c {
-            Cmd::PushLayer(l)
-                if l.bounds.w < 20.0
-                    && places.iter().any(|p| {
-                        (l.bounds.x + l.bounds.w / 2.0 - p.0).abs() < 1.5
-                            && (l.bounds.y + l.bounds.h / 2.0 - p.1).abs() < 1.5
-                    }) =>
+            Cmd::Rect {
+                rect,
+                paint: weft_gfx::Paint::Solid(color),
+                ..
+            } if (rect.w - at.w).abs() < 0.1
+                && places
+                    .iter()
+                    .any(|p| (rect.x - p.0).abs() < 1.5 && (rect.y - p.1).abs() < 1.5) =>
             {
-                Some(l.opacity)
+                Some(color.a)
             }
             _ => None,
         })
-        .unwrap_or(1.0)
-}
-
-/// The opacity the three dots under the last message are drawn with: the one layer of their size
-/// that is not a finished call's dot (those are a muted `.45`, always).
-fn dots_opacity(rt: &mut Runtime<App>) -> f32 {
-    rt.frame()
-        .cmds
-        .iter()
-        .find_map(|c| match c {
-            Cmd::PushLayer(l)
-                if (l.bounds.w - 5.0).abs() < 0.1 && (l.opacity - 0.45).abs() > 1e-3 =>
-            {
-                Some(l.opacity)
-            }
-            _ => None,
-        })
-        .unwrap_or(1.0)
+        .expect("the mark is drawn")
 }
 
 #[test]
-fn the_working_dot_of_a_bot_breathes_and_holds_the_middle_under_reduced_motion() {
+fn the_working_dot_of_a_bot_steps_out_and_back_and_holds_the_middle_under_reduced_motion() {
     let mut w = world_from(true);
     w.rt.frame();
-    assert!(
-        Scene::is_animating(&w.rt),
-        "a mark that breathes keeps the window drawing"
-    );
     let mut seen = Vec::new();
     for _ in 0..30 {
         w.rt.advance(0.1);
@@ -546,8 +526,8 @@ fn the_working_dot_of_a_bot_breathes_and_holds_the_middle_under_reduced_motion()
     assert!(low < 0.45 && high > 0.9, "it goes out and back: {seen:?}");
     // The page's `beat`: 1.4 s round, so in three seconds it has been low twice.
     let dips = seen
-        .windows(3)
-        .filter(|t| t[1] < t[0] && t[1] < t[2])
+        .windows(2)
+        .filter(|t| t[1] < 0.45 && t[0] > 0.45)
         .count();
     assert!(dips >= 2, "it breathes again and again: {seen:?}");
 
@@ -564,10 +544,7 @@ fn the_working_dot_of_a_bot_breathes_and_holds_the_middle_under_reduced_motion()
         );
     }
     assert!(held > 0.4 && held < 0.9, "in the middle of its two: {held}");
-    assert!(
-        !Scene::is_animating(&w.rt),
-        "and the window is not kept drawing"
-    );
+    assert!(!w.rt.is_moving(), "and nothing moves");
 }
 
 /// Where `key` is on the first frame after `press`, and where it comes to rest.
@@ -623,7 +600,7 @@ fn the_dots_under_the_last_message_breathe_while_the_bot_works_and_go_when_it_st
     let seen: Vec<f32> = (0..60)
         .map(|_| {
             w.rt.advance(0.05);
-            dots_opacity(&mut w.rt)
+            mark_opacity(&mut w.rt, "working-dot-0")
         })
         .collect();
     let (low, high) = seen
@@ -631,7 +608,7 @@ fn the_dots_under_the_last_message_breathe_while_the_bot_works_and_go_when_it_st
         .fold((f32::MAX, f32::MIN), |(lo, hi), v| (lo.min(*v), hi.max(*v)));
     assert!(low < 0.45 && high > 0.95, "they go out and back: {seen:?}");
     let falls = seen.windows(2).filter(|t| t[1] < t[0] - 0.01).count();
-    assert!(falls > 5, "they dim again after they brighten: {seen:?}");
+    assert!(falls >= 4, "they dim again after they brighten: {seen:?}");
     w.service
         .say("b1", json!({"type": "turn_end", "reason": "done"}));
     settle(&mut w.rt, |a| !a.state.running);
@@ -2286,4 +2263,280 @@ fn version_mismatch_banner_shows_only_on_mismatch_and_can_be_dismissed() {
     assert!(w.rt.press_key("version-mismatch-dismiss"));
     native::window::rest(&mut w.rt);
     assert!(!has_key(&mut w.rt, "version-mismatch"));
+}
+
+fn idle(w: &mut World) {
+    settle(&mut w.rt, |a| a.state.idle());
+}
+
+// ---- A working mark costs a few frames a second, and none where it cannot be seen ----
+
+/// How many times the window wakes by itself in the two seconds from now.
+fn wakes_in_two_seconds(rt: &mut Runtime<App>) -> usize {
+    let (mut passed, mut wakes) = (0.0, 0);
+    while let Some(delay) = rt.timer_delay() {
+        passed += delay.max(0.001);
+        if passed > 2.0 {
+            break;
+        }
+        rt.advance(delay.max(0.001));
+        rt.frame();
+        wakes += 1;
+    }
+    wakes
+}
+
+#[test]
+fn a_working_bot_wakes_the_window_a_few_times_a_second_and_not_at_all_out_of_sight() {
+    let mut w = world();
+    rest(&mut w.rt);
+    w.rt.frame();
+    assert!(w.rt.state().state.bots.iter().any(|b| b.busy));
+    assert!(!Scene::is_animating(&w.rt), "no frame at the screen's rate");
+    assert_eq!(Scene::frame_delay(&w.rt), None);
+    let wakes = wakes_in_two_seconds(&mut w.rt);
+    assert!((3..=8).contains(&wakes), "{wakes} wakes in two seconds");
+
+    // The row of the bot at work is scrolled out of a short window.
+    w.rt.resize((1180.0, 240.0), 1.0);
+    w.rt.frame();
+    assert_eq!(wakes_in_two_seconds(&mut w.rt), 0, "the row is out of view");
+}
+
+// ---- Pause all is never turned into Resume ----
+
+fn press_at(rt: &mut Runtime<App>, x: f32, y: f32) {
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+}
+
+#[test]
+fn a_second_press_where_pause_all_was_resumes_nothing_and_the_focus_stays() {
+    for part in [0.1, 0.5, 0.98] {
+        let mut w = world();
+        let at = by_key(&mut w.rt, "pause-all");
+        let (x, y) = (at.x + at.w * part, at.y + at.h / 2.0);
+        press_at(&mut w.rt, x, y);
+        settle(&mut w.rt, |a| {
+            a.state.bots.iter().all(|b| b.paused) && a.state.idle()
+        });
+        rest(&mut w.rt);
+        press_at(&mut w.rt, x, y);
+        idle(&mut w);
+        assert_eq!(requests_of(&w.service, "set_paused").len(), 1, "at {part}");
+        let again = node_of(&mut w.rt, "pause-all").expect("Pause all stays");
+        assert_eq!(again["disabled"], true);
+        assert!(has_key(&mut w.rt, "resume-all"));
+    }
+    let mut w = world();
+    assert!(w.rt.focus("pause-all"));
+    w.rt.key_down(&KeyEvent::new("Enter"));
+    settle(&mut w.rt, |a| {
+        a.state.bots.iter().all(|b| b.paused) && a.state.idle()
+    });
+    rest(&mut w.rt);
+    assert_eq!(
+        w.rt.focused().map(|k| k.as_str().to_owned()).as_deref(),
+        Some("pause-all")
+    );
+    w.rt.key_down(&KeyEvent::new("Enter"));
+    idle(&mut w);
+    assert_eq!(requests_of(&w.service, "set_paused").len(), 1);
+}
+
+// ---- The narrow window's drawer opens only when it is asked for ----
+
+fn drawer_open(w: &mut World) -> bool {
+    has_key(&mut w.rt, "nav-drawer")
+}
+
+fn resize_to(w: &mut World, width: f32) {
+    w.rt.resize((width, 800.0), 1.0);
+    Scene::window_info(
+        &mut w.rt,
+        weft_platform::WindowInfo {
+            size: weft::Size::new(width, 800.0),
+            ..Default::default()
+        },
+    );
+    rest(&mut w.rt);
+}
+
+#[test]
+fn the_drawer_is_open_only_when_it_is_asked_for() {
+    let mut w = opened("b1");
+    resize_to(&mut w, 620.0);
+    let open = |w: &mut World| {
+        press(w, "nav-toggle");
+        assert!(drawer_open(w), "asked for");
+    };
+    // To another bot, and back by the key: it stays shut.
+    open(&mut w);
+    press(&mut w, "bot-b3");
+    idle(&mut w);
+    assert!(!drawer_open(&mut w));
+    w.rt.update(|app, _| app.open("b1"));
+    idle(&mut w);
+    assert!(!drawer_open(&mut w), "coming back does not open it");
+    // Pressing what is shown already shuts it.
+    open(&mut w);
+    press(&mut w, "bot-b1");
+    idle(&mut w);
+    assert!(!drawer_open(&mut w), "the bot shown");
+    // Widening forgets it.
+    open(&mut w);
+    resize_to(&mut w, 1180.0);
+    resize_to(&mut w, 620.0);
+    assert!(!drawer_open(&mut w), "widened and narrowed");
+}
+
+#[test]
+fn the_drawer_keeps_its_pages_in_sight_and_uses_a_window_800_high() {
+    let mut w = opened("b1");
+    resize_to(&mut w, 620.0);
+    press(&mut w, "nav-toggle");
+    rest(&mut w.rt);
+    let rows = by_key(&mut w.rt, "sidebar");
+    let last = by_key(&mut w.rt, "bot-b6");
+    assert!(
+        last.y + last.h <= rows.y + rows.h + 0.5,
+        "the last bot: {last:?} in {rows:?}"
+    );
+    for key in ["new-conversation", "addons", "settings"] {
+        let row = by_key(&mut w.rt, key);
+        assert!(
+            row.y >= rows.y + rows.h && row.y + row.h <= 800.0,
+            "{key}: {row:?} {rows:?}"
+        );
+    }
+    assert!(rows.h > 500.0, "the list has the height: {rows:?}");
+    let foot = by_key(&mut w.rt, "pause-bar");
+    assert!(
+        foot.y + foot.h > 800.0 - 24.0,
+        "no room is left unused: {foot:?}"
+    );
+}
+
+// ---- One left edge ----
+
+#[test]
+fn the_header_of_a_bot_is_low_and_starts_on_one_left_edge() {
+    for width in [620.0, 840.0, 1280.0] {
+        let mut w = opened("b1");
+        resize_to(&mut w, width);
+        let name = by_text_under(&mut w.rt, "header", "Orchard").x;
+        let stands = by_text_under(&mut w.rt, "header", "Ready").x;
+        // A tab's words are padded: where their first letter is drawn.
+        let pad = by_text_under(&mut w.rt, "header", "Chat");
+        let tab =
+            w.rt.frame()
+                .cmds
+                .iter()
+                .find_map(|c| match c {
+                    Cmd::Text { origin, .. }
+                        if (pad.x - 0.5..pad.x + 20.0).contains(&origin.x)
+                            && (pad.y - 0.5..pad.y + pad.h).contains(&origin.y) =>
+                    {
+                        Some(origin.x)
+                    }
+                    _ => None,
+                })
+                .expect("the words of the tab");
+        assert!(
+            (name - stands).abs() < 0.5 && (name - tab).abs() < 0.5,
+            "{width}: {name} {stands} {tab}"
+        );
+        let header = by_key(&mut w.rt, "header");
+        assert!(header.h <= 92.0, "{width}: {}", header.h);
+    }
+}
+
+#[test]
+fn the_working_line_of_a_room_lines_up_with_its_messages() {
+    let mut w = world();
+    native::projects_made_up::install(&w.service);
+    press(&mut w, "project-p1");
+    idle(&mut w);
+    rest(&mut w.rt);
+    for width in [620.0, 1280.0] {
+        resize_to(&mut w, width);
+        let line = keys_with(&mut w.rt, "room-line-")
+            .into_iter()
+            .find(|k| shows_under(&mut w.rt, k, "Maple"))
+            .expect("a line of Maple's");
+        let name = by_text_under(&mut w.rt, &line, "Maple");
+        let words = by_text_under(&mut w.rt, "room-working-b2", "Quill is working…");
+        // Each stands after an avatar at the column's edge.
+        assert!((words.x - name.x).abs() < 0.5, "{words:?} {name:?}");
+    }
+}
+
+fn shows_under(rt: &mut Runtime<App>, key: &str, words: &str) -> bool {
+    let tree = rt.tree();
+    find(&tree, &|n| n["key"] == key)
+        .is_some_and(|row| find(row, &|n| n["text"] == words).is_some())
+}
+
+#[test]
+fn deny_is_never_under_allow_once() {
+    for width in [520.0, 620.0, 840.0] {
+        let mut w = opened("b3");
+        resize_to(&mut w, width);
+        let allow = by_key(&mut w.rt, "answer-q-bram-Approve");
+        let deny = by_key(&mut w.rt, "answer-q-bram-Deny");
+        assert!(deny.x >= allow.x + allow.w, "{width}: {allow:?} {deny:?}");
+    }
+}
+
+#[test]
+fn the_tabs_say_which_is_shown_and_move_with_the_arrows_home_and_end() {
+    let mut w = opened("b1");
+    let selected = |w: &mut World| {
+        w.rt.set_a11y_active(true);
+        w.rt.a11y_update();
+        let tree = w.rt.a11y_json().expect("the tree for assistive tools");
+        (0..5)
+            .filter(|i| {
+                let key = format!("page-menu-list:{i}");
+                let tab = find(&tree, &|n| n["key"] == key.as_str()).expect("a tab");
+                tab["states"]
+                    .as_array()
+                    .is_some_and(|s| s.iter().any(|s| s == "selected"))
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(selected(&mut w), [0]);
+    assert!(w.rt.focus("page-menu-list:0"));
+    for (name, at) in [("ArrowRight", 1), ("End", 4), ("ArrowLeft", 3), ("Home", 0)] {
+        w.rt.key_down(&KeyEvent::new(name));
+        idle(&mut w);
+        assert_eq!(selected(&mut w), [at], "{name}");
+    }
+}
+
+#[test]
+fn a_plan_that_is_being_worked_on_says_which_step_and_does_not_redraw_by_itself() {
+    let mut w = opened("b1");
+    w.service
+        .say("b1", json!({"type": "turn_start", "nonce": "n9"}));
+    w.service.say(
+        "b1",
+        json!({"type": "tool_start", "call": "p1", "tool": "plan",
+            "args": {"steps": [{"step": "Count the trees", "status": "in_progress"}]}}),
+    );
+    settle(&mut w.rt, |a| a.state.running);
+    rest(&mut w.rt);
+    w.rt.frame();
+    assert!(shows(&mut w.rt, "Count the trees") && shows(&mut w.rt, "Now"));
+    assert!(!w.rt.is_moving(), "nothing pulses");
+}
+
+#[test]
+fn a_field_and_the_button_beside_it_are_one_height() {
+    let mut w = opened("b1");
+    go_page(&mut w, 2);
+    idle(&mut w);
+    let search = by_key(&mut w.rt, "memory:search:query:box");
+    let go = by_key(&mut w.rt, "memory-search-go");
+    assert_eq!((search.h, go.h), (32.0, 32.0));
 }

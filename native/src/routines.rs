@@ -1081,7 +1081,7 @@ pub fn go_button(
         return forms::action(k, key, label, Kind::Primary, false, true).on_press(press);
     }
     controls::button(k, key.to_owned(), label, true)
-        .h(CONTROL_H)
+        .h(FIELD_H)
         .pad_xy(SPACE_3, 0.0)
         .fill(k.tile_fill())
         .justify(Justify::Center)
@@ -1110,7 +1110,7 @@ pub fn plain_button(k: &Tokens, key: &str, label: &str) -> V {
             .size(weft_kit::ButtonSize::Medium)
             .build(cx)
     })
-    .h(CONTROL_H)
+    .h(FIELD_H)
     .pad_xy(SPACE_3, 0.0)
     .radius(RADIUS_M)
     .fill(k.fill())

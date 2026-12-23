@@ -101,7 +101,7 @@ pub fn action(
     let (height, pad) = if small {
         (CONTROL_H_SMALL, SPACE_2)
     } else {
-        (CONTROL_H, SPACE_3)
+        (FIELD_H, SPACE_3)
     };
     // A disabled primary button uses muted ink on a neutral surface with a hairline edge
     // (never faded white-on-grey, which loses contrast in light mode).
@@ -416,7 +416,7 @@ impl Field {
             shell
                 .child(self.field.h_full())
                 .build(cx)
-                .h(CONTROL_H)
+                .h(FIELD_H)
                 .w_full()
         }
     }
@@ -509,7 +509,7 @@ pub fn area_under(
         })
         .min_rows(rows)
         .max_rows(rows)
-        .resizable(CONTROL_H, RESIZE_MAX_H);
+        .resizable(FIELD_H, RESIZE_MAX_H);
     Field::new(id, field, true, k)
 }
 
@@ -618,7 +618,7 @@ fn dropdown(
     // The kit sets a field's words a px under `text.sm`, which in the window's theme is code's
     // size: this theme's is such that the words are the page's.
     let trigger = controls::kit_cx_sized(ui.scheme(), SIZE_UI + 1.0, LEADING, |cx| sel.build(cx))
-        .h(CONTROL_H)
+        .h(FIELD_H)
         .radius(RADIUS_M)
         .border(0.0, Color::TRANSPARENT)
         .shadow(Shadow::inset(0.0, 0.0, 0.0, 1.0, k.border));

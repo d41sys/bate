@@ -539,15 +539,20 @@ pub(crate) fn crumb(k: &Tokens, project: &crate::state::BotProject) -> V {
     let id = project.id.clone();
     row()
         .align(Align::Center)
+        .gap(SPACE_2)
         .shrink(1.0)
         .min_w(0.0)
+        .pad_edges(Edges {
+            left: 0.0,
+            top: 0.0,
+            right: SPACE_2,
+            bottom: 0.0,
+        })
         .child(
             crate::controls::button(k, "crumb".to_owned(), &project.name, false)
                 .h(CONTROL_H)
-                .min_w(CONTROL_H * 2.0)
                 .max_w(CHIP_W)
                 .shrink(1.0)
-                .pad_xy(SPACE_2, 0.0)
                 .hover_fill(k.bg_hover)
                 .on_press(move |app: &mut App| app.open_project(&id))
                 .child(
@@ -563,8 +568,7 @@ pub(crate) fn crumb(k: &Tokens, project: &crate::state::BotProject) -> V {
             weft::text("/")
                 .font_size(SIZE_HEAD)
                 .line_height(LEADING_HEAD)
-                .color(k.fg_muted)
-                .pad_xy(SPACE_1, 0.0),
+                .color(k.fg_muted),
         )
 }
 

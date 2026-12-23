@@ -12,7 +12,7 @@ generic @0,0,1000,700
        text @210.77,25.5,11.11,15 t="⌘"
       generic @230.87,23,20.13,20
        text @236.87,25.5,8.13,15 t="K"
-   generic #sidebar @9,49,254,596 sc=0,0,0,106
+   generic #sidebar @9,49,254,493 sc=0,0,0,103
     generic @17,57,238,580
      generic @17,57,238,62
       button #today @17,57,238,30 lb="Today" tab
@@ -74,7 +74,7 @@ generic @0,0,1000,700
              text @42.31,402.5,9.37,15 t="Q"
             text @65,401,101.86,18 t="Quill"
             text @174.86,402.5,56.14,15 t="Working…"
-            generic #pulse-b2 @239.34,406.34,7.32,7.32
+            generic #pulse-b2 @239,406,8,8
            generic @221,395,30,30
             button #bot-more-b2 @221,395,30,30 lb="More actions: Quill" tab tip="More actions"
              image @228,402,16,16 deco
@@ -133,120 +133,122 @@ generic @0,0,1000,700
         generic @221,607,30,30
          button #bot-more-b6 @221,607,30,30 lb="More actions: Sedge" tab tip="More actions"
           image @228,614,16,16 deco
-    generic @17,637,238,12
-    generic @17,649,238,94
-     button #new-conversation @17,649,238,30 lb="New conversation" tab
-      image @25,656,16,16 deco
-      text @49,655,198,18 t="New conversation"
-     generic @17,681,238,62
-      button #addons @17,681,238,30 lb="Add-ons" tab
-       image @25,688,16,16 deco
-       text @49,687,198,18 t="Add-ons"
-      button #settings @17,713,238,30 lb="Settings" tab
-       image @25,720,16,16 deco
-       text @49,719,198,18 t="Settings"
+   generic @9,542,254,1
+   generic @9,543,254,102
+    button #new-conversation @17,547,238,30 lb="New conversation" tab
+     image @25,554,16,16 deco
+     text @49,553,198,18 t="New conversation"
+    generic @17,579,238,62
+     button #addons @17,579,238,30 lb="Add-ons" tab
+      image @25,586,16,16 deco
+      text @49,585,198,18 t="Add-ons"
+     button #settings @17,611,238,30 lb="Settings" tab
+      image @25,618,16,16 deco
+      text @49,617,198,18 t="Settings"
    generic #pause-bar @9,645,254,46
     generic @17,653,238,30
-     button #pause-all @17,653,175.82,30 lb="Pause all" tab
+     button #pause-all @17,653,166,30 lb="Pause all" tab
       image @25,660,16,16 deco
-      text @49,659,135.82,18 t="Pause all"
-     button #resume-all @192.82,655,62.18,26 lb="Resume all" tab
-      text @200.82,660.5,46.18,15 t="Resume"
+      text @49,659,126,18 t="Pause all"
+     generic @183,655,72,26
+      button #resume-all @192.82,655,62.18,26 lb="Resume all" tab
+       text @200.82,660.5,46.18,15 t="Resume"
  generic @264,0,736,700
   generic #sheet @264,8,728,684
-   generic #header @264,8,728,60
-    generic @288,20,680,40
-     generic @288,20,680,40
-      generic @288,20,680,40
-       generic #page-menu @288,20,680,20
-        heading @288,20,58.57,20 t="Settings"
-       text @288,42,680,18 t="How Bate works on this Mac."
-   generic @264,68,728,624
-    generic #settings @264,68,728,624
-     group #settings-nav @280,68,176,624 lb="Settings sections"
-      button #settings-nav-appearance @280,68,176,30 lb="Appearance" ck=false tab
-       text @288,74,72.88,18 t="Appearance"
-      button #settings-nav-chatgpt @280,100,176,30 lb="ChatGPT" ck=false tab
-       text @288,106,54.52,18 t="ChatGPT"
-      button #settings-nav-claude @280,132,176,30 lb="Claude API key" ck=false tab
-       text @288,138,90.61,18 t="Claude API key"
-      button #settings-nav-model @280,164,176,30 lb="Model server" ck=false tab
-       text @288,170,78.9,18 t="Model server"
-      button #settings-nav-devices @280,196,176,30 lb="Other devices" ck tab
-       text @288,202,84.49,18 t="Other devices"
-      button #settings-nav-helper @280,228,176,30 lb="Bate Helper" ck=false tab
-       text @288,234,71.27,18 t="Bate Helper"
-      button #settings-nav-quick @280,260,176,30 lb="Quick Ask" ck=false tab
-       text @288,266,60.63,18 t="Quick Ask"
-      button #settings-nav-voice @280,292,176,30 lb="Voice" ck=false tab
-       text @288,298,33.34,18 t="Voice"
-      button #settings-nav-shortcuts @280,324,176,30 lb="Shortcuts" ck=false tab
-       text @288,330,58.89,18 t="Shortcuts"
-      button #settings-nav-vault @280,356,176,30 lb="Notes vault" ck=false tab
-       text @288,362,68.57,18 t="Notes vault"
-      button #settings-nav-updates @280,388,176,30 lb="Updates" ck=false tab
-       text @288,394,51,18 t="Updates"
-      button #settings-nav-notifications @280,420,176,30 lb="Notifications" ck=false tab
-       text @288,426,76.64,18 t="Notifications"
-      button #settings-nav-report @280,452,176,30 lb="Bug report" ck=false tab
-       text @288,458,64.55,18 t="Bug report"
-     generic #settings-page @480,68,496,624 sc=0,0,0,0 end
-      generic @480,76,488,530
-       generic #settings-top @480,76,488,0
-       generic @480,76,488,530
-        generic @480,76,488,530
-         generic #group-devices @480,76,488,424
-          heading @480,76,488,18 t="Other devices"
-          generic @480,98,488,402
-           generic @481,99,486,400
-            generic @497,107,454,36
-             generic @497,111,410,18
-              text @497,111,410,18 t="Let devices on this network open Bate"
-             generic @923,112,28,16
-              generic @923,112,28,16
-               generic @923,112,28,16
-                switch #settings-lan @923,112,28,16 lb="Let devices on this network open Bate" ck tab
-                 generic @923,112,28,16
-                  generic #settings-lan:pre @926,120,12,0
-                  generic #settings-lan:knob @938,115,10,10
-                  generic #settings-lan:post @948,120,0,0
-            generic @497,143,454,42
-             generic @497,147,438,34
-              text @497,147,438,18 t="Open on the other device"
-              text @497,165,438,16 t="https://192.168.1.20:8443 "
-             generic @951,164,0,0
-              generic @951,164,0,0
-            generic @497,185,454,108
-             generic @497,189,454,34
-              text @497,189,454,18 t="Certificate fingerprint (SHA-256)"
-              text @497,207,454,16 t="The browser warns about the certificate. Go on only if it shows this."
-             generic @497,231,454,58
-              generic @497,239,400.09,42
-               text @513,251,368.09,18 t="AB:12:CD:34:EF:56:AB:12:CD:34:EF:56:AB:12:CD:34"
-              button #copy-fingerprint @905.09,247,45.91,26 lb="Copy" tab
-               text @913.09,252.5,29.91,15 t="Copy"
-            generic @497,293,454,198
-             generic @497,297,454,34
-              text @497,297,454,18 t="Enter this code on the other device (5:00 left)"
-              text @497,315,454,16 t="Or scan the QR code with your phone to open Bate and fill in the code."
-             generic @497,339,454,148
-              generic @497,339,294,58
-               generic @497,339,294,58
-                generic @497,347,240.09,42
-                 text @513,359,208.09,18 t="739204"
-                button #copy-pair-code @745.09,355,45.91,26 lb="Copy" tab
-                 text @753.09,360.5,29.91,15 t="Copy"
-              generic #pair-qr @803,339,148,148
-               image @804,340,146,146 deco
-         generic #group-paired @480,524,488,82
-          heading @480,524,488,18 t="Paired devices"
-          generic @480,546,488,60
-           generic @481,547,486,58
-            generic @497,555,454,42
-             generic @497,559,376.07,34
-              text @497,559,376.07,18 t="Sam's phone"
-              text @497,577,376.07,16 t="Last seen Today 21:33"
-             generic @889.07,563,61.93,26
-              button #settings-remove-device-dev1 @889.07,563,61.93,26 lb="Remove Sam's phone" tab
-               text @897.07,568.5,45.93,15 t="Remove"
+   generic #header @264,8,728,46
+    generic @288,16,680,36
+     generic @288,16,680,36
+      generic @288,16,680,36
+       generic @288,16,680,36
+        generic #page-menu @288,16,680,20
+         heading @288,16,58.57,20 t="Settings"
+        text @288,36,680,16 t="How Bate works on this Mac."
+   generic @264,54,728,638
+    generic #settings @264,54,728,638
+     group #settings-nav @280,54,176,638 lb="Settings sections"
+      button #settings-nav-appearance @280,54,176,30 lb="Appearance" ck=false tab
+       text @288,60,72.88,18 t="Appearance"
+      button #settings-nav-chatgpt @280,86,176,30 lb="ChatGPT" ck=false tab
+       text @288,92,54.52,18 t="ChatGPT"
+      button #settings-nav-claude @280,118,176,30 lb="Claude API key" ck=false tab
+       text @288,124,90.61,18 t="Claude API key"
+      button #settings-nav-model @280,150,176,30 lb="Model server" ck=false tab
+       text @288,156,78.9,18 t="Model server"
+      button #settings-nav-devices @280,182,176,30 lb="Other devices" ck tab
+       text @288,188,84.49,18 t="Other devices"
+      button #settings-nav-helper @280,214,176,30 lb="Bate Helper" ck=false tab
+       text @288,220,71.27,18 t="Bate Helper"
+      button #settings-nav-quick @280,246,176,30 lb="Quick Ask" ck=false tab
+       text @288,252,60.63,18 t="Quick Ask"
+      button #settings-nav-voice @280,278,176,30 lb="Voice" ck=false tab
+       text @288,284,33.34,18 t="Voice"
+      button #settings-nav-shortcuts @280,310,176,30 lb="Shortcuts" ck=false tab
+       text @288,316,58.89,18 t="Shortcuts"
+      button #settings-nav-vault @280,342,176,30 lb="Notes vault" ck=false tab
+       text @288,348,68.57,18 t="Notes vault"
+      button #settings-nav-updates @280,374,176,30 lb="Updates" ck=false tab
+       text @288,380,51,18 t="Updates"
+      button #settings-nav-notifications @280,406,176,30 lb="Notifications" ck=false tab
+       text @288,412,76.64,18 t="Notifications"
+      button #settings-nav-report @280,438,176,30 lb="Bug report" ck=false tab
+       text @288,444,64.55,18 t="Bug report"
+     generic #settings-page @480,54,496,638 sc=0,0,0,0 end
+      generic @480,62,488,530
+       generic #settings-top @480,62,488,0
+       generic @480,62,488,530
+        generic @480,62,488,530
+         generic #group-devices @480,62,488,424
+          heading @480,62,488,18 t="Other devices"
+          generic @480,84,488,402
+           generic @481,85,486,400
+            generic @497,93,454,36
+             generic @497,97,410,18
+              text @497,97,410,18 t="Let devices on this network open Bate"
+             generic @923,98,28,16
+              generic @923,98,28,16
+               generic @923,98,28,16
+                switch #settings-lan @923,98,28,16 lb="Let devices on this network open Bate" ck tab
+                 generic @923,98,28,16
+                  generic #settings-lan:pre @926,106,12,0
+                  generic #settings-lan:knob @938,101,10,10
+                  generic #settings-lan:post @948,106,0,0
+            generic @497,129,454,42
+             generic @497,133,438,34
+              text @497,133,438,18 t="Open on the other device"
+              text @497,151,438,16 t="https://192.168.1.20:8443 "
+             generic @951,150,0,0
+              generic @951,150,0,0
+            generic @497,171,454,108
+             generic @497,175,454,34
+              text @497,175,454,18 t="Certificate fingerprint (SHA-256)"
+              text @497,193,454,16 t="The browser warns about the certificate. Go on only if it shows this."
+             generic @497,217,454,58
+              generic @497,225,400.09,42
+               text @513,237,368.09,18 t="AB:12:CD:34:EF:56:AB:12:CD:34:EF:56:AB:12:CD:34"
+              button #copy-fingerprint @905.09,233,45.91,26 lb="Copy" tab
+               text @913.09,238.5,29.91,15 t="Copy"
+            generic @497,279,454,198
+             generic @497,283,454,34
+              text @497,283,454,18 t="Enter this code on the other device (5:00 left)"
+              text @497,301,454,16 t="Or scan the QR code with your phone to open Bate and fill in the code."
+             generic @497,325,454,148
+              generic @497,325,294,58
+               generic @497,325,294,58
+                generic @497,333,240.09,42
+                 text @513,345,208.09,18 t="739204"
+                button #copy-pair-code @745.09,341,45.91,26 lb="Copy" tab
+                 text @753.09,346.5,29.91,15 t="Copy"
+              generic #pair-qr @803,325,148,148
+               image @804,326,146,146 deco
+         generic #group-paired @480,510,488,82
+          heading @480,510,488,18 t="Paired devices"
+          generic @480,532,488,60
+           generic @481,533,486,58
+            generic @497,541,454,42
+             generic @497,545,376.07,34
+              text @497,545,376.07,18 t="Sam's phone"
+              text @497,563,376.07,16 t="Last seen Today 21:33"
+             generic @889.07,549,61.93,26
+              button #settings-remove-device-dev1 @889.07,549,61.93,26 lb="Remove Sam's phone" tab
+               text @897.07,554.5,45.93,15 t="Remove"
   generic @992,8,8,684

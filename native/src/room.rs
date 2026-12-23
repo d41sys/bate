@@ -332,7 +332,7 @@ fn line(app: &App, cx: &Cx, k: &Tokens, l: &Line) -> V {
     column(inner.child(from_line(app, k, l)).child(body)).key(format!("room-line-{}", l.seq))
 }
 
-/// `.banner.actions`: a bot of the project that works, and a small Stop.
+/// A bot of the project that works, and a small Stop, on the messages' own edge.
 fn working(k: &Tokens, bot: &Bot) -> V {
     let id = bot.id.clone();
     row()
@@ -340,10 +340,7 @@ fn working(k: &Tokens, bot: &Bot) -> V {
         .role(Role::Status)
         .gap(SPACE_2)
         .align(Align::Center)
-        .pad_xy(SPACE_4, SPACE_3)
-        .radius(RADIUS_M)
-        .fill(k.bg_soft)
-        .child(avatar(bot, AVATAR, k))
+        .child(avatar(bot, AVATAR_CHAT, k))
         .child(words(
             format!("{} is working…", bot.name),
             SIZE_UI,
@@ -616,7 +613,7 @@ pub fn body(app: &App, cx: &Cx, k: &Tokens, project: &Project) -> V {
         ));
     }
     for b in members.iter().filter(|b| b.busy) {
-        c = c.child(column_in(THREAD_W, working(k, b).w_full()).pad_xy(0.0, SPACE_1));
+        c = c.child(column_in(THREAD_W, working(k, b).w_full()).pad_xy(SPACE_5, SPACE_1));
     }
     c.child(el().h(SPACE_2).shrink(0.0))
         .child(composer(app, cx, k, project, &members))

@@ -74,9 +74,8 @@ fn a_setting_has_the_height_the_padding_and_the_lines_of_the_stylesheet() {
     let (body, leading) = body_font();
     // Rows with no hint are as tall as the minimum, or as their control with the padding: these
     // have a select, which is `--control-h` high (`.setting` has `box-sizing: border-box`).
-    let selector =
-        "input:not([type=checkbox], [type=radio], [type=file], [type=range]), select, textarea";
-    let tall = min.max(px(&rule(selector, "min-height")) + 2.0 * pad);
+    // Bate's fields are the kit's height, two px over the stylesheet's.
+    let tall = min.max(native::tokens::FIELD_H + 2.0 * pad);
     let (read, change, run) = (
         by_text(&mut w.rt, "Read files"),
         by_text(&mut w.rt, "Change files"),
@@ -139,7 +138,7 @@ fn a_setting_has_the_height_the_padding_and_the_lines_of_the_stylesheet() {
         px(&rule(".control > input.short", "width")),
         "a short box",
     );
-    close(day.h, px("var(--control-h)"), "a box's height");
+    close(day.h, native::tokens::FIELD_H, "a box's height");
     // The title and the control are `gap` apart at least, and the row is a grid of two columns.
     let gap = px(&words(&rule(".setting", "gap"))[1]);
     let title = by_text(&mut w.rt, "Limit per day");
@@ -190,8 +189,6 @@ fn a_select_is_a_box_of_the_controls_width_and_height_at_the_end_of_its_row() {
         ".control > :where(input:not([type=checkbox], [type=radio], [type=color], [type=range]), select)",
         "width",
     ));
-    let selector =
-        "input:not([type=checkbox], [type=radio], [type=file], [type=range]), select, textarea";
     let group = by_key(&mut w.rt, "group-check");
     for (name, shown) in [
         ("check", "Bot Quill"),
@@ -222,7 +219,7 @@ fn a_select_is_a_box_of_the_controls_width_and_height_at_the_end_of_its_row() {
         }
         close(
             select.h,
-            px(&rule(selector, "min-height")),
+            native::tokens::FIELD_H,
             &format!("the height of {name}"),
         );
         // `weft_kit::Select` reserves right padding (`--space-3` = 12) + 15 px chevron + `--space-2` (8) gap = 35 px.
@@ -267,9 +264,7 @@ fn a_text_area_and_a_box_have_the_height_and_the_padding_of_the_stylesheet() {
         "six lines of the text area (rows=6)",
     );
     let name = by_key(&mut w.rt, &format!("{}:box", k("b1", "name")));
-    let selector =
-        "input:not([type=checkbox], [type=radio], [type=file], [type=range]), select, textarea";
-    close(name.h, px(&rule(selector, "min-height")), "a one-line box");
+    close(name.h, native::tokens::FIELD_H, "a one-line box");
     // The hosts' box has four lines.
     let mut w = settings("b5");
     let hosts = by_key(&mut w.rt, &format!("{}:box", k("b5", "hosts")));
@@ -419,9 +414,7 @@ fn the_page_is_the_thread_wide_column_and_scrolls_under_its_header() {
 #[test]
 fn a_text_area_has_the_handle_of_the_stylesheet_and_is_no_shorter_than_a_control() {
     assert_eq!(rule("textarea", "resize"), "vertical");
-    let selector =
-        "input:not([type=checkbox], [type=radio], [type=file], [type=range]), select, textarea";
-    let least = px(&rule(selector, "min-height"));
+    let least = native::tokens::FIELD_H;
     let mut w = maple();
     let key = k("b1", "instructions");
     let grip = format!("{key}/grip");

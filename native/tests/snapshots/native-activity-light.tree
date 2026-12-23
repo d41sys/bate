@@ -12,7 +12,7 @@ generic @0,0,900,720
        text @210.77,25.5,11.11,15 t="⌘"
       generic @230.87,23,20.13,20
        text @236.87,25.5,8.13,15 t="K"
-   generic #sidebar @9,49,254,616 sc=0,0,0,86
+   generic #sidebar @9,49,254,513 sc=0,0,0,83
     generic @17,57,238,580
      generic @17,57,238,62
       button #today @17,57,238,30 lb="Today" tab
@@ -74,7 +74,7 @@ generic @0,0,900,720
              text @42.31,402.5,9.37,15 t="Q"
             text @65,401,101.86,18 t="Quill"
             text @174.86,402.5,56.14,15 t="Working…"
-            generic #pulse-b2 @239.74,406.74,6.52,6.52
+            generic #pulse-b2 @239,406,8,8
            generic @221,395,30,30
             button #bot-more-b2 @221,395,30,30 lb="More actions: Quill" tab tip="More actions"
              image @228,402,16,16 deco
@@ -133,112 +133,114 @@ generic @0,0,900,720
         generic @221,607,30,30
          button #bot-more-b6 @221,607,30,30 lb="More actions: Sedge" tab tip="More actions"
           image @228,614,16,16 deco
-    generic @17,637,238,12
-    generic @17,649,238,94
-     button #new-conversation @17,649,238,30 lb="New conversation" tab
-      image @25,656,16,16 deco
-      text @49,655,198,18 t="New conversation"
-     generic @17,681,238,62
-      button #addons @17,681,238,30 lb="Add-ons" tab
-       image @25,688,16,16 deco
-       text @49,687,198,18 t="Add-ons"
-      button #settings @17,713,238,30 lb="Settings" tab
-       image @25,720,16,16 deco
-       text @49,719,198,18 t="Settings"
+   generic @9,562,254,1
+   generic @9,563,254,102
+    button #new-conversation @17,567,238,30 lb="New conversation" tab
+     image @25,574,16,16 deco
+     text @49,573,198,18 t="New conversation"
+    generic @17,599,238,62
+     button #addons @17,599,238,30 lb="Add-ons" tab
+      image @25,606,16,16 deco
+      text @49,605,198,18 t="Add-ons"
+     button #settings @17,631,238,30 lb="Settings" tab
+      image @25,638,16,16 deco
+      text @49,637,198,18 t="Settings"
    generic #pause-bar @9,665,254,46
     generic @17,673,238,30
-     button #pause-all @17,673,175.82,30 lb="Pause all" tab
+     button #pause-all @17,673,166,30 lb="Pause all" tab
       image @25,680,16,16 deco
-      text @49,679,135.82,18 t="Pause all"
-     button #resume-all @192.82,675,62.18,26 lb="Resume all" tab
-      text @200.82,680.5,46.18,15 t="Resume"
+      text @49,679,126,18 t="Pause all"
+     generic @183,675,72,26
+      button #resume-all @192.82,675,62.18,26 lb="Resume all" tab
+       text @200.82,680.5,46.18,15 t="Resume"
  generic @264,0,636,720
   generic #sheet @264,8,628,704
-   generic #header @264,8,628,60
-    generic @288,20,580,40
-     generic @288,20,580,40
-      generic @288,20,420.6,40
-       generic #page-menu @288,20,420.6,20
-        heading @288,20,53.09,20 t="Activity"
-       text @288,42,420.6,18 t="What your bots are doing and what needs you."
-      radiogroup #activity-tab @716.6,24,151.4,32 lb="Activity view"
-       radio #activity-tab:0 @720.6,28,71.2,24 lb="Live" ck tab
-        generic #activity-tab:pill:0 @720.6,28,71.2,24
-        text @744.24,32.5,23.93,15 t="Live"
-       radio #activity-tab:1 @792.8,28,71.2,24 lb="Briefs" ck=false tab
-        text @811.54,32.5,33.72,15 t="Briefs"
-   generic #activity @264,68,628,644 sc=0,0,0,16
-    generic @264,68,628,660
-     group #"group-Needs you" @288,68,580,252 lb="Needs you"
-      generic @288,68,580,24
-      heading @288,92,580,18 t="Needs you"
-      generic @288,110,580,4
-      generic @288,114,580,206
-       generic #card-c-b3 @288,114,580,206
-        button #open-c-b3 @297,119,562,54 lb="Bram, Notes about the orchard" tab
-         generic @305,127,20,20
-          text @310.92,129.5,8.16,15 t="B"
-         generic @333,127,462.36,38
-          text @333,127,462.36,18 t="Bram"
-          text @333,147,462.36,18 t="Notes about the orchard"
-         text @803.36,127,47.64,18 t="12 h ago"
-        group #question-q-bram @297,173,562,138 lb="Run a command"
-         generic @305,177,546,18 sc=0,0,0,0 end
-          text @305,177,546,18 t="Run a command"
-         generic @305,203,546,42
-          generic @321,215,514,18 sc=0,0,0,0 end
-           text @321,215,514,18 t="ls -la notes"
-         text @305,253,546,18 t="In orchard"
-         generic @305,279,546,32
-          button #answer-q-bram-Approve @305,279,91.35,32 lb="Allow once" tab
-           text @317,287,67.35,16 t="Allow once"
-          button #answer-q-bram-Conversation @404.35,279,181.8,32 lb="Allow in this conversation" tab tip="Bate stops asking for this exact command in this conversation only. Another conversation, a fork and a routine's run still ask. Remove it in Settings."
-           text @416.35,287,157.8,16 t="Allow in this conversation"
-          button #answer-q-bram-Always @594.15,279,175.18,32 lb="Always allow ls -la notes" tab tip="Bate stops asking for this exact command. The bot still asks again for anything else. Remove it in Settings."
-           text @606.15,287,151.18,16 t="Always allow ls -la notes"
-          generic @777.33,295,7.98,0
-          button #answer-q-bram-Deny @793.31,279,57.69,32 lb="Deny" tab
-           text @806.31,287,31.69,16 t="Deny"
-     group #group-Working @288,322,580,134 lb="Working"
-      generic @288,322,580,24
-      heading @288,346,580,18 t="Working"
-      generic @288,364,580,4
-      generic @288,368,580,88
-       generic #card-c-b2 @288,368,580,88
-        button #open-c-b2 @297,373,562,74 lb="Quill, Notes about the orchard" tab
-         generic @305,381,20,20
-          text @310.31,383.5,9.37,15 t="Q"
-         generic @333,381,462.36,58
-          text @333,381,462.36,18 t="Quill"
-          text @333,401,462.36,18 t="Notes about the orchard"
-          text @333,421,462.36,18 t="Working…"
-         text @803.36,381,47.64,18 t="12 h ago"
-     group #"group-Done since you last looked" @288,458,580,134 lb="Done since you last looked"
-      generic @288,458,580,24
-      heading @288,482,580,18 t="Done since you last looked"
-      generic @288,500,580,4
-      generic @288,504,580,88
-       generic #card-c-b5 @288,504,580,88
-        button #open-c-b5 @297,509,562,74 lb="Wren, Packing list" tab
-         generic @305,517,20,20
-          text @309.04,519.5,11.93,15 t="W"
-         generic @333,517,448.69,58
-          text @333,517,448.69,18 t="Wren"
-          text @333,537,448.69,18 t="Packing list"
-          text @333,557,448.69,18 t="That is everything for the trip."
-         text @789.69,517,61.31,18 t="10 min ago"
-     group #group-Failed @288,594,580,134 lb="Failed"
-      generic @288,594,580,24
-      heading @288,618,580,18 t="Failed"
-      generic @288,636,580,4
-      generic @288,640,580,88
-       generic #card-c-b6 @288,640,580,88
-        button #open-c-b6 @297,645,562,74 lb="Sedge, Weekly report" tab
-         generic @305,653,20,20
-          text @311.03,655.5,7.93,15 t="S"
-         generic @333,653,467.92,58
-          text @333,653,467.92,18 t="Sedge"
-          text @333,673,467.92,18 t="Weekly report"
-          text @333,693,467.92,18 t="The model could not be reached."
-         text @808.92,653,42.08,18 t="2 h ago"
+   generic #header @264,8,628,46
+    generic @288,16,580,36
+     generic @288,16,580,36
+      generic @288,16,580,36
+       generic @288,16,420.6,36
+        generic #page-menu @288,16,420.6,20
+         heading @288,16,53.09,20 t="Activity"
+        text @288,36,420.6,16 t="What your bots are doing and what needs you."
+       radiogroup #activity-tab @716.6,18,151.4,32 lb="Activity view"
+        radio #activity-tab:0 @720.6,22,71.2,24 lb="Live" ck tab
+         generic #activity-tab:pill:0 @720.6,22,71.2,24
+         text @744.24,26.5,23.93,15 t="Live"
+        radio #activity-tab:1 @792.8,22,71.2,24 lb="Briefs" ck=false tab
+         text @811.54,26.5,33.72,15 t="Briefs"
+   generic #activity @264,54,628,658 sc=0,0,0,2
+    generic @264,54,628,660
+     group #"group-Needs you" @288,54,580,252 lb="Needs you"
+      generic @288,54,580,24
+      heading @288,78,580,18 t="Needs you"
+      generic @288,96,580,4
+      generic @288,100,580,206
+       generic #card-c-b3 @288,100,580,206
+        button #open-c-b3 @297,105,562,54 lb="Bram, Notes about the orchard" tab
+         generic @305,113,20,20
+          text @310.92,115.5,8.16,15 t="B"
+         generic @333,113,462.36,38
+          text @333,113,462.36,18 t="Bram"
+          text @333,133,462.36,18 t="Notes about the orchard"
+         text @803.36,113,47.64,18 t="12 h ago"
+        group #question-q-bram @297,159,562,138 lb="Run a command"
+         generic @305,163,546,18 sc=0,0,0,0 end
+          text @305,163,546,18 t="Run a command"
+         generic @305,189,546,42
+          generic @321,201,514,18 sc=0,0,0,0 end
+           text @321,201,514,18 t="ls -la notes"
+         text @305,239,546,18 t="In orchard"
+         generic @305,265,546,32
+          button #answer-q-bram-Approve @305,265,91.35,32 lb="Allow once" tab
+           text @317,273,67.35,16 t="Allow once"
+          button #answer-q-bram-Conversation @404.35,265,181.8,32 lb="Allow in this conversation" tab tip="Bate stops asking for this exact command in this conversation only. Another conversation, a fork and a routine's run still ask. Remove it in Settings."
+           text @416.35,273,157.8,16 t="Allow in this conversation"
+          button #answer-q-bram-Always @594.15,265,175.18,32 lb="Always allow ls -la notes" tab tip="Bate stops asking for this exact command. The bot still asks again for anything else. Remove it in Settings."
+           text @606.15,273,151.18,16 t="Always allow ls -la notes"
+          generic @777.33,265,73.67,32
+           button #answer-q-bram-Deny @793.31,265,57.69,32 lb="Deny" tab
+            text @806.31,273,31.69,16 t="Deny"
+     group #group-Working @288,308,580,134 lb="Working"
+      generic @288,308,580,24
+      heading @288,332,580,18 t="Working"
+      generic @288,350,580,4
+      generic @288,354,580,88
+       generic #card-c-b2 @288,354,580,88
+        button #open-c-b2 @297,359,562,74 lb="Quill, Notes about the orchard" tab
+         generic @305,367,20,20
+          text @310.31,369.5,9.37,15 t="Q"
+         generic @333,367,462.36,58
+          text @333,367,462.36,18 t="Quill"
+          text @333,387,462.36,18 t="Notes about the orchard"
+          text @333,407,462.36,18 t="Working…"
+         text @803.36,367,47.64,18 t="12 h ago"
+     group #"group-Done since you last looked" @288,444,580,134 lb="Done since you last looked"
+      generic @288,444,580,24
+      heading @288,468,580,18 t="Done since you last looked"
+      generic @288,486,580,4
+      generic @288,490,580,88
+       generic #card-c-b5 @288,490,580,88
+        button #open-c-b5 @297,495,562,74 lb="Wren, Packing list" tab
+         generic @305,503,20,20
+          text @309.04,505.5,11.93,15 t="W"
+         generic @333,503,448.69,58
+          text @333,503,448.69,18 t="Wren"
+          text @333,523,448.69,18 t="Packing list"
+          text @333,543,448.69,18 t="That is everything for the trip."
+         text @789.69,503,61.31,18 t="10 min ago"
+     group #group-Failed @288,580,580,134 lb="Failed"
+      generic @288,580,580,24
+      heading @288,604,580,18 t="Failed"
+      generic @288,622,580,4
+      generic @288,626,580,88
+       generic #card-c-b6 @288,626,580,88
+        button #open-c-b6 @297,631,562,74 lb="Sedge, Weekly report" tab
+         generic @305,639,20,20
+          text @311.03,641.5,7.93,15 t="S"
+         generic @333,639,467.92,58
+          text @333,639,467.92,18 t="Sedge"
+          text @333,659,467.92,18 t="Weekly report"
+          text @333,679,467.92,18 t="The model could not be reached."
+         text @808.92,639,42.08,18 t="2 h ago"
   generic @892,8,8,704

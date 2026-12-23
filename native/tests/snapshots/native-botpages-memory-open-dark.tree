@@ -12,7 +12,7 @@ generic @0,0,900,760
        text @210.77,25.5,11.11,15 t="⌘"
       generic @230.87,23,20.13,20
        text @236.87,25.5,8.13,15 t="K"
-   generic #sidebar @9,49,254,656 sc=0,0,0,46
+   generic #sidebar @9,49,254,553 sc=0,0,0,43
     generic @17,57,238,580
      generic @17,57,238,62
       button #today @17,57,238,30 lb="Today" tab
@@ -74,7 +74,7 @@ generic @0,0,900,760
              text @42.31,402.5,9.37,15 t="Q"
             text @65,401,101.86,18 t="Quill"
             text @174.86,402.5,56.14,15 t="Working…"
-            generic #pulse-b2 @240.02,407.02,5.96,5.96
+            generic #pulse-b2 @239,406,8,8
            generic @221,395,30,30
             button #bot-more-b2 @221,395,30,30 lb="More actions: Quill" tab tip="More actions"
              image @228,402,16,16 deco
@@ -133,205 +133,207 @@ generic @0,0,900,760
         generic @221,607,30,30
          button #bot-more-b6 @221,607,30,30 lb="More actions: Sedge" tab tip="More actions"
           image @228,614,16,16 deco
-    generic @17,637,238,12
-    generic @17,649,238,94
-     button #new-conversation @17,649,238,30 lb="New conversation" tab
-      image @25,656,16,16 deco
-      text @49,655,198,18 t="New conversation"
-     generic @17,681,238,62
-      button #addons @17,681,238,30 lb="Add-ons" tab
-       image @25,688,16,16 deco
-       text @49,687,198,18 t="Add-ons"
-      button #settings @17,713,238,30 lb="Settings" tab
-       image @25,720,16,16 deco
-       text @49,719,198,18 t="Settings"
+   generic @9,602,254,1
+   generic @9,603,254,102
+    button #new-conversation @17,607,238,30 lb="New conversation" tab
+     image @25,614,16,16 deco
+     text @49,613,198,18 t="New conversation"
+    generic @17,639,238,62
+     button #addons @17,639,238,30 lb="Add-ons" tab
+      image @25,646,16,16 deco
+      text @49,645,198,18 t="Add-ons"
+     button #settings @17,671,238,30 lb="Settings" tab
+      image @25,678,16,16 deco
+      text @49,677,198,18 t="Settings"
    generic #pause-bar @9,705,254,46
     generic @17,713,238,30
-     button #pause-all @17,713,175.82,30 lb="Pause all" tab
+     button #pause-all @17,713,166,30 lb="Pause all" tab
       image @25,720,16,16 deco
-      text @49,719,135.82,18 t="Pause all"
-     button #resume-all @192.82,715,62.18,26 lb="Resume all" tab
-      text @200.82,720.5,46.18,15 t="Resume"
+      text @49,719,126,18 t="Pause all"
+     generic @183,715,72,26
+      button #resume-all @192.82,715,62.18,26 lb="Resume all" tab
+       text @200.82,720.5,46.18,15 t="Resume"
  generic @264,0,636,760
   generic #sheet @264,8,628,744
-   generic #header @264,8,628,113
-    generic @288,20,580,93
-     generic @288,20,580,50
-      generic @288,20,580,50
-       generic @288,20,580,30
-        generic @288,20,77.44,30
-         button #crumb @288,20,65.1,30 lb="Orchard" tab
-          text @296,26,49.1,18 t="Orchard"
-         text @353.1,25,12.34,20 t="/"
-        generic #page-menu @365.44,25,70.68,20
-         generic @365.44,25,20,20
-          text @370.07,27.5,10.74,15 t="M"
-         heading @393.44,25,42.68,20 t="Maple"
-       text @288,52,580,18 t="Ready"
-     generic @288,78,580,35
-      tablist #page-menu-list @288,78,580,34 lb="Pages of Maple"
-       tab #page-menu-list:0 @288,78,53.29,34 lb="Chat"
-        generic @288,82,53.29,24
-         text @288,82,53.29,24 t="Chat"
-        generic @288,110,53.29,2
-       tab #page-menu-list:1 @345.29,78,78.22,34 lb="Routines"
-        generic @345.29,82,78.22,24
-         text @345.29,82,78.22,24 t="Routines"
-        generic @345.29,110,78.22,2
-       tab #page-menu-list:2 @427.51,78,75.59,34 lb="Memory" tab
-        generic @427.51,82,75.59,24
-         text @427.51,82,75.59,24 t="Memory"
-        generic #page-menu-list:2:bar @427.51,110,75.59,2
-       tab #page-menu-list:3 @507.1,78,81.68,34 lb="Channels"
-        generic @507.1,82,81.68,24
-         text @507.1,82,81.68,24 t="Channels"
-        generic @507.1,110,81.68,2
-       tab #page-menu-list:4 @592.78,78,75.66,34 lb="Settings"
-        generic @592.78,82,75.66,24
-         text @592.78,82,75.66,24 t="Settings"
-        generic @592.78,110,75.66,2
-      generic @288,112,580,1
-   generic #memory-page @264,121,628,631 sc=0,0,0,485
-    generic @288,121,580,1092
-     generic @288,121,580,1092
-      generic @288,121,580,24
-      generic @288,145,580,34
-       generic @288,145,433.67,34
-        heading @288,145,433.67,18 t="Maple's notes"
-        text @288,163,433.67,16 t="Only this bot reads them, at the start of every turn."
-       generic @733.67,149,134.33,26
-        button #bot:b1-add @733.67,149,70.75,26 lb="New note" dis
-         text @741.67,154.5,54.75,15 t="New note" dis
-        button #bot:b1-reload @812.42,149,55.58,26 lb="Reload" tab
-         text @820.42,154.5,39.58,15 t="Reload"
-      generic @288,179,580,8
-      generic #bot:b1-filter-bar @288,187,580,38
-       generic #notes:bot:b1:filter:box @288,191,580,30
-        textbox #notes:bot:b1:filter @298,192,560,28 lb="Filter notes" v="" ph="Filter notes…" tab sc=0,0,0,0 end
-      generic @288,225,580,8
-      generic @288,233,580,584
-       generic #bot:b1-firmware-layout.md @288,233,580,188
-        generic @304,241,548,34
-         generic @304,241,451.01,34
-          heading @304,241,451.01,18 t="Layout"
-          text @304,259,451.01,16 t="firmware-layout.md, 91 B, Today 16:45"
-         generic @767.01,243,84.99,30
-          button #bot:b1-firmware-layout.md-open @767.01,245,46.99,26 lb="Open firmware-layout.md" dis
-           text @775.01,250.5,30.99,15 t="Open" dis
-          generic @822,243,30,30
-           button #bot:b1-firmware-layout.md-more @822,243,30,30 lb="More actions: firmware-layout.md" tab tip="More actions"
-            image @829,250,16,16 deco
-        generic #bot:b1-firmware-layout.md-versions @304,287,548,126
-         text @328,287,524,18 t="Earlier versions"
-         generic @328,305,524,104 lb="Earlier versions of firmware-layout.md"
-          generic #bot:b1-firmware-layout.md-v-v2 @328,305,524,50
-           generic @344,313,492,34
-            generic @344,313,419.41,34
-             text @344,313,419.41,18 t="Today 19:45"
-             text @344,331,419.41,16 t="410 B, changed by the bot"
-            generic @775.41,317,60.59,26
-             button #bot:b1-firmware-layout.md-restore-v2 @775.41,317,60.59,26 lb="Restore the version of firmware-layout.md from Today 19:45" dis
-              text @783.41,322.5,44.59,15 t="Restore" dis
-          generic #bot:b1-firmware-layout.md-v-v1 @328,359,524,50
-           generic @344,367,492,34
-            generic @344,367,419.41,34
-             text @344,367,419.41,18 t="Yesterday 15:45"
-             text @344,385,419.41,16 t="380 B, changed by you"
-            generic @775.41,371,60.59,26
-             button #bot:b1-firmware-layout.md-restore-v1 @775.41,371,60.59,26 lb="Restore the version of firmware-layout.md from Yesterday 15:45" dis
-              text @783.41,376.5,44.59,15 t="Restore" dis
-       generic #bot:b1-update-check.md @288,425,580,392
-        generic @304,433,548,34
-         generic @304,433,449.41,34
-          heading @304,433,449.41,18 t="Update check"
-          text @304,451,449.41,16 t="update-check.md, 58 B, Today 21:15"
-         generic @765.41,435,86.59,30
-          button #bot:b1-update-check.md-open @765.41,437,48.59,26 lb="Close update-check.md" dis
-           text @773.41,442.5,32.59,15 t="Close" dis
-          generic @822,435,30,30
-           button #bot:b1-update-check.md-more @822,435,30,30 lb="More actions: update-check.md" tab tip="More actions"
-            image @829,442,16,16 deco
-        generic #bot:b1-form @304,479,548,330 lb="update-check.md"
-         generic @304,479,548,12
-         generic @304,491,548,276
-          text @304,491,548,18 t="Text"
-          generic #notes:bot:b1:text:box @304,513,548,232
-           textbox #notes:bot:b1:text @314,521,528,216 lb="Text" v="# Update check\n\nAsks `updates.example.net` every 6 hours.\nA line more. " sel=[71,71] caret=71 multi foc tab sc=0,0,0,0 end
-          text @304,749,548,18 t="A note is at most 64 KiB."
-         generic @304,767,548,12
-         generic @304,779,548,30
-          button #bot:b1-save @304,779,53.79,30 lb="Save" tab
-           text @316,786,29.79,16 t="Save"
-          button #bot:b1-discard @365.79,779,127.39,30 lb="Discard changes" tab
-           text @377.79,786,103.39,16 t="Discard changes"
-          text #bot:b1-saved @501.18,785,0,18 t=""
-          text @509.18,785,333.18,18 t="Unsaved. Save or discard before opening another note."
-         generic @304,809,548,0
-      generic @288,817,580,12
-      disclosure #bot:b1-deleted @288,829,580,26
-       summary #bot:b1-deleted/summary @288,829,580,26 lb="Deleted notes (1)" tab
-        image @288,836,12,12 deco
-        generic @304,833,96.94,18
-         text @304,833,96.94,18 t="Deleted notes (1)"
-      generic @288,855,580,12
-      disclosure #bot:b1-forget @288,867,580,26
-       summary #bot:b1-forget/summary @288,867,580,26 lb="Forget a topic…" tab
-        image @288,874,12,12 deco
-        generic @304,871,88.27,18
-         text @304,871,88.27,18 t="Forget a topic…"
-      generic @288,893,580,24
-      generic @288,917,580,34
-       generic @288,917,433.67,34
-        heading @288,917,433.67,18 t="Project notes"
-        text @288,935,433.67,16 t="Every bot in this project reads them, and can add to them."
-       generic @733.67,921,134.33,26
-        button #project:p1-add @733.67,921,70.75,26 lb="New note" tab
-         text @741.67,926.5,54.75,15 t="New note"
-        button #project:p1-reload @812.42,921,55.58,26 lb="Reload" tab
-         text @820.42,926.5,39.58,15 t="Reload"
-      generic @288,951,580,8
-      generic #project:p1-filter-bar @288,959,580,38
-       generic #notes:project:p1:filter:box @288,963,580,30
-        textbox #notes:project:p1:filter @298,964,560,28 lb="Filter notes" v="" ph="Filter notes…" tab sc=0,0,0,0 end
-      generic @288,997,580,8
-      generic @288,1005,580,104
-       generic #project:p1-findings.md @288,1005,580,50
-        generic @304,1013,548,34
-         generic @304,1013,451.01,34
-          heading @304,1013,451.01,18 t="Findings"
-          text @304,1031,451.01,16 t="findings.md, 109 B, Today 19:45"
-         generic @767.01,1015,84.99,30
-          button #project:p1-findings.md-open @767.01,1017,46.99,26 lb="Open findings.md" tab
-           text @775.01,1022.5,30.99,15 t="Open"
-          generic @822,1015,30,30
-           button #project:p1-findings.md-more @822,1015,30,30 lb="More actions: findings.md" tab tip="More actions"
-            image @829,1022,16,16 deco
-       generic #project:p1-glossary.md @288,1059,580,50
-        generic @304,1067,548,34
-         generic @304,1067,451.01,34
-          heading @304,1067,451.01,18 t="Words"
-          text @304,1085,451.01,16 t="glossary.md, 68 B, Fri 21:45"
-         generic @767.01,1069,84.99,30
-          button #project:p1-glossary.md-open @767.01,1071,46.99,26 lb="Open glossary.md" tab
-           text @775.01,1076.5,30.99,15 t="Open"
-          generic @822,1069,30,30
-           button #project:p1-glossary.md-more @822,1069,30,30 lb="More actions: glossary.md" tab tip="More actions"
-            image @829,1076,16,16 deco
-      generic @288,1109,580,24
-      generic @288,1133,580,34
-       generic @288,1133,432,34
-        heading @288,1133,432,18 t="Search memory"
-        text @288,1151,432,16 t="Full-text search across note titles and contents."
-       combobox #memory:search:scope @732,1135,136,30 lb="This bot" tab
-        generic #memory:search:scope:body @745,1135,88,30
-         text @745,1142,88,16 t="This bot"
-        generic #memory:search:scope:chevron @837,1136,28,28
-         image @844,1143,14,14 deco
-      generic @288,1167,580,8
-      generic #memory-search-bar @288,1175,580,30
-       generic #memory:search:query:box @288,1175,515.68,30
-        textbox #memory:search:query @298,1176,495.68,28 lb="Search memory" v="" ph="Search notes by keyword…" tab sc=0,0,0,0 end
-       button #memory-search-go @811.68,1177,56.32,26 lb="Search" dis
-        text @819.68,1182,40.32,16 t="Search" dis
-      generic @288,1205,580,8
+   generic #header @264,8,628,91
+    generic @288,16,580,81
+     generic @288,16,580,81
+      generic @288,16,580,46
+       generic @288,16,580,46
+        generic @300,16,568,30
+         generic @300,16,69.44,30
+          button #crumb @300,16,49.1,30 lb="Orchard" tab
+           text @300,22,49.1,18 t="Orchard"
+          text @357.1,21,4.34,20 t="/"
+         generic #page-menu @369.44,21,70.68,20
+          generic @369.44,21,20,20
+           text @374.07,23.5,10.74,15 t="M"
+          heading @397.44,21,42.68,20 t="Maple"
+        text @300,46,568,16 t="Ready"
+      generic @288,62,580,35
+       tablist #page-menu-list @288,62,580,34 lb="Pages of Maple"
+        tab #page-menu-list:0 @288,62,53.29,34 lb="Chat"
+         generic @288,66,53.29,24
+          text @288,66,53.29,24 t="Chat"
+         generic @288,94,53.29,2
+        tab #page-menu-list:1 @345.29,62,78.22,34 lb="Routines"
+         generic @345.29,66,78.22,24
+          text @345.29,66,78.22,24 t="Routines"
+         generic @345.29,94,78.22,2
+        tab #page-menu-list:2 @427.51,62,75.59,34 lb="Memory" tab
+         generic @427.51,66,75.59,24
+          text @427.51,66,75.59,24 t="Memory"
+         generic #page-menu-list:2:bar @427.51,94,75.59,2
+        tab #page-menu-list:3 @507.1,62,81.68,34 lb="Channels"
+         generic @507.1,66,81.68,24
+          text @507.1,66,81.68,24 t="Channels"
+         generic @507.1,94,81.68,2
+        tab #page-menu-list:4 @592.78,62,75.66,34 lb="Settings"
+         generic @592.78,66,75.66,24
+          text @592.78,66,75.66,24 t="Settings"
+         generic @592.78,94,75.66,2
+       generic @288,96,580,1
+   generic #memory-page @264,99,628,653 sc=0,0,0,471
+    generic @288,99,580,1100
+     generic @288,99,580,1100
+      generic @288,99,580,24
+      generic @288,123,580,34
+       generic @288,123,433.67,34
+        heading @288,123,433.67,18 t="Maple's notes"
+        text @288,141,433.67,16 t="Only this bot reads them, at the start of every turn."
+       generic @733.67,127,134.33,26
+        button #bot:b1-add @733.67,127,70.75,26 lb="New note" dis
+         text @741.67,132.5,54.75,15 t="New note" dis
+        button #bot:b1-reload @812.42,127,55.58,26 lb="Reload" tab
+         text @820.42,132.5,39.58,15 t="Reload"
+      generic @288,157,580,8
+      generic #bot:b1-filter-bar @288,165,580,40
+       generic #notes:bot:b1:filter:box @288,169,580,32
+        textbox #notes:bot:b1:filter @298,170,560,30 lb="Filter notes" v="" ph="Filter notes…" tab sc=0,0,0,0 end
+      generic @288,205,580,8
+      generic @288,213,580,586
+       generic #bot:b1-firmware-layout.md @288,213,580,188
+        generic @304,221,548,34
+         generic @304,221,451.01,34
+          heading @304,221,451.01,18 t="Layout"
+          text @304,239,451.01,16 t="firmware-layout.md, 91 B, Today 16:45"
+         generic @767.01,223,84.99,30
+          button #bot:b1-firmware-layout.md-open @767.01,225,46.99,26 lb="Open firmware-layout.md" dis
+           text @775.01,230.5,30.99,15 t="Open" dis
+          generic @822,223,30,30
+           button #bot:b1-firmware-layout.md-more @822,223,30,30 lb="More actions: firmware-layout.md" tab tip="More actions"
+            image @829,230,16,16 deco
+        generic #bot:b1-firmware-layout.md-versions @304,267,548,126
+         text @328,267,524,18 t="Earlier versions"
+         generic @328,285,524,104 lb="Earlier versions of firmware-layout.md"
+          generic #bot:b1-firmware-layout.md-v-v2 @328,285,524,50
+           generic @344,293,492,34
+            generic @344,293,419.41,34
+             text @344,293,419.41,18 t="Today 19:45"
+             text @344,311,419.41,16 t="410 B, changed by the bot"
+            generic @775.41,297,60.59,26
+             button #bot:b1-firmware-layout.md-restore-v2 @775.41,297,60.59,26 lb="Restore the version of firmware-layout.md from Today 19:45" dis
+              text @783.41,302.5,44.59,15 t="Restore" dis
+          generic #bot:b1-firmware-layout.md-v-v1 @328,339,524,50
+           generic @344,347,492,34
+            generic @344,347,419.41,34
+             text @344,347,419.41,18 t="Yesterday 15:45"
+             text @344,365,419.41,16 t="380 B, changed by you"
+            generic @775.41,351,60.59,26
+             button #bot:b1-firmware-layout.md-restore-v1 @775.41,351,60.59,26 lb="Restore the version of firmware-layout.md from Yesterday 15:45" dis
+              text @783.41,356.5,44.59,15 t="Restore" dis
+       generic #bot:b1-update-check.md @288,405,580,394
+        generic @304,413,548,34
+         generic @304,413,449.41,34
+          heading @304,413,449.41,18 t="Update check"
+          text @304,431,449.41,16 t="update-check.md, 58 B, Today 21:15"
+         generic @765.41,415,86.59,30
+          button #bot:b1-update-check.md-open @765.41,417,48.59,26 lb="Close update-check.md" dis
+           text @773.41,422.5,32.59,15 t="Close" dis
+          generic @822,415,30,30
+           button #bot:b1-update-check.md-more @822,415,30,30 lb="More actions: update-check.md" tab tip="More actions"
+            image @829,422,16,16 deco
+        generic #bot:b1-form @304,459,548,332 lb="update-check.md"
+         generic @304,459,548,12
+         generic @304,471,548,276
+          text @304,471,548,18 t="Text"
+          generic #notes:bot:b1:text:box @304,493,548,232
+           textbox #notes:bot:b1:text @314,501,528,216 lb="Text" v="# Update check\n\nAsks `updates.example.net` every 6 hours.\nA line more. " sel=[71,71] caret=71 multi foc tab sc=0,0,0,0 end
+          text @304,729,548,18 t="A note is at most 64 KiB."
+         generic @304,747,548,12
+         generic @304,759,548,32
+          button #bot:b1-save @304,759,53.79,32 lb="Save" tab
+           text @316,767,29.79,16 t="Save"
+          button #bot:b1-discard @365.79,759,127.39,32 lb="Discard changes" tab
+           text @377.79,767,103.39,16 t="Discard changes"
+          text #bot:b1-saved @501.18,766,0,18 t=""
+          text @509.18,766,333.18,18 t="Unsaved. Save or discard before opening another note."
+         generic @304,791,548,0
+      generic @288,799,580,12
+      disclosure #bot:b1-deleted @288,811,580,26
+       summary #bot:b1-deleted/summary @288,811,580,26 lb="Deleted notes (1)" tab
+        image @288,818,12,12 deco
+        generic @304,815,96.94,18
+         text @304,815,96.94,18 t="Deleted notes (1)"
+      generic @288,837,580,12
+      disclosure #bot:b1-forget @288,849,580,26
+       summary #bot:b1-forget/summary @288,849,580,26 lb="Forget a topic…" tab
+        image @288,856,12,12 deco
+        generic @304,853,88.27,18
+         text @304,853,88.27,18 t="Forget a topic…"
+      generic @288,875,580,24
+      generic @288,899,580,34
+       generic @288,899,433.67,34
+        heading @288,899,433.67,18 t="Project notes"
+        text @288,917,433.67,16 t="Every bot in this project reads them, and can add to them."
+       generic @733.67,903,134.33,26
+        button #project:p1-add @733.67,903,70.75,26 lb="New note" tab
+         text @741.67,908.5,54.75,15 t="New note"
+        button #project:p1-reload @812.42,903,55.58,26 lb="Reload" tab
+         text @820.42,908.5,39.58,15 t="Reload"
+      generic @288,933,580,8
+      generic #project:p1-filter-bar @288,941,580,40
+       generic #notes:project:p1:filter:box @288,945,580,32
+        textbox #notes:project:p1:filter @298,946,560,30 lb="Filter notes" v="" ph="Filter notes…" tab sc=0,0,0,0 end
+      generic @288,981,580,8
+      generic @288,989,580,104
+       generic #project:p1-findings.md @288,989,580,50
+        generic @304,997,548,34
+         generic @304,997,451.01,34
+          heading @304,997,451.01,18 t="Findings"
+          text @304,1015,451.01,16 t="findings.md, 109 B, Today 19:45"
+         generic @767.01,999,84.99,30
+          button #project:p1-findings.md-open @767.01,1001,46.99,26 lb="Open findings.md" tab
+           text @775.01,1006.5,30.99,15 t="Open"
+          generic @822,999,30,30
+           button #project:p1-findings.md-more @822,999,30,30 lb="More actions: findings.md" tab tip="More actions"
+            image @829,1006,16,16 deco
+       generic #project:p1-glossary.md @288,1043,580,50
+        generic @304,1051,548,34
+         generic @304,1051,451.01,34
+          heading @304,1051,451.01,18 t="Words"
+          text @304,1069,451.01,16 t="glossary.md, 68 B, Fri 21:45"
+         generic @767.01,1053,84.99,30
+          button #project:p1-glossary.md-open @767.01,1055,46.99,26 lb="Open glossary.md" tab
+           text @775.01,1060.5,30.99,15 t="Open"
+          generic @822,1053,30,30
+           button #project:p1-glossary.md-more @822,1053,30,30 lb="More actions: glossary.md" tab tip="More actions"
+            image @829,1060,16,16 deco
+      generic @288,1093,580,24
+      generic @288,1117,580,34
+       generic @288,1117,432,34
+        heading @288,1117,432,18 t="Search memory"
+        text @288,1135,432,16 t="Full-text search across note titles and contents."
+       combobox #memory:search:scope @732,1118,136,32 lb="This bot" tab
+        generic #memory:search:scope:body @745,1118,88,32
+         text @745,1126,88,16 t="This bot"
+        generic #memory:search:scope:chevron @837,1120,28,28
+         image @844,1127,14,14 deco
+      generic @288,1151,580,8
+      generic #memory-search-bar @288,1159,580,32
+       generic #memory:search:query:box @288,1159,504.78,32
+        textbox #memory:search:query @298,1160,484.78,30 lb="Search memory" v="" ph="Search notes by keyword…" tab sc=0,0,0,0 end
+       button #memory-search-go @800.78,1159,67.22,32 lb="Search" dis
+        text @812.78,1166,43.22,18 t="Search" dis
+      generic @288,1191,580,8
   generic @892,8,8,744

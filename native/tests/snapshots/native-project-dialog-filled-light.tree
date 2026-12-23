@@ -12,7 +12,7 @@ generic @0,0,1000,900
        text @210.77,25.5,11.11,15 t="⌘"
       generic @230.87,23,20.13,20
        text @236.87,25.5,8.13,15 t="K"
-   generic #sidebar @9,49,254,796 sc=0,0,0,0 end
+   generic #sidebar @9,49,254,693 sc=0,0,0,0 end
     generic @17,57,238,580
      generic @17,57,238,62
       button #today @17,57,238,30 lb="Today" tab
@@ -74,7 +74,7 @@ generic @0,0,1000,900
              text @42.31,402.5,9.37,15 t="Q"
             text @65,401,101.86,18 t="Quill"
             text @174.86,402.5,56.14,15 t="Working…"
-            generic #pulse-b2 @239.2,406.2,7.6,7.6
+            generic #pulse-b2 @239,406,8,8
            generic @221,395,30,30
             button #bot-more-b2 @221,395,30,30 lb="More actions: Quill" tab tip="More actions"
              image @228,402,16,16 deco
@@ -133,186 +133,188 @@ generic @0,0,1000,900
         generic @221,607,30,30
          button #bot-more-b6 @221,607,30,30 lb="More actions: Sedge" tab tip="More actions"
           image @228,614,16,16 deco
-    generic @17,637,238,106
-    generic @17,743,238,94
-     button #new-conversation @17,743,238,30 lb="New conversation" tab
-      image @25,750,16,16 deco
-      text @49,749,198,18 t="New conversation"
-     generic @17,775,238,62
-      button #addons @17,775,238,30 lb="Add-ons" tab
-       image @25,782,16,16 deco
-       text @49,781,198,18 t="Add-ons"
-      button #settings @17,807,238,30 lb="Settings" tab
-       image @25,814,16,16 deco
-       text @49,813,198,18 t="Settings"
+   generic @9,742,254,1
+   generic @9,743,254,102
+    button #new-conversation @17,747,238,30 lb="New conversation" tab
+     image @25,754,16,16 deco
+     text @49,753,198,18 t="New conversation"
+    generic @17,779,238,62
+     button #addons @17,779,238,30 lb="Add-ons" tab
+      image @25,786,16,16 deco
+      text @49,785,198,18 t="Add-ons"
+     button #settings @17,811,238,30 lb="Settings" tab
+      image @25,818,16,16 deco
+      text @49,817,198,18 t="Settings"
    generic #pause-bar @9,845,254,46
     generic @17,853,238,30
-     button #pause-all @17,853,175.82,30 lb="Pause all" tab
+     button #pause-all @17,853,166,30 lb="Pause all" tab
       image @25,860,16,16 deco
-      text @49,859,135.82,18 t="Pause all"
-     button #resume-all @192.82,855,62.18,26 lb="Resume all" tab
-      text @200.82,860.5,46.18,15 t="Resume"
+      text @49,859,126,18 t="Pause all"
+     generic @183,855,72,26
+      button #resume-all @192.82,855,62.18,26 lb="Resume all" tab
+       text @200.82,860.5,46.18,15 t="Resume"
  generic @264,0,736,900
   generic #sheet @264,8,728,884
-   generic #header @264,8,728,60
-    generic @288,20,680,40
-     generic @288,20,680,40
-      generic @288,20,680,40
-       generic #page-menu @288,20,680,20
-        heading @288,20,57.75,20 t="Projects"
-       text @288,42,680,18 t="Folders that bots work on together."
-   generic #projects-page @264,68,728,824 sc=0,0,0,0 end
-    generic @288,68,680,182
-     generic @288,68,680,182
-      generic @288,68,680,0
-      generic @288,68,680,30
-       button #projects-new @288,68,109.9,30 lb="New project…" tab
-        text @300,75,85.9,16 t="New project…"
-      generic @288,98,680,8
-      generic @288,106,680,136
-       generic #project-row-p1 @288,106,680,66
-        generic @304,114,648,50
-         generic @304,114,589.01,50
-          heading @304,114,589.01,18 t="Orchard"
-          text @304,132,589.01,16 t="orchard"
-          text @304,148,589.01,16 t="Bots: Maple, Quill, Bram"
-         generic @905.01,126,46.99,26
-          button #project-open-p1 @905.01,126,46.99,26 lb="Open Orchard" tab
-           text @913.01,131.5,30.99,15 t="Open"
-       generic #project-row-p2 @288,176,680,66
-        generic @304,184,648,50
-         generic @304,184,589.01,50
-          heading @304,184,589.01,18 t="Harbor"
-          text @304,202,589.01,16 t="harbor"
-          text @304,218,589.01,16 t="Bots: Moss"
-         generic @905.01,196,46.99,26
-          button #project-open-p2 @905.01,196,46.99,26 lb="Open Harbor" tab
-           text @913.01,201.5,30.99,15 t="Open"
-      generic @288,242,680,8
+   generic #header @264,8,728,46
+    generic @288,16,680,36
+     generic @288,16,680,36
+      generic @288,16,680,36
+       generic @288,16,680,36
+        generic #page-menu @288,16,680,20
+         heading @288,16,57.75,20 t="Projects"
+        text @288,36,680,16 t="Folders that bots work on together."
+   generic #projects-page @264,54,728,838 sc=0,0,0,0 end
+    generic @288,54,680,184
+     generic @288,54,680,184
+      generic @288,54,680,0
+      generic @288,54,680,32
+       button #projects-new @288,54,109.9,32 lb="New project…" tab
+        text @300,62,85.9,16 t="New project…"
+      generic @288,86,680,8
+      generic @288,94,680,136
+       generic #project-row-p1 @288,94,680,66
+        generic @304,102,648,50
+         generic @304,102,589.01,50
+          heading @304,102,589.01,18 t="Orchard"
+          text @304,120,589.01,16 t="orchard"
+          text @304,136,589.01,16 t="Bots: Maple, Quill, Bram"
+         generic @905.01,114,46.99,26
+          button #project-open-p1 @905.01,114,46.99,26 lb="Open Orchard" tab
+           text @913.01,119.5,30.99,15 t="Open"
+       generic #project-row-p2 @288,164,680,66
+        generic @304,172,648,50
+         generic @304,172,589.01,50
+          heading @304,172,589.01,18 t="Harbor"
+          text @304,190,589.01,16 t="harbor"
+          text @304,206,589.01,16 t="Bots: Moss"
+         generic @905.01,184,46.99,26
+          button #project-open-p2 @905.01,184,46.99,26 lb="Open Harbor" tab
+           text @913.01,189.5,30.99,15 t="Open"
+      generic @288,230,680,8
   generic @992,8,8,884
  generic #dialog-scrim @0,0,1000,900 ovl
   dialog #project-dialog @140,16,720,868 lb="New project"
-   generic #dialog-body @140,16,720,814 sc=0,0,0,103
-    generic @164,16,672,917
+   generic #dialog-body @140,16,720,814 sc=0,0,0,115
+    generic @164,16,672,929
      generic @164,16,672,24
      heading #dialog-title @164,40,672,18 t="New project"
      generic @164,58,672,12
-     generic @164,70,672,80
+     generic @164,70,672,82
       text #projects:dialog:folder-label @164,70,672,18 t="Folder"
-      generic @164,92,672,38
-       generic #projects:dialog:folder:box @164,96,542.88,30
-        textbox #projects:dialog:folder @174,97,522.88,28 lb="Folder" v="/work/pears" ph="Pick one, or type its whole path" sel=[11,11] caret=11 tab sc=0,0,0,0 end
-       button #dialog-choose-folder @714.88,96,121.12,30 lb="Choose folder…" tab
-        text @726.88,103,97.12,16 t="Choose folder…"
-      text @164,134,672,16 t="Its bots work in this folder. Leave it empty and Bate makes one."
-     generic @164,150,672,12
-     generic @164,162,672,52
-      text #projects:dialog:name-label @164,162,672,18 t="Name"
-      generic #projects:dialog:name:box @164,184,672,30
-       textbox #projects:dialog:name @174,185,652,28 lb="Name" v="pears" tab sc=0,0,0,0 end
-     generic @164,214,672,12
-     group @164,226,672,328 lb="Bots in it: 3 of 20"
-      heading @164,226,672,24 t="Bots in it: 3 of 20"
-      generic @164,250,672,304
-       generic @164,250,672,52
-        text #projects:dialog:query-label @164,250,672,18 t="Find a bot"
-        generic #projects:dialog:query:box @164,272,672,30
-         textbox #projects:dialog:query @174,273,652,28 lb="Find a bot" v="" tab sc=0,0,0,0 end
-       generic @164,302,672,252
-        checkbox #dialog-bot-b1 @164,310,672,36 lb="Maple" ck=false dis
-         generic @172,318.5,20,19 dis
-          generic @176,321.5,13,13 dis
-         generic @200,318,20,20 dis
-          text @204.63,320.5,10.74,15 t="M" dis
-         generic @228,311,600,34 dis
-          text @228,311,600,18 t="Maple" dis
-          text @228,329,600,16 t="In Orchard: a bot is in one project" dis
-        checkbox #dialog-bot-b2 @164,350,672,36 lb="Quill" ck=false dis
-         generic @172,358.5,20,19 dis
-          generic @176,361.5,13,13 dis
-         generic @200,358,20,20 dis
-          text @205.31,360.5,9.37,15 t="Q" dis
-         generic @228,351,600,34 dis
-          text @228,351,600,18 t="Quill" dis
-          text @228,369,600,16 t="In Orchard: a bot is in one project" dis
-        checkbox #dialog-bot-b3 @164,390,672,36 lb="Bram" ck=false dis
-         generic @172,398.5,20,19 dis
-          generic @176,401.5,13,13 dis
-         generic @200,398,20,20 dis
-          text @205.92,400.5,8.16,15 t="B" dis
-         generic @228,391,600,34 dis
-          text @228,391,600,18 t="Bram" dis
-          text @228,409,600,16 t="In Orchard: a bot is in one project" dis
-        checkbox #dialog-bot-b4 @164,430,672,36 lb="Moss" ck=false dis
-         generic @172,438.5,20,19 dis
-          generic @176,441.5,13,13 dis
-         generic @200,438,20,20 dis
-          text @204.63,440.5,10.74,15 t="M" dis
-         generic @228,431,600,34 dis
-          text @228,431,600,18 t="Moss" dis
-          text @228,449,600,16 t="In Harbor: a bot is in one project" dis
-        checkbox #dialog-bot-b5 @164,470,672,36 lb="Wren" ck tab
-         generic @172,478.5,20,19
-          generic @176,481.5,13,13
-           image @177,482.5,11,11 deco
-         generic @200,478,20,20
-          text @204.04,480.5,11.93,15 t="W"
-         generic @228,479,600,18
-          text @228,479,600,18 t="Wren"
-        checkbox #dialog-bot-b6 @164,510,672,36 lb="Sedge" ck=false tab
-         generic @172,518.5,20,19
-          generic @176,521.5,13,13
-         generic @200,518,20,20
-          text @206.03,520.5,7.93,15 t="S"
-         generic @228,519,600,18
-          text @228,519,600,18 t="Sedge"
-     generic @164,554,672,12
-     group @164,566,672,355 lb="New bot in this project"
-      heading @164,566,672,24 t="New bot in this project"
-      generic @164,590,672,331
-       generic @164,590,672,60
-        text #projects:dialog:botname-label @164,590,672,18 t="Name"
-        generic @164,612,672,38
-         generic #projects:dialog:botname:box @164,616,615.25,30
-          textbox #projects:dialog:botname @174,617,595.25,28 lb="Name of a new bot" v="" foc tab sc=0,0,0,0 end
-         button #dialog-add-name @787.25,616,48.75,30 lb="Add" dis
-          text @799.25,623,24.75,16 t="Add" dis
-       generic @164,650,672,60
-        text #projects:dialog:rolepath-label @164,650,672,18 t="Or from a role file"
-        generic @164,672,672,38
-         generic #projects:dialog:rolepath:box @164,676,502.56,30
-          textbox #projects:dialog:rolepath @174,677,482.56,28 lb="Role file" v="" ph="Pick one, or type its whole path" tab sc=0,0,0,0 end
-         button #dialog-choose-role @674.56,676,104.68,30 lb="Choose file…" tab
-          text @686.56,683,80.68,16 t="Choose file…"
-         button #dialog-add-role @787.25,676,48.75,30 lb="Add" dis
-          text @799.25,683,24.75,16 t="Add" dis
-       generic @164,710,672,80
-        text #dialog-lead-label @164,710,672,18 t="Or a ready-made role"
-        generic @164,732,672,38
-         generic @164,751,571.06,0
-         button #dialog-add-lead @743.06,736,92.94,30 lb="Add a Lead" dis
-          text @755.06,743,68.94,16 t="Add a Lead" dis
-        text @164,774,672,16 t="Lead hands work to the other bots with a command that checks it, and tells you what the check showed."
-       generic @164,790,672,104
-        generic #dialog-fresh-0 @164,798,672,42
-         generic @180,806,640,26
-          text @180,810,33.97,18 t="Hazel"
-          text @225.97,811,23.15,16 t="new"
-          generic @261.12,819,484.95,0
-          button #dialog-fresh-remove-0 @758.07,806,61.93,26 lb="Do not make Hazel" tab
-           text @766.07,811.5,45.93,15 t="Remove"
-        generic #dialog-fresh-1 @164,844,672,42
-         generic @180,852,640,26
-          text @180,856,29.35,18 t="Lead"
-          text @221.35,857,93.34,16 t="ready-made role"
-          generic @326.69,865,419.39,0
-          button #dialog-fresh-remove-1 @758.07,852,61.93,26 lb="Do not make Lead" tab
-           text @766.07,857.5,45.93,15 t="Remove"
-       checkbox #dialog-raise @164,894,672,27 lb="Let them do without asking" ck=false tab
-        generic @164,898,20,19
-         generic @168,901,13,13
-        text @192,898,644,18 t="Let them do without asking: Lead: run. Left unchecked, these stay on ask."
-     generic @164,921,672,12
+      generic @164,92,672,40
+       generic #projects:dialog:folder:box @164,96,542.88,32
+        textbox #projects:dialog:folder @174,97,522.88,30 lb="Folder" v="/work/pears" ph="Pick one, or type its whole path" sel=[11,11] caret=11 tab sc=0,0,0,0 end
+       button #dialog-choose-folder @714.88,96,121.12,32 lb="Choose folder…" tab
+        text @726.88,104,97.12,16 t="Choose folder…"
+      text @164,136,672,16 t="Its bots work in this folder. Leave it empty and Bate makes one."
+     generic @164,152,672,12
+     generic @164,164,672,54
+      text #projects:dialog:name-label @164,164,672,18 t="Name"
+      generic #projects:dialog:name:box @164,186,672,32
+       textbox #projects:dialog:name @174,187,652,30 lb="Name" v="pears" tab sc=0,0,0,0 end
+     generic @164,218,672,12
+     group @164,230,672,330 lb="Bots in it: 3 of 20"
+      heading @164,230,672,24 t="Bots in it: 3 of 20"
+      generic @164,254,672,306
+       generic @164,254,672,54
+        text #projects:dialog:query-label @164,254,672,18 t="Find a bot"
+        generic #projects:dialog:query:box @164,276,672,32
+         textbox #projects:dialog:query @174,277,652,30 lb="Find a bot" v="" tab sc=0,0,0,0 end
+       generic @164,308,672,252
+        checkbox #dialog-bot-b1 @164,316,672,36 lb="Maple" ck=false dis
+         generic @172,324.5,20,19 dis
+          generic @176,327.5,13,13 dis
+         generic @200,324,20,20 dis
+          text @204.63,326.5,10.74,15 t="M" dis
+         generic @228,317,600,34 dis
+          text @228,317,600,18 t="Maple" dis
+          text @228,335,600,16 t="In Orchard: a bot is in one project" dis
+        checkbox #dialog-bot-b2 @164,356,672,36 lb="Quill" ck=false dis
+         generic @172,364.5,20,19 dis
+          generic @176,367.5,13,13 dis
+         generic @200,364,20,20 dis
+          text @205.31,366.5,9.37,15 t="Q" dis
+         generic @228,357,600,34 dis
+          text @228,357,600,18 t="Quill" dis
+          text @228,375,600,16 t="In Orchard: a bot is in one project" dis
+        checkbox #dialog-bot-b3 @164,396,672,36 lb="Bram" ck=false dis
+         generic @172,404.5,20,19 dis
+          generic @176,407.5,13,13 dis
+         generic @200,404,20,20 dis
+          text @205.92,406.5,8.16,15 t="B" dis
+         generic @228,397,600,34 dis
+          text @228,397,600,18 t="Bram" dis
+          text @228,415,600,16 t="In Orchard: a bot is in one project" dis
+        checkbox #dialog-bot-b4 @164,436,672,36 lb="Moss" ck=false dis
+         generic @172,444.5,20,19 dis
+          generic @176,447.5,13,13 dis
+         generic @200,444,20,20 dis
+          text @204.63,446.5,10.74,15 t="M" dis
+         generic @228,437,600,34 dis
+          text @228,437,600,18 t="Moss" dis
+          text @228,455,600,16 t="In Harbor: a bot is in one project" dis
+        checkbox #dialog-bot-b5 @164,476,672,36 lb="Wren" ck tab
+         generic @172,484.5,20,19
+          generic @176,487.5,13,13
+           image @177,488.5,11,11 deco
+         generic @200,484,20,20
+          text @204.04,486.5,11.93,15 t="W"
+         generic @228,485,600,18
+          text @228,485,600,18 t="Wren"
+        checkbox #dialog-bot-b6 @164,516,672,36 lb="Sedge" ck=false tab
+         generic @172,524.5,20,19
+          generic @176,527.5,13,13
+         generic @200,524,20,20
+          text @206.03,526.5,7.93,15 t="S"
+         generic @228,525,600,18
+          text @228,525,600,18 t="Sedge"
+     generic @164,560,672,12
+     group @164,572,672,361 lb="New bot in this project"
+      heading @164,572,672,24 t="New bot in this project"
+      generic @164,596,672,337
+       generic @164,596,672,62
+        text #projects:dialog:botname-label @164,596,672,18 t="Name"
+        generic @164,618,672,40
+         generic #projects:dialog:botname:box @164,622,615.25,32
+          textbox #projects:dialog:botname @174,623,595.25,30 lb="Name of a new bot" v="" foc tab sc=0,0,0,0 end
+         button #dialog-add-name @787.25,622,48.75,32 lb="Add" dis
+          text @799.25,630,24.75,16 t="Add" dis
+       generic @164,658,672,62
+        text #projects:dialog:rolepath-label @164,658,672,18 t="Or from a role file"
+        generic @164,680,672,40
+         generic #projects:dialog:rolepath:box @164,684,502.56,32
+          textbox #projects:dialog:rolepath @174,685,482.56,30 lb="Role file" v="" ph="Pick one, or type its whole path" tab sc=0,0,0,0 end
+         button #dialog-choose-role @674.56,684,104.68,32 lb="Choose file…" tab
+          text @686.56,692,80.68,16 t="Choose file…"
+         button #dialog-add-role @787.25,684,48.75,32 lb="Add" dis
+          text @799.25,692,24.75,16 t="Add" dis
+       generic @164,720,672,82
+        text #dialog-lead-label @164,720,672,18 t="Or a ready-made role"
+        generic @164,742,672,40
+         generic @164,762,571.06,0
+         button #dialog-add-lead @743.06,746,92.94,32 lb="Add a Lead" dis
+          text @755.06,754,68.94,16 t="Add a Lead" dis
+        text @164,786,672,16 t="Lead hands work to the other bots with a command that checks it, and tells you what the check showed."
+       generic @164,802,672,104
+        generic #dialog-fresh-0 @164,810,672,42
+         generic @180,818,640,26
+          text @180,822,33.97,18 t="Hazel"
+          text @225.97,823,23.15,16 t="new"
+          generic @261.12,831,484.95,0
+          button #dialog-fresh-remove-0 @758.07,818,61.93,26 lb="Do not make Hazel" tab
+           text @766.07,823.5,45.93,15 t="Remove"
+        generic #dialog-fresh-1 @164,856,672,42
+         generic @180,864,640,26
+          text @180,868,29.35,18 t="Lead"
+          text @221.35,869,93.34,16 t="ready-made role"
+          generic @326.69,877,419.39,0
+          button #dialog-fresh-remove-1 @758.07,864,61.93,26 lb="Do not make Lead" tab
+           text @766.07,869.5,45.93,15 t="Remove"
+       checkbox #dialog-raise @164,906,672,27 lb="Let them do without asking" ck=false tab
+        generic @164,910,20,19
+         generic @168,913,13,13
+        text @192,910,644,18 t="Let them do without asking: Lead: run. Left unchecked, these stay on ask."
+     generic @164,933,672,12
    generic #dialog-actions @140,830,720,54
     button #project-dialog-go @164,838,104.44,30 lb="Make project" tab
      text @176,844,80.44,18 t="Make project"

@@ -14,9 +14,9 @@ pub const TITLE: &str = "page-menu";
 /// The key of the menu.
 pub const LIST: &str = "page-menu-list";
 
-/// The page's header: the title and the line under it on the content's own column, what is done
-/// from there at its end, and the tabs under both. In a narrow window it starts with the button
-/// that opens the sidebar's drawer.
+/// The page's header: the title, the line under it and the tabs on one left edge of the
+/// content's column, and what is done from there at the end of the title's row. In a narrow
+/// window the button that opens the sidebar's drawer stands before all of them.
 pub fn header(
     app: &App,
     cx: &Cx,
@@ -26,38 +26,56 @@ pub fn header(
     trailing: Vec<V>,
     tabs: Option<V>,
 ) -> V {
-    let mut words = col().w(0.0).grow(1.0).gap(SPACE_0).child(title);
-    words = words.children(sub);
-    let mut top = row().gap(SPACE_2).align(Align::Center);
+    // The words of the first tab stand this far into the strip, so the words above it do too.
+    let inset = if tabs.is_some() { TAB_INSET } else { 0.0 };
+    let words = col()
+        .w(0.0)
+        .grow(1.0)
+        .pad_edges(Edges {
+            left: inset,
+            top: 0.0,
+            right: 0.0,
+            bottom: 0.0,
+        })
+        .child(title)
+        .children(sub);
+    let body = col()
+        .w(0.0)
+        .grow(1.0)
+        .child(
+            row()
+                .gap(SPACE_2)
+                .align(Align::Center)
+                .child(words)
+                .children(trailing),
+        )
+        .children(tabs);
+    let mut top = row().gap(SPACE_2).align(Align::Start);
     if crate::view::narrow(cx) {
-        let open = app.drawer == Some(app.place());
+        let open = app.drawer;
         top = top.child(controls::kit_cx_small(k.scheme, |cx| {
             weft_kit::NavIcon::new("nav-toggle", "Open the sidebar")
                 .active(open)
-                .on_press(|app: &mut App, open| app.drawer = open.then(|| app.place()))
+                .on_press(|app: &mut App, open| app.drawer = open)
                 .build(cx)
         }));
     }
-    top = top.child(words).children(trailing);
     col()
         .key("header")
         .shrink(0.0)
         .align(Align::Center)
         .pad_edges(Edges {
-            top: SPACE_3,
+            top: SPACE_2,
             right: SPACE_5,
-            bottom: SPACE_2,
+            bottom: SPACE_0,
             left: SPACE_5,
         })
-        .child(
-            col()
-                .w_full()
-                .max_w(THREAD_W)
-                .gap(SPACE_2)
-                .child(top)
-                .children(tabs),
-        )
+        .child(top.w_full().max_w(THREAD_W).child(body))
 }
+
+/// How far the words of a tab stand from the start of the strip (the kit's tab: its label's
+/// padding).
+const TAB_INSET: f32 = SPACE_3;
 
 /// The page's name, a heading, with its face before it (a bot's).
 pub fn title(k: &Tokens, name: &str, face: Option<V>) -> V {
@@ -85,7 +103,7 @@ pub fn line(k: &Tokens, words: impl Into<String>) -> V {
     text(words.into())
         .max_lines(1)
         .font_size(SIZE_SMALL)
-        .line_height(LEADING)
+        .line_height(LEADING_SMALL)
         .color(k.fg_muted)
 }
 

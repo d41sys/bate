@@ -1015,14 +1015,14 @@ fn search_section(flow: &mut Flow, app: &App, cx: &Cx, k: &Tokens, default_which
                 "memory-search-go",
                 "Search",
                 Kind::Primary,
-                true,
+                false,
                 !query.trim().is_empty(),
             )
             .on_press(move |app: &mut App| run_search(app, &w_btn)),
         );
     if !query.is_empty() || !app.memory.search_submitted.is_empty() {
         bar = bar.child(
-            forms::action(k, "memory-search-clear", "Clear", Kind::Fill, true, true)
+            forms::action(k, "memory-search-clear", "Clear", Kind::Fill, false, true)
                 .on_press(|app: &mut App| clear_search(app)),
         );
     }
@@ -1733,7 +1733,7 @@ fn forget_section(cx: &Cx, part: &Part) -> V {
                     "Preview"
                 },
                 Kind::Fill,
-                true,
+                false,
                 can_preview,
             )
             .on_press(move |app: &mut App| forget_request(app, &w_prev, true));

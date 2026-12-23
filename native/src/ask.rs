@@ -12,8 +12,8 @@ use crate::tokens::*;
 use proto::risk::{RiskCategory, RiskSummary};
 use weft::motion::Motion;
 use weft::{
-    Align, Color, ColorExt, Cursor, Cx, Edges, El, Justify, Role, Span, col, el, rich, row, span,
-    text, wrap_row,
+    Align, Color, ColorExt, Cursor, Cx, Edges, El, Justify, Role, Span, col, rich, row, span, text,
+    wrap_row,
 };
 
 type V = El<App>;
@@ -400,9 +400,14 @@ pub fn card(
         actions = actions.child(choice_button(q, choice, place.clone(), keys, k));
     }
     if q.options.iter().any(|o| o == "Deny") {
-        actions = actions
-            .child(el().grow(1.0))
-            .child(choice_button(q, "Deny", place, keys, k));
+        // The room before Deny and Deny are one item of the row, so that a Deny that does not
+        // fit is at the end of the next line and never under Allow once.
+        actions = actions.child(
+            row()
+                .grow(1.0)
+                .justify(weft::Justify::End)
+                .child(choice_button(q, "Deny", place, keys, k)),
+        );
     }
     c.child(actions)
 }

@@ -29,7 +29,7 @@ use crate::times;
 use crate::today;
 use crate::tokens::*;
 use crate::voice::{self, VoiceState};
-use weft::motion::{Motion, Repeat, Transition};
+use weft::motion::Motion;
 use weft::{
     Align, Color, ColorExt, Cursor, Cx, Edges, El, Justify, Reorder, Role, Shadow, col, el, list,
     row, text, text_area, wrap_row,
@@ -47,15 +47,6 @@ pub const MARKDOWN: MdStyle = MdStyle {
     code_header: CodeHeader::Hover,
     table_rules: TableRules::HeadLine,
 };
-
-/// How a working mark breathes: `@keyframes beat`, `--beat` in all, out and back. The mark is
-/// drawn at the low end when it comes in and moves to its own look, and back, for as long as
-/// the bot works (and holds the middle under reduced motion).
-fn breathing() -> Transition {
-    Transition::new(Motion::ease(BEAT / 2.0).repeat(Repeat::Forever, true))
-        .opacity(0.3)
-        .scale(0.7)
-}
 
 /// The window is too narrow for the sidebar beside the page.
 pub(crate) fn narrow(cx: &Cx) -> bool {
@@ -122,14 +113,14 @@ pub fn view(app: &App, cx: &Cx) -> V {
         );
     }
     let mut window = window.child(main.child(el().w(SPACE_2).shrink(0.0)));
-    if narrow(cx) && app.drawer == Some(app.place()) {
+    if narrow(cx) && app.drawer {
         let width = (cx.size().0 - 4.0 * SPACE_6).min(SIDE_W);
         let sheet = weft_kit::Sheet::new("nav-drawer", "Bate", weft_kit::Edge::Left)
             .close_label("Close")
             .size(width)
             // The drawer's body has no height of its own to share out: the rows are given one.
-            .child(sidebar(app, cx, &k).h((cx.size().1 - 5.0 * SPACE_6).max(0.0)))
-            .on_dismiss(|app: &mut App, _| app.drawer = None)
+            .child(sidebar(app, cx, &k).h((cx.size().1 - 2.0 * SPACE_5 - SPACE_6).max(0.0)))
+            .on_dismiss(|app: &mut App, _| app.drawer = false)
             .build(cx);
         window = window.children(sheet);
     }
@@ -316,14 +307,15 @@ fn bot_row(app: &App, cx: &Cx, k: &Tokens, bot: &Bot, order: &Reorder<App>, inde
                         .color(k.fg_muted)
                         .shrink(0.0),
                 )
-                .child(
+                .child(controls::beat(
+                    cx,
                     el().key(format!("pulse-{}", bot.id))
                         .size(8.0, 8.0)
                         .shrink(0.0)
                         .radius(4.0)
-                        .fill(k.ink)
-                        .enter(breathing()),
-                );
+                        .fill(k.ink),
+                    0,
+                ));
         }
         RowState::Waiting => r = r.child(badge("Needs you", k.warn_soft, k.warn)),
         RowState::Paused => r = r.child(badge("Paused", k.bg_soft, k.fg_muted)),
@@ -340,7 +332,9 @@ fn bot_row(app: &App, cx: &Cx, k: &Tokens, bot: &Bot, order: &Reorder<App>, inde
         .shrink(0.0)
         .gap(SPACE_0)
         .child(line)
-        .children(chosen.then(|| talks(app, k)).flatten())
+        // The drawer keeps to what a window has no other way to: the header of the chat already
+        // offers the conversations, and listed here they pushed the other bots out of sight.
+        .children((chosen && !narrow(cx)).then(|| talks(app, k)).flatten())
 }
 
 /// The drag and the Alt+arrows of one list of bots, named `list`: the bot at `from` goes to where
@@ -657,8 +651,8 @@ fn sidebar(app: &App, cx: &Cx, k: &Tokens) -> V {
             )),
     );
     // `.app`'s padding is round the sidebar as it is round the sheet, and the sidebar's own is
-    // inside it. What is above the foot is a column with the sidebar's gap; the foot is under it
-    // (`margin-top: auto`), at least that gap away.
+    // inside it. What is above the foot is a column with the sidebar's gap; the foot is under it,
+    // past the line that ends what scrolls.
     let above = col()
         .shrink(0.0)
         .gap(SPACE_3)
@@ -707,9 +701,7 @@ fn sidebar(app: &App, cx: &Cx, k: &Tokens) -> V {
         .h(0.0)
         .scroll_y()
         .pad_xy(SPACE_2, SPACE_2)
-        .child(above)
-        .child(el().grow(1.0).min_h(SPACE_3).shrink(0.0))
-        .child(foot);
+        .child(above);
     col()
         .child(
             col()
@@ -723,32 +715,43 @@ fn sidebar(app: &App, cx: &Cx, k: &Tokens) -> V {
                 .child(search_field(cx, k)),
         )
         .child(rows)
+        // The pages and what starts anew stay in sight: only the bots and projects scroll, and
+        // the line says there may be more of them.
+        .child(el().h(1.0).shrink(0.0).fill(k.border))
+        .child(foot.pad_xy(SPACE_2, SPACE_1))
         .children((!state.bots.is_empty()).then(|| pause_all(app, k)))
 }
 
-/// The one control for all bots, under the sidebar's rows and in the look of them, and what the
-/// last press did. It offers what applies: Pause all while a bot may work, Resume all when every
-/// bot is paused, and both, on the one row, while only some are.
+/// The room the small Resume takes at the end of the row of Pause all, kept when it is not
+/// there, so that nothing moves under the pointer and a second press lands where the first did.
+const RESUME_W: f32 = 72.0;
+
+/// The controls for all bots, under the sidebar's rows and in the look of them, and what the
+/// last press did. Pause all is off when no bot is left to pause; Resume stands in its own place
+/// at the end while a bot is paused. Neither ever turns into the other.
 fn pause_all(app: &App, k: &Tokens) -> V {
     let idle = !app.state.pages.saves.busy(crate::palette::PAUSE);
     let running = app.state.bots.iter().any(|b| !b.paused);
     let paused = app.state.bots.iter().any(|b| b.paused);
-    let (key, words, glyph) = if running {
-        ("pause-all", "Pause all", Glyph::Stop)
-    } else {
-        ("resume-all", "Resume all", Glyph::Retry)
-    };
-    let main = side_row(k, key.to_owned(), words, false)
+    let can_pause = idle && running;
+    let main = side_row(k, "pause-all".to_owned(), "Pause all", false)
         .grow(1.0)
-        .disabled(!idle)
-        .child(sign_icon(glyph, k.fg_muted))
-        .child(name_text(words, k));
-    let main = if idle {
-        main.on_press(move |app: &mut App| crate::palette::pause(app, None, running))
+        .disabled(!can_pause)
+        // The press that turns it off leaves the focus on it.
+        .focus_when_disabled()
+        .child(
+            weft::icon(weft::Builtin::Pause)
+                .size(ICON)
+                .color(k.fg_muted)
+                .el(),
+        )
+        .child(name_text("Pause all", k));
+    let main = if can_pause {
+        main.on_press(|app: &mut App| crate::palette::pause(app, None, true))
     } else {
-        main
+        main.opacity(0.45).cursor(Cursor::Default)
     };
-    let resume = (running && paused).then(|| {
+    let resume = paused.then(|| {
         let resume = controls::ghost(k, "resume-all".to_owned(), "Resume all", "Resume", !idle);
         if idle {
             resume.on_press(|app: &mut App| crate::palette::pause(app, None, false))
@@ -756,12 +759,17 @@ fn pause_all(app: &App, k: &Tokens) -> V {
             resume
         }
     });
+    let slot = row()
+        .w(RESUME_W)
+        .shrink(0.0)
+        .justify(weft::Justify::End)
+        .children(resume);
     col()
         .key("pause-bar")
         .shrink(0.0)
         .gap(SPACE_0)
         .pad_xy(SPACE_2, SPACE_2)
-        .child(row().align(Align::Center).child(main).children(resume))
+        .child(row().align(Align::Center).child(main).child(slot))
         .children(today::pause_report(app).into_iter().map(|says| {
             text(says)
                 .font_size(SIZE_SMALL)
@@ -912,7 +920,7 @@ fn sheet(app: &App, cx: &Cx, k: &Tokens) -> V {
                 .child(lists::saved(path, k)),
         );
     }
-    s = s.child(conversation(app, k));
+    s = s.child(conversation(app, cx, k));
     s = s.child(talk::jump_button(app, k));
     // What the bot asks, and what waits, is between the conversation and the message box, in the
     // column's width. The box keeps its place in the sheet whether there is any or not, so that the
@@ -983,7 +991,7 @@ fn sheet(app: &App, cx: &Cx, k: &Tokens) -> V {
     if let Some(later) = later::chips(app, k, lane) {
         waiting = waiting.child(column_in(lane, later));
     }
-    if let Some(strip) = live_strip::view(app, bot, k) {
+    if let Some(strip) = live_strip::view(app, cx, bot, k) {
         waiting = waiting.child(
             col()
                 .shrink(0.0)
@@ -1175,7 +1183,7 @@ fn row_estimate(item: &Shown) -> f32 {
     }
 }
 
-fn conversation(app: &App, k: &Tokens) -> V {
+fn conversation(app: &App, cx: &Cx, k: &Tokens) -> V {
     if starters::fresh(app)
         && let Some(bot) = app.bot()
     {
@@ -1211,7 +1219,7 @@ fn conversation(app: &App, k: &Tokens) -> V {
         );
     if app.show_working() {
         // After the list, not a row of it: a row that is built does not play how it comes in.
-        log = log.child(working_row(app, k));
+        log = log.child(working_row(app, cx, k));
     }
     log
 }
@@ -1525,15 +1533,15 @@ pub(crate) fn reply(app: &App, cx: &Cx, id: i64, words: &str) -> V {
 
 /// `.item.working`: three dots and a word under the last message while the bot works; the
 /// first thing the bot does after a message of the person's says who.
-fn working_row(app: &App, k: &Tokens) -> V {
+fn working_row(app: &App, cx: &Cx, k: &Tokens) -> V {
     let mut inner = col().gap(SPACE_1).pad_xy(0.0, SPACE_2);
     if let Some(head) = turn_head(app, app.shown.last(), k) {
         inner = inner.child(head);
     }
-    column(inner.child(working(k)))
+    column(inner.child(working(cx, k)))
 }
 
-pub(crate) fn working(k: &Tokens) -> V {
+pub(crate) fn working(cx: &Cx, k: &Tokens) -> V {
     row()
         .role(Role::Status)
         .label("Working…")
@@ -1541,11 +1549,12 @@ pub(crate) fn working(k: &Tokens) -> V {
         .align(Align::Center)
         .h(LEADING)
         .child(row().gap(SPACE_1).children((0..3).map(|n| {
-            el().key(format!("working-dot-{n}"))
+            let dot = el()
+                .key(format!("working-dot-{n}"))
                 .size(5.0, 5.0)
                 .radius(2.5)
-                .fill(k.fg_muted)
-                .enter(breathing())
+                .fill(k.fg_muted);
+            controls::beat(cx, dot, n)
         })))
         .child(
             text("Working…")
@@ -1561,7 +1570,9 @@ fn plan(id: i64, steps: &[chat::Step], k: &Tokens) -> V {
         .iter()
         .map(|s| match s.status {
             Status::Done => weft_kit::ReasoningStep::done(s.step.clone()),
-            Status::InProgress => weft_kit::ReasoningStep::active(s.step.clone()),
+            // The kit's mark of an active step pulses at the screen's rate for as long as it is
+            // drawn, so the step being done says so in words instead.
+            Status::InProgress => weft_kit::ReasoningStep::pending(s.step.clone()).duration("Now"),
             Status::Pending => weft_kit::ReasoningStep::pending(s.step.clone()),
         })
         .collect();
@@ -2108,7 +2119,7 @@ fn composer(app: &App, cx: &Cx, k: &Tokens, bot: &Bot) -> V {
             b
         }
     });
-    let voice_status = voice_status_badge(app, k);
+    let voice_status = voice_status_badge(app, cx, k);
     // What is heard while the person speaks, dimmed: it is not the message until it is text.
     let heard = (!app.voice_partial().is_empty()).then(|| {
         controls::words(
@@ -2165,7 +2176,7 @@ fn composer(app: &App, cx: &Cx, k: &Tokens, bot: &Bot) -> V {
 }
 
 /// Compact inline pill next to the microphone button while click-to-dictate is active.
-fn voice_status_badge(app: &App, k: &Tokens) -> Option<V> {
+fn voice_status_badge(app: &App, cx: &Cx, k: &Tokens) -> Option<V> {
     match app.voice_state() {
         VoiceState::Listening => {
             Some(
@@ -2178,12 +2189,11 @@ fn voice_status_badge(app: &App, k: &Tokens) -> Option<V> {
                     .pad_xy(SPACE_2, 0.0)
                     .radius(RADIUS_PILL)
                     .fill(k.warn_soft)
-                    .child(
-                        el().size(6.0, 6.0)
-                            .radius(RADIUS_PILL)
-                            .fill(k.warn)
-                            .enter(breathing()),
-                    )
+                    .child(controls::beat(
+                        cx,
+                        el().size(6.0, 6.0).radius(RADIUS_PILL).fill(k.warn),
+                        0,
+                    ))
                     .child(
                         text(app.shell.talk.held().map_or_else(
                             || "Listening…".to_owned(),

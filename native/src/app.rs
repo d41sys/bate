@@ -178,9 +178,9 @@ pub struct App {
     pub calls: HashMap<i64, bool>,
     /// Long messages the person opened.
     pub whole: HashMap<i64, bool>,
-    /// Where the narrow window's sidebar drawer was opened: it is open while that is still what
-    /// is shown, so going anywhere from it closes it.
-    pub drawer: Option<Place>,
+    /// The narrow window's sidebar drawer is open. Only its button opens it; going anywhere,
+    /// pressing what is shown already and widening the window shut it.
+    pub drawer: bool,
     /// What is typed in the message box.
     pub text: String,
     /// When true, the next prompt is sent with `"mode": "plan"` (read-only planning turn).
@@ -321,7 +321,7 @@ impl App {
             runs: HashMap::new(),
             calls: HashMap::new(),
             whole: HashMap::new(),
-            drawer: None,
+            drawer: false,
             text: String::new(),
             plan_mode: false,
             rewind_keep_lesson: false,
@@ -684,6 +684,7 @@ impl App {
     /// The person opens `bot` from its row or by a key: the page of a bot that is in front
     /// (Routines, Memory, Channels, Settings) stays in front, as `goBot` of the page does.
     pub fn open_keeping_page(&mut self, bot: &str) {
+        self.drawer = false;
         let page = if self.screen.of_bot() {
             self.screen
         } else {
@@ -751,6 +752,7 @@ impl App {
 
     /// The person opens `project`: the page of a project that is shown, else its Room.
     pub fn open_project(&mut self, project: &str) {
+        self.drawer = false;
         let to = if self.screen.of_project() {
             self.screen
         } else {
@@ -773,6 +775,7 @@ impl App {
     /// Add-ons forgets what they asked for and what was typed in them; coming to one asks for what
     /// it shows. Back to the chat, its scroller goes to its end.
     pub fn go(&mut self, to: Screen) {
+        self.drawer = false;
         let needs_bot = matches!(
             to,
             Screen::BotSettings | Screen::Routines | Screen::Memory | Screen::Channels
@@ -815,6 +818,7 @@ impl App {
     /// The sheet shows the chat again, and what the screen it leaves asked for is forgotten.
     /// Returns the screen that was shown.
     fn leave_screen(&mut self) -> Screen {
+        self.drawer = false;
         let shown = std::mem::replace(&mut self.screen, Screen::Chat);
         if shown == Screen::Settings {
             crate::claude_key::end(self);

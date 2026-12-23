@@ -181,6 +181,8 @@ pub const RADIUS_BOX: f32 = 20.0;
 pub const RADIUS_PILL: f32 = 999.0;
 
 pub const CONTROL_H: f32 = 30.0;
+/// A field and the buttons beside it: the kit's control height.
+pub const FIELD_H: f32 = 32.0;
 pub const CONTROL_H_SMALL: f32 = 26.0;
 pub const ROW_H: f32 = 36.0;
 pub const ROW_H_L: f32 = 40.0;

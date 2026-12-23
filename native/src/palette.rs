@@ -159,6 +159,7 @@ pub fn covered(app: &App) -> bool {
 
 /// ⌘K: the palette opens, with nothing typed.
 pub fn open(app: &mut App) {
+    app.drawer = false;
     open_with_query(app, "");
 }
 

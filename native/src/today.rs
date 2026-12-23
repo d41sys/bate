@@ -310,10 +310,17 @@ fn pending(cx: &Cx, app: &App, k: &Tokens, listed: &Listed) -> Vec<V> {
     };
     let actions = waiting(false);
     if actions > 0 {
-        let says = format!(
-            "{} for you.",
-            addons::counted(approvals + actions, "decision waits", "decisions wait"),
-        );
+        let all = addons::counted(approvals + actions, "decision waits", "decisions wait");
+        // Those of today's own cards are decided in the brief above, not under this line.
+        let above = waiting(true);
+        let says = if above == 0 {
+            format!("{all} for you.")
+        } else if above == approvals + actions {
+            format!("{all} for you in today's brief above.")
+        } else {
+            let below = approvals + actions - above;
+            format!("{all} for you: {below} below, {above} in today's brief above.")
+        };
         out.insert(0, quiet(k, &says));
     }
     out.extend(

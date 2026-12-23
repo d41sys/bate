@@ -289,14 +289,7 @@ fn a_field_under_its_title_is_as_wide_as_the_column_and_a_control_high() {
         group.w - 2.0 * CARD_SIDE,
         "a field with a hint is as wide as the column",
     );
-    close(
-        field.h,
-        px(&rule(
-            "input:not([type=checkbox], [type=radio], [type=file], [type=range]), select, textarea",
-            "min-height",
-        )),
-        "a field",
-    );
+    close(field.h, native::tokens::FIELD_H, "a field");
     // A row's hint is `--space-2` above it (`.setting.wide`'s row gap, which a field with a hint has).
     let hint = under(
         &mut w,
@@ -341,7 +334,7 @@ fn the_buttons_of_a_form_and_of_a_row_have_the_sizes_of_the_stylesheet() {
     category(&mut w, "model");
     // The form's own button is a control high, with `--space-3` at its sides.
     let save = by_key(&mut w.rt, "settings-save");
-    close(save.h, px(&rule("button", "min-height")), "a button");
+    close(save.h, native::tokens::FIELD_H, "a button");
     let (x, _, font) = first_text_in(&mut w, save);
     close(
         x - save.x,

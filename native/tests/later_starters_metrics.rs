@@ -25,10 +25,13 @@ fn body_font() -> (f32, f32) {
 /// The window at `size` with the plum conversation of `b1` open: two later turns wait in it.
 fn plums(size: (f32, f32)) -> World {
     let mut w = page_sized_with(size, "b1");
+    // A narrow window's drawer lists no conversations: the header's chip does.
     if size.0 < native::tokens::DRAWER_W {
-        press(&mut w, "nav-toggle");
+        press(&mut w, "conversation-chip");
+        press(&mut w, "talk-pick-c-b1-plums");
+    } else {
+        press(&mut w, "talk-c-b1-plums");
     }
-    press(&mut w, "talk-c-b1-plums");
     settle(&mut w.rt, |a| {
         a.state.loaded && native::later::listed(a).len() == 2 && a.state.idle()
     });

@@ -99,11 +99,7 @@ fn the_box_takes_the_room_that_is_left_and_the_header_is_a_row_of_avatar_and_sel
         PANEL.0 - px(&rule(".quick", "padding")),
         "and fills the row",
     );
-    near(
-        bot.h,
-        px(&rule("button", "min-height")),
-        "the select is control high",
-    );
+    near(bot.h, native::tokens::FIELD_H, "the select is control high");
     assert!(
         text.h > 100.0,
         "the box has the room that is left: {}",

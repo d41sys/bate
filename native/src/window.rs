@@ -45,6 +45,12 @@ pub fn prepare(rt: &mut Runtime<App>) {
     rt.state().bridge().on_lines(move || {
         proxy.send(|app: &mut App, act| app.take_in(act));
     });
+    // A window made wide has its sidebar back, and does not open it over itself when narrowed.
+    rt.on_window_state(|app: &mut App, _, window| {
+        if window.size.w >= crate::tokens::DRAWER_W {
+            app.drawer = false;
+        }
+    });
     rt.on_file_choice(|app: &mut App, _, choice| app.file_chosen(choice));
     rt.set_shortcuts(shortcuts());
     rt.on_key_window(key);

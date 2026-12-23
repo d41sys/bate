@@ -162,3 +162,19 @@ pub fn tool(k: &Tokens, key: String, label: &str, glyph: Glyph, disabled: bool) 
         b.hover_fill(k.bg_hover)
     }
 }
+
+/// A working mark, lit by steps: `turn` is its place in a row of marks that light one after
+/// another. It asks the runtime for the step (`Cx::phased`), so a window with a bot at work
+/// draws under three frames a second rather than one at every refresh of the screen, and none
+/// while the mark is out of sight or the window hidden. With reduced motion it holds the middle.
+pub fn beat(cx: &Cx, mark: V, turn: u64) -> V {
+    if cx.reduced_motion() {
+        return mark.opacity(0.65);
+    }
+    let ask = cx.phased(BEAT / STEPS.len() as f32);
+    let step = (ask.step + STEPS.len() as u64 - turn) % STEPS.len() as u64;
+    mark.opacity(STEPS[step as usize]).phased(ask)
+}
+
+/// What a working mark is drawn with over one [`BEAT`]: out and back.
+const STEPS: [f32; 4] = [1.0, 0.65, 0.3, 0.65];

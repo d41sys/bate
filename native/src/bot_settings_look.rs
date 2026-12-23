@@ -148,12 +148,12 @@ fn colour(cx: Ctx<'_>, current: &str) -> V {
     if !current.is_empty() {
         let color_key = cx.key("color");
         line = line.child(
-            controls::small(k, cx.key("no-colour"), "No colour", "No colour", false).on_press(
-                move |app: &mut App| {
+            controls::small(k, cx.key("no-colour"), "No colour", "No colour", false)
+                .h(FIELD_H)
+                .on_press(move |app: &mut App| {
                     app.state.pages.saves.edit(&key(&id, "look"));
                     app.forms.set(&color_key, "");
-                },
-            ),
+                }),
         );
     }
     line
