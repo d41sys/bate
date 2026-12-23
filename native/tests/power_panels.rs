@@ -93,6 +93,7 @@ fn provider_profile_crud_sends_set_and_delete_and_wipes_key_buffer() {
         });
 
     press(&mut w, "settings");
+    category(&mut w, "model");
     idle(&mut w);
 
     // 1. Create profile with masked API key.
@@ -1356,6 +1357,7 @@ fn choosing_a_vault_shows_what_it_takes_away_and_who_reads_it_before_it_is_used(
             "warnings": ["A program you run yourself can still change it."], "accept": "abc"}),
     );
     press(&mut w, "settings");
+    category(&mut w, "vault");
     idle(&mut w);
     choose_vault_folder(&mut w, "/Users/made-up/Vault");
     assert_eq!(
@@ -1386,6 +1388,7 @@ fn a_folder_that_cannot_be_a_vault_says_which_bot_and_setting_and_is_not_offered
             "losses": [], "warnings": [], "accept": "abc"}),
     );
     press(&mut w, "settings");
+    category(&mut w, "vault");
     idle(&mut w);
     choose_vault_folder(&mut w, "/Users/made-up/Vault");
     assert!(shows(&mut w.rt, what), "{:?}", texts(&mut w.rt));
@@ -1401,6 +1404,7 @@ fn a_chosen_vault_is_shared_or_left_from_settings() {
             "blocked": "Bram has the whole disk, so turn it off first."}}),
     );
     press(&mut w, "settings");
+    category(&mut w, "vault");
     idle(&mut w);
     for words in ["/Users/made-up/Vault", "Bram has the whole disk"] {
         assert!(shows(&mut w.rt, words), "{words}: {:?}", texts(&mut w.rt));

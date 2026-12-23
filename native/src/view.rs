@@ -726,33 +726,42 @@ fn sidebar(app: &App, cx: &Cx, k: &Tokens) -> V {
         .children((!state.bots.is_empty()).then(|| pause_all(app, k)))
 }
 
-/// Pause all while a bot may work, Resume all while one is paused, under the sidebar's rows and
-/// in the look of them, and what the last press did.
+/// The one control for all bots, under the sidebar's rows and in the look of them, and what the
+/// last press did. It offers what applies: Pause all while a bot may work, Resume all when every
+/// bot is paused, and both, on the one row, while only some are.
 fn pause_all(app: &App, k: &Tokens) -> V {
     let idle = !app.state.pages.saves.busy(crate::palette::PAUSE);
-    let button = |key: &str, words: &str, paused: bool| {
-        let r = side_row(k, key.to_owned(), words, false)
-            .disabled(!idle)
-            .child(sign_icon(
-                if paused { Glyph::Stop } else { Glyph::Retry },
-                k.fg_muted,
-            ))
-            .child(name_text(words, k));
-        if idle {
-            r.on_press(move |app: &mut App| crate::palette::pause(app, None, paused))
-        } else {
-            r
-        }
-    };
     let running = app.state.bots.iter().any(|b| !b.paused);
     let paused = app.state.bots.iter().any(|b| b.paused);
+    let (key, words, glyph) = if running {
+        ("pause-all", "Pause all", Glyph::Stop)
+    } else {
+        ("resume-all", "Resume all", Glyph::Retry)
+    };
+    let main = side_row(k, key.to_owned(), words, false)
+        .grow(1.0)
+        .disabled(!idle)
+        .child(sign_icon(glyph, k.fg_muted))
+        .child(name_text(words, k));
+    let main = if idle {
+        main.on_press(move |app: &mut App| crate::palette::pause(app, None, running))
+    } else {
+        main
+    };
+    let resume = (running && paused).then(|| {
+        let resume = controls::ghost(k, "resume-all".to_owned(), "Resume all", "Resume", !idle);
+        if idle {
+            resume.on_press(|app: &mut App| crate::palette::pause(app, None, false))
+        } else {
+            resume
+        }
+    });
     col()
         .key("pause-bar")
         .shrink(0.0)
         .gap(SPACE_0)
         .pad_xy(SPACE_2, SPACE_2)
-        .children(running.then(|| button("pause-all", "Pause all", true)))
-        .children(paused.then(|| button("resume-all", "Resume all", false)))
+        .child(row().align(Align::Center).child(main).children(resume))
         .children(today::pause_report(app).into_iter().map(|says| {
             text(says)
                 .font_size(SIZE_SMALL)

@@ -12,7 +12,7 @@ generic @0,0,1000,700
        text @210.77,25.5,11.11,15 t="⌘"
       generic @230.87,23,20.13,20
        text @236.87,25.5,8.13,15 t="K"
-   generic #sidebar @9,49,254,564 sc=0,0,0,138
+   generic #sidebar @9,49,254,596 sc=0,0,0,106
     generic @17,57,238,580
      generic @17,57,238,62
       button #today @17,57,238,30 lb="Today" tab
@@ -145,13 +145,13 @@ generic @0,0,1000,700
       button #settings @17,713,238,30 lb="Settings" tab
        image @25,720,16,16 deco
        text @49,719,198,18 t="Settings"
-   generic #pause-bar @9,613,254,78
-    button #pause-all @17,621,238,30 lb="Pause all" tab
-     image @25,628,16,16 deco
-     text @49,627,198,18 t="Pause all"
-    button #resume-all @17,653,238,30 lb="Resume all" tab
-     image @25,660,16,16 deco
-     text @49,659,198,18 t="Resume all"
+   generic #pause-bar @9,645,254,46
+    generic @17,653,238,30
+     button #pause-all @17,653,175.82,30 lb="Pause all" tab
+      image @25,660,16,16 deco
+      text @49,659,135.82,18 t="Pause all"
+     button #resume-all @192.82,655,62.18,26 lb="Resume all" tab
+      text @200.82,660.5,46.18,15 t="Resume"
  generic @264,0,736,700
   generic #sheet @264,8,728,684
    generic #header @264,8,728,113

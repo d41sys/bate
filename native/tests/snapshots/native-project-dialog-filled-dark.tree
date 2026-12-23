@@ -12,7 +12,7 @@ generic @0,0,1000,900
        text @210.77,25.5,11.11,15 t="⌘"
       generic @230.87,23,20.13,20
        text @236.87,25.5,8.13,15 t="K"
-   generic #sidebar @9,49,254,764 sc=0,0,0,0 end
+   generic #sidebar @9,49,254,796 sc=0,0,0,0 end
     generic @17,57,238,580
      generic @17,57,238,62
       button #today @17,57,238,30 lb="Today" tab
@@ -133,25 +133,25 @@ generic @0,0,1000,900
         generic @221,607,30,30
          button #bot-more-b6 @221,607,30,30 lb="More actions: Sedge" tab tip="More actions"
           image @228,614,16,16 deco
-    generic @17,637,238,74
-    generic @17,711,238,94
-     button #new-conversation @17,711,238,30 lb="New conversation" tab
-      image @25,718,16,16 deco
-      text @49,717,198,18 t="New conversation"
-     generic @17,743,238,62
-      button #addons @17,743,238,30 lb="Add-ons" tab
-       image @25,750,16,16 deco
-       text @49,749,198,18 t="Add-ons"
-      button #settings @17,775,238,30 lb="Settings" tab
+    generic @17,637,238,106
+    generic @17,743,238,94
+     button #new-conversation @17,743,238,30 lb="New conversation" tab
+      image @25,750,16,16 deco
+      text @49,749,198,18 t="New conversation"
+     generic @17,775,238,62
+      button #addons @17,775,238,30 lb="Add-ons" tab
        image @25,782,16,16 deco
-       text @49,781,198,18 t="Settings"
-   generic #pause-bar @9,813,254,78
-    button #pause-all @17,821,238,30 lb="Pause all" tab
-     image @25,828,16,16 deco
-     text @49,827,198,18 t="Pause all"
-    button #resume-all @17,853,238,30 lb="Resume all" tab
-     image @25,860,16,16 deco
-     text @49,859,198,18 t="Resume all"
+       text @49,781,198,18 t="Add-ons"
+      button #settings @17,807,238,30 lb="Settings" tab
+       image @25,814,16,16 deco
+       text @49,813,198,18 t="Settings"
+   generic #pause-bar @9,845,254,46
+    generic @17,853,238,30
+     button #pause-all @17,853,175.82,30 lb="Pause all" tab
+      image @25,860,16,16 deco
+      text @49,859,135.82,18 t="Pause all"
+     button #resume-all @192.82,855,62.18,26 lb="Resume all" tab
+      text @200.82,860.5,46.18,15 t="Resume"
  generic @264,0,736,900
   generic #sheet @264,8,728,884
    generic #header @264,8,728,60

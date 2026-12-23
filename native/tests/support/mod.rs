@@ -390,3 +390,9 @@ pub fn insets_in(rt: &mut Runtime<App>, at: Bounds) -> Vec<Inset> {
         })
         .collect()
 }
+
+/// The category `id` of Settings, the one group the page shows.
+pub fn category(w: &mut World, id: &str) {
+    press(w, &format!("settings-nav-{id}"));
+    w.rt.finish_rows();
+}

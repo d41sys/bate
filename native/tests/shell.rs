@@ -924,6 +924,7 @@ fn open_settings(s: &mut Shell) {
 fn a_shortcut_the_system_gives_is_held_then_saved_and_the_old_one_is_let_go() {
     let mut s = shell();
     open_settings(&mut s);
+    category(&mut s.w, "quick");
     press(&mut s.w, "settings-shortcut");
     assert!(s.w.rt.key_down(&KeyEvent::new("j").ctrl().alt()));
     assert_eq!(s.keys.held(), ["ctrl+alt+j"]);
@@ -954,6 +955,7 @@ fn a_shortcut_the_system_gives_is_held_then_saved_and_the_old_one_is_let_go() {
 fn a_shortcut_cleared_is_let_go() {
     let mut s = shell();
     open_settings(&mut s);
+    category(&mut s.w, "quick");
     press(&mut s.w, "settings-shortcut-clear");
     assert!(s.keys.held().is_empty());
     s.w.service.wait_request(|r| r["type"] == "set_quick_ask");
@@ -968,6 +970,7 @@ fn a_key_another_app_holds_is_told_by_the_shortcut_and_is_not_kept() {
     let mut s = shell();
     s.keys.refuse("ctrl+alt+k");
     open_settings(&mut s);
+    category(&mut s.w, "quick");
     press(&mut s.w, "settings-shortcut");
     assert!(s.w.rt.key_down(&KeyEvent::new("k").ctrl().alt()));
     s.w.rt.finish_rows();
@@ -990,6 +993,7 @@ fn a_key_that_was_taken_at_the_start_is_asked_for_again_when_settings_opens() {
     let mut s = shell_from(setup);
     assert!(s.keys.held().is_empty());
     open_settings(&mut s);
+    category(&mut s.w, "quick");
     s.w.rt.finish_rows();
     assert!(shows(
         &mut s.w.rt,
@@ -1751,6 +1755,7 @@ fn a_claude_key_is_added_replaced_and_removed_in_settings() {
         a.state.pages.get("settings:provider").is_some() && a.state.idle()
     });
     s.w.rt.finish_rows();
+    category(&mut s.w, "claude");
     let add = |s: &mut Shell, key: &str| {
         type_into(&mut s.w, "claude-key", key);
         press(&mut s.w, "claude-continue");
@@ -1859,6 +1864,7 @@ fn claude_in_settings() -> Shell {
         a.state.pages.get("settings:provider").is_some() && a.state.idle()
     });
     s.w.rt.finish_rows();
+    category(&mut s.w, "claude");
     type_into(&mut s.w, "claude-key", MADE_UP_KEY);
     s
 }
@@ -1879,8 +1885,12 @@ fn a_check_left_in_settings_saves_nothing_and_the_key_is_forgotten() {
     type Way = fn(&mut Shell);
     let ways: [(&str, Way); 3] = [
         ("leaving Settings", |s| press(&mut s.w, "bot-b1")),
-        ("ChatGPT", |s| press(&mut s.w, "settings-sign-in")),
+        ("ChatGPT", |s| {
+            category(&mut s.w, "chatgpt");
+            press(&mut s.w, "settings-sign-in");
+        }),
         ("saving a server", |s| {
+            category(&mut s.w, "model");
             type_into(&mut s.w, "settings:url", "http://127.0.0.1:1234/v1");
             press(&mut s.w, "settings-save");
         }),
@@ -1973,6 +1983,7 @@ fn the_window_says_which_bots_lost_their_model_until_that_is_put_away() {
 fn a_saved_claude_key_is_not_shown_again_as_a_model_server() {
     let mut s = claude_in_settings();
     saved_claude(&mut s);
+    category(&mut s.w, "model");
     let url = node_of(&mut s.w.rt, "settings:url").expect("the server's field");
     assert_eq!(url["value"].as_str().unwrap_or(""), "", "{url}");
     assert!(!has_key(&mut s.w.rt, "settings-remove-key"));
@@ -2196,6 +2207,7 @@ fn a_talk_key_recorded_in_settings_is_kept_for_the_next_start_and_clear_turns_it
     });
     in_front(&mut s, true);
     open_settings(&mut s);
+    category(&mut s.w, "voice");
     press(&mut s.w, "settings-talk-shortcut");
     assert!(s.w.rt.key_down(&KeyEvent::new("t").ctrl().alt()));
     s.w.rt.finish_rows();
@@ -2221,6 +2233,7 @@ fn a_talk_key_another_app_holds_is_told_in_settings_and_the_old_one_stays() {
     in_front(&mut s, true);
     s.keys.refuse("ctrl+alt+j");
     open_settings(&mut s);
+    category(&mut s.w, "voice");
     press(&mut s.w, "settings-talk-shortcut");
     assert!(s.w.rt.key_down(&KeyEvent::new("j").ctrl().alt()));
     s.w.rt.finish_rows();

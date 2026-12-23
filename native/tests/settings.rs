@@ -8,7 +8,7 @@ mod support;
 
 use native::app::Screen;
 use native::fixture::Reply;
-use native::settings::{self, Look, PAGE, Section};
+use native::settings::{self, Look, Section};
 use native::settings_quick::{Pressed, chord, display, pressed};
 use native::window::rest;
 use native::window::settle;
@@ -96,30 +96,30 @@ fn fields_of(request: &Value) -> Value {
 // ---- The screen ----
 
 #[test]
-fn settings_has_every_section_in_the_pages_order_and_asks_for_what_each_shows() {
+fn settings_shows_one_category_at_a_time_and_asks_for_what_each_shows() {
     let mut w = shown();
-    let tree = w.rt.tree();
-    let mut last = f32::MIN;
     for section in Section::ALL {
-        let group = find(&tree, &|n| n["key"] == format!("group-{}", section.id()))
-            .unwrap_or_else(|| panic!("the group of {}", section.title()));
-        let y = bounds_of(group).y;
-        assert!(
-            y > last,
-            "{} comes after the section before it",
-            section.title()
+        category(&mut w, section.id());
+        assert_eq!(w.rt.state().settings.current, section);
+        for other in Section::ALL {
+            assert_eq!(
+                has_key(&mut w.rt, &format!("group-{}", other.id())),
+                other == section,
+                "{} while {} is chosen",
+                other.title(),
+                section.title()
+            );
+            assert_eq!(
+                node(&mut w, &format!("settings-nav-{}", other.id()))["checked"],
+                other == section
+            );
+        }
+        assert_eq!(
+            has_key(&mut w.rt, "group-paired"),
+            section == Section::Devices,
+            "the paired devices go with the other devices"
         );
-        last = y;
-        assert!(shows(&mut w.rt, section.title()), "{}", section.title());
-        assert!(has_key(
-            &mut w.rt,
-            &format!("settings-nav-{}", section.id())
-        ));
     }
-    assert!(
-        has_key(&mut w.rt, "group-paired"),
-        "the paired devices have a group"
-    );
     for command in [
         "get_chatgpt",
         "get_keychain",
@@ -138,58 +138,6 @@ fn settings_has_every_section_in_the_pages_order_and_asks_for_what_each_shows() 
     press(&mut w, "activity");
     assert!(w.rt.state().state.pages.get(settings::UPDATE).is_none());
     assert!(w.rt.state().forms.typed("settings:url").is_none());
-}
-
-#[test]
-fn the_list_of_sections_marks_the_one_shown_and_jumps_to_a_group() {
-    let mut w = page_sized((1180.0, 420.0));
-    open(&mut w);
-    assert_eq!(node(&mut w, "settings-nav-appearance")["checked"], true);
-    assert_eq!(node(&mut w, "settings-nav-updates")["checked"], false);
-    let page = by_key(&mut w.rt, PAGE);
-    let top = page.y;
-    for section in [
-        Section::Updates,
-        Section::Notifications,
-        Section::Model,
-        Section::Report,
-        Section::Appearance,
-    ] {
-        press(&mut w, &format!("settings-nav-{}", section.id()));
-        w.rt.finish_rows();
-        assert_eq!(w.rt.state().settings.current, section);
-        assert_eq!(
-            node(&mut w, &format!("settings-nav-{}", section.id()))["checked"],
-            true
-        );
-        let group = by_key(&mut w.rt, &format!("group-{}", section.id()));
-        assert!(
-            group.y >= top - 1.0 && group.y < top + page.h,
-            "the group of {} is in view: it is at {}, the page at {}..{}",
-            section.title(),
-            group.y,
-            top,
-            top + page.h
-        );
-    }
-    // A group that is out of view comes in at the head of the page, a margin under its edge (one
-    // that is in view stays, as the focus does on the page); one near the end goes as far as the
-    // page does.
-    press(&mut w, "settings-nav-appearance");
-    w.rt.finish_rows();
-    press(&mut w, "settings-nav-devices");
-    w.rt.finish_rows();
-    let group = by_key(&mut w.rt, "group-devices");
-    close(
-        group.y - top,
-        native::tokens::SPACE_2,
-        "Other devices at the head of the page",
-    );
-    press(&mut w, "settings-nav-report");
-    w.rt.finish_rows();
-    let (_, offset) = w.rt.scroll_offset(PAGE).expect("the page scrolls");
-    let (_, extent) = w.rt.scroll_extent(PAGE).expect("the page scrolls");
-    close(offset, extent, "the last group is at the end of the page");
 }
 
 #[test]
@@ -288,6 +236,7 @@ fn chatgpt_signed_in_says_so_and_signs_out() {
         json!({})
     });
     open(&mut w);
+    category(&mut w, "chatgpt");
     assert!(shows(&mut w.rt, "Signed in"));
     assert!(shows(
         &mut w.rt,
@@ -309,6 +258,7 @@ fn chatgpt_not_signed_in_asks_for_the_sign_in_and_opens_the_browser_at_its_addre
     let mut w = world();
     w.service.answer("get_chatgpt", json!({"signedIn": false}));
     open(&mut w);
+    category(&mut w, "chatgpt");
     assert!(shows(
         &mut w.rt,
         "Bots then run on your ChatGPT plan. The sign-in happens in your browser."
@@ -334,6 +284,7 @@ fn a_refused_sign_in_and_a_sign_in_that_failed_show_by_the_button() {
         "the sign-in could not start",
     );
     open(&mut w);
+    category(&mut w, "chatgpt");
     press(&mut w, "settings-sign-in");
     idle(&mut w);
     assert!(shows(&mut w.rt, "the sign-in could not start"));
@@ -368,6 +319,7 @@ fn the_keychain_notice_shows_only_while_macos_has_refused_and_asks_again() {
         }
     });
     open(&mut w);
+    category(&mut w, "chatgpt");
     assert!(shows(
         &mut w.rt,
         "Bate asks macOS again only when you say so."
@@ -398,10 +350,13 @@ fn a_group_says_loading_until_the_service_answers_and_why_when_it_does_not() {
     press(&mut w, "settings");
     settle(&mut w.rt, |a| a.state.idle());
     w.rt.finish_rows();
+    category(&mut w, "chatgpt");
     assert!(shows(
         &mut w.rt,
         "macOS has not let the service read the sign-in"
     ));
+    assert!(!has_key(&mut w.rt, "settings-sign-out"));
+    category(&mut w, "updates");
     assert!(shows(&mut w.rt, "the update feed cannot be read"));
     assert!(!has_key(&mut w.rt, "settings-sign-out"));
     assert!(!has_key(&mut w.rt, "settings-check-update"));
@@ -427,6 +382,7 @@ fn the_model_server_is_saved_as_typed_and_the_key_is_not_kept() {
         json!({})
     });
     open(&mut w);
+    category(&mut w, "model");
     assert_eq!(
         node(&mut w, "settings:url")["placeholder"],
         "http://127.0.0.1:1234/v1"
@@ -491,6 +447,7 @@ fn the_model_server_is_saved_as_typed_and_the_key_is_not_kept() {
 #[test]
 fn enter_in_a_field_of_the_model_server_saves_it() {
     let mut w = shown();
+    category(&mut w, "model");
     type_into(&mut w, "settings:url", "https://models.example.net/v1");
     assert!(w.rt.key_down(&KeyEvent::new("Enter")));
     w.service.wait_request(|r| r["type"] == "set_provider");
@@ -510,6 +467,7 @@ fn a_key_from_the_environment_cannot_be_removed_and_a_refused_server_shows_by_it
     w.service
         .refuse("set_provider", "bad_request", "the address needs a host");
     open(&mut w);
+    category(&mut w, "model");
     assert_eq!(
         node(&mut w, "settings:key")["placeholder"],
         "(key from the environment)"
@@ -543,6 +501,7 @@ fn saved_provider_profiles_are_fetched_and_rendered_in_model_server_section() {
         ]}),
     );
     open(&mut w);
+    category(&mut w, "model");
     idle(&mut w);
 
     assert!(shows(&mut w.rt, "Saved profiles"));
@@ -570,6 +529,7 @@ fn the_network_switch_sends_set_lan_and_says_saved() {
         json!({})
     });
     open(&mut w);
+    category(&mut w, "devices");
     assert_eq!(node(&mut w, "settings-lan")["checked"], true);
     assert!(shows(&mut w.rt, "Open on the other device"));
     assert!(shows(&mut w.rt, "https://192.168.1.20:8443"));
@@ -605,6 +565,7 @@ fn the_network_switch_sends_set_lan_and_says_saved() {
 #[test]
 fn a_refused_network_switch_shows_by_the_switch() {
     let mut w = shown();
+    category(&mut w, "devices");
     w.service.refuse(
         "set_lan",
         "lan_failed",
@@ -619,6 +580,7 @@ fn a_refused_network_switch_shows_by_the_switch() {
 #[test]
 fn pairing_shows_the_code_with_its_time_and_a_copy_and_closing_the_network_forgets_it() {
     let mut w = shown();
+    category(&mut w, "devices");
     assert!(shows(
         &mut w.rt,
         "Shows a code to enter on the other device."
@@ -666,6 +628,7 @@ fn pairing_shows_the_code_with_its_time_and_a_copy_and_closing_the_network_forge
 #[test]
 fn a_refused_pairing_shows_why_under_the_group() {
     let mut w = shown();
+    category(&mut w, "devices");
     w.service
         .refuse("pair_device", "busy", "a code is open already");
     press(&mut w, "settings-pair");
@@ -682,6 +645,7 @@ fn the_addresses_say_when_the_mac_is_on_no_network_and_name_the_tailscale_ones()
     status["tailscaleUrls"] = json!(["https://mac.tail-net.example:8443"]);
     w.service.answer("lan_status", status);
     open(&mut w);
+    category(&mut w, "devices");
     assert!(shows(&mut w.rt, "This Mac is on no network."));
     assert!(shows(&mut w.rt, "From anywhere on your Tailscale network"));
     assert!(shows(&mut w.rt, "https://mac.tail-net.example:8443"));
@@ -698,6 +662,7 @@ fn a_paired_device_says_when_it_was_seen_and_is_removed() {
         json!({})
     });
     open(&mut w);
+    category(&mut w, "devices");
     assert!(shows(&mut w.rt, "Sam's phone"));
     let says = texts(&mut w.rt);
     // The window's now is the pictures' (21:45), the device was seen 12 minutes before it.
@@ -732,6 +697,7 @@ fn a_paired_device_says_when_it_was_seen_and_is_removed() {
 #[test]
 fn a_device_that_could_not_be_removed_says_why() {
     let mut w = shown();
+    category(&mut w, "devices");
     w.service
         .refuse("remove_device", "no_such_device", "no such device");
     press(&mut w, "settings-remove-device-dev1");
@@ -773,6 +739,7 @@ fn the_ticker_asks_through_the_proxy_while_settings_is_shown() {
 #[test]
 fn the_helper_says_what_each_permission_is_and_opens_its_pane() {
     let mut w = shown();
+    category(&mut w, "helper");
     for (words, key) in [
         (
             "Read and control other apps: Allowed",
@@ -819,6 +786,7 @@ fn the_helper_that_is_not_installed_says_where_it_goes_and_a_pane_it_could_not_o
         "accessibility": null, "screenRecording": null, "fullDiskAccess": null}),
     );
     open(&mut w);
+    category(&mut w, "helper");
     assert!(shows(
         &mut w.rt,
         "Bots cannot see or control other apps until Bate Helper is installed at "
@@ -839,6 +807,7 @@ fn the_helper_that_is_not_installed_says_where_it_goes_and_a_pane_it_could_not_o
         "the helper did not start",
     );
     open(&mut w);
+    category(&mut w, "helper");
     assert!(shows(
         &mut w.rt,
         "Read your Messages history: Not allowed. If Bate Helper is not listed there, add it with the + button."
@@ -851,6 +820,7 @@ fn the_helper_that_is_not_installed_says_where_it_goes_and_a_pane_it_could_not_o
 #[test]
 fn the_helper_is_read_again_when_it_says_it_changed() {
     let mut w = shown();
+    category(&mut w, "helper");
     w.service.answer(
         "get_helper",
         json!({"installed": true, "path": "/Applications/Bate Helper.app", "connected": true,
@@ -888,6 +858,7 @@ fn the_shortcuts_folder_is_typed_saved_and_cleared() {
             now.clone()
         });
     open(&mut w);
+    category(&mut w, "shortcuts");
     assert!(has_key(&mut w.rt, "settings-shortcuts-save"));
     assert!(!has_key(&mut w.rt, "settings-shortcuts-clear"));
     type_into(&mut w, "settings:shortcuts-folder", "  Work ");
@@ -970,6 +941,7 @@ fn a_shortcut_is_recorded_from_the_next_chord_and_sent() {
         now.clone()
     });
     open(&mut w);
+    category(&mut w, "quick");
     assert!(shows(&mut w.rt, "Set a shortcut"));
     assert!(!has_key(&mut w.rt, "settings-shortcut-clear"));
     recording(&mut w);
@@ -1007,6 +979,7 @@ fn a_shortcut_is_recorded_from_the_next_chord_and_sent() {
 #[test]
 fn escape_and_tab_end_the_recording_and_send_nothing() {
     let mut w = shown();
+    category(&mut w, "quick");
     recording(&mut w);
     assert!(w.rt.key_down(&KeyEvent::new("Escape")));
     w.rt.finish_rows();
@@ -1022,6 +995,7 @@ fn escape_and_tab_end_the_recording_and_send_nothing() {
 #[test]
 fn a_chord_pressed_while_recording_is_the_shortcut_and_no_chord_of_the_window() {
     let mut w = shown();
+    category(&mut w, "quick");
     recording(&mut w);
     let open = |w: &mut World| w.rt.state().state.open.as_ref().map(|o| o.bot.clone());
     let was = open(&mut w);
@@ -1039,6 +1013,7 @@ fn a_chord_pressed_while_recording_is_the_shortcut_and_no_chord_of_the_window() 
 #[test]
 fn a_shortcut_the_service_refuses_shows_by_the_button() {
     let mut w = shown();
+    category(&mut w, "quick");
     w.service.refuse(
         "set_quick_ask",
         "bad_request",
@@ -1073,6 +1048,7 @@ fn the_switches_of_quick_ask_send_their_own_field() {
         now.clone()
     });
     open(&mut w);
+    category(&mut w, "quick");
     assert_eq!(node(&mut w, "settings-selection")["checked"], true);
     assert_eq!(node(&mut w, "settings-screenshot")["checked"], false);
     press(&mut w, "settings-screenshot");
@@ -1107,6 +1083,7 @@ fn without_the_helper_a_switch_that_is_off_cannot_be_turned_on() {
         "accessibility": null, "screenRecording": null, "fullDiskAccess": null}),
     );
     open(&mut w);
+    category(&mut w, "quick");
     assert!(shows(
         &mut w.rt,
         "Needs Bate Helper: see “Bate Helper” above. The screen, or a window you pick, goes with your question as a picture. macOS asks for Screen Recording the first time."
@@ -1135,6 +1112,7 @@ fn update(state: &str, available: Option<&str>, error: Option<&str>) -> Value {
 #[test]
 fn a_release_that_is_ready_is_installed_when_the_person_says() {
     let mut w = shown();
+    category(&mut w, "updates");
     assert!(shows(&mut w.rt, "Bate 0.9.0"));
     assert!(shows(
         &mut w.rt,
@@ -1171,6 +1149,7 @@ fn updates_say_what_each_state_means_and_which_buttons_it_has() {
         w.service
             .answer("get_update", update(state, available, None));
         open(&mut w);
+        category(&mut w, "updates");
         assert!(shows(&mut w.rt, "Bate 0.9.0"), "{state}");
         if !hint.is_empty() {
             assert!(shows(&mut w.rt, hint), "{state}: {hint}");
@@ -1201,6 +1180,7 @@ fn a_check_asks_and_shows_what_the_service_says_is_wrong() {
     w.service
         .answer("get_update", update("current", None, None));
     open(&mut w);
+    category(&mut w, "updates");
     press(&mut w, "settings-check-update");
     idle(&mut w);
     assert_eq!(fields_of(&only(&w, "check_update")), json!({}));
@@ -1228,12 +1208,14 @@ fn the_reason_the_last_check_failed_shows_under_the_version() {
         update("error", None, Some("the feed could not be reached")),
     );
     open(&mut w);
+    category(&mut w, "updates");
     assert!(shows(&mut w.rt, "the feed could not be reached"));
 }
 
 #[test]
 fn the_update_is_read_again_when_the_service_says_it_changed() {
     let mut w = shown();
+    category(&mut w, "updates");
     w.service
         .answer("get_update", update("current", None, None));
     w.service.send(json!({"type": "update_changed"}));
@@ -1275,6 +1257,7 @@ fn notifications_section_changes_level_saves_quiet_hours_and_snoozes_determinist
             }
         });
     open(&mut w);
+    category(&mut w, "notifications");
 
     assert_eq!(chosen(&mut w.rt, "settings-notify-level"), "Approvals only");
     assert_eq!(node(&mut w, "settings:quiet-start")["value"], "22:00");
@@ -1393,6 +1376,7 @@ fn notifications_section_changes_level_saves_quiet_hours_and_snoozes_determinist
 #[test]
 fn a_refused_notifications_change_shows_by_its_row() {
     let mut w = shown();
+    category(&mut w, "notifications");
     w.service.refuse(
         "set_notifications",
         "bad_request",
@@ -1409,6 +1393,7 @@ fn a_refused_notifications_change_shows_by_its_row() {
 #[test]
 fn a_bug_report_is_exported_and_its_path_is_shown() {
     let mut w = shown();
+    category(&mut w, "report");
     assert!(shows(&mut w.rt, "Logs and a summary of the settings"));
     assert!(shows(&mut w.rt, "Conversations are not included."));
     assert!(!shows(&mut w.rt, "Saved to"));
@@ -1422,6 +1407,7 @@ fn a_bug_report_is_exported_and_its_path_is_shown() {
 #[test]
 fn a_bug_report_that_could_not_be_made_says_why() {
     let mut w = shown();
+    category(&mut w, "report");
     w.service.refuse(
         "export_report",
         "export_failed",

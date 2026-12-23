@@ -303,51 +303,19 @@ pub fn enter(app: &mut App) -> Vec<String> {
     Vec::new()
 }
 
-/// Settings is opened at `section`, from the palette or a link: the list marks it and the scroller
-/// goes to it.
+/// Settings is opened at `section`, from the palette or a link: that category is the one shown.
 pub fn open_at(app: &mut App, act: &mut Act, section: Section) {
     app.go(Screen::Settings);
+    show(app, act, section);
+}
+
+/// Where the top of the page is, for `show`.
+const TOP: &str = "settings-top";
+
+/// Shows the category `section`, from its top.
+fn show(app: &mut App, act: &mut Act, section: Section) {
     app.settings.current = section;
-    jump(act, section);
-}
-
-/// The scroller goes to the group of `section`, its heading at the top of the page, or as high as
-/// the page lets it. The scroller only moves as little as it takes to bring something into view,
-/// and something taller than the view in by its start: so it goes to the end first (to a box that
-/// is far below everything), then to the anchor of the group, a box as tall as the window that
-/// starts at the group, which comes in by its start unless it is in view, as it is at the end only
-/// when the page cannot go further.
-fn jump(act: &mut Act, section: Section) {
-    act.scroll_into_view(END);
-    act.scroll_into_view(format!("anchor-{}", section.id()));
-}
-
-/// Where the end of the page is, for `jump`.
-const END: &str = "anchor-end";
-
-/// `group` with its anchor: a box as tall as the window, out of the flow, that starts `--space-2`
-/// above the group, where the first group is in the page. The last group has the end's too.
-fn anchored(cx: &Cx, section: Section, group: V) -> V {
-    let height = cx.size().1;
-    let mut wrap = col().child(
-        weft::el()
-            .key(format!("anchor-{}", section.id()))
-            .absolute()
-            .left(0.0)
-            .top(-SPACE_2)
-            .size(1.0, height),
-    );
-    if section == Section::Report {
-        wrap = wrap.child(
-            weft::el()
-                .key(END)
-                .absolute()
-                .left(0.0)
-                .top(height * 100.0)
-                .size(1.0, height),
-        );
-    }
-    wrap.child(group)
+    act.scroll_into_view(TOP);
 }
 
 /// The other devices are asked for again (they pair from their side). It does nothing unless
@@ -519,51 +487,40 @@ pub fn small(k: &Tokens, key: &str, label: &str, kind: Kind, enabled: bool) -> V
 
 // ---- The screen ----
 
-/// What is under the header ("Settings", drawn by the sheet): the list of sections, which stays
-/// in sight, and every section in one scroll.
+/// What is under the header ("Settings", drawn by the sheet): the list of categories, which stays
+/// in sight, and the one that is shown.
 pub fn screen(app: &App, cx: &Cx, k: &Tokens) -> V {
-    let mut sections = vec![
-        anchored(cx, Section::Appearance, appearance(app, cx, k)),
-        anchored(cx, Section::ChatGpt, chatgpt(app, k)),
-        anchored(cx, Section::Claude, claude(app, k)),
-        anchored(cx, Section::Model, model(app, k)),
-    ];
-    let mut devices = devices::groups(app, k).into_iter();
-    let first = devices.next().expect("the devices group");
-    let mut together = col().child(anchored(cx, Section::Devices, first));
-    // The paired devices follow the group, `--space-5` below it, as any group does.
-    for more in devices {
-        together = together.gap(SPACE_5).child(more);
-    }
-    sections.push(together);
-    sections.push(anchored(cx, Section::Helper, helper::group(app, k)));
-    sections.push(anchored(cx, Section::Quick, quick::group(app, cx, k)));
-    sections.push(anchored(cx, Section::Voice, voice::group(app, cx, k)));
-    sections.push(anchored(cx, Section::Shortcuts, shortcuts::group(app, k)));
-    sections.push(anchored(cx, Section::Vault, vault::group(app, k)));
-    sections.push(anchored(cx, Section::Updates, updates::group(app, k)));
-    sections.push(anchored(
-        cx,
-        Section::Notifications,
-        notifications(app, cx, k),
-    ));
-    sections.push(anchored(cx, Section::Report, report(app, k)));
+    let section = match app.settings.current {
+        Section::Appearance => appearance(app, cx, k),
+        Section::ChatGpt => chatgpt(app, k),
+        Section::Claude => claude(app, k),
+        Section::Model => model(app, k),
+        // The paired devices follow their group, `--space-5` below it, as any group does.
+        Section::Devices => col().gap(SPACE_5).children(devices::groups(app, k)),
+        Section::Helper => helper::group(app, k),
+        Section::Quick => quick::group(app, cx, k),
+        Section::Voice => voice::group(app, cx, k),
+        Section::Shortcuts => shortcuts::group(app, k),
+        Section::Vault => vault::group(app, k),
+        Section::Updates => updates::group(app, k),
+        Section::Notifications => notifications(app, cx, k),
+        Section::Report => report(app, k),
+    };
     // The list starts `--space-2` left of the content, so that the words of its rows start at its
     // edge; the content starts `--space-2` lower, which is the page's own offset.
     // Too narrow for the list beside the settings, its buttons go in lines above them.
     let narrow = cx.size().0 < NARROW_W;
     let shell = if narrow { col() } else { row() };
-    shell
+    // The list and the category are together the column every page has, so that the list's words
+    // start at the title's edge.
+    let shell = shell
         .key("settings")
         .enter(crate::controls::arrive())
         .grow(1.0)
         .h(0.0)
-        .pad_edges(Edges {
-            top: 0.0,
-            right: 0.0,
-            bottom: 0.0,
-            left: SPACE_5 - SPACE_2,
-        })
+        .w_full()
+        .max_w(THREAD_W + 2.0 * SPACE_5)
+        .pad_xy(SPACE_5 - SPACE_2, 0.0)
         .gap(SPACE_5)
         .child(nav(app, k, narrow))
         .child(
@@ -578,12 +535,19 @@ pub fn screen(app: &App, cx: &Cx, k: &Tokens) -> V {
             .scroll_y()
             .pad_edges(Edges {
                 top: SPACE_2,
-                right: SPACE_5,
+                right: SPACE_2,
                 bottom: SPACE_5,
                 left: 0.0,
             })
-            .child(col().w_full().max_w(THREAD_W).child(forms::stack(sections))),
-        )
+            .child(
+                col()
+                    .w_full()
+                    .max_w(THREAD_W)
+                    .child(weft::el().key(TOP).h(0.0).shrink(0.0))
+                    .child(forms::stack(vec![section])),
+            ),
+        );
+    col().grow(1.0).h(0.0).align(Align::Center).child(shell)
 }
 
 /// `.settings nav`: a button for each section, the one shown marked.
@@ -618,10 +582,7 @@ fn nav(app: &App, k: &Tokens, narrow: bool) -> V {
             weft::Color::TRANSPARENT
         })
         .hover_fill(k.bg_hover)
-        .on_press_with(move |app: &mut App, act| {
-            app.settings.current = section;
-            jump(act, section);
-        })
+        .on_press_with(move |app: &mut App, act| show(app, act, section))
         .child(words(section.title(), SIZE_UI, LEADING, k.fg).weight(400));
         list = list.child(if narrow { button } else { button.w_full() });
     }
