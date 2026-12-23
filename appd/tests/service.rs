@@ -45685,7 +45685,10 @@ fn a_device_can_neither_read_nor_write_a_room_of_chosen_bots() {
     });
     let mut w = Window::connect(&home);
     let (a, b) = (w.create_bot(), w.create_bot());
-    let id = w.ok("set_room", json!({"room": {"name": "Desk", "bots": [a, b]}}))["room"]["id"]
+    let id = w.ok(
+        "set_room",
+        json!({"room": {"name": "Desk", "bots": [a, b]}}),
+    )["room"]["id"]
         .as_str()
         .unwrap()
         .to_owned();
