@@ -38,6 +38,7 @@ pub mod signer;
 pub mod skills;
 pub mod surfaces;
 pub mod undo;
+pub mod vault;
 
 /// Engine protocol version this build speaks; an engine announces it in `ready`.
 pub const PROTOCOL: u32 = 1;
@@ -209,6 +210,16 @@ pub enum Op {
     StepLimit { steps: u32 },
     /// Whether the model provider's own web search tool is offered, where it has one; on until told otherwise.
     WebSearch { on: bool },
+    /// Whether this bot is offered the `vault` tool (the person's notes); off until told otherwise.
+    Vault { on: bool },
+    /// What came of the open `vault` request.
+    VaultResult {
+        request: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        output: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
     /// The bots this one may message: the whole list each time. `leads`: it leads its project.
     Peers {
         peers: Vec<projects::Peer>,
@@ -414,6 +425,12 @@ pub enum Event {
     Apple {
         request: String,
         tool: String,
+        args: Map<String, Value>,
+    },
+    /// Something to do with the person's notes (`vault` module), which the service does. The
+    /// engine waits until the service sends `vault_result` for `request`.
+    Vault {
+        request: String,
         args: Map<String, Value>,
     },
     /// The model set itself a later turn (`check_back`, with `minutes` or `at`, and `note`),

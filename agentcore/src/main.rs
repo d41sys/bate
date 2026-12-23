@@ -115,6 +115,8 @@ struct Engine {
     steps: u32,
     /// Whether the provider's web search tool is offered; set by the service.
     web_search: bool,
+    /// Whether the `vault` tool is offered; set by the service.
+    vault: bool,
     /// What each model server refused (its web search tool, the usage option, reasoning
     /// effort): left out of that server's requests until the engine ends.
     refused: Arc<model::Refused>,
@@ -224,6 +226,7 @@ fn main() {
         session_nonce: turn::new_session_nonce(),
         steps: proto::STEP_LIMIT,
         web_search: true,
+        vault: false,
         refused: Arc::default(),
         running: None,
         model: default_model(),
@@ -342,12 +345,13 @@ impl Engine {
 
     fn handle(&mut self, id: String, op: Op) {
         // What a `reply`, a `browser_result`, a `desktop_result`, an `apple_result` or a
-        // `check_back_result` may answer: a message, or a browser, desktop, Apple app or
-        // `check_back` request.
+        // `check_back_result` may answer: a message, or a browser, desktop, Apple app,
+        // `check_back` or `vault` request.
         let prefix = match op {
             Op::BrowserResult { .. } => 'b',
             Op::DesktopResult { .. } => 'd',
             Op::AppleResult { .. } => 'a',
+            Op::VaultResult { .. } => 'v',
             Op::CheckBackResult { .. } => 'c',
             _ => 'm',
         };
@@ -674,6 +678,10 @@ impl Engine {
                 self.web_search = on;
                 self.respond(id, Ok(()));
             }
+            Op::Vault { on } => {
+                self.vault = on;
+                self.respond(id, Ok(()));
+            }
             Op::StepLimit { steps } => match steps {
                 0 => self.respond(id, Err("`steps` must be at least 1".into())),
                 steps => {
@@ -736,6 +744,11 @@ impl Engine {
                 error,
             }
             | Op::CheckBackResult {
+                request: message,
+                output: text,
+                error,
+            }
+            | Op::VaultResult {
                 request: message,
                 output: text,
                 error,
@@ -914,6 +927,7 @@ impl Engine {
             session_nonce: self.session_nonce.clone(),
             steps: self.steps,
             web_search: self.web_search,
+            vault: self.vault,
             check,
             mode,
             control,

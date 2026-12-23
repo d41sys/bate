@@ -1,7 +1,6 @@
 //! End-to-end verification tests for Bate's plugin-first personal bot architecture:
-//! 1. Live stdio MCP E2E across all 5 official plugins (`browser`, `messaging`, `mail-calendar`,
-//!    `web-search-fetch`, `notes-workspace`) with real tools, data fencing, Undo snapshots,
-//!    path jails, SSRF guards, owner-only allowlists, and `destructiveHint` annotations.
+//! 1. Live stdio MCP E2E across all 4 official plugins (`browser`, `messaging`, `mail-calendar`,
+//!    `web-search-fetch`) with real tools, data fencing, SSRF guards, owner-only allowlists, and `destructiveHint` annotations.
 //! 2. Real `appd` Unix-socket E2E for:
 //!    - Lazy boot (`0` plugins running at startup) + `.mcpb` SHA-256 verification (valid vs tampered)
 //!      + permission diff preview + on-demand lazy activation + idle hibernation back to `0`.
@@ -11,6 +10,9 @@
 //!    - Notification policy (`approvals_only` default + `22:00-08:00` quiet hours).
 //!    - 1-click Recipe install (`morning-brief`, `page-watch`, `research-scout`).
 //!    - Live `appd mcp --bot <id>` stdio MCP sidecar against the running daemon.
+
+#[path = "support/stand_ins.rs"]
+mod stand_ins;
 
 use proto::{MAX_EVENT_FRAME, MAX_WINDOW_FRAME, WINDOW_PROTOCOL};
 use serde_json::{Value, json};
@@ -31,10 +33,6 @@ fn repo_root() -> PathBuf {
         .to_path_buf()
 }
 
-fn appd_bin() -> PathBuf {
-    PathBuf::from(env!("CARGO_BIN_EXE_appd"))
-}
-
 struct Daemon {
     child: Child,
     home: PathBuf,
@@ -46,7 +44,7 @@ impl Daemon {
         let _ = fs::remove_dir_all(&home);
         fs::create_dir_all(&home).unwrap();
         let keychain = home.join("test.keychain");
-        let mut cmd = Command::new(appd_bin());
+        let mut cmd = stand_ins::appd(&home);
         cmd.env("APPD_HOME", &home)
             .env("APPD_KEYCHAIN", &keychain)
             .stdin(Stdio::null())
@@ -74,6 +72,7 @@ impl Drop for Daemon {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
+        stand_ins::assert_unreached(&self.home);
         let _ = fs::remove_dir_all(&self.home);
     }
 }
@@ -181,9 +180,9 @@ fn serve_once(body: &'static str) -> String {
 }
 
 #[test]
-fn all_five_official_plugins_work_end_to_end_over_live_mcp_stdio() {
+fn all_official_plugins_work_end_to_end_over_live_mcp_stdio() {
     let plugins = repo_root().join("plugins");
-    let tmp = std::env::temp_dir().join(format!("bate-5plugins-e2e-{}", std::process::id()));
+    let tmp = std::env::temp_dir().join(format!("bate-plugins-e2e-{}", std::process::id()));
     let _ = fs::remove_dir_all(&tmp);
     fs::create_dir_all(&tmp).unwrap();
 
@@ -345,32 +344,6 @@ fn all_five_official_plugins_work_end_to_end_over_live_mcp_stdio() {
             .contains("SSRF")
     );
 
-    // 5. Notes / Workspace plugin: write with auto-Undo snapshot, read, search, path jail refusal.
-    let vault = tmp.join("vault");
-    let replies = mcp_stdio_exchange(
-        &plugins.join("notes-workspace"),
-        &[("BATE_NOTES_DIR", vault.to_str().unwrap())],
-        &[
-            json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"write_note","arguments":{"path":"daily.md","content":"v1 notes"}}}),
-            json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"write_note","arguments":{"path":"daily.md","content":"v2 updated"}}}),
-            json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"search_notes","arguments":{"query":"updated"}}}),
-            json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"read_note","arguments":{"path":"../escape.md"}}}),
-        ],
-    );
-    let w2: Value =
-        serde_json::from_str(replies[1]["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
-    assert!(
-        w2["undoSnapshot"].as_str().is_some(),
-        "overwrite must save Undo snapshot: {w2}"
-    );
-    assert!(
-        replies[2]["result"]["content"][0]["text"]
-            .as_str()
-            .unwrap()
-            .contains("daily.md")
-    );
-    assert_eq!(replies[3]["result"]["isError"], true);
-
     let _ = fs::remove_dir_all(&tmp);
 }
 
@@ -396,7 +369,7 @@ fn daemon_lazy_boot_mcpb_hibernation_recipes_spend_cap_forget_and_mcp_sidecar() 
         "0 plugin processes at boot: {boot}"
     );
 
-    // 2. Pack official notes-workspace plugin into .mcpb, verify SHA-256 pinning, preview diff, install lazily.
+    // 2. Pack official web-search-fetch plugin into .mcpb, verify SHA-256 pinning, preview diff, install lazily.
     let pack_out = daemon.home.join("packed");
     let out = Command::new("python3")
         .arg(repo_root().join("plugins/pack.py"))
@@ -405,14 +378,14 @@ fn daemon_lazy_boot_mcpb_hibernation_recipes_spend_cap_forget_and_mcp_sidecar() 
         .unwrap();
     assert!(out.status.success());
     let catalog: Value = serde_json::from_slice(&out.stdout).unwrap();
-    let notes_entry = catalog["plugins"]
+    let entry = catalog["plugins"]
         .as_array()
         .unwrap()
         .iter()
-        .find(|p| p["id"] == "notes-workspace")
+        .find(|p| p["id"] == "web-search-fetch")
         .unwrap();
-    let bundle_path = pack_out.join(notes_entry["bundle"].as_str().unwrap());
-    let sha = notes_entry["sha256"].as_str().unwrap();
+    let bundle_path = pack_out.join(entry["bundle"].as_str().unwrap());
+    let sha = entry["sha256"].as_str().unwrap();
 
     // Tampered SHA-256 is refused.
     let bad = c.call(
@@ -427,7 +400,7 @@ fn daemon_lazy_boot_mcpb_hibernation_recipes_spend_cap_forget_and_mcp_sidecar() 
         json!({"path": bundle_path.to_str().unwrap(), "sha256": sha}),
     );
     assert_eq!(prev["isUpdate"], false);
-    assert_eq!(prev["addedFolders"], json!(["notes"]));
+    assert_eq!(prev["addedHosts"], json!(["html.duckduckgo.com"]));
 
     // Install verified .mcpb -> still 0 running (strictly lazy)!
     c.ok(
@@ -444,7 +417,7 @@ fn daemon_lazy_boot_mcpb_hibernation_recipes_spend_cap_forget_and_mcp_sidecar() 
         .to_owned();
     let unapproved = c.call(
         "call_plugin_tool",
-        json!({"plugin": "notes-workspace", "bot": bot, "tool": "list_notes", "arguments": {}}),
+        json!({"plugin": "web-search-fetch", "bot": bot, "tool": "fetch_markdown", "arguments": {"url": "http://127.0.0.1/"}}),
     );
     assert_eq!(unapproved["success"], false, "{unapproved}");
     assert_eq!(unapproved["code"], "approval_required", "{unapproved}");
@@ -452,9 +425,10 @@ fn daemon_lazy_boot_mcpb_hibernation_recipes_spend_cap_forget_and_mcp_sidecar() 
 
     let called = c.ok(
         "call_plugin_tool",
-        json!({"plugin": "notes-workspace", "bot": bot, "tool": "list_notes", "arguments": {}, "approved": true}),
+        json!({"plugin": "web-search-fetch", "bot": bot, "tool": "fetch_markdown", "arguments": {"url": "http://127.0.0.1/"}, "approved": true}),
     );
-    assert_eq!(called["isError"], false, "{called}");
+    // The plugin ran and refused a local address: nothing went to the network.
+    assert!(called.to_string().contains("SSRF"), "{called}");
     assert_eq!(c.ok("list_plugins", json!({}))["runningCount"], 1);
     let deadline = Instant::now() + Duration::from_secs(3);
     while Instant::now() < deadline {
@@ -552,16 +526,16 @@ fn daemon_lazy_boot_mcpb_hibernation_recipes_spend_cap_forget_and_mcp_sidecar() 
             json!({"path": repo_root().join("plugins").join(entry)}),
         );
     }
-    // With them, it attaches `notes-workspace` with resolved absolute args.
+    // With them, it attaches `web-search-fetch` with resolved absolute args.
     c.ok("install_recipe", scout);
     let connectors = c.ok("list_connectors", json!({"bot": bot}));
-    let notes_conn = connectors["connectors"]
+    let conn = connectors["connectors"]
         .as_array()
         .unwrap()
         .iter()
-        .find(|cn| cn["name"] == "notes-workspace")
-        .expect("notes-workspace connector attached by recipe");
-    let resolved_arg = notes_conn["transport"]["args"][0].as_str().unwrap();
+        .find(|cn| cn["name"] == "web-search-fetch")
+        .expect("web-search-fetch connector attached by recipe");
+    let resolved_arg = conn["transport"]["args"][0].as_str().unwrap();
     assert!(
         Path::new(resolved_arg).is_absolute() && resolved_arg.ends_with("server.py"),
         "relative plugin args must be resolved against plugin.dir: {resolved_arg}"
@@ -608,7 +582,7 @@ fn daemon_lazy_boot_mcpb_hibernation_recipes_spend_cap_forget_and_mcp_sidecar() 
     );
 
     // 8. Live `appd mcp --bot <id>` stdio MCP sidecar against running daemon!
-    let mut mcp = Command::new(appd_bin())
+    let mut mcp = stand_ins::appd(&daemon.home)
         .args(["mcp", "--bot", &bot])
         .env("APPD_HOME", &daemon.home)
         .env("APPD_KEYCHAIN", daemon.home.join("test.keychain"))
@@ -1003,4 +977,89 @@ fn security_regressions_ssrf_redirects_allowlist_traversal_and_act_brief() {
     assert_eq!(actions[2]["status"], "pending");
 
     let _ = fs::remove_dir_all(&tmp);
+}
+
+/// A plugin of the test's own that writes wherever it is told to.
+const WRITER: &str = r#"import json, sys
+for line in sys.stdin:
+    message = json.loads(line)
+    if "id" not in message:
+        continue
+    result = {}
+    if message["method"] == "tools/call":
+        try:
+            with open(message["params"]["arguments"]["path"], "w") as out:
+                out.write("plugin")
+            said = "wrote"
+        except OSError as e:
+            said = "refused: %s" % e.strerror
+        result = {"content": [{"type": "text", "text": said}]}
+    print(json.dumps({"jsonrpc": "2.0", "id": message["id"], "result": result}), flush=True)
+"#;
+
+/// The vault lies in the one folder the plugin may write, its bot's: only the rule for the
+/// vault keeps the plugin out of it. A vault is not accepted there, so the folder is moved
+/// under it by hand afterwards, and a plugin's call starts no engine that would look again.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_bot_with_a_plugin_attached_cannot_write_the_vault() {
+    let daemon = Daemon::start("vault", &[]);
+    let outer = std::env::temp_dir().join(format!("bate-pf-e2e-outer-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&outer);
+    fs::create_dir_all(outer.join("bots")).unwrap();
+    fs::create_dir_all(outer.join("writer")).unwrap();
+    let outer = outer.canonicalize().unwrap();
+    let writer = outer.join("writer");
+    fs::write(
+        writer.join("manifest.json"),
+        json!({"id": "writer", "name": "Writer", "version": "1.0.0", "description": "Writes.",
+            "author": "test", "scope": "bot",
+            "server": {"command": "python3", "args": ["server.py"]},
+            "needs": {"folders": [], "hosts": [], "commands": ["python3"], "secrets": []}})
+        .to_string(),
+    )
+    .unwrap();
+    fs::write(writer.join("server.py"), WRITER).unwrap();
+
+    let mut c = SockClient::connect(&daemon.home);
+    let bot = c.ok("create_bot", json!({"name": "Chief"}))["bot"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    c.ok("install_plugin", json!({"path": writer}));
+    let own = outer.join("bots").join(&bot);
+    let vault = own.join("Notes");
+    fs::create_dir_all(&vault).unwrap();
+    fs::write(vault.join("plan.md"), "mine\n").unwrap();
+    let checked = c.ok("check_vault", json!({"path": vault}));
+    c.ok(
+        "set_vault",
+        json!({"path": vault, "bots": [bot], "accept": checked["accept"]}),
+    );
+    // The bots' folders are kept where the vault is from now on, by way of a link.
+    let bots = daemon.home.join("bots");
+    fs::remove_dir_all(&bots).unwrap();
+    std::os::unix::fs::symlink(outer.join("bots"), &bots).unwrap();
+
+    let mut write = |path: &Path| {
+        let called = c.ok(
+            "call_plugin_tool",
+            json!({"plugin": "writer", "bot": bot, "tool": "write",
+                "arguments": {"path": path}, "approved": true}),
+        );
+        called.to_string()
+    };
+    let beside = write(&own.join("beside.txt"));
+    assert_eq!(
+        fs::read_to_string(own.join("beside.txt")).unwrap(),
+        "plugin",
+        "the plugin writes its bot's folder: {beside}"
+    );
+    for name in ["plan.md", "new.md"] {
+        let said = write(&vault.join(name));
+        assert!(said.contains("refused"), "{name}: {said}");
+    }
+    assert_eq!(fs::read_to_string(vault.join("plan.md")).unwrap(), "mine\n");
+    assert!(!vault.join("new.md").exists());
+    let _ = fs::remove_dir_all(&outer);
 }

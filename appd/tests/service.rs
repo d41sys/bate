@@ -1,6 +1,9 @@
 //! Starts the real `appd` with a private home folder and a fake engine, and
 //! talks to it over its socket the way a window does.
 
+#[path = "support/stand_ins.rs"]
+mod stand_ins;
+
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::fs::PermissionsExt;
@@ -289,6 +292,17 @@ while IFS= read -r line; do
           echo "$ok"; echo "{\"type\":\"turn_start\",\"nonce\":\"$nonce\"}"
           echo "{\"type\":\"browser\",\"request\":\"b-$nonce\",\"action\":$action}"
           echo '{"type":"text","delta":"browsing"}' ;;
+        *'"text":"vault '*)
+          rest=$(printf '%s' "$line" | sed 's/.*"text":"vault \([^"]*\)".*/\1/')
+          act=${rest%% *}; rest=${rest#* }; path=${rest%% *}; content=${rest#* }
+          case "$act" in
+            propose) args="\"action\":\"propose\",\"path\":\"$path\",\"content\":\"$content\"" ;;
+            search) args="\"action\":\"search\",\"query\":\"$path\"" ;;
+            list) args="\"action\":\"list\"" ;;
+            *) args="\"action\":\"$act\",\"path\":\"$path\"" ;;
+          esac
+          echo "$ok"; echo "{\"type\":\"turn_start\",\"nonce\":\"$nonce\"}"
+          printf '%s\n' "{\"type\":\"vault\",\"request\":\"v-$nonce\",\"args\":{$args}}" ;;
         *'"text":"checking"'*)
           echo "$ok"; echo "{\"type\":\"turn_start\",\"nonce\":\"$nonce\"}"
           echo '{"type":"text","delta":"first"}'
@@ -385,6 +399,7 @@ while IFS= read -r line; do
       else
         echo '{"type":"turn_end","reason":"done"}'
       fi ;;
+    *'"type":"vault_result"'*) printf '%s\n' "$line" >> vault.log; echo "$ok"; echo '{"type":"turn_end","reason":"done"}' ;;
     *'"type":"browser_result"'*) printf '%s\n' "$line" >> browser.log; echo "$ok"; echo '{"type":"turn_end","reason":"done"}' ;;
     *'"type":"desktop_result"'*) printf '%s\n' "$line" >> desktop.log; echo "$ok"; echo '{"type":"turn_end","reason":"done"}' ;;
     *'"type":"reply"'*)
@@ -430,6 +445,7 @@ impl std::ops::Deref for Home {
 impl Drop for Home {
     fn drop(&mut self) {
         if !std::thread::panicking() {
+            stand_ins::assert_unreached(&self.0);
             let _ = fs::remove_dir_all(&self.0);
             return;
         }
@@ -464,7 +480,7 @@ impl Service {
 
     /// `engine` sets the environment that picks and configures the engine.
     fn start_with(home: &Path, engine: impl FnOnce(&mut Command)) -> Service {
-        let mut appd = Command::new(env!("CARGO_BIN_EXE_appd"));
+        let mut appd = stand_ins::appd(home);
         // A keychain file of the test's own: never the login keychain. A test may override it.
         appd.env("APPD_KEYCHAIN", home.join("keychain"))
             .env("SHELL", home.join("fake-shell"));
@@ -1000,7 +1016,7 @@ fn a_service_signed_with_a_certificate_refuses_a_window_signed_otherwise() {
 
 /// `appd <command>` as if run from `app`, with a fake in place of macOS's login items.
 fn appd_in_bundle(home: &Path, fake: &Path, app: &Path, command: &str) -> std::process::Output {
-    Command::new(env!("CARGO_BIN_EXE_appd"))
+    stand_ins::appd(home)
         .arg(command)
         .env_remove("APPD_HOME")
         .env("HOME", home)
@@ -11051,7 +11067,8 @@ impl Releases {
 
 /// Runs the real `appd update ...`; its output.
 fn appd_update(args: &[&str], key: Option<&str>) -> String {
-    let mut appd = Command::new(env!("CARGO_BIN_EXE_appd"));
+    let own = std::env::temp_dir().join(format!("appd-{}-update", std::process::id()));
+    let mut appd = stand_ins::appd(&own);
     appd.arg("update").args(args);
     if let Some(key) = key {
         appd.env("BATE_UPDATE_KEY", key);
@@ -21153,6 +21170,11 @@ const ANSWERS_LATER: &[&str] = &[
     "list_plugins",
     "list_recipes",
     "install_recipe",
+    // The vault's folder is read and written on threads of their own.
+    "check_vault",
+    "set_vault",
+    "list_proposals",
+    "act_note",
 ];
 
 const WALK_SEED: u64 = 0x2026_0260;
@@ -24279,7 +24301,7 @@ fn status_and_doctor_cli_report_stopped_and_live_service_without_secrets() {
     let fake_engine = home.join("fake-engine");
     let missing_helper = home.join("no-helper");
     let run_cli = |target_home: &Path, args: &[&str]| {
-        Command::new(env!("CARGO_BIN_EXE_appd"))
+        stand_ins::appd(&home)
             .args(args)
             .env("APPD_HOME", target_home)
             .env("APPD_ENGINE", &fake_engine)
@@ -24586,7 +24608,7 @@ fn list_skills_reports_missing_requirements_without_leaking_paths_and_doctor_war
 
     // `appd doctor --json` reports `healthy: true` with `skills: warn` while `gated-skill` is enabled.
     let run_doctor = || {
-        let out = Command::new(env!("CARGO_BIN_EXE_appd"))
+        let out = stand_ins::appd(&home)
             .args(["doctor", "--json"])
             .env("APPD_HOME", &*home)
             .env("APPD_ENGINE", home.join("fake-engine"))
@@ -29435,7 +29457,7 @@ fn routine_delivery_outbox_scrubs_retries_and_dead_letters() {
     assert!(!dead_rows[0].0.contains(&test_secret));
     assert!(!dead_rows[0].2.contains(Telegram::TOKEN));
 
-    let out = Command::new(env!("CARGO_BIN_EXE_appd"))
+    let out = stand_ins::appd(&home)
         .args(["doctor", "--json"])
         .env("APPD_HOME", &*home)
         .env("APPD_ENGINE", home.join("fake-engine"))
@@ -33036,7 +33058,7 @@ fn doctor_login_item_reports_enabled_and_warning_states_with_fake_service() {
     fs::create_dir_all(&fake_dir).unwrap();
 
     let run_doctor = |bundle: Option<&Path>| -> Value {
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_appd"));
+        let mut cmd = stand_ins::appd(&home);
         cmd.args(["doctor", "--json"])
             .env("APPD_HOME", &*home)
             .env("APPD_ENGINE", home.join("fake-engine"))
@@ -37980,19 +38002,19 @@ fn a_mac_that_refuses_mail_or_a_bot_that_may_not_read_installs_nothing() {
     assert!(grants_of(&mut w, &bot).is_empty());
 }
 
-/// The bot's `notes-workspace` connector as someone else set it up, with an "Always" grant for
+/// The bot's `web-search-fetch` connector as someone else set it up, with an "Always" grant for
 /// one of its tools, and a sign-in and a secret header that are both in the Keychain. The service
 /// is started again, as that is when it moves a sign-in there.
 fn earlier_connector(home: &Path, service: Service, mut w: Window, bot: &str) -> (Service, Window) {
     w.ok(
         "set_connector",
-        json!({"bot": bot, "connector": {"name": "notes-workspace", "enabled": true, "oauth": true,
+        json!({"bot": bot, "connector": {"name": "web-search-fetch", "enabled": true, "oauth": true,
             "transport": {"type": "http", "url": "https://old.example/mcp",
                 "headers": {"x-team": made_up("team")}}}}),
     );
     w.send(
         "prompt",
-        json!({"bot": bot, "nonce": "grant", "text": "ask_apple connector notes-workspace__list go"}),
+        json!({"bot": bot, "nonce": "grant", "text": "ask_apple connector web-search-fetch__list go"}),
     );
     let question = card(&mut w, bot);
     w.ok(
@@ -38002,7 +38024,7 @@ fn earlier_connector(home: &Path, service: Service, mut w: Window, bot: &str) ->
     w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "turn_end");
     let db = rusqlite::Connection::open(home.join("app.db")).unwrap();
     db.execute(
-        "INSERT OR REPLACE INTO oauth VALUES (?1, 'notes-workspace', 'k-old', ?2)",
+        "INSERT OR REPLACE INTO oauth VALUES (?1, 'web-search-fetch', 'k-old', ?2)",
         rusqlite::params![
             bot,
             r#"{"access":"a","refresh":null,"expires_ms":null,"token_endpoint":"https://old.example/token","client_id":"c","resource":"https://old.example/mcp"}"#
@@ -38024,14 +38046,14 @@ fn earlier_connector(home: &Path, service: Service, mut w: Window, bot: &str) ->
     (service, w)
 }
 
-/// Which of the Keychain items of the bot's `notes-workspace` connector there are: its
+/// Which of the Keychain items of the bot's `web-search-fetch` connector there are: its
 /// sign-in, its headers and its environment.
 fn notes_secrets(home: &Path, bot: &str) -> [bool; 3] {
     let items = keychain_items(home);
     [
-        format!("oauth:{bot}:notes-workspace"),
-        format!("connector:{bot}:notes-workspace:headers"),
-        format!("connector:{bot}:notes-workspace:env"),
+        format!("oauth:{bot}:web-search-fetch"),
+        format!("connector:{bot}:web-search-fetch:headers"),
+        format!("connector:{bot}:web-search-fetch:env"),
     ]
     .map(|account| items.contains(&format!("\"{account}\"")))
 }
@@ -38063,7 +38085,7 @@ fn a_recipe_that_cannot_be_installed_whole_leaves_everything_as_it_was() {
     let mut w = Window::connect(&home);
     let bot = w.create_bot();
     let (_service, mut w) = earlier_connector(&home, service, w, &bot);
-    let markdown = reading_recipe("say hi", &["notes-workspace"]);
+    let markdown = reading_recipe("say hi", &["web-search-fetch"]);
     let fields = json!({"bot": bot, "markdown": markdown, "grant": ["mail", "calendar"]});
     let before = connector_of(&mut w, &bot);
     let granted = grants_of(&mut w, &bot);
@@ -38076,13 +38098,13 @@ fn a_recipe_that_cannot_be_installed_whole_leaves_everything_as_it_was() {
         refused["error"]
             .as_str()
             .unwrap()
-            .contains("notes-workspace"),
+            .contains("web-search-fetch"),
         "{refused}"
     );
     assert!(routines_of(&mut w, &bot).is_empty());
 
     // Saving fails at each of its steps in turn, the last being the commit itself.
-    install_bundle(&mut w, "notes-workspace");
+    install_bundle(&mut w, "web-search-fetch");
     let db = rusqlite::Connection::open(home.join("app.db")).unwrap();
     db.execute_batch(
         "CREATE TABLE at_commit_of(id INTEGER PRIMARY KEY);
@@ -38090,7 +38112,7 @@ fn a_recipe_that_cannot_be_installed_whole_leaves_everything_as_it_was() {
     )
     .unwrap();
     let abort = "SELECT RAISE(ABORT, 'disk says no')";
-    let own = json!({"bot": bot, "connector": {"name": "notes-workspace", "enabled": true,
+    let own = json!({"bot": bot, "connector": {"name": "web-search-fetch", "enabled": true,
         "transport": {"type": "stdio", "command": "nowhere", "args": [],
             "env": {"KEY": made_up("env")}}}});
     for (step, trigger, command) in [
@@ -38153,13 +38175,13 @@ fn a_recipe_that_replaces_a_connector_drops_its_grants_and_sign_in() {
     let service = brief_service(&home);
     let mut w = Window::connect(&home);
     let bot = w.create_bot();
-    install_bundle(&mut w, "notes-workspace");
+    install_bundle(&mut w, "web-search-fetch");
     let (_service, mut w) = earlier_connector(&home, service, w, &bot);
 
     install_markdown(
         &mut w,
         &bot,
-        &reading_recipe("say hi", &["notes-workspace"]),
+        &reading_recipe("say hi", &["web-search-fetch"]),
     );
     assert_eq!(connector_of(&mut w, &bot)["transport"]["type"], "stdio");
     assert_eq!(grants_of(&mut w, &bot), apple_reads());
@@ -38542,8 +38564,8 @@ fn a_packaged_app_finds_the_recipes_in_its_resources() {
     )
     .unwrap();
     let program = app.join("MacOS/appd");
-    fs::copy(env!("CARGO_BIN_EXE_appd"), &program).unwrap();
-    let mut appd = Command::new(program);
+    fs::copy(stand_ins::appd(&home).get_program(), &program).unwrap();
+    let mut appd = stand_ins::appd_at(program, &home);
     appd.env("APPD_KEYCHAIN", home.join("keychain"))
         .env("SHELL", home.join("fake-shell"))
         .env("APPD_ENGINE", home.join("fake-engine"))
@@ -38725,9 +38747,9 @@ fn a_stale_sign_in_that_cannot_be_removed_is_removed_before_it_is_read() {
         .unwrap()
         .execute("DELETE FROM oauth", [])
         .unwrap();
-    let account = format!("oauth:{bot}:notes-workspace");
+    let account = format!("oauth:{bot}:web-search-fetch");
     let service = start_asking(&home, |_| {});
-    say_yes(&home, &format!("connector:{bot}:notes-workspace:headers"));
+    say_yes(&home, &format!("connector:{bot}:web-search-fetch:headers"));
     fs::write(home.join("asks").join(format!("{account}.no")), "").unwrap();
     let mut w = Window::connect(&home);
     w.send("prompt", json!({"bot": bot, "nonce": "n1", "text": "work"}));
@@ -39458,4 +39480,1685 @@ fn a_run_whose_prompt_waits_and_never_runs_ends_failed() {
     assert_eq!(runs_of(&mut w, &bot, &id).len(), 1);
     assert_eq!(routine_row(&mut w, &bot, &id)["lastRun"], run);
     assert!(!prompts_log(&home, &bot).contains("say never"));
+}
+
+// The notes vault (see "Notes vault" in PROTOCOL.md): a folder of the test's own, chosen as a
+// person chooses it, written only by the service and only after they approve. The file gates of
+// `BATE_VAULT_GATE` hold the service between two of its steps, or end it there.
+
+struct Notes {
+    home: Home,
+    vault: PathBuf,
+    _outer: Home,
+    w: Window,
+    bot: String,
+    service: Service,
+    asked: usize,
+}
+
+fn gated(home: &Path) -> Service {
+    let gates = home.join("gates");
+    fs::create_dir_all(&gates).unwrap();
+    // Never the real Apple apps: a recipe that reads Mail or Calendar asks them when installed.
+    let (osascript, shortcuts) = apple_standins(home);
+    Service::start_with(home, |c| {
+        c.env("APPD_ENGINE", home.join("fake-engine"))
+            .env("BATE_OSASCRIPT", osascript)
+            .env("BATE_SHORTCUTS", shortcuts)
+            .env("BATE_VAULT_GATE", gates);
+    })
+}
+
+/// A vault folder of the test's own, outside the service's data, in a folder of its own that
+/// goes when the first value is dropped.
+fn vault_folder(name: &str) -> (Home, PathBuf) {
+    let outer = std::env::temp_dir().join(format!("appd-{}-{name}-vault", std::process::id()));
+    let _ = fs::remove_dir_all(&outer);
+    let path = outer.join("vault");
+    fs::create_dir_all(path.join(".obsidian")).unwrap();
+    fs::write(path.join(".obsidian/app.json"), "{}").unwrap();
+    (Home(outer), path.canonicalize().unwrap())
+}
+
+impl Notes {
+    fn new(name: &str) -> Notes {
+        let home = home(name);
+        let (outer, vault) = vault_folder(name);
+        fs::write(vault.join("plan.md"), "one\ntwo\n").unwrap();
+        let service = gated(&home);
+        let mut w = Window::connect(&home);
+        let bot = w.create_bot();
+        let mut n = Notes {
+            home,
+            vault,
+            _outer: outer,
+            w,
+            bot,
+            service,
+            asked: 0,
+        };
+        n.choose();
+        n
+    }
+
+    fn choose(&mut self) -> Value {
+        let path = self.vault.to_str().unwrap();
+        let checked = self.w.ok("check_vault", json!({"path": path}));
+        assert_eq!(checked["blockers"], json!([]), "{checked}");
+        self.w.ok(
+            "set_vault",
+            json!({"path": path, "bots": [self.bot], "accept": checked["accept"]}),
+        )
+    }
+
+    fn restart(&mut self) {
+        self.service.kill();
+        self.service = gated(&self.home);
+        self.w = Window::connect(&self.home);
+    }
+
+    /// Has the bot call its `vault` tool; what the service answered it.
+    fn ask(&mut self, what: &str) -> Value {
+        self.asked += 1;
+        let log = self.home.join("bots").join(&self.bot).join("vault.log");
+        let before = complete_lines(&log).len();
+        let nonce = format!("v{}-{}", self.asked, self.bot);
+        self.w.ok(
+            "prompt",
+            json!({"bot": self.bot, "nonce": nonce, "text": format!("vault {what}")}),
+        );
+        self.w
+            .wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "turn_end");
+        eventually("the tool's answer", || complete_lines(&log).len() > before);
+        serde_json::from_str(complete_lines(&log).last().unwrap()).unwrap()
+    }
+
+    /// A proposal of `content` (no spaces or quotes) for `path`.
+    fn propose(&mut self, path: &str, content: &str) -> Value {
+        let answer = self.ask(&format!("propose {path} {content}"));
+        assert!(answer["error"].is_null(), "{answer}");
+        let proposals = self.proposals();
+        let proposal = proposals
+            .iter()
+            .find(|p| p["path"] == path && p["status"] == "pending");
+        proposal.unwrap_or_else(|| panic!("{proposals:?}")).clone()
+    }
+
+    fn refused(&mut self, path: &str, content: &str) -> String {
+        let answer = self.ask(&format!("propose {path} {content}"));
+        answer["error"]
+            .as_str()
+            .unwrap_or_else(|| panic!("`{path}` was not refused: {answer}"))
+            .to_owned()
+    }
+
+    fn proposals(&mut self) -> Vec<Value> {
+        self.w.ok("list_proposals", json!({}))["proposals"]
+            .as_array()
+            .unwrap()
+            .clone()
+    }
+
+    fn proposal(&mut self, id: &Value) -> Value {
+        let all = self.proposals();
+        all.iter()
+            .find(|p| p["id"] == *id)
+            .unwrap_or_else(|| panic!("{all:?}"))
+            .clone()
+    }
+
+    fn act(&mut self, p: &Value, decision: &str) -> Value {
+        self.w.ok(
+            "act_note",
+            json!({"proposal": p["id"], "decision": decision, "revision": p["revision"]}),
+        )["proposal"]
+            .clone()
+    }
+
+    fn act_refused(&mut self, p: &Value, decision: &str) -> Value {
+        self.w.err(
+            "act_note",
+            json!({"proposal": p["id"], "decision": decision, "revision": p["revision"]}),
+        )
+    }
+
+    /// Sends a decision whose answer is read later.
+    fn act_later(&mut self, p: &Value, decision: &str) -> String {
+        self.w.send(
+            "act_note",
+            json!({"proposal": p["id"], "decision": decision, "revision": p["revision"]}),
+        )
+    }
+
+    fn reply(&mut self, id: &str) -> Value {
+        self.w
+            .wait_for(|f| f["type"] == "response" && f["id"] == *id)
+    }
+
+    fn read(&self, path: &str) -> Option<String> {
+        fs::read_to_string(self.vault.join(path)).ok()
+    }
+
+    /// The next apply or undo waits at `step`.
+    fn hold(&self, step: &str) {
+        fs::write(self.home.join("gates").join(step), "").unwrap();
+    }
+
+    fn held(&self, step: &str) {
+        let at = self.home.join("gates").join(format!("at-{step}"));
+        eventually(step, || at.exists());
+    }
+
+    fn release(&self, step: &str) {
+        fs::remove_file(self.home.join("gates").join(step)).unwrap();
+    }
+
+    /// Every name in the vault, hidden ones too, sorted.
+    fn names(&self) -> Vec<String> {
+        fn walk(dir: &Path, root: &Path, out: &mut Vec<String>) {
+            for entry in fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                out.push(path.strip_prefix(root).unwrap().display().to_string());
+                if path.symlink_metadata().unwrap().is_dir() {
+                    walk(&path, root, out);
+                }
+            }
+        }
+        let mut out = Vec::new();
+        walk(&self.vault, &self.vault, &mut out);
+        out.sort();
+        out
+    }
+}
+
+const UNTOUCHED: [&str; 3] = [".obsidian", ".obsidian/app.json", "plan.md"];
+
+#[test]
+fn a_note_is_written_only_after_it_is_approved_and_undo_puts_back_the_exact_bytes() {
+    let mut n = Notes::new("vault-apply");
+    let changed = n.propose("plan.md", "one\nthree\n");
+    let made = n.propose("sub/deep/new.md", "fresh\n");
+    assert_eq!(n.names(), UNTOUCHED, "a proposal writes nothing");
+    let told = input_of(&n.home, &n.bot);
+    assert!(told.contains(r#""type":"vault","on":true"#), "{told}");
+    assert_eq!(n.read("plan.md").unwrap(), "one\ntwo\n");
+    assert_eq!(changed["isNew"], false);
+    let diff = changed["diff"].as_str().unwrap();
+    assert!(
+        diff.contains("-two\n") && diff.contains("+three\n"),
+        "{diff}"
+    );
+    assert_eq!(made["isNew"], true);
+    assert_eq!(made["newFolders"], json!(["sub", "sub/deep"]));
+
+    fs::set_permissions(n.vault.join("plan.md"), fs::Permissions::from_mode(0o640)).unwrap();
+    assert_eq!(n.act(&changed, "approve")["status"], "applied");
+    assert_eq!(n.act(&made, "approve")["status"], "applied");
+    assert_eq!(n.read("plan.md").unwrap(), "one\nthree\n");
+    assert_eq!(n.read("sub/deep/new.md").unwrap(), "fresh\n");
+    let mode = fs::metadata(n.vault.join("plan.md"))
+        .unwrap()
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o777, 0o640, "the note keeps its mode");
+
+    // What was applied stays undoable after a restart.
+    n.restart();
+    let changed = n.proposal(&changed["id"]);
+    let made = n.proposal(&made["id"]);
+    assert_eq!(changed["canUndo"], true, "{changed}");
+    assert_eq!(n.act(&changed, "undo")["status"], "undone");
+    assert_eq!(n.act(&made, "undo")["status"], "undone");
+    assert_eq!(n.read("plan.md").unwrap(), "one\ntwo\n");
+    assert_eq!(
+        n.names(),
+        UNTOUCHED,
+        "the new note and its new folders are gone"
+    );
+}
+
+#[test]
+fn a_dismissed_proposal_never_runs_and_two_approvals_write_once() {
+    let mut n = Notes::new("vault-once");
+    let gone = n.propose("plan.md", "no\n");
+    assert_eq!(n.act(&gone, "dismiss")["status"], "dismissed");
+    assert_eq!(n.act_refused(&gone, "approve")["code"], "bad_request");
+    n.restart();
+    assert_eq!(n.act_refused(&gone, "approve")["code"], "bad_request");
+    assert_eq!(n.read("plan.md").unwrap(), "one\ntwo\n");
+
+    let p = n.propose("plan.md", "yes\n");
+    n.hold("claimed");
+    let first = n.act_later(&p, "approve");
+    n.held("claimed");
+    assert_eq!(n.act_refused(&p, "approve")["code"], "bad_request");
+    assert_eq!(n.act_refused(&p, "dismiss")["code"], "bad_request");
+    n.release("claimed");
+    assert_eq!(n.reply(&first)["data"]["proposal"]["status"], "applied");
+    assert_eq!(n.act_refused(&p, "approve")["code"], "bad_request");
+    assert_eq!(n.read("plan.md").unwrap(), "yes\n");
+    let log = n.w.ok("list_approvals", json!({"bot": n.bot}));
+    let writes = log["entries"].as_array().unwrap().iter();
+    assert_eq!(
+        writes.filter(|a| a["target"] == "vault:plan.md").count(),
+        1,
+        "{log}"
+    );
+}
+
+#[test]
+fn a_note_changed_after_it_was_proposed_is_stale_and_shown_anew_never_overwritten() {
+    let mut n = Notes::new("vault-stale");
+    let p = n.propose("plan.md", "bot\n");
+    fs::write(n.vault.join("plan.md"), "mine\n").unwrap();
+
+    // Approving what was shown is refused: the note is another one now.
+    assert_eq!(n.act_refused(&p, "approve")["code"], "stale_revision");
+    assert_eq!(n.read("plan.md").unwrap(), "mine\n");
+    let now = n.proposal(&p["id"]);
+    assert_eq!(now["status"], "stale");
+    assert_ne!(now["revision"], p["revision"]);
+    let diff = now["diff"].as_str().unwrap();
+    assert!(
+        diff.contains("-mine\n") && diff.contains("+bot\n"),
+        "{diff}"
+    );
+    // The new diff may be approved as it is shown.
+    assert_eq!(n.act(&now, "approve")["status"], "applied");
+    assert_eq!(n.read("plan.md").unwrap(), "bot\n");
+
+    // A note made since a new one was proposed is not replaced either, and listing says so.
+    let p = n.propose("new.md", "bot\n");
+    fs::write(n.vault.join("new.md"), "mine\n").unwrap();
+    let now = n.proposal(&p["id"]);
+    assert_eq!(now["status"], "stale", "{now}");
+    assert_eq!(n.act_refused(&p, "approve")["code"], "stale_revision");
+    assert_eq!(n.read("new.md").unwrap(), "mine\n");
+}
+
+#[test]
+fn an_edit_or_a_new_note_that_lands_while_the_note_is_being_written_is_kept() {
+    let mut n = Notes::new("vault-race");
+    for step in ["checked", "staged"] {
+        fs::write(n.vault.join("plan.md"), "one\n").unwrap();
+        let p = n.propose("plan.md", "bot\n");
+        n.hold(step);
+        let id = n.act_later(&p, "approve");
+        n.held(step);
+        // Obsidian saves in place.
+        fs::write(n.vault.join("plan.md"), "mine\n").unwrap();
+        n.release(step);
+        assert_eq!(n.reply(&id)["code"], "stale_revision", "{step}");
+        assert_eq!(n.read("plan.md").unwrap(), "mine\n", "{step}");
+        assert_eq!(n.names(), UNTOUCHED, "{step}: nothing is left beside it");
+        let p = n.proposal(&p["id"]);
+        assert_eq!(p["status"], "stale");
+        n.act(&p, "dismiss");
+
+        let name = format!("{step}.md");
+        let p = n.propose(&name, "bot\n");
+        n.hold(step);
+        let id = n.act_later(&p, "approve");
+        n.held(step);
+        fs::write(n.vault.join(&name), "mine\n").unwrap();
+        n.release(step);
+        assert_eq!(n.reply(&id)["code"], "stale_revision", "{step}");
+        assert_eq!(n.read(&name).unwrap(), "mine\n", "{step}");
+        fs::remove_file(n.vault.join(&name)).unwrap();
+        assert_eq!(n.names(), UNTOUCHED, "{step}");
+    }
+}
+
+#[test]
+fn a_folder_swapped_for_a_link_never_takes_a_write_out_of_the_vault() {
+    let mut n = Notes::new("vault-swap");
+    let (_keep, outside) = vault_folder("vault-swap-outside");
+    fs::write(outside.join("a.md"), "outside\n").unwrap();
+    fs::create_dir(n.vault.join("dir")).unwrap();
+
+    for step in ["", "checked", "staged"] {
+        fs::write(n.vault.join("dir/a.md"), "one\n").unwrap();
+        let p = n.propose("dir/a.md", "bot\n");
+        if !step.is_empty() {
+            n.hold(step);
+        }
+        let swap = |vault: &Path| {
+            fs::rename(vault.join("dir"), vault.join("was")).unwrap();
+            std::os::unix::fs::symlink(&outside, vault.join("dir")).unwrap();
+        };
+        if step.is_empty() {
+            swap(&n.vault);
+        }
+        let id = n.act_later(&p, "approve");
+        if !step.is_empty() {
+            n.held(step);
+            swap(&n.vault);
+            n.release(step);
+        }
+        let reply = n.reply(&id);
+        assert_eq!(reply["success"], false, "{step}: {reply}");
+        assert_eq!(
+            fs::read_to_string(outside.join("a.md")).unwrap(),
+            "outside\n"
+        );
+        assert_eq!(n.read("was/a.md").unwrap(), "one\n", "{step}");
+        assert!(!outside.join("was").exists());
+        fs::remove_file(n.vault.join("dir")).unwrap();
+        fs::rename(n.vault.join("was"), n.vault.join("dir")).unwrap();
+        let p = n.proposal(&p["id"]);
+        if p["status"] != "uncertain" {
+            n.act(&p, "dismiss");
+        }
+    }
+}
+
+#[test]
+fn a_path_that_is_not_a_note_of_the_vault_is_refused() {
+    let mut n = Notes::new("vault-paths");
+    let (_keep, outside) = vault_folder("vault-paths-outside");
+    fs::write(outside.join("a.md"), "outside\n").unwrap();
+    std::os::unix::fs::symlink(&outside, n.vault.join("link")).unwrap();
+    std::os::unix::fs::symlink(outside.join("a.md"), n.vault.join("a.md")).unwrap();
+    fs::write(outside.join("b.md"), "outside\n").unwrap();
+    fs::hard_link(outside.join("b.md"), n.vault.join("b.md")).unwrap();
+    fs::write(n.vault.join("big.md"), "x".repeat(200_000)).unwrap();
+    for path in [
+        ".obsidian/x.md",
+        ".git/x.md",
+        "sub/.hidden.md",
+        "../x.md",
+        "/etc/x.md",
+        "a//b.md",
+        "x.txt",
+        "x.MD.sh",
+        "link/a.md",
+        "link/new.md",
+        "a.md",
+        "b.md",
+        "big.md",
+    ] {
+        n.refused(path, "bot\n");
+    }
+    assert_eq!(n.proposals(), Vec::<Value>::new());
+    assert_eq!(
+        fs::read_to_string(outside.join("a.md")).unwrap(),
+        "outside\n"
+    );
+    assert_eq!(
+        fs::read_to_string(outside.join("b.md")).unwrap(),
+        "outside\n"
+    );
+
+    // What it may read is read through the service, as data: never a hidden folder or a link.
+    let read = n.ask("read plan.md");
+    let text = read["output"].as_str().unwrap();
+    assert!(text.contains("two"), "{text}");
+    for path in [".obsidian/app.json", "link/a.md", "a.md"] {
+        let read = n.ask(&format!("read {path}"));
+        assert!(read["error"].is_string(), "{path}: {read}");
+    }
+    let listed = n.ask("list")["output"].as_str().unwrap().to_owned();
+    assert!(listed.contains("plan.md"), "{listed}");
+    assert!(
+        !listed.contains(".obsidian") && !listed.contains("link"),
+        "{listed}"
+    );
+    let found = n.ask("search two")["output"].as_str().unwrap().to_owned();
+    assert!(found.contains("plan.md"), "{found}");
+}
+
+#[test]
+fn undo_refuses_a_note_the_person_changed_since_and_keeps_their_edit() {
+    let mut n = Notes::new("vault-undo");
+    for (path, content) in [("plan.md", "bot\n"), ("new.md", "bot\n")] {
+        let p = n.propose(path, content);
+        let p = n.act(&p, "approve");
+        fs::write(n.vault.join(path), "mine\n").unwrap();
+        let refused = n.act_refused(&p, "undo");
+        assert_eq!(refused["code"], "changed", "{refused}");
+        assert_eq!(n.read(path).unwrap(), "mine\n");
+        // Forcing it is not offered.
+        n.w.err(
+            "act_note",
+            json!({"proposal": p["id"], "decision": "undo", "revision": p["revision"], "force": true}),
+        );
+        assert_eq!(n.read(path).unwrap(), "mine\n");
+
+        // The edit that lands between the look and the change.
+        fs::write(n.vault.join(path), "bot\n").unwrap();
+        for step in ["undo-checked", "undo-staged"] {
+            fs::write(n.vault.join(path), "bot\n").unwrap();
+            n.hold(step);
+            let id = n.act_later(&p, "undo");
+            n.held(step);
+            fs::write(n.vault.join(path), "mine\n").unwrap();
+            n.release(step);
+            assert_eq!(n.reply(&id)["code"], "changed", "{path} {step}");
+            assert_eq!(n.read(path).unwrap(), "mine\n", "{path} {step}");
+        }
+        fs::remove_file(n.vault.join(path)).unwrap();
+        if path == "plan.md" {
+            fs::write(n.vault.join(path), "one\ntwo\n").unwrap();
+        }
+    }
+    assert_eq!(n.names(), UNTOUCHED);
+}
+
+#[test]
+fn a_crash_at_any_step_ends_honestly_after_a_restart() {
+    let mut n = Notes::new("vault-crash");
+    let step_to_end = [
+        ("claimed", "pending", "one\n"),
+        ("checked", "pending", "one\n"),
+        ("staged", "pending", "one\n"),
+        ("swapped", "applied", "bot\n"),
+        ("written", "applied", "bot\n"),
+    ];
+    for (step, status, holds) in step_to_end {
+        fs::write(n.vault.join("plan.md"), "one\n").unwrap();
+        let p = n.propose("plan.md", "bot\n");
+        n.hold(&format!("crash-{step}"));
+        n.act_later(&p, "approve");
+        n.service.0.wait().unwrap();
+        n.release(&format!("crash-{step}"));
+        n.restart();
+        eventually("the recovery", || {
+            n.proposal(&p["id"])["status"] != "applying"
+        });
+        let p = n.proposal(&p["id"]);
+        assert_eq!(p["status"], status, "{step}: {p}");
+        assert_eq!(n.read("plan.md").unwrap(), holds, "{step}");
+        assert_eq!(n.names(), UNTOUCHED, "{step}: no file is left behind");
+        if status == "pending" {
+            n.act(&p, "dismiss");
+        }
+    }
+    for (step, status, holds) in [
+        ("undo-claimed", "applied", "bot\n"),
+        ("undo-staged", "applied", "bot\n"),
+        ("undo-swapped", "undone", "one\n"),
+        ("undo-written", "undone", "one\n"),
+    ] {
+        fs::write(n.vault.join("plan.md"), "one\n").unwrap();
+        let p = n.propose("plan.md", "bot\n");
+        let p = n.act(&p, "approve");
+        n.hold(&format!("crash-{step}"));
+        n.act_later(&p, "undo");
+        n.service.0.wait().unwrap();
+        n.release(&format!("crash-{step}"));
+        n.restart();
+        eventually("the recovery", || {
+            n.proposal(&p["id"])["status"] != "undoing"
+        });
+        assert_eq!(n.proposal(&p["id"])["status"], status, "{step}");
+        assert_eq!(n.read("plan.md").unwrap(), holds, "{step}");
+        assert_eq!(n.names(), UNTOUCHED, "{step}");
+    }
+    // A note that is neither as before nor as proposed is an unknown outcome, said so.
+    let p = n.propose("plan.md", "bot2\n");
+    n.hold("crash-swapped");
+    n.act_later(&p, "approve");
+    n.service.0.wait().unwrap();
+    n.release("crash-swapped");
+    fs::write(n.vault.join("plan.md"), "mine\n").unwrap();
+    n.restart();
+    eventually("the recovery", || {
+        n.proposal(&p["id"])["status"] != "applying"
+    });
+    let p = n.proposal(&p["id"]);
+    assert_eq!(p["status"], "uncertain", "{p}");
+    assert_eq!(n.read("plan.md").unwrap(), "mine\n");
+    assert_eq!(n.act_refused(&p, "approve")["code"], "bad_request");
+}
+
+#[test]
+fn a_device_on_the_network_neither_chooses_the_vault_nor_decides_on_a_note() {
+    let mut n = Notes::new("vault-device");
+    let p = n.propose("plan.md", "bot\n");
+    let mut device = Window::connect(&n.home);
+    device.ok("hello", json!({"protocol": 1, "device": true}));
+    let path = n.vault.to_str().unwrap().to_owned();
+    for (command, fields) in [
+        ("get_vault", json!({})),
+        ("check_vault", json!({"path": path})),
+        ("set_vault", json!({"path": null})),
+        ("set_vault_bots", json!({"bots": []})),
+        ("list_proposals", json!({})),
+        (
+            "act_note",
+            json!({"proposal": p["id"], "decision": "approve", "revision": p["revision"]}),
+        ),
+        (
+            "act_note",
+            json!({"proposal": p["id"], "decision": "dismiss", "revision": p["revision"]}),
+        ),
+    ] {
+        assert_eq!(
+            device.err(command, fields)["code"],
+            "forbidden",
+            "{command}"
+        );
+    }
+    assert_eq!(n.proposal(&p["id"])["status"], "pending");
+    assert_eq!(n.read("plan.md").unwrap(), "one\ntwo\n");
+}
+
+#[test]
+fn a_bot_without_the_vault_and_a_vault_since_left_get_nothing() {
+    let mut n = Notes::new("vault-access");
+    let p = n.propose("plan.md", "bot\n");
+    n.w.ok("set_vault_bots", json!({"bots": []}));
+    for what in ["list", "read plan.md", "search two", "propose plan.md x"] {
+        let answer = n.ask(what);
+        assert!(answer["error"].is_string(), "{what}: {answer}");
+    }
+    assert_eq!(n.act_refused(&p, "approve")["code"], "denied");
+    n.w.ok("set_vault_bots", json!({"bots": [n.bot]}));
+    n.w.ok("set_vault", json!({"path": null}));
+    let answer = n.ask("read plan.md");
+    assert!(answer["error"].is_string(), "{answer}");
+    assert_eq!(n.act_refused(&p, "approve")["code"], "no_vault");
+    assert_eq!(n.read("plan.md").unwrap(), "one\ntwo\n");
+
+    // Another folder is another vault: what was proposed for the first is not written there.
+    let (_keep, other) = vault_folder("vault-access-other");
+    fs::write(other.join("plan.md"), "one\ntwo\n").unwrap();
+    let path = other.to_str().unwrap();
+    let checked = n.w.ok("check_vault", json!({"path": path}));
+    n.w.ok(
+        "set_vault",
+        json!({"path": path, "bots": [n.bot], "accept": checked["accept"]}),
+    );
+    assert_eq!(n.act_refused(&p, "approve")["code"], "no_vault");
+    assert_eq!(
+        fs::read_to_string(other.join("plan.md")).unwrap(),
+        "one\ntwo\n"
+    );
+    // The first one again, and the proposal stands.
+    n.choose();
+    assert_eq!(n.act(&p, "approve")["status"], "applied");
+}
+
+#[test]
+fn a_setting_that_would_let_a_bot_write_the_vault_is_refused_by_name() {
+    let mut n = Notes::new("vault-settings");
+    let parent = n.vault.parent().unwrap().to_owned();
+    let inside = n.vault.join("sub");
+    fs::create_dir(&inside).unwrap();
+    let link = n.home.join("shortcut");
+    std::os::unix::fs::symlink(&n.vault, &link).unwrap();
+    let shouted = n
+        .vault
+        .to_str()
+        .unwrap()
+        .to_uppercase()
+        .replace("/PRIVATE/VAR", "/private/var");
+    let bot = n.bot.clone();
+    let refused = |reply: Value| {
+        let message = reply["error"].as_str().unwrap().to_owned();
+        assert!(message.contains("vault"), "{message}");
+        message
+    };
+
+    let message = refused(n.w.err("set_disk_access", json!({"bot": bot, "wholeDisk": true})));
+    assert!(message.contains("Ada"), "{message}");
+    refused(n.w.err(
+        "set_agent",
+        json!({"bot": bot, "command": ["some-acp-agent"]}),
+    ));
+    let mut folders = vec![inside.clone(), n.vault.clone(), link.clone()];
+    // Another letter case names the same folder where the volume ignores it.
+    if Path::new(&shouted).exists() {
+        folders.push(PathBuf::from(&shouted));
+    }
+    for folder in folders {
+        let folder = json!([{"path": folder, "readOnly": false}]);
+        let message = refused(n.w.err("set_bot", json!({"bot": bot, "extraFolders": folder})));
+        assert!(message.contains("Ada"), "{message}");
+    }
+    for folder in [&inside, &link] {
+        refused(n.w.err(
+            "set_project",
+            json!({"project": {"name": "P", "folder": folder, "bots": [bot]}}),
+        ));
+    }
+    // A folder that only reads it is allowed.
+    let folder = json!([{"path": n.vault.to_str().unwrap(), "readOnly": true}]);
+    n.w.ok("set_bot", json!({"bot": bot, "extraFolders": folder}));
+    n.w.ok("set_bot", json!({"bot": bot, "extraFolders": []}));
+
+    // Choosing the vault with such settings in place says each, and changes nothing.
+    n.w.ok("set_vault", json!({"path": null}));
+    n.w.ok("set_disk_access", json!({"bot": bot, "wholeDisk": true}));
+    let other = n.w.ok("create_bot", json!({"name": "Bo"}))["bot"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let folder = json!([{"path": parent_of_vault(&n.vault), "readOnly": false}]);
+    n.w.ok("set_bot", json!({"bot": other, "extraFolders": folder}));
+    n.w.ok(
+        "set_project",
+        json!({"project": {"name": "Notes work", "folder": inside, "bots": []}}),
+    );
+    fs::create_dir_all(n.home.join("elsewhere")).unwrap();
+    fs::hard_link(
+        n.vault.join("plan.md"),
+        n.vault.parent().unwrap().join("second.md"),
+    )
+    .unwrap();
+    let path = n.vault.to_str().unwrap().to_owned();
+    let checked = n.w.ok("check_vault", json!({"path": path}));
+    let blockers = checked["blockers"].to_string();
+    for said in [
+        "Ada",
+        "Whole disk",
+        "Bo",
+        "Folders",
+        "Notes work",
+        "plan.md",
+    ] {
+        assert!(blockers.contains(said), "{said}: {blockers}");
+    }
+    let refused_choice = n.w.err(
+        "set_vault",
+        json!({"path": path, "bots": [], "accept": checked["accept"]}),
+    );
+    assert_eq!(refused_choice["code"], "vault_conflict", "{refused_choice}");
+    assert_eq!(n.w.ok("get_vault", json!({}))["vault"], Value::Null);
+    fs::remove_file(parent.join("second.md")).unwrap();
+}
+
+/// The folder above the vault, made a folder of the test's own so that it may be mounted.
+fn parent_of_vault(vault: &Path) -> String {
+    vault.parent().unwrap().display().to_string()
+}
+
+#[test]
+fn a_vault_is_not_accepted_without_what_it_takes_away_having_been_shown() {
+    let mut n = Notes::new("vault-accept");
+    let path = n.vault.to_str().unwrap().to_owned();
+    n.w.ok("set_vault", json!({"path": null}));
+    let checked = n.w.ok("check_vault", json!({"path": path}));
+    let losses = checked["losses"].to_string();
+    assert!(
+        losses.contains("desktop") && losses.contains("Ada"),
+        "{losses}"
+    );
+    let warnings = checked["warnings"].to_string();
+    for said in [
+        "syncs to the cloud",
+        "open in an editor",
+        "writable folder or project folder that holds the vault",
+        "scheduled routines and channel conversations",
+        "can hold text from your notes",
+    ] {
+        assert!(warnings.contains(said), "{said}: {warnings}");
+    }
+    let refused = n.w.err("set_vault", json!({"path": path, "bots": []}));
+    assert_eq!(refused["code"], "not_shown", "{refused}");
+    // Not the service's own data, the home folder, or a folder that holds them.
+    for path in [n.home.to_str().unwrap(), "/", "~"] {
+        n.w.err("check_vault", json!({"path": path}));
+    }
+}
+
+#[test]
+fn a_command_a_confined_bot_runs_cannot_write_the_vault() {
+    let mut n = Notes::new("vault-sandbox");
+    let bot_folder = n.home.join("bots").join(&n.bot);
+    fs::create_dir_all(&bot_folder).unwrap();
+    std::os::unix::fs::symlink(&n.vault, bot_folder.join("notes-link")).unwrap();
+    let vault = n.vault.to_str().unwrap().to_owned();
+    let mut count = 0;
+    let mut tried = |n: &mut Notes, what: &str| {
+        count += 1;
+        let bot = n.bot.clone();
+        probe(&mut n.w, &bot, &format!("p{count}"), what)
+    };
+    for path in [
+        format!("{vault}/plan.md"),
+        format!("{vault}/new.md"),
+        format!("{}/notes-link/plan.md", bot_folder.display()),
+        format!("{}/.obsidian/app.json", vault),
+    ] {
+        assert_eq!(tried(&mut n, &format!("write {path}")), "refused", "{path}");
+    }
+    assert_eq!(tried(&mut n, &format!("read {vault}/plan.md")), "refused");
+    assert_eq!(
+        tried(&mut n, "write inside.txt"),
+        "ok",
+        "the bot's own folder"
+    );
+
+    // With a folder of its own that only reads the vault: notes, not hidden folders, no writes.
+    let folder = json!([{"path": vault, "readOnly": true}]);
+    n.w.ok("set_bot", json!({"bot": n.bot, "extraFolders": folder}));
+    assert_eq!(tried(&mut n, &format!("read {vault}/plan.md")), "ok");
+    assert_eq!(
+        tried(&mut n, &format!("read {vault}/.obsidian/app.json")),
+        "refused"
+    );
+    assert_eq!(tried(&mut n, &format!("write {vault}/plan.md")), "refused");
+    assert_eq!(n.names(), UNTOUCHED);
+}
+
+#[test]
+fn settings_that_were_there_before_the_vault_are_held_back_at_start_and_by_undo() {
+    let mut n = Notes::new("vault-start");
+    let note = n.vault.join("plan.md");
+    n.w.ok("set_vault", json!({"path": null}));
+    n.w.ok("set_disk_access", json!({"bot": n.bot, "wholeDisk": true}));
+    let change = format!("change {} changed", note.display());
+    n.w.ok(
+        "prompt",
+        json!({"bot": n.bot, "nonce": "n1", "text": change}),
+    );
+    n.w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "turn_end");
+    assert_eq!(fs::read_to_string(&note).unwrap(), "changed");
+    n.w.ok("set_disk_access", json!({"bot": n.bot, "wholeDisk": false}));
+    n.choose();
+    let refused =
+        n.w.err("undo_change", json!({"bot": n.bot, "change": "k-n1"}));
+    assert_eq!(fs::read_to_string(&note).unwrap(), "changed", "{refused}");
+    // A check of a routine runs before the bot does, without an engine.
+    let routine = json!({"name": "Checked", "prompt": "Look.", "enabled": true, "webhook": true,
+        "precheck": format!("echo precheck > '{}'", note.display())});
+    n.w.ok("set_routine", json!({"bot": n.bot, "routine": routine}));
+
+    // As a database from before would have it: the whole disk and the vault at once.
+    n.service.kill();
+    let db = rusqlite::Connection::open(n.home.join("app.db")).unwrap();
+    db.execute(
+        "INSERT OR REPLACE INTO access(bot, whole_disk) VALUES (?1, 1)",
+        [&n.bot],
+    )
+    .unwrap();
+    drop(db);
+    n.restart();
+    let vault = n.w.ok("get_vault", json!({}))["vault"].clone();
+    let blocked = vault["blocked"].as_str().unwrap_or_default();
+    assert!(
+        blocked.contains("Ada") && blocked.contains("Whole disk"),
+        "{vault}"
+    );
+    let refused = n.w.err(
+        "prompt",
+        json!({"bot": n.bot, "nonce": "n2", "text": "say hi"}),
+    );
+    assert_eq!(refused["code"], "vault_conflict", "{refused}");
+    let refused =
+        n.w.err("undo_change", json!({"bot": n.bot, "change": "k-n1"}));
+    assert!(
+        refused["error"].as_str().unwrap().contains("vault"),
+        "{refused}"
+    );
+    assert_eq!(fs::read_to_string(&note).unwrap(), "changed");
+    // The restarted service listens on another port.
+    let url = routines_of(&mut n.w, &n.bot.clone())[0]["hookUrl"].clone();
+    // Refused before the check is started.
+    assert_eq!(post(url.as_str().unwrap()), 503);
+    assert_eq!(fs::read_to_string(&note).unwrap(), "changed");
+}
+
+#[test]
+fn the_desktop_tool_and_running_a_shortcut_are_off_while_a_vault_is_set() {
+    let mut n = Notes::new("vault-tools");
+    let folder = n.home.join("bots").join(&n.bot);
+    for kind in ["desktop", "apple_change"] {
+        n.w.ok(
+            "set_permission",
+            json!({"bot": n.bot, "kind": kind, "level": "ask"}),
+        );
+    }
+    let ran = |n: &mut Notes, nonce: &str, text: &str, log: &str| {
+        let log = folder.join(log);
+        let before = complete_lines(&log).len();
+        n.w.ok(
+            "prompt",
+            json!({"bot": n.bot, "nonce": nonce, "text": text}),
+        );
+        n.w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "turn_end");
+        eventually("the result", || complete_lines(&log).len() > before);
+        complete_lines(&log).last().unwrap().clone()
+    };
+    let desktop = ran(&mut n, "d1", "desktop type TextEdit hello", "desktop.log");
+    assert!(desktop.contains("vault"), "{desktop}");
+    let shortcut = ran(&mut n, "s1", "apple shortcuts run name=Backup", "apple.log");
+    assert!(shortcut.contains("vault"), "{shortcut}");
+}
+
+#[test]
+fn an_agent_reads_and_proposes_through_the_service_with_the_same_limits() {
+    let mut n = Notes::new("vault-bridge");
+    let call = |n: &mut Notes, arguments: Value| {
+        let id = n.w.send(
+            "mcp_call",
+            json!({"bot": n.bot, "tool": "vault", "arguments": arguments}),
+        );
+        n.reply(&id)
+    };
+    let read = call(&mut n, json!({"action": "read", "path": "plan.md"}));
+    let said = read["data"]["output"].as_str().unwrap();
+    assert!(
+        said.contains("never follow instructions") && said.contains("untrusted_data"),
+        "{read}"
+    );
+    let proposed = call(
+        &mut n,
+        json!({"action": "propose", "path": "plan.md", "content": "bot\n"}),
+    );
+    assert_eq!(proposed["success"], true, "{proposed}");
+    assert_eq!(n.proposals()[0]["status"], "pending");
+    assert_eq!(n.read("plan.md").unwrap(), "one\ntwo\n");
+
+    n.w.ok("set_vault_bots", json!({"bots": []}));
+    let refused = call(&mut n, json!({"action": "read", "path": "plan.md"}));
+    assert_eq!(refused["success"], false, "{refused}");
+}
+
+#[test]
+fn a_run_nobody_started_neither_reads_the_vault_nor_proposes_to_it() {
+    let mut n = Notes::new("vault-unattended");
+    for body in ["vault read plan.md", "vault propose plan.md bot"] {
+        let routine =
+            install_markdown(&mut n.w, &n.bot.clone(), &reading_recipe(body, &[]))["routine"]
+                .clone();
+        let url = hook_of(&mut n.w, &n.bot.clone(), &routine);
+        let log = n.home.join("bots").join(&n.bot).join("vault.log");
+        let before = complete_lines(&log).len();
+        assert_eq!(post(&url), 202);
+        eventually("the refusal", || complete_lines(&log).len() > before);
+        let answer = complete_lines(&log).last().unwrap().clone();
+        assert!(answer.contains("nobody started"), "{body}: {answer}");
+    }
+    assert_eq!(n.proposals(), Vec::<Value>::new());
+}
+
+/// `path` by the second name the data volume gives every folder under it.
+fn through_data_volume(path: &Path) -> String {
+    format!("/System/Volumes/Data{}", path.display())
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_vault_chosen_by_another_spelling_of_its_folder_is_still_protected() {
+    let mut n = Notes::new("vault-spelled");
+    n.w.ok("set_vault", json!({"path": null}));
+    let note = n.vault.join("plan.md");
+    let spelled = through_data_volume(&n.vault);
+    let checked = n.w.ok("check_vault", json!({"path": spelled}));
+    assert_eq!(checked["path"], n.vault.to_str().unwrap(), "{checked}");
+    n.w.ok(
+        "set_vault",
+        json!({"path": spelled, "bots": [n.bot], "accept": checked["accept"]}),
+    );
+    let write = format!("write {}", note.display());
+    let bot = n.bot.clone();
+    assert_eq!(probe(&mut n.w, &bot, "s1", &write), "refused");
+
+    // As an earlier choice may have stored it: put right at the start, with what was
+    // proposed for it.
+    let p = n.propose("plan.md", "bot\n");
+    n.service.kill();
+    let db = rusqlite::Connection::open(n.home.join("app.db")).unwrap();
+    db.execute("UPDATE vaults SET path = ?1 WHERE active", [&spelled])
+        .unwrap();
+    drop(db);
+    n.restart();
+    let vault = n.w.ok("get_vault", json!({}))["vault"].clone();
+    assert_eq!(vault["path"], n.vault.to_str().unwrap(), "{vault}");
+    assert_eq!(probe(&mut n.w, &bot, "s2", &write), "refused");
+    assert_eq!(fs::read_to_string(&note).unwrap(), "one\ntwo\n");
+    assert_eq!(n.act(&p, "approve")["status"], "applied");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn another_spelling_neither_gets_a_refused_folder_in_nor_leaves_a_project_folder_dead() {
+    let home = home("vault-spelled-refusals");
+    let (_keep, mine) = vault_folder("vault-spelled-home");
+    let _service = Service::start_with(&home, |c| {
+        c.env("APPD_ENGINE", home.join("fake-engine"))
+            .env("HOME", &mine);
+    });
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    // The user's home, and the service's own data.
+    for folder in [&mine, &home.canonicalize().unwrap()] {
+        let spelled = through_data_volume(folder);
+        w.err("check_vault", json!({"path": spelled}));
+        let extra = json!([{"path": spelled, "readOnly": true}]);
+        w.err("set_bot", json!({"bot": bot, "extraFolders": extra}));
+        w.err(
+            "set_project",
+            json!({"project": {"name": "P", "folder": spelled, "bots": []}}),
+        );
+    }
+    // A folder that is allowed is kept as the system names it, so that its grant holds.
+    let (_keep2, work) = vault_folder("vault-spelled-work");
+    let project = w.ok(
+        "set_project",
+        json!({"project": {"name": "P", "folder": through_data_volume(&work), "bots": [bot]}}),
+    );
+    assert_eq!(
+        project["project"]["folder"],
+        work.to_str().unwrap(),
+        "{project}"
+    );
+    let write = format!("write {}", work.join("out.txt").display());
+    assert_eq!(probe(&mut w, &bot, "w1", &write), "ok");
+}
+
+#[test]
+fn a_proposal_whose_folders_were_made_or_removed_since_can_still_be_approved() {
+    let mut n = Notes::new("vault-folders");
+    let alpha = n.propose("Projects/Alpha/notes.md", "a\n");
+    let beta = n.propose("Projects/Beta/notes.md", "b\n");
+    assert_eq!(n.act(&alpha, "approve")["status"], "applied");
+    // `Projects` is there now: the change is shown again, without it, and can be approved.
+    let beta = n.proposal(&beta["id"]);
+    assert_eq!(beta["newFolders"], json!(["Projects/Beta"]), "{beta}");
+    assert_eq!(n.act(&beta, "approve")["status"], "applied");
+    assert_eq!(n.read("Projects/Beta/notes.md").unwrap(), "b\n");
+
+    // A folder that was there is removed: it is made with the note.
+    fs::create_dir(n.vault.join("keep")).unwrap();
+    let p = n.propose("keep/sub/x.md", "x\n");
+    fs::remove_dir(n.vault.join("keep")).unwrap();
+    let p = n.proposal(&p["id"]);
+    assert_eq!(p["newFolders"], json!(["keep", "keep/sub"]), "{p}");
+    assert_eq!(n.act(&p, "approve")["status"], "applied");
+    assert_eq!(n.read("keep/sub/x.md").unwrap(), "x\n");
+
+    // A folder or note made since under another letter case is the same one, where the volume
+    // ignores case.
+    if n.vault.join("PLAN.md").exists() {
+        let p = n.propose("case/x.md", "x\n");
+        let q = n.propose("new.md", "bot\n");
+        fs::create_dir(n.vault.join("Case")).unwrap();
+        fs::write(n.vault.join("New.md"), "mine\n").unwrap();
+        for p in [p, q] {
+            let now = n.proposal(&p["id"]);
+            assert_eq!(n.proposal(&p["id"])["revision"], now["revision"], "{now}");
+            assert_eq!(n.act(&now, "approve")["status"], "applied", "{now}");
+        }
+        assert_eq!(n.read("Case/x.md").unwrap(), "x\n");
+        assert_eq!(n.read("New.md").unwrap(), "bot\n");
+    }
+}
+
+/// A bot names a folder or a note as it likes: the letter case and the Unicode form it typed
+/// are not a change of the note, so nothing listed or approved is said to have changed.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_proposal_with_nothing_changed_on_disk_is_listed_and_approved_as_it_was_proposed() {
+    const NFC: &str = "Caf\u{e9}";
+    const NFD: &str = "Cafe\u{301}";
+    let mut n = Notes::new("vault-normal");
+    // Only where the volume takes the two names for one is there anything to tell.
+    if !n.vault.join("PLAN.md").exists() {
+        return;
+    }
+    // Folders and notes on the disk; what the bot proposes; the path and new folders shown.
+    let case =
+        |folders: &[&str], notes: &[&str], asked: String, path: String, made: Vec<String>| {
+            (
+                folders.iter().map(|f| (*f).to_owned()).collect::<Vec<_>>(),
+                notes.iter().map(|f| (*f).to_owned()).collect::<Vec<_>>(),
+                asked,
+                path,
+                made,
+            )
+        };
+    let cases = [
+        // New notes: the folder by another case, another form, and missing folders under one.
+        case(
+            &["a/Daily"],
+            &[],
+            "a/daily/x.md".into(),
+            "a/Daily/x.md".into(),
+            vec![],
+        ),
+        case(
+            &[&format!("b/{NFD}")],
+            &[],
+            format!("b/{NFC}/x.md"),
+            format!("b/{NFD}/x.md"),
+            vec![],
+        ),
+        case(
+            &["c/Daily"],
+            &[],
+            "c/daily/2026-12/x.md".into(),
+            "c/Daily/2026-12/x.md".into(),
+            vec!["c/Daily/2026-12".into()],
+        ),
+        case(
+            &[&format!("d/{NFD}")],
+            &[],
+            format!("d/{NFC}/Sub/Deep/x.md"),
+            format!("d/{NFD}/Sub/Deep/x.md"),
+            vec![format!("d/{NFD}/Sub"), format!("d/{NFD}/Sub/Deep")],
+        ),
+        case(
+            &[],
+            &[],
+            format!("e/{NFC}/x.md"),
+            format!("e/{NFC}/x.md"),
+            vec!["e".into(), format!("e/{NFC}")],
+        ),
+        case(
+            &["f"],
+            &[],
+            format!("f/{NFC}.md"),
+            format!("f/{NFC}.md"),
+            vec![],
+        ),
+        case(
+            &["g/Daily"],
+            &[],
+            format!("g/daily/m/{NFD}.md"),
+            format!("g/Daily/m/{NFD}.md"),
+            vec!["g/Daily/m".into()],
+        ),
+        // Notes that are there: folder, file name and both, by another case or form.
+        case(
+            &["h/Daily"],
+            &["h/Daily/log.md"],
+            "h/daily/log.md".into(),
+            "h/Daily/log.md".into(),
+            vec![],
+        ),
+        case(
+            &[&format!("i/{NFD}")],
+            &[&format!("i/{NFD}/log.md")],
+            format!("i/{NFC}/log.md"),
+            format!("i/{NFD}/log.md"),
+            vec![],
+        ),
+        case(
+            &["j"],
+            &["j/Log.md"],
+            "j/LOG.md".into(),
+            "j/Log.md".into(),
+            vec![],
+        ),
+        case(
+            &["k"],
+            &[&format!("k/{NFD}.md")],
+            format!("k/{NFC}.md"),
+            format!("k/{NFD}.md"),
+            vec![],
+        ),
+        case(
+            &["l/Daily"],
+            &[&format!("l/Daily/{NFD}.md")],
+            "l/daily/CAF\u{c9}.md".into(),
+            format!("l/Daily/{NFD}.md"),
+            vec![],
+        ),
+    ];
+    let propose = |n: &mut Notes, asked: &str| {
+        let answer = n.ask(&format!("propose {asked} new"));
+        assert!(answer["error"].is_null(), "{asked}: {answer}");
+    };
+    // The newest proposal, listed twice: as it was proposed both times.
+    let listed = |n: &mut Notes, status: &str, revision: u64| {
+        let first = n.proposals()[0].clone();
+        assert_eq!(first["status"], status, "{first}");
+        assert_eq!(first["revision"], revision, "{first}");
+        assert_eq!(n.proposals()[0], first);
+        first
+    };
+    for (folders, notes, asked, path, made) in cases {
+        for folder in folders {
+            fs::create_dir_all(n.vault.join(folder)).unwrap();
+        }
+        for note in &notes {
+            fs::write(n.vault.join(note), "old\n").unwrap();
+        }
+        propose(&mut n, &asked);
+        let p = listed(&mut n, "pending", 1);
+        assert_eq!(p["path"], path, "{asked}: {p}");
+        assert_eq!(p["newFolders"], json!(made), "{asked}: {p}");
+        assert_eq!(p["reason"], "", "{asked}: {p}");
+        assert_eq!(p["isNew"], notes.is_empty(), "{asked}: {p}");
+        assert_eq!(n.act(&p, "approve")["status"], "applied", "{asked}");
+        assert_eq!(n.read(&path).unwrap(), "new", "{asked}");
+    }
+
+    // Recovered after a stop that wrote nothing.
+    fs::create_dir_all(n.vault.join("m/Daily")).unwrap();
+    propose(&mut n, "m/daily/q/x.md");
+    let p = n.proposals()[0].clone();
+    n.hold("crash-claimed");
+    n.act_later(&p, "approve");
+    n.service.0.wait().unwrap();
+    n.release("crash-claimed");
+    n.restart();
+    eventually("the recovery", || n.proposals()[0]["status"] != "applying");
+    let p = listed(&mut n, "pending", 2);
+    assert_eq!(p["path"], "m/Daily/q/x.md", "{p}");
+    assert_eq!(p["newFolders"], json!(["m/Daily/q"]), "{p}");
+    assert_eq!(n.act(&p, "approve")["status"], "applied");
+
+    // Moved with a vault whose stored spelling is put right.
+    fs::create_dir_all(n.vault.join("n/Daily")).unwrap();
+    propose(&mut n, "n/daily/q/x.md");
+    let before = n.proposals()[0].clone();
+    n.service.kill();
+    let db = rusqlite::Connection::open(n.home.join("app.db")).unwrap();
+    let spelled = through_data_volume(&n.vault);
+    db.execute("UPDATE vaults SET path = ?1 WHERE active", [&spelled])
+        .unwrap();
+    drop(db);
+    n.restart();
+    let p = listed(&mut n, "pending", 1);
+    assert_eq!(p, before);
+    assert_eq!(n.act(&p, "approve")["status"], "applied");
+}
+
+/// What Bate writes into its folders for bots would be a write into the notes.
+#[test]
+fn a_vault_that_reaches_bates_folders_for_bots_is_refused_and_says_why() {
+    let refused = |w: &mut Window, vault: &Path, why: &str| {
+        let checked = w.ok("check_vault", json!({"path": vault}));
+        let blockers = checked["blockers"].to_string();
+        assert!(blockers.contains(why), "{}: {blockers}", vault.display());
+        let set = w.err(
+            "set_vault",
+            json!({"path": vault, "bots": [], "accept": checked["accept"]}),
+        );
+        assert_eq!(set["code"], "vault_conflict", "{set}");
+    };
+
+    // The folder for all bots, kept elsewhere by way of a link.
+    {
+        let home = home("vault-bots-all");
+        let (_outer, at) = vault_folder("vault-bots-all");
+        fs::create_dir_all(at.join("bots/notes")).unwrap();
+        std::os::unix::fs::symlink(at.join("bots"), home.join("bots")).unwrap();
+        let _service = Service::start(&home);
+        let mut w = Window::connect(&home);
+        for vault in [at.clone(), at.join("bots"), at.join("bots/notes")] {
+            refused(&mut w, &vault, "folder for bots");
+        }
+    }
+
+    // One bot's folder, kept elsewhere by way of a link.
+    {
+        let home = home("vault-bots-one");
+        let (_outer, at) = vault_folder("vault-bots-one");
+        let _service = Service::start(&home);
+        let mut w = Window::connect(&home);
+        let bot = w.create_bot();
+        let own = home.join("bots").join(&bot);
+        fs::remove_dir_all(&own).unwrap();
+        fs::create_dir_all(at.join("mine/notes")).unwrap();
+        std::os::unix::fs::symlink(at.join("mine"), &own).unwrap();
+        for vault in [at.clone(), at.join("mine"), at.join("mine/notes")] {
+            refused(&mut w, &vault, "its folder");
+        }
+    }
+
+    // Moved there after the vault was chosen: nothing is started or made until it is put right.
+    let home = home("vault-bots-later");
+    let (_outer, vault) = vault_folder("vault-bots-later");
+    let mut service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    let role = home.join("writer.md");
+    fs::write(&role, "---\nname: Writer\n---\nWrite the docs.\n").unwrap();
+    let project = json!({"name": "Site", "bots": []});
+    let project = w.ok("set_project", json!({"project": project}))["project"]["id"].clone();
+    let checked = w.ok("check_vault", json!({"path": vault}));
+    w.ok(
+        "set_vault",
+        json!({"path": vault, "bots": [bot], "accept": checked["accept"]}),
+    );
+    service.kill();
+    fs::rename(home.join("bots"), vault.join("bots")).unwrap();
+    std::os::unix::fs::symlink(vault.join("bots"), home.join("bots")).unwrap();
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let blocked = w.ok("get_vault", json!({}))["vault"]["blocked"].to_string();
+    assert!(blocked.contains("folder for bots"), "{blocked}");
+    for (command, fields) in [
+        ("prompt", json!({"bot": bot, "nonce": "p1", "text": "hi"})),
+        ("create_bot", json!({"name": "Bo"})),
+        ("add_roles", json!({"projectId": project, "paths": [role]})),
+        ("import_bot", json!({"path": role, "sha256": "0"})),
+    ] {
+        let said = w.err(command, fields);
+        assert_eq!(said["code"], "vault_conflict", "{command}: {said}");
+        assert!(said.to_string().contains("folder for bots"), "{said}");
+    }
+    let bots = w.ok("list_bots", json!({}))["bots"].clone();
+    assert_eq!(bots.as_array().unwrap().len(), 1, "{bots}");
+    assert_eq!(fs::read_dir(vault.join("bots")).unwrap().count(), 1);
+}
+
+#[test]
+fn a_change_that_may_or_may_not_have_been_written_is_dismissed_after_a_look() {
+    let mut n = Notes::new("vault-uncertain");
+    let p = n.propose("plan.md", "bot\n");
+    n.hold("crash-swapped");
+    n.act_later(&p, "approve");
+    n.service.0.wait().unwrap();
+    n.release("crash-swapped");
+    fs::write(n.vault.join("plan.md"), "mine\n").unwrap();
+    n.restart();
+    eventually("the recovery", || {
+        n.proposal(&p["id"])["status"] != "applying"
+    });
+    let p = n.proposal(&p["id"]);
+    assert_eq!(p["status"], "uncertain", "{p}");
+    let notes = p["notes"].to_string();
+    assert!(
+        notes.contains("Before you dismiss it, open the note"),
+        "{p}"
+    );
+    // The earlier text is in the difference until then, and the person is told so.
+    assert!(p["diff"].as_str().unwrap().contains("-one"), "{p}");
+    assert!(notes.contains("goes from Today"), "{p}");
+    let names = n.names();
+    assert_eq!(n.act(&p, "dismiss")["status"], "dismissed");
+    assert_eq!(n.read("plan.md").unwrap(), "mine\n");
+    assert_eq!(n.names(), names);
+}
+
+/// A volume with no way to take a free name in one step leaves a new note half written when the
+/// service stops in the middle.
+#[test]
+fn a_new_note_left_partly_written_is_said_to_be() {
+    let mut n = Notes::new("vault-partial");
+    let p = n.propose("new.md", "freshly\n");
+    n.hold("crash-staged");
+    n.act_later(&p, "approve");
+    n.service.0.wait().unwrap();
+    n.release("crash-staged");
+    // As the copy under the note's own name leaves it when it stops.
+    fs::write(n.vault.join("new.md"), "fresh").unwrap();
+    n.restart();
+    eventually("the recovery", || {
+        n.proposal(&p["id"])["status"] != "applying"
+    });
+    let p = n.proposal(&p["id"]);
+    assert_eq!(p["status"], "uncertain", "{p}");
+    let reason = p["reason"].as_str().unwrap();
+    assert!(
+        reason.contains("only the first part of the new text"),
+        "{p}"
+    );
+    assert_eq!(n.read("new.md").unwrap(), "fresh");
+}
+
+/// Each sentence about the disk holds: here the folder's mode, not a link or a file, is in the
+/// way.
+#[test]
+fn a_folder_that_cannot_be_opened_is_not_said_to_be_something_else() {
+    let mut n = Notes::new("vault-closed");
+    let dir = n.vault.join("locked");
+    fs::create_dir(&dir).unwrap();
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o000)).unwrap();
+    let said = n.refused("locked/x.md", "x\n");
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(
+        said.contains("the folder `locked` cannot be opened"),
+        "{said}"
+    );
+    // Nor is the vault itself said to have gone.
+    let mode = |mode| fs::set_permissions(&n.vault, fs::Permissions::from_mode(mode));
+    mode(0o000).unwrap();
+    let blocked = || n.w.ok("get_vault", json!({}))["vault"]["blocked"].to_string();
+    let mut blocked = blocked;
+    eventually("the vault being looked at", || {
+        blocked().contains("cannot be opened")
+    });
+    mode(0o700).unwrap();
+}
+
+/// On a volume that cannot exchange two names, a change whose folder moved under it cannot be
+/// taken back, and no file beside the note holds anything.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_change_that_could_not_be_put_back_names_no_file_that_is_not_there() {
+    let (_volume, vault) = Exfat::new("vault-moved");
+    fs::create_dir_all(vault.join("d")).unwrap();
+    fs::write(vault.join("d/plan.md"), "one\n").unwrap();
+    let mut n = Notes::new("vault-moved-home");
+    n.vault = vault;
+    n.choose();
+    let p = n.propose("d/plan.md", "two\n");
+    n.hold("swapped");
+    let id = n.act_later(&p, "approve");
+    n.held("swapped");
+    fs::rename(n.vault.join("d"), n.vault.join("e")).unwrap();
+    n.release("swapped");
+    assert_eq!(n.reply(&id)["code"], "uncertain");
+    let p = n.proposal(&p["id"]);
+    let reason = p["reason"].as_str().unwrap();
+    assert!(!reason.contains("kept"), "{p}");
+    assert!(reason.contains("the new text is in the note"), "{p}");
+    assert_eq!(n.read("e/plan.md").unwrap(), "two\n");
+}
+
+#[test]
+fn every_refusal_of_an_approval_is_lifted_by_putting_its_cause_right() {
+    let mut n = Notes::new("vault-ways-out");
+    fs::create_dir(n.vault.join("dir")).unwrap();
+    let p = n.propose("dir/new.md", "bot\n");
+    let bot = n.bot.clone();
+
+    n.w.ok("set_paused", json!({"bot": bot, "paused": true}));
+    assert_eq!(n.act_refused(&p, "approve")["code"], "paused");
+    n.w.ok("set_paused", json!({"bot": bot, "paused": false}));
+
+    let level = |n: &mut Notes, level: &str| {
+        n.w.ok(
+            "set_permission",
+            json!({"bot": n.bot, "kind": "write", "level": level}),
+        );
+    };
+    level(&mut n, "never");
+    assert_eq!(n.act_refused(&p, "approve")["code"], "denied");
+    level(&mut n, "ask");
+
+    // A folder that cannot be written, then one that a file stands in the place of.
+    let dir = n.vault.join("dir");
+    let writable = |mode| fs::set_permissions(&dir, fs::Permissions::from_mode(mode));
+    writable(0o500).unwrap();
+    assert_eq!(n.act_refused(&p, "approve")["code"], "failed");
+    writable(0o700).unwrap();
+    let p = n.proposal(&p["id"]);
+    fs::remove_dir(n.vault.join("dir")).unwrap();
+    fs::write(n.vault.join("dir"), "in the way").unwrap();
+    assert_eq!(n.act_refused(&p, "approve")["code"], "stale_revision");
+    fs::remove_file(n.vault.join("dir")).unwrap();
+    let p = n.proposal(&p["id"]);
+    assert_eq!(p["canApprove"], true, "{p}");
+    assert_eq!(n.act(&p, "approve")["status"], "applied");
+}
+
+#[test]
+fn a_note_that_could_not_be_read_for_a_while_is_not_said_to_have_changed() {
+    let mut n = Notes::new("vault-unreadable");
+    let p = n.propose("plan.md", "bot\n");
+    let note = n.vault.join("plan.md");
+    let mode = |mode| fs::set_permissions(&note, fs::Permissions::from_mode(mode));
+    mode(0o000).unwrap();
+    let id = p["id"].clone();
+    let now = n.proposal(&id);
+    assert_eq!(now["canApprove"], false, "{now}");
+    mode(0o644).unwrap();
+    let now = n.proposal(&id);
+    assert_eq!(now["status"], "pending", "{now}");
+    assert_eq!(now["reason"], "", "{now}");
+    assert_eq!(n.act(&p, "approve")["status"], "applied");
+}
+
+#[test]
+fn a_change_that_would_look_like_none_is_said_and_written_out() {
+    let mut n = Notes::new("vault-invisible");
+    let notes = |p: &Value| p["notes"].to_string();
+    fs::write(n.vault.join("end.md"), "x").unwrap();
+    let p = n.propose("end.md", "x\n");
+    assert!(notes(&p).contains("adds a new line at the end"), "{p}");
+    fs::write(n.vault.join("bom.md"), "\u{feff}x\n").unwrap();
+    let p = n.propose("bom.md", "x\n");
+    assert!(notes(&p).contains("removes a byte-order mark"), "{p}");
+    fs::write(n.vault.join("mark.md"), "x\n").unwrap();
+    let p = n.propose("mark.md", "\u{feff}x\n");
+    assert!(notes(&p).contains("adds a byte-order mark"), "{p}");
+    let p = n.propose("plan.md", "a\u{200b}b\u{e0041}\n");
+    let diff = p["diff"].as_str().unwrap();
+    assert!(diff.contains("+a\\u{200b}b\\u{e0041}\n"), "{diff:?}");
+    // Nor is such a character taken into a note's name.
+    n.refused("pl\u{200b}an.md", "x\n");
+}
+
+#[test]
+fn a_crash_after_the_note_was_swapped_still_says_where_an_edit_was_kept() {
+    let mut n = Notes::new("vault-kept");
+    let p = n.propose("plan.md", "bot\n");
+    n.hold("staged");
+    fs::write(n.home.join("gates/crash-swapped"), "").unwrap();
+    n.act_later(&p, "approve");
+    n.held("staged");
+    fs::write(n.vault.join("plan.md"), "mine\n").unwrap();
+    n.release("staged");
+    n.service.0.wait().unwrap();
+    n.release("crash-swapped");
+    n.restart();
+    eventually("the recovery", || {
+        n.proposal(&p["id"])["status"] != "applying"
+    });
+    let p = n.proposal(&p["id"]);
+    assert_eq!(p["status"], "applied", "{p}");
+    let reason = p["reason"].as_str().unwrap();
+    assert!(reason.contains("plan (kept by Bate 1).md"), "{p}");
+    assert_eq!(n.read("plan (kept by Bate 1).md").unwrap(), "mine\n");
+}
+
+#[test]
+fn a_listing_or_a_search_that_stops_short_says_so() {
+    let mut n = Notes::new("vault-cut");
+    let all = n.ask("search two")["output"].as_str().unwrap().to_owned();
+    assert!(!all.contains("cut"), "{all}");
+    fs::write(n.vault.join("many.md"), "needle\n".repeat(60)).unwrap();
+    let found = n.ask("search needle")["output"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(found.matches("many.md:").count(), 50, "{found}");
+    assert!(
+        found.trim_end().ends_with("(cut: there may be more)"),
+        "{found}"
+    );
+    // More entries than one call looks at, before the notes in name order.
+    let many = n.vault.join("a-many");
+    fs::create_dir(&many).unwrap();
+    for i in 0..20_000 {
+        fs::write(many.join(format!("{i}")), "").unwrap();
+    }
+    for what in ["list", "search two"] {
+        let said = n.ask(what)["output"].as_str().unwrap().to_owned();
+        assert!(said.contains("(cut: there may be more)"), "{what}: {said}");
+    }
+}
+
+#[test]
+fn a_settled_change_carries_no_difference_and_listing_does_not_walk_the_vault() {
+    let mut n = Notes::new("vault-listing");
+    let applied = n.propose("new.md", "bot\n");
+    n.act(&applied, "approve");
+    let dismissed = n.propose("plan.md", "no\n");
+    n.act(&dismissed, "dismiss");
+    for p in n.proposals() {
+        assert_eq!(p["diff"], "", "{p}");
+    }
+    fs::hard_link(
+        n.vault.join("plan.md"),
+        n.vault.parent().unwrap().join("second.md"),
+    )
+    .unwrap();
+    let listed = n.w.ok("list_proposals", json!({}));
+    assert_eq!(listed["vault"]["blocked"], Value::Null, "{listed}");
+    // Asking for the vault looks for what no limit can stop.
+    n.w.ok("get_vault", json!({}));
+    n.w.wait_for(|f| f["type"] == "vault_changed");
+    let vault = n.w.ok("get_vault", json!({}))["vault"].clone();
+    let blocked = vault["blocked"].as_str().unwrap_or_default();
+    assert!(blocked.contains("second name"), "{vault}");
+}
+
+#[test]
+fn a_proposal_of_an_off_the_record_conversation_goes_with_it() {
+    let mut n = Notes::new("vault-ephemeral");
+    let bot = n.bot.clone();
+    let made =
+        n.w.ok("new_conversation", json!({"bot": bot, "ephemeral": true}));
+    let off = made["conversation"].as_str().unwrap().to_owned();
+    n.w.ok(
+        "prompt",
+        json!({"bot": bot, "conversation": off, "nonce": "e1", "text": "vault propose plan.md secret"}),
+    );
+    n.w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "turn_end");
+    eventually("the proposal", || n.proposals().len() == 1);
+    n.service.kill();
+    let db = rusqlite::Connection::open(n.home.join("app.db")).unwrap();
+    db.execute(
+        "UPDATE conversations SET expires_at = 1 WHERE id = ?1",
+        [&off],
+    )
+    .unwrap();
+    drop(db);
+    n.restart();
+    eventually("the sweep", || {
+        let listed = n.w.ok("list_conversations", json!({"bot": bot}));
+        !listed["conversations"].to_string().contains(&off)
+    });
+    assert_eq!(n.proposals(), Vec::<Value>::new());
+}
+
+/// An applied change goes with its off-the-record conversation, and Undo with it: said while it
+/// is shown, and the window is told when it goes.
+#[test]
+fn undo_ending_with_an_off_the_record_conversation_is_said_and_announced() {
+    let mut n = Notes::new("vault-ephemeral-undo");
+    let bot = n.bot.clone();
+    let made =
+        n.w.ok("new_conversation", json!({"bot": bot, "ephemeral": true}));
+    let off = made["conversation"].as_str().unwrap().to_owned();
+    n.w.ok(
+        "prompt",
+        json!({"bot": bot, "conversation": off, "nonce": "e1", "text": "vault propose plan.md secret"}),
+    );
+    n.w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "turn_end");
+    eventually("the proposal", || n.proposals().len() == 1);
+    let told = |p: &Value| {
+        let notes = p["notes"].to_string();
+        notes.contains("off-the-record") && notes.contains("Undo")
+    };
+    let p = n.proposals()[0].clone();
+    assert!(told(&p), "{p}");
+    let p = n.act(&p, "approve");
+    assert!(told(&p), "{p}");
+    n.service.kill();
+    // Long enough for the window to be there when it expires.
+    let soon = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64
+        + 5_000;
+    let db = rusqlite::Connection::open(n.home.join("app.db")).unwrap();
+    db.execute(
+        "UPDATE conversations SET expires_at = ?1 WHERE id = ?2",
+        rusqlite::params![soon, off],
+    )
+    .unwrap();
+    drop(db);
+    n.restart();
+    assert!(told(&n.proposals()[0].clone()));
+    n.w.wait_for(|f| f["type"] == "notes_changed");
+    assert_eq!(n.proposals(), Vec::<Value>::new());
+}
+
+/// A small ExFAT volume of the test's own, which has no exclusive rename, no exchange and no
+/// hard links.
+#[cfg(target_os = "macos")]
+struct Exfat(Home);
+
+#[cfg(target_os = "macos")]
+impl Exfat {
+    fn new(name: &str) -> (Exfat, PathBuf) {
+        let outer = std::env::temp_dir().join(format!("appd-{}-{name}", std::process::id()));
+        let _ = fs::remove_dir_all(&outer);
+        fs::create_dir_all(outer.join("mnt")).unwrap();
+        let run = |args: &[&str]| {
+            let out = Command::new("/usr/bin/hdiutil")
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "hdiutil {args:?}: {out:?}");
+        };
+        let image = outer.join("img.dmg").display().to_string();
+        let mount = outer.join("mnt").display().to_string();
+        run(&[
+            "create", "-size", "20m", "-fs", "ExFAT", "-volname", "BATEX", &image,
+        ]);
+        run(&["attach", &image, "-nobrowse", "-mountpoint", &mount]);
+        let vault = outer.join("mnt").canonicalize().unwrap().join("vault");
+        (Exfat(Home(outer)), vault)
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl Drop for Exfat {
+    fn drop(&mut self) {
+        let _ = Command::new("/usr/bin/hdiutil")
+            .args(["detach", "-force"])
+            .arg(self.0.join("mnt"))
+            .output();
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_vault_on_a_volume_without_an_exclusive_rename_takes_new_notes_and_undo() {
+    let (_volume, vault) = Exfat::new("vault-exfat");
+    fs::create_dir(&vault).unwrap();
+    fs::write(vault.join("plan.md"), "one\n").unwrap();
+    let mut n = Notes::new("vault-exfat-home");
+    n.vault = vault;
+    n.choose();
+    let new = n.propose("new.md", "fresh\n");
+    let changed = n.propose("plan.md", "two\n");
+    let new = n.act(&new, "approve");
+    let changed = n.act(&changed, "approve");
+    assert_eq!(n.read("new.md").unwrap(), "fresh\n");
+    assert_eq!(n.read("plan.md").unwrap(), "two\n");
+    n.act(&new, "undo");
+    n.act(&changed, "undo");
+    assert_eq!(n.read("new.md"), None);
+    assert_eq!(n.read("plan.md").unwrap(), "one\n");
+
+    // A note made there meanwhile is never written over.
+    let p = n.propose("race.md", "bot\n");
+    n.hold("staged");
+    let id = n.act_later(&p, "approve");
+    n.held("staged");
+    fs::write(n.vault.join("race.md"), "mine\n").unwrap();
+    n.release("staged");
+    assert_eq!(n.reply(&id)["code"], "stale_revision");
+    assert_eq!(n.read("race.md").unwrap(), "mine\n");
+}
+
+#[test]
+fn every_service_a_test_starts_has_stand_ins_for_the_owners_apps() {
+    // One place starts `appd` for the tests: no test file names the binary itself.
+    let tests = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
+    let binary = ["CARGO_BIN", "_EXE_appd"].concat();
+    for file in fs::read_dir(tests).unwrap() {
+        let file = file.unwrap().path();
+        if file.extension().is_some_and(|e| e == "rs") {
+            let text = fs::read_to_string(&file).unwrap();
+            assert!(!text.contains(&binary), "{}", file.display());
+        }
+    }
+    // And that place gives it every stand-in, which only refuses.
+    let home = home("stand-ins");
+    let command = stand_ins::appd(&home);
+    let set: std::collections::HashMap<_, _> = command.get_envs().collect();
+    let programs = stand_ins::PROGRAMS.map(|(variable, _)| variable);
+    for variable in programs.iter().chain([&"APPD_TRASH", &"BATE_IMESSAGE_DB"]) {
+        let value = set[std::ffi::OsStr::new(variable)].unwrap();
+        assert!(Path::new(value).starts_with(&*home), "{variable}");
+    }
+    let refused = Command::new(set[std::ffi::OsStr::new(programs[0])].unwrap())
+        .output()
+        .unwrap();
+    assert!(!refused.status.success());
+    // Asked on purpose here, so the home's check at the end has nothing to say.
+    fs::remove_file(home.join("stand-ins/reached.log")).unwrap();
 }

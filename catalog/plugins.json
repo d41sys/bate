@@ -58,25 +58,6 @@
       }
     },
     {
-      "id": "notes-workspace",
-      "name": "Notes & Workspace",
-      "version": "1.0.0",
-      "description": "Local Markdown / Obsidian vault & Apple Notes reader/writer with automatic versioned Undo snapshots and strict vault path jail.",
-      "scope": "bot",
-      "bundle": "notes-workspace-1.0.0.mcpb",
-      "sha256": "30abcad956bafea6aedca0e9f4bf633783d2c0ff2077b1729112011c53a2e76c",
-      "needs": {
-        "folders": [
-          "notes"
-        ],
-        "hosts": [],
-        "commands": [
-          "python3"
-        ],
-        "secrets": []
-      }
-    },
-    {
       "id": "web-search-fetch",
       "name": "Web Search & Fetch",
       "version": "1.0.0",

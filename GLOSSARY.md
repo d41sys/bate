@@ -114,3 +114,11 @@ _Avoid_: popup, launcher
 **Secret**:
 A value, such as a password, that a person types into Bate for one site and a bot's browser may type there for it. The model is never shown it.
 _Avoid_: credential, key, token (a token is a channel's or a sign-in's)
+
+**Notes vault**:
+The one folder of a person's Markdown notes that they chose. No bot writes it: bots read it and propose changes through Bate, and only Bate writes a note. A bot given the vault reads it and proposes also in its scheduled routines and channel conversations, since a proposal writes nothing, so an answer in a channel can hold text from notes; a run that only reads gets nothing.
+_Avoid_: notes folder, workspace
+
+**Note proposal**:
+A new text a bot asks to give one note of the notes vault. It is written only after the person has seen the whole difference and approved it; if the note changes first, the proposal is stale and is shown again.
+_Avoid_: draft, pending edit

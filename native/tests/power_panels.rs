@@ -1168,3 +1168,248 @@ fn a_new_local_day_asks_for_its_own_times() {
         );
     }
 }
+
+/// One proposed change of a note, as the service shows it.
+fn note_change(id: &str, status: &str, revision: u64, more: Value) -> Value {
+    let mut change = json!({"id": id, "bot": "b1", "path": "Projects/plan 2.md",
+        "status": status, "reason": null, "revision": revision, "isNew": false,
+        "newFolders": [], "notes": [], "diff": "@@ -1,2 +1,2 @@\n keep the pears\n-old line\n+new line\n",
+        "atMs": picture_now(), "changedAtMs": picture_now(), "canApprove": true, "canUndo": false,
+        "file": "/Users/made-up/Vault/Projects/plan 2.md"});
+    for (key, value) in more.as_object().expect("an object") {
+        change[key] = value.clone();
+    }
+    change
+}
+
+/// The window on Today, the service listing `changes` of a vault.
+fn notes_today(changes: Vec<Value>) -> World {
+    let mut w = world();
+    press(&mut w, "activity");
+    idle(&mut w);
+    w.service.answer_with("list_proposals", move |_, _| {
+        json!({"vault": {"vaultId": "v1", "path": "/Users/made-up/Vault", "bots": ["b1"],
+            "blocked": null}, "proposals": changes.clone()})
+    });
+    press(&mut w, "today");
+    idle(&mut w);
+    w
+}
+
+fn last_of(w: &World, command: &str) -> Value {
+    fields_of(requests_of(&w.service, command).last().expect("sent"))
+}
+
+#[test]
+fn today_shows_the_whole_diff_of_a_note_change_and_approves_the_revision_shown() {
+    let mut w = notes_today(vec![note_change("n1", "pending", 3, json!({}))]);
+    for words in [
+        "Note changes",
+        "Projects/plan 2.md",
+        "old line",
+        "new line",
+        "keep the pears",
+    ] {
+        assert!(shows(&mut w.rt, words), "{words}: {:?}", texts(&mut w.rt));
+    }
+    assert!(shows(&mut w.rt, "1 note change waits for you below."));
+    press(&mut w, "today-note-n1-approve");
+    idle(&mut w);
+    assert_eq!(
+        last_of(&w, "act_note"),
+        json!({"proposal": "n1", "decision": "approve", "revision": 3})
+    );
+    press(&mut w, "today-note-n1-dismiss");
+    idle(&mut w);
+    assert_eq!(last_of(&w, "act_note")["decision"], "dismiss");
+}
+
+#[test]
+fn a_stale_note_change_says_why_and_an_applied_one_is_undone_or_opened() {
+    let mut w = notes_today(vec![
+        note_change(
+            "n1",
+            "stale",
+            2,
+            json!({"reason": "The note changed since this was shown.",
+            "notes": ["The new text does not end with a new line."]}),
+        ),
+        note_change(
+            "n2",
+            "applied",
+            1,
+            json!({"canApprove": false, "canUndo": true}),
+        ),
+        note_change(
+            "n3",
+            "uncertain",
+            1,
+            json!({"canApprove": false,
+            "reason": "Bate stopped while writing it."}),
+        ),
+    ]);
+    for words in [
+        "The note changed since this was shown.",
+        "The new text does not end with a new line.",
+        "Bate stopped while writing it.",
+    ] {
+        assert!(shows(&mut w.rt, words), "{words}: {:?}", texts(&mut w.rt));
+    }
+    for key in [
+        "today-note-n2-approve",
+        "today-note-n3-approve",
+        "today-note-n3-undo",
+    ] {
+        assert!(!has_key(&mut w.rt, key), "{key}");
+    }
+    press(&mut w, "today-note-n1-approve");
+    idle(&mut w);
+    assert_eq!(last_of(&w, "act_note")["revision"], 2);
+    press(&mut w, "today-note-n2-undo");
+    idle(&mut w);
+    assert_eq!(
+        last_of(&w, "act_note"),
+        json!({"proposal": "n2", "decision": "undo", "revision": 1})
+    );
+    press(&mut w, "today-note-n2-open");
+    idle(&mut w);
+    assert_eq!(
+        w.rt.file_actions(),
+        [(
+            weft::FileAction::OpenFolder,
+            "/Users/made-up/Vault/Projects/plan 2.md".into()
+        )]
+    );
+}
+
+/// The service sends an empty reason when there is nothing to say: no tile of Today makes an
+/// alert of it.
+#[test]
+fn an_empty_reason_from_the_service_is_no_alert_on_today() {
+    let empty_alert = |w: &mut World| {
+        let tree = w.rt.tree();
+        find(&tree, &|n| n["role"] == "alert" && n["text"] == "").is_some()
+    };
+    let mut w = notes_today(vec![note_change("n1", "pending", 1, json!({"reason": ""}))]);
+    assert!(shows(&mut w.rt, "Projects/plan 2.md"));
+    assert!(!empty_alert(&mut w), "a note change");
+
+    let (midnight, _) = made_up_day();
+    let (mut w, _) = today_world(json!({"briefs": [], "spend": [], "runs": [
+        run_row("r1", "Mail", midnight + 8, "failed", json!({"error": ""}))]}));
+    assert!(shows(&mut w.rt, "Mail"));
+    assert!(!empty_alert(&mut w), "a run");
+}
+
+#[test]
+fn a_note_change_of_unknown_outcome_is_dismissed_and_an_applied_one_says_what_ends() {
+    let advice = "Before you dismiss it, open the note and see what it holds.";
+    let ends = "From an off-the-record conversation: when that expires, Undo goes with it.";
+    let mut w = notes_today(vec![
+        note_change(
+            "n1",
+            "uncertain",
+            4,
+            json!({"canApprove": false, "notes": [advice]}),
+        ),
+        note_change(
+            "n2",
+            "applied",
+            1,
+            json!({"canApprove": false, "canUndo": true, "diff": "", "notes": [ends]}),
+        ),
+    ]);
+    assert!(
+        shows(&mut w.rt, advice) && shows(&mut w.rt, ends),
+        "{:?}",
+        texts(&mut w.rt)
+    );
+    assert!(has_key(&mut w.rt, "today-note-n1-open"));
+    press(&mut w, "today-note-n1-dismiss");
+    idle(&mut w);
+    assert_eq!(
+        last_of(&w, "act_note"),
+        json!({"proposal": "n1", "decision": "dismiss", "revision": 4})
+    );
+}
+
+/// The button asks for a folder under `tag`, which the person answers with `path`.
+fn choose_vault_folder(w: &mut World, path: &str) {
+    press(w, "settings-vault-choose");
+    let panels = w.rt.pending_panels();
+    assert_eq!(panels.len(), 1, "one panel is asked for");
+    assert_eq!(panels[0].tag, "settings-vault");
+    let weft::PanelOptions::Open(options) = &panels[0].options else {
+        panic!("a folder is picked in an open panel");
+    };
+    assert!(options.directories && !options.multiple);
+    assert!(w.rt.answer_panel(vec![path.into()]));
+    idle(w);
+}
+
+#[test]
+fn choosing_a_vault_shows_what_it_takes_away_and_who_reads_it_before_it_is_used() {
+    let mut w = world();
+    let loss = "While a vault is set no bot can run a shortcut, which can write any file.";
+    w.service.answer(
+        "check_vault",
+        json!({"path": "/Users/made-up/Vault", "blockers": [], "losses": [loss],
+            "warnings": ["A program you run yourself can still change it."], "accept": "abc"}),
+    );
+    press(&mut w, "settings");
+    idle(&mut w);
+    choose_vault_folder(&mut w, "/Users/made-up/Vault");
+    assert_eq!(
+        last_of(&w, "check_vault"),
+        json!({"path": "/Users/made-up/Vault"})
+    );
+    for words in [loss, "A program you run yourself can still change it."] {
+        assert!(shows(&mut w.rt, words), "{words}: {:?}", texts(&mut w.rt));
+    }
+    assert!(requests_of(&w.service, "set_vault").is_empty());
+    press(&mut w, "settings-vault-bot-b1");
+    idle(&mut w);
+    press(&mut w, "settings-vault-use");
+    idle(&mut w);
+    assert_eq!(
+        last_of(&w, "set_vault"),
+        json!({"path": "/Users/made-up/Vault", "bots": ["b1"], "accept": "abc"})
+    );
+}
+
+#[test]
+fn a_folder_that_cannot_be_a_vault_says_which_bot_and_setting_and_is_not_offered() {
+    let mut w = world();
+    let what = "Bram has the whole disk, so turn it off first.";
+    w.service.answer(
+        "check_vault",
+        json!({"path": "/Users/made-up/Vault", "blockers": [{"bot": "b2", "what": what}],
+            "losses": [], "warnings": [], "accept": "abc"}),
+    );
+    press(&mut w, "settings");
+    idle(&mut w);
+    choose_vault_folder(&mut w, "/Users/made-up/Vault");
+    assert!(shows(&mut w.rt, what), "{:?}", texts(&mut w.rt));
+    assert!(!has_key(&mut w.rt, "settings-vault-use"));
+}
+
+#[test]
+fn a_chosen_vault_is_shared_or_left_from_settings() {
+    let mut w = world();
+    w.service.answer(
+        "get_vault",
+        json!({"vault": {"vaultId": "v1", "path": "/Users/made-up/Vault", "bots": ["b1"],
+            "blocked": "Bram has the whole disk, so turn it off first."}}),
+    );
+    press(&mut w, "settings");
+    idle(&mut w);
+    for words in ["/Users/made-up/Vault", "Bram has the whole disk"] {
+        assert!(shows(&mut w.rt, words), "{words}: {:?}", texts(&mut w.rt));
+    }
+    press(&mut w, "settings-vault-bot-b2");
+    idle(&mut w);
+    assert_eq!(last_of(&w, "set_vault_bots"), json!({"bots": ["b1", "b2"]}));
+    press(&mut w, "settings-vault-leave");
+    idle(&mut w);
+    assert_eq!(last_of(&w, "set_vault"), json!({"path": null}));
+}

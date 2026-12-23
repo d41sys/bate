@@ -10,11 +10,13 @@ use crate::keychain;
 use crate::memory_vec;
 use crate::oauth::Tokens;
 use crate::sys::{log, random_hex};
+use crate::vault::{Job, Look, Vault};
 use proto::brief::{ActionStatus, BriefCard, Risk};
 use proto::connectors::{Connector, Transport};
 use proto::permissions::{Grant, GrantScope, Kind, Level};
 use proto::projects::Project;
 use proto::routines::{ENDED_RESTART, Routine, RoutineRun};
+use proto::vault::ProposalStatus;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -637,6 +639,10 @@ CREATE INDEX IF NOT EXISTS delivery_outbox_due ON delivery_outbox(dead_lettered,
 CREATE INDEX IF NOT EXISTS delivery_outbox_bot ON delivery_outbox(bot, dead_lettered, id);
 CREATE TABLE IF NOT EXISTS memory_provenance(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, name TEXT NOT NULL, sha256 TEXT NOT NULL, origin TEXT NOT NULL, updated_at INTEGER NOT NULL, PRIMARY KEY(bot, name));
 CREATE TABLE IF NOT EXISTS conversation_drafts(conversation TEXT PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE, bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, text TEXT NOT NULL, updated_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS vaults(id TEXT PRIMARY KEY, path TEXT NOT NULL, ino INTEGER NOT NULL, active INTEGER NOT NULL DEFAULT 0, UNIQUE(path, ino));
+CREATE TABLE IF NOT EXISTS vault_bots(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE);
+CREATE TABLE IF NOT EXISTS note_proposals(id TEXT PRIMARY KEY, bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, conversation TEXT NOT NULL, vault TEXT NOT NULL REFERENCES vaults(id), path TEXT NOT NULL, base BLOB, content BLOB NOT NULL, folder INTEGER, made TEXT NOT NULL, status TEXT NOT NULL, reason TEXT NOT NULL, unreadable INTEGER NOT NULL, revision INTEGER NOT NULL, at INTEGER NOT NULL, changed_at INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS note_proposals_bot ON note_proposals(bot, status);
 ";
 
 /// What `PRAGMA user_version` holds: 0 before relations were foreign keys, 1 for those, 2 once
@@ -689,6 +695,8 @@ const BOT_TABLES: &[&str] = &[
     "memory_provenance",
     "memory_vectors",
     "conversation_drafts",
+    "vault_bots",
+    "note_proposals",
 ];
 
 /// The tables that hold rows of a conversation, in their `conversation` column. A database of
@@ -758,6 +766,91 @@ fn back_up(conn: &Connection, path: &Path) -> Result<()> {
 }
 
 /// The stored cards whose JSON `filter` picks: each row's owner and card.
+/// A change to a note that a bot proposed.
+#[derive(Clone, Debug)]
+pub struct Proposal {
+    pub bot: String,
+    pub conversation: String,
+    /// The id of the vault it was proposed for.
+    pub vault: String,
+    pub job: Job,
+    pub status: ProposalStatus,
+    /// Why it stands as it does, for the person; empty when there is nothing to say.
+    pub reason: String,
+    /// The note cannot be read as a note now: nothing can be approved.
+    pub unreadable: bool,
+    pub revision: u32,
+    pub at_ms: u64,
+    pub changed_ms: u64,
+}
+
+const PROPOSAL: &str = "id, bot, conversation, vault, path, base, content, folder, made, status, \
+                        reason, unreadable, revision, at, changed_at";
+
+/// Most settled proposals that are kept, with their earlier text.
+const KEPT_PROPOSALS: u32 = 100;
+
+fn proposal_row(r: &rusqlite::Row) -> Result<Proposal> {
+    Ok(Proposal {
+        bot: r.get(1)?,
+        conversation: r.get(2)?,
+        vault: r.get(3)?,
+        job: Job {
+            id: r.get(0)?,
+            content: r.get(6)?,
+            note: Look {
+                path: r.get(4)?,
+                base: r.get(5)?,
+                folder: r.get::<_, Option<i64>>(7)?.map(|ino| ino as u64),
+                missing: parse(r.get(8)?)?,
+            },
+        },
+        status: ProposalStatus::parse(&r.get::<_, String>(9)?)
+            .ok_or_else(|| refused("a proposal's status"))?,
+        reason: r.get(10)?,
+        unreadable: r.get(11)?,
+        revision: r.get(12)?,
+        at_ms: r.get(13)?,
+        changed_ms: r.get(14)?,
+    })
+}
+
+fn write_proposal(conn: &Connection, p: &Proposal) -> Result<()> {
+    conn.execute(
+        &format!(
+            "INSERT INTO note_proposals({PROPOSAL}) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15) \
+             ON CONFLICT(id) DO UPDATE SET path = ?5, base = ?6, folder = ?8, made = ?9, status = ?10, \
+             reason = ?11, unreadable = ?12, revision = ?13, changed_at = ?15"
+        ),
+        params![
+            p.job.id,
+            p.bot,
+            p.conversation,
+            p.vault,
+            p.job.note.path,
+            p.job.note.base,
+            p.job.content,
+            p.job.note.folder.map(|ino| ino as i64),
+            json(&p.job.note.missing),
+            p.status.name(),
+            p.reason,
+            p.unreadable,
+            p.revision,
+            p.at_ms,
+            p.changed_ms,
+        ],
+    )?;
+    // What waits or was not finished stays; the oldest of the rest goes.
+    conn.execute(
+        "DELETE FROM note_proposals WHERE id IN (SELECT id FROM note_proposals \
+         WHERE status IN ('applied', 'undone', 'dismissed', 'uncertain') \
+         ORDER BY changed_at DESC, rowid DESC LIMIT -1 OFFSET ?1)",
+        [KEPT_PROPOSALS],
+    )?;
+    Ok(())
+}
+
 fn brief_rows(conn: &Connection, filter: &str) -> Result<Vec<(String, String, String, String)>> {
     let mut stmt = conn.prepare(&format!(
         "SELECT id, bot, conversation, card FROM brief_cards WHERE {filter}"
@@ -2585,6 +2678,147 @@ impl Store {
         }
     }
 
+    /// The folder that is the notes vault now.
+    pub fn vault(&self) -> Result<Option<Vault>> {
+        self.0
+            .query_row("SELECT id, path, ino FROM vaults WHERE active", [], |r| {
+                Ok(Vault {
+                    id: r.get(0)?,
+                    path: r.get::<_, String>(1)?.into(),
+                    ino: r.get::<_, i64>(2)? as u64,
+                })
+            })
+            .optional()
+    }
+
+    /// Makes `vault` the notes vault, or none. The same folder at the same place keeps its id,
+    /// so that what was proposed for it may be decided again; the id is given back.
+    pub fn set_vault(&self, vault: Option<&Vault>) -> Result<Option<String>> {
+        let tx = self.0.unchecked_transaction()?;
+        tx.execute("UPDATE vaults SET active = 0", [])?;
+        let id = match vault {
+            Some(vault) => {
+                let path = vault.path.to_string_lossy();
+                tx.execute(
+                    "INSERT INTO vaults(id, path, ino) VALUES (?1, ?2, ?3) \
+                     ON CONFLICT(path, ino) DO NOTHING",
+                    params![random_hex(8), path, vault.ino as i64],
+                )?;
+                tx.execute(
+                    "UPDATE vaults SET active = 1 WHERE path = ?1 AND ino = ?2",
+                    params![path, vault.ino as i64],
+                )?;
+                Some(tx.query_row("SELECT id FROM vaults WHERE active", [], |r| r.get(0))?)
+            }
+            None => None,
+        };
+        tx.commit()?;
+        Ok(id)
+    }
+
+    /// Stores the folder of the active vault under `vault.path`, the system's spelling of it,
+    /// and moves what was proposed for it there; the id it has then.
+    pub fn respell_vault(&self, vault: &Vault) -> Result<String> {
+        let id = self.set_vault(Some(vault))?.unwrap_or_default();
+        self.0.execute(
+            "UPDATE note_proposals SET vault = ?1 WHERE vault = ?2",
+            params![id, vault.id],
+        )?;
+        Ok(id)
+    }
+
+    /// The bots that may read the vault and propose changes to it.
+    pub fn vault_bots(&self) -> Result<Vec<String>> {
+        let mut stmt = self
+            .0
+            .prepare_cached("SELECT bot FROM vault_bots ORDER BY bot")?;
+        stmt.query_map([], |r| r.get(0))?.collect()
+    }
+
+    pub fn set_vault_bots(&self, bots: &[String]) -> Result<()> {
+        let tx = self.0.unchecked_transaction()?;
+        tx.execute("DELETE FROM vault_bots", [])?;
+        for bot in bots {
+            tx.execute("INSERT OR IGNORE INTO vault_bots(bot) VALUES (?1)", [bot])?;
+        }
+        tx.commit()
+    }
+
+    /// The proposals that wait, run or may be undone, and the rest of the newest; newest first.
+    pub fn proposals(&self) -> Result<Vec<Proposal>> {
+        let mut stmt = self.0.prepare_cached(&format!(
+            "SELECT {PROPOSAL} FROM note_proposals ORDER BY at DESC, rowid DESC"
+        ))?;
+        stmt.query_map([], proposal_row)?.collect()
+    }
+
+    pub fn proposal(&self, id: &str) -> Result<Option<Proposal>> {
+        self.0
+            .query_row(
+                &format!("SELECT {PROPOSAL} FROM note_proposals WHERE id = ?1"),
+                [id],
+                proposal_row,
+            )
+            .optional()
+    }
+
+    /// Stores a new proposal, or what became of one. It is past the drive's cache when this
+    /// returns: the note may be written next, and the earlier bytes are kept here.
+    pub fn put_proposal(&self, p: &Proposal) -> Result<()> {
+        self.durably(|tx| write_proposal(tx, p))
+    }
+
+    /// Takes the proposal from the status and revision `from` has to `to` and puts the
+    /// person's decision on record, both or neither. False when it is no longer as `from`.
+    pub fn claim_proposal(
+        &self,
+        from: &Proposal,
+        to: ProposalStatus,
+        by: AnsweredBy,
+        at_ms: u64,
+    ) -> Result<bool> {
+        self.durably(|tx| {
+            let claimed = tx.execute(
+                "UPDATE note_proposals SET status = ?4, changed_at = ?5 \
+                 WHERE id = ?1 AND status = ?2 AND revision = ?3",
+                params![
+                    from.job.id,
+                    from.status.name(),
+                    from.revision,
+                    to.name(),
+                    at_ms
+                ],
+            )?;
+            if claimed == 0 {
+                return Ok(false);
+            }
+            let target = format!("vault:{}", from.job.note.path);
+            let row = Approval {
+                bot: &from.bot,
+                conversation: Some(&from.conversation),
+                at_ms,
+                kind: Kind::Write,
+                target: &target,
+                decision: Decision::Allowed,
+                scope: ApprovalScope::Once,
+                answered_by: by,
+            };
+            append_approval(tx, row)?;
+            Ok(true)
+        })
+    }
+
+    fn durably<T>(&self, write: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
+        self.0.pragma_update(None, "fullfsync", true)?;
+        let done = self.0.unchecked_transaction().and_then(|tx| {
+            let done = write(&tx)?;
+            tx.commit()?;
+            Ok(done)
+        });
+        self.0.pragma_update(None, "fullfsync", false)?;
+        done
+    }
+
     /// Stores an Actionable Brief Card, or what became of one, for the bot it belongs to.
     pub fn put_brief(&self, card: &BriefCard) -> Result<()> {
         let tx = self.0.unchecked_transaction()?;
@@ -3729,6 +3963,8 @@ impl Store {
             let mut stmt = tx.prepare(
                 "SELECT bot, id, session FROM conversations \
                  WHERE ephemeral != 0 AND expires_at IS NOT NULL AND expires_at <= ?1 \
+                 AND id NOT IN (SELECT conversation FROM note_proposals \
+                 WHERE status IN ('applying', 'undoing')) \
                  ORDER BY expires_at ASC, rowid ASC",
             )?;
             stmt.query_map([now], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
@@ -3747,6 +3983,7 @@ impl Store {
             if remaining <= 1 {
                 continue;
             }
+            tx.execute("DELETE FROM note_proposals WHERE conversation = ?1", [&id])?;
             tx.execute("DELETE FROM conversations WHERE id = ?1", [&id])?;
             deleted.push((bot, id, session));
         }

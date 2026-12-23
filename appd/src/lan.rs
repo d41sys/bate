@@ -1673,6 +1673,14 @@ mod tests {
         "dismiss_outbox",
         // Today is the Mac app's screen: the page reads none of it, so a device gets none of it.
         "list_today",
+        // The notes vault is chosen, shared and written from a window on this Mac, and what a
+        // proposal shows is the person's own notes.
+        "get_vault",
+        "check_vault",
+        "set_vault",
+        "set_vault_bots",
+        "list_proposals",
+        "act_note",
     ];
 
     /// The commands the service knows: the arms of the `match` in `Core::request`, read from its

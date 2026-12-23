@@ -99,6 +99,12 @@ fn parent(path: &str, roots: &[PathBuf], whole: bool, create: bool) -> io::Resul
         .map(PathBuf::as_path)
         .or(whole.then_some(Path::new("/")))
         .ok_or_else(|| io::Error::other("the file is outside the folders this bot may change"))?;
+    // A kept copy from before the folder was the notes vault does not write it now.
+    if crate::vault::protected().is_some_and(|vault| vault.holds(path)) {
+        return Err(io::Error::other(
+            "the file is in the notes vault: nothing is written there but a note you approve",
+        ));
+    }
     let rest = path.strip_prefix(root).expect("checked above");
     let mut names = Vec::new();
     for part in rest.components() {

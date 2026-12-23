@@ -1188,7 +1188,7 @@ fn code_line(k: &Tokens, before: &str, code: &str) -> V {
 /// The reason the service gives for how the run ended: an error, except from a run that had
 /// nothing to report.
 pub(crate) fn reason_line(k: &Tokens, run: &Run) -> Option<V> {
-    let why = run.error.as_deref()?;
+    let why = run.error.as_deref().filter(|why| !why.is_empty())?;
     Some(if run.outcome == "silent" {
         addons::small(k, why)
     } else {

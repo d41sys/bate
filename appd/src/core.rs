@@ -65,6 +65,10 @@ use crate::{
     limit, login_path, memory, paths, precheck, roles, schedule, skills, store, undo, update,
 };
 
+mod notes;
+
+use notes::{Listed, VaultAsker, VaultFound, vault_forbids};
+
 /// Prepared recipe install work produced off `Core::run` for `install_recipe`.
 pub struct PreparedRecipeInstall {
     pub recipe: crate::recipes::Recipe,
@@ -141,6 +145,38 @@ pub enum Msg {
         archive: Option<String>,
         result: Result<store::Workplace, String>,
     },
+    /// A folder chosen for the notes vault was looked at off the core thread.
+    VaultChecked {
+        client: u64,
+        id: Value,
+        /// The bots that may use it and what was accepted, for `set_vault`.
+        set: Option<(Vec<String>, String)>,
+        result: Result<(crate::vault::Vault, Option<String>), String>,
+    },
+    /// What a `vault` call of a bot found on the disk.
+    VaultAnswered {
+        bot: String,
+        asker: VaultAsker,
+        found: VaultFound,
+    },
+    /// The waiting proposals, held against their notes.
+    NotesListed {
+        client: u64,
+        id: Value,
+        listed: Vec<Listed>,
+    },
+    /// An approved change was written or taken back, or not.
+    NoteDone {
+        /// Who decided it; none when a restart looked at it.
+        asked: Option<(u64, Value)>,
+        proposal: Box<store::Proposal>,
+        wrote: crate::vault::Wrote,
+        /// What a restart found of a text that was in the way.
+        kept: Option<String>,
+        look: Option<Result<crate::vault::Look, String>>,
+    },
+    /// The vault (by id) was looked through for notes with a second name.
+    VaultScanned(String, Option<String>),
     /// A bot file was read, verified, and had its notes/skills staged off `Core::run`.
     BotImported {
         client: u64,
@@ -434,6 +470,11 @@ impl Msg {
             Msg::PlanModel { .. } => "PlanModel".into(),
             Msg::SkillInstalled { .. } => "SkillInstalled".into(),
             Msg::WorkplaceApproved { .. } => "WorkplaceApproved".into(),
+            Msg::VaultChecked { .. } => "VaultChecked".into(),
+            Msg::VaultAnswered { .. } => "VaultAnswered".into(),
+            Msg::NotesListed { .. } => "NotesListed".into(),
+            Msg::NoteDone { .. } => "NoteDone".into(),
+            Msg::VaultScanned(..) => "VaultScanned".into(),
             Msg::BotImported { .. } => "BotImported".into(),
             Msg::Recovered(..) => "Recovered".into(),
             Msg::ChangeUndone { .. } => "ChangeUndone".into(),
@@ -1908,6 +1949,8 @@ pub struct Core {
     next_ephemeral_due: u64,
     /// Earliest `next_retry_ms` of any non-inflight `delivery_outbox` row; 0 forces a recheck.
     outbox_due: u64,
+    /// What the last look through the notes vault found that keeps it from being held.
+    vault_scan: Option<String>,
 }
 
 /// A project's connector program, as the service keeps track of it.
@@ -2036,7 +2079,9 @@ impl Core {
             later_due: 0,
             next_ephemeral_due: 0,
             outbox_due: 0,
+            vault_scan: None,
         };
+        core.protect_vault();
         if let Some(cutoff) = now_ms().checked_sub(store::TOKEN_EVENTS_RETENTION_MS)
             && let Err(e) = core.store.prune_token_events(cutoff)
         {
@@ -2091,6 +2136,7 @@ impl Core {
             log!("unfinished undos not ended: {e}");
         }
         self.recover_changes(None);
+        self.recover_vault();
         // Sweep expired off-the-record conversations once on startup before draining queues.
         let _ = self.sweep_expired_ephemeral();
         let mut bots = self.store.queued_bots().unwrap_or_default();
@@ -2781,6 +2827,22 @@ impl Core {
                     });
                 self.reply(client, &id, "approve_workplace", reply);
             }
+            Msg::VaultChecked {
+                client,
+                id,
+                set,
+                result,
+            } => self.on_vault_checked(client, &id, set, result),
+            Msg::VaultAnswered { bot, asker, found } => self.on_vault_answered(&bot, asker, found),
+            Msg::NotesListed { client, id, listed } => self.on_notes_listed(client, &id, listed),
+            Msg::NoteDone {
+                asked,
+                proposal,
+                wrote,
+                kept,
+                look,
+            } => self.on_note_done(asked, *proposal, wrote, kept, look),
+            Msg::VaultScanned(vault, second) => self.on_vault_scanned(&vault, second),
             Msg::BotImported {
                 client,
                 id,
@@ -3326,6 +3388,7 @@ impl Core {
             "create_bot" => {
                 let name = str_field(f, "name")?.trim();
                 check_bot_name(name).map_err(bad)?;
+                self.vault_refuses_new_bot()?;
                 let bot = self
                     .store
                     .create_bot(&sys::random_hex(4), name, now_ms())
@@ -4216,6 +4279,8 @@ impl Core {
                     .map_err(internal)?;
                 if promoted {
                     self.broadcast(&json!({"type": "conversations_changed", "bot": bot}));
+                    // A note change made there no longer goes with it.
+                    self.broadcast(&json!({"type": "notes_changed"}));
                 }
                 Ok(Some(json!({"promoted": promoted})))
             }
@@ -5033,6 +5098,9 @@ impl Core {
                         "a bot with a network limit keeps its folder limit: lift the network limit first",
                     ));
                 }
+                if whole_disk {
+                    self.vault_refuses_disk(&bot)?;
+                }
                 if self.store.whole_disk(&bot).map_err(internal)? != whole_disk {
                     // A turn would go on under the old rule, and so would what it started.
                     if self.checking(&bot) || self.engines.get(&bot).is_some_and(|r| r.busy) {
@@ -5294,6 +5362,7 @@ impl Core {
                     }
                     check_cli_args(c).map_err(bad)?;
                 }
+                self.vault_refuses_agent(&bot, command.as_deref())?;
                 if self.store.agent(&bot).map_err(internal)? != command {
                     if self.checking(&bot) || self.engines.get(&bot).is_some_and(|r| r.busy) {
                         return Err(("busy", "the bot is in a turn; stop it first".into()));
@@ -5732,6 +5801,7 @@ impl Core {
             "import_bot" => {
                 let path = PathBuf::from(str_field(f, "path")?);
                 let shown = str_field(f, "sha256")?.to_owned();
+                self.vault_refuses_new_bot()?;
                 // Reserve a fresh bot id up front so concurrent imports cannot collide.
                 let bot_id = loop {
                     let candidate = sys::random_hex(4);
@@ -5876,6 +5946,9 @@ impl Core {
                         Some(parsed)
                     }
                 };
+                if let Some(next_folders) = &extra_folders {
+                    self.vault_refuses_folders(&bot, next_folders)?;
+                }
                 if let Some(next_folders) = &extra_folders
                     && self.store.extra_folders(&bot).map_err(internal)? != *next_folders
                     && (self.checking(&bot) || self.engines.get(&bot).is_some_and(|r| r.busy))
@@ -6806,6 +6879,12 @@ impl Core {
                 self.broadcast(&json!({"type": "connectors_changed", "bot": bot}));
                 Ok(Some(json!({"name": name, "queued": true})))
             }
+            "get_vault" => self.get_vault(client),
+            "check_vault" => self.choose_vault(client, id, f, false),
+            "set_vault" => self.choose_vault(client, id, f, true),
+            "set_vault_bots" => self.set_vault_bots(client, f),
+            "list_proposals" => self.list_proposals(client, id),
+            "act_note" => self.act_note(client, id, f),
             "list_today" => {
                 let at = |field: &str| {
                     f.get(field)
@@ -7855,6 +7934,8 @@ impl Core {
         if self.engines.contains_key(bot) {
             return Ok(());
         }
+        self.vault_keeps_out(bot)?;
+        let vault_tool = self.vault_tool(bot).map_err(internal)?;
         let dir = paths::bot_dir(bot);
         let failed = |e: io::Error| ("engine_failed", format!("cannot start the engine: {e}"));
         sys::create_private_dir(&dir).map_err(failed)?;
@@ -8145,6 +8226,9 @@ impl Core {
             self.send_op(bot, Op::StepLimit { steps }, Waiter::Quiet)?;
         }
         self.send_op(bot, Op::WebSearch { on: web_search }, Waiter::Quiet)?;
+        if vault_tool {
+            self.send_op(bot, Op::Vault { on: true }, Waiter::Quiet)?;
+        }
         if let Some((model, effort)) = model {
             self.send_op(bot, Op::SetModel { model, effort }, Waiter::Quiet)?;
         }
@@ -8230,8 +8314,7 @@ impl Core {
 
     /// The folder the Changes view reads: the bot's work folder, with its links followed now.
     fn changes_root(&self, bot: &str) -> Result<PathBuf, Refusal> {
-        Path::new(&self.work_folder(bot))
-            .canonicalize()
+        proto::dir::real_path(Path::new(&self.work_folder(bot)))
             .map_err(|e| ("no_folder", format!("the bot's folder is not there: {e}")))
     }
 
@@ -8752,7 +8835,7 @@ impl Core {
             }
         }
         dirs.into_iter()
-            .filter_map(|dir| dir.canonicalize().ok())
+            .filter_map(|dir| proto::dir::real_path(&dir).ok())
             .collect()
     }
 
@@ -9255,6 +9338,7 @@ impl Core {
         roles: &[roles::Role],
         raise: bool,
     ) -> Result<Vec<String>, Refusal> {
+        self.vault_refuses_new_bot()?;
         let projects = self.store.projects().map_err(internal)?;
         let Some(mut project) = projects.into_iter().find(|p| p.id.as_deref() == Some(id)) else {
             return Err(("no_such_project", "no such project".into()));
@@ -9450,12 +9534,13 @@ impl Core {
             None => {
                 let made = paths::projects_dir().join(&id);
                 sys::create_private_dir(&made)
-                    .and_then(|()| made.canonicalize())
+                    .and_then(|()| proto::dir::real_path(&made))
                     .map_err(|e| ("internal", e.to_string()))?
                     .to_string_lossy()
                     .into_owned()
             }
         };
+        self.vault_refuses_project(&p.name, &p.folder)?;
         self.store.put_project(&p).map_err(internal)?;
         self.projects_changed(&moved);
         // The program and what the bots may call are for the connector as it is now.
@@ -12163,6 +12248,9 @@ impl Core {
     ) -> Result<(Kind, String, Option<crate::plugins::InstalledPlugin>), Refusal> {
         let bot = card.bot.as_str();
         let (kind, target, title, installed) = self.brief_call(bot, act)?;
+        if let Some(why) = vault_forbids(kind, &target) {
+            return Err(("denied", why.into()));
+        }
         if self.deleting.contains(bot) {
             return Err(("no_such_bot", format!("bot `{bot}` is being deleted")));
         }
@@ -12587,6 +12675,20 @@ impl Core {
                 let target = call.describe();
                 Ok((Kind::Desktop, target, call.title()))
             }
+            "vault" => {
+                let action = arg_str("action").ok_or("`action` is required")?;
+                let what = arg_str("path").or_else(|| arg_str("query")).unwrap_or("");
+                let kind = if action == "propose" {
+                    Kind::Write
+                } else {
+                    Kind::Read
+                };
+                Ok((
+                    kind,
+                    format!("vault:{what}"),
+                    format!("Vault: {action} {what}"),
+                ))
+            }
             "list_surfaces" => Ok((
                 Kind::Read,
                 "surfaces".into(),
@@ -12753,6 +12855,11 @@ impl Core {
             )
         {
             return Some(DENY);
+        }
+        // The notes vault asks its own questions (`vault_of`), and a proposal is itself what
+        // the person is asked: no card stands before it.
+        if tool == "vault" {
+            return Some(APPROVE);
         }
         let decided = self.permitted(
             bot,
@@ -13263,6 +13370,14 @@ impl Core {
                         self.finish_mcp_bridge(bot, conversation, call_id, Err(e), reply.unsent())
                     }
                 }
+            }
+            "vault" => {
+                let asker = VaultAsker::Bridge {
+                    conversation: conversation.to_owned(),
+                    call_id,
+                    reply,
+                };
+                self.on_vault(bot, &arguments, asker);
             }
             "apple" => {
                 let apple_tool = arguments
@@ -14276,6 +14391,9 @@ impl Core {
     /// `desktop`, or `apple`) before the service performs it. Fails closed on missing approval,
     /// store errors, `Level::Never`, or blocked connector tools.
     fn authorize_privileged(&mut self, bot: &str, kind: Kind, target: &str) -> Result<(), String> {
+        if let Some(why) = vault_forbids(kind, target) {
+            return Err(why.into());
+        }
         if let Some(why) = self.read_only_turn(bot)
             && self.turn_denies(bot, kind, target, "")
         {
@@ -15659,6 +15777,18 @@ impl Core {
             // Not for the transcript either: the tool call is there.
             return self.on_apple(bot, request.clone(), tool.clone(), args.clone());
         }
+        if let Event::Vault { request, args } = &ev {
+            // Not for the transcript either: the tool call is there.
+            let Some(r) = self.engines.get_mut(bot) else {
+                return;
+            };
+            r.untrusted_turn = true;
+            let asker = VaultAsker::Engine {
+                generation: r.generation,
+                request: request.clone(),
+            };
+            return self.on_vault(bot, args, asker);
+        }
         if let Event::CheckBack { request, args } = &ev {
             // Not for the transcript either: the tool call is there.
             return self.on_check_back(bot, request.clone(), args);
@@ -16798,6 +16928,9 @@ impl Core {
         conversation: Option<&str>,
         high_risk: bool,
     ) -> Option<&'static str> {
+        if vault_forbids(kind, target).is_some() {
+            return Some(DENY);
+        }
         let hard_stop = self.is_hard_stop_action(bot, kind, target, title);
         let known = self.store.level(bot, kind).and_then(|level| {
             let blocked = kind == Kind::Connector && self.store.is_blocked(bot, target)?;
@@ -19597,6 +19730,10 @@ impl Core {
                 }
             });
         }
+        if !changed_bots.is_empty() {
+            // Their note changes went with them.
+            self.broadcast(&json!({"type": "notes_changed"}));
+        }
         for bot in changed_bots {
             self.broadcast(&json!({"type": "conversations_changed", "bot": bot}));
         }
@@ -20043,7 +20180,7 @@ fn names_no_message(action: &BriefAction) -> bool {
 fn is_untrusted_tool(tool: &str) -> bool {
     matches!(
         tool,
-        "browser" | "bate__browser" | "web_fetch" | "web_search"
+        "browser" | "bate__browser" | "web_fetch" | "web_search" | "vault" | "bate__vault"
     ) || (tool.contains("__") && !tool.starts_with("bate__"))
 }
 

@@ -1241,6 +1241,7 @@ impl App {
             crate::workplaces::FOLDER_PANEL => crate::workplaces::chosen(self, &paths[0]),
             crate::connectors::PROGRAM_PANEL => crate::connectors::chose_program(self, &paths[0]),
             crate::newbot::IMPORT_PANEL => crate::newbot::chosen(self, &paths[0]),
+            crate::settings_vault::PANEL => crate::settings_vault::chosen(self, &paths[0]),
             crate::bot_settings::EXTRA_FOLDER_PANEL => {
                 crate::bot_settings::chosen_extra_folder(self, &paths[0])
             }

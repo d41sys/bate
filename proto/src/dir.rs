@@ -7,12 +7,12 @@ use std::io::{self, Read};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 /// Most names `Dir::names` gives: the bot decides how many there are, and the service's one
 /// thread reads them.
-const MAX_NAMES: usize = 10_000;
+pub const MAX_NAMES: usize = 10_000;
 
 /// A folder held open. A bot can swap anything in its own folder for a link at any moment, so
 /// the service reaches in only through this: what is done here stays in this very folder, and
@@ -117,6 +117,73 @@ fn flock(file: &File, operation: libc::c_int) -> io::Result<()> {
             other => return other,
         }
     }
+}
+
+/// `path` as the system names what is there: every link followed, each name spelled as on the
+/// disk, and a folder of the data volume never by its second name (`/System/Volumes/Data/Users`
+/// for `/Users`), which no rule of the sandbox matches. What goes into such a rule, or is
+/// compared with another folder as text, comes from here.
+pub fn real_path(path: &Path) -> io::Result<PathBuf> {
+    let path = path.canonicalize()?;
+    #[cfg(target_os = "macos")]
+    {
+        // A file may have several names: its folder is asked, and keeps the name it has.
+        let file = (!path.is_dir()).then(|| path.file_name()).flatten();
+        let folder = match file {
+            Some(_) => path.parent().unwrap_or(Path::new("/")),
+            None => &path,
+        };
+        let mut real = full_path(folder)?;
+        real.extend(file);
+        Ok(real)
+    }
+    #[cfg(not(target_os = "macos"))]
+    Ok(path)
+}
+
+/// The path the system has for what is at `path`, which it is only asked about, as by `stat`:
+/// nothing is opened, so macOS asks the person for nothing and nobody waits for them.
+#[cfg(target_os = "macos")]
+fn full_path(path: &Path) -> io::Result<PathBuf> {
+    let mut asked = libc::attrlist {
+        bitmapcount: libc::ATTR_BIT_MAP_COUNT,
+        reserved: 0,
+        commonattr: libc::ATTR_CMN_FULLPATH,
+        volattr: 0,
+        dirattr: 0,
+        fileattr: 0,
+        forkattr: 0,
+    };
+    // The answer's length, then where the name is from here and how long, then the name.
+    let mut answer = [0u8; 12 + libc::PATH_MAX as usize];
+    let name = c_name(path.as_os_str())?;
+    // SAFETY: a valid C string, the list of what is asked, and a buffer of the size given.
+    done(unsafe {
+        libc::getattrlist(
+            name.as_ptr(),
+            (&raw mut asked).cast(),
+            answer.as_mut_ptr().cast(),
+            answer.len(),
+            0,
+        )
+    })?;
+    let offset = i32::from_ne_bytes([answer[4], answer[5], answer[6], answer[7]]);
+    let full = usize::try_from(offset)
+        .ok()
+        .and_then(|offset| answer.get(4 + offset..))
+        .and_then(|name| CStr::from_bytes_until_nul(name).ok())
+        .ok_or_else(|| io::Error::other("the system gave no path"))?;
+    Ok(OsStr::from_bytes(full.to_bytes()).into())
+}
+
+/// The path the system has for an open file.
+#[cfg(target_os = "macos")]
+fn path_of(file: &File) -> io::Result<PathBuf> {
+    let mut path = [0u8; libc::PATH_MAX as usize];
+    // SAFETY: an open descriptor and a buffer of the size the call asks for.
+    done(unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETPATH, path.as_mut_ptr()) })?;
+    let path = CStr::from_bytes_until_nul(&path).map_err(io::Error::other)?;
+    Ok(OsStr::from_bytes(path.to_bytes()).into())
 }
 
 fn c_name(name: &OsStr) -> io::Result<CString> {
@@ -287,6 +354,139 @@ impl Dir {
         self.replace(&tmp, name, bytes, mode.or(Some(0o600)), || Ok(()))
     }
 
+    /// Makes the new file `tmp` here with `bytes`, on the disk on return: with the mode,
+    /// extended attributes and access list of the plain file `like` when there is one.
+    pub fn stage(&self, tmp: &str, bytes: &[u8], like: Option<&str>) -> io::Result<()> {
+        let old = like.map(|name| self.regular(name)).transpose()?.flatten();
+        let create = if old.is_some() { 0o600 } else { 0o666 };
+        let mut file = self.file(tmp, libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL, create)?;
+        let written = (|| {
+            if let Some(old) = old {
+                carry_over(&old, &file)?;
+                file.set_permissions(old.metadata()?.permissions())?;
+            }
+            io::Write::write_all(&mut file, bytes)?;
+            sync_file(&file)
+        })();
+        if written.is_err() {
+            let _ = self.remove(tmp);
+        }
+        written
+    }
+
+    /// Gives `from` the name `to`, both here, only if nothing has that name. On a volume that
+    /// cannot do it in one step (ExFAT, some network shares), `to` is made as a new file that
+    /// only takes a free name, and `from` then removed.
+    #[cfg(target_os = "macos")]
+    pub fn rename_new(&self, from: &str, to: &str) -> io::Result<()> {
+        match self.rename_with(from, to, libc::RENAME_EXCL) {
+            Err(e) if e.raw_os_error() == Some(libc::ENOTSUP) => self.copy_new(from, to),
+            renamed => renamed,
+        }
+    }
+
+    /// The fallback of `rename_new`. What is written into `from` while it is copied is lost, so
+    /// `from` is a file only the caller writes.
+    #[cfg(target_os = "macos")]
+    fn copy_new(&self, from: &str, to: &str) -> io::Result<()> {
+        let mut bytes = Vec::new();
+        self.regular(from)?
+            .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?
+            .read_to_end(&mut bytes)?;
+        self.stage(to, &bytes, Some(from))?;
+        // `to` has the text now: a `from` that stays is a file too many, not a failure.
+        let _ = self.remove(from);
+        Ok(())
+    }
+
+    /// Moves what may be another writer's file `from` to `to`, a name here that only the
+    /// caller uses and that is free.
+    pub fn rename_own(&self, from: &str, to: &str) -> io::Result<()> {
+        #[cfg(target_os = "macos")]
+        let renamed = self.rename_with(from, to, libc::RENAME_EXCL);
+        #[cfg(not(target_os = "macos"))]
+        let renamed = self.rename_new(from, to);
+        match renamed {
+            Err(e) if e.raw_os_error() == Some(libc::ENOTSUP) => {
+                if self.exists(to)? {
+                    return Err(io::Error::from(io::ErrorKind::AlreadyExists));
+                }
+                self.rename(from, to)
+            }
+            renamed => renamed,
+        }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    pub fn rename_new(&self, from: &str, to: &str) -> io::Result<()> {
+        let fd = self.0.as_raw_fd();
+        // SAFETY: valid descriptors and C strings for the call.
+        done(unsafe {
+            libc::linkat(
+                fd,
+                c_name(from.as_ref())?.as_ptr(),
+                fd,
+                c_name(to.as_ref())?.as_ptr(),
+                0,
+            )
+        })?;
+        self.remove(from).map(drop)
+    }
+
+    /// Exchanges what the names `a` and `b` here stand for, in one step: both must exist.
+    /// `ENOTSUP` where the volume cannot.
+    #[cfg(target_os = "macos")]
+    pub fn swap(&self, a: &str, b: &str) -> io::Result<()> {
+        self.rename_with(a, b, libc::RENAME_SWAP)
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    pub fn swap(&self, _a: &str, _b: &str) -> io::Result<()> {
+        Err(io::Error::from_raw_os_error(libc::ENOTSUP))
+    }
+
+    #[cfg(target_os = "macos")]
+    fn rename_with(&self, from: &str, to: &str, flags: libc::c_uint) -> io::Result<()> {
+        let fd = self.0.as_raw_fd();
+        // SAFETY: valid descriptors and C strings for the call.
+        done(unsafe {
+            libc::renameatx_np(
+                fd,
+                c_name(from.as_ref())?.as_ptr(),
+                fd,
+                c_name(to.as_ref())?.as_ptr(),
+                flags,
+            )
+        })
+    }
+
+    /// Removes the folder `name` here; an error if it is not empty.
+    pub fn rmdir(&self, name: &str) -> io::Result<()> {
+        // SAFETY: a valid descriptor and C string for the call.
+        done(unsafe {
+            libc::unlinkat(
+                self.0.as_raw_fd(),
+                c_name(name.as_ref())?.as_ptr(),
+                libc::AT_REMOVEDIR,
+            )
+        })
+    }
+
+    /// The name the plain file or folder `name` here has on the disk, which may differ in letter
+    /// case or form from the one it was asked by. `name` itself where the system cannot say.
+    pub fn spelled(&self, name: &str) -> io::Result<String> {
+        let file = self.file(name, libc::O_RDONLY, 0)?;
+        #[cfg(target_os = "macos")]
+        if let Ok(path) = path_of(&file)
+            && let Some(last) = path.file_name()
+            && let Some(last) = last.to_str()
+        {
+            return Ok(last.to_owned());
+        }
+        drop(file);
+        Ok(name.to_owned())
+    }
+
     /// `put` by way of the file `tmp` here (without a `mode`, that of any new file: 0666 less
     /// the umask), with `unchanged` asked last, right before the name
     /// is taken: an error from it leaves `name` as it is. The extended attributes and access
@@ -426,6 +626,22 @@ impl Dir {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Naming a folder asks the system about it and opens nothing: an open is what macOS asks
+    /// the person about, and waits for, in a folder it protects.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_folder_that_may_not_be_opened_is_still_named() {
+        let dir = std::env::temp_dir().join(format!("proto-{}-named", std::process::id()));
+        let locked = dir.join("locked");
+        fs::create_dir_all(&locked).unwrap();
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+        let named = real_path(&locked);
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o700)).unwrap();
+        let parent = real_path(&dir).unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(named.unwrap(), parent.join("locked"));
+    }
 
     #[test]
     fn a_volume_without_a_full_flush_is_flushed_plainly_and_other_failures_stay() {

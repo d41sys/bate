@@ -1502,7 +1502,9 @@ impl Bridge {
             | Op::BlockedTools { .. }
             | Op::RetryConnector { .. }
             | Op::StepLimit { .. }
-            | Op::WebSearch { .. } => respond(id, Ok(())),
+            | Op::WebSearch { .. }
+            // An agent of its own reaches the vault through the service's bridge.
+            | Op::Vault { .. } => respond(id, Ok(())),
             Op::Steer { .. } => {
                 respond(id, Err("this agent takes no message while it works".into()))
             }
@@ -1530,6 +1532,7 @@ impl Bridge {
             Op::BrowserResult { request, .. }
             | Op::DesktopResult { request, .. }
             | Op::AppleResult { request, .. }
+            | Op::VaultResult { request, .. }
             | Op::CheckBackResult { request, .. } => {
                 respond(id, Err(format!("request {request} is not open")))
             }

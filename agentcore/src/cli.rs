@@ -1201,6 +1201,7 @@ pub fn run(args: &[String]) -> i32 {
                 | Op::FallbackModel { .. }
                 | Op::FastModel { .. }
                 | Op::WebSearch { .. }
+                | Op::Vault { .. }
                 | Op::SkillFolders { .. }
                 | Op::SkillsOff { .. }
                 | Op::BlockedTools { .. }

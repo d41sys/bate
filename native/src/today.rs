@@ -8,6 +8,7 @@ use crate::bot_settings_usage::{Tally, token_count};
 use crate::brief;
 use crate::controls::words;
 use crate::forms::{self, Kind};
+use crate::notes;
 use crate::palette::PAUSE;
 use crate::resource::Resource;
 use crate::routines::{self, Run};
@@ -83,7 +84,9 @@ fn resource(page: Page) -> Resource {
 /// The screen is shown: what it needs is asked for.
 pub fn enter(app: &mut App) -> Vec<String> {
     app.today = day_of(app);
-    app.state.watch(resource(app.today))
+    let mut lines = app.state.watch(resource(app.today));
+    lines.extend(app.state.watch(notes::resource()));
+    lines
 }
 
 /// A new local day, or a changed time zone, asks about its own times. Run after every line taken
@@ -165,6 +168,7 @@ pub fn view(app: &App, k: &Tokens) -> V {
                     let page = app.today;
                     app.state.unwatch("today:");
                     app.watch(resource(page));
+                    app.watch(notes::resource());
                 },
             ),
         ));
@@ -190,17 +194,23 @@ fn sections(app: &App, k: &Tokens, listed: &Listed) -> V {
     let group = |id: &str, title: &str, rows: Vec<V>| {
         forms::group(k, id, title, vec![col().gap(SPACE_2).children(rows)])
     };
+    let day = app.today.day_start;
+    let changes = notes::tiles(app, k, day);
+    let mut page = page
+        .child(group(
+            "today-brief",
+            "Today's brief",
+            todays(app, k, listed),
+        ))
+        .child(group(
+            "today-pending",
+            "Pending decisions",
+            pending(app, k, listed),
+        ));
+    if !changes.is_empty() {
+        page = page.child(group("today-notes", "Note changes", changes));
+    }
     page.child(group(
-        "today-brief",
-        "Today's brief",
-        todays(app, k, listed),
-    ))
-    .child(group(
-        "today-pending",
-        "Pending decisions",
-        pending(app, k, listed),
-    ))
-    .child(group(
         "today-runs",
         "Overnight and scheduled runs",
         runs(app, k, listed),
@@ -319,6 +329,9 @@ fn pending(app: &App, k: &Tokens, listed: &Listed) -> Vec<V> {
             .filter(|c| (c.at_ms as i64) < day)
             .map(|c| brief::card(app, k, "today-brief", c)),
     );
+    if let Some(says) = notes::waiting(app, day) {
+        out.push(quiet(k, &says));
+    }
     if out.is_empty() {
         out.push(quiet(k, "Nothing is waiting for you."));
     }
