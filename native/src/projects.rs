@@ -16,9 +16,7 @@ use crate::state::{Bot, Project};
 use crate::tokens::*;
 use crate::view::avatar;
 use serde_json::{Value, json};
-use weft::{
-    Align, Cx, Edges, El, OpenOptions, Placement, Role, col, el, rich, row, span,
-};
+use weft::{Align, Cx, Edges, El, OpenOptions, Placement, Role, col, el, rich, row, span};
 
 type V = El<App>;
 

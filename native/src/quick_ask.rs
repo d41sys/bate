@@ -32,8 +32,8 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use weft::{
-    Act, Align, Anchor, Cx, El, Justify, KeyEvent, Proxy, Role, Runtime, Window,
-    WindowLevel, WindowPlace, col, el, row, text, text_area,
+    Act, Align, Anchor, Cx, El, Justify, KeyEvent, Proxy, Role, Runtime, Window, WindowLevel,
+    WindowPlace, col, el, row, text, text_area,
 };
 
 type V = El<App>;
@@ -1129,7 +1129,17 @@ fn pill(k: &Tokens, key: &str, content: V, off: &str, press: impl Fn(&mut App) +
         .radius(RADIUS_M)
         .fill(k.bg_soft_2)
         .child(content)
-        .child(controls::icon(k, format!("{key}-off"), off, crate::icons::Glyph::X, true, false).on_press(press))
+        .child(
+            controls::icon(
+                k,
+                format!("{key}-off"),
+                off,
+                crate::icons::Glyph::X,
+                true,
+                false,
+            )
+            .on_press(press),
+        )
 }
 
 fn note(k: &Tokens, why: &str) -> V {

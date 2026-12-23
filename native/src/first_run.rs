@@ -589,15 +589,18 @@ pub fn chat_banner(app: &App, k: &Tokens, bot: &Bot) -> Option<V> {
         return None;
     }
     Some(
-        controls::banner(k, &format!("{} has no model to answer with yet.", bot.name), false)
-            .key("sign-in-notice")
-            .role(Role::Status)
-            .label(SET_UP)
-            .shrink(0.0)
-            .child(
-                controls::action(k, "sign-in", SET_UP, Kind::Fill, false, true)
-                    .on_press(sign_in_again),
-            ),
+        controls::banner(
+            k,
+            &format!("{} has no model to answer with yet.", bot.name),
+            false,
+        )
+        .key("sign-in-notice")
+        .role(Role::Status)
+        .label(SET_UP)
+        .shrink(0.0)
+        .child(
+            controls::action(k, "sign-in", SET_UP, Kind::Fill, false, true).on_press(sign_in_again),
+        ),
     )
 }
 

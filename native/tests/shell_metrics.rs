@@ -183,11 +183,7 @@ fn the_foot_is_a_row_with_the_hint_at_the_start_and_send_at_the_end() {
         "the hint is in the middle of the row",
     );
     assert!(send.x - right(hint) >= gap - 0.5);
-    near(
-        send.h,
-        native::tokens::FIELD_H,
-        "Send is a control",
-    );
+    near(send.h, native::tokens::FIELD_H, "Send is a control");
     near(
         hint.x,
         px(&rule(".quick", "padding")),
@@ -294,11 +290,7 @@ fn the_sign_in_notice_is_a_banner_with_a_small_button() {
     let banner = by_key(&mut w.rt, "sign-in-notice");
     let button = by_key(&mut w.rt, "sign-in");
     // The page's button in the banner is a plain one: a control high, with a control's padding.
-    near(
-        button.h,
-        native::tokens::FIELD_H,
-        "the button is a control",
-    );
+    near(button.h, native::tokens::FIELD_H, "the button is a control");
     near(
         banner.h,
         button.h + 2.0 * vert,

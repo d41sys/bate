@@ -13,6 +13,7 @@ use crate::bot_settings;
 use crate::brief;
 use crate::changes;
 use crate::chat::{self, Call, Item, Part, Said, Shown, Status};
+use crate::controls::Kind;
 use crate::controls::{self, Tip};
 use crate::conversations;
 use crate::icons::{Glyph, sign, sign_icon};
@@ -29,13 +30,12 @@ use crate::times;
 use crate::today;
 use crate::tokens::*;
 use crate::voice::{self, VoiceState};
-use crate::controls::Kind;
-use weft_kit::Tone as KitTone;
 use weft::motion::Motion;
 use weft::{
     Align, Color, ColorExt, Cursor, Cx, Edges, El, Justify, Reorder, Role, Shadow, col, el, list,
     row, text, text_area, wrap_row,
 };
+use weft_kit::Tone as KitTone;
 use weft_md::{CodeHeader, MdStyle, Quote, TableRules};
 
 type V = El<App>;
@@ -251,7 +251,9 @@ fn bot_row(app: &App, cx: &Cx, k: &Tokens, bot: &Bot, order: &Reorder<App>, inde
         .child(avatar(bot, AVATAR, k))
         .child(name_text(&bot.name, k));
     if let Some(profile) = nav::profile_badge(bot.browser_profile.as_deref()) {
-        r = r.child(controls::tag(k, &profile, KitTone::Neutral).key(format!("bot-profile-{}", bot.id)));
+        r = r.child(
+            controls::tag(k, &profile, KitTone::Neutral).key(format!("bot-profile-{}", bot.id)),
+        );
     }
     match nav::row_state(bot, app.state.unread.contains(&bot.id)) {
         RowState::Working => {
@@ -426,7 +428,11 @@ fn activity_row(app: &App, k: &Tokens) -> V {
         .child(name_text("Activity", k));
     if needs > 0 {
         let verb = if needs == 1 { "needs" } else { "need" };
-        r = r.child(controls::tag(k, &format!("{needs} {verb} you"), KitTone::Warning));
+        r = r.child(controls::tag(
+            k,
+            &format!("{needs} {verb} you"),
+            KitTone::Warning,
+        ));
     }
     r
 }
@@ -1188,33 +1194,30 @@ fn message(app: &App, cx: &Cx, i: usize) -> V {
             }
         }
         Shown::Item(Item::Reply { id, text }) => {
-            let actions = tray(
-                vec![
-                    copy_button(
-                        format!("copy-reply-{id}"),
-                        "Copy the reply",
-                        text.clone(),
-                        &k,
-                    ),
-                    read_button(app, *id, text, &k),
-                ],
-            );
+            let actions = tray(vec![
+                copy_button(
+                    format!("copy-reply-{id}"),
+                    "Copy the reply",
+                    text.clone(),
+                    &k,
+                ),
+                read_button(app, *id, text, &k),
+            ]);
             inner = inner.child(reply(app, cx, *id, text));
             // The newest reply's actions are under it, to be seen. While it is still being
-            // written they keep their room unseen, so nothing jumps when it ends. An older
-            // one's lie over its end while it is pointed at, so that reading is not broken by
-            // a row of buttons.
-            inner = inner.child(match (latest, live) {
-                (true, false) => actions.align_self(Align::Start),
-                (true, true) => actions.align_self(Align::Start).show_on_hover(),
-                (false, _) => actions
+            // written the dots under it hold about that room. An older one's lie over its
+            // end while it is pointed at, so that reading is not broken by a row of buttons.
+            inner = inner.child(if latest && !live {
+                actions.align_self(Align::Start)
+            } else {
+                actions
                     .absolute()
                     .bottom(0.0)
                     .right(0.0)
                     .fill(k.bg_raised)
                     .shadows(shadow_1(k.scheme))
                     .show_on_hover()
-                    .animate(Motion::ease(FAST)),
+                    .animate(Motion::ease(FAST))
             });
         }
         Shown::Run { id, parts } => {
@@ -1917,22 +1920,30 @@ fn composer(app: &App, cx: &Cx, k: &Tokens, bot: &Bot) -> V {
         // With words typed the send is the main one, and the stop steps back.
         let kind = if ready { Kind::Fill } else { Kind::Primary };
         let stop = controls::icon_of(k, STOP, "Stop the bot", Glyph::Stop, kind, false, false)
-        .tip(tip)
-        .on_press(|app: &mut App| app.stop());
+            .tip(tip)
+            .on_press(|app: &mut App| app.stop());
         (queue_send, stop)
     } else {
-        let send = controls::icon_of(k, SEND, "Send", Glyph::ArrowUp, Kind::Primary, false, !ready)
-            .tip("Send (Enter)")
-            .on_press_with(|app: &mut App, act| {
-                if app.submit(false) {
-                    talk::to_end(app, act);
-                }
-            });
+        let send = controls::icon_of(
+            k,
+            SEND,
+            "Send",
+            Glyph::ArrowUp,
+            Kind::Primary,
+            false,
+            !ready,
+        )
+        .tip("Send (Enter)")
+        .on_press_with(|app: &mut App, act| {
+            if app.submit(false) {
+                talk::to_end(app, act);
+            }
+        });
         (None, send)
     };
     let attach = controls::icon(k, ATTACH, "Attach files", Glyph::Plus, false, false)
-    .tip("Attach files")
-    .on_press_with(|app: &mut App, act| app.choose_files(act));
+        .tip("Attach files")
+        .on_press_with(|app: &mut App, act| app.choose_files(act));
     let tip_hold;
     let (dictate_label, dictate_tip, dictate_kind) = match app.voice_state() {
         VoiceState::Listening => (
@@ -2138,9 +2149,14 @@ fn voice_error_notice(app: &App, k: &Tokens) -> Option<V> {
             .pad_xy(0.0, SPACE_1)
             .child(controls::words(why, SIZE_UI, LEADING, k.danger).grow(1.0))
             .child(
-                controls::small(k, voice::VOICE_ERROR_DISMISS.to_owned(), "Dismiss", "Dismiss", false)
-                    .on_press(|app: &mut App| app.dismiss_voice_error()),
+                controls::small(
+                    k,
+                    voice::VOICE_ERROR_DISMISS.to_owned(),
+                    "Dismiss",
+                    "Dismiss",
+                    false,
+                )
+                .on_press(|app: &mut App| app.dismiss_voice_error()),
             ),
     )
 }
-

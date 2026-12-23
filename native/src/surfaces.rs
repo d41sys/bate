@@ -14,11 +14,11 @@ use crate::state::Project;
 use crate::tokens::*;
 use serde_json::{Value, json};
 use std::collections::HashSet;
-use weft_kit::Tone as KitTone;
 use weft::{
     Align, Color, Cx, El, Justify, Role, Shadow, Span, Track, col, el, rich, row, span, text,
     wrap_row,
 };
+use weft_kit::Tone as KitTone;
 
 type V = El<App>;
 

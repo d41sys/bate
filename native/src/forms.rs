@@ -11,13 +11,8 @@ use crate::controls::{self, kit_cx, mono, words};
 use crate::tokens::*;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
-use weft::{
-    Act, Align, Color, Cx, El, Role, Shadow, col, row, text_area,
-    text_field, wrap_row,
-};
-use weft_kit::{
-    Card, InputShell, InputSize, Select, Switch, SwitchSize,
-};
+use weft::{Act, Align, Color, Cx, El, Role, Shadow, col, row, text_area, text_field, wrap_row};
+use weft_kit::{Card, InputShell, InputSize, Select, Switch, SwitchSize};
 
 type V = El<App>;
 

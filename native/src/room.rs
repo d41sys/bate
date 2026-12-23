@@ -497,8 +497,8 @@ fn composer(app: &App, cx: &Cx, k: &Tokens, project: &Project, members: &[&Bot])
         false,
         !ready,
     )
-        .tip("Send (Enter)")
-        .on_press(|app: &mut App| send(app));
+    .tip("Send (Enter)")
+    .on_press(|app: &mut App| send(app));
     let mut line = row().gap(SPACE_1).align(Align::End);
     if let Some(bot) = chosen {
         line = line.child(chip(k, bot));

@@ -12,8 +12,7 @@ use crate::tokens::*;
 use proto::risk::{RiskCategory, RiskSummary};
 use weft::motion::Motion;
 use weft::{
-    Align, Color, ColorExt, Cursor, Cx, Edges, El, Role, Span, col, rich, row, span, text,
-    wrap_row,
+    Align, Color, ColorExt, Cursor, Cx, Edges, El, Role, Span, col, rich, row, span, text, wrap_row,
 };
 
 type V = El<App>;

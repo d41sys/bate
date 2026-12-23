@@ -3,8 +3,8 @@
 //! both rendered over the message box only when active.
 
 use super::{HAND_BACK_KEY, RESUME_KEY};
-use crate::controls;
 use crate::app::App;
+use crate::controls;
 use crate::forms::{self, Kind};
 use crate::state::Bot;
 use crate::tokens::*;

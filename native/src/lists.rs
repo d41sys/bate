@@ -13,8 +13,8 @@ use crate::models::EFFORTS;
 use crate::state::{Change, ExportFormat};
 use crate::tokens::*;
 use weft::{
-    Act, Align, Color, Cross, Cx, El, Justify, Placement, Role, Side, Span, col, overlay,
-    rich, row, span, text, text_field, wrap_row,
+    Act, Align, Color, Cross, Cx, El, Justify, Placement, Role, Side, Span, col, overlay, rich,
+    row, span, text, text_field, wrap_row,
 };
 
 type V = El<App>;

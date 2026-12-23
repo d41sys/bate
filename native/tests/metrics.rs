@@ -463,11 +463,7 @@ fn the_buttons_of_a_tray_and_the_chips_have_the_sizes_of_the_stylesheet() {
     );
     assert!(head.w <= px(&rule(".chip", "max-width")) + 0.5);
     let model = by_key(&mut w.rt, "model-chip");
-    close(
-        model.h,
-        native::tokens::FIELD_H,
-        "the chip of the box",
-    );
+    close(model.h, native::tokens::FIELD_H, "the chip of the box");
     assert!(model.w <= px(&rule(".chip", "max-width")) + 0.5);
 }
 

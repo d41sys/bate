@@ -77,12 +77,12 @@ pub fn button(app: &App, k: &Tokens) -> V {
                 false,
                 false,
             )
-                .fill(k.bg_raised)
-                .shadows(shadow_2(k.scheme))
-                .hover_fill(k.fill_hover())
-                .on_press_with(|app: &mut App, act| to_end(app, act))
-                .absolute()
-                .bottom(SPACE_2),
+            .fill(k.bg_raised)
+            .shadows(shadow_2(k.scheme))
+            .hover_fill(k.fill_hover())
+            .on_press_with(|app: &mut App, act| to_end(app, act))
+            .absolute()
+            .bottom(SPACE_2),
         );
     }
     jump

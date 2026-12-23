@@ -22,8 +22,8 @@ use crate::view::avatar;
 use serde_json::json;
 use std::path::Path;
 use weft::{
-    Align, Cx, El, Justify, OpenOptions, Placement, Role, Shadow, Track, col, el,
-    overlay, row, text, wrap_row,
+    Align, Cx, El, Justify, OpenOptions, Placement, Role, Shadow, Track, col, el, overlay, row,
+    text, wrap_row,
 };
 
 type V = El<App>;
@@ -285,15 +285,7 @@ fn gap(h: f32) -> V {
 /// `form button`: the one action the form is for, on the main colour; with no name yet it is grey
 /// with quiet words, never dimmed.
 fn create_button(k: &Tokens, enabled: bool) -> V {
-    controls::action(
-        k,
-        "newbot-create",
-        "Create",
-        Kind::Primary,
-        false,
-        enabled,
-    )
-    .on_press(create)
+    controls::action(k, "newbot-create", "Create", Kind::Primary, false, enabled).on_press(create)
 }
 
 /// The screen's body, under its header.

@@ -22,8 +22,8 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
 use weft::{
-    Act, Align, Cursor, Cx, DragPhase, Edges, El, Placement, Rect, Role, Shadow, Side,
-    col, el, list, row, text_area, wrap_row,
+    Act, Align, Cursor, Cx, DragPhase, Edges, El, Placement, Rect, Role, Shadow, Side, col, el,
+    list, row, text_area, wrap_row,
 };
 
 type V = El<App>;
@@ -758,7 +758,9 @@ fn in_place_of_diff(words: V, last: bool) -> V {
 
 /// `.banner`: a notice on a well.
 fn banner(k: &Tokens, s: &str) -> V {
-    col().pad_xy(0.0, SPACE_2).child(controls::banner(k, s, false))
+    col()
+        .pad_xy(0.0, SPACE_2)
+        .child(controls::banner(k, s, false))
 }
 
 /// Dismissible status bar for the outcome of the latest Undo in this conversation.

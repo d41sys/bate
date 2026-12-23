@@ -1185,8 +1185,11 @@ pub(crate) fn reason_line(k: &Tokens, run: &Run) -> Option<V> {
 }
 
 pub(crate) fn outcome_badge(k: &Tokens, run: &Run) -> V {
-    badge(k, run.word(),
-        matches!(run.outcome.as_str(), "sent" | "done" | "silent" | "skipped"))
+    badge(
+        k,
+        run.word(),
+        matches!(run.outcome.as_str(), "sent" | "done" | "silent" | "skipped"),
+    )
 }
 
 /// How a run began, in the row's small line.
