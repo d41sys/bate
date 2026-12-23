@@ -21,7 +21,7 @@ pub fn kit_cx_small<R>(scheme: Scheme, f: impl FnOnce(&Cx) -> R) -> R {
     kit_cx_sized(scheme, SIZE_SMALL, LEADING_SMALL, f)
 }
 
-fn kit_cx_sized<R>(scheme: Scheme, size: f32, line: f32, f: impl FnOnce(&Cx) -> R) -> R {
+pub fn kit_cx_sized<R>(scheme: Scheme, size: f32, line: f32, f: impl FnOnce(&Cx) -> R) -> R {
     let mut t = theme(scheme);
     let ui_text = TextSize { size, line };
     t.text.sm = ui_text;

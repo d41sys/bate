@@ -541,8 +541,9 @@ fn dropdown(
             sel.option(name)
         };
     }
-    let trigger = sel
-        .build(ui)
+    // The kit sets a field's words a px under `text.sm`, which in the window's theme is code's
+    // size: this theme's is such that the words are the page's.
+    let trigger = controls::kit_cx_sized(ui.scheme(), SIZE_UI + 1.0, LEADING, |cx| sel.build(cx))
         .h(CONTROL_H)
         .radius(RADIUS_M)
         .border(0.0, Color::TRANSPARENT)

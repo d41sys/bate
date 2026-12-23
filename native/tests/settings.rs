@@ -6,6 +6,7 @@
 
 mod support;
 
+use native::window::rest;
 use native::app::Screen;
 use native::fixture::Reply;
 use native::settings::{self, Look, PAGE, Section};
@@ -245,11 +246,11 @@ fn the_colours_select_opens_with_its_three_and_shuts_on_escape_and_on_a_press_ou
         ["Same as macOS", "Light", "Dark"]
     );
     assert!(w.rt.key_down(&KeyEvent::new("Escape")));
-    w.rt.finish_rows();
+    rest(&mut w.rt);
     assert!(options_of(&mut w.rt, "settings-look").is_empty());
     press(&mut w, "settings-look");
     w.rt.press_at(2.0, 2.0);
-    w.rt.finish_rows();
+    rest(&mut w.rt);
     assert!(options_of(&mut w.rt, "settings-look").is_empty());
     assert_eq!(
         w.rt.state().settings.look,
@@ -263,12 +264,12 @@ fn the_colours_select_is_chosen_from_the_keyboard() {
     let mut w = shown();
     assert!(w.rt.focus("settings-look"));
     assert!(w.rt.key_down(&KeyEvent::new("ArrowDown")));
-    w.rt.finish_rows();
+    rest(&mut w.rt);
     assert_eq!(options_of(&mut w.rt, "settings-look").len(), 3);
     // The list opens on the chosen one; the arrow moves to the next, Enter presses it.
     assert!(w.rt.key_down(&KeyEvent::new("ArrowDown")));
     assert!(w.rt.key_down(&KeyEvent::new("Enter")));
-    w.rt.finish_rows();
+    rest(&mut w.rt);
     assert_eq!(chosen(&mut w.rt, "settings-look"), "Light");
     assert_eq!(w.rt.scheme_choice(), SchemeChoice::Light);
     assert!(options_of(&mut w.rt, "settings-look").is_empty());

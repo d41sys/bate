@@ -40,7 +40,7 @@ generic @0,0,900,760
            text @33.31,197.5,9.37,15 t="Q"
           text @56,196,111.86,18 t="Quill"
           text @175.86,197.5,56.14,15 t="Working…"
-          generic #pulse-b2 @240,201,8,8
+          generic #pulse-b2 @240.34,201.34,7.32,7.32
          generic @222,190,30,30
           button #bot-more-b2 @222,190,30,30 lb="More actions: Quill" tab tip="More actions"
            image @229,197,16,16 deco
@@ -158,8 +158,8 @@ generic @0,0,900,760
            generic @304,76,321.42,18
             heading @304,76,95.04,18 t="Morning digest"
             generic @399.04,85,4,0
-            generic @403.04,76.5,48.21,17
-             text @412.04,77.5,30.21,15 t="Done"
+            generic @403.04,76,46.21,18
+             text @411.04,77.5,30.21,15 t="Done"
            text @304,94,321.42,16 t="Every day from 08:00"
            text @304,110,321.42,16 t="Next: Tomorrow 11:45. Last: Today 11:45"
            text @304,126,321.42,16 t="Used 18,840 tokens"
@@ -171,7 +171,9 @@ generic @0,0,900,760
             text @716.44,109.5,24.56,15 t="Test"
            switch #routine-r1-on @757,108,57,18 lb="Morning digest" ck tab
             generic @757,109,28,16
-             generic #routine-r1-on:knob @771,111,12,12
+             generic #routine-r1-on:pre @760,117,12,0
+             generic #routine-r1-on:knob @772,112,10,10
+             generic #routine-r1-on:post @782,117,0,0
             text @793,109,17.74,16 t="On"
            generic @822,102,30,30
             button #routine-r1-more @822,102,30,30 lb="More actions: Morning digest" tab tip="More actions"
@@ -187,9 +189,9 @@ generic @0,0,900,760
              generic @304,196,548,104
               generic @304,196,548,30
                text @304,200,71.75,18 t="Today 11:45"
-               generic @387.75,200.5,464.25,17
-                generic @803.79,200.5,48.21,17
-                 text @812.79,201.5,30.21,15 t="Done"
+               generic @387.75,200,464.25,18
+                generic @805.79,200,46.21,18
+                 text @813.79,201.5,30.21,15 t="Done"
               generic @304,226,548,74
                disclosure #routines:b1:run-result:r1:1796039100000 @304,230,548,18
                 summary #routines:b1:run-result:r1:1796039100000/summary @304,230,548,18 lb="Result" tab
@@ -203,9 +205,9 @@ generic @0,0,900,760
               generic @304,304,548,30
                text @304,308,95.22,18 t="Yesterday 11:45"
                text @411.22,309,82.59,16 t="Started by you"
-               generic @505.81,308.5,346.19,17
-                generic @803.79,308.5,48.21,17
-                 text @812.79,309.5,30.21,15 t="Done"
+               generic @505.81,308,346.19,18
+                generic @805.79,308,46.21,18
+                 text @813.79,309.5,30.21,15 t="Done"
               generic @304,334,548,26
                disclosure #routines:b1:run-result:r1:1795952700000 @304,338,548,18
                 summary #routines:b1:run-result:r1:1795952700000/summary @304,338,548,18 lb="Result" tab
@@ -216,9 +218,9 @@ generic @0,0,900,760
               generic @304,364,548,30
                text @304,368,55.47,18 t="Sat 11:45"
                text @371.47,369,102.16,16 t="The bot was busy."
-               generic @485.64,368.5,366.36,17
-                generic @786.78,368.5,65.22,17
-                 text @795.78,369.5,47.22,15 t="Skipped"
+               generic @485.64,368,366.36,18
+                generic @788.78,368,63.22,18
+                 text @796.78,369.5,47.22,15 t="Skipped"
             generic @304,402,548,34
              button #routine-filmstrip-r1 @304,406,94.11,26 lb="Step filmstrip" tab
               text @312,411.5,78.11,15 t="Step filmstrip"
@@ -233,8 +235,8 @@ generic @0,0,900,760
            generic @304,486,321.42,18
             heading @304,486,117.38,18 t="Check Quill's work"
             generic @421.38,495,4,0
-            generic @425.38,486.5,48.21,17
-             text @434.38,487.5,30.21,15 t="Done"
+            generic @425.38,486,46.21,18
+             text @433.38,487.5,30.21,15 t="Done"
            text @304,504,321.42,16 t="After Quill finishes a turn"
            text @304,520,321.42,16 t="Last: Today 18:45 (after another bot)"
           generic @637.42,496,214.58,30
@@ -244,7 +246,9 @@ generic @0,0,900,760
             text @716.44,503.5,24.56,15 t="Test"
            switch #routine-r2-on @757,502,57,18 lb="Check Quill's work" ck tab
             generic @757,503,28,16
-             generic #routine-r2-on:knob @771,505,12,12
+             generic #routine-r2-on:pre @760,511,12,0
+             generic #routine-r2-on:knob @772,506,10,10
+             generic #routine-r2-on:post @782,511,0,0
             text @793,503,17.74,16 t="On"
            generic @822,496,30,30
             button #routine-r2-more @822,496,30,30 lb="More actions: Check Quill's work" tab tip="More actions"
@@ -274,7 +278,9 @@ generic @0,0,900,760
             text @716.44,633.5,24.56,15 t="Test"
            switch #routine-r3-on @757,632,57,18 lb="New issues" ck=false tab
             generic @757,633,28,16
-             generic #routine-r3-on:knob @759,635,12,12
+             generic #routine-r3-on:pre @760,641,0,0
+             generic #routine-r3-on:knob @760,636,10,10
+             generic #routine-r3-on:post @770,641,12,0
             text @793,633,19.74,16 t="Off"
            generic @822,626,30,30
             button #routine-r3-more @822,626,30,30 lb="More actions: New issues" tab tip="More actions"

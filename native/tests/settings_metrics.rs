@@ -383,29 +383,23 @@ fn the_buttons_of_a_row_are_a_gap_apart_and_a_switch_is_as_the_stylesheet_draws_
         "the gap between buttons of a row",
     );
     close(shortcut.h, clear.h, "the buttons of a row");
-    // A switch is `--switch-w` by `--switch-h`, with its knob `--space-0` in from its edge, and at
-    // the other end when it is on.
+    // A switch is `--switch-w` by `--switch-h`; its knob is the kit's, the same gap from the
+    // track's edge above, below and at the end it is at.
     let (switch_w, switch_h) = (
         px(&rule("input[role=switch]", "width")),
         px(&rule("input[role=switch]", "height")),
     );
-    let knob = px(&rule("input[role=switch]::after", "width"));
-    let inset = px(&rule("input[role=switch]::after", "top"));
     for (key, on) in [("settings-lan", true), ("settings-screenshot", false)] {
         let switch = by_key(&mut w.rt, key);
         close(switch.w, switch_w, "a switch's width");
         close(switch.h, switch_h, "a switch's height");
-        let kn = by_key(&mut w.rt, &format!("{key}:knob"));
-        close(kn.w, knob, "a knob's width");
-        close(kn.h, knob, "a knob's height");
-        close(kn.y - switch.y, inset, "a knob's top");
-        let moved = rule("input[role=switch]:checked::after", "transform");
-        let moved = moved
-            .strip_prefix("translateX(")
-            .and_then(|m| m.strip_suffix(')'))
-            .expect("a translateX");
-        let shift = if on { px(moved) } else { 0.0 };
-        close(kn.x - switch.x, inset + shift, "a knob's place");
+        let knob = by_key(&mut w.rt, &format!("{key}:knob"));
+        let gap = (switch_h - knob.h) / 2.0;
+        assert!(gap >= 1.0, "the knob is inside the track: {knob:?}");
+        close(knob.w, knob.h, "the knob is round");
+        close(knob.y - switch.y, gap, "a knob's top");
+        let at = if on { switch_w - gap - knob.w } else { gap };
+        close(knob.x - switch.x, at, "a knob's place");
     }
 }
 

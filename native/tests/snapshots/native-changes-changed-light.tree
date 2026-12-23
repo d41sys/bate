@@ -40,7 +40,7 @@ generic @0,0,900,720
            text @33.31,197.5,9.37,15 t="Q"
           text @56,196,111.86,18 t="Quill"
           text @175.86,197.5,56.14,15 t="Working…"
-          generic #pulse-b2 @240,201,8,8
+          generic #pulse-b2 @240.74,201.74,6.52,6.52
          generic @222,190,30,30
           button #bot-more-b2 @222,190,30,30 lb="More actions: Quill" tab tip="More actions"
            image @229,197,16,16 deco

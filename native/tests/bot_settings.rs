@@ -8,6 +8,7 @@ mod bot_settings_world;
 mod support;
 
 use bot_settings_world::*;
+use native::window::rest;
 use native::app::{App, Screen, picture_now};
 use native::bot_settings_made_up::install;
 use native::bridge::Bridge;
@@ -537,7 +538,7 @@ fn the_check_is_chosen_among_off_its_own_model_a_model_and_a_bot_of_its_project(
         "Bram runs on an agent and Moss is in another project: neither can check"
     );
     assert!(w.rt.key_down(&KeyEvent::new("Escape")));
-    w.rt.finish_rows();
+    rest(&mut w.rt);
     assert!(options_of(&mut w.rt, &check).is_empty(), "Escape shuts it");
     choose(&mut w, &check, "Model model-two");
     assert_eq!(

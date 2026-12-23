@@ -198,6 +198,19 @@ pub fn settle(rt: &mut Runtime<App>, done: impl Fn(&App) -> bool) {
     }
 }
 
+/// What a person waits for after a press: the rows are built and whatever opens, shuts or moves
+/// has come to rest. As a script's `settle` line, for a test. A repeating motion does not count.
+pub fn rest(rt: &mut Runtime<App>) {
+    rt.finish_rows();
+    for _ in 0..600 {
+        if !rt.is_settling() {
+            break;
+        }
+        rt.advance(1.0 / 60.0);
+        rt.finish_rows();
+    }
+}
+
 /// Settled as a picture is: the bots and projects are listed, the open conversation is in, the
 /// service has answered everything it was asked and typing in the palette has paused.
 pub fn picture_ready(app: &App) -> bool {

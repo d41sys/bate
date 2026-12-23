@@ -1076,7 +1076,7 @@ fn provider_profiles_panel(app: &App, k: &Tokens, profiles: &[ProviderProfile]) 
         if profile.has_key {
             title_row = title_row.child(
                 controls::kit_cx(k.scheme, |cx| {
-                    weft_kit::Badge::new("Key saved")
+                    weft_kit::Tag::new("Key saved")
                         .tone(weft_kit::Tone::Neutral)
                         .build(cx)
                 })
@@ -1299,7 +1299,7 @@ pub fn provider_profiles_section(k: &Tokens, profiles: &[ProviderProfile]) -> Op
             if profile.has_key {
                 header = header.child(
                     controls::kit_cx(k.scheme, |cx| {
-                        weft_kit::Badge::new("Key saved")
+                        weft_kit::Tag::new("Key saved")
                             .tone(weft_kit::Tone::Neutral)
                             .build(cx)
                     })

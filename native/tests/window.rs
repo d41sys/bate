@@ -8,7 +8,7 @@ mod support;
 use native::app::{App, COMPOSER, LOG, STOP, picture_now};
 use native::bridge::Bridge;
 use native::fixture::{Data, Fixture};
-use native::window::{runtime, settle};
+use native::window::{rest, runtime, settle};
 use native::zone::Zone;
 use serde_json::{Value, json};
 use support::*;
@@ -323,6 +323,17 @@ fn a_conversation_can_be_started_anew() {
 #[test]
 fn a_window_the_service_says_nothing_to_draws_no_frame() {
     let mut w = world();
+    // The sample world has a bot at work, whose dot breathes: an idle window has none.
+    w.service.change(|data| {
+        for bot in &mut data.bots {
+            bot["busy"] = json!(false);
+        }
+    });
+    w.service.send(json!({"type": "bots_changed"}));
+    settle(&mut w.rt, |a| {
+        a.state.bots.iter().all(|b| !b.busy) && a.state.idle()
+    });
+    rest(&mut w.rt);
     w.rt.frame();
     let before = w.rt.stats();
     assert!(!Scene::is_dirty(&w.rt), "nothing waits for a frame");

@@ -40,7 +40,7 @@ generic @0,0,1000,700
            text @33.31,197.5,9.37,15 t="Q"
           text @56,196,111.86,18 t="Quill"
           text @175.86,197.5,56.14,15 t="Working…"
-          generic #pulse-b2 @240,201,8,8
+          generic #pulse-b2 @241.02,202.02,5.96,5.96
          generic @222,190,30,30
           button #bot-more-b2 @222,190,30,30 lb="More actions: Quill" tab tip="More actions"
            image @229,197,16,16 deco
@@ -181,8 +181,10 @@ generic @0,0,1000,700
             generic @748,-1656,220,30
              generic @748,-1656,220,30
               combobox #settings-look @748,-1656,220,30 lb="Same as macOS" tab
-               text @760,-1649,174,16 t="Same as macOS"
-               image @942,-1648,14,14 deco
+               generic #settings-look:body @761,-1656,172,30
+                text @761,-1649,172,16 t="Same as macOS"
+               generic #settings-look:chevron @937,-1655,28,28
+                image @944,-1648,14,14 deco
        generic @480,-1588,488,64
         generic #anchor-chatgpt @480,-1596,1,700
         generic #group-chatgpt @480,-1588,488,64
@@ -246,7 +248,9 @@ generic @0,0,1000,700
               generic @940,-950,28,16
                switch #settings-lan @940,-950,28,16 lb="Let devices on this network open Bate" ck tab
                 generic @940,-950,28,16
-                 generic #settings-lan:knob @954,-948,12,12
+                 generic #settings-lan:pre @943,-942,12,0
+                 generic #settings-lan:knob @955,-947,10,10
+                 generic #settings-lan:post @965,-942,0,0
            generic @480,-924,488,42
             generic @480,-920,472,34
              text @480,-920,472,18 t="Open on the other device"
@@ -328,7 +332,9 @@ generic @0,0,1000,700
            generic @940,-347,28,16
             switch #settings-selection @940,-347,28,16 lb="Use selected text" ck tab
              generic @940,-347,28,16
-              generic #settings-selection:knob @954,-345,12,12
+              generic #settings-selection:pre @943,-339,12,0
+              generic #settings-selection:knob @955,-344,10,10
+              generic #settings-selection:post @965,-339,0,0
           generic @480,-310,488,58
            generic @480,-306,444,50
             text @480,-306,444,18 t="Attach a screenshot"
@@ -336,7 +342,9 @@ generic @0,0,1000,700
            generic @940,-289,28,16
             switch #settings-screenshot @940,-289,28,16 lb="Attach a screenshot" ck=false tab
              generic @940,-289,28,16
-              generic #settings-screenshot:knob @942,-287,12,12
+              generic #settings-screenshot:pre @943,-281,0,0
+              generic #settings-screenshot:knob @943,-286,10,10
+              generic #settings-screenshot:post @953,-281,12,0
        generic @480,-228,488,96
         generic #anchor-voice @480,-236,1,700
         generic #group-voice @480,-228,488,96
@@ -404,8 +412,10 @@ generic @0,0,1000,700
             generic @748,364,220,30
              generic @748,364,220,30
               combobox #settings-notify-level @748,364,220,30 lb="Approvals only" tab
-               text @760,371,174,16 t="Approvals only"
-               image @942,372,14,14 deco
+               generic #settings-notify-level:body @761,364,172,30
+                text @761,371,172,16 t="Approvals only"
+               generic #settings-notify-level:chevron @937,365,28,28
+                image @944,372,14,14 deco
           generic @480,408,488,42
            generic @480,412,360,34
             text @480,412,360,18 t="Quiet hours start"

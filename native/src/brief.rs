@@ -237,12 +237,10 @@ pub fn action(app: &App, k: &Tokens, place: &str, bot: &str, card: &str, act: &B
                         .grow(1.0),
                 )
                 .child(
-                    controls::kit_cx(k.scheme, |cx| {
-                        weft_kit::Badge::new(risk).tone(tone).build(cx)
-                    })
-                    .shrink(0.0)
-                    .pad_xy(SPACE_2, 0.0)
-                    .radius(RADIUS_S),
+                    controls::kit_cx(k.scheme, |cx| weft_kit::Tag::new(risk).tone(tone).build(cx))
+                        .shrink(0.0)
+                        .pad_xy(SPACE_2, 0.0)
+                        .radius(RADIUS_S),
                 ),
         )
         .child(small(k, status_words(act.status)));

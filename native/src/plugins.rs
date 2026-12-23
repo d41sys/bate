@@ -417,7 +417,7 @@ pub fn body(app: &App, cx: &Cx, k: &Tokens) -> V {
                     let actions = if running {
                         vec![
                             controls::kit_cx(k.scheme, |cx| {
-                                weft_kit::Badge::new("Running")
+                                weft_kit::Tag::new("Running")
                                     .tone(weft_kit::Tone::Neutral)
                                     .build(cx)
                             })
