@@ -245,6 +245,7 @@ pub struct App {
     pub changes: crate::changes::Page,
     pub turn_files: crate::turn_files::Page,
     pub filmstrip: crate::filmstrip::Page,
+    pub call_pictures: crate::call_pictures::Pictures,
     pub projects: crate::projects::Page,
     pub talk: crate::talk::Page,
     pub later: crate::later::Page,
@@ -365,6 +366,7 @@ impl App {
             changes: Default::default(),
             turn_files: Default::default(),
             filmstrip: Default::default(),
+            call_pictures: Default::default(),
             projects: Default::default(),
             talk: Default::default(),
             later: Default::default(),
@@ -514,6 +516,7 @@ impl App {
         }
         crate::changes::after(self);
         crate::filmstrip::after_lines(self);
+        crate::call_pictures::after_lines(self);
         crate::palette::after_lines(self);
         crate::newbot::after(self);
         // Hydrate composer draft when the service delivers one (`open_bot` or `draft_changed`),

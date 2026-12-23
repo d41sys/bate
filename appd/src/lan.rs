@@ -1634,6 +1634,7 @@ mod tests {
         "install_skill_catalog",
         "approve_workplace",
         "remove_workplace",
+        "claude_code",
         "preview_agent",
         "install_agent",
         "remove_agent",

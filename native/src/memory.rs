@@ -846,15 +846,29 @@ impl Part<'_> {
     }
 }
 
+/// What an installed agent is given of the notes, by how it is run: `cli <name>` is started
+/// for each turn and given none, and only `claude` and `codex` have Bate's tools to read them with.
+fn agent_notes(command: &[String]) -> &'static str {
+    let word = |at: usize| command.get(at).map(String::as_str);
+    match (word(0), word(1)) {
+        (Some("cli"), Some("claude" | "codex")) => {
+            "This agent is not given these notes when it starts. It can read and write the bot's own through Bate's tools, not the project's. It also keeps a memory of its own."
+        }
+        (Some("cli"), _) => {
+            "This agent is not given these notes or the project's: it keeps a memory of its own."
+        }
+        _ => {
+            "An installed agent is given these notes and the project's when a new conversation starts, so a change reaches it in the next one. It also keeps a memory of its own."
+        }
+    }
+}
+
 /// The notes of a bot, as the bot's page shows them: under an installed agent's banner, the bot's
 /// own, then its project's.
 pub fn body(app: &App, cx: &Cx, k: &Tokens, bot: &Bot) -> V {
     let mut flow = Flow::new();
-    if bot.agent.is_some() {
-        flow.p(forms_banner(
-            k,
-            "An installed agent keeps its own memory: these notes, and the project's notes and instructions, do not reach it.",
-        ));
+    if let Some(command) = &bot.agent {
+        flow.p(forms_banner(k, agent_notes(command)));
     }
     section(
         &mut flow,

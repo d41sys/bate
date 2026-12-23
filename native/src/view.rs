@@ -1778,6 +1778,7 @@ fn run(
         open,
         move |app: &mut App, to| {
             app.runs.insert(id, to);
+            crate::call_pictures::ask_open(app);
         },
         body,
     );
@@ -1888,6 +1889,7 @@ fn call_row(app: &App, call: &Call, alone: bool, live: bool, room: f32, k: &Toke
                     .as_deref()
                     .map(|o| detail(app, format!("call-{id}:output"), "Output", o, k)),
             )
+            .children(crate::call_pictures::shown(app, id, &call.pictures, k))
     } else {
         col()
     };
@@ -1897,6 +1899,7 @@ fn call_row(app: &App, call: &Call, alone: bool, live: bool, room: f32, k: &Toke
         open,
         move |app: &mut App, to| {
             app.calls.insert(id, to);
+            crate::call_pictures::ask_open(app);
         },
         shown,
     );

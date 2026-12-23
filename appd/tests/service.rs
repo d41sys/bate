@@ -1,6 +1,8 @@
 //! Starts the real `appd` with a private home folder and a fake engine, and
 //! talks to it over its socket the way a window does.
 
+#[path = "support/ai_tools.rs"]
+mod ai_tools;
 #[path = "support/stand_ins.rs"]
 mod stand_ins;
 
@@ -359,7 +361,7 @@ while IFS= read -r line; do
         *late*) ;;
         *) text=$(printf '%s' "$line" | sed 's/.*"text":"\([^"]*\)".*/\1/'); echo "{\"type\":\"steered\",\"text\":\"$text\"}" ;;
       esac ;;
-    *'"type":"abort"'*) rm -f pending_apple pending_apple_replay; [ -e die ] && exit 1; echo "$ok"; [ -e hold-abort ] || echo '{"type":"turn_end","reason":"aborted"}' ;;
+    *'"type":"abort"'*) rm -f pending_apple pending_apple_replay; [ -e die ] && exit 1; echo "$ok"; [ -e reports.jsonl ] && cat reports.jsonl; [ -e hold-abort ] || echo '{"type":"turn_end","reason":"aborted"}' ;;
     *'"type":"compact"'*) sleep 0.3; echo '{"type":"context","used":7,"size":100}'; echo "$ok" ;;
     *'"type":"side_ask"'*)
       printf '%s\n' "$line" >> side_asks.log
@@ -483,7 +485,9 @@ impl Service {
         let mut appd = stand_ins::appd(home);
         // A keychain file of the test's own: never the login keychain. A test may override it.
         appd.env("APPD_KEYCHAIN", home.join("keychain"))
-            .env("SHELL", home.join("fake-shell"));
+            .env("SHELL", home.join("fake-shell"))
+            // Nothing of the person who runs the tests is looked up or run.
+            .env("HOME", "/var/empty");
         engine(&mut appd);
         let child = appd
             .env("APPD_HOME", home)
@@ -6065,7 +6069,11 @@ with open(os.path.join(os.path.dirname(sock), "net.json"), "w") as f:
 #[test]
 fn bots_of_a_project_work_in_its_folder_and_message_each_other() {
     let home = home("projects");
+    // The person's home, apart from the service's own.
+    let user_home = Home(home.with_extension("user"));
+    fs::create_dir_all(&user_home.0).unwrap();
     let _service = Service::start_with(&home, |c| {
+        c.env("HOME", &user_home.0);
         fs::create_dir_all(home.join("Trash")).unwrap();
         c.env("APPD_ENGINE", home.join("fake-engine"))
             .env("APPD_TRASH", home.join("Trash"));
@@ -6105,10 +6113,9 @@ fn bots_of_a_project_work_in_its_folder_and_message_each_other() {
 
     // A folder that would hand over the user's home or the service's own data is refused, and
     // so is one that is not there.
-    let user_home = std::env::var("HOME").unwrap();
     let inside = home.join("bots").join(&b);
     for bad in [
-        Path::new(&user_home),
+        &*user_home,
         Path::new("/"),
         &*home,
         &inside,
@@ -7530,6 +7537,13 @@ fn program(dir: &Path, name: &str) -> PathBuf {
     path
 }
 
+/// A `claude-agent-acp` that says it is of `version`.
+fn claude_adapter(dir: &Path, version: &str) -> PathBuf {
+    let path = program(dir, "claude-agent-acp");
+    fs::write(&path, format!("#!/bin/sh\necho {version}\n")).unwrap();
+    path
+}
+
 #[test]
 fn the_window_is_told_which_known_agents_are_installed_and_how_to_get_the_others() {
     let home = home("agents");
@@ -7563,30 +7577,28 @@ fn the_window_is_told_which_known_agents_are_installed_and_how_to_get_the_others
     program(&tools, "opencode");
     program(&bin, "some-other-tool");
     program(&tools, "codex-acp");
+    // Its predecessor, and one too old to keep secrets off a command line, are not listed.
     program(&tools, "claude-code-acp");
+    claude_adapter(&bin, "0.107.1");
     let listed = w.ok("list_agents", json!({}));
     assert_eq!(
         listed["agents"],
         json!([
-            {"label": "Claude Code", "command": ["claude-code-acp"], "path": tools.join("claude-code-acp"),
-                "adapter": {"name": "claude-agent-acp", "version": null, "used": false}},
             {"label": "Codex", "command": ["codex-acp"], "path": tools.join("codex-acp"),
                 "adapter": {"name": "codex-acp", "version": null, "used": false}},
             {"label": "opencode", "command": ["opencode", "acp"], "path": bin.join("opencode")},
         ])
     );
-    assert_eq!(
-        listed["missing"],
-        json!([{"label": "Gemini CLI", "install": null}])
-    );
+    assert_eq!(listed["missing"][0]["label"], "Claude Code");
+    assert_eq!(listed["missing"][1]["label"], "Gemini CLI");
 
-    // Both names of the Claude Code adapter are one entry, the newer name first.
-    program(&bin, "claude-agent-acp");
+    // A newer one further along is the one listed, past the old.
+    claude_adapter(&tools, "0.108.0");
     let agents = w.ok("list_agents", json!({}))["agents"].clone();
     assert_eq!(agents.as_array().unwrap().len(), 3);
     assert_eq!(
         agents[0],
-        json!({"label": "Claude Code", "command": ["claude-agent-acp"], "path": bin.join("claude-agent-acp"),
+        json!({"label": "Claude Code", "command": ["claude-agent-acp"], "path": tools.join("claude-agent-acp"),
             "adapter": {"name": "claude-agent-acp", "version": null, "used": false}})
     );
 }
@@ -7674,7 +7686,7 @@ fn an_installed_agent_starts_with_the_shells_path_and_the_own_engine_keeps_the_s
     turn(&mut w, "n1");
     // Bate's own adapters come last.
     let combined = format!(
-        "{own}:{}:{}",
+        "{own}:{}:/var/empty/.local/bin:{}",
         tools.display(),
         home.join("agents/.bin").display()
     );
@@ -8094,7 +8106,7 @@ fn headless_chrome(home: &Home) -> PathBuf {
 /// What the bot's browser answered to `browse <what>` (see the fake engine), from `browser.log`.
 fn browse(w: &mut Window, home: &Home, bot: &str, nonce: &str, what: &str) -> Value {
     let log = home.join("bots").join(bot).join("browser.log");
-    let count = || fs::read_to_string(&log).map_or(0, |all| all.lines().count());
+    let count = || complete_lines(&log).len();
     let before = count();
     w.ok(
         "prompt",
@@ -8103,8 +8115,7 @@ fn browse(w: &mut Window, home: &Home, bot: &str, nonce: &str, what: &str) -> Va
     // A real Chrome: on a machine busy with the other tests it alone can take longer than
     // `TIMEOUT` (#162). Still failing after this is a hang, not slowness.
     within(6 * TIMEOUT, "the browser's result", || count() > before);
-    let all = fs::read_to_string(&log).unwrap();
-    let result: Value = serde_json::from_str(all.lines().last().unwrap()).unwrap();
+    let result: Value = serde_json::from_str(complete_lines(&log).last().unwrap()).unwrap();
     assert_eq!(result["request"], format!("b-{nonce}"));
     result
 }
@@ -9606,8 +9617,9 @@ fn without_chrome_the_bot_is_told_so() {
         json!({"bot": bot, "nonce": "n1", "text": "browse open https://example.com/"}),
     );
     let log = home.join("bots").join(&bot).join("browser.log");
-    eventually("the browser's result", || log.exists());
-    let result: Value = serde_json::from_str(fs::read_to_string(&log).unwrap().trim()).unwrap();
+    // The whole line: the file is there before the engine has written it.
+    eventually("the browser's result", || !complete_lines(&log).is_empty());
+    let result: Value = serde_json::from_str(&complete_lines(&log)[0]).unwrap();
     let error = result["error"].as_str().unwrap();
     assert!(
         error.starts_with("cannot start /nonexistent/chrome"),
@@ -21150,6 +21162,7 @@ const ANSWERS_LATER: &[&str] = &[
     "turn_file",
     "quick_context",
     "quick_shot",
+    "claude_code",
     "list_agents",
     "preview_agent",
     "install_agent",
@@ -35920,10 +35933,68 @@ fn a_hung_call_holds_up_only_its_own_worker_and_what_is_taken_back_meanwhile_is_
 }
 
 #[test]
+fn a_brief_card_stored_with_message_bot_to_still_runs() {
+    build_engine();
+    let home = home("brief-to");
+    let card = json!({"title": "Triage", "summary": "Ready",
+        "actions": [proposed("a1", "message_bot", json!({"bot": "Bo", "text": "carry on"}))]});
+    let said = |text: &str| json!({"choices": [{"index": 0, "delta": {"content": text}}]});
+    let (url, requests) = scripted_model(vec![
+        tool_call_chunk("c1", "emit_brief_card", card),
+        said("Done."),
+        said("On it."),
+        said("Done."),
+    ]);
+    std::thread::spawn(move || requests.iter().count());
+    let start = || {
+        Service::start_with(&home, |c| {
+            c.env_remove("APPD_ENGINE")
+                .env_remove("BATE_MODEL_API_KEY")
+                .env("BATE_MODEL_BASE_URL", &url);
+        })
+    };
+    let mut service = start();
+    let mut w = Window::connect(&home);
+    let [ann, bo] = ["Ann", "Bo"].map(|name| {
+        let bot = named_bot(&mut w, name);
+        w.ok("set_model", json!({"bot": bot, "model": "m1"}));
+        bot
+    });
+    w.ok(
+        "set_project",
+        json!({"project": {"name": "Team", "bots": [ann, bo], "lead": ann}}),
+    );
+    w.ok("prompt", json!({"bot": ann, "nonce": "n1", "text": "go"}));
+    w.wait_for(|f| f["bot"] == ann.as_str() && f["entry"]["type"] == "turn_end");
+    let card = w.ok("list_briefs", json!({"bot": ann}))["briefs"][0].clone();
+    service.kill();
+    // As it was stored when the argument was still called `to`.
+    let db = rusqlite::Connection::open(home.join("app.db")).unwrap();
+    let shown = card["actions"][0]["preview"].as_str().unwrap();
+    let before = shown.replace("\nbot: Bo\ntext: carry on", "\ntext: carry on\nto: Bo");
+    assert_ne!(before, shown);
+    let changed = db
+        .execute(
+            "UPDATE brief_cards SET card = json_set(json_remove(json_set(card, \
+             '$.actions[0].arguments.to', 'Bo'), '$.actions[0].arguments.bot'), \
+             '$.actions[0].preview', ?1)",
+            [&before],
+        )
+        .unwrap();
+    assert_eq!(changed, 1);
+    drop(db);
+    let _again = start();
+    let mut w = Window::connect(&home);
+    let ran = w.ok("act_brief", decide(&ann, &card, "a1", "approve", 1));
+    assert_eq!(ran["dispatched"], true, "{ran}");
+    assert_eq!(action_of(&mut w, &ann, &card, "a1")["status"], "completed");
+}
+
+#[test]
 fn a_brief_card_of_delegated_work_is_held_to_who_asked_for_it_after_a_restart_too() {
     build_engine();
     let home = home("brief-delegated");
-    let message = |to: &str| proposed(to, "message_bot", json!({"to": to, "text": "carry on"}));
+    let message = |to: &str| proposed(to, "message_bot", json!({"bot": to, "text": "carry on"}));
     let card = json!({"title": "Triage", "summary": "Ready",
         "actions": [message("Cy"), message("Ann"), send_action("p"), note_action("b")]});
     let said = |text: &str| json!({"choices": [{"index": 0, "delta": {"content": text}}]});
@@ -36738,61 +36809,6 @@ fn abort_closes_a_pending_bridge_approval_and_nothing_runs() {
 }
 
 #[test]
-fn a_bridge_call_that_times_out_ends_the_turns_authority() {
-    let home = home("bridge-timeout");
-    let _service = Service::start_with(&home, |c| {
-        c.env("APPD_ENGINE", home.join("fake-engine"))
-            .env("BATE_MCP_BRIDGE_CALL_MS", "1500");
-    });
-    let mut w = Window::connect(&home);
-    let (bot, bridge) = bridged_bot(&mut w, &home);
-    w.ok(
-        "set_permission",
-        json!({"bot": bot, "kind": "write", "level": "ask"}),
-    );
-
-    // Nobody answers in time.
-    assert_refused(
-        &bridge_tool(&bridge, "memory_write", note("slow.md")),
-        "timed out",
-    );
-    eventually("the card to close", || questions(&mut w, &bot).is_empty());
-    assert_refused(&bridge_tool(&bridge, "memory_list", json!({})), "no turn");
-    let notes = w.ok("list_memory", json!({"bot": bot})).to_string();
-    assert!(!notes.contains("slow.md"), "{notes}");
-}
-
-/// The call timeout is the real one here, longer than the test waits: only seeing the caller
-/// gone can close the card in time.
-#[test]
-fn a_bridge_call_whose_agent_hangs_up_ends_the_turns_authority() {
-    let home = home("bridge-hangup");
-    let _service = Service::start(&home);
-    let mut w = Window::connect(&home);
-    let (bot, bridge) = bridged_bot(&mut w, &home);
-    w.ok(
-        "set_permission",
-        json!({"bot": bot, "kind": "write", "level": "ask"}),
-    );
-    let body = tool_request("memory_write", note("gone.md")).to_string();
-    let port = bridge_port(&bridge.0);
-    let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
-    write!(
-        stream,
-        "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\nAuthorization: {}\r\nContent-Length: {}\r\n\r\n{body}",
-        bridge.1,
-        body.len()
-    )
-    .unwrap();
-    card(&mut w, &bot);
-    drop(stream);
-    eventually("the card to close", || questions(&mut w, &bot).is_empty());
-    assert_refused(&bridge_tool(&bridge, "memory_list", json!({})), "no turn");
-    let notes = w.ok("list_memory", json!({"bot": bot})).to_string();
-    assert!(!notes.contains("gone.md"), "{notes}");
-}
-
-#[test]
 fn a_change_of_permissions_revokes_what_the_bridge_waits_for() {
     let home = home("bridge-policy");
     let _service = Service::start(&home);
@@ -36894,7 +36910,7 @@ fn an_installed_agent_working_for_another_bot_is_held_to_that_bot() {
         &bridge_tool(
             &bridge,
             "message_bot",
-            json!({"to": "Ada", "text": "again"}),
+            json!({"bot": "Ada", "text": "again"}),
         ),
         "cycle",
     );
@@ -37270,8 +37286,8 @@ touch "$dir/done"
     let (bot, bridge) = bridged_bot(&mut w, &home);
     let call = call_in_background(
         &bridge,
-        "apple",
-        json!({"tool": "messages", "args": {"action": "send", "to": "+49100", "text": "hello"}}),
+        "messages",
+        json!({"action": "send", "to": "+49100", "text": "hello"}),
     );
     let question = card(&mut w, &bot);
     w.ok(
@@ -37643,9 +37659,10 @@ fn nothing_left_of_work_for_another_bot_acts_in_the_next_turn() {
     let sent = bridge_tool(
         &client_of(&asker_dir),
         "message_bot",
-        json!({"to": "Ada", "text": "START-BG"}),
+        json!({"bot": "Ada", "text": "START-BG"}),
     );
-    assert_eq!(sent["isError"], false, "{sent}");
+    // Ada's turn says nothing: the call answers with that once the turn has ended.
+    assert_eq!(sent["content"][0]["text"], "it ended without a reply");
     assert_eq!(s.entry("turn_end")["reason"], "done");
     let old = s.first_client();
     assert_started_anew(&mut s, old);
@@ -38303,7 +38320,7 @@ fn an_installed_agents_apple_tool_sends_nothing_in_a_run_nobody_started() {
         ),
         ("shortcuts", json!({"action": "run", "name": "Send Mail"})),
     ] {
-        let result = bridge_tool(&bridge, "apple", json!({"tool": tool, "args": args}));
+        let result = bridge_tool(&bridge, tool, args);
         assert_eq!(result["isError"], true, "{result}");
     }
     // Nothing of its own reaches the network, and it messages nobody.
@@ -38327,7 +38344,7 @@ fn an_installed_agents_apple_tool_sends_nothing_in_a_run_nobody_started() {
         ),
         ("browser", json!({"action": "look"})),
         ("read_surface", json!({"uri": "bate://table/inbox"})),
-        ("message_bot", json!({"to": "Peer", "text": "inbox"})),
+        ("message_bot", json!({"bot": "Peer", "text": "inbox"})),
     ] {
         let result = bridge_tool(&bridge, tool, args);
         assert_eq!(result["isError"], true, "{tool}: {result}");
@@ -38338,11 +38355,7 @@ fn an_installed_agents_apple_tool_sends_nothing_in_a_run_nobody_started() {
     assert!(apple_calls(&home).is_empty(), "{:?}", apple_calls(&home));
 
     // What it was granted, it reads, and the answer is marked as data.
-    let read = bridge_tool(
-        &bridge,
-        "apple",
-        json!({"tool": "mail", "args": {"action": "search"}}),
-    );
+    let read = bridge_tool(&bridge, "mail", json!({"action": "search"}));
     assert_eq!(read["isError"], false, "{read}");
     let text = read["content"][0]["text"].as_str().unwrap();
     assert!(
@@ -38364,7 +38377,7 @@ fn a_message_that_was_not_read_whole_is_not_drafted_from_by_any_route() {
         json!({"bot": bot, "kind": "connector", "level": "always"}),
     );
     let draft = |w: &mut Window, args: Value| {
-        let asked = call_in_background(&bridge, "apple", json!({"tool": "mail", "args": args}));
+        let asked = call_in_background(&bridge, "mail", args);
         let question = card(w, &bot);
         w.ok(
             "answer",

@@ -14,6 +14,7 @@ pub mod apple;
 pub mod base64;
 pub mod brief;
 pub mod browser;
+pub mod claude;
 pub mod connectors;
 pub mod deadlines;
 pub mod desktop;
@@ -37,6 +38,7 @@ pub mod secrets;
 pub mod signer;
 pub mod skills;
 pub mod surfaces;
+pub mod tooldefs;
 pub mod undo;
 pub mod vault;
 
@@ -324,6 +326,22 @@ pub enum Op {
     Stop,
 }
 
+/// See [`Event::ModelLimit`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ModelLimit {
+    /// The server refused tools: the model can only chat.
+    Tools,
+    /// The server refused pictures: the model gets the text alone.
+    Images,
+    /// The server refused the thinking level.
+    Effort,
+    /// The model has no `xhigh` thinking level: it was asked with `high`.
+    EffortHigh,
+    /// The model wrote a tool call as text: nothing of it was run.
+    WrittenCall,
+}
+
 /// Every event an engine sends. Closed: an unknown `type` does not parse.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(
@@ -372,6 +390,16 @@ pub enum Event {
         /// undoes every file the call changed.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         undo: Option<String>,
+    },
+    /// An installed agent's own report of a call that it names as one of the tools of Bate's
+    /// bridge, once the call is over. The service shows it only when it has no row of its own
+    /// for that call. Not part of the transcript.
+    BridgeReport {
+        call: String,
+        tool: String,
+        args: Map<String, Value>,
+        output: String,
+        is_error: bool,
     },
     /// Files that a `write`, `edit` or `apply_patch` (or a note after compacting) is about to
     /// change, as they are now. The engine waits until the service sends `keep_result` for
@@ -534,6 +562,12 @@ pub enum Event {
         from: String,
         to: String,
         error: String,
+    },
+    /// Something `model` does not take, or did that was not acted on. The service says it in a
+    /// plain sentence; the engine asked without it, so the turn went on.
+    ModelLimit {
+        model: String,
+        limit: ModelLimit,
     },
     /// What the check of the bot's answer said, with the check's own words in `note`, and the
     /// `by` that made it: a model's name, or a bot's (empty when none was reached). Part of the transcript, between the

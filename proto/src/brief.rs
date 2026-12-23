@@ -229,6 +229,34 @@ pub fn validate(title: &str, summary: &str, actions: &[BriefAction]) -> Result<(
     Ok(())
 }
 
+/// What `emit_brief_card` was called with, checked: the title, the summary and the actions.
+pub fn parse_card(
+    args: &serde_json::Map<String, serde_json::Value>,
+) -> Result<(String, String, Vec<BriefAction>), String> {
+    let text = |key: &str| {
+        args.get(key)
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned)
+            .ok_or_else(|| format!("`{key}` is required"))
+    };
+    let (title, summary) = (text("title")?, text("summary")?);
+    let actions = args
+        .get("actions")
+        .cloned()
+        .unwrap_or_else(|| serde_json::Value::Array(Vec::new()));
+    let actions: Vec<BriefAction> =
+        serde_json::from_value(actions).map_err(|e| format!("invalid `actions`: {e}"))?;
+    validate(&title, &summary, &actions)?;
+    Ok((title, summary, actions))
+}
+
+/// What a bot is told when its card went out with `count` proposed actions.
+pub fn emitted_note(count: usize) -> String {
+    format!(
+        "Brief card emitted ({count} proposed action(s)). Waiting for the user to approve, edit, or dismiss."
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

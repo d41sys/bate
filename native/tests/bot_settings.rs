@@ -1143,7 +1143,12 @@ fn the_engine_is_the_bots_own_or_an_installed_agent_and_picking_one_saves_its_co
     press(&mut w, &engine);
     assert_eq!(
         options_of(&mut w.rt, &engine),
-        ["Bate's own engine", "Scout agent", "Other…"]
+        [
+            "Bate's own engine",
+            "Claude Code on this Mac, with your own Claude plan",
+            "Scout agent",
+            "Other…"
+        ]
     );
     assert!(w.rt.key_down(&KeyEvent::new("Escape")));
     native::window::rest(&mut w.rt);
@@ -1205,7 +1210,10 @@ fn another_command_is_typed_and_saved_as_words() {
     assert!(shows(&mut w.rt, "Command"));
     assert!(shows(
         &mut w.rt,
-        "The program, then its arguments. It uses its own login, model and tools."
+        "The program, then its arguments. It uses its own login, model and tools. To connect \
+         Claude Code this way, it must start claude-agent-acp 0.108.0 or newer: an older one shows \
+         your secrets to other programs on this Mac, and Bate cannot recognise every command that \
+         starts one."
     ));
     type_into(&mut w, &k("b1", "agent"), "  my-agent   --stdio  --fast ");
     press(&mut w, &k("b1", "save-agent"));

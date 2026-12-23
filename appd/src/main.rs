@@ -12,6 +12,7 @@ mod catalog;
 mod changes;
 mod channels;
 mod chatgpt;
+mod claude_code;
 mod cli;
 mod clients;
 mod core;

@@ -57,7 +57,10 @@ pub fn engine_can(agent: Option<&[String]>, recipe: &Recipe) -> bool {
     let bridged = proto::agents::Agent::of(command).is_some_and(|a| a.capabilities().bridge);
     let tools = crate::mcp_bridge::tool_schemas();
     let has = |name: &str| {
+        // The bridge puts a card up, but no ready-made job that ends in one has been run on an
+        // installed agent: its reading under the install's grant is not shown to work there.
         bridged
+            && name != "emit_brief_card"
             && tools
                 .as_array()
                 .into_iter()

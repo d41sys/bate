@@ -84,6 +84,7 @@ pub enum Section {
     Appearance,
     ChatGpt,
     Claude,
+    ClaudePlan,
     Model,
     Devices,
     Helper,
@@ -97,10 +98,11 @@ pub enum Section {
 }
 
 impl Section {
-    pub const ALL: [Section; 13] = [
+    pub const ALL: [Section; 14] = [
         Section::Appearance,
         Section::ChatGpt,
         Section::Claude,
+        Section::ClaudePlan,
         Section::Model,
         Section::Devices,
         Section::Helper,
@@ -119,6 +121,7 @@ impl Section {
             Section::Appearance => "appearance",
             Section::ChatGpt => "chatgpt",
             Section::Claude => "claude",
+            Section::ClaudePlan => "claude-plan",
             Section::Model => "model",
             Section::Devices => "devices",
             Section::Helper => "helper",
@@ -137,6 +140,7 @@ impl Section {
             Section::Appearance => "Appearance",
             Section::ChatGpt => "ChatGPT",
             Section::Claude => "Claude API key",
+            Section::ClaudePlan => "Claude plan",
             Section::Model => "Model server",
             Section::Devices => "Other devices",
             Section::Helper => "Bate Helper",
@@ -293,6 +297,9 @@ pub fn enter(app: &mut App) -> Vec<String> {
     );
     watch(app, vault::VAULT, "get_vault", &["vault_changed"]);
     watch(app, UPDATE, "get_update", &["update_changed"]);
+    if app.settings.current == Section::ClaudePlan {
+        crate::claude_plan::look(app);
+    }
     watch(
         app,
         NOTIFICATIONS,
@@ -315,6 +322,9 @@ const TOP: &str = "settings-top";
 /// Shows the category `section`, from its top.
 fn show(app: &mut App, act: &mut Act, section: Section) {
     app.settings.current = section;
+    if section == Section::ClaudePlan {
+        crate::claude_plan::look(app);
+    }
     act.scroll_into_view(TOP);
 }
 
@@ -494,6 +504,16 @@ pub fn screen(app: &App, cx: &Cx, k: &Tokens) -> V {
         Section::Appearance => appearance(app, cx, k),
         Section::ChatGpt => chatgpt(app, k),
         Section::Claude => claude(cx, app, k),
+        Section::ClaudePlan => forms::group(
+            k,
+            Section::ClaudePlan.id(),
+            Section::ClaudePlan.title(),
+            vec![
+                crate::controls::words(crate::claude_plan::CHOICE, SIZE_UI, LEADING, k.fg)
+                    .pad_xy(0.0, SPACE_2),
+                crate::claude_plan::steps(app, k, None).pad_xy(0.0, SPACE_2),
+            ],
+        ),
         Section::Model => model(cx, app, k),
         // The paired devices follow their group, `--space-5` below it, as any group does.
         Section::Devices => col().gap(SPACE_5).children(devices::groups(app, k)),

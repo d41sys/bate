@@ -382,8 +382,8 @@ generic @0,0,1000,760
     generic @165,48.5,670,17
      heading #sheet-panel:title @165,48.5,670,17 t="New connector"
    generic @165,81.5,670,582
-    generic #sheet-panel-body @165,81.5,670,581 sc=0,0,0,383
-     generic @165,81.5,670,964
+    generic #sheet-panel-body @165,81.5,670,581 sc=0,0,0,427
+     generic @165,81.5,670,1008
       generic @165,81.5,670,8
       text @165,89.5,670,18 t="Reads the files in a folder it is given."
       generic @165,107.5,670,8
@@ -416,74 +416,76 @@ generic @0,0,1000,760
        generic #addons:sheet:args:box @165,409.5,670,70
         textbox #addons:sheet:args @175,417.5,650,54 lb="Arguments, one on each line" v="files-mcp\n--root\n" sel=[17,17] caret=17 multi tab sc=0,0,0,0 end
       generic @165,479.5,670,12
-      generic @165,491.5,670,92
-       text @165,491.5,670,18 t="Environment, KEY=VALUE on each line"
-       generic #addons:sheet:env:box @165,513.5,670,70
-        textbox #addons:sheet:env @175,521.5,650,54 lb="Environment, KEY=VALUE on each line" v="" multi tab sc=0,0,0,0 end
-      generic @165,583.5,670,12
-      heading @165,595.5,670,18 t="Made by"
-      generic @165,613.5,670,8
-      text @165,621.5,670,36 t="Bate's list of connectors, a file in Bate's own repository on GitHub (d41sys/bate). An entry is a pointer, not a recommendation: Bate has not checked the server or the program it names."
-      generic @165,657.5,670,12
-      heading @165,669.5,670,18 t="What it may do"
-      generic @165,687.5,670,4
-      generic @165,691.5,670,36
-       generic @165,691.5,670,18
-        text @165,691.5,16,18 t="•"
-        text @181,691.5,654,18 t="Runs npx files-mcp --root on this Mac, in the bot's folder, while the bot works."
-       generic @165,709.5,670,18
-        text @165,709.5,16,18 t="•"
-        text @181,709.5,654,18 t="Every tool it offers asks you first, until you answer Always for that tool."
-      generic @165,727.5,670,12
-      group @165,739.5,670,294 lb="Add for"
-       heading @165,739.5,670,16 t="Add for"
-       generic @165,755.5,670,252
-        checkbox #sheet-who-b1 @165,763.5,670,36 lb="Maple" ck=false tab
-         generic @173,771.5,20,20
-          generic @175,773.5,16,16
-         generic @201,771.5,20,20
-          text @205.63,774,10.74,15 t="M"
-         generic @229,772.5,598,18
-          text @229,772.5,598,18 t="Maple"
-        checkbox #sheet-who-b2 @165,803.5,670,36 lb="Quill" ck=false tab
-         generic @173,811.5,20,20
-          generic @175,813.5,16,16
-         generic @201,811.5,20,20
-          text @206.31,814,9.37,15 t="Q"
-         generic @229,812.5,598,18
-          text @229,812.5,598,18 t="Quill"
-        checkbox #sheet-who-b3 @165,843.5,670,36 lb="Bram" ck=false tab
-         generic @173,851.5,20,20
-          generic @175,853.5,16,16
-         generic @201,851.5,20,20
-          text @206.92,854,8.16,15 t="B"
-         generic @229,852.5,598,18
-          text @229,852.5,598,18 t="Bram"
-        checkbox #sheet-who-b4 @165,883.5,670,36 lb="Moss" ck=false tab
-         generic @173,891.5,20,20
-          generic @175,893.5,16,16
-         generic @201,891.5,20,20
-          text @205.63,894,10.74,15 t="M"
-         generic @229,892.5,598,18
-          text @229,892.5,598,18 t="Moss"
-        checkbox #sheet-who-b5 @165,923.5,670,36 lb="Wren" ck=false tab
-         generic @173,931.5,20,20
-          generic @175,933.5,16,16
-         generic @201,931.5,20,20
-          text @205.04,934,11.93,15 t="W"
-         generic @229,932.5,598,18
-          text @229,932.5,598,18 t="Wren"
-        checkbox #sheet-who-b6 @165,963.5,670,36 lb="Sedge" ck=false tab
-         generic @173,971.5,20,20
-          generic @175,973.5,16,16
-         generic @201,971.5,20,20
-          text @207.03,974,7.93,15 t="S"
-         generic @229,972.5,598,18
-          text @229,972.5,598,18 t="Sedge"
-       generic @165,1007.5,670,26
-        button #sheet-all @165,1007.5,69.01,26 lb="Select all" tab
-         text @173,1013,53.01,15 t="Select all"
-      generic @165,1033.5,670,12
+      text @165,491.5,670,32 t="Do not type a password or key here: other programs on this Mac can read a program's arguments. Put it under Environment."
+      generic @165,523.5,670,12
+      generic @165,535.5,670,92
+       text @165,535.5,670,18 t="Environment, KEY=VALUE on each line"
+       generic #addons:sheet:env:box @165,557.5,670,70
+        textbox #addons:sheet:env @175,565.5,650,54 lb="Environment, KEY=VALUE on each line" v="" multi tab sc=0,0,0,0 end
+      generic @165,627.5,670,12
+      heading @165,639.5,670,18 t="Made by"
+      generic @165,657.5,670,8
+      text @165,665.5,670,36 t="Bate's list of connectors, a file in Bate's own repository on GitHub (d41sys/bate). An entry is a pointer, not a recommendation: Bate has not checked the server or the program it names."
+      generic @165,701.5,670,12
+      heading @165,713.5,670,18 t="What it may do"
+      generic @165,731.5,670,4
+      generic @165,735.5,670,36
+       generic @165,735.5,670,18
+        text @165,735.5,16,18 t="•"
+        text @181,735.5,654,18 t="Runs npx files-mcp --root on this Mac, in the bot's folder, while the bot works."
+       generic @165,753.5,670,18
+        text @165,753.5,16,18 t="•"
+        text @181,753.5,654,18 t="Every tool it offers asks you first, until you answer Always for that tool."
+      generic @165,771.5,670,12
+      group @165,783.5,670,294 lb="Add for"
+       heading @165,783.5,670,16 t="Add for"
+       generic @165,799.5,670,252
+        checkbox #sheet-who-b1 @165,807.5,670,36 lb="Maple" ck=false tab
+         generic @173,815.5,20,20
+          generic @175,817.5,16,16
+         generic @201,815.5,20,20
+          text @205.63,818,10.74,15 t="M"
+         generic @229,816.5,598,18
+          text @229,816.5,598,18 t="Maple"
+        checkbox #sheet-who-b2 @165,847.5,670,36 lb="Quill" ck=false tab
+         generic @173,855.5,20,20
+          generic @175,857.5,16,16
+         generic @201,855.5,20,20
+          text @206.31,858,9.37,15 t="Q"
+         generic @229,856.5,598,18
+          text @229,856.5,598,18 t="Quill"
+        checkbox #sheet-who-b3 @165,887.5,670,36 lb="Bram" ck=false tab
+         generic @173,895.5,20,20
+          generic @175,897.5,16,16
+         generic @201,895.5,20,20
+          text @206.92,898,8.16,15 t="B"
+         generic @229,896.5,598,18
+          text @229,896.5,598,18 t="Bram"
+        checkbox #sheet-who-b4 @165,927.5,670,36 lb="Moss" ck=false tab
+         generic @173,935.5,20,20
+          generic @175,937.5,16,16
+         generic @201,935.5,20,20
+          text @205.63,938,10.74,15 t="M"
+         generic @229,936.5,598,18
+          text @229,936.5,598,18 t="Moss"
+        checkbox #sheet-who-b5 @165,967.5,670,36 lb="Wren" ck=false tab
+         generic @173,975.5,20,20
+          generic @175,977.5,16,16
+         generic @201,975.5,20,20
+          text @205.04,978,11.93,15 t="W"
+         generic @229,976.5,598,18
+          text @229,976.5,598,18 t="Wren"
+        checkbox #sheet-who-b6 @165,1007.5,670,36 lb="Sedge" ck=false tab
+         generic @173,1015.5,20,20
+          generic @175,1017.5,16,16
+         generic @201,1015.5,20,20
+          text @207.03,1018,7.93,15 t="S"
+         generic @229,1016.5,598,18
+          text @229,1016.5,598,18 t="Sedge"
+       generic @165,1051.5,670,26
+        button #sheet-all @165,1051.5,69.01,26 lb="Select all" tab
+         text @173,1057,53.01,15 t="Select all"
+      generic @165,1077.5,670,12
     generic #sheet-panel-rule @165,662.5,670,1
    generic @165,679.5,670,32
     generic #sheet-actions @165,679.5,123.33,32

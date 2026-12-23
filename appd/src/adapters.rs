@@ -15,13 +15,10 @@ use serde_json::{Value, json};
 use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::fs;
-use std::io::{self, Read};
-use std::os::unix::process::CommandExt;
+use std::io;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::sync::mpsc;
-use std::thread;
-use std::time::{Duration, Instant};
+use std::process::Command;
+use std::time::Duration;
 
 /// Marks a finished install: what is in the folder, written last.
 const MARK: &str = "adapter.json";
@@ -91,60 +88,12 @@ fn runtime(least: u32) -> Result<(PathBuf, String), String> {
 
 fn node_version(node: &Path, path: &OsStr, least: u32, wait: Duration) -> Result<String, String> {
     let mut command = Command::new(node);
-    command
-        .arg("--version")
-        .env("PATH", path)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .process_group(0);
-    let mut child = {
-        let _spawning = sys::SPAWN.lock().unwrap_or_else(|e| e.into_inner());
-        command
-            .spawn()
-            .map_err(|e| format!("cannot run {}: {e}", node.display()))?
-    };
-    let stdout = child.stdout.take().expect("stdout is piped");
-    let (tx, rx) = mpsc::channel();
-    thread::spawn(move || {
-        let mut out = Vec::new();
-        let _ = stdout.take(MAX_NODE_OUTPUT).read_to_end(&mut out);
-        let _ = tx.send(out);
-    });
-    let deadline = Instant::now() + wait;
-    let out = rx.recv_timeout(wait);
-    let status = if out.is_ok() {
-        loop {
-            match child.try_wait() {
-                Ok(Some(status)) => break Some(status),
-                Ok(None) => {
-                    let remaining = deadline.saturating_duration_since(Instant::now());
-                    if remaining.is_zero() {
-                        break None;
-                    }
-                    thread::sleep(remaining.min(Duration::from_millis(10)));
-                }
-                Err(_) => break None,
-            }
-        }
-    } else {
-        None
-    };
-    let (out, status) = match (out, status) {
-        (Ok(out), Some(status)) => (out, status),
-        _ => {
-            if let Ok(pgid) = libc::pid_t::try_from(child.id())
-                && pgid > 0
-            {
-                // SAFETY: `child` has not been reaped yet, so `pgid` is still its own PGID from
-                // `process_group(0)`.
-                unsafe { libc::killpg(pgid, libc::SIGKILL) };
-            }
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(format!("{} did not answer in time", node.display()));
-        }
-    };
+    command.arg("--version").env("PATH", path);
+    let (status, out) =
+        sys::said(&mut command, wait, MAX_NODE_OUTPUT).map_err(|e| match e.kind() {
+            io::ErrorKind::TimedOut => format!("{} did not answer in time", node.display()),
+            _ => format!("cannot run {}: {e}", node.display()),
+        })?;
     if !status.success() {
         return Err(format!(
             "{} failed while checking its version ({status})",
@@ -379,6 +328,7 @@ pub fn remove(name: &str) -> io::Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Instant;
 
     #[test]
     fn a_path_is_one_word_of_a_script() {

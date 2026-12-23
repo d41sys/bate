@@ -1,6 +1,7 @@
 //! The first run (`FirstRun.tsx`, `firstRun.ts`, `useNeedsProvider`): with no way to reach a model
-//! yet (neither ChatGPT nor a model server) the middle of the window is one card with three
-//! choices of the same weight: ChatGPT, a Claude API key and another model server. Once one is set
+//! yet (neither ChatGPT nor a model server) the middle of the window is one card with four
+//! choices of the same weight: ChatGPT, Claude Code on the person's own plan, a Claude API key and
+//! another model server. Once one is set
 //! up the first bot is made when there is none and opens with a first message in its box. Where the
 //! window has no bot open and no first run, the page says what to do; in a chat with no model a
 //! line over the box leads back to the card.
@@ -37,6 +38,7 @@ const API_KEY: &str = "first-key";
 /// The folds of the two choices that have fields; one is open at a time.
 const FOLD: &str = "first-server";
 const CLAUDE_FOLD: &str = "first-claude";
+const PLAN_FOLD: &str = "first-claude-plan";
 /// What the control of "set this up" says where there is no model.
 const SET_UP: &str = "Set up a model";
 
@@ -425,7 +427,11 @@ fn fold(
             move |app: &mut App, to| {
                 app.forms.set_open(FOLD, false);
                 app.forms.set_open(CLAUDE_FOLD, false);
+                app.forms.set_open(PLAN_FOLD, false);
                 app.forms.set_open(key, to);
+                if key == PLAN_FOLD && to {
+                    crate::claude_plan::look(app);
+                }
             },
             body,
         ),
@@ -528,6 +534,14 @@ fn card(cx: &Cx, app: &App, k: &Tokens) -> V {
             col()
                 .gap(SPACE_2)
                 .child(chatgpt)
+                .child(fold(
+                    app,
+                    k,
+                    PLAN_FOLD,
+                    crate::claude_plan::CHOICE,
+                    "The Claude Code you have, on your subscription.",
+                    || crate::claude_plan::steps(app, k, None),
+                ))
                 .child(fold(
                     app,
                     k,

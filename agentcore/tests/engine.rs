@@ -3,7 +3,9 @@
 use proto::connectors::{Connector, Transport};
 use proto::permissions::Kind;
 use proto::projects::Peer;
-use proto::{CheckResult, Event, MAX_EVENT_FRAME, MAX_OP_FRAME, Op, Request, Tokens, TurnEnd};
+use proto::{
+    CheckResult, Event, MAX_EVENT_FRAME, MAX_OP_FRAME, ModelLimit, Op, Request, Tokens, TurnEnd,
+};
 use serde_json::{Value, json};
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -7041,6 +7043,58 @@ fn give_api_token(engine: &mut Engine, model: &Model, api: &str) {
         error: None,
     };
     assert_eq!(engine.request(op), None);
+}
+
+#[test]
+fn xhigh_is_sent_as_high_to_a_4_6_model_and_said_once() {
+    let dir = workdir("anthropic-xhigh");
+    let answer = || {
+        [
+            json!({"type": "message_start", "message": {"usage": {"input_tokens": 10, "output_tokens": 1}}}),
+            json!({"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}}),
+            json!({"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "ok"}}),
+            json!({"type": "content_block_stop", "index": 0}),
+            json!({"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": 5}}),
+            json!({"type": "message_stop"}),
+        ]
+        .iter()
+        .map(|e| format!("event: {}\ndata: {e}\n\n", e["type"].as_str().unwrap()))
+        .collect::<String>()
+        .into_bytes()
+    };
+    let model = Model::replay(vec![answer(), answer(), answer()]);
+    let mut engine = Engine::start_manual_token(&dir, &model, &[]);
+    engine.open_new();
+    let mut said = Vec::new();
+    for (nonce, name) in [
+        ("n1", "claude-sonnet-4-6"),
+        ("n2", "claude-sonnet-4-6"),
+        ("n3", "claude-opus-4-7"),
+    ] {
+        let set = Op::SetModel {
+            model: name.into(),
+            effort: Some("xhigh".into()),
+        };
+        assert_eq!(engine.request(set), None);
+        engine.prompt_as(nonce, "go");
+        give_api_token(&mut engine, &model, "anthropic");
+        let events = engine.until(is_turn_end);
+        assert_eq!(ended(&events), &done());
+        said.extend(events.into_iter().filter_map(|e| match e {
+            Event::ModelLimit { model, limit } => Some((model, limit)),
+            _ => None,
+        }));
+    }
+    let efforts: Vec<Value> = model
+        .requests()
+        .iter()
+        .map(|r| r["output_config"]["effort"].clone())
+        .collect();
+    assert_eq!(efforts, [json!("high"), json!("high"), json!("xhigh")]);
+    assert_eq!(
+        said,
+        [("claude-sonnet-4-6".to_owned(), ModelLimit::EffortHigh)]
+    );
 }
 
 #[test]

@@ -315,6 +315,12 @@ fn a_program_is_one_argument_on_each_line() {
         has_key(&mut w.rt, "addons:sheet:command"),
         "a program has its own fields"
     );
+    // The arguments are no place for a key, and the sheet says why where they are typed.
+    assert!(shows(
+        &mut w.rt,
+        "Do not type a password or key here: other programs on this Mac can read a \
+         program's arguments. Put it under Environment."
+    ));
     type_into(&mut w, "addons:sheet:name", "files");
     type_into(&mut w, "addons:sheet:command", "npx");
     type_into(&mut w, "addons:sheet:args", "files-mcp\n--root\nmy folder");

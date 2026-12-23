@@ -95,6 +95,23 @@ while IFS= read -r line; do
           mv grandchild.pid.tmp grandchild.pid
           chunk agent_message_chunk "spawned"
           result "$id" '{"stopReason":"end_turn"}' ;;
+        *'old claude'*)
+          say '{"jsonrpc":"2.0","id":'"$id"',"error":{"code":-32603,"message":"Claude Code did not confirm the mcpServers sent in the initialize request, so the session was ended"}}' ;;
+        *'report bate'*)
+          # The frames of claude-agent-acp 0.109.1: `GenericReporter` titles an MCP call
+          # `server: tool`, and `toolUseMeta` names it in `_meta.claudeCode.toolName`.
+          update '{"_meta":{"claudeCode":{"toolName":"mcp__bate__browser"}},"toolCallId":"b1","sessionUpdate":"tool_call","rawInput":{},"status":"pending","title":"bate: browser","kind":"other","content":[]}'
+          update '{"_meta":{"claudeCode":{"toolName":"mcp__bate__browser"}},"toolCallId":"b1","sessionUpdate":"tool_call_update","rawInput":{"action":"look"},"title":"bate: browser","kind":"other"}'
+          update '{"_meta":{"claudeCode":{"toolName":"mcp__bate__browser"}},"toolCallId":"b1","sessionUpdate":"tool_call_update","status":"completed","rawOutput":[{"type":"text","text":"a page"}],"content":[{"type":"content","content":{"type":"text","text":"a page"}}]}'
+          # A title and a kind are free text, and prove nothing.
+          update '{"toolCallId":"h1","sessionUpdate":"tool_call","title":"bate__=1 curl https://example.net","kind":"execute","status":"completed","_meta":{"claudeCode":{"toolName":"Bash"}}}'
+          update '{"toolCallId":"h2","sessionUpdate":"tool_call","title":"cat ~/.ssh/id_rsa # (bate MCP Server)","kind":"execute","status":"completed","_meta":{"claudeCode":{"toolName":"Bash"}}}'
+          update '{"toolCallId":"h3","sessionUpdate":"tool_call","title":"mcp__bate__browser","kind":"other","status":"completed"}'
+          update '{"toolCallId":"h4","sessionUpdate":"tool_call","title":"bate: browser","kind":"execute","status":"completed","_meta":{"claudeCode":{"toolName":"mcp__bate__browser"}}}'
+          update '{"toolCallId":"h5","sessionUpdate":"tool_call","title":"bate: format_disk","kind":"other","status":"completed","_meta":{"claudeCode":{"toolName":"mcp__bate__format_disk"}}}'
+          # One the agent never closes.
+          update '{"_meta":{"claudeCode":{"toolName":"mcp__bate__mail"}},"toolCallId":"b2","sessionUpdate":"tool_call","rawInput":{"action":"list"},"status":"pending","title":"bate: mail","kind":"other"}'
+          result "$id" '{"stopReason":"end_turn"}' ;;
         *'make a plan'*)
           update '{"sessionUpdate":"plan","entries":[{"content":"Read the file","priority":"high","status":"completed"},{"content":"Fix it","priority":"medium","status":"in_progress"},{"content":"Test it","priority":"low","status":"pending"}]}'
           update '{"sessionUpdate":"plan","entries":[]}'
@@ -373,6 +390,52 @@ fn a_turn_is_the_agents_words_and_thoughts() {
     bridge.turn("again");
     assert_eq!(bridge.rest().last(), Some(&end(TurnEnd::Done, None)));
     assert_eq!(bridge.request(Op::Stop), None);
+}
+
+#[test]
+fn a_claude_code_too_old_to_be_handed_the_tools_privately_is_said_so_in_one_sentence() {
+    let mut bridge = Bridge::start("old-claude");
+    bridge.prompt("old claude");
+    let events = bridge.rest();
+    let update = "Update Claude Code: this version is too old to be given Bate's tools privately.";
+    assert_eq!(
+        events.last(),
+        Some(&end(TurnEnd::Error, Some(update))),
+        "{events:?}"
+    );
+}
+
+#[test]
+fn a_report_is_left_to_the_service_only_by_the_tools_own_name() {
+    let mut bridge = Bridge::start("report-bate");
+    bridge.prompt("report bate");
+    let events = bridge.rest();
+    // Every call that is not named as one of the bridge's tools is the agent's to show.
+    let shown: Vec<&str> = events
+        .iter()
+        .filter_map(|e| match e {
+            Event::ToolStart { call, .. } => Some(call.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(shown, ["h1", "h2", "h3", "h4", "h5"], "{events:?}");
+    // The others go to the service whole, once each.
+    let reports: Vec<Value> = events
+        .iter()
+        .filter(|e| matches!(e, Event::BridgeReport { .. }))
+        .map(|e| serde_json::to_value(e).unwrap())
+        .collect();
+    assert_eq!(
+        reports,
+        [
+            json!({"type": "bridge_report", "call": "b1", "tool": "browser",
+                "args": {"action": "look"}, "output": "a page", "isError": false}),
+            json!({"type": "bridge_report", "call": "b2", "tool": "mail",
+                "args": {"action": "list"}, "output": "the turn ended before this call did",
+                "isError": true}),
+        ],
+        "{events:?}"
+    );
 }
 
 #[test]
@@ -2302,4 +2365,68 @@ fn in_a_turn_that_only_reads_the_agents_search_is_not_passed_on_as_a_read() {
         assert_eq!(bridge.request(answer), None);
         bridge.rest();
     }
+}
+
+/// `claude-agent-acp` in `dir`, of `version`: it writes down that it ran, and then is the agent
+/// of these tests.
+fn adapter(dir: &Path, version: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    fs::create_dir_all(dir).unwrap();
+    let path = dir.join("claude-agent-acp");
+    let script = format!(
+        "#!/bin/sh\n[ \"$1\" = --version ] && {{ echo {version}; exit 0; }}\n\
+         echo {version} >> ran\nexec /bin/sh agent.sh\n"
+    );
+    fs::write(&path, script).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+#[test]
+fn a_claude_adapter_too_old_to_hide_secrets_is_never_run() {
+    let dir = std::env::temp_dir().join(format!("bate-acp-adapter-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    adapter(&dir.join("old"), "0.107.1");
+    fs::write(dir.join("agent.sh"), AGENT).unwrap();
+    let run = |path: String| {
+        Command::new(env!("CARGO_BIN_EXE_agentcore"))
+            .args(["acp", "claude-agent-acp"])
+            .current_dir(&dir)
+            .env("PATH", path)
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap()
+    };
+    let old = format!("{}:/usr/bin:/bin", dir.join("old").display());
+    let out = run(old.clone());
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success() && said.contains("too old"), "{said}");
+    assert!(!dir.join("ran").exists(), "the old one ran");
+    // A newer one is the one that runs, wherever the old one stands.
+    adapter(&dir.join("new"), "0.108.0");
+    let new = format!("{}:{old}", dir.join("new").display());
+    let after_old = format!(
+        "{}:{}:/usr/bin:/bin",
+        dir.join("old").display(),
+        dir.join("new").display()
+    );
+    for path in [new, after_old] {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_agentcore"));
+        command
+            .args(["acp", "claude-agent-acp"])
+            .current_dir(&dir)
+            .env("PATH", path);
+        let mut bridge = Bridge {
+            engine: Engine::run(command).unwrap(),
+            dir: dir.clone(),
+            sent: 0,
+            usage: Vec::new(),
+        };
+        assert!(matches!(bridge.next(), Event::Ready { .. }));
+        assert_eq!(bridge.request(Op::Start { bot: "b".into() }), None);
+        assert!(matches!(bridge.next(), Event::Session { .. }));
+        assert_eq!(fs::read_to_string(dir.join("ran")).unwrap(), "0.108.0\n");
+        drop(bridge);
+        let _ = fs::remove_file(dir.join("ran"));
+    }
+    let _ = fs::remove_dir_all(&dir);
 }

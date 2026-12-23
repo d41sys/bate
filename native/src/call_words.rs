@@ -17,19 +17,22 @@ const APPS: [&str; 7] = [
     "shortcuts",
 ];
 
-/// A call under Bate's own names. An installed agent names its own tools its own way
-/// (`agentcore/src/cli.rs`), and the tools Bate lends it after Bate's server: `mcp__bate__…`.
-pub fn own_name<'a>(tool: &'a str, args: &'a Json) -> (&'a str, &'a Json) {
+/// A call under Bate's own names: the one place that knows the others. The service stores a call
+/// of Bate's bridge as `bate__<tool>`, an installed agent names it `mcp__bate__<tool>` after
+/// Bate's server, and its own tools its own way (`agentcore/src/cli.rs`). `None`: the permission
+/// prompt of an agent, which is no call of its own.
+pub fn own_name<'a>(tool: &'a str, args: &'a Json) -> Option<(&'a str, &'a Json)> {
     if let Some(lent) = tool
         .strip_prefix("mcp__bate__")
         .or_else(|| tool.strip_prefix("bate__"))
     {
         // The Apple apps come through one tool, which names the app.
         return match (lent, args.get("tool"), args.get("args")) {
+            ("approve", ..) => None,
             ("apple", Some(Json::String(app)), Some(args)) if APPS.contains(&app.as_str()) => {
-                (app, args)
+                Some((app, args))
             }
-            _ => (lent, args),
+            _ => Some((lent, args)),
         };
     }
     let tool = match tool.strip_prefix("mcp__").unwrap_or(tool) {
@@ -43,7 +46,7 @@ pub fn own_name<'a>(tool: &'a str, args: &'a Json) -> (&'a str, &'a Json) {
         "WebSearch" | "websearch" => "web_search",
         other => other,
     };
-    (tool, args)
+    Some((tool, args))
 }
 
 /// The verbs and the thing of a kind of call that acts on something, for when its arguments name

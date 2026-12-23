@@ -269,6 +269,7 @@ enum EventKind {
     Thinking,
     ToolStart,
     ToolEnd,
+    BridgeReport,
     Keep,
     Changed,
     Question,
@@ -295,6 +296,7 @@ enum EventKind {
     Silent,
     StructuredOutput,
     TurnEnd,
+    ModelLimit,
 }
 
 impl EventKind {
@@ -308,6 +310,7 @@ impl EventKind {
         Self::Thinking,
         Self::ToolStart,
         Self::ToolEnd,
+        Self::BridgeReport,
         Self::Keep,
         Self::Changed,
         Self::Question,
@@ -332,6 +335,7 @@ impl EventKind {
         Self::BriefCard,
         Self::RewindLesson,
         Self::Silent,
+        Self::ModelLimit,
         Self::StructuredOutput,
         Self::TurnEnd,
     ];
@@ -362,6 +366,13 @@ impl EventKind {
                 call: String::new(),
                 tool: String::new(),
                 args: Map::new(),
+            },
+            Self::BridgeReport => Event::BridgeReport {
+                call: String::new(),
+                tool: String::new(),
+                args: serde_json::Map::new(),
+                output: String::new(),
+                is_error: false,
             },
             Self::ToolEnd => Event::ToolEnd {
                 call: String::new(),
@@ -485,6 +496,10 @@ impl EventKind {
             Self::RewindLesson => Event::RewindLesson {
                 lesson: String::new(),
             },
+            Self::ModelLimit => Event::ModelLimit {
+                model: String::new(),
+                limit: proto::ModelLimit::Tools,
+            },
             Self::Silent => Event::Silent {
                 reason: String::new(),
             },
@@ -509,6 +524,7 @@ impl EventKind {
             Event::Thinking { .. } => Self::Thinking,
             Event::ToolStart { .. } => Self::ToolStart,
             Event::ToolEnd { .. } => Self::ToolEnd,
+            Event::BridgeReport { .. } => Self::BridgeReport,
             Event::Keep { .. } => Self::Keep,
             Event::Changed { .. } => Self::Changed,
             Event::Question { .. } => Self::Question,
@@ -532,6 +548,7 @@ impl EventKind {
             Event::Checked { .. } => Self::Checked,
             Event::BriefCard { .. } => Self::BriefCard,
             Event::RewindLesson { .. } => Self::RewindLesson,
+            Event::ModelLimit { .. } => Self::ModelLimit,
             Event::Silent { .. } => Self::Silent,
             Event::StructuredOutput { .. } => Self::StructuredOutput,
             Event::TurnEnd { .. } => Self::TurnEnd,

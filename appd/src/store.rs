@@ -1019,6 +1019,56 @@ fn migrate_briefs(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
+/// An adapter known to be too old is not run any more: a bot saved with a command that starts one
+/// goes on with `claude-agent-acp`.
+fn moved_off_the_old_claude_adapter(conn: &Connection) -> Result<()> {
+    let mut stored = conn.prepare("SELECT bot, command FROM agents")?;
+    let rows = stored.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+    for row in rows.collect::<std::result::Result<Vec<_>, _>>()? {
+        let (bot, text) = row;
+        let Ok(command) = serde_json::from_str::<Vec<String>>(&text) else {
+            continue;
+        };
+        if proto::claude::starts_old_adapter(&command) {
+            let new = serde_json::to_string(&[proto::claude::ADAPTER]).expect("serializable");
+            conn.execute(
+                "UPDATE agents SET command = ?2 WHERE bot = ?1",
+                [&bot, &new],
+            )?;
+        }
+    }
+    Ok(())
+}
+
+/// `message_bot` named the other bot `to` before it was `bot`: a card that still waits is run
+/// with the name the service reads now.
+fn renamed_brief_arguments(conn: &Connection) -> Result<()> {
+    for (.., text) in brief_rows(conn, "instr(card, '\"message_bot\"') > 0")? {
+        let Ok(mut card) = serde_json::from_str::<BriefCard>(&text) else {
+            continue;
+        };
+        let mut changed = false;
+        for action in &mut card.actions {
+            if action.tool == "message_bot"
+                && action.status == ActionStatus::Pending
+                && !action.arguments.contains_key("bot")
+                && let Some(to) = action.arguments.remove("to")
+            {
+                action.arguments.insert("bot".into(), to);
+                // What the service added under the call stays as it was shown.
+                let added =
+                    (action.preview.rfind("\nRecipient: ")).map_or("", |at| &action.preview[at..]);
+                action.preview = proto::brief::shown_call(&action.tool, &action.arguments) + added;
+                changed = true;
+            }
+        }
+        if changed {
+            write_brief(conn, &card)?;
+        }
+    }
+    Ok(())
+}
+
 /// The service stopped while these were out: nothing says whether they took effect.
 fn interrupted_briefs(conn: &Connection) -> Result<()> {
     for (.., text) in brief_rows(conn, "instr(card, '\"executing\"') > 0")? {
@@ -2483,6 +2533,8 @@ impl Store {
         conn.execute("DELETE FROM questions", [])?;
         let tx = conn.unchecked_transaction()?;
         interrupted_briefs(&tx)?;
+        renamed_brief_arguments(&tx)?;
+        moved_off_the_old_claude_adapter(&tx)?;
         lost_runs(&tx)?;
         tx.commit()?;
         move_secrets(&conn)?;
@@ -6152,15 +6204,20 @@ impl Store {
         stored.map(parse).transpose()
     }
 
-    pub fn set_agent(&self, bot: &str, command: Option<&[String]>) -> Result<()> {
-        let done = match command {
-            Some(command) => self.0.execute(
+    /// With `give_disk`, the bot gets the whole disk in the same transaction.
+    pub fn set_agent(&self, bot: &str, command: Option<&[String]>, give_disk: bool) -> Result<()> {
+        let tx = self.0.unchecked_transaction()?;
+        match command {
+            Some(command) => tx.execute(
                 "INSERT OR REPLACE INTO agents(bot, command) VALUES (?1, ?2)",
                 params![bot, json(&command)],
             ),
-            None => self.0.execute("DELETE FROM agents WHERE bot = ?1", [bot]),
-        };
-        done.map(drop)
+            None => tx.execute("DELETE FROM agents WHERE bot = ?1", [bot]),
+        }?;
+        if give_disk {
+            self.set_whole_disk(bot, true)?;
+        }
+        tx.commit()
     }
 
     /// What the bot may do with actions of `kind`; the kind's default if the user never chose.
@@ -8005,6 +8062,34 @@ fn outbox_row_from(r: &rusqlite::Row<'_>) -> Result<OutboxRow> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_bot_on_the_old_claude_connection_is_moved_to_the_new() {
+        let dir = std::env::temp_dir().join(format!("appd-store-adapter-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Store::open(&dir.join("app.db")).unwrap();
+        store.create_bot("b1", "Ada", 1).unwrap();
+        store.create_bot("b2", "Bee", 1).unwrap();
+        let old = ["claude-code-acp".to_owned()];
+        let other = [
+            "npx".to_owned(),
+            "@zed-industries/claude-code-acp".to_owned(),
+        ];
+        store.set_agent("b1", Some(&old), false).unwrap();
+        store.set_agent("b2", Some(&other), false).unwrap();
+        drop(store);
+        let store = Store::open(&dir.join("app.db")).unwrap();
+        assert_eq!(
+            store.agent("b1").unwrap(),
+            Some(vec!["claude-agent-acp".to_owned()])
+        );
+        assert_eq!(
+            store.agent("b2").unwrap(),
+            Some(vec!["claude-agent-acp".to_owned()])
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn stored_connector_and_routine_shapes_scrub_secrets_and_match_hashes() {

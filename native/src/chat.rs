@@ -210,6 +210,11 @@ pub enum Entry {
         #[serde(default)]
         args: Json,
     },
+    /// The filmstrip's frames of the pictures a call's result held.
+    ToolPictures {
+        call: String,
+        frames: Vec<String>,
+    },
     #[serde(rename_all = "camelCase")]
     ToolEnd {
         call: String,
@@ -316,6 +321,8 @@ pub struct Call {
     pub args: Json,
     pub output: Option<String>,
     pub is_error: Option<bool>,
+    /// The filmstrip's frames of its result's pictures.
+    pub pictures: Vec<String>,
     pub undo: Option<String>,
     pub undone: bool,
 }
@@ -657,7 +664,19 @@ fn put(items: &mut Vec<Item>, row: &Row) -> bool {
                 text: delta.clone(),
             }),
         },
+        Entry::ToolPictures { call, frames } => {
+            let of = items.iter_mut().rev().find_map(|item| match item {
+                Item::Tool(c) if c.call == *call => Some(c),
+                _ => None,
+            });
+            if let Some(c) = of {
+                c.pictures.extend(frames.iter().cloned());
+            }
+        }
         Entry::ToolStart { call, tool, args } => {
+            let Some((tool, args)) = call_words::own_name(tool, args) else {
+                return true;
+            };
             // A newer plan takes the place of the same bot's older one in this turn: one checklist, kept current.
             if tool == "plan" {
                 for i in (0..items.len()).rev() {
@@ -673,7 +692,6 @@ fn put(items: &mut Vec<Item>, row: &Row) -> bool {
                     }
                 }
             }
-            let (tool, args) = call_words::own_name(tool, args);
             items.push(Item::Tool(Call {
                 id,
                 call: call.clone(),
