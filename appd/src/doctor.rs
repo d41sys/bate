@@ -2621,6 +2621,7 @@ mod tests {
             missed_count: None,
             first_missed_at_ms: None,
             diff: None,
+            due_at_ms: None,
         };
         let insert_routine = |id: &str, name: &str, enabled: bool, prompt: &str| {
             let r = Routine {

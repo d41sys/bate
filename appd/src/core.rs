@@ -24,7 +24,7 @@ use proto::permissions::{
 use proto::projects::{Peer, Project, ProjectConnector};
 use proto::risk::{BrowserContext, DesktopContext, RiskSummary};
 use proto::routines::{
-    After, AfterOutcome, Backoff, Check, ENDED_PAUSED, ENDED_STOPPED, Frequency, Routine,
+    After, AfterMiss, MissWhy, AfterOutcome, Backoff, Check, ENDED_PAUSED, ENDED_STOPPED, Frequency, Routine,
     RoutineRun, RunOutcome, Watch,
 };
 use proto::{
@@ -67,10 +67,13 @@ use crate::{
     limit, login_path, memory, paths, precheck, roles, schedule, skills, store, undo, update,
 };
 
+mod awake;
+mod missed;
 mod notes;
 mod routine_cards;
 mod study;
 
+use missed::LATE_MS;
 use notes::{Listed, VaultAsker, VaultFound, vault_forbids};
 
 /// Prepared recipe install work produced off `Core::run` for `install_recipe`.
@@ -141,6 +144,8 @@ pub enum Msg {
     KeychainAsked,
     /// Time to read the update feed.
     UpdateDue,
+    /// `pmset` answered how long the Mac waits before it sleeps.
+    SleepSettings(crate::power::IdleSleep),
     /// What came of reading the feed: a release staged, nothing new, or why not.
     Update(Result<Option<update::Staged>, String>),
     /// A skill (from disk, another bot, or the catalog) is installed in a bot, or why not.
@@ -535,6 +540,7 @@ impl Msg {
             Msg::McpBridgeRevoke { .. } => "McpBridgeRevoke".into(),
             Msg::KeychainAsked => "KeychainAsked".into(),
             Msg::UpdateDue => "UpdateDue".into(),
+            Msg::SleepSettings(_) => "SleepSettings".into(),
             Msg::HelperChanged => "HelperChanged".into(),
             Msg::Drain(_) => "Drain".into(),
             Msg::RecoveryWaits(_) => "RecoveryWaits".into(),
@@ -1985,6 +1991,11 @@ pub struct Core {
     counter: u64,
     /// Earliest `nextRunMs` of any enabled routine; 0 forces a recheck.
     next_due: u64,
+    /// When the service started: a time due before it was missed while it was not running.
+    started_at: u64,
+    /// The routines that wait to run once for times they missed, by bot and routine.
+    waiting: HashSet<(String, String)>,
+    awake: awake::Awake,
     /// Earliest due time of any waiting later turn; 0 forces a recheck.
     later_due: u64,
     /// Earliest expiry of any off-the-record conversation; 0 forces a recheck.
@@ -2064,8 +2075,16 @@ impl Core {
                 }
             });
         }
+        let waiting = (store.misses().unwrap_or_default().into_iter())
+            .filter(|(_, _, miss)| miss.waiting)
+            .map(|(bot, routine, _)| (bot, routine))
+            .collect();
+        let awake = awake::Awake::new(&store);
         let mut core = Core {
             heartbeat,
+            started_at: now_ms(),
+            waiting,
+            awake,
             update_key,
             update: Updates::default(),
             installing: false,
@@ -2181,6 +2200,7 @@ impl Core {
         self.recover_vault();
         // A server from the environment may have changed since the last run.
         self.follow_provider(false);
+        self.look_at_sleep_settings();
         // Sweep expired off-the-record conversations once on startup before draining queues.
         let _ = self.sweep_expired_ephemeral();
         let mut bots = self.store.queued_bots().unwrap_or_default();
@@ -2197,8 +2217,10 @@ impl Core {
             if let Ok(mut sup) = self.plugins.try_lock() {
                 sup.hibernate_idle(crate::plugins::idle_duration());
             }
-            let wait = self
-                .run_due_routines()
+            let routines = self.run_due_routines();
+            self.run_waiting();
+            let wait = routines
+                .min(self.keep_awake())
                 .min(self.run_due_later())
                 .min(self.sweep_expired_ephemeral())
                 .min(self.flush_due_coalesced())
@@ -2718,6 +2740,7 @@ impl Core {
                 self.broadcast(&json!({"type": "keychain_changed"}));
             }
             Msg::UpdateDue => self.start_check(),
+            Msg::SleepSettings(idle) => self.on_sleep_settings(idle),
             Msg::Update(result) => self.on_update(result),
             Msg::WorkplaceProgress { name, done, total } => self.broadcast(
                 &json!({"type": "workplace_progress", "name": name, "done": done, "total": total}),
@@ -4369,6 +4392,7 @@ impl Core {
             "list_routines" => {
                 let bot = self.bot_of(f)?;
                 let mut routines = self.store.routines(&bot).map_err(internal)?;
+                self.look_at_sleep_settings();
                 routines.iter_mut().for_each(|r| self.decorate(&bot, r));
                 Ok(Some(json!({"routines": routines})))
             }
@@ -4459,11 +4483,26 @@ impl Core {
                     id: id.clone(),
                     command: "run_routine",
                 };
-                let start = Start::new(routine, Some("user"), "run", "person", "", None, reply);
+                let start = Start {
+                    covers: true,
+                    ..Start::new(routine, Some("user"), "run", "person", "", None, reply)
+                };
                 self.start_routine(&bot, start);
                 // The answer is sent when the start is settled.
                 Ok(None)
             }
+            "dismiss_missed_run" => {
+                let bot = self.bot_of(f)?;
+                let id = str_field(f, "routineId")?;
+                let routines = self.store.routines_without_tokens(&bot).map_err(internal)?;
+                if !routines.iter().any(|r| r.id.as_deref() == Some(id)) {
+                    return Err(("no_such_routine", "no such routine".into()));
+                }
+                self.forget_miss(&bot, id);
+                Ok(Some(json!({})))
+            }
+            "get_awake" => Ok(Some(self.awake_state())),
+            "set_awake" => self.set_awake(f).map(Some),
             "test_routine" => {
                 let bot = self.bot_of(f)?;
                 let rid = str_field(f, "routineId")?;
@@ -4489,6 +4528,7 @@ impl Core {
                 }
                 self.cancel_starts(&bot, Some(id), None);
                 self.cancel_tests(Some(&bot), Some(id), None);
+                self.waiting.remove(&(bot.clone(), id.to_owned()));
                 self.drain_queue(&bot);
                 self.next_due = 0;
                 self.routine_card_removed(&bot, id);
@@ -9994,7 +10034,15 @@ impl Core {
                     "output": used.output, "cents": tokens::spend_cents(used)})
             })
             .collect();
-        Ok(json!({"briefs": briefs, "runs": runs, "spend": spend}))
+        let mut missed = self.store.misses().map_err(internal)?;
+        missed.sort_by_key(|(_, _, miss)| std::cmp::Reverse(miss.due_ms));
+        let missed: Vec<Value> = (missed.into_iter())
+            .map(|(bot, routine, miss)| {
+                let name = names.get(&(bot.clone(), routine.clone()));
+                json!({"bot": bot, "routine": routine, "name": name, "miss": miss})
+            })
+            .collect();
+        Ok(json!({"briefs": briefs, "runs": runs, "spend": spend, "missed": missed}))
     }
 
     fn is_paused(&self, bot: &str) -> bool {
@@ -18324,6 +18372,16 @@ impl Core {
                 old.and_then(|o| o.recipe_left.clone()),
             ),
         };
+        r.after_miss = if keep_precheck {
+            old.and_then(|o| o.after_miss)
+        } else {
+            r.after_miss.or(old.and_then(|o| o.after_miss))
+        };
+        if old.is_none() {
+            r.after_miss = r.after_miss.or_else(|| r.default_after_miss());
+        }
+        r.miss = None;
+        r.sleeps_after_min = None;
         // Output-only flag; always computed from authoritative Keychain state below.
         r.has_webhook_secret = false;
         clean_routine(&mut r).map_err(invalid)?;
@@ -18437,6 +18495,7 @@ impl Core {
         if watch_set || !r.enabled {
             self.store.clear_dedup(bot, &rid).map_err(internal)?;
         }
+        self.settle_waiting(bot, &r).map_err(internal)?;
         self.decorate(bot, &mut r);
         Ok(r)
     }
@@ -18452,6 +18511,17 @@ impl Core {
     fn decorate(&self, bot: &str, r: &mut Routine) {
         self.set_hook_url(r);
         r.backoff = self.backoff_of(bot, r);
+        let id = r.id.as_deref().unwrap_or_default();
+        r.miss = self.store.miss(bot, id).unwrap_or_else(|e| {
+            log!("bot {bot}: routine {id}: {e}");
+            None
+        });
+        let next = (r.backoff.as_ref())
+            .and_then(|b| b.next_run_ms)
+            .or(r.next_run_ms);
+        r.sleeps_after_min = next
+            .filter(|_| r.enabled)
+            .and_then(|next| self.sleeps_before(next));
     }
 
     /// Whether the routine is held to fewer runs, and when it next runs.
@@ -18651,7 +18721,7 @@ impl Core {
             }
         }
         if self.is_paused(&bot) {
-            self.skip_run(&bot, r, "paused", None, None);
+            self.skip_run(&bot, r, "paused", None, None, None);
             return hooks::HookReply::Answer((409, "the bot is paused".into()));
         }
         // One at a time: a prompt the engine has not answered yet, or a turn that runs, would
@@ -18746,7 +18816,10 @@ impl Core {
             cancel.store(true, Ordering::Relaxed);
             let how = match paused {
                 Some(reason) => {
-                    self.skip_run(bot, start.r, reason, None, start.by.as_deref());
+                    if let Some(due) = start.due {
+                        self.note_miss(bot, &start.r, (due, due), 1, MissWhy::Paused);
+                    }
+                    self.skip_run(bot, start.r, reason, None, start.by.as_deref(), start.due);
                     Started::Paused
                 }
                 None => Started::Gone,
@@ -18771,6 +18844,8 @@ impl Core {
             last,
             seen,
             untrusted,
+            due,
+            covers,
         } = start;
         if scheduled
             && r.schedule
@@ -18782,7 +18857,17 @@ impl Core {
         let check = match gate {
             Gate::Skip(reason, detail) => {
                 let how = Started::Skipped(skip_text(reason, detail.as_deref()));
-                self.skip_run(bot, r, reason, detail, by.as_deref());
+                match (due, reason) {
+                    (Some(due), "limit") => {
+                        self.note_miss(bot, &r, (due, due), 1, MissWhy::Limit);
+                    }
+                    // Its own command said there is nothing to do.
+                    (Some(_), "precheck") if covers => {
+                        self.forget_miss(bot, r.id.as_deref().unwrap_or_default());
+                    }
+                    _ => {}
+                }
+                self.skip_run(bot, r, reason, detail, by.as_deref(), due);
                 self.tell(bot, &reply, &how);
                 return how;
             }
@@ -18795,6 +18880,7 @@ impl Core {
         // here on finds it.
         let mut run = run_of(RunOutcome::Sent, None);
         run.by = by;
+        run.due_at_ms = due;
         let run_id = sys::random_hex(8);
         run.run_id = Some(run_id.clone());
         let at = RunRef {
@@ -18865,7 +18951,12 @@ impl Core {
             self.routine_failed(bot, &at, e.clone());
         }
         let how = match sent {
-            Ok(()) => Started::Run,
+            Ok(()) => {
+                if covers {
+                    self.forget_miss(bot, &at.routine);
+                }
+                Started::Run
+            }
             Err(e) => Started::Failed(e),
         };
         self.tell(bot, &reply, &how);
@@ -18933,7 +19024,7 @@ impl Core {
         };
         let r = allowed.swap_remove(at);
         if self.is_paused(bot) {
-            self.skip_run(bot, r, "paused", None, None);
+            self.skip_run(bot, r, "paused", None, None, None);
             return self.say_in_thread(
                 bot,
                 kind,
@@ -18977,6 +19068,7 @@ impl Core {
         for (bot, mut r) in all {
             if r.enabled && r.until_ms.is_some_and(|until| now >= until) {
                 r.enabled = false;
+                self.tell_of_expired(&bot, &mut r);
                 r.next_run_ms = None;
                 if let Err(e) = self.store.put_routine(&bot, &r) {
                     log!("bot {bot}: routine not disabled at until_ms: {e}");
@@ -19025,27 +19117,42 @@ impl Core {
                         latest_ms: newest,
                     });
             r.next_run_ms = next;
-            let nonce = format!("routine-{id}-{newest}");
-            if now.saturating_sub(detail.latest_ms) > CATCH_UP_MS {
-                let mut missed = run_of(RunOutcome::Missed, None);
-                missed.missed_count = Some(detail.count.max(1));
-                missed.first_missed_at_ms = Some(detail.first_missed_ms);
-                r.last_run = Some(missed);
-                self.record_run(&bot, &r, false);
+            let late = now.saturating_sub(detail.latest_ms);
+            let catch_up = r.after_miss == Some(AfterMiss::Run) && late > LATE_MS;
+            // A routine from before the choice catches up on a time at most this late.
+            let told = match r.after_miss {
+                None => late > CATCH_UP_MS,
+                Some(AfterMiss::Tell) => late > LATE_MS,
+                Some(AfterMiss::Run) => false,
+            };
+            let times = (detail.first_missed_ms, detail.latest_ms);
+            let count = detail.count.max(1);
+            if told {
+                let why = self.why_late(detail.latest_ms);
+                self.note_miss(&bot, &r, times, count, why);
+                self.record_missed(&bot, &mut r, times, count);
             } else {
-                if detail.count > 1 {
-                    let mut missed = run_of(RunOutcome::Missed, None);
-                    missed.missed_count = Some(detail.count - 1);
-                    missed.first_missed_at_ms = Some(detail.first_missed_ms);
-                    r.last_run = Some(missed);
-                    self.record_run(&bot, &r, false);
+                // Of the times before the newest one, one run stands for all.
+                if count > 1 {
+                    self.record_missed(&bot, &mut r, times, count - 1);
                 }
-                if self.is_paused(&bot) {
-                    self.skip_run(&bot, r, "paused", None, None);
+                let due = detail.latest_ms;
+                let waited = self.store.miss(&bot, &id).ok().flatten();
+                let waited = waited.is_some_and(|miss| miss.waiting);
+                if catch_up {
+                    if let Err(e) = self.store.put_routine(&bot, &r) {
+                        log!("bot {bot}: routine {id} not stored: {e}");
+                    }
+                    let why = self.why_late(due);
+                    self.note_miss(&bot, &r, times, count, why);
+                } else if self.is_paused(&bot) {
+                    self.note_miss(&bot, &r, times, count, MissWhy::Paused);
+                    self.skip_run(&bot, r, "paused", None, None, Some(due));
                 } else if !self.free(&bot) {
                     // The prompt would be refused, or would end a hand-off card that waits for the person.
-                    self.skip_run(&bot, r, "busy", None, None);
+                    self.skip_run(&bot, r, "busy", None, None, Some(due));
                 } else {
+                    let nonce = format!("routine-{id}-{newest}");
                     match self.store.ledger(&bot, &nonce) {
                         Ok(None) => {
                             // A precheck may keep the start waiting: the slot is taken now.
@@ -19055,6 +19162,9 @@ impl Core {
                             let start = Start {
                                 nonce,
                                 scheduled: true,
+                                due: Some(due),
+                                // This run stands for the one it waited to make.
+                                covers: waited,
                                 ..Start::new(r, None, "routine", "schedule", "", None, Notify::None)
                             };
                             self.start_routine(&bot, start);
@@ -19315,7 +19425,7 @@ impl Core {
             }
         };
         if let Some((reason, detail)) = held {
-            self.skip_run(bot, r, reason, detail, Some("watch"));
+            self.skip_run(bot, r, reason, detail, Some("watch"), None);
             return next;
         }
         let tool = match self.watch_tool(bot, &watch) {
@@ -19418,7 +19528,7 @@ impl Core {
             last: seen.to_owned(),
         });
         if deduped {
-            self.skip_run(bot, r, "dedup", None, Some("watch"));
+            self.skip_run(bot, r, "dedup", None, Some("watch"), None);
             return;
         }
         if history > 1
@@ -19453,6 +19563,7 @@ impl Core {
         reason: &str,
         detail: Option<String>,
         by: Option<&str>,
+        due: Option<u64>,
     ) {
         // Slots held back one after another are one entry, or they would push the failed runs
         // the back-off is counted from out of the history.
@@ -19461,8 +19572,11 @@ impl Core {
             reason,
             "backoff" | "busy" | "rate" | "active_hours" | "cooldown" | "dedup"
         ) || routine.watch.is_some()
-            && matches!(reason, "paused" | "signed_out" | "limit");
-        routine.last_run = Some(skipped_run(reason, detail, by));
+            && matches!(reason, "paused" | "signed_out" | "limit")
+            || due.is_some() && matches!(reason, "paused" | "limit");
+        let mut run = skipped_run(reason, detail, by);
+        run.due_at_ms = due;
+        routine.last_run = Some(run);
         self.record_run(bot, &routine, held);
     }
 
@@ -20299,11 +20413,11 @@ impl Core {
             let id = r.id.clone().unwrap_or_default();
             // As for a slot, except that a busy bot is not waited for: its start is skipped.
             if self.is_paused(&target) {
-                self.skip_run(&target, r, "paused", None, Some("after"));
+                self.skip_run(&target, r, "paused", None, Some("after"), None);
                 continue;
             }
             if !self.free(&target) {
-                self.skip_run(&target, r, "busy", None, Some("after"));
+                self.skip_run(&target, r, "busy", None, Some("after"), None);
                 continue;
             }
             let now = now_ms();
@@ -20315,7 +20429,7 @@ impl Core {
                 })
                 .count();
             if recent >= AFTER_PER_HOUR {
-                self.skip_run(&target, r, "rate", None, Some("after"));
+                self.skip_run(&target, r, "rate", None, Some("after"), None);
                 continue;
             }
             let mut start = Start::new(r, Some("after"), "after", "bot", "", None, Notify::None);
@@ -20446,6 +20560,10 @@ struct Start {
     seen: Option<String>,
     /// True when the routine was triggered by untrusted external data (webhook or watch).
     untrusted: bool,
+    /// The time of its schedule this start is for.
+    due: Option<u64>,
+    /// Once sent, nothing is left to tell of the times the routine missed.
+    covers: bool,
 }
 
 impl Start {
@@ -20477,6 +20595,8 @@ impl Start {
             last: None,
             seen: None,
             untrusted: false,
+            due: None,
+            covers: false,
         }
     }
 }
@@ -20696,6 +20816,7 @@ fn run_of(outcome: RunOutcome, error: Option<String>) -> RoutineRun {
         structured_output: None,
         missed_count: None,
         first_missed_at_ms: None,
+        due_at_ms: None,
         diff: None,
     }
 }

@@ -1119,7 +1119,11 @@ fn check(file: BotFile, now: u64) -> Result<Checked, String> {
             after: None,
             until_ms: None,
             last_check: None,
+            after_miss: None,
+            miss: None,
+            sleeps_after_min: None,
         };
+        routine.after_miss = routine.default_after_miss();
         let shown = short(&routine.name);
         let wrong = |e: String| format!("the routine `{shown}`: {e}");
         clean_routine(&mut routine).map_err(wrong)?;

@@ -218,6 +218,7 @@ mod tests {
             missed_count: None,
             first_missed_at_ms: None,
             diff: None,
+            due_at_ms: None,
         };
         // Newest first: the middle run has no result, so the newest compares with the oldest.
         let mut runs = vec![

@@ -193,9 +193,24 @@ pub fn hostname() -> String {
 
 /// Unix milliseconds now.
 pub fn now_ms() -> u64 {
-    std::time::SystemTime::now()
+    let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis() as u64)
+        .map_or(0, |d| d.as_millis() as u64);
+    now.saturating_add_signed(clock_offset_ms())
+}
+
+/// A test's clock: a debug build moves its time by the milliseconds in the file `APPD_CLOCK`
+/// names, which is what a wake from sleep looks like. A release build never looks.
+fn clock_offset_ms() -> i64 {
+    static FILE: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
+    if !cfg!(debug_assertions) {
+        return 0;
+    }
+    FILE.get_or_init(|| std::env::var_os("APPD_CLOCK").map(Into::into))
+        .as_ref()
+        .and_then(|file| std::fs::read_to_string(file).ok())
+        .and_then(|text| text.trim().parse().ok())
+        .unwrap_or(0)
 }
 
 /// One line to the service log (`crate::log`).

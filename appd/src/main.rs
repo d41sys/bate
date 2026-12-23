@@ -39,6 +39,7 @@ mod notify;
 mod oauth;
 mod paths;
 mod plugins;
+mod power;
 mod precheck;
 mod project_server;
 mod proxy;

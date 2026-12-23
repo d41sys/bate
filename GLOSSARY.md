@@ -83,6 +83,10 @@ _Avoid_: backup, archive, template
 A prompt that a bot runs on a schedule or when something triggers it.
 _Avoid_: job, automation, cron
 
+**Missed run**:
+A time at which a routine was to run and did not: the Mac was asleep, Bate was not running, the bot was paused or at its token limit. The person is told once for a routine, until they run it or dismiss it.
+_Avoid_: skipped job, failed run
+
 **Recipe**:
 A routine to install: its prompt, what starts it, the bundles it needs and which Apple apps it may read without asking.
 _Avoid_: template, workflow
