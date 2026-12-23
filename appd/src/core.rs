@@ -8174,6 +8174,9 @@ impl Core {
         let cli_args = agent.as_deref().and_then(direct_cli_args);
         let installed = agent.as_deref().and_then(Agent::of);
         if let Some(command) = &agent {
+            if proto::claude::starts_old_adapter(command) {
+                return Err(("engine_failed", proto::claude::OLD_ADAPTER_REFUSED.into()));
+            }
             check_cli_args(command).map_err(|why| ("engine_failed", why))?;
         }
         if agent.is_some()
