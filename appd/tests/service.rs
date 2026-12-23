@@ -1,6 +1,8 @@
 //! Starts the real `appd` with a private home folder and a fake engine, and
 //! talks to it over its socket the way a window does.
 
+#[path = "support/ai_tools.rs"]
+mod ai_tools;
 #[path = "support/stand_ins.rs"]
 mod stand_ins;
 

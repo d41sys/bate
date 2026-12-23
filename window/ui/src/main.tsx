@@ -1,4 +1,5 @@
 import { pauseReport, type PausedAll } from "./routines.ts";
+import { agentNotes } from "./agents";
 import { type ReactNode, StrictMode, useEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
@@ -569,7 +570,7 @@ function App() {
             {view.tab === "routines" && <Routines key={`${bot.id}-${connection}`} bot={bot.id} />}
             {view.tab === "memory" && (
               <>
-                {bot.agent && <p className="banner" role="status">An installed agent keeps its own memory: these notes, and the project's notes and instructions, do not reach it.</p>}
+                {bot.agent && <p className="banner" role="status">{agentNotes(bot.agent)}</p>}
                 <Memory key={`${bot.id}-${connection}`} target={{ bot: bot.id }} title={`${bot.name}'s notes`} />
                 {bot.project && <Memory key={`${bot.project.id}-${connection}`} target={{ projectId: bot.project.id }} title="Project notes" />}
               </>
