@@ -936,6 +936,7 @@ fn ready(app: &App, d: &Dialog) -> bool {
     !typed(app, "name").is_empty()
         && !typed(app, "prompt").is_empty()
         && schedule_ok
+        && (!d.scheduled || d.frequency != "weekly" || !d.days_of_week.is_empty())
         && (!d.watching
             || (!d.connector.is_empty()
                 && !typed(app, "tool").trim().is_empty()
@@ -2160,7 +2161,7 @@ const WEEKDAYS: [(Weekday, &str, &str); 7] = [
     (Weekday::Sun, "sun", "Sun"),
 ];
 
-/// The days of a weekly schedule; none chosen is the day it is first due.
+/// The days of a weekly schedule: at least one.
 fn weekdays(k: &Tokens, chosen: &[Weekday]) -> V {
     wrap_row()
         .gap(SPACE_3)
@@ -2387,6 +2388,9 @@ fn dialog(app: &App, cx: &Cx, k: &Tokens, bot: &Bot, d: &Dialog) -> V {
                     SPACE_3,
                     labelled(k, "On", weekdays(k, &d.days_of_week)),
                 );
+                if d.days_of_week.is_empty() {
+                    flow.p(note(k, "Choose at least one day."));
+                }
             }
             let at = match d.frequency.as_str() {
                 "minutes" | "hourly" => "From",

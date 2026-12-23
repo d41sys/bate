@@ -736,6 +736,9 @@ impl App {
             }
             return;
         }
+        if self.state.open.as_ref().is_none_or(|o| o.bot != bot) {
+            crate::jobs::close(self);
+        }
         self.flush_draft();
         self.stop_reading();
         self.cancel_voice_ptt();

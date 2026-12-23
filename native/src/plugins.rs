@@ -39,6 +39,8 @@ pub struct Page {
     pub plugin_notice: Option<String>,
     /// Confirmation note after installing a recipe.
     pub recipe_notice: Option<String>,
+    /// The bot and recipe of the last install pressed, which a refusal is about.
+    tried: (String, String),
 }
 
 #[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
@@ -344,6 +346,10 @@ fn install_recipe(app: &mut App, recipe_id: &str, grant: &[String], asked: Optio
             if let Some(field) = asked {
                 fields["answer"] = json!(app.forms.value(field, "").trim());
             }
+            if replaces(app, &bot, recipe_id) {
+                fields["replaceAnswer"] = json!(true);
+            }
+            app.plugins.tried = (bot.clone(), recipe_id.to_owned());
             app.plugins.recipe_notice = None;
             app.state.pages.saves.edit(INSTALL_RECIPE_KEY);
             app.run(INSTALL_RECIPE_KEY, "install_recipe", fields, &[]);
@@ -352,6 +358,19 @@ fn install_recipe(app: &mut App, recipe_id: &str, grant: &[String], asked: Optio
             app.plugins.recipe_notice = Some(why);
         }
     }
+}
+
+/// Whether the last press was refused because this bot's routine holds another answer and
+/// changes of the person's: the next press says that the new one takes its place.
+fn replaces(app: &App, bot: &str, recipe_id: &str) -> bool {
+    app.plugins.tried.0 == bot
+        && app.plugins.tried.1 == recipe_id
+        && app
+            .state
+            .pages
+            .saves
+            .failure(INSTALL_RECIPE_KEY)
+            .is_some_and(|f| f.code == "answer_differs")
 }
 
 fn effective_recipe_bot(app: &App) -> String {
@@ -716,11 +735,14 @@ pub fn body(app: &App, cx: &Cx, k: &Tokens) -> V {
                     }
                     let asked = r.question().map(|_| field);
                     let allows = r.allows();
+                    if let Some(said) = &allows {
+                        lines.push(addons::small(k, said));
+                    }
                     let install = match &allows {
-                        Some(said) => {
-                            lines.push(addons::small(k, said));
-                            "Allow and Install"
+                        _ if replaces(app, &effective_recipe_bot(app), &r.id) => {
+                            "Replace and Install"
                         }
+                        Some(_) => "Allow and Install",
                         None => "Install",
                     };
                     let (rid, grant) = (r.id.clone(), r.reads.clone());

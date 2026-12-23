@@ -474,6 +474,8 @@ fn edit_opens_the_dialog_with_the_routine_and_save_sends_it_back_with_the_change
     );
     type_into(&mut w, "routines:dialog:name", " daily");
     choose(&mut w, "routines:dialog:unit", "week");
+    assert!(!w.rt.press_key("routines-go"), "a week needs a day");
+    press(&mut w, "routines-day-mon");
     press(&mut w, "routines-go");
     quiet(&mut w);
     let r = last(&w, "set_routine");
@@ -483,7 +485,7 @@ fn edit_opens_the_dialog_with_the_routine_and_save_sends_it_back_with_the_change
     assert_eq!(routine["enabled"], true);
     assert_eq!(
         routine["schedule"],
-        json!({"frequency": "weekly", "interval": 1, "time": "08:00"})
+        json!({"frequency": "weekly", "interval": 1, "time": "08:00", "daysOfWeek": ["mon"]})
     );
     assert_eq!(routine["chat"], true);
     assert_eq!(routine["webhook"], false);
@@ -515,6 +517,7 @@ fn a_new_routine_needs_a_name_and_a_prompt_and_add_sends_it_without_an_id() {
     assert!(!w.rt.press_key("routines-go"), "still no prompt");
     type_into(&mut w, "routines:dialog:prompt", "Tidy the notes.");
     choose(&mut w, "routines:dialog:unit", "week");
+    press(&mut w, "routines-day-mon");
     retype(&mut w, "routines:dialog:time", "");
     assert!(
         !w.rt.press_key("routines-go"),
@@ -529,7 +532,8 @@ fn a_new_routine_needs_a_name_and_a_prompt_and_add_sends_it_without_an_id() {
         r["routine"],
         json!({"name": "Weekly tidy", "prompt": "Tidy the notes.", "enabled": true,
             "webhook": false, "chat": false,
-            "schedule": {"frequency": "weekly", "interval": 1, "time": "07:30"}})
+            "schedule": {"frequency": "weekly", "interval": 1, "time": "07:30",
+                "daysOfWeek": ["mon"]}})
     );
     assert!(!has_key(&mut w.rt, "routines-dialog"));
     assert!(said(&mut w, "Weekly tidy"));

@@ -219,7 +219,7 @@ fn only_what_the_person_wrote_can_be_made_a_routine() {
 
 #[test]
 fn a_sure_schedule_in_the_message_fills_the_dialog_and_leaves_its_words_out() {
-    let (mut w, id) = said("Every weekday at 8, summarise my mail", true);
+    let (mut w, id) = said("Every weekday morning at 8, summarise my mail", true);
     make_routine_of(&mut w, id);
     assert_eq!(value(&mut w, "routines:dialog:prompt"), "Summarise my mail");
     assert_eq!(value(&mut w, "routines:dialog:time"), "08:00");
@@ -243,10 +243,12 @@ fn a_message_that_says_no_sure_time_makes_the_dialog_ask_and_offers_the_weekdays
     assert_eq!(chosen(&mut w.rt, "routines:dialog:unit"), "day");
     assert!(!w.rt.press_key("routines-go"), "no time, no routine");
     choose(&mut w, "routines:dialog:unit", "week");
+    type_into(&mut w, "routines:dialog:time", "17:30");
+    assert!(shows(&mut w.rt, "Choose at least one day."));
+    assert!(!w.rt.press_key("routines-go"), "no day, no weekly routine");
     for day in ["mon", "thu"] {
         press(&mut w, &format!("routines-day-{day}"));
     }
-    type_into(&mut w, "routines:dialog:time", "17:30");
     assert!(shows(&mut w.rt, "Runs: Mon, Thu at 17:30, this Mac's time"));
     press(&mut w, "routines-go");
     let sent = sent(&w, |r| r["type"] == "set_routine");
@@ -419,4 +421,66 @@ fn the_terms_of_a_job_close_when_the_bot_is_changed() {
     w.rt.finish_rows();
     assert!(has_key(&mut w.rt, "jobs-morning-brief-set-up"));
     assert!(!has_key(&mut w.rt, "jobs-morning-brief-install"));
+}
+
+#[test]
+fn the_terms_of_a_job_close_when_another_bots_conversation_is_opened() {
+    let mut w = fresh(recipes(&[]));
+    press(&mut w, "jobs-morning-brief-set-up");
+    let mine =
+        w.rt.state()
+            .state
+            .open
+            .as_ref()
+            .unwrap()
+            .conversation
+            .clone()
+            .unwrap();
+    w.rt.update(|app, _| app.open_conversation("b1", "c-b1"));
+    native::window::rest(&mut w.rt);
+    w.rt.update(|app, _| app.open_conversation("b5", &mine));
+    settle(&mut w.rt, |a| a.state.loaded && a.state.idle());
+    w.rt.finish_rows();
+    assert!(has_key(&mut w.rt, "jobs-morning-brief-set-up"));
+    assert!(!has_key(&mut w.rt, "jobs-morning-brief-install"));
+}
+
+#[test]
+fn a_new_address_is_asked_about_before_it_takes_the_place_of_the_old_one() {
+    let mut w = world();
+    w.service.answer(
+        "list_recipes",
+        json!({"recipes": [{"id": "page-watch", "name": "Page Watch",
+            "description": "Watches a page.", "asks": "url"}]}),
+    );
+    w.service.refuse(
+        "install_recipe",
+        "answer_differs",
+        "Page Watch has your changes here and watches another page.",
+    );
+    press(&mut w, "addons");
+    go_addons_page(&mut w, "Bundles & Recipes");
+    settle(&mut w.rt, |a| a.state.idle());
+    w.rt.finish_rows();
+    type_into(
+        &mut w,
+        "addons:recipe:answer:page-watch",
+        "https://news.example.org/new",
+    );
+    press(&mut w, "addons-recipe-install-page-watch");
+    let first = sent(&w, |r| r["type"] == "install_recipe");
+    assert!(first.get("replaceAnswer").is_none(), "{first}");
+    settle(&mut w.rt, |a| a.state.idle());
+    w.rt.finish_rows();
+    assert!(shows(&mut w.rt, "watches another page."));
+    assert!(
+        shows(&mut w.rt, "Replace and Install"),
+        "{:?}",
+        texts(&mut w.rt)
+    );
+    press(&mut w, "addons-recipe-install-page-watch");
+    let second = sent(&w, |r| {
+        r["type"] == "install_recipe" && r["replaceAnswer"] == true
+    });
+    assert_eq!(second["answer"], "https://news.example.org/new");
 }
