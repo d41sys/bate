@@ -2612,7 +2612,7 @@ const AUTH_REQUIRED: i32 = -32000;
 /// never starts that and never sees the sign-in.
 fn signed_out_words(program: &str) -> Option<&'static str> {
     Some(match Path::new(program).file_name()?.to_str()? {
-        "claude-agent-acp" | "claude-code-acp" => {
+        "claude-agent-acp" => {
             "Claude Code is not signed in on this Mac. Open Terminal, run `claude` and sign in \
              there with your own account, then send your message again. Your own Claude Code \
              settings, deny rules, hooks and key helpers do not apply in Bate."
@@ -2633,6 +2633,63 @@ fn signed_out_words(program: &str) -> Option<&'static str> {
     })
 }
 
+/// How long an adapter may take to say its version.
+const VERSION_WAIT: Duration = Duration::from_secs(10);
+
+/// The file to run for `program`. For Claude's adapter it is the first that is new enough, of
+/// the one named by a path or of every one on `PATH`: an older one would put the bridge's token
+/// and the connectors' secrets on a command line.
+fn runnable(program: &str) -> io::Result<PathBuf> {
+    let named = Path::new(program);
+    if named.file_name().and_then(|n| n.to_str()) != Some(proto::claude::ADAPTER) {
+        return Ok(named.to_owned());
+    }
+    let candidates: Vec<PathBuf> = if program.contains('/') {
+        vec![named.to_owned()]
+    } else {
+        std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+            .filter(|dir| !dir.as_os_str().is_empty())
+            .map(|dir| dir.join(program))
+            .filter(|at| at.is_file())
+            .collect()
+    };
+    (candidates.into_iter())
+        .find(|at| version_of(at).is_some_and(proto::claude::adapter_is_current))
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::NotFound,
+                "Claude Code's connection on this Mac is missing or too old to keep secrets off \
+                 command lines: install Bate's from the bot's Engine settings",
+            )
+        })
+}
+
+fn version_of(program: &Path) -> Option<[u32; 3]> {
+    let mut command = Command::new(program);
+    apply_child_env(&mut command, &proto::safety::PROXY_ENV);
+    let child = command
+        .arg("--version")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .process_group(0)
+        .spawn()
+        .ok()?;
+    let group = i32::try_from(child.id()).ok()?;
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        let _ = tx.send(child.wait_with_output());
+    });
+    match rx.recv_timeout(VERSION_WAIT) {
+        Ok(Ok(out)) if out.status.success() => proto::claude::version(&out.stdout),
+        Ok(_) => None,
+        Err(_) => {
+            crate::tools::kill_group(group);
+            None
+        }
+    }
+}
+
 /// Starts the agent in a process group of its own; what it says arrives on `tx`, marked `life`.
 fn spawn_agent(
     program: &str,
@@ -2640,7 +2697,7 @@ fn spawn_agent(
     life: u32,
     tx: SyncSender<Input>,
 ) -> io::Result<(Child, ChildStdin)> {
-    let mut command = Command::new(program);
+    let mut command = Command::new(runnable(program)?);
     let mut passed = proto::safety::PROXY_ENV.to_vec();
     // The person's own `claude`, which the service names for Claude's adapter.
     passed.push("CLAUDE_CODE_EXECUTABLE");

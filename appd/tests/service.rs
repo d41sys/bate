@@ -7532,6 +7532,13 @@ fn program(dir: &Path, name: &str) -> PathBuf {
     path
 }
 
+/// A `claude-agent-acp` that says it is of `version`.
+fn claude_adapter(dir: &Path, version: &str) -> PathBuf {
+    let path = program(dir, "claude-agent-acp");
+    fs::write(&path, format!("#!/bin/sh\necho {version}\n")).unwrap();
+    path
+}
+
 #[test]
 fn the_window_is_told_which_known_agents_are_installed_and_how_to_get_the_others() {
     let home = home("agents");
@@ -7565,30 +7572,28 @@ fn the_window_is_told_which_known_agents_are_installed_and_how_to_get_the_others
     program(&tools, "opencode");
     program(&bin, "some-other-tool");
     program(&tools, "codex-acp");
+    // Its predecessor, and one too old to keep secrets off a command line, are not listed.
     program(&tools, "claude-code-acp");
+    claude_adapter(&bin, "0.107.1");
     let listed = w.ok("list_agents", json!({}));
     assert_eq!(
         listed["agents"],
         json!([
-            {"label": "Claude Code", "command": ["claude-code-acp"], "path": tools.join("claude-code-acp"),
-                "adapter": {"name": "claude-agent-acp", "version": null, "used": false}},
             {"label": "Codex", "command": ["codex-acp"], "path": tools.join("codex-acp"),
                 "adapter": {"name": "codex-acp", "version": null, "used": false}},
             {"label": "opencode", "command": ["opencode", "acp"], "path": bin.join("opencode")},
         ])
     );
-    assert_eq!(
-        listed["missing"],
-        json!([{"label": "Gemini CLI", "install": null}])
-    );
+    assert_eq!(listed["missing"][0]["label"], "Claude Code");
+    assert_eq!(listed["missing"][1]["label"], "Gemini CLI");
 
-    // Both names of the Claude Code adapter are one entry, the newer name first.
-    program(&bin, "claude-agent-acp");
+    // A newer one further along is the one listed, past the old.
+    claude_adapter(&tools, "0.108.0");
     let agents = w.ok("list_agents", json!({}))["agents"].clone();
     assert_eq!(agents.as_array().unwrap().len(), 3);
     assert_eq!(
         agents[0],
-        json!({"label": "Claude Code", "command": ["claude-agent-acp"], "path": bin.join("claude-agent-acp"),
+        json!({"label": "Claude Code", "command": ["claude-agent-acp"], "path": tools.join("claude-agent-acp"),
             "adapter": {"name": "claude-agent-acp", "version": null, "used": false}})
     );
 }

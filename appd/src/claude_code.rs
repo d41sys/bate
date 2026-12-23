@@ -3,10 +3,10 @@
 //! begins no sign-in and reads no credential.
 
 use crate::{project_server, sys};
-use proto::safety;
+use proto::{claude, safety};
 use serde_json::{Value, json};
 use std::ffi::OsStr;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
@@ -23,23 +23,41 @@ const MOST: u64 = 16 * 1024;
 /// it cannot be told: no `claude`, one too old to be asked, or a sign-in that Bate's own way of
 /// starting it would not find.
 pub fn found(path: &OsStr) -> Value {
-    let claude = project_server::on_path_in(path, "claude");
-    let version = claude
+    let own = project_server::on_path_in(path, "claude");
+    let version = own
         .as_deref()
         .and_then(|at| ask(at, path, &["--version"]))
-        .and_then(|(_, out)| version(&out));
+        .and_then(|(_, out)| claude::version(&out));
     let too_old = version.is_some_and(|v| v < LEAST);
     // An older program might take the words for a prompt: it is not asked.
-    let signed_in = claude
+    let signed_in = own
         .as_deref()
         .filter(|_| version.is_some() && !too_old)
         .and_then(|at| signed_in(at, path));
     json!({
-        "claude": claude,
+        "claude": own,
         "version": version.map(|[a, b, c]| format!("{a}.{b}.{c}")),
         "tooOld": too_old,
         "signedIn": signed_in,
     })
+}
+
+/// The connection to Claude Code that would run: the first `claude-agent-acp` on `path` that is
+/// new enough. With none, the version of the first one found, which is too old (empty when it
+/// does not say).
+pub fn adapter(path: &OsStr) -> Result<PathBuf, Option<String>> {
+    let mut old = None;
+    for dir in std::env::split_paths(path).filter(|dir| !dir.as_os_str().is_empty()) {
+        let Some(at) = project_server::on_path_in(dir.as_os_str(), claude::ADAPTER) else {
+            continue;
+        };
+        let version = ask(&at, path, &["--version"]).and_then(|(_, out)| claude::version(&out));
+        if version.is_some_and(claude::adapter_is_current) {
+            return Ok(at);
+        }
+        old.get_or_insert(version.map_or_else(String::new, |[a, b, c]| format!("{a}.{b}.{c}")));
+    }
+    Err(old)
 }
 
 /// Runs `claude` with an environment like the one Bate's agents get, outside any project.
@@ -52,14 +70,6 @@ fn ask(claude: &Path, path: &OsStr, args: &[&str]) -> Option<(Option<i32>, Vec<u
         .current_dir(std::env::temp_dir());
     let (status, out) = sys::said(&mut command, WAIT, MOST).ok()?;
     Some((status.code(), out))
-}
-
-/// The number at the start of `2.1.211 (Claude Code)`.
-fn version(said: &[u8]) -> Option<[u32; 3]> {
-    let said = std::str::from_utf8(said).ok()?;
-    let mut parts = said.split_whitespace().next()?.split('.');
-    let mut next = || parts.next()?.parse().ok();
-    Some([next()?, next()?, next()?])
 }
 
 /// `claude auth status` ends with 0 when signed in and 1 when not. Of what it prints only the

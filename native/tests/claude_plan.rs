@@ -26,6 +26,8 @@ struct Mac {
     too_old: bool,
     signed_in: Option<bool>,
     connection: bool,
+    /// The version of a connection on this Mac that is too old to be run.
+    old: Option<&'static str>,
 }
 
 const READY: Mac = Mac {
@@ -33,12 +35,14 @@ const READY: Mac = Mac {
     too_old: false,
     signed_in: Some(true),
     connection: true,
+    old: None,
 };
 const NOTHING: Mac = Mac {
     claude: None,
     too_old: false,
     signed_in: None,
     connection: false,
+    old: None,
 };
 
 fn answering(service: &Fixture, mac: Mac) -> Arc<Mutex<Mac>> {
@@ -49,7 +53,7 @@ fn answering(service: &Fixture, mac: Mac) -> Arc<Mutex<Mac>> {
         json!({"claude": now.claude.map(|_| "/Users/me/.local/bin/claude"),
             "version": now.claude, "tooOld": now.too_old, "signedIn": now.signed_in,
             "command": now.connection.then(|| json!(["claude-agent-acp"])),
-            "adapter": {"name": "claude-agent-acp", "version": null}})
+            "adapter": {"name": "claude-agent-acp", "version": null, "old": now.old}})
     });
     service.answer(
         "preview_agent",
@@ -164,6 +168,24 @@ fn the_connection_is_installed_with_one_press_that_says_what_it_downloads() {
     );
     assert_eq!(stands(&mut w), ["done", "done", "done", "to do now"]);
     says(&mut w, &["The connection to Claude Code is installed."]);
+}
+
+#[test]
+fn a_connection_too_old_to_be_run_is_not_called_installed() {
+    let (mut w, _) = first_run(Mac {
+        connection: false,
+        old: Some("0.107.1"),
+        ..READY
+    });
+    assert_eq!(stands(&mut w)[1], "to do now");
+    says(
+        &mut w,
+        &[
+            "The one on this Mac (version 0.107.1) is too old: it would show your secrets to \
+             other programs. Bate installs its own and leaves yours as it is.",
+        ],
+    );
+    assert!(!shows(&mut w.rt, "is installed."));
 }
 
 #[test]

@@ -47,6 +47,13 @@ struct Found {
     too_old: bool,
     signed_in: Option<bool>,
     command: Option<Vec<String>>,
+    adapter: Option<Adapter>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+struct Adapter {
+    /// The version of a connection on this Mac that is too old to be run.
+    old: Option<String>,
 }
 
 /// Where the setting up has got to.
@@ -98,11 +105,9 @@ pub fn look(app: &mut App) {
 
 /// Whether `agent` is Claude Code behind its adapter.
 pub fn is_claude(agent: &[String]) -> bool {
-    agent.first().is_some_and(|program| {
-        ["claude-agent-acp", "claude-code-acp"]
-            .iter()
-            .any(|a| program.rsplit('/').next() == Some(a))
-    })
+    agent
+        .first()
+        .is_some_and(|program| program.rsplit('/').next() == Some(CONNECTION))
 }
 
 fn outcome(app: &App, key: &str) -> Option<Result<Value, String>> {
@@ -381,6 +386,20 @@ fn connect_step(app: &App, k: &Tokens, found: &Found, stands: Stands) -> V {
         "Bate needs one small program, the connection to Claude Code. It is kept in Bate's own \
          folder.",
     )];
+    if let Some(old) = found.adapter.as_ref().and_then(|a| a.old.as_deref()) {
+        let version = if old.is_empty() {
+            String::new()
+        } else {
+            format!(" (version {old})")
+        };
+        body.push(paragraph(
+            k,
+            &format!(
+                "The one on this Mac{version} is too old: it would show your secrets to other \
+                 programs. Bate installs its own and leaves yours as it is."
+            ),
+        ));
+    }
     if stands == Stands::Now {
         let saves = &app.state.pages.saves;
         let preview =

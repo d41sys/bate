@@ -983,6 +983,32 @@ fn migrate_briefs(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
+/// `claude-code-acp`, the old name of Claude's adapter, is not run any more: a bot on it goes on
+/// with `claude-agent-acp`.
+fn moved_off_the_old_claude_adapter(conn: &Connection) -> Result<()> {
+    let mut stored = conn.prepare("SELECT bot, command FROM agents")?;
+    let rows = stored.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+    for row in rows.collect::<std::result::Result<Vec<_>, _>>()? {
+        let (bot, text) = row;
+        let Ok(command) = serde_json::from_str::<Vec<String>>(&text) else {
+            continue;
+        };
+        let old = command.first().is_some_and(|program| {
+            Path::new(program)
+                .file_name()
+                .is_some_and(|n| n == "claude-code-acp")
+        });
+        if old {
+            let new = serde_json::to_string(&[proto::claude::ADAPTER]).expect("serializable");
+            conn.execute(
+                "UPDATE agents SET command = ?2 WHERE bot = ?1",
+                [&bot, &new],
+            )?;
+        }
+    }
+    Ok(())
+}
+
 /// `message_bot` named the other bot `to` before it was `bot`: a card that still waits is run
 /// with the name the service reads now.
 fn renamed_brief_arguments(conn: &Connection) -> Result<()> {
@@ -2471,6 +2497,7 @@ impl Store {
         let tx = conn.unchecked_transaction()?;
         interrupted_briefs(&tx)?;
         renamed_brief_arguments(&tx)?;
+        moved_off_the_old_claude_adapter(&tx)?;
         lost_runs(&tx)?;
         tx.commit()?;
         move_secrets(&conn)?;
@@ -7863,6 +7890,31 @@ fn outbox_row_from(r: &rusqlite::Row<'_>) -> Result<OutboxRow> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_bot_on_the_old_claude_connection_is_moved_to_the_new() {
+        let dir = std::env::temp_dir().join(format!("appd-store-adapter-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Store::open(&dir.join("app.db")).unwrap();
+        store.create_bot("b1", "Ada", 1).unwrap();
+        store.create_bot("b2", "Bee", 1).unwrap();
+        let old = ["claude-code-acp".to_owned()];
+        let other = ["/opt/claude-code-acp".to_owned(), "--x".to_owned()];
+        store.set_agent("b1", Some(&old), false).unwrap();
+        store.set_agent("b2", Some(&other), false).unwrap();
+        drop(store);
+        let store = Store::open(&dir.join("app.db")).unwrap();
+        assert_eq!(
+            store.agent("b1").unwrap(),
+            Some(vec!["claude-agent-acp".to_owned()])
+        );
+        assert_eq!(
+            store.agent("b2").unwrap(),
+            Some(vec!["claude-agent-acp".to_owned()])
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn stored_connector_and_routine_shapes_scrub_secrets_and_match_hashes() {

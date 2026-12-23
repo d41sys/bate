@@ -1106,9 +1106,8 @@ struct KnownAgent {
     adapter: Option<&'static str>,
 }
 
-/// The programs that connect Bate to Claude Code over ACP, the newer name first. The first is
-/// also the entry of `catalog/agents.json` Bate installs it from.
-const CLAUDE_ADAPTERS: [&str; 2] = ["claude-agent-acp", "claude-code-acp"];
+/// The predecessor of [`proto::claude::ADAPTER`]: too old to be run.
+const OLD_CLAUDE_ADAPTER: &str = "claude-code-acp";
 
 /// What a call over the bridge is told when too many already wait.
 const CROWDED: &str = "too many calls already wait for an answer: wait for one, then ask again";
@@ -1118,7 +1117,7 @@ fn is_claude_adapter(agent: &[String]) -> bool {
     agent.first().is_some_and(|program| {
         Path::new(program)
             .file_name()
-            .is_some_and(|name| CLAUDE_ADAPTERS.iter().any(|a| name == *a))
+            .is_some_and(|name| name == proto::claude::ADAPTER)
     })
 }
 
@@ -1171,12 +1170,8 @@ fn resolve_cli_program_nonblocking(prog: &str, path: &std::ffi::OsStr) -> Option
 const KNOWN_AGENTS: [KnownAgent; 4] = [
     KnownAgent {
         label: "Claude Code",
-        // The adapter's newer program name first, then direct headless CLI fallback.
-        commands: &[
-            &["claude-agent-acp"],
-            &["claude-code-acp"],
-            &["cli", "claude"],
-        ],
+        // The adapter, then direct headless CLI fallback.
+        commands: &[&["claude-agent-acp"], &["cli", "claude"]],
         install: Some("npm install -g @agentclientprotocol/claude-agent-acp"),
         adapter: Some("claude-agent-acp"),
     },
@@ -5477,6 +5472,15 @@ impl Core {
                         return Err(bad("unsupported direct CLI engine kind"));
                     }
                     check_cli_args(c).map_err(bad)?;
+                    if Path::new(&c[0])
+                        .file_name()
+                        .is_some_and(|n| n == OLD_CLAUDE_ADAPTER)
+                    {
+                        return Err(bad(
+                            "`claude-code-acp` is too old to keep secrets off command lines: \
+                             choose Claude Code, which runs `claude-agent-acp`",
+                        ));
+                    }
                 }
                 self.vault_refuses_agent(&bot, command.as_deref())?;
                 // Given with the engine, so that neither is changed without the other.
@@ -5514,13 +5518,12 @@ impl Core {
                 // What a bot on the person's own Claude plan needs: found, never signed in to.
                 self.reply_later(client, id, "claude_code", || {
                     let path = login_path::get();
-                    let adapter = CLAUDE_ADAPTERS
-                        .into_iter()
-                        .find(|p| project_server::on_path_in(path, p).is_some());
+                    let adapter = claude_code::adapter(path);
                     let mut found = claude_code::found(path);
-                    found["command"] = json!(adapter.map(|program| [program]));
-                    found["adapter"] = json!({"name": CLAUDE_ADAPTERS[0],
-                        "version": adapters::installed(CLAUDE_ADAPTERS[0])});
+                    let name = proto::claude::ADAPTER;
+                    found["command"] = json!(adapter.is_ok().then_some([name]));
+                    found["adapter"] = json!({"name": name,
+                        "version": adapters::installed(name), "old": adapter.err().flatten()});
                     Ok(found)
                 });
                 Ok(None)
@@ -5533,6 +5536,9 @@ impl Core {
                     for known in KNOWN_AGENTS {
                         let found = known.commands.iter().find_map(|command| {
                             let lookup = agent_lookup_program(command);
+                            if lookup == proto::claude::ADAPTER {
+                                return Some((command, claude_code::adapter(path).ok()?));
+                            }
                             Some((command, project_server::on_path_in(path, lookup)?))
                         });
                         // Bate's own copy of the adapter, if it has one: used when the person has none.

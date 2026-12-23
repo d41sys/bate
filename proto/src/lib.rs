@@ -14,6 +14,7 @@ pub mod apple;
 pub mod base64;
 pub mod brief;
 pub mod browser;
+pub mod claude;
 pub mod connectors;
 pub mod deadlines;
 pub mod desktop;

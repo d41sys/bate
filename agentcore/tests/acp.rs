@@ -2307,3 +2307,67 @@ fn in_a_turn_that_only_reads_the_agents_search_is_not_passed_on_as_a_read() {
         bridge.rest();
     }
 }
+
+/// `claude-agent-acp` in `dir`, of `version`: it writes down that it ran, and then is the agent
+/// of these tests.
+fn adapter(dir: &Path, version: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    fs::create_dir_all(dir).unwrap();
+    let path = dir.join("claude-agent-acp");
+    let script = format!(
+        "#!/bin/sh\n[ \"$1\" = --version ] && {{ echo {version}; exit 0; }}\n\
+         echo {version} >> ran\nexec /bin/sh agent.sh\n"
+    );
+    fs::write(&path, script).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+#[test]
+fn a_claude_adapter_too_old_to_hide_secrets_is_never_run() {
+    let dir = std::env::temp_dir().join(format!("bate-acp-adapter-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    adapter(&dir.join("old"), "0.107.1");
+    fs::write(dir.join("agent.sh"), AGENT).unwrap();
+    let run = |path: String| {
+        Command::new(env!("CARGO_BIN_EXE_agentcore"))
+            .args(["acp", "claude-agent-acp"])
+            .current_dir(&dir)
+            .env("PATH", path)
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap()
+    };
+    let old = format!("{}:/usr/bin:/bin", dir.join("old").display());
+    let out = run(old.clone());
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success() && said.contains("too old"), "{said}");
+    assert!(!dir.join("ran").exists(), "the old one ran");
+    // A newer one is the one that runs, wherever the old one stands.
+    adapter(&dir.join("new"), "0.108.0");
+    let new = format!("{}:{old}", dir.join("new").display());
+    let after_old = format!(
+        "{}:{}:/usr/bin:/bin",
+        dir.join("old").display(),
+        dir.join("new").display()
+    );
+    for path in [new, after_old] {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_agentcore"));
+        command
+            .args(["acp", "claude-agent-acp"])
+            .current_dir(&dir)
+            .env("PATH", path);
+        let mut bridge = Bridge {
+            engine: Engine::run(command).unwrap(),
+            dir: dir.clone(),
+            sent: 0,
+            usage: Vec::new(),
+        };
+        assert!(matches!(bridge.next(), Event::Ready { .. }));
+        assert_eq!(bridge.request(Op::Start { bot: "b".into() }), None);
+        assert!(matches!(bridge.next(), Event::Session { .. }));
+        assert_eq!(fs::read_to_string(dir.join("ran")).unwrap(), "0.108.0\n");
+        drop(bridge);
+        let _ = fs::remove_file(dir.join("ran"));
+    }
+    let _ = fs::remove_dir_all(&dir);
+}

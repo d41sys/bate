@@ -252,7 +252,7 @@ fn claude_on_this_mac_says_what_it_finds_of_claude_and_of_the_program_that_conne
             .env("PATH", &bin);
     });
     let mut w = Window::connect(&home);
-    let none = json!({"name": "claude-agent-acp", "version": null});
+    let none = json!({"name": "claude-agent-acp", "version": null, "old": null});
     assert_eq!(
         w.ok("claude_code", json!({})),
         json!({"claude": null, "version": null, "tooOld": false, "signedIn": null,
@@ -260,11 +260,27 @@ fn claude_on_this_mac_says_what_it_finds_of_claude_and_of_the_program_that_conne
     );
     // Installed by the person since: found when asked again.
     let claude = claude_program(&bin, "2.1.330", "1");
+    // The predecessor of the connection counts for nothing, and an old one only as old.
     program(&bin, "claude-code-acp");
+    claude_adapter(&bin, "0.107.1");
+    let found = w.ok("claude_code", json!({}));
+    assert_eq!(found["claude"], json!(claude), "{found}");
+    assert_eq!(found["command"], Value::Null, "{found}");
+    assert_eq!(found["adapter"]["old"], "0.107.1", "{found}");
+    claude_adapter(&bin, "0.108.0");
     assert_eq!(
         w.ok("claude_code", json!({})),
         json!({"claude": claude, "version": "2.1.330", "tooOld": false, "signedIn": false,
-            "command": ["claude-code-acp"], "adapter": none})
+            "command": ["claude-agent-acp"], "adapter": none})
+    );
+    let bot = w.create_bot();
+    let refused = w.err(
+        "set_agent",
+        json!({"bot": bot, "command": ["claude-code-acp"]}),
+    );
+    assert!(
+        refused.to_string().contains("claude-agent-acp"),
+        "{refused}"
     );
 }
 
@@ -388,6 +404,7 @@ fn cards_that_wait_never_take_every_connection_of_the_bridge() {
 /// A Claude adapter that writes down which `claude` it was told to run, and is signed out where
 /// the file `signed-out-new` or `signed-out-prompt` lies in the bot's folder.
 const CLAUDE_STAND_IN: &str = r#"#!/bin/sh
+[ "$1" = --version ] && { echo 0.109.1; exit 0; }
 W="${BATE_WORK_DIR:-.}"
 printf '%s' "$CLAUDE_CODE_EXECUTABLE" > "$W/claude-exe"
 refused() { printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32000,"message":"Authentication required"}}\n' "$1"; }
