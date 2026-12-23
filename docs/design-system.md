@@ -25,6 +25,16 @@ The pictures are `docs/design-system/shell.html`: a static page drawn with the a
 
 Three other directions were drawn on the same screen and not chosen: one close to the Mac's own controls, one made for reading with a serif face, one dense with monospace labels.
 
+## Bate's window
+
+The window is drawn by weft (`native/`), and where this section differs from the rest of the document, this section says what the window does. The page other devices load is unchanged and still follows the rest.
+
+- **Parts from weft's kit** (`weft_kit`), themed from `native/src/tokens.rs`: buttons and one-sign buttons, switches, selects, tags (badges), a settings group's card, the segmented controls (Live and Briefs, the export format), and the dialog of an add-on. Menus, tooltips and folds are the engine's own.
+- **Still drawn by hand:** text fields and text areas (tests and focus keys name the field itself, and the kit's input keys an inner one); list, sidebar and tile rows (the kit's sidebar row has no face, nested rows or row menu); the message box (the kit's composer holds its own draft, and Bate's is kept per conversation with a queue, Plan and dictation); the palette (the kit's filters its own items and cannot take the service's conversation hits); and the other dialogs, popovers and panes.
+- **Depth.** Nothing on the page casts a shadow. A surface is told from the next by its fill; a text field and a settings card keep one faint line. A popover, a dialog and the palette have one small soft shadow under them. The focus ring is 2 px of the accent.
+- **Motion** is the engine's: a screen's body, a new message and a sidebar row fade in; popovers fade in and out; a dialog rises over its dim; a pane slides in from the right. Nothing of this repeats, so no frames are drawn while nothing moves (a working bot's dot still breathes). With reduced motion the engine keeps only the fade.
+- **Layout.** A page's column is at most `--thread-w` and sits in the middle of the sheet; the app's settings keep their section list beside them. Under 840 px of window the section list wraps above the settings, and a row's control or buttons go under its name rather than crush it.
+
 ## Rules
 
 1. **Tokens only.** A screen or a component names no colour, size, font, radius or duration. It uses a token from `window/ui/src/tokens.css`. A value that is missing becomes a new token first.
