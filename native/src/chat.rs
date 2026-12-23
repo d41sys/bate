@@ -378,7 +378,7 @@ pub enum Item {
     RoutineCard {
         id: i64,
         card: String,
-        proposal: proto::routines::RoutineProposal,
+        proposal: Box<proto::routines::RoutineProposal>,
         when: String,
         status: proto::routines::CardStatus,
     },
@@ -633,7 +633,7 @@ fn put(items: &mut Vec<Item>, row: &Row) -> bool {
         } => items.push(Item::RoutineCard {
             id,
             card: card.clone(),
-            proposal: proposal.clone(),
+            proposal: Box::new(proposal.clone()),
             when: when.clone(),
             status: *status,
         }),
