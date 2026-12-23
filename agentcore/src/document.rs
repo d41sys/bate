@@ -364,11 +364,13 @@ fn folded(text: String) -> String {
         let mut rest = line;
         while rest.trim_end_matches('\n').len() > LINE {
             let end = rest.floor_char_boundary(LINE);
-            // The break takes the place of the space it is made at.
+            // The break takes the place of the space it is made at. A tab stays, at the start of
+            // the next line: it says that another cell begins there.
             let at = rest[..end]
                 .rfind([' ', '\t'])
                 .or_else(|| rest[end..].starts_with([' ', '\t']).then_some(end));
             let (cut, on) = match at {
+                Some(tab) if tab > 0 && rest[tab..].starts_with('\t') => (tab, tab),
                 Some(space) if space > 0 => (space, space + 1),
                 _ => (end, end),
             };
@@ -1266,6 +1268,14 @@ pub(crate) mod tests {
         let laughs =
             r#"<!DOCTYPE d [<!ENTITY a "aaaaaaaaaa">]><w:document><w:t>&a;</w:t></w:document>"#;
         assert!(refused(Kind::Docx, &zipped(&[("word/document.xml", laughs)])).contains("broken"));
+    }
+
+    #[test]
+    fn a_row_broken_at_a_tab_keeps_its_cells_apart() {
+        let row = format!("{}\t{}\tz\n", "a".repeat(1_500), "b".repeat(1_500));
+        let lines = folded(row.clone());
+        assert!(lines.lines().all(|line| line.len() <= LINE), "{lines}");
+        assert_eq!(lines.replacen('\n', "", 1), row);
     }
 
     #[test]
