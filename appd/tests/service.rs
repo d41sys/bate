@@ -115,8 +115,8 @@ while IFS= read -r line; do
           words=$(printf '%s' "$line" | sed 's/.*"text":"say \([^"]*\)".*/\1/')
           echo "$ok"; echo "{\"type\":\"turn_start\",\"nonce\":\"$nonce\"}"
           echo "{\"type\":\"text\",\"delta\":\"$words\"}"; echo '{"type":"turn_end","reason":"done"}' ;;
-        *'"text":"limit_with '*)
-          err=$(printf '%s' "$line" | sed 's/.*"text":"limit_with \([^"]*\)".*/\1/')
+        *'"text":"limit_with '*|*'\nlimit_with '*)
+          err=$(printf '%s' "$line" | sed 's/.*limit_with \([^"]*\)".*/\1/')
           echo "$ok"; echo "{\"type\":\"turn_start\",\"nonce\":\"$nonce\"}"
           echo "{\"type\":\"turn_end\",\"reason\":\"limit\",\"error\":\"$err\"}" ;;
         *'"text":"hang"'*|*'\nhang"'*) ;;
@@ -15676,6 +15676,12 @@ fn one_undo_puts_back_every_file_a_patch_changed_and_none_while_one_changed_sinc
         .collect();
     assert_eq!(undone, [json!(id)]);
 
+    // A turn that did not finish may never have given the agent its prompt: told again.
+    w.ok(
+        "prompt",
+        json!({"bot": bot, "nonce": "n1b", "text": "limit_with no"}),
+    );
+    w.wait_for(|f| f["entry"]["type"] == "turn_end");
     // One file changed since: none of the three is touched, unless the person insists.
     let id = patch(&mut w, "n2");
     // The bot was told of each file at that turn.

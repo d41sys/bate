@@ -37,11 +37,7 @@ pub const OLD_ADAPTER_REFUSED: &str = "This command starts an old connection to 
 pub fn starts_old_adapter(command: &[String]) -> bool {
     let words: Vec<&str> = command.iter().map(String::as_str).collect();
     run(&words).is_some_and(|word| {
-        // `name@1.2.3`; the `@` of a scope is not one of a version.
-        let (name, at) = match word.rfind('@') {
-            Some(i) if i > 0 && !word[i..].contains('/') => (&word[..i], Some(&word[i + 1..])),
-            _ => (word, None),
-        };
+        let (name, at) = versioned(word);
         let base = base(name);
         let old_version = at
             .and_then(|v| version(v.as_bytes()))
@@ -52,6 +48,19 @@ pub fn starts_old_adapter(command: &[String]) -> bool {
             || (base == PREDECESSOR && !name.starts_with('@'))
             || (base == ADAPTER && old_version)
     })
+}
+
+/// The name of the program or package that `command` runs, read as `starts_old_adapter` reads it.
+pub fn run_name<'a>(command: &[&'a str]) -> Option<&'a str> {
+    run(command).map(|word| base(versioned(word).0))
+}
+
+/// `name@1.2.3` in its two parts; the `@` of a scope is not one of a version.
+fn versioned(word: &str) -> (&str, Option<&str>) {
+    match word.rfind('@') {
+        Some(i) if i > 0 && !word[i..].contains('/') => (&word[..i], Some(&word[i + 1..])),
+        _ => (word, None),
+    }
 }
 
 fn base(path: &str) -> &str {

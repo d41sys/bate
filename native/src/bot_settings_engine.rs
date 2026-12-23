@@ -175,6 +175,20 @@ pub fn engine_notice(agent: Option<&[String]>, whole_disk: bool) -> Option<Strin
     if caps.resume == Resume::Load {
         notice.push_str(" Its model requests are not seen, so no token limit is enforced on it.");
     }
+    // Only while the engine holds them to the mode this is true of.
+    let words: Vec<&str> = agent?.iter().map(String::as_str).collect();
+    let kept = match proto::claude::run_name(&words) {
+        Some("codex-acp") => Some(
+            " Bate asks you before Codex changes a file or lets a command use the network, unless \
+             your Codex settings already allow it. It reads without asking.",
+        ),
+        Some("gemini" | "gemini-cli") => Some(
+            " Bate asks you before Gemini CLI changes a file or runs a command, unless its own \
+             settings already allow it. It reads without asking.",
+        ),
+        _ => None,
+    };
+    notice.extend(kept.filter(|_| whole_disk));
     Some(notice)
 }
 
@@ -880,6 +894,13 @@ mod tests {
         assert!(confined.contains("Plan mode is enforced"), "{confined}");
         assert!(notice("cli codex", true).contains(trusted));
         assert!(notice("cli opencode", false).contains("Plan turns are refused"));
+        // What Codex and Gemini CLI are kept asking about, and what not.
+        for words in ["codex-acp", "gemini --experimental-acp"] {
+            let said = notice(words, true);
+            assert!(said.contains("Bate asks you before"), "{said}");
+            assert!(said.contains("reads without asking"), "{said}");
+        }
+        assert!(!notice("scout acp", true).contains("reads without asking"));
     }
     #[test]
     fn fast_model_and_auto_route_payloads_match_set_bot_contract() {

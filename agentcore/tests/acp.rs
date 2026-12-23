@@ -1,11 +1,12 @@
 //! `agentcore acp`: the engine protocol on one side, an ACP agent on the other. The agent
 //! here is a shell script that speaks enough ACP for these tests.
 
-use proto::permissions::Kind;
+use proto::permissions::{APPROVE, DENY, Kind};
 use proto::{Engine, Event, Op, Tokens, TurnEnd};
 use serde_json::{Value, json};
 use std::fs;
 use std::io::Read;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -26,7 +27,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 /// The modes are claude-agent-acp 0.109.1's. With `unasked`, a conversation is opened and reopened
 /// in `auto`; with `no-default`, so and with no mode that asks; with `asks`, in `default` with a
 /// model to change. `session/set_mode` is refused with `mode-fails` and not answered with
-/// `mode-silent`. With `downgrade`, a change of model leaves `acceptEdits`.
+/// `mode-silent`. With `downgrade`, a change of model leaves `acceptEdits`. A change of settings is
+/// not answered with `config-silent`.
 const AGENT: &str = r#"#!/bin/sh
 echo $$ > agent.pid
 session=s1
@@ -84,7 +86,7 @@ while IFS= read -r line; do
       fi ;;
     *'"method":"session/set_config_option"'*)
       [ -e downgrade ] && update '{"sessionUpdate":"current_mode_update","currentModeId":"acceptEdits"}'
-      result "$id" '{}' ;;
+      [ -e config-silent ] || result "$id" '{}' ;;
     *'"method":"session/set_mode"'*)
       if [ -e mode-fails ]; then
         say "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":-32603,\"message\":\"Invalid Mode\"}}"

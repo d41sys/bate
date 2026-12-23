@@ -290,8 +290,11 @@ struct Bridge {
     available_modes: Vec<String>,
     /// The agent's mode, as it last said; empty when it names none.
     mode: String,
-    /// The `session/prompt` of the turn, held until the agent has confirmed that it asks.
-    held: Option<Value>,
+    /// The agent, when Bate knows its modes.
+    known: Option<Known>,
+    /// The `session/prompt` of the turn, held until the agent has confirmed that it asks, and
+    /// whether it carries Bate's context.
+    held: Option<(Value, bool)>,
     /// When the agent's answer about its mode or settings is overdue.
     confirm_by: Option<Instant>,
     /// Why the agent must be stopped: it acts without asking and does not stop doing so.
@@ -1147,8 +1150,49 @@ const UNCONFIRMED: &str = "Nothing was sent: the agent did not confirm a change 
 const LEFT_ASKING: &str = "The agent began to act without asking and did not switch back, so Bate \
     stopped it.";
 
-fn unasked(mode: &str) -> bool {
-    UNASKED_MODES.contains(&mode)
+/// An agent whose modes Bate knows, from the source of the versions it was read from:
+/// claude-agent-acp 0.109.1, codex-acp 2.9.0, Gemini CLI 0.74.1 and opencode 1.18.19.
+#[derive(Clone, Copy)]
+enum Known {
+    Claude,
+    Codex,
+    Gemini,
+    Opencode,
+}
+
+impl Known {
+    /// By the name the agent gives itself, or of the program or package that is run.
+    fn named(name: &str) -> Option<Known> {
+        match name.rsplit('/').next().unwrap_or(name) {
+            "claude-agent-acp" => Some(Known::Claude),
+            "codex-acp" => Some(Known::Codex),
+            "gemini" | "gemini-cli" => Some(Known::Gemini),
+            "opencode" | "opencode-ai" | "OpenCode" => Some(Known::Opencode),
+            _ => None,
+        }
+    }
+
+    /// The modes in which the person decides what it does, the one it is set to first. Codex's
+    /// `agent` has an automatic reviewer decide, and `workspace-write` edits without asking.
+    fn asking(self) -> &'static [&'static str] {
+        match self {
+            Known::Claude | Known::Gemini => &[ASKING_MODE, "plan"],
+            Known::Codex => &["read-only"],
+            // What it asks about in these is set by `OPENCODE_RULES`.
+            Known::Opencode => &["build", "plan"],
+        }
+    }
+}
+
+/// opencode allows its tools unless told otherwise: it asks before all but reading, and Bate's
+/// own tools, which ask for themselves.
+const OPENCODE_RULES: &str = r#"{"*":"ask","bash":"ask","edit":"ask","read":{"*":"allow","*.env":"ask","*.env.*":"ask"},"glob":"allow","grep":"allow","list":"allow","todowrite":"allow","bate_*":"allow"}"#;
+
+fn known(program: &str, args: &[String]) -> Option<Known> {
+    let words: Vec<&str> = std::iter::once(program)
+        .chain(args.iter().map(String::as_str))
+        .collect();
+    proto::claude::run_name(&words).and_then(Known::named)
 }
 
 fn has_memory_entries(prompt: &str) -> bool {
@@ -1311,11 +1355,21 @@ impl Bridge {
             return false;
         };
         self.config_options = options.clone();
-        let mode = (options.iter())
-            .find(|o| o["id"] == "mode" || o["category"] == "mode")
-            .and_then(|o| o["currentValue"].as_str());
-        if let Some(mode) = mode {
-            self.mode_is(mode);
+        let found = (options.iter()).find(|o| o["id"] == "mode" || o["category"] == "mode");
+        if let Some(option) = found {
+            // An agent that names its modes here only, as opencode does.
+            if self.available_modes.is_empty() {
+                self.available_modes = (option["options"].as_array().into_iter().flatten())
+                    .flat_map(|o| match o["options"].as_array() {
+                        Some(group) => group.iter().collect(),
+                        None => vec![o],
+                    })
+                    .filter_map(|o| o["value"].as_str().map(str::to_owned))
+                    .collect();
+            }
+            if let Some(mode) = option["currentValue"].as_str() {
+                self.mode_is(mode);
+            }
         }
         true
     }
@@ -1345,7 +1399,7 @@ impl Bridge {
             return;
         }
         mode.clone_into(&mut self.mode);
-        if unasked(mode) && self.turn && !self.aborted && self.held.is_none() {
+        if !self.asks(mode) && self.turn && !self.aborted && self.held.is_none() {
             self.ask_again();
             if !self.settling() {
                 self.unsafe_agent = Some(LEFT_ASKING);
@@ -1353,24 +1407,39 @@ impl Bridge {
         }
     }
 
+    /// Whether in `mode` the person decides what the agent does: a known agent's asking modes
+    /// only, any mode of another but those named for not asking.
+    fn asks(&self, mode: &str) -> bool {
+        match self.known {
+            Some(known) => mode.is_empty() || known.asking().contains(&mode),
+            None => !UNASKED_MODES.contains(&mode),
+        }
+    }
+
+    /// The mode in which the agent asks.
+    fn asking_mode(&self) -> &'static str {
+        self.known.map_or(ASKING_MODE, |known| known.asking()[0])
+    }
+
     /// Asks an agent that acts without asking to ask again, if it offers to and was not asked.
     fn ask_again(&mut self) {
-        let asked = (self.asked.values()).any(|a| matches!(a, Asked::Mode(m) if m == ASKING_MODE));
-        let offered = self.available_modes.iter().any(|m| m == ASKING_MODE);
-        if !unasked(&self.mode) || asked || !offered {
+        let asking = self.asking_mode();
+        let asked = (self.asked.values()).any(|a| matches!(a, Asked::Mode(m) if m == asking));
+        let offered = self.available_modes.iter().any(|m| m == asking);
+        if self.asks(&self.mode) || asked || !offered {
             return;
         }
         let Some(session) = self.session.clone() else {
             return;
         };
-        self.last_sent_mode = Some(ASKING_MODE.into());
+        self.last_sent_mode = Some(asking.into());
         if self.turn {
             self.expect_confirmation();
         }
         self.request(
             "session/set_mode",
-            json!({"sessionId": session, "modeId": ASKING_MODE}),
-            Asked::Mode(ASKING_MODE.into()),
+            json!({"sessionId": session, "modeId": asking}),
+            Asked::Mode(asking.into()),
         );
     }
 
@@ -1400,15 +1469,22 @@ impl Bridge {
             return self.expect_confirmation();
         }
         self.confirm_by = None;
-        if unasked(&self.mode) {
-            let why = if self.available_modes.iter().any(|m| m == ASKING_MODE) {
+        if !self.asks(&self.mode) {
+            let why = if (self.available_modes.iter()).any(|m| m == self.asking_mode()) {
                 NOT_SWITCHED
             } else {
                 NO_ASKING_MODE
             };
             return self.end_turn(TurnEnd::Error, Some(why.into()));
         }
-        if let Some(params) = self.held.take() {
+        if let Some((params, briefs)) = self.held.take() {
+            if briefs {
+                // Only now has the agent been given them.
+                self.context_injected = true;
+                if let Some(mark) = self.unbriefed_mark() {
+                    let _ = std::fs::remove_file(mark);
+                }
+            }
             self.request("session/prompt", params, Asked::Prompt);
         }
     }
@@ -1417,16 +1493,23 @@ impl Bridge {
     fn unconfirmed(&mut self) {
         self.confirm_by = None;
         // A later prompt asks again.
+        for asked in self.asked.values() {
+            match asked {
+                Asked::Mode(_) => self.last_sent_mode = None,
+                Asked::Config => (self.last_sent_model, self.last_sent_effort) = (None, None),
+                _ => {}
+            }
+        }
         self.asked
             .retain(|_, a| !matches!(a, Asked::Mode(_) | Asked::Config));
         if self.held.is_some() {
-            let why = if unasked(&self.mode) {
+            let why = if !self.asks(&self.mode) {
                 NOT_SWITCHED
             } else {
                 UNCONFIRMED
             };
             self.end_turn(TurnEnd::Error, Some(why.into()));
-        } else if self.turn && unasked(&self.mode) {
+        } else if self.turn && !self.asks(&self.mode) {
             self.unsafe_agent = Some(LEFT_ASKING);
         }
     }
@@ -1491,7 +1574,7 @@ impl Bridge {
             None
         };
         // Never asked to stop asking.
-        if let Some(mode_id) = mode_id.filter(|m| !unasked(m))
+        if let Some(mode_id) = mode_id.filter(|m| self.asks(m))
             && self.last_sent_mode.as_deref() != Some(mode_id.as_str())
         {
             self.last_sent_mode = Some(mode_id.clone());
@@ -1554,8 +1637,8 @@ impl Bridge {
                         self.reads_only = mode == proto::TurnMode::ReadOnly;
                         out(&Event::TurnStart { nonce });
                         let mut blocks = Vec::new();
-                        if !self.context_injected {
-                            self.context_injected = true;
+                        let briefs = !self.context_injected;
+                        if briefs {
                             if let Some(ctx) = build_bate_context(
                                 &self.instructions,
                                 &self.skill_folders,
@@ -1579,7 +1662,10 @@ impl Bridge {
                             }));
                         }
                         blocks.push(json!({"type": "text", "text": text}));
-                        self.held = Some(json!({"sessionId": session, "prompt": blocks}));
+                        let params = json!({"sessionId": session, "prompt": blocks});
+                        self.held = Some((params, briefs));
+                        // What an earlier answer did not confirm is sent again.
+                        self.sync_config();
                         self.send_held();
                     }
                     Err(e) => respond(id, Err(e)),
@@ -1903,6 +1989,8 @@ impl Bridge {
                         result["protocolVersion"]
                     ));
                 }
+                let own = result["agentInfo"]["name"].as_str().and_then(Known::named);
+                self.known = own.or(self.known);
                 let can = &result["agentCapabilities"];
                 self.can_load = can["loadSession"] == true;
                 self.takes_http = can["mcpCapabilities"]["http"] == true;
@@ -1955,8 +2043,17 @@ impl Bridge {
                             self.capture_config_options(res);
                             self.capture_modes(res);
                         }
-                        self.context_injected = was_loaded;
                         self.session = Some(session.clone());
+                        let mark = self.unbriefed_mark();
+                        self.context_injected =
+                            was_loaded && !mark.as_ref().is_some_and(|m| m.exists());
+                        if let Some(mark) = mark.filter(|_| !was_loaded) {
+                            let kept = std::fs::create_dir_all(self.dir.join(".agentcore"))
+                                .and_then(|()| std::fs::write(mark, ""));
+                            if let Err(e) = kept {
+                                eprintln!("cannot note a new conversation: {e}");
+                            }
+                        }
                         self.ask_again();
                         self.renewing = false;
                         self.sync_config();
@@ -1998,7 +2095,7 @@ impl Bridge {
                 }
                 if self.held.is_some() {
                     // Once refused, it is not asked again for this prompt.
-                    if unasked(&self.mode) {
+                    if !self.asks(&self.mode) {
                         self.end_turn(TurnEnd::Error, Some(NOT_SWITCHED.into()));
                     } else {
                         self.send_held();
@@ -2007,7 +2104,7 @@ impl Bridge {
                     if !self.settling() {
                         self.confirm_by = None;
                     }
-                    if self.turn && !self.aborted && unasked(&self.mode) {
+                    if self.turn && !self.aborted && !self.asks(&self.mode) {
                         self.unsafe_agent = Some(LEFT_ASKING);
                     }
                 }
@@ -2862,6 +2959,9 @@ fn spawn_agent(
     // The person's own `claude`, which the service names for Claude's adapter.
     passed.push("CLAUDE_CODE_EXECUTABLE");
     apply_child_env(&mut command, &passed);
+    if matches!(known(program, args), Some(Known::Opencode)) {
+        command.env("OPENCODE_PERMISSION", OPENCODE_RULES);
+    }
     command
         .args(args)
         .stdin(Stdio::piped())
@@ -2946,6 +3046,7 @@ fn start(program: &str, args: &[String]) -> io::Result<(Child, Bridge, mpsc::Rec
         config_options: Vec::new(),
         available_modes: Vec::new(),
         mode: String::new(),
+        known: known(program, args),
         held: None,
         confirm_by: None,
         unsafe_agent: None,
