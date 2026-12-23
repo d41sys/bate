@@ -2156,6 +2156,8 @@ impl Core {
         }
         self.recover_changes(None);
         self.recover_vault();
+        // A server from the environment may have changed since the last run.
+        self.follow_provider(false);
         // Sweep expired off-the-record conversations once on startup before draining queues.
         let _ = self.sweep_expired_ephemeral();
         let mut bots = self.store.queued_bots().unwrap_or_default();
@@ -2662,10 +2664,14 @@ impl Core {
                 if let Some(chosen) = self.model_of(&bot) {
                     return self.send_plan_token(&bot, request, Ok(key), Some(chosen));
                 }
-                // Kept: the window shows which model answers, and the list is read once.
+                // Kept: the window shows which model answers, and the list is read once. Not
+                // after a sign-out: the plan's model is not for what there is then.
+                let signed_in = self.store.chatgpt().ok().flatten();
                 let model = first.and_then(|model| {
-                    (self.store.set_model(&bot, &model, None)).map_err(|e| internal(e).1)?;
-                    self.broadcast(&json!({"type": "bots_changed"}));
+                    if signed_in.is_some_and(|s| s.signed_in()) {
+                        (self.store.set_model(&bot, &model, None)).map_err(|e| internal(e).1)?;
+                        self.broadcast(&json!({"type": "bots_changed"}));
+                    }
                     Ok(model)
                 });
                 match model {
@@ -3395,6 +3401,10 @@ impl Core {
                 if let Some(c) = self.clients.get_mut(&client) {
                     c.hello = true;
                     c.device = f.get("device") == Some(&Value::Bool(true));
+                }
+                // What no window has shown, or nobody has put away, is told to this one.
+                if let Some(frame) = self.models_reset_frame().map_err(internal)? {
+                    self.send_frame(client, &frame);
                 }
                 Ok(Some(json!({"protocol": WINDOW_PROTOCOL})))
             }
@@ -6351,7 +6361,6 @@ impl Core {
                 })))
             }
             "set_provider" => {
-                let before = self.provider_of_bots();
                 let url = f
                     .get("url")
                     .and_then(Value::as_str)
@@ -6397,7 +6406,7 @@ impl Core {
                         .map_err(internal)?;
                 }
                 self.server_models = None;
-                self.drop_models_of(before);
+                self.follow_provider(url.is_empty());
                 Ok(Some(json!({})))
             }
             "check_provider" => {
@@ -6586,8 +6595,11 @@ impl Core {
                 });
                 Ok(Some(json!({"url": url})))
             }
+            "models_reset_seen" => {
+                self.store.set_unseen_model_resets(&[]).map_err(internal)?;
+                Ok(Some(json!({})))
+            }
             "sign_out_chatgpt" => {
-                let before = self.provider_of_bots();
                 if let Some(saved) = self.store.chatgpt().map_err(internal)? {
                     // The registration stays for the next sign-in; the tokens go now.
                     let out = chatgpt::Saved {
@@ -6606,7 +6618,7 @@ impl Core {
                         });
                     }
                 }
-                self.drop_models_of(before);
+                self.follow_provider(true);
                 self.broadcast(&json!({"type": "chatgpt_changed"}));
                 Ok(Some(json!({})))
             }
@@ -15169,62 +15181,97 @@ impl Core {
     }
 
     /// What the bots without a profile of their own run on: the ChatGPT plan, else the host of
-    /// the model server.
-    fn provider_of_bots(&self) -> Option<String> {
-        let chatgpt = self.store.chatgpt().ok().flatten();
-        if chatgpt.is_some_and(|saved| saved.signed_in()) {
-            return Some("chatgpt".to_owned());
+    /// the model server. The server's key is not read for this.
+    fn provider_of_bots(&self) -> rusqlite::Result<Option<String>> {
+        if (self.store.chatgpt()?).is_some_and(|saved| saved.signed_in()) {
+            return Ok(Some("chatgpt".to_owned()));
         }
-        self.provider().ok()?.0.as_deref().and_then(host_of)
+        let env = || std::env::var("BATE_MODEL_BASE_URL").ok();
+        let url = self.store.provider_url()?.or_else(env);
+        Ok(url.as_deref().and_then(host_of))
     }
 
-    /// The provider was `before`. If the bots now run on another one, or on none, the models
-    /// chosen from the old one go: the bot's, and the ones it falls back to, is fast with and is
-    /// checked by. A bot with a profile of its own or an installed agent keeps them. The windows
-    /// are told which bots changed.
-    fn drop_models_of(&mut self, before: Option<String>) {
-        if before.is_none() || before == self.provider_of_bots() {
-            return;
-        }
-        match self.drop_chosen_models() {
-            Ok(bots) if bots.is_empty() => {}
-            Ok(bots) => {
-                self.broadcast(&json!({"type": "bots_changed"}));
-                self.broadcast(&json!({"type": "models_reset", "bots": bots}));
-            }
-            Err(e) => log!("the models of the old provider were not dropped: {e}"),
+    /// The models chosen for bots belong to the provider they were chosen with, which is kept.
+    /// When the bots run on another one, those models go: the bot's, and the ones it falls back
+    /// to, is fast with and is checked by. A bot with a profile of its own or an installed agent
+    /// keeps them. With no provider to run on they wait for the next one, unless `left`: the
+    /// person took the provider away.
+    fn follow_provider(&mut self, left: bool) {
+        if let Err(e) = self.try_follow_provider(left) {
+            log!("the models of the old provider were not dropped: {e}");
         }
     }
 
-    /// The names of the bots that lost a chosen model.
-    fn drop_chosen_models(&mut self) -> Result<Vec<String>, String> {
-        let text = |e: rusqlite::Error| e.to_string();
+    fn try_follow_provider(&mut self, left: bool) -> rusqlite::Result<()> {
+        let now = self.provider_of_bots()?;
+        let Some(owner) = self.store.models_provider()? else {
+            // The first time, what is chosen belongs to what there is, and nothing goes. A
+            // ChatGPT sign-in that ran out before is still where the models came from.
+            let was = now.or_else(|| {
+                let chatgpt = self.store.chatgpt().ok().flatten();
+                chatgpt.map(|_| "chatgpt".to_owned())
+            });
+            return self.store.set_models_provider(was.as_deref());
+        };
+        if now == owner || (now.is_none() && !left) {
+            return Ok(());
+        }
+        let lost = match owner {
+            Some(_) => self.drop_chosen_models()?,
+            None => Vec::new(),
+        };
+        self.store.set_models_provider(now.as_deref())?;
+        if lost.is_empty() {
+            return Ok(());
+        }
+        let mut unseen = self.store.unseen_model_resets()?;
+        unseen.retain(|id| !lost.contains(id));
+        unseen.extend(lost);
+        self.store.set_unseen_model_resets(&unseen)?;
+        self.broadcast(&json!({"type": "bots_changed"}));
+        if let Some(frame) = self.models_reset_frame()? {
+            self.broadcast(&frame);
+        }
+        Ok(())
+    }
+
+    /// What a window is told about the bots that lost a model, until a person has put it away.
+    fn models_reset_frame(&self) -> rusqlite::Result<Option<Value>> {
+        let unseen = self.store.unseen_model_resets()?;
+        let bots = self.store.bots()?;
+        let names: Vec<&str> = (unseen.iter())
+            .filter_map(|id| bots.iter().find(|b| &b.id == id))
+            .map(|b| b.name.as_str())
+            .collect();
+        Ok((!names.is_empty()).then(|| json!({"type": "models_reset", "bots": names})))
+    }
+
+    /// The ids of the bots that lost a chosen model.
+    fn drop_chosen_models(&mut self) -> rusqlite::Result<Vec<String>> {
         let mut changed = Vec::new();
-        for bot in self.store.bots().map_err(text)? {
+        for bot in self.store.bots()? {
             let id = bot.id.as_str();
-            if self.store.bot_provider(id).map_err(text)?.is_some()
-                || self.store.agent(id).map_err(text)?.is_some()
-            {
+            if self.store.bot_provider(id)?.is_some() || self.store.agent(id)?.is_some() {
                 continue;
             }
-            let chosen = self.store.model(id).map_err(text)?.is_some();
-            let fallback = self.store.fallback_model(id).map_err(text)?.is_some();
-            let fast = self.store.fast_model(id).map_err(text)?.is_some();
-            let checked = matches!(self.store.check(id).map_err(text)?, CheckWith::Model(_));
+            let chosen = self.store.model(id)?.is_some();
+            let fallback = self.store.fallback_model(id)?.is_some();
+            let fast = self.store.fast_model(id)?.is_some();
+            let checked = matches!(self.store.check(id)?, CheckWith::Model(_));
             if !(chosen || fallback || fast || checked) {
                 continue;
             }
-            self.store.set_model(id, "", None).map_err(text)?;
-            self.store.set_fallback_model(id, "").map_err(text)?;
-            self.store.set_fast_model(id, "").map_err(text)?;
+            self.store.set_model(id, "", None)?;
+            self.store.set_fallback_model(id, "")?;
+            self.store.set_fast_model(id, "")?;
             if checked {
-                self.store.set_check(id, &CheckWith::Own).map_err(text)?;
+                self.store.set_check(id, &CheckWith::Own)?;
             }
-            changed.push(bot.name);
+            changed.push(bot.id.clone());
             if !self.engines.contains_key(id) {
                 continue;
             }
-            let auto_route = self.store.auto_route_fast(id).map_err(text)?;
+            let auto_route = self.store.auto_route_fast(id)?;
             for op in [
                 Op::SetModel {
                     model: String::new(),
@@ -15351,9 +15398,8 @@ impl Core {
             ChatGptNews::SignedIn(result) => {
                 let error = match result {
                     Ok(saved) => {
-                        let before = self.provider_of_bots();
                         keep(self, &saved);
-                        self.drop_models_of(before);
+                        self.follow_provider(false);
                         Value::Null
                     }
                     Err(e) => {
@@ -15388,12 +15434,9 @@ impl Core {
                             client_id: old.client_id,
                             ..Default::default()
                         };
-                        let before = self.provider_of_bots();
                         keep(self, &out);
                         // With no server to go to, the choices are for the next sign-in.
-                        if self.provider_of_bots().is_some() {
-                            self.drop_models_of(before);
-                        }
+                        self.follow_provider(false);
                         self.broadcast(&json!({"type": "chatgpt_changed"}));
                         Err("the ChatGPT sign-in has ended: sign in again in Settings".into())
                     }

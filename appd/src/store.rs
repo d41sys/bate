@@ -601,6 +601,7 @@ CREATE TABLE IF NOT EXISTS checks(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DE
 CREATE TABLE IF NOT EXISTS paused(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE, by_all INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS web_search(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE, enabled INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS providers(id INTEGER PRIMARY KEY CHECK (id = 1), url TEXT NOT NULL, key TEXT, model TEXT);
+CREATE TABLE IF NOT EXISTS models_provider(id INTEGER PRIMARY KEY CHECK (id = 1), provider TEXT NOT NULL, unseen TEXT NOT NULL DEFAULT '[]');
 CREATE TABLE IF NOT EXISTS provider_profiles(id TEXT PRIMARY KEY, name TEXT NOT NULL, url TEXT NOT NULL, default_model TEXT, has_key INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS bot_providers(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE, provider_id TEXT NOT NULL REFERENCES provider_profiles(id) ON DELETE CASCADE);
 CREATE TABLE IF NOT EXISTS shortcuts_folder(id INTEGER PRIMARY KEY CHECK (id = 1), folder TEXT NOT NULL);
@@ -3424,6 +3425,60 @@ impl Store {
             Ok((url, Some(key).filter(|k| !k.is_empty())))
         })
         .transpose()
+    }
+
+    /// The saved model server's URL, without a look at its key.
+    pub fn provider_url(&self) -> Result<Option<String>> {
+        self.0
+            .query_row("SELECT url FROM providers WHERE id = 1", [], |r| r.get(0))
+            .optional()
+    }
+
+    /// The provider the models chosen for bots belong to (`Some(None)`: none), or `None` when
+    /// that was never kept.
+    pub fn models_provider(&self) -> Result<Option<Option<String>>> {
+        let provider = self
+            .0
+            .query_row(
+                "SELECT provider FROM models_provider WHERE id = 1",
+                [],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()?;
+        Ok(provider.map(|p| Some(p).filter(|p| !p.is_empty())))
+    }
+
+    pub fn set_models_provider(&self, provider: Option<&str>) -> Result<()> {
+        self.0
+            .execute(
+                "INSERT INTO models_provider(id, provider) VALUES (1, ?1) \
+                 ON CONFLICT(id) DO UPDATE SET provider = ?1",
+                [provider.unwrap_or_default()],
+            )
+            .map(drop)
+    }
+
+    /// The ids of the bots that lost a model and no person has been seen to know.
+    pub fn unseen_model_resets(&self) -> Result<Vec<String>> {
+        let unseen: Option<String> = self
+            .0
+            .query_row("SELECT unseen FROM models_provider WHERE id = 1", [], |r| {
+                r.get(0)
+            })
+            .optional()?;
+        Ok(unseen
+            .and_then(|list| serde_json::from_str(&list).ok())
+            .unwrap_or_default())
+    }
+
+    pub fn set_unseen_model_resets(&self, bots: &[String]) -> Result<()> {
+        let list = serde_json::to_string(bots).expect("strings serialize");
+        self.0
+            .execute(
+                "UPDATE models_provider SET unseen = ?1 WHERE id = 1",
+                [list],
+            )
+            .map(drop)
     }
 
     pub fn set_provider(&self, url: &str, key: Option<&str>) -> Result<()> {

@@ -478,6 +478,7 @@ fn valid_anthropic_thinking_block(tb: &Value) -> bool {
 fn anthropic_messages<'a>(
     messages: impl Iterator<Item = &'a Value>,
     target_model: &str,
+    replay_thinking: bool,
 ) -> Vec<Value> {
     let mut out: Vec<Value> = Vec::new();
     let push_blocks = |out: &mut Vec<Value>, role: &str, mut blocks: Vec<Value>| {
@@ -527,7 +528,8 @@ fn anthropic_messages<'a>(
             }
             "assistant" => {
                 let mut blocks = Vec::new();
-                if reasoning_matches_model(m, target_model)
+                if replay_thinking
+                    && reasoning_matches_model(m, target_model)
                     && let Some(tbs) = m["thinking_blocks"].as_array()
                     && tbs.iter().all(valid_anthropic_thinking_block)
                 {
@@ -599,7 +601,11 @@ pub fn output_reservation(effort: Option<&str>) -> usize {
 fn anthropic_body(ask: &Ask) -> Value {
     let budget = thinking_budget(ask.effort);
     let max_tokens = output_reservation(ask.effort) as u64;
-    let mut messages = anthropic_messages(ask.messages.iter().chain(ask.last), ask.model);
+    let mut messages = anthropic_messages(
+        ask.messages.iter().chain(ask.last),
+        ask.model,
+        budget.is_some(),
+    );
     // 3rd prompt cache breakpoint on the conversation tail (system + tools + latest message).
     // Anthropic forbids `cache_control` on thinking blocks, so mark the last non-thinking block.
     if ask.prompt_cache
@@ -2051,7 +2057,7 @@ mod tests {
             json!({"role": "tool", "tool_call_id": "c1", "content": "alpha"}),
             json!({"role": "tool", "tool_call_id": "c2", "content": "beta"}),
         ];
-        let out = anthropic_messages(msgs.iter(), "claude-sonnet-4-5");
+        let out = anthropic_messages(msgs.iter(), "claude-sonnet-4-5", false);
         assert_eq!(out.len(), 3);
         assert_eq!(out[2]["role"], "user");
         assert_eq!(out[2]["content"].as_array().unwrap().len(), 2);
@@ -2117,7 +2123,7 @@ mod tests {
         );
 
         // Anthropic Messages emits `text` + `image` base64 source directly inside `tool_result`.
-        let anth_out = anthropic_messages(msgs.iter(), "claude-sonnet-4-5");
+        let anth_out = anthropic_messages(msgs.iter(), "claude-sonnet-4-5", false);
         let tr = &anth_out[0]["content"][0];
         assert_eq!(tr["type"], "tool_result");
         assert_eq!(tr["content"][1]["type"], "image");
@@ -2523,18 +2529,17 @@ mod tests {
             ])
         );
 
-        // With no level asked for, `thinking` is omitted, and the blocks a model thought anyway
-        // still go back with its tool calls.
+        // With effort disabled (`None` or `"off"`), thinking blocks are stripped and `thinking` is omitted.
         for effort in [None, Some("off"), Some("none")] {
             let no_effort = anthropic_body(&make_ask("claude-sonnet-4-5", effort));
             assert!(no_effort.get("thinking").is_none());
             assert_eq!(
                 no_effort["messages"][1]["content"],
-                same["messages"][1]["content"]
+                json!([{"type": "text", "text": "a1"}])
             );
             assert_eq!(
                 no_effort["messages"][3]["content"],
-                same["messages"][3]["content"]
+                json!([{"type": "text", "text": "a2"}])
             );
         }
 

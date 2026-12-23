@@ -43143,9 +43143,16 @@ fn models_of(calls: &std::sync::Mutex<Vec<ClaudeCall>>) -> Vec<String> {
 
 #[test]
 fn a_server_that_redirects_gets_the_key_no_further() {
-    let (elsewhere, reached) = claude_stand_in(|_| (200, claude_list()));
+    // Whoever follows gets an answer a turn can end well on.
+    let (elsewhere, reached) = claude_stand_in(|_| (200, claude_reply("Elsewhere.")));
     let to = elsewhere.clone();
-    let (url, calls) = claude_stand_in(move |_| (307, format!("{to}/messages")));
+    // The status each request is answered with: 307 until the turns, then each in turn.
+    let status = std::sync::Arc::new(std::sync::atomic::AtomicU16::new(307));
+    let now = status.clone();
+    let (url, calls) = claude_stand_in(move |_| {
+        let status = now.load(std::sync::atomic::Ordering::SeqCst);
+        (status, format!("{to}/messages"))
+    });
     let home = home("claude-redirect");
     let _service = start_for_claude(&home);
     let mut w = Window::connect(&home);
@@ -43164,18 +43171,19 @@ fn a_server_that_redirects_gets_the_key_no_further() {
     );
     assert_eq!(w.ok("list_models", json!({})), json!({"models": []}));
     let bot = w.create_bot();
-    let end = claude_turn(&mut w, &bot, "n1");
-    assert_eq!(end["reason"], "error", "{end}");
-    let said = end["error"].as_str().unwrap();
-    assert!(said.contains("redirect"), "{said}");
-    assert!(!said.contains("sk-ant"), "{said}");
-    assert!(!calls.lock().unwrap().is_empty());
-    let reached = reached.lock().unwrap();
-    assert!(
-        reached.is_empty(),
-        "{:?}",
-        reached.iter().map(|c| c.line.clone()).collect::<Vec<_>>()
-    );
+    for code in [301, 302, 303, 307, 308] {
+        status.store(code, std::sync::atomic::Ordering::SeqCst);
+        let asked = calls.lock().unwrap().len();
+        let end = claude_turn(&mut w, &bot, &format!("n{code}"));
+        let reached = reached.lock().unwrap();
+        let reached: Vec<&String> = reached.iter().map(|c| &c.line).collect();
+        assert!(reached.is_empty(), "{code}: {reached:?}");
+        assert_eq!(end["reason"], "error", "{code}: {end}");
+        let said = end["error"].as_str().unwrap();
+        assert!(said.contains("does not follow redirects"), "{code}: {said}");
+        assert!(!said.contains("sk-ant"), "{said}");
+        assert!(calls.lock().unwrap().len() > asked, "{code}");
+    }
 }
 
 #[test]
@@ -43274,6 +43282,9 @@ fn the_providers_model_is_looked_up_when_a_turn_starts_and_no_old_providers_mode
     });
     assert_eq!(models_of(&second_calls), ["other"]);
 
+    // Put away: the next line names only what is lost from here on.
+    w.ok("models_reset_seen", json!({}));
+
     // No server: what was chosen for it goes with it.
     w.ok("set_model", json!({"bot": plain, "model": "picked"}));
     w.send("set_provider", json!({"url": ""}));
@@ -43308,10 +43319,11 @@ fn a_saved_model_is_kept_while_the_host_stays_and_goes_when_it_changes() {
 fn the_list_of_models_asks_for_all_and_keeps_what_each_takes_in() {
     let (url, calls) = claude_stand_in(|call| match call.line.as_str() {
         "GET /anthropic/v1/models?limit=1000" => (200, claude_list()),
+        "POST /anthropic/v1/messages" => (200, claude_reply("Done.")),
         _ => (404, claude_error("not_found_error", "no")),
     });
     let home = home("claude-models");
-    let _service = Service::start(&home);
+    let _service = start_for_claude(&home);
     let mut w = Window::connect(&home);
     w.ok("set_provider", json!({"url": url, "key": "sk-ant-made-up"}));
     let listed = w.ok("list_models", json!({}));
@@ -43319,4 +43331,274 @@ fn the_list_of_models_asks_for_all_and_keeps_what_each_takes_in() {
     assert_eq!(listed["models"].as_array().unwrap().len(), 4, "{listed}");
     let line = calls.lock().unwrap()[0].line.clone();
     assert_eq!(line, "GET /anthropic/v1/models?limit=1000");
+    // What the list said a model takes in is what a turn on it is given.
+    w.ok(
+        "set_provider",
+        json!({"url": url, "key": "sk-ant-made-up", "model": "top-9"}),
+    );
+    w.ok("list_models", json!({}));
+    let bot = w.create_bot();
+    let end = claude_turn(&mut w, &bot, "n1");
+    assert_eq!(end["reason"], "done", "{end}");
+    let report = w.ok("context_report", json!({"bot": bot}));
+    assert_eq!(report["contextLimit"], 200_000, "{report}");
+}
+
+/// What `ear` was told of bots that lost their model, up to now.
+fn heard(ear: &mut Window) -> Option<Value> {
+    let id = ear.send("get_provider", json!({}));
+    let mut lost = None;
+    loop {
+        let f = ear.frame();
+        if f["type"] == "models_reset" {
+            lost = Some(f["bots"].clone());
+        }
+        if f["type"] == "response" && f["id"] == id.as_str() {
+            return lost;
+        }
+    }
+}
+
+/// What a window that opens now is told of bots that lost their model.
+fn told_on_opening(home: &Path) -> Option<Value> {
+    let mut w = Window::connect(home);
+    // `connect` has read to the reply of `hello`: ask again, as a window that reconnects.
+    w.send("hello", json!({"protocol": 1}));
+    heard(&mut w)
+}
+
+fn model_of_first_bot(w: &mut Window) -> Value {
+    w.ok("list_bots", json!({}))["bots"][0]["model"].clone()
+}
+
+#[test]
+fn models_go_with_the_provider_they_were_chosen_for() {
+    use std::sync::atomic::Ordering;
+    enum Step {
+        SignIn,
+        Expire,
+        SignOut,
+        ClaudeKey,
+        Choose(&'static str),
+    }
+    use Step::*;
+    // Each step with the model the bot has after it, and whether the windows are told.
+    type Row = (&'static str, &'static [(Step, Option<&'static str>, bool)]);
+    const ROWS: [Row; 6] = [
+        (
+            "expiry-then-key",
+            &[
+                (SignIn, None, false),
+                (Choose("gpt-test"), Some("gpt-test"), false),
+                (Expire, Some("gpt-test"), false),
+                (ClaudeKey, None, true),
+            ],
+        ),
+        (
+            "expiry-then-sign-in",
+            &[
+                (SignIn, None, false),
+                (Choose("gpt-test"), Some("gpt-test"), false),
+                (Expire, Some("gpt-test"), false),
+                (SignIn, Some("gpt-test"), false),
+            ],
+        ),
+        (
+            "sign-out-then-key",
+            &[
+                (SignIn, None, false),
+                (Choose("gpt-test"), Some("gpt-test"), false),
+                (SignOut, None, true),
+                (ClaudeKey, None, false),
+            ],
+        ),
+        (
+            "key-then-sign-in",
+            &[
+                (ClaudeKey, None, false),
+                (Choose("own"), Some("own"), false),
+                (SignIn, None, true),
+            ],
+        ),
+        (
+            "sign-out-to-a-server",
+            &[
+                (ClaudeKey, None, false),
+                (SignIn, None, false),
+                (Choose("gpt-test"), Some("gpt-test"), false),
+                (SignOut, None, true),
+            ],
+        ),
+        (
+            "expiry-to-a-server",
+            &[
+                (ClaudeKey, None, false),
+                (SignIn, None, false),
+                (Choose("gpt-test"), Some("gpt-test"), false),
+                (Expire, None, true),
+            ],
+        ),
+    ];
+    for (name, steps) in ROWS {
+        let openai = ChatGpt::start();
+        let home = home(&format!("owner-{name}"));
+        let _service = Service::start_with(&home, |c| {
+            c.env("APPD_ENGINE", home.join("fake-engine"))
+                .env_remove("BATE_MODEL_BASE_URL")
+                .env("BATE_CHATGPT_AUTH", &openai.base)
+                .env("BATE_CHATGPT_API", format!("{}/v1", openai.base));
+        });
+        let mut w = Window::connect(&home);
+        let mut ear = Window::connect(&home);
+        let bot = w.create_bot();
+        for (at, (step, model, told)) in steps.iter().enumerate() {
+            match step {
+                SignIn => {
+                    openai.ended.store(false, Ordering::SeqCst);
+                    sign_in_chatgpt(&mut w, &openai);
+                }
+                // The stand-in's first token is at its end at once, so this asks for a renewal.
+                Expire => {
+                    openai.ended.store(true, Ordering::SeqCst);
+                    let why = w.err("list_models", json!({}));
+                    assert_eq!(why["code"], "models_failed", "{name}: {why}");
+                }
+                SignOut => drop(w.ok("sign_out_chatgpt", json!({}))),
+                ClaudeKey => drop(w.ok(
+                    "set_provider",
+                    json!({"url": "http://127.0.0.1:9/anthropic/v1", "key": "sk-ant-made-up",
+                           "model": "new-default"}),
+                )),
+                Choose(model) => {
+                    drop(w.ok("set_model", json!({"bot": bot, "model": model})));
+                }
+            }
+            let lost = heard(&mut ear);
+            assert_eq!(
+                (model_of_first_bot(&mut w), lost),
+                (json!(model), told.then(|| json!(["Ada"]))),
+                "{name}, step {at}"
+            );
+            // Kept for a window that opens later, until a person puts it away.
+            if *told {
+                assert_eq!(told_on_opening(&home), Some(json!(["Ada"])), "{name}");
+                w.ok("models_reset_seen", json!({}));
+                assert_eq!(told_on_opening(&home), None, "{name}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_server_from_the_environment_that_changed_takes_its_models_and_an_update_alone_takes_none() {
+    let home = home("owner-env");
+    let start = |url: &str| {
+        Service::start_with(&home, |c| {
+            c.env("APPD_ENGINE", home.join("fake-engine"))
+                .env("BATE_MODEL_BASE_URL", url);
+        })
+    };
+    let mut service = start("http://127.0.0.1:9/v1");
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    w.ok("set_model", json!({"bot": bot, "model": "own"}));
+    drop(w);
+    service.kill();
+
+    // As the service before this left it: the models, and nothing of whose they are.
+    let db = rusqlite::Connection::open(home.join("app.db")).unwrap();
+    db.execute_batch("DROP TABLE models_provider").unwrap();
+    drop(db);
+    let mut service = start("http://127.0.0.1:9/v1");
+    let mut w = Window::connect(&home);
+    assert_eq!(model_of_first_bot(&mut w), "own");
+    assert_eq!(told_on_opening(&home), None);
+    drop(w);
+    service.kill();
+
+    let _service = start("http://127.0.0.1:10/v1");
+    let mut w = Window::connect(&home);
+    assert_eq!(model_of_first_bot(&mut w), Value::Null);
+    // It happened with no window open.
+    assert_eq!(told_on_opening(&home), Some(json!(["Ada"])));
+}
+
+#[test]
+fn an_update_after_a_chatgpt_sign_in_ran_out_still_knows_whose_the_models_are() {
+    let openai = ChatGpt::start();
+    let home = home("owner-update-expired");
+    let start = || {
+        Service::start_with(&home, |c| {
+            c.env("APPD_ENGINE", home.join("fake-engine"))
+                .env_remove("BATE_MODEL_BASE_URL")
+                .env("BATE_CHATGPT_AUTH", &openai.base)
+                .env("BATE_CHATGPT_API", format!("{}/v1", openai.base));
+        })
+    };
+    let mut service = start();
+    let mut w = Window::connect(&home);
+    sign_in_chatgpt(&mut w, &openai);
+    let bot = w.create_bot();
+    w.ok("set_model", json!({"bot": bot, "model": "gpt-test"}));
+    openai
+        .ended
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    w.err("list_models", json!({}));
+    drop(w);
+    service.kill();
+    let db = rusqlite::Connection::open(home.join("app.db")).unwrap();
+    db.execute_batch("DROP TABLE models_provider").unwrap();
+    drop(db);
+
+    let _service = start();
+    let mut w = Window::connect(&home);
+    assert_eq!(model_of_first_bot(&mut w), "gpt-test");
+    w.ok(
+        "set_provider",
+        json!({"url": "http://127.0.0.1:9/anthropic/v1"}),
+    );
+    assert_eq!(model_of_first_bot(&mut w), Value::Null);
+}
+
+#[test]
+fn a_server_is_removed_and_its_models_go_while_macos_would_ask_about_its_key() {
+    let home = home("owner-keychain");
+    let start = || {
+        start_asking(&home, |c| {
+            c.env_remove("BATE_MODEL_BASE_URL");
+        })
+    };
+    let mut service = start();
+    let mut w = Window::connect(&home);
+    say_yes(&home, "provider");
+    w.ok(
+        "set_provider",
+        json!({"url": "http://127.0.0.1:9/v1", "key": "sk-made-up"}),
+    );
+    let bot = w.create_bot();
+    w.ok("set_model", json!({"bot": bot, "model": "own"}));
+    drop(w);
+    service.kill();
+    // The key is moved to the Keychain, and then macOS is to ask about it.
+    let mut service = start();
+    Window::connect(&home).ok("get_provider", json!({}));
+    service.kill();
+    forget_yes(&home, "provider");
+    let _service = start();
+    let mut w = Window::connect(&home);
+
+    let id = w.send("set_provider", json!({"url": ""}));
+    let reply = w.wait_for(|f| f["type"] == "response" && f["id"] == id.as_str());
+    if reply["success"] == true {
+        assert_eq!(model_of_first_bot(&mut w), Value::Null, "{reply}");
+    } else {
+        // Nothing was removed, so nothing goes.
+        assert_eq!(reply["code"], "keychain_waiting", "{reply}");
+        assert_eq!(model_of_first_bot(&mut w), "own");
+        say_yes(&home, "provider");
+        w.wait_for(|f| f["type"] == "keychain_changed");
+        w.ok("set_provider", json!({"url": ""}));
+        assert_eq!(model_of_first_bot(&mut w), Value::Null);
+    }
+    eprintln!("Remove while the key is asked about: {reply}");
 }

@@ -10867,3 +10867,229 @@ fn the_vault_tool_is_offered_only_where_the_service_says_and_what_it_gives_is_da
         "{next}"
     );
 }
+
+/// What `BoundModel` refused, as it said it.
+type Refusals = Arc<Mutex<Vec<String>>>;
+
+/// A stand-in for a current model on Anthropic's API, as its documentation describes it: it
+/// thinks before every reply, and a thinking block it is sent back is refused unless the system
+/// prompt, the tools and every message before it are those it was thought over. With
+/// `refuses_budget` it also refuses `thinking: {type: "enabled"}`.
+fn bound_model(refuses_budget: bool) -> (Model, Refusals) {
+    /// `v` without the cache marks, which are no part of what a block was thought over.
+    fn unmarked(v: &Value) -> Value {
+        match v {
+            Value::Object(o) => o
+                .iter()
+                .filter(|(k, _)| *k != "cache_control")
+                .map(|(k, v)| (k.clone(), unmarked(v)))
+                .collect::<serde_json::Map<_, _>>()
+                .into(),
+            Value::Array(a) => a.iter().map(unmarked).collect(),
+            other => other.clone(),
+        }
+    }
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/anthropic/v1", listener.local_addr().unwrap());
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let refusals = Refusals::default();
+    let (seen, refused) = (requests.clone(), refusals.clone());
+    thread::spawn(move || {
+        // Signature `sig<n>` was thought over `issued[n]`.
+        let mut issued: Vec<Value> = Vec::new();
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut length = 0;
+            loop {
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                if line == "\r\n" {
+                    break;
+                }
+                if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    length = v.trim().parse().unwrap();
+                }
+            }
+            let mut body = vec![0; length];
+            reader.read_exact(&mut body).unwrap();
+            let body: Value = serde_json::from_slice(&body).unwrap();
+            seen.lock().unwrap().push(body.clone());
+            let messages = body["messages"].as_array().unwrap();
+            let over = |end: usize| {
+                unmarked(&json!([
+                    body["system"],
+                    body["tools"],
+                    messages[..end].to_vec()
+                ]))
+            };
+            let unbound = messages.iter().enumerate().any(|(i, m)| {
+                m["content"].as_array().into_iter().flatten().any(|b| {
+                    b["type"] == "thinking"
+                        && b["signature"]
+                            .as_str()
+                            .and_then(|s| s.strip_prefix("sig"))
+                            .and_then(|n| issued.get(n.parse::<usize>().ok()?))
+                            != Some(&over(i))
+                })
+            });
+            let why = if refuses_budget && body["thinking"]["type"] == "enabled" {
+                Some("thinking.type.enabled is not supported for this model")
+            } else if unbound {
+                Some("a thinking block is bound to a different conversation")
+            } else {
+                None
+            };
+            if let Some(why) = why {
+                refused.lock().unwrap().push(why.to_owned());
+                let reply = json!({"type": "error",
+                    "error": {"type": "invalid_request_error", "message": why}})
+                .to_string();
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 400 Bad Request\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{reply}",
+                    reply.len()
+                );
+                continue;
+            }
+            let last = messages.last().unwrap()["content"].to_string();
+            let reads = last.contains("READ") && !last.contains("tool_result");
+            let signature = format!("sig{}", issued.len());
+            issued.push(over(messages.len()));
+            let block = if reads {
+                json!({"type": "tool_use", "id": format!("toolu_{}", issued.len()),
+                    "name": "read", "input": {}})
+            } else {
+                json!({"type": "text", "text": ""})
+            };
+            let delta = if reads {
+                json!({"type": "input_json_delta", "partial_json": "{\"path\":\"big.txt\"}"})
+            } else {
+                json!({"type": "text_delta", "text": "Answer."})
+            };
+            // A count that says the conversation is long, and not yet long enough to compact.
+            let counted = if last.contains("and on") { 25_500 } else { 0 };
+            let events = [
+                json!({"type": "message_start",
+                    "message": {"usage": {"input_tokens": counted, "output_tokens": 1}}}),
+                json!({"type": "content_block_start", "index": 0,
+                    "content_block": {"type": "thinking", "thinking": ""}}),
+                json!({"type": "content_block_delta", "index": 0,
+                    "delta": {"type": "thinking_delta", "thinking": "hm"}}),
+                json!({"type": "content_block_delta", "index": 0,
+                    "delta": {"type": "signature_delta", "signature": signature}}),
+                json!({"type": "content_block_stop", "index": 0}),
+                json!({"type": "content_block_start", "index": 1, "content_block": block}),
+                json!({"type": "content_block_delta", "index": 1, "delta": delta}),
+                json!({"type": "content_block_stop", "index": 1}),
+                json!({"type": "message_delta",
+                    "delta": {"stop_reason": if reads { "tool_use" } else { "end_turn" }},
+                    "usage": {"output_tokens": 5}}),
+                json!({"type": "message_stop"}),
+            ];
+            let _ = stream.write_all(
+                b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n",
+            );
+            for e in events {
+                let kind = e["type"].as_str().unwrap().to_owned();
+                let _ = write!(stream, "event: {kind}\ndata: {e}\n\n");
+            }
+        }
+    });
+    let model = Model {
+        url,
+        requests,
+        headers: Default::default(),
+    };
+    (model, refusals)
+}
+
+#[test]
+fn a_model_that_binds_its_thinking_to_the_prefix_never_stops_a_conversation() {
+    // No level; a level the current models refuse; a level a model takes.
+    for (name, effort, refuses_budget) in [
+        ("none", None, true),
+        ("refused", Some("medium"), true),
+        ("taken", Some("medium"), false),
+    ] {
+        let dir = workdir(&format!("bound-{name}"));
+        fs::write(dir.join("big.txt"), "a line of the file\n".repeat(2600)).unwrap();
+        let (model, refusals) = bound_model(refuses_budget);
+        let context = 50_000;
+        let set = |engine: &mut Engine| {
+            let set = Op::SetModel {
+                model: "claude-made-up".into(),
+                effort: effort.map(str::to_owned),
+            };
+            assert_eq!(engine.request(set), None);
+        };
+        let turn = |engine: &mut Engine, nonce: &str, words: &str| {
+            engine.prompt_as(nonce, words);
+            let mut events = Vec::new();
+            while !events.last().is_some_and(is_turn_end) {
+                events.extend(engine.until(|e| is_turn_end(e) || is_question(e)));
+                // Reading is asked about, and here it is allowed.
+                if let Some(Event::Question { question, .. }) = events.last() {
+                    let allow = Op::Answer {
+                        question: question.clone(),
+                        choice: "Approve".into(),
+                    };
+                    assert_eq!(engine.request(allow), None);
+                }
+            }
+            let Some(Event::TurnEnd { error: None, .. }) = events.last() else {
+                panic!("{name}, {nonce}: {events:?} {:?}", refusals.lock().unwrap());
+            };
+        };
+        let mut engine = Engine::start_with_context(&dir, &model, context);
+        let session = engine.open_new();
+        set(&mut engine);
+        turn(&mut engine, "n1", "READ the file");
+        // A restart: the system prompt has another nonce.
+        let asked = model.requests().len();
+        drop(engine);
+        let mut engine = Engine::start_with_context(&dir, &model, context);
+        let open = Op::Open {
+            bot: "b1".into(),
+            session: session.clone(),
+        };
+        assert_eq!(engine.request(open), None);
+        assert_eq!(engine.next(), Event::Session { session });
+        set(&mut engine);
+        turn(&mut engine, "n2", "and after a restart");
+        let requests = model.requests();
+        assert_ne!(requests[0]["system"], requests[asked]["system"]);
+        // The person changes what the bot is told.
+        let told = Op::Instructions {
+            text: "Answer in one word.".into(),
+        };
+        assert_eq!(engine.request(told), None);
+        turn(&mut engine, "n3", "and with other instructions");
+        // Old tool output is left out once the conversation is long.
+        turn(&mut engine, "n4", "more");
+        turn(&mut engine, "n5", "and on");
+        turn(&mut engine, "n6", "further");
+        assert!(
+            model
+                .requests()
+                .iter()
+                .any(|r| r.to_string().contains("Earlier tool output omitted")),
+            "{name}: nothing was masked"
+        );
+        // Compaction keeps the last messages after a new summary.
+        let compact = engine.send(Op::Compact);
+        match engine.next() {
+            Event::Response { id, error } if id == compact => assert_eq!(error, None, "{name}"),
+            other => panic!("{name}: expected the compaction's response, got {other:?}"),
+        }
+        turn(&mut engine, "n7", "and after compaction");
+
+        let refusals = refusals.lock().unwrap();
+        match effort {
+            // Nothing sent back, nothing to refuse.
+            None => assert!(refusals.is_empty(), "{name}: {refusals:?}"),
+            // Refused once, then asked without the level, as the engine does.
+            Some(_) => assert!(refusals.len() <= 2, "{name}: {refusals:?}"),
+        }
+    }
+}

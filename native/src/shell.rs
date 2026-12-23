@@ -250,12 +250,12 @@ fn observe_reset(app: &mut App, line: &str) {
     if frame["type"] != "models_reset" {
         return;
     }
+    // Every bot not yet put away, so it takes the place of what was said before.
     let names = frame["bots"].as_array().into_iter().flatten();
-    for name in names.filter_map(|n| n.as_str()) {
-        if !app.shell.models_reset.iter().any(|n| n == name) {
-            app.shell.models_reset.push(name.to_owned());
-        }
-    }
+    app.shell.models_reset = names
+        .filter_map(|n| n.as_str())
+        .map(str::to_owned)
+        .collect();
 }
 
 /// One line, over the box and in Settings: which bots no longer use the model chosen for them.
@@ -275,8 +275,8 @@ pub fn models_notice(app: &App, k: &Tokens) -> Option<V> {
             .pad_xy(0.0, SPACE_1)
             .child(words(
                 format!(
-                    "{who} the model chosen before: it belonged to the model provider you \
-                         changed."
+                    "{who} the model chosen before: it belonged to a model provider that is \
+                         no longer used."
                 ),
                 SIZE_UI,
                 LEADING,
@@ -288,7 +288,10 @@ pub fn models_notice(app: &App, k: &Tokens) -> Option<V> {
                     .pad_xy(SPACE_2, 0.0)
                     .fill(k.bg_soft_2)
                     .hover_fill(k.bg_soft_3)
-                    .on_press(|app: &mut App| app.shell.models_reset.clear())
+                    .on_press(|app: &mut App| {
+                        app.shell.models_reset.clear();
+                        app.run("models-reset-seen", "models_reset_seen", json!({}), &[]);
+                    })
                     .child(
                         text("OK")
                             .font_size(SIZE_SMALL)

@@ -303,6 +303,7 @@ Quick Ask's `quick_shot` fails with `helper_failed` (the message is the helper's
 | `get_chatgpt` | none | `{signedIn}`: whether bots run on a ChatGPT plan |
 | `sign_in_chatgpt` | none | `{url}`: the address to open in the browser. The service listens on `127.0.0.1:1455` (another port when taken) for 10 minutes; when the browser comes back, or the sign-in fails, `chatgpt_changed` is sent, with `error` when it failed. Code `sign_in_failed` |
 | `sign_out_chatgpt` | none | `{}`: forgets the tokens, keeps the registration, and asks OpenAI to end the session (one try; a failure is logged). Sends `chatgpt_changed` |
+| `models_reset_seen` | none | `{}`: the person has put away the `models_reset` line; it is not sent again |
 | `get_keychain` | none | `{refused}`: whether macOS has refused the service some secret and it waits to be asked again (see Secrets). Refused to devices on the LAN |
 | `ask_keychain` | none | `{}`: asks macOS again, in a child, about every secret it refused; sends `keychain_changed` (and again when the child ends). Refused to devices on the LAN |
 | `lan_status` | none | `{on, port?, urls?, tailscaleUrls?, fingerprint?, devices:[Device]}`: whether the LAN client is serving, its URLs on local networks, its URLs on the user's Tailscale network (the MagicDNS name, then 100.64.0.0/10 addresses), its self-signed certificate's SHA-256 fingerprint, and paired devices |
@@ -340,7 +341,7 @@ A `Bot` also has `waiting`: `true` while a question is open in any of its conver
 | `{"type":"notes_changed"}` | Re-run `list_proposals`: a note proposal was made, decided, written or has gone stale. |
 | `{"type":"workplace_progress","name","done","total"}` | An `install_workplace` or `install_catalog` has fetched `done` of `total` bytes of the workplace `name`'s downloads (at most four a second, and after each download). |
 | `{"type":"chatgpt_changed","error?"}` | Re-run `get_chatgpt`. `error` says why a sign-in failed. |
-| `{"type":"models_reset","bots"}` | The named bots (`bots`: their names) lost the model chosen for them, with their fallback, fast and checking models, because it belonged to a model provider they no longer run on: the host of the model server changed, the server was removed, or ChatGPT was signed in or out. Bots with a provider profile or an installed agent keep theirs. |
+| `{"type":"models_reset","bots"}` | The named bots (`bots`: their names) lost the model chosen for them, with their fallback, fast and checking models, because it belonged to a model provider they no longer run on: the host of the model server changed (also a server from the environment, between two runs), the server was removed, or ChatGPT was signed in or out. A sign-in that ran out, with no server to go to, takes nothing until there is another provider. Bots with a provider profile or an installed agent keep theirs. Every bot not yet put away (`models_reset_seen`) is named, and the event is sent again after `hello`. |
 | `{"type":"keychain_changed"}` | A child that asked macOS about a secret ended (yes or no), or `ask_keychain` began one. Run again what failed with `keychain_waiting` or `keychain_refused`, and `get_keychain`. |
 | `{"type":"secrets_changed","bot"}` | The secrets of that bot changed (one saved or removed): ask `list_secrets` again. |
 | `{"type":"permissions_changed","bot"}` | Re-run `get_permissions`. |

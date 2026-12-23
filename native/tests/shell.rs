@@ -1959,11 +1959,14 @@ fn the_window_says_which_bots_lost_their_model_until_that_is_put_away() {
     barrier(&mut s.w);
     assert!(shows(
         &mut s.w.rt,
-        "Maple, Quill and Bram no longer use the model chosen before: it belonged to the model \
-         provider you changed."
+        "Maple, Quill and Bram no longer use the model chosen before: it belonged to a model \
+         provider that is no longer used."
     ));
     press(&mut s.w, "models-reset-ok");
     assert!(!has_key(&mut s.w.rt, "models-reset"));
+    // The service is told, so it does not say it again to the next window.
+    s.w.service
+        .wait_request(|r| r["type"] == "models_reset_seen");
 }
 
 #[test]
