@@ -23,6 +23,20 @@ pub type Result<T, E = rusqlite::Error> = std::result::Result<T, E>;
 
 pub struct Store(Connection);
 
+/// What replacing or removing a connector took away, for the service to tell.
+pub struct Replaced {
+    /// The grants that were removed: the conversation of each that was for one, and its target.
+    pub revoked: Vec<(Option<String>, String)>,
+    /// How many rows were removed, tools confirmed as reading among them.
+    pub removed: usize,
+    /// The sign-in is not kept.
+    pub signed_out: bool,
+    /// What it was signed in with.
+    pub tokens: Option<Tokens>,
+    /// Which map of the replaced connector the Keychain keeps.
+    secret: Option<ConnectorSecret>,
+}
+
 /// The person's approval of one revision of a Brief action, about to be dispatched.
 pub struct BriefClaim<'a> {
     pub bot: &'a str,
@@ -5002,6 +5016,20 @@ impl Store {
             .map(drop)
     }
 
+    /// Starts a change of several rows that is kept whole or not at all: `commit` or
+    /// `rollback` ends it.
+    pub fn begin(&self) -> Result<()> {
+        self.0.execute_batch("BEGIN IMMEDIATE")
+    }
+
+    pub fn commit(&self) -> Result<()> {
+        self.0.execute_batch("COMMIT")
+    }
+
+    pub fn rollback(&self) -> Result<()> {
+        self.0.execute_batch("ROLLBACK")
+    }
+
     /// Deletes a routine, its past runs and webhook deliveries, and forgets its Keychain secrets.
     pub fn delete_routine(&self, bot: &str, id: &str) -> Result<bool> {
         let row: Option<String> = self
@@ -5782,9 +5810,106 @@ impl Store {
         Ok(gone)
     }
 
-    /// Removes the grants, for good and for one conversation, and the tools confirmed as read-only,
-    /// for the tools of connector `name`; returns how many.
-    pub fn delete_connector_grants(&self, bot: &str, name: &str) -> Result<usize> {
+    /// Saves `c`, which may stand in for another connector of that name: a grant is for the
+    /// server the person saw, and a sign-in is for one server, so neither is kept for another.
+    ///
+    /// The Keychain is not part of a transaction, so this writes and removes nothing in it:
+    /// `env`/`headers` wait in the row, and what goes is left, until `settle_connector`, which
+    /// is for after the commit. A service that stops in between reads the row as it is.
+    pub fn replace_connector(&self, bot: &str, c: &Connector) -> Result<Replaced> {
+        let signs_in = self
+            .connectors(bot)?
+            .iter()
+            .any(|o| o.name == c.name && o.oauth && c.oauth && o.transport == c.transport);
+        let mut replaced = self.take_connector_grants(bot, &c.name)?;
+        if !signs_in {
+            replaced.signed_out = true;
+            replaced.tokens = self.tokens(bot, &c.name).ok().flatten();
+            self.0.execute(
+                "DELETE FROM oauth WHERE bot = ?1 AND name = ?2",
+                [bot, &c.name],
+            )?;
+        }
+        replaced.secret = self.connector_secret_kind(bot, &c.name)?;
+        self.write_connector(
+            bot,
+            &StoredConnector {
+                connector: c.clone(),
+                keychain_secret: None,
+            },
+        )?;
+        Ok(replaced)
+    }
+
+    /// The Keychain's part of a committed `replace_connector`: what waits in the row is moved
+    /// there, and what the connector no longer uses is removed. What the Keychain refuses is
+    /// left, and logged: the row names what is read.
+    pub fn settle_connector(&self, bot: &str, name: &str, replaced: &Replaced) {
+        let forget = |account: String| {
+            if let Err(e) = keychain::delete(&account) {
+                log!("{account} was not removed from the Keychain: {e}");
+            }
+        };
+        if replaced.signed_out {
+            forget(oauth_account(bot, name));
+        }
+        let now = match self.connectors(bot) {
+            Ok(all) => all.into_iter().find(|c| c.name == name),
+            Err(e) => return log!("bot {bot}: secrets of connector {name} not moved: {e}"),
+        };
+        // What the Keychain did not take is still in the row. Said here, once, not at each of
+        // the reads that try again.
+        match self.connectors_without_secrets(bot) {
+            Ok(rows) => {
+                if let Some(row) = rows.iter().find(|c| c.name == name) {
+                    let (kind, map) = connector_secret_map(row);
+                    if !map.is_empty() {
+                        log!(
+                            "{} stays in app.db: the Keychain did not keep it; it is moved at the next start",
+                            connector_secret_account(bot, name, kind)
+                        );
+                    }
+                }
+            }
+            Err(e) => log!("bot {bot}: secrets of connector {name} not checked: {e}"),
+        }
+        let used = (now.as_ref().map(connector_secret_map))
+            .filter(|(_, map)| !map.is_empty())
+            .map(|(kind, _)| kind);
+        if let Some(old) = replaced.secret
+            && used != Some(old)
+        {
+            forget(connector_secret_account(bot, name, old));
+        }
+    }
+
+    /// Removes what was granted to the tools of connector `name`, and says what that was.
+    pub fn take_connector_grants(&self, bot: &str, name: &str) -> Result<Replaced> {
+        let prefix = format!("{name}__");
+        let of_it = |g: &Grant| g.kind == Kind::Connector && g.target.starts_with(&prefix);
+        let mut revoked: Vec<(Option<String>, String)> = self
+            .grants(bot)?
+            .into_iter()
+            .filter(of_it)
+            .map(|g| (None, g.target))
+            .collect();
+        revoked.extend(
+            self.conversation_grants(bot)?
+                .into_iter()
+                .filter(|(_, _, g)| of_it(g))
+                .map(|(conversation, _, g)| (Some(conversation), g.target)),
+        );
+        let removed = self.delete_connector_grants(bot, name)?;
+        Ok(Replaced {
+            revoked,
+            removed,
+            signed_out: false,
+            tokens: None,
+            secret: None,
+        })
+    }
+
+    fn delete_connector_grants(&self, bot: &str, name: &str) -> Result<usize> {
         let prefix = format!("{name}__");
         let forever = self.0.execute(
             "DELETE FROM grants WHERE bot = ?1 AND kind = ?2 AND substr(target, 1, length(?3)) = ?3",
@@ -5804,7 +5929,8 @@ impl Store {
 
     fn migrate_connector_secret(&self, bot: &str, c: &Connector) -> bool {
         let (kind, map) = connector_secret_map(c);
-        if map.is_empty() {
+        // Not while a change may still be rolled back.
+        if map.is_empty() || !self.0.is_autocommit() {
             return false;
         }
         let payload = json(map);
@@ -5876,15 +6002,7 @@ impl Store {
     }
 
     pub fn put_connector(&self, bot: &str, c: &Connector) -> Result<()> {
-        let old_kind: Option<ConnectorSecret> = self
-            .0
-            .query_row(
-                "SELECT connector FROM connectors WHERE bot = ?1 AND name = ?2",
-                [bot, &c.name],
-                |r| parse::<StoredConnector>(r.get(0)?),
-            )
-            .optional()?
-            .and_then(|s| s.keychain_secret);
+        let old_kind = self.connector_secret_kind(bot, &c.name)?;
         let (new_kind, map) = connector_secret_map(c);
         if let Some(prev) = old_kind
             && prev != new_kind
@@ -5916,10 +6034,27 @@ impl Store {
                 keychain_secret: None,
             }
         };
+        self.write_connector(bot, &stored)
+    }
+
+    /// Which of the connector's maps its row says the Keychain keeps.
+    fn connector_secret_kind(&self, bot: &str, name: &str) -> Result<Option<ConnectorSecret>> {
+        Ok(self
+            .0
+            .query_row(
+                "SELECT connector FROM connectors WHERE bot = ?1 AND name = ?2",
+                [bot, name],
+                |r| parse::<StoredConnector>(r.get(0)?),
+            )
+            .optional()?
+            .and_then(|s| s.keychain_secret))
+    }
+
+    fn write_connector(&self, bot: &str, stored: &StoredConnector) -> Result<()> {
         self.0
             .execute(
                 "INSERT OR REPLACE INTO connectors(bot, name, connector) VALUES (?1, ?2, ?3)",
-                params![bot, c.name, json(&stored)],
+                params![bot, stored.connector.name, json(stored)],
             )
             .map(drop)
     }
@@ -6111,15 +6246,26 @@ impl Store {
     /// The key under which the engine reaches this connector through the service; `fresh` is
     /// kept when there is none yet.
     pub fn oauth_key(&self, bot: &str, name: &str, fresh: &str) -> Result<String> {
+        let kept = self
+            .0
+            .query_row(
+                "SELECT key FROM oauth WHERE bot = ?1 AND name = ?2",
+                [bot, name],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if let Some(key) = kept {
+            return Ok(key);
+        }
+        // A new row is no sign-in: what an earlier one left in the Keychain is not this one's,
+        // and goes before there is a row that names it. While it cannot go there is no row, so
+        // the next call tries again.
+        kc(keychain::delete(&oauth_account(bot, name)))?;
         self.0.execute(
-            "INSERT OR IGNORE INTO oauth(bot, name, key) VALUES (?1, ?2, ?3)",
+            "INSERT INTO oauth(bot, name, key) VALUES (?1, ?2, ?3)",
             [bot, name, fresh],
         )?;
-        self.0.query_row(
-            "SELECT key FROM oauth WHERE bot = ?1 AND name = ?2",
-            [bot, name],
-            |r| r.get(0),
-        )
+        Ok(fresh.to_owned())
     }
 
     /// The bot and connector a key is for.

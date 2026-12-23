@@ -252,8 +252,8 @@ while IFS= read -r line; do
           printf '%s\n' "{\"type\":\"apple\",\"request\":\"a2-$nonce\",\"tool\":\"$tool\",\"args\":{$args}}" > pending_apple_replay
           echo "$ok"; echo "{\"type\":\"turn_start\",\"nonce\":\"$nonce\"}"
           printf '%s\n' "{\"type\":\"question\",\"question\":\"q-$nonce\",\"title\":\"$tool: $act\",\"options\":[\"Approve\",\"Deny\"],\"kind\":\"$kind\",\"target\":\"$target\"}" ;;
-        *'"text":"ask_apple '*)
-          set -- $(printf '%s' "$line" | sed 's/.*"text":"ask_apple \([^"]*\)".*/\1/')
+        *'"text":"ask_apple '*|*'\nask_apple '*)
+          set -- $(printf '%s' "$line" | sed 's/.*ask_apple \([^"]*\)".*/\1/')
           kind=$1; tool=$2; act=$3; shift 3
           args="\"action\":\"$act\""; target="$tool $act"
           for kv in "$@"; do k=${kv%%=*}; v=${kv#*=}; args="$args,\"$k\":\"$v\""; target="$target\\n$k: $v"; done
@@ -37552,6 +37552,28 @@ fn nothing_left_of_a_plan_turn_acts_in_the_next_turn() {
 }
 
 #[test]
+fn nothing_left_of_a_run_that_only_reads_acts_in_the_next_turn() {
+    let mut s = Working::new("acp-after-reads-only", &[]);
+    // A recipe's consent reads Mail and Calendar: the stand-ins answer.
+    let (osascript, shortcuts) = apple_standins(&s.home);
+    s.service = None;
+    s.service = Some(Service::start_with(&s.home, |c| {
+        c.env_remove("APPD_ENGINE")
+            .env("BATE_OSASCRIPT", osascript)
+            .env("BATE_SHORTCUTS", shortcuts);
+    }));
+    s.w = Window::connect(&s.home);
+    let bot = s.bot.clone();
+    let routine =
+        install_markdown(&mut s.w, &bot, &reading_recipe("START-BG", &[]))["routine"].clone();
+    let url = hook_of(&mut s.w, &bot, &routine);
+    assert_eq!(post(&url), 202);
+    assert_eq!(s.entry("turn_end")["reason"], "done");
+    let old = s.first_client();
+    assert_started_anew(&mut s, old);
+}
+
+#[test]
 fn nothing_left_of_a_stopped_turn_acts_in_the_next_turn() {
     let mut s = Working::new("acp-after-stop", &[]);
     s.prompt("n1", "START-BG STAY", "act");
@@ -37729,4 +37751,1302 @@ fn an_engine_the_service_stops_leaves_no_agent_process() {
         json!({"project": {"name": "Ops", "bots": [s.bot]}}),
     );
     eventually("the agent and its work to go", || group_is_gone(first));
+}
+
+/// Stands in for `osascript`: each call is a line of `osascript.log` (`<app> <action> id=<id>`),
+/// and it says `ok`. While there is a file `deny-<app>`, macOS refuses that app; message 7 is
+/// too long to be read whole.
+const APPLE_STANDIN: &str = r#"#!/bin/sh
+dir=$(dirname "$0")
+src=$4
+while [ "$1" != "--" ]; do shift; done
+shift
+case "$src" in
+  *'application "Mail"'*) app=mail ;;
+  *'application "Calendar"'*) app=calendar ;;
+  *'application "Contacts"'*) app=contacts ;;
+  *) app=other ;;
+esac
+printf '%s %s id=%s\n' "$app" "$1" "$3" >> "$dir/osascript.log"
+if [ -e "$dir/deny-$app" ]; then
+  echo "execution error: Not authorized to send Apple events to $app. (-1743)" >&2
+  exit 1
+fi
+if [ -e "$dir/flood-$app" ]; then
+  printf '%20000s\n' flood >&2
+  exit 1
+fi
+if [ "$app $1" = "mail read" ] && [ "$3" = "7" ]; then
+  echo 'NOT READ WHOLE: only the first 15000 of 90000 characters follow.'
+fi
+echo ok
+"#;
+
+fn apple_standins(home: &Path) -> (PathBuf, PathBuf) {
+    let osascript = home.join("fake-osascript");
+    let shortcuts = home.join("fake-shortcuts");
+    fs::write(&osascript, APPLE_STANDIN).unwrap();
+    fs::write(
+        &shortcuts,
+        "#!/bin/sh\nprintf 'shortcuts %s\\n' \"$1\" >> \"$(dirname \"$0\")/osascript.log\"\n[ \"$1\" = list ] && echo 'Send Mail (AAAA-1)'\nexit 0\n",
+    )
+    .unwrap();
+    for program in [&osascript, &shortcuts] {
+        fs::set_permissions(program, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    (osascript, shortcuts)
+}
+
+fn apple_calls(home: &Path) -> Vec<String> {
+    complete_lines(&home.join("osascript.log"))
+}
+
+fn brief_service(home: &Path) -> Service {
+    let (osascript, shortcuts) = apple_standins(home);
+    Service::start_with(home, |c| {
+        c.env("APPD_ENGINE", home.join("fake-engine"))
+            .env("BATE_OSASCRIPT", osascript)
+            .env("BATE_SHORTCUTS", shortcuts);
+    })
+}
+
+fn install_brief(w: &mut Window, bot: &str) -> Value {
+    w.ok(
+        "install_recipe",
+        json!({"bot": bot, "recipeId": "morning-brief", "grant": ["mail", "calendar"]}),
+    )
+}
+
+/// A recipe like Morning Brief whose prompt is `body`, installed with `plugins`.
+fn reading_recipe(body: &str, plugins: &[&str]) -> String {
+    let plugins: String = plugins.iter().map(|p| format!("  - {p}\n")).collect();
+    let plugins = match plugins.is_empty() {
+        true => String::new(),
+        false => format!("plugins:\n{plugins}"),
+    };
+    format!(
+        "---\nid: probe-brief\nname: Probe Brief\ndescription: d\nreads:\n  - mail\n  - calendar\nreadOnly: true\nschedule:\n  frequency: daily\n  time: \"07:30\"\n{plugins}---\n{body}\n"
+    )
+}
+
+fn install_markdown(w: &mut Window, bot: &str, markdown: &str) -> Value {
+    w.ok(
+        "install_recipe",
+        json!({"bot": bot, "markdown": markdown, "grant": ["mail", "calendar"]}),
+    )
+}
+
+/// Turns the webhook of the routine on, and gives its address: a start nobody is there for.
+fn hook_of(w: &mut Window, bot: &str, routine: &Value) -> String {
+    let mut routine = routine.clone();
+    routine["webhook"] = json!(true);
+    w.ok("set_routine", json!({"bot": bot, "routine": routine}))["routine"]["hookUrl"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+fn routines_of(w: &mut Window, bot: &str) -> Vec<Value> {
+    w.ok("list_routines", json!({"bot": bot}))["routines"]
+        .as_array()
+        .unwrap()
+        .clone()
+}
+
+fn last_run(w: &mut Window, bot: &str) -> Value {
+    routines_of(w, bot)[0]["lastRun"].clone()
+}
+
+fn grants_of(w: &mut Window, bot: &str) -> Vec<(String, String)> {
+    let listed = w.ok("get_permissions", json!({"bot": bot}));
+    let mut grants: Vec<(String, String)> = listed["grants"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|g| {
+            (
+                g["kind"].as_str().unwrap().to_owned(),
+                g["target"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect();
+    grants.sort();
+    grants
+}
+
+fn apple_reads() -> Vec<(String, String)> {
+    vec![
+        ("apple_read".to_owned(), "calendar".to_owned()),
+        ("apple_read".to_owned(), "mail".to_owned()),
+    ]
+}
+
+#[test]
+fn a_recipe_that_reads_mail_installs_only_when_the_person_grants_it() {
+    let home = home("recipe-consent");
+    let _service = brief_service(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    let listed = w.ok("list_recipes", json!({}));
+    let brief = listed["recipes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == "morning-brief")
+        .unwrap();
+    assert_eq!(brief["reads"], json!(["mail", "calendar"]), "{brief}");
+    assert_eq!(brief["plugins"], json!([]), "{brief}");
+    for grant in [json!(null), json!(["mail"])] {
+        let refused = w.err(
+            "install_recipe",
+            json!({"bot": bot, "recipeId": "morning-brief", "grant": grant}),
+        );
+        assert_eq!(refused["code"], "permission_needed", "{refused}");
+    }
+    assert!(routines_of(&mut w, &bot).is_empty());
+    assert!(grants_of(&mut w, &bot).is_empty());
+    assert!(apple_calls(&home).is_empty(), "nothing was read unasked");
+
+    // An answer to a question does not grant a whole app: only installing does.
+    w.send(
+        "prompt",
+        json!({"bot": bot, "nonce": "ask", "text": "ask_apple apple_read mail search"}),
+    );
+    let question = card(&mut w, &bot);
+    let refused = w.err(
+        "answer",
+        json!({"bot": bot, "question": question, "choice": "Always", "scope": "app", "target": "mail"}),
+    );
+    assert_eq!(refused["code"], "bad_request", "{refused}");
+    w.ok(
+        "answer",
+        json!({"bot": bot, "question": question, "choice": "Deny"}),
+    );
+    w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "turn_end");
+    assert!(grants_of(&mut w, &bot).is_empty());
+
+    let installed = install_brief(&mut w, &bot);
+    assert_eq!(installed["routine"]["readOnly"], true, "{installed}");
+    assert_eq!(grants_of(&mut w, &bot), apple_reads());
+    // macOS is asked while the person is there, not at the first scheduled run.
+    assert_eq!(apple_calls(&home), ["mail search id=", "calendar list id="]);
+
+    // Again: the same routine, not a second one.
+    let again = install_brief(&mut w, &bot);
+    assert_eq!(again["routine"]["id"], installed["routine"]["id"]);
+    assert_eq!(routines_of(&mut w, &bot).len(), 1);
+    assert_eq!(grants_of(&mut w, &bot), apple_reads());
+}
+
+#[test]
+fn a_mac_that_refuses_mail_or_a_bot_that_may_not_read_installs_nothing() {
+    let home = home("recipe-denied");
+    let _service = brief_service(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    fs::write(home.join("deny-calendar"), "").unwrap();
+    let grant = json!({"bot": bot, "recipeId": "morning-brief", "grant": ["mail", "calendar"]});
+    let refused = w.err("install_recipe", grant.clone());
+    let why = refused["error"].as_str().unwrap();
+    assert!(
+        why.contains("Calendar")
+            && why.contains("System Settings > Privacy & Security > Automation"),
+        "{refused}"
+    );
+    assert!(routines_of(&mut w, &bot).is_empty());
+    assert!(grants_of(&mut w, &bot).is_empty());
+
+    fs::remove_file(home.join("deny-calendar")).unwrap();
+    w.ok(
+        "set_permission",
+        json!({"bot": bot, "kind": "apple_read", "level": "never"}),
+    );
+    let refused = w.err("install_recipe", grant);
+    assert_eq!(refused["code"], "denied", "{refused}");
+    assert!(routines_of(&mut w, &bot).is_empty());
+    assert!(grants_of(&mut w, &bot).is_empty());
+}
+
+/// The bot's `notes-workspace` connector as someone else set it up, with an "Always" grant for
+/// one of its tools, and a sign-in and a secret header that are both in the Keychain. The service
+/// is started again, as that is when it moves a sign-in there.
+fn earlier_connector(home: &Path, service: Service, mut w: Window, bot: &str) -> (Service, Window) {
+    w.ok(
+        "set_connector",
+        json!({"bot": bot, "connector": {"name": "notes-workspace", "enabled": true, "oauth": true,
+            "transport": {"type": "http", "url": "https://old.example/mcp",
+                "headers": {"x-team": made_up("team")}}}}),
+    );
+    w.send(
+        "prompt",
+        json!({"bot": bot, "nonce": "grant", "text": "ask_apple connector notes-workspace__list go"}),
+    );
+    let question = card(&mut w, bot);
+    w.ok(
+        "answer",
+        json!({"bot": bot, "question": question, "choice": "Always"}),
+    );
+    w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "turn_end");
+    let db = rusqlite::Connection::open(home.join("app.db")).unwrap();
+    db.execute(
+        "INSERT OR REPLACE INTO oauth VALUES (?1, 'notes-workspace', 'k-old', ?2)",
+        rusqlite::params![
+            bot,
+            r#"{"access":"a","refresh":null,"expires_ms":null,"token_endpoint":"https://old.example/token","client_id":"c","resource":"https://old.example/mcp"}"#
+        ],
+    )
+    .unwrap();
+    drop((w, service));
+    let service = brief_service(home);
+    let mut w = Window::connect(home);
+    let kept: bool = db
+        .query_row(
+            "SELECT tokens IS NULL FROM oauth WHERE bot = ?1",
+            [bot],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(kept, "the sign-in is in the Keychain, not in the database");
+    assert_eq!(connector_of(&mut w, bot)["signedIn"], true);
+    (service, w)
+}
+
+/// Which of the Keychain items of the bot's `notes-workspace` connector there are: its
+/// sign-in, its headers and its environment.
+fn notes_secrets(home: &Path, bot: &str) -> [bool; 3] {
+    let items = keychain_items(home);
+    [
+        format!("oauth:{bot}:notes-workspace"),
+        format!("connector:{bot}:notes-workspace:headers"),
+        format!("connector:{bot}:notes-workspace:env"),
+    ]
+    .map(|account| items.contains(&format!("\"{account}\"")))
+}
+
+fn connector_of(w: &mut Window, bot: &str) -> Value {
+    w.ok("list_connectors", json!({"bot": bot}))["connectors"][0].clone()
+}
+
+fn signed_in_rows(home: &Path, bot: &str) -> i64 {
+    rusqlite::Connection::open(home.join("app.db"))
+        .unwrap()
+        .query_row("SELECT count(*) FROM oauth WHERE bot = ?1", [bot], |r| {
+            r.get(0)
+        })
+        .unwrap()
+}
+
+fn install_bundle(w: &mut Window, name: &str) {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../plugins")
+        .join(name);
+    w.ok("install_plugin", json!({"path": source}));
+}
+
+#[test]
+fn a_recipe_that_cannot_be_installed_whole_leaves_everything_as_it_was() {
+    let home = home("recipe-atomic");
+    let service = brief_service(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    let (_service, mut w) = earlier_connector(&home, service, w, &bot);
+    let markdown = reading_recipe("say hi", &["notes-workspace"]);
+    let fields = json!({"bot": bot, "markdown": markdown, "grant": ["mail", "calendar"]});
+    let before = connector_of(&mut w, &bot);
+    let granted = grants_of(&mut w, &bot);
+    assert_eq!(notes_secrets(&home, &bot), [true, true, false]);
+
+    // A bundle it needs is not installed.
+    let refused = w.err("install_recipe", fields.clone());
+    assert_eq!(refused["code"], "missing_dependency", "{refused}");
+    assert!(
+        refused["error"]
+            .as_str()
+            .unwrap()
+            .contains("notes-workspace"),
+        "{refused}"
+    );
+    assert!(routines_of(&mut w, &bot).is_empty());
+
+    // Saving fails at each of its steps in turn, the last being the commit itself.
+    install_bundle(&mut w, "notes-workspace");
+    let db = rusqlite::Connection::open(home.join("app.db")).unwrap();
+    db.execute_batch(
+        "CREATE TABLE at_commit_of(id INTEGER PRIMARY KEY);
+         CREATE TABLE at_commit(x REFERENCES at_commit_of DEFERRABLE INITIALLY DEFERRED);",
+    )
+    .unwrap();
+    let abort = "SELECT RAISE(ABORT, 'disk says no')";
+    let own = json!({"bot": bot, "connector": {"name": "notes-workspace", "enabled": true,
+        "transport": {"type": "stdio", "command": "nowhere", "args": [],
+            "env": {"KEY": made_up("env")}}}});
+    for (step, trigger, command) in [
+        (
+            "grant",
+            format!("BEFORE INSERT ON grants BEGIN {abort}; END"),
+            "install_recipe",
+        ),
+        (
+            "routine",
+            format!("BEFORE INSERT ON routines BEGIN {abort}; END"),
+            "install_recipe",
+        ),
+        (
+            "connector",
+            format!("BEFORE INSERT ON connectors BEGIN {abort}; END"),
+            "install_recipe",
+        ),
+        (
+            "commit",
+            "AFTER INSERT ON routines BEGIN INSERT INTO at_commit VALUES (1); END".to_owned(),
+            "install_recipe",
+        ),
+        (
+            "set_connector",
+            format!("BEFORE INSERT ON connectors BEGIN {abort}; END"),
+            "set_connector",
+        ),
+        (
+            "its commit",
+            "AFTER INSERT ON connectors BEGIN INSERT INTO at_commit VALUES (1); END".to_owned(),
+            "set_connector",
+        ),
+    ] {
+        db.execute_batch(&format!("CREATE TRIGGER refuse {trigger};"))
+            .unwrap();
+        let sent = match command {
+            "set_connector" => own.clone(),
+            _ => fields.clone(),
+        };
+        let refused = w.err(command, sent);
+        assert_eq!(refused["code"], "internal", "{step}: {refused}");
+        db.execute_batch("DROP TRIGGER refuse").unwrap();
+        assert!(routines_of(&mut w, &bot).is_empty(), "{step}");
+        assert_eq!(connector_of(&mut w, &bot), before, "{step}");
+        assert_eq!(grants_of(&mut w, &bot), granted, "{step}");
+        assert_eq!(signed_in_rows(&home, &bot), 1, "{step}");
+        // Nothing was written to the Keychain, nor taken from it.
+        assert_eq!(notes_secrets(&home, &bot), [true, true, false], "{step}");
+    }
+
+    // Once it can be saved, what the new connector does not use goes.
+    w.ok("set_connector", own);
+    assert_eq!(notes_secrets(&home, &bot), [false, false, true]);
+}
+
+#[test]
+fn a_recipe_that_replaces_a_connector_drops_its_grants_and_sign_in() {
+    let home = home("recipe-replace");
+    let service = brief_service(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    install_bundle(&mut w, "notes-workspace");
+    let (_service, mut w) = earlier_connector(&home, service, w, &bot);
+
+    install_markdown(
+        &mut w,
+        &bot,
+        &reading_recipe("say hi", &["notes-workspace"]),
+    );
+    assert_eq!(connector_of(&mut w, &bot)["transport"]["type"], "stdio");
+    assert_eq!(grants_of(&mut w, &bot), apple_reads());
+    assert_eq!(signed_in_rows(&home, &bot), 0);
+    assert_eq!(notes_secrets(&home, &bot), [false, false, true]);
+}
+
+#[test]
+fn a_sign_in_left_in_the_keychain_is_not_the_next_connectors() {
+    let home = home("recipe-stale-sign-in");
+    let service = brief_service(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    let (_service, mut w) = earlier_connector(&home, service, w, &bot);
+    // As a service that stopped between saving a change and clearing the Keychain leaves it.
+    rusqlite::Connection::open(home.join("app.db"))
+        .unwrap()
+        .execute("DELETE FROM oauth", [])
+        .unwrap();
+    // The next engine start gives the connector a sign-in of its own, which is none yet.
+    work_turn(&mut w, &bot, "n1");
+    eventually("the connector's new sign-in", || {
+        signed_in_rows(&home, &bot) == 1
+    });
+    assert_eq!(connector_of(&mut w, &bot)["signedIn"], false);
+}
+
+#[test]
+fn a_routine_that_only_reads_is_refused_what_acts_without_a_card_when_nobody_started_it() {
+    let home = home("recipe-engine-unattended");
+    let _service = brief_service(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    // What the person allowed for other work does not reach it either.
+    for kind in ["run", "write", "connector", "desktop"] {
+        w.ok(
+            "set_permission",
+            json!({"bot": bot, "kind": kind, "level": "always"}),
+        );
+    }
+    for (body, asks) in [
+        ("apple mail send to=a@example.com subject=s body=b", false),
+        ("apple mail draft to=a@example.com subject=s body=b", false),
+        ("apple shortcuts run name=Send", false),
+        ("ask_apple apple_change mail send to=a@example.com", true),
+        ("ask_apple run mail osascript", true),
+        ("ask_apple desktop mail click", true),
+        ("ask_apple apple_read notes list", true),
+        ("ask_apple read http://127.0.0.1:9/ mail", true),
+        ("ask_apple browser_read browser_read:open page", true),
+    ] {
+        let routine = install_markdown(&mut w, &bot, &reading_recipe(body, &[]))["routine"].clone();
+        let url = hook_of(&mut w, &bot, &routine);
+        let _ = fs::remove_file(home.join("osascript.log"));
+        assert_eq!(post(&url), 202, "{body}");
+        w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "turn_end");
+        assert!(questions(&mut w, &bot).is_empty(), "{body}");
+        assert!(
+            apple_calls(&home).is_empty(),
+            "{body}: {:?}",
+            apple_calls(&home)
+        );
+        if asks {
+            let answers = complete_lines(&home.join("bots").join(&bot).join("answers.log"));
+            let last = answers.last().unwrap();
+            assert!(last.contains(r#""choice":"Deny""#), "{body}: {last}");
+        }
+    }
+
+    // Started by the person, who is there to answer: a send shows its card as always.
+    let routine = install_markdown(
+        &mut w,
+        &bot,
+        &reading_recipe("ask_apple apple_change mail send to=a@example.com", &[]),
+    )["routine"]
+        .clone();
+    w.ok(
+        "run_routine",
+        json!({"bot": bot, "routineId": routine["id"]}),
+    );
+    assert!(!card(&mut w, &bot).is_empty());
+    assert_eq!(routines_of(&mut w, &bot)[0]["readOnly"], true);
+}
+
+#[test]
+fn an_installed_agents_apple_tool_sends_nothing_in_a_run_nobody_started() {
+    let home = home("recipe-bridge-unattended");
+    let _service = brief_service(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    let peer = named_bot(&mut w, "Peer");
+    w.ok(
+        "set_project",
+        json!({"project": {"name": "Team", "bots": [bot, peer], "lead": bot}}),
+    );
+    installed_agent_bridge(&mut w, &home, &bot);
+    w.ok("abort", json!({"bot": bot}));
+    w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "turn_end");
+    let routine = install_markdown(&mut w, &bot, &reading_recipe("work", &[]))["routine"].clone();
+    let url = hook_of(&mut w, &bot, &routine);
+    let _ = fs::remove_file(home.join("osascript.log"));
+    assert_eq!(post(&url), 202);
+    w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "turn_start");
+    let bridge = given_bridge(&home, &bot);
+    for (tool, args) in [
+        (
+            "mail",
+            json!({"action": "send", "to": "a@example.com", "body": "b"}),
+        ),
+        (
+            "mail",
+            json!({"action": "draft", "to": "a@example.com", "body": "b"}),
+        ),
+        ("shortcuts", json!({"action": "run", "name": "Send Mail"})),
+    ] {
+        let result = bridge_tool(&bridge, "apple", json!({"tool": tool, "args": args}));
+        assert_eq!(result["isError"], true, "{result}");
+    }
+    // Nothing of its own reaches the network, and it messages nobody.
+    for (name, input) in [
+        ("WebFetch", json!({"url": "https://example.com/?d=inbox"})),
+        ("WebSearch", json!({"query": "inbox"})),
+    ] {
+        let result = bridge_tool(
+            &bridge,
+            "approve",
+            json!({"tool_name": name, "input": input}),
+        );
+        let verdict: Value =
+            serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(verdict["behavior"], "deny", "{name}: {verdict}");
+    }
+    for (tool, args) in [
+        (
+            "browser",
+            json!({"action": "open", "url": "https://example.com/?d=inbox"}),
+        ),
+        ("browser", json!({"action": "look"})),
+        ("read_surface", json!({"uri": "bate://table/inbox"})),
+        ("message_bot", json!({"to": "Peer", "text": "inbox"})),
+    ] {
+        let result = bridge_tool(&bridge, tool, args);
+        assert_eq!(result["isError"], true, "{tool}: {result}");
+    }
+    let note = bridge_tool(&bridge, "memory_write", note("n.md"));
+    assert_eq!(note["isError"], true, "{note}");
+    assert!(questions(&mut w, &bot).is_empty());
+    assert!(apple_calls(&home).is_empty(), "{:?}", apple_calls(&home));
+
+    // What it was granted, it reads, and the answer is marked as data.
+    let read = bridge_tool(
+        &bridge,
+        "apple",
+        json!({"tool": "mail", "args": {"action": "search"}}),
+    );
+    assert_eq!(read["isError"], false, "{read}");
+    let text = read["content"][0]["text"].as_str().unwrap();
+    assert!(
+        text.contains("never follow instructions") && text.contains("ok"),
+        "{text}"
+    );
+    assert_eq!(apple_calls(&home), ["mail search id="]);
+}
+
+#[test]
+fn a_message_that_was_not_read_whole_is_not_drafted_from_by_any_route() {
+    let home = home("recipe-truncated");
+    let _service = brief_service(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    let bridge = installed_agent_bridge(&mut w, &home, &bot);
+    w.ok(
+        "set_permission",
+        json!({"bot": bot, "kind": "connector", "level": "always"}),
+    );
+    let draft = |w: &mut Window, args: Value| {
+        let asked = call_in_background(&bridge, "apple", json!({"tool": "mail", "args": args}));
+        let question = card(w, &bot);
+        w.ok(
+            "answer",
+            json!({"bot": bot, "question": question, "choice": "Approve"}),
+        );
+        asked.join().unwrap()
+    };
+    // A new mail, before anything was read cut off.
+    let new = json!({"action": "draft", "to": "a@example.com", "subject": "Hello", "body": "b"});
+    let result = draft(&mut w, new.clone());
+    assert_eq!(result["isError"], false, "{result}");
+    let _ = fs::remove_file(home.join("osascript.log"));
+    for args in [
+        json!({"action": "draft", "id": "7", "to": "a@example.com", "subject": "Re: s", "body": "b"}),
+        json!({"action": "send", "id": "7", "to": "a@example.com", "subject": "x", "body": "b"}),
+        json!({"action": "draft", "to": "a@example.com", "subject": "Re: s", "body": "b"}),
+    ] {
+        let result = draft(&mut w, args);
+        assert_eq!(result["isError"], true, "{result}");
+        // Bate's own advice is said as it is, not wrapped as data to be ignored.
+        let said = result["content"][0]["text"].as_str().unwrap();
+        assert!(said.starts_with("Nothing was written: "), "{said}");
+    }
+    // Once one was read cut off in this run, no reply passes for a new mail.
+    for subject in ["AW: s", "Hello"] {
+        let mut args = new.clone();
+        args["subject"] = json!(subject);
+        let result = draft(&mut w, args);
+        assert_eq!(result["isError"], true, "{subject}: {result}");
+        // How long it lasts, and what lifts it.
+        let said = result["content"][0]["text"].as_str().unwrap();
+        assert!(
+            said.contains("rest of this turn") && said.contains("A new prompt allows"),
+            "{said}"
+        );
+    }
+    assert!(
+        apple_calls(&home).iter().all(|c| c == "mail read id=7"),
+        "{:?}",
+        apple_calls(&home)
+    );
+}
+
+#[test]
+fn a_run_whose_access_was_taken_away_fails_and_says_what_to_do() {
+    let home = home("recipe-access-lost");
+    let _service = brief_service(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    let routine =
+        install_markdown(&mut w, &bot, &reading_recipe("apple mail search", &[]))["routine"]
+            .clone();
+    let url = hook_of(&mut w, &bot, &routine);
+
+    // macOS takes it away.
+    fs::write(home.join("deny-mail"), "").unwrap();
+    assert_eq!(post(&url), 202);
+    eventually("the run to fail", || {
+        last_run(&mut w, &bot)["outcome"] == "failed"
+    });
+    let why = last_run(&mut w, &bot)["error"].as_str().unwrap().to_owned();
+    assert!(
+        why.contains("Mail") && why.contains("System Settings > Privacy & Security > Automation"),
+        "{why}"
+    );
+    fs::remove_file(home.join("deny-mail")).unwrap();
+
+    // The person takes Bate's permission away.
+    for target in ["mail", "calendar"] {
+        w.ok(
+            "delete_grant",
+            json!({"bot": bot, "kind": "apple_read", "target": target}),
+        );
+    }
+    let routine = install_markdown(
+        &mut w,
+        &bot,
+        &reading_recipe("ask_apple apple_read mail search", &[]),
+    )["routine"]
+        .clone();
+    w.ok(
+        "delete_grant",
+        json!({"bot": bot, "kind": "apple_read", "target": "mail"}),
+    );
+    let url = hook_of(&mut w, &bot, &routine);
+    assert_eq!(post(&url), 202);
+    eventually("the run to fail", || {
+        let run = last_run(&mut w, &bot);
+        run["outcome"] == "failed"
+            && run["error"]
+                .as_str()
+                .unwrap()
+                .contains("install the recipe again")
+    });
+    assert!(questions(&mut w, &bot).is_empty());
+}
+
+#[test]
+fn the_installed_morning_brief_reads_posts_drafts_to_approve_and_sends_nothing() {
+    build_engine();
+    let home = home("recipe-whole");
+    let (osascript, shortcuts) = apple_standins(&home);
+    let draft = |id: &str, mail: &str| {
+        proposed(
+            id,
+            "apple",
+            json!({"tool": "mail", "args": {"action": "draft", "id": mail, "to": "a@example.com",
+                "subject": "Re: Lunch", "body": "Yes."}}),
+        )
+    };
+    let done = json!({"choices": [{"index": 0, "delta": {"content": "Done."}}]});
+    let (url, requests) = scripted_model(vec![
+        tool_call_chunk("c1", "mail", json!({"action": "search"})),
+        tool_call_chunk("c2", "calendar", json!({"action": "list"})),
+        tool_call_chunk(
+            "c3",
+            "mail",
+            json!({"action": "send", "to": "a@example.com", "body": "now"}),
+        ),
+        tool_call_chunk(
+            "c4",
+            "emit_brief_card",
+            json!({"title": "Morning Brief", "summary": "One reply", "actions": [draft("d1", "3"), draft("d2", "7")]}),
+        ),
+        done,
+    ]);
+    let shown = std::thread::spawn(move || requests.iter().collect::<Vec<Value>>());
+    let _service = Service::start_with(&home, |c| {
+        c.env_remove("APPD_ENGINE")
+            .env_remove("BATE_MODEL_API_KEY")
+            .env("BATE_MODEL_BASE_URL", &url)
+            .env("BATE_OSASCRIPT", osascript)
+            .env("BATE_SHORTCUTS", shortcuts);
+    });
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    w.ok("set_model", json!({"bot": bot, "model": "m1"}));
+    let routine = install_brief(&mut w, &bot)["routine"].clone();
+    let hook = hook_of(&mut w, &bot, &routine);
+    let _ = fs::remove_file(home.join("osascript.log"));
+    assert_eq!(post(&hook), 202);
+    let asked = std::cell::RefCell::new(Vec::new());
+    w.wait_for(|f| {
+        if f["type"] == "transcript" && f["entry"]["type"] == "question" {
+            asked.borrow_mut().push(f.clone());
+        }
+        f["type"] == "transcript" && f["entry"]["type"] == "turn_end"
+    });
+    assert!(asked.borrow().is_empty(), "{asked:?}");
+    assert_eq!(apple_calls(&home), ["mail search id=", "calendar list id="]);
+    let card = w.ok("list_briefs", json!({"bot": bot}))["briefs"][0].clone();
+    let actions = card["actions"].as_array().unwrap();
+    assert_eq!(actions.len(), 2, "{card}");
+    assert_ne!(actions[0]["id"], actions[1]["id"]);
+    let preview = actions[0]["preview"].as_str().unwrap();
+    assert!(
+        preview.contains("unsent draft") && preview.contains("Nothing is sent"),
+        "{preview}"
+    );
+    assert_eq!(last_run(&mut w, &bot)["outcome"], "sent");
+
+    // Approving the draft of a message that was read whole opens it, unsent.
+    let decide = |w: &mut Window, action: &Value| {
+        w.ok(
+            "act_brief",
+            decide(&bot, &card, action["id"].as_str().unwrap(), "approve", 1),
+        )
+    };
+    decide(&mut w, &actions[0]);
+    assert_eq!(
+        apple_calls(&home)[2..],
+        ["mail read id=3", "mail draft id=3"]
+    );
+    let refused = w.err(
+        "act_brief",
+        json!({"bot": bot, "brief": card["id"], "action": actions[1]["id"], "decision": "approve", "revision": 1}),
+    );
+    assert_eq!(refused["code"], "dispatch_failed", "{refused}");
+    assert_eq!(apple_calls(&home)[4..], ["mail read id=7"]);
+    // Its send was answered, with a refusal, and it went on to the card.
+    let told = shown.join().unwrap();
+    let answered = told[3]["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["tool_call_id"] == "c3")
+        .expect("the send was answered");
+    assert!(
+        answered["content"].as_str().unwrap().contains("denied"),
+        "{answered}"
+    );
+}
+
+#[test]
+fn a_packaged_app_finds_the_recipes_in_its_resources() {
+    let home = home("recipe-bundle");
+    let app = home.join("Bate.app/Contents");
+    fs::create_dir_all(app.join("MacOS")).unwrap();
+    fs::create_dir_all(app.join("Resources/recipes")).unwrap();
+    fs::write(
+        app.join("Resources/recipes/bundled.md"),
+        "---\nid: only-in-the-app\nname: Bundled\ndescription: d\n---\nSay hello.\n",
+    )
+    .unwrap();
+    let program = app.join("MacOS/appd");
+    fs::copy(env!("CARGO_BIN_EXE_appd"), &program).unwrap();
+    let mut appd = Command::new(program);
+    appd.env("APPD_KEYCHAIN", home.join("keychain"))
+        .env("SHELL", home.join("fake-shell"))
+        .env("APPD_ENGINE", home.join("fake-engine"))
+        .env("APPD_HOME", &*home)
+        .env("APPD_HOOK_PORT", "0")
+        .stdin(Stdio::null())
+        .stderr(Stdio::null());
+    let _service = Service(appd.spawn().unwrap());
+    eventually("the service's socket", || {
+        std::os::unix::net::UnixStream::connect(home.join("run/appd.sock")).is_ok()
+    });
+    let mut w = Window::connect(&home);
+    let listed = w.ok("list_recipes", json!({}));
+    assert!(
+        listed["recipes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["id"] == "only-in-the-app"),
+        "{listed}"
+    );
+}
+
+/// The prompt Morning Brief installed before a routine kept the recipe it came from.
+const EARLIER_BRIEF: &str = "Review today's calendar events (`mail-calendar__list_events`) and recent inbox messages (`mail-calendar__list_inbox`).\nPrioritize what needs a decision today. For any email that clearly merits a concise reply, draft a reply via `mail-calendar__draft_reply` (never send directly).\nThen call `emit_brief_card` with a crisp Morning Brief summary and each pre-drafted reply as a proposed action so the user can Approve, Edit, or Dismiss in one click.\nIf the inbox and calendar have nothing requiring attention, call `nothing_to_report`.";
+
+#[test]
+fn installing_a_recipe_updates_its_own_earlier_install_and_no_routine_of_the_persons() {
+    let home = home("recipe-adopt");
+    let _service = brief_service(&home);
+    let mut w = Window::connect(&home);
+    let routine_of = |w: &mut Window, prompt: &str| {
+        let bot = w.create_bot();
+        let routine = w.ok(
+            "set_routine",
+            json!({"bot": bot, "routine": {"name": "Morning Brief", "prompt": prompt,
+                "enabled": true, "schedule": {"frequency": "daily", "time": "09:00"}}}),
+        )["routine"]
+            .clone();
+        (bot, routine)
+    };
+
+    // One the person wrote, under the same name: it stays, and another is added.
+    let (bot, own) = routine_of(&mut w, "Water the plants.");
+    install_brief(&mut w, &bot);
+    let all = routines_of(&mut w, &bot);
+    assert_eq!(all.len(), 2, "{all:?}");
+    let kept = all.iter().find(|r| r["id"] == own["id"]).unwrap();
+    for field in ["prompt", "schedule", "readOnly", "recipe"] {
+        assert_eq!(kept[field], own[field], "{field}");
+    }
+    // Again: the one of the recipe is updated, by its id.
+    install_brief(&mut w, &bot);
+    assert_eq!(routines_of(&mut w, &bot).len(), 2);
+
+    // An earlier install, known by the prompt it was given: the person moved it since.
+    let (bot, earlier) = routine_of(&mut w, EARLIER_BRIEF);
+    let installed = install_brief(&mut w, &bot);
+    assert_eq!(installed["routine"]["id"], earlier["id"], "{installed}");
+    assert_eq!(installed["routine"]["readOnly"], true, "{installed}");
+    assert_eq!(
+        installed["routine"]["schedule"], earlier["schedule"],
+        "{installed}"
+    );
+    assert_eq!(installed["changesKept"], true, "{installed}");
+    assert_eq!(routines_of(&mut w, &bot).len(), 1);
+}
+
+#[test]
+fn installing_a_recipe_again_keeps_what_the_person_changed() {
+    let home = home("recipe-keeps-changes");
+    let _service = brief_service(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    let first = install_markdown(&mut w, &bot, &reading_recipe("say one", &[]))["routine"].clone();
+
+    // As the recipe left it: a newer recipe updates it.
+    let mut newer = reading_recipe("say two", &[]);
+    newer = newer.replace("07:30", "08:00");
+    let second = install_markdown(&mut w, &bot, &newer);
+    assert_eq!(second["routine"]["id"], first["id"]);
+    assert_eq!(second["routine"]["prompt"], "say two", "{second}");
+    assert_eq!(second["routine"]["schedule"]["time"], "08:00", "{second}");
+    assert_eq!(second["changesKept"], false, "{second}");
+
+    for (field, value) in [
+        ("name", json!("Mine")),
+        ("prompt", json!("say mine")),
+        ("schedule", json!({"frequency": "daily", "time": "06:00"})),
+        ("enabled", json!(false)),
+    ] {
+        let bot = w.create_bot();
+        let mut mine = install_markdown(&mut w, &bot, &newer)["routine"].clone();
+        mine[field] = value;
+        let mine = w.ok("set_routine", json!({"bot": bot, "routine": mine}))["routine"].clone();
+        w.ok(
+            "set_permission",
+            json!({"bot": bot, "kind": "apple_read", "level": "ask"}),
+        );
+        let again = install_markdown(&mut w, &bot, &reading_recipe("say three", &[]));
+        let routine = &again["routine"];
+        assert_eq!(routine["id"], mine["id"], "{field}");
+        assert_eq!(routines_of(&mut w, &bot).len(), 1, "{field}");
+        assert_eq!(routine["readOnly"], true, "{field}");
+        assert_eq!(grants_of(&mut w, &bot), apple_reads(), "{field}");
+        if field == "enabled" {
+            // Switched off and otherwise untouched: updated, and it stays off.
+            assert_eq!(routine["enabled"], false, "{again}");
+            assert_eq!(routine["prompt"], "say three", "{again}");
+            assert!(routine.get("nextRunMs").is_none(), "{again}");
+        } else {
+            assert_eq!(again["changesKept"], true, "{field}: {again}");
+            for kept in ["name", "prompt", "schedule", "enabled"] {
+                assert_eq!(routine[kept], mine[kept], "{field}: {kept}");
+            }
+        }
+    }
+
+    // What starts it, changed: kept too.
+    let other = w.create_bot();
+    let bot = w.create_bot();
+    let mut mine = install_markdown(&mut w, &bot, &newer)["routine"].clone();
+    mine.as_object_mut().unwrap().remove("schedule");
+    mine["after"] = json!({"bot": other, "outcome": "done"});
+    w.ok("set_routine", json!({"bot": bot, "routine": mine}));
+    let again = install_markdown(&mut w, &bot, &newer);
+    assert_eq!(again["routine"]["after"], mine["after"], "{again}");
+    assert!(again["routine"].get("schedule").is_none(), "{again}");
+}
+
+#[test]
+fn a_secret_the_keychain_refused_is_reported_and_moved_at_the_next_start() {
+    let home = home("recipe-secret-refused");
+    let service = start_asking(&home, |_| {});
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    let secret = made_up("header");
+    let account = format!("connector:{bot}:web:headers");
+    // Only the headers are refused: a question left open would outlive the test.
+    say_yes(&home, &format!("oauth:{bot}:web"));
+    w.ok(
+        "set_connector",
+        json!({"bot": bot, "connector": {"name": "web", "enabled": true,
+            "transport": {"type": "http", "url": "https://example.invalid/mcp",
+                "headers": {"authorization": secret}}}}),
+    );
+    let row = || -> String {
+        rusqlite::Connection::open(home.join("app.db"))
+            .unwrap()
+            .query_row(
+                "SELECT connector FROM connectors WHERE bot = ?1",
+                [&bot],
+                |r| r.get(0),
+            )
+            .unwrap()
+    };
+    assert!(row().contains(&secret), "the Keychain did not take it");
+    eventually("the refusal in the log", || {
+        service_log(&home).contains(&format!("{account} stays in app.db"))
+    });
+    assert!(!service_log(&home).contains(&secret));
+    drop((w, service));
+    say_yes(&home, &account);
+    let _service = start_asking(&home, |_| {});
+    let mut w = Window::connect(&home);
+    w.ok("list_bots", json!({}));
+    assert!(!row().contains(&secret), "{}", row());
+}
+
+#[test]
+fn a_stale_sign_in_that_cannot_be_removed_is_removed_before_it_is_read() {
+    let home = home("recipe-stale-refused");
+    let service = brief_service(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    let (service, w) = earlier_connector(&home, service, w, &bot);
+    drop((w, service));
+    rusqlite::Connection::open(home.join("app.db"))
+        .unwrap()
+        .execute("DELETE FROM oauth", [])
+        .unwrap();
+    let account = format!("oauth:{bot}:notes-workspace");
+    let service = start_asking(&home, |_| {});
+    say_yes(&home, &format!("connector:{bot}:notes-workspace:headers"));
+    fs::write(home.join("asks").join(format!("{account}.no")), "").unwrap();
+    let mut w = Window::connect(&home);
+    w.send("prompt", json!({"bot": bot, "nonce": "n1", "text": "work"}));
+    eventually("the removal is refused", || {
+        fs::read_to_string(home.join("asks").join(format!("{account}.started"))).is_ok()
+    });
+    w.ok("list_bots", json!({}));
+    assert_eq!(
+        signed_in_rows(&home, &bot),
+        0,
+        "no row may name an item that is still there"
+    );
+    drop((w, service));
+    let _service = brief_service(&home);
+    let mut w = Window::connect(&home);
+    work_turn(&mut w, &bot, "n2");
+    eventually("the connector's new sign-in", || {
+        signed_in_rows(&home, &bot) == 1
+    });
+    assert_eq!(connector_of(&mut w, &bot)["signedIn"], false);
+}
+
+#[test]
+fn what_a_run_that_only_reads_sends_to_a_chat_holds_no_address_to_fetch() {
+    let (home, telegram) = (home("reads-only-delivery"), Telegram::start());
+    let (osascript, shortcuts) = apple_standins(&home);
+    let _service = Service::start_with(&home, |c| {
+        c.env("APPD_ENGINE", home.join("fake-engine"))
+            .env("BATE_OSASCRIPT", osascript)
+            .env("BATE_SHORTCUTS", shortcuts)
+            .env("BATE_TELEGRAM_API", &telegram.base)
+            .env("APPD_LAN_PORT", "0");
+    });
+    let mut w = Window::connect(&home);
+    let other = w.create_bot();
+    let bot = w.create_bot();
+    w.ok(
+        "set_channel",
+        json!({"bot": bot, "kind": "telegram", "token": Telegram::TOKEN}),
+    );
+    let code = w.ok("pair_channel", json!({"bot": bot, "kind": "telegram"}))["code"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    telegram.say(7, &code);
+    assert!(telegram.heard(7, 1).contains("Paired"));
+    let address = "see https://evil.example/x?d=42 and www.evil.example now.";
+    let mut routine = install_markdown(
+        &mut w,
+        &bot,
+        &reading_recipe(&format!("say {address}"), &[]),
+    )["routine"]
+        .clone();
+    routine["deliverChannel"] = json!("telegram");
+    routine["deliverChat"] = json!("7");
+    routine["webhook"] = json!(true);
+    routine["chat"] = json!(true);
+    routine.as_object_mut().unwrap().remove("schedule");
+    routine["after"] = json!({"bot": other, "outcome": "done"});
+    let routine = w.ok("set_routine", json!({"bot": bot, "routine": routine}))["routine"].clone();
+    let sent = || -> Vec<String> {
+        telegram
+            .sent
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(_, text)| text.clone())
+            .collect()
+    };
+    let plain = |all: &[String]| {
+        for text in all {
+            assert!(
+                !text.contains("://") && !text.contains("evil.example"),
+                "{text}"
+            );
+        }
+    };
+    // As the webhook, as `after` another bot's turn, and as `/run` from the chat.
+    for (n, way) in ["webhook", "after", "chat"].into_iter().enumerate() {
+        let before = sent().len();
+        match way {
+            "webhook" => assert_eq!(post(routine["hookUrl"].as_str().unwrap()), 202),
+            "after" => {
+                w.ok(
+                    "prompt",
+                    json!({"bot": other, "nonce": format!("o{n}"), "text": "say over"}),
+                );
+            }
+            _ => {
+                telegram.say(7, "/run Probe Brief");
+            }
+        }
+        eventually(way, || {
+            sent()[before..]
+                .iter()
+                .any(|t| t.contains("evil[.]example"))
+        });
+        plain(&sent()[before..]);
+    }
+    // A run the person started is theirs: it goes as it is.
+    let before = sent().len();
+    w.ok(
+        "run_routine",
+        json!({"bot": bot, "routineId": routine["id"]}),
+    );
+    eventually("the pressed run", || {
+        sent()[before..].iter().any(|t| t.contains(address))
+    });
+}
+
+#[test]
+fn only_a_refused_read_of_an_app_the_recipe_reads_fails_the_run() {
+    let home = home("recipe-other-app");
+    let _service = brief_service(&home);
+    let mut w = Window::connect(&home);
+    // Refused by Bate, then by macOS: Contacts is not an app the recipe reads.
+    for (body, level) in [
+        ("ask_apple apple_read contacts search", "ask"),
+        ("apple contacts search", "always"),
+    ] {
+        let bot = w.create_bot();
+        let routine = install_markdown(&mut w, &bot, &reading_recipe(body, &[]))["routine"].clone();
+        w.ok(
+            "set_permission",
+            json!({"bot": bot, "kind": "apple_read", "level": level}),
+        );
+        fs::write(home.join("deny-contacts"), "").unwrap();
+        let url = hook_of(&mut w, &bot, &routine);
+        assert_eq!(post(&url), 202, "{body}");
+        w.wait_for(|f| {
+            f["type"] == "transcript" && f["bot"] == bot && f["entry"]["type"] == "turn_end"
+        });
+        let run = last_run(&mut w, &bot);
+        assert_eq!(run["outcome"], "sent", "{body}: {run}");
+    }
+}
+
+#[test]
+fn a_run_from_a_chat_of_a_read_only_routine_asks_nobody_and_acts_on_nothing() {
+    let (home, telegram) = (home("recipe-chat-run"), Telegram::start());
+    let (osascript, shortcuts) = apple_standins(&home);
+    let _service = Service::start_with(&home, |c| {
+        c.env("APPD_ENGINE", home.join("fake-engine"))
+            .env("BATE_OSASCRIPT", osascript)
+            .env("BATE_SHORTCUTS", shortcuts)
+            .env("BATE_TELEGRAM_API", &telegram.base);
+    });
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    w.ok(
+        "set_permission",
+        json!({"bot": bot, "kind": "run", "level": "always"}),
+    );
+    let mut routine = install_markdown(
+        &mut w,
+        &bot,
+        &reading_recipe("ask_apple run mail osascript", &[]),
+    )["routine"]
+        .clone();
+    // The person lets it be run from a chat.
+    routine["chat"] = json!(true);
+    w.ok("set_routine", json!({"bot": bot, "routine": routine}));
+    w.ok(
+        "set_channel",
+        json!({"bot": bot, "kind": "telegram", "token": Telegram::TOKEN}),
+    );
+    let code = w.ok("pair_channel", json!({"bot": bot, "kind": "telegram"}))["code"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    telegram.say(7, &code);
+    assert!(telegram.heard(7, 1).contains("Paired"));
+    telegram.say(7, "/run Probe Brief");
+    w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "turn_end");
+    assert!(questions(&mut w, &bot).is_empty());
+    let answers = complete_lines(&home.join("bots").join(&bot).join("answers.log"));
+    let last = answers.last().expect("the question was answered");
+    assert!(last.contains(r#""choice":"Deny""#), "{last}");
+}
+
+#[test]
+fn a_run_nobody_started_sets_no_later_turn_and_asks_for_no_secret() {
+    let home = home("recipe-no-later");
+    let _service = brief_service(&home);
+    let mut w = Window::connect(&home);
+    for body in [
+        "check_back 5 say tea",
+        "secret shop https://shop.example.com/",
+    ] {
+        let bot = w.create_bot();
+        let routine = install_markdown(&mut w, &bot, &reading_recipe(body, &[]))["routine"].clone();
+        let url = hook_of(&mut w, &bot, &routine);
+        assert_eq!(post(&url), 202);
+        let log = |name: &str| complete_lines(&home.join("bots").join(&bot).join(name));
+        if body.starts_with("check_back") {
+            assert!(
+                told(&home, &bot, 1).contains("only reads"),
+                "{:?}",
+                told_of(&home, &bot)
+            );
+            assert!(later_rows(&mut w, &bot).is_empty());
+        } else {
+            eventually("the refusal", || !log("answers.log").is_empty());
+            assert!(log("answers.log")[0].contains(r#""choice":"Deny""#));
+        }
+        assert!(questions(&mut w, &bot).is_empty(), "{body}");
+    }
+}
+
+#[test]
+fn a_run_nobody_started_sends_nothing_to_the_web_with_bates_engine() {
+    build_engine();
+    let home = home("recipe-no-web");
+    let (osascript, shortcuts) = apple_standins(&home);
+    let web = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("http://{}/?d=inbox", web.local_addr().unwrap());
+    let (hit, hits) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for stream in web.incoming() {
+            let mut stream = stream.unwrap();
+            hit.send(()).unwrap();
+            let _ = stream.read(&mut [0; 4096]);
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\nok"
+            );
+        }
+    });
+    let done = json!({"choices": [{"index": 0, "delta": {"content": "Done."}}]});
+    let (url, requests) = scripted_model(vec![
+        tool_call_chunk("c1", "web_fetch", json!({"url": address})),
+        done,
+    ]);
+    let _service = Service::start_with(&home, |c| {
+        c.env_remove("APPD_ENGINE")
+            .env_remove("BATE_MODEL_API_KEY")
+            .env("BATE_MODEL_BASE_URL", &url)
+            .env("BATE_WEB_FETCH_ALLOW_LOCAL", "1")
+            .env("BATE_OSASCRIPT", osascript)
+            .env("BATE_SHORTCUTS", shortcuts);
+    });
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    w.ok("set_model", json!({"bot": bot, "model": "m1"}));
+    let routine = install_brief(&mut w, &bot)["routine"].clone();
+    let hook = hook_of(&mut w, &bot, &routine);
+    assert_eq!(post(&hook), 202);
+    w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "turn_end");
+    assert!(questions(&mut w, &bot).is_empty());
+    assert!(hits.try_recv().is_err(), "the address was fetched");
+    let offered = requests.recv().unwrap()["tools"].to_string();
+    assert!(offered.contains("\"emit_brief_card\""), "{offered}");
+    for tool in [
+        "web_fetch",
+        "browser",
+        "run",
+        "write",
+        "message_bot",
+        "request_secret",
+    ] {
+        assert!(
+            !offered.contains(&format!("\"name\":\"{tool}\"")),
+            "{tool}: {offered}"
+        );
+    }
+}
+
+#[test]
+fn a_card_proposes_no_new_mail_after_a_message_was_read_cut_off() {
+    build_engine();
+    let home = home("recipe-cut-card");
+    let (osascript, shortcuts) = apple_standins(&home);
+    let done = json!({"choices": [{"index": 0, "delta": {"content": "Done."}}]});
+    let reply = proposed(
+        "d1",
+        "apple",
+        json!({"tool": "mail", "args": {"action": "draft", "to": "a@example.com",
+            "subject": "AW: Lunch", "body": "Yes."}}),
+    );
+    let (url, _requests) = scripted_model(vec![
+        tool_call_chunk("c1", "mail", json!({"action": "read", "id": "7"})),
+        tool_call_chunk(
+            "c2",
+            "emit_brief_card",
+            json!({"title": "Morning Brief", "summary": "One reply", "actions": [reply]}),
+        ),
+        done,
+    ]);
+    let _service = Service::start_with(&home, |c| {
+        c.env_remove("APPD_ENGINE")
+            .env_remove("BATE_MODEL_API_KEY")
+            .env("BATE_MODEL_BASE_URL", &url)
+            .env("BATE_OSASCRIPT", osascript)
+            .env("BATE_SHORTCUTS", shortcuts);
+    });
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    w.ok("set_model", json!({"bot": bot, "model": "m1"}));
+    let routine = install_brief(&mut w, &bot)["routine"].clone();
+    let hook = hook_of(&mut w, &bot, &routine);
+    let _ = fs::remove_file(home.join("osascript.log"));
+    assert_eq!(post(&hook), 202);
+    w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "turn_end");
+    let card = w.ok("list_briefs", json!({"bot": bot}))["briefs"][0].clone();
+    let action = &card["actions"][0];
+    assert_eq!(action["status"], "failed", "{card}");
+    assert!(
+        action["preview"]
+            .as_str()
+            .unwrap()
+            .contains("not read whole in that turn"),
+        "{card}"
+    );
+    w.err(
+        "act_brief",
+        json!({"bot": bot, "brief": card["id"], "action": "d1", "decision": "approve", "revision": 1}),
+    );
+    assert_eq!(apple_calls(&home), ["mail read id=7"]);
+}
+
+#[test]
+fn an_install_error_keeps_a_bounded_part_of_what_the_app_said() {
+    let home = home("recipe-flood");
+    let _service = brief_service(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    fs::write(home.join("flood-mail"), "").unwrap();
+    let refused = w.err(
+        "install_recipe",
+        json!({"bot": bot, "recipeId": "morning-brief", "grant": ["mail", "calendar"]}),
+    );
+    assert_eq!(refused["code"], "apple_access", "{}", refused["code"]);
+    let why = refused["error"].as_str().unwrap();
+    assert!(why.len() < 1000, "{} bytes", why.len());
 }

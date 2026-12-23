@@ -243,6 +243,8 @@ pub enum GrantScope {
     Folder,
     /// Matches a command whose parsed argv starts with the granted argv prefix (`Kind::Run`).
     Prefix,
+    /// Matches every read of one Apple app, such as `mail` (`Kind::AppleRead`).
+    App,
 }
 
 impl GrantScope {
@@ -251,6 +253,7 @@ impl GrantScope {
             Self::Exact => "exact",
             Self::Folder => "folder",
             Self::Prefix => "prefix",
+            Self::App => "app",
         }
     }
 
@@ -259,6 +262,7 @@ impl GrantScope {
             "exact" => Some(Self::Exact),
             "folder" => Some(Self::Folder),
             "prefix" => Some(Self::Prefix),
+            "app" => Some(Self::App),
             _ => None,
         }
     }
@@ -273,6 +277,7 @@ impl GrantScope {
             Self::Exact => true,
             Self::Folder => matches!(kind, Kind::Read | Kind::Write),
             Self::Prefix => matches!(kind, Kind::Run),
+            Self::App => matches!(kind, Kind::AppleRead),
         }
     }
 
@@ -282,6 +287,7 @@ impl GrantScope {
             Self::Exact => true,
             Self::Folder => normalize_abs_path(target).is_some(),
             Self::Prefix => is_safe_command_prefix(target),
+            Self::App => crate::apple::app(target).is_some(),
         }
     }
 }
@@ -308,6 +314,10 @@ impl Grant {
             GrantScope::Exact => self.target == target,
             GrantScope::Folder => matches_folder(&self.target, target),
             GrantScope::Prefix => matches_command_prefix(&self.target, target),
+            // The engine's targets are `mail search\n…`, the bridge's `mail:search`.
+            GrantScope::App => target
+                .strip_prefix(self.target.as_str())
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with([' ', ':', '\n'])),
         }
     }
 }
@@ -1273,5 +1283,23 @@ mod tests {
                 "expected None for: {unsafe_cmd:?}"
             );
         }
+    }
+
+    #[test]
+    fn an_app_grant_covers_every_read_of_that_app_and_nothing_else() {
+        let grant = Grant {
+            kind: Kind::AppleRead,
+            target: "mail".into(),
+            scope: GrantScope::App,
+            at_ms: 0,
+        };
+        for target in ["mail:search", "mail read\nid: 3", "mail search"] {
+            assert!(grant.matches(Kind::AppleRead, target), "{target}");
+        }
+        for target in ["mailbox:search", "calendar:list", "notes mail"] {
+            assert!(!grant.matches(Kind::AppleRead, target), "{target}");
+        }
+        assert!(!grant.matches(Kind::AppleChange, "mail:send"));
+        assert!(!GrantScope::App.valid_target("disk"));
     }
 }

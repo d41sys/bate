@@ -87,6 +87,8 @@ export type Routine = {
   watch?: Watch;
   deliverChannel?: string;
   deliverChat?: string;
+  /** A run nobody started only reads (output only). */
+  readOnly?: boolean;
   hookUrl?: string;
   nextRunMs?: number;
   lastRun?: RoutineRun;

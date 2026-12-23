@@ -83,6 +83,10 @@ _Avoid_: backup, archive, template
 A prompt that a bot runs on a schedule or when something triggers it.
 _Avoid_: job, automation, cron
 
+**Recipe**:
+A routine to install: its prompt, what starts it, the bundles it needs and which Apple apps it may read without asking.
+_Avoid_: template, workflow
+
 **Later turn**:
 A turn a bot sets for itself with `check_back`, in the conversation it is in, to run once at a time it names, from one minute to 90 days away. It starts with the bot's own note, under the bot's usual permissions.
 _Avoid_: reminder, timer, scheduled message

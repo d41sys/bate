@@ -475,6 +475,8 @@ pub struct Routine {
     pub name: String,
     pub prompt: String,
     pub enabled: bool,
+    /// A run nobody started only reads.
+    pub read_only: bool,
     pub schedule: Option<Schedule>,
     pub after: Option<After>,
     pub webhook: bool,
@@ -1135,7 +1137,7 @@ fn code_line(k: &Tokens, before: &str, code: &str) -> V {
 
 fn outcome_badge(k: &Tokens, run: &Run) -> V {
     let word = match run.outcome.as_str() {
-        "sent" => "Sent",
+        "sent" => "Done",
         "failed" => "Failed",
         "missed" => "Missed",
         "limit" => "Stopped",
@@ -1271,6 +1273,12 @@ fn row_of(app: &App, k: &Tokens, cx: &Cx, bot: &Bot, r: &Routine) -> V {
                 ),
             );
         }
+    }
+    if r.read_only {
+        lines.push(addons::small(
+            k,
+            "Through Bate it only reads when it runs on its own.",
+        ));
     }
     if let Some(p) = r.precheck.as_deref().filter(|p| !p.is_empty()) {
         lines.push(code_line(k, "Checks first: ", p));

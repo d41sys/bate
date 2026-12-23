@@ -17,6 +17,12 @@ pub struct Recipe {
     pub prompt: String,
     #[serde(default)]
     pub plugins: Vec<String>,
+    /// The Apple apps it reads without asking, once the person grants that at install.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reads: Vec<String>,
+    /// Its routine only reads when nobody started the run.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub read_only: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub schedule: Option<Schedule>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -43,6 +49,8 @@ pub fn parse(text: &str) -> Result<Recipe, String> {
     let mut name = String::new();
     let mut description = String::new();
     let mut plugins = Vec::new();
+    let mut reads = Vec::new();
+    let mut read_only = false;
     let mut sched_freq: Option<Frequency> = None;
     let mut sched_time: Option<String> = None;
     let mut sched_interval: u32 = 1;
@@ -55,6 +63,7 @@ pub fn parse(text: &str) -> Result<Recipe, String> {
     enum Section {
         Top,
         Plugins,
+        Reads,
         Schedule,
         Watch,
         WatchArgs,
@@ -71,12 +80,15 @@ pub fn parse(text: &str) -> Result<Recipe, String> {
         } else if indent == 2 && sec == Section::WatchArgs {
             sec = Section::Watch;
         }
-        if sec == Section::Plugins
+        if matches!(sec, Section::Plugins | Section::Reads)
             && let Some(item) = trimmed.strip_prefix("- ")
         {
             let val = unquote(item.trim());
             if !val.is_empty() {
-                plugins.push(val);
+                match sec {
+                    Section::Reads => reads.push(val),
+                    _ => plugins.push(val),
+                }
             }
             continue;
         }
@@ -89,17 +101,18 @@ pub fn parse(text: &str) -> Result<Recipe, String> {
             (Section::Top, "id") => id = val,
             (Section::Top, "name") => name = val,
             (Section::Top, "description") => description = val,
-            (Section::Top, "plugins") => {
-                if val.is_empty() {
-                    sec = Section::Plugins;
-                } else {
-                    for p in val.trim_matches(['[', ']']).split(',') {
-                        let p = unquote(p.trim());
-                        if !p.is_empty() {
-                            plugins.push(p);
-                        }
-                    }
-                }
+            (Section::Top, "plugins") => match val.is_empty() {
+                true => sec = Section::Plugins,
+                false => plugins.extend(inline_list(&val)),
+            },
+            (Section::Top, "reads") => match val.is_empty() {
+                true => sec = Section::Reads,
+                false => reads.extend(inline_list(&val)),
+            },
+            (Section::Top, "readOnly") => {
+                read_only = val
+                    .parse()
+                    .map_err(|_| "`readOnly` must be true or false")?;
             }
             (Section::Top, "schedule") => sec = Section::Schedule,
             (Section::Top, "watch") => sec = Section::Watch,
@@ -124,6 +137,14 @@ pub fn parse(text: &str) -> Result<Recipe, String> {
     }
     if id.is_empty() || name.is_empty() {
         return Err("recipe frontmatter requires `id` and `name`".into());
+    }
+    if let Some(other) = reads
+        .iter()
+        .find(|r| !["mail", "calendar"].contains(&r.as_str()))
+    {
+        return Err(format!(
+            "`reads` holds `mail` and `calendar`, not `{other}`"
+        ));
     }
     let schedule = match (sched_freq, sched_time) {
         (Some(frequency), Some(time)) => Some(Schedule {
@@ -153,9 +174,19 @@ pub fn parse(text: &str) -> Result<Recipe, String> {
         description,
         prompt,
         plugins,
+        reads,
+        read_only,
         schedule,
         watch,
     })
+}
+
+/// `[a, b]` or `a, b`.
+fn inline_list(val: &str) -> impl Iterator<Item = String> {
+    val.trim_matches(['[', ']'])
+        .split(',')
+        .map(unquote)
+        .filter(|item| !item.is_empty())
 }
 
 fn unquote(s: &str) -> String {
@@ -194,7 +225,42 @@ pub fn to_routine(recipe: &Recipe) -> Routine {
     }
 }
 
+/// Prompts that earlier versions of a starter recipe installed, before a routine kept the id of
+/// its recipe.
+const EARLIER_PROMPTS: [(&str, &str); 1] = [(
+    "morning-brief",
+    "Review today's calendar events (`mail-calendar__list_events`) and recent inbox messages (`mail-calendar__list_inbox`).\nPrioritize what needs a decision today. For any email that clearly merits a concise reply, draft a reply via `mail-calendar__draft_reply` (never send directly).\nThen call `emit_brief_card` with a crisp Morning Brief summary and each pre-drafted reply as a proposed action so the user can Approve, Edit, or Dismiss in one click.\nIf the inbox and calendar have nothing requiring attention, call `nothing_to_report`.",
+)];
+
+/// Whether installing `recipe`, now or in an earlier version, gave a routine the prompt `prompt`.
+pub fn installed_prompt(recipe: &Recipe, prompt: &str) -> bool {
+    prompt == recipe.prompt
+        || EARLIER_PROMPTS
+            .iter()
+            .any(|(id, earlier)| *id == recipe.id && *earlier == prompt)
+}
+
 /// Loads all `.md` recipe files from `dir`.
+/// What an install sets of a routine and the person may change.
+pub fn left(r: &Routine) -> String {
+    serde_json::to_string(&(&r.name, &r.prompt, &r.schedule, &r.watch)).expect("serializable")
+}
+
+/// Whether `routine` is still as installing `recipe` left it, `new` being what an install would
+/// set now. One installed before that was noted is told by being `new` but for an earlier prompt.
+pub fn as_left(routine: &Routine, recipe: &Recipe, new: &Routine) -> bool {
+    routine.after.is_none()
+        && match &routine.recipe_left {
+            Some(was) => *was == left(routine),
+            None => {
+                routine.name == new.name
+                    && installed_prompt(recipe, &routine.prompt)
+                    && routine.schedule == new.schedule
+                    && routine.watch == new.watch
+            }
+        }
+}
+
 pub fn load_dir(dir: &Path) -> Vec<Recipe> {
     let Ok(entries) = fs::read_dir(dir) else {
         return Vec::new();
@@ -213,15 +279,27 @@ pub fn load_dir(dir: &Path) -> Vec<Recipe> {
     out
 }
 
-/// Discovers starter recipes shipped in the repo/bundle alongside user recipes in `APPD_HOME/recipes`.
-pub fn list_all() -> Vec<Recipe> {
-    let mut dirs = vec![crate::paths::home().join("recipes")];
-    if let Ok(exe) = std::env::current_exe()
-        && let Some(parent) = exe.parent()
-    {
-        dirs.push(parent.join("recipes"));
+/// Where recipes are: the person's own, the app bundle's `Contents/Resources`, and, in a debug
+/// build only, the source tree. `exe` is this program, at `Contents/MacOS/appd` in the app.
+fn recipe_dirs(home: &Path, exe: Option<&Path>, debug: bool) -> Vec<PathBuf> {
+    let mut dirs = vec![home.join("recipes")];
+    if let Some(contents) = exe.and_then(Path::parent).and_then(Path::parent) {
+        dirs.push(contents.join("Resources/recipes"));
     }
-    dirs.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../recipes"));
+    if debug {
+        dirs.push(Path::new(env!("CARGO_MANIFEST_DIR")).join("../recipes"));
+    }
+    dirs
+}
+
+/// Loads the shipped starter recipes and the person's own, which win by id.
+pub fn list_all() -> Vec<Recipe> {
+    let exe = std::env::current_exe().ok();
+    let dirs = recipe_dirs(
+        &crate::paths::home(),
+        exe.as_deref(),
+        cfg!(debug_assertions),
+    );
     let mut seen = std::collections::HashSet::new();
     let mut out = Vec::new();
     for d in dirs {
@@ -271,5 +349,18 @@ Compare the updated page content against the previous snapshot. If nothing mater
         assert!(routine.enabled);
         assert_eq!(routine.name, "Page Watch");
         assert!(routine.watch.is_some());
+    }
+
+    #[test]
+    fn a_release_build_looks_in_the_app_and_not_in_the_source_tree() {
+        let app = Path::new("/Applications/Bate.app/Contents");
+        let dirs = recipe_dirs(Path::new("/data"), Some(&app.join("MacOS/appd")), false);
+        assert_eq!(
+            dirs,
+            [
+                PathBuf::from("/data/recipes"),
+                app.join("Resources/recipes")
+            ]
+        );
     }
 }

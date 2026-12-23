@@ -235,6 +235,8 @@ struct Bridge {
     session: Option<String>,
     /// Between `turn_start` and `turn_end`.
     turn: bool,
+    /// The turn only reads: of what the agent asks, only its reads are called that.
+    reads_only: bool,
     /// The agent replays an old conversation: its updates are history, not a turn.
     loading: bool,
     /// A `session/new` or `session/load` is asked and not answered: the session is neither.
@@ -1369,6 +1371,7 @@ impl Bridge {
                     Ok(session) => {
                         respond(id, Ok(()));
                         self.turn = true;
+                        self.reads_only = mode == proto::TurnMode::ReadOnly;
                         out(&Event::TurnStart { nonce });
                         let mut blocks = Vec::new();
                         if !self.context_injected {
@@ -1387,6 +1390,12 @@ impl Bridge {
                             blocks.push(json!({
                                 "type": "text",
                                 "text": "Plan mode (read-only): inspect and propose a concrete plan without modifying files, running commands, or performing external actions."
+                            }));
+                        }
+                        if self.reads_only {
+                            blocks.push(json!({
+                                "type": "text",
+                                "text": "This run only reads, since nobody started it: read what you need and propose what should be done on a card. Do not use the network, and write, run and send nothing."
                             }));
                         }
                         blocks.push(json!({"type": "text", "text": text}));
@@ -1918,7 +1927,11 @@ impl Bridge {
         };
         self.permissions
             .insert(question.clone(), Pending::AgentPermission(permission));
-        let (kind, target) = action(call);
+        let (mut kind, mut target) = action(call);
+        // An agent's "search" may be a search of the web.
+        if self.reads_only && call["kind"] != "read" {
+            (kind, target) = (None, None);
+        }
         self.unstored
             .insert(question.clone(), Instant::now() + deadlines::ACK.get());
         out(&Event::Question {
@@ -2538,6 +2551,7 @@ fn start(program: &str, args: &[String]) -> io::Result<(Child, Bridge, mpsc::Rec
         asked: HashMap::new(),
         session: None,
         turn: false,
+        reads_only: false,
         loading: false,
         opening: false,
         can_load: false,

@@ -347,6 +347,22 @@ pub struct Routine {
     /// Optional deadline (Unix ms): once passed, the routine auto-disables itself.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub until_ms: Option<u64>,
+    /// A run nobody started only reads: whatever acts is refused, with no card. Set by the
+    /// recipe that installed the routine; `set_routine` keeps it.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub read_only: bool,
+    /// The Apple apps its recipe reads: a run that could not read one of them failed. Set and
+    /// kept as `read_only` is.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reads: Vec<String>,
+    /// The id of the recipe that installed the routine: installing it again updates this one.
+    /// `set_routine` keeps it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recipe: Option<String>,
+    /// What installing `recipe` left in the routine, to tell what the person changed since.
+    /// Set by an install; `set_routine` keeps it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recipe_left: Option<String>,
     /// Output only: what the service saw at the last check of `watch`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_check: Option<Check>,

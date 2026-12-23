@@ -83,6 +83,8 @@ cp "$target/release/native" "$app/Contents/MacOS/bate"
 for helper in appd agentcore; do
     cp "$target/release/$helper" "$app/Contents/MacOS/$helper"
 done
+# The starter recipes: a release build reads them here and nowhere in the source tree.
+cp -R recipes "$app/Contents/Resources/recipes"
 window/voice-helper/build.sh "$app/Contents/MacOS/bate-voice"
 sed -e "s/__VERSION__/$version/g" -e "s/__BUILD__/$build/g" window/bundle/Info.plist > "$app/Contents/Info.plist"
 plutil -lint "$app/Contents/Info.plist"
@@ -97,19 +99,22 @@ SIGN_IDENTITY=$identity SIGN_KEYCHAIN=$keychain helper/bundle.sh "$app/Contents/
 
 # Nested code first, the app last: its signature seals what is inside. The identifiers are the
 # ones window/sign-dev.sh gives, so the Keychain still knows the service by them.
-for program in appd agentcore; do
-    # shellcheck disable=SC2086
-    codesign --force --sign "$identity" ${keychain:+--keychain "$keychain"} $sign_options --identifier "com.oursnever.bate.$program" "$app/Contents/MacOS/$program"
-done
+# The service runs the scripts that drive Mail, Calendar and the other Apple apps: without the
+# Apple events entitlement the hardened runtime refuses them and macOS never asks the person.
+# shellcheck disable=SC2086
+codesign --force --sign "$identity" ${keychain:+--keychain "$keychain"} $sign_options --entitlements window/bundle/appd.entitlements --identifier com.oursnever.bate.appd "$app/Contents/MacOS/appd"
+# shellcheck disable=SC2086
+codesign --force --sign "$identity" ${keychain:+--keychain "$keychain"} $sign_options --identifier com.oursnever.bate.agentcore "$app/Contents/MacOS/agentcore"
 # The dictation helper records the microphone itself, so it carries the audio-input entitlement.
 # shellcheck disable=SC2086
 codesign --force --sign "$identity" ${keychain:+--keychain "$keychain"} $sign_options --entitlements window/bundle/audio-input.entitlements --identifier com.oursnever.bate.voice "$app/Contents/MacOS/bate-voice"
 # shellcheck disable=SC2086
 codesign --force --sign "$identity" ${keychain:+--keychain "$keychain"} $sign_options "$app/Contents/Helpers/Bate Helper.app"
 # The window starts the dictation helper, which macOS counts as the window's own request: the
-# hardened runtime denies the microphone to a program without this entitlement.
+# hardened runtime denies the microphone to a program without this entitlement. It also answers
+# to macOS for the service's Apple events.
 # shellcheck disable=SC2086
-codesign --force --sign "$identity" ${keychain:+--keychain "$keychain"} $sign_options --entitlements window/bundle/audio-input.entitlements "$app"
+codesign --force --sign "$identity" ${keychain:+--keychain "$keychain"} $sign_options --entitlements window/bundle/app.entitlements "$app"
 for signed in "$app/Contents/MacOS/appd" "$app/Contents/MacOS/agentcore" "$app/Contents/MacOS/bate-voice" "$app/Contents/Helpers/Bate Helper.app" "$app"; do
     codesign --verify --strict "$signed"
 done

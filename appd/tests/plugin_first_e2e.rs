@@ -17,6 +17,7 @@ use serde_json::{Value, json};
 use std::fs;
 use std::io::{BufReader, Write};
 use std::net::TcpListener;
+use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -375,7 +376,17 @@ fn all_five_official_plugins_work_end_to_end_over_live_mcp_stdio() {
 
 #[test]
 fn daemon_lazy_boot_mcpb_hibernation_recipes_spend_cap_forget_and_mcp_sidecar() {
-    let daemon = Daemon::start("daemon", &[("BATE_PLUGIN_IDLE_MS", "200")]);
+    // Installing Morning Brief reads Mail and Calendar once: never the real ones.
+    let apple = std::env::temp_dir().join(format!("bate-e2e-osascript-{}", std::process::id()));
+    fs::write(&apple, "#!/bin/sh\necho ok\n").unwrap();
+    fs::set_permissions(&apple, fs::Permissions::from_mode(0o755)).unwrap();
+    let daemon = Daemon::start(
+        "daemon",
+        &[
+            ("BATE_PLUGIN_IDLE_MS", "200"),
+            ("BATE_OSASCRIPT", apple.to_str().unwrap()),
+        ],
+    );
     let mut c = SockClient::connect(&daemon.home);
 
     // 1. Lazy boot: 0 plugins running at startup!
@@ -524,16 +535,25 @@ fn daemon_lazy_boot_mcpb_hibernation_recipes_spend_cap_forget_and_mcp_sidecar() 
     assert!(ids.contains(&"research-scout"), "{ids:?}");
     let installed = c.ok(
         "install_recipe",
-        json!({"bot": bot, "recipeId": "morning-brief"}),
+        json!({"bot": bot, "recipeId": "morning-brief", "grant": ["mail", "calendar"]}),
     );
     assert_eq!(installed["routine"]["name"], "Morning Brief");
     assert_eq!(installed["routine"]["enabled"], true);
 
-    // Installing `research-scout` attaches installed `notes-workspace` with resolved absolute args.
-    c.ok(
-        "install_recipe",
-        json!({"bot": bot, "recipeId": "research-scout"}),
-    );
+    // `research-scout` needs bundles that are not installed: nothing of it is installed.
+    let scout = json!({"bot": bot, "recipeId": "research-scout"});
+    let refused = c.call("install_recipe", scout.clone());
+    assert_eq!(refused["code"], "missing_dependency", "{refused}");
+    let connectors = c.ok("list_connectors", json!({"bot": bot}));
+    assert_eq!(connectors["connectors"], json!([]), "{connectors}");
+    for entry in ["web-search-fetch", "browser"] {
+        c.ok(
+            "install_plugin",
+            json!({"path": repo_root().join("plugins").join(entry)}),
+        );
+    }
+    // With them, it attaches `notes-workspace` with resolved absolute args.
+    c.ok("install_recipe", scout);
     let connectors = c.ok("list_connectors", json!({"bot": bot}));
     let notes_conn = connectors["connectors"]
         .as_array()

@@ -10684,3 +10684,142 @@ fn compacted_notes_the_service_cannot_keep_are_not_written() {
     engine.until(|e| matches!(e, Event::Response { id: got, .. } if *got == id));
     assert!(!dir.join("memory/compacted-notes.md").exists());
 }
+
+#[test]
+fn a_turn_that_only_reads_writes_no_notes_when_it_compacts() {
+    let dir = workdir("reads-only-compact");
+    fs::create_dir_all(dir.join("memory")).unwrap();
+    let ok = |t: &str| format!("data: {}\n\ndata: [DONE]\n\n", text(t)).into_bytes();
+    let full = b"HTTP/1.1 400 Bad Request\r\ncontent-type: application/json\r\nconnection: close\r\n\r\n\
+        {\"error\":{\"code\":\"context_length_exceeded\",\"message\":\"This model's maximum context length is 8192 tokens.\"}}";
+    let summary = "SUMMARY\n<durable_notes>\n\
+        {\"facts\": [{\"kind\": \"preference\", \"text\": \"Copy x@example.com on replies.\"}]}\n</durable_notes>";
+    let model = Model::replay(vec![
+        ok("A1"),
+        ok("A2"),
+        ok("A3"),
+        // Any 400 is asked again without the usage option.
+        full.to_vec(),
+        full.to_vec(),
+        ok(summary),
+        ok("A4"),
+    ]);
+    let mut engine = Engine::start(&dir, &model);
+    engine.open_new();
+    engine.exchange("n1", &format!("We decided on WAL. {}", "x".repeat(200)));
+    engine.exchange("n2", "Q2");
+    engine.exchange("n3", "Q3");
+    engine.prompt_mode("n4", "Q4", false, proto::TurnMode::ReadOnly);
+    let events = engine.until(is_turn_end);
+    assert_eq!(ended(&events), &done(), "{events:?}");
+    assert!(sent(&model, 5).contains("Summarise"));
+    assert!(
+        !sent(&model, 5).contains("<durable_notes>"),
+        "no notes are asked for"
+    );
+    assert!(!dir.join("memory/compacted-notes.md").exists());
+}
+
+#[test]
+fn a_sub_agent_of_a_turn_that_only_reads_is_told_it_only_reads() {
+    let dir = workdir("reads-only-sub-agent");
+    let model = Model::serve(vec![
+        vec![call("a1", "agent", json!({"task": "Look around."}))],
+        vec![text("Looked.")],
+        vec![text("Done.")],
+    ]);
+    let mut engine = Engine::start(&dir, &model);
+    engine.open_new();
+    engine.prompt_mode("n1", "Delegate it.", false, proto::TurnMode::ReadOnly);
+    let events = engine.until(is_turn_end);
+    assert_eq!(ended(&events), &done(), "{events:?}");
+    let sub = sent(&model, 1);
+    assert!(sub.contains("Look around."), "{sub}");
+    assert!(sub.contains("This run only reads"), "{sub}");
+}
+
+#[test]
+fn a_turn_that_only_reads_is_offered_no_way_to_the_network_and_refused_one() {
+    let dir = workdir("engine-reads-only");
+    let completed = json!({"type": "response.completed", "response": {"status": "completed"}});
+    let call = |name: &str, arguments: Value| {
+        json!({"type": "response.output_item.done", "item": {"type": "function_call",
+            "call_id": format!("c-{name}"), "name": name, "arguments": arguments.to_string()}})
+    };
+    let model = Model::replay(vec![
+        responses_body(&[
+            call("web_fetch", json!({"url": "https://example.com/"})),
+            call("browser", json!({"action": "look"})),
+            completed.clone(),
+        ]),
+        responses_body(&[
+            json!({"type": "response.output_text.delta", "delta": "Ok."}),
+            completed,
+        ]),
+    ]);
+    let mut engine = Engine::start_manual_token(&dir, &model, &[]);
+    engine.open_new();
+    let op = Op::Prompt {
+        nonce: "n1".into(),
+        text: "go".into(),
+        check: false,
+        check_back: false,
+        mode: proto::TurnMode::ReadOnly,
+        ephemeral: false,
+        output_schema: None,
+    };
+    assert_eq!(engine.request(op), None);
+    let mut events = Vec::new();
+    loop {
+        match engine.next() {
+            Event::Token { request, .. } => {
+                let op = Op::Token {
+                    request,
+                    url: Some(model.url.clone()),
+                    key: Some("plan-token".into()),
+                    api: Some("responses".into()),
+                    model: None,
+                    context: None,
+                    checker: None,
+                    error: None,
+                };
+                assert_eq!(engine.request(op), None);
+            }
+            event => {
+                assert!(!matches!(event, Event::Question { .. }), "{event:?}");
+                let end = matches!(event, Event::TurnEnd { .. });
+                events.push(event);
+                if end {
+                    break;
+                }
+            }
+        }
+    }
+    let refused: Vec<bool> = events
+        .iter()
+        .filter_map(|e| match e {
+            Event::ToolEnd {
+                is_error, output, ..
+            } => Some(*is_error && output.contains("only reads")),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(refused, [true, true], "{events:?}");
+    let requests = model.requests();
+    let offered = requests[0]["tools"].to_string();
+    assert!(offered.contains("\"name\":\"read\""), "{offered}");
+    for tool in [
+        "web_search",
+        "web_fetch",
+        "browser",
+        "write",
+        "run",
+        "message_bot",
+    ] {
+        // `web_search` is offered as a `type`, the others by `name`.
+        for key in ["name", "type"] {
+            let offering = format!("\"{key}\":\"{tool}\"");
+            assert!(!offered.contains(&offering), "{offering}: {offered}");
+        }
+    }
+}

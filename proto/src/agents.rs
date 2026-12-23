@@ -19,7 +19,8 @@ pub enum Agent {
     Cli(Cli),
 }
 
-/// Whether a Plan turn keeps the agent's own tools from changing anything.
+/// Whether a Plan turn, and a run that only reads, keeps the agent's own tools from changing
+/// anything.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Plan {
     /// The agent's own read-only mode or tool list.

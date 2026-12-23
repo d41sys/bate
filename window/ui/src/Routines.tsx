@@ -8,7 +8,7 @@ import { inShell, listen, openInBrowser, request } from "./service.ts";
 import type { After, Bot, Connector, Frequency, Permissions, Routine, RoutineRun } from "./types.ts";
 import { useLater } from "./useLater.ts";
 
-const OUTCOME: Record<RoutineRun["outcome"], string> = { sent: "Sent", failed: "Failed", missed: "Missed", limit: "Stopped", skipped: "Skipped" };
+const OUTCOME: Record<RoutineRun["outcome"], string> = { sent: "Done", failed: "Failed", missed: "Missed", limit: "Stopped", skipped: "Skipped" };
 const CHANNEL_NAME: Record<string, string> = { telegram: "Telegram", discord: "Discord" };
 type PairedChat = { kind: string; chat: string; name: string };
 const deliverKey = (channel?: string, chat?: string) => (channel && chat ? `${channel}:${chat}` : "");
@@ -153,6 +153,7 @@ export function Routines({ bot }: { bot: string }) {
                   {r.lastRun && skipWhy(r.lastRun) && <small>{skipWhy(r.lastRun)}</small>}
                   {r.lastRun?.tokens && <small>Used {tokenCount(r.lastRun.tokens)}</small>}
                   {r.lastRun?.reason === "signed_out" && r.lastRun.detail && <button className="small" onClick={() => void run(request<{ url: string }>("sign_in_connector", { bot, name: r.lastRun!.detail }).then((d) => openInBrowser(d.url)))}>Sign in to {r.lastRun.detail}</button>}
+                  {r.readOnly && <small>Through Bate it only reads when it runs on its own.</small>}
                   {r.precheck && <small>Checks first: <code>{r.precheck}</code></small>}
                   {r.chat && <small>From a paired chat: write /run {r.name}</small>}
                   {r.deliverChannel && r.deliverChat && <small>Sends reply to {CHANNEL_NAME[r.deliverChannel] ?? r.deliverChannel} ({r.deliverChat})</small>}

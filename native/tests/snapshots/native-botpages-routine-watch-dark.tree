@@ -147,8 +147,8 @@ generic @0,0,900,760
            generic @304,76,321.42,18
             heading @304,76,95.04,18 t="Morning digest"
             generic @399.04,85,4,0
-            generic @403.04,76.5,44.57,17
-             text @412.04,77.5,26.57,15 t="Sent"
+            generic @403.04,76.5,48.21,17
+             text @412.04,77.5,30.21,15 t="Done"
            text @304,94,321.42,16 t="Every day from 08:00"
            text @304,110,321.42,16 t="Next: Tomorrow 11:45. Last: Today 11:45"
            text @304,126,321.42,16 t="Used 18,840 tokens"
@@ -181,8 +181,8 @@ generic @0,0,900,760
            generic @304,238,321.42,18
             heading @304,238,117.38,18 t="Check Quill's work"
             generic @421.38,247,4,0
-            generic @425.38,238.5,44.57,17
-             text @434.38,239.5,26.57,15 t="Sent"
+            generic @425.38,238.5,48.21,17
+             text @434.38,239.5,30.21,15 t="Done"
            text @304,256,321.42,16 t="After Quill finishes a turn"
            text @304,272,321.42,16 t="Last: Today 18:45 (after another bot)"
           generic @637.42,248,214.58,30

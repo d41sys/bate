@@ -64,13 +64,18 @@ pub struct Request {
     pub op: Op,
 }
 
-/// Whether a turn may change files / run actions (`Act`) or is strictly read-only (`Plan`).
+/// Whether a turn may change files / run actions (`Act`), plans without changing anything
+/// (`Plan`), or is a run nobody started that only reads (`ReadOnly`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TurnMode {
     #[default]
     Act,
     Plan,
+    /// A run of a read-only routine that nobody started: the engine offers only tools that read
+    /// what is on this Mac, and nothing that reaches the network. The service's own to set: a
+    /// client's `mode` is `act` or `plan`.
+    ReadOnly,
 }
 
 impl TurnMode {
@@ -86,6 +91,7 @@ impl TurnMode {
         match self {
             Self::Act => "act",
             Self::Plan => "plan",
+            Self::ReadOnly => "read_only",
         }
     }
 

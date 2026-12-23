@@ -485,9 +485,10 @@ echo '{{"type":"turn.completed","usage":{{"input_tokens":300,"cached_input_token
     let log = fs::read_to_string(&args_log).unwrap();
     let lines: Vec<&str> = log.lines().collect();
     assert_eq!(lines.len(), 2);
-    assert!(lines[0].starts_with("exec --json"));
+    // `exec resume` takes no `--sandbox` of its own: codex wants it before the subcommand.
+    assert!(lines[0].starts_with("exec --sandbox workspace-write --json"));
     assert!(
-        lines[1].starts_with("exec resume thread-77 --json"),
+        lines[1].starts_with("exec --sandbox workspace-write resume thread-77 --json"),
         "expected resume, got: {}",
         lines[1]
     );

@@ -92,7 +92,9 @@ fn sign_dev_enforces_hardened_runtime() {
     // Which entitlements each program gets.
     for required in [
         "native:debug) entitlements=window/bundle/dev-debug-audio.entitlements",
-        "native:*) entitlements=window/bundle/audio-input.entitlements",
+        "native:*) entitlements=window/bundle/app.entitlements",
+        "appd:debug) entitlements=window/bundle/dev-debug-appd.entitlements",
+        "appd:*) entitlements=window/bundle/appd.entitlements",
         "*:debug) entitlements=window/bundle/dev-debug.entitlements",
     ] {
         assert!(script.contains(required), "sign-dev.sh missing {required}");
@@ -136,6 +138,13 @@ fn sign_dev_enforces_hardened_runtime() {
         has("dev-debug-audio.entitlements", task) && has("dev-debug-audio.entitlements", audio)
     );
     assert!(has("audio-input.entitlements", audio) && !has("audio-input.entitlements", task));
+    // The window and the service send Apple events signed for development as in the bundle.
+    let events = "com.apple.security.automation.apple-events";
+    for name in ["app", "appd", "dev-debug-audio", "dev-debug-appd"] {
+        assert!(has(&format!("{name}.entitlements"), events), "{name}");
+    }
+    assert!(has("dev-debug-appd.entitlements", task));
+    assert!(!has("app.entitlements", task) && !has("appd.entitlements", task));
 }
 
 #[test]
@@ -179,6 +188,9 @@ fn bundle_script_validates_plist_cleans_temps_and_verifies_nested_code() {
         r#"plutil -lint "$app/Contents/Info.plist""#,
         r#""$app/Contents/MacOS/appd""#,
         r#""$app/Contents/MacOS/agentcore""#,
+        r#"cp -R recipes "$app/Contents/Resources/recipes""#,
+        r#"--entitlements window/bundle/appd.entitlements --identifier com.oursnever.bate.appd "$app/Contents/MacOS/appd""#,
+        r#"--entitlements window/bundle/app.entitlements "$app""#,
         r#"window/voice-helper/build.sh "$app/Contents/MacOS/bate-voice""#,
         r#"--entitlements window/bundle/audio-input.entitlements --identifier com.oursnever.bate.voice "$app/Contents/MacOS/bate-voice""#,
         r#""$app/Contents/Helpers/Bate Helper.app""#,

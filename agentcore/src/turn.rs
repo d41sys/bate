@@ -465,6 +465,28 @@ const PLAN_MODE_BLOCKED: &str = "Blocked: this turn is in Plan mode (read-only).
 /// Appended to the system prompt when a turn runs in read-only Plan mode.
 const PLAN_MODE_SYSTEM: &str = "\n\nPlan mode (read-only): this turn is strictly read-only. You may inspect files, search the codebase, fetch web pages, and outline steps with `plan`, but you cannot write or edit files, run commands, message other bots, or perform external actions. Inspect what you need and propose a concrete plan without making changes; ask the user before switching to Act mode to apply changes.";
 
+/// Returned to the model when a turn that only reads is asked for more than that.
+const READS_ONLY_BLOCKED: &str = "Blocked: this run only reads, since nobody started it. Propose the action on a card for the person to approve.";
+/// Appended to the system prompt when a turn only reads.
+const READS_ONLY_SYSTEM: &str = "\n\nThis run only reads, since nobody started it: nothing reaches the network, and nothing is written, run or sent. Read what you need, and put what should be done on a card with `emit_brief_card` for the person to approve.";
+
+/// Whether a turn that only reads has `tool`: a new tool is not one until it is listed here.
+/// Of an Apple app's tool the service refuses what changes something.
+fn only_reads_tool(tool: &str) -> bool {
+    matches!(
+        tool,
+        "read" | "search" | "find_files" | PLAN | AGENT | FAN_OUT
+    ) || matches!(tool, EMIT_BRIEF_CARD | NOTHING_TO_REPORT | FINAL_OUTPUT)
+        || proto::apple::app(tool).is_some()
+}
+
+/// Leaves in `tools` those a turn that only reads has.
+fn retain_reading(tools: &mut Value) {
+    if let Value::Array(list) = tools {
+        list.retain(|t| t["function"]["name"].as_str().is_some_and(only_reads_tool));
+    }
+}
+
 /// Whether `tool` is permitted during a read-only Plan-mode turn.
 fn is_plan_mode_tool(tool: &str) -> bool {
     matches!(tool, "read" | "search" | "find_files" | "web_fetch" | PLAN)
@@ -2213,8 +2235,8 @@ impl Turn {
             Err("Not run: the turn was aborted.".into())
         } else if let Some(why) = skip {
             Err(format!("Not run: {why}"))
-        } else if self.mode.is_plan() && !is_plan_mode_tool(&call.name) {
-            Err(PLAN_MODE_BLOCKED.into())
+        } else if let Some(why) = self.mode_refusal(&call.name) {
+            Err(why.into())
         } else {
             args.and_then(|args| self.call(mcp, &call.name, &args, depth))
         };
@@ -2251,7 +2273,12 @@ impl Turn {
     fn sub_agent(&self, mcp: &mut Servers, task: &str, depth: usize) -> Result<String, String> {
         static STARTED: AtomicU64 = AtomicU64::new(0);
         let n = STARTED.fetch_add(1, Ordering::Relaxed) + 1;
-        let system = self.system_for(Some(task)) + &connector_instructions(mcp) + SUB_AGENT;
+        // A connector's own words are for a turn that may call it.
+        let guidance = match self.mode {
+            TurnMode::ReadOnly => READS_ONLY_SYSTEM.to_owned(),
+            TurnMode::Act | TurnMode::Plan => connector_instructions(mcp),
+        };
+        let system = self.system_for(Some(task)) + &guidance + SUB_AGENT;
         let tools = self.tools(mcp, depth);
         let mut messages = vec![json!({"role": "user", "content": task})];
         let mut unnamed = 0;
@@ -2568,7 +2595,7 @@ impl Turn {
             return plan_mode_tool_list();
         }
         let output_schema = self.output_schema.as_ref().filter(|_| depth == 0);
-        if should_defer_schemas(mcp, &self.blocked_tools) {
+        let mut tools = if should_defer_schemas(mcp, &self.blocked_tools) {
             let hydrated = lock(&self.hydrated_tools).clone();
             tool_list(
                 mcp,
@@ -2589,6 +2616,19 @@ impl Turn {
                 self.check_back,
                 output_schema,
             )
+        };
+        if self.mode == TurnMode::ReadOnly {
+            retain_reading(&mut tools);
+        }
+        tools
+    }
+
+    /// Why the turn's mode does not let `tool` run.
+    fn mode_refusal(&self, tool: &str) -> Option<&'static str> {
+        match self.mode {
+            TurnMode::Plan if !is_plan_mode_tool(tool) => Some(PLAN_MODE_BLOCKED),
+            TurnMode::ReadOnly if !only_reads_tool(tool) => Some(READS_ONLY_BLOCKED),
+            _ => None,
         }
     }
 
@@ -2596,6 +2636,10 @@ impl Turn {
         let mut base = self.system_for(user_prompt);
         if self.mode.is_plan() {
             base.push_str(PLAN_MODE_SYSTEM);
+            return base;
+        }
+        if self.mode == TurnMode::ReadOnly {
+            base.push_str(READS_ONLY_SYSTEM);
             return base;
         }
         base.push_str(&connector_instructions(mcp));
@@ -2630,7 +2674,7 @@ impl Turn {
         } else {
             ""
         };
-        let peers: &[Peer] = if self.mode.is_plan() {
+        let peers: &[Peer] = if self.mode != TurnMode::Act {
             &[]
         } else {
             &self.peers
@@ -2780,7 +2824,7 @@ impl Turn {
             messages,
             last,
             tools,
-            web_search: self.web_search,
+            web_search: self.web_search && self.mode != TurnMode::ReadOnly,
             cache_key: None,
             prompt_cache: true,
         }
@@ -3012,7 +3056,8 @@ impl Turn {
             &messages[..cut]
         };
         let extract_notes = !self.ephemeral
-            && !self.mode.is_plan()
+            // Notes are a write: Plan writes nothing, and nobody started a run that only reads.
+            && self.mode == TurnMode::Act
             && has_substantive_turns(older)
             && crate::memory::is_writable_memory_dir(&self.dir);
         let base_prompt = if session.starts_with_summary() {
@@ -3080,8 +3125,8 @@ impl Turn {
         args: &Map<String, Value>,
         depth: usize,
     ) -> Result<String, String> {
-        if self.mode.is_plan() && !is_plan_mode_tool(tool) {
-            return Err(PLAN_MODE_BLOCKED.into());
+        if let Some(why) = self.mode_refusal(tool) {
+            return Err(why.into());
         }
         if tool == LOAD_TOOL_SCHEMA {
             return self.load_tool_schema(mcp, args);
@@ -3545,7 +3590,10 @@ impl Turn {
             .unwrap_or(&primary_model)
             .to_owned();
         let system = self.system() + FAN_OUT_SYSTEM;
-        let tools = read_only_tool_list();
+        let mut tools = read_only_tool_list();
+        if self.mode == TurnMode::ReadOnly {
+            retain_reading(&mut tools);
+        }
         let results: Vec<Value> = std::thread::scope(|scope| {
             let handles: Vec<_> = tasks
                 .iter()
@@ -3683,6 +3731,8 @@ impl Turn {
             Err("Not run: the turn was aborted.".into())
         } else if let Some(why) = skip {
             Err(format!("Not run: {why}"))
+        } else if let Some(why) = self.mode_refusal(&call.name) {
+            Err(why.into())
         } else if !matches!(call.name.as_str(), "read" | "search" | "web_fetch") {
             Err(format!(
                 "fan_out workers are strictly read-only; tool `{}` is not permitted",

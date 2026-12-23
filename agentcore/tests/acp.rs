@@ -70,6 +70,8 @@ while IFS= read -r line; do
         *'use a tool'*)
           update '{"sessionUpdate":"tool_call","toolCallId":"t1","title":"List files","kind":"execute","status":"pending","rawInput":{"command":"ls -la"}}'
           say '{"jsonrpc":"2.0","id":900,"method":"session/request_permission","params":{"sessionId":"s1","toolCall":{"toolCallId":"t1","title":"List files","kind":"execute","rawInput":{"command":"ls -la"}},"options":[{"optionId":"ever","name":"Always allow","kind":"allow_always"},{"optionId":"yes","name":"Allow","kind":"allow_once"},{"optionId":"no","name":"Reject","kind":"reject_once"}]}}' ;;
+        *'search the web'*)
+          say "{\"jsonrpc\":\"2.0\",\"id\":904,\"method\":\"session/request_permission\",\"params\":{\"sessionId\":\"$session\",\"toolCall\":{\"toolCallId\":\"t4\",\"title\":\"Search the web for inbox\",\"kind\":\"search\"},\"options\":[{\"optionId\":\"yes\",\"name\":\"Allow\",\"kind\":\"allow_once\"},{\"optionId\":\"no\",\"name\":\"Reject\",\"kind\":\"reject_once\"}]}}" ;;
         *'edit two files'*)
           say "{\"jsonrpc\":\"2.0\",\"id\":902,\"method\":\"session/request_permission\",\"params\":{\"sessionId\":\"$session\",\"toolCall\":{\"toolCallId\":\"t2\",\"title\":\"Edit two files\",\"kind\":\"edit\",\"locations\":[{\"path\":\"a.txt\"},{\"path\":\"b.txt\"}]},\"options\":[{\"optionId\":\"ever\",\"name\":\"Always allow\",\"kind\":\"allow_always\"},{\"optionId\":\"no\",\"name\":\"Reject\",\"kind\":\"reject_once\"}]}}" ;;
         *'late ask'*)
@@ -141,7 +143,7 @@ while IFS= read -r line; do
           update '{"sessionUpdate":"tool_call_update","toolCallId":"t1","status":"failed","rawOutput":"not allowed"}' ;;
       esac
       result "$prompt" '{"stopReason":"end_turn"}' ;;
-    '{"id":902,'*)
+    '{"id":902,'*|'{"id":904,'*)
       result "$prompt" '{"stopReason":"end_turn"}' ;;
     '{"id":903,'*)
       result "$prompt" '{"stopReason":"cancelled"}' ;;
@@ -2205,5 +2207,40 @@ fn a_client_write_whose_copy_the_service_cannot_keep_is_refused() {
             fs::read_to_string(bridge.dir.join("existing.txt")).unwrap(),
             "old text"
         );
+    }
+}
+
+#[test]
+fn in_a_turn_that_only_reads_the_agents_search_is_not_passed_on_as_a_read() {
+    let mut bridge = Bridge::start("acp-reads-only");
+    assert_eq!(bridge.request(Op::Start { bot: "b".into() }), None);
+    assert!(matches!(bridge.next(), Event::Session { .. }));
+    for (mode, expected) in [
+        (proto::TurnMode::Act, Some(proto::permissions::Kind::Read)),
+        (proto::TurnMode::ReadOnly, None),
+    ] {
+        let op = Op::Prompt {
+            nonce: "n".into(),
+            text: "search the web".into(),
+            check: false,
+            check_back: false,
+            mode,
+            ephemeral: false,
+            output_schema: None,
+        };
+        assert_eq!(bridge.request(op), None);
+        assert_eq!(bridge.next(), Event::TurnStart { nonce: "n".into() });
+        let (question, kind) = loop {
+            if let Event::Question { question, kind, .. } = bridge.next() {
+                break (question, kind);
+            }
+        };
+        assert_eq!(kind, expected, "{mode:?}");
+        let answer = Op::Answer {
+            question,
+            choice: "Deny".into(),
+        };
+        assert_eq!(bridge.request(answer), None);
+        bridge.rest();
     }
 }
