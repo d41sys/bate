@@ -616,7 +616,6 @@ pub fn queue_paused_banner(app: &App, k: &Tokens) -> Option<V> {
             .pad_xy(SPACE_4, SPACE_2)
             .radius(RADIUS_M)
             .fill(k.warn_soft)
-            .shadow(Shadow::inset(0.0, 0.0, 0.0, 1.0, k.warn.with_alpha(0.32)))
             .child(
                 text(words)
                     .font_size(SIZE_SMALL)

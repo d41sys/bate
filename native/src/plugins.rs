@@ -11,7 +11,7 @@ use crate::resource::Resource;
 use crate::tokens::*;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use weft::{Cx, El, Role, Shadow, col};
+use weft::{Cx, El, Role, col};
 
 type V = El<App>;
 
@@ -451,7 +451,6 @@ pub fn body(app: &App, cx: &Cx, k: &Tokens) -> V {
         .gap(SPACE_2)
         .radius(RADIUS_M)
         .fill(k.bg_soft)
-        .shadow(Shadow::inset(0.0, 0.0, 0.0, 1.0, k.border))
         .child(
             col()
                 .gap(SPACE_1)
@@ -527,7 +526,6 @@ pub fn body(app: &App, cx: &Cx, k: &Tokens) -> V {
                 .gap(SPACE_2)
                 .radius(RADIUS_M)
                 .fill(k.bg_soft)
-                .shadow(Shadow::inset(0.0, 0.0, 0.0, 1.0, k.border))
                 .child(
                     words(
                         format!("{title} v{}", diff.manifest.version),

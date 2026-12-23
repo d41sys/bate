@@ -116,7 +116,6 @@ pub fn action(
             .pad_xy(pad, 0.0)
             .radius(RADIUS_M)
             .fill(k.tile_fill())
-            .shadow(Shadow::inset(0.0, 0.0, 0.0, 1.0, k.border))
             .justify(Justify::Center)
             .child(
                 text(words_of)
@@ -654,7 +653,6 @@ pub fn tile(k: &Tokens, content: Vec<V>) -> V {
         .gap(SPACE_1)
         .radius(RADIUS_M)
         .fill(k.bg_soft)
-        .shadow(Shadow::inset(0.0, 0.0, 0.0, 1.0, k.border))
         .children(content)
 }
 

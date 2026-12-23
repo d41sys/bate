@@ -33,7 +33,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use weft::{
-    Act, Align, Anchor, ColorExt, Cx, El, Justify, KeyEvent, Proxy, Role, Runtime, Shadow, Window,
+    Act, Align, Anchor, ColorExt, Cx, El, Justify, KeyEvent, Proxy, Role, Runtime, Window,
     WindowLevel, WindowPlace, col, el, row, text, text_area,
 };
 
@@ -1296,7 +1296,6 @@ fn answering(app: &App, cx: &Cx, k: &Tokens, panel: &Panel, root: V) -> V {
                     .radius(RADIUS_PILL)
                     .fill(k.bg_soft_2)
                     .hover_fill(k.bg_soft_3)
-                    .shadow(Shadow::inset(0.0, 0.0, 0.0, 1.0, k.border_strong))
                     .tip(prompt)
                     .on_press(move |app: &mut App| refine(app, prompt))
                     .child(

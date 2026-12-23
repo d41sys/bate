@@ -99,27 +99,6 @@ fn the_icon_and_the_card_chosen_for_a_new_bot_are_ringed_the_same_way() {
 }
 
 #[test]
-fn a_turn_that_failed_has_the_one_pixel_ring_of_the_danger_colour_at_30_percent() {
-    let mut w = opened("b5");
-    let whole = Bounds {
-        x: 0.0,
-        y: 0.0,
-        w: 4000.0,
-        h: 4000.0,
-    };
-    let declaration = rule(".item.ended .error", "box-shadow");
-    // `inset 0 0 0 1px color-mix(in oklab, var(--danger) 30%, transparent)`.
-    let colour = light().danger;
-    assert_inset(
-        &mut w,
-        whole,
-        &declaration,
-        Color { a: 0.30, ..colour },
-        "the failed turn's row",
-    );
-}
-
-#[test]
 fn the_palettes_box_in_focus_has_a_two_pixel_line_of_the_accent_under_it() {
     let mut w = world();
     assert!(w.rt.key_down(&KeyEvent::new("k").cmd()));

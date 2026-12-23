@@ -377,8 +377,8 @@ impl Tokens {
 /// A layer of a shadow as `tokens.css` writes it: `x y blur spread` and a colour.
 type Layer = (f32, f32, f32, f32, Tone);
 
-/// The ink the light block's shadows are made of, the white the dark block's rings are, and the
-/// black their falls are.
+/// The ink the light appearance's lines and shadows are made of, the white of the dark one's
+/// lines, and the black of its shadow.
 const fn shade(a: f32) -> Tone {
     t(15.0, 0.0, 0.0).alpha(a)
 }
@@ -396,66 +396,48 @@ fn stack(layers: &[Layer]) -> Vec<Shadow> {
         .collect()
 }
 
-/// The ring round what lies on the ground: a sheet (`--shadow-0`). The first layer of each
-/// stack is the one on top.
+/// A faint line 1 px round a box, of the text's colour: it casts nothing.
+fn line(scheme: Scheme, light: f32, dark: f32) -> Layer {
+    let tone = match scheme {
+        Scheme::Light => shade(light),
+        Scheme::Dark => white(dark),
+    };
+    (0.0, 0.0, 0.0, 1.0, tone)
+}
+
+/// The line round a sheet on the ground (`--shadow-0`): nothing on the page casts a shadow.
 pub fn shadow_0(scheme: Scheme) -> Vec<Shadow> {
-    match scheme {
-        Scheme::Light => stack(&[(0.0, 0.0, 0.0, 1.0, shade(0.07))]),
-        Scheme::Dark => stack(&[(0.0, 0.0, 0.0, 1.0, white(0.07))]),
-    }
+    stack(&[line(scheme, 0.06, 0.06)])
 }
 
-/// What floats on a sheet (`--shadow-1`): a faint ring and a soft fall, which on dark is the ring
-/// alone.
+/// The line round a card on a sheet (`--shadow-1`).
 pub fn shadow_1(scheme: Scheme) -> Vec<Shadow> {
-    match scheme {
-        Scheme::Light => stack(&[
-            (0.0, 0.0, 0.0, 1.0, shade(0.07)),
-            (0.0, 1.0, 2.0, 0.0, shade(0.04)),
-            (0.0, 12.0, 32.0, -12.0, shade(0.14)),
-        ]),
-        Scheme::Dark => stack(&[(0.0, 0.0, 0.0, 1.0, white(0.08))]),
-    }
+    stack(&[line(scheme, 0.08, 0.08)])
 }
 
-/// A popover or a dialog (`--shadow-2`).
+/// The one shadow of what floats over other content (`--shadow-2`: a menu, a popover, a dialog,
+/// the palette): small and soft.
+fn floating(scheme: Scheme) -> Layer {
+    let tone = match scheme {
+        Scheme::Light => shade(0.16),
+        Scheme::Dark => black(0.50),
+    };
+    (0.0, 6.0, 18.0, -6.0, tone)
+}
+
+/// A popover or a dialog (`--shadow-2`): a faint line and the one shadow.
 pub fn shadow_2(scheme: Scheme) -> Vec<Shadow> {
-    match scheme {
-        Scheme::Light => stack(&[
-            (0.0, 0.0, 0.0, 1.0, shade(0.08)),
-            (0.0, 4.0, 12.0, 0.0, shade(0.06)),
-            (0.0, 32.0, 64.0, -16.0, shade(0.24)),
-        ]),
-        Scheme::Dark => stack(&[
-            (0.0, 0.0, 0.0, 1.0, white(0.10)),
-            (0.0, 32.0, 64.0, -16.0, black(0.80)),
-        ]),
-    }
+    stack(&[line(scheme, 0.08, 0.10), floating(scheme)])
 }
 
-/// The message box: a ring and a soft fall (`--shadow-box`), stronger and in the page's own
-/// ink while its words are being written (`--shadow-box-focus`).
+/// The message box: a faint line, firmer while its words are being written
+/// (`--shadow-box-focus`).
 pub fn shadow_box(scheme: Scheme, focused: bool) -> Vec<Shadow> {
-    match (scheme, focused) {
-        (Scheme::Light, false) => stack(&[
-            (0.0, 0.0, 0.0, 1.0, shade(0.10)),
-            (0.0, 1.0, 2.0, 0.0, shade(0.04)),
-            (0.0, 10.0, 28.0, -12.0, shade(0.14)),
-        ]),
-        (Scheme::Light, true) => stack(&[
-            (0.0, 0.0, 0.0, 1.0, shade(0.20)),
-            (0.0, 1.0, 2.0, 0.0, shade(0.05)),
-            (0.0, 16.0, 38.0, -14.0, shade(0.20)),
-        ]),
-        (Scheme::Dark, false) => stack(&[
-            (0.0, 0.0, 0.0, 1.0, white(0.10)),
-            (0.0, 10.0, 28.0, -12.0, black(0.50)),
-        ]),
-        (Scheme::Dark, true) => stack(&[
-            (0.0, 0.0, 0.0, 1.0, white(0.20)),
-            (0.0, 16.0, 38.0, -14.0, black(0.60)),
-        ]),
-    }
+    stack(&[if focused {
+        line(scheme, 0.32, 0.32)
+    } else {
+        line(scheme, 0.10, 0.10)
+    }])
 }
 
 /// The message box while files are held over the chat: a ring of the accent, two px wide, in
@@ -532,10 +514,11 @@ pub fn theme(scheme: Scheme) -> Theme {
         damping: 28.0,
     };
 
-    // The theme has one shadow for each step; the stacks are in `shadow_0` to `shadow_2`.
-    t.shadows.low = shadow_0(scheme)[0];
-    t.shadows.mid = *shadow_1(scheme).last().expect("a layer");
-    t.shadows.high = *shadow_2(scheme).last().expect("a layer");
+    // Only what floats casts a shadow. The kit's dim behind a dialog is made from `high` too.
+    let none = Shadow::new(0.0, 0.0, 0.0, 0.0, Color::TRANSPARENT);
+    t.shadows.low = none;
+    t.shadows.mid = none;
+    t.shadows.high = stack(&[floating(scheme)])[0];
 
     t.scrollbar.thumb = k.bg_soft_3;
     t.scrollbar.thumb_active = k.border_field;

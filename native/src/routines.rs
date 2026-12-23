@@ -26,7 +26,7 @@ use proto::routines::{
 };
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
-use weft::{Align, Color, Cx, El, Justify, MenuItem, Role, Shadow, TextAlign, col, el, rich, row};
+use weft::{Align, Color, Cx, El, Justify, MenuItem, Role, TextAlign, col, el, rich, row};
 use weft::{span, wrap_row};
 
 type V = El<App>;
@@ -1474,8 +1474,7 @@ fn dry_run_preview(app: &App, k: &Tokens, bot: &str, id: &str) -> V {
         .pad_xy(SPACE_3, SPACE_2)
         .gap(SPACE_2)
         .radius(RADIUS_M)
-        .fill(k.bg_soft_2)
-        .shadow(Shadow::inset(0.0, 0.0, 0.0, 1.0, k.border));
+        .fill(k.bg_soft_2);
     if let Some(why) = app.state.pages.error(&dkey) {
         return body
             .child(
@@ -1549,7 +1548,6 @@ fn dry_run_preview(app: &App, k: &Tokens, bot: &str, id: &str) -> V {
                 .pad_xy(SPACE_2, SPACE_2)
                 .radius(RADIUS_S)
                 .fill(k.bg_field)
-                .shadow(Shadow::inset(0.0, 0.0, 0.0, 1.0, k.border))
                 .child(words(prompt, SIZE_SMALL, LEADING_SMALL, k.fg)),
         );
     }
@@ -2506,7 +2504,6 @@ fn schedule_preview_banner(app: &App, k: &Tokens, bot: &Bot, d: &Dialog) -> V {
         .pad_xy(SPACE_3, SPACE_2)
         .radius(RADIUS_M)
         .fill(k.tile_fill())
-        .shadow(Shadow::inset(0.0, 0.0, 0.0, 1.0, k.border))
         .children(lines)
 }
 

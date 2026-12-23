@@ -21,7 +21,7 @@ use crate::view::avatar;
 use crate::{connectors, skills, workplaces};
 use serde_json::Value;
 use std::collections::VecDeque;
-use weft::{Align, Cx, El, Placement, Role, Scheme, Shadow, col, el, rich, row, span};
+use weft::{Align, Cx, El, Placement, Role, Scheme, col, el, rich, row, span};
 
 type V = El<App>;
 
@@ -446,7 +446,6 @@ fn action_button(k: &Tokens, c: &Content, enabled: bool) -> V {
             .pad_xy(SPACE_3, 0.0)
             .radius(RADIUS_M)
             .fill(k.tile_fill())
-            .shadow(Shadow::inset(0.0, 0.0, 0.0, 1.0, k.border))
             .justify(weft::Justify::Center)
             .child(words(&c.action, SIZE_UI, LEADING, k.fg_muted).weight(500));
     }

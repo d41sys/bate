@@ -6,11 +6,11 @@
 
 mod support;
 
-use native::window::rest;
 use native::app::Screen;
 use native::fixture::Reply;
 use native::settings::{self, Look, PAGE, Section};
 use native::settings_quick::{Pressed, chord, display, pressed};
+use native::window::rest;
 use native::window::settle;
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};

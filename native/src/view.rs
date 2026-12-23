@@ -198,7 +198,6 @@ fn profile_pill(key: String, label: &str, k: &Tokens) -> V {
         .pad_xy(SPACE_2, 0.0)
         .radius(RADIUS_PILL)
         .fill(k.bg_soft_2)
-        .shadow(Shadow::inset(0.0, 0.0, 0.0, 1.0, k.border_strong))
         .align(Align::Center)
         .child(
             text(label)
@@ -217,7 +216,6 @@ fn profile_pill_button(key: String, label: &str, k: &Tokens) -> V {
         .radius(RADIUS_PILL)
         .fill(k.bg_soft_2)
         .hover_fill(k.bg_soft_3)
-        .shadow(Shadow::inset(0.0, 0.0, 0.0, 1.0, k.border_strong))
         .child(
             text(label)
                 .max_lines(1)
@@ -551,7 +549,6 @@ fn sidebar(app: &App, cx: &Cx, k: &Tokens) -> V {
                         .radius(RADIUS_PILL)
                         .fill(k.fill())
                         .hover_fill(k.fill_hover())
-                        .shadow(weft::Shadow::inset(0.0, 0.0, 0.0, 1.0, k.border))
                         .pressed_scale(0.98)
                         .animate(Motion::ease(FAST))
                         .cursor(Cursor::Pointer)
@@ -1697,8 +1694,7 @@ fn line(app: &App, item: &Item, latest: bool, k: &Tokens) -> V {
                     .align(Align::Center)
                     .pad_xy(SPACE_3, SPACE_2)
                     .radius(RADIUS_L)
-                    .fill(k.danger.with_alpha(0.05))
-                    .shadow(Shadow::inset(0.0, 0.0, 0.0, 1.0, k.danger.with_alpha(0.30)))
+                    .fill(k.danger.with_alpha(0.08))
                     .child(sign(Glyph::CircleAlert, 14.0, k.danger))
                     .child(
                         text(format!(
@@ -1735,7 +1731,6 @@ fn line(app: &App, item: &Item, latest: bool, k: &Tokens) -> V {
             .pad_xy(SPACE_3, SPACE_2)
             .radius(RADIUS_M)
             .fill(k.bg_soft)
-            .shadow(Shadow::inset(0.0, 0.0, 0.0, 1.0, k.border))
             .child(
                 text("Lesson kept from rewound branch")
                     .font_size(SIZE_SMALL)
@@ -1777,7 +1772,6 @@ fn line(app: &App, item: &Item, latest: bool, k: &Tokens) -> V {
                 .pad_xy(SPACE_3, SPACE_2)
                 .radius(RADIUS_L)
                 .fill(k.bg_raised)
-                .shadow(Shadow::inset(0.0, 0.0, 0.0, 1.0, k.border))
                 .child(
                     text(title.clone())
                         .font_size(SIZE_UI)

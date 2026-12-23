@@ -9,7 +9,7 @@ use crate::controls::{self, words};
 use crate::icons::{Glyph, sign};
 use crate::state::ContextReport;
 use crate::tokens::*;
-use weft::{Align, Cross, El, Justify, Placement, Role, Shadow, Side, col, el, overlay, row, text};
+use weft::{Align, Cross, El, Justify, Placement, Role, Side, col, el, overlay, row, text};
 
 type V = El<App>;
 
@@ -241,8 +241,7 @@ fn report_body(report: &ContextReport, k: &Tokens) -> V {
         .gap(SPACE_1)
         .pad_xy(SPACE_2, SPACE_2)
         .radius(RADIUS_M)
-        .fill(k.bg_soft)
-        .shadow(Shadow::inset(0.0, 0.0, 0.0, 1.0, k.border));
+        .fill(k.bg_soft);
 
     let seg_total = report.total_tokens.max(1);
     for seg in &report.segments {

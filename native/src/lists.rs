@@ -421,7 +421,7 @@ fn export_popover(app: &App, k: &Tokens) -> V {
         if active {
             b.shadow(Shadow::inset(0.0, 0.0, 0.0, 1.0, k.accent))
         } else {
-            b.shadow(Shadow::inset(0.0, 0.0, 0.0, 1.0, k.border))
+            b
         }
     };
     let toggle_row = |key: &str, label: &str, checked: bool, on_press: fn(&mut App)| {

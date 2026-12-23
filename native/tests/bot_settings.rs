@@ -8,11 +8,11 @@ mod bot_settings_world;
 mod support;
 
 use bot_settings_world::*;
-use native::window::rest;
 use native::app::{App, Screen, picture_now};
 use native::bot_settings_made_up::install;
 use native::bridge::Bridge;
 use native::fixture::{Data, Fixture};
+use native::window::rest;
 use native::window::{runtime, settle};
 use native::zone::Zone;
 use serde_json::{Value, json};

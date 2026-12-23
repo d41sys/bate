@@ -27,7 +27,7 @@ use crate::zone::Zone;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::time::Duration;
-use weft::{Act, Align, Cx, Edges, El, Justify, Role, SchemeChoice, Shadow, col, rich, row, span};
+use weft::{Act, Align, Cx, Edges, El, Justify, Role, SchemeChoice, col, rich, row, span};
 
 type V = El<App>;
 
@@ -1143,7 +1143,6 @@ fn provider_profiles_panel(app: &App, k: &Tokens, profiles: &[ProviderProfile]) 
             .gap(SPACE_0)
             .radius(RADIUS_M)
             .fill(k.bg_soft)
-            .shadow(Shadow::inset(0.0, 0.0, 0.0, 1.0, k.border))
             .child(top);
         if !subtitle.is_empty() {
             card = card.child(words(subtitle, SIZE_SMALL, LEADING_SMALL, k.fg_muted));
@@ -1163,7 +1162,6 @@ fn provider_profiles_panel(app: &App, k: &Tokens, profiles: &[ProviderProfile]) 
             .gap(SPACE_2)
             .radius(RADIUS_M)
             .fill(k.bg_soft)
-            .shadow(Shadow::inset(0.0, 0.0, 0.0, 1.0, k.border))
             .child(words(heading, SIZE_UI, LEADING, k.fg).weight(WEIGHT_STRONG));
         if !is_edit {
             card = card.child(
@@ -1318,7 +1316,6 @@ pub fn provider_profiles_section(k: &Tokens, profiles: &[ProviderProfile]) -> Op
                 .gap(SPACE_0)
                 .radius(RADIUS_M)
                 .fill(k.bg_soft)
-                .shadow(Shadow::inset(0.0, 0.0, 0.0, 1.0, k.border))
                 .child(header);
             if !subtitle.is_empty() {
                 card = card.child(words(subtitle, SIZE_SMALL, LEADING_SMALL, k.fg_muted));

@@ -9,7 +9,7 @@ use crate::state::Bot;
 use crate::tokens::*;
 use crate::view::column_in;
 use serde_json::json;
-use weft::{Align, El, Justify, Role, Shadow, col, row, text};
+use weft::{Align, El, Justify, Role, col, row, text};
 
 type V = El<App>;
 
@@ -99,7 +99,6 @@ pub fn browser_banner(app: &App, k: &Tokens, bot: &Bot) -> Option<V> {
         .pad_xy(SPACE_4, SPACE_2)
         .radius(RADIUS_M)
         .fill(k.warn_soft)
-        .shadow(Shadow::inset(0.0, 0.0, 0.0, 1.0, k.warn.with_alpha(0.32)))
         .child(
             text(words)
                 .font_size(SIZE_UI)
@@ -146,7 +145,6 @@ pub fn ephemeral_banner(app: &App, k: &Tokens) -> Option<V> {
         .pad_xy(SPACE_4, SPACE_2)
         .radius(RADIUS_M)
         .fill(k.bg_soft)
-        .shadow(Shadow::inset(0.0, 0.0, 0.0, 1.0, k.border))
         .child(
             text(words)
                 .font_size(SIZE_SMALL)

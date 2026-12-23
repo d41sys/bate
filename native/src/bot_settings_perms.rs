@@ -12,7 +12,7 @@ use crate::tokens::*;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::HashMap;
-use weft::{El, Shadow, Span, col, span};
+use weft::{El, Span, col, span};
 
 type V = El<App>;
 
@@ -496,7 +496,6 @@ pub fn secrets(cx: Ctx<'_>) -> V {
             .gap(SPACE_2)
             .radius(RADIUS_M)
             .fill(k.bg_soft)
-            .shadow(Shadow::inset(0.0, 0.0, 0.0, 1.0, k.border))
             .child(words("Add secret", SIZE_UI, LEADING, k.fg).weight(WEIGHT_STRONG))
             .child(
                 col()

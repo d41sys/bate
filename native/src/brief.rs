@@ -11,7 +11,7 @@ use crate::tokens::*;
 use crate::view::avatar;
 use proto::brief::{ActionStatus, BriefAction, BriefCard, Risk};
 use serde_json::{Map, Value, json};
-use weft::{Align, El, Role, Shadow, col, row, text};
+use weft::{Align, El, Role, col, row, text};
 
 type V = El<App>;
 
@@ -184,7 +184,6 @@ pub fn card(app: &App, k: &Tokens, place: &str, card: &BriefCard) -> V {
         .gap(SPACE_2)
         .radius(RADIUS_L)
         .fill(k.bg_soft)
-        .shadow(Shadow::inset(0.0, 0.0, 0.0, 1.0, k.border))
         .child(header)
         .child(
             text(&card.title)
@@ -222,7 +221,6 @@ pub fn action(app: &App, k: &Tokens, place: &str, bot: &str, card: &str, act: &B
         .gap(SPACE_1)
         .radius(RADIUS_M)
         .fill(k.bg_raised)
-        .shadow(Shadow::inset(0.0, 0.0, 0.0, 1.0, k.border))
         .child(
             row()
                 .gap(SPACE_2)

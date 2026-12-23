@@ -112,76 +112,29 @@ fn the_theme_is_made_of_the_tokens() {
     );
 }
 
-/// `0 0 0 1px oklch(15% 0 0 / .07), 0 1px 2px oklch(...)`: the layers of a shadow, as the
-/// stylesheet writes them (`x y blur spread colour`).
-fn layers(value: &str) -> Vec<(f32, f32, f32, f32, Tone)> {
-    let (mut out, mut depth, mut layer) = (Vec::new(), 0, String::new());
-    for c in value.chars().chain([',']) {
-        match c {
-            '(' => depth += 1,
-            ')' => depth -= 1,
-            _ => {}
-        }
-        if c == ',' && depth == 0 {
-            let at = layer.find("oklch(").expect("a colour");
-            let n: Vec<f32> = layer[..at]
-                .split_whitespace()
-                .map(|w| w.trim_end_matches("px").parse().expect("a length"))
-                .collect();
-            out.push((
-                n[0],
-                n[1],
-                n[2],
-                n.get(3).copied().unwrap_or(0.0),
-                tone(layer[at..].trim()),
-            ));
-            layer.clear();
-        } else {
-            layer.push(c);
-        }
-    }
-    out
-}
-
+/// Nothing on the page casts a shadow: a sheet, a card and the message box have one faint line
+/// round them, and only what floats over other content has one small soft shadow besides.
 #[test]
-fn each_shadow_is_the_stack_the_stylesheet_gives_it_in_light_and_in_dark() {
-    let (light, dark) = (light(), dark());
-    type Stack = dyn Fn(Scheme) -> Vec<weft::Shadow>;
-    let stacks: [(&str, Box<Stack>); 5] = [
-        ("shadow-0", Box::new(tokens::shadow_0)),
-        ("shadow-1", Box::new(tokens::shadow_1)),
-        ("shadow-2", Box::new(tokens::shadow_2)),
-        ("shadow-box", Box::new(|s| tokens::shadow_box(s, false))),
-        (
-            "shadow-box-focus",
-            Box::new(|s| tokens::shadow_box(s, true)),
-        ),
-    ];
-    for (name, stack) in &stacks {
-        for (scheme, block) in [(Scheme::Light, &light), (Scheme::Dark, &dark)] {
-            let css = block.get(*name).unwrap_or(&light[*name]);
-            let want = layers(css);
-            let have = stack(scheme);
-            assert_eq!(have.len(), want.len(), "--{name} ({scheme:?}): {css}");
-            for (h, (x, y, blur, spread, tone)) in have.iter().zip(want) {
-                let what = format!("--{name} ({scheme:?})");
-                assert_eq!(
-                    (h.offset.x, h.offset.y, h.blur, h.spread),
-                    (x, y, blur, spread),
-                    "{what}"
-                );
-                let c = tone.color();
-                let close = |a: f32, b: f32| (a - b).abs() < 1e-4;
-                assert!(
-                    close(h.color.r, c.r)
-                        && close(h.color.g, c.g)
-                        && close(h.color.b, c.b)
-                        && close(h.color.a, c.a),
-                    "{what}: {:?} against {c:?}",
-                    h.color
-                );
-            }
+fn only_what_floats_casts_a_shadow() {
+    for scheme in [Scheme::Light, Scheme::Dark] {
+        for flat in [
+            tokens::shadow_0(scheme),
+            tokens::shadow_1(scheme),
+            tokens::shadow_box(scheme, false),
+            tokens::shadow_box(scheme, true),
+        ] {
+            assert_eq!(flat.len(), 1, "{scheme:?}: {flat:?}");
+            let line = flat[0];
+            assert_eq!(
+                (line.offset.x, line.offset.y, line.blur, line.spread),
+                (0.0, 0.0, 0.0, 1.0),
+                "{scheme:?}: a line, not a shadow"
+            );
         }
+        let floating = tokens::shadow_2(scheme);
+        let soft: Vec<_> = floating.iter().filter(|s| s.blur > 0.0).collect();
+        assert_eq!(soft.len(), 1, "{scheme:?}: {floating:?}");
+        assert!(soft[0].blur <= 24.0, "{scheme:?}: {floating:?}");
     }
 }
 

@@ -462,10 +462,10 @@ fn the_message_boxs_ring_is_stronger_while_the_focus_is_in_it() {
     // `opened` focuses the box by pressing a row; start from the box not focused.
     w.rt.update(|_, act| act.focus("bot-b2"));
     let resting = box_shadows(&mut w.rt);
-    assert_eq!(resting.len(), 3, "a ring and two falls: {resting:?}");
+    assert_eq!(resting.len(), 1, "a ring and no fall: {resting:?}");
     w.rt.update(|_, act| act.focus(COMPOSER));
     let writing = box_shadows(&mut w.rt);
-    assert_eq!(writing.len(), 3);
+    assert_eq!(writing.len(), 1);
     assert!(
         writing[0].a > resting[0].a,
         "the ring: {} then {}",

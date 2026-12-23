@@ -190,7 +190,7 @@ mod ui {
     use crate::state::Bot;
     use crate::tokens::*;
     use weft::motion::{Motion, Repeat, Transition};
-    use weft::{Align, El, Role, Shadow, el, row, text};
+    use weft::{Align, El, Role, el, row, text};
 
     type V = El<App>;
 
@@ -245,7 +245,6 @@ mod ui {
             .pad_xy(SPACE_2, SPACE_0)
             .radius(RADIUS_PILL)
             .fill(k.bg_soft_2)
-            .shadow(Shadow::inset(0.0, 0.0, 0.0, 1.0, k.border_strong))
             .align(Align::Center)
             .child(
                 text(&step_label)
@@ -257,11 +256,9 @@ mod ui {
             );
         let bot_id = bot.id.clone();
         let pause_btn = controls::small(k, PAUSE.to_owned(), "Pause", "Pause", bot.paused)
-            .shadow(Shadow::inset(0.0, 0.0, 0.0, 1.0, k.border_strong))
             .tip("Pause the bot")
             .on_press(move |app: &mut App| crate::palette::pause(app, Some(&bot_id), true));
         let stop_btn = forms::action(k, STOP, "Stop", Kind::Danger, true, true)
-            .shadow(Shadow::inset(0.0, 0.0, 0.0, 1.0, k.danger.with_alpha(0.35)))
             .tip("Stop the turn")
             .on_press(|app: &mut App| app.stop());
 
@@ -275,7 +272,6 @@ mod ui {
                 .pad_xy(SPACE_3, SPACE_2)
                 .radius(RADIUS_L)
                 .fill(k.bg_soft)
-                .shadow(Shadow::inset(0.0, 0.0, 0.0, 1.0, k.border_strong))
                 .align(Align::Center)
                 .child(dot)
                 .child(
