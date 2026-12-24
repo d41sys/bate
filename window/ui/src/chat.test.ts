@@ -3,7 +3,7 @@ import path from "node:path";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { checkFields, checkValue } from "./check.ts";
-import { add, aim, build, canApproveChord, changedFiles, checkText, dayStarts, describe, fold, fullness, fullnessText, given, isLong, mergeOpenQuestions, planSteps, upsertQuestion, type Entry, type Part, type Question } from "./chat.ts";
+import { add, aim, build, canApproveChord, changedFiles, checkText, dayStarts, describe, fold, fullness, fullnessText, effortToSend, given, isLong, mergeOpenQuestions, planSteps, upsertQuestion, type Entry, type Part, type Question } from "./chat.ts";
 
 test("a transcript becomes the chat the user reads", () => {
   const entries: Entry[] = [
@@ -366,7 +366,7 @@ test("how full the model is comes from the newest context entry, and is said in 
   assert.deepEqual(fullnessText({ used: 124_400, size: 200_000 }), { part: 0.622, text: "Context 62% full: 124k of 200k tokens. Past 80% the bot summarises the older messages." });
   // More than the model holds is shown as full, not past it.
   assert.equal(fullnessText({ used: 900, size: 800 }).part, 1);
-  assert.equal(fullnessText({ used: 20_000, size: 1_000_000 }, true).text, "Context 2% full: 20k of 1000k tokens.");
+  assert.equal(fullnessText({ used: 20_000, size: 1_000_000 }, true).text, "Context 2% full: 20k of 1M tokens.");
   // The entry makes no line of its own in the chat.
   assert.deepEqual(build(rows), [{ id: 2, kind: "reply", text: "hi" }]);
 });
@@ -437,4 +437,12 @@ test("every kind of entry the service records has its case on this page", () => 
   assert.deepEqual(unknown, []);
   // Said by the bot's run, not to the person: no line.
   assert.deepEqual(build([{ seq: 1, entry: { type: "silent" } as Entry }, { seq: 2, entry: { type: "structured_output" } as Entry }]), []);
+});
+
+test("a change of model sends an installed agent's thinking level only when it was chosen and is still offered", () => {
+  const offered = { efforts: [{ value: "high" }] };
+  assert.equal(effortToSend("high", offered, "high"), "high");
+  assert.equal(effortToSend(undefined, offered, "high"), "");
+  assert.equal(effortToSend("high", { efforts: [] }, "high"), "");
+  assert.equal(effortToSend("low", undefined, "low"), "low");
 });

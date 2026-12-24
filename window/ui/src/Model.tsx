@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { inShell, listen, request } from "./service.ts";
+import { effortToSend } from "./chat.ts";
 import { modelChoices } from "./models.ts";
 import type { Bot } from "./types.ts";
 import { Check, ChevronDown } from "./icons.ts";
@@ -107,7 +108,7 @@ export function Model({ bot, bots }: { bot: Bot; bots: Bot[] }) {
       () => { setError(""); done?.(); },
       (err: Error) => setError(err.message),
     );
-  const pick = (m: string) => save(m, effort, () => setOpen(false));
+  const pick = (m: string) => save(m, effortToSend(bot.effort, offered, effort), () => setOpen(false));
 
   const row = (m: string, label = nameOf(offered?.models, m)) => (
     <li key={m}>
@@ -161,20 +162,22 @@ export function Model({ bot, bots }: { bot: Bot; bots: Bot[] }) {
             {typed && row(typed, `Use “${typed}”`)}
           </ul>
           {query.trim() && !models.length && !typed && <p className="note">No model matches.</p>}
-          <label>
-            Thinking{" "}
-            <select value={effort} disabled={!model} aria-describedby={model ? undefined : "effort-why"} onChange={(e) => void save(model, e.target.value)}>
-              {offered ? (
-                offered.efforts.map((e) => <option key={e.value} value={e.value}>{e.name}</option>)
-              ) : (
-                <>
-                  <option value="">default</option>
-                  {EFFORTS.map((e) => <option key={e}>{e}</option>)}
-                </>
-              )}
-            </select>
-          </label>
-          {!model && <small id="effort-why">Choose a model first: the thinking effort is set with it.</small>}
+          {(!offered || offered.efforts.length > 0) && (
+            <label>
+              Thinking{" "}
+              <select value={effort} disabled={!model} aria-describedby={model ? undefined : "effort-why"} onChange={(e) => void save(model, e.target.value)}>
+                {offered ? (
+                  offered.efforts.map((e) => <option key={e.value} value={e.value}>{e.name}</option>)
+                ) : (
+                  <>
+                    <option value="">default</option>
+                    {EFFORTS.map((e) => <option key={e}>{e}</option>)}
+                  </>
+                )}
+              </select>
+            </label>
+          )}
+          {!model && (!offered || offered.efforts.length > 0) && <small id="effort-why">Choose a model first: the thinking effort is set with it.</small>}
           {error && <span className="error" role="alert">{error}</span>}
           {listError && !offered && (
             <span className="error" role="alert">

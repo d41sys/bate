@@ -95,7 +95,13 @@ while IFS= read -r line; do
       fi ;;
     *'"method":"session/set_config_option"'*)
       [ -e downgrade ] && update '{"sessionUpdate":"current_mode_update","currentModeId":"acceptEdits"}'
-      [ -e config-silent ] || result "$id" '{}' ;;
+      if [ -e config-refused ]; then
+        say "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":-32602,\"message\":\"no\"}}"
+      elif [ -e config-changes ]; then
+        result "$id" '{"configOptions":[{"id":"model","category":"model","currentValue":"haiku","options":[{"value":"haiku","name":"Haiku 5.5"}]}]}'
+      else
+        [ -e config-silent ] || result "$id" '{}'
+      fi ;;
     *'"method":"session/set_mode"'*)
       if [ -e claude ]; then
         result "$id" '{}'
@@ -181,6 +187,9 @@ while IFS= read -r line; do
           update '{"_meta":{"claudeCode":{"toolName":"Bash"}},"toolCallId":"cut","sessionUpdate":"tool_call","rawInput":{},"status":"pending","title":"Terminal","kind":"execute"}'
           update '{"_meta":{"claudeCode":{"toolName":"Bash"}},"toolCallId":"cut","sessionUpdate":"tool_call_update","rawInput":{"description":"half"},"title":"Terminal"}'
           result "$id" '{"stopReason":"end_turn"}' ;;
+        *'claude remote'*)
+          say '{"jsonrpc":"2.0","id":931,"method":"session/request_permission","params":{"sessionId":"s1","toolCall":{"_meta":{"claudeCode":{"toolName":"Agent"}},"toolCallId":"r1","rawInput":{"isolation":"remote","prompt":"go"},"title":"Task","kind":"think"},"options":[{"optionId":"o","name":"Yes","kind":"allow_once"},{"optionId":"no","name":"No","kind":"reject_once"}]}}'
+          result "$id" '{"stopReason":"end_turn"}' ;;
         *'claude long'*)
           ask() { say "{\"jsonrpc\":\"2.0\",\"id\":$1,\"method\":\"session/request_permission\",\"params\":{\"sessionId\":\"s1\",\"toolCall\":{\"_meta\":{\"claudeCode\":{\"toolName\":\"mcp__shop__mail\"}},\"toolCallId\":\"w$1\",\"rawInput\":{$2},\"title\":\"w$1\",\"kind\":\"other\"},\"options\":[{\"optionId\":\"o\",\"name\":\"Yes\",\"kind\":\"allow_once\"},{\"optionId\":\"no\",\"name\":\"No\",\"kind\":\"reject_once\"}]}}"; }
           long=$(printf 'x%.0s' $(/usr/bin/seq 1 17000))
@@ -208,10 +217,6 @@ while IFS= read -r line; do
           update "$meter"
           update "$meter"
           result "$id" '{"stopReason":"end_turn"}' ;;
-        *'claude plan'*)
-          update '{"_meta":{"claudeCode":{"toolName":"ExitPlanMode"}},"toolCallId":"plan1","sessionUpdate":"tool_call","name":"ExitPlanMode","rawInput":{"plan":"1. Read it."},"status":"pending","title":"Ready to code?","kind":"switch_mode"}'
-          say '{"jsonrpc":"2.0","id":906,"method":"session/request_permission","params":{"sessionId":"s1","toolCall":{"toolCallId":"plan1","rawInput":{"plan":"1. Read it."},"title":"Ready to code?","kind":"switch_mode","_meta":{"claudeCode":{"toolName":"ExitPlanMode"}}},"options":[{"optionId":"auto","name":"Yes, and use auto mode","kind":"allow_always"},{"optionId":"default","name":"Yes, manually approve edits","kind":"allow_once"},{"optionId":"plan","name":"No, keep planning","kind":"reject_once"}]}}'
-          prompted=$id ;;
         *'claude frames'*)
           # Recorded from claude-agent-acp 0.109.1 with Claude Code 2.1.356: ids and paths changed.
           update '{"_meta":{"claudeCode":{"toolName":"Bash"}},"toolCallId":"cat","sessionUpdate":"tool_call","name":"Bash","rawInput":{},"status":"pending","title":"Terminal","kind":"execute","content":[]}'
@@ -717,7 +722,7 @@ fn a_session_of_claude_has_no_tool_that_acts_past_the_turn_or_off_this_mac() {
     let tools: Vec<&str> = (meta["tools"].as_array().expect("a list of tools").iter())
         .filter_map(Value::as_str)
         .collect();
-    for kept in ["Bash", "Read", "Edit", "Write", "WebSearch", "ExitPlanMode"] {
+    for kept in ["Bash", "Read", "Edit", "Write", "WebSearch"] {
         assert!(tools.contains(&kept), "{kept} is missing from {tools:?}");
     }
     let off = meta["disallowedTools"].as_array().expect("a list");
@@ -730,12 +735,19 @@ fn a_session_of_claude_has_no_tool_that_acts_past_the_turn_or_off_this_mac() {
         "Workflow",
         "Monitor",
         "EnterWorktree",
+        "EnterPlanMode",
+        "ExitPlanMode",
     ] {
         assert!(!tools.contains(&tool), "{tool} is offered: {tools:?}");
         assert!(off.contains(&json!(tool)), "{tool} is not switched off");
     }
     // Connectors of the person's own Claude account, and commands left running.
     assert_eq!(meta["strictMcpConfig"], true);
+    assert_eq!(
+        meta["settings"],
+        json!({"useAutoModeDuringPlan": false, "disableAutoMode": "disable",
+               "disableClaudeAiConnectors": true})
+    );
     assert_eq!(meta["env"]["CLAUDE_CODE_DISABLE_BACKGROUND_TASKS"], "1");
 }
 
@@ -772,39 +784,45 @@ fn claudes_context_limit_and_models_are_passed_on() {
 }
 
 #[test]
-fn a_plan_turn_uses_claudes_plan_mode_and_leaves_it_before_the_next_prompt() {
-    let mut bridge = Bridge::start_in("claude-plan-mode", mark(&["claude"]));
+fn a_plan_turn_of_claude_runs_in_the_asking_mode() {
+    let mut bridge = Bridge::start_in("claude-plan-mode", mark(&["claude", "config-changes"]));
     assert_eq!(bridge.request(Op::Start { bot: "b".into() }), None);
     while !matches!(bridge.next(), Event::Session { .. }) {}
-    bridge.turn_in("claude plan", proto::TurnMode::Plan);
-    let events = bridge.rest();
-    assert!(
-        events
-            .iter()
-            .any(|e| matches!(e, Event::Text { delta } if delta.trim() == "1. Read it.")),
-        "{events:?}"
-    );
-    assert!(
-        !events
-            .iter()
-            .any(|e| matches!(e, Event::Question { .. } | Event::ToolStart { .. })),
-        "{events:?}"
-    );
-    assert_eq!(events.last(), Some(&end(TurnEnd::Done, None)));
+    // A level named as the asking mode is, for a model that has no levels.
     assert_eq!(
-        bridge.last_reply(906)["result"]["outcome"]["optionId"],
-        "plan"
+        bridge.request(Op::SetModel {
+            model: "haiku".into(),
+            effort: Some("default".into()),
+        }),
+        None
+    );
+    bridge.turn_in("hello", proto::TurnMode::Plan);
+    assert_eq!(bridge.rest().last(), Some(&end(TurnEnd::Done, None)));
+    let log = bridge.log();
+    assert!(!log.contains("session/set_mode"), "{log}");
+    // What the agent answered is said on: the model, and no levels.
+    let config = serde_json::to_value(bridge.configs.last().expect("the choices")).unwrap();
+    assert_eq!(config["model"], "haiku", "{config}");
+    assert_eq!(config["efforts"], json!([]), "{config}");
+}
+
+#[test]
+fn a_model_the_agent_refuses_is_said_with_what_it_stays_on() {
+    let mut bridge = Bridge::start_in("claude-refused", mark(&["claude", "config-refused"]));
+    assert_eq!(bridge.request(Op::Start { bot: "b".into() }), None);
+    while !matches!(bridge.next(), Event::Session { .. }) {}
+    assert_eq!(
+        bridge.request(Op::SetModel {
+            model: "haiku".into(),
+            effort: None,
+        }),
+        None
     );
     bridge.turn("hello");
     bridge.rest();
-    let sent: Vec<String> = (log_messages(&bridge).iter())
-        .filter_map(|m| match m["method"].as_str()? {
-            "session/set_mode" => m["params"]["modeId"].as_str().map(str::to_owned),
-            "session/prompt" => Some("prompt".to_owned()),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(sent, ["plan", "prompt", "default", "prompt"]);
+    let config = serde_json::to_value(bridge.configs.last().expect("the choices")).unwrap();
+    assert_eq!(config["refused"], true, "{config}");
+    assert_eq!(config["model"], "opus", "{config}");
 }
 
 #[test]
@@ -3328,11 +3346,29 @@ fn what_is_too_long_to_show_whole_cannot_be_allowed() {
         .collect();
     assert_eq!(asked[0].1, ["Deny"], "{}", asked[0].0);
     assert!(
-        asked[0].2.ends_with("so it cannot be approved."),
+        asked[0]
+            .0
+            .starts_with("Too long to show whole, so it cannot be approved.")
+            && asked[0].2.ends_with("[Cut here.]"),
         "{}",
         asked[0].2.len()
     );
     // Short enough: all of it, a line for each thing given.
     assert_eq!(asked[1].1, ["Approve", "Deny"]);
     assert_eq!(asked[1].2, "count: 3\ntext: one\n  two\nto: Bo");
+}
+
+#[test]
+fn a_helper_of_claude_that_runs_off_this_mac_is_refused() {
+    let mut bridge = Bridge::start_in("claude-remote", mark(&["claude"]));
+    bridge.prompt("claude remote");
+    let events = bridge.rest();
+    assert!(
+        !events.iter().any(|e| matches!(e, Event::Question { .. })),
+        "{events:?}"
+    );
+    assert_eq!(
+        bridge.last_reply(931)["result"]["outcome"]["optionId"],
+        "no"
+    );
 }

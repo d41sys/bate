@@ -471,7 +471,9 @@ pub fn fullness(rows: &[Row]) -> Option<Fullness> {
 }
 
 fn thousands(n: u64) -> String {
-    if n >= 1000 {
+    if n >= 1_000_000 {
+        format!("{}M", (n as f64 / 100_000.0).round() / 10.0)
+    } else if n >= 1000 {
         format!("{}k", (n as f64 / 1000.0).round())
     } else {
         n.to_string()
@@ -2160,7 +2162,7 @@ mod tests {
             true,
         )
         .text;
-        assert_eq!(text, "Context 2% full: 20k of 1000k tokens.");
+        assert_eq!(text, "Context 2% full: 20k of 1M tokens.");
         // The entry makes no line of its own in the chat.
         assert_eq!(build(&rows), vec![reply(2, "hi")]);
     }

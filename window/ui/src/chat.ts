@@ -95,7 +95,7 @@ export function fullness(rows: Row[]): Fullness | undefined {
   }
 }
 
-const thousands = (n: number) => (n >= 1000 ? `${Math.round(n / 1000)}k` : String(n));
+const thousands = (n: number) => (n >= 1_000_000 ? `${Math.round(n / 100_000) / 10}M` : n >= 1000 ? `${Math.round(n / 1000)}k` : String(n));
 
 /** The meter's share, 0 to 1, and its words. Bate's engine summarises the older messages past 80%; an installed `agent` makes room its own way. */
 export function fullnessText({ used, size }: Fullness, agent = false): { part: number; text: string } {
@@ -423,4 +423,10 @@ export function changedFiles(parts: Part[]): string[] {
     if (part.kind === "tool" && !part.isError && part.output !== undefined && ["write", "edit", "change"].includes(say(part.tool)[0])) files.add(aim(part));
   }
   return [...files];
+}
+
+/** The thinking level sent with a change of model: an installed agent's only when one was chosen and it still offers it. */
+export function effortToSend(chosen: string | undefined, offered: { efforts: { value: string }[] } | undefined, shown: string): string {
+  if (!offered) return shown;
+  return offered.efforts.some((e) => e.value === chosen) ? chosen! : "";
 }

@@ -1250,8 +1250,13 @@ fn plan_limit_text(window: &str, percent: u8, resets_at: Option<u64>) -> String 
             let at = at.to_zoned(TimeZone::system());
             format!("; it resets {}", at.strftime("%a %-d %b at %H:%M"))
         });
+    // Extra usage is paid beside the plan, and is no limit of it.
+    let limit = match window {
+        "overage" => "extra usage limit".to_owned(),
+        _ => format!("plan's {limit}"),
+    };
     format!(
-        "{percent}% of your Claude plan's {limit} is used{}.",
+        "{percent}% of your Claude {limit} is used{}.",
         resets.unwrap_or_default()
     )
 }
@@ -13684,7 +13689,7 @@ impl Core {
                     crate::push::payload_for_question(&self.name_of(&bot), &title, false)
                 });
                 if reply.turn().is_some() {
-                    self.tell_chat_of_card(&bot, &title);
+                    self.tell_chat_of_card(&bot, &title, false);
                 }
                 reply.set_waiting(true);
                 self.mcp_pending.insert(
@@ -14473,6 +14478,9 @@ impl Core {
         self.maybe_notify_push(crate::notify::EventKind::Approval, || {
             crate::push::payload_for_question(&self.name_of(&bot), &why, true)
         });
+        if reply.turn().is_some() {
+            self.tell_chat_of_card(&bot, &why, true);
+        }
         reply.set_waiting(true);
         self.mcp_pending.insert(
             qid,
@@ -16246,7 +16254,6 @@ impl Core {
         Ok(changed)
     }
 
-    /// The model `bot`'s engine calls: the one chosen for it, else the environment's.
     /// Whether the bot can be given `model` and `effort`: what its installed agent says it
     /// offers, else Bate's own names.
     fn check_chosen(&self, bot: &str, model: &str, effort: Option<&str>) -> Result<(), Refusal> {
@@ -16268,6 +16275,7 @@ impl Core {
         Ok(())
     }
 
+    /// The model `bot`'s engine calls: the one chosen for it, else the environment's.
     fn model_of(&self, bot: &str) -> Option<String> {
         let chosen = self.store.model(bot).ok().flatten().map(|(model, _)| model);
         chosen.or_else(|| std::env::var("BATE_MODEL").ok().filter(|m| !m.is_empty()))
@@ -16676,11 +16684,21 @@ impl Core {
             // Not for the transcript.
             return self.count_usage(bot, *reported, *tokens);
         }
+        if let Event::AgentConfig {
+            refused: true,
+            model,
+            effort,
+            ..
+        } = &ev
+        {
+            self.agent_kept_its_choice(bot, model, effort);
+        }
         if let Event::AgentConfig { .. } = &ev {
             // Not for the transcript: the bot's row says it.
             let mut choices = serde_json::to_value(&ev).expect("serializable");
             if let Some(fields) = choices.as_object_mut() {
                 fields.remove("type");
+                fields.remove("refused");
             }
             match self.store.set_agent_choices(bot, &choices) {
                 Ok(true) => self.broadcast(&json!({"type": "bots_changed"})),
@@ -17654,7 +17672,13 @@ impl Core {
                     // What is cut for the chat cannot be allowed from it.
                     let cut = target
                         .as_deref()
-                        .is_some_and(|t| t.chars().count() > channels::MAX_TARGET_CHARS);
+                        .into_iter()
+                        .chain([title.as_str()])
+                        // As the chat shows it: a hidden character takes several.
+                        .any(|t| {
+                            let shown = proto::reveal::mark_plain(t.trim());
+                            shown.chars().count() > channels::MAX_TARGET_CHARS
+                        });
                     let inline_actions = secret.is_none()
                         && options.iter().any(|o| o == APPROVE)
                         && options.iter().any(|o| o == DENY);
@@ -20156,9 +20180,6 @@ impl Core {
         }
     }
 
-    /// Counts one answered model request of `bot` into today, in the conversation its engine
-    /// has open, into `token_events` attribution, and into the turn's total. Also emits the
-    /// once-per-day 80% daily `Token limit` soft warning notice if crossed.
     /// The model an installed agent says it ran, else its program: what its tokens are
     /// counted under.
     fn agent_model(&self, bot: &str) -> Option<String> {
@@ -20179,7 +20200,11 @@ impl Core {
         if matches!(level, Ok(Level::Always)) {
             return None;
         }
-        let mut hosts = vec![proto::secrets::host(url)?];
+        // An address with no host that can be read is one no site was allowed for.
+        let Some(host) = proto::secrets::host(url) else {
+            return Some(Vec::new());
+        };
+        let mut hosts = vec![host];
         let grants = self.store.grants(bot).unwrap_or_default();
         let here = self.store.conversation_grants(bot).unwrap_or_default();
         let here = (here.into_iter())
@@ -20194,7 +20219,7 @@ impl Core {
 
     /// Tells the chat whose turn this is, or that a routine delivers to, that a card waits:
     /// an installed agent's card is in Bate only.
-    fn tell_chat_of_card(&mut self, bot: &str, title: &str) {
+    fn tell_chat_of_card(&mut self, bot: &str, title: &str, secret: bool) {
         let Some(r) = self.engines.get(bot) else {
             return;
         };
@@ -20220,8 +20245,26 @@ impl Core {
         };
         if let Some((kind, chat, reply_to)) = asked.or_else(delivered) {
             let note =
-                channels::format_run_approval_needed(name.as_deref(), title, None, false, false);
+                channels::format_run_approval_needed(name.as_deref(), title, None, secret, false);
             self.say_in_thread(bot, kind, &chat, &note, reply_to.as_deref());
+        }
+    }
+
+    /// The agent did not take what was chosen: what it says it is on is what is kept.
+    fn agent_kept_its_choice(&mut self, bot: &str, model: &str, effort: &str) {
+        if !matches!(self.store.model(bot), Ok(Some(_))) {
+            return;
+        }
+        let effort = Some(effort).filter(|e| !e.is_empty());
+        if let Err(e) = self.store.set_model(bot, model, effort) {
+            log!("bot {bot}: the agent's model not stored: {e}");
+            return;
+        }
+        self.broadcast(&json!({"type": "bots_changed"}));
+        if let Some(conversation) = self.engines.get(bot).map(|r| r.conversation.clone()) {
+            let text = "The agent did not take the chosen model or thinking level. It stays on \
+                        what it had.";
+            self.record(bot, &conversation, json!({"type": "notice", "text": text}));
         }
     }
 
@@ -20259,6 +20302,9 @@ impl Core {
             .collect()
     }
 
+    /// Counts one answered model request of `bot` into today, in the conversation its engine
+    /// has open, into `token_events` attribution, and into the turn's total. Also emits the
+    /// once-per-day 80% daily `Token limit` soft warning notice if crossed.
     fn count_usage(&mut self, bot: &str, reported: bool, used: proto::Tokens) {
         let (conversation, source, recorded_model) = {
             let Some(r) = self.engines.get_mut(bot) else {
@@ -23043,6 +23089,12 @@ mod waits {
 #[cfg(test)]
 mod approve_tests {
     use super::*;
+
+    #[test]
+    fn extra_usage_is_not_called_a_limit_of_the_plan_itself() {
+        let text = plan_limit_text("overage", 85, None);
+        assert!(text.contains("your Claude extra usage limit"), "{text}");
+    }
 
     fn asked(name: &str, input: Value) -> Result<(Kind, String, String), String> {
         let args = json!({"tool_name": name, "input": input});
