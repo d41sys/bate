@@ -4429,6 +4429,13 @@ impl Store {
 
     /// Appends one transcript entry; returns its sequence number.
     pub fn append(&self, conversation: &str, at: u64, entry: &Value) -> Result<i64> {
+        debug_assert!(
+            entry["type"]
+                .as_str()
+                .is_some_and(|kind| proto::TRANSCRIPT_KINDS.contains(&kind)),
+            "a kind of transcript entry that proto::TRANSCRIPT_KINDS does not list: {}",
+            entry["type"]
+        );
         self.0.execute(
             "INSERT INTO transcript(conversation, at, entry) VALUES (?1, ?2, ?3)",
             params![conversation, at, json(entry)],

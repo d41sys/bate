@@ -1748,7 +1748,21 @@ fn the_engine_says_the_disk_and_who_decides_first_and_the_rest_when_asked() {
             .any(|t| t.contains("Plan mode is only an instruction"))
     };
     assert!(!held_back(&mut w), "the rest is closed");
+    let in_sight = |w: &mut World, said: &str| texts(&mut w.rt).iter().any(|t| t.contains(said));
+    assert!(in_sight(&mut w, "Its file changes have no Undo."));
     press(&mut w, &format!("{}/summary", k("b1", "engine-more")));
     w.rt.finish_rows();
     assert!(held_back(&mut w));
+
+    w.rt.update(|app, _| {
+        app.state.bots[0].agent = Some(vec!["cli".to_owned(), "codex".to_owned()]);
+    });
+    press(&mut w, &format!("{}/summary", k("b1", "engine-more")));
+    w.rt.finish_rows();
+    assert!(!held_back(&mut w), "the rest is closed again");
+    assert!(in_sight(
+        &mut w,
+        "Codex runs here without your own network and extra-folder settings."
+    ));
+    assert!(in_sight(&mut w, "Its file changes have no Undo."));
 }

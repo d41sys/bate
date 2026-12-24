@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { checkFields, checkValue } from "./check.ts";
@@ -420,4 +422,18 @@ test("what only the Mac can act on is still said on this page", () => {
       "Something here can only be seen on the Mac.",
     ],
   );
+});
+
+test("every kind of entry the service records has its case on this page", () => {
+  const rust = readFileSync(path.join(import.meta.dirname, "../../../proto/src/lib.rs"), "utf8");
+  const list = /pub const TRANSCRIPT_KINDS: &\[&str\] = &\[([^\]]*)\];/.exec(rust)?.[1];
+  assert.ok(list, "proto/src/lib.rs has the list");
+  const kinds = [...list.matchAll(/"([a-z_]+)"/g)].map((found) => found[1]);
+  assert.ok(kinds.includes("prompt") && kinds.includes("silent"));
+  const unknown = kinds.filter((type) =>
+    build([{ seq: 1, entry: { type } as Entry }]).some((item) => item.kind === "notice" && item.text === "Something here can only be seen on the Mac."),
+  );
+  assert.deepEqual(unknown, []);
+  // Said by the bot's run, not to the person: no line.
+  assert.deepEqual(build([{ seq: 1, entry: { type: "silent" } as Entry }, { seq: 2, entry: { type: "structured_output" } as Entry }]), []);
 });

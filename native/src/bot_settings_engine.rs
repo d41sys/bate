@@ -171,7 +171,7 @@ pub fn engine_notice(agent: Option<&[String]>, whole_disk: bool) -> Option<(Stri
     .filter(|_| whole_disk);
     const REACH: &str = "Bate's permissions reach only what it asks Bate for.";
     let mut rest = Vec::new();
-    let first = if caps.confinement && !whole_disk {
+    let mut first = if caps.confinement && !whole_disk {
         format!(
             "This installed agent runs inside the Seatbelt folder limit and the bot's network \
              limit. {REACH}"
@@ -193,16 +193,17 @@ pub fn engine_notice(agent: Option<&[String]>, whole_disk: bool) -> Option<(Stri
         Plan::Instructed => "Plan mode is only an instruction to it.",
         Plan::Refused => "Plan mode cannot be enforced, so Plan turns are refused.",
     });
-    rest.push(if caps.undo {
-        "Its file changes can be undone."
+    // What cannot be taken back, and what of the person's own is left out, stay in sight.
+    if caps.undo {
+        rest.push("Its file changes can be undone.");
     } else {
-        "Its file changes have no Undo."
-    });
+        first.push_str(" Its file changes have no Undo.");
+    }
     if caps.resume == Resume::Load {
         rest.push("Its model requests are not seen, so no token limit is enforced on it.");
     }
     if matches!(words[..], ["cli", "codex", ..]) {
-        rest.push("Codex runs here without your own network and extra-folder settings.");
+        first.push_str(" Codex runs here without your own network and extra-folder settings.");
     }
     Some((first, rest.join(" ")))
 }

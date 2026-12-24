@@ -574,7 +574,7 @@ generic @0,0,900,760
                text @644,162,172,16 t="Scout agent"
               generic #bot:b3:engine:chevron @820,156,28,28
                image @827,163,14,14 deco
-          text @305,191,546,48 t="This installed agent has no Seatbelt or network confinement, so it will not start until the bot has the whole disk."
+          text @305,191,546,48 t="This installed agent has no Seatbelt or network confinement, so it will not start until the bot has the whole disk. Its file changes have no Undo."
           disclosure #bot:b3:engine-more @305,239,546,18
            summary #bot:b3:engine-more/summary @305,239,546,18 lb="More about this agent" tab
             image @305,242,12,12 deco

@@ -342,6 +342,35 @@ pub enum ModelLimit {
     WrittenCall,
 }
 
+/// Every `type` an entry of a bot's transcript can have. The service records no other
+/// (`Store::append` checks this in a debug build), and the phone page's test reads this list, so
+/// that a new kind cannot miss the page.
+pub const TRANSCRIPT_KINDS: &[&str] = &[
+    "prompt",
+    "session",
+    "turn_start",
+    "steered",
+    "text",
+    "thinking",
+    "tool_start",
+    "tool_end",
+    "tool_pictures",
+    "undone",
+    "question",
+    "context",
+    "retry",
+    "fallback",
+    "notice",
+    "checked",
+    "fork",
+    "brief_card",
+    "routine_card",
+    "rewind_lesson",
+    "silent",
+    "structured_output",
+    "turn_end",
+];
+
 /// Every event an engine sends. Closed: an unknown `type` does not parse.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(

@@ -28,7 +28,9 @@ export type Entry =
   | { type: "brief_card"; id: string; title: string }
   | { type: "routine_card"; id: string; status: string }
   // What was kept of the messages a rewind left behind.
-  | { type: "rewind_lesson"; lesson: string };
+  | { type: "rewind_lesson"; lesson: string }
+  // What a routine's run says to the service and to the routines that wait on it.
+  | { type: "silent" | "structured_output" };
 
 /** `failed`: the bot goes on with the notes; `not_passed`: the last check allowed found something; `not_checked`: it could not be made. */
 export type CheckResult = "passed" | "failed" | "not_passed" | "not_checked";
@@ -208,6 +210,8 @@ function put(items: Item[], { seq: id, at, entry }: Row) {
     case "question":
     case "context":
     case "tool_pictures":
+    case "silent":
+    case "structured_output":
       break;
     default:
       // A new kind does not compile until it has its case; one of a newer service is still said.

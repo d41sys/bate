@@ -147,7 +147,7 @@ pub fn needed(app: &App) -> Option<bool> {
     (app.state.listed || !app.state.bots.is_empty()).then_some(true)
 }
 
-fn runs_agent(bot: &Bot) -> bool {
+pub(crate) fn runs_agent(bot: &Bot) -> bool {
     bot.agent.as_ref().is_some_and(|a| !a.is_empty())
 }
 
@@ -565,7 +565,17 @@ fn card(cx: &Cx, app: &App, k: &Tokens) -> V {
                     .as_deref()
                     .is_some_and(crate::claude_plan::is_claude)
             };
-            if !app.state.bots.iter().any(claude) {
+            if app.state.bots.iter().any(claude) {
+                choices = choices.child(
+                    text(
+                        "This bot can use Claude Code too: choose it in the bot's Settings, \
+                         under Engine.",
+                    )
+                    .font_size(SIZE_UI)
+                    .line_height(LEADING)
+                    .color(k.fg_muted),
+                );
+            } else {
                 choices = choices.child(fold(
                     app,
                     k,
