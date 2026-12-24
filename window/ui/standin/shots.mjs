@@ -51,7 +51,9 @@ const profile = await mkdtemp(join(tmpdir(), "bate-shots-"));
 const chrome = spawn(
   CHROME,
   ["--headless=new", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "--no-first-run", "--no-default-browser-check", "--hide-scrollbars",
-    "--disable-background-timer-throttling", "--disable-renderer-backgrounding", "--disable-backgrounding-occluded-windows", "about:blank"],
+    "--disable-background-timer-throttling", "--disable-renderer-backgrounding", "--disable-backgrounding-occluded-windows",
+    // Else each start leaves a copy of Chrome's app bundle behind.
+    "--disable-features=MacAppCodeSignClone", "about:blank"],
   { stdio: "ignore" },
 );
 let problems = 0;
