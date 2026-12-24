@@ -3704,7 +3704,7 @@ mod tests {
             "{md}"
         );
         assert!(
-            md.contains("2. Type in \"Token Secret: api_key\" (`#token`)."),
+            md.contains("2. Type in \"Token [secret api_key]\" (`#token`)."),
             "{md}"
         );
         assert!(md.contains("3. Type in \"Password\" (`#pw`)."), "{md}");

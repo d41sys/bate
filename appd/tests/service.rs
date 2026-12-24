@@ -21152,6 +21152,8 @@ const NOT_WALKED: &[(&str, &str)] = &[(
 /// what the service refuses at once.
 const ANSWERS_LATER: &[&str] = &[
     "prompt",
+    "take_over_browser",
+    "show_browser",
     "answer",
     "answer_secret",
     "steer",
