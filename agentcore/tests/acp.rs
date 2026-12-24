@@ -3297,6 +3297,93 @@ fn codex_asks_the_person_and_yes_and_no_both_act() {
     }
 }
 
+fn connector(name: &str) -> proto::connectors::Connector {
+    proto::connectors::Connector {
+        name: name.into(),
+        enabled: true,
+        transport: proto::connectors::Transport::Stdio {
+            command: "/usr/bin/true".into(),
+            args: Vec::new(),
+            env: Default::default(),
+        },
+        oauth: false,
+        client_id: None,
+        signed_in: None,
+        tool_filter: None,
+    }
+}
+
+/// What the running `opencode` was told of the tools of the server `name`.
+fn told_of(bridge: &Bridge, name: &str) -> Value {
+    let env = fs::read_to_string(bridge.dir.join("env.log")).unwrap();
+    let settings = env.trim().strip_prefix("OPENCODE_CONFIG_CONTENT=").unwrap();
+    let settings: Value = serde_json::from_str(settings).unwrap();
+    settings["permission"][format!("{name}_*")].clone()
+}
+
+#[test]
+fn opencode_asks_about_a_connector_that_came_while_it_was_busy() {
+    let start = |name| named(name, &["./opencode", "acp"], "OpenCode", "mine", "mine");
+    // During a turn: that conversation never hears of it, and the next begins with an agent that
+    // was told to ask.
+    let mut bridge = start("opencode-turn");
+    bridge.prompt("run it");
+    let Event::Question { question, .. } = question(&mut bridge) else {
+        unreachable!()
+    };
+    let connectors = vec![connector("shop")];
+    assert_eq!(bridge.request(Op::Connectors { connectors }), None);
+    let choice = "Deny".to_owned();
+    assert_eq!(bridge.request(Op::Answer { question, choice }), None);
+    bridge.rest();
+    assert_eq!(told_of(&bridge, "shop"), Value::Null);
+    bridge.prompt("run it");
+    assert_eq!(told_of(&bridge, "shop"), "ask");
+
+    // While it is started anew, with the conversation asked for right behind.
+    let mut bridge = start("opencode-renew");
+    let renew = Op::Renew {
+        connectors: vec![connector("first")],
+        load: false,
+    };
+    let connectors = vec![connector("shop")];
+    let begin = Op::Start { bot: "b".into() };
+    for (id, op) in [
+        ("a", renew),
+        ("b", Op::Connectors { connectors }),
+        ("c", begin),
+    ] {
+        bridge.engine.input.send(id, &op).unwrap();
+    }
+    for of in ["a", "b", "c"] {
+        let answered = Event::Response {
+            id: of.into(),
+            error: None,
+        };
+        assert_eq!(bridge.next(), answered);
+    }
+    assert!(matches!(bridge.next(), Event::Session { .. }));
+    assert_eq!(told_of(&bridge, "shop"), "ask");
+    assert_eq!(told_of(&bridge, "first"), Value::Null);
+
+    // While a conversation is being opened: the one that is asked for is still answered.
+    let mut bridge = start("opencode-opening");
+    let connectors = vec![connector("shop")];
+    let begin = Op::Start { bot: "b".into() };
+    bridge.engine.input.send("a", &begin).unwrap();
+    let change = Op::Connectors { connectors };
+    bridge.engine.input.send("b", &change).unwrap();
+    // Two answers and the conversation, in either order.
+    for _ in 0..3 {
+        match bridge.next() {
+            Event::Response { error, .. } => assert_eq!(error, None),
+            event => assert!(matches!(event, Event::Session { .. }), "{event:?}"),
+        }
+    }
+    bridge.prompt("run it");
+    assert_eq!(told_of(&bridge, "shop"), "ask");
+}
+
 #[test]
 fn opencode_is_started_to_ask_and_its_own_modes_are_left() {
     // A mode of their own, which their default agent may be.
@@ -3308,20 +3395,7 @@ fn opencode_is_started_to_ask_and_its_own_modes_are_left() {
         "build plan mine",
     );
     // A connector's name is one of those it is told to ask about: it is started anew with it.
-    let connector = proto::connectors::Connector {
-        name: "shop".into(),
-        enabled: true,
-        transport: proto::connectors::Transport::Stdio {
-            command: "/usr/bin/true".into(),
-            args: Vec::new(),
-            env: Default::default(),
-        },
-        oauth: false,
-        client_id: None,
-        signed_in: None,
-        tool_filter: None,
-    };
-    let connectors = vec![connector];
+    let connectors = vec![connector("shop")];
     assert_eq!(bridge.request(Op::Connectors { connectors }), None);
     bridge.prompt("run it");
     question(&mut bridge);

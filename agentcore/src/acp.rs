@@ -72,13 +72,21 @@ enum Input {
     },
 }
 
+/// What follows once an agent has said it is ready.
+enum Then {
+    /// The engine is ready.
+    Ready,
+    /// It was started anew: what waited goes on.
+    GoOn,
+    /// The same, for the service's request with this id.
+    Answer(String),
+    /// The same, once this conversation is loaded again.
+    Load(String, String),
+}
+
 /// What an answer from the agent, by the id we gave the request, is the answer to.
 enum Asked {
-    /// With `renew`, this is an agent started anew: the service's request with that id is
-    /// answered once the agent is ready, with the conversation named loaded again.
-    Initialize {
-        renew: Option<(String, Option<String>)>,
-    },
+    Initialize(Then),
     /// `session/new` or `session/load`, for the service's request with this id.
     Session {
         op: String,
@@ -1536,13 +1544,15 @@ impl Bridge {
         self.send(&json!({"jsonrpc": "2.0", "id": self.next, "method": method, "params": params}));
     }
 
-    /// The bot's connectors as ACP wants them; an agent that takes no http ones gets none.
+    /// Whether the agent has to be started anew before it is given `connectors`, and can be now.
+    /// `opencode` is told as it starts to ask before a server's tool runs, by the server's name.
     fn starts_anew_for(&self, connectors: &[Connector]) -> bool {
         matches!(self.known, Some(Known::Opencode))
-            && !self.turn
+            && !(self.turn || self.opening || self.renewing)
             && held_servers(connectors) != self.started_with
     }
 
+    /// The bot's connectors as ACP wants them; an agent that takes no http ones gets none.
     fn servers(&self) -> Value {
         let pairs = |map: &std::collections::BTreeMap<String, String>| -> Value {
             map.iter()
@@ -2085,7 +2095,7 @@ impl Bridge {
         self.request("session/load", params, asked);
     }
 
-    fn initialize(&mut self, renew: Option<(String, Option<String>)>) {
+    fn initialize(&mut self, then: Then) {
         let caps = json!({
             "fs": {
                 "readTextFile": self.client_fs,
@@ -2094,7 +2104,7 @@ impl Bridge {
             "terminal": self.client_fs,
         });
         let params = json!({"protocolVersion": ACP, "clientCapabilities": caps});
-        self.request("initialize", params, Asked::Initialize { renew });
+        self.request("initialize", params, Asked::Initialize(then));
     }
 
     /// Forgets all that was of the agent before: `agent` is a new one.
@@ -2299,7 +2309,7 @@ impl Bridge {
             }
         }
         match asked {
-            Asked::Initialize { renew } => {
+            Asked::Initialize(then) => {
                 let result = result.map_err(|e| format!("the agent refused to start: {e}"))?;
                 if result["protocolVersion"] != ACP {
                     return Err(format!(
@@ -2319,14 +2329,17 @@ impl Bridge {
                     .filter_map(|m| m["description"].as_str().or(m["name"].as_str()))
                     .collect();
                 self.sign_in = ways.join("; or ");
-                match renew {
-                    None => out(&Event::Ready { protocol: PROTOCOL }),
-                    Some((op, None)) => {
+                match then {
+                    Then::Ready => out(&Event::Ready { protocol: PROTOCOL }),
+                    Then::GoOn => self.renewing = false,
+                    Then::Answer(op) => {
                         self.renewing = false;
                         respond(op, Ok(()));
                     }
-                    Some((op, Some(session))) if self.can_load => self.load(op, session, true),
-                    Some(_) => return Err("the agent can no longer load a conversation".into()),
+                    Then::Load(op, session) if self.can_load => self.load(op, session, true),
+                    Then::Load(..) => {
+                        return Err("the agent can no longer load a conversation".into());
+                    }
                 }
             }
             Asked::Session {
@@ -3680,6 +3693,29 @@ fn start(program: &str, args: &[String]) -> io::Result<(Child, Bridge, mpsc::Rec
     Ok((child, bridge, rx))
 }
 
+/// Ends the agent and all of its group, then starts another, told of `connectors`.
+fn start_anew(
+    (program, args): (&str, &[String]),
+    life: &mut u32,
+    child: &mut Child,
+    bridge: &mut Bridge,
+    connectors: Vec<Connector>,
+    then: Then,
+) -> io::Result<()> {
+    bridge.cancel_terminals();
+    kill_child(child);
+    *life += 1;
+    let servers = held_servers(&connectors);
+    let (new, agent) = spawn_agent(program, args, *life, bridge.tx.clone(), &servers)?;
+    *child = new;
+    bridge.reset(agent);
+    bridge.started_with = servers;
+    bridge.connectors = connectors;
+    bridge.renewing = true;
+    bridge.initialize(then);
+    Ok(())
+}
+
 /// Runs the agent `args[0]` with the rest as its arguments until the service says stop, or
 /// either side goes away. Gives the exit code.
 pub fn run(args: &[String]) -> i32 {
@@ -3694,9 +3730,10 @@ pub fn run(args: &[String]) -> i32 {
             return 1;
         }
     };
-    bridge.initialize(None);
+    bridge.initialize(Then::Ready);
     let mut life = 0;
-    let mut waiting = VecDeque::new();
+    // What the service asked while the agent was started anew.
+    let mut waiting: VecDeque<Request> = VecDeque::new();
     let mut code = 0;
     // How a turn ends that is cut off by force, once the agent's processes are gone.
     let mut forced = None;
@@ -3723,9 +3760,14 @@ pub fn run(args: &[String]) -> i32 {
             .into_iter()
             .flatten()
             .min();
-        let next = match deadline {
-            None => inputs.recv().ok(),
-            Some(deadline) => {
+        let waited = match bridge.renewing {
+            true => None,
+            false => waiting.pop_front(),
+        };
+        let next = match (waited, deadline) {
+            (Some(request), _) => Some(Input::Op(request)),
+            (None, None) => inputs.recv().ok(),
+            (None, Some(deadline)) => {
                 // Looked at before the queue: an agent that keeps talking cannot put it off.
                 let left = deadline.saturating_duration_since(Instant::now());
                 let received = match left.is_zero() {
@@ -3753,18 +3795,42 @@ pub fn run(args: &[String]) -> i32 {
         let Some(input) = next else {
             break;
         };
-        // `opencode` is told as it starts to ask before a server's tool runs, by the server's
-        // name: for another set of connectors it is started anew.
         let input = match input {
             Input::Op(Request {
                 id,
                 op: Op::Connectors { connectors },
-            }) if !bridge.renewing && bridge.starts_anew_for(&connectors) => {
+            }) if (bridge.session.is_none() || bridge.can_load)
+                && bridge.starts_anew_for(&connectors) =>
+            {
                 let load = bridge.session.is_some();
                 Input::Op(Request {
                     id,
                     op: Op::Renew { connectors, load },
                 })
+            }
+            // Connectors that came at another time: a conversation is told of them as it opens,
+            // so the agent has to know by then.
+            Input::Op(
+                request @ Request {
+                    op: Op::Start { .. } | Op::Open { .. },
+                    ..
+                },
+            ) if bridge.starts_anew_for(&bridge.connectors) => {
+                waiting.push_front(request);
+                let connectors = bridge.connectors.clone();
+                if let Err(e) = start_anew(
+                    (program, rest),
+                    &mut life,
+                    &mut child,
+                    &mut bridge,
+                    connectors,
+                    Then::GoOn,
+                ) {
+                    eprintln!("cannot start the agent `{program}` again: {e}");
+                    code = 1;
+                    break;
+                }
+                continue;
             }
             input => input,
         };
@@ -3786,28 +3852,22 @@ pub fn run(args: &[String]) -> i32 {
                     respond(id, Err("this agent cannot load a conversation".into()));
                     continue;
                 }
-                // The old agent and all of its group are gone before the new one is told its
-                // servers.
-                bridge.cancel_terminals();
-                kill_child(&mut child);
-                life += 1;
-                let servers = held_servers(&connectors);
-                let agent = match spawn_agent(program, rest, life, bridge.tx.clone(), &servers) {
-                    Ok((new, agent)) => {
-                        child = new;
-                        agent
-                    }
-                    Err(e) => {
-                        eprintln!("cannot start the agent `{program}` again: {e}");
-                        code = 1;
-                        break;
-                    }
+                let then = match session {
+                    Some(session) => Then::Load(id, session),
+                    None => Then::Answer(id),
                 };
-                bridge.reset(agent);
-                bridge.started_with = servers;
-                bridge.connectors = connectors;
-                bridge.renewing = true;
-                bridge.initialize(Some((id, session)));
+                if let Err(e) = start_anew(
+                    (program, rest),
+                    &mut life,
+                    &mut child,
+                    &mut bridge,
+                    connectors,
+                    then,
+                ) {
+                    eprintln!("cannot start the agent `{program}` again: {e}");
+                    code = 1;
+                    break;
+                }
             }
             Input::FileRead { read, result } => bridge.file_read(read, result),
             Input::Op(request) if bridge.renewing => waiting.push_back(request),
@@ -3833,11 +3893,6 @@ pub fn run(args: &[String]) -> i32 {
             Input::TerminalReply { request_id, result } => {
                 bridge.send_result(&request_id, result);
             }
-        }
-        while !bridge.renewing
-            && let Some(Request { id, op }) = waiting.pop_front()
-        {
-            bridge.op(id, op);
         }
     }
     bridge.cleanup_terminals();
