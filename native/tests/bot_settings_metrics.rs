@@ -404,7 +404,11 @@ fn the_page_is_the_thread_wide_column_and_scrolls_under_its_header() {
         .expect("the header");
     // The links to the page's parts stay above what scrolls.
     let links = by_key(&mut w.rt, "bot-settings-links");
-    close(links.y, header.y + header.h, "the links are under the header");
+    close(
+        links.y,
+        header.y + header.h,
+        "the links are under the header",
+    );
     close(scroller.y, links.y + links.h, "the page is under the links");
 }
 

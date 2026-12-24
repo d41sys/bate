@@ -1970,7 +1970,11 @@ fn a_listed_routine_says_the_days_and_the_zone_its_dialog_says() {
 fn a_new_routine_shows_the_common_fields_and_keeps_the_rest_behind_more_options() {
     let mut w = routines();
     press(&mut w, "routines-new");
-    for key in ["routines:dialog:name", "routines:dialog:prompt", "routines-scheduled"] {
+    for key in [
+        "routines:dialog:name",
+        "routines:dialog:prompt",
+        "routines-scheduled",
+    ] {
         assert!(has_key(&mut w.rt, key), "{key} is there");
     }
     for key in [
