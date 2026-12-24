@@ -1258,8 +1258,9 @@ fn check_model(model: &str, effort: Option<&str>) -> Result<(), String> {
     Ok(())
 }
 
-const UNREADABLE_HOST: &str = "This address was not opened: its host cannot be read (an IP \
-    version 6 address, an underscore or a dot at its end), so no site can be allowed for it.";
+const UNREADABLE_HOST: &str = "This address was not opened: its host cannot be read (such as an \
+    IP version 6 address, a dot at its end or letters outside ASCII), so no site can be allowed \
+    for it.";
 
 /// The marks of a plan's limit at which the person is told, in percent.
 const PLAN_WARNINGS: [u8; 2] = [80, 95];
@@ -14776,9 +14777,11 @@ impl Core {
             }
             _ => target,
         };
-        // No site can be allowed for an address whose host cannot be read: no card for it.
-        let url = (arguments.get("url")).or_else(|| arguments.get("input")?.get("url"));
-        if reply.turn().is_some()
+        // No site can be allowed for an address whose host cannot be read, so the browser would
+        // not stay there: no card for it. What Claude fetches itself it fetches as approved.
+        let url = arguments.get("url");
+        if tool == "browser"
+            && reply.turn().is_some()
             && target.starts_with(store::SITE)
             && let Some(url) = url.and_then(Value::as_str)
             && (self.allowed_sites(&bot, &conversation, url)).is_some_and(|sites| sites.is_empty())
