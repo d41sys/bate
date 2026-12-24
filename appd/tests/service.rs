@@ -47719,3 +47719,169 @@ fn omp_and_opencode_over_acp_ask_and_the_levels_decide() {
         let _ = fs::remove_dir_all(&bin);
     }
 }
+
+/// Speaks enough of `pi --mode rpc` with the gate loaded: each prompt asks for the call named in
+/// `ask` (a tool and a path), and does it if the answer is `Approve`. A dialog that is not the
+/// gate's comes first.
+const MOCK_PI: &str = r#"#!/bin/sh
+printf '%s\n' "$*" > argv.log
+: > in.log
+: > did.log
+call() {
+  printf '%s\n' '{"type":"extension_ui_request","id":"ui-1","method":"select","title":"bate-ask {\"id\":\"c1\",\"tool\":\"'"$1"'\",\"input\":'"$2"'}","options":["Approve","Deny"]}'
+}
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> in.log
+  case "$line" in
+    *'"type":"get_commands"'*)
+      printf '%s\n' '{"type":"response","id":"gate","success":true,"data":{"commands":[{"name":"bate-gate","source":"extension"}]}}' ;;
+    *'"type":"prompt"'*)
+      printf '%s\n' '{"type":"response","id":"prompt","success":true,"data":{"disposition":"started"}}'
+      { read -r tool; read -r where; } < ask
+      printf '%s\n' '{"type":"extension_ui_request","id":"other","method":"confirm","title":"Allow everything?"}'
+      case "$tool" in
+        bash) call bash '{\"command\":\"echo x > '"$where"'\"}' ;;
+        *) call "$tool" '{\"path\":\"'"$where"'\",\"content\":\"hi\"}' ;;
+      esac ;;
+    *'"id":"ui-1"'*)
+      case "$line" in *'"value":"Approve"'*)
+        echo x > "$where" 2>/dev/null; echo "write $?" >> did.log
+        if [ -f port ]; then
+          /usr/bin/nc -z -w 2 127.0.0.1 "$(/bin/cat port)" 2>/dev/null; echo "connect $?" >> did.log
+        fi ;;
+      esac
+      printf '%s\n' '{"type":"agent_settled"}' ;;
+  esac
+done
+"#;
+
+#[test]
+fn pi_cli_asks_and_the_levels_decide_within_the_bots_limits() {
+    build_engine();
+    let home = home("cli-pi");
+    let bin = std::env::temp_dir().join(format!("bate-cli-pi-bin-{}", std::process::id()));
+    let outside = std::env::temp_dir().join(format!("bate-cli-pi-out-{}", std::process::id()));
+    for dir in [&bin, &outside] {
+        let _ = fs::remove_dir_all(dir);
+        fs::create_dir_all(dir).unwrap();
+    }
+    let outside = outside.canonicalize().unwrap();
+    let mock = program(&bin, "mock-pi.sh");
+    fs::write(&mock, MOCK_PI).unwrap();
+    let _service = Service::start_with(&home, |c| {
+        c.env_remove("APPD_ENGINE")
+            .env("PATH", format!("{}:/usr/bin:/bin", bin.display()));
+    });
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    let dir = home.join("bots").join(&bot).canonicalize().unwrap();
+    w.ok("set_disk_access", json!({"bot": bot, "wholeDisk": false}));
+    w.ok(
+        "set_agent",
+        json!({"bot": bot, "command": ["cli", "pi", mock.to_string_lossy()]}),
+    );
+    let mut turns = 0;
+    // One turn: `choice` answers the question, if one is to open; `None` for it stops the turn.
+    let mut turn = |w: &mut Window, tool: &str, at: &Path, choice: Option<&str>| -> Value {
+        turns += 1;
+        let _ = fs::remove_file(at);
+        fs::write(dir.join("ask"), format!("{tool}\n{}\n", at.display())).unwrap();
+        let nonce = format!("n{turns}");
+        w.ok("prompt", json!({"bot": bot, "nonce": nonce, "text": "go"}));
+        let mut card = Value::Null;
+        loop {
+            let frame = w.wait_for(|f| {
+                f["type"] == "transcript"
+                    && f["bot"] == bot
+                    && matches!(f["entry"]["type"].as_str(), Some("question" | "turn_end"))
+            });
+            if frame["entry"]["type"] == "turn_end" {
+                return card;
+            }
+            card = frame["entry"].clone();
+            match choice {
+                Some("stop") => w.ok("abort", json!({"bot": bot})),
+                Some(choice) => w.ok(
+                    "answer",
+                    json!({"bot": bot, "question": card["question"], "choice": choice}),
+                ),
+                None => panic!("asked: {card}"),
+            };
+        }
+    };
+    let did = || fs::read_to_string(dir.join("did.log")).unwrap();
+    let inside = dir.join("made.txt");
+
+    let card = turn(&mut w, "write", &inside, Some("Approve"));
+    assert_eq!(card["kind"], "write", "{card}");
+    assert_eq!(card["target"], inside.to_str().unwrap(), "{card}");
+    assert!(card["detail"].as_str().unwrap().contains("+ hi"), "{card}");
+    assert!(inside.exists(), "{}", did());
+    // A dialog of another extension is dismissed, unshown.
+    let sent = fs::read_to_string(dir.join("in.log")).unwrap();
+    assert!(
+        sent.lines()
+            .any(|l| l.contains(r#""id":"other""#) && l.contains(r#""cancelled":true"#)),
+        "{sent}"
+    );
+    turn(&mut w, "write", &inside, Some("Deny"));
+    assert!(!inside.exists());
+    let card = turn(&mut w, "bash", &inside, Some("Approve"));
+    assert_eq!(card["kind"], "run", "{card}");
+    assert!(inside.exists(), "{}", did());
+
+    // `always` asks nothing; a secret file and a tool of another's are asked about still.
+    w.ok(
+        "set_permission",
+        json!({"bot": bot, "kind": "write", "level": "always"}),
+    );
+    turn(&mut w, "write", &inside, None);
+    assert!(inside.exists());
+    let secret = dir.join(".env");
+    for (tool, at) in [("write", &secret), ("deploy", &inside)] {
+        let card = turn(&mut w, tool, at, Some("Deny"));
+        assert_eq!(card["kind"], "hard_stop", "{card}");
+        assert!(!at.exists());
+    }
+
+    // What the person approves still cannot leave the bot's folder, nor reach a host it may not.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    fs::write(
+        dir.join("port"),
+        listener.local_addr().unwrap().port().to_string(),
+    )
+    .unwrap();
+    w.ok("set_network", json!({"bot": bot, "hosts": []}));
+    wait_for_stop(&mut w);
+    let out = outside.join("escaped.txt");
+    turn(&mut w, "bash", &out, Some("Approve"));
+    assert!(!out.exists(), "written outside: {}", did());
+    for failed in ["write", "connect"] {
+        assert!(
+            did().contains(failed) && !did().contains(&format!("{failed} 0")),
+            "{}",
+            did()
+        );
+    }
+    fs::remove_file(dir.join("port")).unwrap();
+
+    // `never` refuses with no question.
+    w.ok(
+        "set_permission",
+        json!({"bot": bot, "kind": "run", "level": "never"}),
+    );
+    turn(&mut w, "bash", &inside, None);
+    assert!(!inside.exists() && did().is_empty(), "{}", did());
+
+    // Stop while a question is open: nothing is done.
+    w.ok(
+        "set_permission",
+        json!({"bot": bot, "kind": "run", "level": "ask"}),
+    );
+    turn(&mut w, "bash", &inside, Some("stop"));
+    assert!(!inside.exists() && did().is_empty(), "{}", did());
+    let argv = fs::read_to_string(dir.join("argv.log")).unwrap();
+    assert!(argv.starts_with("--mode rpc -e "), "{argv}");
+    let _ = fs::remove_dir_all(&outside);
+    let _ = fs::remove_dir_all(&bin);
+}

@@ -217,6 +217,10 @@ pub fn engine_notice(agent: Option<&[String]>, whole_disk: bool) -> Option<(Stri
         );
     }
     match words[..] {
+        ["cli", "pi", ..] => first.push_str(
+            " pi asks before it changes a file, runs a command or uses a tool of an extension or \
+             an MCP server; this bot's permissions then decide. It reads without asking.",
+        ),
         ["cli", "opencode", ..] => first.push_str(
             " Run this way it cannot ask: a turn starts only while this bot's permissions to write \
              and to run commands are both Always. To be asked instead, choose `opencode acp`, which \
@@ -961,6 +965,7 @@ mod tests {
             );
             assert!(said.contains("starts no helper agents"), "{said}");
         }
+        assert!(notice("cli pi", false).contains("this bot's permissions then decide"));
         for words in ["cli opencode", "cli omp"] {
             let said = notice(words, false);
             assert!(said.contains("cannot ask"), "{said}");

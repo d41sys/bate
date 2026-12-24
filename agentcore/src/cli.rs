@@ -4,6 +4,7 @@
 //! on stdin/stdout as `agentcore` and `agentcore acp`.
 
 mod codex;
+mod pi;
 
 use crate::tools::{OUTPUT_CAP, kill_group, lock};
 use proto::agents::{Agent, Cli as Kind, Plan, Resume, cli_rest};
@@ -693,6 +694,11 @@ fn give_codex_the_bridge(cmd: &mut Command, connectors: &[Connector]) {
     cmd.arg("-c").arg(empty);
 }
 
+/// `pi` in Act. A run that only reads has no tool to ask about.
+fn asks_over_rpc(p: &TurnParams) -> bool {
+    p.kind == Kind::Pi && p.mode == TurnMode::Act
+}
+
 fn build_cli_command(p: &TurnParams) -> io::Result<(Command, Option<TempConfig>)> {
     build_cli_command_in(p, &std::env::temp_dir())
 }
@@ -783,7 +789,16 @@ fn build_cli_command_in(
             return Ok((cmd, None));
         }
         Kind::Pi | Kind::Omp => {
-            cmd.args(["-p", "--mode", "json"]);
+            // Over `rpc` and with Bate's gate, `pi` asks before a tool that acts runs.
+            if asks_over_rpc(p) {
+                let gate =
+                    write_private_config_in(mcp_temp_base, "bate-gate.ts", pi::GATE.as_bytes())?;
+                cmd.args(["--mode", "rpc", "-e"]).arg(gate.path());
+                cmd.stdin(Stdio::piped());
+                mcp_guard = Some(gate);
+            } else {
+                cmd.args(["-p", "--mode", "json"]);
+            }
             if p.mode != TurnMode::Act {
                 // Read-only tools only. `pi` takes `--tools` as an allowlist. `omp` treats it as
                 // additive unless `--no-tools` makes the named built-in tools the only ones, and
@@ -825,7 +840,10 @@ fn build_cli_command_in(
         }
     }
     cmd.args(&p.extra_args);
-    cmd.arg("--").arg(&p.prompt);
+    // The prompt of an `rpc` turn goes over the protocol.
+    if !asks_over_rpc(p) {
+        cmd.arg("--").arg(&p.prompt);
+    }
     Ok((cmd, mcp_guard))
 }
 
@@ -888,9 +906,12 @@ fn run_turn_thread(p: TurnParams, tx: Sender<Input>) {
         ..ParseState::default()
     };
     let mut reader = BufReader::new(stdout);
-    // `codex app-server` is talked to, and stays up after its turn until it is killed.
+    // `codex app-server` and `pi --mode rpc` are talked to, and may stay up after their turn.
     let talked = stdin.map(|stdin| {
-        let ended = codex::drive(&p, stdin, &mut reader, &mut st);
+        let ended = match p.kind {
+            Kind::Pi => pi::drive(&p, stdin, &mut reader, &mut st),
+            _ => codex::drive(&p, stdin, &mut reader, &mut st),
+        };
         kill_child();
         ended
     });
@@ -988,6 +1009,14 @@ fn run_turn_thread(p: TurnParams, tx: Sender<Input>) {
         session_id: st.session_id.filter(|s| validate_session_id(s)),
         end,
     }));
+}
+
+/// Answers a question of the running turn of a CLI that is talked to.
+fn answer(kind: Kind, question: &str, choice: &str) {
+    match kind {
+        Kind::Pi => pi::answer(question, choice),
+        _ => codex::answer(question, choice),
+    }
 }
 
 pub fn run(args: &[String]) -> i32 {
@@ -1134,14 +1163,14 @@ pub fn run(args: &[String]) -> i32 {
                     }
                     ok(id);
                 }
-                Op::Answer { question, choice } if spec.kind == Kind::Codex => {
-                    codex::answer(&question, &choice);
+                Op::Answer { question, choice } if matches!(spec.kind, Kind::Codex | Kind::Pi) => {
+                    answer(spec.kind, &question, &choice);
                     ok(id);
                 }
-                Op::Asked { question, error } if spec.kind == Kind::Codex => {
+                Op::Asked { question, error } if matches!(spec.kind, Kind::Codex | Kind::Pi) => {
                     // A question that could not be stored is one the person never sees.
                     if error.is_some() {
-                        codex::answer(&question, proto::permissions::DENY);
+                        answer(spec.kind, &question, proto::permissions::DENY);
                     }
                     ok(id);
                 }
@@ -1296,7 +1325,8 @@ mod tests {
     #[test]
     fn build_cli_command_places_extra_args_before_double_dash_and_prompt() {
         // `codex` is told its model and prompt over its protocol, not on the command line.
-        for kind in [Kind::Claude, Kind::Pi, Kind::Omp, Kind::OpenCode] {
+        // So is `pi` in Act, over `rpc`.
+        for kind in [Kind::Claude, Kind::Omp, Kind::OpenCode] {
             let params = TurnParams {
                 kind,
                 program: kind.default_bin().into(),
@@ -1320,6 +1350,11 @@ mod tests {
                 "unexpected argv for {kind:?}: {args:?}"
             );
         }
+        let (cmd, _guard) =
+            build_cli_command(&sample_turn_params(Kind::Pi, TurnMode::Act, None)).unwrap();
+        let args: Vec<&str> = cmd.get_args().map(|a| a.to_str().unwrap()).collect();
+        assert_eq!(args[..3], ["--mode", "rpc", "-e"], "{args:?}");
+        assert!(!args.contains(&"hello"), "{args:?}");
     }
 
     fn sample_turn_params(kind: Kind, mode: TurnMode, session_id: Option<&str>) -> TurnParams {
