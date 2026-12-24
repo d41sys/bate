@@ -94,7 +94,7 @@ while IFS= read -r line; do
       if [ -e call-error ]; then echo "{\"type\":\"response\",\"id\":\"$id\",\"error\":\"$(cat call-error)\"}"
       else echo "{\"type\":\"call_output\",\"request\":\"$id\",\"output\":\"$(cat answer)\"}"; echo "$ok"; fi ;;
     *'"type":"start"'*)
-      if [ -e refuse-start ]; then echo "{\"type\":\"response\",\"id\":\"$id\",\"error\":\"cannot start\"}"; continue; fi
+      if [ -e refuse-start ]; then echo "{\"type\":\"response\",\"id\":\"$id\",\"error\":\"cannot start$(cat refuse-start)\"}"; continue; fi
       echo new >> starts.log; printf 'bad \377 byte\n' >&2; echo "engine says hi" >&2; echo "$ok"
       echo "{\"type\":\"session\",\"session\":\"s$(wc -l < starts.log | tr -d ' ')\"}" ;;
     *'"type":"open"'*'"session":"gone-'*) echo "{\"type\":\"response\",\"id\":\"$id\",\"error\":\"cannot open that conversation\"}" ;;
@@ -49454,7 +49454,8 @@ fn a_queued_prompt_whose_engine_cannot_open_says_why_in_its_own_conversation() {
         .unwrap();
     drop(db);
     let refuse = home.join("bots").join(&bot).join("refuse-start");
-    fs::write(&refuse, "").unwrap();
+    // The words of a signed-out agent, which ask for the message again.
+    fs::write(&refuse, ", then send your message again.").unwrap();
     // A service that starts sends the waiting prompt, and the engine does not start.
     let _service = Service::start(&home);
     let mut w = Window::connect(&home);
@@ -49466,6 +49467,20 @@ fn a_queued_prompt_whose_engine_cannot_open_says_why_in_its_own_conversation() {
                     .is_some_and(|t| t.contains("cannot start"))
         })
     });
+    let said = history_of(&mut w, &bot)
+        .iter()
+        .filter(|e| e["type"] == "notice")
+        .filter_map(|e| e["text"].as_str().map(str::to_owned))
+        .find(|t| t.contains("cannot start"))
+        .unwrap();
+    assert!(
+        said.ends_with("It still waits: press Resume queue when this is solved."),
+        "{said}"
+    );
+    assert!(
+        !said.contains("again") && !said.contains("still waits in the queue"),
+        "{said}"
+    );
     let queue = w.ok("list_queue", json!({"bot": bot}));
     assert_eq!(queue["queuePaused"], true, "{queue}");
     fs::remove_file(&refuse).unwrap();
@@ -49479,40 +49494,95 @@ fn a_queued_prompt_whose_engine_cannot_open_says_why_in_its_own_conversation() {
 
 #[test]
 fn what_was_still_open_when_a_bot_was_deleted_is_not_told_as_the_persons_cancel() {
-    let home = home("handover-deleted-open");
-    let _service = Service::start(&home);
+    for way in ["at work", "queued"] {
+        let home = home(&format!("handover-deleted-open-{}", &way[..2]));
+        let _service = Service::start(&home);
+        let mut w = Window::connect(&home);
+        let (a, b) = sender_and_worker(&mut w);
+        let (c, d) = (w.create_bot(), w.create_bot());
+        w.ok("set_bot", json!({"bot": c, "name": "Cy"}));
+        w.ok("set_bot", json!({"bot": d, "name": "Dee"}));
+        w.ok(
+            "set_room",
+            json!({"room": {"name": "Other", "bots": [b, c, d]}}),
+        );
+        w.ok("set_paused", json!({"bot": d, "paused": true}));
+        // Ada asks Bo, Bo asks Cy, Cy asks the paused Dee: Cy and Bo answer with that part open.
+        send_from_outside(&mut w, &a, &format!("tell {c} tell {d} say work"));
+        mail_when(&mut w, &a, &b, "Bo's answer", |m| m["state"] == "answered");
+        if way == "queued" {
+            w.ok("set_paused", json!({"bot": c, "paused": true}));
+        }
+        w.ok("set_paused", json!({"bot": d, "paused": false}));
+        // Cy goes on with Dee's answer and is at work on it, or has not been given it.
+        eventually("Dee's answer with Cy", || {
+            mail_list(&mut w, &b).iter().any(|m| {
+                m["to"] == c.as_str()
+                    && m["still"] == "Cy"
+                    && m["stillWaits"].is_null() != (way == "queued")
+            })
+        });
+        w.ok("delete_bot", json!({"bot": a}));
+        w.ok(
+            "prompt",
+            json!({"bot": b, "nonce": "next", "text": "say hi"}),
+        );
+        let mut told = String::new();
+        eventually("Bo told", || {
+            told = fs::read_to_string(home.join("bots").join(&b).join("prompts.log"))
+                .unwrap_or_default();
+            told.contains("still open of the work")
+        });
+        assert!(told.contains("was deleted"), "{told}");
+        assert!(!told.contains("user cancelled"), "{told}");
+    }
+}
+
+#[test]
+fn a_prompt_cancelled_while_its_engine_opens_does_not_strand_what_waits_behind_it() {
+    let home = home("handover-cancel-opening");
+    let mut service = Service::start(&home);
     let mut w = Window::connect(&home);
     let (a, b) = sender_and_worker(&mut w);
-    let (c, d) = (w.create_bot(), w.create_bot());
+    let c = w.create_bot();
     w.ok("set_bot", json!({"bot": c, "name": "Cy"}));
-    w.ok("set_bot", json!({"bot": d, "name": "Dee"}));
     w.ok(
         "set_room",
-        json!({"room": {"name": "Other", "bots": [b, c, d]}}),
+        json!({"room": {"name": "Other", "bots": [b, c]}}),
     );
-    w.ok("set_paused", json!({"bot": d, "paused": true}));
-    // Ada asks Bo, Bo asks Cy, Cy asks the paused Dee: Cy and Bo answer with that part open.
-    send_from_outside(&mut w, &a, &format!("tell {c} tell {d} say work"));
-    mail_when(&mut w, &a, &b, "Bo's answer", |m| m["state"] == "answered");
-    w.ok("set_paused", json!({"bot": d, "paused": false}));
-    // Cy goes on with Dee's answer, and is at work on it.
-    eventually("Cy at work again", || {
-        mail_list(&mut w, &b)
-            .iter()
-            .any(|m| m["to"] == c.as_str() && m["still"] == "Cy" && m["stillWaits"].is_null())
+    w.ok("set_paused", json!({"bot": c, "paused": true}));
+    send_from_outside(&mut w, &a, &format!("tell {c} say ok"));
+    eventually("Bo hands on", || !mail_list(&mut w, &c).is_empty());
+    turn_over(&mut w, &b);
+    w.ok("set_paused", json!({"bot": b, "paused": true}));
+    w.ok("set_paused", json!({"bot": c, "paused": false}));
+    eventually("Cy's answer waits for Bo", || {
+        !w.ok("list_queue", json!({"bot": b}))["queue"]
+            .as_array()
+            .unwrap()
+            .is_empty()
     });
-    w.ok("delete_bot", json!({"bot": a}));
-    turn_over(&mut w, &c);
-    w.ok(
-        "prompt",
-        json!({"bot": b, "nonce": "next", "text": "say hi"}),
-    );
-    let mut told = String::new();
-    eventually("Bo told", || {
-        told =
-            fs::read_to_string(home.join("bots").join(&b).join("prompts.log")).unwrap_or_default();
-        told.contains("still open of the work")
+    send_from_outside(&mut w, &a, "say later");
+    service.kill();
+    // Bo's engine is slow to say that it cannot open the conversation, and cannot start one.
+    let db = rusqlite::Connection::open(home.join("app.db")).unwrap();
+    db.execute(
+        "UPDATE conversations SET session = 'slowgone-1' WHERE bot = ?1",
+        [&b],
+    )
+    .unwrap();
+    drop(db);
+    let dir = home.join("bots").join(&b);
+    fs::write(dir.join("refuse-start"), "").unwrap();
+    let _ = fs::remove_file(dir.join("holding"));
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    w.ok("set_paused", json!({"bot": b, "paused": false}));
+    eventually("Bo's engine opening", || dir.join("holding").exists());
+    let seq = mail_list(&mut w, &a)[0]["seq"].clone();
+    w.ok("cancel_mail", json!({"seq": seq}));
+    fs::write(dir.join("go"), "").unwrap();
+    eventually("the message behind it ended", || {
+        mail_list(&mut w, &a)[1]["state"] == "answered"
     });
-    assert!(told.contains("was deleted"), "{told}");
-    assert!(!told.contains("user cancelled"), "{told}");
 }
