@@ -2503,23 +2503,28 @@ fn an_answer_asked_before_set_does_not_let_the_new_key_go() {
         after: Box::new(no_shortcut),
         ..Setup::new()
     });
-    // The service is asked what it keeps, and its answer is on the way when Set is pressed.
+    // The service is asked what it keeps, and its answer is on the way when Set is pressed. It
+    // is busy with that: what it says of the Set comes after.
     s.w.service.hold("get_quick_ask");
+    s.w.service
+        .answer("set_quick_ask", json!({"shortcut": "Alt+Shift+Space"}));
     s.w.service.hold("set_quick_ask");
-    let asked = requests_of(&s.w.service, "get_quick_ask").len();
     s.w.service.send(json!({"type": "quick_ask_changed"}));
-    let service = &s.w.service;
-    settle(&mut s.w.rt, |_| {
-        requests_of(service, "get_quick_ask").len() > asked
-    });
+    barrier(&mut s.w);
     assert!(s.w.rt.press_key("quick-offer-set"));
     s.w.service.wait_request(|r| r["type"] == "set_quick_ask");
     assert_eq!(s.keys.held(), ["alt+shift+space"]);
-    // The service answers in the order it was asked: that one first.
+    // The service answers in the order it was asked: the old answer first.
     s.w.service.release("get_quick_ask");
     barrier(&mut s.w);
     assert_eq!(s.keys.held(), ["alt+shift+space"]);
+    // Then the Set: the frame that says so, and its reply.
+    s.w.service
+        .answer("get_quick_ask", json!({"shortcut": "Alt+Shift+Space"}));
+    s.w.service.send(json!({"type": "quick_ask_changed"}));
     s.w.service.release("set_quick_ask");
+    idle(&mut s.w);
+    barrier(&mut s.w);
     idle(&mut s.w);
     assert_eq!(s.keys.held(), ["alt+shift+space"]);
     assert!(!has_key(&mut s.w.rt, OFFER));
