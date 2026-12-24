@@ -37670,11 +37670,34 @@ for a in "$@"; do
   case "$prev" in --resume|resume|--session) sid="$a" ;; esac
   prev="$a"
 done
-printf '%s\n' "$sid" >> "$W/sid.log"
+used() { printf '%s\n' "$sid" >> "$W/sid.log"; }
+case "$0" in
+  # These two are talked to: the first is told its session there.
+  */mock-codex) while IFS= read -r line; do case "$line" in
+      *'"method":"initialize"'*) echo '{"id":1,"result":{}}' ;;
+      *'"method":"thread/'*)
+        case "$line" in *'"thread/resume"'*)
+          sid=$(printf '%s' "$line" | /usr/bin/sed -n 's/.*"threadId":"\([^"]*\)".*/\1/p') ;;
+        esac
+        used
+        printf '{"id":2,"result":{"thread":{"id":"%s"},"approvalPolicy":"untrusted","activePermissionProfile":{"id":"bate-asks"}}}\n' "$sid" ;;
+      *'"method":"turn/start"'*)
+        echo '{"id":3,"result":{"turn":{"id":"t"}}}'
+        printf '{"method":"turn/completed","params":{"threadId":"%s","turn":{"status":"completed"}}}\n' "$sid" ;;
+    esac; done; exit ;;
+  */mock-pi) while IFS= read -r line; do case "$line" in
+      *'"type":"get_commands"'*)
+        echo '{"type":"response","id":"gate","success":true,"data":{"commands":[{"name":"bate-gate"}]}}' ;;
+      *'"type":"prompt"'*)
+        used
+        printf 'turn\n' >> "$sid"
+        echo '{"type":"agent_settled"}' ;;
+    esac; done; exit ;;
+esac
+used
 case "$0" in
   *claude*) printf '{"type":"system","subtype":"init","session_id":"%s","mcp_servers":[{"name":"bate","status":"connected"}]}\n' "$sid"
     printf '{"type":"result","is_error":false,"session_id":"%s"}\n' "$sid" ;;
-  *codex*) printf '{"type":"thread.started","thread_id":"%s"}\n' "$sid" ;;
   *opencode*) printf '{"type":"text","sessionID":"%s","part":{"text":"ok"}}\n' "$sid" ;;
   *) printf 'turn\n' >> "$sid" ;;
 esac
@@ -37702,6 +37725,7 @@ fn every_direct_engine_resumes_each_conversations_own_session_after_a_restart() 
             "set_agent",
             json!({"bot": bot, "command": ["cli", kind, mock]}),
         );
+        write_and_run_always(&mut w, &bot);
         let mut n = 0;
         // Which session the turn of `conversation` used.
         let mut turn = |w: &mut Window, conversation: &Value| -> String {
