@@ -80,7 +80,11 @@ fn browser(app: &mut App, command: &'static str) {
 /// the bot uses it; nothing otherwise. Who has it is the service's word (`list_bots`).
 pub fn browser_banner(app: &App, k: &Tokens, bot: &Bot) -> Option<V> {
     let name = &bot.name;
-    let here = app.state.open.as_ref().and_then(|o| o.conversation.as_deref());
+    let here = app
+        .state
+        .open
+        .as_ref()
+        .and_then(|o| o.conversation.as_deref());
     let button = |key: &'static str, label: &str| {
         forms::action(
             k,
@@ -91,9 +95,8 @@ pub fn browser_banner(app: &App, k: &Tokens, bot: &Bot) -> Option<V> {
             !app.state.pages.saves.busy(HAND_BACK_KEY),
         )
     };
-    let open = || {
-        button(SHOW_BROWSER, "Open").on_press(|app: &mut App| browser(app, "show_browser"))
-    };
+    let open =
+        || button(SHOW_BROWSER, "Open").on_press(|app: &mut App| browser(app, "show_browser"));
     let (words, waits, buttons) = if bot.recording {
         let words = if bot.browser_closed {
             "The browser is closed. Stop to review what was recorded.".to_owned()

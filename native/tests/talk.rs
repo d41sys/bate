@@ -904,7 +904,10 @@ fn a_browser_takeover_banner_shows_above_the_composer_only_when_taken_and_hands_
     assert!(shows(&mut w.rt, "You have the browser. Maple waits."));
     let hand_back = node(&mut w.rt, talk::HAND_BACK).expect("Hand back button");
     assert_eq!(hand_back["label"], "Hand it back");
-    let (banner, boxed) = (by_key(&mut w.rt, "browser-banner"), by_key(&mut w.rt, "box"));
+    let (banner, boxed) = (
+        by_key(&mut w.rt, "browser-banner"),
+        by_key(&mut w.rt, "box"),
+    );
     assert!(banner.y + banner.h <= boxed.y, "over the composer");
 
     // Another bot without takeover shows no browser banner.

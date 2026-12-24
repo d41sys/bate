@@ -95,7 +95,10 @@ fn teach_this_in_the_plus_menu_records_from_the_chat_and_saves_only_after_a_revi
     press(&mut w, "add-menu:1");
     assert!(shows(&mut w.rt, "Teach Maple a task"));
     assert!(shows(&mut w.rt, "Recorded: the pages you open"));
-    assert!(shows(&mut w.rt, "Not recorded: what you type in password fields"));
+    assert!(shows(
+        &mut w.rt,
+        "Not recorded: what you type in password fields"
+    ));
     assert!(requests_of(&w.service, "start_recording").is_empty());
 
     press(&mut w, "sheet-go");
@@ -103,7 +106,10 @@ fn teach_this_in_the_plus_menu_records_from_the_chat_and_saves_only_after_a_revi
     assert_eq!(started["bot"], "b1");
     settle(&mut w.rt, |a| a.state.bots.iter().any(|b| b.recording));
     rest(&mut w.rt);
-    assert!(shows(&mut w.rt, "Recording what you do in Maple's browser."));
+    assert!(shows(
+        &mut w.rt,
+        "Recording what you do in Maple's browser."
+    ));
 
     press(&mut w, "stop-recording");
     assert_eq!(sent(&mut w, "stop_recording")["bot"], "b1");

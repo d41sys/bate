@@ -22,8 +22,8 @@ use crate::ask;
 use crate::chat::Item;
 use crate::controls::{self, Tip, words};
 use crate::forms::{self, Kind};
-use crate::settings::{Section, run_key};
 use crate::resource::{Failure, Resource};
+use crate::settings::{Section, run_key};
 use crate::settings_quick::display;
 use crate::state::{Bot, Open};
 use crate::tokens::*;
@@ -800,7 +800,8 @@ fn answered(app: &mut App) {
     }
     if let Some(home) = &quick.home {
         // A store that cannot be written only means the offer comes back.
-        let _ = std::fs::create_dir_all(home).and_then(|()| std::fs::write(answered_file(home), ""));
+        let _ =
+            std::fs::create_dir_all(home).and_then(|()| std::fs::write(answered_file(home), ""));
     }
 }
 
@@ -848,17 +849,16 @@ pub fn offer(app: &App, k: &Tokens) -> Option<V> {
             " Selected text and screenshots stay off until you switch them on in Settings.",
         );
     }
-    let button = |key: &'static str, label: &str, kind: Kind| {
-        forms::action(k, key, label, kind, true, true)
-    };
+    let button =
+        |key: &'static str, label: &str, kind: Kind| forms::action(k, key, label, kind, true, true);
     let mut line = controls::banner(k, &words, false)
         .key("quick-offer")
         .role(Role::Status)
         .label(words.clone());
     if let Some(shortcut) = free {
         let shortcut = shortcut.to_string();
-        line = line.child(
-            button("quick-offer-set", "Set", Kind::Primary).on_press(move |app: &mut App| {
+        line = line.child(button("quick-offer-set", "Set", Kind::Primary).on_press(
+            move |app: &mut App| {
                 crate::settings_quick::set_shortcut(app, Some(&shortcut));
                 if app.shell.quick.held.is_some() {
                     answered(app);
@@ -867,8 +867,8 @@ pub fn offer(app: &App, k: &Tokens) -> Option<V> {
                     app.shell.quick.offer.suggested = None;
                     suggest(app);
                 }
-            }),
-        );
+            },
+        ));
     }
     line = line
         .child(

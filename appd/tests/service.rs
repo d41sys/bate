@@ -46393,12 +46393,16 @@ fn a_recording_leaves_out_a_password_the_page_shows_as_text() {
          document.getElementById('name').focus()",
     );
     person.type_text("Ada Lovelace");
-    person.eval("document.getElementById('pw').focus(); document.getElementById('pw').type = 'text'");
+    person
+        .eval("document.getElementById('pw').focus(); document.getElementById('pw').type = 'text'");
     person.type_text("shown-hunter2");
     person.eval("document.getElementById('pw').blur()");
 
     let stopped = w.ok("stop_recording", json!({"bot": bot}));
     let draft = stopped["markdown"].as_str().unwrap();
-    assert!(draft.contains("Ada Lovelace"), "typing is recorded: {draft}");
+    assert!(
+        draft.contains("Ada Lovelace"),
+        "typing is recorded: {draft}"
+    );
     assert!(!draft.contains("shown-hunter2"), "{draft}");
 }

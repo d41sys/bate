@@ -4,8 +4,8 @@
 //! the bot runs reaches the browser any other way. The user may click or type in the window:
 //! that takes the browser over, and the bot's next action waits until the user hands it back.
 
-use crate::log;
 use crate::core::Msg;
+use crate::log;
 use crate::sys::now_ms;
 use serde_json::{Map, Value, json};
 use std::ffi::OsString;

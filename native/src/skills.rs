@@ -223,7 +223,12 @@ pub fn stop_recording(app: &mut App, bot: &str) {
 /// "Teach this…": the sheet that says what a recording writes down, and starts it.
 pub fn teach(app: &mut App, bot: &str) {
     app.forms.set(RECORD_URL, "");
-    sheet::open(app, sheet::Ask::Skill(Ask::Teach { bot: bot.to_owned() }));
+    sheet::open(
+        app,
+        sheet::Ask::Skill(Ask::Teach {
+            bot: bot.to_owned(),
+        }),
+    );
 }
 
 /// A folder with a skill in it was chosen in the panel: it is looked at before anything is added.
