@@ -161,7 +161,7 @@ fn json_of(response: ureq::http::Response<ureq::Body>, what: &str) -> Result<Val
         .read_to_string(&mut text)
         .map_err(|e| format!("{what}: {e}"))?;
     if !status.is_success() {
-        let shown: String = text.chars().take(300).collect();
+        let shown = crate::log::redacted_head(&text, 300);
         return Err(format!("{what} answered {status}: {}", shown.trim()));
     }
     serde_json::from_str(&text).map_err(|e| format!("{what} sent a bad answer: {e}"))

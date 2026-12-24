@@ -116,7 +116,7 @@ pub fn failed(m: &Mail) -> bool {
 /// What the bot an answered handover names in `still` has left to do with it.
 pub(crate) fn still_part(m: &Mail) -> &'static str {
     if m.still_waits {
-        "is still to do a part"
+        "has not started a part of it"
     } else {
         "still works on a part"
     }

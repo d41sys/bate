@@ -279,7 +279,7 @@ fn an_answered_handover_with_a_part_still_open_says_so_and_can_be_cancelled() {
     });
     mail_changed(&mut w);
     assert!(
-        shows(&mut w.rt, "Answered; Bram is still to do a part"),
+        shows(&mut w.rt, "Answered; Bram has not started a part of it"),
         "{:?}",
         texts(&mut w.rt)
     );

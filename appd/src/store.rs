@@ -8823,6 +8823,7 @@ mod tests {
                     askers: Vec::new(),
                     mail: None,
                     in_room: false,
+                    request: None,
                 })
                 .unwrap();
             store.set_blocked(id, "web__x", true).unwrap();
@@ -10030,6 +10031,7 @@ mod tests {
             askers: Vec::new(),
             mail: None,
             in_room: false,
+            request: None,
         };
         let entry = serde_json::json!({"type": "brief_card", "id": "one", "actions": []});
         store.append(&kept, 1, &entry).unwrap();

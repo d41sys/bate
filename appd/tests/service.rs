@@ -48135,6 +48135,8 @@ fn a_brief_action_from_a_card_made_in_a_room_stays_the_rooms() {
         w.ok("set_model", json!({"bot": bot, "model": "m1"}));
         bot
     });
+    // One project too: a device would be shown a message between them that no room made.
+    team(&mut w, "Team", &[&ann, &bo]);
     let room = w.ok(
         "set_room",
         json!({"room": {"name": "Desk", "bots": [ann, bo]}}),
@@ -48176,4 +48178,290 @@ fn deleting_a_bot_stops_what_others_still_do_for_it() {
             ops_of(&home, &c)[before..].iter().any(|o| o == "abort")
         });
     }
+}
+
+#[test]
+fn a_bot_whose_engine_cannot_start_answers_every_waiting_message() {
+    let home = home("handover-no-folder");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let (a, b) = (w.create_bot(), w.create_bot());
+    w.ok("set_bot", json!({"bot": b, "name": "Bo"}));
+    w.ok(
+        "set_permission",
+        json!({"bot": a, "kind": "connector", "level": "always"}),
+    );
+    w.ok(
+        "set_room",
+        json!({"room": {"name": "Desk", "bots": [a, b]}}),
+    );
+    w.ok("set_paused", json!({"bot": b, "paused": true}));
+    send_from_outside(&mut w, &a, "say one");
+    send_from_outside(&mut w, &a, "say two");
+    lose_its_folder(&mut w, &home, &b);
+    w.ok("set_paused", json!({"bot": b, "paused": false}));
+    eventually("both answered", || {
+        mail_list(&mut w, &a)
+            .iter()
+            .all(|m| m["state"] == "answered" && !m["error"].is_null())
+    });
+}
+
+#[test]
+fn a_room_that_stops_sharing_cancels_what_waits_before_its_queue_is_released() {
+    for way in ["deleted", "left"] {
+        let home = home(&format!("handover-room-gone-{way}"));
+        let _service = Service::start(&home);
+        let mut w = Window::connect(&home);
+        let (a, b, c) = (w.create_bot(), w.create_bot(), w.create_bot());
+        w.ok("set_bot", json!({"bot": b, "name": "Bo"}));
+        w.ok(
+            "set_permission",
+            json!({"bot": a, "kind": "connector", "level": "always"}),
+        );
+        let room = w.ok(
+            "set_room",
+            json!({"room": {"name": "Desk", "bots": [a, b, c]}}),
+        )["room"]["id"]
+            .clone();
+        work_turn(&mut w, &b, "own");
+        send_from_outside(&mut w, &a, "say one");
+        w.ok("send_room", json!({"roomId": room, "text": "@Bo say own"}));
+        w.ok("abort", json!({"bot": b}));
+        turn_over(&mut w, &b);
+        match way {
+            "deleted" => w.ok("delete_room", json!({"roomId": room})),
+            _ => w.ok(
+                "set_room",
+                json!({"room": {"id": room, "name": "Desk", "bots": [a, c]}}),
+            ),
+        };
+        let mail = mail_when(&mut w, &a, &b, "the message ended", |m| {
+            m["state"] != "waiting"
+        });
+        assert_eq!(mail["cancelled"], true, "{way}: {mail}");
+    }
+}
+
+/// Bo's own prompt queued behind the handover it works on, on the fake engine.
+fn working_with_an_own_prompt_waiting(w: &mut Window) -> (String, String, Value) {
+    let (a, b) = sender_and_worker(w);
+    send_from_outside(w, &a, "work");
+    mail_when(w, &a, &b, "Bo at work", |m| m["state"] == "working");
+    w.ok("prompt", json!({"bot": b, "nonce": "q", "text": "say own"}));
+    let seq = mail_list(w, &a)[0]["seq"].clone();
+    (a, b, seq)
+}
+
+#[test]
+fn a_cancel_after_stop_does_not_start_what_the_stop_holds() {
+    let home = home("handover-stop-cancel");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let (_, b, seq) = working_with_an_own_prompt_waiting(&mut w);
+    let hold = home.join("bots").join(&b).join("hold-abort");
+    fs::write(&hold, "").unwrap();
+    w.ok("abort", json!({"bot": b}));
+    fs::remove_file(&hold).unwrap();
+    // The turn has not ended yet: the cancel's own abort ends it.
+    w.ok("cancel_mail", json!({"seq": seq}));
+    assert_eq!(turn_over(&mut w, &b)["reason"], "aborted");
+    let queue = w.ok("list_queue", json!({"bot": b}));
+    assert_eq!(queue["queuePaused"], true, "{queue}");
+    assert_eq!(queue["queue"].as_array().unwrap().len(), 1, "{queue}");
+}
+
+#[test]
+fn a_cancel_lets_own_prompts_go_on_when_the_turn_end_restarts_the_engine() {
+    let home = home("handover-cancel-restart");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let (a, b, seq) = working_with_an_own_prompt_waiting(&mut w);
+    // Moved to another folder during the turn, so the engine is restarted when it ends.
+    let id = w.ok("list_projects", json!({}))["projects"][0]["id"].clone();
+    let folder = home.with_extension("moved");
+    fs::create_dir_all(&folder).unwrap();
+    w.ok(
+        "set_project",
+        json!({"project": {"id": id, "name": "Team", "bots": [a, b], "folder": folder}}),
+    );
+    w.ok("cancel_mail", json!({"seq": seq}));
+    eventually("Bo's own prompt run", || {
+        history_of(&mut w, &b)
+            .iter()
+            .any(|e| e["type"] == "text" && e["delta"] == "own")
+    });
+}
+
+#[test]
+fn deleting_a_bot_releases_the_queue_its_answer_left_empty_and_says_it_was_deleted() {
+    let home = home("handover-delete-held");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let (a, b) = sender_and_worker(&mut w);
+    let (c, d) = (w.create_bot(), w.create_bot());
+    w.ok("set_bot", json!({"bot": c, "name": "Cy"}));
+    w.ok(
+        "set_room",
+        json!({"room": {"name": "Other", "bots": [b, c, d]}}),
+    );
+    w.ok(
+        "set_permission",
+        json!({"bot": d, "kind": "connector", "level": "always"}),
+    );
+    w.ok("set_paused", json!({"bot": c, "paused": true}));
+    send_from_outside(&mut w, &a, &format!("tell {c} say ok"));
+    eventually("Bo hands on", || !mail_list(&mut w, &c).is_empty());
+    turn_over(&mut w, &b);
+    work_turn(&mut w, &b, "own");
+    send_from_outside(&mut w, &d, "say dee");
+    w.ok("set_paused", json!({"bot": c, "paused": false}));
+    eventually("Cy's answer waits for Bo", || {
+        !w.ok("list_queue", json!({"bot": b}))["queue"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    });
+    w.ok("abort", json!({"bot": b}));
+    turn_over(&mut w, &b);
+    w.ok("delete_bot", json!({"bot": a}));
+    eventually("Dee's message answered", || {
+        mail_list(&mut w, &d)[0]["answer"] == "dee"
+    });
+}
+
+#[test]
+fn a_deleted_asker_is_told_as_deleted_not_as_a_cancel() {
+    let home = home("handover-deleted-reason");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let (a, b) = sender_and_worker(&mut w);
+    let c = w.create_bot();
+    w.ok("set_bot", json!({"bot": c, "name": "Cy"}));
+    w.ok(
+        "set_room",
+        json!({"room": {"name": "Other", "bots": [b, c]}}),
+    );
+    send_from_outside(&mut w, &a, &format!("tell {c} work"));
+    mail_when(&mut w, &b, &c, "Cy at work", |m| m["state"] == "working");
+    w.ok("delete_bot", json!({"bot": a}));
+    let under = mail_when(&mut w, &b, &c, "it ended", |m| m["state"] == "answered");
+    assert!(
+        under["error"].as_str().unwrap().contains("was deleted"),
+        "{under}"
+    );
+}
+
+#[test]
+fn a_refused_queued_prompt_holds_the_queue_so_that_the_person_can_resume_it() {
+    let home = home("queue-refused");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    work_turn(&mut w, &bot, "own");
+    w.ok(
+        "prompt",
+        json!({"bot": bot, "nonce": "q", "text": "refuse_prompt"}),
+    );
+    w.ok("abort", json!({"bot": bot}));
+    turn_over(&mut w, &bot);
+    w.ok("resume_queue", json!({"bot": bot}));
+    eventually("the queue held again", || {
+        let queue = w.ok("list_queue", json!({"bot": bot}));
+        queue["queuePaused"] == true && queue["queue"].as_array().unwrap().len() == 1
+    });
+    assert!(history_of(&mut w, &bot).iter().any(|e| {
+        e["type"] == "notice"
+            && e["text"]
+                .as_str()
+                .is_some_and(|t| t.contains("no room for it"))
+    }));
+}
+
+#[test]
+fn a_chat_stop_does_not_start_what_the_person_stopped() {
+    let (home, telegram) = (home("channel-stop-held"), Telegram::start());
+    let _service = Service::start_with(&home, |c| {
+        c.env("APPD_ENGINE", home.join("fake-engine"))
+            .env("BATE_TELEGRAM_API", &telegram.base);
+    });
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    w.ok("set_model", json!({"bot": bot, "model": "gpt-test"}));
+    let on = json!({"bot": bot, "kind": "telegram"});
+    let mut with_token = on.clone();
+    with_token["token"] = json!(Telegram::TOKEN);
+    w.ok("set_channel", with_token);
+    let code = w.ok("pair_channel", on)["code"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    telegram.say(7, &code);
+    assert!(telegram.heard(7, 1).contains("Paired"));
+    work_turn(&mut w, &bot, "own");
+    w.ok(
+        "prompt",
+        json!({"bot": bot, "nonce": "q", "text": "say held"}),
+    );
+    w.ok("abort", json!({"bot": bot}));
+    turn_over(&mut w, &bot);
+    // The active conversation is another one.
+    let held = w.ok("list_conversations", json!({"bot": bot}))["conversations"][0]["id"].clone();
+    w.ok("new_conversation", json!({"bot": bot}));
+    telegram.say(7, "/stop");
+    assert_eq!(telegram.heard(7, 2), "Stopped.");
+    let queue = w.ok("list_queue", json!({"bot": bot, "conversation": held}));
+    assert_eq!(queue["queuePaused"], true, "{queue}");
+    assert_eq!(queue["queue"].as_array().unwrap().len(), 1, "{queue}");
+}
+
+#[test]
+fn a_brief_card_of_a_turn_on_an_answer_counts_to_the_request_that_led_to_it() {
+    build_engine();
+    let home = home("brief-request");
+    let card = json!({"title": "Triage", "summary": "Ready",
+        "actions": [proposed("a1", "message_bot", json!({"bot": "Bo", "text": "carry on"}))]});
+    let said = |text: &str| json!({"choices": [{"index": 0, "delta": {"content": text}}]});
+    let (url, requests) = scripted_model(vec![
+        tool_call_chunk("c1", "message_bot", json!({"bot": "Bo", "text": "triage"})),
+        said("Done."),
+        said("Bo is done."),
+        tool_call_chunk("c2", "emit_brief_card", card),
+        said("Done."),
+        said("On it."),
+        said("Done."),
+    ]);
+    std::thread::spawn(move || requests.iter().count());
+    let _service = Service::start_with(&home, |c| {
+        c.env_remove("APPD_ENGINE")
+            .env_remove("BATE_MODEL_API_KEY")
+            .env("BATE_MODEL_BASE_URL", &url);
+    });
+    let mut w = Window::connect(&home);
+    let [ann, bo] = ["Ann", "Bo"].map(|name| {
+        let bot = named_bot(&mut w, name);
+        w.ok("set_model", json!({"bot": bot, "model": "m1"}));
+        bot
+    });
+    team(&mut w, "Team", &[&ann, &bo]);
+    w.ok("set_paused", json!({"bot": bo, "paused": true}));
+    w.ok("prompt", json!({"bot": ann, "nonce": "n1", "text": "go"}));
+    turn_over(&mut w, &ann);
+    w.ok("set_paused", json!({"bot": bo, "paused": false}));
+    let mut card = Value::Null;
+    eventually("the card", || {
+        card = w.ok("list_briefs", json!({"bot": ann}))["briefs"][0].clone();
+        !card.is_null()
+    });
+    w.ok("act_brief", decide(&ann, &card, "a1", "approve", 1));
+    let db = rusqlite::Connection::open(home.join("app.db")).unwrap();
+    let requests: Vec<i64> = db
+        .prepare("SELECT request FROM mail ORDER BY seq")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[0], requests[1], "{requests:?}");
 }

@@ -1707,6 +1707,8 @@ pub enum McpReply {
         mail: Option<i64>,
         /// Its card was made for a room of chosen bots: see [`BriefCard::in_room`].
         in_room: bool,
+        /// The request the work that proposed the card counted to.
+        request: Option<i64>,
         /// The call failed before anything outside happened.
         not_sent: bool,
     },
@@ -2108,6 +2110,9 @@ pub struct Core {
     project_restarts: HashSet<String>,
     /// Bots whose waiting queue was paused by an explicit `abort` until resumed.
     queue_paused: HashSet<String>,
+    /// The bots whose waiting prompts were taken out by what is being done now; see
+    /// `queue_shrunk`.
+    shrunk: HashSet<String>,
     /// What each bot's engine last said of a connector, by bot and name: that it loaded, or why it
     /// did not. Cleared when the connector changes and when the bot's engine starts.
     connector_reports: HashMap<String, HashMap<String, ConnectorReport>>,
@@ -2272,6 +2277,7 @@ impl Core {
             workplaces_off: HashMap::new(),
             project_restarts: HashSet::new(),
             queue_paused: HashSet::new(),
+            shrunk: HashSet::new(),
             connector_reports: HashMap::new(),
             secret_cache: HashMap::new(),
             warned_token_day: HashMap::new(),
@@ -2369,11 +2375,14 @@ impl Core {
                 .min(self.flush_due_coalesced())
                 .min(self.run_due_outbox())
                 .min(crate::plugins::idle_duration());
+            // An off-the-record conversation that expired took its waiting prompts.
+            self.release_shrunk();
             self.heartbeat.idle();
             match rx.recv_timeout(wait) {
                 Ok(msg) => {
                     self.heartbeat.beat(msg.name());
                     self.handle(msg);
+                    self.release_shrunk();
                 }
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => return,
@@ -4426,7 +4435,7 @@ impl Core {
                 self.broadcast(
                     &json!({"type": "queue_changed", "bot": bot, "conversation": conversation}),
                 );
-                self.queue_shrunk(&bot);
+                self.shrunk.insert(bot);
                 Ok(Some(json!({})))
             }
             "resume_queue" => {
@@ -7973,11 +7982,11 @@ impl Core {
     fn forget_bot(&mut self, bot: &str) -> Result<Vec<browser::Handle>, Refusal> {
         // What others still do for it stops: once its messages are gone with it, nothing would
         // hold that work to what it, and those who asked it, may do.
-        let mut workers = HashSet::new();
+        let why = format!("{} was deleted", self.name_of(bot));
         for mail in self.live_mail().map_err(internal)? {
             let asked = self.store.mail_askers(mail.seq).map_err(internal)?;
             if asked.iter().any(|a| a == bot) {
-                workers.extend(self.end_handover(mail.seq).into_iter().map(|m| m.to));
+                self.end_handover(mail.seq, &why);
             }
         }
         self.on_engine_gone(bot);
@@ -8031,9 +8040,6 @@ impl Core {
         }
         if project.is_some() {
             self.projects_changed(&[bot.to_owned()]);
-        }
-        for worker in &workers {
-            self.drain_queue(worker);
         }
         self.broadcast(&json!({"type": "bots_changed"}));
         Ok(browsers)
@@ -10542,13 +10548,23 @@ impl Core {
         }
     }
 
-    /// Waiting prompts of `bot` were taken out by hand. With none left, what the person stopped
-    /// is nothing to hold any more, and what waits behind it goes on.
+    /// The one place where a held queue is let go without the person saying so: what was taken
+    /// out of it left nothing to hold. It runs when the whole command has changed the rooms,
+    /// bots and messages, never before. With prompts left the hold stays.
     fn queue_shrunk(&mut self, bot: &str) {
+        if !self.store.bot(bot).is_ok_and(|b| b.is_some()) {
+            return;
+        }
         if self.store.queue(bot).is_ok_and(|q| q.is_empty()) {
             self.queue_paused.remove(bot);
         }
         self.drain_queue(bot);
+    }
+
+    fn release_shrunk(&mut self) {
+        for bot in std::mem::take(&mut self.shrunk) {
+            self.queue_shrunk(&bot);
+        }
     }
 
     fn drain_queue(&mut self, bot: &str) {
@@ -11012,18 +11028,26 @@ impl Core {
         Ok(round)
     }
 
-    /// The request a handover of `from` is part of, 0 for the first of a new one; an error
-    /// when that request has had all the handovers one may lead to.
-    fn request_of(&self, from: Option<&str>, parent: Option<i64>) -> Result<i64, String> {
+    /// The request the work of `from` counts to by now, if any.
+    fn turn_request(&self, from: Option<&str>, parent: Option<i64>) -> Result<Option<i64>, String> {
         let running = from.and_then(|from| self.engines.get(from));
         let of = |seq| {
             let mail = self.store.mail(seq).map_err(|e| e.to_string())?;
             Ok::<_, String>(mail.map(|m| m.request))
         };
-        let request = match running.and_then(|r| r.answer_of).or(parent) {
-            Some(seq) => of(seq)?,
-            None => running.and_then(|r| r.request),
-        };
+        match running.and_then(|r| r.answer_of).or(parent) {
+            Some(seq) => of(seq),
+            None => Ok(running.and_then(|r| r.request)),
+        }
+    }
+
+    /// The request a handover of `from` is part of, 0 for the first of a new one; an error
+    /// when that request has had all the handovers one may lead to.
+    fn request_of(&self, from: Option<&str>, parent: Option<i64>) -> Result<i64, String> {
+        self.bounded_request(self.turn_request(from, parent)?)
+    }
+
+    fn bounded_request(&self, request: Option<i64>) -> Result<i64, String> {
         let Some(request) = request else {
             return Ok(0);
         };
@@ -11111,21 +11135,16 @@ impl Core {
     /// The person cancels the handover `seq`: its worker stops, and so does all that was
     /// handed on from it, through what has answered as well. Nothing of it starts later.
     fn cancel_handover(&mut self, seq: i64) {
-        for mail in self.end_handover(seq) {
-            self.drain_queue(&mail.to);
-            self.queue_shrunk(&mail.from);
-        }
+        self.end_handover(seq, CANCELLED);
     }
 
-    /// Ends all of the handover `seq` without giving anyone what waits behind it; its messages.
-    fn end_handover(&mut self, seq: i64) -> Vec<store::Mail> {
+    /// Ends all of the handover `seq` for the reason `why`. What waits behind it goes on once
+    /// the whole command is done.
+    fn end_handover(&mut self, seq: i64, why: &str) {
         let root = match self.store.mail(seq) {
             Ok(Some(mail)) => mail,
-            Ok(None) => return Vec::new(),
-            Err(e) => {
-                log!("message {seq} not read: {e}");
-                return Vec::new();
-            }
+            Ok(None) => return,
+            Err(e) => return log!("message {seq} not read: {e}"),
         };
         let mut all = vec![root];
         all.extend(self.under(seq));
@@ -11138,7 +11157,7 @@ impl Core {
         let mut told = false;
         for mail in &all {
             if mail.state != "answered" {
-                let replied = self.stop_handover(mail);
+                let replied = self.stop_handover(mail, why);
                 told |= replied && mail.seq == seq;
             }
         }
@@ -11184,12 +11203,15 @@ impl Core {
             log!("message {seq}: cancel not kept: {e}");
         }
         self.broadcast(&json!({"type": "mail_changed"}));
-        all
+        for mail in all {
+            self.shrunk.insert(mail.to);
+            self.shrunk.insert(mail.from);
+        }
     }
 
     /// Stops the work on the open handover `mail`. `true`: its sender waited for it, and has
     /// been answered.
-    fn stop_handover(&mut self, mail: &store::Mail) -> bool {
+    fn stop_handover(&mut self, mail: &store::Mail, why: &str) -> bool {
         let (seq, bot) = (mail.seq, mail.to.clone());
         let sender = |caller: &Caller| match caller {
             Caller::Bot {
@@ -11211,7 +11233,7 @@ impl Core {
                     log!("bot {bot}: question not closed: {e}");
                 }
                 waiting = sender(&hold.caller);
-                if let Err(e) = self.store.set_acceptance(seq, "not_run", CANCELLED, "") {
+                if let Err(e) = self.store.set_acceptance(seq, "not_run", why, "") {
                     log!("message {seq}: check not updated: {e}");
                 }
             }
@@ -11237,12 +11259,15 @@ impl Core {
         if stop {
             self.abort_cancelled(&bot);
         }
-        self.answer_mail(seq, Err(CANCELLED.into()), waiting)
+        self.answer_mail(seq, Err(why.into()), waiting)
     }
 
     /// Stops the turn of `bot` for a cancel. Unlike Stop, this holds none of its own prompts.
     fn abort_cancelled(&mut self, bot: &str) {
-        if let Some(r) = self.engines.get_mut(bot) {
+        // A turn something else already told to stop stays stopped as that asked.
+        if let Some(r) = self.engines.get_mut(bot)
+            && !r.aborted
+        {
             r.cancel_stop = true;
         }
         if let Err((_, e)) = self.send_op(bot, Op::Abort, Waiter::Quiet) {
@@ -11493,7 +11518,7 @@ impl Core {
                     self.broadcast(
                         &json!({"type": "queue_changed", "bot": bot, "conversation": conversation}),
                     );
-                    self.queue_shrunk(&bot);
+                    self.shrunk.insert(bot);
                 }
             }
             Err(e) => log!("room {room}: waiting messages not removed: {e}"),
@@ -12629,7 +12654,6 @@ impl Core {
             }
             ChannelCommand::Stop => {
                 self.coalescer.clear_chat(bot, kind, chat);
-                let cleared_pause = self.queue_paused.remove(bot);
                 let active_conv = self
                     .engines
                     .get(bot)
@@ -12653,7 +12677,7 @@ impl Core {
                             removed = true;
                         }
                     }
-                    if removed || cleared_pause {
+                    if removed {
                         self.broadcast(&json!({
                             "type": "queue_changed",
                             "bot": bot,
@@ -12667,14 +12691,10 @@ impl Core {
                 if let Some(r) = self.engines.get_mut(bot) {
                     r.cancel_stop = false;
                 }
-                if running_busy {
-                    if let Err((_, e)) = self.send_op(bot, Op::Abort, Waiter::Quiet) {
-                        log!("bot {bot}: /stop abort not sent: {e}");
-                    }
-                } else {
-                    // No turn's end will come to what waits for this bot.
-                    self.drain_queue(bot);
+                if running_busy && let Err((_, e)) = self.send_op(bot, Op::Abort, Waiter::Quiet) {
+                    log!("bot {bot}: /stop abort not sent: {e}");
                 }
+                self.shrunk.insert(bot.to_owned());
                 self.say(bot, kind, chat, "Stopped.");
             }
             ChannelCommand::New => {
@@ -13726,6 +13746,7 @@ impl Core {
                 action: action_id.to_owned(),
                 mail: card.mail,
                 in_room: card.in_room,
+                request: card.request,
                 not_sent: false,
             };
             // A page tool that turns out to have consequences the card did not show is not
@@ -15193,18 +15214,26 @@ impl Core {
         // An approved Brief action goes on from the work that proposed its card, whatever the
         // bot does by now: both where it counts and where it is shown come from the card.
         let card = match &reply {
-            McpReply::Brief { mail, in_room, .. } => Some((*mail, *in_room)),
+            McpReply::Brief {
+                mail,
+                in_room,
+                request,
+                ..
+            } => Some((*mail, *in_room, *request)),
             _ => None,
         };
-        let parent = card.and_then(|(mail, _)| mail);
+        let parent = card.and_then(|(mail, ..)| mail);
         let running = card.is_none().then_some(bot);
         let cap = self.store.token_limit(bot).ok().and_then(|l| l.handover);
         let res = check_is_one_command(check)
             .and_then(|()| self.check_chain(parent, &peer.id, &peer.name))
             .and_then(|()| self.room_in_inbox(&peer.id))
-            .and_then(|()| self.request_of(running, parent))
+            .and_then(|()| match card {
+                Some((_, _, Some(request))) => self.bounded_request(Some(request)),
+                _ => self.request_of(running, parent),
+            })
             .and_then(|request| {
-                let in_room = card.map_or_else(|| self.in_room(bot, parent), |(_, room)| room);
+                let in_room = card.map_or_else(|| self.in_room(bot, parent), |(_, room, _)| room);
                 let waits = NewMail {
                     from: bot,
                     to: &peer.id,
@@ -18340,6 +18369,10 @@ impl Core {
                 let held = conversation.clone();
                 let mail = self.working_mail(bot);
                 let in_room = self.in_room(bot, mail);
+                let request = self.turn_request(Some(bot), mail).unwrap_or_else(|e| {
+                    log!("bot {bot}: the card's request not read: {e}");
+                    None
+                });
                 // Who the work is for bounds what an approval may do: unread, the card is not
                 // kept at all.
                 match self.askers(bot) {
@@ -18355,6 +18388,7 @@ impl Core {
                             askers,
                             mail,
                             in_room,
+                            request,
                         };
                         match self.store.put_brief(&card) {
                             Ok(_) => self.brief_changed(&card),
@@ -18614,6 +18648,12 @@ impl Core {
                 Err(e) => log!("bot {bot}: conversation not titled: {e}"),
             }
         }
+        // Read before a restart takes the engine away.
+        let cancel = matches!(ev, Event::TurnEnd { .. })
+            && self
+                .engines
+                .get_mut(bot)
+                .is_some_and(|r| std::mem::take(&mut r.cancel_stop));
         if matches!(ev, Event::TurnEnd { .. }) && self.project_restarts.contains(bot) {
             self.on_engine_gone(bot);
         }
@@ -18632,10 +18672,6 @@ impl Core {
                 let steered = std::mem::take(&mut r.steered);
                 self.requeue(bot, &conversation, steered);
             }
-            let cancel = self
-                .engines
-                .get_mut(bot)
-                .is_some_and(|r| std::mem::take(&mut r.cancel_stop));
             if matches!(reason, proto::TurnEnd::Aborted)
                 && !cancel
                 && self.store.queue(bot).is_ok_and(|q| !q.is_empty())
@@ -19556,8 +19592,14 @@ impl Core {
                         }
                         self.broadcast(&json!({"type": "queue_changed", "bot": bot, "conversation": conversation}));
                     }
-                    // It stays first in line: the next time the bot is free it is tried again.
-                    Some(e) => log!("bot {bot}: engine refused a queued prompt: {e}"),
+                    // It stays first in line. Trying again at once could go on for ever, and
+                    // nothing else would: the queue is held, for the person to resume.
+                    Some(e) => {
+                        self.queue_paused.insert(bot.to_owned());
+                        let said = format!("A waiting prompt was not taken: {e}. It still waits.");
+                        self.record(bot, &conversation, json!({"type": "notice", "text": said}));
+                        self.broadcast(&json!({"type": "queue_changed", "bot": bot, "conversation": conversation}));
+                    }
                 }
             }
             Waiter::Later { id, prompt, .. } => {
@@ -22126,6 +22168,7 @@ impl Core {
             self.broadcast(&json!({"type": "notes_changed"}));
         }
         for bot in changed_bots {
+            self.shrunk.insert(bot.clone());
             self.broadcast(&json!({"type": "conversations_changed", "bot": bot}));
         }
         self.next_ephemeral_due = if !active.is_empty() {
@@ -23870,5 +23913,17 @@ mod approve_tests {
         let shown = step_args(&args).to_string();
         crate::log::unregister_secret("secret:step:KEY");
         assert!(!shown.contains("sk-step"), "{shown}");
+    }
+
+    #[test]
+    fn a_secret_across_a_cut_is_not_kept_in_part() {
+        let secret = "sk-cut-secret-0123456789abcdef";
+        crate::log::register_secret("secret:cut:KEY", "KEY", secret);
+        let mut bytes = format!("{}{secret}", "a".repeat(30));
+        cut(&mut bytes, 40);
+        let chars = crate::log::redacted_head(&format!("{}{secret}", "a".repeat(30)), 40);
+        crate::log::unregister_secret("secret:cut:KEY");
+        assert!(!bytes.contains("sk-cut"), "{bytes}");
+        assert!(!chars.contains("sk-cut"), "{chars}");
     }
 }
