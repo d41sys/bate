@@ -6303,7 +6303,6 @@ impl Store {
         stored.map(parse).transpose()
     }
 
-    /// With `give_disk`, the bot gets the whole disk in the same transaction.
     /// What the bot's agent last said it offers to choose (`agent_config`).
     pub fn agent_choices(&self, bot: &str) -> Result<Option<Value>> {
         let found = (self.0)
@@ -6325,6 +6324,7 @@ impl Store {
             .map(|changed| changed > 0)
     }
 
+    /// With `give_disk`, the bot gets the whole disk in the same transaction.
     pub fn set_agent(&self, bot: &str, command: Option<&[String]>, give_disk: bool) -> Result<()> {
         let tx = self.0.unchecked_transaction()?;
         // The names of one engine's models mean nothing to another.

@@ -46629,16 +46629,23 @@ fn a_chat_is_told_when_a_bridge_card_waits_and_gets_no_code_for_a_card_it_cannot
         json!({"bot": bot, "question": question, "choice": "Deny"}),
     );
     call.join().unwrap();
+    // A card for a secret is told of too.
+    let secret = json!({"name": "shop", "site": "example.com", "why": "Sign in"});
+    let call = call_in_background(&bridge, "request_secret", secret);
+    let note = telegram.heard(7, 3);
+    assert!(note.contains("needs a secret in Bate"), "{note}");
     w.ok("abort", json!({"bot": bot}));
     w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "turn_end");
+    call.join().unwrap();
     // The engine's own card, for a path longer than the chat shows: no code to allow it with.
     w.ok(
         "set_permission",
         json!({"bot": bot, "kind": "write", "level": "ask"}),
     );
     w.ok("set_agent", json!({"bot": bot, "command": null}));
-    telegram.say(7, &format!("do write {}", "a".repeat(600)));
-    let card = telegram.heard(7, 4);
+    // Short as given, long as shown: each hidden character takes several.
+    telegram.say(7, &format!("do write {}end", "\u{200b}".repeat(70)));
+    let card = telegram.heard(7, 5);
     assert!(card.contains("Too long to show whole"), "{card}");
     assert!(!card.contains("Reply \"approve"), "{card}");
 }

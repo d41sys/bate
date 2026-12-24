@@ -464,6 +464,7 @@ impl EventKind {
                 efforts: Vec::new(),
                 effort: String::new(),
                 running: String::new(),
+                refused: false,
             },
             Self::PlanLimit => Event::PlanLimit {
                 window: String::new(),

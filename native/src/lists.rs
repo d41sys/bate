@@ -291,35 +291,38 @@ fn model_list(app: &App, cx: &Cx, k: &Tokens, tall: f32) -> V {
             .chain(EFFORTS.iter().map(|&e| (e, e)))
             .collect(),
     };
-    let mut thinking = forms::select(
-        app,
-        cx,
-        "effort",
-        "Thinking",
-        &efforts,
-        &effort,
-        |app, value| app.pick_effort(value),
-    );
-    if model.is_empty() {
-        thinking = thinking.disabled(true).opacity(0.5);
-    }
-    list = list.child(
-        row()
-            .align(Align::Center)
-            .justify(Justify::SpaceBetween)
-            .gap(SPACE_2)
-            .pad_xy(SPACE_3, 0.0)
-            .child(words("Thinking", SIZE_UI, LEADING, k.fg))
-            .child(thinking),
-    );
-    if model.is_empty() {
-        list = list.child(
-            text("Choose a model first: the thinking effort is set with it.")
-                .font_size(SIZE_SMALL)
-                .line_height(LEADING_SMALL)
-                .color(k.fg_muted)
-                .pad_xy(SPACE_3, 0.0),
+    // A model without thinking levels has nothing to choose here.
+    if !efforts.is_empty() {
+        let mut thinking = forms::select(
+            app,
+            cx,
+            "effort",
+            "Thinking",
+            &efforts,
+            &effort,
+            |app, value| app.pick_effort(value),
         );
+        if model.is_empty() {
+            thinking = thinking.disabled(true).opacity(0.5);
+        }
+        list = list.child(
+            row()
+                .align(Align::Center)
+                .justify(Justify::SpaceBetween)
+                .gap(SPACE_2)
+                .pad_xy(SPACE_3, 0.0)
+                .child(words("Thinking", SIZE_UI, LEADING, k.fg))
+                .child(thinking),
+        );
+        if model.is_empty() {
+            list = list.child(
+                text("Choose a model first: the thinking effort is set with it.")
+                    .font_size(SIZE_SMALL)
+                    .line_height(LEADING_SMALL)
+                    .color(k.fg_muted)
+                    .pad_xy(SPACE_3, 0.0),
+            );
+        }
     }
     if offered.is_none()
         && let Some(why) = &app.state.models_error
