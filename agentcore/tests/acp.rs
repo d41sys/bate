@@ -3109,6 +3109,7 @@ say() { printf '%s\n' "$1"; }
 result() { say "{\"jsonrpc\":\"2.0\",\"id\":$1,\"result\":$2}"; }
 update() { say "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"s1\",\"update\":$1}}"; }
 end() { update "{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"$1\"}}"; result "$prompt" '{"stopReason":"end_turn"}'; }
+case "$*" in *"debug config"*) printf '{"permission":{"bash":{"*":"allow","rm *":"deny"}}}'; exit 0 ;; esac
 env | grep '^OPENCODE' > env.log
 printf '%s' "$*" > args.log
 . ./agent.env
@@ -3297,7 +3298,7 @@ fn codex_asks_the_person_and_yes_and_no_both_act() {
 }
 
 #[test]
-fn nothing_of_the_persons_opencode_configuration_is_overridden() {
+fn opencode_is_started_to_ask_and_its_own_modes_are_left() {
     // A mode of their own, which their default agent may be.
     let mut bridge = named(
         "opencode-own",
@@ -3308,7 +3309,15 @@ fn nothing_of_the_persons_opencode_configuration_is_overridden() {
     );
     bridge.prompt("run it");
     question(&mut bridge);
-    assert_eq!(fs::read_to_string(bridge.dir.join("env.log")).unwrap(), "");
+    let env = fs::read_to_string(bridge.dir.join("env.log")).unwrap();
+    let settings = env.trim().strip_prefix("OPENCODE_CONFIG_CONTENT=").unwrap();
+    let settings: serde_json::Value = serde_json::from_str(settings).unwrap();
+    // What was allowed asks; the refusal of `rm` is not restated, so it stays.
+    assert_eq!(
+        settings["permission"]["bash"],
+        serde_json::json!({"*": "ask"})
+    );
+    assert_eq!(settings["permission"]["edit"], "ask");
     assert_eq!(
         fs::read_to_string(bridge.dir.join("args.log")).unwrap(),
         "acp"

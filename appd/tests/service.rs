@@ -7573,6 +7573,7 @@ fn the_window_is_told_which_known_agents_are_installed_and_how_to_get_the_others
             {"label": "Codex", "install": "npm install -g @agentclientprotocol/codex-acp",
                 "adapter": {"name": "codex-acp", "version": null, "used": false}},
             {"label": "opencode", "install": null},
+            {"label": "omp", "install": null},
             {"label": "Gemini CLI", "install": null},
         ])
     );
@@ -7596,7 +7597,7 @@ fn the_window_is_told_which_known_agents_are_installed_and_how_to_get_the_others
         ])
     );
     assert_eq!(listed["missing"][0]["label"], "Claude Code");
-    assert_eq!(listed["missing"][1]["label"], "Gemini CLI");
+    assert_eq!(listed["missing"][1]["label"], "omp");
 
     // A newer one further along is the one listed, past the old.
     claude_adapter(&tools, "0.108.0");
@@ -37731,6 +37732,7 @@ fn a_plan_prompt_the_engine_cannot_run_is_not_queued() {
     let _service = Service::start(&home);
     let mut w = Window::connect(&home);
     let bot = w.create_bot();
+    write_and_run_always(&mut w, &bot);
     w.ok(
         "set_agent",
         json!({"bot": bot, "command": ["cli", "opencode"]}),
@@ -37753,6 +37755,7 @@ fn a_queued_prompt_that_can_no_longer_run_leaves_the_queue_and_the_rest_go_on() 
     let _service = Service::start(&home);
     let mut w = Window::connect(&home);
     let bot = w.create_bot();
+    write_and_run_always(&mut w, &bot);
     work_turn(&mut w, &bot, "n1");
     let plan = json!({"bot": bot, "nonce": "n2", "text": "say planned", "mode": "plan"});
     assert_eq!(w.ok("prompt", plan)["queued"], true);
@@ -47559,4 +47562,160 @@ fn a_network_limit_reaches_the_browser_of_another_profile() {
         "a browser started without the limit is not used again"
     );
     assert!(launches[1].contains("--proxy-server"), "{}", launches[1]);
+}
+
+/// Lets `bot` write and run without being asked, as an agent that cannot ask needs.
+fn write_and_run_always(w: &mut Window, bot: &str) {
+    for kind in ["write", "run"] {
+        w.ok(
+            "set_permission",
+            json!({"bot": bot, "kind": kind, "level": "always"}),
+        );
+    }
+}
+
+#[test]
+fn an_agent_that_cannot_ask_writes_only_where_the_levels_let_it_unasked() {
+    let home = home("cli-cannot-ask");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let [open, omp] = [w.create_bot(), w.create_bot()];
+    for (bot, kind) in [(&open, "opencode"), (&omp, "omp")] {
+        w.ok("set_agent", json!({"bot": bot, "command": ["cli", kind]}));
+    }
+    let sent = |bot: &str, nonce: &str| {
+        eventually("the prompt", || prompts_received(&home, bot, nonce) == 1);
+        complete_lines(&home.join("bots").join(bot).join("prompts.log"))
+            .pop()
+            .unwrap()
+    };
+    // As a bot starts, it asks before it writes: opencode cannot, omp is left only reading.
+    assert_eq!(
+        refusal(
+            &mut w,
+            "prompt",
+            json!({"bot": open, "nonce": "n1", "text": "go"})
+        ),
+        "not_supported"
+    );
+    assert_eq!(prompts_received(&home, &open, "n1"), 0);
+    work_turn(&mut w, &omp, "n2");
+    let op = sent(&omp, "n2");
+    assert!(op.contains(r#""mode":"read_only""#), "{op}");
+    w.ok("abort", json!({"bot": omp}));
+    eventually("the turn to end", || bot_row(&mut w, &omp)["busy"] == false);
+    for (bot, nonce) in [(&open, "n3"), (&omp, "n4")] {
+        write_and_run_always(&mut w, bot);
+        work_turn(&mut w, bot, nonce);
+        let op = sent(bot, nonce);
+        assert!(!op.contains("read_only"), "{op}");
+    }
+}
+
+/// Speaks enough ACP as `omp` or `opencode`, by the name it is run by: each prompt asks to make
+/// the file named in `ask`, and makes it if allowed. It keeps how it was started.
+const ASKING_AGENT: &str = r#"#!/bin/sh
+name=${0##*/}
+case "$*" in *"debug config"*)
+  printf '{"permission":{"bash":{"*":"allow","rm *":"deny"}}}\n'; exit 0 ;;
+esac
+printf '%s\n' "$*" > argv.log
+printf '%s' "${OPENCODE_CONFIG_CONTENT-}" > settings.log
+n=0
+say() { printf '{"jsonrpc":"2.0",%s}\n' "$1"; }
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | /usr/bin/sed -n 's/^{"id":\([0-9]*\),.*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      say "\"id\":$id,\"result\":{\"protocolVersion\":1,\"agentInfo\":{\"name\":\"$name\"},\"agentCapabilities\":{}}" ;;
+    *'"method":"session/new"'*) say "\"id\":$id,\"result\":{\"sessionId\":\"s1\"}" ;;
+    *'"method":"session/prompt"'*)
+      prompt=$id
+      read -r file < ask
+      n=$((n+1))
+      told="\"kind\":\"edit\",\"locations\":[{\"path\":\"$file\"}],\"rawInput\":{\"path\":\"$file\"}"
+      say "\"method\":\"session/update\",\"params\":{\"sessionId\":\"s1\",\"update\":{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"c$n\",\"title\":\"write\",$told}}"
+      # `omp` does not say again what the call is when it asks.
+      [ "$name" = omp ] && told="\"rawInput\":{\"path\":\"$file\"}"
+      say "\"id\":900,\"method\":\"session/request_permission\",\"params\":{\"sessionId\":\"s1\",\"toolCall\":{\"toolCallId\":\"c$n\",$told},\"options\":[{\"optionId\":\"yes\",\"name\":\"Allow\",\"kind\":\"allow_once\"},{\"optionId\":\"no\",\"name\":\"Reject\",\"kind\":\"reject_once\"}]}"
+      while IFS= read -r reply; do case "$reply" in *'"id":900'*) break ;; esac; done
+      stop=end_turn
+      case "$reply" in *'"optionId":"yes"'*) echo made > "$file" ;; *cancelled*) stop=cancelled ;; esac
+      say "\"id\":$prompt,\"result\":{\"stopReason\":\"$stop\"}" ;;
+  esac
+done
+"#;
+
+#[test]
+fn omp_and_opencode_over_acp_ask_and_the_levels_decide() {
+    build_engine();
+    for name in ["omp", "opencode"] {
+        let home = home(&format!("acp-asks-{name}"));
+        let bin = std::env::temp_dir().join(format!("bate-acp-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&bin);
+        let mock = program(&bin, name);
+        fs::write(&mock, ASKING_AGENT).unwrap();
+        let _service = Service::start_with(&home, |c| {
+            c.env_remove("APPD_ENGINE");
+        });
+        let mut w = Window::connect(&home);
+        let bot = w.create_bot();
+        let dir = home.join("bots").join(&bot).canonicalize().unwrap();
+        let file = dir.join("made.txt");
+        fs::write(dir.join("ask"), format!("{}\n", file.display())).unwrap();
+        w.ok("set_disk_access", json!({"bot": bot, "wholeDisk": true}));
+        w.ok(
+            "set_agent",
+            json!({"bot": bot, "command": [mock.to_string_lossy(), "acp"]}),
+        );
+        let mut turns = 0;
+        // One turn: how many questions opened, each answered with `choice`, or stopped on.
+        let mut turn = |w: &mut Window, choice: Option<&str>| {
+            turns += 1;
+            let _ = fs::remove_file(&file);
+            let nonce = format!("n{turns}");
+            w.ok("prompt", json!({"bot": bot, "nonce": nonce, "text": "go"}));
+            let mut asked = 0;
+            loop {
+                let frame = w.wait_for(|f| {
+                    f["type"] == "transcript"
+                        && f["bot"] == bot
+                        && matches!(f["entry"]["type"].as_str(), Some("question" | "turn_end"))
+                });
+                if frame["entry"]["type"] == "turn_end" {
+                    return (asked, file.exists());
+                }
+                asked += 1;
+                let card = &frame["entry"];
+                assert_eq!(card["kind"], "write", "{card}");
+                match choice {
+                    Some(choice) => w.ok(
+                        "answer",
+                        json!({"bot": bot, "question": card["question"], "choice": choice}),
+                    ),
+                    None => w.ok("abort", json!({"bot": bot})),
+                };
+            }
+        };
+        assert_eq!(turn(&mut w, Some("Approve")), (1, true), "{name}");
+        assert_eq!(turn(&mut w, Some("Deny")), (1, false), "{name}");
+        assert_eq!(turn(&mut w, None), (1, false), "{name}");
+        for (level, made) in [("always", true), ("never", false)] {
+            w.ok(
+                "set_permission",
+                json!({"bot": bot, "kind": "write", "level": level}),
+            );
+            assert_eq!(turn(&mut w, None), (0, made), "{name} {level}");
+        }
+        let started = fs::read_to_string(dir.join("argv.log")).unwrap();
+        let settings = fs::read_to_string(dir.join("settings.log")).unwrap();
+        match name {
+            "omp" => assert!(started.contains("--approval-mode=always-ask"), "{started}"),
+            _ => {
+                let settings: Value = serde_json::from_str(&settings).unwrap();
+                assert_eq!(settings["permission"]["bash"], json!({"*": "ask"}));
+            }
+        }
+        let _ = fs::remove_dir_all(&bin);
+    }
 }

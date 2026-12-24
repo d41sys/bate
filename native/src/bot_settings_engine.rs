@@ -163,9 +163,16 @@ pub fn engine_notice(agent: Option<&[String]>, whole_disk: bool) -> Option<(Stri
             "Unless its own settings already allow it, Gemini CLI asks Bate before it changes a \
              file or runs a command; this bot's permissions then decide. It reads without asking.",
         ),
-        Some("opencode" | "opencode-ai") => {
-            Some("OpenCode decides by its own settings what it does without asking Bate.")
-        }
+        Some("opencode" | "opencode-ai") => Some(
+            "OpenCode asks Bate before it changes a file, runs a command, opens or searches the web, \
+             or works outside its folder, and what your own settings refuse stays refused; this \
+             bot's permissions then decide. It reads without asking, and starts no helper agents.",
+        ),
+        Some("omp") => Some(
+            "Unless your omp settings already allow the tool, omp asks Bate before it changes a \
+             file or runs a command; this bot's permissions then decide. It reads files and web \
+             pages without asking, and starts no helper agents.",
+        ),
         _ => None,
     }
     .filter(|_| whole_disk);
@@ -208,6 +215,19 @@ pub fn engine_notice(agent: Option<&[String]>, whole_disk: bool) -> Option<(Stri
              it changes a file or runs a command, unless your own Codex rules already allow the \
              command; this bot's permissions then decide.",
         );
+    }
+    match words[..] {
+        ["cli", "opencode", ..] => first.push_str(
+            " Run this way it cannot ask: a turn starts only while this bot's permissions to write \
+             and to run commands are both Always. To be asked instead, choose `opencode acp`, which \
+             needs the whole disk.",
+        ),
+        ["cli", "omp" | "oh-my-pi", ..] => first.push_str(
+            " Run this way it cannot ask: unless this bot's permissions to write and to run \
+             commands are both Always, it is given only tools that read. To be asked instead, \
+             choose `omp acp`, which needs the whole disk.",
+        ),
+        _ => {}
     }
     Some((first, rest.join(" ")))
 }
@@ -933,11 +953,19 @@ mod tests {
             assert!(said.contains("reads without asking"), "{said}");
             assert!(!said.contains("Bate asks you"), "{said}");
         }
-        let own = notice("opencode acp", true);
-        assert!(
-            own.contains("OpenCode decides by its own settings"),
-            "{own}"
-        );
+        for words in ["opencode acp", "omp acp"] {
+            let said = notice(words, true);
+            assert!(
+                said.contains("this bot's permissions then decide"),
+                "{said}"
+            );
+            assert!(said.contains("starts no helper agents"), "{said}");
+        }
+        for words in ["cli opencode", "cli omp"] {
+            let said = notice(words, false);
+            assert!(said.contains("cannot ask"), "{said}");
+            assert!(said.contains("needs the whole disk"), "{said}");
+        }
         let codex = notice("cli codex", false);
         assert!(
             codex.contains("this bot's permissions then decide"),

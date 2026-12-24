@@ -4,6 +4,8 @@
 //! agent's standard input and output. The agent keeps its own model, login and tools; this
 //! only translates.
 
+mod asking;
+
 use crate::files::{self, Binding};
 use crate::tools::{Control, OUTPUT_CAP, kill_group, lock};
 use proto::connectors::{Connector, Transport};
@@ -333,6 +335,8 @@ struct Bridge {
     /// Claude's calls whose arguments may still be coming, by their id: shown when they are
     /// asked about, have run, or the turn ends.
     preparing: HashMap<String, Value>,
+    /// What `omp` said of each call, which its request for permission does not repeat.
+    announced: HashMap<String, Value>,
     /// Output streamed while a tool call is still in progress, keyed by `toolCallId`.
     in_progress_output: HashMap<String, String>,
     /// How much the model held at the last report, and whether this turn's tokens are counted:
@@ -1220,7 +1224,8 @@ fn action(call: &Value) -> (Option<Kind>, Option<String>) {
         Some("read" | "search") => (Some(Kind::Read), Some(path().unwrap_or(title))),
         Some("edit" | "delete" | "move") => (Some(Kind::Write), Some(path().unwrap_or(title))),
         Some("execute") => {
-            let command = input["command"].as_str().map(str::to_owned);
+            // `omp`'s `eval` is handed code.
+            let command = (input["command"].as_str().or(input["code"].as_str())).map(str::to_owned);
             (Some(Kind::Run), Some(command.unwrap_or(title)))
         }
         // No kind Bate knows: the user is asked each time.
@@ -1362,13 +1367,14 @@ const LEFT_ASKING: &str = "The agent began to act without asking and did not swi
     stopped it.";
 
 /// An agent whose modes Bate knows, from the source of the versions it was read from:
-/// claude-agent-acp 0.109.1, codex-acp 2.9.0, Gemini CLI 0.74.1 and opencode 1.18.19.
+/// claude-agent-acp 0.109.1, codex-acp 2.9.0, Gemini CLI 0.74.1, opencode 1.18.19 and omp 19.8.14.
 #[derive(Clone, Copy)]
 enum Known {
     Claude,
     Codex,
     Gemini,
     Opencode,
+    Omp,
 }
 
 impl Known {
@@ -1379,6 +1385,7 @@ impl Known {
             "codex-acp" => Some(Known::Codex),
             "gemini" | "gemini-cli" => Some(Known::Gemini),
             "opencode" | "opencode-ai" | "OpenCode" => Some(Known::Opencode),
+            "omp" => Some(Known::Omp),
             _ => None,
         }
     }
@@ -1387,8 +1394,8 @@ impl Known {
     /// `agent` has an automatic reviewer decide, and `workspace-write` edits without asking.
     fn asking(self) -> &'static [&'static str] {
         match self {
-            // opencode is held to none, see `asks`.
-            Known::Claude | Known::Gemini | Known::Opencode => &[ASKING_MODE],
+            // opencode and omp are held to none, see `asks`.
+            Known::Claude | Known::Gemini | Known::Opencode | Known::Omp => &[ASKING_MODE],
             Known::Codex => &["read-only"],
         }
     }
@@ -1622,9 +1629,9 @@ impl Bridge {
     /// only, any mode of another but those named for not asking.
     fn asks(&self, mode: &str) -> bool {
         match self.known {
-            // Its modes are the person's own agents, and its own settings say what each
-            // does without asking: Bate changes neither.
-            Some(Known::Opencode) => true,
+            // opencode's modes are the person's own agents, and omp's only say whether it
+            // plans: what either asks is settled as it is started, see `asking`.
+            Some(Known::Opencode | Known::Omp) => true,
             Some(known) => mode.is_empty() || known.asking().contains(&mode),
             None => !UNASKED_MODES.contains(&mode),
         }
@@ -2098,6 +2105,7 @@ impl Bridge {
         self.keeping.clear();
         self.unstored.clear();
         self.started.clear();
+        self.announced.clear();
         self.in_progress_output.clear();
         self.aborted = false;
         self.cancel_deadline = None;
@@ -2492,6 +2500,12 @@ impl Bridge {
             return;
         }
         let update = &params["update"];
+        if matches!(self.known, Some(Known::Omp))
+            && update["sessionUpdate"] == "tool_call"
+            && let Some(id) = update["toolCallId"].as_str()
+        {
+            self.announced.insert(id.to_owned(), update.clone());
+        }
         if update["sessionUpdate"] == "current_mode_update" {
             if let Some(mode) = update["currentModeId"].as_str() {
                 self.mode_is(mode);
@@ -2762,7 +2776,14 @@ impl Bridge {
             let result = json!({"outcome": {"outcome": "cancelled"}});
             return self.send(&json!({"jsonrpc": "2.0", "id": request, "result": result}));
         }
-        let call = &params["toolCall"];
+        let mut call = params["toolCall"].clone();
+        if let Some(mut said) =
+            (call["toolCallId"].as_str()).and_then(|id| self.announced.remove(id))
+        {
+            merge_call(&mut said, &call);
+            call = said;
+        }
+        let call = &call;
         // A helper on a machine that is not this Mac: nothing Bate allows or sees.
         if claude_tool(call) == Some("Agent") && call["rawInput"]["isolation"] == "remote" {
             let outcome = match pick_option(params, &["reject_once"]) {
@@ -3500,13 +3521,26 @@ fn spawn_agent(
     life: u32,
     tx: SyncSender<Input>,
 ) -> io::Result<(Child, ChildStdin)> {
-    let mut command = Command::new(runnable(program)?);
+    let runnable = runnable(program)?;
+    let dir = std::env::current_dir()?;
+    let mut args = args.to_vec();
+    let mut command = Command::new(&runnable);
     let mut passed = proto::safety::PROXY_ENV.to_vec();
     // The person's own `claude`, which the service names for Claude's adapter.
     passed.push("CLAUDE_CODE_EXECUTABLE");
     apply_child_env(&mut command, &passed);
+    match known(program, &args) {
+        Some(Known::Omp) => args = asking::omp_args(&args, &dir)?,
+        Some(Known::Opencode) => {
+            let work = std::env::var_os("BATE_WORK_DIR").filter(|d| !d.is_empty());
+            let work = work.map_or(dir, PathBuf::from);
+            let settings = asking::opencode_settings(&runnable, &args, &work)?;
+            command.env("OPENCODE_CONFIG_CONTENT", settings);
+        }
+        _ => {}
+    }
     command
-        .args(args)
+        .args(&args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         // The agent's own diagnostics go where ours go: into the service's log.
@@ -3607,6 +3641,7 @@ fn start(program: &str, args: &[String]) -> io::Result<(Child, Bridge, mpsc::Rec
         started: Vec::new(),
         bridged: Vec::new(),
         preparing: HashMap::new(),
+        announced: HashMap::new(),
         running: String::new(),
         config_said: None,
         context_said: (0, 0),

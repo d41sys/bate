@@ -1204,7 +1204,7 @@ fn resolve_cli_program_nonblocking(prog: &str, path: &std::ffi::OsStr) -> Option
     project_server::on_path_in(path, prog)
 }
 
-const KNOWN_AGENTS: [KnownAgent; 4] = [
+const KNOWN_AGENTS: [KnownAgent; 5] = [
     KnownAgent {
         label: "Claude Code",
         // The adapter, then direct headless CLI fallback.
@@ -1221,6 +1221,12 @@ const KNOWN_AGENTS: [KnownAgent; 4] = [
     KnownAgent {
         label: "opencode",
         commands: &[&["opencode", "acp"]],
+        install: None,
+        adapter: None,
+    },
+    KnownAgent {
+        label: "omp",
+        commands: &[&["omp", "acp"]],
         install: None,
         adapter: None,
     },
@@ -1869,6 +1875,15 @@ fn person_started(waiter: &Waiter) -> bool {
             Caller::Room { .. } | Caller::Chat { routine: None, .. }
         ),
         _ => false,
+    }
+}
+
+/// The message between bots that `caller` stands for.
+fn mail_of(caller: &Caller) -> Option<i64> {
+    match caller {
+        Caller::Bot { mail, .. } | Caller::Answer { mail } => Some(*mail),
+        Caller::Mail { seq } => Some(*seq),
+        Caller::Room { .. } | Caller::Chat { .. } => None,
     }
 }
 
@@ -8266,6 +8281,22 @@ impl Core {
         if mode == TurnMode::Act && self.waiter_reads_only(bot, &waiter) {
             mode = TurnMode::ReadOnly;
         }
+        match self.cannot_ask(bot, &waiter).map_err(internal)? {
+            // `omp` can be given only the tools that change nothing.
+            Some(agents::Cli::Omp) if mode == TurnMode::Act => mode = TurnMode::ReadOnly,
+            Some(agents::Cli::OpenCode) => {
+                let _ = self.store.forget_ledger(bot, &nonce);
+                return Err((
+                    "not_supported",
+                    "OpenCode run this way cannot ask before it writes a file or runs a command, \
+                     and this bot's permissions for those are not both Always, so the turn is not \
+                     started. Set both to Always, or choose the agent `opencode acp`, which asks and \
+                     needs the whole disk."
+                        .into(),
+                ));
+            }
+            _ => {}
+        }
         // Only the answer to a person is checked: not a routine's, nor another bot's.
         let check = person_started(&waiter)
             && self.store.check(bot).unwrap_or(CheckWith::Off) != CheckWith::Off
@@ -8305,6 +8336,38 @@ impl Core {
             }
         }
         sent
+    }
+
+    /// The installed agent of `bot`, if it is run in a way that cannot ask while the levels of
+    /// the bot, or of one it would be working for, do not let it write and run unasked.
+    fn cannot_ask(&self, bot: &str, waiter: &Waiter) -> rusqlite::Result<Option<agents::Cli>> {
+        let command = self.store.agent(bot)?;
+        let Some(Agent::Cli(cli @ (agents::Cli::Omp | agents::Cli::OpenCode))) =
+            command.as_deref().and_then(Agent::of)
+        else {
+            return Ok(None);
+        };
+        let mail = match waiter {
+            Waiter::Peer { caller, .. }
+            | Waiter::Queued {
+                caller: Some(caller),
+                ..
+            } => mail_of(caller),
+            _ => None,
+        };
+        let mut bots = match mail {
+            Some(seq) => self.store.mail_askers(seq)?,
+            None => Vec::new(),
+        };
+        bots.push(bot.to_owned());
+        for bot in &bots {
+            for kind in [Kind::Write, Kind::Run] {
+                if self.store.level_for(bot, kind, "")? != Level::Always {
+                    return Ok(Some(cli));
+                }
+            }
+        }
+        Ok(None)
     }
 
     /// Refuses a Plan turn of an engine that cannot enforce it (`not_supported`).
@@ -18344,11 +18407,7 @@ impl Core {
     /// The message whose askers hold the running turn of `bot`: the one it answers, when another
     /// bot sent it, or the one that the work it goes on with after an answer was for.
     fn working_mail(&self, bot: &str) -> Option<i64> {
-        match &self.engines.get(bot)?.call.as_ref()?.caller {
-            Caller::Bot { mail, .. } | Caller::Answer { mail } => Some(*mail),
-            Caller::Mail { seq } => Some(*seq),
-            Caller::Room { .. } | Caller::Chat { .. } => None,
-        }
+        mail_of(&self.engines.get(bot)?.call.as_ref()?.caller)
     }
 
     /// The bots that asked for the work `bot` is doing, nearest first: the sender of the message
