@@ -5745,15 +5745,22 @@ impl Core {
                 let bot = self.bot_of(f)?;
                 let markdown = str_field(f, "markdown")?;
                 // Also those of a bot that was recorded: the draft may be saved to another.
-                let mut secrets = Vec::new();
                 for of in self.drafted.clone().iter().chain([&bot]) {
-                    secrets.extend(self.secrets_of(of).map_err(|e| ("keychain_failed", e))?);
-                }
-                if browser::redact(markdown, &secrets) != markdown {
-                    return Err((
-                        "invalid_skill",
-                        "the draft holds the value of a saved secret; take it out, the bot uses the saved secret".into(),
-                    ));
+                    let secrets = self.secrets_of(of).map_err(|e| ("keychain_failed", e))?;
+                    // Whose it is and its name are said, never its value.
+                    if let Some(found) = secrets
+                        .iter()
+                        .find(|s| browser::redact(markdown, std::slice::from_ref(*s)) != markdown)
+                    {
+                        return Err((
+                            "invalid_skill",
+                            format!(
+                                "the draft holds the value of {}'s saved secret \"{}\"; take it out, a bot uses a saved secret by its name",
+                                self.name_of(of),
+                                found.name
+                            ),
+                        ));
+                    }
                 }
                 let skill =
                     skills::install_markdown(&bot, markdown).map_err(|e| ("invalid_skill", e))?;

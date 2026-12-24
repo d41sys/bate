@@ -23107,6 +23107,16 @@ while True:
         json!({"bot": bot, "markdown": with_secret}),
     );
     assert_eq!(refused["code"], "invalid_skill", "{refused}");
+    // Nor to another bot: the recorded one's secret is still in it, and is named.
+    let other = w.create_bot();
+    let refused = w.err(
+        "save_recorded_skill",
+        json!({"bot": other, "markdown": with_secret}),
+    );
+    assert_eq!(refused["code"], "invalid_skill", "{refused}");
+    let said = refused["error"].as_str().unwrap();
+    assert!(said.contains("Ada's saved secret \"shop_pass\""), "{said}");
+    assert!(!said.contains("my-real-password"), "{said}");
 
     // Save the reviewed SKILL.md and confirm it is installed and enabled.
     let saved = w.ok("save_recorded_skill", json!({"bot": bot, "markdown": md}));
@@ -49139,6 +49149,62 @@ fn a_recording_keeps_nothing_typed_or_chosen_and_no_query() {
         "query-secret",
         "fragment-secret",
         "482913",
+    ] {
+        assert!(!draft.contains(gone), "{gone} in {draft}");
+    }
+}
+
+#[test]
+fn a_recording_names_no_option_by_a_label_a_dropdown_or_a_long_id() {
+    let home = home("record-names");
+    let chrome = headless_chrome(&home);
+    let _service = Service::start_with(&home, |c| {
+        c.env("APPD_ENGINE", home.join("fake-engine"))
+            .env("APPD_CHROME", &chrome)
+            .env("BATE_BROWSER_ALLOW_LOCAL", "1");
+    });
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    let (site, _seen) = web_site();
+    w.ok("start_recording", json!({"bot": bot, "url": site}));
+
+    let mut person = DevTools::connect(&home.join("browsers").join(&bot));
+    let long = "i".repeat(61);
+    person.eval(&format!(
+        "document.body.innerHTML = '<label>Password<input type=password>\
+         <button type=button id=eye aria-label=\"Show password\">o</button></label>\
+         <div role=button><label><input type=radio><span id=wrapped>wrapped-words</span></label></div>\
+         <label><input type=radio>beside-words <input aria-label=Other id=other></label>\
+         <button id=dd aria-haspopup=listbox>listbox-words</button>\
+         <div role=listbox aria-labelledby=dd><div role=option id=opt>One</div></div>\
+         <button id=menu aria-haspopup=menu>menu-words</button>\
+         <button id=dialog aria-haspopup=dialog>dialog-words</button>\
+         <button id=popup aria-haspopup=true>popup-words</button>\
+         <button id={long}>Long</button>'"
+    ));
+    person.eval("document.getElementById('other').focus()");
+    person.type_text("typed-words");
+    person.eval("document.getElementById('other').blur()");
+    for id in [
+        "eye", "wrapped", "dd", "opt", "menu", "dialog", "popup", &long,
+    ] {
+        person.click_on(id);
+    }
+
+    let stopped = w.ok("stop_recording", json!({"bot": bot}));
+    let draft = stopped["markdown"].as_str().unwrap();
+    for named in ["\"Show password\"", "Type in \"Other\"", "\"Long\""] {
+        assert!(draft.contains(named), "{named} is not in {draft}");
+    }
+    for gone in [
+        "button \"Password\"",
+        "wrapped-words",
+        "beside-words",
+        "listbox-words",
+        "menu-words",
+        "dialog-words",
+        "popup-words",
+        "iiiiiiii",
     ] {
         assert!(!draft.contains(gone), "{gone} in {draft}");
     }

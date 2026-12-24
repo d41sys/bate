@@ -199,6 +199,12 @@ impl Pages {
         self.latest.contains_key(key)
     }
 
+    /// A reply that is still on its way for `key` is older than what the person has just done:
+    /// it is dropped.
+    pub fn outdate(&mut self, key: &str) {
+        self.latest.remove(key);
+    }
+
     /// Forgets which requests were the newest: none is answered on a new connection.
     pub fn reset(&mut self) {
         self.latest.clear();
