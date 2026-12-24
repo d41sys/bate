@@ -492,3 +492,6 @@ export function carriedCard(answer: boolean, m: Carried | undefined, name: (bot:
     ...(m.fromConversation && { open: { label: `Open ${from}\u2019s conversation`, bot: m.from, conversation: m.fromConversation } }),
   };
 }
+
+/** Who wrote what a search found, as its line says it. */
+export const hitBy = ({ kind, byBot }: { kind: "user" | "reply"; byBot?: boolean }) => (byBot ? "another bot" : kind === "user" ? "you" : "reply");

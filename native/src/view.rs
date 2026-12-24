@@ -1200,6 +1200,10 @@ fn row_estimate(item: &Shown) -> f32 {
             .sum()
     };
     match item {
+        // Another bot's prompt is a short closed card, however long its text.
+        Shown::Item(Item::User(said)) if crate::handover::carried(&said.nonce).is_some() => {
+            ROW_GUESS
+        }
         Shown::Item(Item::User(said)) => lines(&said.text) * LEADING_BUBBLE + 2.0 * SPACE_5,
         Shown::Item(Item::Reply { text, .. }) => lines(text) * LEADING_CHAT + SPACE_5,
         _ => ROW_GUESS,
@@ -2550,4 +2554,23 @@ fn voice_error_notice(app: &App, k: &Tokens) -> Option<V> {
                 .on_press(|app: &mut App| app.dismiss_voice_error()),
             ),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ROW_GUESS, row_estimate};
+    use crate::chat::{Item, Said, Shown};
+
+    #[test]
+    fn a_row_of_another_bots_prompt_is_guessed_as_a_card() {
+        let said = |nonce: &str| {
+            row_estimate(&Shown::Item(Item::User(Said {
+                nonce: nonce.to_owned(),
+                text: "A long line of an answer.\n".repeat(200),
+                ..Said::default()
+            })))
+        };
+        assert_eq!(said("answer-3"), ROW_GUESS);
+        assert!(said("n1") > ROW_GUESS * 10.0);
+    }
 }

@@ -59,7 +59,12 @@ pub(crate) fn carried(nonce: &str) -> Option<i64> {
 
 /// The number of the message a prompt of this nonce carries: `<kind>-<number>`.
 fn numbered(nonce: &str, kind: &str) -> Option<i64> {
-    nonce.strip_prefix(kind)?.strip_prefix('-')?.parse().ok()
+    let number = nonce.strip_prefix(kind)?.strip_prefix('-')?;
+    // Digits alone, as the service takes it: no sign.
+    number
+        .bytes()
+        .all(|b| b.is_ascii_digit())
+        .then(|| number.parse().ok())?
 }
 
 fn of_seq(app: &App, seq: i64) -> Option<Mail> {
@@ -516,4 +521,18 @@ pub(crate) fn helpers(app: &App, k: &Tokens, id: i64, parts: &[Part], live: bool
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::carried;
+
+    #[test]
+    fn only_a_number_after_the_prefix_makes_a_prompt_another_bots() {
+        assert_eq!(carried("mail-3"), Some(3));
+        assert_eq!(carried("answer-12"), Some(12));
+        for nonce in ["mail-+5", "answer--5", "mail-draft", "mail-"] {
+            assert_eq!(carried(nonce), None, "{nonce}");
+        }
+    }
 }

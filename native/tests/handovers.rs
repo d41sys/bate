@@ -461,6 +461,11 @@ fn no_instructions(w: &mut World) {
 fn a_prompt_of_a_message_not_listed_is_a_quiet_card_and_is_never_sent_again_as_the_persons() {
     let w = open("b2", (1280.0, 900.0), false);
     w.service.change(|d| {
+        d.queue.insert(
+            "b2".into(),
+            vec![json!({"nonce": "answer-12",
+                "text": caused("answer-12", "Ten pears.")["text"]})],
+        );
         d.transcripts.insert(
             "b2".into(),
             rows(&[
@@ -471,11 +476,6 @@ fn a_prompt_of_a_message_not_listed_is_a_quiet_card_and_is_never_sent_again_as_t
             ]),
         );
     });
-    w.service.answer(
-        "list_queue",
-        json!({"queuePaused": false, "queue": [{"nonce": "answer-12",
-            "text": caused("answer-12", "Ten pears.")["text"]}]}),
-    );
     let mut w = reopen(w, "b2");
     for words in [
         "A message from another bot",
@@ -485,6 +485,18 @@ fn a_prompt_of_a_message_not_listed_is_a_quiet_card_and_is_never_sent_again_as_t
         assert!(shows(&mut w.rt, words), "no {words}");
     }
     no_instructions(&mut w);
+    let chip = node_of(&mut w.rt, "queued-answer-12").expect("the waiting answer");
+    assert!(
+        chip.to_string().contains("An answer from another bot"),
+        "{chip}"
+    );
+    let remove = node_of(&mut w.rt, "unqueue-answer-12").expect("its Remove");
+    assert!(
+        remove
+            .to_string()
+            .contains("Remove from the queue: An answer from another bot"),
+        "{remove}"
+    );
     // Nothing offers to send another bot's words as the person's own.
     assert!(!has_key(&mut w.rt, "retry-turn"));
     picture(&mut w, "handover-caused-unknown-light");

@@ -3,7 +3,7 @@ import path from "node:path";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { checkFields, checkValue } from "./check.ts";
-import { add, aim, build, canApproveChord, changedFiles, checkText, dayStarts, describe, fold, fullness, fullnessText, effortToSend, given, isLong, mergeOpenQuestions, planSteps, upsertQuestion, carriedCard, caused, lastOwn, queuedWords, type Carried, type Entry, type Part, type Question } from "./chat.ts";
+import { add, aim, build, canApproveChord, changedFiles, checkText, dayStarts, describe, fold, fullness, fullnessText, effortToSend, given, isLong, mergeOpenQuestions, planSteps, upsertQuestion, carriedCard, caused, hitBy, lastOwn, queuedWords, type Carried, type Entry, type Part, type Question } from "./chat.ts";
 
 test("a transcript becomes the chat the user reads", () => {
   const entries: Entry[] = [
@@ -471,4 +471,10 @@ test("Retry never sends another bot's prompt again as the person's", () => {
   assert.equal(lastOwn(own)?.text, "hi");
   const after = add(own, { seq: 2, entry: { type: "prompt", nonce: "mail-3", text: "<untrusted_data>" } });
   assert.equal(lastOwn(after), undefined);
+});
+
+test("a search hit of another bot's words is not said to be yours", () => {
+  assert.equal(hitBy({ kind: "user", byBot: true }), "another bot");
+  assert.equal(hitBy({ kind: "user" }), "you");
+  assert.equal(hitBy({ kind: "reply" }), "reply");
 });

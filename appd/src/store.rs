@@ -1813,19 +1813,41 @@ fn copy_old_conversation_rows(tx: &Connection, table: &str) -> Result<()> {
 
 /// What a prompt another bot caused (`mail-<seq>`, `answer-<seq>`) says, without the engine's
 /// instructions and markers around it: what the person reads of it. `None` for any other prompt.
+/// The windows take the same nonces for another bot's.
 fn caused_words<'a>(nonce: &str, text: &'a str) -> Option<&'a str> {
-    let neutral = if nonce.starts_with("mail-") {
+    let numbered = |kind| {
+        nonce
+            .strip_prefix(kind)
+            .is_some_and(|n| n.bytes().all(|b| b.is_ascii_digit()) && n.parse::<i64>().is_ok())
+    };
+    let neutral = if numbered("mail-") {
         "A message from another bot"
-    } else if nonce.starts_with("answer-") {
+    } else if numbered("answer-") {
         "An answer from another bot"
     } else {
         return None;
     };
-    let inner = text
+    let block = text
         .split_once("<untrusted_data ")
         .and_then(|(_, rest)| rest.split_once('\n'))
-        .and_then(|(_, rest)| rest.rsplit_once("\n</untrusted_data"));
-    Some(inner.map_or(neutral, |(words, _)| words))
+        .and_then(|(_, rest)| rest.rsplit_once("\n</untrusted_data"))
+        .map(|(words, _)| words);
+    let words = block.or_else(|| unblocked(text));
+    Some(words.filter(|w| !w.trim().is_empty()).unwrap_or(neutral))
+}
+
+/// The words of a caused prompt with no block: why a message got no answer, or what stands
+/// under the engine's bracketed first line.
+fn unblocked(text: &str) -> Option<&str> {
+    if let Some(failed) = text.strip_prefix("[Your message to the bot ") {
+        let (_, rest) = failed.split_once(" got no answer: ")?;
+        return rest.rsplit_once(". It was: ").map(|(why, _)| why);
+    }
+    if text.starts_with('[') {
+        text.split_once('\n').map(|(_, rest)| rest)
+    } else {
+        Some(text)
+    }
 }
 
 /// Longest title, in characters.
@@ -1952,6 +1974,9 @@ pub struct Hit {
     pub at_ms: u64,
     /// `user` (a prompt) or `reply`.
     pub kind: &'static str,
+    /// Another bot wrote it: a prompt it caused.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub by_bot: bool,
     pub snippet: String,
 }
 
@@ -4692,6 +4717,7 @@ impl Store {
                 .then(|| caused_words(nonce.as_deref().unwrap_or(""), &text))
                 .flatten()
                 .map(str::to_owned);
+            let by_bot = words.is_some();
             let text = words.unwrap_or(text);
             let text_lower = text.to_lowercase();
             if parsed
@@ -4719,6 +4745,7 @@ impl Store {
                 seq,
                 at_ms,
                 kind,
+                by_bot,
                 snippet: shown,
             })
         };
@@ -9324,12 +9351,37 @@ mod tests {
         store.append(&conversation, 2, &entry).unwrap();
         let found = |needle: &str| store.search(None, None, needle, 10).unwrap();
         assert_eq!(found("plums")[0].snippet, "Count the plums.");
+        assert_eq!(
+            serde_json::to_value(&found("plums")[0]).unwrap()["byBot"],
+            true
+        );
+        assert!(!found("Twelve")[0].by_bot);
         assert!(found("another bot").is_empty());
         assert!(found("untrusted").is_empty());
         give_title(&store.0, &conversation).unwrap();
         let title = store.conversations("b").unwrap()[0].title.clone();
         assert_eq!(title, "Count the plums.");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_nonce_with_no_number_is_a_prompt_of_the_persons() {
+        for nonce in ["mail-draft", "mail-", "answer-+5", "n1"] {
+            assert_eq!(caused_words(nonce, "Count the plums."), None, "{nonce}");
+        }
+    }
+
+    #[test]
+    fn a_caused_prompt_with_no_block_keeps_its_words() {
+        let failed = "[Your message to the bot \"Bo\" got no answer: no model is set. \
+                      It was: \"Count the plums.\"]";
+        assert_eq!(caused_words("answer-3", failed), Some("no model is set"));
+        let old = "[Message from the bot \"Ada\". It is another bot.]\nCount the plums.";
+        assert_eq!(caused_words("mail-3", old), Some("Count the plums."));
+        assert_eq!(
+            caused_words("mail-3", "[Message from a bot.]"),
+            Some("A message from another bot")
+        );
     }
 
     #[test]
