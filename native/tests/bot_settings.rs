@@ -1728,3 +1728,27 @@ fn the_question_before_a_delete_is_the_kit_dialog() {
         assert!(has_key(&mut w.rt, &key), "no {key}");
     }
 }
+
+#[test]
+fn the_engine_says_the_disk_and_who_decides_first_and_the_rest_when_asked() {
+    let mut w = settings("b1");
+    w.rt.update(|app, _| {
+        app.state.bots[0].agent = Some(vec!["codex-acp".to_owned()]);
+        app.state.bots[0].whole_disk = true;
+    });
+    w.rt.finish_rows();
+    let first = "This installed agent runs with your whole disk, with no Seatbelt or network \
+        confinement. Unless your Codex settings already allow it, Codex asks Bate before it \
+        changes a file or lets a command use the network; this bot's permissions then decide. It \
+        reads without asking.";
+    assert!(shows(&mut w.rt, first), "{:#?}", texts(&mut w.rt));
+    let held_back = |w: &mut World| {
+        texts(&mut w.rt)
+            .iter()
+            .any(|t| t.contains("Plan mode is only an instruction"))
+    };
+    assert!(!held_back(&mut w), "the rest is closed");
+    press(&mut w, &format!("{}/summary", k("b1", "engine-more")));
+    w.rt.finish_rows();
+    assert!(held_back(&mut w));
+}

@@ -92,6 +92,8 @@ enum Step {
 pub struct Page {
     /// "Set up later" was pressed (the page keeps it, to not show the card at every start).
     later: bool,
+    /// A chat's "Set up a model" asked for the card.
+    asked: bool,
     /// Where it is kept; nowhere, and it is not kept.
     home: Option<PathBuf>,
     /// What was last known of whether a model was needed.
@@ -125,23 +127,45 @@ pub fn start(app: &mut App) {
     app.watch(Resource::new(PROVIDER, "get_provider", json!({}), &[]));
 }
 
-/// Whether no model can be reached; none until the service has said (and for good when it refuses
-/// the sign-in's state, as it does another device).
-pub fn needed(app: &App) -> Option<bool> {
+/// Whether neither ChatGPT nor a model server is set; none until the service has said (and for
+/// good when it refuses the sign-in's state, as it does another device).
+fn no_provider(app: &App) -> Option<bool> {
     let chatgpt = app.state.pages.value::<ChatGpt>(CHATGPT)?;
     let provider = app.state.pages.value::<Provider>(PROVIDER)?;
     Some(needs_provider(chatgpt.signed_in, provider.url.as_deref()))
 }
 
-/// The first card is up: no model, nothing chosen, and "Set up later" was not pressed.
+/// Whether the first run is still to be done: no bot has anything to answer with, neither a
+/// provider nor an installed agent of its own. None until the service has said, the bots included.
+pub fn needed(app: &App) -> Option<bool> {
+    if !no_provider(app)? {
+        return Some(false);
+    }
+    if app.state.bots.iter().any(runs_agent) {
+        return Some(false);
+    }
+    (app.state.listed || !app.state.bots.is_empty()).then_some(true)
+}
+
+fn runs_agent(bot: &Bot) -> bool {
+    bot.agent.as_ref().is_some_and(|a| !a.is_empty())
+}
+
+/// The first card is up on Today: the first run is to be done and "Set up later" was not pressed.
 pub(crate) fn showing(app: &App) -> bool {
     needed(app) == Some(true) && !app.shell.first_run.later
+}
+
+/// The card is up where no bot is open: also when a chat's "Set up a model" asked for it, though
+/// another bot can answer.
+fn card_up(app: &App) -> bool {
+    showing(app) || (app.shell.first_run.asked && no_provider(app) == Some(true))
 }
 
 /// A bot that has no model to answer with: the chat says so, with a sign-in. An installed agent
 /// chooses its own model.
 pub fn signs_in(app: &App, bot: &Bot) -> bool {
-    needed(app) == Some(true) && bot.agent.as_ref().is_none_or(Vec::is_empty)
+    no_provider(app) == Some(true) && !runs_agent(bot)
 }
 
 /// A frame the service sends: a sign-in that failed in the browser says why on the card.
@@ -162,7 +186,7 @@ pub fn observe(app: &mut App, line: &str) {
 /// After the lines that came: the first bot is made when the person has signed in, and the next
 /// step of making it is taken when the one before has gone.
 pub fn after_lines(app: &mut App) {
-    let now = needed(app);
+    let now = no_provider(app);
     let page = &mut app.shell.first_run;
     let signed_in = page.was_needed == Some(true) && now == Some(false);
     if now.is_some() {
@@ -243,6 +267,7 @@ fn finish(app: &mut App, bot: &str) {
 pub fn sign_in_again(app: &mut App) {
     let page = &mut app.shell.first_run;
     page.later = false;
+    page.asked = true;
     if let Some(home) = &page.home {
         let _ = std::fs::remove_file(later_file(home));
     }
@@ -253,6 +278,7 @@ fn later(app: &mut App) {
     crate::claude_key::end(app);
     let page = &mut app.shell.first_run;
     page.later = true;
+    page.asked = false;
     if let Some(home) = &page.home
         && std::fs::create_dir_all(home).is_ok()
     {
@@ -296,7 +322,7 @@ pub fn body(cx: &Cx, app: &App, k: &Tokens) -> V {
         .align(Align::Center)
         .pad(SPACE_5)
         .gap(SPACE_3);
-    if showing(app) {
+    if card_up(app) {
         // The line under the scroller is as tall as the padding it stands in for.
         centre = centre.pad_edges(weft::Edges {
             top: SPACE_4,
@@ -530,18 +556,26 @@ fn card(cx: &Cx, app: &App, k: &Tokens) -> V {
                 .text_align(TextAlign::Center)
                 .color(k.fg_muted),
         )
-        .child(
-            col()
-                .gap(SPACE_2)
-                .child(chatgpt)
-                .child(fold(
+        .child({
+            let mut choices = col().gap(SPACE_2).child(chatgpt);
+            // With a bot on Claude Code already, the card would only make a second one; another
+            // bot is put on it under its Settings.
+            let claude = |b: &Bot| {
+                b.agent
+                    .as_deref()
+                    .is_some_and(crate::claude_plan::is_claude)
+            };
+            if !app.state.bots.iter().any(claude) {
+                choices = choices.child(fold(
                     app,
                     k,
                     PLAN_FOLD,
                     crate::claude_plan::CHOICE,
                     "The Claude Code you have, on your subscription.",
                     || crate::claude_plan::steps(app, k, None),
-                ))
+                ));
+            }
+            choices
                 .child(fold(
                     app,
                     k,
@@ -557,8 +591,8 @@ fn card(cx: &Cx, app: &App, k: &Tokens) -> V {
                     "Another model server",
                     "A local or hosted server, by its address.",
                     || server_fields(cx, app, k),
-                )),
-        )
+                ))
+        })
         .child(
             forms::action(
                 k,
@@ -621,7 +655,11 @@ pub fn chat_banner(app: &App, k: &Tokens, bot: &Bot) -> Option<V> {
 /// Where the first run is the screen: no bot open, no project, and the card is up. For the sheet,
 /// which shows `body` then.
 pub fn is_screen(app: &App) -> bool {
-    matches!(app.screen, Screen::Chat | Screen::Today) && showing(app)
+    match app.screen {
+        Screen::Chat => card_up(app),
+        Screen::Today => showing(app),
+        _ => false,
+    }
 }
 
 #[cfg(test)]

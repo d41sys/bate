@@ -2264,7 +2264,7 @@ fn composer(app: &App, cx: &Cx, k: &Tokens, bot: &Bot) -> V {
         .pad_xy(SPACE_1, 0.0)
     });
     // With no way to reach a model there is the sign-in instead of the model.
-    let model = (crate::first_run::needed(app) != Some(true))
+    let model = (!crate::first_run::signs_in(app, bot))
         .then(|| lists::model_chip(app, k).on_press(|app: &mut App| app.toggle(Popover::Model)));
     let context_ctl = talk::meter(app, cx, k).or_else(|| talk::context_button(app, k));
     col()

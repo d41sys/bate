@@ -400,3 +400,24 @@ test("mergeOpenQuestions reconciles open_bot snapshots with live arrivals and cl
   // Duplicate entries in the snapshot itself collapse to one item.
   assert.deepEqual(mergeOpenQuestions([q1, q1Live], [], new Set()), [q1Live]);
 });
+
+test("what only the Mac can act on is still said on this page", () => {
+  const texts = (entries: unknown[]) =>
+    build(entries.map((entry, i) => ({ seq: i + 1, entry: entry as Entry }))).map((item) => (item.kind === "notice" ? item.text : item.kind));
+  assert.deepEqual(
+    texts([
+      { type: "routine_card", id: "c1", status: "pending", when: "Every day at 08:00, UTC time", proposal: {} },
+      { type: "routine_card", id: "c2", status: "created", when: "Every day at 08:00, UTC time", proposal: {} },
+      { type: "brief_card", id: "b1", title: "Triage", summary: "Ready", actions: [] },
+      { type: "rewind_lesson", lesson: "Ask before deleting." },
+      { type: "a_kind_of_a_newer_service" },
+    ]),
+    [
+      "A routine was proposed. Create it on the Mac.",
+      "A routine was proposed.",
+      "A brief was made: Triage. Open it on the Mac.",
+      "Lesson kept from the rewound messages: Ask before deleting.",
+      "Something here can only be seen on the Mac.",
+    ],
+  );
+});

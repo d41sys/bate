@@ -11,6 +11,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Instant;
 
 /// Requests and their ids arrive as `{"id":N,"jsonrpc":"2.0","method":…}`. What the agent is
 /// sent goes to `agent.log` in its folder. Prompts: `use a tool` asks for permission (request
@@ -28,7 +29,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 /// The modes are claude-agent-acp 0.109.1's. With `unasked`, a conversation is opened and reopened
 /// in `auto`; with `no-default`, so and with no mode that asks; with `asks`, in `default` with a
 /// model to change. `session/set_mode` is refused with `mode-fails` and not answered with
-/// `mode-silent`. With `downgrade`, a change of model leaves `acceptEdits`. A change of settings is
+/// `mode-silent`; with `mode-reads` it is not answered either and the agent asks to read
+/// `slow.docx` meanwhile. With `downgrade`, a change of model leaves `acceptEdits`. A change of settings is
 /// not answered with `config-silent`.
 const AGENT: &str = r#"#!/bin/sh
 echo $$ > agent.pid
@@ -89,7 +91,9 @@ while IFS= read -r line; do
       [ -e downgrade ] && update '{"sessionUpdate":"current_mode_update","currentModeId":"acceptEdits"}'
       [ -e config-silent ] || result "$id" '{}' ;;
     *'"method":"session/set_mode"'*)
-      if [ -e mode-fails ]; then
+      if [ -e mode-reads ]; then
+        say '{"jsonrpc":"2.0","id":910,"method":"fs/read_text_file","params":{"sessionId":"s1","path":"slow.docx"}}'
+      elif [ -e mode-fails ]; then
         say "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":-32603,\"message\":\"Invalid Mode\"}}"
       elif [ ! -e mode-silent ]; then
         update '{"sessionUpdate":"config_option_update","configOptions":[{"id":"mode","category":"mode","type":"select","currentValue":"default","options":[{"value":"default","name":"Manual"}]}]}'
@@ -2505,6 +2509,42 @@ fn no_prompt_goes_to_an_agent_that_has_not_confirmed_a_mode_that_asks() {
         bridge.prompt("hello");
         nothing_is_sent(&mut bridge, why);
     }
+}
+
+#[test]
+fn stop_ends_a_slow_read_and_drops_the_prompt_that_waits_for_the_mode() {
+    let mut bridge = Bridge::start_custom(
+        "stop-held-read",
+        AGENT,
+        &[("BATE_ACP_CLIENT_FS", "1")],
+        |dir| {
+            mark(&["unasked", "mode-reads"])(dir);
+            // Millions of elements with no text: seconds of parsing.
+            fs::write(dir.join("slow.docx"), word(&"<a/>".repeat(15 << 20))).unwrap();
+        },
+    );
+    bridge.prompt("hello");
+    let Event::Question { question, .. } = bridge.next() else {
+        panic!("no question");
+    };
+    let choice = "Approve".into();
+    assert_eq!(bridge.request(Op::Answer { question, choice }), None);
+    assert_eq!(bridge.request(Op::Abort), None);
+    // Well inside the ten seconds the mode may take: the prompt is dropped, not timed out.
+    assert_eq!(bridge.rest(), [end(TurnEnd::Aborted, None)]);
+    // The agent writes what it was sent to its log at its own pace.
+    let sent = Instant::now();
+    while !bridge.log().contains("Request cancelled") {
+        assert!(sent.elapsed().as_secs() < 10, "{}", bridge.log());
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(
+        bridge.last_reply(910)["error"]["message"],
+        "Request cancelled"
+    );
+    let log = bridge.log();
+    assert!(!log.contains("session/prompt"), "{log}");
+    assert_eq!(bridge.request(Op::Stop), None);
 }
 
 #[test]

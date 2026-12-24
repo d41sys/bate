@@ -6,7 +6,7 @@
 
 mod support;
 
-use native::app::{App, COMPOSER, picture_now};
+use native::app::{App, COMPOSER, Screen, picture_now};
 use native::bridge::Bridge;
 use native::first_run::FIRST_MESSAGE;
 use native::fixture::{Data, Fixture};
@@ -307,6 +307,51 @@ fn a_checked_setup_makes_one_bot_on_claude_code_and_opens_its_chat() {
     assert!(requests_of(&w.service, "set_disk_access").is_empty());
     let box_ = node_of(&mut w.rt, COMPOSER).expect("the box");
     assert!(box_.to_string().contains(FIRST_MESSAGE), "{box_}");
+}
+
+#[test]
+fn a_bot_on_claude_code_ends_the_first_run_and_today_shows_also_at_the_next_start() {
+    let (mut w, _) = first_run(READY);
+    press(&mut w, "claude-plan-disk");
+    w.rt.finish_rows();
+    press(&mut w, "claude-plan-start");
+    settle(&mut w.rt, |a| !a.state.bots.is_empty());
+    done(&mut w);
+    // What the service says of the bot once `set_agent` has gone.
+    let on_claude = |d: &mut Data| {
+        d.bots[0]["agent"] = json!(["claude-agent-acp"]);
+        d.bots[0]["wholeDisk"] = json!(true);
+    };
+    w.service.change(on_claude);
+    w.rt.update(|app, _| {
+        app.state.bots[0].agent = Some(vec!["claude-agent-acp".to_owned()]);
+    });
+    w.rt.finish_rows();
+    assert!(
+        has_key(&mut w.rt, "model-chip"),
+        "the bot has its model chip"
+    );
+    press(&mut w, "today");
+    done(&mut w);
+    assert!(!has_key(&mut w.rt, "first-run"), "Today, not the card");
+    assert!(!has_key(&mut w.rt, "first-run-sign-in"));
+    says(&mut w, &["Today's brief"]);
+
+    let bridge = Bridge::start(w.service.socket().to_path_buf());
+    let mut app = App::new(bridge, Zone::Fixed(0), Some(picture_now()), None);
+    app.set_voice(Box::new(Quiet));
+    let mut rt = native::window::runtime(app, (1180.0, 760.0), 1.0, false);
+    rt.update(|app, _| shell::start(app));
+    settle(&mut rt, |a| {
+        a.state.listed && a.screen == Screen::Today && a.state.idle()
+    });
+    rt.finish_rows();
+    let mut next = World {
+        rt,
+        service: w.service,
+    };
+    assert!(!has_key(&mut next.rt, "first-run"), "nor at the next start");
+    says(&mut next, &["Today's brief"]);
 }
 
 #[test]
