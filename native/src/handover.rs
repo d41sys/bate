@@ -153,10 +153,16 @@ fn stands(mail: Option<&Mail>, call: &Call, live: bool, asked: bool) -> Option<(
     }
     let said = call.output.as_deref().unwrap_or_default();
     let said = said.strip_prefix("error: ").unwrap_or(said);
-    // The engine's words for a message it did send.
-    let sent = said.starts_with("No reply from ") || said.starts_with("Aborted by the user. ");
     let (word, tone) = match (call.is_error, &call.output) {
-        (Some(true), _) if call.refused || !sent => ("Refused", Tone::Danger),
+        // The engine's words for no answer came before a refusal too, before the service
+        // said `refused`: these claim neither.
+        (Some(true), _) if !call.refused && said.starts_with("No reply from ") => {
+            ("No answer", Tone::Neutral)
+        }
+        // And for a message it did send, when the person stopped it.
+        (Some(true), _) if call.refused || !said.starts_with("Aborted by the user. ") => {
+            ("Refused", Tone::Danger)
+        }
         (_, Some(_)) => ("Sent", Tone::Neutral),
         _ if live && asked => ("Waiting for your approval", Tone::Warning),
         _ if live => ("Sending", Tone::Neutral),
@@ -216,7 +222,14 @@ pub(crate) fn row(app: &App, k: &Tokens, call: &Call, live: bool) -> V {
         .child(head(k, &title, state, when))
         .child(words(cut(&task), SIZE_UI, LEADING, k.fg));
     let Some(m) = mail else {
-        if stands.as_ref().is_some_and(|s| s.0 == "Refused")
+        let word = stands.as_ref().map(|s| s.0.as_str());
+        if word == Some("No answer")
+            && let Some(said) = &call.output
+        {
+            // What it said, without saying which it was.
+            out = out.child(small(k, said.strip_prefix("error: ").unwrap_or(said)));
+        }
+        if word == Some("Refused")
             && let Some(why) = &call.output
         {
             let why = why.strip_prefix("error: ").unwrap_or(why);

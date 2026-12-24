@@ -10872,11 +10872,7 @@ impl Core {
         // In order: behind its user's prompts and the messages already waiting.
         let paused = self.is_paused(to);
         if paused || !self.free(to) || !queued.is_empty() || !waiting.is_empty() {
-            if waiting.len() >= MAIL_MAX {
-                return Err(format!(
-                    "{MAIL_MAX} messages already wait for it; try again later"
-                ));
-            }
+            self.room_in_inbox(to)?;
             let waits = NewMail {
                 from,
                 to,
@@ -10927,7 +10923,7 @@ impl Core {
         };
         if let Err((_, e)) = self.send_prompt(to, prompt, |p| Waiter::Peer { caller, prompt: p }) {
             // Stored, so it was not refused: the sender hears of it as of any lost answer.
-            self.answer_mail(seq, Err(e), None);
+            self.answer_mail(seq, Err(e), Some((generation, message.to_owned())));
         }
         Ok(None)
     }
@@ -11464,8 +11460,25 @@ impl Core {
         }
     }
 
-    /// Gives the free bot the first message waiting in its inbox.
+    /// Refuses one more message for `to` once `MAIL_MAX` wait for it.
+    fn room_in_inbox(&self, to: &str) -> Result<(), String> {
+        let waiting = self.store.mail_in("waiting", Some(to));
+        if waiting.map_err(|e| e.to_string())?.len() >= MAIL_MAX {
+            return Err(format!(
+                "{MAIL_MAX} messages already wait for it; try again later"
+            ));
+        }
+        Ok(())
+    }
+
+    /// Gives the bot the first message waiting in its inbox, if it can take it now: it is not
+    /// paused, it is free and none of its own prompts waits. Else it stays there, and
+    /// `drain_queue` comes back to it.
     fn deliver_mail(&mut self, bot: &str) {
+        let queued = !self.store.queue(bot).is_ok_and(|q| q.is_empty());
+        if self.is_paused(bot) || !self.free(bot) || queued {
+            return;
+        }
         let mail = match self.store.mail_in("waiting", Some(bot)) {
             Ok(waiting) => waiting.into_iter().next(),
             Err(e) => return log!("bot {bot}: inbox not read: {e}"),
@@ -15092,6 +15105,7 @@ impl Core {
         let cap = self.store.token_limit(bot).ok().and_then(|l| l.handover);
         let res = self
             .check_chain(parent, &peer.id, &peer.name)
+            .and_then(|()| self.room_in_inbox(&peer.id))
             .and_then(|()| self.request_of(bot, parent))
             .and_then(|request| {
                 let in_room = self.in_room(bot, parent);

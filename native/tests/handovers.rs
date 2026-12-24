@@ -354,6 +354,40 @@ fn a_row_the_service_says_was_refused_reads_refused_whatever_its_words() {
 }
 
 #[test]
+fn an_older_row_with_the_engines_words_alone_claims_neither_sent_nor_refused() {
+    let w = open("b1", (1280.0, 1400.0), false);
+    w.service.change(|d| {
+        d.transcripts.insert(
+            "b1".into(),
+            rows(&[
+                json!({"type": "prompt", "nonce": "p9", "text": "Ask Maple."}),
+                call(
+                    "m9",
+                    "message_bot",
+                    json!({"bot": "Maple", "text": "Do it."}),
+                ),
+                end(
+                    "m9",
+                    "error: No reply from Maple: Maple already waits for this work",
+                    true,
+                ),
+            ]),
+        );
+    });
+    let mut w = reopen(w, "b1");
+    let tree = w.rt.tree();
+    assert!(
+        find(&tree, &|n| n["label"] == "Asked Maple: No answer").is_some(),
+        "{:?}",
+        texts(&mut w.rt)
+    );
+    assert!(shows(
+        &mut w.rt,
+        "No reply from Maple: Maple already waits for this work"
+    ));
+}
+
+#[test]
 fn helpers_are_one_group_with_a_line_for_each() {
     let mut w = open("b1", (1280.0, 1400.0), false);
     for words in [

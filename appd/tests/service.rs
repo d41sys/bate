@@ -46174,14 +46174,11 @@ fn a_refused_call_of_an_installed_agent_says_the_refusal_and_that_it_was_refused
         json!({"bot": b, "tool": "message_bot",
             "arguments": {"bot": "Ada", "text": "work"}}),
     );
+    // Its bridge has authority from the turn's start, not from the prompt's admission.
     eventually("Ada at Bo's work", || {
-        mail_list(&mut w, &b)
-            .iter()
-            .any(|m| m["state"] == "working")
-            && input_of(&home, &a)
-                .matches("\"text\":\"[Message from")
-                .count()
-                == 1
+        history_of(&mut w, &a).iter().any(|e| {
+            e["type"] == "turn_start" && e["nonce"].as_str().is_some_and(|n| n.starts_with("mail-"))
+        })
     });
     let bridge = bridge_now(&home, &a);
     refused(ask(&mut w, &bridge, "Bo", "you do it"), "already waits");
@@ -46240,6 +46237,204 @@ fn a_sent_message_of_an_installed_agent_that_brings_no_answer_says_no_reply() {
     });
     w.ok("abort", json!({"bot": a}));
     lost(&mut w, call.join().unwrap(), "");
+}
+
+/// `bot` alone in a project whose folder is then removed: its engine cannot start.
+fn lose_its_folder(w: &mut Window, home: &Path, bot: &str) {
+    // Beside Bate's own folder: none inside it can be a project's.
+    let folder = home.with_extension("site");
+    let _ = fs::remove_dir_all(&folder);
+    fs::create_dir(&folder).unwrap();
+    let folder = folder.canonicalize().unwrap();
+    w.ok(
+        "set_project",
+        json!({"project": {"name": "Site", "folder": folder, "bots": [bot]}}),
+    );
+    fs::remove_dir_all(&folder).unwrap();
+}
+
+/// The asker hears once, in the turn that asked, that no answer came: no turn is queued for it.
+fn heard_at_once(w: &mut Window, asker: &str, name: &str) {
+    turn_over(w, asker);
+    let history = history_of(w, asker);
+    let said = history
+        .iter()
+        .rev()
+        .find(|e| e["type"] == "tool_end")
+        .unwrap();
+    assert!(
+        said["output"]
+            .as_str()
+            .unwrap()
+            .contains(&format!("No reply from {name}: ")),
+        "{said}"
+    );
+    assert_eq!(
+        w.ok("list_queue", json!({"bot": asker}))["queue"],
+        json!([])
+    );
+    assert!(
+        history.iter().all(|e| !e["nonce"]
+            .as_str()
+            .unwrap_or_default()
+            .starts_with("answer-")),
+        "{history:?}"
+    );
+}
+
+#[test]
+fn bates_engine_hears_at_once_that_the_other_bot_cannot_start() {
+    build_engine();
+    let model = router();
+    let home = home("handover-cannot-start");
+    let _service = routed_service(&home, &model);
+    let mut w = Window::connect(&home);
+    let (a, b, c) = (
+        member_bot(&mut w, "Ada"),
+        member_bot(&mut w, "Bo"),
+        member_bot(&mut w, "Cy"),
+    );
+    team(&mut w, "Team", &[&a, &c]);
+    w.ok(
+        "set_room",
+        json!({"room": {"name": "Desk", "bots": [a, b]}}),
+    );
+    lose_its_folder(&mut w, &home, &b);
+    w.ok(
+        "prompt",
+        json!({"bot": a, "nonce": "n1", "text": "ask Bo: hi"}),
+    );
+    eventually("Ada's card", || !questions(&mut w, &a).is_empty());
+    let question = questions(&mut w, &a)[0]["question"].clone();
+    w.ok(
+        "answer",
+        json!({"bot": a, "question": question, "choice": "Approve"}),
+    );
+    heard_at_once(&mut w, &a, "Bo");
+    // An agent that cannot be spawned fails only after the prompt was taken.
+    w.ok("set_disk_access", json!({"bot": c, "wholeDisk": true}));
+    w.ok(
+        "set_agent",
+        json!({"bot": c, "command": ["/nonexistent/agent"]}),
+    );
+    w.ok(
+        "prompt",
+        json!({"bot": a, "nonce": "n2", "text": "ask Cy: hi"}),
+    );
+    heard_at_once(&mut w, &a, "Cy");
+}
+
+#[test]
+fn an_installed_agent_hears_at_once_that_the_other_bot_cannot_start() {
+    let home = home("handover-bridge-cannot-start");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let (a, b, c) = (w.create_bot(), w.create_bot(), w.create_bot());
+    w.ok("set_bot", json!({"bot": b, "name": "Bo"}));
+    w.ok("set_bot", json!({"bot": c, "name": "Cy"}));
+    team(&mut w, "Team", &[&a, &c]);
+    w.ok(
+        "set_room",
+        json!({"room": {"name": "Desk", "bots": [a, b]}}),
+    );
+    w.ok(
+        "set_permission",
+        json!({"bot": a, "kind": "connector", "level": "always"}),
+    );
+    let bridge = installed_agent_bridge(&mut w, &home, &a);
+    fs::create_dir_all(home.join("bots").join(&c)).unwrap();
+    fs::write(home.join("bots").join(&c).join("refuse-start"), "").unwrap();
+    lose_its_folder(&mut w, &home, &b);
+    for name in ["Cy", "Bo"] {
+        let call = {
+            let bridge = bridge.clone();
+            std::thread::spawn(move || {
+                bridge_tool(&bridge, "message_bot", json!({"bot": name, "text": "hi"}))
+            })
+        };
+        if name == "Bo" {
+            eventually("the card", || !questions(&mut w, &a).is_empty());
+            let question = questions(&mut w, &a)[0]["question"].clone();
+            w.ok(
+                "answer",
+                json!({"bot": a, "question": question, "choice": "Approve"}),
+            );
+        }
+        let (said, _) = call_and_entry(&mut w, &a, call.join().unwrap());
+        assert!(said.starts_with("No reply from the other bot: "), "{said}");
+    }
+    assert_eq!(w.ok("list_queue", json!({"bot": a}))["queue"], json!([]));
+}
+
+#[test]
+fn a_message_from_outside_a_turn_waits_for_a_paused_or_busy_bot_and_goes_in_order_once() {
+    let home = home("handover-mcp-waits");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let b = w.create_bot();
+    w.ok("set_bot", json!({"bot": b, "name": "Bo"}));
+    w.ok("set_paused", json!({"paused": true}));
+    // Made after "Pause all": it is not paused itself.
+    let a = w.create_bot();
+    team(&mut w, "Team", &[&a, &b]);
+    w.ok(
+        "set_permission",
+        json!({"bot": a, "kind": "connector", "level": "always"}),
+    );
+    let message = |text: &str| json!({"bot": a, "tool": "message_bot", "arguments": {"bot": "Bo", "text": text}});
+    let prompted = || fs::read_to_string(home.join("bots").join(&b).join("prompts.log"));
+    let states = |w: &mut Window| -> Vec<(String, String)> {
+        let said = |v: &Value| v.as_str().unwrap_or_default().to_owned();
+        mail_list(w, &a)
+            .iter()
+            .map(|m| (said(&m["state"]), said(&m["answer"])))
+            .collect()
+    };
+    let is = |state: &str, answer: &str| (state.to_owned(), answer.to_owned());
+    w.ok("mcp_call", message("say one"));
+    w.ok("mcp_call", message("say two"));
+    assert_eq!(states(&mut w), [is("waiting", ""), is("waiting", "")]);
+    assert!(prompted().is_err(), "the paused bot was given a prompt");
+    w.ok("set_paused", json!({"paused": false}));
+    let done = [is("answered", "one"), is("answered", "two")];
+    eventually("both answered", || states(&mut w) == done);
+    let log = prompted().unwrap();
+    assert_eq!(log.lines().count(), 2, "{log}");
+    assert!(log.find("say one") < log.find("say two"), "{log}");
+    // Busy with its user's work.
+    work_turn(&mut w, &b, "own");
+    w.ok("mcp_call", message("say three"));
+    assert_eq!(states(&mut w)[2], is("waiting", ""));
+    assert_eq!(prompted().unwrap().lines().count(), 3);
+    w.ok("abort", json!({"bot": b}));
+    eventually("the third answered", || {
+        states(&mut w)[2] == is("answered", "three")
+    });
+    // The inbox has the same bound as from a turn: two senders fill it.
+    w.ok("set_paused", json!({"bot": b, "paused": true}));
+    for n in 0..17 {
+        w.ok("mcp_call", message(&format!("say {n}")));
+    }
+    let c = w.create_bot();
+    let id = w.ok("list_projects", json!({}))["projects"][0]["id"].clone();
+    w.ok(
+        "set_project",
+        json!({"project": {"id": id, "name": "Team", "bots": [a, b, c]}}),
+    );
+    w.ok(
+        "set_permission",
+        json!({"bot": c, "kind": "connector", "level": "always"}),
+    );
+    let other = |text: &str| {
+        let mut call = message(text);
+        call["bot"] = json!(c);
+        call
+    };
+    for n in 0..3 {
+        w.ok("mcp_call", other(&format!("say {n}")));
+    }
+    let full = w.err("mcp_call", other("say more"));
+    assert!(full.to_string().contains("already wait"), "{full}");
 }
 
 #[test]
