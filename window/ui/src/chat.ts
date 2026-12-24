@@ -430,3 +430,65 @@ export function effortToSend(chosen: string | undefined, offered: { efforts: { v
   if (!offered) return shown;
   return offered.efforts.some((e) => e.value === chosen) ? chosen! : "";
 }
+
+/** The message a prompt carries (`mail-<seq>`) or whose answer it is (`answer-<seq>`): another bot caused it, not the person. */
+export function caused(nonce: string): { answer: boolean; seq: number } | undefined {
+  const found = /^(mail|answer)-(\d+)$/.exec(nonce);
+  if (found) return { answer: found[1] === "answer", seq: Number(found[2]) };
+}
+
+/** What is said of such a prompt while its message is not loaded, or is gone: never its text, which is what the engine reads. */
+export const unnamed = (answer: boolean) => (answer ? "An answer from another bot" : "A message from another bot");
+
+/** The words of a prompt that waits to be sent. */
+export function queuedWords({ nonce, text }: { nonce: string; text: string }): string {
+  const by = caused(nonce);
+  return by ? unnamed(by.answer) : text;
+}
+
+/** The newest message of the person's that the bot still has, to send again; none when another bot caused the newest prompt. */
+export function lastOwn(items: Item[]): Extract<Item, { kind: "user" }> | undefined {
+  for (let i = items.length - 1; i >= 0; i--) {
+    const item = items[i];
+    if (item.kind === "user") return item.past || caused(item.nonce) ? undefined : item;
+  }
+}
+
+/** A message between two bots, as `list_mail` gives it. */
+export type Carried = {
+  seq: number; from: string; to: string; text: string; state: "waiting" | "working" | "answered"; atMs: number;
+  answer?: string; error?: string; cancelled?: boolean; restCancelled?: boolean; needs?: unknown; still?: string; fromConversation?: string;
+};
+
+export type CarriedCard = {
+  title: string;
+  /** How it stands, on the card of a message. */
+  state?: string;
+  bad?: boolean;
+  atMs?: number;
+  words?: string;
+  /** What came back, shut until asked for. */
+  back?: string;
+  rest?: boolean;
+  /** Where it was asked, when the person can go there. */
+  open?: { label: string; bot: string; conversation: string };
+};
+
+/** The card that stands where a prompt another bot caused would, as the Mac's window draws it. */
+export function carriedCard(answer: boolean, m: Carried | undefined, name: (bot: string) => string): CarriedCard {
+  if (!m) return { title: unnamed(answer) };
+  const failed = m.state === "answered" && !!m.error;
+  const rest = m.restCancelled;
+  if (answer) {
+    const who = name(m.to);
+    const title = m.cancelled ? `You cancelled what ${who} was asked` : failed ? `${who} did not answer` : `${who} answered`;
+    return { title, back: m.answer ?? m.error ?? "", rest };
+  }
+  // Never "Done": the bot's next turns here would stand below it.
+  const state = m.cancelled ? "Cancelled" : failed ? "Failed" : m.state === "waiting" ? "Queued" : m.state === "answered" ? "Answered" : m.needs ? "Waiting for your approval" : "Working";
+  const from = name(m.from);
+  return {
+    title: `Asked by ${from}`, state, bad: failed && !m.cancelled, atMs: m.atMs, words: m.text, rest,
+    ...(m.fromConversation && { open: { label: `Open ${from}\u2019s conversation`, bot: m.from, conversation: m.fromConversation } }),
+  };
+}

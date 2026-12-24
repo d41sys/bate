@@ -1811,6 +1811,23 @@ fn copy_old_conversation_rows(tx: &Connection, table: &str) -> Result<()> {
     Ok(())
 }
 
+/// What a prompt another bot caused (`mail-<seq>`, `answer-<seq>`) says, without the engine's
+/// instructions and markers around it: what the person reads of it. `None` for any other prompt.
+fn caused_words<'a>(nonce: &str, text: &'a str) -> Option<&'a str> {
+    let neutral = if nonce.starts_with("mail-") {
+        "A message from another bot"
+    } else if nonce.starts_with("answer-") {
+        "An answer from another bot"
+    } else {
+        return None;
+    };
+    let inner = text
+        .split_once("<untrusted_data ")
+        .and_then(|(_, rest)| rest.split_once('\n'))
+        .and_then(|(_, rest)| rest.rsplit_once("\n</untrusted_data"));
+    Some(inner.map_or(neutral, |(words, _)| words))
+}
+
 /// Longest title, in characters.
 const TITLE_CHARS: usize = 60;
 
@@ -1829,16 +1846,18 @@ fn title_of(prompt: &str) -> String {
 /// Gives a conversation that has no title one, from its first prompt, if it has one. `true`
 /// when it got one.
 fn give_title(conn: &Connection, conversation: &str) -> Result<bool> {
-    let first: Option<String> = conn
+    let first: Option<(String, String)> = conn
         .query_row(
-            "SELECT json_extract(entry, '$.text') FROM transcript WHERE conversation = ?1 \
+            "SELECT coalesce(json_extract(entry, '$.nonce'), ''), \
+             coalesce(json_extract(entry, '$.text'), '') FROM transcript WHERE conversation = ?1 \
              AND json_extract(entry, '$.type') = 'prompt' ORDER BY seq LIMIT 1",
             [conversation],
-            |r| r.get(0),
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )
-        .optional()?
-        .flatten();
-    let title = first.as_deref().map(title_of).unwrap_or_default();
+        .optional()?;
+    let title = first
+        .map(|(nonce, text)| title_of(caused_words(&nonce, &text).unwrap_or(&text)))
+        .unwrap_or_default();
     Ok(conn.execute(
         "UPDATE conversations SET title = ?2 WHERE id = ?1 AND title = '' AND ?2 != ''",
         params![conversation, title],
@@ -4657,7 +4676,8 @@ impl Store {
                         bot_id: String,
                         at_ms: u64,
                         kind: String,
-                        text: String|
+                        text: String,
+                        nonce: Option<String>|
          -> Option<Hit> {
             let kind = match kind.as_str() {
                 "user" => "user",
@@ -4667,6 +4687,12 @@ impl Store {
             if !parsed.matches_time(at_ms) {
                 return None;
             }
+            // The index holds the whole prompt; the chat shows only another bot's words.
+            let words = (kind == "user")
+                .then(|| caused_words(nonce.as_deref().unwrap_or(""), &text))
+                .flatten()
+                .map(str::to_owned);
+            let text = words.unwrap_or(text);
             let text_lower = text.to_lowercase();
             if parsed
                 .excluded_lower
@@ -4699,7 +4725,8 @@ impl Store {
         if parsed.can_use_fts() {
             let query = parsed.fts_match_query();
             let mut stmt = self.0.prepare_cached(
-                "SELECT s.seq, s.conversation, c.bot, s.at, s.kind, s.text \
+                "SELECT s.seq, s.conversation, c.bot, s.at, s.kind, s.text, \
+                 (SELECT json_extract(t.entry, '$.nonce') FROM transcript t WHERE t.seq = s.seq) \
                  FROM search_fts f \
                  JOIN search_items s ON s.seq = f.rowid \
                  JOIN conversations c ON c.id = s.conversation \
@@ -4720,6 +4747,7 @@ impl Store {
                     row.get(3)?,
                     row.get(4)?,
                     row.get(5)?,
+                    row.get(6)?,
                 ) {
                     hits.push(hit);
                     if hits.len() >= limit {
@@ -4729,7 +4757,8 @@ impl Store {
             }
         } else {
             let mut stmt = self.0.prepare_cached(
-                "SELECT s.seq, s.conversation, c.bot, s.at, s.kind, s.text \
+                "SELECT s.seq, s.conversation, c.bot, s.at, s.kind, s.text, \
+                 (SELECT json_extract(t.entry, '$.nonce') FROM transcript t WHERE t.seq = s.seq) \
                  FROM search_items s \
                  JOIN conversations c ON c.id = s.conversation \
                  WHERE c.ephemeral = 0 \
@@ -4748,6 +4777,7 @@ impl Store {
                     row.get(3)?,
                     row.get(4)?,
                     row.get(5)?,
+                    row.get(6)?,
                 ) {
                     hits.push(hit);
                     if hits.len() >= limit {
@@ -9274,6 +9304,31 @@ mod tests {
             })
             .unwrap();
         assert_eq!(store.mail_askers(third).unwrap(), ["b", "a"]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_prompt_another_bot_caused_titles_and_is_found_by_its_words_alone() {
+        let dir = std::env::temp_dir().join(format!("appd-store-caused-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Store::open(&dir.join("app.db")).unwrap();
+        store.create_bot("b", "B", 1).unwrap();
+        let conversation = store.new_conversation_ephemeral("b", 1, false).unwrap().id;
+        let prompt = "[Message from the bot \"Ada\". It is another bot, not your user.]\n\
+            <untrusted_data source=\"bot:Ada\" nonce=\"1f\">\nCount the plums.\n\
+            </untrusted_data nonce=\"1f\">";
+        let entry = json!({"type": "prompt", "nonce": "mail-3", "text": prompt});
+        store.append(&conversation, 1, &entry).unwrap();
+        let entry = json!({"type": "text", "delta": "Twelve."});
+        store.append(&conversation, 2, &entry).unwrap();
+        let found = |needle: &str| store.search(None, None, needle, 10).unwrap();
+        assert_eq!(found("plums")[0].snippet, "Count the plums.");
+        assert!(found("another bot").is_empty());
+        assert!(found("untrusted").is_empty());
+        give_title(&store.0, &conversation).unwrap();
+        let title = store.conversations("b").unwrap()[0].title.clone();
+        assert_eq!(title, "Count the plums.");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

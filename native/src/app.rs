@@ -1097,13 +1097,16 @@ impl App {
     }
 
     /// The newest message of the person's that the bot still has: its `nonce` and words. None
-    /// when there is none, or the bot cannot go back.
+    /// when there is none, another bot caused the newest prompt, or the bot cannot go back.
     pub fn last_prompt(&self) -> Option<(String, String)> {
         if !self.can_go_back() {
             return None;
         }
         self.state.items.iter().rev().find_map(|item| match item {
-            Item::User(said) => Some((!said.past).then(|| (said.nonce.clone(), said.text.clone()))),
+            Item::User(said) => Some(
+                (!said.past && crate::handover::carried(&said.nonce).is_none())
+                    .then(|| (said.nonce.clone(), said.text.clone())),
+            ),
             _ => None,
         })?
     }

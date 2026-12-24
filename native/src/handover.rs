@@ -339,13 +339,64 @@ pub(crate) fn row(app: &App, k: &Tokens, call: &Call, live: bool) -> V {
     out
 }
 
+/// What is said of a prompt another bot caused while its message is not loaded, or is gone.
+/// `None` for a prompt of anything else.
+pub(crate) fn unnamed(nonce: &str) -> Option<&'static str> {
+    if numbered(nonce, "mail").is_some() {
+        Some("A message from another bot")
+    } else {
+        numbered(nonce, "answer").map(|_| "An answer from another bot")
+    }
+}
+
+fn asked_title(app: &App, m: &Mail) -> String {
+    format!("Asked by {}", name(app, &m.from))
+}
+
+fn answered_title(app: &App, m: &Mail) -> String {
+    let who = name(app, &m.to);
+    match (m.cancelled, mail::failed(m)) {
+        (true, _) => format!("You cancelled what {who} was asked"),
+        (false, true) => format!("{who} did not answer"),
+        (false, false) => format!("{who} answered"),
+    }
+}
+
+fn came_back(m: &Mail) -> &str {
+    m.answer
+        .as_deref()
+        .or(m.error.as_deref())
+        .unwrap_or_default()
+}
+
+/// The words of the card of [`prompt`], for a copy that reaches a card that is not built.
+/// `None` for a prompt of anything else: it is shown as it was written.
+pub(crate) fn plain(app: &App, nonce: &str) -> Option<String> {
+    let unnamed = unnamed(nonce)?;
+    let Some(m) = carried(nonce).and_then(|seq| of_seq(app, seq)) else {
+        return Some(unnamed.to_owned());
+    };
+    Some(if numbered(nonce, "mail").is_some() {
+        format!("{}: {}", asked_title(app, &m), m.text)
+    } else {
+        format!("{}: {}", answered_title(app, &m), came_back(&m))
+    })
+}
+
 /// The card that stands where a prompt another bot caused would: a message from one, or the
-/// answer of one. `None` for a prompt of anything else.
+/// answer of one, a quiet one while its message is not loaded or is gone. `None` for a prompt
+/// of anything else.
 pub(crate) fn prompt(app: &App, k: &Tokens, id: i64, nonce: &str) -> Option<V> {
-    if let Some(seq) = numbered(nonce, "mail") {
-        let m = of_seq(app, seq)?;
+    let unnamed = unnamed(nonce)?;
+    let Some(m) = carried(nonce).and_then(|seq| of_seq(app, seq)) else {
+        return Some(
+            card(k, format!("caused-{id}"), unnamed.to_owned())
+                .child(words(unnamed, SIZE_UI, LEADING, k.fg_muted)),
+        );
+    };
+    if numbered(nonce, "mail").is_some() {
         let from = name(app, &m.from);
-        let title = format!("Asked by {from}");
+        let title = asked_title(app, &m);
         let tone = if mail::failed(&m) && !m.cancelled {
             Tone::Danger
         } else {
@@ -381,23 +432,13 @@ pub(crate) fn prompt(app: &App, k: &Tokens, id: i64, nonce: &str) -> Option<V> {
         }
         return Some(out);
     }
-    let m = of_seq(app, numbered(nonce, "answer")?)?;
-    let who = name(app, &m.to);
-    let title = match (m.cancelled, mail::failed(&m)) {
-        (true, _) => format!("You cancelled what {who} was asked"),
-        (false, true) => format!("{who} did not answer"),
-        (false, false) => format!("{who} answered"),
-    };
+    let title = answered_title(app, &m);
     let mut out =
         card(k, format!("answered-{id}"), title.clone()).child(head(k, &title, None, None));
     if m.rest_cancelled {
         out = out.child(small(k, REST_CANCELLED));
     }
-    let said = m
-        .answer
-        .as_deref()
-        .or(m.error.as_deref())
-        .unwrap_or_default();
+    let said = came_back(&m);
     out = out.child(answer(
         app,
         k,

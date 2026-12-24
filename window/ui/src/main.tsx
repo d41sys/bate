@@ -545,6 +545,8 @@ function App() {
                 {(conversation, show, offerCompact) => <Chat
                   key={`${bot.id}-${conversation}-${connection}`}
                   bot={bot}
+                  bots={bots}
+                  go={(other, theirs) => openBot(other, "chat", theirs)}
                   conversation={conversation}
                   onFork={show}
                   offerCompact={offerCompact}

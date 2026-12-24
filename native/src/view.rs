@@ -1250,7 +1250,9 @@ fn conversation(app: &App, cx: &Cx, k: &Tokens) -> V {
 /// What a row says as plain text, for a copy that reaches a row that is not built.
 fn row_text(app: &App, i: usize) -> String {
     match app.shown.get(i) {
-        Some(Shown::Item(Item::User(said))) => said.text.clone(),
+        Some(Shown::Item(Item::User(said))) => {
+            crate::handover::plain(app, &said.nonce).unwrap_or_else(|| said.text.clone())
+        }
         Some(Shown::Item(Item::Reply { text, .. })) => text.clone(),
         Some(Shown::Item(Item::Thinking { text, .. })) => text.clone(),
         Some(Shown::Item(Item::Steered { text, .. })) => format!("You steered: {text}"),

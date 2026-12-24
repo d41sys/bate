@@ -13,6 +13,7 @@ use native::window::{rest, runtime, settle};
 use native::zone::Zone;
 use serde_json::{Value, json};
 use support::*;
+use weft::FindOptions;
 
 fn rows(entries: &[Value]) -> Vec<Value> {
     entries
@@ -149,10 +150,14 @@ fn open(bot: &str, size: (f32, f32), dark: bool) -> World {
 
 /// A new window on the same service.
 fn reopen(w: World, bot: &str) -> World {
+    reopen_sized(w, bot, (1280.0, 1400.0))
+}
+
+fn reopen_sized(w: World, bot: &str, size: (f32, f32)) -> World {
     let service = w.service;
     let bridge = Bridge::start(service.socket().to_path_buf());
     let app = App::new(bridge, Zone::Fixed(0), Some(picture_now()), Some(bot));
-    let mut rt = runtime(app, (1280.0, 1400.0), 1.0, false);
+    let mut rt = runtime(app, size, 1.0, false);
     settle(&mut rt, |a| {
         a.connected() && a.state.loaded && a.state.idle()
     });
@@ -435,6 +440,78 @@ fn the_workers_chat_says_who_asked_and_leads_back() {
     assert_eq!(open.bot, "b1");
 }
 
+/// A prompt as the service writes it for the message or the answer of another bot.
+fn caused(nonce: &str, words: &str) -> Value {
+    json!({"type": "prompt", "nonce": nonce, "text": format!(
+        "[Message from the bot \"Maple\". It is another bot, not your user.]\n\
+         <untrusted_data source=\"bot:Maple\" nonce=\"1f\">\n{words}\n\
+         </untrusted_data nonce=\"1f\">")})
+}
+
+fn no_instructions(w: &mut World) {
+    let shown = texts(&mut w.rt).join("\n");
+    let tree = w.rt.tree().to_string();
+    for raw in ["[Message from", "untrusted_data", "not your user"] {
+        assert!(!shown.contains(raw), "{raw} in {shown}");
+        assert!(!tree.contains(raw), "{raw} in {tree}");
+    }
+}
+
+#[test]
+fn a_prompt_of_a_message_not_listed_is_a_quiet_card_and_is_never_sent_again_as_the_persons() {
+    let w = open("b2", (1280.0, 900.0), false);
+    w.service.change(|d| {
+        d.transcripts.insert(
+            "b2".into(),
+            rows(&[
+                caused("answer-9", "Twelve plums."),
+                json!({"type": "turn_end", "reason": "done"}),
+                caused("mail-77", "Count the plums."),
+                json!({"type": "turn_end", "reason": "aborted"}),
+            ]),
+        );
+    });
+    w.service.answer(
+        "list_queue",
+        json!({"queuePaused": false, "queue": [{"nonce": "answer-12",
+            "text": caused("answer-12", "Ten pears.")["text"]}]}),
+    );
+    let mut w = reopen(w, "b2");
+    for words in [
+        "A message from another bot",
+        "An answer from another bot",
+        "Stopped.",
+    ] {
+        assert!(shows(&mut w.rt, words), "no {words}");
+    }
+    no_instructions(&mut w);
+    // Nothing offers to send another bot's words as the person's own.
+    assert!(!has_key(&mut w.rt, "retry-turn"));
+    picture(&mut w, "handover-caused-unknown-light");
+}
+
+#[test]
+fn a_card_that_is_not_built_is_found_by_its_words_alone() {
+    let w = open("b2", (1280.0, 700.0), false);
+    w.service.change(|d| {
+        let mut entries = vec![
+            caused("mail-1", "List them."),
+            json!({"type": "turn_end", "reason": "done"}),
+        ];
+        for n in 0..80 {
+            entries.push(json!({"type": "prompt", "nonce": format!("p{n}"), "text": "Again."}));
+            entries.push(json!({"type": "turn_end", "reason": "done"}));
+        }
+        d.transcripts.insert("b2".into(), rows(&entries));
+    });
+    let mut w = reopen_sized(w, "b2", (1280.0, 700.0));
+    assert!(!shows(&mut w.rt, "Asked by Maple"), "the card is built");
+    // Find and copy read a row that is not built by its plain words.
+    let found = |w: &mut World, words: &str| w.rt.find(words, &FindOptions::default()).len();
+    assert_eq!(found(&mut w, "Asked by Maple: List the functions"), 1);
+    assert_eq!(found(&mut w, "untrusted_data"), 0);
+}
+
 #[test]
 fn a_room_of_chosen_bots_is_in_the_sidebar_and_says_what_its_bots_see() {
     let mut w = open("b1", (1280.0, 900.0), false);
@@ -525,10 +602,44 @@ fn a_new_room_takes_a_name_and_two_to_six_bots() {
 }
 
 /// The pictures of the assignment: each place at three widths, light and dark.
+/// The worker's chat with a card of each kind: a message, an answer, and one not listed.
+fn caused_pictures(width: f32, name: &dyn Fn(&str) -> String) {
+    let dark = name("").ends_with("dark");
+    let w = open("b2", (width, 900.0), dark);
+    w.service.change(|d| {
+        d.transcripts.insert(
+            "b2".into(),
+            rows(&[
+                caused("mail-1", "List them."),
+                json!({"type": "text", "delta": "Fourteen, in four groups."}),
+                json!({"type": "turn_end", "reason": "done"}),
+                caused("answer-1", "Fourteen."),
+                json!({"type": "turn_end", "reason": "done"}),
+                caused("mail-77", "Count the plums."),
+                json!({"type": "turn_end", "reason": "done"}),
+            ]),
+        );
+    });
+    let service = w.service;
+    let bridge = Bridge::start(service.socket().to_path_buf());
+    let app = App::new(bridge, Zone::Fixed(0), Some(picture_now()), Some("b2"));
+    let mut rt = runtime(app, (width, 900.0), 1.0, dark);
+    settle(&mut rt, |a| {
+        a.connected() && a.state.loaded && a.state.idle()
+    });
+    rest(&mut rt);
+    let mut w = World { rt, service };
+    picture(&mut w, &name("caused"));
+}
+
 #[test]
 fn pictures() {
     if std::env::var_os("BATE_PICS").is_none() {
         return;
+    }
+    for dark in [false, true] {
+        let scheme = if dark { "dark" } else { "light" };
+        caused_pictures(390.0, &|what| format!("{what}-390-{scheme}"));
     }
     for width in [620.0, 840.0, 1280.0] {
         for dark in [false, true] {
@@ -549,6 +660,7 @@ fn pictures() {
             });
             mail_changed(&mut w);
             picture(&mut w, &name("still"));
+            caused_pictures(width, &name);
             let mut w = open("b2", (width, 700.0), dark);
             picture(&mut w, &name("worker"));
             let mut w = open("b1", (width, 1100.0), dark);
