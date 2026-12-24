@@ -584,9 +584,20 @@ pub enum Event {
         effort: String,
         #[serde(default, skip_serializing_if = "String::is_empty")]
         running: String,
-        /// The agent did not take the model or level chosen for it: these are what it is on.
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        refused: bool,
+        /// The model, or the level, that was chosen and that the agent did not take; the
+        /// fields above are what it is on.
+        #[serde(
+            rename = "refusedModel",
+            default,
+            skip_serializing_if = "String::is_empty"
+        )]
+        refused_model: String,
+        #[serde(
+            rename = "refusedEffort",
+            default,
+            skip_serializing_if = "String::is_empty"
+        )]
+        refused_effort: String,
     },
     /// How much of a limit of the person's own plan an installed agent says is used: `window`
     /// is the agent's name for it, `resets_at` Unix seconds. Sent when it changes. Not part of

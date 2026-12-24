@@ -796,6 +796,17 @@ fn a_plan_turn_of_claude_runs_in_the_asking_mode() {
         }),
         None
     );
+    // Only once the levels are gone is there a name to take for a mode.
+    loop {
+        let event = bridge.engine.output.recv().unwrap();
+        let config = event.expect("the engine stopped");
+        let gone = matches!(&config, Event::AgentConfig { efforts, .. } if efforts.is_empty());
+        assert!(matches!(config, Event::AgentConfig { .. }), "{config:?}");
+        bridge.configs.push(config);
+        if gone {
+            break;
+        }
+    }
     bridge.turn_in("hello", proto::TurnMode::Plan);
     assert_eq!(bridge.rest().last(), Some(&end(TurnEnd::Done, None)));
     let log = bridge.log();
@@ -811,18 +822,24 @@ fn a_model_the_agent_refuses_is_said_with_what_it_stays_on() {
     let mut bridge = Bridge::start_in("claude-refused", mark(&["claude", "config-refused"]));
     assert_eq!(bridge.request(Op::Start { bot: "b".into() }), None);
     while !matches!(bridge.next(), Event::Session { .. }) {}
-    assert_eq!(
-        bridge.request(Op::SetModel {
-            model: "haiku".into(),
-            effort: None,
-        }),
-        None
-    );
-    bridge.turn("hello");
-    bridge.rest();
-    let config = serde_json::to_value(bridge.configs.last().expect("the choices")).unwrap();
-    assert_eq!(config["refused"], true, "{config}");
-    assert_eq!(config["model"], "opus", "{config}");
+    // Picked again, it is asked again, and refused again.
+    for times in 1..=2 {
+        assert_eq!(
+            bridge.request(Op::SetModel {
+                model: "haiku".into(),
+                effort: None,
+            }),
+            None
+        );
+        bridge.turn("hello");
+        bridge.rest();
+        let refused: Vec<Value> = (bridge.configs.iter())
+            .map(|c| serde_json::to_value(c).unwrap())
+            .filter(|c| c["refusedModel"] == "haiku")
+            .collect();
+        assert_eq!(refused.len(), times, "{:?}", bridge.configs);
+        assert_eq!(refused[0]["model"], "opus");
+    }
 }
 
 #[test]
@@ -3204,6 +3221,20 @@ fn a_known_agent_is_moved_to_a_mode_in_which_the_person_decides() {
             gemini,
             "yolo",
             "default autoEdit yolo",
+            "default",
+        ),
+        (
+            "claude-plan",
+            "@agentclientprotocol/claude-agent-acp",
+            "plan",
+            "default plan",
+            "default",
+        ),
+        (
+            "gemini-plan",
+            gemini,
+            "plan",
+            "default plan yolo",
             "default",
         ),
         (
