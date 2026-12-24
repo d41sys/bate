@@ -14,7 +14,7 @@ use proto::safety::apply_child_env;
 #[cfg(test)]
 use proto::safety::is_sensitive_env_name;
 use proto::tooldefs::bridge_tool;
-use proto::{Event, MAX_EVENT_FRAME, MAX_OP_FRAME, Op, PROTOCOL, Request, Tokens, TurnEnd};
+use proto::{Choice, Event, MAX_EVENT_FRAME, MAX_OP_FRAME, Op, PROTOCOL, Request, Tokens, TurnEnd};
 use serde_json::{Map, Value, json};
 use std::collections::{HashMap, VecDeque};
 use std::fs;
@@ -270,6 +270,16 @@ struct Bridge {
     session: Option<String>,
     /// Between `turn_start` and `turn_end`.
     turn: bool,
+    /// The turn is in Plan mode, the agent would not switch to its own, and it showed a plan.
+    plan_turn: bool,
+    plan_refused: bool,
+    planned: bool,
+    /// The model that ran last, the last `agent_config` sent, the context and the plan's
+    /// limits last said.
+    running: String,
+    config_said: Option<Event>,
+    context_said: (u64, u64),
+    limits_said: HashMap<String, (u8, Option<u64>)>,
     /// The turn only reads: of what the agent asks, only its reads are called that.
     reads_only: bool,
     /// The agent replays an old conversation: its updates are history, not a turn.
@@ -981,11 +991,11 @@ fn push_diff_line(out: &mut String, prefix: &str, line: &str) -> bool {
 
 fn render_diff(path: &str, old_text: Option<&str>, new_text: Option<&str>) -> String {
     let old_header = match old_text {
-        Some(_) => format!("--- a/{path}"),
+        Some(_) => format!("--- a/{}", path.trim_start_matches('/')),
         None => "--- /dev/null".to_owned(),
     };
     let new_header = match new_text {
-        Some(_) => format!("+++ b/{path}"),
+        Some(_) => format!("+++ b/{}", path.trim_start_matches('/')),
         None => "+++ /dev/null".to_owned(),
     };
 
@@ -1269,8 +1279,65 @@ fn session_meta() -> Value {
         "settingsDelivery": "initialize",
         // Or `claude` is started able to leave every question out.
         "allowDangerouslySkipPermissions": false,
+        // Claude Code has tools that run on after the turn, or act off this Mac, some without
+        // asking: routines, messages, notices and other agents, which Bate has of its own.
+        // Only these are offered; the second list names what is left out, should the adapter
+        // add to the first.
+        "tools": CLAUDE_TOOLS,
+        "disallowedTools": CLAUDE_TOOLS_OFF,
+        // No connector of the person's Claude account or settings: the bot's own only.
+        "strictMcpConfig": true,
+        // No command or helper left running when the turn is over.
+        "env": {"CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1"},
     }}})
 }
+
+/// The built-in tools of Claude Code a session of Bate's has: they read, change and search,
+/// within the turn, and Claude asks Bate before those that act.
+const CLAUDE_TOOLS: [&str; 20] = [
+    "Agent",
+    "Bash",
+    "Edit",
+    "ExitPlanMode",
+    "Glob",
+    "Grep",
+    "ListMcpResourcesTool",
+    "NotebookEdit",
+    "Read",
+    "ReadMcpResourceTool",
+    "TaskCreate",
+    "TaskGet",
+    "TaskList",
+    "TaskUpdate",
+    "TodoWrite",
+    "ToolSearch",
+    "WaitForMcpServers",
+    "WebFetch",
+    "WebSearch",
+    "Write",
+];
+const CLAUDE_TOOLS_OFF: [&str; 20] = [
+    "CronCreate",
+    "CronDelete",
+    "CronList",
+    "EnterPlanMode",
+    "EnterWorktree",
+    "ExitWorktree",
+    "ListAgents",
+    "Monitor",
+    "PushNotification",
+    "RemoteTrigger",
+    "SavePlugin",
+    "ScheduleWakeup",
+    "SendMessage",
+    "SendToProject",
+    "SendToProjectContext",
+    "SendUserFile",
+    "ShareOnboardingGuide",
+    "Skill",
+    "TaskStop",
+    "Workflow",
+];
 
 /// Modes of an agent in which it acts without asking for it.
 const UNASKED_MODES: [&str; 4] = ["auto", "acceptEdits", "bypassPermissions", "dontAsk"];
@@ -1283,6 +1350,10 @@ const NO_ASKING_MODE: &str = "Nothing was sent: the agent is set to act without 
     no mode in which it asks.";
 const UNCONFIRMED: &str = "Nothing was sent: the agent did not confirm a change of its settings, \
     so it is not known whether it still asks before it acts.";
+const LEFT_PLAN: &str = "Nothing was sent: the agent is still in its Plan mode, in which it \
+    changes nothing, and it did not leave it.";
+/// The mode in which Claude Code and Gemini CLI plan without changing anything.
+const PLAN_MODE: &str = "plan";
 const LEFT_ASKING: &str = "The agent began to act without asking and did not switch back, so Bate \
     stopped it.";
 
@@ -1558,25 +1629,50 @@ impl Bridge {
         self.known.map_or(ASKING_MODE, |known| known.asking()[0])
     }
 
-    /// Asks an agent that acts without asking to ask again, if it offers to and was not asked.
+    /// Whether the agent has a mode of its own to plan in.
+    fn plans(&self) -> bool {
+        matches!(self.known, Some(Known::Claude | Known::Gemini))
+            && self.available_modes.iter().any(|m| m == PLAN_MODE)
+    }
+
+    /// The mode the agent is to be moved to before it is sent anything more: its plan mode for
+    /// a Plan turn, back to asking after one, or to asking when it does not ask.
+    fn wanted_mode(&self) -> Option<&'static str> {
+        let held = self.held.is_some();
+        if held && self.plan_turn && !self.plan_refused && self.plans() {
+            (self.mode != PLAN_MODE).then_some(PLAN_MODE)
+        } else if !self.asks(&self.mode) || (held && !self.plan_turn && self.left_planning()) {
+            Some(self.asking_mode())
+        } else {
+            None
+        }
+    }
+
+    fn left_planning(&self) -> bool {
+        self.plans() && self.mode == PLAN_MODE
+    }
+
+    /// Asks the agent to move to the mode it is to be in, if it offers that and was not asked.
     fn ask_again(&mut self) {
-        let asking = self.asking_mode();
-        let asked = (self.asked.values()).any(|a| matches!(a, Asked::Mode(m) if m == asking));
-        let offered = self.available_modes.iter().any(|m| m == asking);
-        if self.asks(&self.mode) || asked || !offered {
+        let Some(wanted) = self.wanted_mode() else {
+            return;
+        };
+        let asked = (self.asked.values()).any(|a| matches!(a, Asked::Mode(m) if m == wanted));
+        let offered = self.available_modes.iter().any(|m| m == wanted);
+        if asked || !offered {
             return;
         }
         let Some(session) = self.session.clone() else {
             return;
         };
-        self.last_sent_mode = Some(asking.into());
+        self.last_sent_mode = Some(wanted.into());
         if self.turn {
             self.expect_confirmation();
         }
         self.request(
             "session/set_mode",
-            json!({"sessionId": session, "modeId": asking}),
-            Asked::Mode(asking.into()),
+            json!({"sessionId": session, "modeId": wanted}),
+            Asked::Mode(wanted.into()),
         );
     }
 
@@ -1613,6 +1709,9 @@ impl Bridge {
                 NO_ASKING_MODE
             };
             return self.end_turn(TurnEnd::Error, Some(why.into()));
+        }
+        if !self.plan_turn && self.left_planning() {
+            return self.end_turn(TurnEnd::Error, Some(LEFT_PLAN.into()));
         }
         if let Some((params, briefs)) = self.held.take() {
             if briefs {
@@ -1791,6 +1890,8 @@ impl Bridge {
                         self.turn = true;
                         (self.used, self.counted) = (0, false);
                         self.reads_only = mode == proto::TurnMode::ReadOnly;
+                        (self.plan_turn, self.plan_refused, self.planned) =
+                            (mode.is_plan(), false, false);
                         out(&Event::TurnStart { nonce });
                         let mut blocks = Vec::new();
                         let briefs = !self.context_injected;
@@ -2276,6 +2377,7 @@ impl Bridge {
                         self.sync_config();
                         respond(op, Ok(()));
                         out(&Event::Session { session });
+                        self.say_config();
                     }
                     // The service finds the engine gone, and the next one opens what it can.
                     Err(e) if renewed => {
@@ -2292,6 +2394,8 @@ impl Bridge {
             Asked::Prompt(_) if self.aborted => self.end_turn(TurnEnd::Aborted, None),
             Asked::Prompt(_) => match result.map(|r| r["stopReason"].as_str().unwrap_or("")) {
                 Ok("end_turn") => self.end_turn(TurnEnd::Done, None),
+                // The adapter ends a turn so when the plan was not carried out.
+                Ok("cancelled") if self.planned => self.end_turn(TurnEnd::Done, None),
                 Ok("cancelled") => self.end_turn(TurnEnd::Aborted, None),
                 Ok(other) => {
                     let why = format!("the agent stopped: {}", other.replace('_', " "));
@@ -2306,14 +2410,25 @@ impl Bridge {
                 self.send_held();
             }
             Asked::Mode(mode) => {
+                let mut refused = false;
                 match result {
                     Ok(_) => self.mode = mode,
-                    Err(why) => eprintln!("the agent did not change its mode: {why}"),
+                    Err(why) => {
+                        eprintln!("the agent did not change its mode: {why}");
+                        // Bate's own rule for a Plan turn holds without the agent's mode.
+                        if mode == PLAN_MODE && self.plan_turn {
+                            self.plan_refused = true;
+                        } else {
+                            refused = true;
+                        }
+                    }
                 }
                 if self.held.is_some() {
                     // Once refused, it is not asked again for this prompt.
-                    if !self.asks(&self.mode) {
+                    if refused && !self.asks(&self.mode) {
                         self.end_turn(TurnEnd::Error, Some(NOT_SWITCHED.into()));
+                    } else if refused && self.left_planning() {
+                        self.end_turn(TurnEnd::Error, Some(LEFT_PLAN.into()));
                     } else {
                         self.send_held();
                     }
@@ -2389,20 +2504,24 @@ impl Bridge {
         }
         if update["sessionUpdate"] == "config_option_update" {
             if self.capture_config_options(update) {
+                if !self.opening {
+                    self.say_config();
+                }
                 self.sync_config();
             }
             return;
         }
         if update["sessionUpdate"] == "usage_update" {
             if !self.loading {
-                self.used = update["used"].as_u64().unwrap_or(self.used);
+                self.usage_update(update);
             }
             return;
         }
         // Claude's search for the schema of a tool acts on nothing: it is no step to show,
         // unless it failed.
         let searched = claude_tool(update) == Some("ToolSearch") && update["status"] != "failed";
-        if self.loading || !self.turn || searched {
+        let planned = self.plan_turn && claude_tool(update) == Some("ExitPlanMode");
+        if self.loading || !self.turn || searched || planned {
             return;
         }
         let delta = || text_of(&update["content"]);
@@ -2545,6 +2664,90 @@ impl Bridge {
         }
     }
 
+    /// What the model holds, which model it is and how much of the person's plan is used, as
+    /// the agent says after its model calls.
+    fn usage_update(&mut self, update: &Value) {
+        let (used, size) = (update["used"].as_u64(), update["size"].as_u64());
+        self.used = used.unwrap_or(self.used);
+        if let (true, Some(used), Some(size @ 1..)) = (self.turn, used, size)
+            && self.context_said != (used, size)
+        {
+            self.context_said = (used, size);
+            out(&Event::Context { used, size });
+        }
+        if let Some(model) = update["_meta"]["_claude/model"].as_str() {
+            model.clone_into(&mut self.running);
+            self.say_config();
+        }
+        let limit = &update["_meta"]["_claude/rateLimit"];
+        let windows = limit["unifiedWindows"].as_object().into_iter().flatten();
+        let mut windows: Vec<(&str, &Value)> = windows.map(|(k, v)| (k.as_str(), v)).collect();
+        if windows.is_empty()
+            && let Some(window) = limit["rateLimitType"].as_str()
+        {
+            windows.push((window, limit));
+        }
+        for (window, said) in windows {
+            // A share of one, or of a limit that refuses, all of it.
+            let part = said["utilization"].as_f64();
+            let part = part.or((said["status"] == "rejected").then_some(1.0));
+            let Some(part) = part else {
+                continue;
+            };
+            let now = (
+                (part * 100.0).clamp(0.0, 100.0) as u8,
+                said["resetsAt"].as_u64(),
+            );
+            if self.limits_said.insert(window.to_owned(), now) != Some(now) {
+                out(&Event::PlanLimit {
+                    window: window.to_owned(),
+                    percent: now.0,
+                    resets_at: now.1,
+                });
+            }
+        }
+    }
+
+    /// Tells the service what the agent offers to choose, when that changed.
+    fn say_config(&mut self) {
+        let choice = |category: &str| {
+            let option = self
+                .config_options
+                .iter()
+                .find(|o| o["category"] == category);
+            let values = option.map(|o| &o["options"]).and_then(Value::as_array);
+            let choices = (values.into_iter().flatten())
+                .flat_map(|o| match o["options"].as_array() {
+                    Some(group) => group.iter().collect(),
+                    None => vec![o],
+                })
+                .filter_map(|o| {
+                    let value = o["value"].as_str()?.to_owned();
+                    let name = o["name"].as_str().unwrap_or(&value).to_owned();
+                    Some(Choice { value, name })
+                })
+                .collect::<Vec<_>>();
+            let current = option.and_then(|o| o["currentValue"].as_str());
+            (choices, current.unwrap_or_default().to_owned())
+        };
+        let (models, model) = choice("model");
+        let (efforts, effort) = choice("thought_level");
+        if models.is_empty() && efforts.is_empty() && self.running.is_empty() {
+            return;
+        }
+        let said = Event::AgentConfig {
+            models,
+            model,
+            efforts,
+            effort,
+            running: self.running.clone(),
+        };
+        if self.config_said.as_ref() != Some(&said) {
+            out(&said);
+            self.config_said = Some(said);
+        }
+    }
+
     /// The agent asks whether a tool may run: a question for the service, which decides from
     /// the bot's permissions or asks the user.
     fn permission(&mut self, request: Value, params: &Value) {
@@ -2553,6 +2756,26 @@ impl Bridge {
             return self.send(&json!({"jsonrpc": "2.0", "id": request, "result": result}));
         }
         let call = &params["toolCall"];
+        // Claude's plan, which it asks to carry out: the person reads it and says so with their
+        // next message, so it stays in Plan mode.
+        if self.plan_turn && claude_tool(call) == Some("ExitPlanMode") {
+            let plan = match call["rawInput"]["plan"].as_str() {
+                Some(plan) => plan.to_owned(),
+                None => text_of(&call["content"]),
+            };
+            if !plan.trim().is_empty() {
+                out(&Event::Text {
+                    delta: format!("\n\n{plan}"),
+                });
+            }
+            self.planned = true;
+            let outcome = match pick_option(params, &["reject_once"]) {
+                Some(option) => json!({"outcome": "selected", "optionId": option}),
+                None => json!({"outcome": "cancelled"}),
+            };
+            let result = json!({"outcome": outcome});
+            return self.send(&json!({"jsonrpc": "2.0", "id": request, "result": result}));
+        }
         if claude_tool(call) != Some("ToolSearch") {
             self.start_tool(call);
         }
@@ -3373,6 +3596,13 @@ fn start(program: &str, args: &[String]) -> io::Result<(Child, Bridge, mpsc::Rec
         started: Vec::new(),
         bridged: Vec::new(),
         preparing: HashMap::new(),
+        plan_turn: false,
+        plan_refused: false,
+        planned: false,
+        running: String::new(),
+        config_said: None,
+        context_said: (0, 0),
+        limits_said: HashMap::new(),
         used: 0,
         counted: true,
         in_progress_output: HashMap::new(),

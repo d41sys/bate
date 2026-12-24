@@ -97,10 +97,10 @@ export function fullness(rows: Row[]): Fullness | undefined {
 
 const thousands = (n: number) => (n >= 1000 ? `${Math.round(n / 1000)}k` : String(n));
 
-/** The meter's share, 0 to 1, and its words. The engine summarises the older messages past 80%. */
-export function fullnessText({ used, size }: Fullness): { part: number; text: string } {
+/** The meter's share, 0 to 1, and its words. Bate's engine summarises the older messages past 80%; an installed `agent` makes room its own way. */
+export function fullnessText({ used, size }: Fullness, agent = false): { part: number; text: string } {
   const part = Math.min(1, used / size);
-  return { part, text: `Context ${Math.round(part * 100)}% full: ${thousands(used)} of ${thousands(size)} tokens. Past 80% the bot summarises the older messages.` };
+  return { part, text: `Context ${Math.round(part * 100)}% full: ${thousands(used)} of ${thousands(size)} tokens.${agent ? "" : " Past 80% the bot summarises the older messages."}` };
 }
 
 /** The messages of the person's that are the first of their day: they say the day too. */

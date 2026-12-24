@@ -485,18 +485,20 @@ pub struct FullnessText {
     pub text: String,
 }
 
-/// The meter's share, 0 to 1, and its words. The engine summarises the older messages past 80%.
-pub fn fullness_text(Fullness { used, size }: Fullness) -> FullnessText {
+/// The meter's share, 0 to 1, and its words. Bate's engine summarises the older messages past
+/// 80%; an installed `agent` makes room its own way, of which nothing is said.
+pub fn fullness_text(Fullness { used, size }: Fullness, agent: bool) -> FullnessText {
     let part = (used as f64 / size as f64).min(1.0);
-    FullnessText {
-        part,
-        text: format!(
-            "Context {}% full: {} of {} tokens. Past 80% the bot summarises the older messages.",
-            (part * 100.0).round(),
-            thousands(used),
-            thousands(size)
-        ),
+    let mut text = format!(
+        "Context {}% full: {} of {} tokens.",
+        (part * 100.0).round(),
+        thousands(used),
+        thousands(size)
+    );
+    if !agent {
+        text.push_str(" Past 80% the bot summarises the older messages.");
     }
+    FullnessText { part, text }
 }
 
 /// The messages of the person's that are the first of their day: they say the day too.
@@ -2134,7 +2136,7 @@ mod tests {
             None
         );
         assert_eq!(
-            fullness_text(Fullness { used: 124_400, size: 200_000 }),
+            fullness_text(Fullness { used: 124_400, size: 200_000 }, false),
             FullnessText { part: 0.622, text: "Context 62% full: 124k of 200k tokens. Past 80% the bot summarises the older messages.".to_string() }
         );
         // More than the model holds is shown as full, not past it.
@@ -2142,10 +2144,13 @@ mod tests {
             fullness_text(Fullness {
                 used: 900,
                 size: 800
-            })
+            }, false)
             .part,
             1.0
         );
+        // An installed agent makes room its own way: nothing is promised of it.
+        let text = fullness_text(Fullness { used: 20_000, size: 1_000_000 }, true).text;
+        assert_eq!(text, "Context 2% full: 20k of 1000k tokens.");
         // The entry makes no line of its own in the chat.
         assert_eq!(build(&rows), vec![reply(2, "hi")]);
     }

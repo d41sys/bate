@@ -589,3 +589,29 @@ fn pictures_of_every_state() {
     w.rt.finish_rows();
     save(&mut w, "engine-sign-in-needed");
 }
+
+#[test]
+fn a_bot_on_claude_code_shows_the_plans_limit_in_its_engine_settings() {
+    let mut w = opened("b1");
+    w.service.change(|d| {
+        d.bots[0]["agent"] = json!(["claude-agent-acp"]);
+        d.bots[0]["wholeDisk"] = json!(true);
+    });
+    let used = "85% of your Claude plan's weekly limit is used.";
+    w.service.answer(
+        "claude_code",
+        json!({"claude": "/Users/me/.local/bin/claude", "version": "2.1.330", "tooOld": false,
+            "signedIn": true, "command": ["claude-agent-acp"], "typed": "claude",
+            "adapter": {"name": "claude-agent-acp", "version": null, "old": null},
+            "limits": [{"window": "seven_day", "percent": 85, "text": used}]}),
+    );
+    w.rt.update(|app, _| {
+        shell::start(app);
+        app.state.bots[0].agent = Some(vec!["claude-agent-acp".to_owned()]);
+        app.state.bots[0].whole_disk = true;
+    });
+    done(&mut w);
+    go_page(&mut w, SETTINGS_PAGE);
+    done(&mut w);
+    says(&mut w, &[used]);
+}

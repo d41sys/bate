@@ -2,7 +2,7 @@
 //! and one engine per active bot. Everything reaches it as a `Msg`.
 
 use std::borrow::Cow;
-use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::fs;
 use std::io::{self, BufRead, Read};
 use std::path::{Path, PathBuf};
@@ -1232,6 +1232,30 @@ fn check_model(model: &str, effort: Option<&str>) -> Result<(), String> {
     Ok(())
 }
 
+/// The marks of a plan's limit at which the person is told, in percent.
+const PLAN_WARNINGS: [u8; 2] = [80, 95];
+
+/// What the person is told of a limit of their Claude plan.
+fn plan_limit_text(window: &str, percent: u8, resets_at: Option<u64>) -> String {
+    let limit = match window {
+        "five_hour" => "5-hour limit",
+        "seven_day" => "weekly limit",
+        "seven_day_opus" => "weekly Opus limit",
+        "seven_day_sonnet" => "weekly Sonnet limit",
+        _ => "limit",
+    };
+    let resets = resets_at
+        .and_then(|at| jiff::Timestamp::from_second(at.try_into().ok()?).ok())
+        .map(|at| {
+            let at = at.to_zoned(TimeZone::system());
+            format!("; it resets {}", at.strftime("%a %-d %b at %H:%M"))
+        });
+    format!(
+        "{percent}% of your Claude plan's {limit} is used{}.",
+        resets.unwrap_or_default()
+    )
+}
+
 /// The `model` of a request that names a model server's model.
 fn model_name(f: &Value) -> Result<&str, Refusal> {
     let model = str_field(f, "model")?.trim();
@@ -1962,6 +1986,10 @@ pub struct Core {
     holds: HashMap<String, Hold>,
     /// Loopback MCP bridge tool calls awaiting a `Needs you` approval card, by question id.
     mcp_pending: HashMap<String, McpPending>,
+    /// The limits of the person's own plan that an agent last reported, by the agent's name
+    /// for each: the share used and when it starts over; and which warnings were given.
+    plan_limits: BTreeMap<String, (u8, Option<u64>)>,
+    plan_warned: HashSet<(String, Option<u64>, u8)>,
     /// In-flight browser calls started by the loopback MCP bridge, by request id.
     mcp_inflight: HashMap<String, McpInflight>,
     /// Calls of installed agents that wait for another bot's answer, by their message id.
@@ -2154,6 +2182,8 @@ impl Core {
             testing: HashMap::new(),
             holds: HashMap::new(),
             mcp_pending: HashMap::new(),
+            plan_limits: BTreeMap::new(),
+            plan_warned: HashSet::new(),
             mcp_inflight: HashMap::new(),
             agent_messages: HashMap::new(),
             model_limits: HashMap::new(),
@@ -4210,7 +4240,7 @@ impl Core {
                     _ => serde_json::from_value(f.clone()).map_err(|e| bad(e.to_string()))?,
                 };
                 if let Op::SetModel { model, effort } = &op {
-                    check_model(model, effort.as_deref()).map_err(bad)?;
+                    self.check_chosen(&bot, model, effort.as_deref())?;
                 }
                 let settles = match &op {
                     Op::Rewind {
@@ -5634,12 +5664,14 @@ impl Core {
             }
             "claude_code" => {
                 // What a bot on the person's own Claude plan needs: found, never signed in to.
+                let limits = self.plan_limits();
                 self.reply_later(client, id, "claude_code", || {
                     let path = login_path::get();
                     let adapter = claude_code::adapter(path);
                     let mut found = claude_code::found(path);
                     let name = proto::claude::ADAPTER;
                     found["command"] = json!(adapter.is_ok().then_some([name]));
+                    found["limits"] = json!(limits);
                     found["adapter"] = json!({"name": name,
                         "version": adapters::installed(name), "old": adapter.err().flatten()});
                     Ok(found)
@@ -7929,6 +7961,9 @@ impl Core {
         }
         if let Ok(Some(agent)) = self.store.agent(bot) {
             row["agent"] = json!(agent);
+            if let Ok(Some(choices)) = self.store.agent_choices(bot) {
+                row["agentModels"] = choices;
+            }
         }
         let profile = self.store.profile(bot).unwrap_or_default();
         row["instructions"] = json!(profile.instructions);
@@ -16186,6 +16221,27 @@ impl Core {
     }
 
     /// The model `bot`'s engine calls: the one chosen for it, else the environment's.
+    /// Whether the bot can be given `model` and `effort`: what its installed agent says it
+    /// offers, else Bate's own names.
+    fn check_chosen(&self, bot: &str, model: &str, effort: Option<&str>) -> Result<(), Refusal> {
+        let offered = self.store.agent_choices(bot).map_err(internal)?;
+        let Some(offered) = offered else {
+            return check_model(model, effort).map_err(bad);
+        };
+        check_model(model, None).map_err(bad)?;
+        let has = |list: &str, value: &str| {
+            let list = offered[list].as_array();
+            (list.into_iter().flatten()).any(|choice| choice["value"] == value)
+        };
+        if !model.is_empty() && !has("models", model) {
+            return Err(bad("the bot's agent does not offer this model"));
+        }
+        if effort.is_some_and(|effort| !has("efforts", effort)) {
+            return Err(bad("the bot's agent does not offer this `effort`"));
+        }
+        Ok(())
+    }
+
     fn model_of(&self, bot: &str) -> Option<String> {
         let chosen = self.store.model(bot).ok().flatten().map(|(model, _)| model);
         chosen.or_else(|| std::env::var("BATE_MODEL").ok().filter(|m| !m.is_empty()))
@@ -16593,6 +16649,27 @@ impl Core {
         if let Event::Usage { reported, tokens } = &ev {
             // Not for the transcript.
             return self.count_usage(bot, *reported, *tokens);
+        }
+        if let Event::AgentConfig { .. } = &ev {
+            // Not for the transcript: the bot's row says it.
+            let mut choices = serde_json::to_value(&ev).expect("serializable");
+            if let Some(fields) = choices.as_object_mut() {
+                fields.remove("type");
+            }
+            match self.store.set_agent_choices(bot, &choices) {
+                Ok(true) => self.broadcast(&json!({"type": "bots_changed"})),
+                Ok(false) => {}
+                Err(e) => log!("bot {bot}: the agent's models not stored: {e}"),
+            }
+            return;
+        }
+        if let Event::PlanLimit {
+            window,
+            percent,
+            resets_at,
+        } = &ev
+        {
+            return self.on_plan_limit(bot, window, *percent, *resets_at);
         }
         if let Event::Token { request, .. } = &ev
             && let Some(why) = self.token_stop(bot, self.unattended(bot))
@@ -20047,6 +20124,52 @@ impl Core {
     /// Counts one answered model request of `bot` into today, in the conversation its engine
     /// has open, into `token_events` attribution, and into the turn's total. Also emits the
     /// once-per-day 80% daily `Token limit` soft warning notice if crossed.
+    /// The model an installed agent says it ran, else its program: what its tokens are
+    /// counted under.
+    fn agent_model(&self, bot: &str) -> Option<String> {
+        let command = self.store.agent(bot).ok().flatten()?;
+        let said = self.store.agent_choices(bot).ok().flatten();
+        let model = said
+            .as_ref()
+            .and_then(|said| (said["running"].as_str()).or_else(|| said["model"].as_str()));
+        let program = command.first()?.rsplit('/').next()?;
+        Some(model.unwrap_or(program).to_owned())
+    }
+
+    /// Keeps what an agent says of the person's plan, and warns once at each mark.
+    fn on_plan_limit(&mut self, bot: &str, window: &str, percent: u8, resets_at: Option<u64>) {
+        self.plan_limits
+            .insert(window.to_owned(), (percent, resets_at));
+        let Some(conversation) = self.engines.get(bot).map(|r| r.conversation.clone()) else {
+            return;
+        };
+        // One notice for a report that passed both marks.
+        let mut warn = false;
+        for mark in PLAN_WARNINGS {
+            if percent >= mark {
+                warn |= self
+                    .plan_warned
+                    .insert((window.to_owned(), resets_at, mark));
+            }
+        }
+        if warn {
+            let text = plan_limit_text(window, percent, resets_at);
+            self.record(bot, &conversation, json!({"type": "notice", "text": text}));
+        }
+    }
+
+    /// The limits of the person's plan as last reported, those that have not started over.
+    fn plan_limits(&self) -> Vec<Value> {
+        let now = now_ms() / 1000;
+        (self.plan_limits.iter())
+            .filter(|(_, (_, resets_at))| resets_at.is_none_or(|at| at > now))
+            .map(|(window, &(percent, resets_at))| {
+                json!({"window": window, "percent": percent, "resetsAt": resets_at,
+                    "text": plan_limit_text(window, percent, resets_at)})
+            })
+            .collect()
+    }
+
     fn count_usage(&mut self, bot: &str, reported: bool, used: proto::Tokens) {
         let (conversation, source, recorded_model) = {
             let Some(r) = self.engines.get_mut(bot) else {
@@ -20072,6 +20195,7 @@ impl Core {
         }
         if reported && (used.input > 0 || used.cached > 0 || used.output > 0) {
             let model = recorded_model
+                .or_else(|| self.agent_model(bot))
                 .or_else(|| self.model_of(bot))
                 .unwrap_or_else(|| "unknown".to_owned());
             if let Err(e) = self.store.add_token_event(bot, &source, &model, used, now) {

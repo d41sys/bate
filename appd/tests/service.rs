@@ -46381,3 +46381,96 @@ fn listing_the_projects_bots_asks_nothing_and_approve_is_not_offered_over_acp() 
     assert!(tools.contains("memory_write"), "{tools}");
     assert!(!tools.contains("\"approve\""), "{tools}");
 }
+
+/// `claude-agent-acp` 0.109.1 as recorded, cut to what these tests need: the models it offers,
+/// and after each model call the context, the plan's limit (which grows with each prompt) and
+/// the model.
+const PLAN_AGENT: &str = r#"#!/bin/sh
+n=0
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | /usr/bin/sed -n 's/^{"id":\([0-9]*\),.*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1,"agentInfo":{"name":"@agentclientprotocol/claude-agent-acp"},"agentCapabilities":{"loadSession":true}}}\n' "$id" ;;
+    *'"method":"session/new"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"s1","configOptions":[{"id":"model","category":"model","currentValue":"opus","options":[{"value":"opus","name":"Opus 5.6"},{"value":"haiku","name":"Haiku 5.5"}]},{"id":"effort","category":"thought_level","currentValue":"high","options":[{"value":"default","name":"Default"},{"value":"low","name":"Low"}]}]}}\n' "$id" ;;
+    *'"method":"session/set_config_option"'*)
+      printf '%s\n' "$line" >> config.log
+      printf '{"jsonrpc":"2.0","id":%s,"result":{}}\n' "$id" ;;
+    *'"method":"session/prompt"'*)
+      n=$((n+1))
+      used=0.85; [ $n -ge 2 ] && used=0.96
+      printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"usage_update","used":2000%s,"size":1000000,"_meta":{"_claude/model":"claude-opus-5-6","_claude/rateLimit":{"status":"allowed_warning","resetsAt":4102444800,"rateLimitType":"seven_day","utilization":%s}}}}}\n' "$n" "$used"
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn","usage":{"inputTokens":10,"outputTokens":5,"totalTokens":15}}}\n' "$id" ;;
+  esac
+done
+"#;
+
+#[test]
+fn a_bot_on_claude_shows_its_context_models_and_the_plans_limit() {
+    build_engine();
+    let home = home("claude-plan-limit");
+    let bin = self::home("claude-plan-limit-bin");
+    let agent = bin.join("claude-agent-acp");
+    fs::write(&agent, PLAN_AGENT).unwrap();
+    fs::set_permissions(&agent, fs::Permissions::from_mode(0o755)).unwrap();
+    let _service = real_engine(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    w.ok("set_disk_access", json!({"bot": bot, "wholeDisk": true}));
+    w.ok("set_agent", json!({"bot": bot, "command": [agent]}));
+    let mut entries = Vec::new();
+    for n in 1..=3 {
+        let nonce = format!("n{n}");
+        w.ok("prompt", json!({"bot": bot, "nonce": nonce, "text": "hi"}));
+        loop {
+            let frame = w.wait_for(|f| f["type"] == "transcript" && f["bot"] == bot);
+            entries.push(frame["entry"].clone());
+            if frame["entry"]["type"] == "turn_end" {
+                break;
+            }
+        }
+    }
+    let of = |kind: &str| -> Vec<&Value> { entries.iter().filter(|e| e["type"] == kind).collect() };
+    assert_eq!(
+        *of("context")[0],
+        json!({"type": "context", "used": 20001, "size": 1000000})
+    );
+    // Once at 80 and once at 95.
+    let notices: Vec<&str> = (of("notice").iter())
+        .filter_map(|e| e["text"].as_str())
+        .collect();
+    assert_eq!(notices.len(), 2, "{notices:?}");
+    for (notice, used) in notices.iter().zip(["85%", "96%"]) {
+        assert!(
+            notice.contains(used) && notice.contains("weekly limit") && notice.contains("resets"),
+            "{notice}"
+        );
+    }
+    let found = w.ok("claude_code", json!({}));
+    assert_eq!(found["limits"][0]["percent"], 96, "{found}");
+    assert!(
+        found["limits"][0]["text"].as_str().unwrap().contains("96%"),
+        "{found}"
+    );
+    let row = bot_row(&mut w, &bot);
+    assert_eq!(row["agentModels"]["model"], "opus", "{row}");
+    assert_eq!(row["agentModels"]["models"][1]["name"], "Haiku 5.5");
+    assert_eq!(row["agentModels"]["efforts"][0]["value"], "default");
+    let used = w.ok("get_usage", json!({"bot": bot}));
+    assert_eq!(
+        used["breakdown"]["byModel"][0]["model"], "claude-opus-5-6",
+        "{used}"
+    );
+    // What the agent offers is taken, its `default` too; what it does not is refused.
+    w.ok(
+        "set_model",
+        json!({"bot": bot, "model": "haiku", "effort": "default"}),
+    );
+    let dir = home.join("bots").join(&bot);
+    eventually("the agent to be told", || {
+        complete_lines(&dir.join("config.log")).len() == 2
+    });
+    let code = refused(&mut w, "set_model", json!({"bot": bot, "model": "gpt-9"}));
+    assert_eq!(code, "bad_request");
+}

@@ -1386,6 +1386,10 @@ fn migrate(conn: &Connection) -> Result<()> {
             [],
         )?;
     }
+    // And one before an installed agent's choices were kept with it.
+    if !has_column(&tx, "agents", "choices")? {
+        tx.execute("ALTER TABLE agents ADD COLUMN choices TEXT", [])?;
+    }
     // And one before a model server had a model chosen with it.
     if !has_column(&tx, "providers", "model")? {
         tx.execute("ALTER TABLE providers ADD COLUMN model TEXT", [])?;
@@ -6300,8 +6304,33 @@ impl Store {
     }
 
     /// With `give_disk`, the bot gets the whole disk in the same transaction.
+    /// What the bot's agent last said it offers to choose (`agent_config`).
+    pub fn agent_choices(&self, bot: &str) -> Result<Option<Value>> {
+        let found = (self.0)
+            .prepare_cached("SELECT choices FROM agents WHERE bot = ?1")?
+            .query_row([bot], |r| r.get::<_, Option<String>>(0))
+            .optional()?;
+        Ok(found
+            .flatten()
+            .and_then(|text| serde_json::from_str(&text).ok()))
+    }
+
+    /// Keeps what the agent offers; true when that changed.
+    pub fn set_agent_choices(&self, bot: &str, choices: &Value) -> Result<bool> {
+        self.0
+            .execute(
+                "UPDATE agents SET choices = ?2 WHERE bot = ?1 AND choices IS NOT ?2",
+                params![bot, choices.to_string()],
+            )
+            .map(|changed| changed > 0)
+    }
+
     pub fn set_agent(&self, bot: &str, command: Option<&[String]>, give_disk: bool) -> Result<()> {
         let tx = self.0.unchecked_transaction()?;
+        // The names of one engine's models mean nothing to another.
+        if self.agent(bot)?.as_deref() != command {
+            tx.execute("DELETE FROM models WHERE bot = ?1", [bot])?;
+        }
         match command {
             Some(command) => tx.execute(
                 "INSERT OR REPLACE INTO agents(bot, command) VALUES (?1, ?2)",

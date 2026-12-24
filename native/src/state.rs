@@ -41,6 +41,35 @@ pub fn mismatch_message(window: &str, service: &str) -> String {
     )
 }
 
+/// The models and thinking levels of an installed agent, and which of each it is on.
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+#[serde(default)]
+pub struct AgentModels {
+    pub models: Vec<proto::Choice>,
+    pub model: String,
+    pub efforts: Vec<proto::Choice>,
+    pub effort: String,
+}
+
+impl Bot {
+    /// What the bot's installed agent offers, once it has said.
+    pub fn offered(&self) -> Option<&AgentModels> {
+        (self.agent_models.as_ref()).filter(|offered| !offered.models.is_empty())
+    }
+
+    /// The model the bot is on: the one chosen for it, else the agent's own (empty: the app's
+    /// default).
+    pub fn chosen_model(&self) -> &str {
+        let agent = self.offered().map(|offered| offered.model.as_str());
+        self.model.as_deref().or(agent).unwrap_or_default()
+    }
+
+    pub fn chosen_effort(&self) -> &str {
+        let agent = self.offered().map(|offered| offered.effort.as_str());
+        self.effort.as_deref().or(agent).unwrap_or_default()
+    }
+}
+
 /// A bot as the service lists it (`Bot` in PROTOCOL.md). Fields the service leaves out are empty;
 /// fields this version does not know are ignored.
 #[derive(Debug, Clone, PartialEq, Default, Deserialize)]
@@ -78,6 +107,8 @@ pub struct Bot {
     pub color: String,
     pub model: Option<String>,
     pub effort: Option<String>,
+    /// What the bot's installed agent says it offers.
+    pub agent_models: Option<AgentModels>,
     pub fallback_model: Option<String>,
     pub fast_model: Option<String>,
     pub auto_route_fast: bool,

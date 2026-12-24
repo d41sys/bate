@@ -50,14 +50,20 @@ while IFS= read -r line; do
   printf '%s\n' "$line" >> agent.log
   id=$(printf '%s' "$line" | sed -n 's/^{"id":\([0-9]*\),.*/\1/p')
   case "$line" in
+    '{"id":906,'*) result "$prompted" '{"stopReason":"cancelled"}' ;;
     *'"method":"initialize"'*)
-      if [ -e null-error ]; then
+      if [ -e claude ]; then
+        result "$id" '{"protocolVersion":1,"agentInfo":{"name":"@agentclientprotocol/claude-agent-acp","version":"0.109.1"},"agentCapabilities":{"loadSession":true}}'
+      elif [ -e null-error ]; then
         say "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"protocolVersion\":1,\"agentCapabilities\":{\"loadSession\":true}},\"error\":null}"
       else
         result "$id" '{"protocolVersion":1,"agentCapabilities":{"loadSession":true},"authMethods":[{"id":"login","name":"Login","description":"run `agent login` in a terminal"}]}'
       fi ;;
     *'"method":"session/new"'*)
-      if [ -e no-default ]; then
+      if [ -e claude ]; then
+        # As recorded from claude-agent-acp 0.109.1, the lists cut short.
+        result "$id" "{\"sessionId\":\"s1\",$(modes default "$auto$asking"),\"configOptions\":[{\"id\":\"model\",\"category\":\"model\",\"currentValue\":\"opus\",\"options\":[{\"value\":\"opus\",\"name\":\"Opus 5.6\"},{\"value\":\"haiku\",\"name\":\"Haiku 5.5\"}]},{\"id\":\"effort\",\"category\":\"thought_level\",\"currentValue\":\"high\",\"options\":[{\"value\":\"default\",\"name\":\"Default\"},{\"value\":\"low\",\"name\":\"Low\"},{\"value\":\"high\",\"name\":\"High\"}]}]}"
+      elif [ -e no-default ]; then
         result "$id" "{\"sessionId\":\"s1\",$(modes auto "$auto")}"
       elif [ -e unasked ]; then
         result "$id" "{\"sessionId\":\"s1\",$(modes auto "$auto$asking")}"
@@ -91,7 +97,9 @@ while IFS= read -r line; do
       [ -e downgrade ] && update '{"sessionUpdate":"current_mode_update","currentModeId":"acceptEdits"}'
       [ -e config-silent ] || result "$id" '{}' ;;
     *'"method":"session/set_mode"'*)
-      if [ -e mode-reads ]; then
+      if [ -e claude ]; then
+        result "$id" '{}'
+      elif [ -e mode-reads ]; then
         say '{"jsonrpc":"2.0","id":910,"method":"fs/read_text_file","params":{"sessionId":"s1","path":"slow.docx"}}'
       elif [ -e mode-fails ]; then
         say "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":-32603,\"message\":\"Invalid Mode\"}}"
@@ -187,6 +195,17 @@ while IFS= read -r line; do
         *'claude cut off'*)
           update '{"sessionUpdate":"usage_update","used":19821,"size":1000000}'
           say "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":-32603,\"message\":\"Overloaded\"}}" ;;
+        *'claude meter'*)
+          # Recorded from claude-agent-acp 0.109.1: the context, the plan's limit and the model
+          # come with each model call, the same numbers several times.
+          meter='{"sessionUpdate":"usage_update","used":19821,"size":1000000,"_meta":{"_claude/rateLimit":{"status":"allowed_warning","resetsAt":1798203600,"rateLimitType":"seven_day","utilization":0.85,"isUsingOverage":false,"surpassedThreshold":0.75,"unifiedWindows":{"seven_day":{"utilization":0.85,"resetsAt":1798203600,"status":"allowed_warning"}}},"_claude/model":"claude-opus-5-6"}}'
+          update "$meter"
+          update "$meter"
+          result "$id" '{"stopReason":"end_turn"}' ;;
+        *'claude plan'*)
+          update '{"_meta":{"claudeCode":{"toolName":"ExitPlanMode"}},"toolCallId":"plan1","sessionUpdate":"tool_call","name":"ExitPlanMode","rawInput":{"plan":"1. Read it."},"status":"pending","title":"Ready to code?","kind":"switch_mode"}'
+          say '{"jsonrpc":"2.0","id":906,"method":"session/request_permission","params":{"sessionId":"s1","toolCall":{"toolCallId":"plan1","rawInput":{"plan":"1. Read it."},"title":"Ready to code?","kind":"switch_mode","_meta":{"claudeCode":{"toolName":"ExitPlanMode"}}},"options":[{"optionId":"auto","name":"Yes, and use auto mode","kind":"allow_always"},{"optionId":"default","name":"Yes, manually approve edits","kind":"allow_once"},{"optionId":"plan","name":"No, keep planning","kind":"reject_once"}]}}'
+          prompted=$id ;;
         *'claude frames'*)
           # Recorded from claude-agent-acp 0.109.1 with Claude Code 2.1.356: ids and paths changed.
           update '{"_meta":{"claudeCode":{"toolName":"Bash"}},"toolCallId":"cat","sessionUpdate":"tool_call","name":"Bash","rawInput":{},"status":"pending","title":"Terminal","kind":"execute","content":[]}'
@@ -277,6 +296,7 @@ struct Bridge {
     sent: u32,
     /// The `usage` events `rest` took out of the turns, in order.
     usage: Vec<Event>,
+    configs: Vec<Event>,
 }
 
 impl Bridge {
@@ -321,6 +341,7 @@ impl Bridge {
             dir,
             sent: 0,
             usage: Vec::new(),
+            configs: Vec::new(),
         };
         assert_eq!(
             bridge.next(),
@@ -331,12 +352,15 @@ impl Bridge {
         bridge
     }
 
+    /// The next event; what the agent offers to choose comes when it changes, and is put by.
     fn next(&mut self) -> Event {
-        self.engine
-            .output
-            .recv()
-            .unwrap()
-            .expect("the engine stopped")
+        loop {
+            let event = self.engine.output.recv().unwrap();
+            match event.expect("the engine stopped") {
+                config @ Event::AgentConfig { .. } => self.configs.push(config),
+                event => return event,
+            }
+        }
     }
 
     /// Sends `op`; the next event must be its response. Gives the error, if it was refused.
@@ -363,6 +387,10 @@ impl Bridge {
     }
 
     fn turn(&mut self, text: &str) {
+        self.turn_in(text, proto::TurnMode::Act);
+    }
+
+    fn turn_in(&mut self, text: &str, mode: proto::TurnMode) {
         let (nonce, text) = ("n".to_owned(), text.to_owned());
         assert_eq!(
             self.request(Op::Prompt {
@@ -370,7 +398,7 @@ impl Bridge {
                 text,
                 check: false,
                 check_back: false,
-                mode: proto::TurnMode::Act,
+                mode,
                 ephemeral: false,
                 output_schema: None,
             }),
@@ -567,7 +595,7 @@ fn claudes_calls_are_shown_with_what_they_were_given_and_what_came_of_them() {
             _ => None,
         })
         .collect();
-    let refused = "--- /dev/null\n+++ b//work/no.txt\n@@ -0,0 +1,1 @@\n+no\n\
+    let refused = "--- /dev/null\n+++ b/work/no.txt\n@@ -0,0 +1,1 @@\n+no\n\
                    User refused permission to run tool";
     assert_eq!(
         rows,
@@ -672,6 +700,105 @@ fn a_turn_that_fails_is_counted_from_the_last_report() {
     let usage = serde_json::to_value(&bridge.usage).unwrap();
     assert_eq!(usage.as_array().map(Vec::len), Some(1), "{usage}");
     assert_eq!(usage[0]["input"], 19821, "{usage}");
+}
+
+#[test]
+fn a_session_of_claude_has_no_tool_that_acts_past_the_turn_or_off_this_mac() {
+    let mut bridge = Bridge::start("claude-tools");
+    bridge.prompt("hello");
+    bridge.rest();
+    let meta = &bridge.method_request("session/new")["params"]["_meta"]["claudeCode"]["options"];
+    let tools: Vec<&str> = (meta["tools"].as_array().expect("a list of tools").iter())
+        .filter_map(Value::as_str)
+        .collect();
+    for kept in ["Bash", "Read", "Edit", "Write", "WebSearch", "ExitPlanMode"] {
+        assert!(tools.contains(&kept), "{kept} is missing from {tools:?}");
+    }
+    let off = meta["disallowedTools"].as_array().expect("a list");
+    for tool in [
+        "CronCreate",
+        "ScheduleWakeup",
+        "SendMessage",
+        "RemoteTrigger",
+        "PushNotification",
+        "Workflow",
+        "Monitor",
+        "EnterWorktree",
+    ] {
+        assert!(!tools.contains(&tool), "{tool} is offered: {tools:?}");
+        assert!(off.contains(&json!(tool)), "{tool} is not switched off");
+    }
+    // Connectors of the person's own Claude account, and commands left running.
+    assert_eq!(meta["strictMcpConfig"], true);
+    assert_eq!(meta["env"]["CLAUDE_CODE_DISABLE_BACKGROUND_TASKS"], "1");
+}
+
+#[test]
+fn claudes_context_limit_and_models_are_passed_on() {
+    let mut bridge = Bridge::start_in("claude-meter", mark(&["claude"]));
+    bridge.prompt("claude meter");
+    let events: Vec<Value> = (bridge.rest().iter())
+        .map(|e| serde_json::to_value(e).unwrap())
+        .collect();
+    let of = |kind: &str| -> Vec<&Value> { events.iter().filter(|e| e["type"] == kind).collect() };
+    assert_eq!(
+        of("context"),
+        [&json!({"type": "context", "used": 19821, "size": 1000000})],
+        "{events:?}"
+    );
+    assert_eq!(
+        of("plan_limit"),
+        [
+            &json!({"type": "plan_limit", "window": "seven_day", "percent": 85,
+                 "resetsAt": 1798203600})
+        ],
+        "{events:?}"
+    );
+    let config = serde_json::to_value(bridge.configs.last().expect("the choices")).unwrap();
+    assert_eq!(config["model"], "opus");
+    assert_eq!(config["running"], "claude-opus-5-6");
+    assert_eq!(config["effort"], "high");
+    assert_eq!(
+        config["models"][1],
+        json!({"value": "haiku", "name": "Haiku 5.5"})
+    );
+    assert_eq!(config["efforts"][1], json!({"value": "low", "name": "Low"}));
+}
+
+#[test]
+fn a_plan_turn_uses_claudes_plan_mode_and_leaves_it_before_the_next_prompt() {
+    let mut bridge = Bridge::start_in("claude-plan-mode", mark(&["claude"]));
+    assert_eq!(bridge.request(Op::Start { bot: "b".into() }), None);
+    while !matches!(bridge.next(), Event::Session { .. }) {}
+    bridge.turn_in("claude plan", proto::TurnMode::Plan);
+    let events = bridge.rest();
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, Event::Text { delta } if delta.trim() == "1. Read it.")),
+        "{events:?}"
+    );
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, Event::Question { .. } | Event::ToolStart { .. })),
+        "{events:?}"
+    );
+    assert_eq!(events.last(), Some(&end(TurnEnd::Done, None)));
+    assert_eq!(
+        bridge.last_reply(906)["result"]["outcome"]["optionId"],
+        "plan"
+    );
+    bridge.turn("hello");
+    bridge.rest();
+    let sent: Vec<String> = (log_messages(&bridge).iter())
+        .filter_map(|m| match m["method"].as_str()? {
+            "session/set_mode" => m["params"]["modeId"].as_str().map(str::to_owned),
+            "session/prompt" => Some("prompt".to_owned()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(sent, ["plan", "prompt", "default", "prompt"]);
 }
 
 #[test]
@@ -2656,6 +2783,7 @@ fn a_claude_adapter_too_old_to_hide_secrets_is_never_run() {
             dir: dir.clone(),
             sent: 0,
             usage: Vec::new(),
+            configs: Vec::new(),
         };
         assert!(matches!(bridge.next(), Event::Ready { .. }));
         assert_eq!(bridge.request(Op::Start { bot: "b".into() }), None);
@@ -2991,6 +3119,7 @@ fn named(test: &str, program: &[&str], name: &str, mode: &str, modes: &str) -> B
         dir,
         sent: 0,
         usage: Vec::new(),
+        configs: Vec::new(),
     };
     assert!(matches!(bridge.next(), Event::Ready { .. }));
     bridge
