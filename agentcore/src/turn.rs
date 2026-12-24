@@ -4339,4 +4339,18 @@ mod tests {
         assert!(over.auto_compaction_pending);
         assert!((over.bytes_per_token - 1.5).abs() < 1e-9);
     }
+
+    #[test]
+    fn what_a_bot_is_for_is_said_to_be_the_users_words() {
+        let peers = [Peer {
+            id: "b1".into(),
+            name: "Bo".into(),
+            lead: false,
+            about: "writes the tests".into(),
+        }];
+        let told = peers_prompt(&peers, false);
+        assert!(told.contains("Bo: writes the tests"), "{told}");
+        assert!(!told.contains("instructions, "), "{told}");
+        assert!(told.contains("your user wrote"), "{told}");
+    }
 }

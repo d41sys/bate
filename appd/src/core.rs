@@ -23758,4 +23758,16 @@ mod approve_tests {
         assert_eq!(verdict, json!({"behavior": "deny", "message": "no"}));
         assert_eq!(mcp_refusal("memory_list", "no".into()), Err("no".into()));
     }
+
+    #[test]
+    fn a_secret_across_the_cut_of_a_call_argument_is_not_shown_in_part() {
+        let secret = "sk-step-secret-0123456789abcdef";
+        crate::log::register_secret("secret:step:KEY", "KEY", secret);
+        let command = format!("{}{secret}", "a".repeat(ABOUT_CHARS - 10));
+        let mut args = serde_json::Map::new();
+        args.insert("command".into(), command.into());
+        let shown = step_args(&args).to_string();
+        crate::log::unregister_secret("secret:step:KEY");
+        assert!(!shown.contains("sk-step"), "{shown}");
+    }
 }

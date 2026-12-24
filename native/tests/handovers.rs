@@ -271,6 +271,18 @@ fn an_answered_handover_with_a_part_still_open_says_so_and_can_be_cancelled() {
     );
     press(&mut w, "handover-2-cancel");
     assert_eq!(requests_of(&w.service, "cancel_mail")[0]["seq"], 1);
+    // A part nobody works on yet is not said to be worked on.
+    w.service.answer_with("list_mail", |_, _| {
+        json!({"mail": [mail(1, "b2", json!({"call": "m1", "state": "answered",
+            "text": "List the functions.", "answer": "I have asked Bram.", "still": "Bram",
+            "stillWaits": true}))]})
+    });
+    mail_changed(&mut w);
+    assert!(
+        shows(&mut w.rt, "Answered; Bram is still to do a part"),
+        "{:?}",
+        texts(&mut w.rt)
+    );
 }
 
 #[test]
