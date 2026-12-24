@@ -50,6 +50,9 @@ while IFS= read -r line; do
   printf '%s\n' "$line" >> agent.log
   id=$(printf '%s' "$line" | sed -n 's/^{"id":\([0-9]*\),.*/\1/p')
   case "$line" in
+    # Asked before the turn began: again, until it has.
+    *'No active turn'*'"id":910,'*)
+      [ -e mode-reads ] && sleep 0.05 && say '{"jsonrpc":"2.0","id":910,"method":"fs/read_text_file","params":{"sessionId":"s1","path":"slow.docx"}}' ;;
     '{"id":906,'*) result "$prompted" '{"stopReason":"cancelled"}' ;;
     *'"method":"initialize"'*)
       if [ -e claude ]; then
