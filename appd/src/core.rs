@@ -1246,6 +1246,9 @@ fn check_model(model: &str, effort: Option<&str>) -> Result<(), String> {
     Ok(())
 }
 
+const UNREADABLE_HOST: &str = "This address was not opened: its host cannot be read (an IP \
+    version 6 address, an underscore or a dot at its end), so no site can be allowed for it.";
+
 /// The marks of a plan's limit at which the person is told, in percent.
 const PLAN_WARNINGS: [u8; 2] = [80, 95];
 
@@ -13802,6 +13805,16 @@ impl Core {
             }
             _ => target,
         };
+        // No site can be allowed for an address whose host cannot be read: no card for it.
+        let url = (arguments.get("url")).or_else(|| arguments.get("input")?.get("url"));
+        if reply.turn().is_some()
+            && target.starts_with(store::SITE)
+            && let Some(url) = url.and_then(Value::as_str)
+            && (self.allowed_sites(&bot, &conversation, url)).is_some_and(|sites| sites.is_empty())
+        {
+            let why = Err(UNREADABLE_HOST.into());
+            return self.refuse_mcp(&bot, &conversation, &tool, arguments, why, reply);
+        }
         let risk = self.mcp_risk(&bot, &tool, &arguments);
         let decision = self.mcp_decision(
             &bot,
@@ -16875,20 +16888,26 @@ impl Core {
             return self.count_usage(bot, *reported, *tokens);
         }
         if let Event::AgentConfig {
-            refused: true,
+            models,
             model,
             effort,
+            refused_model,
+            refused_effort,
             ..
         } = &ev
+            && !(refused_model.is_empty() && refused_effort.is_empty())
         {
-            self.agent_kept_its_choice(bot, model, effort);
+            let name = models.iter().find(|m| m.value == *model);
+            let name = name.map_or(model.as_str(), |m| &m.name);
+            self.agent_kept_its_choice(bot, (refused_model, refused_effort), (model, effort), name);
         }
         if let Event::AgentConfig { .. } = &ev {
             // Not for the transcript: the bot's row says it.
             let mut choices = serde_json::to_value(&ev).expect("serializable");
             if let Some(fields) = choices.as_object_mut() {
                 fields.remove("type");
-                fields.remove("refused");
+                fields.remove("refusedModel");
+                fields.remove("refusedEffort");
             }
             match self.store.set_agent_choices(bot, &choices) {
                 Ok(true) => self.broadcast(&json!({"type": "bots_changed"})),
@@ -20445,20 +20464,36 @@ impl Core {
         }
     }
 
-    /// The agent did not take what was chosen: what it says it is on is what is kept.
-    fn agent_kept_its_choice(&mut self, bot: &str, model: &str, effort: &str) {
-        if !matches!(self.store.model(bot), Ok(Some(_))) {
+    /// The agent did not take what was chosen: what it says it is on is what is kept of that,
+    /// unless the person has chosen something else since.
+    fn agent_kept_its_choice(
+        &mut self,
+        bot: &str,
+        (refused_model, refused_effort): (&str, &str),
+        (model, effort): (&str, &str),
+        name: &str,
+    ) {
+        let Ok(Some((chosen, level))) = self.store.model(bot) else {
             return;
-        }
-        let effort = Some(effort).filter(|e| !e.is_empty());
-        if let Err(e) = self.store.set_model(bot, model, effort) {
+        };
+        let (what, kept, level) = if chosen == refused_model {
+            ("model", model, level)
+        } else if level.as_deref() == Some(refused_effort) {
+            let effort = Some(effort).filter(|e| !e.is_empty());
+            ("thinking level", chosen.as_str(), effort.map(str::to_owned))
+        } else {
+            return;
+        };
+        if let Err(e) = self.store.set_model(bot, kept, level.as_deref()) {
             log!("bot {bot}: the agent's model not stored: {e}");
             return;
         }
         self.broadcast(&json!({"type": "bots_changed"}));
         if let Some(conversation) = self.engines.get(bot).map(|r| r.conversation.clone()) {
-            let text = "The agent did not take the chosen model or thinking level. It stays on \
-                        what it had.";
+            let mut text = format!("The agent did not take the {what}.");
+            if !name.is_empty() {
+                text.push_str(&format!(" It is on {name}."));
+            }
             self.record(bot, &conversation, json!({"type": "notice", "text": text}));
         }
     }

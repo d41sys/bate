@@ -46487,7 +46487,11 @@ while IFS= read -r line; do
       printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"s1","configOptions":[{"id":"model","category":"model","currentValue":"opus","options":[{"value":"opus","name":"Opus 5.6"},{"value":"haiku","name":"Haiku 5.5"}]},{"id":"effort","category":"thought_level","currentValue":"high","options":[{"value":"default","name":"Default"},{"value":"low","name":"Low"}]}]}}\n' "$id" ;;
     *'"method":"session/set_config_option"'*)
       printf '%s\n' "$line" >> config.log
-      printf '{"jsonrpc":"2.0","id":%s,"result":{}}\n' "$id" ;;
+      if [ -e refuse ]; then
+        printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32602,"message":"no"}}\n' "$id"
+      else
+        printf '{"jsonrpc":"2.0","id":%s,"result":{}}\n' "$id"
+      fi ;;
     *'"method":"session/prompt"'*)
       n=$((n+1))
       used=0.85; [ $n -ge 2 ] && used=0.96
@@ -46554,14 +46558,26 @@ fn a_bot_on_claude_shows_its_context_models_and_the_plans_limit() {
         "{used}"
     );
     // What the agent offers is taken, its `default` too; what it does not is refused.
+    let dir = home.join("bots").join(&bot);
+    fs::write(dir.join("refuse"), "").unwrap();
     w.ok(
         "set_model",
         json!({"bot": bot, "model": "haiku", "effort": "default"}),
     );
-    let dir = home.join("bots").join(&bot);
     eventually("the agent to be told", || {
         complete_lines(&dir.join("config.log")).len() == 2
     });
+    // The agent took neither: what it is on is kept and said.
+    for what in ["model", "thinking level"] {
+        let said = w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "notice");
+        let text = format!("The agent did not take the {what}. It is on Opus 5.6.");
+        assert_eq!(said["entry"]["text"], text);
+    }
+    let row = bot_row(&mut w, &bot);
+    assert_eq!(
+        (&row["model"], &row["effort"]),
+        (&json!("opus"), &json!("high"))
+    );
     let code = refused(&mut w, "set_model", json!({"bot": bot, "model": "gpt-9"}));
     assert_eq!(code, "bad_request");
 }
@@ -46587,6 +46603,12 @@ fn in_plan_mode_a_new_site_is_asked_about_too() {
             && f["entry"]["type"] == "turn_start"
             && f["entry"]["nonce"] == "p1"
     });
+    // An address whose host cannot be read is refused with no card.
+    let odd = json!({"action": "open", "url": "https://[2606:4700:4700::1111]/"});
+    let odd = bridge_tool(&bridge, "browser", odd);
+    assert_eq!(odd["isError"], true, "{odd}");
+    assert!(odd.to_string().contains("host cannot be read"), "{odd}");
+    assert!(questions(&mut w, &bot).is_empty());
     let open = json!({"action": "open", "url": "https://plan.invalid/"});
     let call = call_in_background(&bridge, "browser", open);
     let question = card(&mut w, &bot);
