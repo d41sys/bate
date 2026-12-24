@@ -11,7 +11,7 @@ mod support;
 use native::app::{App, COMPOSER, picture_now};
 use native::attention::needs_count;
 use native::bridge::Bridge;
-use native::fixture::{Data, Fixture};
+use native::fixture::{Data, Fixture, Reply};
 use native::notify::{Notifier, Recorder};
 use native::quick_ask::{self, RecordedKeys};
 use native::shell::{self, RecordedDictation, UNAVAILABLE};
@@ -21,6 +21,7 @@ use native::window::{runtime, settle};
 use native::zone::Zone;
 use serde_json::{Value, json};
 use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 use support::*;
 use weft::{Anchor, AppRequest, KeyEvent, Window, WindowLevel, WindowPlace};
 use weft_platform::{Area, EditCommand, Scene, place_anchored};
@@ -2416,11 +2417,23 @@ fn the_notices_of_a_chat_look_as_the_page_draws_them() {
 // ---- Found without luck: the menu bar, the offer, the draft ----
 
 /// The service keeps no shortcut, and neither switch is on.
+/// No shortcut is kept until one is set, as the service would say it.
 fn no_shortcut(service: &Fixture) {
-    service.answer(
-        "get_quick_ask",
+    let kept = Arc::new(Mutex::new(
         json!({"shortcut": null, "selection": false, "screenshot": false}),
-    );
+    ));
+    let read = Arc::clone(&kept);
+    service.answer_with("get_quick_ask", move |_, _| {
+        read.lock().expect("lock").clone()
+    });
+    service.answer_with("set_quick_ask", move |_, request| {
+        let mut now = kept.lock().expect("lock");
+        now["shortcut"] = request["shortcut"].clone();
+        Reply {
+            data: now.clone(),
+            then: vec![json!({"type": "quick_ask_changed"})],
+        }
+    });
 }
 
 const OFFER: &str = "quick-offer";
@@ -2471,9 +2484,44 @@ fn the_offer_of_a_shortcut_suggests_a_free_one_and_is_answered_once() {
     assert_eq!(s.keys.held(), ["ctrl+shift+space"]);
     idle(&mut s.w);
     assert!(!has_key(&mut s.w.rt, OFFER));
+    // What the service then says it keeps is what was set: the key stays held.
+    barrier(&mut s.w);
+    idle(&mut s.w);
+    assert_eq!(s.keys.held(), ["ctrl+shift+space"]);
     drop(s);
     // Answered: not offered again, though no shortcut is kept.
     let mut s = offered(RecordedKeys::default());
+    assert!(!has_key(&mut s.w.rt, OFFER));
+}
+
+#[test]
+fn an_answer_asked_before_set_does_not_let_the_new_key_go() {
+    let home = Home::new("offer-late");
+    let mut s = shell_from(Setup {
+        open: Some("b1"),
+        home: Some(home.0.clone()),
+        after: Box::new(no_shortcut),
+        ..Setup::new()
+    });
+    // The service is asked what it keeps, and its answer is on the way when Set is pressed.
+    s.w.service.hold("get_quick_ask");
+    s.w.service.hold("set_quick_ask");
+    let asked = requests_of(&s.w.service, "get_quick_ask").len();
+    s.w.service.send(json!({"type": "quick_ask_changed"}));
+    let service = &s.w.service;
+    settle(&mut s.w.rt, |_| {
+        requests_of(service, "get_quick_ask").len() > asked
+    });
+    assert!(s.w.rt.press_key("quick-offer-set"));
+    s.w.service.wait_request(|r| r["type"] == "set_quick_ask");
+    assert_eq!(s.keys.held(), ["alt+shift+space"]);
+    // The service answers in the order it was asked: that one first.
+    s.w.service.release("get_quick_ask");
+    barrier(&mut s.w);
+    assert_eq!(s.keys.held(), ["alt+shift+space"]);
+    s.w.service.release("set_quick_ask");
+    idle(&mut s.w);
+    assert_eq!(s.keys.held(), ["alt+shift+space"]);
     assert!(!has_key(&mut s.w.rt, OFFER));
 }
 
@@ -2584,6 +2632,7 @@ fn an_offer_is_answered_only_by_a_shortcut_that_was_saved() {
     assert!(s.w.rt.press_key("quick-offer-set"));
     s.w.service.wait_request(|r| r["type"] == "set_quick_ask");
     idle(&mut s.w);
+    assert!(s.keys.held().is_empty(), "a refused save lets the key go");
     drop(s);
     let s = offered(no_shortcut);
     let mut s = s;

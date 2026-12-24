@@ -107,6 +107,9 @@ pub(crate) fn set_shortcut(app: &mut App, shortcut: Option<&str>) {
         crate::quick_ask::refused(app, why);
         return;
     }
+    // What was asked before this does not say what is kept now, and must not let the key go.
+    app.state.pages.outdate(crate::quick_ask::KEPT);
+    app.shell.quick.saving = true;
     app.run(
         &run_key("shortcut"),
         "set_quick_ask",
