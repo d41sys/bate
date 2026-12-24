@@ -24274,6 +24274,84 @@ fn claude_cli_shell_and_web_tools_ask_the_person_through_the_approve_tool() {
             .is_empty()
     );
 
+    // A file change follows the level of `write`, at the size of a real file. The card shows the
+    // whole change without the secret; the CLI gets its input back as it sent it.
+    let content: String = (0..600)
+        .map(|i| format!("line {i} of the file\n"))
+        .chain([key.clone()])
+        .collect();
+    assert!(content.len() > 4096);
+    let input = json!({"file_path": "/work/app/notes.txt", "content": content});
+    let write = |input: &Value| {
+        fs::write(
+            dir.join("calls.jsonl"),
+            approve_call(10, "Write", input.clone()) + "\n",
+        )
+        .unwrap();
+    };
+    let level = |w: &mut Window, level: &str| {
+        w.ok(
+            "set_permission",
+            json!({"bot": bot, "kind": "write", "level": level}),
+        );
+    };
+    level(&mut w, "ask");
+    write(&input);
+    turn(&mut w, "w1", None);
+    let asked = w.wait_for(|f| {
+        f["type"] == "transcript" && f["bot"] == bot && f["entry"]["type"] == "question"
+    });
+    assert!(!asked.to_string().contains(&key), "{asked}");
+    assert_eq!(asked["entry"]["kind"], "write", "{asked}");
+    assert_eq!(asked["entry"]["target"], "/work/app/notes.txt", "{asked}");
+    let detail = asked["entry"]["detail"].as_str().unwrap();
+    assert!(
+        detail.starts_with("line 0 of the file\n") && detail.contains("line 599 of the file\n"),
+        "{detail}"
+    );
+    let open = w.ok("open_bot", json!({"bot": bot}));
+    assert_eq!(open["questions"].as_array().unwrap().len(), 1, "{open}");
+    assert!(!open["questions"].to_string().contains(&key), "{open}");
+    let qid = asked["entry"]["question"].as_str().unwrap().to_owned();
+    w.ok(
+        "answer",
+        json!({"bot": bot, "question": qid, "choice": "Approve"}),
+    );
+    assert_eq!(ended(&mut w)["entry"]["reason"], "done");
+    let argv = fs::read_to_string(dir.join("argv.log")).unwrap();
+    assert!(argv.contains("--permission-mode default"), "{argv}");
+    let answers = approve_answers(&dir);
+    assert_eq!(answers[0]["behavior"], "allow", "{answers:?}");
+    assert_eq!(answers[0]["updatedInput"], input);
+    let history = w.ok("open_bot", json!({"bot": bot, "limit": 100}))["history"].to_string();
+    assert!(!history.contains(&key), "secret in the transcript");
+    // The call's row keeps a cut copy of the input, not all of it.
+    assert!(history.contains("bytes in all"), "{history}");
+
+    // `always` and `never` ask nothing: a question would stop the turn. Over the limit of a file
+    // change, a call is refused whatever the level.
+    let large = json!({"file_path": "/work/app/notes.txt", "content": "x".repeat(200 << 10)});
+    for (nonce, at, input, behavior, says) in [
+        ("w2", "always", &input, "allow", ""),
+        ("w3", "never", &input, "deny", "not allowed"),
+        ("w4", "always", &large, "deny", "too large"),
+    ] {
+        level(&mut w, at);
+        write(input);
+        turn(&mut w, nonce, None);
+        assert_eq!(ended(&mut w)["entry"]["reason"], "done");
+        let answers = approve_answers(&dir);
+        assert_eq!(answers[0]["behavior"], behavior, "{nonce}: {answers:?}");
+        if behavior == "allow" {
+            assert_eq!(answers[0]["updatedInput"], *input);
+        } else {
+            let message = answers[0]["message"].as_str().unwrap();
+            assert!(message.contains(says), "{nonce}: {message}");
+        }
+        let open = w.ok("open_bot", json!({"bot": bot}));
+        assert!(open["questions"].as_array().unwrap().is_empty(), "{open}");
+    }
+
     // 5. A `bate` server that did not connect ends the turn with an error that says so.
     fs::remove_file(dir.join("calls.jsonl")).unwrap();
     fs::write(dir.join("status"), "failed").unwrap();

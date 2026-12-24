@@ -47,8 +47,8 @@ use crate::heartbeat::Heartbeat;
 use crate::hooks::{self, Hit};
 use crate::keychain;
 use crate::mcp_bridge::{
-    BridgeCall, BridgeEvent, BridgeHandle, BridgeSecretRequest, CallState, McpMode, SecretError,
-    resolve_bot_secret, tool_schemas_for,
+    APPROVE_FILE_ANSWER_MAX, BridgeCall, BridgeEvent, BridgeHandle, BridgeSecretRequest, CallState,
+    McpMode, SecretError, resolve_bot_secret, tool_schemas_for,
 };
 use crate::proxy::{self, Upstream};
 use crate::store::{
@@ -13878,6 +13878,12 @@ impl Core {
                 {
                     entry["detail"] = json!(card_text(text));
                 }
+                if tool == "approve"
+                    && let Some(change) = change_text(&arguments)
+                {
+                    entry["detail"] = json!(change);
+                    self.scrub_for_bot(&bot, &mut entry);
+                }
                 let mut inspect = vec![title.as_str(), target.as_str(), tool.as_str()];
                 if let Some(url) = arguments.get("url").and_then(Value::as_str) {
                     inspect.push(url);
@@ -14804,7 +14810,10 @@ impl Core {
             }
             _ => (tool.to_owned(), args.clone()),
         };
-        if let Some(r) = self.engines.get_mut(bot) {
+        // No agent reports its permission prompt as a call of its own, so none is matched to it.
+        if tool != "approve"
+            && let Some(r) = self.engines.get_mut(bot)
+        {
             r.bridge_rows.push(named);
         }
         let start = Event::ToolStart {
@@ -21966,7 +21975,8 @@ const AGENT_MESSAGE: &str = "mcp:";
 /// The one choice of a card that only tells.
 const DISMISS: &str = "Dismiss";
 
-/// Most bytes of the `approve` tool's allow answer, input included.
+/// Most bytes of the `approve` tool's allow answer, input included, for any tool but a file
+/// change (`APPROVE_FILE_ANSWER_MAX`): what its card and its row say of it is all there is to see.
 const APPROVE_ANSWER_MAX: usize = 4096;
 
 /// What a refused bridge call answers: the `approve` tool answers a deny verdict, which the CLI
@@ -21979,7 +21989,7 @@ fn mcp_refusal(tool: &str, why: String) -> Result<String, String> {
 }
 
 /// The arguments of a bridge call as the transcript may keep them: an `approve` input is the
-/// CLI's tool input, so secrets are removed from it.
+/// CLI's tool input, so secrets are removed from it, and a long one is cut.
 fn shown_mcp_args(
     tool: &str,
     args: serde_json::Map<String, Value>,
@@ -21987,10 +21997,80 @@ fn shown_mcp_args(
     if tool != "approve" {
         return args;
     }
-    match proto::safety::redact_tool_json(&Value::Object(args)) {
-        Value::Object(shown) => shown,
-        _ => serde_json::Map::new(),
+    let Value::Object(mut shown) = proto::safety::redact_tool_json(&Value::Object(args)) else {
+        return serde_json::Map::new();
+    };
+    if let Some(input) = shown.get_mut("input") {
+        let mut text = input.to_string();
+        let bytes = text.len();
+        if bytes > APPROVE_ANSWER_MAX {
+            cut(&mut text, APPROVE_ANSWER_MAX);
+            text.push_str(&format!("… (cut: {bytes} bytes in all)"));
+            *input = Value::String(text);
+        }
     }
+    shown
+}
+
+/// What the card of a file change the `claude` CLI asks about shows under its path: the new text
+/// of a `Write`; for an edit the old lines, marked `- `, and the new ones, marked `+ `, so that
+/// neither can pass for the other. All of it, secrets removed. `None` for any other tool.
+fn change_text(arguments: &serde_json::Map<String, Value>) -> Option<String> {
+    let name = arguments.get("tool_name")?.as_str()?.trim();
+    if !is_file_change(name) {
+        return None;
+    }
+    let input = arguments.get("input")?;
+    let text = |of: &Value, key: &str| of.get(key).and_then(Value::as_str).map(card_text);
+    let marked = |out: &mut String, mark: &str, text: &str| {
+        for line in text.split('\n') {
+            out.push_str(mark);
+            out.push_str(line);
+            out.push('\n');
+        }
+    };
+    let edit = |out: &mut String, of: &Value| {
+        let (old, new) = (text(of, "old_string")?, text(of, "new_string")?);
+        if of.get("replace_all").and_then(Value::as_bool) == Some(true) {
+            out.push_str("Every occurrence:\n");
+        }
+        marked(out, "- ", &old);
+        marked(out, "+ ", &new);
+        Some(())
+    };
+    let mut out = String::new();
+    let read = match name {
+        "Write" => text(input, "content").map(|content| out = content),
+        "Edit" => edit(&mut out, input),
+        "MultiEdit" => input
+            .get("edits")
+            .and_then(Value::as_array)
+            .and_then(|all| {
+                all.iter().enumerate().try_for_each(|(i, one)| {
+                    out.push_str(&format!("Edit {} of {}\n", i + 1, all.len()));
+                    edit(&mut out, one)
+                })
+            }),
+        _ => text(input, "new_source").map(|source| {
+            let mode = text(input, "edit_mode").unwrap_or_else(|| "replace".into());
+            let cell = text(input, "cell_id").unwrap_or_default();
+            out = format!("Cell {cell}: {mode}\n");
+            marked(&mut out, "+ ", &source);
+        }),
+    };
+    // An input of another shape is shown as it is.
+    if read.is_none() {
+        out = card_text(&format!("{input:#}"));
+    }
+    if out.is_empty() {
+        out = "(empty)".into();
+    }
+    Some(out)
+}
+
+/// The tools of the `claude` CLI that change a file.
+fn is_file_change(name: &str) -> bool {
+    matches!(name, "Write" | "Edit" | "MultiEdit" | "NotebookEdit")
 }
 
 /// The permission target of opening `url`: its site, or the whole address where it names none.
@@ -22022,9 +22102,15 @@ fn classify_approve(
         .filter(|v| v.is_object())
         .ok_or("`input` must be an object")?;
     let answer = json!({"behavior": "allow", "updatedInput": input}).to_string();
-    if answer.len() > APPROVE_ANSWER_MAX {
+    let most = if is_file_change(name) {
+        APPROVE_FILE_ANSWER_MAX
+    } else {
+        APPROVE_ANSWER_MAX
+    };
+    if answer.len() > most {
         return Err(format!(
-            "the input of `{}` is over {APPROVE_ANSWER_MAX} bytes: too large to ask about",
+            "the input of `{}` is over {most} bytes: too large to ask about. Nothing was done; \
+             do it in smaller parts",
             name.chars().take(100).collect::<String>()
         ));
     }
@@ -23395,6 +23481,29 @@ mod approve_tests {
 
         assert!(asked("Bash", json!({})).is_err());
         assert!(asked("Bash", json!({"command": "x".repeat(APPROVE_ANSWER_MAX)})).is_err());
+        let change = |name: &str, input: Value| {
+            change_text(
+                json!({"tool_name": name, "input": input})
+                    .as_object()
+                    .unwrap(),
+            )
+        };
+        let one =
+            json!({"old_string": "a\n+ b", "new_string": format!("c {key}"), "replace_all": true});
+        let shown = change("Edit", one.clone()).unwrap();
+        assert!(
+            shown.starts_with("Every occurrence:\n- a\n- + b\n+ c ") && !shown.contains(&key),
+            "{shown}"
+        );
+        let shown = change("MultiEdit", json!({"edits": [one.clone(), one]})).unwrap();
+        assert!(shown.contains("Edit 2 of 2\n"), "{shown}");
+        let shown = change(
+            "NotebookEdit",
+            json!({"cell_id": "7", "new_source": "x = 1"}),
+        )
+        .unwrap();
+        assert_eq!(shown, "Cell 7: replace\n+ x = 1\n");
+        assert_eq!(change("Bash", json!({"command": "ls"})), None);
         let no_input = json!({"tool_name": "Bash"});
         assert!(classify_approve(no_input.as_object().unwrap()).is_err());
         let verdict: Value =

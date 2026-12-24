@@ -848,17 +848,24 @@ fn build_cli_command_in(
             ]);
             // Headless, nobody can answer a permission prompt, so what is not allowed here is
             // denied. A run that only reads has the tools that read and no others, so nothing
-            // is accepted unasked. Act: edits are accepted (the engine's sandbox confines them to the folders
-            // the bot may write) and only Bate's own bridged tools are pre-approved, because the
-            // service asks the person before it runs them. With the bridge on, the CLI asks the
-            // bridge's `approve` tool about every other tool, so the person's permission levels
-            // decide shell and web work; `--strict-mcp-config` keeps other MCP servers out.
+            // is accepted unasked. Act with the bridge on: the CLI asks the bridge's `approve`
+            // tool about file changes, shell and web work, so the person's permission levels
+            // decide them; only Bate's own bridged tools are pre-approved, because the service
+            // asks before it runs them, and `--strict-mcp-config` keeps other MCP servers out.
+            // Act without the bridge (the bot's connectors are off): there is nobody to ask, so
+            // edits are accepted, confined by the engine's sandbox to the folders the bot may
+            // write, and the level of `write` does not hold.
             match p.mode {
                 TurnMode::Plan => {
                     cmd.args(["--permission-mode", "plan"]);
                 }
                 TurnMode::Act => {
-                    cmd.args(["--permission-mode", "acceptEdits"]);
+                    let mode = if bridge_on(p) {
+                        "default"
+                    } else {
+                        "acceptEdits"
+                    };
+                    cmd.args(["--permission-mode", mode]);
                 }
                 TurnMode::ReadOnly => {
                     cmd.args(["--permission-mode", "default"]);
@@ -1507,7 +1514,7 @@ mod tests {
         assert!(
             args.windows(2)
                 .any(|w| w == ["--permission-mode", "acceptEdits"]),
-            "act mode must accept edits only: {args:?}"
+            "with no bridge there is nobody to ask, so only edits are accepted: {args:?}"
         );
         assert!(
             !args.contains(&"--allowedTools"),
@@ -1576,14 +1583,32 @@ mod tests {
             let tool = args
                 .windows(2)
                 .any(|w| w == ["--permission-prompt-tool", "mcp__bate__approve"]);
-            (tool, args.iter().any(|a| a == "--strict-mcp-config"))
+            let mode = args
+                .windows(2)
+                .find(|w| w[0] == "--permission-mode")
+                .map(|w| w[1].clone())
+                .unwrap_or_default();
+            (tool, args.iter().any(|a| a == "--strict-mcp-config"), mode)
         };
-        assert_eq!(has(TurnMode::Act, vec![bridge.clone()]), (true, true));
-        assert_eq!(has(TurnMode::Plan, vec![bridge.clone()]), (false, true));
-        assert_eq!(has(TurnMode::Act, Vec::new()), (false, false));
+        let want = |tool, strict, mode: &str| (tool, strict, mode.to_owned());
+        assert_eq!(
+            has(TurnMode::Act, vec![bridge.clone()]),
+            want(true, true, "default")
+        );
+        assert_eq!(
+            has(TurnMode::Plan, vec![bridge.clone()]),
+            want(false, true, "plan")
+        );
+        assert_eq!(
+            has(TurnMode::Act, Vec::new()),
+            want(false, false, "acceptEdits")
+        );
         let mut off = bridge;
         off.enabled = false;
-        assert_eq!(has(TurnMode::Act, vec![off]), (false, false));
+        assert_eq!(
+            has(TurnMode::Act, vec![off]),
+            want(false, false, "acceptEdits")
+        );
     }
 
     #[test]

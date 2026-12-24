@@ -23,6 +23,10 @@ use std::time::{Duration, Instant};
 
 const MAX_HEAD: u64 = 8 * 1024;
 const MAX_BODY: usize = 1024 * 1024;
+/// Most bytes of the `approve` tool's allow answer for a file change, input included: the whole
+/// change is shown on its card. Escaped twice on its way back to the CLI it stays well inside
+/// `MAX_BODY` and the 1 MiB of a stdio line.
+pub const APPROVE_FILE_ANSWER_MAX: usize = 128 * 1024;
 const READ_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long a call that runs may take. A call that waits for the person (or for a peer's answer)
 /// has no limit of Bate's.
@@ -1351,7 +1355,10 @@ pub fn tool_schemas() -> Value {
         },
         {
             "name": "approve",
-            "description": "Permission prompt for a headless `claude` command-line turn: asks this bot's permissions, and the person where they say so, whether a shell, web or other tool may run. Answers one JSON object, `{\"behavior\":\"allow\",\"updatedInput\":...}` or `{\"behavior\":\"deny\",\"message\":...}`.",
+            "description": "Permission prompt for a headless `claude` command-line turn: asks this bot's permissions, and the person where they say so, whether a file change or a shell, web or other tool may run. Answers one JSON object, `{\"behavior\":\"allow\",\"updatedInput\":...}` or `{\"behavior\":\"deny\",\"message\":...}`.",
+            // The answer echoes the input. Past 50,000 characters the CLI would put it in a file
+            // and read no verdict.
+            "_meta": {"anthropic/maxResultSizeChars": APPROVE_FILE_ANSWER_MAX},
             "inputSchema": {
                 "type": "object",
                 "properties": {
