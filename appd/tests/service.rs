@@ -46857,7 +46857,9 @@ fn a_recording_keeps_nothing_typed_or_chosen_and_no_query() {
         Some(&session),
         "Runtime.evaluate",
         json!({"awaitPromise": true, "expression":
-            "new Promise(done => document.querySelector('iframe').onload = done)"}),
+            // The frame may have loaded already.
+            "new Promise(done => { const f = document.querySelector('iframe'); \
+             f.contentDocument.querySelector('input') ? done() : f.onload = done; })"}),
     );
     let mut fill = |find: &str, text: &str| {
         person.eval(&format!("{find}.focus()"));
@@ -47048,8 +47050,14 @@ fn row_of(w: &mut Window) -> Value {
 
 #[test]
 fn a_recording_has_the_browser_from_start_to_stop_and_is_stopped_once() {
-    let (_home, _service, mut w, bot) = browser_service("record-takes");
+    let (home, _service, mut w, bot) = browser_service("record-takes");
     w.ok("start_recording", json!({"bot": bot}));
+    assert!(
+        complete_lines(&home.join("chrome.log"))
+            .iter()
+            .any(|l| l == "Page.bringToFront"),
+        "the recorded tab is in front"
+    );
     assert_eq!(row_of(&mut w)["recording"], true);
     assert_eq!(row_of(&mut w)["browserTaken"], true);
     // A second start would throw away what is recorded, and so would another profile.

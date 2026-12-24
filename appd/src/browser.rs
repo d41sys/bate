@@ -110,7 +110,9 @@ const WATCH: &str = r#"(() => {
     const by = g.getAttribute('aria-labelledby');
     const named = by && document.getElementById(by);
     const legend = g.querySelector(':scope > legend');
-    return clean(g.getAttribute('aria-label') || (named && named.textContent) || (legend && legend.textContent));
+    // A button that names its list shows what was chosen in it.
+    const title = named && !named.closest('button,[role=combobox]') && named.textContent;
+    return clean(g.getAttribute('aria-label') || title || (legend && legend.textContent));
   };
   const FIELDS = 'input,textarea,select,[contenteditable]';
   // The words of `el` without what is in a field inside it.
@@ -138,7 +140,8 @@ const WATCH: &str = r#"(() => {
   const address = () => (location.protocol + '//' + location.host + location.pathname).slice(0, 2000);
   const selOf = el => {
     if (!el || !el.tagName) return '';
-    const short = v => v && !/\d{4}/.test(v) ? v.slice(0, 60) : '';
+    // Whole or not at all: a part of a saved secret could not be told and taken out.
+    const short = v => v && v.length <= 60 && !/\d{4}/.test(v) ? v : '';
     if (short(el.id)) return '#' + short(el.id);
     const tid = el.getAttribute && el.getAttribute('data-testid');
     if (short(tid)) return `[data-testid="${short(tid)}"]`;
@@ -177,16 +180,20 @@ const WATCH: &str = r#"(() => {
     }
     const label = e.target.closest('label');
     // A label passes the press on to its field or box, which is recorded then.
-    if (label && label.control && !label.control.contains(e.target)) return;
+    // A link or a control of its own in the label does not, and counts.
+    if (label && label.control && !label.control.contains(e.target)
+        && !e.target.closest('a,button,input,select,textarea,summary,[role=button],[role=link]')) return;
     if (e.target.closest(CHOICE)) {
       send({ kind: 'choose', label: groupOf(e.target), url: address() });
       return;
     }
-    const el = e.target.closest('a,button,input,select,textarea,summary,[role=button],[role=link],[role=tab],[role=menuitem]') || e.target;
+    const el = e.target.closest('a,button,input,select,textarea,summary,[role=button],[role=link],[role=tab],[role=menuitem],[role=combobox],[aria-haspopup=listbox]') || e.target;
     let role = roleOf(el);
     if (role === 'submit' || role === 'reset') role = 'button';
     // Text is kept of what is a command, and a field is named; of anything else, neither.
-    const named = ['button', 'link', 'tab', 'menuitem'].includes(role) || el.matches('input,textarea,select');
+    // The button of a dropdown shows the choice: that is no name.
+    const named = el.matches('input,textarea,select')
+      || ['button', 'link', 'tab', 'menuitem'].includes(role) && !el.matches('[aria-haspopup=listbox],[role=combobox]');
     send({ kind: 'click', role, label: named ? labelOf(el) : '', selector: selOf(el), url: address() });
   }, true);
   addEventListener('change', e => {
@@ -1846,6 +1853,12 @@ impl Handle {
     }
 }
 
+/// The kinds of thing a drafted step says were clicked.
+const ROLES: [&str; 17] = [
+    "button", "link", "tab", "menuitem", "editor", "combobox", "select", "field", "summary",
+    "text", "email", "search", "password", "number", "tel", "url", "file",
+];
+
 /// Drafts a `SKILL.md` from recorded steps. No step holds what was typed or chosen; a saved
 /// secret that shows up in a name or an address is replaced by `[secret <name>]`.
 pub fn draft_skill(
@@ -1883,11 +1896,12 @@ pub fn draft_skill(
                 lines.push(format!("Open `{clean_url}`."));
             }
             "click" => {
-                let role = if step.role.is_empty() {
-                    "element"
-                } else {
-                    step.role.as_str()
-                };
+                // The page chooses its `role` attribute: only a known word is copied.
+                let role = ROLES
+                    .iter()
+                    .find(|r| **r == step.role)
+                    .copied()
+                    .unwrap_or("element");
                 lines.push(format!("Click {role} {target}."));
             }
             "select" | "choose" => lines.push(if clean_label.is_empty() {
@@ -3748,7 +3762,21 @@ mod tests {
                 ..Default::default()
             },
         ];
+        let mut steps = steps;
+        steps.push(RecordedStep {
+            kind: "click".into(),
+            role: "button".into(),
+            label: format!("{} s3cr3t-pass!", "a".repeat(35)),
+            ..Default::default()
+        });
         let md = draft_skill("shop-signin", "Sign in to shop.", &steps, &secrets);
+        let long = md
+            .lines()
+            .find(|l| l.contains("aaaaa"))
+            .and_then(|l| l.split('"').nth(1))
+            .expect("the long label");
+        assert_eq!(long.chars().count(), 40, "{md}");
+        assert!(!md.contains("s3cr"), "{md}");
         assert!(md.contains("name: shop-signin"), "{md}");
         assert!(
             md.contains("1. Open `https://shop.example.com/login`."),

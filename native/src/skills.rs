@@ -267,6 +267,12 @@ pub fn chosen(app: &mut App, folder: &std::path::Path) {
 
 /// A preview or stopped recording that was asked for has come, or was refused.
 pub fn opened(app: &mut App) {
+    // A recording that ended another way takes the armed Discard with it.
+    if let Some(bot) = &app.skills.discarding
+        && !app.state.bots.iter().any(|b| &b.id == bot && b.recording)
+    {
+        app.skills.discarding = None;
+    }
     if let Some((key, bot)) = app.skills.stopping.clone() {
         if let Some(value) = app.state.pages.get(&key).cloned() {
             app.skills.stopping = None;
