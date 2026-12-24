@@ -189,6 +189,7 @@ while IFS= read -r line; do
           result "$id" '{"stopReason":"end_turn"}' ;;
         *'claude remote'*)
           say '{"jsonrpc":"2.0","id":931,"method":"session/request_permission","params":{"sessionId":"s1","toolCall":{"_meta":{"claudeCode":{"toolName":"Agent"}},"toolCallId":"r1","rawInput":{"isolation":"remote","prompt":"go"},"title":"Task","kind":"think"},"options":[{"optionId":"o","name":"Yes","kind":"allow_once"},{"optionId":"no","name":"No","kind":"reject_once"}]}}'
+          IFS= read -r line; printf "%s\n" "$line" >> agent.log
           result "$id" '{"stopReason":"end_turn"}' ;;
         *'claude long'*)
           ask() { say "{\"jsonrpc\":\"2.0\",\"id\":$1,\"method\":\"session/request_permission\",\"params\":{\"sessionId\":\"s1\",\"toolCall\":{\"_meta\":{\"claudeCode\":{\"toolName\":\"mcp__shop__mail\"}},\"toolCallId\":\"w$1\",\"rawInput\":{$2},\"title\":\"w$1\",\"kind\":\"other\"},\"options\":[{\"optionId\":\"o\",\"name\":\"Yes\",\"kind\":\"allow_once\"},{\"optionId\":\"no\",\"name\":\"No\",\"kind\":\"reject_once\"}]}}"; }
