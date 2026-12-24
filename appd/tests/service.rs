@@ -24090,6 +24090,205 @@ fn approve_call(id: u64, tool: &str, input: Value) -> String {
     .to_string()
 }
 
+/// A mock `codex app-server`. A turn asks what `ask` in the bot's folder names (`command` or
+/// `file`, then a path): approved, it does it, the way an agent would, and also tries the port in
+/// `port` if there is one. What came of it is in `did.log`, and every line it was sent in
+/// `in.log`.
+fn mock_codex(dir: &Path) -> PathBuf {
+    let path = dir.join("mock-codex.sh");
+    fs::write(
+        &path,
+        r#"#!/bin/sh
+printf '%s\n' "$*" > argv.log
+: > in.log
+: > did.log
+done_() {
+  printf '{"method":"turn/completed","params":{"threadId":"th-1","turn":{"status":"%s"}}}\n' "$1"
+}
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> in.log
+  case "$line" in
+    *'"method":"initialize"'*) printf '{"id":1,"result":{}}\n' ;;
+    *'"method":"thread/'*)
+      case "$line" in *'"approvalPolicy":"never"'*) policy=never ;; *) policy=untrusted ;; esac
+      printf '{"id":2,"result":{"thread":{"id":"th-1"},"approvalPolicy":"%s","activePermissionProfile":{"id":"bate-asks"}}}\n' "$policy" ;;
+    *'"method":"turn/start"'*)
+      printf '{"id":3,"result":{"turn":{"id":"tu-1"}}}\n'
+      { read -r what; read -r where; } < ask
+      if [ "$what" = command ]; then
+        printf '{"id":0,"method":"item/commandExecution/requestApproval","params":{"itemId":"i1","command":"echo x > %s","cwd":"%s"}}\n' "$where" "$PWD"
+      else
+        printf '{"method":"item/started","params":{"item":{"type":"fileChange","id":"i1","changes":[{"path":"%s","kind":{"type":"add"},"diff":"hi\\n"}]}}}\n' "$where"
+        printf '{"id":0,"method":"item/fileChange/requestApproval","params":{"itemId":"i1"}}\n'
+      fi ;;
+    *'"method":"turn/interrupt"'*) done_ interrupted ;;
+    *'"decision":"accept"'*)
+      echo x > "$where" 2>/dev/null; echo "write $?" >> did.log
+      if [ -f port ]; then
+        /usr/bin/nc -z -w 2 127.0.0.1 "$(/bin/cat port)" 2>/dev/null; echo "connect $?" >> did.log
+      fi
+      done_ completed ;;
+    *'"decision":"decline"'*)
+      # An interrupted turn ends by its interrupt.
+      [ -f hold ] || done_ completed ;;
+  esac
+done
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    path
+}
+
+#[test]
+fn codex_cli_asks_and_the_levels_decide_within_the_bots_limits() {
+    build_engine();
+    let home = home("cli-codex");
+    let bin = std::env::temp_dir().join(format!("bate-cli-codex-bin-{}", std::process::id()));
+    let outside = std::env::temp_dir().join(format!("bate-cli-codex-out-{}", std::process::id()));
+    for dir in [&bin, &outside] {
+        let _ = fs::remove_dir_all(dir);
+        fs::create_dir_all(dir).unwrap();
+    }
+    let outside = outside.canonicalize().unwrap();
+    let _service = Service::start_with(&home, |c| {
+        c.env_remove("APPD_ENGINE")
+            .env("PATH", format!("{}:/usr/bin:/bin", bin.display()));
+    });
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    let dir = home.join("bots").join(&bot).canonicalize().unwrap();
+    let mock = mock_codex(&bin);
+    w.ok("set_disk_access", json!({"bot": bot, "wholeDisk": false}));
+    w.ok(
+        "set_agent",
+        json!({"bot": bot, "command": ["cli", "codex", mock.to_string_lossy()]}),
+    );
+    let mut turns = 0;
+    // One turn: `choice` answers the question, if one is to open.
+    let mut turn = |w: &mut Window, what: &str, at: &Path, choice: Option<&str>| -> Value {
+        turns += 1;
+        let _ = fs::remove_file(at);
+        fs::write(dir.join("ask"), format!("{what}\n{}\n", at.display())).unwrap();
+        let nonce = format!("n{turns}");
+        w.ok("prompt", json!({"bot": bot, "nonce": nonce, "text": "go"}));
+        let mut card = Value::Null;
+        loop {
+            let frame = w.wait_for(|f| {
+                f["type"] == "transcript"
+                    && f["bot"] == bot
+                    && matches!(f["entry"]["type"].as_str(), Some("question" | "turn_end"))
+            });
+            if frame["entry"]["type"] == "turn_end" {
+                assert_eq!(frame["entry"]["reason"], "done", "{frame}");
+                return card;
+            }
+            card = frame["entry"].clone();
+            let choice = choice.unwrap_or_else(|| panic!("asked: {card}"));
+            w.ok(
+                "answer",
+                json!({"bot": bot, "question": card["question"], "choice": choice}),
+            );
+        }
+    };
+    let did = || fs::read_to_string(dir.join("did.log")).unwrap();
+    let inside = dir.join("made.txt");
+
+    // `ask`: one question, and the answer is obeyed.
+    let card = turn(&mut w, "file", &inside, Some("Approve"));
+    assert_eq!(card["kind"], "write", "{card}");
+    assert_eq!(card["target"], inside.to_str().unwrap(), "{card}");
+    assert!(card["detail"].as_str().unwrap().contains("+ hi"), "{card}");
+    assert!(inside.exists(), "{}", did());
+    turn(&mut w, "file", &inside, Some("Deny"));
+    assert!(!inside.exists());
+    let card = turn(&mut w, "command", &inside, Some("Approve"));
+    assert_eq!(card["kind"], "run", "{card}");
+    assert!(inside.exists(), "{}", did());
+
+    // `always` asks nothing, but a secret file and a write out of the folder.
+    w.ok(
+        "set_permission",
+        json!({"bot": bot, "kind": "write", "level": "always"}),
+    );
+    turn(&mut w, "file", &inside, None);
+    assert!(inside.exists());
+    let secret = dir.join(".env");
+    let card = turn(&mut w, "file", &secret, Some("Deny"));
+    assert_eq!(card["kind"], "hard_stop", "{card}");
+    assert!(!secret.exists());
+    turn(&mut w, "file", Path::new("/etc/bate-never"), None);
+    assert!(did().is_empty(), "declined unasked: {}", did());
+
+    // What the person approves still cannot leave the bot's folder, nor reach a host it may not.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    fs::write(
+        dir.join("port"),
+        listener.local_addr().unwrap().port().to_string(),
+    )
+    .unwrap();
+    w.ok("set_network", json!({"bot": bot, "hosts": []}));
+    wait_for_stop(&mut w);
+    let out = outside.join("escaped.txt");
+    turn(&mut w, "command", &out, Some("Approve"));
+    assert!(!out.exists(), "written outside: {}", did());
+    assert!(
+        did().contains("write ") && !did().contains("write 0"),
+        "{}",
+        did()
+    );
+    assert!(
+        did().contains("connect ") && !did().contains("connect 0"),
+        "{}",
+        did()
+    );
+    fs::remove_file(dir.join("port")).unwrap();
+
+    // `never` refuses with no question.
+    w.ok(
+        "set_permission",
+        json!({"bot": bot, "kind": "run", "level": "never"}),
+    );
+    turn(&mut w, "command", &inside, None);
+    assert!(!inside.exists() && did().is_empty(), "{}", did());
+
+    // The command line holds codex to Bate's profile, never to one that lifts its sandbox.
+    let argv = fs::read_to_string(dir.join("argv.log")).unwrap();
+    assert!(argv.starts_with("app-server "), "{argv}");
+    assert!(
+        argv.contains(r#"default_permissions="bate-asks""#),
+        "{argv}"
+    );
+    assert!(argv.contains("network.enabled=false"), "{argv}");
+
+    // Stop while a question is open: it is refused, the turn is interrupted, nothing is done.
+    w.ok(
+        "set_permission",
+        json!({"bot": bot, "kind": "run", "level": "ask"}),
+    );
+    fs::write(dir.join("hold"), "").unwrap();
+    let _ = fs::remove_file(&inside);
+    fs::write(dir.join("ask"), format!("command\n{}\n", inside.display())).unwrap();
+    w.ok("prompt", json!({"bot": bot, "nonce": "stop", "text": "go"}));
+    w.wait_for(|f| {
+        f["type"] == "transcript" && f["bot"] == bot && f["entry"]["type"] == "question"
+    });
+    w.ok("abort", json!({"bot": bot}));
+    let ended = w.wait_for(|f| {
+        f["type"] == "transcript" && f["bot"] == bot && f["entry"]["type"] == "turn_end"
+    });
+    assert_eq!(ended["entry"]["reason"], "aborted", "{ended}");
+    let sent = fs::read_to_string(dir.join("in.log")).unwrap();
+    // The conversation the first turn began is the one that goes on.
+    assert!(sent.contains(r#""method":"thread/resume""#), "{sent}");
+    assert!(sent.contains(r#""threadId":"th-1""#), "{sent}");
+    assert!(sent.contains("turn/interrupt"), "{sent}");
+    assert!(sent.contains(r#""decision":"decline""#), "{sent}");
+    assert!(!inside.exists() && did().is_empty(), "{}", did());
+    let _ = fs::remove_dir_all(&outside);
+    let _ = fs::remove_dir_all(&bin);
+}
+
 #[test]
 fn claude_cli_shell_and_web_tools_ask_the_person_through_the_approve_tool() {
     build_engine();

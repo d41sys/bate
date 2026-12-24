@@ -203,7 +203,11 @@ pub fn engine_notice(agent: Option<&[String]>, whole_disk: bool) -> Option<(Stri
         rest.push("Its model requests are not seen, so no token limit is enforced on it.");
     }
     if matches!(words[..], ["cli", "codex", ..]) {
-        first.push_str(" Codex runs here without your own network and extra-folder settings.");
+        first.push_str(
+            " Codex runs here without your own network and extra-folder settings. It asks before \
+             it changes a file or runs a command, unless your own Codex rules already allow the \
+             command; this bot's permissions then decide.",
+        );
     }
     Some((first, rest.join(" ")))
 }
@@ -935,6 +939,10 @@ mod tests {
             "{own}"
         );
         let codex = notice("cli codex", false);
+        assert!(
+            codex.contains("this bot's permissions then decide"),
+            "{codex}"
+        );
         assert!(
             codex.contains("without your own network and extra-folder settings"),
             "{codex}"

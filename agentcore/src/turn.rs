@@ -3794,6 +3794,7 @@ impl Turn {
             options: OPTIONS.map(String::from).to_vec(),
             kind: Some(kind),
             target: Some(target),
+            detail: None,
             secret: None,
             risk,
         });
@@ -3816,6 +3817,7 @@ impl Turn {
             options: vec![DENY.to_owned()],
             kind: None,
             target: None,
+            detail: None,
             secret: Some(wanted.clone()),
             risk: None,
         });

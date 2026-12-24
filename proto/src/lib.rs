@@ -463,6 +463,10 @@ pub enum Event {
         /// With `kind`: the exact action (the command, the path, the connector tool).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         target: Option<String>,
+        /// What the card shows under the target: the change a file edit would make, or the input
+        /// of a tool. Secrets are already removed.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        detail: Option<String>,
         /// Set when the question asks the person for a secret: the options are `Deny` only,
         /// and the service answers `Approve` once the person has typed it and it is in the Keychain (see `secrets`).
         #[serde(default, skip_serializing_if = "Option::is_none")]

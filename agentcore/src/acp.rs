@@ -2854,6 +2854,7 @@ impl Bridge {
             options,
             target,
             kind,
+            detail: None,
             secret: None,
             risk: None,
         });
@@ -2881,6 +2882,7 @@ impl Bridge {
             options: vec![APPROVE.into(), DENY.into()],
             target: Some(target),
             kind: Some(kind),
+            detail: None,
             secret: None,
             risk: None,
         });

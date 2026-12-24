@@ -12557,6 +12557,7 @@ impl Core {
             options: vec![APPROVE.into(), DENY.into()],
             kind: Some(Kind::Run),
             target: Some(command.clone()),
+            detail: None,
             secret: None,
             risk: None,
         };
@@ -13570,6 +13571,7 @@ impl Core {
             options: vec![DISMISS.to_owned()],
             kind: None,
             target: Some(p.target.clone()),
+            detail: None,
             secret: None,
             risk: None,
         })
@@ -13878,6 +13880,7 @@ impl Core {
                     options: vec![APPROVE.to_owned(), DENY.to_owned()],
                     kind: Some(kind),
                     target: Some(target.clone()),
+                    detail: None,
                     secret: None,
                     risk: risk.clone(),
                 })
@@ -14695,6 +14698,7 @@ impl Core {
             options: vec![DENY.to_owned()],
             kind: None,
             target: None,
+            detail: None,
             secret: Some(wanted),
             risk: None,
         })
@@ -17878,6 +17882,7 @@ impl Core {
                 options,
                 kind: kind_opt,
                 target,
+                detail: _,
                 secret,
                 risk,
             } => {

@@ -3,6 +3,8 @@
 //! without needing an npm ACP adapter. Speaks the exact same Bate engine protocol (`PROTOCOL.md`)
 //! on stdin/stdout as `agentcore` and `agentcore acp`.
 
+mod codex;
+
 use crate::tools::{OUTPUT_CAP, kill_group, lock};
 use proto::agents::{Agent, Cli as Kind, Plan, Resume, cli_rest};
 use proto::connectors::{Connector, Transport};
@@ -377,7 +379,8 @@ fn handle_line(kind: Kind, line: &str, st: &mut ParseState) {
     };
     match kind {
         Kind::Claude => handle_claude(&v, st),
-        Kind::Codex => handle_codex(&v, st),
+        // Talked to over its own protocol: see `codex`.
+        Kind::Codex => {}
         Kind::Pi | Kind::Omp => handle_pi(&v, st),
         Kind::OpenCode => handle_opencode(&v, st),
     }
@@ -495,123 +498,6 @@ fn handle_claude(v: &Value, st: &mut ParseState) {
                     .unwrap_or("claude CLI turn failed");
                 st.error = Some(msg.to_owned());
             }
-        }
-        _ => {}
-    }
-}
-
-fn handle_codex(v: &Value, st: &mut ParseState) {
-    match v["type"].as_str().unwrap_or("") {
-        "thread.started" => {
-            if let Some(tid) = v["thread_id"].as_str().filter(|s| !s.is_empty()) {
-                st.session_id = Some(tid.to_owned());
-            }
-        }
-        "item.started" => {
-            let item = &v["item"];
-            let id = item["id"]
-                .as_str()
-                .filter(|s| !s.is_empty())
-                .map_or_else(|| st.next_id("codex"), str::to_owned);
-            match item["type"].as_str().unwrap_or("") {
-                "command_execution" => {
-                    let cmd = item["command"].as_str().unwrap_or("");
-                    st.emit_tool_start(id, "run".into(), json!({"command": cmd}));
-                }
-                "mcp_tool_call" => {
-                    let tool = codex_mcp_tool(item);
-                    let args = item["arguments"].clone();
-                    st.emit_tool_start(id, tool, args);
-                }
-                "file_change" => {
-                    st.emit_tool_start(id, "edit".into(), json!({"changes": item["changes"]}));
-                }
-                _ => {}
-            }
-        }
-        "item.completed" => {
-            let item = &v["item"];
-            let id = item["id"].as_str().unwrap_or("").to_owned();
-            match item["type"].as_str().unwrap_or("") {
-                "agent_message" => {
-                    if let Some(t) = item["text"].as_str().filter(|s| !s.is_empty()) {
-                        out(&Event::Text {
-                            delta: t.to_owned(),
-                        });
-                    }
-                }
-                "reasoning" => {
-                    if let Some(t) = item["text"].as_str().filter(|s| !s.is_empty()) {
-                        out(&Event::Thinking {
-                            delta: t.to_owned(),
-                        });
-                    }
-                }
-                "command_execution" => {
-                    let call = if id.is_empty() {
-                        st.next_id("codex")
-                    } else {
-                        id
-                    };
-                    if !st.started_tools.contains(&call) {
-                        let cmd = item["command"].as_str().unwrap_or("");
-                        st.emit_tool_start(call.clone(), "run".into(), json!({"command": cmd}));
-                    }
-                    let output = item["aggregated_output"].as_str().unwrap_or("").to_owned();
-                    let exit = item["exit_code"].as_i64().unwrap_or(0);
-                    st.emit_tool_end(call, output, exit != 0);
-                }
-                "mcp_tool_call" => {
-                    let call = if id.is_empty() {
-                        st.next_id("codex")
-                    } else {
-                        id
-                    };
-                    if !st.started_tools.contains(&call) {
-                        let tool = codex_mcp_tool(item);
-                        let args = item["arguments"].clone();
-                        st.emit_tool_start(call.clone(), tool, args);
-                    }
-                    let output = item["result"].to_string();
-                    let is_err = item["error"].is_string() || item["status"] == "failed";
-                    st.emit_tool_end(call, output, is_err);
-                }
-                "file_change" => {
-                    let call = if id.is_empty() {
-                        st.next_id("codex")
-                    } else {
-                        id
-                    };
-                    if !st.started_tools.contains(&call) {
-                        st.emit_tool_start(
-                            call.clone(),
-                            "edit".into(),
-                            json!({"changes": item["changes"]}),
-                        );
-                    }
-                    let is_err = item["status"] == "failed";
-                    st.emit_tool_end(call, item["changes"].to_string(), is_err);
-                }
-                _ => {}
-            }
-        }
-        "turn.completed" => {
-            let u = &v["usage"];
-            if u.is_object() {
-                st.usage = Some(Tokens {
-                    input: u["input_tokens"].as_u64().unwrap_or(0),
-                    cached: u["cached_input_tokens"].as_u64().unwrap_or(0),
-                    cache_write: 0,
-                    output: u["output_tokens"].as_u64().unwrap_or(0),
-                });
-            }
-        }
-        "turn.failed" | "error" => {
-            let msg = v["error"]["message"]
-                .as_str()
-                .or_else(|| v["message"].as_str())
-                .unwrap_or("codex turn failed");
-            st.error = Some(msg.to_owned());
         }
         _ => {}
     }
@@ -885,36 +771,16 @@ fn build_cli_command_in(
             }
         }
         Kind::Codex => {
-            cmd.arg("exec");
-            let sandbox = match p.mode {
-                TurnMode::Act => "workspace-write",
-                TurnMode::Plan | TurnMode::ReadOnly => "read-only",
-            };
-            // Before `resume`, which takes no `--sandbox` of its own.
-            cmd.args(["--sandbox", sandbox]);
-            if p.mode == TurnMode::ReadOnly {
-                cmd.args(["-c", "web_search=\"disabled\""]);
-            }
-            if let Some(sid) = &p.session_id {
-                cmd.args(["resume", sid]);
-            }
-            cmd.args(["--json", "--skip-git-repo-check"]);
-            // The person's own settings may name a reviewer that decides, with no person, what
-            // leaves the sandbox, or open the sandbox wider: neither holds for a bot.
-            for setting in [
-                r#"approvals_reviewer="user""#,
-                r#"approval_policy="never""#,
-                "sandbox_workspace_write.network_access=false",
-                "sandbox_workspace_write.writable_roots=[]",
-            ] {
-                cmd.args(["-c", setting]);
-            }
-            if let Some(m) = &p.model {
-                cmd.args(["--model", m]);
-            }
+            codex::arguments(&mut cmd, p);
             if !p.mode.is_plan() {
                 give_codex_the_bridge(&mut cmd, &p.connectors);
             }
+            // The model goes with the conversation, and the prompt over the protocol.
+            for setting in codex::extra_arguments(&p.extra_args).1 {
+                cmd.args(["-c", setting]);
+            }
+            cmd.stdin(Stdio::piped());
+            return Ok((cmd, None));
         }
         Kind::Pi | Kind::Omp => {
             cmd.args(["-p", "--mode", "json"]);
@@ -998,7 +864,8 @@ fn run_turn_thread(p: TurnParams, tx: Sender<Input>) {
     };
     let _child_guard = ChildGroupGuard(child.id() as i32);
 
-    let Some(stdout) = child.stdout.take() else {
+    let (stdin, stdout) = (child.stdin.take(), child.stdout.take());
+    let Some(stdout) = stdout else {
         kill_child();
         let _ = tx.send(Input::TurnDone(TurnOutcome {
             session_id: p.session_id,
@@ -1021,23 +888,31 @@ fn run_turn_thread(p: TurnParams, tx: Sender<Input>) {
         ..ParseState::default()
     };
     let mut reader = BufReader::new(stdout);
-    let mut line = String::new();
-    // The id is the service's to keep as soon as the CLI names it: a turn that is cut short
-    // still began that session.
-    let vendor = Agent::Cli(p.kind).capabilities().resume == Resume::VendorId;
-    let mut kept = p.session_id.clone();
-    while reader.read_line(&mut line).unwrap_or(0) > 0 {
-        handle_line(p.kind, &line, &mut st);
-        line.clear();
-        if vendor
-            && st.session_id != kept
-            && let Some(session) = st.session_id.as_deref()
-            && validate_session_id(session)
-        {
-            out(&Event::Session {
-                session: session.to_owned(),
-            });
-            kept.clone_from(&st.session_id);
+    // `codex app-server` is talked to, and stays up after its turn until it is killed.
+    let talked = stdin.map(|stdin| {
+        let ended = codex::drive(&p, stdin, &mut reader, &mut st);
+        kill_child();
+        ended
+    });
+    if talked.is_none() {
+        let mut line = String::new();
+        // The id is the service's to keep as soon as the CLI names it: a turn that is cut short
+        // still began that session.
+        let vendor = Agent::Cli(p.kind).capabilities().resume == Resume::VendorId;
+        let mut kept = p.session_id.clone();
+        while reader.read_line(&mut line).unwrap_or(0) > 0 {
+            handle_line(p.kind, &line, &mut st);
+            line.clear();
+            if vendor
+                && st.session_id != kept
+                && let Some(session) = st.session_id.as_deref()
+                && validate_session_id(session)
+            {
+                out(&Event::Session {
+                    session: session.to_owned(),
+                });
+                kept.clone_from(&st.session_id);
+            }
         }
     }
 
@@ -1076,13 +951,20 @@ fn run_turn_thread(p: TurnParams, tx: Sender<Input>) {
             reason: TurnEnd::Aborted,
             error: None,
         }
-    } else if let Some(msg) = st.error {
+    } else if let Some(msg) = match &talked {
+        Some(Err(why)) => Some(match stderr_text.trim() {
+            "" => why.clone(),
+            detail => format!("{why}: {}", cap_text(detail)),
+        }),
+        _ => st.error,
+    } {
         let (redacted, _) = redact_tool_secrets(&msg);
         Event::TurnEnd {
             reason: TurnEnd::Error,
             error: Some(cap_text(&redacted)),
         }
-    } else if let Ok(s) = status
+    } else if talked.is_none()
+        && let Ok(s) = status
         && !s.success()
     {
         let detail = stderr_text.trim();
@@ -1244,7 +1126,22 @@ pub fn run(args: &[String]) -> i32 {
                 Op::Abort => {
                     if let Some(flag) = &running_abort {
                         flag.store(true, Ordering::SeqCst);
-                        kill_child();
+                        if spec.kind == Kind::Codex {
+                            codex::abort();
+                        } else {
+                            kill_child();
+                        }
+                    }
+                    ok(id);
+                }
+                Op::Answer { question, choice } if spec.kind == Kind::Codex => {
+                    codex::answer(&question, &choice);
+                    ok(id);
+                }
+                Op::Asked { question, error } if spec.kind == Kind::Codex => {
+                    // A question that could not be stored is one the person never sees.
+                    if error.is_some() {
+                        codex::answer(&question, proto::permissions::DENY);
                     }
                     ok(id);
                 }
@@ -1339,31 +1236,6 @@ mod tests {
     }
 
     #[test]
-    fn codex_jsonl_captures_thread_and_usage() {
-        let mut st = ParseState::default();
-        handle_line(
-            Kind::Codex,
-            r#"{"type":"thread.started","thread_id":"th-9"}"#,
-            &mut st,
-        );
-        handle_line(
-            Kind::Codex,
-            r#"{"type":"turn.completed","usage":{"input_tokens":500,"cached_input_tokens":200,"output_tokens":80}}"#,
-            &mut st,
-        );
-        assert_eq!(st.session_id.as_deref(), Some("th-9"));
-        assert_eq!(
-            st.usage,
-            Some(Tokens {
-                input: 500,
-                cached: 200,
-                cache_write: 0,
-                output: 80
-            })
-        );
-    }
-
-    #[test]
     fn pi_json_accumulates_usage_across_rounds() {
         let mut st = ParseState::default();
         handle_line(Kind::Pi, r#"{"type":"session","id":"pi-1"}"#, &mut st);
@@ -1423,13 +1295,8 @@ mod tests {
 
     #[test]
     fn build_cli_command_places_extra_args_before_double_dash_and_prompt() {
-        for kind in [
-            Kind::Claude,
-            Kind::Codex,
-            Kind::Pi,
-            Kind::Omp,
-            Kind::OpenCode,
-        ] {
+        // `codex` is told its model and prompt over its protocol, not on the command line.
+        for kind in [Kind::Claude, Kind::Pi, Kind::Omp, Kind::OpenCode] {
             let params = TurnParams {
                 kind,
                 program: kind.default_bin().into(),
@@ -1453,18 +1320,6 @@ mod tests {
                 "unexpected argv for {kind:?}: {args:?}"
             );
         }
-    }
-
-    #[test]
-    fn codex_unpaired_mcp_tool_call_completion_records_tool_start_before_end() {
-        let mut st = ParseState::default();
-        handle_line(
-            Kind::Codex,
-            r#"{"type":"item.completed","item":{"id":"mcp_1","type":"mcp_tool_call","tool":"search","arguments":{"q":"hi"},"result":"ok","status":"completed"}}"#,
-            &mut st,
-        );
-        assert!(st.started_tools.contains("mcp_1"));
-        assert!(st.ended_tools.contains("mcp_1"));
     }
 
     fn sample_turn_params(kind: Kind, mode: TurnMode, session_id: Option<&str>) -> TurnParams {
@@ -1749,11 +1604,8 @@ mod tests {
         }
 
         let (codex, _) = argv(Kind::Codex, false);
-        assert!(pair(&codex, "--sandbox", "read-only"), "{codex:?}");
+        assert!(!codex.iter().any(|a| a.contains("\"write\"")), "{codex:?}");
         assert!(pair(&codex, "-c", "web_search=\"disabled\""), "{codex:?}");
-        // `exec resume` takes no `--sandbox`: it goes before.
-        let at = |a: &str| codex.iter().position(|x| x == a).unwrap();
-        assert!(at("--sandbox") < at("resume"), "{codex:?}");
 
         let (pi, _) = argv(Kind::Pi, false);
         assert!(pair(&pi, "--tools", "read,grep,find,ls"), "{pi:?}");
@@ -1780,56 +1632,28 @@ mod tests {
     }
 
     #[test]
-    fn codex_resume_preserves_sandbox_workspace_write_and_plan_uses_read_only() {
-        let fresh = sample_turn_params(Kind::Codex, TurnMode::Act, None);
-        let (cmd, _) = build_cli_command(&fresh).unwrap();
-        let args: Vec<&str> = cmd.get_args().map(|a| a.to_str().unwrap()).collect();
-        assert!(
-            args.windows(2)
-                .any(|w| w == ["--sandbox", "workspace-write"]),
-            "fresh codex turn missing sandbox: {args:?}"
-        );
-
-        let resumed = sample_turn_params(Kind::Codex, TurnMode::Act, Some("thr-99"));
-        let (cmd, _) = build_cli_command(&resumed).unwrap();
-        let args: Vec<&str> = cmd.get_args().map(|a| a.to_str().unwrap()).collect();
-        assert!(
-            args.windows(2).any(|w| w == ["resume", "thr-99"]),
-            "missing resume args: {args:?}"
-        );
-        assert!(
-            args.windows(2)
-                .any(|w| w == ["--sandbox", "workspace-write"]),
-            "resumed codex turn must keep --sandbox workspace-write: {args:?}"
-        );
-
-        let plan = sample_turn_params(Kind::Codex, TurnMode::Plan, Some("thr-99"));
-        let (cmd, _) = build_cli_command(&plan).unwrap();
-        let args: Vec<&str> = cmd.get_args().map(|a| a.to_str().unwrap()).collect();
-        assert!(
-            args.windows(2).any(|w| w == ["--sandbox", "read-only"]),
-            "plan codex turn must use --sandbox read-only: {args:?}"
-        );
-    }
-
-    #[test]
-    fn codex_is_held_to_its_sandbox_whatever_the_persons_settings_say() {
-        for (mode, session) in [(TurnMode::Act, None), (TurnMode::Act, Some("thr-99"))] {
-            let (cmd, _) =
-                build_cli_command(&sample_turn_params(Kind::Codex, mode, session)).unwrap();
+    fn codex_is_held_to_bates_profile_whatever_the_persons_settings_say() {
+        for (mode, writes) in [(TurnMode::Act, true), (TurnMode::Plan, false)] {
+            let (cmd, _) = build_cli_command(&sample_turn_params(Kind::Codex, mode, None)).unwrap();
             let args: Vec<&str> = cmd.get_args().map(|a| a.to_str().unwrap()).collect();
             for setting in [
-                // Its automatic reviewer would decide what may leave the sandbox.
+                // Its automatic reviewer would decide what may run.
                 r#"approvals_reviewer="user""#,
-                r#"approval_policy="never""#,
-                "sandbox_workspace_write.network_access=false",
-                "sandbox_workspace_write.writable_roots=[]",
+                r#"default_permissions="bate-asks""#,
+                "permissions.bate-asks.network.enabled=false",
             ] {
                 assert!(
                     args.windows(2).any(|w| w == ["-c", setting]),
                     "{setting}: {args:?}"
                 );
             }
+            let files = args
+                .iter()
+                .find(|a| a.starts_with("permissions.bate-asks.filesystem="))
+                .expect("a profile");
+            assert_eq!(files.contains(r#""."="write""#), writes, "{files}");
+            // Without a refused read, an approved command may be run again with no sandbox.
+            assert!(files.contains(r#"="deny""#), "{files}");
         }
     }
 

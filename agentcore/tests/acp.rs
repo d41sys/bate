@@ -881,6 +881,7 @@ fn the_agents_permission_request_is_a_question_the_service_decides() {
             options: vec!["Approve".into(), "Deny".into()],
             kind: Some(Kind::Run),
             target: Some("ls -la".into()),
+            detail: None,
             secret: None,
             risk: None,
         };
@@ -1748,6 +1749,7 @@ fn client_fs_read_text_file_is_permission_gated_and_supports_slicing() {
             options: vec!["Approve".into(), "Deny".into()],
             kind: Some(Kind::Read),
             target: Some("note.txt".into()),
+            detail: None,
             secret: None,
             risk: None,
         }
@@ -1775,6 +1777,7 @@ fn client_fs_read_text_file_is_permission_gated_and_supports_slicing() {
             options: vec!["Approve".into(), "Deny".into()],
             kind: Some(Kind::Read),
             target: Some("note.txt".into()),
+            detail: None,
             secret: None,
             risk: None,
         }
@@ -1889,6 +1892,7 @@ fn client_fs_write_text_file_is_permission_gated_and_emits_kept_undo() {
             options: vec!["Approve".into(), "Deny".into()],
             kind: Some(Kind::Write),
             target: Some("sub/created.txt".into()),
+            detail: None,
             secret: None,
             risk: None,
         }
@@ -1933,6 +1937,7 @@ fn client_fs_write_text_file_is_permission_gated_and_emits_kept_undo() {
             options: vec!["Approve".into(), "Deny".into()],
             kind: Some(Kind::Write),
             target: Some("existing.txt".into()),
+            detail: None,
             secret: None,
             risk: None,
         }
@@ -1976,6 +1981,7 @@ fn client_terminal_lifecycle_is_permission_gated_and_strips_api_key() {
             options: vec!["Approve".into(), "Deny".into()],
             kind: Some(Kind::Run),
             target: Some("/bin/sh -c printf ran > touched.txt".into()),
+            detail: None,
             secret: None,
             risk: None,
         }

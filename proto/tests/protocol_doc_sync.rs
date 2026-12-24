@@ -398,6 +398,7 @@ impl EventKind {
                 options: Vec::new(),
                 kind: None,
                 target: None,
+                detail: None,
                 secret: None,
                 risk: None,
             },
