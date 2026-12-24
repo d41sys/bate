@@ -901,7 +901,7 @@ fn a_browser_takeover_banner_shows_above_the_composer_only_when_taken_and_hands_
     data.bots[0]["browserTaken"] = json!(true);
     let mut w = opened_on(data, "b1");
     assert!(has_key(&mut w.rt, "browser-banner"));
-    assert!(shows(&mut w.rt, "You have the browser. Maple waits."));
+    assert!(shows(&mut w.rt, "You have Maple's browser."));
     let hand_back = node(&mut w.rt, talk::HAND_BACK).expect("Hand back button");
     assert_eq!(hand_back["label"], "Hand it back");
     let (banner, boxed) = (

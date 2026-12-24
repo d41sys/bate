@@ -707,7 +707,7 @@ fn record_skill_from_browser_and_review_sheet_saves_skill() {
     let mut w = on_page("Skills");
     assert!(has_key(&mut w.rt, "skills-record"));
     press(&mut w, "skills-record");
-    assert!(shows(&mut w.rt, "Record a skill"));
+    assert!(shows(&mut w.rt, "Teach a bot a task"));
     confirm(&mut w);
     quiet(&mut w);
     let started = requests_of(&w.service, "start_recording").remove(0);

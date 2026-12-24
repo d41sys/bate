@@ -218,7 +218,7 @@ generic @0,0,1180,760
      generic #box @358,636,720,92
       textbox #composer @370,644,696,40 v="" ph="Message Wren" multi tab sc=0,0,0,0 end
       generic @370,688,696,32
-       button #attach @370,688,32,32 lb="Attach files or teach a task" tab tip="Attach text, code, PDF, Office files or pictures, up to 25 MiB each"
+       button #attach @370,688,32,32 lb="Attach files or teach a task" tab tip="Attach text, code, PDF, Office files or pictures, up to 25 MiB each, or teach a task"
         image @379,697,14,14 deco
        button #dictate @406,688,32,32 lb="Dictate" tab tip="Dictate with the system's Dictation (on this Mac)"
         image @415,697,14,14 deco

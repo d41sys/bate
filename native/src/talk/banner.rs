@@ -95,23 +95,38 @@ pub fn browser_banner(app: &App, k: &Tokens, bot: &Bot) -> Option<V> {
             !app.state.pages.saves.busy(HAND_BACK_KEY),
         )
     };
-    let open =
-        || button(SHOW_BROWSER, "Open").on_press(|app: &mut App| browser(app, "show_browser"));
-    let (words, waits, buttons) = if bot.recording {
+    let open = || {
+        button(SHOW_BROWSER, "Show browser").on_press(|app: &mut App| browser(app, "show_browser"))
+    };
+    // Said only while a call of the bot's does wait.
+    let waits = if bot.browser_waiting {
+        format!(" {name} waits.")
+    } else {
+        String::new()
+    };
+    // Show browser is first in each.
+    let (words, warns, buttons) = if bot.recording {
         let words = if bot.browser_closed {
-            "The browser is closed. Stop to review what was recorded.".to_owned()
+            format!("{name}'s browser is closed. Stop to review what was recorded.{waits}")
         } else {
-            format!("Recording what you do in {name}'s browser.")
+            format!("Recording what you do in {name}'s browser.{waits}")
         };
         let id = bot.id.clone();
-        let stop = button(STOP_RECORDING, "Stop")
-            .on_press(move |app: &mut App| crate::skills::stop_recording(app, &id));
+        let stop = forms::action(
+            k,
+            STOP_RECORDING,
+            "Stop",
+            Kind::Fill,
+            true,
+            app.skills.stopping.is_none(),
+        )
+        .on_press(move |app: &mut App| crate::skills::stop_recording(app, &id));
         (words, true, vec![open(), stop])
     } else if bot.browser_taken {
         let words = if bot.browser_closed {
-            format!("The browser is closed. {name} waits.")
+            format!("You have {name}'s browser, which is closed.{waits}")
         } else {
-            format!("You have the browser. {name} waits.")
+            format!("You have {name}'s browser.{waits}")
         };
         let back = button(HAND_BACK, "Hand it back")
             .on_press(|app: &mut App| browser(app, "hand_back_browser"));
@@ -119,15 +134,15 @@ pub fn browser_banner(app: &App, k: &Tokens, bot: &Bot) -> Option<V> {
     } else {
         let used = bot.browser_use.as_deref()?;
         let words = if here == Some(used) {
-            format!("{name} is using the browser.")
+            format!("{name}'s browser is in use.")
         } else {
-            format!("{name} is using the browser in another conversation.")
+            format!("{name}'s browser is in use in another conversation.")
         };
         let take = button(TAKE_OVER, "Take over")
             .on_press(|app: &mut App| browser(app, "take_over_browser"));
-        (words, false, vec![take, open()])
+        (words, false, vec![open(), take])
     };
-    let line = controls::banner(k, &words, waits)
+    let line = controls::banner(k, &words, warns)
         .key("browser-banner")
         .role(Role::Status)
         .label(words.clone())

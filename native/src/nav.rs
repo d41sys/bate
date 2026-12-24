@@ -364,11 +364,14 @@ pub fn choices(bots: &[Bot], projects: &[Project], front: Front<'_>) -> Vec<Choi
     }
     if let Some(bot) = front.bot {
         // What is otherwise only in a conversation's list and the message box's `+`.
-        all.push(Choice::new(
-            COMMANDS,
-            format!("Teach {} a task…", bot.name),
-            Do::Teach(bot.id.clone()),
-        ));
+        // A second recording would drop the first, and a turn drives the same browser.
+        if !bot.recording && !bot.busy {
+            all.push(Choice::new(
+                COMMANDS,
+                format!("Teach {} a task…", bot.name),
+                Do::Teach(bot.id.clone()),
+            ));
+        }
         all.push(Choice::new(
             COMMANDS,
             "New temporary conversation",

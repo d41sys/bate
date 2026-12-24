@@ -977,7 +977,7 @@ fn sheet(app: &App, cx: &Cx, k: &Tokens) -> V {
             .into_iter()
             .flatten(),
     );
-    // "Teach this…" and its review.
+    // "Teach <bot> a task…" and its review.
     s = s.children(crate::sheet::view(app, cx, k));
     // Files held over the chat land in the message box (`onDrop` of `.chat`).
     s.on_drop(|app: &mut App, ev| app.dropped(ev))
@@ -2076,7 +2076,8 @@ fn line(cx: &Cx, app: &App, item: &Item, latest: bool, k: &Tokens) -> V {
 // ---- The message box ----
 
 /// What a person is told before attaching or dropping a file: what a bot can read of it.
-const ATTACH_TIP: &str = "Attach text, code, PDF, Office files or pictures, up to 25 MiB each";
+const ATTACH_TIP: &str =
+    "Attach text, code, PDF, Office files or pictures, up to 25 MiB each, or teach a task";
 const ADD_MENU: &str = "composer:add";
 const ATTACH_KINDS: &str = "Attach files, up to 25 MiB each. Bots read text and code, PDF, .docx, .xlsx, .pptx, and PNG, JPEG, GIF or WebP pictures up to 5 MiB.";
 
@@ -2332,12 +2333,13 @@ fn add_menu(app: &App, cx: &Cx, k: &Tokens, bot: &Bot) -> (V, Option<V>) {
     let list = shown.then(|| {
         let id = bot.id.clone();
         // A recording takes the person's clicks in the browser a turn would be driving.
+        let teach = format!("Teach {} a task…", bot.name);
         let (teach, off) = if bot.recording {
-            ("Teach this… (already recording)", true)
-        } else if app.working() {
-            ("Teach this… (after this reply)", true)
+            (format!("{teach} (already recording)"), true)
+        } else if app.working() || bot.busy {
+            (format!("{teach} (after this reply)"), true)
         } else {
-            ("Teach this…", false)
+            (teach, false)
         };
         let items = vec![
             weft::MenuItem::new("Attach files…")

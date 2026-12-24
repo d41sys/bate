@@ -2425,13 +2425,13 @@ fn ask_bate_in_the_menu_bar_opens_the_panel_without_a_shortcut() {
         ..Setup::new()
     });
     assert!(s.keys.held().is_empty());
-    assert!(s.w.rt.press_tray_item(&["Ask Bate…"]));
+    assert!(s.w.rt.press_tray_item(&["Quick Ask…"]));
     let p = panel_of(&s);
     assert!(p.is_open());
     settle_panel(&p);
     assert!(has_key(&mut p.runtime(), "quick-text"));
     // Pressed again, the panel that is open stays.
-    assert!(s.w.rt.press_tray_item(&["Ask Bate…"]));
+    assert!(s.w.rt.press_tray_item(&["Quick Ask…"]));
     assert!(Rc::ptr_eq(&p, &panel_of(&s)));
 }
 
@@ -2453,7 +2453,7 @@ fn the_offer_of_a_shortcut_suggests_a_free_one_and_is_answered_once() {
     let mut s = offered(keys);
     assert!(shows(
         &mut s.w.rt,
-        "Ask Bate from any app with ⌃⇧Space. Selected text and screenshots stay off until you switch them on in Settings."
+        "Quick Ask from any app: ⌃⇧Space. Selected text and screenshots stay off."
     ));
     // The probe holds nothing.
     assert!(s.keys.held().is_empty());
@@ -2546,6 +2546,72 @@ fn the_answer_can_be_copied_and_a_sent_question_leaves_no_draft() {
         Some("The late blue ones.")
     );
     press_shortcut(&mut s);
+    let q = open_panel(&mut s);
+    assert_eq!(
+        node_of(&mut q.runtime(), "quick-text").expect("the box")["value"],
+        ""
+    );
+}
+
+#[test]
+fn an_offer_is_answered_only_by_a_shortcut_that_was_saved() {
+    let home = Home::new("offer-save");
+    let offered = |after: fn(&Fixture)| {
+        shell_from(Setup {
+            open: Some("b1"),
+            home: Some(home.0.clone()),
+            after: Box::new(after),
+            ..Setup::new()
+        })
+    };
+    // Another app takes the suggested one between the offer and the press: another is suggested.
+    let mut s = offered(|service| {
+        no_shortcut(service);
+        service.refuse("set_quick_ask", "failed", "The disk is full.");
+    });
+    s.keys.refuse("alt+shift+space");
+    assert!(s.w.rt.press_key("quick-offer-set"));
+    s.w.rt.finish_rows();
+    assert!(shows(&mut s.w.rt, "Quick Ask from any app: ⌃⇧Space."));
+    // The service does not save it: the offer is made again the next time.
+    assert!(s.w.rt.press_key("quick-offer-set"));
+    s.w.service.wait_request(|r| r["type"] == "set_quick_ask");
+    idle(&mut s.w);
+    drop(s);
+    let s = offered(no_shortcut);
+    let mut s = s;
+    assert!(has_key(&mut s.w.rt, OFFER));
+}
+
+#[test]
+fn a_shortcut_set_in_settings_ends_the_offer() {
+    let home = Home::new("offer-settings");
+    let offered = |after: fn(&Fixture)| {
+        shell_from(Setup {
+            open: Some("b1"),
+            home: Some(home.0.clone()),
+            after: Box::new(after),
+            ..Setup::new()
+        })
+    };
+    drop(offered(|_| {}));
+    let mut s = offered(no_shortcut);
+    assert!(!has_key(&mut s.w.rt, OFFER));
+}
+
+#[test]
+fn a_question_sent_and_then_closed_does_not_come_back_as_unsent() {
+    let mut s = shell();
+    // The service's answer to the question is late.
+    s.w.service.hold("prompt");
+    let p = open_panel(&mut s);
+    panel_type(&p, "Which plums?");
+    panel_press(&p, "quick-send");
+    let service = &s.w.service;
+    settle(&mut p.runtime(), |_| {
+        !requests_of(service, "prompt").is_empty()
+    });
+    assert!(p.runtime().key_down(&KeyEvent::new("Escape")));
     let q = open_panel(&mut s);
     assert_eq!(
         node_of(&mut q.runtime(), "quick-text").expect("the box")["value"],

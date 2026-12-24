@@ -550,7 +550,15 @@ pub fn view(app: &App, cx: &Cx, k: &Tokens) -> Vec<V> {
         focus: None,
     };
     crate::dialog::dialog(k, cx, ask, |app| {
-        close(app);
+        // A recorded draft cannot be had again: only Cancel throws it away.
+        let recorded = app
+            .addons
+            .sheet
+            .as_ref()
+            .is_some_and(|o| matches!(o.ask, Ask::Skill(skills::Ask::Review { .. })));
+        if !recorded {
+            close(app);
+        }
     })
     .into()
 }

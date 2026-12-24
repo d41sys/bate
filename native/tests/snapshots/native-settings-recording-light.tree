@@ -207,7 +207,7 @@ generic @0,0,1000,700
            generic @497,93,454,90
             generic @497,97,273.24,82
              text @497,97,273.24,18 t="Shortcut"
-             text @497,115,273.24,64 t="Opens a small panel over any app, to ask a bot at once. Off until you set one. It needs Ctrl, Alt or Cmd. “Ask Bate…” in the menu bar opens the same panel."
+             text @497,115,273.24,64 t="Opens a small panel over any app, to ask a bot at once. Off until you set one. It needs Ctrl, Alt or Cmd. “Quick Ask…” in the menu bar opens the same panel."
             generic @786.24,125,164.76,26
              generic @786.24,125,164.76,26
               generic @786.24,125,164.76,26

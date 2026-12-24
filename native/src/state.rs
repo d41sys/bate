@@ -65,6 +65,8 @@ pub struct Bot {
     pub browser_profile: Option<String>,
     pub browser_taken: bool,
     pub recording: bool,
+    /// An action of the bot waits for the browser the person has.
+    pub browser_waiting: bool,
     /// The browser the person has, or records in, has closed.
     pub browser_closed: bool,
     /// The conversation whose turn uses the bot's browser.

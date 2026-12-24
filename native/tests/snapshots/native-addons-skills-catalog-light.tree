@@ -188,10 +188,10 @@ generic @0,0,1000,760
       generic @288,44,680,684
        generic @288,44,680,24
        generic @288,68,680,26
-        heading @288,72,406.35,18 t="Installed"
-        generic @706.35,68,261.65,26
-         button #skills-record @706.35,68,147.02,26 lb="Record from browser…" tab
-          text @714.35,73.5,131.02,15 t="Record from browser…"
+        heading @288,72,454.68,18 t="Installed"
+        generic @754.68,68,213.32,26
+         button #skills-record @754.68,68,98.69,26 lb="Teach a task…" tab
+          text @762.68,73.5,82.69,15 t="Teach a task…"
          button #skills-choose @861.37,68,106.63,26 lb="Choose folder…" tab
           text @869.37,73.5,90.63,15 t="Choose folder…"
        generic @288,94,680,8

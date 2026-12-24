@@ -1,5 +1,5 @@
 //! Quick Ask (PROTOCOL.md, "Quick Ask"; `QuickAsk.tsx`, `quick.ts`): a
-//! global shortcut, or "Ask Bate…" in the menu bar, opens a small window over any app, to ask a
+//! global shortcut, or "Quick Ask…" in the menu bar, opens a small window over any app, to ask a
 //! bot at once. A bot, one box and Send; the answer comes in the same window, with the card of a
 //! question the bot raises, Copy, and "Open in Bate" goes on in the main window. What is written
 //! and not sent is kept for the next time. Until the person has answered it, a chat offers once
@@ -424,7 +424,7 @@ pub fn toggle(app: &mut App, act: &mut Act) {
     open(app, act);
 }
 
-/// Opens the panel, unless it is up: what "Ask Bate…" of the menu bar does, with a shortcut or
+/// Opens the panel, unless it is up: what "Quick Ask…" of the menu bar does, with a shortcut or
 /// without one.
 pub fn open(app: &mut App, act: &mut Act) {
     if app.shell.quick.is_open() {
@@ -467,8 +467,8 @@ pub const PLACE: WindowPlace = WindowPlace::PointerScreenAnchored {
 
 /// The panel's window: a connection to the service of its own, and nothing from the last time. A
 /// panel with no frame over every other window, which does not bring Bate forward, opens on the
-/// pointer's screen and closes when the person goes elsewhere (it is made again, empty, the next
-/// time: see [`toggle`]).
+/// pointer's screen and closes when the person goes elsewhere (it is made again the next
+/// time, with what was written and not sent: see [`toggle`]).
 fn panel(of: &App, main: Proxy<App>) -> Rc<Window<App>> {
     let mut app = of.sibling();
     let mut panel = Panel::new(Some(main), of.shell.quick.home.clone());
@@ -782,6 +782,10 @@ pub fn after_lines(app: &mut App) {
         go_on(app);
     } else {
         follow(app);
+        // The offer's Set counts once the service has saved the shortcut.
+        if app.state.pages.saves.saved(&run_key("shortcut")) && app.shell.quick.held.is_some() {
+            answered(app);
+        }
         suggest(app);
     }
 }
@@ -820,6 +824,15 @@ fn offered(app: &App) -> Option<Kept> {
         .filter(|kept| kept.shortcut.is_none())
 }
 
+/// `Alt+Shift+Space` as `Option-Shift-Space`.
+fn spelled(shortcut: &str) -> String {
+    shortcut
+        .replace("Ctrl", "Control")
+        .replace("Alt", "Option")
+        .replace("Cmd", "Command")
+        .replace('+', "-")
+}
+
 /// Finds a shortcut the system gives, to suggest it: each is taken and let go at once.
 fn suggest(app: &mut App) {
     if app.shell.quick.offer.suggested.is_some() || offered(app).is_none() {
@@ -839,15 +852,13 @@ pub fn offer(app: &App, k: &Tokens) -> Option<V> {
     let free = app.shell.quick.offer.suggested?;
     let mut words = match free {
         Some(shortcut) => format!(
-            "Ask Bate from any app with {}.",
+            "Quick Ask from any app: {}.",
             display(&shortcut.to_string())
         ),
-        None => "Ask Bate from any app with a shortcut of your own.".to_owned(),
+        None => "Quick Ask from any app with a shortcut of your own.".to_owned(),
     };
     if !kept.selection && !kept.screenshot {
-        words.push_str(
-            " Selected text and screenshots stay off until you switch them on in Settings.",
-        );
+        words.push_str(" Selected text and screenshots stay off.");
     }
     let button =
         |key: &'static str, label: &str, kind: Kind| forms::action(k, key, label, kind, true, true);
@@ -856,13 +867,15 @@ pub fn offer(app: &App, k: &Tokens) -> Option<V> {
         .role(Role::Status)
         .label(words.clone());
     if let Some(shortcut) = free {
+        // The keys by name, for whoever does not know their signs.
+        line = line.tip(spelled(&shortcut.to_string()));
+    }
+    if let Some(shortcut) = free {
         let shortcut = shortcut.to_string();
         line = line.child(button("quick-offer-set", "Set", Kind::Primary).on_press(
             move |app: &mut App| {
                 crate::settings_quick::set_shortcut(app, Some(&shortcut));
-                if app.shell.quick.held.is_some() {
-                    answered(app);
-                } else {
+                if app.shell.quick.held.is_none() {
                     // Taken meanwhile: another is tried.
                     app.shell.quick.offer.suggested = None;
                     suggest(app);
@@ -973,6 +986,10 @@ fn go_on(app: &mut App) {
     {
         // What was refused is not lost: the words stay in the box, as the page keeps them.
         app.state.compose = None;
+        // And is unsent again for the next panel.
+        if stage == Stage::Sending {
+            locked(&panel_of(app).draft).text.clone_from(&app.text);
+        }
         let panel = panel_mut(app);
         panel.error = Some(why);
         panel.asked = None;
@@ -1038,9 +1055,7 @@ fn go_on(app: &mut App) {
         // Asked, and nothing was refused: the answer is shown.
         Stage::Sending => {
             if app.state.idle() {
-                let panel = panel_mut(app);
-                panel.stage = Stage::Asked;
-                *locked(&panel.draft) = Draft::default();
+                panel_mut(app).stage = Stage::Asked;
             }
         }
         Stage::Writing => {}
@@ -1095,6 +1110,8 @@ fn ask(app: &mut App) {
     panel.nonce = nonce.clone();
     panel.sent_text = typed;
     panel.stage = Stage::Sending;
+    // It has gone: a panel closed from now on does not give it back as unsent.
+    *locked(&panel.draft) = Draft::default();
     let bot = panel.asked.as_ref().map(|(b, _)| b.clone());
     let lines = app.state.send(&text, &nonce);
     app.send_all(lines);

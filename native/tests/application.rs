@@ -244,7 +244,7 @@ fn the_status_item_opens_bate_makes_a_window_and_quits() {
         items,
         [
             "Open Bate",
-            "Ask Bate…",
+            "Quick Ask…",
             "New Window",
             "-",
             "Pause All Bots",

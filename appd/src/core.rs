@@ -339,6 +339,16 @@ pub enum Msg {
     /// A bot's Chrome started or closed.
     BrowserChanged,
     /// A browser skill-recording session finished starting off the core's thread.
+    /// A browser that was not running was asked to show itself: how that went.
+    BrowserShown {
+        client: u64,
+        id: Value,
+        bot: String,
+        command: &'static str,
+        /// What this command took from the bot, given back when it failed.
+        took: Vec<browser::Handle>,
+        result: Result<(), String>,
+    },
     RecordingStarted {
         client: u64,
         id: Value,
@@ -525,6 +535,7 @@ impl Msg {
             Msg::BrowserTaken { .. } => "BrowserTaken".into(),
             Msg::BrowserChanged => "BrowserChanged".into(),
             Msg::RecordingStarted { .. } => "RecordingStarted".into(),
+            Msg::BrowserShown { .. } => "BrowserShown".into(),
             Msg::Desktopped { .. } => "Desktopped".into(),
             Msg::ProjectExited { .. } => "ProjectExited".into(),
             Msg::ConnectorFailed { .. } => "ConnectorFailed".into(),
@@ -2003,6 +2014,8 @@ pub struct Core {
     browsers: HashMap<String, browser::Handle>,
     /// Named browser sub-profiles (`work`, `ephemeral`, etc.) keyed by `(bot, profile_name)`.
     profile_browsers: HashMap<(String, String), browser::Handle>,
+    /// What a bot's running recording took from the bot, to give back when it ends.
+    recording_took: HashMap<String, Vec<browser::Handle>>,
     /// Coalescer for busy-turn queued channel bursts and optional idle debounce.
     coalescer: channels::ChannelCoalescer,
     /// `delivery_outbox` row ids currently being sent off `Core::run`.
@@ -2179,6 +2192,7 @@ impl Core {
             chatgpt_signing: None,
             browsers: HashMap::new(),
             profile_browsers: HashMap::new(),
+            recording_took: HashMap::new(),
             coalescer: channels::ChannelCoalescer::new(channels::channel_debounce_ms()),
             outbox_inflight: HashSet::new(),
             remote_codes: HashMap::new(),
@@ -2664,6 +2678,24 @@ impl Core {
                 self.broadcast(&json!({"type": "bots_changed"}));
             }
             Msg::BrowserChanged => self.broadcast(&json!({"type": "bots_changed"})),
+            Msg::BrowserShown {
+                client,
+                id,
+                bot,
+                command,
+                took,
+                result,
+            } => {
+                if result.is_err() && !took.is_empty() {
+                    took.iter().for_each(browser::Handle::hand_back);
+                    self.browser_ctx.remove(&bot);
+                    self.broadcast(&json!({"type": "bots_changed"}));
+                }
+                let reply = result
+                    .map(|()| json!({}))
+                    .map_err(|e| ("browser_failed", e));
+                self.reply(client, &id, command, reply);
+            }
             Msg::RecordingStarted {
                 client,
                 id,
@@ -2675,7 +2707,10 @@ impl Core {
                         self.broadcast(&json!({"type": "bots_changed"}));
                         Ok(json!({"recording": true, "bot": bot}))
                     }
-                    Err(e) => Err(("browser_failed", e)),
+                    Err(e) => {
+                        self.end_recording_hold(&bot);
+                        Err(("browser_failed", e))
+                    }
                 };
                 self.reply(client, &id, "start_recording", reply);
             }
@@ -5328,6 +5363,8 @@ impl Core {
                 // Chrome closes with the handle.
                 if switched {
                     self.browsers.remove(&bot);
+                    self.profile_browsers.retain(|(of, _), _| of != &bot);
+                    self.recording_took.remove(&bot);
                     self.browser_ctx.remove(&bot);
                 }
                 self.broadcast(&json!({"type": "bots_changed"}));
@@ -5367,24 +5404,49 @@ impl Core {
                 }
                 Ok(Some(json!({})))
             }
-            "take_over_browser" => {
+            command @ ("take_over_browser" | "show_browser") => {
+                let take = command == "take_over_browser";
+                let command = if take {
+                    "take_over_browser"
+                } else {
+                    "show_browser"
+                };
                 let bot = self.bot_of(f)?;
                 self.start_browser(&bot)
                     .map_err(|e| ("browser_failed", e))?;
-                for handle in self.browsers_of(&bot) {
-                    handle.take_over();
+                let mut took = Vec::new();
+                if take {
+                    for handle in self.browsers_of(&bot) {
+                        if handle.take_over() {
+                            took.push(handle.clone());
+                        }
+                    }
+                    self.browser_ctx.remove(&bot);
+                    self.broadcast(&json!({"type": "bots_changed"}));
                 }
-                self.show_browser(&bot);
-                self.browser_ctx.remove(&bot);
-                self.broadcast(&json!({"type": "bots_changed"}));
-                Ok(Some(json!({})))
-            }
-            "show_browser" => {
-                let bot = self.bot_of(f)?;
-                self.start_browser(&bot)
-                    .map_err(|e| ("browser_failed", e))?;
-                self.show_browser(&bot);
-                Ok(Some(json!({})))
+                // A running browser is only brought forward, behind whatever it is doing.
+                if self.browsers_of(&bot).any(browser::Handle::open) {
+                    for handle in self.browsers_of(&bot).filter(|h| h.open()) {
+                        drop(handle.show());
+                    }
+                    return Ok(Some(json!({})));
+                }
+                let shown = self.browsers[&bot].show();
+                let (tx, id) = (self.tx.clone(), id.clone());
+                thread::spawn(move || {
+                    let result = shown
+                        .recv()
+                        .unwrap_or_else(|_| Err("the browser stopped".to_owned()));
+                    let _ = tx.send(Msg::BrowserShown {
+                        client,
+                        id,
+                        bot,
+                        command,
+                        took,
+                        result,
+                    });
+                });
+                Ok(None)
             }
             "list_browser_profiles" => {
                 let bot = self.bot_of(f)?;
@@ -5408,13 +5470,22 @@ impl Core {
                         }
                     }
                 };
+                if self.recording(&bot) || self.recording_took.contains_key(&bot) {
+                    return Err(("busy", "a recording already runs for this bot".into()));
+                }
+                if self.checking(&bot) || self.engines.get(&bot).is_some_and(|r| r.busy) {
+                    return Err(("busy", "the bot is in a turn; stop it first".into()));
+                }
                 self.start_browser(&bot)
                     .map_err(|e| ("browser_failed", e))?;
-                let handle = self
-                    .browsers
-                    .get(&bot)
-                    .expect("browser started above")
-                    .clone();
+                // The person has the browser while they record: the bot does not drive it.
+                let took: Vec<_> = self
+                    .browsers_of(&bot)
+                    .filter(|h| h.take_over())
+                    .cloned()
+                    .collect();
+                self.recording_took.insert(bot.clone(), took);
+                let handle = self.browsers[&bot].clone();
                 let (tx, id) = (self.tx.clone(), id.clone());
                 thread::spawn(move || {
                     let result = handle.start_recording(url);
@@ -5429,12 +5500,13 @@ impl Core {
             }
             "stop_recording" => {
                 let bot = self.bot_of(f)?;
-                let steps = self
-                    .browsers
-                    .get(&bot)
-                    .map(browser::Handle::stop_recording)
-                    .unwrap_or_default();
+                if !self.recording(&bot) {
+                    return Err(bad("nothing is being recorded in this bot's browser"));
+                }
+                // Read before the steps are taken: a keychain that fails loses nothing.
                 let secrets = self.secrets_of(&bot).map_err(|e| ("keychain_failed", e))?;
+                let (steps, cut) = self.browsers[&bot].stop_recording();
+                self.end_recording_hold(&bot);
                 let name = f
                     .get("name")
                     .and_then(Value::as_str)
@@ -5453,6 +5525,7 @@ impl Core {
                     "name": name,
                     "description": description,
                     "steps": steps.len(),
+                    "cut": cut,
                     "markdown": markdown,
                 })))
             }
@@ -6356,6 +6429,14 @@ impl Core {
                 if let Some(next_profile) = browser_profile {
                     let current = self.store.browser_profile(&bot).map_err(internal)?;
                     if current != next_profile {
+                        if self.recording(&bot) {
+                            return Err((
+                                "busy",
+                                "the browser records for this bot; stop the recording first".into(),
+                            ));
+                        }
+                        // What the person has taken stays theirs in the new profile.
+                        let taken = self.browsers_of(&bot).any(browser::Handle::taken);
                         self.store
                             .set_browser_profile(&bot, &next_profile)
                             .map_err(internal)?;
@@ -6363,6 +6444,11 @@ impl Core {
                         // launches with the new isolated `--user-data-dir`.
                         self.browsers.remove(&bot);
                         self.profile_browsers.remove(&(bot.clone(), next_profile));
+                        if taken {
+                            self.start_browser(&bot)
+                                .map_err(|e| ("browser_failed", e))?;
+                            self.browsers[&bot].take_over();
+                        }
                     }
                 }
                 if let Some(next_folders) = extra_folders {
@@ -7865,6 +7951,7 @@ impl Core {
             }
         }
         self.browser_ctx.remove(bot);
+        self.recording_took.remove(bot);
         self.desktop_ctx.remove(bot);
         self.secret_cache.remove(bot);
         if let Some(cp) = &self.cred_proxy {
@@ -7937,6 +8024,9 @@ impl Core {
         let open = self.browsers_of(bot).any(browser::Handle::open);
         if taken {
             row["browserTaken"] = json!(true);
+        }
+        if self.browsers_of(bot).any(browser::Handle::waits) {
+            row["browserWaiting"] = json!(true);
         }
         if recording {
             row["recording"] = json!(true);
@@ -8812,8 +8902,21 @@ impl Core {
         Ok(port)
     }
 
-    /// Starts `bot`'s browser unless it runs. A bot with a network limit has it held to its
-    /// hosts from the start, or not started at all.
+    /// Whether a skill recording runs in a browser of `bot`.
+    fn recording(&self, bot: &str) -> bool {
+        self.browsers_of(bot).any(browser::Handle::recording)
+    }
+
+    /// A recording of `bot` is over: what it took from the bot is given back.
+    fn end_recording_hold(&mut self, bot: &str) {
+        let took = self.recording_took.remove(bot).unwrap_or_default();
+        if !took.is_empty() {
+            took.iter().for_each(browser::Handle::hand_back);
+            self.browser_ctx.remove(bot);
+        }
+        self.broadcast(&json!({"type": "bots_changed"}));
+    }
+
     /// Every browser of `bot` that was started: its default one and its other profiles'.
     fn browsers_of<'a>(&'a self, bot: &'a str) -> impl Iterator<Item = &'a browser::Handle> {
         let others = self
@@ -8822,17 +8925,6 @@ impl Core {
             .filter(move |((of, _), _)| of == bot)
             .map(|(_, handle)| handle);
         self.browsers.get(bot).into_iter().chain(others)
-    }
-
-    /// Brings the windows of `bot`'s open browsers forward, or else starts its own again.
-    fn show_browser(&self, bot: &str) {
-        if self.browsers_of(bot).any(browser::Handle::open) {
-            for handle in self.browsers_of(bot).filter(|h| h.open()) {
-                handle.show();
-            }
-        } else if let Some(handle) = self.browsers.get(bot) {
-            handle.show();
-        }
     }
 
     /// The running turn of `bot` used its browser: the windows say so.
@@ -8846,6 +8938,8 @@ impl Core {
         }
     }
 
+    /// Starts `bot`'s browser unless it runs. A bot with a network limit has it held to its
+    /// hosts from the start, or not started at all.
     fn start_browser(&mut self, bot: &str) -> Result<(), String> {
         if self.browsers.contains_key(bot) {
             return Ok(());

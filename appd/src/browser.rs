@@ -95,14 +95,55 @@ const WATCH: &str = r#"(() => {
     addEventListener(t, e => { if (e.isTrusted) bateUser(t); }, true);
   }
   const clean = s => String(s || '').trim().replace(/\s+/g, ' ').slice(0, 120);
-  // A field that was a password field stays one: "show password" makes it a text field.
+  // A field is secret when it is, was or reads like one for a password or a code, and it stays
+  // secret: "show password" makes it a text field. In doubt, its value is left out.
   const secret = new WeakSet();
-  const isPw = el => {
-    if (!el || el.tagName !== 'INPUT') return false;
-    if (el.type === 'password' || el.autocomplete === 'one-time-code') secret.add(el);
-    return secret.has(el);
+  const AUTO = /(current|new)-password|one-time-code|cc-(number|csc|exp)/i;
+  const WORDS = /passw|pass.?(word|code|phrase)|pwd|secret|cvc|cvv|\bcsc\b|card.?(number|num|no\b)|cardnum|\botp\b|one.?time|\bpin\b/i;
+  const mark = el => {
+    if (!el || (el.tagName !== 'INPUT' && el.tagName !== 'TEXTAREA') || secret.has(el)) return;
+    const get = n => el.getAttribute(n) || '';
+    const labels = Array.from(el.labels || [], l => l.textContent).join(' ');
+    if (el.type === 'password' || AUTO.test(get('autocomplete'))
+        || WORDS.test([get('name'), get('id'), get('aria-label'), get('placeholder'), labels].join(' '))) secret.add(el);
   };
-  addEventListener('focusin', e => isPw(e.target), true);
+  const sweep = node => {
+    if (!node || !node.querySelectorAll) return;
+    mark(node);
+    node.querySelectorAll('input,textarea').forEach(mark);
+  };
+  const changed = records => {
+    for (const r of records) {
+      if (r.type === 'childList') r.addedNodes.forEach(sweep);
+      else {
+        if (r.attributeName === 'type' && /^password$/i.test(r.oldValue || '')) secret.add(r.target);
+        mark(r.target);
+      }
+    }
+  };
+  const seen = new MutationObserver(changed);
+  seen.observe(document, { subtree: true, childList: true, attributes: true,
+    attributeFilter: ['type', 'autocomplete'], attributeOldValue: true });
+  const look = () => { changed(seen.takeRecords()); sweep(document); };
+  look();
+  // Before the page's own handlers, which may turn a password field into a text field.
+  for (const t of ['pointerdown', 'keydown', 'focusin']) addEventListener(t, look, true);
+  const isPw = el => {
+    changed(seen.takeRecords());
+    mark(el);
+    return !!el && secret.has(el);
+  };
+  // An address, with what reads like a password or a code in its query left out.
+  const address = () => {
+    try {
+      const u = new URL(location.href);
+      let cut = false;
+      for (const k of [...u.searchParams.keys()]) {
+        if (WORDS.test(k) || /token|secret|\bcode\b|\bkey\b|auth|session/i.test(k)) { u.searchParams.set(k, '...'); cut = true; }
+      }
+      return (cut ? u.href : location.href).slice(0, 2000);
+    } catch (_) { return ''; }
+  };
   const labelOf = el => {
     if (!el) return '';
     if (el.id) {
@@ -137,7 +178,7 @@ const WATCH: &str = r#"(() => {
   const send = obj => { try { bateUser(JSON.stringify(obj)); } catch (_) {} };
   const noteOpen = () => {
     if (location.protocol === 'http:' || location.protocol === 'https:') {
-      send({ kind: 'open', url: location.href.slice(0, 2000), title: clean(document.title) });
+      send({ kind: 'open', url: address(), title: clean(document.title) });
     }
   };
   noteOpen();
@@ -146,19 +187,19 @@ const WATCH: &str = r#"(() => {
   addEventListener('click', e => {
     if (!e.isTrusted || !(e.target instanceof Element)) return;
     const el = e.target.closest('a,button,input,select,textarea,summary,[role=button],[role=link],label') || e.target;
-    send({ kind: 'click', role: roleOf(el), label: labelOf(el), selector: selOf(el), url: location.href.slice(0, 2000) });
+    send({ kind: 'click', role: roleOf(el), label: labelOf(el), selector: selOf(el), url: address() });
   }, true);
   addEventListener('change', e => {
     if (!e.isTrusted || !(e.target instanceof Element)) return;
     const el = e.target;
     if (el.tagName === 'SELECT') {
       const opt = el.selectedOptions && el.selectedOptions[0] ? clean(el.selectedOptions[0].text) : '';
-      send({ kind: 'select', role: 'select', label: labelOf(el), selector: selOf(el), value: opt, url: location.href.slice(0, 2000) });
+      send({ kind: 'select', role: 'select', label: labelOf(el), selector: selOf(el), value: opt, url: address() });
       return;
     }
     if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {
       const pw = isPw(el);
-      send({ kind: 'type', role: roleOf(el), label: labelOf(el), selector: selOf(el), value: pw ? '' : String(el.value || '').slice(0, 500), password: pw, url: location.href.slice(0, 2000) });
+      send({ kind: 'type', role: roleOf(el), label: labelOf(el), selector: selOf(el), value: pw ? '' : String(el.value || '').slice(0, 500), password: pw, url: address() });
     }
   }, true);
 })();"#;
@@ -1630,7 +1671,7 @@ enum Work {
     Act(Job),
     HandBack,
     /// Bring the browser's window forward, starting the browser if it is closed.
-    Show,
+    Show(Sender<Result<(), String>>),
     StartRecording {
         url: Option<String>,
         reply: Sender<Result<(), String>>,
@@ -1645,6 +1686,7 @@ pub struct Handle {
     work: Sender<Work>,
     taken: Arc<AtomicBool>,
     recording: Arc<AtomicBool>,
+    waits: Arc<AtomicBool>,
     steps: Arc<Mutex<Vec<RecordedStep>>>,
     chrome_gone: ChromeGone,
     thread: Arc<Mutex<Option<thread::JoinHandle<()>>>>,
@@ -1670,6 +1712,7 @@ impl Handle {
         let (work, jobs) = mpsc::channel();
         let taken = Arc::new(AtomicBool::new(false));
         let recording = Arc::new(AtomicBool::new(false));
+        let waits = Arc::new(AtomicBool::new(false));
         let steps = Arc::new(Mutex::new(Vec::new()));
         let chrome_gone = ChromeGone::default();
         let profile_name = profile
@@ -1684,6 +1727,7 @@ impl Handle {
             tx,
             taken: taken.clone(),
             recording: recording.clone(),
+            waits: waits.clone(),
             steps: steps.clone(),
             chrome_gone: chrome_gone.clone(),
             proxy,
@@ -1696,6 +1740,7 @@ impl Handle {
             work,
             taken,
             recording,
+            waits,
             steps,
             chrome_gone,
             thread: Arc::new(Mutex::new(Some(handle))),
@@ -1735,9 +1780,17 @@ impl Handle {
             .map(|gone| gone.load(Ordering::SeqCst))
     }
 
-    /// Brings the browser's window forward.
-    pub fn show(&self) {
-        let _ = self.work.send(Work::Show);
+    /// Brings the browser's window forward. The receiver hears how it went, once the browser's
+    /// thread got to it: a caller that waits does so off `Core::run`.
+    pub fn show(&self) -> Receiver<Result<(), String>> {
+        let (tx, rx) = mpsc::channel();
+        let _ = self.work.send(Work::Show(tx));
+        rx
+    }
+
+    /// Whether an action of the bot waits for the person to hand the browser back.
+    pub fn waits(&self) -> bool {
+        self.waits.load(Ordering::SeqCst)
     }
 
     /// Whether a skill recording session is active on this browser.
@@ -1759,11 +1812,14 @@ impl Handle {
         rx.recv().map_err(|_| "the browser stopped".to_owned())?
     }
 
-    /// Stops recording and returns all captured steps since `start_recording`.
-    pub fn stop_recording(&self) -> Vec<RecordedStep> {
+    /// Stops recording and returns the steps captured since `start_recording`, with whether
+    /// there were more than are kept.
+    pub fn stop_recording(&self) -> (Vec<RecordedStep>, bool) {
         self.recording.store(false, Ordering::SeqCst);
-        let mut steps = self.steps.lock().unwrap_or_else(|e| e.into_inner());
-        std::mem::take(&mut *steps)
+        let mut steps = std::mem::take(&mut *self.steps.lock().unwrap_or_else(|e| e.into_inner()));
+        let cut = steps.len() > MAX_RECORDED_STEPS;
+        steps.truncate(MAX_RECORDED_STEPS);
+        (steps, cut)
     }
 
     /// The user hands the browser back: a waiting action goes on.
@@ -2005,6 +2061,7 @@ struct Browser {
     tx: Sender<Msg>,
     taken: Arc<AtomicBool>,
     recording: Arc<AtomicBool>,
+    waits: Arc<AtomicBool>,
     steps: Arc<Mutex<Vec<RecordedStep>>>,
     chrome_gone: ChromeGone,
     proxy: Option<u16>,
@@ -2043,6 +2100,10 @@ impl Browser {
                     waiting = Some((job, since));
                 }
             }
+            let parked = waiting.is_some();
+            if self.waits.swap(parked, Ordering::SeqCst) != parked {
+                let _ = self.tx.send(Msg::BrowserChanged);
+            }
 
             let step = match &waiting {
                 None => IDLE_TICK,
@@ -2075,15 +2136,16 @@ impl Browser {
                         self.run(job);
                     }
                 }
-                Ok(Work::Show) => {
+                Ok(Work::Show(reply)) => {
                     self.last_used = Instant::now();
                     let shown = self.page().and_then(|page| {
                         let chrome = self.chrome.as_mut().expect("`page` started it");
                         chrome.call(Some(&page), "Page.bringToFront", json!({}))
                     });
-                    if let Err(why) = shown {
+                    if let Err(why) = &shown {
                         log!("bot {}: the browser is not shown: {why}", self.bot);
                     }
+                    let _ = reply.send(shown.map(|_| ()));
                 }
                 Ok(Work::StartRecording { url, reply }) => {
                     self.last_used = Instant::now();
@@ -2136,21 +2198,28 @@ impl Browser {
     }
 
     fn begin_recording(&mut self, url: Option<&str>) -> Result<(), String> {
+        if self.recording.load(Ordering::SeqCst) {
+            return Err("a recording already runs in this browser".to_owned());
+        }
         if let Some(u) = url {
             check_page_url(u, allow_local_urls())?;
         }
-        {
-            let mut steps = self.steps.lock().unwrap_or_else(|e| e.into_inner());
-            steps.clear();
-        }
+        self.steps.lock().unwrap_or_else(|e| e.into_inner()).clear();
         let page = self.page()?;
-        let chrome = self.chrome.as_mut().expect("`page` started it");
         self.recording.store(true, Ordering::SeqCst);
         if let Some(u) = url {
-            let went = chrome.call(Some(&page), "Page.navigate", json!({"url": u}))?;
-            if let Some(error) = went["errorText"].as_str().filter(|e| !e.is_empty()) {
+            let chrome = self.chrome.as_mut().expect("`page` started it");
+            let failed = match chrome.call(Some(&page), "Page.navigate", json!({"url": u})) {
+                Ok(went) => went["errorText"]
+                    .as_str()
+                    .filter(|e| !e.is_empty())
+                    .map(|error| format!("{u} did not open: {error}")),
+                Err(why) => Some(why),
+            };
+            if let Some(why) = failed {
                 self.recording.store(false, Ordering::SeqCst);
-                return Err(format!("{u} did not open: {error}"));
+                self.steps.lock().unwrap_or_else(|e| e.into_inner()).clear();
+                return Err(why);
             }
         }
         Ok(())
@@ -2369,6 +2438,8 @@ impl Chrome {
         thread::spawn(move || {
             let mut reader = BufReader::new(from);
             let mut message = Vec::new();
+            // A tab attached to twice reports each step on both sessions.
+            let mut last = (String::new(), String::new());
             loop {
                 message.clear();
                 let read = (&mut reader)
@@ -2394,7 +2465,11 @@ impl Chrome {
                 {
                     let payload = message["params"]["payload"].as_str().unwrap_or("");
                     if payload.starts_with('{') {
-                        if recording.load(Ordering::SeqCst)
+                        let session = message["sessionId"].as_str().unwrap_or("");
+                        let again = payload == last.0 && session != last.1;
+                        last = (payload.to_owned(), session.to_owned());
+                        if !again
+                            && recording.load(Ordering::SeqCst)
                             && !quiet.load(Ordering::SeqCst)
                             && let Ok(mut step) = serde_json::from_str::<RecordedStep>(payload)
                         {
@@ -2403,7 +2478,8 @@ impl Chrome {
                                 step.value.clear();
                             }
                             let mut list = steps.lock().unwrap_or_else(|e| e.into_inner());
-                            if list.len() < MAX_RECORDED_STEPS {
+                            // One over the limit is kept, to say that steps were left out.
+                            if list.len() <= MAX_RECORDED_STEPS {
                                 list.push(step);
                             }
                         }
@@ -2555,11 +2631,19 @@ impl Chrome {
             .as_str()
             .ok_or("the page could not be used")?
             .to_owned();
+        self.watch(&page)?;
+        self.page = Some(page.clone());
+        Ok(page)
+    }
+
+    /// Sets up the page of session `page`: the user's clicks and keys take the browser over, and
+    /// a recording hears of them.
+    fn watch(&mut self, page: &str) -> Result<(), String> {
         self.world
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .reset(Some(page.clone()));
-        let session = Some(page.as_str());
+            .reset(Some(page.to_owned()));
+        let session = Some(page);
         self.call(session, "Page.enable", json!({}))?;
         // Without it, the page's calls of the binding are not reported.
         self.call(session, "Runtime.enable", json!({}))?;
@@ -2574,14 +2658,13 @@ impl Chrome {
             json!({"source": WATCH, "worldName": WORLD}),
         )?;
         // The page already open gets it too.
-        let context = self.world_context(&page)?;
+        let context = self.world_context(page)?;
         self.call(
             session,
             "Runtime.evaluate",
             json!({"expression": WATCH, "contextId": context}),
         )?;
-        self.page = Some(page.clone());
-        Ok(page)
+        Ok(())
     }
 
     /// Attaches tab `target` as the page to act on, moving the isolated-world tracking to its session.
@@ -2592,12 +2675,7 @@ impl Chrome {
             json!({"targetId": target, "flatten": true}),
         )?;
         let page = attached["sessionId"].as_str().ok_or(failed)?.to_owned();
-        self.world
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .reset(Some(page.clone()));
-        self.call(Some(&page), "Page.enable", json!({}))?;
-        self.call(Some(&page), "Runtime.enable", json!({}))?;
+        self.watch(&page)?;
         self.page = Some(page.clone());
         Ok(page)
     }

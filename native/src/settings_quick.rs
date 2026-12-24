@@ -169,7 +169,7 @@ pub fn group(app: &App, cx: &Cx, k: &Tokens) -> V {
             forms::setting(
                 k,
                 "Shortcut",
-                Some("Opens a small panel over any app, to ask a bot at once. Off until you set one. It needs Ctrl, Alt or Cmd. “Ask Bate…” in the menu bar opens the same panel."),
+                Some("Opens a small panel over any app, to ask a bot at once. Off until you set one. It needs Ctrl, Alt or Cmd. “Quick Ask…” in the menu bar opens the same panel."),
                 controls_of(app, k, &run_key("shortcut"), items),
             ),
             &run_key("shortcut"),
