@@ -16,7 +16,7 @@ use crate::state::{Bot, Project};
 use crate::tokens::*;
 use crate::view::avatar;
 use serde_json::{Value, json};
-use weft::{Align, Cx, Edges, El, OpenOptions, Role, col, el, rich, row, span};
+use weft::{Align, Cx, Edges, El, Justify, OpenOptions, Role, col, el, rich, row, span};
 
 type V = El<App>;
 
@@ -610,7 +610,7 @@ pub fn body(app: &App, cx: &Cx, k: &Tokens) -> V {
     flow.push(
         0.0,
         0.0,
-        row().child(
+        row().justify(Justify::End).child(
             forms::action(k, NEW, "New project…", Kind::Fill, false, true).on_press(
                 |app: &mut App| {
                     open_dialog(app, None, "projects:");
@@ -1053,8 +1053,8 @@ pub fn dialog(app: &App, cx: &Cx, k: &Tokens) -> Vec<V> {
         .key("dialog-actions")
         .gap(SPACE_2)
         .align(Align::Center)
-        .child(go_button)
-        .child(forms::action(k, CANCEL, "Cancel", Kind::Fill, false, true).on_press(close_dialog));
+        .child(forms::action(k, CANCEL, "Cancel", Kind::Ghost, false, true).on_press(close_dialog))
+        .child(go_button);
     let ask = crate::dialog::Ask {
         key: DIALOG.to_owned(),
         title,

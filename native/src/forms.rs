@@ -69,8 +69,15 @@ impl Forms {
 
 pub use crate::controls::{Kind, action};
 
-/// A group of settings: its heading in the quiet colour, then its rows on a [`weft_kit::Card`],
-/// as the kit's settings cards are. Groups follow each other a `--space-5` apart (`stack`).
+/// The heading of a section: one look on every page.
+pub fn heading(k: &Tokens, title: &str) -> V {
+    words(title, SIZE_UI, LEADING, k.fg)
+        .weight(WEIGHT_STRONG)
+        .role(Role::Heading)
+}
+
+/// A group of settings: its heading, then its rows on a [`weft_kit::Card`], as the kit's
+/// settings cards are. Groups follow each other a `--space-5` apart (`stack`).
 pub fn group(k: &Tokens, id: &str, title: &str, rows: Vec<V>) -> V {
     let card = kit_cx(k.scheme, |cx| {
         Card::new()
@@ -86,11 +93,7 @@ pub fn section(k: &Tokens, id: &str, title: &str, content: V) -> V {
     col()
         .key(format!("group-{id}"))
         .gap(SPACE_1)
-        .child(
-            words(title, SIZE_UI, LEADING, k.fg_muted)
-                .weight(500)
-                .role(Role::Heading),
-        )
+        .child(heading(k, title))
         .child(content)
 }
 
@@ -101,13 +104,10 @@ pub fn stack(children: Vec<V>) -> V {
 
 /// `.head`: a section's heading with its one action at the end.
 pub fn head(k: &Tokens, title: &str, action: Option<V>) -> V {
-    let mut r = row().align(Align::Center).gap(SPACE_3).child(
-        words(title, SIZE_UI, LEADING, k.fg_muted)
-            .weight(500)
-            .role(Role::Heading)
-            .grow(1.0)
-            .w(0.0),
-    );
+    let mut r = row()
+        .align(Align::Center)
+        .gap(SPACE_3)
+        .child(heading(k, title).grow(1.0).w(0.0));
     if let Some(action) = action {
         r = r.child(action);
     }
@@ -121,7 +121,7 @@ pub fn setting(k: &Tokens, what: &str, hint: Option<&str>, control: V) -> V {
         .w(0.0)
         .grow(1.0)
         .min_w(NAME_MIN_W)
-        .child(words(what, SIZE_UI, LEADING, k.fg));
+        .child(words(what, SIZE_UI, LEADING, k.fg).weight(500));
     if let Some(hint) = hint {
         name = name.child(words(hint, SIZE_SMALL, LEADING_SMALL, k.fg_muted));
     }
@@ -144,7 +144,7 @@ pub fn setting(k: &Tokens, what: &str, hint: Option<&str>, control: V) -> V {
 
 /// `.setting.wide`: the name and its line, and under them the control as wide as the column.
 pub fn setting_wide(k: &Tokens, what: &str, hint: Option<&str>, control: V) -> V {
-    let mut name = col().child(words(what, SIZE_UI, LEADING, k.fg));
+    let mut name = col().child(words(what, SIZE_UI, LEADING, k.fg).weight(500));
     if let Some(hint) = hint {
         name = name.child(words(hint, SIZE_SMALL, LEADING_SMALL, k.fg_muted));
     }

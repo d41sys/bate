@@ -53,16 +53,16 @@ generic @0,0,1000,760
               heading @62,239,82.86,18 t="Conversations"
               text @152.86,239,7.72,18 t="4"
             generic @54,259,201,126
-             button #talk-c-b1-pears @54,259,201,30 lb="Pruning the pear trees" tab
+             button #talk-c-b1-pears @54,259,201,30 lb="Pruning the pear trees" tab tip="Pruning the pear trees"
               text @62,265,115.32,18 t="Pruning the pear trees"
               text @185.32,265,61.68,18 t="3 days ago"
-             button #talk-c-b1-frost @54,291,201,30 lb="Frost on the apple blossoms" tab
+             button #talk-c-b1-frost @54,291,201,30 lb="Frost on the apple blossoms" tab tip="Frost on the apple blossoms"
               text @62,297,120.86,18 t="Frost on the apple blossoms"
               text @190.86,297,56.14,18 t="Working…"
-             button #talk-c-b1 @54,323,201,30 lb="Notes about the orchard" tab
+             button #talk-c-b1 @54,323,201,30 lb="Notes about the orchard" tab tip="Notes about the orchard"
               text @62,329,129.36,18 t="Notes about the orchard"
               text @199.36,329,47.64,18 t="12 h ago"
-             button #talk-c-b1-plums @54,355,201,30 lb="Plum jam, three ways" tab
+             button #talk-c-b1-plums @54,355,201,30 lb="Plum jam, three ways" tab tip="Plum jam, three ways"
               text @62,361,123.39,18 t="Plum jam, three ways"
               text @193.39,361,53.61,18 t="1 day ago"
         generic #member-b2 @17,395,238,30
@@ -411,58 +411,58 @@ generic @0,0,1000,760
       group @165,336.5,670,294 lb="Add for"
        heading @165,336.5,670,16 t="Add for"
        generic @165,352.5,670,252
-        checkbox #sheet-who-b1 @165,360.5,670,36 lb="Maple" ck=false dis
-         generic @173,368.5,20,20 dis
-          generic @175,370.5,16,16 dis
-         generic @201,368.5,20,20 dis
-          text @205.63,371,10.74,15 t="M" dis
-         generic @229,361.5,598,34 dis
-          text @229,361.5,598,18 t="Maple" dis
-          text @229,379.5,598,16 t="Has it already" dis
-        checkbox #sheet-who-b2 @165,400.5,670,36 lb="Quill" ck=false dis
-         generic @173,408.5,20,20 dis
-          generic @175,410.5,16,16 dis
-         generic @201,408.5,20,20 dis
-          text @206.31,411,9.37,15 t="Q" dis
-         generic @229,401.5,598,34 dis
-          text @229,401.5,598,18 t="Quill" dis
-          text @229,419.5,598,16 t="Has it already" dis
-        checkbox #sheet-who-b3 @165,440.5,670,36 lb="Bram" ck=false dis
-         generic @173,448.5,20,20 dis
-          generic @175,450.5,16,16 dis
-         generic @201,448.5,20,20 dis
-          text @206.92,451,8.16,15 t="B" dis
-         generic @229,441.5,598,34 dis
-          text @229,441.5,598,18 t="Bram" dis
-          text @229,459.5,598,16 t="Has it already" dis
-        checkbox #sheet-who-b4 @165,480.5,670,36 lb="Moss" ck=false foc tab
-         generic @173,488.5,20,20
-          generic @175,490.5,16,16
-         generic @201,488.5,20,20
-          text @205.63,491,10.74,15 t="M"
-         generic @229,489.5,598,18
-          text @229,489.5,598,18 t="Moss"
-        checkbox #sheet-who-b5 @165,520.5,670,36 lb="Wren" ck=false tab
-         generic @173,528.5,20,20
-          generic @175,530.5,16,16
-         generic @201,528.5,20,20
-          text @205.04,531,11.93,15 t="W"
-         generic @229,529.5,598,18
-          text @229,529.5,598,18 t="Wren"
-        checkbox #sheet-who-b6 @165,560.5,670,36 lb="Sedge" ck=false tab
-         generic @173,568.5,20,20
-          generic @175,570.5,16,16
-         generic @201,568.5,20,20
-          text @207.03,571,7.93,15 t="S"
-         generic @229,569.5,598,18
-          text @229,569.5,598,18 t="Sedge"
+        checkbox #sheet-who-b1 @167,360.5,666,36 lb="Maple" ck=false dis
+         generic @175,368.5,20,20 dis
+          generic @177,370.5,16,16 dis
+         generic @203,368.5,20,20 dis
+          text @207.63,371,10.74,15 t="M" dis
+         generic @231,361.5,594,34 dis
+          text @231,361.5,594,18 t="Maple" dis
+          text @231,379.5,594,16 t="Has it already" dis
+        checkbox #sheet-who-b2 @167,400.5,666,36 lb="Quill" ck=false dis
+         generic @175,408.5,20,20 dis
+          generic @177,410.5,16,16 dis
+         generic @203,408.5,20,20 dis
+          text @208.31,411,9.37,15 t="Q" dis
+         generic @231,401.5,594,34 dis
+          text @231,401.5,594,18 t="Quill" dis
+          text @231,419.5,594,16 t="Has it already" dis
+        checkbox #sheet-who-b3 @167,440.5,666,36 lb="Bram" ck=false dis
+         generic @175,448.5,20,20 dis
+          generic @177,450.5,16,16 dis
+         generic @203,448.5,20,20 dis
+          text @208.92,451,8.16,15 t="B" dis
+         generic @231,441.5,594,34 dis
+          text @231,441.5,594,18 t="Bram" dis
+          text @231,459.5,594,16 t="Has it already" dis
+        checkbox #sheet-who-b4 @167,480.5,666,36 lb="Moss" ck=false foc tab
+         generic @175,488.5,20,20
+          generic @177,490.5,16,16
+         generic @203,488.5,20,20
+          text @207.63,491,10.74,15 t="M"
+         generic @231,489.5,594,18
+          text @231,489.5,594,18 t="Moss"
+        checkbox #sheet-who-b5 @167,520.5,666,36 lb="Wren" ck=false tab
+         generic @175,528.5,20,20
+          generic @177,530.5,16,16
+         generic @203,528.5,20,20
+          text @207.04,531,11.93,15 t="W"
+         generic @231,529.5,594,18
+          text @231,529.5,594,18 t="Wren"
+        checkbox #sheet-who-b6 @167,560.5,666,36 lb="Sedge" ck=false tab
+         generic @175,568.5,20,20
+          generic @177,570.5,16,16
+         generic @203,568.5,20,20
+          text @209.03,571,7.93,15 t="S"
+         generic @231,569.5,594,18
+          text @231,569.5,594,18 t="Sedge"
        generic @165,604.5,670,26
         button #sheet-all @165,604.5,69.01,26 lb="Select all" tab
          text @173,610,53.01,15 t="Select all"
       generic @165,630.5,670,12
    generic @165,658.5,670,32
-    generic #sheet-actions @165,658.5,123.33,32
-     button #sheet-go @165,658.5,48.75,32 lb="Add" dis
-      text @177,666.5,24.75,16 t="Add" dis
-     button #sheet-cancel @221.75,658.5,66.58,32 lb="Cancel" tab
-      text @233.75,666.5,42.58,16 t="Cancel"
+    generic #sheet-actions @711.67,658.5,123.33,32
+     button #sheet-cancel @711.67,658.5,66.58,32 lb="Cancel" tab
+      text @723.67,666.5,42.58,16 t="Cancel"
+     button #sheet-go @786.25,658.5,48.75,32 lb="Add" dis
+      text @798.25,666.5,24.75,16 t="Add" dis

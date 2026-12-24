@@ -53,16 +53,16 @@ generic @0,0,1000,760
               heading @62,239,82.86,18 t="Conversations"
               text @152.86,239,7.72,18 t="4"
             generic @54,259,201,126
-             button #talk-c-b1-pears @54,259,201,30 lb="Pruning the pear trees" tab
+             button #talk-c-b1-pears @54,259,201,30 lb="Pruning the pear trees" tab tip="Pruning the pear trees"
               text @62,265,115.32,18 t="Pruning the pear trees"
               text @185.32,265,61.68,18 t="3 days ago"
-             button #talk-c-b1-frost @54,291,201,30 lb="Frost on the apple blossoms" tab
+             button #talk-c-b1-frost @54,291,201,30 lb="Frost on the apple blossoms" tab tip="Frost on the apple blossoms"
               text @62,297,120.86,18 t="Frost on the apple blossoms"
               text @190.86,297,56.14,18 t="Working…"
-             button #talk-c-b1 @54,323,201,30 lb="Notes about the orchard" tab
+             button #talk-c-b1 @54,323,201,30 lb="Notes about the orchard" tab tip="Notes about the orchard"
               text @62,329,129.36,18 t="Notes about the orchard"
               text @199.36,329,47.64,18 t="12 h ago"
-             button #talk-c-b1-plums @54,355,201,30 lb="Plum jam, three ways" tab
+             button #talk-c-b1-plums @54,355,201,30 lb="Plum jam, three ways" tab tip="Plum jam, three ways"
               text @62,361,123.39,18 t="Plum jam, three ways"
               text @193.39,361,53.61,18 t="1 day ago"
         generic #member-b2 @17,395,238,30
@@ -335,8 +335,8 @@ generic @0,0,1000,760
         text @181,400.5,654,18 t="Nothing beyond its own folder."
       generic @165,418.5,670,4
    generic @165,438.5,670,32
-    generic #sheet-actions @165,438.5,159.48,32
-     button #sheet-go @165,438.5,84.9,32 lb="Switch on" foc tab
-      text @177,446.5,60.9,16 t="Switch on"
-     button #sheet-cancel @257.9,438.5,66.58,32 lb="Cancel" tab
-      text @269.9,446.5,42.58,16 t="Cancel"
+    generic #sheet-actions @675.52,438.5,159.48,32
+     button #sheet-cancel @675.52,438.5,66.58,32 lb="Cancel" foc tab
+      text @687.52,446.5,42.58,16 t="Cancel"
+     button #sheet-go @750.1,438.5,84.9,32 lb="Switch on" tab
+      text @762.1,446.5,60.9,16 t="Switch on"

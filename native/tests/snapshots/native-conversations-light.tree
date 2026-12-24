@@ -53,16 +53,16 @@ generic @0,0,900,720
               heading @62,239,82.86,18 t="Conversations"
               text @152.86,239,7.72,18 t="4"
             generic @54,259,201,126
-             button #talk-c-b1-pears @54,259,201,30 lb="Pruning the pear trees" tab
+             button #talk-c-b1-pears @54,259,201,30 lb="Pruning the pear trees" tab tip="Pruning the pear trees"
               text @62,265,115.32,18 t="Pruning the pear trees"
               text @185.32,265,61.68,18 t="3 days ago"
-             button #talk-c-b1-frost @54,291,201,30 lb="Frost on the apple blossoms" tab
+             button #talk-c-b1-frost @54,291,201,30 lb="Frost on the apple blossoms" tab tip="Frost on the apple blossoms"
               text @62,297,120.86,18 t="Frost on the apple blossoms"
               text @190.86,297,56.14,18 t="Working…"
-             button #talk-c-b1 @54,323,201,30 lb="Notes about the orchard" tab
+             button #talk-c-b1 @54,323,201,30 lb="Notes about the orchard" tab tip="Notes about the orchard"
               text @62,329,129.36,18 t="Notes about the orchard"
               text @199.36,329,47.64,18 t="12 h ago"
-             button #talk-c-b1-plums @54,355,201,30 lb="Plum jam, three ways" tab
+             button #talk-c-b1-plums @54,355,201,30 lb="Plum jam, three ways" tab tip="Plum jam, three ways"
               text @62,361,123.39,18 t="Plum jam, three ways"
               text @193.39,361,53.61,18 t="1 day ago"
         generic #member-b2 @17,395,238,30
@@ -170,7 +170,7 @@ generic @0,0,900,720
            text @362.07,23.5,10.74,15 t="M"
           heading @385.44,21,42.68,20 t="Maple"
         text @440.11,23,35.03,16 t="Ready"
-       button #conversation-chip @694.95,18,173.05,26 lb="Conversation: Notes about the orchard. Choose another" tab
+       button #conversation-chip @694.95,18,173.05,26 lb="Conversation: Notes about the orchard. Choose another" tab tip="Notes about the orchard"
         text @702.95,23,141.05,16 t="Notes about the orchard"
         image @848,25,12,12 deco
      generic @276,46,592,35
@@ -343,7 +343,7 @@ generic @0,0,900,720
         image @833,657,14,14 deco dis
     generic @264,688,628,24
   generic @892,8,8,704
- dialog #conversations-popover @568,48,300,512 lb="Conversations of this bot" ovl side="bottom"
+ dialog #conversations-popover @568,48,300,539 lb="Conversations of this bot" ovl side="bottom"
   list #talks @576,56,284,210 lb="Conversations" sc=0,0,0,0 end
    listitem #talk-c-b1 @576,56,284,44
     button #talk-pick-c-b1 @576,56,248,44 lb="Notes about the orchard" foc tab
@@ -389,20 +389,23 @@ generic @0,0,900,720
    text @588,280,88.37,18 t="Show archived"
    generic @828,279,20,20
     generic @830,281,16,16
-  generic @576,312,284,240
-   button #foot-new @576,312,284,30 lb="New conversation" tab
-    text @588,318,108.09,18 t="New conversation"
-   button #foot-new-ephemeral @576,342,284,30 lb="New temporary conversation" tab tip="Off the record: expires after 24 h unless you keep it"
-    text @588,348,174.16,18 t="New temporary conversation"
-   button #foot-find @576,372,284,30 lb="Find in chat" tab
-    text @588,378,70.24,18 t="Find in chat"
-   button #foot-export @576,402,284,30 lb="Export chat" tab
-    text @588,408,69.61,18 t="Export chat"
-   button #foot-changes @576,432,284,30 lb="Show changes" tab tip="What the bot changed in its folder, as a diff to comment on"
-    text @588,438,88,18 t="Show changes"
-   button #foot-filmstrip @576,462,284,30 lb="Step filmstrip" tab tip="Visual audit screenshots captured during browser or desktop steps"
-    text @588,468,80.94,18 t="Step filmstrip"
-   button #foot-context @576,492,284,30 lb="Context breakdown" tab tip="Inspect how much context system, memory, skills and history use"
-    text @588,498,117.43,18 t="Context breakdown"
-   button #foot-compact @576,522,284,30 lb="Compact this conversation" tab tip="Have the bot go on from a summary of the older messages, to make room in what it can hold; the chat here stays whole"
-    text @588,528,161.83,18 t="Compact this conversation"
+  generic @576,312,284,267
+   generic @584,316,268,1
+   button #foot-new @576,321,284,30 lb="New conversation" tab
+    text @588,327,108.09,18 t="New conversation"
+   button #foot-new-ephemeral @576,351,284,30 lb="New temporary conversation" tab tip="Off the record: expires after 24 h unless you keep it"
+    text @588,357,174.16,18 t="New temporary conversation"
+   generic @584,385,268,1
+   button #foot-find @576,390,284,30 lb="Find in chat" tab
+    text @588,396,70.24,18 t="Find in chat"
+   button #foot-export @576,420,284,30 lb="Export chat" tab
+    text @588,426,69.61,18 t="Export chat"
+   button #foot-changes @576,450,284,30 lb="Show changes" tab tip="What the bot changed in its folder, as a diff to comment on"
+    text @588,456,88,18 t="Show changes"
+   button #foot-filmstrip @576,480,284,30 lb="Step filmstrip" tab tip="Visual audit screenshots captured during browser or desktop steps"
+    text @588,486,80.94,18 t="Step filmstrip"
+   generic @584,514,268,1
+   button #foot-context @576,519,284,30 lb="Context breakdown" tab tip="Inspect how much context system, memory, skills and history use"
+    text @588,525,117.43,18 t="Context breakdown"
+   button #foot-compact @576,549,284,30 lb="Compact this conversation" tab tip="Have the bot go on from a summary of the older messages, to make room in what it can hold; the chat here stays whole"
+    text @588,555,161.83,18 t="Compact this conversation"

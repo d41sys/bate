@@ -53,16 +53,16 @@ generic @0,0,1000,700
               heading @62,239,82.86,18 t="Conversations"
               text @152.86,239,7.72,18 t="4"
             generic @54,259,201,126
-             button #talk-c-b1-pears @54,259,201,30 lb="Pruning the pear trees" tab
+             button #talk-c-b1-pears @54,259,201,30 lb="Pruning the pear trees" tab tip="Pruning the pear trees"
               text @62,265,115.32,18 t="Pruning the pear trees"
               text @185.32,265,61.68,18 t="3 days ago"
-             button #talk-c-b1-frost @54,291,201,30 lb="Frost on the apple blossoms" tab
+             button #talk-c-b1-frost @54,291,201,30 lb="Frost on the apple blossoms" tab tip="Frost on the apple blossoms"
               text @62,297,120.86,18 t="Frost on the apple blossoms"
               text @190.86,297,56.14,18 t="Working…"
-             button #talk-c-b1 @54,323,201,30 lb="Notes about the orchard" tab
+             button #talk-c-b1 @54,323,201,30 lb="Notes about the orchard" tab tip="Notes about the orchard"
               text @62,329,129.36,18 t="Notes about the orchard"
               text @199.36,329,47.64,18 t="12 h ago"
-             button #talk-c-b1-plums @54,355,201,30 lb="Plum jam, three ways" tab
+             button #talk-c-b1-plums @54,355,201,30 lb="Plum jam, three ways" tab tip="Plum jam, three ways"
               text @62,361,123.39,18 t="Plum jam, three ways"
               text @193.39,361,53.61,18 t="1 day ago"
         generic #member-b2 @17,395,238,30
@@ -168,34 +168,37 @@ generic @0,0,1000,700
      group #settings-nav @280,54,176,638 lb="Settings sections"
       button #settings-nav-appearance @280,54,176,30 lb="Appearance" ck tab
        text @288,60,72.88,18 t="Appearance"
-      button #settings-nav-chatgpt @280,86,176,30 lb="ChatGPT" ck=false tab
-       text @288,92,54.52,18 t="ChatGPT"
-      button #settings-nav-claude @280,118,176,30 lb="Claude API key" ck=false tab
-       text @288,124,90.61,18 t="Claude API key"
-      button #settings-nav-claude-plan @280,150,176,30 lb="Claude plan" ck=false tab
-       text @288,156,71.56,18 t="Claude plan"
-      button #settings-nav-model @280,182,176,30 lb="Model server" ck=false tab
-       text @288,188,78.9,18 t="Model server"
-      button #settings-nav-devices @280,214,176,30 lb="Other devices" ck=false tab
-       text @288,220,84.49,18 t="Other devices"
-      button #settings-nav-helper @280,246,176,30 lb="Bate Helper" ck=false tab
-       text @288,252,71.27,18 t="Bate Helper"
-      button #settings-nav-quick @280,278,176,30 lb="Quick Ask" ck=false tab
-       text @288,284,60.63,18 t="Quick Ask"
-      button #settings-nav-voice @280,310,176,30 lb="Voice" ck=false tab
-       text @288,316,33.34,18 t="Voice"
-      button #settings-nav-shortcuts @280,342,176,30 lb="Shortcuts" ck=false tab
-       text @288,348,58.89,18 t="Shortcuts"
-      button #settings-nav-vault @280,374,176,30 lb="Notes vault" ck=false tab
-       text @288,380,68.57,18 t="Notes vault"
-      button #settings-nav-general @280,406,176,30 lb="General" ck=false tab
-       text @288,412,47.02,18 t="General"
-      button #settings-nav-updates @280,438,176,30 lb="Updates" ck=false tab
-       text @288,444,51,18 t="Updates"
-      button #settings-nav-notifications @280,470,176,30 lb="Notifications" ck=false tab
-       text @288,476,76.64,18 t="Notifications"
-      button #settings-nav-report @280,502,176,30 lb="Bug report" ck=false tab
-       text @288,508,64.55,18 t="Bug report"
+      button #settings-nav-general @280,86,176,30 lb="General" ck=false tab
+       text @288,92,47.02,18 t="General"
+      button #settings-nav-notifications @280,118,176,30 lb="Notifications" ck=false tab
+       text @288,124,76.64,18 t="Notifications"
+      button #settings-nav-shortcuts @280,150,176,30 lb="Shortcuts" ck=false tab
+       text @288,156,58.89,18 t="Shortcuts"
+      button #settings-nav-quick @280,182,176,30 lb="Quick Ask" ck=false tab
+       text @288,188,60.63,18 t="Quick Ask"
+      button #settings-nav-voice @280,214,176,30 lb="Voice" ck=false tab
+       text @288,220,33.34,18 t="Voice"
+      heading @280,246,176,32 t="Models"
+      button #settings-nav-chatgpt @280,280,176,30 lb="ChatGPT" ck=false tab
+       text @288,286,54.52,18 t="ChatGPT"
+      button #settings-nav-claude @280,312,176,30 lb="Claude API key" ck=false tab
+       text @288,318,90.61,18 t="Claude API key"
+      button #settings-nav-claude-plan @280,344,176,30 lb="Claude plan" ck=false tab
+       text @288,350,71.56,18 t="Claude plan"
+      button #settings-nav-model @280,376,176,30 lb="Model server" ck=false tab
+       text @288,382,78.9,18 t="Model server"
+      heading @280,408,176,32 t="Data and devices"
+      button #settings-nav-vault @280,442,176,30 lb="Notes vault" ck=false tab
+       text @288,448,68.57,18 t="Notes vault"
+      button #settings-nav-devices @280,474,176,30 lb="Other devices" ck=false tab
+       text @288,480,84.49,18 t="Other devices"
+      button #settings-nav-helper @280,506,176,30 lb="Bate Helper" ck=false tab
+       text @288,512,71.27,18 t="Bate Helper"
+      heading @280,538,176,32 t="Help"
+      button #settings-nav-updates @280,572,176,30 lb="Updates" ck=false tab
+       text @288,578,51,18 t="Updates"
+      button #settings-nav-report @280,604,176,30 lb="Bug report" ck=false tab
+       text @288,610,64.55,18 t="Bug report"
      generic #settings-page @480,54,496,638 sc=0,0,0,0 end
       generic @480,62,488,98
        generic #settings-top @480,62,488,0

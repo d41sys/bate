@@ -462,6 +462,7 @@ fn talks(app: &App, k: &Tokens) -> Option<V> {
                 conversations::label(c),
                 current,
             )
+            .tip(conversations::label(c))
             .on_press_with(move |app: &mut App, act| {
                 app.open_conversation(&bot, &id);
                 act.focus(COMPOSER);

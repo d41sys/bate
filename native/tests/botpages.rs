@@ -61,6 +61,11 @@ fn on_page(bot: &str, item: usize) -> World {
     w
 }
 
+/// Opens what the dialog keeps behind "More options".
+fn more_options(w: &mut World) {
+    press(w, "routines:dialog:more/summary");
+}
+
 fn routines() -> World {
     let mut w = on_page("b1", ROUTINES);
     assert_eq!(w.rt.state().screen, Screen::Routines);
@@ -544,6 +549,7 @@ fn a_new_routine_needs_a_name_and_a_prompt_and_add_sends_it_without_an_id() {
 fn routine_delivery_selects_a_paired_channel_chat_and_sends_it() {
     let mut w = routines();
     press(&mut w, "routines-new");
+    more_options(&mut w);
     quiet(&mut w);
     type_into(&mut w, "routines:dialog:name", "Phone brief");
     type_into(&mut w, "routines:dialog:prompt", "Send a summary.");
@@ -764,6 +770,7 @@ fn a_dialog_that_starts_nothing_is_not_sent_and_says_what_to_choose() {
 fn a_schedule_after_another_bot_and_a_watch_turn_each_other_off() {
     let mut w = routines();
     press(&mut w, "routines-new");
+    more_options(&mut w);
     assert!(ticked(&mut w, "routines-scheduled"));
     press(&mut w, "routines-after");
     assert!(ticked(&mut w, "routines-after"));
@@ -791,6 +798,7 @@ fn a_schedule_after_another_bot_and_a_watch_turn_each_other_off() {
 fn a_routine_after_another_bot_names_the_bot_and_how_its_turn_ends() {
     let mut w = routines();
     press(&mut w, "routines-new");
+    more_options(&mut w);
     type_into(&mut w, "routines:dialog:name", "Follow");
     type_into(&mut w, "routines:dialog:prompt", "Check it.");
     press(&mut w, "routines-after");
@@ -854,6 +862,7 @@ fn a_web_address_and_a_paired_chat_are_choices_of_their_own_with_their_notes() {
 fn a_watch_chooses_a_connector_and_a_tool_and_sends_the_arguments_as_json() {
     let mut w = routines();
     press(&mut w, "routines-new");
+    more_options(&mut w);
     type_into(&mut w, "routines:dialog:name", "Watch issues");
     type_into(&mut w, "routines:dialog:prompt", "Say what changed.");
     press(&mut w, "routines-watching");
@@ -924,6 +933,7 @@ fn a_watch_chooses_a_connector_and_a_tool_and_sends_the_arguments_as_json() {
 fn the_arguments_of_a_watch_must_be_a_json_object() {
     let mut w = routines();
     press(&mut w, "routines-new");
+    more_options(&mut w);
     type_into(&mut w, "routines:dialog:name", "Watch issues");
     type_into(&mut w, "routines:dialog:prompt", "Say what changed.");
     press(&mut w, "routines-watching");
@@ -967,6 +977,7 @@ fn the_arguments_of_a_watch_must_be_a_json_object() {
 fn the_precheck_is_sent_trimmed_and_comes_with_its_note() {
     let mut w = routines();
     press(&mut w, "routines-new");
+    more_options(&mut w);
     type_into(&mut w, "routines:dialog:name", "Checked");
     type_into(&mut w, "routines:dialog:prompt", "Go.");
     assert!(!said_part(&mut w, "Saving allows exactly this command"));
@@ -1953,4 +1964,40 @@ fn a_listed_routine_says_the_days_and_the_zone_its_dialog_says() {
     go_page(&mut w, ROUTINES);
     quiet(&mut w);
     assert!(said(&mut w, "Weekdays at 09:00, Europe/Berlin time"));
+}
+
+#[test]
+fn a_new_routine_shows_the_common_fields_and_keeps_the_rest_behind_more_options() {
+    let mut w = routines();
+    press(&mut w, "routines-new");
+    for key in ["routines:dialog:name", "routines:dialog:prompt", "routines-scheduled"] {
+        assert!(has_key(&mut w.rt, key), "{key} is there");
+    }
+    for key in [
+        "routines-after",
+        "routines-webhook",
+        "routines:dialog:output_schema",
+    ] {
+        assert!(!has_key(&mut w.rt, key), "{key} waits behind More options");
+    }
+    assert!(
+        by_key(&mut w.rt, "routines-cancel").x < by_key(&mut w.rt, "routines-go").x,
+        "the main button is the last one"
+    );
+    more_options(&mut w);
+    for key in [
+        "routines-after",
+        "routines-webhook",
+        "routines:dialog:output_schema",
+    ] {
+        assert!(has_key(&mut w.rt, key), "{key} is there");
+    }
+}
+
+#[test]
+fn a_routine_without_a_schedule_opens_with_what_starts_it_in_sight() {
+    let mut w = routines();
+    press(&mut w, "routines-new");
+    press(&mut w, "routines-scheduled");
+    assert!(has_key(&mut w.rt, "routines-after"));
 }

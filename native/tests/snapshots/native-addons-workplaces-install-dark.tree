@@ -53,16 +53,16 @@ generic @0,0,1000,760
               heading @62,239,82.86,18 t="Conversations"
               text @152.86,239,7.72,18 t="4"
             generic @54,259,201,126
-             button #talk-c-b1-pears @54,259,201,30 lb="Pruning the pear trees" tab
+             button #talk-c-b1-pears @54,259,201,30 lb="Pruning the pear trees" tab tip="Pruning the pear trees"
               text @62,265,115.32,18 t="Pruning the pear trees"
               text @185.32,265,61.68,18 t="3 days ago"
-             button #talk-c-b1-frost @54,291,201,30 lb="Frost on the apple blossoms" tab
+             button #talk-c-b1-frost @54,291,201,30 lb="Frost on the apple blossoms" tab tip="Frost on the apple blossoms"
               text @62,297,120.86,18 t="Frost on the apple blossoms"
               text @190.86,297,56.14,18 t="Working…"
-             button #talk-c-b1 @54,323,201,30 lb="Notes about the orchard" tab
+             button #talk-c-b1 @54,323,201,30 lb="Notes about the orchard" tab tip="Notes about the orchard"
               text @62,329,129.36,18 t="Notes about the orchard"
               text @199.36,329,47.64,18 t="12 h ago"
-             button #talk-c-b1-plums @54,355,201,30 lb="Plum jam, three ways" tab
+             button #talk-c-b1-plums @54,355,201,30 lb="Plum jam, three ways" tab tip="Plum jam, three ways"
               text @62,361,123.39,18 t="Plum jam, three ways"
               text @193.39,361,53.61,18 t="1 day ago"
         generic #member-b2 @17,395,238,30
@@ -339,21 +339,21 @@ generic @0,0,1000,760
       group @165,473.5,670,108 lb="Switch it on in"
        heading @165,473.5,670,16 t="Switch it on in"
        generic @165,489.5,670,92
-        checkbox #sheet-who-p1 @165,497.5,670,36 lb="Orchard" ck=false foc tab
-         generic @173,505.5,20,20
-          generic @175,507.5,16,16
-         generic @201,506.5,626,18
-          text @201,506.5,626,18 t="Orchard"
-        checkbox #sheet-who-p2 @165,537.5,670,36 lb="Harbor" ck=false dis
-         generic @173,545.5,20,20 dis
-          generic @175,547.5,16,16 dis
-         generic @201,538.5,626,34 dis
-          text @201,538.5,626,18 t="Harbor" dis
-          text @201,556.5,626,16 t="Has a connector of its own: a project has a workplace or a connector, not both" dis
+        checkbox #sheet-who-p1 @167,497.5,666,36 lb="Orchard" ck=false foc tab
+         generic @175,505.5,20,20
+          generic @177,507.5,16,16
+         generic @203,506.5,622,18
+          text @203,506.5,622,18 t="Orchard"
+        checkbox #sheet-who-p2 @167,537.5,666,36 lb="Harbor" ck=false dis
+         generic @175,545.5,20,20 dis
+          generic @177,547.5,16,16 dis
+         generic @203,538.5,622,34 dis
+          text @203,538.5,622,18 t="Harbor" dis
+          text @203,556.5,622,16 t="Has a connector of its own: a project has a workplace or a connector, not both" dis
       generic @165,581.5,670,12
    generic @165,609.5,670,32
-    generic #sheet-actions @165,609.5,135.81,32
-     button #sheet-go @165,609.5,61.23,32 lb="Install" tab
-      text @177,617.5,37.23,16 t="Install"
-     button #sheet-cancel @234.23,609.5,66.58,32 lb="Cancel" tab
-      text @246.23,617.5,42.58,16 t="Cancel"
+    generic #sheet-actions @699.19,609.5,135.81,32
+     button #sheet-cancel @699.19,609.5,66.58,32 lb="Cancel" tab
+      text @711.19,617.5,42.58,16 t="Cancel"
+     button #sheet-go @773.77,609.5,61.23,32 lb="Install" tab
+      text @785.77,617.5,37.23,16 t="Install"

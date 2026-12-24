@@ -18,7 +18,7 @@ use crate::resource::Resource;
 use crate::state::{Bot, ExtraFolder};
 use crate::tokens::*;
 use serde_json::json;
-use weft::{Cx, El, col, el};
+use weft::{Align, Cx, El, Role, col, el, wrap_row};
 
 type V = El<App>;
 
@@ -210,16 +210,66 @@ pub fn screen(app: &App, ui: &Cx, k: &Tokens, bot: &Bot) -> V {
     groups.push(perms::secrets(cx));
     groups.push(access::files_and_network(cx));
     groups.extend(access::browser(cx));
-    groups.extend(engine::engine(cx));
+    let engine = engine::engine(cx);
+    let has_engine = engine.is_some();
+    groups.extend(engine);
     groups.push(export::export(cx));
     groups.push(export::delete(cx));
     // `.group` has a margin above it, the first too: the page's own padding is part of it.
-    forms::page(
-        "bot-settings",
+    let page = forms::page(
+        PAGE,
         THREAD_W,
         col()
             .child(el().h(SPACE_5 - SPACE_2).shrink(0.0))
             .child(forms::stack(groups))
             .child(el().h(SPACE_5 - SPACE_2).shrink(0.0)),
-    )
+    );
+    col()
+        .grow(1.0)
+        .h(0.0)
+        .child(links(k, has_engine))
+        .child(page)
+}
+
+const PAGE: &str = "bot-settings";
+
+/// The page is long: its main groups are a press away, always in sight above it.
+fn links(k: &Tokens, has_engine: bool) -> V {
+    let links = [
+        ("bot", "The bot"),
+        ("tokens", "Tokens"),
+        ("may", "Permissions"),
+        ("secrets", "Secrets"),
+        ("files", "Files"),
+        ("engine", "Engine"),
+        ("export", "Export"),
+        ("delete", "Delete"),
+    ];
+    let buttons = links
+        .into_iter()
+        .filter(|(id, _)| has_engine || *id != "engine")
+        .map(|(id, label)| {
+            forms::action(
+                k,
+                format!("bot-settings-jump-{id}"),
+                label,
+                forms::Kind::Ghost,
+                true,
+                true,
+            )
+            .on_press_with(move |_: &mut App, act| {
+                // From the end, so that the group comes to the top and not to the bottom.
+                act.scroll_to_end(PAGE);
+                act.scroll_into_view(format!("group-{id}"));
+            })
+        })
+        .collect::<Vec<_>>();
+    col()
+        .key("bot-settings-links")
+        .role(Role::Group)
+        .label("Parts of the settings")
+        .shrink(0.0)
+        .align(Align::Center)
+        .pad_xy(SPACE_5, SPACE_1)
+        .child(wrap_row().w_full().max_w(THREAD_W).children(buttons))
 }

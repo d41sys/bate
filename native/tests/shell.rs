@@ -1384,7 +1384,7 @@ fn with_no_model_the_middle_of_the_window_is_the_first_run() {
 fn a_model_that_can_be_reached_shows_no_first_run() {
     let mut s = shell();
     assert!(!shows(&mut s.w.rt, "Welcome to Bate"));
-    assert!(shows(&mut s.w.rt, "Today's brief"));
+    assert!(shows(&mut s.w.rt, "What needs you, and what your bots did."));
 }
 
 #[test]
@@ -1480,7 +1480,7 @@ fn set_up_later_puts_the_card_away_until_sign_in_is_pressed_and_is_kept() {
     });
     press(&mut s.w, "first-run-later");
     assert!(!shows(&mut s.w.rt, "Welcome to Bate"));
-    assert!(shows(&mut s.w.rt, "Today's brief"));
+    assert!(shows(&mut s.w.rt, "What needs you, and what your bots did."));
     assert!(has_key(&mut s.w.rt, "first-run-sign-in"));
     assert!(shows(&mut s.w.rt, "Set up a model"));
     // Kept: the next window of this home does not show the card.

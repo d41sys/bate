@@ -66,7 +66,7 @@ generic @0,0,900,720
               heading @62,271,82.86,18 t="Conversations"
               text @152.86,271,5.57,18 t="1"
             generic @54,291,201,30
-             button #talk-c-b2 @54,291,201,30 lb="Notes about the orchard" tab
+             button #talk-c-b2 @54,291,201,30 lb="Notes about the orchard" tab tip="Notes about the orchard"
               text @62,297,129.36,18 t="Notes about the orchard"
               text @199.36,297,47.64,18 t="12 h ago"
         generic #member-b3 @17,331,238,30
@@ -161,7 +161,7 @@ generic @0,0,900,720
            text @362.75,23.5,9.37,15 t="Q"
           heading @385.44,21,31.43,20 t="Quill"
         text @428.87,23,56.14,16 t="Working…"
-       button #conversation-chip @694.95,18,173.05,26 lb="Conversation: Notes about the orchard. Choose another" tab
+       button #conversation-chip @694.95,18,173.05,26 lb="Conversation: Notes about the orchard. Choose another" tab tip="Notes about the orchard"
         text @702.95,23,141.05,16 t="Notes about the orchard"
         image @848,25,12,12 deco
      generic @276,46,592,35

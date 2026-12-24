@@ -270,11 +270,8 @@ fn picker(app: &App, k: &Tokens) -> V {
     cells
 }
 
-/// `h2`: a quiet heading.
 fn heading(k: &Tokens, s: &str) -> V {
-    words(s, SIZE_UI, LEADING, k.fg_muted)
-        .weight(500)
-        .role(Role::Heading)
+    crate::forms::heading(k, s)
 }
 
 fn gap(h: f32) -> V {
@@ -400,14 +397,21 @@ fn sheet(app: &App, cx: &Cx, k: &Tokens) -> Option<[V; 2]> {
         controls::action(k, "newbot-import-go", "Import", Kind::Primary, false, true)
             .on_press(import)
     };
-    let cancel = controls::action(k, "newbot-import-cancel", "Cancel", Kind::Fill, false, true)
-        .on_press(|app: &mut App| app.forms.set(ASKED, ""));
+    let cancel = controls::action(
+        k,
+        "newbot-import-cancel",
+        "Cancel",
+        Kind::Ghost,
+        false,
+        true,
+    )
+    .on_press(|app: &mut App| app.forms.set(ASKED, ""));
     let actions = row()
         .key("newbot-import-actions")
         .gap(SPACE_2)
         .align(Align::Center)
-        .child(go)
-        .child(cancel);
+        .child(cancel)
+        .child(go);
     let ask = crate::dialog::Ask {
         key: "newbot-import-panel".to_owned(),
         title: format!("Import {}", preview.name),

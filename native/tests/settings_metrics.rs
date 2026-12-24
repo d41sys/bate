@@ -131,7 +131,7 @@ fn the_list_of_sections_has_the_width_the_rows_and_the_gap_of_the_stylesheet() {
         "a row of the list",
     );
     // The rows are `--space-0` apart.
-    let second = by_key(&mut w.rt, "settings-nav-chatgpt");
+    let second = by_key(&mut w.rt, "settings-nav-general");
     close(
         second.y - (first.y + first.h),
         px(&rule(".settings nav ul", "gap")),

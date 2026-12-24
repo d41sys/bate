@@ -994,11 +994,7 @@ fn search_section(flow: &mut Flow, app: &App, cx: &Cx, k: &Tokens, default_which
                 col()
                     .w(0.0)
                     .grow(1.0)
-                    .child(
-                        words("Search memory", SIZE_UI, LEADING, k.fg_muted)
-                            .weight(500)
-                            .role(Role::Heading),
-                    )
+                    .child(crate::forms::heading(k, "Search memory"))
                     .child(addons::small(
                         k,
                         "Full-text search across note titles and contents.",
@@ -1183,11 +1179,7 @@ fn section(
                 col()
                     .w(0.0)
                     .grow(1.0)
-                    .child(
-                        words(title, SIZE_UI, LEADING, k.fg_muted)
-                            .weight(500)
-                            .role(Role::Heading),
-                    )
+                    .child(crate::forms::heading(k, title))
                     .child(addons::small(k, about)),
             )
             .child(

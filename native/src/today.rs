@@ -221,34 +221,48 @@ fn sections(cx: &Cx, app: &App, k: &Tokens, listed: &Listed) -> V {
         forms::section(k, id, title, col().gap(SPACE_2).children(rows))
     };
     let day = app.today.day_start;
-    let changes = notes::tiles(app, k, day);
-    let mut page = page
-        .child(group(
-            "today-brief",
-            "Today's brief",
-            todays(cx, app, k, listed),
-        ))
-        .child(group(
-            "today-pending",
-            "Pending decisions",
-            pending(cx, app, k, listed),
-        ));
+    // What waits for the person comes first, then what there is to read. A part with nothing in
+    // it has no heading: what it would say is a line at the end.
+    let mut nothing = Vec::new();
+    let waiting = pending(cx, app, k, listed);
+    if waiting.is_empty() {
+        nothing.push(quiet(k, "Nothing is waiting for you."));
+    } else {
+        page = page.child(group("today-pending", "Pending decisions", waiting));
+    }
     if !listed.missed.is_empty() {
         page = page.child(group("today-missed", "Did not run", missed(app, k, listed)));
+    }
+    match todays(cx, app, k, listed) {
+        Ok(cards) => page = page.child(group("today-brief", "Today's brief", cards)),
+        Err(none) => nothing.insert(0, quiet(k, &none)),
     }
     // No bot has done anything yet: what one could is offered, under what waits for the person.
     if listed.briefs.is_empty() && listed.runs.is_empty() {
         page = page.children(crate::jobs::view(app, cx, k, None));
     }
+    let changes = notes::tiles(app, k, day);
     if !changes.is_empty() {
         page = page.child(group("today-notes", "Note changes", changes));
     }
-    page.child(group(
-        "today-runs",
-        "Overnight and scheduled runs",
-        runs(app, k, listed),
-    ))
-    .child(group("today-spend", "Today's spend", spend(app, k, listed)))
+    if listed.runs.is_empty() {
+        nothing.push(quiet(k, "No runs since 6 pm yesterday."));
+    } else {
+        page = page.child(group(
+            "today-runs",
+            "Overnight and scheduled runs",
+            runs(app, k, listed),
+        ));
+    }
+    if listed.spend.is_empty() {
+        nothing.push(quiet(k, "Nothing spent today."));
+    } else {
+        page = page.child(group("today-spend", "Today's spend", spend(app, k, listed)));
+    }
+    if !nothing.is_empty() {
+        page = page.child(col().key("today-quiet").gap(SPACE_1).children(nothing));
+    }
+    page
 }
 
 fn missed(app: &App, k: &Tokens, listed: &Listed) -> Vec<V> {
@@ -281,14 +295,15 @@ fn quiet(k: &Tokens, says: &str) -> V {
     words(says, SIZE_UI, LEADING, k.fg_muted)
 }
 
-fn todays(cx: &Cx, app: &App, k: &Tokens, listed: &Listed) -> Vec<V> {
+/// Today's brief cards, or what there is to say where there is none.
+fn todays(cx: &Cx, app: &App, k: &Tokens, listed: &Listed) -> Result<Vec<V>, String> {
     let day = app.today.day_start;
     let cards: Vec<V> = (listed.briefs.iter())
         .filter(|c| c.at_ms as i64 >= day)
         .map(|c| study::offer(cx, app, k, brief::card(cx, app, k, "today-brief", c), c))
         .collect();
     if !cards.is_empty() {
-        return cards;
+        return Ok(cards);
     }
     let mut silent: Vec<&str> = (listed.runs.iter())
         .filter(|r| r.run.at_ms >= day && r.run.outcome == "silent")
@@ -296,13 +311,10 @@ fn todays(cx: &Cx, app: &App, k: &Tokens, listed: &Listed) -> Vec<V> {
         .collect();
     silent.sort_unstable();
     silent.dedup();
-    vec![quiet(
-        k,
-        &match silent.is_empty() {
-            true => "No brief yet today.".to_owned(),
-            false => format!("{} ran and found nothing to report.", silent.join(", ")),
-        },
-    )]
+    Err(match silent.is_empty() {
+        true => "No brief yet today.".to_owned(),
+        false => format!("{} ran and found nothing to report.", silent.join(", ")),
+    })
 }
 
 fn bot_name<'a>(app: &'a App, id: &'a str) -> &'a str {
@@ -322,7 +334,7 @@ fn whose(app: &App, k: &Tokens, id: &str, says: &str) -> V {
 }
 
 /// How many decisions wait, then the approvals turns wait for, then the older cards that still
-/// have a decision to make or made one today. Today's own cards are decided above.
+/// have a decision to make or made one today. Today's own cards are decided below.
 fn pending(cx: &Cx, app: &App, k: &Tokens, listed: &Listed) -> Vec<V> {
     let mut out = Vec::new();
     let mut approvals = 0;
@@ -357,15 +369,15 @@ fn pending(cx: &Cx, app: &App, k: &Tokens, listed: &Listed) -> Vec<V> {
     let actions = waiting(false);
     if actions > 0 {
         let all = addons::counted(approvals + actions, "decision waits", "decisions wait");
-        // Those of today's own cards are decided in the brief above, not under this line.
-        let above = waiting(true);
-        let says = if above == 0 {
+        // Those of today's own cards are decided in the brief below, not under this line.
+        let below = waiting(true);
+        let says = if below == 0 {
             format!("{all} for you.")
-        } else if above == approvals + actions {
-            format!("{all} for you in today's brief above.")
+        } else if below == approvals + actions {
+            format!("{all} for you in today's brief below.")
         } else {
-            let below = approvals + actions - above;
-            format!("{all} for you: {below} below, {above} in today's brief above.")
+            let here = approvals + actions - below;
+            format!("{all} for you: {here} here, {below} in today's brief below.")
         };
         out.insert(0, quiet(k, &says));
     }
@@ -377,18 +389,12 @@ fn pending(cx: &Cx, app: &App, k: &Tokens, listed: &Listed) -> Vec<V> {
     if let Some(says) = notes::waiting(app, day) {
         out.push(quiet(k, &says));
     }
-    if out.is_empty() {
-        out.push(quiet(k, "Nothing is waiting for you."));
-    }
     out
 }
 
 fn runs(app: &App, k: &Tokens, listed: &Listed) -> Vec<V> {
     let mut rows: Vec<&Ran> = listed.runs.iter().collect();
     rows.sort_by_key(|r| std::cmp::Reverse(r.run.at_ms));
-    if rows.is_empty() {
-        return vec![quiet(k, "No runs since 6 pm yesterday.")];
-    }
     let day = app.today.day_start;
     let mut seen = std::collections::HashSet::new();
     let mut running = std::collections::HashSet::new();
@@ -468,9 +474,6 @@ fn dollars(cents: u64) -> String {
 }
 
 fn spend(app: &App, k: &Tokens, listed: &Listed) -> Vec<V> {
-    if listed.spend.is_empty() {
-        return vec![quiet(k, "Nothing spent today.")];
-    }
     let line = |name: &str, says: String, cents: u64| {
         row()
             .gap(SPACE_3)

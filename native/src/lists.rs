@@ -13,7 +13,7 @@ use crate::models::EFFORTS;
 use crate::state::{Change, ExportFormat};
 use crate::tokens::*;
 use weft::{
-    Act, Align, Color, Cross, Cx, El, Justify, Placement, Role, Side, Span, col, overlay, rich,
+    Act, Align, Color, Cross, Cx, El, Justify, Placement, Role, Side, Span, col, el, overlay, rich,
     row, span, text, text_field, wrap_row,
 };
 
@@ -58,14 +58,18 @@ pub fn conversation_chip(app: &App, k: &Tokens) -> Option<V> {
         .iter()
         .find(|c| c.id == shown)
         .map_or("…", conversations::label);
-    Some(chip(
-        k,
-        "conversation-chip",
-        format!("Conversation: {name}. Choose another"),
-        name,
-        CONTROL_H_SMALL,
-        Some(k.fill()),
-    ))
+    Some(
+        chip(
+            k,
+            "conversation-chip",
+            format!("Conversation: {name}. Choose another"),
+            name,
+            CONTROL_H_SMALL,
+            Some(k.fill()),
+        )
+        // A long title is cut short on the chip.
+        .tip(name),
+    )
 }
 
 /// The chip of the message box: the model the bot uses, and, pressed, the list of them.
@@ -345,7 +349,9 @@ fn conversations_list(app: &App, k: &Tokens, tall: f32) -> V {
     if state.conversations.iter().any(|c| c.archived) {
         list = list.child(archived_switch(app, k));
     }
+    // Lines part what starts a conversation, what is done with the one shown, and what it holds.
     let mut foot = col()
+        .child(rule(k))
         .child(foot_row(k, "foot-new", "New conversation", false, |app| {
             app.new_conversation()
         }))
@@ -359,6 +365,7 @@ fn conversations_list(app: &App, k: &Tokens, tall: f32) -> V {
             )
             .tip("Off the record: expires after 24 h unless you keep it"),
         )
+        .child(rule(k))
         .child(foot_row_with(
             k,
             "foot-find",
@@ -400,6 +407,7 @@ fn conversations_list(app: &App, k: &Tokens, tall: f32) -> V {
         .is_some_and(|b| b.agent.as_ref().is_none_or(Vec::is_empty))
     {
         foot = foot
+            .child(rule(k))
             .child(
                 controls::button(k, "foot-context".to_owned(), "Context breakdown", false)
                     .w_full()
@@ -427,6 +435,14 @@ fn conversations_list(app: &App, k: &Tokens, tall: f32) -> V {
             );
     }
     list.child(foot)
+}
+
+/// A faint line between the parts of a list of commands.
+fn rule(k: &Tokens) -> V {
+    el().h(1.0)
+        .shrink(0.0)
+        .margin_xy(SPACE_2, SPACE_1)
+        .fill(k.border)
 }
 
 /// Popover for choosing `export_chat` options (`format`, `includeTools`, `includeThinking`).

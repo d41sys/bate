@@ -846,6 +846,12 @@ fn open_dialog(app: &mut App, edit: Option<Value>) {
         command_first: r.precheck.is_some(),
         card: None,
     });
+    // What is behind "More options" is shown where the routine already uses it, so that nothing
+    // it does is out of sight.
+    let uses = app.routines.ask.as_ref().is_some_and(|d| {
+        d.after || d.watching || d.webhook || d.chat || !d.scheduled || !d.deliver.is_empty()
+    }) || !typed(app, "output_schema").is_empty();
+    app.forms.set_open(MORE_OPTIONS, uses);
     app.state.unwatch(&preview_key(&bot));
     app.state.pages.saves.clear(&dialog_key(&bot));
     app.watch(Resource::new(
@@ -1185,6 +1191,9 @@ fn edit(app: &mut App, change: impl FnOnce(&mut Dialog)) {
     }
 }
 
+/// Open while the dialog shows the fields that few routines use.
+const MORE_OPTIONS: &str = "routines:dialog:more";
+
 // ---- Parts the pages of notes, mail and channels share ----
 
 /// The page under a header: a column that scrolls, `--space-5` in from the sheet's edges, its
@@ -1359,7 +1368,11 @@ fn row_of(app: &App, k: &Tokens, cx: &Cx, bot: &Bot, r: &Routine) -> V {
     } else {
         "Not on a schedule".to_owned()
     };
-    let mut lines = vec![title, addons::small(k, &when)];
+    // The card has a head (its name and when it runs, with what can be done at the end), then what
+    // is wrong or worth knowing before the next run, then the small facts.
+    let head = vec![title, words(&when, SIZE_SMALL, LEADING_SMALL, k.fg)];
+    let mut lines: Vec<V> = Vec::new();
+    let mut alerts: Vec<V> = Vec::new();
     if let Some(c) = &r.last_check {
         let text = check_text(c, cal, now);
         lines.push(if c.error.is_some() {
@@ -1403,21 +1416,24 @@ fn row_of(app: &App, k: &Tokens, cx: &Cx, bot: &Bot, r: &Routine) -> V {
     if r.enabled
         && let Some(min) = r.sleeps_after_min
     {
-        lines.push(addons::small(
-            k,
-            &format!(
-                "With nobody at it, this Mac sleeps after about {}, so it will probably be asleep then.",
-                addons::counted(min as usize, "minute", "minutes")
-            ),
-        ));
+        alerts.push(
+            addons::small(
+                k,
+                &format!(
+                    "With nobody at it, this Mac sleeps after about {}, so it will probably be asleep then.",
+                    addons::counted(min as usize, "minute", "minutes")
+                ),
+            )
+            .color(k.warn),
+        );
     }
     if let Some(last) = &r.last_run {
-        lines.extend(reason_line(k, last));
+        alerts.extend(reason_line(k, last));
         for words in [last.why_skipped(), last.note(&app.zone, app.now)]
             .into_iter()
             .flatten()
         {
-            lines.push(addons::small(k, &words));
+            alerts.push(addons::small(k, &words));
         }
         if let Some(tokens) = &last.tokens {
             lines.push(addons::small(k, &format!("Used {}", token_count(tokens))));
@@ -1426,7 +1442,7 @@ fn row_of(app: &App, k: &Tokens, cx: &Cx, bot: &Bot, r: &Routine) -> V {
             && let Some(name) = &last.detail
         {
             let (bot_id, name) = (bot.id.clone(), name.clone());
-            lines.push(
+            alerts.push(
                 row().child(
                     addons::button(
                         k,
@@ -1454,7 +1470,7 @@ fn row_of(app: &App, k: &Tokens, cx: &Cx, bot: &Bot, r: &Routine) -> V {
                 && matches!(last.outcome.as_str(), "done" | "sent" | "silent")
         });
         notice_runs = !ran_since;
-        lines.push(crate::missed::block(
+        alerts.push(crate::missed::block(
             app,
             k,
             &format!("routine-{}-missed", r.id),
@@ -1583,19 +1599,21 @@ fn row_of(app: &App, k: &Tokens, cx: &Cx, bot: &Bot, r: &Routine) -> V {
         more.push(past_runs(app, k, &bot.id, &r.id));
         more.push(notepad(cx, app, k, &bot.id, &r.id));
     }
-    addons::tile(
-        k,
-        format!("routine-{id}"),
-        addons::tile_line(
-            addons::what_of(lines),
-            [dry_run]
-                .into_iter()
-                .chain((!notice_runs).then_some(test))
-                .chain([switch, menu])
-                .collect(),
-        ),
-        more,
+    let top = addons::tile_line(
+        addons::what_of(head),
+        [dry_run]
+            .into_iter()
+            .chain((!notice_runs).then_some(test))
+            .chain([switch, menu])
+            .collect(),
     )
+    .align(Align::Start);
+    let body = [alerts, lines]
+        .into_iter()
+        .filter(|group| !group.is_empty())
+        .map(|group| col().gap(SPACE_0).children(group));
+    let more = (!more.is_empty()).then(|| col().gap(SPACE_1).children(more));
+    addons::tile(k, format!("routine-{id}"), top, body.chain(more).collect())
 }
 
 /// Inline preview card for a `test_routine` dry-run result.
@@ -2122,8 +2140,17 @@ pub fn body(app: &App, cx: &Cx, k: &Tokens, bot: &Bot) -> V {
             );
         }
         Some(routines) => {
+            let mut actions = Vec::new();
+            if pages.saves.saved(&save_key(&bot.id)) || pages.saves.saved(&dialog_key(&bot.id)) {
+                actions.push(words("Saved", SIZE_UI, LEADING, k.fg_muted).key("routines-saved"));
+            }
+            actions.push(
+                plain_button(k, "routines-new", "New routine…")
+                    .on_press(|app: &mut App| open_dialog(app, None)),
+            );
+            addons::head(&mut flow, k, "Routines", actions);
             flow.push(
-                SPACE_2,
+                0.0,
                 SPACE_2,
                 addons::rows(
                     routines
@@ -2132,15 +2159,6 @@ pub fn body(app: &App, cx: &Cx, k: &Tokens, bot: &Bot) -> V {
                         .collect(),
                 ),
             );
-            let mut actions = row().gap(SPACE_2).align(Align::Center).child(
-                plain_button(k, "routines-new", "New routine…")
-                    .on_press(|app: &mut App| open_dialog(app, None)),
-            );
-            if pages.saves.saved(&save_key(&bot.id)) || pages.saves.saved(&dialog_key(&bot.id)) {
-                actions = actions
-                    .child(words("Saved", SIZE_UI, LEADING, k.fg_muted).key("routines-saved"));
-            }
-            flow.push(SPACE_2, 0.0, actions);
         }
         None => {}
     }
@@ -2159,13 +2177,7 @@ pub fn body(app: &App, cx: &Cx, k: &Tokens, bot: &Bot) -> V {
         .and_then(|v| serde_json::from_value(v["later"].clone()).ok())
         .unwrap_or_default();
     if !later.is_empty() {
-        flow.push(
-            SPACE_4,
-            SPACE_1,
-            words("Later turns", SIZE_UI, LEADING, k.fg)
-                .weight(WEIGHT_STRONG)
-                .role(Role::Heading),
-        );
+        addons::head(&mut flow, k, "Later turns", Vec::new());
         flow.p(addons::note(
             k,
             "Turns the bot set for itself. Each runs once, when it is due, or when the bot is free after that.",
@@ -2347,7 +2359,11 @@ fn dialog(app: &App, cx: &Cx, k: &Tokens, bot: &Bot, d: &Dialog) -> [V; 2] {
                         d.after = false;
                         d.watching = false;
                     }
-                })
+                });
+                // With no schedule the other starts are what is left to choose.
+                if app.routines.ask.as_ref().is_some_and(|d| !d.scheduled) {
+                    app.forms.set_open(MORE_OPTIONS, true);
+                }
             },
         ),
     );
@@ -2488,6 +2504,9 @@ fn dialog(app: &App, cx: &Cx, k: &Tokens, bot: &Bot, d: &Dialog) -> [V; 2] {
         }
         after_miss_field(&mut flow, app, cx, k, d);
     }
+    // The rest is for few routines: it is built apart and put behind "More options".
+    let mut common = flow;
+    let mut flow = Flow::new();
     flow.push(
         SPACE_3,
         SPACE_3,
@@ -2676,6 +2695,29 @@ fn dialog(app: &App, cx: &Cx, k: &Tokens, bot: &Bot, d: &Dialog) -> [V; 2] {
             ),
         );
     }
+    common.push(
+        SPACE_3,
+        0.0,
+        disclosure(
+            app,
+            k,
+            MORE_OPTIONS,
+            "More options",
+            SPACE_1,
+            vec![
+                words("More options", SIZE_UI, LEADING, k.fg).weight(WEIGHT_STRONG),
+                words(
+                    " — other starts, a check first, output format",
+                    SIZE_SMALL,
+                    LEADING_SMALL,
+                    k.fg_muted,
+                ),
+            ],
+            move || vec![flow.col()],
+            |_| {},
+        ),
+    );
+    let mut flow = common;
     let error = if d.error.is_empty() {
         app.state
             .pages
@@ -2691,10 +2733,14 @@ fn dialog(app: &App, cx: &Cx, k: &Tokens, bot: &Bot, d: &Dialog) -> [V; 2] {
     let can = ready(app, d) && !d.saving;
     let label = if d.editing() { "Save" } else { "Add" };
     let go = go_button(k, "routines-go", label, can, save);
-    let actions = row().gap(SPACE_2).align(Align::Center).child(go).child(
-        forms::action(k, "routines-cancel", "Cancel", Kind::Fill, false, true)
-            .on_press(|app: &mut App| close_dialog(app)),
-    );
+    let actions = row()
+        .gap(SPACE_2)
+        .align(Align::Center)
+        .child(
+            forms::action(k, "routines-cancel", "Cancel", Kind::Ghost, false, true)
+                .on_press(|app: &mut App| close_dialog(app)),
+        )
+        .child(go);
     sheet(
         sx,
         "routines-dialog".to_owned(),

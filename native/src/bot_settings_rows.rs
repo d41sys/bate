@@ -197,8 +197,8 @@ impl Row<'_> {
                 .gap(SPACE_2)
                 .align(Align::Center)
                 .child(mark)
-                .child(words(&self.what, SIZE_UI, LEADING, k.fg)),
-            None => words(&self.what, SIZE_UI, LEADING, k.fg),
+                .child(words(&self.what, SIZE_UI, LEADING, k.fg).weight(500)),
+            None => words(&self.what, SIZE_UI, LEADING, k.fg).weight(500),
         };
         let mut name = col().child(title);
         match self.hint {
