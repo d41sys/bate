@@ -1689,6 +1689,7 @@ impl Drop for Scratch {
 /// The button asks for the panel that picks files, and the person chooses `paths` in it.
 fn attach_from(w: &mut World, paths: Vec<PathBuf>) {
     assert!(w.rt.press_key("attach"));
+    assert!(w.rt.press_key("add-menu:0"));
     let panels = w.rt.pending_panels();
     assert_eq!(panels.len(), 1, "one panel is asked for");
     assert_eq!(panels[0].tag, native::app::ATTACH_PANEL);
@@ -2014,6 +2015,7 @@ fn files_held_over_the_chat_light_the_box_and_the_ones_let_go_are_attached() {
 fn a_cancelled_panel_attaches_nothing() {
     let mut w = opened("b1");
     assert!(w.rt.press_key("attach"));
+    assert!(w.rt.press_key("add-menu:0"));
     assert!(w.rt.answer_panel(Vec::new()));
     native::window::rest(&mut w.rt);
     assert!(w.rt.state().state.files.is_empty());

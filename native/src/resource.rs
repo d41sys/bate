@@ -194,6 +194,11 @@ impl Pages {
         self.latest.insert(key.to_owned(), id);
     }
 
+    /// Whether a request for `key` can still be answered.
+    pub fn awaits(&self, key: &str) -> bool {
+        self.latest.contains_key(key)
+    }
+
     /// Forgets which requests were the newest: none is answered on a new connection.
     pub fn reset(&mut self) {
         self.latest.clear();

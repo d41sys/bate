@@ -3,6 +3,7 @@
 size 1000 760
 settle
 press attach
+press add-menu:0
 expect-panel open attach
 panel-cancel
 press addons

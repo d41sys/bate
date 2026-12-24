@@ -201,42 +201,42 @@ generic @0,0,1000,700
       button #settings-nav-report @280,616,176,30 lb="Bug report" ck=false tab
        text @288,622,64.55,18 t="Bug report"
      generic #settings-page @480,66,496,626 sc=0,0,0,0 end
-      generic @480,74,488,230
+      generic @480,74,488,246
        generic #settings-top @480,74,488,0
-       generic @480,74,488,230
-        generic #group-quick @480,74,488,230
+       generic @480,74,488,246
+        generic #group-quick @480,74,488,246
          heading @480,74,488,18 t="Quick Ask"
-         generic @480,96,488,208
-          generic @481,97,486,206
-           generic @497,105,454,74
-            generic @497,109,273.24,66
+         generic @480,96,488,224
+          generic @481,97,486,222
+           generic @497,105,454,90
+            generic @497,109,273.24,82
              text @497,109,273.24,18 t="Shortcut"
-             text @497,127,273.24,48 t="Opens a small panel over any app, to ask a bot at once. Off until you set one. It needs Ctrl, Alt or Cmd."
-            generic @786.24,129,164.76,26
-             generic @786.24,129,164.76,26
-              generic @786.24,129,164.76,26
-               button #settings-shortcut @786.24,129,110.26,26 lb="Shortcut" foc tab
-                text @794.24,134.5,94.26,15 t="Press the keys…"
-               button #settings-shortcut-clear @904.5,129,46.5,26 lb="Clear" tab
-                text @912.5,134.5,30.5,15 t="Clear"
-           generic @497,179,454,58
-            generic @497,183,410,50
-             text @497,183,410,18 t="Use selected text"
-             text @497,201,410,32 t="The text selected in the front app goes with your question as a quote. macOS asks for Accessibility the first time."
-            generic @923,200,28,16
-             switch #settings-selection @923,200,28,16 lb="Use selected text" ck tab
-              generic @923,200,28,16
-               generic #settings-selection:pre @926,208,12,0
-               generic #settings-selection:knob @938,203,10,10
-               generic #settings-selection:post @948,208,0,0
-           generic @497,237,454,58
-            generic @497,241,410,50
-             text @497,241,410,18 t="Attach a screenshot"
-             text @497,259,410,32 t="The screen, or a window you pick, goes with your question as a picture. macOS asks for Screen Recording the first time."
-            generic @923,258,28,16
-             switch #settings-screenshot @923,258,28,16 lb="Attach a screenshot" ck=false tab
-              generic @923,258,28,16
-               generic #settings-screenshot:pre @926,266,0,0
-               generic #settings-screenshot:knob @926,261,10,10
-               generic #settings-screenshot:post @936,266,12,0
+             text @497,127,273.24,64 t="Opens a small panel over any app, to ask a bot at once. Off until you set one. It needs Ctrl, Alt or Cmd. “Quick Ask…” in the menu bar opens the same panel."
+            generic @786.24,137,164.76,26
+             generic @786.24,137,164.76,26
+              generic @786.24,137,164.76,26
+               button #settings-shortcut @786.24,137,110.26,26 lb="Shortcut" foc tab
+                text @794.24,142.5,94.26,15 t="Press the keys…"
+               button #settings-shortcut-clear @904.5,137,46.5,26 lb="Clear" tab
+                text @912.5,142.5,30.5,15 t="Clear"
+           generic @497,195,454,58
+            generic @497,199,410,50
+             text @497,199,410,18 t="Use selected text"
+             text @497,217,410,32 t="The text selected in the front app goes with your question as a quote. macOS asks for Accessibility the first time."
+            generic @923,216,28,16
+             switch #settings-selection @923,216,28,16 lb="Use selected text" ck tab
+              generic @923,216,28,16
+               generic #settings-selection:pre @926,224,12,0
+               generic #settings-selection:knob @938,219,10,10
+               generic #settings-selection:post @948,224,0,0
+           generic @497,253,454,58
+            generic @497,257,410,50
+             text @497,257,410,18 t="Attach a screenshot"
+             text @497,275,410,32 t="The screen, or a window you pick, goes with your question as a picture. macOS asks for Screen Recording the first time."
+            generic @923,274,28,16
+             switch #settings-screenshot @923,274,28,16 lb="Attach a screenshot" ck=false tab
+              generic @923,274,28,16
+               generic #settings-screenshot:pre @926,282,0,0
+               generic #settings-screenshot:knob @926,277,10,10
+               generic #settings-screenshot:post @936,282,12,0
   generic @992,8,8,684

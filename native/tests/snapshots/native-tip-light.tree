@@ -325,7 +325,7 @@ generic @0,0,900,720 hov
      generic #box @288,596,580,92 hov
       textbox #composer @300,604,556,40 v="" ph="Message Maple" multi tab sc=0,0,0,0 end
       generic @300,648,556,32 hov
-       button #attach @300,648,32,32 lb="Attach files" hov tab tip="Attach text, code, PDF, Office files or pictures, up to 25 MiB each"
+       button #attach @300,648,32,32 lb="Attach files or teach a task" hov tab tip="Attach text, code, PDF, Office files or pictures, up to 25 MiB each, or teach a task"
         image @309,657,14,14 deco hov
        button #dictate @336,648,32,32 lb="Dictate" tab tip="Dictate with the system's Dictation (on this Mac)"
         image @345,657,14,14 deco
@@ -344,5 +344,5 @@ generic @0,0,900,720 hov
         image @833,657,14,14 deco dis
     generic @264,688,628,24
   generic @892,8,8,704
- tooltip #weft-tooltip @196,596,240,46 lb="Attach text, code, PDF, Office files or pictures, up to 25 MiB each" ovl side="top"
-  text @208,604,216,30 t="Attach text, code, PDF, Office files or pictures, up to 25 MiB each"
+ tooltip #weft-tooltip @196,581,240,61 lb="Attach text, code, PDF, Office files or pictures, up to 25 MiB each, or teach a task" ovl side="top"
+  text @208,589,216,45 t="Attach text, code, PDF, Office files or pictures, up to 25 MiB each, or teach a task"

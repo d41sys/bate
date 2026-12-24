@@ -5,6 +5,7 @@
 //! that takes the browser over, and the bot's next action waits until the user hands it back.
 
 use crate::core::Msg;
+use crate::log;
 use crate::sys::now_ms;
 use serde_json::{Map, Value, json};
 use std::ffi::OsString;
@@ -86,32 +87,63 @@ const BINDING: &str = "bateUser";
 const WORLD: &str = "bate";
 /// Runs in the isolated world of every page: input that a person made (not a script) is
 /// the user taking over, and while a skill recording is active, structured steps are sent
-/// over the same isolated-world binding. Password fields never have their values read.
+/// over the same isolated-world binding. What is in a field is never read.
 const WATCH: &str = r#"(() => {
   if (globalThis.__bateWatched) return;
   globalThis.__bateWatched = true;
   for (const t of ['pointerdown', 'mousedown', 'keydown', 'touchstart']) {
     addEventListener(t, e => { if (e.isTrusted) bateUser(t); }, true);
   }
-  const clean = s => String(s || '').trim().replace(/\s+/g, ' ').slice(0, 120);
-  const isPw = el => el && el.tagName === 'INPUT' && (el.type === 'password' || el.autocomplete === 'one-time-code');
+  // A name or a piece of text of the page, never one that holds a number such as a code or a
+  // long unbroken word such as a key. The service cuts it, after taking the saved secrets out.
+  const clean = s => {
+    const text = String(s || '').trim().replace(/\s+/g, ' ');
+    return /\d{4}|\S{25}/.test(text) ? '' : text.slice(0, 500);
+  };
+  const EDITOR = '[contenteditable]:not([contenteditable="false"])';
+  const CHOICE = 'input[type=radio],input[type=checkbox],[role=option],[role=radio],[role=checkbox],'
+    + '[role=menuitemradio],[role=menuitemcheckbox],[role=listbox] li';
+  // The name of the group a choice is in, never the text of the option.
+  const groupOf = el => {
+    const g = el.closest('fieldset,[role=group],[role=radiogroup],[role=listbox],[role=menu]');
+    if (!g) return '';
+    const by = g.getAttribute('aria-labelledby');
+    const named = by && document.getElementById(by);
+    const legend = g.querySelector(':scope > legend');
+    return clean(g.getAttribute('aria-label') || (named && named.textContent) || (legend && legend.textContent));
+  };
+  const FIELDS = 'input,textarea,select,[contenteditable]';
+  // The words of `el` without what is in a field inside it.
+  const textOf = el => {
+    if (!el.querySelector(FIELDS)) return el.innerText;
+    const copy = el.cloneNode(true);
+    copy.querySelectorAll(FIELDS).forEach(n => n.remove());
+    return copy.textContent;
+  };
   const labelOf = el => {
     if (!el) return '';
     if (el.id) {
       const l = document.querySelector(`label[for="${CSS.escape(el.id)}"]`);
-      if (l && l.innerText) return clean(l.innerText);
+      if (l && textOf(l)) return clean(textOf(l));
     }
     const wrap = el.closest && el.closest('label');
-    if (wrap && wrap.innerText) return clean(wrap.innerText);
-    return clean(el.getAttribute && (el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.getAttribute('title') || el.getAttribute('name')) || (isPw(el) ? '' : el.innerText));
+    if (wrap && textOf(wrap).trim()) return clean(textOf(wrap));
+    const get = n => el.getAttribute && el.getAttribute(n);
+    const named = get('aria-label') || get('placeholder') || get('title') || get('name');
+    if (named) return clean(named);
+    // What a field holds is never its name.
+    return el.matches(FIELDS) || el.isContentEditable ? '' : clean(textOf(el));
   };
+  // An address as its scheme, host and path: no query, no fragment, no user.
+  const address = () => (location.protocol + '//' + location.host + location.pathname).slice(0, 2000);
   const selOf = el => {
     if (!el || !el.tagName) return '';
-    if (el.id) return '#' + el.id.slice(0, 60);
+    const short = v => v && !/\d{4}/.test(v) ? v.slice(0, 60) : '';
+    if (short(el.id)) return '#' + short(el.id);
     const tid = el.getAttribute && el.getAttribute('data-testid');
-    if (tid) return `[data-testid="${tid.slice(0, 60)}"]`;
+    if (short(tid)) return `[data-testid="${short(tid)}"]`;
     const name = el.getAttribute && el.getAttribute('name');
-    if (name) return `${el.tagName.toLowerCase()}[name="${name.slice(0, 60)}"]`;
+    if (short(name)) return `${el.tagName.toLowerCase()}[name="${short(name)}"]`;
     return el.tagName.toLowerCase();
   };
   const roleOf = el => {
@@ -123,13 +155,13 @@ const WATCH: &str = r#"(() => {
     if (tag === 'button') return 'button';
     if (tag === 'select') return 'select';
     if (tag === 'textarea') return 'field';
-    if (tag === 'input') return isPw(el) ? 'password' : (el.type || 'field');
+    if (tag === 'input') return el.type || 'field';
     return tag;
   };
   const send = obj => { try { bateUser(JSON.stringify(obj)); } catch (_) {} };
   const noteOpen = () => {
     if (location.protocol === 'http:' || location.protocol === 'https:') {
-      send({ kind: 'open', url: location.href.slice(0, 2000), title: clean(document.title) });
+      send({ kind: 'open', url: address(), title: clean(document.title) });
     }
   };
   noteOpen();
@@ -137,21 +169,33 @@ const WATCH: &str = r#"(() => {
   addEventListener('popstate', noteOpen, true);
   addEventListener('click', e => {
     if (!e.isTrusted || !(e.target instanceof Element)) return;
-    const el = e.target.closest('a,button,input,select,textarea,summary,[role=button],[role=link],label') || e.target;
-    send({ kind: 'click', role: roleOf(el), label: labelOf(el), selector: selOf(el), url: location.href.slice(0, 2000) });
+    // Nothing written in an editor is a name.
+    const editor = e.target.closest(EDITOR);
+    if (editor) {
+      send({ kind: 'click', role: 'editor', label: '', selector: selOf(editor), url: address() });
+      return;
+    }
+    const label = e.target.closest('label');
+    // A label passes the press on to its field or box, which is recorded then.
+    if (label && label.control && !label.control.contains(e.target)) return;
+    if (e.target.closest(CHOICE)) {
+      send({ kind: 'choose', label: groupOf(e.target), url: address() });
+      return;
+    }
+    const el = e.target.closest('a,button,input,select,textarea,summary,[role=button],[role=link],[role=tab],[role=menuitem]') || e.target;
+    let role = roleOf(el);
+    if (role === 'submit' || role === 'reset') role = 'button';
+    // Text is kept of what is a command, and a field is named; of anything else, neither.
+    const named = ['button', 'link', 'tab', 'menuitem'].includes(role) || el.matches('input,textarea,select');
+    send({ kind: 'click', role, label: named ? labelOf(el) : '', selector: selOf(el), url: address() });
   }, true);
   addEventListener('change', e => {
     if (!e.isTrusted || !(e.target instanceof Element)) return;
     const el = e.target;
-    if (el.tagName === 'SELECT') {
-      const opt = el.selectedOptions && el.selectedOptions[0] ? clean(el.selectedOptions[0].text) : '';
-      send({ kind: 'select', role: 'select', label: labelOf(el), selector: selOf(el), value: opt, url: location.href.slice(0, 2000) });
-      return;
-    }
-    if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {
-      const pw = isPw(el);
-      send({ kind: 'type', role: roleOf(el), label: labelOf(el), selector: selOf(el), value: pw ? '' : String(el.value || '').slice(0, 500), password: pw, url: location.href.slice(0, 2000) });
-    }
+    const kind = el.tagName === 'SELECT' ? 'select'
+      : el.tagName === 'TEXTAREA' || el.tagName === 'INPUT' && !el.matches(CHOICE) ? 'type' : '';
+    // Which field, never what is in it.
+    if (kind) send({ kind, role: roleOf(el), label: labelOf(el), selector: selOf(el), url: address() });
   }, true);
 })();"#;
 
@@ -169,10 +213,6 @@ pub struct RecordedStep {
     pub label: String,
     #[serde(default)]
     pub selector: String,
-    #[serde(default)]
-    pub value: String,
-    #[serde(default)]
-    pub password: bool,
 }
 
 /// What a `type` action puts in a field.
@@ -1635,6 +1675,8 @@ const CHANGED_ERROR: &str =
 enum Work {
     Act(Box<Job>),
     HandBack,
+    /// Bring the browser's window forward, starting the browser if it is closed.
+    Show(Sender<Result<(), String>>),
     StartRecording {
         url: Option<String>,
         reply: Sender<Result<(), String>>,
@@ -1649,9 +1691,14 @@ pub struct Handle {
     work: Sender<Work>,
     taken: Arc<AtomicBool>,
     recording: Arc<AtomicBool>,
+    waits: Arc<AtomicBool>,
     steps: Arc<Mutex<Vec<RecordedStep>>>,
+    chrome_gone: ChromeGone,
     thread: Arc<Mutex<Option<thread::JoinHandle<()>>>>,
 }
+
+/// Whether the Chrome last started for a browser has closed; none while none was started.
+type ChromeGone = Arc<Mutex<Option<Arc<AtomicBool>>>>;
 
 impl Handle {
     /// `proxy`: the port of the proxy that holds the browser to the bot's hosts, for a bot
@@ -1670,7 +1717,9 @@ impl Handle {
         let (work, jobs) = mpsc::channel();
         let taken = Arc::new(AtomicBool::new(false));
         let recording = Arc::new(AtomicBool::new(false));
+        let waits = Arc::new(AtomicBool::new(false));
         let steps = Arc::new(Mutex::new(Vec::new()));
+        let chrome_gone = ChromeGone::default();
         let profile_name = profile
             .file_name()
             .and_then(|n| n.to_str())
@@ -1683,7 +1732,9 @@ impl Handle {
             tx,
             taken: taken.clone(),
             recording: recording.clone(),
+            waits: waits.clone(),
             steps: steps.clone(),
+            chrome_gone: chrome_gone.clone(),
             proxy,
             chrome: None,
             takeover_wait,
@@ -1694,7 +1745,9 @@ impl Handle {
             work,
             taken,
             recording,
+            waits,
             steps,
+            chrome_gone,
             thread: Arc::new(Mutex::new(Some(handle))),
         }
     }
@@ -1710,9 +1763,39 @@ impl Handle {
 
     /// Marks the browser as taken over by the user; returns `true` if it transitioned from
     /// bot control to user control.
-    #[cfg(test)]
-    fn take_over(&self) -> bool {
+    pub fn take_over(&self) -> bool {
         !self.taken.swap(true, Ordering::SeqCst)
+    }
+
+    /// Whether this browser has a Chrome running.
+    pub fn open(&self) -> bool {
+        self.gone().is_some_and(|gone| !gone)
+    }
+
+    /// Whether this browser had a Chrome, and it has closed since.
+    pub fn closed(&self) -> bool {
+        self.gone() == Some(true)
+    }
+
+    fn gone(&self) -> Option<bool> {
+        self.chrome_gone
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .map(|gone| gone.load(Ordering::SeqCst))
+    }
+
+    /// Brings the browser's window forward. The receiver hears how it went, once the browser's
+    /// thread got to it: a caller that waits does so off `Core::run`.
+    pub fn show(&self) -> Receiver<Result<(), String>> {
+        let (tx, rx) = mpsc::channel();
+        let _ = self.work.send(Work::Show(tx));
+        rx
+    }
+
+    /// Whether an action of the bot waits for the person to hand the browser back.
+    pub fn waits(&self) -> bool {
+        self.waits.load(Ordering::SeqCst)
     }
 
     /// Whether a skill recording session is active on this browser.
@@ -1734,11 +1817,14 @@ impl Handle {
         rx.recv().map_err(|_| "the browser stopped".to_owned())?
     }
 
-    /// Stops recording and returns all captured steps since `start_recording`.
-    pub fn stop_recording(&self) -> Vec<RecordedStep> {
+    /// Stops recording and returns the steps captured since `start_recording`, with whether
+    /// there were more than are kept.
+    pub fn stop_recording(&self) -> (Vec<RecordedStep>, bool) {
         self.recording.store(false, Ordering::SeqCst);
-        let mut steps = self.steps.lock().unwrap_or_else(|e| e.into_inner());
-        std::mem::take(&mut *steps)
+        let mut steps = std::mem::take(&mut *self.steps.lock().unwrap_or_else(|e| e.into_inner()));
+        let cut = steps.len() > MAX_RECORDED_STEPS;
+        steps.truncate(MAX_RECORDED_STEPS);
+        (steps, cut)
     }
 
     /// The user hands the browser back: a waiting action goes on.
@@ -1760,9 +1846,8 @@ impl Handle {
     }
 }
 
-/// Formats recorded browser steps as a clean, editable `SKILL.md` draft. Password fields and any
-/// values matching the bot's saved Secrets are replaced with `Secret: <name>` placeholders and
-/// never appear in raw form.
+/// Drafts a `SKILL.md` from recorded steps. No step holds what was typed or chosen; a saved
+/// secret that shows up in a name or an address is replaced by `[secret <name>]`.
 pub fn draft_skill(
     name: &str,
     description: &str,
@@ -1777,7 +1862,11 @@ pub fn draft_skill(
     let mut last_url = String::new();
     for step in steps {
         let clean_url = redact(&step.url, secrets);
-        let clean_label = redact(step.label.trim(), secrets);
+        // Cut after the secrets are out, so that no part of one is left.
+        let clean_label: String = redact(step.label.trim(), secrets)
+            .chars()
+            .take(40)
+            .collect();
         let clean_selector = redact(step.selector.trim(), secrets);
         let target = match (clean_label.is_empty(), clean_selector.is_empty()) {
             (false, false) => format!("\"{clean_label}\" (`{clean_selector}`)"),
@@ -1801,23 +1890,12 @@ pub fn draft_skill(
                 };
                 lines.push(format!("Click {role} {target}."));
             }
-            "select" => {
-                let opt = redact_step_value(&step.value, secrets);
-                lines.push(format!("Select `{opt}` in {target}."));
-            }
-            "type" => {
-                if step.password {
-                    let secret_ref = secrets
-                        .iter()
-                        .find(|s| proto::secrets::origin_allowed(&s.site, &step.url))
-                        .map(|s| format!("Secret: {}", s.name))
-                        .unwrap_or_else(|| "Secret: <secret-name>".to_owned());
-                    lines.push(format!("Type `{secret_ref}` into password field {target}."));
-                } else {
-                    let val = redact_step_value(&step.value, secrets);
-                    lines.push(format!("Type `{val}` into {target}."));
-                }
-            }
+            "select" | "choose" => lines.push(if clean_label.is_empty() {
+                "Choose an option.".to_owned()
+            } else {
+                format!("Choose an option in \"{clean_label}\".")
+            }),
+            "type" => lines.push(format!("Type in {target}.")),
             _ => {}
         }
     }
@@ -1829,16 +1907,6 @@ pub fn draft_skill(
         }
     }
     out
-}
-
-/// Replaces any exact or embedded bot Secret value (raw or encoded) with `Secret: <name>`
-/// so recorded skill drafts never contain raw secret values.
-fn redact_step_value(value: &str, secrets: &[Secret]) -> String {
-    proto::secrets::scrub_with_marker(
-        value,
-        secrets.iter().map(|s| (s.name.as_str(), s.value.as_str())),
-        |name| format!("Secret: {name}"),
-    )
 }
 
 /// Tracks the attached page's `WORLD` isolated execution context across CDP events so
@@ -1982,7 +2050,9 @@ struct Browser {
     tx: Sender<Msg>,
     taken: Arc<AtomicBool>,
     recording: Arc<AtomicBool>,
+    waits: Arc<AtomicBool>,
     steps: Arc<Mutex<Vec<RecordedStep>>>,
+    chrome_gone: ChromeGone,
     proxy: Option<u16>,
     chrome: Option<Chrome>,
     takeover_wait: Duration,
@@ -2019,6 +2089,10 @@ impl Browser {
                     waiting = Some((job, since));
                 }
             }
+            let parked = waiting.is_some();
+            if self.waits.swap(parked, Ordering::SeqCst) != parked {
+                let _ = self.tx.send(Msg::BrowserChanged);
+            }
 
             let step = match &waiting {
                 None => IDLE_TICK,
@@ -2051,6 +2125,17 @@ impl Browser {
                     {
                         self.run(job);
                     }
+                }
+                Ok(Work::Show(reply)) => {
+                    self.last_used = Instant::now();
+                    let shown = self.page().and_then(|page| {
+                        let chrome = self.chrome.as_mut().expect("`page` started it");
+                        chrome.call(Some(&page), "Page.bringToFront", json!({}))
+                    });
+                    if let Err(why) = &shown {
+                        log!("bot {}: the browser is not shown: {why}", self.bot);
+                    }
+                    let _ = reply.send(shown.map(|_| ()));
                 }
                 Ok(Work::StartRecording { url, reply }) => {
                     self.last_used = Instant::now();
@@ -2103,37 +2188,31 @@ impl Browser {
     }
 
     fn begin_recording(&mut self, url: Option<&str>) -> Result<(), String> {
+        if self.recording.load(Ordering::SeqCst) {
+            return Err("a recording already runs in this browser".to_owned());
+        }
         if let Some(u) = url {
             check_page_url(u, allow_local_urls())?;
         }
-        {
-            let mut steps = self.steps.lock().unwrap_or_else(|e| e.into_inner());
-            steps.clear();
-        }
-        let gone = self
-            .chrome
-            .as_ref()
-            .is_some_and(|c| c.gone.load(Ordering::SeqCst));
-        if gone && let Some(mut chrome) = self.chrome.take() {
-            chrome.stop();
-        }
-        if self.chrome.is_none() {
-            self.chrome = Some(self.launch()?);
-        }
-        let chrome = self.chrome.as_mut().expect("launched above");
-        let page = match chrome.page() {
-            Ok(page) => page,
-            Err(_) => {
-                chrome.reset_page();
-                chrome.page()?
-            }
-        };
+        self.steps.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        let page = self.page()?;
+        // The person records in the tab they see, which only the one in front is heard from.
+        let chrome = self.chrome.as_mut().expect("`page` started it");
+        chrome.call(Some(&page), "Page.bringToFront", json!({}))?;
         self.recording.store(true, Ordering::SeqCst);
         if let Some(u) = url {
-            let went = chrome.call(Some(&page), "Page.navigate", json!({"url": u}))?;
-            if let Some(error) = went["errorText"].as_str().filter(|e| !e.is_empty()) {
+            let chrome = self.chrome.as_mut().expect("`page` started it");
+            let failed = match chrome.call(Some(&page), "Page.navigate", json!({"url": u})) {
+                Ok(went) => went["errorText"]
+                    .as_str()
+                    .filter(|e| !e.is_empty())
+                    .map(|error| format!("{u} did not open: {error}")),
+                Err(why) => Some(why),
+            };
+            if let Some(why) = failed {
                 self.recording.store(false, Ordering::SeqCst);
-                return Err(format!("{u} did not open: {error}"));
+                self.steps.lock().unwrap_or_else(|e| e.into_inner()).clear();
+                return Err(why);
             }
         }
         Ok(())
@@ -2164,6 +2243,18 @@ impl Browser {
             not_sent.store(true, Ordering::SeqCst);
             why
         };
+        let page = self.page().map_err(unsent)?;
+        let chrome = self.chrome.as_mut().expect("`page` started it");
+        if let Some(may_run) = job.may_run.take() {
+            may_run.ask().map_err(unsent)?;
+        }
+        chrome.within.clone_from(&job.within);
+        chrome.act(&page, job, &self.profile_name)
+    }
+
+    /// The page the browser is driven on, with Chrome started when it is not running. The page
+    /// may have been closed by the person: then another is found or opened, once.
+    fn page(&mut self) -> Result<String, String> {
         let gone = self
             .chrome
             .as_ref()
@@ -2172,22 +2263,19 @@ impl Browser {
             chrome.stop();
         }
         if self.chrome.is_none() {
-            self.chrome = Some(self.launch().map_err(unsent)?);
+            let chrome = self.launch()?;
+            *self.chrome_gone.lock().unwrap_or_else(|e| e.into_inner()) = Some(chrome.gone.clone());
+            let _ = self.tx.send(Msg::BrowserChanged);
+            self.chrome = Some(chrome);
         }
         let chrome = self.chrome.as_mut().expect("launched above");
-        // The page may have been closed by the user: then another is found or opened, once.
-        let page = match chrome.page() {
-            Ok(page) => page,
+        match chrome.page() {
+            Ok(page) => Ok(page),
             Err(_) => {
                 chrome.reset_page();
-                chrome.page().map_err(unsent)?
+                chrome.page()
             }
-        };
-        if let Some(may_run) = job.may_run.take() {
-            may_run.ask().map_err(unsent)?;
         }
-        chrome.within.clone_from(&job.within);
-        chrome.act(&page, job, &self.profile_name)
     }
 
     fn launch(&self) -> Result<Chrome, String> {
@@ -2356,13 +2444,9 @@ impl Chrome {
                         if reader.skip_until(0).is_ok_and(|n| n > 0) {
                             continue;
                         }
-                        ended.store(true, Ordering::SeqCst);
-                        return;
+                        break;
                     }
-                    _ => {
-                        ended.store(true, Ordering::SeqCst);
-                        return;
-                    }
+                    _ => break,
                 }
                 let Ok(message) = serde_json::from_slice::<Value>(&message[..message.len() - 1])
                 else {
@@ -2373,16 +2457,22 @@ impl Chrome {
                 {
                     let payload = message["params"]["payload"].as_str().unwrap_or("");
                     if payload.starts_with('{') {
-                        if recording.load(Ordering::SeqCst)
+                        // A tab reports on every session it was attached with, and a tab the bot
+                        // left still reports: only what the session in front says is a step.
+                        let front = message["sessionId"].as_str()
+                            == world_events
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .session
+                                .as_deref();
+                        if front
+                            && recording.load(Ordering::SeqCst)
                             && !quiet.load(Ordering::SeqCst)
-                            && let Ok(mut step) = serde_json::from_str::<RecordedStep>(payload)
+                            && let Ok(step) = serde_json::from_str::<RecordedStep>(payload)
                         {
-                            // Never keep any value from a password field even if a caller sent one.
-                            if step.password {
-                                step.value.clear();
-                            }
                             let mut list = steps.lock().unwrap_or_else(|e| e.into_inner());
-                            if list.len() < MAX_RECORDED_STEPS {
+                            // One over the limit is kept, to say that steps were left out.
+                            if list.len() <= MAX_RECORDED_STEPS {
                                 list.push(step);
                             }
                         }
@@ -2400,6 +2490,8 @@ impl Chrome {
                         .on_event(&message);
                 }
             }
+            ended.store(true, Ordering::SeqCst);
+            let _ = tx.send(Msg::BrowserChanged);
         });
         Chrome {
             within: None,
@@ -2533,11 +2625,19 @@ impl Chrome {
             .as_str()
             .ok_or("the page could not be used")?
             .to_owned();
+        self.watch(&page)?;
+        self.page = Some(page.clone());
+        Ok(page)
+    }
+
+    /// Sets up the page of session `page`: the user's clicks and keys take the browser over, and
+    /// a recording hears of them.
+    fn watch(&mut self, page: &str) -> Result<(), String> {
         self.world
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .reset(Some(page.clone()));
-        let session = Some(page.as_str());
+            .reset(Some(page.to_owned()));
+        let session = Some(page);
         self.call(session, "Page.enable", json!({}))?;
         // Without it, the page's calls of the binding are not reported.
         self.call(session, "Runtime.enable", json!({}))?;
@@ -2552,14 +2652,13 @@ impl Chrome {
             json!({"source": WATCH, "worldName": WORLD}),
         )?;
         // The page already open gets it too.
-        let context = self.world_context(&page)?;
+        let context = self.world_context(page)?;
         self.call(
             session,
             "Runtime.evaluate",
             json!({"expression": WATCH, "contextId": context}),
         )?;
-        self.page = Some(page.clone());
-        Ok(page)
+        Ok(())
     }
 
     /// Attaches tab `target` as the page to act on, moving the isolated-world tracking to its session.
@@ -2570,12 +2669,7 @@ impl Chrome {
             json!({"targetId": target, "flatten": true}),
         )?;
         let page = attached["sessionId"].as_str().ok_or(failed)?.to_owned();
-        self.world
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .reset(Some(page.clone()));
-        self.call(Some(&page), "Page.enable", json!({}))?;
-        self.call(Some(&page), "Runtime.enable", json!({}))?;
+        self.watch(&page)?;
         self.page = Some(page.clone());
         Ok(page)
     }
@@ -3604,7 +3698,7 @@ mod tests {
     }
 
     #[test]
-    fn recorded_steps_draft_a_skill_with_passwords_and_secrets_redacted() {
+    fn recorded_steps_draft_a_skill_that_names_its_fields_and_redacts_secrets() {
         let secrets = [
             Secret {
                 name: "shop_login".into(),
@@ -3634,10 +3728,8 @@ mod tests {
             RecordedStep {
                 kind: "type".into(),
                 url: "https://shop.example.com/login".into(),
-                label: "Token".into(),
+                label: "Token tok-998877".into(),
                 selector: "#token".into(),
-                value: "tok-998877".into(),
-                password: false,
                 ..Default::default()
             },
             RecordedStep {
@@ -3645,8 +3737,6 @@ mod tests {
                 url: "https://shop.example.com/login".into(),
                 label: "Password".into(),
                 selector: "#pw".into(),
-                value: "should-never-appear".into(),
-                password: true,
                 ..Default::default()
             },
             RecordedStep {
@@ -3665,20 +3755,16 @@ mod tests {
             "{md}"
         );
         assert!(
-            md.contains("2. Type `Secret: api_key` into \"Token\" (`#token`)."),
+            md.contains("2. Type in \"Token [secret api_key]\" (`#token`)."),
             "{md}"
         );
-        assert!(
-            md.contains("3. Type `Secret: shop_login` into password field \"Password\" (`#pw`)."),
-            "{md}"
-        );
+        assert!(md.contains("3. Type in \"Password\" (`#pw`)."), "{md}");
         assert!(
             md.contains("4. Click button \"Sign in\" (`button[name=\"go\"]`)."),
             "{md}"
         );
         assert!(!md.contains("s3cr3t-pass!"), "{md}");
         assert!(!md.contains("tok-998877"), "{md}");
-        assert!(!md.contains("should-never-appear"), "{md}");
     }
 
     #[test]
@@ -4588,8 +4674,11 @@ mod tests {
 
         // r1 is immediately answered when superseded by r2; r2 is answered once takeover_wait elapses.
         let mut seen = Vec::new();
-        for _ in 0..2 {
+        let mut told = false;
+        while seen.len() < 2 {
             match rx.recv_timeout(Duration::from_secs(2)) {
+                // The window hears that a call of the bot's waits.
+                Ok(Msg::BrowserChanged) => told = true,
                 Ok(Msg::Browsed {
                     request, result, ..
                 }) => {
@@ -4600,6 +4689,7 @@ mod tests {
             }
         }
         assert_eq!(seen, vec!["r1".to_owned(), "r2".to_owned()]);
+        assert!(told);
 
         // 2. Cancelled waiting job is dropped cleanly and never runs on hand_back.
         let cancelled = Arc::new(AtomicBool::new(false));
@@ -4608,10 +4698,13 @@ mod tests {
         handle.hand_back();
         assert!(!handle.taken());
         drop(handle);
-        assert!(matches!(
-            rx.recv_timeout(Duration::from_secs(2)),
-            Err(RecvTimeoutError::Disconnected)
-        ));
+        let next = loop {
+            match rx.recv_timeout(Duration::from_secs(2)) {
+                Ok(Msg::BrowserChanged) => {}
+                other => break other,
+            }
+        };
+        assert!(matches!(next, Err(RecvTimeoutError::Disconnected)));
 
         // 3. Dropping the Handle while a job is waiting replies "the browser stopped".
         let (tx2, rx2) = mpsc::channel();
@@ -4625,7 +4718,13 @@ mod tests {
         assert!(handle2.take_over());
         handle2.act(make_job("r4", Arc::new(AtomicBool::new(false))));
         drop(handle2);
-        match rx2.recv_timeout(Duration::from_secs(2)) {
+        let next = loop {
+            match rx2.recv_timeout(Duration::from_secs(2)) {
+                Ok(Msg::BrowserChanged) => {}
+                other => break other,
+            }
+        };
+        match next {
             Ok(Msg::Browsed {
                 request, result, ..
             }) => {

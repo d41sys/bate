@@ -65,7 +65,7 @@ fn watch(app: &mut App) -> Vec<String> {
 pub fn enter(app: &mut App) -> Vec<String> {
     app.addons = Page::default();
     app.connectors = connectors::Page::default();
-    app.skills = skills::Page::default();
+    app.skills.fresh();
     app.workplaces = workplaces::Page::default();
     app.plugins = plugins::Page::default();
     watch(app)
@@ -83,7 +83,7 @@ pub fn show(app: &mut App, tab: Tab) {
         ..Page::default()
     };
     app.connectors = connectors::Page::default();
-    app.skills = skills::Page::default();
+    app.skills.fresh();
     app.workplaces = workplaces::Page::default();
     app.plugins = plugins::Page::default();
     let lines = watch(app);
@@ -95,6 +95,9 @@ pub fn show(app: &mut App, tab: Tab) {
 /// what it says about what is installed went stale. Called once the window has taken in its lines.
 pub fn after_lines(app: &mut App) {
     if app.screen != crate::app::Screen::Addons {
+        // A chat teaches a skill through the same sheet.
+        sheet::advance(app);
+        skills::opened(app);
         return;
     }
     follow_bots(app);
