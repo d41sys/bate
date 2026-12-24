@@ -158,13 +158,14 @@ fn the_routines_come_in_their_words_each_with_what_starts_it_and_how_it_went() {
         assert!(said_part(&mut w, words), "the page says `{words}`");
     }
     // A routine that has run says so and how; one that is off has no next run.
-    assert!(said_part(&mut w, "Last: "), "the last run");
+    assert!(said_part(&mut w, "Last run: "), "the last run");
     assert!(said_part(&mut w, "Used "), "the tokens of the last run");
     assert!(
         said_part(&mut w, "Last check "),
         "the last check of the watch"
     );
-    assert!(said(&mut w, "Done"), "the outcome of a run");
+    assert!(said_part(&mut w, ", done"), "the outcome of a run");
+    assert!(!said(&mut w, "Done"), "a run that went well has no badge");
     for key in [
         "routine-r1-test",
         "routine-r1-on",
@@ -273,8 +274,9 @@ fn delete_in_the_menu_removes_the_routine() {
     let mut w = routines();
     press(&mut w, "routine-r2-more");
     assert_eq!(node(&mut w, "routine-r2-menu:0")["label"], "Edit…");
-    assert_eq!(node(&mut w, "routine-r2-menu:1")["label"], "Delete");
-    press(&mut w, "routine-r2-menu:1");
+    assert_eq!(node(&mut w, "routine-r2-menu:1")["label"], "Preview");
+    assert_eq!(node(&mut w, "routine-r2-menu:2")["label"], "Delete");
+    press(&mut w, "routine-r2-menu:2");
     quiet(&mut w);
     let r = last(&w, "delete_routine");
     assert_eq!(
@@ -291,7 +293,7 @@ fn a_refused_delete_says_why_and_keeps_the_row() {
     w.service
         .refuse("delete_routine", "no_such_routine", "that routine is gone");
     press(&mut w, "routine-r2-more");
-    press(&mut w, "routine-r2-menu:1");
+    press(&mut w, "routine-r2-menu:2");
     quiet(&mut w);
     assert!(said(&mut w, "that routine is gone"));
     assert!(has_key(&mut w.rt, "routine-r2"));
@@ -507,6 +509,7 @@ fn edit_opens_the_dialog_with_the_routine_and_save_sends_it_back_with_the_change
 fn a_new_routine_needs_a_name_and_a_prompt_and_add_sends_it_without_an_id() {
     let mut w = routines();
     press(&mut w, "routines-new");
+    press(&mut w, "routines:dialog:exact/summary");
     assert!(said(&mut w, "New routine"));
     assert!(
         ticked(&mut w, "routines-scheduled"),
@@ -570,6 +573,7 @@ fn routine_delivery_selects_a_paired_channel_chat_and_sends_it() {
 fn describe_schedule_previews_and_applies_parsed_fields_before_saving() {
     let mut w = routines();
     press(&mut w, "routines-new");
+    press(&mut w, "routines:dialog:exact/summary");
     quiet(&mut w);
     assert!(
         !has_key(&mut w.rt, "routines-schedule-preview"),
@@ -614,6 +618,7 @@ fn describe_schedule_previews_and_applies_parsed_fields_before_saving() {
 fn describe_schedule_does_not_clobber_manual_unit_change_on_subsequent_sync() {
     let mut w = routines();
     press(&mut w, "routines-new");
+    press(&mut w, "routines:dialog:exact/summary");
     quiet(&mut w);
     type_into(&mut w, "routines:dialog:name", "Adjusted standup");
     type_into(&mut w, "routines:dialog:prompt", "Summarize open tasks.");
@@ -657,6 +662,7 @@ fn describe_schedule_does_not_clobber_manual_unit_change_on_subsequent_sync() {
 fn one_shot_once_routine_can_be_created_and_edited_without_losing_schedule() {
     let mut w = routines();
     press(&mut w, "routines-new");
+    press(&mut w, "routines:dialog:exact/summary");
     quiet(&mut w);
     type_into(&mut w, "routines:dialog:name", "Launch checklist");
     type_into(
@@ -839,11 +845,11 @@ fn a_web_address_and_a_paired_chat_are_choices_of_their_own_with_their_notes() {
         &mut w,
         "The address is shown under the routine. Anyone on this Mac who knows it can start the routine. For a new address, turn this off and save, then turn it on and save."
     ));
+    press(&mut w, "routines-chat");
     assert!(said(
         &mut w,
-        "A paired chat (Telegram, Discord), by writing /run and its name"
+        "From Telegram or Discord: write /run and the routine's name in a paired chat."
     ));
-    press(&mut w, "routines-chat");
     press(&mut w, "routines-go");
     quiet(&mut w);
     let routine = last(&w, "set_routine")["routine"].clone();
@@ -1978,9 +1984,8 @@ fn a_new_routine_shows_the_common_fields_and_keeps_the_rest_behind_more_options(
         assert!(has_key(&mut w.rt, key), "{key} is there");
     }
     for key in [
-        "routines-after",
-        "routines-webhook",
         "routines:dialog:output_schema",
+        "routines:dialog:time",
     ] {
         assert!(!has_key(&mut w.rt, key), "{key} waits behind More options");
     }
@@ -1988,10 +1993,10 @@ fn a_new_routine_shows_the_common_fields_and_keeps_the_rest_behind_more_options(
         by_key(&mut w.rt, "routines-cancel").x < by_key(&mut w.rt, "routines-go").x,
         "the main button is the last one"
     );
+    press(&mut w, "routines:dialog:exact/summary");
+    assert!(has_key(&mut w.rt, "routines:dialog:time"));
     more_options(&mut w);
     for key in [
-        "routines-after",
-        "routines-webhook",
         "routines:dialog:output_schema",
     ] {
         assert!(has_key(&mut w.rt, key), "{key} is there");
@@ -1999,9 +2004,16 @@ fn a_new_routine_shows_the_common_fields_and_keeps_the_rest_behind_more_options(
 }
 
 #[test]
-fn a_routine_without_a_schedule_opens_with_what_starts_it_in_sight() {
+fn what_can_start_a_routine_is_all_in_sight_at_once() {
     let mut w = routines();
     press(&mut w, "routines-new");
-    press(&mut w, "routines-scheduled");
-    assert!(has_key(&mut w.rt, "routines-after"));
+    for key in [
+        "routines-scheduled",
+        "routines-after",
+        "routines-watching",
+        "routines-webhook",
+        "routines-chat",
+    ] {
+        assert!(has_key(&mut w.rt, key), "{key}");
+    }
 }

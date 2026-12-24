@@ -624,32 +624,42 @@ fn sidebar(app: &App, cx: &Cx, k: &Tokens) -> V {
                 ))
                 .child(activity_row(app, k)),
         )
-        .child(heading(
-            "Projects",
-            None,
-            Some(add_button(
-                k,
-                "new-project",
-                "New project",
-                "New project",
-                |app: &mut App, _| crate::projects::ask_new(app),
-            )),
-            k,
-        ))
-        .child(projects)
-        .child(heading(
-            "Bots",
-            None,
-            Some(add_button(
-                k,
-                "new-bot",
-                "New bot",
-                "New bot (⌘N)",
-                |app: &mut App, act| crate::palette::new_bot(app, act),
-            )),
-            k,
-        ))
-        .child(loose);
+        // A heading and its rows are one block: the column's gap parts the blocks, not a heading
+        // from what it heads.
+        .child(
+            col()
+                .gap(SPACE_0)
+                .child(heading(
+                    "Projects",
+                    None,
+                    Some(add_button(
+                        k,
+                        "new-project",
+                        "New project",
+                        "New project",
+                        |app: &mut App, _| crate::projects::ask_new(app),
+                    )),
+                    k,
+                ))
+                .child(projects),
+        )
+        .child(
+            col()
+                .gap(SPACE_0)
+                .child(heading(
+                    "Bots",
+                    None,
+                    Some(add_button(
+                        k,
+                        "new-bot",
+                        "New bot",
+                        "New bot (⌘N)",
+                        |app: &mut App, act| crate::palette::new_bot(app, act),
+                    )),
+                    k,
+                ))
+                .child(loose),
+        );
     let rows = col()
         .key("sidebar")
         .grow(1.0)
@@ -677,20 +687,21 @@ fn sidebar(app: &App, cx: &Cx, k: &Tokens) -> V {
         .children((!state.bots.is_empty()).then(|| pause_all(app, k)))
 }
 
-/// The room the small Resume takes at the end of the row of Pause all, kept when it is not
-/// there, so that nothing moves under the pointer and a second press lands where the first did.
-const RESUME_W: f32 = 72.0;
-
 /// The controls for all bots, under the sidebar's rows and in the look of them, and what the
-/// last press did. Pause all is off when no bot is left to pause; Resume stands in its own place
-/// at the end while a bot is paused. Neither ever turns into the other.
+/// last press did. Each row is one command: Resume all stands over the other row while a bot is
+/// paused, and Pause all, once no bot is left to pause, says so and cannot be pressed. It never
+/// turns into Resume, so a second press where the first was resumes nothing.
 fn pause_all(app: &App, k: &Tokens) -> V {
     let idle = !app.state.pages.saves.busy(crate::palette::PAUSE);
     let running = app.state.bots.iter().any(|b| !b.paused);
     let paused = app.state.bots.iter().any(|b| b.paused);
     let can_pause = idle && running;
-    let main = side_row(k, "pause-all".to_owned(), "Pause all", false)
-        .grow(1.0)
+    let says = if running {
+        "Pause all"
+    } else {
+        "All bots paused"
+    };
+    let main = side_row(k, "pause-all".to_owned(), says, false)
         .disabled(!can_pause)
         // The press that turns it off leaves the focus on it.
         .focus_when_disabled()
@@ -700,31 +711,35 @@ fn pause_all(app: &App, k: &Tokens) -> V {
                 .color(k.fg_muted)
                 .el(),
         )
-        .child(name_text("Pause all", k));
+        .child(name_text(says, k));
     let main = if can_pause {
         main.on_press(|app: &mut App| crate::palette::pause(app, None, true))
     } else {
-        main.opacity(0.45).cursor(Cursor::Default)
+        main.opacity(0.6).cursor(Cursor::Default)
     };
     let resume = paused.then(|| {
-        let resume = controls::ghost(k, "resume-all".to_owned(), "Resume all", "Resume", !idle);
+        let resume = side_row(k, "resume-all".to_owned(), "Resume all", false)
+            .disabled(!idle)
+            .child(
+                weft::icon(weft::Builtin::Play)
+                    .size(ICON)
+                    .color(k.fg_muted)
+                    .el(),
+            )
+            .child(name_text("Resume all", k));
         if idle {
             resume.on_press(|app: &mut App| crate::palette::pause(app, None, false))
         } else {
             resume
         }
     });
-    let slot = row()
-        .w(RESUME_W)
-        .shrink(0.0)
-        .justify(weft::Justify::End)
-        .children(resume);
     col()
         .key("pause-bar")
         .shrink(0.0)
         .gap(SPACE_0)
         .pad_xy(SPACE_2, SPACE_2)
-        .child(row().align(Align::Center).child(main).child(slot))
+        .children(resume)
+        .child(main)
         .children(today::pause_report(app).into_iter().map(|says| {
             text(says)
                 .font_size(SIZE_SMALL)
@@ -816,7 +831,7 @@ fn sheet(app: &App, cx: &Cx, k: &Tokens) -> V {
                     k,
                     "Projects",
                     "Folders that bots work on together.",
-                    Vec::new(),
+                    vec![crate::projects::new_button(k)],
                 ))
                 .child(crate::projects::body(app, cx, k));
         }
@@ -1068,6 +1083,9 @@ pub(crate) fn header(app: &App, cx: &Cx, bot: &Bot, k: &Tokens) -> V {
         RowState::Unread | RowState::Idle => "Ready",
     };
     let mut trailing = Vec::new();
+    if app.screen == Screen::Routines {
+        trailing.extend(crate::routines::head_actions(app, k, bot));
+    }
     if let Some(profile) = nav::profile_badge(bot.browser_profile.as_deref()) {
         trailing.push(
             profile_pill_button("header-browser-profile".to_owned(), &profile, k)

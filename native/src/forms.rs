@@ -121,7 +121,7 @@ pub fn setting(k: &Tokens, what: &str, hint: Option<&str>, control: V) -> V {
         .w(0.0)
         .grow(1.0)
         .min_w(NAME_MIN_W)
-        .child(words(what, SIZE_UI, LEADING, k.fg).weight(500));
+        .child(words(what, SIZE_UI, LEADING, k.fg));
     if let Some(hint) = hint {
         name = name.child(words(hint, SIZE_SMALL, LEADING_SMALL, k.fg_muted));
     }
@@ -144,7 +144,7 @@ pub fn setting(k: &Tokens, what: &str, hint: Option<&str>, control: V) -> V {
 
 /// `.setting.wide`: the name and its line, and under them the control as wide as the column.
 pub fn setting_wide(k: &Tokens, what: &str, hint: Option<&str>, control: V) -> V {
-    let mut name = col().child(words(what, SIZE_UI, LEADING, k.fg).weight(500));
+    let mut name = col().child(words(what, SIZE_UI, LEADING, k.fg));
     if let Some(hint) = hint {
         name = name.child(words(hint, SIZE_SMALL, LEADING_SMALL, k.fg_muted));
     }

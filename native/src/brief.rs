@@ -142,8 +142,16 @@ pub fn after_lines(app: &mut App) {
 }
 
 /// A card of any bot, with its bot, when it was proposed, the way to its conversation and every
-/// action; `place` starts the keys of its elements.
-pub fn card(cx: &Cx, app: &App, k: &Tokens, place: &str, card: &BriefCard) -> V {
+/// action; `place` starts the keys of its elements. `offered` is one more thing to do with the card
+/// as a whole, and stands in its first line.
+pub fn card(
+    cx: &Cx,
+    app: &App,
+    k: &Tokens,
+    place: &str,
+    card: &BriefCard,
+    offered: Option<V>,
+) -> V {
     let bot = app.state.bots.iter().find(|b| b.id == card.bot);
     let bot_name = bot.map_or(card.bot.as_str(), |b| b.name.as_str());
     let when = times::day_time(&app.zone, card.at_ms as i64, app.now);
@@ -159,7 +167,8 @@ pub fn card(cx: &Cx, app: &App, k: &Tokens, place: &str, card: &BriefCard) -> V 
                 .weight(WEIGHT_STRONG)
                 .color(k.fg),
         )
-        .child(small(k, &when).w(0.0).grow(1.0));
+        .child(small(k, &when).w(0.0).grow(1.0))
+        .children(offered);
     if !card.conversation.is_empty() {
         let (open_bot, open_conv) = (card.bot.clone(), card.conversation.clone());
         header = header.child(

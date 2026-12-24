@@ -679,7 +679,8 @@ fn the_box_to_comment_in_has_the_padding_the_gaps_the_font_and_the_colour_of_the
         px(&rule(".diff .compose .actions", "margin-top")),
         "the buttons' margin",
     );
-    close(add.x - boxed.x, pad, "the buttons start at the padding");
+    let cancel = by_key(&mut w.rt, "comment-cancel-notes/pears.md");
+    close(cancel.x - boxed.x, pad, "the buttons start at the padding");
     close(
         add.h,
         native::tokens::FIELD_H,
@@ -690,9 +691,8 @@ fn the_box_to_comment_in_has_the_padding_the_gaps_the_font_and_the_colour_of_the
         pad,
         "the bottom padding under the buttons",
     );
-    let cancel = by_key(&mut w.rt, "comment-cancel-notes/pears.md");
     close(
-        cancel.x - (add.x + add.w),
+        add.x - (cancel.x + cancel.w),
         px(&rule(".actions, .tools, .find", "gap")),
         "the gap between the buttons",
     );

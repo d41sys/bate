@@ -445,7 +445,7 @@ impl Run {
         self.outcome == "sent" && self.run_id.is_some()
     }
 
-    fn word(&self) -> &str {
+    pub(crate) fn word(&self) -> &str {
         match self.outcome.as_str() {
             "sent" if self.in_flight() => "Running",
             "sent" => "Sent",
@@ -708,6 +708,7 @@ pub fn from_message(app: &mut App, message: &str) {
         if let Some(d) = &mut app.routines.ask {
             d.ask_when = true;
         }
+        app.forms.set_open(SET_EXACTLY, true);
     }
 }
 
@@ -849,9 +850,15 @@ fn open_dialog(app: &mut App, edit: Option<Value>) {
     // What is behind "More options" is shown where the routine already uses it, so that nothing
     // it does is out of sight.
     let uses = app.routines.ask.as_ref().is_some_and(|d| {
-        d.after || d.watching || d.webhook || d.chat || !d.scheduled || !d.deliver.is_empty()
+        d.after_miss == "run"
+            || !d.deliver.is_empty()
+            || (!d.command_first && !typed(app, "precheck").is_empty())
     }) || !typed(app, "output_schema").is_empty();
     app.forms.set_open(MORE_OPTIONS, uses);
+    // A routine that has a schedule shows it field by field, and so does one whose time is
+    // still to be chosen; a new one is described in words.
+    let exact = (app.routines.ask.as_ref()).is_some_and(|d| d.editing() || d.ask_when);
+    app.forms.set_open(SET_EXACTLY, exact);
     app.state.unwatch(&preview_key(&bot));
     app.state.pages.saves.clear(&dialog_key(&bot));
     app.watch(Resource::new(
@@ -1193,6 +1200,8 @@ fn edit(app: &mut App, change: impl FnOnce(&mut Dialog)) {
 
 /// Open while the dialog shows the fields that few routines use.
 const MORE_OPTIONS: &str = "routines:dialog:more";
+/// Open while the dialog shows the schedule field by field.
+const SET_EXACTLY: &str = "routines:dialog:exact";
 
 // ---- Parts the pages of notes, mail and channels share ----
 
@@ -1319,11 +1328,12 @@ pub(crate) fn reason_line(k: &Tokens, run: &Run) -> Option<V> {
 }
 
 pub(crate) fn outcome_badge(k: &Tokens, run: &Run) -> V {
-    badge(
-        k,
-        run.word(),
-        matches!(run.outcome.as_str(), "sent" | "done" | "silent" | "skipped"),
-    )
+    badge(k, run.word(), went_well(run) || run.outcome == "skipped")
+}
+
+/// The run ended as it should: nothing in it is for the person to see to.
+pub(crate) fn went_well(run: &Run) -> bool {
+    matches!(run.outcome.as_str(), "sent" | "done" | "silent")
 }
 
 /// How a run began, in the row's small line.
@@ -1341,11 +1351,15 @@ fn row_of(app: &App, k: &Tokens, cx: &Cx, bot: &Bot, r: &Routine) -> V {
     let day = |ms: i64| times::day_time(cal, ms, now);
     let mut title = row().align(Align::Center).child(
         words(&r.name, SIZE_UI, LEADING, k.fg)
-            .weight(WEIGHT_STRONG)
+            .weight(500)
             .role(Role::Heading),
     );
     title = title.child(el().w(SPACE_1).shrink(0.0));
-    if let Some(last) = &r.last_run {
+    // A badge is for what needs a look. A run that went as it should is said in the grey line
+    // below: beside the name "Done" read as if the routine were over.
+    if let Some(last) = &r.last_run
+        && !went_well(last)
+    {
         title = title.child(outcome_badge(k, last));
     }
     if let Some(b) = &r.backoff {
@@ -1375,11 +1389,11 @@ fn row_of(app: &App, k: &Tokens, cx: &Cx, bot: &Bot, r: &Routine) -> V {
     let mut alerts: Vec<V> = Vec::new();
     if let Some(c) = &r.last_check {
         let text = check_text(c, cal, now);
-        lines.push(if c.error.is_some() {
-            addons::small_error(k, &text)
+        if c.error.is_some() {
+            alerts.push(addons::small_error(k, &text));
         } else {
-            addons::small(k, &text)
-        });
+            lines.push(addons::small(k, &text));
+        }
     }
     let next = r
         .backoff
@@ -1405,10 +1419,13 @@ fn row_of(app: &App, k: &Tokens, cx: &Cx, bot: &Bot, r: &Routine) -> V {
     }
     if let Some(last) = &r.last_run {
         when_next.push_str(&format!(
-            "Last: {}{}",
+            "Last run: {}{}",
             day(last.at_ms),
             by_suffix(last.by.as_deref())
         ));
+        if went_well(last) {
+            when_next.push_str(&format!(", {}", last.word().to_lowercase()));
+        }
     }
     if !when_next.is_empty() {
         lines.push(addons::small(k, &when_next));
@@ -1510,16 +1527,14 @@ fn row_of(app: &App, k: &Tokens, cx: &Cx, bot: &Bot, r: &Routine) -> V {
     }
 
     let (id, bot_id) = (r.id.clone(), bot.id.clone());
-    let dry_run = {
+    let preview = {
         let (id, bot) = (id.clone(), bot_id.clone());
-        addons::button(k, format!("routine-{id}-dry-run"), "Preview", "Preview").on_press(
-            move |app: &mut App| {
-                let dkey = dry_run_key(&bot, &id);
-                app.routines.dry_run_open = Some(id.clone());
-                app.state.unwatch(&dkey);
-                app.read_now(&dkey, "test_routine", json!({"bot": bot, "routineId": id}));
-            },
-        )
+        MenuItem::new("Preview").on_press(move |app: &mut App| {
+            let dkey = dry_run_key(&bot, &id);
+            app.routines.dry_run_open = Some(id.clone());
+            app.state.unwatch(&dkey);
+            app.read_now(&dkey, "test_routine", json!({"bot": bot, "routineId": id}));
+        })
     };
     let test = {
         let (id, bot) = (id.clone(), bot_id.clone());
@@ -1579,6 +1594,7 @@ fn row_of(app: &App, k: &Tokens, cx: &Cx, bot: &Bot, r: &Routine) -> V {
                         .map(|(_, raw)| raw);
                     open_dialog(app, raw);
                 }),
+                preview,
                 MenuItem::new("Delete").on_press(move |app: &mut App| {
                     run(
                         app,
@@ -1596,14 +1612,28 @@ fn row_of(app: &App, k: &Tokens, cx: &Cx, bot: &Bot, r: &Routine) -> V {
         more.push(dry_run_preview(app, k, &bot.id, &r.id));
     }
     if !r.id.is_empty() {
-        more.push(past_runs(app, k, &bot.id, &r.id));
-        more.push(notepad(cx, app, k, &bot.id, &r.id));
+        // Side by side while shut; an open one takes a line of its own, with what it holds.
+        let runs = past_runs(app, k, &bot.id, &r.id);
+        let pad = notepad(cx, app, k, &bot.id, &r.id);
+        let whole = |key: String, part: V| {
+            if app.forms.is_open(&key) {
+                part.w_full()
+            } else {
+                part
+            }
+        };
+        more.push(
+            wrap_row()
+                .gap(SPACE_4)
+                .child(whole(runs_open(&bot.id, &r.id), runs))
+                .child(whole(notepad_open(&bot.id, &r.id), pad)),
+        );
     }
     let top = addons::tile_line(
         addons::what_of(head),
-        [dry_run]
+        (!notice_runs)
+            .then_some(test)
             .into_iter()
-            .chain((!notice_runs).then_some(test))
             .chain([switch, menu])
             .collect(),
     )
@@ -2140,15 +2170,6 @@ pub fn body(app: &App, cx: &Cx, k: &Tokens, bot: &Bot) -> V {
             );
         }
         Some(routines) => {
-            let mut actions = Vec::new();
-            if pages.saves.saved(&save_key(&bot.id)) || pages.saves.saved(&dialog_key(&bot.id)) {
-                actions.push(words("Saved", SIZE_UI, LEADING, k.fg_muted).key("routines-saved"));
-            }
-            actions.push(
-                plain_button(k, "routines-new", "New routine…")
-                    .on_press(|app: &mut App| open_dialog(app, None)),
-            );
-            addons::head(&mut flow, k, "Routines", actions);
             flow.push(
                 0.0,
                 SPACE_2,
@@ -2343,30 +2364,8 @@ fn dialog(app: &App, cx: &Cx, k: &Tokens, bot: &Bot, d: &Dialog) -> [V; 2] {
         precheck_fields(&mut flow, app, cx, k);
     }
     flow.push(SPACE_3, SPACE_1, sheet_heading(k, "What starts it"));
-    flow.push(
-        SPACE_3,
-        SPACE_3,
-        check(
-            k,
-            "routines-scheduled",
-            "A schedule",
-            d.scheduled,
-            true,
-            |app| {
-                edit(app, |d| {
-                    d.scheduled = !d.scheduled;
-                    if d.scheduled {
-                        d.after = false;
-                        d.watching = false;
-                    }
-                });
-                // With no schedule the other starts are what is left to choose.
-                if app.routines.ask.as_ref().is_some_and(|d| !d.scheduled) {
-                    app.forms.set_open(MORE_OPTIONS, true);
-                }
-            },
-        ),
-    );
+    // One row of choices: a routine may have more than one of them.
+    flow.push(SPACE_3, SPACE_3, starts(k, d));
     if d.scheduled {
         flow.push(
             SPACE_3,
@@ -2389,6 +2388,10 @@ fn dialog(app: &App, cx: &Cx, k: &Tokens, bot: &Bot, d: &Dialog) -> [V; 2] {
         } else if d.ask_when {
             flow.push(SPACE_2, SPACE_3, note(k, "Choose when it runs."));
         }
+        // The words above say it in one line; the fields that say it exactly are behind their
+        // own disclosure, open while they are what is missing something.
+        let missing = d.frequency == "weekly" && d.days_of_week.is_empty();
+        let mut exact = Flow::new();
         // One of a unit is said as one.
         let units = FREQUENCIES.map(|(value, words)| {
             let one = count(app, "interval") == 1 && value != "once";
@@ -2418,115 +2421,80 @@ fn dialog(app: &App, cx: &Cx, k: &Tokens, bot: &Bot, d: &Dialog) -> [V; 2] {
             },
         )
         .w(CONTROL_W_SHORT);
+        // Each field is about as wide as what goes in it.
+        let time = |label: &str| {
+            row().child(
+                forms::field(app, k, &field_key("time"), label, "")
+                    .placeholder("09:00")
+                    .max_len(5)
+                    .on_submit(submit)
+                    .build(cx)
+                    .w(CONTROL_W_SHORT),
+            )
+        };
+        let line = |first: V, at: &str| {
+            wrap_row()
+                .gap(SPACE_4)
+                .line_gap(SPACE_2)
+                .child(first)
+                .child(labelled(k, at, time(at)))
+        };
+        let amount = |field: V| {
+            row()
+                .gap(SPACE_2)
+                .pad_xy(0.0, SPACE_1)
+                .align(Align::Center)
+                .child(field.w(CONTROL_W_SHORT))
+                .child(unit_select)
+        };
         if d.frequency == "once" {
-            flow.push(
+            let date = forms::field(app, k, &field_key("date"), "Date", "")
+                .placeholder("YYYY-MM-DD")
+                .max_len(10)
+                .on_submit(submit)
+                .build(cx);
+            exact.push(
                 SPACE_3,
                 SPACE_3,
-                labelled(
-                    k,
-                    "Date",
-                    row()
-                        .gap(SPACE_2)
-                        .pad_xy(0.0, SPACE_1)
-                        .align(Align::Center)
-                        .child(
-                            forms::field(app, k, &field_key("date"), "Date", "")
-                                .placeholder("YYYY-MM-DD")
-                                .max_len(10)
-                                .on_submit(submit)
-                                .build(cx)
-                                .w(0.0)
-                                .grow(1.0),
-                        )
-                        .child(unit_select),
-                ),
-            );
-            flow.push(
-                SPACE_3,
-                SPACE_3,
-                labelled(
-                    k,
-                    "At",
-                    forms::field(app, k, &field_key("time"), "At", "")
-                        .placeholder("09:00")
-                        .max_len(5)
-                        .on_submit(submit)
-                        .build(cx),
-                ),
+                line(labelled(k, "Date", amount(date)), "At"),
             );
         } else {
-            flow.push(
-                SPACE_3,
-                SPACE_3,
-                labelled(
-                    k,
-                    "Repeat every",
-                    row()
-                        .gap(SPACE_2)
-                        .pad_xy(0.0, SPACE_1)
-                        .align(Align::Center)
-                        .child(
-                            forms::number(app, k, &field_key("interval"), "Repeat every", "")
-                                .build(cx)
-                                .w(0.0)
-                                .grow(1.0),
-                        )
-                        .child(unit_select),
-                ),
-            );
-            if d.frequency == "weekly" {
-                flow.push(
-                    SPACE_3,
-                    SPACE_3,
-                    labelled(k, "On", weekdays(k, &d.days_of_week)),
-                );
-                if d.days_of_week.is_empty() {
-                    flow.p(note(k, "Choose at least one day."));
-                }
-            }
+            let every = forms::number(app, k, &field_key("interval"), "Repeat every", "").build(cx);
             let at = match d.frequency.as_str() {
                 "minutes" | "hourly" => "From",
                 _ => "At",
             };
-            flow.push(
+            exact.push(
                 SPACE_3,
                 SPACE_3,
-                labelled(
-                    k,
-                    at,
-                    forms::field(app, k, &field_key("time"), at, "")
-                        .placeholder("09:00")
-                        .max_len(5)
-                        .on_submit(submit)
-                        .build(cx),
-                ),
+                line(labelled(k, "Repeat every", amount(every)), at),
             );
+            if d.frequency == "weekly" {
+                exact.push(
+                    SPACE_3,
+                    SPACE_3,
+                    labelled(k, "On", weekdays(k, &d.days_of_week)),
+                );
+            }
         }
-        after_miss_field(&mut flow, app, cx, k, d);
+        flow.push(
+            SPACE_2,
+            SPACE_2,
+            disclosure(
+                app,
+                k,
+                SET_EXACTLY,
+                "Set exactly",
+                SPACE_1,
+                vec![words("Set exactly", SIZE_UI, LEADING, k.fg).weight(WEIGHT_STRONG)],
+                move || vec![exact.col()],
+                |_| {},
+            ),
+        );
+        if missing {
+            flow.p(note(k, "Choose at least one day."));
+        }
     }
-    // The rest is for few routines: it is built apart and put behind "More options".
-    let mut common = flow;
-    let mut flow = Flow::new();
-    flow.push(
-        SPACE_3,
-        SPACE_3,
-        check(
-            k,
-            "routines-after",
-            "After another bot",
-            d.after,
-            true,
-            |app| {
-                edit(app, |d| {
-                    d.after = !d.after;
-                    if d.after {
-                        d.scheduled = false;
-                        d.watching = false;
-                    }
-                })
-            },
-        ),
-    );
     if d.after {
         let others: Vec<(&str, &str)> = app
             .state
@@ -2580,59 +2548,24 @@ fn dialog(app: &App, cx: &Cx, k: &Tokens, bot: &Bot, d: &Dialog) -> [V; 2] {
             "The routine gets the bot's last line in front of its prompt. A chain of these starts stops after 3 steps, and the routine starts at most 20 times an hour. A bot that is paused or busy is skipped.",
         ));
     }
-    flow.push(
-        SPACE_3,
-        SPACE_3,
-        check(
-            k,
-            "routines-webhook",
-            "A web address",
-            d.webhook,
-            true,
-            |app| edit(app, |d| d.webhook = !d.webhook),
-        ),
-    );
+    if d.watching {
+        watch_fields(&mut flow, app, cx, k, bot, d);
+    }
     if d.webhook {
         flow.p(note(
             k,
             "The address is shown under the routine. Anyone on this Mac who knows it can start the routine. For a new address, turn this off and save, then turn it on and save.",
         ));
     }
-    flow.push(
-        SPACE_3,
-        SPACE_3,
-        check(
+    if d.chat {
+        flow.p(note(
             k,
-            "routines-chat",
-            "A paired chat (Telegram, Discord), by writing /run and its name",
-            d.chat,
-            true,
-            |app| edit(app, |d| d.chat = !d.chat),
-        ),
-    );
-    flow.push(
-        SPACE_3,
-        SPACE_3,
-        check(
-            k,
-            "routines-watching",
-            "A change in a connected app",
-            d.watching,
-            true,
-            |app| {
-                edit(app, |d| {
-                    d.watching = !d.watching;
-                    if d.watching {
-                        d.scheduled = false;
-                        d.after = false;
-                    }
-                })
-            },
-        ),
-    );
-    if d.watching {
-        watch_fields(&mut flow, app, cx, k, bot, d);
+            "From Telegram or Discord: write /run and the routine's name in a paired chat.",
+        ));
     }
+    // The rest is for few routines: it is built apart and put behind "More options".
+    let mut common = flow;
+    let mut flow = Flow::new();
     if !d.command_first {
         precheck_fields(&mut flow, app, cx, k);
     }
@@ -2663,7 +2596,8 @@ fn dialog(app: &App, cx: &Cx, k: &Tokens, bot: &Bot, d: &Dialog) -> [V; 2] {
         ));
     }
     let paired = paired_chats_of(app, &bot.id);
-    if !paired.is_empty() || !d.deliver.is_empty() {
+    let replies = !paired.is_empty() || !d.deliver.is_empty();
+    if replies {
         let mut owned: Vec<(String, String)> =
             vec![(String::new(), "Nowhere (Bate only)".to_owned())];
         owned.extend(paired);
@@ -2695,6 +2629,22 @@ fn dialog(app: &App, cx: &Cx, k: &Tokens, bot: &Bot, d: &Dialog) -> [V; 2] {
             ),
         );
     }
+    if d.scheduled {
+        after_miss_field(&mut flow, app, cx, k, d);
+    }
+    // The line under the summary names what is inside, and nothing else.
+    let mut inside = Vec::new();
+    if !d.command_first {
+        inside.push("a check first");
+    }
+    inside.push("output format");
+    if replies {
+        inside.push("where the reply goes");
+    }
+    if d.scheduled {
+        inside.push("missed times");
+    }
+    let inside = format!(" — {}", inside.join(", "));
     common.push(
         SPACE_3,
         0.0,
@@ -2706,12 +2656,7 @@ fn dialog(app: &App, cx: &Cx, k: &Tokens, bot: &Bot, d: &Dialog) -> [V; 2] {
             SPACE_1,
             vec![
                 words("More options", SIZE_UI, LEADING, k.fg).weight(WEIGHT_STRONG),
-                words(
-                    " — other starts, a check first, output format",
-                    SIZE_SMALL,
-                    LEADING_SMALL,
-                    k.fg_muted,
-                ),
+                words(&inside, SIZE_SMALL, LEADING_SMALL, k.fg_muted),
             ],
             move || vec![flow.col()],
             |_| {},
@@ -2754,6 +2699,96 @@ fn dialog(app: &App, cx: &Cx, k: &Tokens, bot: &Bot, d: &Dialog) -> [V; 2] {
         Some(field_key("name")),
         close_dialog,
     )
+}
+
+/// The things that can start a routine, side by side. A schedule, another bot and a watched app
+/// shut each other out; a web address and a paired chat go with any of them.
+fn starts(k: &Tokens, d: &Dialog) -> V {
+    wrap_row()
+        .gap(SPACE_4)
+        .line_gap(SPACE_2)
+        .child(check(
+            k,
+            "routines-scheduled",
+            "A schedule",
+            d.scheduled,
+            true,
+            |app| {
+                edit(app, |d| {
+                    d.scheduled = !d.scheduled;
+                    if d.scheduled {
+                        d.after = false;
+                        d.watching = false;
+                    }
+                })
+            },
+        ))
+        .child(check(
+            k,
+            "routines-after",
+            "After another bot",
+            d.after,
+            true,
+            |app| {
+                edit(app, |d| {
+                    d.after = !d.after;
+                    if d.after {
+                        d.scheduled = false;
+                        d.watching = false;
+                    }
+                })
+            },
+        ))
+        .child(check(
+            k,
+            "routines-watching",
+            "A change in a connected app",
+            d.watching,
+            true,
+            |app| {
+                edit(app, |d| {
+                    d.watching = !d.watching;
+                    if d.watching {
+                        d.scheduled = false;
+                        d.after = false;
+                    }
+                })
+            },
+        ))
+        .child(check(
+            k,
+            "routines-webhook",
+            "A web address",
+            d.webhook,
+            true,
+            |app| edit(app, |d| d.webhook = !d.webhook),
+        ))
+        .child(check(
+            k,
+            "routines-chat",
+            "A paired chat",
+            d.chat,
+            true,
+            |app| edit(app, |d| d.chat = !d.chat),
+        ))
+}
+
+/// What the head of the Routines page does: the page's one action, and the word that a change
+/// was taken. Nothing while there is no routine: the empty page offers it itself.
+pub(crate) fn head_actions(app: &App, k: &Tokens, bot: &Bot) -> Vec<V> {
+    if listed(app, &bot.id).is_none_or(|l| l.is_empty()) {
+        return Vec::new();
+    }
+    let saves = &app.state.pages.saves;
+    let mut actions = Vec::new();
+    if saves.saved(&save_key(&bot.id)) || saves.saved(&dialog_key(&bot.id)) {
+        actions.push(words("Saved", SIZE_UI, LEADING, k.fg_muted).key("routines-saved"));
+    }
+    actions.push(
+        plain_button(k, "routines-new", "New routine…")
+            .on_press(|app: &mut App| open_dialog(app, None)),
+    );
+    actions
 }
 
 /// What happens when the Mac slept, or the bot could not run, at the routine's time.

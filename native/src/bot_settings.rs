@@ -37,6 +37,9 @@ pub struct Page {
     pub secret_error: Option<String>,
     /// Whether the "Add folder" control creates a read-write mount (defaults to read-only).
     pub extra_folder_writable: bool,
+    /// The part a link above the page was last pressed for, and where the page stood once it
+    /// got there: scrolled on from there, no part is marked.
+    part: Option<(&'static str, Option<f32>)>,
 }
 
 impl Drop for Page {
@@ -199,22 +202,32 @@ pub fn sync(app: &mut App) {
 /// What is under the header of the open bot (`bot`).
 pub fn screen(app: &App, ui: &Cx, k: &Tokens, bot: &Bot) -> V {
     let cx = Ctx { app, ui, k, bot };
-    let mut groups = vec![look::pause(cx), look::the_bot(cx), look::check(cx)];
+    // The part a link led to takes the focus, so that Tab goes on inside it.
+    let current = app.bot_settings.part.map(|(part, _)| part);
+    let led = |id: &str, group: V| match current == Some(id) {
+        true => group.focusable().focus_ring(k.accent),
+        false => group,
+    };
+    let mut groups = vec![
+        look::pause(cx),
+        led("bot", look::the_bot(cx)),
+        look::check(cx),
+    ];
     groups.extend(look::fallback(cx));
-    groups.push(usage::tokens(cx));
-    groups.push(perms::may(cx));
+    groups.push(led("tokens", usage::tokens(cx)));
+    groups.push(led("may", perms::may(cx)));
     groups.extend(perms::always(cx));
     groups.extend(perms::in_conversation(cx));
     groups.extend(perms::blocked(cx));
     groups.extend(perms::history(cx));
-    groups.push(perms::secrets(cx));
-    groups.push(access::files_and_network(cx));
+    groups.push(led("secrets", perms::secrets(cx)));
+    groups.push(led("files", access::files_and_network(cx)));
     groups.extend(access::browser(cx));
     let engine = engine::engine(cx);
     let has_engine = engine.is_some();
-    groups.extend(engine);
-    groups.push(export::export(cx));
-    groups.push(export::delete(cx));
+    groups.extend(engine.map(|group| led("engine", group)));
+    groups.push(led("export", export::export(cx)));
+    groups.push(led("delete", export::delete(cx)));
     // `.group` has a margin above it, the first too: the page's own padding is part of it.
     let page = forms::page(
         PAGE,
@@ -223,22 +236,37 @@ pub fn screen(app: &App, ui: &Cx, k: &Tokens, bot: &Bot) -> V {
             .child(el().h(SPACE_5 - SPACE_2).shrink(0.0))
             .child(forms::stack(groups))
             .child(el().h(SPACE_5 - SPACE_2).shrink(0.0)),
-    );
+    )
+    .on_scroll(|app: &mut App, at| {
+        let y = at.offset.y;
+        app.bot_settings.part = match app.bot_settings.part {
+            Some((part, None)) => Some((part, Some(y))),
+            Some((_, Some(got))) if (got - y).abs() > 4.0 => None,
+            kept => kept,
+        };
+    });
+    // A line under the links while something is scrolled away behind them.
+    let scrolled = ui.scroll(PAGE).is_some_and(|at| at.offset.y > 0.0);
     col()
         .grow(1.0)
         .h(0.0)
-        .child(links(k, has_engine))
+        .child(links(k, has_engine, current))
+        .child(el().h(1.0).shrink(0.0).fill(if scrolled {
+            k.border
+        } else {
+            weft::Color::TRANSPARENT
+        }))
         .child(page)
 }
 
 const PAGE: &str = "bot-settings";
 
 /// The page is long: its main groups are a press away, always in sight above it.
-fn links(k: &Tokens, has_engine: bool) -> V {
+fn links(k: &Tokens, has_engine: bool, current: Option<&str>) -> V {
     let links = [
         ("bot", "The bot"),
         ("tokens", "Tokens"),
-        ("may", "Permissions"),
+        ("may", "What it may do"),
         ("secrets", "Secrets"),
         ("files", "Files"),
         ("engine", "Engine"),
@@ -249,7 +277,7 @@ fn links(k: &Tokens, has_engine: bool) -> V {
         .into_iter()
         .filter(|(id, _)| has_engine || *id != "engine")
         .map(|(id, label)| {
-            forms::action(
+            let link = forms::action(
                 k,
                 format!("bot-settings-jump-{id}"),
                 label,
@@ -257,11 +285,20 @@ fn links(k: &Tokens, has_engine: bool) -> V {
                 true,
                 true,
             )
-            .on_press_with(move |_: &mut App, act| {
+            .label(format!("Go to {label}"))
+            .color(k.fg_muted)
+            .on_press_with(move |app: &mut App, act| {
+                app.bot_settings.part = Some((id, None));
                 // From the end, so that the group comes to the top and not to the bottom.
                 act.scroll_to_end(PAGE);
                 act.scroll_into_view(format!("group-{id}"));
-            })
+                act.focus(format!("group-{id}"));
+            });
+            if current == Some(id) {
+                link.checked(true).fill(k.bg_current)
+            } else {
+                link
+            }
         })
         .collect::<Vec<_>>();
     col()
@@ -270,6 +307,12 @@ fn links(k: &Tokens, has_engine: bool) -> V {
         .label("Parts of the settings")
         .shrink(0.0)
         .align(Align::Center)
-        .pad_xy(SPACE_5, SPACE_1)
-        .child(wrap_row().w_full().max_w(THREAD_W).children(buttons))
+        // The words stand on the content's edge: a link's own padding is outside the column.
+        .pad_xy(SPACE_5 - SPACE_2, 0.0)
+        .child(
+            wrap_row()
+                .w_full()
+                .max_w(THREAD_W + 2.0 * SPACE_2)
+                .children(buttons),
+        )
 }

@@ -297,7 +297,8 @@ fn routine_dry_run_notepad_and_output_schema_wire_exact_rpcs() {
     idle(&mut w);
 
     // 1. Dry-run ("Test run") -> calls test_routine and shows preview.
-    press(&mut w, "routine-r1-dry-run");
+    press(&mut w, "routine-r1-more");
+    press(&mut w, "routine-r1-menu:1");
     idle(&mut w);
     let test_reqs = requests_of(&w.service, "test_routine");
     assert_eq!(test_reqs.len(), 1);
@@ -1136,7 +1137,7 @@ fn an_approval_on_today_is_inset_as_the_brief_cards_beside_it() {
         let last = by_key(&mut w.rt, key);
         of.y + of.h - (last.y + last.h)
     };
-    let under_action = below(&mut w, brief, "today-study-b1-old");
+    let under_action = below(&mut w, brief, "today-brief-old-a1");
     let under_button = below(&mut w, asked, "answer-q-bram-Approve");
     close(under_button, under_action, "bottom");
 }

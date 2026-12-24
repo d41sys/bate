@@ -16,7 +16,7 @@ use crate::state::{Bot, Project};
 use crate::tokens::*;
 use crate::view::avatar;
 use serde_json::{Value, json};
-use weft::{Align, Cx, Edges, El, Justify, OpenOptions, Role, col, el, rich, row, span};
+use weft::{Align, Cx, Edges, El, OpenOptions, Role, col, el, rich, row, span};
 
 type V = El<App>;
 
@@ -603,21 +603,17 @@ pub(crate) fn code_line(k: &Tokens, s: &str) -> V {
     .line_height(LEADING_SMALL)
 }
 
+/// The page's one action, at the end of its head.
+pub(crate) fn new_button(k: &Tokens) -> V {
+    forms::action(k, NEW, "New project…", Kind::Fill, false, true).on_press(|app: &mut App| {
+        open_dialog(app, None, "projects:");
+    })
+}
+
 /// The screen's body, under its header.
 pub fn body(app: &App, cx: &Cx, k: &Tokens) -> V {
     let projects = &app.state.projects;
     let mut flow = Flow::new();
-    flow.push(
-        0.0,
-        0.0,
-        row().justify(Justify::End).child(
-            forms::action(k, NEW, "New project…", Kind::Fill, false, true).on_press(
-                |app: &mut App| {
-                    open_dialog(app, None, "projects:");
-                },
-            ),
-        ),
-    );
     if projects.is_empty() {
         flow.p(crate::controls::empty(
             k,

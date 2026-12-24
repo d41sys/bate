@@ -262,12 +262,12 @@ fn job(app: &App, cx: &Cx, k: &Tokens, recipe: &Recipe, bot: &str, choose: bool)
             .gap(SPACE_2)
             .line_gap(SPACE_2)
             .child(
+                forms::action(k, at("cancel"), "Cancel", Kind::Ghost, false, true).on_press(close),
+            )
+            .child(
                 forms::action(k, at("install"), label, Kind::Primary, false, ready)
                     .label(format!("{label} {}", recipe.name))
                     .on_press(move |app: &mut App| install(app, &bot, &rid, &grant)),
-            )
-            .child(
-                forms::action(k, at("cancel"), "Cancel", Kind::Ghost, false, true).on_press(close),
             ),
     )
 }

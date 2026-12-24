@@ -164,14 +164,7 @@ pub fn body(cx: &Cx, app: &App, k: &Tokens) -> V {
                         .label(title)
                         .shrink(0.0)
                         .child(col().h(SPACE_5).shrink(0.0))
-                        .child(
-                            text(title)
-                                .role(Role::Heading)
-                                .font_size(SIZE_UI)
-                                .line_height(LEADING)
-                                .weight(500)
-                                .color(k.fg_muted),
-                        )
+                        .child(crate::forms::heading(k, title))
                         .child(col().h(SPACE_1).shrink(0.0))
                         .child(cards),
                 );
@@ -216,7 +209,7 @@ fn briefs_body(cx: &Cx, app: &App, k: &Tokens) -> V {
         return quiet(msg, k);
     }
     for card in cards {
-        list = list.child(brief::card(cx, app, k, "activity-brief", &card));
+        list = list.child(brief::card(cx, app, k, "activity-brief", &card, None));
     }
     col()
         .key("activity-briefs")

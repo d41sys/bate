@@ -602,7 +602,8 @@ fn nav(app: &App, k: &Tokens, narrow: bool) -> V {
     let list = if narrow {
         wrap_row().line_gap(SPACE_0)
     } else {
-        col().w(NAV_W + SPACE_2)
+        // A short window scrolls the list, so that its end stays reachable by the pointer.
+        col().w(NAV_W + SPACE_2).h_full().scroll_y()
     };
     let mut list = list
         .key("settings-nav")
@@ -1300,6 +1301,15 @@ fn provider_profiles_panel(cx: &Cx, app: &App, k: &Tokens, profiles: &[ProviderP
         card = card.child(forms::actions(vec![
             forms::action(
                 k,
+                "settings-provider-cancel",
+                "Cancel",
+                Kind::Ghost,
+                true,
+                true,
+            )
+            .on_press(|app: &mut App| close_profile_form(app)),
+            forms::action(
+                k,
                 "settings-provider-save",
                 "Save profile",
                 Kind::Primary,
@@ -1307,15 +1317,6 @@ fn provider_profiles_panel(cx: &Cx, app: &App, k: &Tokens, profiles: &[ProviderP
                 true,
             )
             .on_press(|app: &mut App| save_profile_form(app)),
-            forms::action(
-                k,
-                "settings-provider-cancel",
-                "Cancel",
-                Kind::Fill,
-                true,
-                true,
-            )
-            .on_press(|app: &mut App| close_profile_form(app)),
         ]));
         section = section.child(card);
     }

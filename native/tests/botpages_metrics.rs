@@ -225,12 +225,27 @@ fn the_buttons_of_a_routine_are_a_gap_apart_and_the_switch_has_its_least_width()
 #[test]
 fn a_badge_has_the_size_and_weight_of_the_stylesheet() {
     let mut w = on(PAGE, "b1", Some(1));
-    let sent = by_text_under(&mut w.rt, "routine-r1", "Done");
+    // Only a run that needs a look has a badge.
+    w.service.answer(
+        "list_routines",
+        serde_json::json!({"routines": [{"id": "r1", "name": "Morning digest", "prompt": "x",
+            "enabled": true, "webhook": false, "chat": false,
+            "lastRun": {"atMs": picture_now(), "outcome": "failed"}}]}),
+    );
+    w.service
+        .send(serde_json::json!({"type": "routines_changed", "bot": "b1"}));
+    settle(&mut w.rt, |a| a.state.idle());
+    let asked = std::time::Instant::now();
+    while !texts(&mut w.rt).iter().any(|t| t == "Failed") {
+        assert!(asked.elapsed().as_secs() < 10, "{:?}", texts(&mut w.rt));
+        native::window::rest(&mut w.rt);
+    }
+    let sent = by_text_under(&mut w.rt, "routine-r1", "Failed");
     // `weft_kit::Badge` renders compact pill labels at `t.text.xs.size` (12 px) with natural line height.
     check_text(
         &mut w.rt,
         sent,
-        "Done",
+        "Failed",
         token("size-small"),
         sent.h,
         ".badge",

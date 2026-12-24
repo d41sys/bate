@@ -270,10 +270,6 @@ fn picker(app: &App, k: &Tokens) -> V {
     cells
 }
 
-fn heading(k: &Tokens, s: &str) -> V {
-    crate::forms::heading(k, s)
-}
-
 fn gap(h: f32) -> V {
     el().h(h).shrink(0.0)
 }
@@ -289,7 +285,7 @@ pub fn body(app: &App, cx: &Cx, k: &Tokens) -> V {
     let named = !typed(app, NAME).trim().is_empty();
     let busy = app.state.pages.saves.busy(CREATE) || app.state.pages.saves.busy(SET);
     let mut form = col()
-        .child(heading(k, "Or write your own"))
+        .child(crate::forms::heading(k, "Or write your own"))
         .child(gap(SPACE_3))
         .child(labelled(
             k,
@@ -318,7 +314,7 @@ pub fn body(app: &App, cx: &Cx, k: &Tokens) -> V {
         form = form.child(error.key("newbot-error"));
     }
     let mut import = col()
-        .child(heading(k, "Or import a bot from a file"))
+        .child(crate::forms::heading(k, "Or import a bot from a file"))
         .child(gap(SPACE_2))
         .child(words(
             "A file made by Export bot, in a bot's settings.",
@@ -338,7 +334,7 @@ pub fn body(app: &App, cx: &Cx, k: &Tokens) -> V {
     }
     let mut page = col()
         .child(gap(SPACE_5 - SPACE_2))
-        .child(heading(k, "Start from a card"))
+        .child(crate::forms::heading(k, "Start from a card"))
         .child(gap(SPACE_2))
         .child(cards(app, cx, k))
         .child(gap(SPACE_5))

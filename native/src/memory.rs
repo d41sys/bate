@@ -1321,6 +1321,15 @@ fn note_row(cx: &Cx, part: &Part, n: &Note) -> V {
             words(format!("Delete {name}?"), SIZE_UI, LEADING, k.fg),
             forms::action(
                 k,
+                format!("{id}-{name}-delete-no"),
+                "Cancel",
+                Kind::Ghost,
+                true,
+                true,
+            )
+            .on_press(move |app: &mut App| target(app, &w2.id()).deleting.clear()),
+            forms::action(
+                k,
                 format!("{id}-{name}-delete-yes"),
                 "Delete",
                 Kind::Danger,
@@ -1337,8 +1346,6 @@ fn note_row(cx: &Cx, part: &Part, n: &Note) -> V {
                     Then::Delete,
                 )
             }),
-            addons::button(k, format!("{id}-{name}-delete-no"), "Cancel", "Cancel")
-                .on_press(move |app: &mut App| target(app, &w2.id()).deleting.clear()),
         ]
     } else {
         let (w1, n1) = (which.clone(), name.clone());

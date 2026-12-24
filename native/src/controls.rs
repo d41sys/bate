@@ -201,8 +201,8 @@ pub fn action(
     .radius(RADIUS_M);
     if waits && kind != Kind::Fill {
         return b
-            .fill(k.bg_soft_3)
-            .hover_fill(k.bg_soft_3)
+            .fill(k.fill())
+            .hover_fill(k.fill())
             .color(k.fg_muted)
             .opacity(1.0);
     }
@@ -303,7 +303,7 @@ pub fn icon_of(
     .radius(RADIUS_M);
     // The same for a main button of one sign.
     if disabled && matches!(kind, Kind::Primary | Kind::Destroy) {
-        return b.fill(k.tile_fill()).opacity(1.0);
+        return b.fill(k.fill()).opacity(1.0);
     }
     match variant {
         ButtonVariant::Ghost if !disabled => b.hover_fill(k.bg_hover),

@@ -1774,4 +1774,9 @@ fn a_link_under_the_title_brings_its_group_into_sight() {
     assert!(f64::from(by_key(&mut w.rt, "group-export").y) > height);
     press(&mut w, "bot-settings-jump-export");
     assert!(f64::from(by_key(&mut w.rt, "group-export").y) < height);
+    assert_eq!(
+        w.rt.focused().map(|k| k.as_str().to_owned()).as_deref(),
+        Some("group-export"),
+        "Tab goes on inside the group"
+    );
 }

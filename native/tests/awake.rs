@@ -122,6 +122,7 @@ fn the_dialog_chooses_what_happens_after_a_miss() {
     quiet(&mut w);
     press(&mut w, "routine-r7-more");
     press(&mut w, "routine-r7-menu:0");
+    press(&mut w, "routines:dialog:more/summary");
     assert_eq!(chosen(&mut w.rt, "routines:dialog:after-miss"), "Tell me");
     choose(
         &mut w,
@@ -188,7 +189,6 @@ fn a_notice_offers_run_now_once_and_not_after_the_routine_has_run_since() {
     // One Run now: the notice's. The row's own is under the same words.
     assert!(has_key(&mut w.rt, "routine-r7-missed-run"));
     assert!(!has_key(&mut w.rt, "routine-r7-test"));
-    assert!(said(&mut w, "Preview"));
     assert!(!said(&mut w, "Test run"));
 
     let mut ran = missed_routine();
@@ -216,6 +216,7 @@ fn the_dialog_and_general_say_plainly_what_is_not_run_or_held() {
     quiet(&mut w);
     press(&mut w, "routine-r7-more");
     press(&mut w, "routine-r7-menu:0");
+    press(&mut w, "routines:dialog:more/summary");
     assert!(said(&mut w, "A missed time is not run later."));
 
     let mut w = world();

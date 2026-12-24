@@ -5,7 +5,6 @@ use crate::addons;
 use crate::app::App;
 use crate::ask;
 use crate::bot_settings_usage::{Tally, token_count};
-use crate::brief;
 use crate::controls::words;
 use crate::forms::{self, Kind};
 use crate::notes;
@@ -20,7 +19,7 @@ use proto::brief::{ActionStatus, BriefCard};
 use proto::routines::Miss;
 use serde::Deserialize;
 use serde_json::json;
-use weft::{Align, Cx, Edges, El, col, row};
+use weft::{Align, Cx, Edges, El, col, el, row};
 
 type V = El<App>;
 
@@ -300,7 +299,7 @@ fn todays(cx: &Cx, app: &App, k: &Tokens, listed: &Listed) -> Result<Vec<V>, Str
     let day = app.today.day_start;
     let cards: Vec<V> = (listed.briefs.iter())
         .filter(|c| c.at_ms as i64 >= day)
-        .map(|c| study::offer(cx, app, k, brief::card(cx, app, k, "today-brief", c), c))
+        .map(|c| study::offer(cx, app, k, c))
         .collect();
     if !cards.is_empty() {
         return Ok(cards);
@@ -329,7 +328,7 @@ fn whose(app: &App, k: &Tokens, id: &str, says: &str) -> V {
     if let Some(bot) = app.state.bots.iter().find(|b| b.id == id) {
         line = line.child(avatar(bot, AVATAR, k));
     }
-    line.child(words(bot_name(app, id), SIZE_UI, LEADING, k.fg).weight(WEIGHT_STRONG))
+    line.child(words(bot_name(app, id), SIZE_UI, LEADING, k.fg).weight(500))
         .child(words(says, SIZE_UI, LEADING, k.fg_muted).w(0.0).grow(1.0))
 }
 
@@ -384,7 +383,7 @@ fn pending(cx: &Cx, app: &App, k: &Tokens, listed: &Listed) -> Vec<V> {
     out.extend(
         (listed.briefs.iter())
             .filter(|c| (c.at_ms as i64) < day)
-            .map(|c| study::offer(cx, app, k, brief::card(cx, app, k, "today-brief", c), c)),
+            .map(|c| study::offer(cx, app, k, c)),
     );
     if let Some(says) = notes::waiting(app, day) {
         out.push(quiet(k, &says));
@@ -392,6 +391,7 @@ fn pending(cx: &Cx, app: &App, k: &Tokens, listed: &Listed) -> Vec<V> {
     out
 }
 
+/// Every run of the night and the day in one card, a line or two each.
 fn runs(app: &App, k: &Tokens, listed: &Listed) -> Vec<V> {
     let mut rows: Vec<&Ran> = listed.runs.iter().collect();
     rows.sort_by_key(|r| std::cmp::Reverse(r.run.at_ms));
@@ -405,7 +405,7 @@ fn runs(app: &App, k: &Tokens, listed: &Listed) -> Vec<V> {
     }
     let mut out = Vec::new();
     let mut heading = "";
-    for ran in rows {
+    for (i, ran) in rows.into_iter().enumerate() {
         let now = if ran.run.at_ms < day {
             "Overnight"
         } else {
@@ -413,33 +413,41 @@ fn runs(app: &App, k: &Tokens, listed: &Listed) -> Vec<V> {
         };
         if now != heading {
             heading = now;
-            out.push(words(heading, SIZE_SMALL, LEADING_SMALL, k.fg_muted));
+            out.push(words(heading, SIZE_SMALL, LEADING_SMALL, k.fg_muted).pad_xy(0.0, SPACE_1));
+        } else {
+            out.push(el().h(1.0).shrink(0.0).fill(k.border));
         }
         let routine = (ran.bot.as_str(), ran.routine.as_str());
         let newest = seen.insert(routine);
         let again = newest && ran.name.is_some() && !running.contains(&routine);
-        out.push(run_tile(app, k, ran, again));
+        out.push(run_row(app, k, i, ran, again));
     }
-    out
+    vec![forms::tile(k, vec![col().gap(SPACE_0).children(out)])]
 }
 
-fn run_tile(app: &App, k: &Tokens, ran: &Ran, again: bool) -> V {
+fn run_row(app: &App, k: &Tokens, i: usize, ran: &Ran, again: bool) -> V {
     let run = &ran.run;
     let name = ran.name.as_deref().unwrap_or("A removed routine");
     let when = crate::times::day_time(&app.zone, run.at_ms, app.now);
-    let title = row()
-        .gap(SPACE_2)
-        .align(Align::Center)
-        .child(words(name, SIZE_UI, LEADING, k.fg).w(0.0).grow(1.0))
-        .child(routines::outcome_badge(k, run));
-    let mut content = vec![whose(app, k, &ran.bot, &when), title];
-    content.extend(routines::reason_line(k, run));
-    content.extend(
+    // What needs a look has a badge; a run that went as it should says so in quiet words.
+    let well = routines::went_well(run) || run.in_flight();
+    let state = if well {
+        words(run.word(), SIZE_SMALL, LEADING_SMALL, k.fg_muted)
+    } else {
+        routines::outcome_badge(k, run)
+    };
+    let title = whose(app, k, &ran.bot, name)
+        .child(words(&when, SIZE_SMALL, LEADING_SMALL, k.fg_muted))
+        .child(state);
+    let mut what = col().w(0.0).grow(1.0).gap(SPACE_0).child(title);
+    what = what.children(routines::reason_line(k, run));
+    what = what.children(
         [run.why_skipped(), run.note(&app.zone, app.now)]
             .into_iter()
             .flatten()
             .map(|says| addons::small(k, &says)),
     );
+    let mut button = None;
     if again {
         let (bot, routine) = (ran.bot.clone(), ran.routine.clone());
         let key = format!("today:again:{bot}:{routine}");
@@ -449,24 +457,35 @@ fn run_tile(app: &App, k: &Tokens, ran: &Ran, again: bool) -> V {
             .output(&key)
             .and_then(|out| out["skipped"].as_str())
             .and_then(|why| routines::skip_why(Some(why), None));
+        // What the press came to keeps the button in sight.
+        let answered = skipped.is_some() || saves.error(&key).is_some() || saves.busy(&key);
         if let Some(why) = skipped {
-            content.push(addons::small(k, &format!("Not run: {why}")));
+            what = what.child(addons::small(k, &format!("Not run: {why}")));
         }
         if let Some(why) = saves.error(&key) {
-            content.push(forms::error(k, why));
+            what = what.child(forms::error(k, why));
         }
-        content.push(row().child(
-            forms::action(k, id, "Run again", Kind::Fill, true, !saves.busy(&key)).on_press(
-                move |app: &mut App| {
-                    if !app.state.pages.saves.busy(&key) {
-                        let fields = json!({"bot": bot, "routineId": routine});
-                        app.run(&key, "run_routine", fields, &[LISTED]);
-                    }
-                },
-            ),
-        ));
+        let press = forms::action(k, id, "Run again", Kind::Fill, true, !saves.busy(&key))
+            .on_press(move |app: &mut App| {
+                if !app.state.pages.saves.busy(&key) {
+                    let fields = json!({"bot": bot, "routineId": routine});
+                    app.run(&key, "run_routine", fields, &[LISTED]);
+                }
+            });
+        // For a run that went well it shows when its row is reached, by pointer or by keyboard.
+        button = Some(if well && !answered {
+            press.show_on_hover()
+        } else {
+            press
+        });
     }
-    forms::tile(k, content)
+    row()
+        .key(format!("today-run-{i}"))
+        .align(Align::Center)
+        .gap(SPACE_3)
+        .pad_xy(0.0, SPACE_2)
+        .child(what)
+        .children(button)
 }
 
 fn dollars(cents: u64) -> String {
