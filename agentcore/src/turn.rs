@@ -2697,7 +2697,7 @@ impl Turn {
             (None, None) => {
                 let names: Vec<_> = self.peers.iter().map(|p| p.name.as_str()).collect();
                 return Err(format!(
-                    "No bot `{name}`. You can message: {}.",
+                    "You cannot ask a bot called {name}. You can ask: {}.",
                     names.join(", ")
                 ));
             }

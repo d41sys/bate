@@ -11,7 +11,7 @@ pub struct Peer {
     /// It is the project's lead.
     #[serde(default)]
     pub lead: bool,
-    /// What it does, in one line, from its instructions; empty when it has none.
+    /// What it does, as the person wrote it for the other bots; empty when they wrote nothing.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub about: String,
 }

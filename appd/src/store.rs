@@ -383,6 +383,8 @@ pub struct NewMail<'a> {
     pub from_conversation: Option<&'a str>,
     pub limit: Option<u64>,
     pub round: u32,
+    /// The request it is part of; 0: it is the first of one.
+    pub request: i64,
 }
 
 /// A message from one bot to another, kept until it is answered and after.
@@ -425,6 +427,11 @@ pub struct Mail {
     /// it was sent.
     #[serde(skip)]
     pub round: u32,
+    /// The person, or a change to who shares what, cancelled it.
+    pub cancelled: bool,
+    /// The first handover of the person's request it is part of.
+    #[serde(skip)]
+    pub request: i64,
 }
 
 /// The acceptance command of a message (`message_bot`'s `check`).
@@ -466,7 +473,7 @@ fn room_row(r: &rusqlite::Row) -> Result<RoomEntry> {
     })
 }
 
-const MAIL: &str = "SELECT seq, from_bot, to_bot, text, state, answer, error, at, parent, check_cmd, check_state, check_note, check_out, call, from_conversation, to_conversation, tokens, unreported, cap, round FROM mail";
+const MAIL: &str = "SELECT seq, from_bot, to_bot, text, state, answer, error, at, parent, check_cmd, check_state, check_note, check_out, call, from_conversation, to_conversation, tokens, unreported, cap, round, cancelled, request FROM mail";
 
 fn mail_row(r: &rusqlite::Row) -> Result<Mail> {
     Ok(Mail {
@@ -492,6 +499,8 @@ fn mail_row(r: &rusqlite::Row) -> Result<Mail> {
         unreported: r.get(17)?,
         limit: r.get(18)?,
         round: r.get(19)?,
+        cancelled: r.get(20)?,
+        request: r.get(21)?,
     })
 }
 
@@ -511,6 +520,8 @@ pub struct Profile {
     pub instructions: String,
     pub avatar: String,
     pub color: String,
+    /// What the person wrote that the bot does, told to the bots that may message it.
+    pub about: String,
 }
 
 /// Hex-encoded SHA-256 of a prompt's text, stored in `ledger.text_hash` so reusing a nonce with
@@ -622,7 +633,7 @@ CREATE TABLE IF NOT EXISTS workplaces(name TEXT PRIMARY KEY, version TEXT NOT NU
 CREATE TABLE IF NOT EXISTS workplace_archives(name TEXT PRIMARY KEY, sha256 TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS connectors(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, name TEXT NOT NULL, connector TEXT NOT NULL, PRIMARY KEY(bot, name));
 CREATE TABLE IF NOT EXISTS skills_off(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, name TEXT NOT NULL, PRIMARY KEY(bot, name));
-CREATE TABLE IF NOT EXISTS profiles(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE, instructions TEXT NOT NULL DEFAULT '', avatar TEXT NOT NULL DEFAULT '', color TEXT NOT NULL DEFAULT '', position INTEGER);
+CREATE TABLE IF NOT EXISTS profiles(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE, instructions TEXT NOT NULL DEFAULT '', avatar TEXT NOT NULL DEFAULT '', color TEXT NOT NULL DEFAULT '', position INTEGER, about TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS models(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE, model TEXT NOT NULL, effort TEXT);
 CREATE TABLE IF NOT EXISTS fallback_models(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE, model TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS fast_models(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE, model TEXT NOT NULL DEFAULT '', auto_route INTEGER NOT NULL DEFAULT 0);
@@ -644,7 +655,7 @@ CREATE TABLE IF NOT EXISTS quick_ask(id INTEGER PRIMARY KEY CHECK (id = 1), shor
 CREATE TABLE IF NOT EXISTS chatgpt(id INTEGER PRIMARY KEY CHECK (id = 1), host_id TEXT NOT NULL, client_id TEXT NOT NULL, access_token TEXT NOT NULL, refresh_token TEXT NOT NULL, expires_ms INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS channels(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, kind TEXT NOT NULL, token TEXT NOT NULL, allow_groups INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(bot, kind));
 CREATE TABLE IF NOT EXISTS chats(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, kind TEXT NOT NULL, chat TEXT NOT NULL, name TEXT NOT NULL, sender TEXT NOT NULL DEFAULT '', PRIMARY KEY(bot, kind, chat));
-CREATE TABLE IF NOT EXISTS mail(seq INTEGER PRIMARY KEY AUTOINCREMENT, from_bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, to_bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, text TEXT NOT NULL, state TEXT NOT NULL, answer TEXT, error TEXT, at INTEGER NOT NULL, parent INTEGER, check_cmd TEXT, check_state TEXT, check_note TEXT NOT NULL DEFAULT '', check_out TEXT NOT NULL DEFAULT '', call TEXT, from_conversation TEXT, to_conversation TEXT, tokens INTEGER NOT NULL DEFAULT 0, unreported INTEGER NOT NULL DEFAULT 0, cap INTEGER, round INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS mail(seq INTEGER PRIMARY KEY AUTOINCREMENT, from_bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, to_bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, text TEXT NOT NULL, state TEXT NOT NULL, answer TEXT, error TEXT, at INTEGER NOT NULL, parent INTEGER, check_cmd TEXT, check_state TEXT, check_note TEXT NOT NULL DEFAULT '', check_out TEXT NOT NULL DEFAULT '', call TEXT, from_conversation TEXT, to_conversation TEXT, tokens INTEGER NOT NULL DEFAULT 0, unreported INTEGER NOT NULL DEFAULT 0, cap INTEGER, round INTEGER NOT NULL DEFAULT 0, cancelled INTEGER NOT NULL DEFAULT 0, untold INTEGER NOT NULL DEFAULT 0, request INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS rooms(id TEXT PRIMARY KEY, name TEXT NOT NULL, bots TEXT NOT NULL, lead TEXT);
 CREATE TABLE IF NOT EXISTS room(seq INTEGER PRIMARY KEY AUTOINCREMENT, project TEXT NOT NULL, author TEXT NOT NULL, to_bot TEXT NOT NULL, text TEXT NOT NULL, at INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS room_project ON room(project, seq);
@@ -1282,6 +1293,24 @@ fn migrate(conn: &Connection) -> Result<()> {
         ] {
             tx.execute(&format!("ALTER TABLE mail ADD COLUMN {column}"), [])?;
         }
+    }
+    // And one before a cancel was kept apart from a failure, and a request's handovers were
+    // counted.
+    if !has_column(&tx, "mail", "cancelled")? {
+        for column in [
+            "cancelled INTEGER NOT NULL DEFAULT 0",
+            "untold INTEGER NOT NULL DEFAULT 0",
+            "request INTEGER NOT NULL DEFAULT 0",
+        ] {
+            tx.execute(&format!("ALTER TABLE mail ADD COLUMN {column}"), [])?;
+        }
+    }
+    // And one before a bot could say what it does to the others.
+    if !has_column(&tx, "profiles", "about")? {
+        tx.execute(
+            "ALTER TABLE profiles ADD COLUMN about TEXT NOT NULL DEFAULT ''",
+            [],
+        )?;
     }
     if !has_column(&tx, "token_limits", "handover")? {
         tx.execute("ALTER TABLE token_limits ADD COLUMN handover INTEGER", [])?;
@@ -2708,13 +2737,14 @@ impl Store {
     pub fn profile(&self, bot: &str) -> Result<Profile> {
         self.0
             .query_row(
-                "SELECT instructions, avatar, color FROM profiles WHERE bot = ?1",
+                "SELECT instructions, avatar, color, about FROM profiles WHERE bot = ?1",
                 [bot],
                 |r| {
                     Ok(Profile {
                         instructions: r.get(0)?,
                         avatar: r.get(1)?,
                         color: r.get(2)?,
+                        about: r.get(3)?,
                     })
                 },
             )
@@ -4122,9 +4152,9 @@ impl Store {
     pub fn set_profile(&self, bot: &str, p: &Profile) -> Result<()> {
         self.0
             .execute(
-                "INSERT INTO profiles(bot, instructions, avatar, color) VALUES (?1, ?2, ?3, ?4) \
-                 ON CONFLICT(bot) DO UPDATE SET instructions = ?2, avatar = ?3, color = ?4",
-                params![bot, p.instructions, p.avatar, p.color],
+                "INSERT INTO profiles(bot, instructions, avatar, color, about) VALUES (?1, ?2, ?3, ?4, ?5) \
+                 ON CONFLICT(bot) DO UPDATE SET instructions = ?2, avatar = ?3, color = ?4, about = ?5",
+                params![bot, p.instructions, p.avatar, p.color, p.about],
             )
             .map(drop)
     }
@@ -5385,8 +5415,8 @@ impl Store {
     /// Stores a message; its number. `parent` is the message its sender was working on, if any.
     pub fn put_mail(&self, mail: NewMail) -> Result<i64> {
         self.0.execute(
-            "INSERT INTO mail(from_bot, to_bot, text, state, at, parent, check_cmd, call, from_conversation, cap, round) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+            "INSERT INTO mail(from_bot, to_bot, text, state, at, parent, check_cmd, call, from_conversation, cap, round, request) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
             params![
                 mail.from,
                 mail.to,
@@ -5398,10 +5428,16 @@ impl Store {
                 mail.call,
                 mail.from_conversation,
                 mail.limit,
-                mail.round
+                mail.round,
+                mail.request
             ],
         )?;
-        Ok(self.0.last_insert_rowid())
+        let seq = self.0.last_insert_rowid();
+        if mail.request == 0 {
+            self.0
+                .execute("UPDATE mail SET request = seq WHERE seq = ?1", [seq])?;
+        }
+        Ok(seq)
     }
 
     /// The conversation the message `seq` was given to its worker in.
@@ -5432,12 +5468,101 @@ impl Store {
             .map(drop)
     }
 
-    /// The messages sent while working on the message `seq` that have no answer yet.
-    pub fn open_mail_under(&self, seq: i64) -> Result<Vec<Mail>> {
+    /// All that was handed on from the message `seq`, directly or further down, answered or
+    /// not. Bounded at 32 hops.
+    pub fn mail_under(&self, seq: i64) -> Result<Vec<Mail>> {
         let mut stmt = self.0.prepare_cached(&format!(
-            "{MAIL} WHERE parent = ?1 AND state != 'answered' ORDER BY seq"
+            "WITH RECURSIVE under(seq, depth) AS (\
+                 SELECT seq, 1 FROM mail WHERE parent = ?1 \
+                 UNION ALL \
+                 SELECT m.seq, under.depth + 1 FROM mail m JOIN under ON m.parent = under.seq \
+                 WHERE under.depth < 32\
+             ) \
+             {MAIL} WHERE seq IN (SELECT seq FROM under) ORDER BY seq"
         ))?;
         stmt.query_map([seq], mail_row)?.collect()
+    }
+
+    /// Whether the message `seq`, or one it goes on from, was cancelled.
+    pub fn mail_cancelled(&self, seq: i64) -> Result<bool> {
+        self.0.query_row(
+            "WITH RECURSIVE up(seq, depth) AS (\
+                 SELECT ?1, 1 \
+                 UNION ALL \
+                 SELECT m.parent, up.depth + 1 FROM mail m JOIN up ON m.seq = up.seq \
+                 WHERE m.parent IS NOT NULL AND up.depth < 32\
+             ) \
+             SELECT EXISTS(SELECT 1 FROM mail WHERE cancelled AND seq IN (SELECT seq FROM up))",
+            [seq],
+            |r| r.get(0),
+        )
+    }
+
+    pub fn set_mail_cancelled(&self, seq: i64) -> Result<()> {
+        self.0
+            .execute("UPDATE mail SET cancelled = 1 WHERE seq = ?1", [seq])
+            .map(drop)
+    }
+
+    /// Whether the sender of `seq` has yet to hear, with the person's next message, that it was
+    /// cancelled.
+    pub fn set_mail_untold(&self, seq: i64, untold: bool) -> Result<()> {
+        self.0
+            .execute(
+                "UPDATE mail SET untold = ?2 WHERE seq = ?1",
+                params![seq, untold],
+            )
+            .map(drop)
+    }
+
+    /// The cancelled messages the bot `from` sent in `conversation` and was not told of.
+    pub fn untold_mail(&self, from: &str, conversation: &str) -> Result<Vec<Mail>> {
+        let mut stmt = self.0.prepare_cached(&format!(
+            "{MAIL} WHERE untold AND from_bot = ?1 AND from_conversation = ?2 ORDER BY seq"
+        ))?;
+        stmt.query_map([from, conversation], mail_row)?.collect()
+    }
+
+    /// How many messages the request `request` has led to.
+    pub fn request_size(&self, request: i64) -> Result<usize> {
+        self.0.query_row(
+            "SELECT count(*) FROM mail WHERE request = ?1",
+            [request],
+            |r| r.get::<_, i64>(0).map(|n| n as usize),
+        )
+    }
+
+    /// Whether a prompt of this nonce waits in a queue.
+    pub fn queued(&self, nonce: &str) -> Result<bool> {
+        self.0.query_row(
+            "SELECT EXISTS(SELECT 1 FROM queue WHERE nonce = ?1)",
+            [nonce],
+            |r| r.get(0),
+        )
+    }
+
+    /// Takes out of the queues what was written in the room `room` to a bot not in `stay`; each
+    /// bot and conversation it was taken from.
+    pub fn drop_room_prompts(&self, room: &str, stay: &[String]) -> Result<Vec<(String, String)>> {
+        let mut stmt = self.0.prepare_cached(
+            "SELECT c.bot, q.conversation, q.nonce FROM queue q \
+             JOIN conversations c ON c.id = q.conversation \
+             JOIN room r ON q.nonce = 'room-' || r.seq WHERE r.project = ?1",
+        )?;
+        let waiting = stmt
+            .query_map([room], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .collect::<Result<Vec<(String, String, String)>>>()?;
+        let mut gone = Vec::new();
+        for (bot, conversation, nonce) in waiting {
+            if !stay.contains(&bot) {
+                self.0.execute(
+                    "DELETE FROM queue WHERE conversation = ?1 AND nonce = ?2",
+                    [&conversation, &nonce],
+                )?;
+                gone.push((bot, conversation));
+            }
+        }
+        Ok(gone)
     }
 
     /// The rooms of chosen bots, oldest first, with the bots that are still there.
@@ -5538,12 +5663,18 @@ impl Store {
         stmt.query_map(params![state, to], mail_row)?.collect()
     }
 
-    /// The last 50 messages the bot sent or got, oldest first.
-    pub fn mail_of(&self, bot: &str) -> Result<Vec<Mail>> {
+    /// The last 50 messages the bot sent or got, and however old those it sent with one of
+    /// `calls` and those numbered in `seqs`: what a conversation on screen shows. Oldest first.
+    pub fn mail_of(&self, bot: &str, calls: &[String], seqs: &[i64]) -> Result<Vec<Mail>> {
         let mut stmt = self.0.prepare_cached(&format!(
-            "SELECT * FROM ({MAIL} WHERE from_bot = ?1 OR to_bot = ?1 ORDER BY seq DESC LIMIT 50) ORDER BY seq"
+            "{MAIL} WHERE seq IN (\
+                 SELECT seq FROM mail WHERE from_bot = ?1 OR to_bot = ?1 ORDER BY seq DESC LIMIT 50) \
+             OR (from_bot = ?1 AND call IN (SELECT value FROM json_each(?2))) \
+             OR ((from_bot = ?1 OR to_bot = ?1) AND seq IN (SELECT value FROM json_each(?3))) \
+             ORDER BY seq"
         ))?;
-        stmt.query_map([bot], mail_row)?.collect()
+        stmt.query_map(params![bot, json(&calls), json(&seqs)], mail_row)?
+            .collect()
     }
 
     pub fn set_mail(

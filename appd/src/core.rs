@@ -611,6 +611,8 @@ const MAIL_MAX: usize = 20;
 const MAX_MAIL_DEPTH: usize = 6;
 /// Why a handover the person cancelled has no answer.
 const CANCELLED: &str = "the user cancelled it";
+/// The most handovers one request of the person can lead to, answers and all.
+const MAX_HANDOVERS: usize = 20;
 /// The most characters of what a bot does, as the others are told.
 const ABOUT_CHARS: usize = 200;
 /// The fewest and most bots of a room of chosen bots.
@@ -1569,6 +1571,9 @@ struct Running {
     step: Option<(String, Value)>,
     /// The message whose answer started the running turn.
     answer_of: Option<i64>,
+    /// The request of the person that the handovers of the running turn are counted to, once
+    /// it has sent one.
+    request: Option<i64>,
     /// The routine run whose prompt the running turn answers: it gets the turn's end.
     routine: Option<RunRef>,
     /// The running turn is a run of a read-only routine that nobody started: what acts is
@@ -1819,25 +1824,20 @@ impl Caller {
     }
 }
 
-/// What a bot does, in one line: the first line of its instructions that is not a heading.
-fn about(instructions: &str) -> String {
-    let lines = || {
-        instructions
-            .lines()
-            .map(str::trim)
-            .filter(|l| !l.is_empty())
-    };
-    let line = lines()
-        .find(|l| !l.starts_with('#'))
-        .or_else(|| lines().next())
-        .unwrap_or_default();
-    let line = line.trim_start_matches(['#', '-', '*', ' ']);
-    let mut line = crate::log::redact(&line.replace(char::is_control, " "));
-    if line.chars().count() > ABOUT_CHARS {
-        line = line.chars().take(ABOUT_CHARS - 1).collect();
-        line.push('…');
+/// Why `about` cannot be what the other bots are told of a bot.
+fn check_about(about: &str) -> Result<(), String> {
+    if about.chars().count() > ABOUT_CHARS {
+        return Err(format!(
+            "what the bot does is at most {ABOUT_CHARS} characters"
+        ));
     }
-    line
+    if about.chars().any(char::is_control) {
+        return Err("what the bot does is one line".into());
+    }
+    if proto::reveal::has_hidden([about]) {
+        return Err("what the bot does has a character nobody can see; type it again".into());
+    }
+    Ok(())
 }
 
 /// A call's arguments as a handover's row holds them: the short values, the long ones cut.
@@ -4902,7 +4902,15 @@ impl Core {
             }
             "list_mail" => {
                 let bot = self.bot_of(f)?;
-                Ok(Some(json!({"mail": self.mail_shown(&bot)?})))
+                let calls: Vec<String> = match f.get("calls") {
+                    None | Some(Value::Null) => Vec::new(),
+                    Some(_) => field(f, "calls")?,
+                };
+                let seqs: Vec<i64> = match f.get("seqs") {
+                    None | Some(Value::Null) => Vec::new(),
+                    Some(_) => field(f, "seqs")?,
+                };
+                Ok(Some(json!({"mail": self.mail_shown(&bot, &calls, &seqs)?})))
             }
             "list_rooms" => Ok(Some(
                 json!({"rooms": self.store.rooms().map_err(internal)?}),
@@ -4910,9 +4918,11 @@ impl Core {
             "set_room" => Ok(Some(json!({"room": self.set_room(f)?}))),
             "delete_room" => {
                 let id = str_field(f, "roomId")?;
-                if !self.store.delete_room_of_bots(id).map_err(internal)? {
+                if self.chosen_room(id).is_none() {
                     return Err(("no_such_room", "no such room".into()));
                 }
+                self.drop_room_prompts(id, &[]);
+                self.store.delete_room_of_bots(id).map_err(internal)?;
                 self.broadcast(&json!({"type": "rooms_changed"}));
                 self.peers_changed();
                 Ok(Some(json!({})))
@@ -5031,7 +5041,10 @@ impl Core {
                     .and_then(Value::as_i64)
                     .ok_or_else(|| bad("`seq` must be a message's number"))?;
                 match self.store.mail(seq).map_err(internal)? {
-                    Some(mail) if mail.state != "answered" => {
+                    Some(mail)
+                        if !mail.cancelled
+                            && (mail.state != "answered" || self.still(&mail).is_some()) =>
+                    {
                         self.cancel_handover(seq);
                         Ok(Some(json!({})))
                     }
@@ -6297,6 +6310,11 @@ impl Core {
                     check_bot_name(name).map_err(bad)?;
                     self.store.rename_bot(&bot, name).map_err(internal)?;
                 }
+                let about = text("about").transpose()?.map(str::trim);
+                if let Some(t) = about {
+                    check_about(t).map_err(bad)?;
+                    profile.about = t.to_owned();
+                }
                 let instructions = text("instructions").transpose()?;
                 if let Some(t) = instructions {
                     check_instructions(t).map_err(bad)?;
@@ -6316,7 +6334,7 @@ impl Core {
                     self.send_op(&bot, Op::Instructions { text }, Waiter::Quiet)?;
                 }
                 // The others are told its name and what it does.
-                if instructions.is_some() || text("name").is_some() {
+                if about.is_some() || text("name").is_some() {
                     self.peers_changed();
                 }
                 if let Some(steps) = steps {
@@ -7958,6 +7976,7 @@ impl Core {
         }
         let profile = self.store.profile(bot).unwrap_or_default();
         row["instructions"] = json!(profile.instructions);
+        row["about"] = json!(profile.about);
         row["stepLimit"] = json!(
             self.store
                 .step_limit(bot)
@@ -8091,7 +8110,22 @@ impl Core {
                 }),
             false => Vec::new(),
         };
+        // And what the person cancelled of what it had handed over here.
+        let cancelled = match person_started(&waiter) {
+            true => self
+                .store
+                .untold_mail(bot, &conversation)
+                .unwrap_or_else(|e| {
+                    log!("bot {bot}: cancelled handovers not read: {e}");
+                    Vec::new()
+                }),
+            false => Vec::new(),
+        };
         let notice: String = notice
+            + &cancelled
+                .iter()
+                .map(|m| self.cancel_notice(m))
+                .collect::<String>()
             + &settled
                 .iter()
                 .map(|(_, line)| format!("{line}\n"))
@@ -8134,6 +8168,11 @@ impl Core {
                 let _ = self.store.forget_ledger(bot, &nonce);
             }
             Ok(()) => {
+                for mail in &cancelled {
+                    if let Err(e) = self.store.set_mail_untold(mail.seq, false) {
+                        log!("message {}: not marked as told: {e}", mail.seq);
+                    }
+                }
                 let ids: Vec<String> = told.into_iter().map(|(id, ..)| id).collect();
                 if let Err(e) = self.store.set_told(&ids) {
                     log!("bot {bot}: undone changes not marked as told: {e}");
@@ -8593,6 +8632,7 @@ impl Core {
                 message_call: None,
                 step: None,
                 answer_of: None,
+                request: None,
                 routine: None,
                 reads_only: false,
                 blocked: None,
@@ -8703,7 +8743,7 @@ impl Core {
             if let Some(row) = self.store.bot(&id)? {
                 peers.push(Peer {
                     lead: lead == Some(row.id.as_str()),
-                    about: about(&self.store.profile(&row.id)?.instructions),
+                    about: crate::log::redact(&self.store.profile(&row.id)?.about),
                     id: row.id,
                     name: row.name,
                 });
@@ -8714,6 +8754,7 @@ impl Core {
 
     /// After a change to the projects: every running engine is told its bot's peers again.
     fn peers_changed(&mut self) {
+        self.drop_unshared();
         let running: Vec<String> = self.engines.keys().cloned().collect();
         for bot in running {
             let sent = self
@@ -10339,6 +10380,21 @@ impl Core {
 
     /// Sends the bot's first queued prompt if the bot is free; the next one goes when its
     /// turn ends.
+    /// What a bot is told of work it handed over that was cancelled.
+    fn cancel_notice(&self, mail: &store::Mail) -> String {
+        let name = self.name_of(&mail.to);
+        let mut asked = mail.text.clone();
+        cut(&mut asked, 300);
+        match mail.error.as_deref() {
+            Some(why) if why != CANCELLED => format!(
+                "[Bate] The work you handed to {name} was not done: {why}. It was: {asked:?}\n"
+            ),
+            _ => format!(
+                "[Bate] The user cancelled the work you handed to {name}: {asked:?}. Nothing more will come of it.\n"
+            ),
+        }
+    }
+
     fn drain_queue(&mut self, bot: &str) {
         if self.queue_paused.contains(bot) {
             return;
@@ -10663,7 +10719,14 @@ impl Core {
         }
         let (peers, _) = self.peers_of(from).map_err(|e| e.to_string())?;
         let Some(peer) = peers.iter().find(|p| p.id == to) else {
-            return Err("that bot is not in your project".into());
+            let roomed = self
+                .store
+                .rooms()
+                .is_ok_and(|rooms| rooms.iter().any(|r| r.bots.iter().any(|b| b == from)));
+            return Err(match roomed {
+                true => "that bot shares no project or room with you".into(),
+                false => "that bot is not in your project".into(),
+            });
         };
         let name = peer.name.clone();
         let waiting = self
@@ -10674,6 +10737,7 @@ impl Core {
         let parent = self.working_mail(from);
         self.check_chain(parent, to, &name)?;
         let round = self.next_round(from, parent)?;
+        let request = self.request_of(from, parent)?;
         let cap = self
             .store
             .token_limit(from)
@@ -10700,8 +10764,10 @@ impl Core {
                 from_conversation: conversation.as_deref(),
                 limit: cap,
                 round,
+                request,
             };
-            self.store.put_mail(waits).map_err(|e| e.to_string())?;
+            let seq = self.store.put_mail(waits).map_err(|e| e.to_string())?;
+            self.counted(from, seq);
             self.broadcast(&json!({"type": "mail_changed"}));
             return Ok(Some(format!(
                 "{name} is {}, so your message waits in its inbox. Its answer will come to you as a new message once it is done; do not wait for it.",
@@ -10720,8 +10786,10 @@ impl Core {
             from_conversation: conversation.as_deref(),
             limit: cap,
             round,
+            request,
         };
         let seq = self.store.put_mail(working).map_err(|e| e.to_string())?;
+        self.counted(from, seq);
         self.set_mail_conversation(seq, to);
         self.broadcast(&json!({"type": "mail_changed"}));
         let prompt = Self::mail_prompt(seq, &self.name_of(from), text);
@@ -10743,14 +10811,23 @@ impl Core {
         let Some(parent) = parent else {
             return Ok(());
         };
+        if self
+            .store
+            .mail_cancelled(parent)
+            .map_err(|e| e.to_string())?
+        {
+            return Err("the work this is part of was cancelled".into());
+        }
         let askers = self.store.mail_askers(parent).map_err(|e| e.to_string())?;
         if askers.iter().any(|b| b == to) {
             return Err(format!(
-                "delegation cycle refused: {name} is already earlier in this message chain"
+                "{name} already waits for this work, so it cannot be handed back to it"
             ));
         }
         if askers.len() >= MAX_MAIL_DEPTH {
-            return Err(format!("delegation depth limit ({MAX_MAIL_DEPTH}) reached"));
+            return Err(format!(
+                "this work has already been handed on {MAX_MAIL_DEPTH} times, which is the most"
+            ));
         }
         match self.over_limit(parent) {
             Some(why) => Err(why),
@@ -10775,6 +10852,42 @@ impl Core {
             ));
         }
         Ok(round)
+    }
+
+    /// The request a handover of `from` is part of, 0 for the first of a new one; an error
+    /// when that request has had all the handovers one may lead to.
+    fn request_of(&self, from: &str, parent: Option<i64>) -> Result<i64, String> {
+        let running = self.engines.get(from);
+        let of = |seq| {
+            let mail = self.store.mail(seq).map_err(|e| e.to_string())?;
+            Ok::<_, String>(mail.map(|m| m.request))
+        };
+        let request = match running.and_then(|r| r.answer_of).or(parent) {
+            Some(seq) => of(seq)?,
+            None => running.and_then(|r| r.request),
+        };
+        let Some(request) = request else {
+            return Ok(0);
+        };
+        if self
+            .store
+            .request_size(request)
+            .map_err(|e| e.to_string())?
+            >= MAX_HANDOVERS
+        {
+            return Err(format!(
+                "one request of your user can lead to at most {MAX_HANDOVERS} handovers, and this one has; tell your user what you have"
+            ));
+        }
+        Ok(request)
+    }
+
+    /// Keeps which request the running turn of `from` counts to, from its handover `seq`.
+    fn counted(&mut self, from: &str, seq: i64) {
+        let request = self.store.mail(seq).ok().flatten().map(|m| m.request);
+        if let Some(r) = self.engines.get_mut(from) {
+            r.request = request;
+        }
     }
 
     /// The sentence for the first handover, from `seq` up its chain, that used up its tokens.
@@ -10809,18 +10922,68 @@ impl Core {
     }
 
     /// The person cancels the handover `seq`: its worker stops, and so does all that was
-    /// handed on from it.
+    /// handed on from it, through what has answered as well. Nothing of it starts later.
     fn cancel_handover(&mut self, seq: i64) {
-        let mail = match self.store.mail(seq) {
-            Ok(Some(mail)) if mail.state != "answered" => mail,
-            Ok(_) => return,
+        let root = match self.store.mail(seq) {
+            Ok(Some(mail)) => mail,
+            Ok(None) => return,
             Err(e) => return log!("message {seq} not read: {e}"),
         };
-        let under = self.store.open_mail_under(seq).unwrap_or_else(|e| {
-            log!("message {seq}: what it handed on not read: {e}");
-            Vec::new()
-        });
-        let bot = mail.to.clone();
+        let mut all = vec![root];
+        all.extend(self.under(seq));
+        // Marked first: what ends below must not start anything.
+        for mail in &all {
+            self.mark_cancelled(mail.seq, false);
+        }
+        let mut told = false;
+        for mail in &all {
+            if mail.state != "answered" {
+                let replied = self.stop_handover(mail);
+                told |= replied && mail.seq == seq;
+            }
+        }
+        // A turn that goes on with an answer from inside it stops, and no other starts.
+        let seqs: HashSet<i64> = all.iter().map(|m| m.seq).collect();
+        let going: Vec<String> = self
+            .engines
+            .iter_mut()
+            .filter_map(|(bot, r)| {
+                r.call
+                    .take_if(|c| c.caller.mail().is_some_and(|m| seqs.contains(&m)))
+                    .map(|_| bot.clone())
+            })
+            .collect();
+        for bot in going {
+            if let Err((_, e)) = self.send_op(&bot, Op::Abort, Waiter::Quiet) {
+                log!("bot {bot}: not stopped: {e}");
+            }
+        }
+        for mail in &all {
+            match self
+                .store
+                .dequeue(&mail.from, &format!("answer-{}", mail.seq))
+            {
+                Ok(Some(conversation)) => self.broadcast(
+                    &json!({"type": "queue_changed", "bot": mail.from, "conversation": conversation}),
+                ),
+                Ok(None) => {}
+                Err(e) => log!("bot {}: queue not updated: {e}", mail.from),
+            }
+        }
+        if !told && let Err(e) = self.store.set_mail_untold(seq, true) {
+            log!("message {seq}: cancel not kept: {e}");
+        }
+        self.broadcast(&json!({"type": "mail_changed"}));
+        for mail in &all {
+            self.drain_queue(&mail.to);
+            self.drain_queue(&mail.from);
+        }
+    }
+
+    /// Stops the work on the open handover `mail`. `true`: its sender waited for it, and has
+    /// been answered.
+    fn stop_handover(&mut self, mail: &store::Mail) -> bool {
+        let (seq, bot) = (mail.seq, mail.to.clone());
         let sender = |caller: &Caller| match caller {
             Caller::Bot {
                 generation,
@@ -10863,62 +11026,103 @@ impl Core {
         if stop && let Err((_, e)) = self.send_op(&bot, Op::Abort, Waiter::Quiet) {
             log!("bot {bot}: not stopped: {e}");
         }
-        self.answer_mail(seq, Err(CANCELLED.into()), waiting);
-        for mail in under {
-            self.cancel_handover(mail.seq);
-        }
-        self.drain_queue(&bot);
+        self.answer_mail(seq, Err(CANCELLED.into()), waiting)
     }
 
-    /// The handovers of `bot` with what the person is shown of them as they stand.
-    fn mail_shown(&self, bot: &str) -> Result<Vec<Value>, Refusal> {
-        let mail = self.store.mail_of(bot).map_err(internal)?;
+    fn under(&self, seq: i64) -> Vec<store::Mail> {
+        self.store.mail_under(seq).unwrap_or_else(|e| {
+            log!("message {seq}: what it handed on not read: {e}");
+            Vec::new()
+        })
+    }
+
+    /// The bot that still works on a part of the answered handover `mail`.
+    fn still(&self, mail: &store::Mail) -> Option<String> {
+        if mail.state != "answered" || mail.cancelled {
+            return None;
+        }
+        let under = self.under(mail.seq);
+        if let Some(open) = under.iter().find(|m| m.state != "answered") {
+            return Some(self.name_of(&open.to));
+        }
+        if let Some(due) = under
+            .iter()
+            .find(|m| self.store.queued(&format!("answer-{}", m.seq)) == Ok(true))
+        {
+            return Some(self.name_of(&due.from));
+        }
+        self.engines.iter().find_map(|(bot, r)| {
+            let on = r.call.as_ref().and_then(|c| c.caller.mail())?;
+            (r.busy && (on == mail.seq || under.iter().any(|m| m.seq == on)))
+                .then(|| self.name_of(bot))
+        })
+    }
+
+    /// The handovers of `bot` with what the person is shown of them as they stand: the latest,
+    /// and those its calls `calls` sent or numbered in `seqs`.
+    fn mail_shown(&self, bot: &str, calls: &[String], seqs: &[i64]) -> Result<Vec<Value>, Refusal> {
+        let mail = self.store.mail_of(bot, calls, seqs).map_err(internal)?;
         let mut shown = Vec::with_capacity(mail.len());
         for m in mail {
             let mut row = serde_json::to_value(&m).expect("serializable");
-            row["cancelled"] = json!(m.error.as_deref() == Some(CANCELLED));
+            let under = self.under(m.seq);
             // An installed agent runs its own loop: no limit can stop it part way.
-            row["stops"] = json!(self.store.agent(&m.to).map_err(internal)?.is_none());
-            if m.state != "answered" {
-                if let Some((tool, args)) = self
+            let mut stops = true;
+            for worker in std::iter::once(&m.to).chain(under.iter().map(|u| &u.to)) {
+                stops &= self.store.agent(worker).map_err(internal)?.is_none();
+            }
+            row["stops"] = json!(stops);
+            // An agent that reported nothing did not work for free.
+            if !stops && m.tokens == 0 && m.state != "waiting" {
+                row["unreported"] = json!(true);
+            }
+            let still = self.still(&m);
+            if let Some(still) = &still {
+                row["still"] = json!(still);
+            }
+            if m.state != "answered"
+                && let Some((tool, args)) = self
                     .engines
                     .get(&m.to)
                     .filter(|r| r.call.as_ref().and_then(|c| c.caller.mail()) == Some(m.seq))
                     .and_then(|r| r.step.as_ref())
-                {
-                    row["step"] = json!({"tool": tool, "args": args});
-                }
-                if let Some(needs) = self.needs_person(&m, 0).map_err(internal)? {
-                    row["needs"] = needs;
-                }
+            {
+                row["step"] = json!({"tool": tool, "args": args});
+            }
+            if (m.state != "answered" || still.is_some())
+                && let Some(needs) = self.needs_person(&m, &under).map_err(internal)?
+            {
+                row["needs"] = needs;
             }
             shown.push(row);
         }
         Ok(shown)
     }
 
-    /// The open question the handover `mail` waits for: its worker's, or that of a bot it
-    /// handed work on to.
-    fn needs_person(&self, mail: &store::Mail, depth: usize) -> rusqlite::Result<Option<Value>> {
-        let bot = &mail.to;
-        let on_it = (self.engines.get(bot))
-            .and_then(|r| r.call.as_ref())
-            .and_then(|c| c.caller.mail())
-            == Some(mail.seq)
-            || self.holds.get(bot).is_some_and(|h| h.mail == mail.seq);
-        if on_it && let Some(conversation) = &mail.to_conversation {
+    /// The open question the handover `mail` waits for: of a turn that works on it or on
+    /// anything handed on from it.
+    fn needs_person(
+        &self,
+        mail: &store::Mail,
+        under: &[store::Mail],
+    ) -> rusqlite::Result<Option<Value>> {
+        let ours = |seq| seq == mail.seq || under.iter().any(|m| m.seq == seq);
+        let turns = self.engines.iter().filter_map(|(bot, r)| {
+            let on = r.call.as_ref()?.caller.mail()?;
+            ours(on).then_some((bot, r.conversation.as_str()))
+        });
+        // The card that asks to run an acceptance command has no turn.
+        let checks = std::iter::once(mail).chain(under).filter_map(|m| {
+            let held = self.holds.get(&m.to).is_some_and(|h| h.mail == m.seq);
+            let conversation = m.to_conversation.as_deref()?;
+            held.then_some((&m.to, conversation))
+        });
+        for (bot, conversation) in turns.chain(checks) {
             let questions = self.store.questions(conversation)?;
             if let Some(q) = questions.iter().find(|q| q.get("gaveUp").is_none()) {
                 return Ok(Some(
                     json!({"bot": bot, "conversation": conversation, "title": q["title"]}),
                 ));
-            }
-        }
-        if depth < MAX_MAIL_DEPTH {
-            for under in self.store.open_mail_under(mail.seq)? {
-                if let Some(needs) = self.needs_person(&under, depth + 1)? {
-                    return Ok(Some(needs));
-                }
             }
         }
         Ok(None)
@@ -10985,11 +11189,63 @@ impl Core {
             room.id = format!("r-{}", sys::random_hex(4));
         } else if self.chosen_room(&room.id).is_none() {
             return Err(("no_such_room", "no such room".into()));
+        } else {
+            self.drop_room_prompts(&room.id, &room.bots);
         }
         self.store.put_room_of_bots(&room).map_err(internal)?;
         self.broadcast(&json!({"type": "rooms_changed"}));
         self.peers_changed();
         Ok(room)
+    }
+
+    /// What waits from the room `room` for a bot that is no longer in it is not run.
+    fn drop_room_prompts(&mut self, room: &str, stay: &[String]) {
+        match self.store.drop_room_prompts(room, stay) {
+            Ok(gone) => {
+                for (bot, conversation) in gone {
+                    self.broadcast(
+                        &json!({"type": "queue_changed", "bot": bot, "conversation": conversation}),
+                    );
+                }
+            }
+            Err(e) => log!("room {room}: waiting messages not removed: {e}"),
+        }
+    }
+
+    /// Work that still waits between two bots that share no project or room any more is not
+    /// given to the worker.
+    fn drop_unshared(&mut self) {
+        let waiting = match self.store.mail_in("waiting", None) {
+            Ok(waiting) => waiting,
+            Err(e) => return log!("waiting messages not read: {e}"),
+        };
+        for mail in waiting {
+            let shared = self
+                .peers_of(&mail.from)
+                .is_ok_and(|(peers, _)| peers.iter().any(|p| p.id == mail.to));
+            if shared {
+                continue;
+            }
+            let why = format!(
+                "{} and {} no longer share a project or a room",
+                self.name_of(&mail.from),
+                self.name_of(&mail.to)
+            );
+            self.mark_cancelled(mail.seq, true);
+            self.answer_mail(mail.seq, Err(why), None);
+        }
+    }
+
+    /// Marks the message `seq` cancelled; `tell`: its sender hears of it with the person's next
+    /// message.
+    fn mark_cancelled(&self, seq: i64, tell: bool) {
+        let marked = self
+            .store
+            .set_mail_cancelled(seq)
+            .and_then(|()| self.store.set_mail_untold(seq, tell));
+        if let Err(e) = marked {
+            log!("message {seq}: cancel not kept: {e}");
+        }
     }
 
     /// Gives the free bot the first message waiting in its inbox.
@@ -11009,7 +11265,9 @@ impl Core {
                 self.set_mail_conversation(mail.seq, bot);
                 self.broadcast(&json!({"type": "mail_changed"}));
             }
-            Err((_, e)) => self.answer_mail(mail.seq, Err(e), None),
+            Err((_, e)) => {
+                self.answer_mail(mail.seq, Err(e), None);
+            }
         }
     }
 
@@ -11021,11 +11279,14 @@ impl Core {
         seq: i64,
         mut reply: Result<String, String>,
         waiting: Option<(u64, String)>,
-    ) {
+    ) -> bool {
         let mail = match self.store.mail(seq) {
             Ok(Some(mail)) if mail.state != "answered" => mail,
-            Ok(_) => return,
-            Err(e) => return log!("message {seq} not read: {e}"),
+            Ok(_) => return false,
+            Err(e) => {
+                log!("message {seq} not read: {e}");
+                return false;
+            }
         };
         if let Ok(text) = &mut reply {
             cut(text, MAX_REPLY);
@@ -11055,14 +11316,9 @@ impl Core {
         let replied = waiting.is_some_and(|(generation, message)| {
             self.send_reply(&mail.from, generation, message, reply.clone())
         });
-        if replied {
-            return;
-        }
-        // What the sender was doing for another bot was cancelled with this: nothing to go on.
-        if let Some(parent) = mail.parent
-            && matches!(self.store.mail(parent), Ok(Some(p)) if p.error.as_deref() == Some(CANCELLED))
-        {
-            return;
+        // Cancelled, or part of what was: the sender gets no turn of its own for it.
+        if replied || self.store.mail_cancelled(seq).unwrap_or(false) {
+            return replied;
         }
         let name = self.name_of(&mail.to);
         let mut asked = mail.text.clone();
@@ -11078,7 +11334,10 @@ impl Core {
         };
         let conversation = match self.conversation_apart(&mail.from) {
             Ok(c) => c,
-            Err((_, e)) => return log!("bot {}: answer {seq} not queued: {e}", mail.from),
+            Err((_, e)) => {
+                log!("bot {}: answer {seq} not queued: {e}", mail.from);
+                return false;
+            }
         };
         if let Err(e) = self.store.enqueue(
             &conversation,
@@ -11088,12 +11347,14 @@ impl Core {
             false,
             false,
         ) {
-            return log!("bot {}: answer {seq} not queued: {e}", mail.from);
+            log!("bot {}: answer {seq} not queued: {e}", mail.from);
+            return false;
         }
         self.broadcast(
             &json!({"type": "queue_changed", "bot": mail.from, "conversation": conversation}),
         );
         self.drain_queue(&mail.from);
+        false
     }
 
     /// Stops the reader of a channel and forgets what was known of its state.
@@ -12471,8 +12732,12 @@ impl Core {
                 generation,
                 message,
                 mail,
-            } => self.answer_mail(mail, reply, Some((generation, message))),
-            Caller::Mail { seq } => self.answer_mail(seq, reply, None),
+            } => {
+                self.answer_mail(mail, reply, Some((generation, message)));
+            }
+            Caller::Mail { seq } => {
+                self.answer_mail(seq, reply, None);
+            }
             Caller::Chat {
                 kind,
                 chat,
@@ -12482,7 +12747,8 @@ impl Core {
                 let text = reply.unwrap_or_else(no_reply);
                 self.say_in_thread(bot, kind, &chat, &text, reply_to.as_deref());
             }
-            Caller::Answer { .. } => {}
+            // The row of the handover it went on for may now be over.
+            Caller::Answer { .. } => self.broadcast(&json!({"type": "mail_changed"})),
             Caller::Room { project } => {
                 let mut text = reply.unwrap_or_else(no_reply);
                 cut(&mut text, MAX_REPLY);
@@ -13492,7 +13758,7 @@ impl Core {
                 let peer = peers
                     .iter()
                     .find(|p| p.id == to || p.name.eq_ignore_ascii_case(to))
-                    .ok_or_else(|| format!("no bot `{to}` that this bot can message"))?;
+                    .ok_or_else(|| format!("you cannot ask a bot called {to}"))?;
                 // The card says all of it, as the engine's does.
                 let title = match arg_str("check") {
                     Some(check) => format!(
@@ -13764,7 +14030,9 @@ impl Core {
     ) -> Option<&'static str> {
         if !delegated {
             let conversation = Some(conversation);
-            return self.decide_alone_with_title(bot, kind, target, title, conversation, high_risk);
+            return self
+                .decide_alone_with_title(bot, kind, target, title, conversation, high_risk)
+                .filter(|d| *d != APPROVE || !self.first_across(bot, kind, target));
         }
         match self.askers(bot) {
             Ok(askers) => {
@@ -14545,7 +14813,7 @@ impl Core {
                 peers
                     .into_iter()
                     .find(|p| p.id == to || p.name.eq_ignore_ascii_case(to))
-                    .ok_or_else(|| format!("no bot `{to}` that this bot can message"))
+                    .ok_or_else(|| format!("you cannot ask a bot called {to}"))
             });
         let peer = match peer {
             Ok(peer) => peer,
@@ -14594,7 +14862,8 @@ impl Core {
         let cap = self.store.token_limit(bot).ok().and_then(|l| l.handover);
         let res = self
             .check_chain(parent, &peer.id, &peer.name)
-            .and_then(|()| {
+            .and_then(|()| self.request_of(bot, parent))
+            .and_then(|request| {
                 let waits = NewMail {
                     from: bot,
                     to: &peer.id,
@@ -14607,6 +14876,7 @@ impl Core {
                     from_conversation: Some(conversation),
                     limit: cap,
                     round: 0,
+                    request,
                 };
                 let seq = self.store.put_mail(waits).map_err(|e| e.to_string())?;
                 self.broadcast(&json!({"type": "mail_changed"}));
@@ -17497,6 +17767,7 @@ impl Core {
                 if !r.busy {
                     r.later = None;
                     r.answer_of = None;
+                    r.request = None;
                     r.last_model = None;
                     r.last_token_source = None;
                     r.risk_approvals.clear();
@@ -18452,7 +18723,22 @@ impl Core {
                 None => choice = None,
             }
         }
-        choice
+        choice.filter(|_| !self.first_across(bot, kind, target))
+    }
+
+    /// A handover to a bot of another project, which the person has not allowed for this pair:
+    /// it is asked about whatever the connector level says.
+    fn first_across(&self, bot: &str, kind: Kind, target: &str) -> bool {
+        let Some(to) = target.strip_prefix("bot:") else {
+            return false;
+        };
+        if kind != Kind::Connector {
+            return false;
+        }
+        let together = self
+            .project_of(bot)
+            .is_ok_and(|p| p.is_some_and(|p| p.bots.iter().any(|b| b == to)));
+        !together && self.store.has_grant(bot, kind, target) != Ok(true)
     }
 
     /// What the permissions of the one bot `bot` say; `conversation` is the one whose grants count.

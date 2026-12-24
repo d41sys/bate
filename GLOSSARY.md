@@ -49,7 +49,7 @@ One piece of work: a folder that a person and the project's bots share, with sha
 _Avoid_: workspace, group, team
 
 **Handover**:
-One piece of work a bot gives another bot with `message_bot`: what was asked, how it stands and the answer. The person sees it where it was asked and can cancel it.
+One piece of work a bot gives another bot with `message_bot`: what was asked, how it stands and the answer. The person sees it where it was asked and can cancel it, which also stops all that was handed on from it.
 _Avoid_: delegation, subtask, mail
 
 **Helper**:

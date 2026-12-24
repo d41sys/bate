@@ -1070,6 +1070,8 @@ fn filter_lan_frame(body: &[u8]) -> LanFrame {
                     "autoRouteFast",
                     "browserProfile",
                     "extraFolders",
+                    // What the other bots are told of this one goes into their prompts.
+                    "about",
                 ]
                     .iter()
                     .any(|k| f.get(*k).is_some()))

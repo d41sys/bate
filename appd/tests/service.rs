@@ -6953,9 +6953,10 @@ fn bots_in_a_project_message_each_other_and_the_reply_comes_back() {
     });
 
     // A bot does one thing at a time: the lead's message waits, and the lead goes on.
+    // Its turn lasts until it is stopped, so it is busy for as long as this looks.
     w.ok(
         "prompt",
-        json!({"bot": b, "nonce": "n-own", "text": "work for the user"}),
+        json!({"bot": b, "nonce": "n-own", "text": "work"}),
     );
     let said = tell(&mut w, "n3", &b, "drop that and do this");
     assert!(
@@ -6963,6 +6964,7 @@ fn bots_in_a_project_message_each_other_and_the_reply_comes_back() {
         "{said}"
     );
     assert!(!prompts_of(&b).contains("drop that"));
+    w.ok("abort", json!({"bot": b}));
     eventually("the answer to come to the lead", || {
         prompts_of(&a).contains("[Answer from the bot")
     });
@@ -31804,7 +31806,7 @@ fn delegation_cycle_is_refused_without_looping() {
     // Direct 2-hop cycle: Ann -> Bo -> Ann is refused without looping back into Ann.
     let said = tell(&mut w, "c1", &format!("tell {bo} tell {ann} say boom"));
     assert!(
-        said.contains("delegation cycle refused: Ann is already earlier in this message chain"),
+        said.contains("Ann already waits for this work, so it cannot be handed back to it"),
         "{said}"
     );
     assert!(!prompts_of(&ann).contains("\"nonce\":\"mail-"));
@@ -31823,7 +31825,7 @@ fn delegation_cycle_is_refused_without_looping() {
         &format!("tell {bo} tell {cy} tell {ann} say boom3"),
     );
     assert!(
-        said.contains("delegation cycle refused: Ann is already earlier in this message chain"),
+        said.contains("Ann already waits for this work, so it cannot be handed back to it"),
         "{said}"
     );
     assert!(!prompts_of(&ann).contains("\"nonce\":\"mail-"));
@@ -31871,12 +31873,12 @@ fn delegation_depth_limit_refuses_chains_beyond_max_depth() {
     // 6 hops (B0 -> B1 -> ... -> B6) is within the limit and succeeds.
     let ok = run(&mut w, "d6", &tell_chain(&bots[1..=6], "say ok6"));
     assert!(ok.contains("ok6"), "{ok}");
-    assert!(!ok.contains("delegation depth limit"), "{ok}");
+    assert!(!ok.contains("handed on 6 times"), "{ok}");
 
     // 7th hop (B6 -> B7) is refused cleanly and never reaches B7.
     let blocked = run(&mut w, "d7", &tell_chain(&bots[1..=7], "say too-deep"));
     assert!(
-        blocked.contains("delegation depth limit (6) reached"),
+        blocked.contains("this work has already been handed on 6 times, which is the most"),
         "{blocked}"
     );
     assert_eq!(prompt_count(&home, &bots[7]), 0);
@@ -36073,7 +36075,7 @@ fn a_brief_card_of_delegated_work_is_held_to_who_asked_for_it_after_a_restart_to
         reply["error"]
             .as_str()
             .unwrap()
-            .contains("delegation cycle refused"),
+            .contains("already waits for this work"),
         "{reply}"
     );
 
@@ -45119,6 +45121,8 @@ struct Router {
     url: String,
     bodies: std::sync::Arc<std::sync::Mutex<Vec<Value>>>,
     gate: std::sync::Arc<(std::sync::Mutex<usize>, std::sync::Condvar)>,
+    /// Set: the bot Ada hands work to is held once its own handover has answered.
+    linger: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Router {
@@ -45138,6 +45142,17 @@ fn routed(body: &Value, n: usize) -> (Option<(String, Value)>, String) {
     let messages = body["messages"].as_array().unwrap();
     let last = messages.last().unwrap();
     let said = last["content"].as_str().unwrap_or_default();
+    // `flood <Name>`: hands that bot one piece of work after another until it is refused.
+    let flooded = messages.iter().find_map(|m| {
+        let words = m["content"].as_str()?;
+        (m["role"] == "user").then_some(words.strip_prefix("flood ")?)
+    });
+    if let Some(to) = flooded
+        && !said.contains("handovers")
+    {
+        let args = json!({"bot": to, "text": format!("part {n}")});
+        return (Some(("message_bot".into(), args)), String::new());
+    }
     if last["role"] == "tool" {
         return (None, format!("done: {said}"));
     }
@@ -45151,7 +45166,10 @@ fn routed(body: &Value, n: usize) -> (Option<(String, Value)>, String) {
     }
     for line in said.lines() {
         if let Some((to, task)) = line.strip_prefix("ask ").and_then(|l| l.split_once(": ")) {
-            let args = json!({"bot": to, "text": task});
+            let args = match task.split_once(" !check ") {
+                Some((task, check)) => json!({"bot": to, "text": task, "check": check}),
+                None => json!({"bot": to, "text": task}),
+            };
             return (Some(("message_bot".into(), args)), String::new());
         }
         if let Some(path) = line.strip_prefix("write ") {
@@ -45169,11 +45187,14 @@ fn router() -> Router {
         url,
         bodies: Default::default(),
         gate: Default::default(),
+        linger: Default::default(),
     };
     let (bodies, gate) = (router.bodies.clone(), router.gate.clone());
+    let linger = router.linger.clone();
     std::thread::spawn(move || {
         for stream in listener.incoming() {
             let (mut stream, bodies, gate) = (stream.unwrap(), bodies.clone(), gate.clone());
+            let linger = linger.clone();
             std::thread::spawn(move || {
                 let mut reader = BufReader::new(stream.try_clone().unwrap());
                 let mut length = 0;
@@ -45203,7 +45224,13 @@ fn router() -> Router {
                 let words = said["content"].as_str().unwrap_or_default();
                 let held = words.lines().any(|l| l == "slow")
                     || (words.starts_with("[Answer from") && words.contains("repeat-me"));
-                if said["role"] == "user" && held {
+                let lingers = said["role"] == "tool"
+                    && linger.load(std::sync::atomic::Ordering::SeqCst)
+                    && body["messages"].as_array().unwrap().iter().any(|m| {
+                        let words = m["content"].as_str().unwrap_or_default();
+                        words.starts_with("[Message from the bot \"Ada\"")
+                    });
+                if (said["role"] == "user" && held) || lingers {
                     let mut go = gate.0.lock().unwrap();
                     while *go == 0 {
                         go = gate.1.wait(go).unwrap();
@@ -45353,7 +45380,7 @@ fn a_chain_of_handovers_is_followed_from_call_to_answer_with_what_it_cost_and_a_
     assert!(
         second["answer"]
             .to_string()
-            .contains("delegation cycle refused"),
+            .contains("already waits for this work"),
         "{second}"
     );
     // Bo's two requests and Cy's two are the first handover's; Cy's two the second's.
@@ -45602,7 +45629,7 @@ fn a_room_of_chosen_bots_lets_them_hand_work_across_projects_and_no_further() {
         said(&mut w)[3]["text"]
             .as_str()
             .unwrap()
-            .contains("No bot `Bo`"),
+            .contains("You cannot ask a bot called Bo"),
         "{:?}",
         said(&mut w)
     );
@@ -45636,7 +45663,7 @@ fn an_installed_agent_hands_work_over_the_bridge_and_says_where_tokens_are_not_k
     let mut w = Window::connect(&home);
     let (a, b) = (w.create_bot(), w.create_bot());
     w.ok("set_bot", json!({"bot": b, "name": "Bo"}));
-    w.ok("set_bot", json!({"bot": b, "instructions": "Reads maps."}));
+    w.ok("set_bot", json!({"bot": b, "about": "Reads maps."}));
     team(&mut w, "Team", &[&a, &b]);
     w.ok(
         "set_permission",
@@ -45675,6 +45702,7 @@ fn an_installed_agent_hands_work_over_the_bridge_and_says_where_tokens_are_not_k
     let list = mail_list(&mut w, &a);
     let m = list.last().unwrap();
     assert_eq!(m["stops"], false, "{m}");
+    assert_eq!(m["unreported"], true, "it said nothing of tokens: {m}");
 }
 
 #[test]
@@ -45732,4 +45760,280 @@ fn a_device_can_neither_read_nor_write_a_room_of_chosen_bots() {
             assert_eq!(answer["code"], "forbidden", "{command}");
         }
     }
+}
+
+/// Ada asks Bo, who asks Cy, who asks Di while Di is busy and then answers Bo; Bo goes on.
+fn answered_in_the_middle(name: &str) -> (Router, Home, Service, Window, [String; 4]) {
+    build_engine();
+    let model = router();
+    model
+        .linger
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let home = home(name);
+    let service = routed_service(&home, &model);
+    let mut w = Window::connect(&home);
+    let bots = ["Ada", "Bo", "Cy", "Di"].map(|n| member_bot(&mut w, n));
+    team(&mut w, "Team", &[&bots[0], &bots[1], &bots[2], &bots[3]]);
+    w.ok(
+        "prompt",
+        json!({"bot": bots[3], "nonce": "own", "text": "slow"}),
+    );
+    eventually("Di at work", || model.bodies().len() == 1);
+    w.ok(
+        "prompt",
+        json!({"bot": bots[0], "nonce": "n1", "text": "ask Bo: ask Cy: ask Di: deep"}),
+    );
+    mail_when(&mut w, &bots[1], &bots[2], "Cy's answer", |m| {
+        m["state"] == "answered"
+    });
+    mail_when(&mut w, &bots[2], &bots[3], "Di's part to wait", |m| {
+        m["state"] == "waiting"
+    });
+    (model, home, service, w, bots)
+}
+
+#[test]
+fn a_cancel_reaches_work_behind_an_answered_handover_and_nothing_of_it_starts_later() {
+    let (model, _home, _service, mut w, [a, b, c, d]) =
+        answered_in_the_middle("handover-deep-cancel");
+    let top = mail_when(&mut w, &a, &b, "Bo at work", |m| m["state"] == "working");
+    w.ok("cancel_mail", json!({"seq": top["seq"]}));
+    for (from, to) in [(&a, &b), (&b, &c), (&c, &d)] {
+        let m = mail_when(&mut w, from, to, "the cancel", |m| m["cancelled"] == true);
+        assert_eq!(m["state"], "answered", "{m}");
+    }
+    model.release();
+    model.release();
+    assert_eq!(turn_over(&mut w, &d)["reason"], "done");
+    assert_eq!(w.ok("list_queue", json!({"bot": c}))["queue"], json!([]));
+    let asked = model.bodies();
+    assert!(
+        !asked.iter().any(|b| {
+            let last = b["messages"]
+                .as_array()
+                .unwrap()
+                .last()
+                .unwrap()
+                .to_string();
+            last.contains("Message from the bot \\\"Cy")
+                || last.contains("Answer from the bot \\\"Di")
+        }),
+        "{asked:#?}"
+    );
+}
+
+#[test]
+fn an_answered_handover_with_work_open_under_it_says_who_still_works_and_can_be_cancelled() {
+    build_engine();
+    let model = router();
+    let home = home("handover-still");
+    let _service = routed_service(&home, &model);
+    let mut w = Window::connect(&home);
+    let (a, b, c) = (
+        member_bot(&mut w, "Ada"),
+        member_bot(&mut w, "Bo"),
+        member_bot(&mut w, "Cy"),
+    );
+    team(&mut w, "Team", &[&a, &b, &c]);
+    w.ok("prompt", json!({"bot": c, "nonce": "own", "text": "slow"}));
+    eventually("Cy at work", || model.bodies().len() == 1);
+    w.ok(
+        "prompt",
+        json!({"bot": a, "nonce": "n1", "text": "ask Bo: ask Cy: write notes.txt"}),
+    );
+    let top = mail_when(&mut w, &a, &b, "Bo's answer", |m| m["state"] == "answered");
+    assert_eq!(top["still"], "Cy", "{top}");
+    model.release();
+    let top = mail_when(&mut w, &a, &b, "Cy's card", |m| !m["needs"].is_null());
+    assert_eq!(top["needs"]["bot"], c.as_str(), "{top}");
+    w.ok("cancel_mail", json!({"seq": top["seq"]}));
+    let top = mail_when(&mut w, &a, &b, "the cancel", |m| m["cancelled"] == true);
+    assert!(top["still"].is_null() && top["needs"].is_null(), "{top}");
+    eventually("Cy's card to close", || questions(&mut w, &c).is_empty());
+    assert!(!home.join("bots").join(&c).join("notes.txt").exists());
+    assert_eq!(w.ok("list_queue", json!({"bot": b}))["queue"], json!([]));
+    assert_eq!(
+        w.err("cancel_mail", json!({"seq": top["seq"]}))["error"],
+        "that work is already over"
+    );
+}
+
+#[test]
+fn a_cancel_while_the_acceptance_command_runs_stops_it() {
+    build_engine();
+    let model = router();
+    let home = home("handover-check-cancel");
+    let _service = routed_service(&home, &model);
+    let mut w = Window::connect(&home);
+    let (a, b) = (member_bot(&mut w, "Ada"), member_bot(&mut w, "Bo"));
+    team(&mut w, "Team", &[&a, &b]);
+    for bot in [&a, &b] {
+        w.ok(
+            "set_permission",
+            json!({"bot": bot, "kind": "run", "level": "always"}),
+        );
+    }
+    w.ok(
+        "prompt",
+        json!({"bot": a, "nonce": "n1", "text": "ask Bo: hi !check sleep 30"}),
+    );
+    let m = mail_when(&mut w, &a, &b, "the command", |m| {
+        m["check"]["state"] == "running"
+    });
+    w.ok("cancel_mail", json!({"seq": m["seq"]}));
+    let m = mail_when(&mut w, &a, &b, "the cancel", |m| m["cancelled"] == true);
+    assert_eq!(m["check"]["state"], "not_run", "{m}");
+    assert_eq!(turn_over(&mut w, &a)["reason"], "done");
+}
+
+#[test]
+fn a_cancel_starts_no_turn_of_the_asker_which_hears_of_it_with_the_next_message() {
+    build_engine();
+    let model = router();
+    let home = home("handover-told");
+    let _service = routed_service(&home, &model);
+    let mut w = Window::connect(&home);
+    let (a, b) = (member_bot(&mut w, "Ada"), member_bot(&mut w, "Bo"));
+    team(&mut w, "Team", &[&a, &b]);
+    w.ok("prompt", json!({"bot": b, "nonce": "own", "text": "slow"}));
+    eventually("Bo at work", || model.bodies().len() == 1);
+    w.ok(
+        "prompt",
+        json!({"bot": a, "nonce": "n1", "text": "ask Bo: hi"}),
+    );
+    assert_eq!(turn_over(&mut w, &a)["reason"], "done");
+    let m = mail_when(&mut w, &a, &b, "the wait", |m| m["state"] == "waiting");
+    let before = model.bodies().len();
+    w.ok("cancel_mail", json!({"seq": m["seq"]}));
+    assert_eq!(w.ok("list_queue", json!({"bot": a}))["queue"], json!([]));
+    w.ok(
+        "prompt",
+        json!({"bot": a, "nonce": "n2", "text": "and now?"}),
+    );
+    assert_eq!(turn_over(&mut w, &a)["reason"], "done");
+    let bodies = model.bodies();
+    assert_eq!(bodies.len(), before + 1, "one turn, the person's");
+    let told = bodies[before].to_string();
+    assert!(
+        told.contains("The user cancelled the work you handed to Bo"),
+        "{told}"
+    );
+}
+
+#[test]
+fn one_request_leads_to_a_bounded_number_of_handovers() {
+    build_engine();
+    let model = router();
+    let home = home("handover-total");
+    let _service = routed_service(&home, &model);
+    let mut w = Window::connect(&home);
+    let (a, b) = (member_bot(&mut w, "Ada"), member_bot(&mut w, "Bo"));
+    team(&mut w, "Team", &[&a, &b]);
+    w.ok("set_bot", json!({"bot": a, "stepLimit": 100}));
+    w.ok(
+        "prompt",
+        json!({"bot": a, "nonce": "n1", "text": "flood Bo"}),
+    );
+    assert_eq!(turn_over(&mut w, &a)["reason"], "done");
+    assert_eq!(mail_list(&mut w, &a).len(), 20);
+    let said = model.bodies().last().unwrap().to_string();
+    assert!(
+        said.contains("one request of your user can lead to at most 20 handovers"),
+        "{said}"
+    );
+}
+
+#[test]
+fn others_are_told_only_what_the_person_wrote_for_them() {
+    let home = home("handover-about");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let (a, b) = (w.create_bot(), w.create_bot());
+    w.ok(
+        "set_bot",
+        json!({"bot": b, "instructions": "The door code is 4711."}),
+    );
+    team(&mut w, "Team", &[&a, &b]);
+    w.ok(
+        "prompt",
+        json!({"bot": a, "nonce": "n1", "text": "nothing"}),
+    );
+    let peers =
+        || fs::read_to_string(home.join("bots").join(&a).join("peers.log")).unwrap_or_default();
+    eventually("the peers", || peers().contains("\"name\""));
+    assert!(
+        !peers().contains("4711") && !peers().contains("about"),
+        "{}",
+        peers()
+    );
+    for hidden in ["a\u{200b}b", "a\u{202e}b", "a\u{e0041}b", "two\nlines"] {
+        w.err("set_bot", json!({"bot": b, "about": hidden}));
+    }
+    w.ok("set_bot", json!({"bot": b, "about": "Reads contracts."}));
+    eventually("what it does", || peers().contains("Reads contracts."));
+    let listed = w.ok("list_bots", json!({}))["bots"].clone();
+    assert!(listed.to_string().contains("Reads contracts."), "{listed}");
+}
+
+#[test]
+fn a_handover_across_projects_asks_the_first_time_and_a_room_that_goes_takes_what_waits() {
+    build_engine();
+    let model = router();
+    let home = home("handover-across");
+    let _service = routed_service(&home, &model);
+    let mut w = Window::connect(&home);
+    let (a, c) = (member_bot(&mut w, "Ada"), member_bot(&mut w, "Cy"));
+    team(&mut w, "One", &[&a]);
+    team(&mut w, "Two", &[&c]);
+    let room = w.ok(
+        "set_room",
+        json!({"room": {"name": "Desk", "bots": [a, c]}}),
+    )["room"]["id"]
+        .clone();
+    w.ok(
+        "prompt",
+        json!({"bot": a, "nonce": "n1", "text": "ask Cy: hi"}),
+    );
+    eventually("Ada's card", || !questions(&mut w, &a).is_empty());
+    let card = questions(&mut w, &a)[0].clone();
+    assert!(card["options"].to_string().contains("Always"), "{card}");
+    w.ok(
+        "answer",
+        json!({"bot": a, "question": card["question"], "choice": "Always"}),
+    );
+    assert_eq!(turn_over(&mut w, &a)["reason"], "done");
+
+    // Once allowed for the pair, it goes without a card, and waits for a busy Cy.
+    w.ok("prompt", json!({"bot": c, "nonce": "own", "text": "slow"}));
+    let before = model.bodies().len();
+    eventually("Cy at work", || model.bodies().len() > before - 1);
+    w.ok(
+        "prompt",
+        json!({"bot": a, "nonce": "n2", "text": "ask Cy: later"}),
+    );
+    assert_eq!(turn_over(&mut w, &a)["reason"], "done");
+    mail_when(&mut w, &a, &c, "the wait", |m| {
+        m["state"] == "waiting" || m["text"] != "later"
+    });
+    w.ok("delete_room", json!({"roomId": room}));
+    let list = mail_list(&mut w, &a);
+    let later = list.iter().find(|m| m["text"] == "later").unwrap();
+    assert_eq!(later["state"], "answered", "{later}");
+    assert_eq!(later["cancelled"], true, "{later}");
+    assert_eq!(
+        later["error"],
+        "Ada and Cy no longer share a project or a room"
+    );
+    assert_eq!(w.ok("list_queue", json!({"bot": a}))["queue"], json!([]));
+    model.release();
+    assert_eq!(turn_over(&mut w, &c)["reason"], "done");
+    assert!(!model.bodies().iter().any(|b| {
+        let last = b["messages"]
+            .as_array()
+            .unwrap()
+            .last()
+            .unwrap()
+            .to_string();
+        last.contains("Message from the bot") && last.contains("later")
+    }));
 }

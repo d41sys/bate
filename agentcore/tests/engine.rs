@@ -3045,7 +3045,10 @@ fn a_bot_messages_another_bot_after_asking_and_gets_its_reply_or_why_there_is_no
     assert_eq!(result(1), "Two.");
     assert_eq!(result(2), "No reply from Scout: it is busy");
     // A bot it was not given is not asked about, nor messaged.
-    assert_eq!(result(3), "No bot `Nobody`. You can message: Scout, Boss.");
+    assert_eq!(
+        result(3),
+        "You cannot ask a bot called Nobody. You can ask: Scout, Boss."
+    );
 }
 
 #[test]
