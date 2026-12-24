@@ -7,7 +7,7 @@ tick 300
 expect-missing weft-tooltip
 tick 400
 expect weft-tooltip role = tooltip
-expect attach tooltip = "Attach text, code, PDF, Office files or pictures, up to 25 MiB each"
+expect attach tooltip = "Attach text, code, PDF, Office files or pictures, up to 25 MiB each, or teach a task"
 settle
 snapshot native-tip-light
 dark on

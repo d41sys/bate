@@ -131,7 +131,7 @@ fn the_list_of_sections_has_the_width_the_rows_and_the_gap_of_the_stylesheet() {
         "a row of the list",
     );
     // The rows are `--space-0` apart.
-    let second = by_key(&mut w.rt, "settings-nav-chatgpt");
+    let second = by_key(&mut w.rt, "settings-nav-general");
     close(
         second.y - (first.y + first.h),
         px(&rule(".settings nav ul", "gap")),
@@ -599,4 +599,19 @@ fn the_path_of_a_report_is_a_line_of_the_groups_own_with_its_path_as_code() {
         !sizes.is_empty() && sizes.iter().all(|s| (s - body_font().0).abs() < 0.01),
         "its words start at the body's size: {sizes:?}"
     );
+}
+
+#[test]
+fn a_short_window_scrolls_the_categories_so_that_the_last_can_be_pressed() {
+    let mut w = shown();
+    w.rt.resize((900.0, 520.0), 1.0);
+    w.rt.finish_rows();
+    assert!(
+        by_key(&mut w.rt, "settings-nav-report").y > 520.0,
+        "the window is too short for the whole list"
+    );
+    assert!(w.rt.scroll_by("settings-nav", 0.0, 1000.0));
+    w.rt.finish_rows();
+    let last = by_key(&mut w.rt, "settings-nav-report");
+    assert!(last.y + last.h <= 520.0, "{last:?}");
 }

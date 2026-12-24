@@ -554,9 +554,9 @@ function App() {
                   showFile={inShell ? (path) => setShown({ bot: bot.id, path }) : undefined}
                   // So does the diff of what the bot changed.
                   showChanges={inShell ? () => setShown({ changes: { bot: bot.id, conversation } }) : undefined}
-                  // An installed agent chooses its own model.
+                  // An installed agent's models are those it lists, once it has.
                   // With no way to reach a model there is the sign-in instead; an installed agent needs none.
-                  model={bot.agent || needed ? undefined : <Model key={bot.id} bot={bot} bots={bots} />}
+                  model={(bot.agent ? bot.agentModels?.models.length : !needed) ? <Model key={bot.id} bot={bot} bots={bots} /> : undefined}
                   signIn={needed && !bot.agent ? () => { setSetupLater(false); setView(undefined); } : undefined}
                   start={first?.bot === bot.id ? first.message : ""}
                   started={() => setFirst(undefined)}

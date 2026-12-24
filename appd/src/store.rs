@@ -306,6 +306,9 @@ pub struct Conversation {
     pub expires_at: Option<u64>,
 }
 
+/// What begins the permission target of a site an installed agent opens.
+pub const SITE: &str = "site:";
+
 const CONVERSATION: &str = "SELECT id, bot, created_at, touched_at, title, name, pinned, archived, ephemeral, expires_at FROM conversations";
 
 fn conversation_row(r: &rusqlite::Row) -> Result<Conversation> {
@@ -437,6 +440,9 @@ pub struct Mail {
     /// still open (that part was ended), 3 answered and nothing open under it.
     #[serde(skip)]
     pub mark: i64,
+    /// Why a cancel ended it or what was open under it.
+    #[serde(skip)]
+    pub why: Option<String>,
     /// The first handover of the person's request it is part of.
     #[serde(skip)]
     pub request: i64,
@@ -484,7 +490,7 @@ fn room_row(r: &rusqlite::Row) -> Result<RoomEntry> {
     })
 }
 
-const MAIL: &str = "SELECT seq, from_bot, to_bot, text, state, answer, error, at, parent, check_cmd, check_state, check_note, check_out, call, from_conversation, to_conversation, tokens, unreported, cap, round, cancelled, request, in_room FROM mail";
+const MAIL: &str = "SELECT seq, from_bot, to_bot, text, state, answer, error, at, parent, check_cmd, check_state, check_note, check_out, call, from_conversation, to_conversation, tokens, unreported, cap, round, cancelled, request, in_room, why FROM mail";
 
 fn mail_row(r: &rusqlite::Row) -> Result<Mail> {
     Ok(Mail {
@@ -514,6 +520,7 @@ fn mail_row(r: &rusqlite::Row) -> Result<Mail> {
         mark: r.get(20)?,
         request: r.get(21)?,
         in_room: r.get(22)?,
+        why: r.get(23)?,
     })
 }
 
@@ -670,7 +677,7 @@ CREATE TABLE IF NOT EXISTS quick_ask(id INTEGER PRIMARY KEY CHECK (id = 1), shor
 CREATE TABLE IF NOT EXISTS chatgpt(id INTEGER PRIMARY KEY CHECK (id = 1), host_id TEXT NOT NULL, client_id TEXT NOT NULL, access_token TEXT NOT NULL, refresh_token TEXT NOT NULL, expires_ms INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS channels(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, kind TEXT NOT NULL, token TEXT NOT NULL, allow_groups INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(bot, kind));
 CREATE TABLE IF NOT EXISTS chats(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, kind TEXT NOT NULL, chat TEXT NOT NULL, name TEXT NOT NULL, sender TEXT NOT NULL DEFAULT '', PRIMARY KEY(bot, kind, chat));
-CREATE TABLE IF NOT EXISTS mail(seq INTEGER PRIMARY KEY AUTOINCREMENT, from_bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, to_bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, text TEXT NOT NULL, state TEXT NOT NULL, answer TEXT, error TEXT, at INTEGER NOT NULL, parent INTEGER, check_cmd TEXT, check_state TEXT, check_note TEXT NOT NULL DEFAULT '', check_out TEXT NOT NULL DEFAULT '', call TEXT, from_conversation TEXT, to_conversation TEXT, tokens INTEGER NOT NULL DEFAULT 0, unreported INTEGER NOT NULL DEFAULT 0, cap INTEGER, round INTEGER NOT NULL DEFAULT 0, cancelled INTEGER NOT NULL DEFAULT 0, untold INTEGER NOT NULL DEFAULT 0, request INTEGER NOT NULL DEFAULT 0, in_room INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS mail(seq INTEGER PRIMARY KEY AUTOINCREMENT, from_bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, to_bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, text TEXT NOT NULL, state TEXT NOT NULL, answer TEXT, error TEXT, at INTEGER NOT NULL, parent INTEGER, check_cmd TEXT, check_state TEXT, check_note TEXT NOT NULL DEFAULT '', check_out TEXT NOT NULL DEFAULT '', call TEXT, from_conversation TEXT, to_conversation TEXT, tokens INTEGER NOT NULL DEFAULT 0, unreported INTEGER NOT NULL DEFAULT 0, cap INTEGER, round INTEGER NOT NULL DEFAULT 0, cancelled INTEGER NOT NULL DEFAULT 0, untold INTEGER NOT NULL DEFAULT 0, request INTEGER NOT NULL DEFAULT 0, in_room INTEGER NOT NULL DEFAULT 0, why TEXT);
 CREATE TABLE IF NOT EXISTS rooms(id TEXT PRIMARY KEY, name TEXT NOT NULL, bots TEXT NOT NULL, lead TEXT);
 CREATE TABLE IF NOT EXISTS room(seq INTEGER PRIMARY KEY AUTOINCREMENT, project TEXT NOT NULL, author TEXT NOT NULL, to_bot TEXT NOT NULL, text TEXT NOT NULL, at INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS room_project ON room(project, seq);
@@ -1327,6 +1334,9 @@ fn migrate(conn: &Connection) -> Result<()> {
             tx.execute(&format!("ALTER TABLE mail ADD COLUMN {column}"), [])?;
         }
     }
+    if !has_column(&tx, "mail", "why")? {
+        tx.execute("ALTER TABLE mail ADD COLUMN why TEXT", [])?;
+    }
     // And one before a bot could say what it does to the others.
     if !has_column(&tx, "profiles", "about")? {
         tx.execute(
@@ -1480,6 +1490,10 @@ fn migrate(conn: &Connection) -> Result<()> {
             "ALTER TABLE bots ADD COLUMN browser_profile TEXT NOT NULL DEFAULT 'default'",
             [],
         )?;
+    }
+    // And one before an installed agent's choices were kept with it.
+    if !has_column(&tx, "agents", "choices")? {
+        tx.execute("ALTER TABLE agents ADD COLUMN choices TEXT", [])?;
     }
     // And one before a model server had a model chosen with it.
     if !has_column(&tx, "providers", "model")? {
@@ -4438,6 +4452,15 @@ impl Store {
         Ok(self.conversation(&id)?.expect("just inserted"))
     }
 
+    /// Whether the conversation is off the record.
+    pub fn ephemeral(&self, conversation: &str) -> Result<bool> {
+        let found = (self.0)
+            .prepare_cached("SELECT ephemeral FROM conversations WHERE id = ?1")?
+            .query_row([conversation], |r| r.get(0))
+            .optional()?;
+        Ok(found.unwrap_or(false))
+    }
+
     /// Saves an off-the-record conversation permanently in a single transaction: clears
     /// `ephemeral` and `expires_at` and backfills `search_items` for only this conversation.
     /// Returns `Ok(false)` idempotently if already saved or not owned by `bot`.
@@ -5543,13 +5566,13 @@ impl Store {
     }
 
     /// Marks `seq` as reached by a cancel, once; `open_below`: a part of it was still open.
-    pub fn set_mail_cancelled(&self, seq: i64, open_below: bool) -> Result<()> {
+    pub fn set_mail_cancelled(&self, seq: i64, open_below: bool, why: &str) -> Result<()> {
         self.0
             .execute(
                 "UPDATE mail SET cancelled = CASE WHEN state != 'answered' THEN 1 \
-                     WHEN ?2 THEN 2 ELSE 3 END \
+                     WHEN ?2 THEN 2 ELSE 3 END, why = ?3 \
                  WHERE seq = ?1 AND cancelled = 0",
-                params![seq, open_below],
+                params![seq, open_below, why],
             )
             .map(drop)
     }
@@ -6612,9 +6635,34 @@ impl Store {
         stored.map(parse).transpose()
     }
 
+    /// What the bot's agent last said it offers to choose (`agent_config`).
+    pub fn agent_choices(&self, bot: &str) -> Result<Option<Value>> {
+        let found = (self.0)
+            .prepare_cached("SELECT choices FROM agents WHERE bot = ?1")?
+            .query_row([bot], |r| r.get::<_, Option<String>>(0))
+            .optional()?;
+        Ok(found
+            .flatten()
+            .and_then(|text| serde_json::from_str(&text).ok()))
+    }
+
+    /// Keeps what the agent offers; true when that changed.
+    pub fn set_agent_choices(&self, bot: &str, choices: &Value) -> Result<bool> {
+        self.0
+            .execute(
+                "UPDATE agents SET choices = ?2 WHERE bot = ?1 AND choices IS NOT ?2",
+                params![bot, choices.to_string()],
+            )
+            .map(|changed| changed > 0)
+    }
+
     /// With `give_disk`, the bot gets the whole disk in the same transaction.
     pub fn set_agent(&self, bot: &str, command: Option<&[String]>, give_disk: bool) -> Result<()> {
         let tx = self.0.unchecked_transaction()?;
+        // The names of one engine's models mean nothing to another.
+        if self.agent(bot)?.as_deref() != command {
+            tx.execute("DELETE FROM models WHERE bot = ?1", [bot])?;
+        }
         match command {
             Some(command) => tx.execute(
                 "INSERT OR REPLACE INTO agents(bot, command) VALUES (?1, ?2)",
@@ -6630,6 +6678,12 @@ impl Store {
 
     /// What the bot may do with actions of `kind`; the kind's default if the user never chose.
     pub fn level(&self, bot: &str, kind: Kind) -> Result<Level> {
+        self.level_for(bot, kind, "")
+    }
+
+    /// The level that holds for `target`. Opening a site over an installed agent's bridge
+    /// (`site:`) asks unless the person chose a level for reading pages.
+    pub fn level_for(&self, bot: &str, kind: Kind, target: &str) -> Result<Level> {
         let stored = self
             .0
             .query_row(
@@ -6638,7 +6692,10 @@ impl Store {
                 |r| parse(r.get(0)?),
             )
             .optional()?;
-        Ok(stored.unwrap_or(kind.default_level()))
+        Ok(stored.unwrap_or(match target.starts_with(SITE) {
+            true => Level::Ask,
+            false => kind.default_level(),
+        }))
     }
 
     pub fn set_level(&self, bot: &str, kind: Kind, level: Level) -> Result<()> {

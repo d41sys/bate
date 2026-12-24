@@ -213,6 +213,8 @@ struct BridgeCtx {
     calls: Calls,
     /// `Mcp-Session-Id: <id>\r\n`, sent on every successful POST reply.
     session_header: Arc<str>,
+    /// The agent is one over ACP.
+    acp: bool,
     stop: Arc<AtomicBool>,
     pending_events: Arc<AtomicUsize>,
 }
@@ -220,7 +222,13 @@ struct BridgeCtx {
 impl BridgeHandle {
     /// Starts a new loopback-only (`127.0.0.1:0`) MCP HTTP server for `(bot, generation)`.
     pub fn start(bot: String, generation: u64, tx: Sender<Msg>) -> io::Result<BridgeHandle> {
-        Self::start_inner(bot, generation, tx, None)
+        Self::start_inner(bot, generation, tx, None, false)
+    }
+
+    /// The same for an agent over ACP, which is not offered `approve`: it asks over ACP, and
+    /// there the call would only raise a card that runs nothing.
+    pub fn start_acp(bot: String, generation: u64, tx: Sender<Msg>) -> io::Result<BridgeHandle> {
+        Self::start_inner(bot, generation, tx, None, true)
     }
 
     /// Starts a per-session loopback MCP bridge whose [`connector`](Self::connector) spawns
@@ -233,7 +241,8 @@ impl BridgeHandle {
         mode: McpMode,
     ) -> io::Result<BridgeHandle> {
         let bot_for_stdio = bot.clone();
-        Self::start_inner(bot, generation, tx, Some((appd_exe, bot_for_stdio, mode)))
+        let stdio = Some((appd_exe, bot_for_stdio, mode));
+        Self::start_inner(bot, generation, tx, stdio, false)
     }
 
     fn start_inner(
@@ -241,6 +250,7 @@ impl BridgeHandle {
         generation: u64,
         tx: Sender<Msg>,
         stdio: Option<(PathBuf, String, McpMode)>,
+        acp: bool,
     ) -> io::Result<BridgeHandle> {
         let listener = TcpListener::bind(("127.0.0.1", 0))?;
         let port = listener.local_addr()?.port();
@@ -276,6 +286,7 @@ impl BridgeHandle {
             session_header: format!("Mcp-Session-Id: {}\r\n", sys::random_hex(16)).into(),
             stop: stop.clone(),
             pending_events: Arc::new(AtomicUsize::new(0)),
+            acp,
         };
         thread::spawn(move || {
             for stream in listener.incoming() {
@@ -625,7 +636,15 @@ fn handle_connection(stream: &TcpStream, ctx: &BridgeCtx) {
             })
         }
         "ping" => json!({"jsonrpc": "2.0", "id": id, "result": {}}),
-        "tools/list" => json!({"jsonrpc": "2.0", "id": id, "result": {"tools": tool_schemas()}}),
+        "tools/list" => {
+            let mut tools = tool_schemas();
+            if ctx.acp
+                && let Some(tools) = tools.as_array_mut()
+            {
+                tools.retain(|tool| tool["name"] != "approve");
+            }
+            json!({"jsonrpc": "2.0", "id": id, "result": {"tools": tools}})
+        }
         "tools/call" => {
             let tool = params["name"].as_str().unwrap_or("").to_owned();
             let arguments = params["arguments"].as_object().cloned().unwrap_or_default();

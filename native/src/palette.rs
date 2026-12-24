@@ -365,6 +365,20 @@ pub fn run_it(app: &mut App, act: &mut Act, run: Do) {
         Do::NewBot => new_bot(app, act),
         Do::NewProject => crate::projects::ask_new(app),
         Do::NewWindow => crate::window::new_window(app, act),
+        Do::Teach(bot) => {
+            app.open(&bot);
+            app.go(Screen::Chat);
+            crate::skills::teach(app, &bot);
+        }
+        Do::Temporary => {
+            app.go(Screen::Chat);
+            app.new_ephemeral_conversation();
+        }
+        Do::Changes => {
+            app.go(Screen::Chat);
+            crate::pane::close(app);
+            crate::changes::show(app);
+        }
         Do::Pause(paused) => pause(app, None, paused),
         Do::BrowserProfile { bot, profile } => set_browser_profile(app, &bot, &profile),
         Do::Addons(name) => {

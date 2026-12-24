@@ -23,7 +23,8 @@ const RING: f32 = 2.5;
 /// How full the model's context is, when the engine has said; none before. The share is in words
 /// for whoever points at the ring or comes to it with the keyboard.
 pub fn meter(app: &App, cx: &Cx, k: &Tokens) -> Option<V> {
-    let full = chat::fullness_text(app.state.context?);
+    let agent = app.bot().is_some_and(crate::first_run::runs_agent);
+    let full = chat::fullness_text(app.state.context?, agent);
     let tone = if full.part >= FULL {
         Tone::Danger
     } else if full.part >= NEAR {

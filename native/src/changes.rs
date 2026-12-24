@@ -1466,7 +1466,7 @@ fn compose(app: &App, k: &Tokens, path: &str, rows: &Rc<Vec<Row>>, range: Range)
             k,
             format!("comment-cancel-{id}"),
             "Cancel",
-            controls::Kind::Fill,
+            controls::Kind::Ghost,
             false,
             true,
         )
@@ -1509,8 +1509,8 @@ fn compose(app: &App, k: &Tokens, path: &str, rows: &Rc<Vec<Row>>, range: Range)
                 .gap(SPACE_2)
                 .line_gap(SPACE_2)
                 .align(Align::Center)
-                .child(add)
                 .child(cancel)
+                .child(add)
                 .child(widen(
                     "Line above",
                     format!("comment-above-{id}"),
@@ -1891,10 +1891,13 @@ pub fn turn_undo_panel(app: &App, k: &Tokens) -> Option<V> {
                 .on_press(move |app: &mut App| run_turn_undo(app, &tid, true))
             };
             card = card.child(
-                row().gap(SPACE_2).child(confirm).child(
-                    controls::small(k, "turn-undo-cancel".to_owned(), "Cancel", "Cancel", busy)
-                        .on_press(|app: &mut App| cancel_turn_undo(app)),
-                ),
+                row()
+                    .gap(SPACE_2)
+                    .child(
+                        controls::ghost(k, "turn-undo-cancel".to_owned(), "Cancel", "Cancel", busy)
+                            .on_press(|app: &mut App| cancel_turn_undo(app)),
+                    )
+                    .child(confirm),
             );
         }
         if let Some(err) = &app.changes.turn_undo_error {

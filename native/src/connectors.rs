@@ -411,13 +411,9 @@ pub fn tools(c: &Connector) -> Vec<Tool> {
         .collect()
 }
 
-/// The one line of a connector's row, and how many of its copies need a look.
-pub fn summary(copies: &[&Connector], bots: usize) -> (String, usize) {
-    let on = copies.iter().filter(|c| c.enabled).count();
-    (
-        addons::on_for(on, copies.len(), bots),
-        copies.iter().filter(|c| state(c, false).1).count(),
-    )
+/// How many copies of a connector need a look.
+fn to_look_at(copies: &[&Connector]) -> usize {
+    copies.iter().filter(|c| state(c, false).1).count()
 }
 
 /// What a connector may do, one line each, as shown before it is added.
@@ -1253,7 +1249,12 @@ pub fn body(app: &App, cx: &Cx, k: &Tokens) -> V {
         let rid = row_id(&rows_of, at);
         let first = &r.users[0].1;
         let copies: Vec<&Connector> = r.users.iter().map(|(_, c)| c).collect();
-        let (text, problems) = summary(&copies, bots);
+        let on: Vec<String> = (r.users.iter())
+            .filter(|(_, c)| c.enabled)
+            .map(|(b, _)| addons::bot_name(app, b))
+            .collect();
+        let on: Vec<&str> = on.iter().map(String::as_str).collect();
+        let (text, problems) = (addons::on_for(&on, bots), to_look_at(&copies));
         let users: Vec<String> = r.users.iter().map(|(b, _)| b.clone()).collect();
         let (copy, from, name) = (first.clone(), r.users[0].0.clone(), r.name.clone());
         let has = users.clone();

@@ -63,6 +63,8 @@ export type Question = {
   options: string[];
   kind?: string;
   target?: string;
+  /** More of what would be done, to read before answering: a note's text. */
+  detail?: string;
   /** Set when the bot asks the person to type a secret: the name it will use and the site's host (the service made it). */
   secret?: { name: string; site: string };
   /** Where a file or a command would act: the bot's folder, or its project's. */
@@ -93,12 +95,12 @@ export function fullness(rows: Row[]): Fullness | undefined {
   }
 }
 
-const thousands = (n: number) => (n >= 1000 ? `${Math.round(n / 1000)}k` : String(n));
+const thousands = (n: number) => (n >= 1_000_000 ? `${Math.round(n / 100_000) / 10}M` : n >= 1000 ? `${Math.round(n / 1000)}k` : String(n));
 
-/** The meter's share, 0 to 1, and its words. The engine summarises the older messages past 80%. */
-export function fullnessText({ used, size }: Fullness): { part: number; text: string } {
+/** The meter's share, 0 to 1, and its words. Bate's engine summarises the older messages past 80%; an installed `agent` makes room its own way. */
+export function fullnessText({ used, size }: Fullness, agent = false): { part: number; text: string } {
   const part = Math.min(1, used / size);
-  return { part, text: `Context ${Math.round(part * 100)}% full: ${thousands(used)} of ${thousands(size)} tokens. Past 80% the bot summarises the older messages.` };
+  return { part, text: `Context ${Math.round(part * 100)}% full: ${thousands(used)} of ${thousands(size)} tokens.${agent ? "" : " Past 80% the bot summarises the older messages."}` };
 }
 
 /** The messages of the person's that are the first of their day: they say the day too. */
@@ -421,4 +423,10 @@ export function changedFiles(parts: Part[]): string[] {
     if (part.kind === "tool" && !part.isError && part.output !== undefined && ["write", "edit", "change"].includes(say(part.tool)[0])) files.add(aim(part));
   }
   return [...files];
+}
+
+/** The thinking level sent with a change of model: an installed agent's only when one was chosen and it still offers it. */
+export function effortToSend(chosen: string | undefined, offered: { efforts: { value: string }[] } | undefined, shown: string): string {
+  if (!offered) return shown;
+  return offered.efforts.some((e) => e.value === chosen) ? chosen! : "";
 }

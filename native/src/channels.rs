@@ -17,7 +17,7 @@ use crate::state::Bot;
 use crate::tokens::*;
 use serde::Deserialize;
 use serde_json::json;
-use weft::{Align, Cx, El, Role, col, row};
+use weft::{Align, Cx, El, col, row};
 
 type V = El<App>;
 
@@ -206,13 +206,7 @@ pub fn body(app: &App, cx: &Cx, k: &Tokens, bot: &Bot) -> V {
     let list = key(&bot.id, "list");
     let channels = channels_of(app, &bot.id);
     let mut flow = Flow::new();
-    flow.push(
-        SPACE_5,
-        SPACE_1,
-        words("Channels", SIZE_UI, LEADING, k.fg_muted)
-            .weight(500)
-            .role(Role::Heading),
-    );
+    flow.push(SPACE_5, SPACE_1, crate::forms::heading(k, "Channels"));
     flow.p(words(
         "Write to this bot from a chat app. It answers when its turn ends; what it asks you is still answered here.",
         SIZE_UI,

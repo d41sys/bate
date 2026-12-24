@@ -13,8 +13,8 @@ use crate::models::EFFORTS;
 use crate::state::{Change, ExportFormat};
 use crate::tokens::*;
 use weft::{
-    Act, Align, Color, Cross, Cx, El, Justify, Placement, Role, Side, Span, col, overlay, rich,
-    row, span, text, text_field, wrap_row,
+    Act, Align, Cross, Cx, El, Justify, Placement, Role, Side, Span, col, el, overlay, rich, row,
+    span, text, text_field, wrap_row,
 };
 
 type V = El<App>;
@@ -22,15 +22,17 @@ type V = El<App>;
 /// A list's longest height, as a share of the window's: `max-height: 40vh`.
 const TALL: f32 = 0.4;
 
-/// `button.small.chip`: words and a chevron. In the header it is on a fill; in the message box it
-/// has none and a control's height.
-fn chip(k: &Tokens, key: &str, label: String, words: &str, height: f32, fill: Option<Color>) -> V {
-    let ink = if fill.is_some() { k.fg } else { k.fg_muted };
+/// `button.small.chip`: words and a chevron. In the header it has a line round it, so that it
+/// reads as something to press and not as something switched off; in the message box it has none
+/// and a control's height.
+fn chip(k: &Tokens, key: &str, label: String, words: &str, height: f32, lined: bool) -> V {
+    let ink = if lined { k.fg } else { k.fg_muted };
     let b = controls::button(k, key.to_owned(), &label, false)
         .h(height)
         .max_w(CHIP_W)
         .pad_xy(SPACE_2, 0.0)
         .gap(SPACE_1)
+        .hover_fill(k.bg_hover)
         .child(
             text(words)
                 .max_lines(1)
@@ -41,10 +43,7 @@ fn chip(k: &Tokens, key: &str, label: String, words: &str, height: f32, fill: Op
                 .shrink(1.0),
         )
         .child(sign(Glyph::ChevronDown, SIZE_SMALL, k.fg_muted).shrink(0.0));
-    match fill {
-        Some(fill) => b.fill(fill).hover_fill(k.fill_hover()),
-        None => b.hover_fill(k.bg_hover),
-    }
+    if lined { b.border(1.0, k.border) } else { b }
 }
 
 /// The chip of the header: the conversation shown, and, pressed, the list of them. None while the
@@ -58,20 +57,38 @@ pub fn conversation_chip(app: &App, k: &Tokens) -> Option<V> {
         .iter()
         .find(|c| c.id == shown)
         .map_or("…", conversations::label);
-    Some(chip(
-        k,
-        "conversation-chip",
-        format!("Conversation: {name}. Choose another"),
-        name,
-        CONTROL_H_SMALL,
-        Some(k.fill()),
-    ))
+    Some(
+        chip(
+            k,
+            "conversation-chip",
+            format!("Conversation: {name}. Choose another"),
+            name,
+            CONTROL_H_SMALL,
+            true,
+        )
+        // A long title is cut short on the chip.
+        .tip(name),
+    )
 }
 
 /// The chip of the message box: the model the bot uses, and, pressed, the list of them.
 pub fn model_chip(app: &App, k: &Tokens) -> V {
-    let model = app.bot().and_then(|b| b.model.as_deref()).unwrap_or("");
+    let model = app
+        .bot()
+        .map(crate::state::Bot::chosen_model)
+        .unwrap_or_default();
     let effort = app.bot().and_then(|b| b.effort.as_deref()).unwrap_or("");
+    let offered = app.bot().and_then(crate::state::Bot::offered);
+    // An installed agent's model and level by its own names.
+    let model = offered.map_or(model, |o| named(&o.models, model));
+    let effort = offered.map_or(effort, |o| {
+        named(
+            &o.efforts,
+            app.bot()
+                .map(crate::state::Bot::chosen_effort)
+                .unwrap_or_default(),
+        )
+    });
     let lacks = |what: &str| {
         app.bot()
             .is_some_and(|b| b.model_lacks.iter().any(|l| l == what))
@@ -94,7 +111,7 @@ pub fn model_chip(app: &App, k: &Tokens) -> V {
         why.to_owned()
     } else if model.is_empty() {
         "App default: this bot has no model of its own".to_owned()
-    } else if app.bot().is_some_and(crate::first_run::runs_agent) {
+    } else if offered.is_none() && app.bot().is_some_and(crate::first_run::runs_agent) {
         // Whether the agent takes the name is not known here.
         format!("Bate asks this bot's agent for {model}. Other bots keep their own.")
     } else if effort.is_empty() {
@@ -124,7 +141,13 @@ pub fn model_chip(app: &App, k: &Tokens) -> V {
         label = format!("{label}. {why}");
         shown = format!("{mark} · {shown}");
     }
-    chip(k, "model-chip", label, &shown, FIELD_H, None).tip(tip)
+    chip(k, "model-chip", label, &shown, FIELD_H, false).tip(tip)
+}
+
+/// The name an installed agent gives `value`.
+fn named<'a>(choices: &'a [proto::Choice], value: &'a str) -> &'a str {
+    let choice = choices.iter().find(|c| c.value == value);
+    choice.map_or(value, |c| c.name.as_str())
 }
 
 /// The list or menu that is open, as an overlay against what opened it. Where it is written does
@@ -174,8 +197,12 @@ fn pick_row(k: &Tokens, key: String, label: &str) -> V {
 // ---- The model ----
 
 fn model_list(app: &App, cx: &Cx, k: &Tokens, tall: f32) -> V {
-    let model = app.bot().and_then(|b| b.model.clone()).unwrap_or_default();
-    let effort = app.bot().and_then(|b| b.effort.clone()).unwrap_or_default();
+    let bot = app.bot();
+    let model = bot.map(|b| b.chosen_model().to_owned()).unwrap_or_default();
+    let effort = bot
+        .map(|b| b.chosen_effort().to_owned())
+        .unwrap_or_default();
+    let offered = bot.and_then(crate::state::Bot::offered);
     let choices = app.model_choices();
     let query = app.model_query.trim().to_owned();
     let line = |m: &str, label: String| {
@@ -203,7 +230,7 @@ fn model_list(app: &App, cx: &Cx, k: &Tokens, tall: f32) -> V {
         r
     };
     let mut rows = col().key("models").role(Role::List).label("Models");
-    if app.bot().is_some_and(crate::first_run::runs_agent) {
+    if offered.is_none() && app.bot().is_some_and(crate::first_run::runs_agent) {
         rows = rows.child(
             text("This bot's agent takes only model names it knows.")
                 .font_size(SIZE_SMALL)
@@ -212,11 +239,13 @@ fn model_list(app: &App, cx: &Cx, k: &Tokens, tall: f32) -> V {
                 .pad_xy(SPACE_3, SPACE_1),
         );
     }
-    if query.is_empty() {
+    // An agent's list has its own default.
+    if query.is_empty() && offered.is_none() {
         rows = rows.child(line("", "App default".to_owned()));
     }
     for m in &choices.models {
-        rows = rows.child(line(m, m.clone()));
+        let label = offered.map_or(m.as_str(), |o| named(&o.models, m));
+        rows = rows.child(line(m, label.to_owned()));
     }
     if let Some(typed) = &choices.typed {
         rows = rows.child(line(typed, format!("Use “{typed}”")));
@@ -234,7 +263,7 @@ fn model_list(app: &App, cx: &Cx, k: &Tokens, tall: f32) -> V {
         text_field(MODEL_SEARCH)
             .label("Search models")
             .value(&app.model_query)
-            .placeholder(if app.state.models.is_empty() {
+            .placeholder(if offered.is_none() && app.state.models.is_empty() {
                 "Search, or type a model's name"
             } else {
                 "Search models"
@@ -254,39 +283,50 @@ fn model_list(app: &App, cx: &Cx, k: &Tokens, tall: f32) -> V {
     if !query.is_empty() && choices.models.is_empty() && choices.typed.is_none() {
         list = list.child(words("No model matches.", SIZE_UI, LEADING, k.fg_muted));
     }
-    let mut thinking = forms::select(
-        app,
-        cx,
-        "effort",
-        "Thinking",
-        &std::iter::once(("", "default"))
+    let efforts: Vec<(&str, &str)> = match offered {
+        Some(offered) => (offered.efforts.iter())
+            .map(|e| (e.value.as_str(), e.name.as_str()))
+            .collect(),
+        None => std::iter::once(("", "default"))
             .chain(EFFORTS.iter().map(|&e| (e, e)))
-            .collect::<Vec<_>>(),
-        &effort,
-        |app, value| app.pick_effort(value),
-    );
-    if model.is_empty() {
-        thinking = thinking.disabled(true).opacity(0.5);
-    }
-    list = list.child(
-        row()
-            .align(Align::Center)
-            .justify(Justify::SpaceBetween)
-            .gap(SPACE_2)
-            .pad_xy(SPACE_3, 0.0)
-            .child(words("Thinking", SIZE_UI, LEADING, k.fg))
-            .child(thinking),
-    );
-    if model.is_empty() {
-        list = list.child(
-            text("Choose a model first: the thinking effort is set with it.")
-                .font_size(SIZE_SMALL)
-                .line_height(LEADING_SMALL)
-                .color(k.fg_muted)
-                .pad_xy(SPACE_3, 0.0),
+            .collect(),
+    };
+    // A model without thinking levels has nothing to choose here.
+    if !efforts.is_empty() {
+        let mut thinking = forms::select(
+            app,
+            cx,
+            "effort",
+            "Thinking",
+            &efforts,
+            &effort,
+            |app, value| app.pick_effort(value),
         );
+        if model.is_empty() {
+            thinking = thinking.disabled(true).opacity(0.5);
+        }
+        list = list.child(
+            row()
+                .align(Align::Center)
+                .justify(Justify::SpaceBetween)
+                .gap(SPACE_2)
+                .pad_xy(SPACE_3, 0.0)
+                .child(words("Thinking", SIZE_UI, LEADING, k.fg))
+                .child(thinking),
+        );
+        if model.is_empty() {
+            list = list.child(
+                text("Choose a model first: the thinking effort is set with it.")
+                    .font_size(SIZE_SMALL)
+                    .line_height(LEADING_SMALL)
+                    .color(k.fg_muted)
+                    .pad_xy(SPACE_3, 0.0),
+            );
+        }
     }
-    if let Some(why) = &app.state.models_error {
+    if offered.is_none()
+        && let Some(why) = &app.state.models_error
+    {
         list = list.child(
             col()
                 .gap(SPACE_1)
@@ -345,7 +385,9 @@ fn conversations_list(app: &App, k: &Tokens, tall: f32) -> V {
     if state.conversations.iter().any(|c| c.archived) {
         list = list.child(archived_switch(app, k));
     }
+    // Lines part what starts a conversation, what is done with the one shown, and what it holds.
     let mut foot = col()
+        .child(rule(k))
         .child(foot_row(k, "foot-new", "New conversation", false, |app| {
             app.new_conversation()
         }))
@@ -359,6 +401,7 @@ fn conversations_list(app: &App, k: &Tokens, tall: f32) -> V {
             )
             .tip("Off the record: expires after 24 h unless you keep it"),
         )
+        .child(rule(k))
         .child(foot_row_with(
             k,
             "foot-find",
@@ -400,6 +443,7 @@ fn conversations_list(app: &App, k: &Tokens, tall: f32) -> V {
         .is_some_and(|b| b.agent.as_ref().is_none_or(Vec::is_empty))
     {
         foot = foot
+            .child(rule(k))
             .child(
                 controls::button(k, "foot-context".to_owned(), "Context breakdown", false)
                     .w_full()
@@ -427,6 +471,14 @@ fn conversations_list(app: &App, k: &Tokens, tall: f32) -> V {
             );
     }
     list.child(foot)
+}
+
+/// A faint line between the parts of a list of commands.
+fn rule(k: &Tokens) -> V {
+    el().h(1.0)
+        .shrink(0.0)
+        .margin_xy(SPACE_2, SPACE_1)
+        .fill(k.border)
 }
 
 /// Popover for choosing `export_chat` options (`format`, `includeTools`, `includeThinking`).
@@ -482,7 +534,7 @@ fn export_popover(app: &App, k: &Tokens) -> V {
             .gap(SPACE_2)
             .justify(Justify::End)
             .child(
-                controls::small(k, "export-cancel".to_owned(), "Cancel", "Cancel", false)
+                controls::ghost(k, "export-cancel".to_owned(), "Cancel", "Cancel", false)
                     .on_press(|app: &mut App| app.close_popover()),
             )
             .child(
@@ -601,6 +653,17 @@ fn talk(app: &App, k: &Tokens, c: &Conversation, shown: &str) -> V {
             .child(
                 controls::action(
                     k,
+                    format!("rename-cancel-{}", c.id),
+                    "Cancel",
+                    controls::Kind::Ghost,
+                    false,
+                    true,
+                )
+                .on_press(|app: &mut App| app.renaming = None),
+            )
+            .child(
+                controls::action(
+                    k,
                     format!("rename-save-{}", c.id),
                     "Save",
                     controls::Kind::Primary,
@@ -608,17 +671,6 @@ fn talk(app: &App, k: &Tokens, c: &Conversation, shown: &str) -> V {
                     true,
                 )
                 .on_press(move |app: &mut App| app.save_name(&save)),
-            )
-            .child(
-                controls::action(
-                    k,
-                    format!("rename-cancel-{}", c.id),
-                    "Cancel",
-                    controls::Kind::Fill,
-                    false,
-                    true,
-                )
-                .on_press(|app: &mut App| app.renaming = None),
             );
     }
     let label = conversations::label(c);

@@ -155,6 +155,8 @@ pub struct Question {
     pub options: Vec<String>,
     pub kind: Option<String>,
     pub target: Option<String>,
+    /// More of what would be done, to read before answering: a note's text.
+    pub detail: Option<String>,
     /// Set when the bot asks the person to type a secret: the name it will use and the site's host (the service made it).
     pub secret: Option<Secret>,
     /// Where a file or a command would act: the bot's folder, or its project's.
@@ -474,7 +476,9 @@ pub fn fullness(rows: &[Row]) -> Option<Fullness> {
 }
 
 fn thousands(n: u64) -> String {
-    if n >= 1000 {
+    if n >= 1_000_000 {
+        format!("{}M", (n as f64 / 100_000.0).round() / 10.0)
+    } else if n >= 1000 {
         format!("{}k", (n as f64 / 1000.0).round())
     } else {
         n.to_string()
@@ -488,18 +492,20 @@ pub struct FullnessText {
     pub text: String,
 }
 
-/// The meter's share, 0 to 1, and its words. The engine summarises the older messages past 80%.
-pub fn fullness_text(Fullness { used, size }: Fullness) -> FullnessText {
+/// The meter's share, 0 to 1, and its words. Bate's engine summarises the older messages past
+/// 80%; an installed `agent` makes room its own way, of which nothing is said.
+pub fn fullness_text(Fullness { used, size }: Fullness, agent: bool) -> FullnessText {
     let part = (used as f64 / size as f64).min(1.0);
-    FullnessText {
-        part,
-        text: format!(
-            "Context {}% full: {} of {} tokens. Past 80% the bot summarises the older messages.",
-            (part * 100.0).round(),
-            thousands(used),
-            thousands(size)
-        ),
+    let mut text = format!(
+        "Context {}% full: {} of {} tokens.",
+        (part * 100.0).round(),
+        thousands(used),
+        thousands(size)
+    );
+    if !agent {
+        text.push_str(" Past 80% the bot summarises the older messages.");
     }
+    FullnessText { part, text }
 }
 
 /// The messages of the person's that are the first of their day: they say the day too.
@@ -2288,18 +2294,31 @@ mod tests {
             None
         );
         assert_eq!(
-            fullness_text(Fullness { used: 124_400, size: 200_000 }),
+            fullness_text(Fullness { used: 124_400, size: 200_000 }, false),
             FullnessText { part: 0.622, text: "Context 62% full: 124k of 200k tokens. Past 80% the bot summarises the older messages.".to_string() }
         );
         // More than the model holds is shown as full, not past it.
         assert_eq!(
-            fullness_text(Fullness {
-                used: 900,
-                size: 800
-            })
+            fullness_text(
+                Fullness {
+                    used: 900,
+                    size: 800
+                },
+                false
+            )
             .part,
             1.0
         );
+        // An installed agent makes room its own way: nothing is promised of it.
+        let text = fullness_text(
+            Fullness {
+                used: 20_000,
+                size: 1_000_000,
+            },
+            true,
+        )
+        .text;
+        assert_eq!(text, "Context 2% full: 20k of 1M tokens.");
         // The entry makes no line of its own in the chat.
         assert_eq!(build(&rows), vec![reply(2, "hi")]);
     }

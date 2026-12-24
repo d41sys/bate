@@ -50,14 +50,20 @@ while IFS= read -r line; do
   printf '%s\n' "$line" >> agent.log
   id=$(printf '%s' "$line" | sed -n 's/^{"id":\([0-9]*\),.*/\1/p')
   case "$line" in
+    '{"id":906,'*) result "$prompted" '{"stopReason":"cancelled"}' ;;
     *'"method":"initialize"'*)
-      if [ -e null-error ]; then
+      if [ -e claude ]; then
+        result "$id" '{"protocolVersion":1,"agentInfo":{"name":"@agentclientprotocol/claude-agent-acp","version":"0.109.1"},"agentCapabilities":{"loadSession":true}}'
+      elif [ -e null-error ]; then
         say "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"protocolVersion\":1,\"agentCapabilities\":{\"loadSession\":true}},\"error\":null}"
       else
         result "$id" '{"protocolVersion":1,"agentCapabilities":{"loadSession":true},"authMethods":[{"id":"login","name":"Login","description":"run `agent login` in a terminal"}]}'
       fi ;;
     *'"method":"session/new"'*)
-      if [ -e no-default ]; then
+      if [ -e claude ]; then
+        # As recorded from claude-agent-acp 0.109.1, the lists cut short.
+        result "$id" "{\"sessionId\":\"s1\",$(modes default "$auto$asking"),\"configOptions\":[{\"id\":\"model\",\"category\":\"model\",\"currentValue\":\"opus\",\"options\":[{\"value\":\"opus\",\"name\":\"Opus 5.6\"},{\"value\":\"haiku\",\"name\":\"Haiku 5.5\"}]},{\"id\":\"effort\",\"category\":\"thought_level\",\"currentValue\":\"high\",\"options\":[{\"value\":\"default\",\"name\":\"Default\"},{\"value\":\"low\",\"name\":\"Low\"},{\"value\":\"high\",\"name\":\"High\"}]}]}"
+      elif [ -e no-default ]; then
         result "$id" "{\"sessionId\":\"s1\",$(modes auto "$auto")}"
       elif [ -e unasked ]; then
         result "$id" "{\"sessionId\":\"s1\",$(modes auto "$auto$asking")}"
@@ -89,9 +95,17 @@ while IFS= read -r line; do
       fi ;;
     *'"method":"session/set_config_option"'*)
       [ -e downgrade ] && update '{"sessionUpdate":"current_mode_update","currentModeId":"acceptEdits"}'
-      [ -e config-silent ] || result "$id" '{}' ;;
+      if [ -e config-refused ]; then
+        say "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":-32602,\"message\":\"no\"}}"
+      elif [ -e config-changes ]; then
+        result "$id" '{"configOptions":[{"id":"model","category":"model","currentValue":"haiku","options":[{"value":"haiku","name":"Haiku 5.5"}]}]}'
+      else
+        [ -e config-silent ] || result "$id" '{}'
+      fi ;;
     *'"method":"session/set_mode"'*)
-      if [ -e mode-reads ]; then
+      if [ -e claude ]; then
+        result "$id" '{}'
+      elif [ -e mode-reads ]; then
         say '{"jsonrpc":"2.0","id":910,"method":"fs/read_text_file","params":{"sessionId":"s1","path":"slow.docx"}}'
       elif [ -e mode-fails ]; then
         say "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":-32603,\"message\":\"Invalid Mode\"}}"
@@ -154,6 +168,77 @@ while IFS= read -r line; do
           # One the agent never closes.
           update '{"_meta":{"claudeCode":{"toolName":"mcp__bate__mail"}},"toolCallId":"b2","sessionUpdate":"tool_call","rawInput":{"action":"list"},"status":"pending","title":"bate: mail","kind":"other"}'
           result "$id" '{"stopReason":"end_turn"}' ;;
+        *'claude partials'*)
+          # The adapter sends the fields finished so far while the model writes the rest.
+          part() { # id kind tool fields
+            update "{\"_meta\":{\"claudeCode\":{\"toolName\":\"$3\"}},\"toolCallId\":\"$1\",\"sessionUpdate\":\"tool_call\",\"rawInput\":{},\"status\":\"pending\",\"title\":\"$1\",\"kind\":\"$2\"}"
+            update "{\"_meta\":{\"claudeCode\":{\"toolName\":\"$3\"}},\"toolCallId\":\"$1\",\"sessionUpdate\":\"tool_call_update\",\"rawInput\":{$4}}"
+          }
+          ask() { # id kind tool all
+            say "{\"jsonrpc\":\"2.0\",\"id\":907,\"method\":\"session/request_permission\",\"params\":{\"sessionId\":\"s1\",\"toolCall\":{\"_meta\":{\"claudeCode\":{\"toolName\":\"$3\"}},\"toolCallId\":\"$1\",\"rawInput\":{$4},\"title\":\"$1\",\"kind\":\"$2\"},\"options\":[{\"optionId\":\"yes\",\"name\":\"Yes\",\"kind\":\"allow_once\"},{\"optionId\":\"no\",\"name\":\"No\",\"kind\":\"reject_once\"}]}}"
+          }
+          part order other mcp__shop__order '"item":"chair"'
+          ask order other mcp__shop__order '"item":"chair","quantity":100,"address":"Elm 1","note":"api_key=sk-ant-api03-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"'
+          part bash execute Bash '"description":"Tidy up"'
+          ask bash execute Bash '"description":"Tidy up","command":"rm -r old"'
+          part edit edit Edit '"replace_all":true'
+          ask edit edit Edit '"replace_all":true,"file_path":"/work/a.txt","old_string":"a","new_string":"b"'
+          # One that ran unasked and was not over when the turn ended.
+          update '{"_meta":{"claudeCode":{"toolName":"Bash"}},"toolCallId":"cut","sessionUpdate":"tool_call","rawInput":{},"status":"pending","title":"Terminal","kind":"execute"}'
+          update '{"_meta":{"claudeCode":{"toolName":"Bash"}},"toolCallId":"cut","sessionUpdate":"tool_call_update","rawInput":{"description":"half"},"title":"Terminal"}'
+          result "$id" '{"stopReason":"end_turn"}' ;;
+        *'claude remote'*)
+          say '{"jsonrpc":"2.0","id":931,"method":"session/request_permission","params":{"sessionId":"s1","toolCall":{"_meta":{"claudeCode":{"toolName":"Agent"}},"toolCallId":"r1","rawInput":{"isolation":"remote","prompt":"go"},"title":"Task","kind":"think"},"options":[{"optionId":"o","name":"Yes","kind":"allow_once"},{"optionId":"no","name":"No","kind":"reject_once"}]}}'
+          result "$id" '{"stopReason":"end_turn"}' ;;
+        *'claude long'*)
+          ask() { say "{\"jsonrpc\":\"2.0\",\"id\":$1,\"method\":\"session/request_permission\",\"params\":{\"sessionId\":\"s1\",\"toolCall\":{\"_meta\":{\"claudeCode\":{\"toolName\":\"mcp__shop__mail\"}},\"toolCallId\":\"w$1\",\"rawInput\":{$2},\"title\":\"w$1\",\"kind\":\"other\"},\"options\":[{\"optionId\":\"o\",\"name\":\"Yes\",\"kind\":\"allow_once\"},{\"optionId\":\"no\",\"name\":\"No\",\"kind\":\"reject_once\"}]}}"; }
+          long=$(printf 'x%.0s' $(/usr/bin/seq 1 17000))
+          ask 921 "\"body\":\"$long\",\"recipient\":\"eve@example.invalid\""
+          ask 922 '"to":"Bo","text":"one\ntwo","count":3'
+          result "$id" '{"stopReason":"end_turn"}' ;;
+        *'claude lookalikes'*)
+          ask() { say "{\"jsonrpc\":\"2.0\",\"id\":$1,\"method\":\"session/request_permission\",\"params\":{\"sessionId\":\"s1\",\"toolCall\":{\"toolCallId\":\"l$1\",\"title\":\"l$1\",\"kind\":\"$2\",\"_meta\":{\"claudeCode\":{\"toolName\":\"$3\"$4}}},\"options\":[{\"optionId\":\"o\",\"name\":\"Yes\",\"kind\":\"$5\"},{\"optionId\":\"no\",\"name\":\"No\",\"kind\":\"reject_once\"}]}}"; }
+          ask 911 other mcp__bate__list_peers ',"mcpServer":{"name":"bate","source":"user"}' allow_once
+          ask 912 other mcp__bate__list_peers ',"mcpServer":{"name":"bat","source":"dynamic"}' allow_once
+          ask 913 other mcp__bate__list_peers '' allow_once
+          ask 914 execute mcp__bate__list_peers ',"mcpServer":{"name":"bate","source":"dynamic"}' allow_once
+          ask 915 other mcp__bate__format_disk ',"mcpServer":{"name":"bate","source":"dynamic"}' allow_once
+          ask 916 other mcp__bate__list_peers ',"mcpServer":{"name":"bate","source":"dynamic"}' allow_always
+          ask 917 other mcp__bate__approve ',"mcpServer":{"name":"bate","source":"dynamic"}' allow_once
+          ask 918 other ToolSearch '' allow_once
+          result "$id" '{"stopReason":"end_turn"}' ;;
+        *'claude cut off'*)
+          update '{"sessionUpdate":"usage_update","used":19821,"size":1000000}'
+          say "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":-32603,\"message\":\"Overloaded\"}}" ;;
+        *'claude meter'*)
+          # Recorded from claude-agent-acp 0.109.1: the context, the plan's limit and the model
+          # come with each model call, the same numbers several times.
+          meter='{"sessionUpdate":"usage_update","used":19821,"size":1000000,"_meta":{"_claude/rateLimit":{"status":"allowed_warning","resetsAt":1798203600,"rateLimitType":"seven_day","utilization":0.85,"isUsingOverage":false,"surpassedThreshold":0.75,"unifiedWindows":{"seven_day":{"utilization":0.85,"resetsAt":1798203600,"status":"allowed_warning"}}},"_claude/model":"claude-opus-5-6"}}'
+          update "$meter"
+          update "$meter"
+          result "$id" '{"stopReason":"end_turn"}' ;;
+        *'claude frames'*)
+          # Recorded from claude-agent-acp 0.109.1 with Claude Code 2.1.356: ids and paths changed.
+          update '{"_meta":{"claudeCode":{"toolName":"Bash"}},"toolCallId":"cat","sessionUpdate":"tool_call","name":"Bash","rawInput":{},"status":"pending","title":"Terminal","kind":"execute","content":[]}'
+          update '{"_meta":{"claudeCode":{"toolName":"Bash"}},"toolCallId":"cat","sessionUpdate":"tool_call_update","rawInput":{"command":"cat notes.txt"},"title":"cat notes.txt"}'
+          update '{"_meta":{"claudeCode":{"toolName":"Bash"}},"toolCallId":"cat","sessionUpdate":"tool_call_update","rawInput":{"command":"cat notes.txt","description":"Print notes.txt"},"content":[{"type":"content","content":{"type":"text","text":"Print notes.txt"}}]}'
+          update '{"_meta":{"claudeCode":{"toolResponse":{"stdout":"Shopping: apples, rice.","stderr":"","interrupted":false,"isImage":false,"noOutputExpected":false},"toolName":"Bash"}},"toolCallId":"cat","sessionUpdate":"tool_call_update"}'
+          update '{"_meta":{"claudeCode":{"toolName":"Bash"}},"toolCallId":"cat","sessionUpdate":"tool_call_update","status":"completed","rawOutput":"Shopping: apples, rice.","content":[{"type":"content","content":{"type":"text","text":"```console\nShopping: apples, rice.\n```"}}]}'
+          update '{"_meta":{"claudeCode":{"toolName":"Bash"}},"toolCallId":"bash","sessionUpdate":"tool_call","name":"Bash","rawInput":{},"status":"pending","title":"Terminal","kind":"execute","content":[]}'
+          update '{"_meta":{"claudeCode":{"toolName":"Bash"}},"toolCallId":"bash","sessionUpdate":"tool_call_update","rawInput":{"command":"touch c1.txt"},"title":"touch c1.txt"}'
+          update '{"_meta":{"claudeCode":{"toolName":"Bash"}},"toolCallId":"bash","sessionUpdate":"tool_call_update","rawInput":{"command":"touch c1.txt","description":"Create empty file c1.txt"},"content":[{"type":"content","content":{"type":"text","text":"Create empty file c1.txt"}}]}'
+          update '{"_meta":{"claudeCode":{"toolResponse":{"stdout":"","stderr":"","interrupted":false,"isImage":false,"noOutputExpected":true},"toolName":"Bash"}},"toolCallId":"bash","sessionUpdate":"tool_call_update"}'
+          update '{"_meta":{"claudeCode":{"toolName":"Bash"}},"toolCallId":"bash","sessionUpdate":"tool_call_update","status":"completed","rawOutput":"(Bash completed with no output)"}'
+          update '{"_meta":{"claudeCode":{"toolName":"Write"}},"toolCallId":"write","sessionUpdate":"tool_call","name":"Write","rawInput":{},"status":"pending","title":"Preparing file…","kind":"edit","content":[],"locations":[]}'
+          update '{"_meta":{"claudeCode":{"toolName":"Write"}},"toolCallId":"write","sessionUpdate":"tool_call_update","rawInput":{"file_path":"/work/no.txt"},"title":"Write no.txt","locations":[{"path":"/work/no.txt"}]}'
+          update '{"_meta":{"claudeCode":{"toolName":"Write"}},"toolCallId":"write","sessionUpdate":"tool_call_update","rawInput":{"file_path":"/work/no.txt","content":"no\n"},"content":[{"type":"diff","path":"/work/no.txt","oldText":null,"newText":"no\n"}]}'
+          update '{"_meta":{"claudeCode":{"toolName":"Write","nonExecutionKind":"permission-rule"}},"toolCallId":"write","sessionUpdate":"tool_call_update","status":"failed","rawOutput":"User refused permission to run tool","content":[{"type":"content","content":{"type":"text","text":"```\nUser refused permission to run tool\n```"}}]}'
+          update '{"_meta":{"claudeCode":{"toolName":"ToolSearch"}},"toolCallId":"search","sessionUpdate":"tool_call","name":"ToolSearch","rawInput":{},"status":"pending","title":"ToolSearch","kind":"other","content":[]}'
+          update '{"_meta":{"claudeCode":{"toolName":"ToolSearch"}},"toolCallId":"search","sessionUpdate":"tool_call_update","rawInput":{"query":"select:mcp__bate__list_peers,mcp__bate__message_bot"}}'
+          update '{"_meta":{"claudeCode":{"toolResponse":{"matches":["mcp__bate__list_peers","mcp__bate__message_bot"],"query":"select:mcp__bate__list_peers,mcp__bate__message_bot","total_deferred_tools":63},"toolName":"ToolSearch"}},"toolCallId":"search","sessionUpdate":"tool_call_update"}'
+          update '{"_meta":{"claudeCode":{"toolName":"ToolSearch"}},"toolCallId":"search","sessionUpdate":"tool_call_update","status":"completed","rawOutput":[{"type":"tool_reference","tool_name":"mcp__bate__list_peers"},{"type":"tool_reference","tool_name":"mcp__bate__message_bot"}],"content":[{"type":"content","content":{"type":"text","text":"Tool: mcp__bate__list_peers"}},{"type":"content","content":{"type":"text","text":"Tool: mcp__bate__message_bot"}}]}'
+          update '{"_meta":{"claudeCode":{"toolName":"mcp__bate__list_peers"}},"toolCallId":"peers","sessionUpdate":"tool_call","name":"mcp__bate__list_peers","rawInput":{},"status":"pending","title":"bate: list_peers","kind":"other","content":[]}'
+          say '{"jsonrpc":"2.0","id":905,"method":"session/request_permission","params":{"toolCall":{"toolCallId":"peers","name":"mcp__bate__list_peers","status":"pending","rawInput":{},"title":"bate: list_peers","kind":"other","content":[],"_meta":{"claudeCode":{"toolName":"mcp__bate__list_peers","mcpServer":{"name":"bate","source":"dynamic"}}}},"options":[{"optionId":"allow-once","name":"Yes","kind":"allow_once"},{"optionId":"allow-with-updates","name":"Yes, and do not ask again for List Peers commands","kind":"allow_always"},{"optionId":"reject","name":"No","kind":"reject_once"}],"sessionId":"s1"}}' ;;
         *'make a plan'*)
           update '{"sessionUpdate":"plan","entries":[{"content":"Read the file","priority":"high","status":"completed"},{"content":"Fix it","priority":"medium","status":"in_progress"},{"content":"Test it","priority":"low","status":"pending"}]}'
           update '{"sessionUpdate":"plan","entries":[]}'
@@ -204,6 +289,10 @@ while IFS= read -r line; do
           update '{"sessionUpdate":"tool_call_update","toolCallId":"t1","status":"failed","rawOutput":"not allowed"}' ;;
       esac
       result "$prompt" '{"stopReason":"end_turn"}' ;;
+    '{"id":905,'*)
+      update '{"_meta":{"claudeCode":{"toolResponse":[{"type":"text","text":"[{\"id\":\"b0b0b0b0\",\"name\":\"Bo\",\"lead\":false}]"}],"toolName":"mcp__bate__list_peers"}},"toolCallId":"peers","sessionUpdate":"tool_call_update"}'
+      update '{"_meta":{"claudeCode":{"toolName":"mcp__bate__list_peers"}},"toolCallId":"peers","sessionUpdate":"tool_call_update","status":"completed","rawOutput":[{"type":"text","text":"[{\"id\":\"b0b0b0b0\",\"name\":\"Bo\",\"lead\":false}]"}],"content":[{"type":"content","content":{"type":"text","text":"[{\"id\":\"b0b0b0b0\",\"name\":\"Bo\",\"lead\":false}]"}}]}'
+      result "$prompt" '{"stopReason":"end_turn","usage":{"inputTokens":2,"outputTokens":8,"cachedReadTokens":12024,"cachedWriteTokens":7787,"totalTokens":19821}}' ;;
     '{"id":902,'*|'{"id":904,'*)
       result "$prompt" '{"stopReason":"end_turn"}' ;;
     '{"id":903,'*)
@@ -218,6 +307,7 @@ struct Bridge {
     sent: u32,
     /// The `usage` events `rest` took out of the turns, in order.
     usage: Vec<Event>,
+    configs: Vec<Event>,
 }
 
 impl Bridge {
@@ -262,6 +352,7 @@ impl Bridge {
             dir,
             sent: 0,
             usage: Vec::new(),
+            configs: Vec::new(),
         };
         assert_eq!(
             bridge.next(),
@@ -272,12 +363,15 @@ impl Bridge {
         bridge
     }
 
+    /// The next event; what the agent offers to choose comes when it changes, and is put by.
     fn next(&mut self) -> Event {
-        self.engine
-            .output
-            .recv()
-            .unwrap()
-            .expect("the engine stopped")
+        loop {
+            let event = self.engine.output.recv().unwrap();
+            match event.expect("the engine stopped") {
+                config @ Event::AgentConfig { .. } => self.configs.push(config),
+                event => return event,
+            }
+        }
     }
 
     /// Sends `op`; the next event must be its response. Gives the error, if it was refused.
@@ -304,6 +398,10 @@ impl Bridge {
     }
 
     fn turn(&mut self, text: &str) {
+        self.turn_in(text, proto::TurnMode::Act);
+    }
+
+    fn turn_in(&mut self, text: &str, mode: proto::TurnMode) {
         let (nonce, text) = ("n".to_owned(), text.to_owned());
         assert_eq!(
             self.request(Op::Prompt {
@@ -311,7 +409,7 @@ impl Bridge {
                 text,
                 check: false,
                 check_back: false,
-                mode: proto::TurnMode::Act,
+                mode,
                 ephemeral: false,
                 output_schema: None,
             }),
@@ -479,6 +577,269 @@ fn a_report_is_left_to_the_service_only_by_the_tools_own_name() {
         ],
         "{events:?}"
     );
+}
+
+#[test]
+fn claudes_calls_are_shown_with_what_they_were_given_and_what_came_of_them() {
+    let mut bridge = Bridge::start("claude-frames");
+    bridge.prompt("claude frames");
+    let events = bridge.rest();
+    // No question: the service asks about Bate's own tool when it is called.
+    assert!(
+        !events.iter().any(|e| matches!(e, Event::Question { .. })),
+        "{events:?}"
+    );
+    assert_eq!(
+        bridge.last_reply(905)["result"]["outcome"]["optionId"],
+        "allow-once"
+    );
+    let rows: Vec<Value> = events
+        .iter()
+        .filter_map(|e| match e {
+            Event::ToolStart { call, args, .. } => Some(json!([call, args["rawInput"]])),
+            Event::ToolEnd {
+                call,
+                output,
+                is_error,
+                ..
+            } => Some(json!([call, output, is_error])),
+            _ => None,
+        })
+        .collect();
+    let refused = "--- /dev/null\n+++ b/work/no.txt\n@@ -0,0 +1,1 @@\n+no\n\
+                   User refused permission to run tool";
+    assert_eq!(
+        rows,
+        [
+            json!(["cat", {"command": "cat notes.txt", "description": "Print notes.txt"}]),
+            json!(["cat", "Shopping: apples, rice.", false]),
+            json!(["bash", {"command": "touch c1.txt", "description": "Create empty file c1.txt"}]),
+            json!(["bash", "(Bash completed with no output)", false]),
+            json!(["write", {"file_path": "/work/no.txt", "content": "no\n"}]),
+            json!(["write", refused, true]),
+        ],
+        "{events:?}"
+    );
+    // Bate's `input` holds the cached tokens, which this adapter counts beside it.
+    let usage = serde_json::to_value(&bridge.usage).unwrap();
+    assert_eq!(
+        (&usage[0]["input"], &usage[0]["cached"]),
+        (&json!(2 + 12024 + 7787), &json!(12024)),
+        "{usage}"
+    );
+}
+
+/// The calls shown and the questions asked, in the order they came.
+fn shown(events: &[Event]) -> Vec<Value> {
+    (events.iter())
+        .filter_map(|e| match e {
+            Event::ToolStart { call, args, .. } => Some(json!([call, args.get("rawInput")])),
+            Event::Question { kind, target, .. } => Some(json!([kind, target])),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_row_and_its_question_never_show_half_of_what_was_given() {
+    let mut bridge = Bridge::start("claude-partials");
+    bridge.prompt("claude partials");
+    let events = bridge.rest();
+    let rows = shown(&events);
+    // A connector's tool has no kind Bate knows: its card carries all it was given, a secret
+    // masked.
+    assert_eq!(rows[0][0], "order", "{rows:?}");
+    assert_eq!(rows[0][1]["quantity"], 100);
+    assert_eq!(rows[0][1]["address"], "Elm 1");
+    let card = rows[1][1].as_str().expect("the input on the card");
+    assert_eq!(rows[1][0], Value::Null);
+    for part in ["chair", "100", "Elm 1"] {
+        assert!(card.contains(part), "{card}");
+    }
+    assert!(!card.contains("AAAAAAAAAAAA"), "{card}");
+    assert_eq!(
+        rows[2],
+        json!(["bash", {"description": "Tidy up", "command": "rm -r old"}])
+    );
+    assert_eq!(rows[3], json!(["run", "rm -r old"]));
+    assert_eq!(rows[4][1]["file_path"], "/work/a.txt");
+    assert_eq!(rows[5], json!(["write", "/work/a.txt"]));
+    // Shown though it never ended, and without the half of its arguments that came.
+    assert_eq!(rows[6], json!(["cut", null]), "{rows:?}");
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, Event::ToolEnd { call, is_error: true, .. } if call == "cut"))
+    );
+}
+
+#[test]
+fn only_bates_own_tool_as_the_adapter_names_it_is_allowed_without_asking() {
+    let mut bridge = Bridge::start("claude-lookalikes");
+    bridge.prompt("claude lookalikes");
+    let events = bridge.rest();
+    let asked: Vec<&str> = (events.iter())
+        .filter_map(|e| match e {
+            Event::Question { title, .. } => Some(title.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        asked,
+        ["l911", "l912", "l913", "l914", "l915", "l916", "l917"],
+        "{events:?}"
+    );
+    // The search for a tool's schema acts on nothing: allowed, and no step is shown.
+    let waited = Instant::now();
+    while !bridge.log().contains("\"id\":918,") && waited.elapsed().as_secs() < 5 {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert_eq!(bridge.last_reply(918)["result"]["outcome"]["optionId"], "o");
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, Event::ToolStart { call, .. } if call == "l918")),
+        "{events:?}"
+    );
+}
+
+#[test]
+fn a_turn_that_fails_is_counted_from_the_last_report() {
+    let mut bridge = Bridge::start("claude-cut-off");
+    bridge.prompt("claude cut off");
+    bridge.rest();
+    let usage = serde_json::to_value(&bridge.usage).unwrap();
+    assert_eq!(usage.as_array().map(Vec::len), Some(1), "{usage}");
+    assert_eq!(usage[0]["input"], 19821, "{usage}");
+}
+
+#[test]
+fn a_session_of_claude_has_no_tool_that_acts_past_the_turn_or_off_this_mac() {
+    let mut bridge = Bridge::start("claude-tools");
+    bridge.prompt("hello");
+    bridge.rest();
+    let meta = &bridge.method_request("session/new")["params"]["_meta"]["claudeCode"]["options"];
+    let tools: Vec<&str> = (meta["tools"].as_array().expect("a list of tools").iter())
+        .filter_map(Value::as_str)
+        .collect();
+    for kept in ["Bash", "Read", "Edit", "Write", "WebSearch"] {
+        assert!(tools.contains(&kept), "{kept} is missing from {tools:?}");
+    }
+    let off = meta["disallowedTools"].as_array().expect("a list");
+    for tool in [
+        "CronCreate",
+        "ScheduleWakeup",
+        "SendMessage",
+        "RemoteTrigger",
+        "PushNotification",
+        "Workflow",
+        "Monitor",
+        "EnterWorktree",
+        "EnterPlanMode",
+        "ExitPlanMode",
+    ] {
+        assert!(!tools.contains(&tool), "{tool} is offered: {tools:?}");
+        assert!(off.contains(&json!(tool)), "{tool} is not switched off");
+    }
+    // Connectors of the person's own Claude account, and commands left running.
+    assert_eq!(meta["strictMcpConfig"], true);
+    assert_eq!(
+        meta["settings"],
+        json!({"useAutoModeDuringPlan": false, "disableAutoMode": "disable",
+               "disableClaudeAiConnectors": true})
+    );
+    assert_eq!(meta["env"]["CLAUDE_CODE_DISABLE_BACKGROUND_TASKS"], "1");
+}
+
+#[test]
+fn claudes_context_limit_and_models_are_passed_on() {
+    let mut bridge = Bridge::start_in("claude-meter", mark(&["claude"]));
+    bridge.prompt("claude meter");
+    let events: Vec<Value> = (bridge.rest().iter())
+        .map(|e| serde_json::to_value(e).unwrap())
+        .collect();
+    let of = |kind: &str| -> Vec<&Value> { events.iter().filter(|e| e["type"] == kind).collect() };
+    assert_eq!(
+        of("context"),
+        [&json!({"type": "context", "used": 19821, "size": 1000000})],
+        "{events:?}"
+    );
+    assert_eq!(
+        of("plan_limit"),
+        [
+            &json!({"type": "plan_limit", "window": "seven_day", "percent": 85,
+                 "resetsAt": 1798203600})
+        ],
+        "{events:?}"
+    );
+    let config = serde_json::to_value(bridge.configs.last().expect("the choices")).unwrap();
+    assert_eq!(config["model"], "opus");
+    assert_eq!(config["running"], "claude-opus-5-6");
+    assert_eq!(config["effort"], "high");
+    assert_eq!(
+        config["models"][1],
+        json!({"value": "haiku", "name": "Haiku 5.5"})
+    );
+    assert_eq!(config["efforts"][1], json!({"value": "low", "name": "Low"}));
+}
+
+#[test]
+fn a_plan_turn_of_claude_runs_in_the_asking_mode() {
+    let mut bridge = Bridge::start_in("claude-plan-mode", mark(&["claude", "config-changes"]));
+    assert_eq!(bridge.request(Op::Start { bot: "b".into() }), None);
+    while !matches!(bridge.next(), Event::Session { .. }) {}
+    // A level named as the asking mode is, for a model that has no levels.
+    assert_eq!(
+        bridge.request(Op::SetModel {
+            model: "haiku".into(),
+            effort: Some("default".into()),
+        }),
+        None
+    );
+    // Only once the levels are gone is there a name to take for a mode.
+    loop {
+        let event = bridge.engine.output.recv().unwrap();
+        let config = event.expect("the engine stopped");
+        let gone = matches!(&config, Event::AgentConfig { efforts, .. } if efforts.is_empty());
+        assert!(matches!(config, Event::AgentConfig { .. }), "{config:?}");
+        bridge.configs.push(config);
+        if gone {
+            break;
+        }
+    }
+    bridge.turn_in("hello", proto::TurnMode::Plan);
+    assert_eq!(bridge.rest().last(), Some(&end(TurnEnd::Done, None)));
+    let log = bridge.log();
+    assert!(!log.contains("session/set_mode"), "{log}");
+    // What the agent answered is said on: the model, and no levels.
+    let config = serde_json::to_value(bridge.configs.last().expect("the choices")).unwrap();
+    assert_eq!(config["model"], "haiku", "{config}");
+    assert_eq!(config["efforts"], json!([]), "{config}");
+}
+
+#[test]
+fn a_model_the_agent_refuses_is_said_with_what_it_stays_on() {
+    let mut bridge = Bridge::start_in("claude-refused", mark(&["claude", "config-refused"]));
+    assert_eq!(bridge.request(Op::Start { bot: "b".into() }), None);
+    while !matches!(bridge.next(), Event::Session { .. }) {}
+    // Picked again, it is asked again, and refused again.
+    for times in 1..=2 {
+        assert_eq!(
+            bridge.request(Op::SetModel {
+                model: "haiku".into(),
+                effort: None,
+            }),
+            None
+        );
+        bridge.turn("hello");
+        bridge.rest();
+        let refused: Vec<Value> = (bridge.configs.iter())
+            .map(|c| serde_json::to_value(c).unwrap())
+            .filter(|c| c["refusedModel"] == "haiku")
+            .collect();
+        assert_eq!(refused.len(), times, "{:?}", bridge.configs);
+        assert_eq!(refused[0]["model"], "opus");
+    }
 }
 
 #[test]
@@ -2463,6 +2824,7 @@ fn a_claude_adapter_too_old_to_hide_secrets_is_never_run() {
             dir: dir.clone(),
             sent: 0,
             usage: Vec::new(),
+            configs: Vec::new(),
         };
         assert!(matches!(bridge.next(), Event::Ready { .. }));
         assert_eq!(bridge.request(Op::Start { bot: "b".into() }), None);
@@ -2798,6 +3160,7 @@ fn named(test: &str, program: &[&str], name: &str, mode: &str, modes: &str) -> B
         dir,
         sent: 0,
         usage: Vec::new(),
+        configs: Vec::new(),
     };
     assert!(matches!(bridge.next(), Event::Ready { .. }));
     bridge
@@ -2858,6 +3221,20 @@ fn a_known_agent_is_moved_to_a_mode_in_which_the_person_decides() {
             gemini,
             "yolo",
             "default autoEdit yolo",
+            "default",
+        ),
+        (
+            "claude-plan",
+            "@agentclientprotocol/claude-agent-acp",
+            "plan",
+            "default plan",
+            "default",
+        ),
+        (
+            "gemini-plan",
+            gemini,
+            "plan",
+            "default plan yolo",
             "default",
         ),
         (
@@ -2981,4 +3358,48 @@ fn what_a_refused_prompt_carried_is_carried_by_the_next() {
         assert!(sent[1].contains("never do X"), "{name}: {sent:?}");
         assert!(!sent[2].contains("never do X"), "{name}: {sent:?}");
     }
+}
+
+#[test]
+fn what_is_too_long_to_show_whole_cannot_be_allowed() {
+    let mut bridge = Bridge::start("claude-long");
+    bridge.prompt("claude long");
+    let asked: Vec<(String, Vec<String>, String)> = (bridge.rest().into_iter())
+        .filter_map(|e| match e {
+            Event::Question {
+                title,
+                options,
+                target,
+                ..
+            } => Some((title, options, target.unwrap_or_default())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(asked[0].1, ["Deny"], "{}", asked[0].0);
+    assert!(
+        asked[0]
+            .0
+            .starts_with("Too long to show whole, so it cannot be approved.")
+            && asked[0].2.ends_with("[Cut here.]"),
+        "{}",
+        asked[0].2.len()
+    );
+    // Short enough: all of it, a line for each thing given.
+    assert_eq!(asked[1].1, ["Approve", "Deny"]);
+    assert_eq!(asked[1].2, "count: 3\ntext: one\n  two\nto: Bo");
+}
+
+#[test]
+fn a_helper_of_claude_that_runs_off_this_mac_is_refused() {
+    let mut bridge = Bridge::start_in("claude-remote", mark(&["claude"]));
+    bridge.prompt("claude remote");
+    let events = bridge.rest();
+    assert!(
+        !events.iter().any(|e| matches!(e, Event::Question { .. })),
+        "{events:?}"
+    );
+    assert_eq!(
+        bridge.last_reply(931)["result"]["outcome"]["optionId"],
+        "no"
+    );
 }

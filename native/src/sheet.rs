@@ -483,7 +483,8 @@ pub fn view(app: &App, cx: &Cx, k: &Tokens) -> Vec<V> {
     if let Some(who) = &c.who {
         let mut set = col()
             .child(words(who.legend, SIZE_SMALL, LEADING_SMALL, k.fg_muted).role(Role::Heading));
-        let mut list = col().gap(SPACE_1).pad_xy(0.0, SPACE_2);
+        // The sides are for the ring of a focused row, which the scrolling body would cut.
+        let mut list = col().gap(SPACE_1).pad_xy(SPACE_0, SPACE_2);
         if who.items.is_empty() {
             list = list.child(addons::note(k, "None yet."));
         }
@@ -528,20 +529,20 @@ pub fn view(app: &App, cx: &Cx, k: &Tokens) -> Vec<V> {
         .shrink(0.0)
         .gap(SPACE_2)
         .align(Align::Center)
-        .child(action_button(k, &c, enabled))
         .child(
             crate::forms::action(
                 k,
                 "sheet-cancel",
                 "Cancel",
-                crate::forms::Kind::Fill,
+                crate::forms::Kind::Ghost,
                 false,
                 true,
             )
             .on_press(|app: &mut App| {
                 close(app);
             }),
-        );
+        )
+        .child(action_button(k, &c, enabled));
     let ask = crate::dialog::Ask {
         key: "sheet-panel".to_owned(),
         title: c.title.clone(),
@@ -550,7 +551,15 @@ pub fn view(app: &App, cx: &Cx, k: &Tokens) -> Vec<V> {
         focus: None,
     };
     crate::dialog::dialog(k, cx, ask, |app| {
-        close(app);
+        // A recorded draft cannot be had again: only Cancel throws it away.
+        let recorded = app
+            .addons
+            .sheet
+            .as_ref()
+            .is_some_and(|o| matches!(o.ask, Ask::Skill(skills::Ask::Review { .. })));
+        if !recorded {
+            close(app);
+        }
     })
     .into()
 }

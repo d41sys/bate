@@ -12,7 +12,7 @@ use crate::resource::Resource;
 use crate::tokens::*;
 use serde::Deserialize;
 use serde_json::json;
-use weft::{Act, Align, El, Role, col, row};
+use weft::{Act, El, Role, col};
 
 type V = El<App>;
 
@@ -269,31 +269,16 @@ pub fn models_notice(app: &App, k: &Tokens) -> Option<V> {
     } else {
         format!("{} and {last} no longer use", others.join(", "))
     };
-    Some(
-        col()
-            .key("models-reset")
-            .role(Role::Status)
-            .gap(SPACE_1)
-            .align(Align::Start)
-            .pad_xy(0.0, SPACE_1)
-            .child(words(
-                format!(
-                    "{who} the model chosen before: it belonged to a model provider that is \
-                         no longer used."
-                ),
-                SIZE_UI,
-                LEADING,
-                k.fg_muted,
-            ))
-            .child(
-                controls::small(k, "models-reset-ok".to_owned(), "OK", "OK", false).on_press(
-                    |app: &mut App| {
-                        app.shell.models_reset.clear();
-                        app.run("models-reset-seen", "models_reset_seen", json!({}), &[]);
-                    },
-                ),
-            ),
-    )
+    let says = format!(
+        "{who} the model chosen before: it belonged to a model provider that is no longer used."
+    );
+    let ok = controls::small(k, "models-reset-ok".to_owned(), "OK", "OK", false).on_press(
+        |app: &mut App| {
+            app.shell.models_reset.clear();
+            app.run("models-reset-seen", "models_reset_seen", json!({}), &[]);
+        },
+    );
+    Some(notice(k, "models-reset", &says, ok))
 }
 
 /// The Dictate button: the box has the focus, and the system's Dictation starts for it. When it
@@ -325,30 +310,30 @@ pub fn keychain_notice(app: &App, k: &Tokens) -> Option<V> {
     if !app.state.pages.value::<Keychain>(KEYCHAIN)?.refused {
         return None;
     }
-    Some(
-        row()
-            .key("keychain-notice")
-            .role(Role::Status)
-            .gap(SPACE_2)
-            .align(Align::Center)
-            .pad_xy(0.0, SPACE_1)
-            .child(words(
-                "Bate asks macOS again only when you say so.",
-                SIZE_UI,
-                LEADING,
-                k.fg_muted,
-            ))
-            .child(
-                controls::small(
-                    k,
-                    "keychain-ask".to_owned(),
-                    "Ask again",
-                    "Ask again",
-                    false,
-                )
-                .on_press(|app: &mut App| {
-                    app.run(ASK_KEYCHAIN, "ask_keychain", json!({}), &[KEYCHAIN]);
-                }),
-            ),
+    let ask = controls::small(
+        k,
+        "keychain-ask".to_owned(),
+        "Ask again",
+        "Ask again",
+        false,
     )
+    .on_press(|app: &mut App| {
+        app.run(ASK_KEYCHAIN, "ask_keychain", json!({}), &[KEYCHAIN]);
+    });
+    Some(notice(
+        k,
+        "keychain-notice",
+        "Bate asks macOS again only when you say so.",
+        ask,
+    ))
+}
+
+/// A line over the message box: the look of the chat's other banners.
+fn notice(k: &Tokens, key: &str, says: &str, button: V) -> V {
+    col()
+        .key(key.to_owned())
+        .role(Role::Status)
+        .shrink(0.0)
+        .pad_xy(0.0, SPACE_1)
+        .child(controls::banner(k, says, false).child(button))
 }

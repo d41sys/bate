@@ -463,6 +463,7 @@ fn talks(app: &App, k: &Tokens) -> Option<V> {
                 conversations::label(c),
                 current,
             )
+            .tip(conversations::label(c))
             .on_press_with(move |app: &mut App, act| {
                 app.open_conversation(&bot, &id);
                 act.focus(COMPOSER);
@@ -649,49 +650,76 @@ fn sidebar(app: &App, cx: &Cx, k: &Tokens) -> V {
         k,
     );
     // With a room to open they stand first, so that the open one stays in sight; with none, the
-    // way to make one waits under the bots.
+    // way to make one waits under the bots. A heading and its rows are one block: the column's
+    // gap parts the blocks, not a heading from what it heads.
     let first = !app.rooms.list.is_empty();
-    let mut rooms = Some((rooms_heading, rooms));
-    if first && let Some((heading, rooms)) = rooms.take() {
-        above = above.child(heading).child(rooms);
+    let mut rooms = Some(col().gap(SPACE_0).child(rooms_heading).child(rooms));
+    if first && let Some(rooms) = rooms.take() {
+        above = above.child(rooms);
     }
     above = above
-        .child(heading(
-            "Projects",
-            None,
-            Some(add_button(
-                k,
-                "new-project",
-                "New project",
-                "New project",
-                |app: &mut App, _| crate::projects::ask_new(app),
-            )),
-            k,
-        ))
-        .child(projects)
-        .child(heading(
-            "Bots",
-            None,
-            Some(add_button(
-                k,
-                "new-bot",
-                "New bot",
-                "New bot (⌘N)",
-                |app: &mut App, act| crate::palette::new_bot(app, act),
-            )),
-            k,
-        ))
-        .child(loose);
-    if let Some((heading, rooms)) = rooms {
-        above = above.child(heading).child(rooms);
+        .child(
+            col()
+                .gap(SPACE_0)
+                .child(heading(
+                    "Projects",
+                    None,
+                    Some(add_button(
+                        k,
+                        "new-project",
+                        "New project",
+                        "New project",
+                        |app: &mut App, _| crate::projects::ask_new(app),
+                    )),
+                    k,
+                ))
+                .child(projects),
+        )
+        .child(
+            col()
+                .gap(SPACE_0)
+                .child(heading(
+                    "Bots",
+                    None,
+                    Some(add_button(
+                        k,
+                        "new-bot",
+                        "New bot",
+                        "New bot (⌘N)",
+                        |app: &mut App, act| crate::palette::new_bot(app, act),
+                    )),
+                    k,
+                ))
+                .child(loose),
+        );
+    if let Some(rooms) = rooms {
+        above = above.child(rooms);
     }
     let rows = col()
         .key("sidebar")
         .grow(1.0)
         .h(0.0)
         .scroll_y()
-        .pad_xy(SPACE_2, SPACE_2)
+        .pad_edges(Edges {
+            top: SPACE_2,
+            right: SPACE_2,
+            bottom: SPACE_6,
+            left: SPACE_2,
+        })
         .child(above);
+    // A row that is only half in sight fades out: there is more to scroll. At the end the
+    // padding under the last row is what the fade lies on.
+    let rows = col().grow(1.0).h(0.0).child(rows).child(
+        el().absolute()
+            .left(0.0)
+            .right(0.0)
+            .bottom(0.0)
+            .h(SPACE_6)
+            .linear_gradient(
+                180.0,
+                [(0.0, k.bg_raised.with_alpha(0.0)), (1.0, k.bg_raised)],
+            ),
+    );
     col()
         .child(
             col()
@@ -712,20 +740,21 @@ fn sidebar(app: &App, cx: &Cx, k: &Tokens) -> V {
         .children((!state.bots.is_empty()).then(|| pause_all(app, k)))
 }
 
-/// The room the small Resume takes at the end of the row of Pause all, kept when it is not
-/// there, so that nothing moves under the pointer and a second press lands where the first did.
-const RESUME_W: f32 = 72.0;
-
 /// The controls for all bots, under the sidebar's rows and in the look of them, and what the
-/// last press did. Pause all is off when no bot is left to pause; Resume stands in its own place
-/// at the end while a bot is paused. Neither ever turns into the other.
+/// last press did. Each row is one command: Resume all stands over the other row while a bot is
+/// paused, and Pause all, once no bot is left to pause, says so and cannot be pressed. It never
+/// turns into Resume, so a second press where the first was resumes nothing.
 fn pause_all(app: &App, k: &Tokens) -> V {
     let idle = !app.state.pages.saves.busy(crate::palette::PAUSE);
     let running = app.state.bots.iter().any(|b| !b.paused);
     let paused = app.state.bots.iter().any(|b| b.paused);
     let can_pause = idle && running;
-    let main = side_row(k, "pause-all".to_owned(), "Pause all", false)
-        .grow(1.0)
+    let says = if running {
+        "Pause all"
+    } else {
+        "All bots paused"
+    };
+    let main = side_row(k, "pause-all".to_owned(), says, false)
         .disabled(!can_pause)
         // The press that turns it off leaves the focus on it.
         .focus_when_disabled()
@@ -735,31 +764,35 @@ fn pause_all(app: &App, k: &Tokens) -> V {
                 .color(k.fg_muted)
                 .el(),
         )
-        .child(name_text("Pause all", k));
+        .child(name_text(says, k));
     let main = if can_pause {
         main.on_press(|app: &mut App| crate::palette::pause(app, None, true))
     } else {
-        main.opacity(0.45).cursor(Cursor::Default)
+        main.opacity(0.6).cursor(Cursor::Default)
     };
     let resume = paused.then(|| {
-        let resume = controls::ghost(k, "resume-all".to_owned(), "Resume all", "Resume", !idle);
+        let resume = side_row(k, "resume-all".to_owned(), "Resume all", false)
+            .disabled(!idle)
+            .child(
+                weft::icon(weft::Builtin::Play)
+                    .size(ICON)
+                    .color(k.fg_muted)
+                    .el(),
+            )
+            .child(name_text("Resume all", k));
         if idle {
             resume.on_press(|app: &mut App| crate::palette::pause(app, None, false))
         } else {
             resume
         }
     });
-    let slot = row()
-        .w(RESUME_W)
-        .shrink(0.0)
-        .justify(weft::Justify::End)
-        .children(resume);
     col()
         .key("pause-bar")
         .shrink(0.0)
         .gap(SPACE_0)
         .pad_xy(SPACE_2, SPACE_2)
-        .child(row().align(Align::Center).child(main).child(slot))
+        .children(resume)
+        .child(main)
         .children(today::pause_report(app).into_iter().map(|says| {
             text(says)
                 .font_size(SIZE_SMALL)
@@ -851,7 +884,7 @@ fn sheet(app: &App, cx: &Cx, k: &Tokens) -> V {
                     k,
                     "Projects",
                     "Folders that bots work on together.",
-                    Vec::new(),
+                    vec![crate::projects::new_button(k)],
                 ))
                 .child(crate::projects::body(app, cx, k));
         }
@@ -935,6 +968,10 @@ fn sheet(app: &App, cx: &Cx, k: &Tokens) -> V {
     waiting = waiting.children(voice_error_notice(app, k).map(|e| column_in(lane, e)));
     waiting = waiting.children(talk::banner(app, k, bot));
     waiting = waiting.children(talk::browser_banner(app, k, bot));
+    // The offer waits for a quiet moment.
+    if app.state.questions.is_empty() && !bot.paused && !bot.browser_taken && !bot.recording {
+        waiting = waiting.children(crate::quick_ask::offer(app, k).map(|b| column_in(lane, b)));
+    }
     waiting = waiting.children(talk::ephemeral_banner(app, k));
     if let Some(paused_queue) = ask::queue_paused_banner(app, k) {
         waiting = waiting.child(
@@ -1012,6 +1049,8 @@ fn sheet(app: &App, cx: &Cx, k: &Tokens) -> V {
             .into_iter()
             .flatten(),
     );
+    // "Teach <bot> a task…" and its review.
+    s = s.children(crate::sheet::view(app, cx, k));
     // Files held over the chat land in the message box (`onDrop` of `.chat`).
     s.on_drop(|app: &mut App, ev| app.dropped(ev))
 }
@@ -1106,6 +1145,9 @@ pub(crate) fn header(app: &App, cx: &Cx, bot: &Bot, k: &Tokens) -> V {
         RowState::Unread | RowState::Idle => "Ready",
     };
     let mut trailing = Vec::new();
+    if app.screen == Screen::Routines {
+        trailing.extend(crate::routines::head_actions(app, k, bot));
+    }
     if let Some(profile) = nav::profile_badge(bot.browser_profile.as_deref()) {
         trailing.push(
             profile_pill_button("header-browser-profile".to_owned(), &profile, k)
@@ -2150,7 +2192,9 @@ fn line(cx: &Cx, app: &App, item: &Item, latest: bool, k: &Tokens) -> V {
 // ---- The message box ----
 
 /// What a person is told before attaching or dropping a file: what a bot can read of it.
-const ATTACH_TIP: &str = "Attach text, code, PDF, Office files or pictures, up to 25 MiB each";
+const ATTACH_TIP: &str =
+    "Attach text, code, PDF, Office files or pictures, up to 25 MiB each, or teach a task";
+const ADD_MENU: &str = "composer:add";
 const ATTACH_KINDS: &str = "Attach files, up to 25 MiB each. Bots read text and code, PDF, .docx, .xlsx, .pptx, and PNG, JPEG, GIF or WebP pictures up to 5 MiB.";
 
 /// `.composer`: a box that stands out from the sheet at the log's foot, with the words in the
@@ -2246,9 +2290,7 @@ fn composer(app: &App, cx: &Cx, k: &Tokens, bot: &Bot) -> V {
         });
         (None, send)
     };
-    let attach = controls::icon(k, ATTACH, "Attach files", Glyph::Plus, false, false)
-        .tip(ATTACH_TIP)
-        .on_press_with(|app: &mut App, act| app.choose_files(act));
+    let (attach, add_list) = add_menu(app, cx, k, bot);
     let tip_hold;
     let (dictate_label, dictate_tip, dictate_kind) = match app.voice_state() {
         VoiceState::Listening => (
@@ -2373,6 +2415,7 @@ fn composer(app: &App, cx: &Cx, k: &Tokens, bot: &Bot) -> V {
                         .gap(SPACE_1)
                         .align(Align::Center)
                         .child(attach)
+                        .children(add_list)
                         .child(dictate)
                         .children(plan_toggle)
                         .children(voice_status)
@@ -2390,6 +2433,42 @@ fn composer(app: &App, cx: &Cx, k: &Tokens, bot: &Bot) -> V {
         ))
         // The page's foot is the starters' (`.chat.fresh`), not the box's.
         .children((!starters::fresh(app)).then(|| el().h(SPACE_5).shrink(0.0)))
+}
+
+/// The `+` of the message box: attach files, or teach the bot a task in its browser.
+/// The button, and the list it opens.
+fn add_menu(app: &App, cx: &Cx, k: &Tokens, bot: &Bot) -> (V, Option<V>) {
+    let shown = app.forms.is_open(ADD_MENU);
+    let label = "Attach files or teach a task";
+    let mut button = controls::icon(k, ATTACH, label, Glyph::Plus, false, false)
+        .tip(ATTACH_TIP)
+        .on_press(|app: &mut App| app.forms.toggle(ADD_MENU));
+    if shown {
+        button = button.expanded(true);
+    }
+    let list = shown.then(|| {
+        let id = bot.id.clone();
+        // A recording takes the person's clicks in the browser a turn would be driving.
+        let teach = format!("Teach {} a task…", bot.name);
+        let (teach, off) = if bot.recording {
+            (format!("{teach} (already recording)"), true)
+        } else if app.working() || bot.busy {
+            (format!("{teach} (after this reply)"), true)
+        } else {
+            (teach, false)
+        };
+        let items = vec![
+            weft::MenuItem::new("Attach files…")
+                .on_press_with(|app: &mut App, act| app.choose_files(act)),
+            weft::MenuItem::new(teach)
+                .disabled(off)
+                .on_press(move |app: &mut App| crate::skills::teach(app, &id)),
+        ];
+        weft::menu(cx, "add-menu", ATTACH, items, |app: &mut App| {
+            app.forms.set_open(ADD_MENU, false)
+        })
+    });
+    (button, list)
 }
 
 /// Compact inline pill next to the microphone button while click-to-dictate is active.

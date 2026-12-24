@@ -37,8 +37,9 @@ pub fn header(
             .child(title)
             .children(sub.map(|s| s.shrink(1.0).min_w(0.0)))
     } else {
-        col().child(title).children(sub)
+        col().gap(SPACE_0).child(title).children(sub)
     };
+    let ends = if tabs.is_some() { SPACE_0 } else { SPACE_3 };
     let words = words.w(0.0).grow(1.0).pad_edges(Edges {
         left: inset,
         top: 0.0,
@@ -79,7 +80,9 @@ pub fn header(
         .pad_edges(Edges {
             top: SPACE_2,
             right: SPACE_5,
-            bottom: SPACE_0,
+            // Tabs end the head with their line; without them the head ends in air, so that the
+            // line under the title is read with the title and not with the first row.
+            bottom: ends,
             left: SPACE_5 - inset,
         })
         // The tabs and their line run under the drawer's button too.

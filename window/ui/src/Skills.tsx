@@ -15,7 +15,7 @@ type Ask =
   | { preview: SkillPreview; source: Source; maker: string }
   | { remove: string }
   | { record: { bot: string; url: string } }
-  | { review: { bot: string; steps: number; markdown: string } };
+  | { review: { bot: string; steps: number; cut: boolean; markdown: string } };
 
 /** The skills of every bot in one list: what each is, who has it, and one install for as many bots as chosen. */
 export function Skills({ bots }: { bots: Bot[] }) {
@@ -52,11 +52,11 @@ export function Skills({ bots }: { bots: Bot[] }) {
     );
 
   const stopRecording = (bot: string) =>
-    request<{ steps: number; markdown: string }>("stop_recording", { bot }).then(
+    request<{ steps: number; cut?: boolean; markdown: string }>("stop_recording", { bot }).then(
       (draft) => {
         setRecordingBot(undefined);
         setError("");
-        setAsk({ review: { bot, steps: draft.steps, markdown: draft.markdown } });
+        setAsk({ review: { bot, steps: draft.steps, cut: !!draft.cut, markdown: draft.markdown } });
       },
       (e: Error) => setError(e.message),
     );
@@ -99,7 +99,7 @@ export function Skills({ bots }: { bots: Bot[] }) {
               />
             </div>
             <details>
-              <summary>{onFor(r.users.map((u) => u.item), bots.length)}</summary>
+              <summary>{onFor(r.users.filter((u) => u.item.enabled).map((u) => names([u.bot])), bots.length)}</summary>
               <ul className="rows">
                 {r.users.map(({ bot, item }) => (
                   <li key={bot}>
@@ -182,7 +182,7 @@ export function Skills({ bots }: { bots: Bot[] }) {
       {ask && "record" in ask && (
         <Sheet
           title="Record a skill"
-          about="Perform the workflow in the bot's Chrome window, then press Stop recording to review the drafted SKILL.md. Passwords and saved Secrets are never recorded in plain text."
+          about="Perform the workflow in the bot's Chrome window, then press Stop recording to review the drafted SKILL.md. What you type and which option you choose are not kept. Of a page's address only the site and the path are kept, and the text of what you click is cut to 40 characters and left out if it has four digits in a row."
           action="Start recording"
           go={async () => {
             const { bot, url } = ask.record;
@@ -218,7 +218,7 @@ export function Skills({ bots }: { bots: Bot[] }) {
       {ask && "review" in ask && (
         <Sheet
           title="Review recorded skill"
-          about={`Captured ${ask.review.steps} ${ask.review.steps === 1 ? "step" : "steps"}. Edit the SKILL.md below before saving, or cancel to discard it. Passwords and saved Secrets are redacted as Secret: <name>.`}
+          about={`Captured ${ask.review.steps} ${ask.review.steps === 1 ? "step" : "steps"}.${ask.review.cut ? ` Only the first ${ask.review.steps} steps were kept.` : ""} Edit the SKILL.md below before saving, or cancel to discard it. Nothing you typed was kept. Write no password here; the bot asks for it or uses a saved secret.`}
           who={{
             legend: "Save for",
             items: bots.map((b) => ({ id: b.id, bot: b, label: b.name })),

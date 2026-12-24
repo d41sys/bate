@@ -297,7 +297,8 @@ fn routine_dry_run_notepad_and_output_schema_wire_exact_rpcs() {
     idle(&mut w);
 
     // 1. Dry-run ("Test run") -> calls test_routine and shows preview.
-    press(&mut w, "routine-r1-dry-run");
+    press(&mut w, "routine-r1-more");
+    press(&mut w, "routine-r1-menu:1");
     idle(&mut w);
     let test_reqs = requests_of(&w.service, "test_routine");
     assert_eq!(test_reqs.len(), 1);
@@ -334,6 +335,7 @@ fn routine_dry_run_notepad_and_output_schema_wire_exact_rpcs() {
 
     // 3. Routine dialog with optional structured outputSchema.
     press(&mut w, "routines-new");
+    press(&mut w, "routines:dialog:more/summary");
     type_into(&mut w, "routines:dialog:name", "Structured check");
     type_into(&mut w, "routines:dialog:prompt", "Check orchard moisture.");
     type_into(
@@ -1117,7 +1119,7 @@ fn the_pending_decisions_say_which_of_them_activity_counts() {
         brief_card("new", midnight + 1, vec![brief_action("pending", 1)]),
         brief_card("old", midnight - 90_000_000, vec![brief_action("pending", 1)])]}));
     assert!(shows(&mut w.rt, "1 needs you"));
-    let says = "3 decisions wait for you: 2 below, 1 in today's brief above.";
+    let says = "3 decisions wait for you: 2 here, 1 in today's brief below.";
     assert!(shows(&mut w.rt, says), "{:?}", texts(&mut w.rt));
 }
 
@@ -1135,7 +1137,7 @@ fn an_approval_on_today_is_inset_as_the_brief_cards_beside_it() {
         let last = by_key(&mut w.rt, key);
         of.y + of.h - (last.y + last.h)
     };
-    let under_action = below(&mut w, brief, "today-study-b1-old");
+    let under_action = below(&mut w, brief, "today-brief-old-a1");
     let under_button = below(&mut w, asked, "answer-q-bram-Approve");
     close(under_button, under_action, "bottom");
 }
@@ -1619,4 +1621,31 @@ fn a_line_of_a_note_change_that_wraps_is_shown_to_its_end() {
     )]);
     let short = by_key(&mut w.rt, "note-line-n1-1").h;
     assert_eq!(by_key(&mut w.rt, "note-line-n1-2").h, 2.0 * short);
+}
+
+#[test]
+fn today_puts_what_waits_first_and_gives_an_empty_part_no_heading_of_its_own() {
+    let (midnight, _) = made_up_day();
+    let (mut w, listed) = today_world(json!({"runs": [], "spend": [], "briefs": [
+        brief_card("new", midnight + 1, vec![brief_action("pending", 1)])]}));
+    assert!(
+        by_key(&mut w.rt, "group-today-pending").y < by_key(&mut w.rt, "group-today-brief").y,
+        "what waits for the person comes before what there is to read"
+    );
+    for empty in ["group-today-runs", "group-today-spend"] {
+        assert!(
+            !has_key(&mut w.rt, empty),
+            "{empty} has nothing: no heading"
+        );
+    }
+    for says in ["No runs since 6 pm yesterday.", "Nothing spent today."] {
+        assert!(shows(&mut w.rt, says), "{says} is still said");
+    }
+    *listed.lock().expect("lock") = json!({"runs": [], "spend": [], "briefs": []});
+    press(&mut w, "activity");
+    idle(&mut w);
+    press(&mut w, "today");
+    idle(&mut w);
+    assert!(has_key(&mut w.rt, "today-quiet"));
+    assert!(shows(&mut w.rt, "No brief yet today."));
 }

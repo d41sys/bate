@@ -1111,4 +1111,27 @@ mod tests {
         assert_eq!(tokens.access, "tok");
         assert_eq!(tokens.expires_ms, Some(u64::MAX));
     }
+
+    #[test]
+    fn a_secret_in_a_refusal_of_a_server_is_not_shown_in_part() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let secret = "sk-oauth-secret-0123456789abcdef";
+        crate::log::register_secret("secret:oauth:KEY", "KEY", secret);
+        let body = format!("{}{secret}", "a".repeat(290));
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let _ = stream.read(&mut [0; 4096]);
+            let head = format!("HTTP/1.1 500 No\r\nContent-Length: {}\r\n", body.len());
+            write!(stream, "{head}Connection: close\r\n\r\n{body}").unwrap();
+        });
+        let why = get(&url).unwrap_err();
+        server.join().unwrap();
+        crate::log::unregister_secret("secret:oauth:KEY");
+        assert!(why.contains("answered 500"), "{why}");
+        assert!(!why.contains("sk-oauth"), "{why}");
+    }
 }

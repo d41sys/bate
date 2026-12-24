@@ -217,7 +217,7 @@ fn queue_paused_banner_shows_and_resume_queue_clears_it() {
     assert!(w.rt.state().state.queue_paused);
     assert!(shows(
         &mut w.rt,
-        "Queue paused after stopping the last turn."
+        "Queue paused. Waiting prompts go when you resume."
     ));
     assert!(shows(&mut w.rt, "Resume queue"));
 
@@ -229,7 +229,7 @@ fn queue_paused_banner_shows_and_resume_queue_clears_it() {
     native::window::rest(&mut w.rt);
     assert!(!shows(
         &mut w.rt,
-        "Queue paused after stopping the last turn."
+        "Queue paused. Waiting prompts go when you resume."
     ));
 }
 

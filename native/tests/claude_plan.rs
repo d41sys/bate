@@ -335,7 +335,7 @@ fn a_bot_on_claude_code_ends_the_first_run_and_today_shows_also_at_the_next_star
     done(&mut w);
     assert!(!has_key(&mut w.rt, "first-run"), "Today, not the card");
     assert!(!has_key(&mut w.rt, "first-run-sign-in"));
-    says(&mut w, &["Today's brief"]);
+    says(&mut w, &["What needs you, and what your bots did."]);
 
     let bridge = Bridge::start(w.service.socket().to_path_buf());
     let mut app = App::new(bridge, Zone::Fixed(0), Some(picture_now()), None);
@@ -351,7 +351,7 @@ fn a_bot_on_claude_code_ends_the_first_run_and_today_shows_also_at_the_next_star
         service: w.service,
     };
     assert!(!has_key(&mut next.rt, "first-run"), "nor at the next start");
-    says(&mut next, &["Today's brief"]);
+    says(&mut next, &["What needs you, and what your bots did."]);
 }
 
 #[test]
@@ -588,4 +588,30 @@ fn pictures_of_every_state() {
     w.rt.update(|_, act| act.scroll_into_view("claude-plan-check"));
     w.rt.finish_rows();
     save(&mut w, "engine-sign-in-needed");
+}
+
+#[test]
+fn a_bot_on_claude_code_shows_the_plans_limit_in_its_engine_settings() {
+    let mut w = opened("b1");
+    w.service.change(|d| {
+        d.bots[0]["agent"] = json!(["claude-agent-acp"]);
+        d.bots[0]["wholeDisk"] = json!(true);
+    });
+    let used = "85% of your Claude plan's weekly limit is used.";
+    w.service.answer(
+        "claude_code",
+        json!({"claude": "/Users/me/.local/bin/claude", "version": "2.1.330", "tooOld": false,
+            "signedIn": true, "command": ["claude-agent-acp"], "typed": "claude",
+            "adapter": {"name": "claude-agent-acp", "version": null, "old": null},
+            "limits": [{"window": "seven_day", "percent": 85, "text": used}]}),
+    );
+    w.rt.update(|app, _| {
+        shell::start(app);
+        app.state.bots[0].agent = Some(vec!["claude-agent-acp".to_owned()]);
+        app.state.bots[0].whole_disk = true;
+    });
+    done(&mut w);
+    go_page(&mut w, SETTINGS_PAGE);
+    done(&mut w);
+    says(&mut w, &[used]);
 }

@@ -126,6 +126,8 @@ fn edit_first_opens_the_dialog_filled_and_add_settles_the_card_with_what_it_hold
     let mut w = carded();
     let edit = button(&mut w, "edit");
     press(&mut w, &edit);
+    // The schedule field by field.
+    press(&mut w, "routines:dialog:exact/summary");
     w.rt.finish_rows();
     for (key, value) in [
         ("routines:dialog:name", "Weekday mail"),
@@ -221,6 +223,7 @@ fn only_what_the_person_wrote_can_be_made_a_routine() {
 fn a_sure_schedule_in_the_message_fills_the_dialog_and_leaves_its_words_out() {
     let (mut w, id) = said("Every weekday morning at 8, summarise my mail", true);
     make_routine_of(&mut w, id);
+    press(&mut w, "routines:dialog:exact/summary");
     assert_eq!(value(&mut w, "routines:dialog:prompt"), "Summarise my mail");
     assert_eq!(value(&mut w, "routines:dialog:time"), "08:00");
     assert!(shows(&mut w.rt, "Runs: Weekdays at 08:00, this Mac's time"));
@@ -263,6 +266,8 @@ fn the_command_of_a_proposal_stands_above_the_schedule_when_edited_first() {
     let mut w = carded();
     let edit = button(&mut w, "edit");
     press(&mut w, &edit);
+    // The schedule field by field.
+    press(&mut w, "routines:dialog:exact/summary");
     w.rt.finish_rows();
     let command = by_key(&mut w.rt, "routines:dialog:precheck");
     let starts = by_text(&mut w.rt, "What starts it");

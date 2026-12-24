@@ -605,21 +605,17 @@ pub(crate) fn code_line(k: &Tokens, s: &str) -> V {
     .line_height(LEADING_SMALL)
 }
 
+/// The page's one action, at the end of its head.
+pub(crate) fn new_button(k: &Tokens) -> V {
+    forms::action(k, NEW, "New project…", Kind::Fill, false, true).on_press(|app: &mut App| {
+        open_dialog(app, None, "projects:");
+    })
+}
+
 /// The screen's body, under its header.
 pub fn body(app: &App, cx: &Cx, k: &Tokens) -> V {
     let projects = &app.state.projects;
     let mut flow = Flow::new();
-    flow.push(
-        0.0,
-        0.0,
-        row().child(
-            forms::action(k, NEW, "New project…", Kind::Fill, false, true).on_press(
-                |app: &mut App| {
-                    open_dialog(app, None, "projects:");
-                },
-            ),
-        ),
-    );
     if projects.is_empty() {
         flow.p(crate::controls::empty(
             k,
@@ -1055,8 +1051,8 @@ pub fn dialog(app: &App, cx: &Cx, k: &Tokens) -> Vec<V> {
         .key("dialog-actions")
         .gap(SPACE_2)
         .align(Align::Center)
-        .child(go_button)
-        .child(forms::action(k, CANCEL, "Cancel", Kind::Fill, false, true).on_press(close_dialog));
+        .child(forms::action(k, CANCEL, "Cancel", Kind::Ghost, false, true).on_press(close_dialog))
+        .child(go_button);
     let ask = crate::dialog::Ask {
         key: DIALOG.to_owned(),
         title,

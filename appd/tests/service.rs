@@ -291,6 +291,8 @@ while IFS= read -r line; do
             fill) submit=false; [ "$4" = go ] && submit=true
               action="{\"action\":\"type\",\"element\":$2,\"secret\":\"$3\",\"submit\":$submit}" ;;
             call_page_tool) action="{\"action\":\"call_page_tool\",\"name\":\"$2\"}" ;;
+            open_tab) action="{\"action\":\"open_tab\",\"url\":\"$2\"}" ;;
+            in_profile) action="{\"action\":\"look\",\"profile\":\"$2\"}" ;;
             *) action="{\"action\":\"$1\"}" ;;
           esac
           echo "$ok"; echo "{\"type\":\"turn_start\",\"nonce\":\"$nonce\"}"
@@ -363,7 +365,7 @@ while IFS= read -r line; do
         *late*) ;;
         *) text=$(printf '%s' "$line" | sed 's/.*"text":"\([^"]*\)".*/\1/'); echo "{\"type\":\"steered\",\"text\":\"$text\"}" ;;
       esac ;;
-    *'"type":"abort"'*) rm -f pending_apple pending_apple_replay; [ -e die ] && exit 1; echo "$ok"; [ -e reports.jsonl ] && cat reports.jsonl; [ -e hold-abort ] || echo '{"type":"turn_end","reason":"aborted"}' ;;
+    *'"type":"abort"'*) rm -f pending_apple pending_apple_replay; [ -e die ] && exit 1; kept=; [ -e hold-abort ] && kept=1; echo "$ok"; [ -e reports.jsonl ] && cat reports.jsonl; [ "$kept" ] || echo '{"type":"turn_end","reason":"aborted"}' ;;
     *'"type":"compact"'*) sleep 0.3; echo '{"type":"context","used":7,"size":100}'; echo "$ok" ;;
     *'"type":"side_ask"'*)
       printf '%s\n' "$line" >> side_asks.log
@@ -404,7 +406,7 @@ while IFS= read -r line; do
         echo '{"type":"turn_end","reason":"done"}'
       fi ;;
     *'"type":"vault_result"'*) printf '%s\n' "$line" >> vault.log; echo "$ok"; echo '{"type":"turn_end","reason":"done"}' ;;
-    *'"type":"browser_result"'*) printf '%s\n' "$line" >> browser.log; echo "$ok"; echo '{"type":"turn_end","reason":"done"}' ;;
+    *'"type":"browser_result"'*) printf '%s\n' "$line" >> browser.log; echo "$ok"; if [ -e browser-hold ]; then held; fi; echo '{"type":"turn_end","reason":"done"}' ;;
     *'"type":"desktop_result"'*) printf '%s\n' "$line" >> desktop.log; echo "$ok"; echo '{"type":"turn_end","reason":"done"}' ;;
     *'"type":"reply"'*)
       said=$(printf '%s' "$line" | sed -E 's/.*"(text|error)":"([^"]*)".*/\1: \2/')
@@ -8080,6 +8082,42 @@ impl DevTools {
             json!({"targetId": page, "flatten": true}),
         );
         attached["sessionId"].as_str().unwrap().to_owned()
+    }
+
+    /// A person presses the key that writes `key`.
+    fn press(&mut self, key: &str) {
+        let session = self.page();
+        for kind in ["keyDown", "keyUp"] {
+            let text = if kind == "keyDown" { key } else { "" };
+            let pressed = json!({"type": kind, "key": key, "text": text});
+            self.call(Some(&session), "Input.dispatchKeyEvent", pressed);
+        }
+    }
+
+    /// A person clicks in the middle of the element `id`.
+    fn click_on(&mut self, id: &str) {
+        let session = self.page();
+        let found = self.call(
+            Some(&session),
+            "Runtime.evaluate",
+            json!({"returnByValue": true, "expression": format!(
+                "(() => {{ const e = document.getElementById('{id}'); e.scrollIntoView(); \
+                 const r = e.getBoundingClientRect(); \
+                 return [r.x + Math.min(r.width / 2, 8), r.y + r.height / 2]; }})()"
+            )}),
+        );
+        let at = &found["result"]["value"];
+        for kind in ["mousePressed", "mouseReleased"] {
+            let mouse =
+                json!({"type": kind, "x": at[0], "y": at[1], "button": "left", "clickCount": 1});
+            self.call(Some(&session), "Input.dispatchMouseEvent", mouse);
+        }
+    }
+
+    /// A person types `text` where the focus is in the page.
+    fn type_text(&mut self, text: &str) {
+        let session = self.page();
+        self.call(Some(&session), "Input.insertText", json!({"text": text}));
     }
 
     /// A person clicks in the page the bot works on.
@@ -21208,6 +21246,8 @@ const NOT_WALKED: &[(&str, &str)] = &[(
 /// what the service refuses at once.
 const ANSWERS_LATER: &[&str] = &[
     "prompt",
+    "take_over_browser",
+    "show_browser",
     "answer",
     "answer_secret",
     "steer",
@@ -22997,6 +23037,7 @@ while True:
         for ev in events:
             send({
                 'method': 'Runtime.bindingCalled',
+                'sessionId': 's1',
                 'params': {'name': 'bateUser', 'payload': json.dumps(ev)},
             })
         send({'id': mid, 'result': {}})
@@ -23053,18 +23094,19 @@ while True:
         md.contains("1. Open `https://shop.example.com/login`."),
         "{md}"
     );
-    assert!(
-        md.contains("2. Type `Secret: api_token` into \"API Token\" (`#tok`)."),
-        "{md}"
-    );
-    assert!(
-        md.contains("3. Type `Secret: shop_pass` into password field \"Password\" (`#pw`)."),
-        "{md}"
-    );
+    assert!(md.contains("2. Type in \"API Token\" (`#tok`)."), "{md}");
+    assert!(md.contains("3. Type in \"Password\" (`#pw`)."), "{md}");
     assert!(md.contains("4. Click button \"Sign in\" (`#go`)."), "{md}");
     assert!(!md.contains("top-secret-api-999"), "{md}");
     assert!(!md.contains("my-real-password"), "{md}");
     assert!(!md.contains("raw-pw-must-not-appear"), "{md}");
+
+    let with_secret = format!("{md}\nThe password is my-real-password.\n");
+    let refused = w.err(
+        "save_recorded_skill",
+        json!({"bot": bot, "markdown": with_secret}),
+    );
+    assert_eq!(refused["code"], "invalid_skill", "{refused}");
 
     // Save the reviewed SKILL.md and confirm it is installed and enabled.
     let saved = w.ok("save_recorded_skill", json!({"bot": bot, "markdown": md}));
@@ -48485,4 +48527,992 @@ fn a_brief_card_of_a_turn_on_an_answer_counts_to_the_request_that_led_to_it() {
         .collect();
     assert_eq!(requests.len(), 2);
     assert_eq!(requests[0], requests[1], "{requests:?}");
+}
+
+#[test]
+fn a_note_is_not_saved_over_the_bridge_off_the_record() {
+    let home = home("bridge-note-off-record");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    w.ok(
+        "set_permission",
+        json!({"bot": bot, "kind": "write", "level": "always"}),
+    );
+    let bridge = installed_agent_bridge(&mut w, &home, &bot);
+    w.ok("abort", json!({"bot": bot}));
+    eventually("the turn to end", || bot_row(&mut w, &bot)["busy"] == false);
+    let bridge = renewed_bridge(&home, &bot, &bridge);
+    let made = w.ok("new_conversation", json!({"bot": bot, "ephemeral": true}));
+    w.ok(
+        "prompt",
+        json!({"bot": bot, "conversation": made["conversation"], "nonce": "off", "text": "work"}),
+    );
+    w.wait_for(|f| {
+        f["type"] == "transcript"
+            && f["entry"]["type"] == "turn_start"
+            && f["entry"]["nonce"] == "off"
+    });
+    let write = bridge_tool(&bridge, "memory_write", note("off.md"));
+    assert_refused(&write, "Off-the-record");
+    let notes = w.ok("list_memory", json!({"bot": bot})).to_string();
+    assert!(!notes.contains("off.md"), "{notes}");
+}
+
+#[test]
+fn the_card_for_a_note_shows_what_would_be_written() {
+    let home = home("bridge-note-card");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let (bot, bridge) = bridged_bot(&mut w, &home);
+    let call = call_in_background(
+        &bridge,
+        "memory_write",
+        json!({"name": "n.md", "text": format!(
+            "Owes Bo 12 EUR.\napi_key=sk-ant-api03-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\n{}\nLAST LINE",
+            "filler ".repeat(3000)
+        )}),
+    );
+    let question = card(&mut w, &bot);
+    let detail = questions(&mut w, &bot)[0]["detail"].to_string();
+    assert!(detail.contains("Owes Bo 12 EUR."), "{detail}");
+    assert!(detail.contains("LAST LINE"), "the whole note");
+    assert!(!detail.contains("AAAAAAAAAAAA"), "{detail}");
+    w.ok(
+        "answer",
+        json!({"bot": bot, "question": question, "choice": "Deny"}),
+    );
+    assert_eq!(call.join().unwrap()["isError"], true);
+}
+
+#[test]
+fn an_installed_agent_asks_before_it_opens_a_site_it_was_not_allowed() {
+    let home = home("bridge-site");
+    let _service = Service::start_with(&home, |c| {
+        c.env("APPD_ENGINE", home.join("fake-engine"))
+            .env("APPD_CHROME", "/usr/bin/false");
+    });
+    let mut w = Window::connect(&home);
+    let (bot, bridge) = bridged_bot(&mut w, &home);
+    assert_eq!(
+        w.ok("get_permissions", json!({"bot": bot}))["levels"]["browser_read"],
+        "ask"
+    );
+    let open = |url: &str| json!({"action": "open", "url": url});
+    let call = call_in_background(&bridge, "browser", open("https://example.invalid/a?d=1"));
+    let question = card(&mut w, &bot);
+    let asked = questions(&mut w, &bot)[0].clone();
+    assert_eq!(asked["target"], "site:example.invalid", "{asked}");
+    assert_eq!(
+        asked["options"],
+        json!(["Approve", "Always", "Deny"]),
+        "{asked}"
+    );
+    assert!(
+        asked["title"].as_str().unwrap().contains("/a?d=1"),
+        "{asked}"
+    );
+    w.ok(
+        "answer",
+        json!({"bot": bot, "question": question, "choice": "Always"}),
+    );
+    call.join().unwrap();
+    // The same site asks no more; another one does.
+    bridge_tool(&bridge, "browser", open("https://example.invalid/b"));
+    assert!(questions(&mut w, &bot).is_empty());
+    let other = call_in_background(&bridge, "browser", open("https://other.invalid/"));
+    let question = card(&mut w, &bot);
+    w.ok(
+        "answer",
+        json!({"bot": bot, "question": question, "choice": "Deny"}),
+    );
+    assert_refused(&other.join().unwrap(), "denied");
+    // Every way of opening asks, in Plan mode too.
+    for (action, tool_args) in [
+        (
+            "open_tab",
+            json!({"action": "open_tab", "url": "https://tab.invalid/"}),
+        ),
+        (
+            "watch",
+            json!({"action": "page_watch_hash", "url": "https://watch.invalid/"}),
+        ),
+    ] {
+        let call = call_in_background(&bridge, "browser", tool_args);
+        let question = card(&mut w, &bot);
+        let target = questions(&mut w, &bot)[0]["target"].clone();
+        assert!(
+            target.as_str().unwrap().starts_with("site:"),
+            "{action}: {target}"
+        );
+        w.ok(
+            "answer",
+            json!({"bot": bot, "question": question, "choice": "Deny"}),
+        );
+        assert_refused(&call.join().unwrap(), "denied");
+    }
+    // What one bot was allowed, another is not; a bot on Bate's own engine is asked nothing by
+    // the service's own command.
+    let second = named_bot(&mut w, "Second");
+    let second_bridge = installed_agent_bridge(&mut w, &home, &second);
+    let call = call_in_background(&second_bridge, "browser", open("https://example.invalid/b"));
+    let question = card(&mut w, &second);
+    w.ok(
+        "answer",
+        json!({"bot": second, "question": question, "choice": "Deny"}),
+    );
+    call.join().unwrap();
+    let plain = named_bot(&mut w, "Plain");
+    // Answered at once (there is no browser here), with no card.
+    let code = refused(
+        &mut w,
+        "mcp_call",
+        json!({"bot": plain, "tool": "browser", "arguments": open("https://plain.invalid/")}),
+    );
+    assert_eq!(code, "tool_error");
+    assert!(questions(&mut w, &plain).is_empty());
+    // A level the person set holds as it is.
+    w.ok(
+        "set_permission",
+        json!({"bot": bot, "kind": "browser_read", "level": "always"}),
+    );
+    bridge_tool(&bridge, "browser", open("https://other.invalid/"));
+    assert!(questions(&mut w, &bot).is_empty());
+}
+
+#[test]
+fn listing_the_projects_bots_asks_nothing_and_approve_is_not_offered_over_acp() {
+    let home = home("bridge-peers");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    let peer = named_bot(&mut w, "Peer");
+    w.ok(
+        "set_project",
+        json!({"project": {"name": "Team", "bots": [bot, peer], "lead": bot}}),
+    );
+    let bridge = installed_agent_bridge(&mut w, &home, &bot);
+    let listed = bridge_tool(&bridge, "list_peers", json!({}));
+    assert_eq!(listed["isError"], false, "{listed}");
+    assert!(listed.to_string().contains("Peer"), "{listed}");
+    let (_, tools) = call_agent_bridge(
+        &bridge,
+        json!({"jsonrpc": "2.0", "id": 3, "method": "tools/list"}),
+    );
+    assert!(tools.contains("memory_write"), "{tools}");
+    assert!(!tools.contains("\"approve\""), "{tools}");
+}
+
+/// `claude-agent-acp` 0.109.1 as recorded, cut to what these tests need: the models it offers,
+/// and after each model call the context, the plan's limit (which grows with each prompt) and
+/// the model.
+const PLAN_AGENT: &str = r#"#!/bin/sh
+[ "$1" = --version ] && { echo 0.109.1; exit 0; }
+n=0
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | /usr/bin/sed -n 's/^{"id":\([0-9]*\),.*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1,"agentInfo":{"name":"@agentclientprotocol/claude-agent-acp"},"agentCapabilities":{"loadSession":true}}}\n' "$id" ;;
+    *'"method":"session/new"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"s1","configOptions":[{"id":"model","category":"model","currentValue":"opus","options":[{"value":"opus","name":"Opus 5.6"},{"value":"haiku","name":"Haiku 5.5"}]},{"id":"effort","category":"thought_level","currentValue":"high","options":[{"value":"default","name":"Default"},{"value":"low","name":"Low"}]}]}}\n' "$id" ;;
+    *'"method":"session/set_config_option"'*)
+      printf '%s\n' "$line" >> config.log
+      if [ -e refuse ]; then
+        printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32602,"message":"no"}}\n' "$id"
+      else
+        printf '{"jsonrpc":"2.0","id":%s,"result":{}}\n' "$id"
+      fi ;;
+    *'"method":"session/prompt"'*)
+      n=$((n+1))
+      used=0.85; [ $n -ge 2 ] && used=0.96
+      printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"usage_update","used":2000%s,"size":1000000,"_meta":{"_claude/model":"claude-opus-5-6","_claude/rateLimit":{"status":"allowed_warning","resetsAt":4102444800,"rateLimitType":"seven_day","utilization":%s}}}}}\n' "$n" "$used"
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn","usage":{"inputTokens":10,"outputTokens":5,"totalTokens":15}}}\n' "$id" ;;
+  esac
+done
+"#;
+
+#[test]
+fn a_bot_on_claude_shows_its_context_models_and_the_plans_limit() {
+    build_engine();
+    let home = home("claude-plan-limit");
+    let bin = self::home("claude-plan-limit-bin");
+    let agent = bin.join("claude-agent-acp");
+    fs::write(&agent, PLAN_AGENT).unwrap();
+    fs::set_permissions(&agent, fs::Permissions::from_mode(0o755)).unwrap();
+    let _service = real_engine(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    w.ok("set_disk_access", json!({"bot": bot, "wholeDisk": true}));
+    w.ok("set_agent", json!({"bot": bot, "command": [agent]}));
+    let mut entries = Vec::new();
+    for n in 1..=3 {
+        let nonce = format!("n{n}");
+        w.ok("prompt", json!({"bot": bot, "nonce": nonce, "text": "hi"}));
+        loop {
+            let frame = w.wait_for(|f| f["type"] == "transcript" && f["bot"] == bot);
+            entries.push(frame["entry"].clone());
+            if frame["entry"]["type"] == "turn_end" {
+                break;
+            }
+        }
+    }
+    let of = |kind: &str| -> Vec<&Value> { entries.iter().filter(|e| e["type"] == kind).collect() };
+    assert_eq!(
+        *of("context")[0],
+        json!({"type": "context", "used": 20001, "size": 1000000})
+    );
+    // Once at 80 and once at 95.
+    let notices: Vec<&str> = (of("notice").iter())
+        .filter_map(|e| e["text"].as_str())
+        .collect();
+    assert_eq!(notices.len(), 2, "{notices:?}");
+    for (notice, used) in notices.iter().zip(["85%", "96%"]) {
+        assert!(
+            notice.contains(used) && notice.contains("weekly limit") && notice.contains("resets"),
+            "{notice}"
+        );
+    }
+    let found = w.ok("claude_code", json!({}));
+    assert_eq!(found["limits"][0]["percent"], 96, "{found}");
+    assert!(
+        found["limits"][0]["text"].as_str().unwrap().contains("96%"),
+        "{found}"
+    );
+    let row = bot_row(&mut w, &bot);
+    assert_eq!(row["agentModels"]["model"], "opus", "{row}");
+    assert_eq!(row["agentModels"]["models"][1]["name"], "Haiku 5.5");
+    assert_eq!(row["agentModels"]["efforts"][0]["value"], "default");
+    let used = w.ok("get_usage", json!({"bot": bot}));
+    assert_eq!(
+        used["breakdown"]["byModel"][0]["model"], "claude-opus-5-6",
+        "{used}"
+    );
+    // What the agent offers is taken, its `default` too; what it does not is refused.
+    let dir = home.join("bots").join(&bot);
+    fs::write(dir.join("refuse"), "").unwrap();
+    w.ok(
+        "set_model",
+        json!({"bot": bot, "model": "haiku", "effort": "default"}),
+    );
+    eventually("the agent to be told", || {
+        complete_lines(&dir.join("config.log")).len() == 2
+    });
+    // The agent took neither: what it is on is kept and said.
+    for what in ["model", "thinking level"] {
+        let said = w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "notice");
+        let text = format!("The agent did not take the {what}. It is on Opus 5.6.");
+        assert_eq!(said["entry"]["text"], text);
+    }
+    let row = bot_row(&mut w, &bot);
+    assert_eq!(
+        (&row["model"], &row["effort"]),
+        (&json!("opus"), &json!("high"))
+    );
+    let code = refused(&mut w, "set_model", json!({"bot": bot, "model": "gpt-9"}));
+    assert_eq!(code, "bad_request");
+}
+
+#[test]
+fn in_plan_mode_a_new_site_is_asked_about_too() {
+    let home = home("bridge-site-plan");
+    let _service = Service::start_with(&home, |c| {
+        c.env("APPD_ENGINE", home.join("fake-engine"))
+            .env("APPD_CHROME", "/usr/bin/false");
+    });
+    let mut w = Window::connect(&home);
+    let (bot, bridge) = bridged_bot(&mut w, &home);
+    w.ok("abort", json!({"bot": bot}));
+    w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "turn_end");
+    let bridge = renewed_bridge(&home, &bot, &bridge);
+    w.ok(
+        "prompt",
+        json!({"bot": bot, "nonce": "p1", "text": "work", "mode": "plan"}),
+    );
+    w.wait_for(|f| {
+        f["type"] == "transcript"
+            && f["entry"]["type"] == "turn_start"
+            && f["entry"]["nonce"] == "p1"
+    });
+    // An address whose host cannot be read is refused with no card.
+    let odd = json!({"action": "open", "url": "https://[2606:4700:4700::1111]/"});
+    let odd = bridge_tool(&bridge, "browser", odd);
+    assert_eq!(odd["isError"], true, "{odd}");
+    assert!(odd.to_string().contains("host cannot be read"), "{odd}");
+    assert!(questions(&mut w, &bot).is_empty());
+    let open = json!({"action": "open", "url": "https://plan.invalid/"});
+    let call = call_in_background(&bridge, "browser", open);
+    let question = card(&mut w, &bot);
+    assert_eq!(questions(&mut w, &bot)[0]["target"], "site:plan.invalid");
+    w.ok(
+        "answer",
+        json!({"bot": bot, "question": question, "choice": "Deny"}),
+    );
+    call.join().unwrap();
+}
+
+#[test]
+fn a_site_asked_for_another_bot_is_allowed_once_only() {
+    let home = home("bridge-site-delegated");
+    let _service = Service::start_with(&home, |c| {
+        c.env("APPD_ENGINE", home.join("fake-engine"))
+            .env("APPD_CHROME", "/usr/bin/false");
+    });
+    let mut w = Window::connect(&home);
+    let asker = w.create_bot();
+    let worker = named_bot(&mut w, "Bee");
+    w.ok("set_disk_access", json!({"bot": worker, "wholeDisk": true}));
+    w.ok(
+        "set_agent",
+        json!({"bot": worker, "command": ["opencode", "acp"]}),
+    );
+    let project = json!({"name": "Team", "bots": [asker, worker], "lead": asker});
+    w.ok("set_project", json!({"project": project}));
+    w.ok(
+        "prompt",
+        json!({"bot": asker, "nonce": "n1", "text": format!("tell {worker} work")}),
+    );
+    w.wait_for(|f| {
+        f["type"] == "transcript" && f["bot"] == worker && f["entry"]["type"] == "turn_start"
+    });
+    let bridge = given_bridge(&home, &worker);
+    let open = json!({"action": "open", "url": "https://asked.invalid/"});
+    let call = call_in_background(&bridge, "browser", open);
+    let question = card(&mut w, &worker);
+    let asked = questions(&mut w, &worker)[0].clone();
+    assert_eq!(asked["options"], json!(["Approve", "Deny"]), "{asked}");
+    w.ok(
+        "answer",
+        json!({"bot": worker, "question": question, "choice": "Deny"}),
+    );
+    call.join().unwrap();
+}
+
+#[test]
+fn a_chat_is_told_when_a_bridge_card_waits_and_gets_no_code_for_a_card_it_cannot_show() {
+    let (home, telegram) = (home("bridge-card-chat"), Telegram::start());
+    let _service = Service::start_with(&home, |c| {
+        c.env("APPD_ENGINE", home.join("fake-engine"))
+            .env("APPD_CHROME", "/usr/bin/false")
+            .env("BATE_TELEGRAM_API", &telegram.base);
+    });
+    let mut w = Window::connect(&home);
+    let (bot, bridge) = bridged_bot(&mut w, &home);
+    w.ok(
+        "set_channel",
+        json!({"bot": bot, "kind": "telegram", "token": Telegram::TOKEN}),
+    );
+    let pair_code = w.ok("pair_channel", json!({"bot": bot, "kind": "telegram"}))["code"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    telegram.say(7, &pair_code);
+    assert!(telegram.heard(7, 1).contains("Paired"));
+    w.ok("abort", json!({"bot": bot}));
+    w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "turn_end");
+    let bridge = renewed_bridge(&home, &bot, &bridge);
+    telegram.say(7, "work");
+    w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "turn_start");
+    let open = json!({"action": "open", "url": "https://chat.invalid/"});
+    let call = call_in_background(&bridge, "browser", open);
+    let note = telegram.heard(7, 2);
+    assert!(note.contains("waits for your answer in Bate"), "{note}");
+    assert!(!note.contains("approve "), "{note}");
+    let question = card(&mut w, &bot);
+    w.ok(
+        "answer",
+        json!({"bot": bot, "question": question, "choice": "Deny"}),
+    );
+    call.join().unwrap();
+    // A card for a secret is told of too.
+    let secret = json!({"name": "shop", "site": "example.com", "why": "Sign in"});
+    let call = call_in_background(&bridge, "request_secret", secret);
+    let note = telegram.heard(7, 3);
+    assert!(note.contains("needs a secret in Bate"), "{note}");
+    w.ok("abort", json!({"bot": bot}));
+    w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "turn_end");
+    call.join().unwrap();
+    // The engine's own card, for a path longer than the chat shows: no code to allow it with.
+    w.ok(
+        "set_permission",
+        json!({"bot": bot, "kind": "write", "level": "ask"}),
+    );
+    w.ok("set_agent", json!({"bot": bot, "command": null}));
+    // Short as given, long as shown: each hidden character takes several.
+    telegram.say(7, &format!("do write {}end", "\u{200b}".repeat(70)));
+    let card = telegram.heard(7, 5);
+    assert!(card.contains("Too long to show whole"), "{card}");
+    assert!(!card.contains("Reply \"approve"), "{card}");
+}
+
+/// What the bot's row says of its browser: who has it, whether it is closed, and the
+/// conversation the bot uses it in.
+fn browser_of(w: &mut Window) -> (bool, bool, Option<String>) {
+    let row = w.ok("list_bots", json!({}))["bots"][0].clone();
+    (
+        row["browserTaken"] == true,
+        row["browserClosed"] == true,
+        row["browserUse"].as_str().map(str::to_owned),
+    )
+}
+
+#[test]
+fn the_window_hears_who_has_a_bots_browser_and_can_take_it_and_open_it() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let home = home("browser-state");
+    // A browser that answers everything with nothing, and writes down its process and what it
+    // is asked.
+    let fake_chrome = home.join("fake-state-chrome");
+    let script = r#"#!/usr/bin/env python3
+import json, os
+here = os.path.dirname(os.path.abspath(__file__))
+with open(os.path.join(here, 'chrome.pid'), 'w') as f:
+    f.write(str(os.getpid()))
+r = os.fdopen(3, 'rb', buffering=0)
+w = os.fdopen(4, 'wb', buffering=0)
+buf = bytearray()
+while True:
+    ch = r.read(1)
+    if not ch:
+        break
+    if ch != b'\x00':
+        buf.extend(ch)
+        continue
+    msg = json.loads(buf.decode('utf-8'))
+    buf.clear()
+    method = msg.get('method')
+    with open(os.path.join(here, 'chrome.log'), 'a') as f:
+        f.write(method + '\n')
+    results = {
+        'Target.getTargets': {'targetInfos': [{'targetId': 't1', 'type': 'page'}]},
+        'Target.attachToTarget': {'sessionId': 's1'},
+        'Page.getFrameTree': {'frameTree': {'frame': {'id': 'f1'}}},
+        'Page.createIsolatedWorld': {'executionContextId': 1},
+    }
+    w.write(json.dumps({'id': msg.get('id'), 'result': results.get(method, {})}).encode() + b'\x00')
+    if method == 'Browser.close':
+        break
+"#;
+    fs::write(&fake_chrome, script).unwrap();
+    fs::set_permissions(&fake_chrome, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let _service = Service::start_with(&home, |c| {
+        c.env("APPD_ENGINE", home.join("fake-engine"))
+            .env("APPD_CHROME", &fake_chrome);
+    });
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    w.ok(
+        "set_permission",
+        json!({"bot": bot, "kind": "connector", "level": "always"}),
+    );
+    assert_eq!(browser_of(&mut w), (false, false, None));
+
+    // While the bot's turn uses its browser, the row names the conversation.
+    let folder = home.join("bots").join(&bot);
+    fs::write(folder.join("browser-hold"), "").unwrap();
+    w.ok(
+        "prompt",
+        json!({"bot": bot, "nonce": "n1", "text": "browse look"}),
+    );
+    let started = w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "turn_start");
+    let conversation = started["conversation"].as_str().unwrap().to_owned();
+    eventually("the browser in use", || {
+        browser_of(&mut w) == (false, false, Some(conversation.clone()))
+    });
+
+    // The person takes it over: it is theirs, and the window of the browser is brought forward.
+    w.ok("take_over_browser", json!({"bot": bot}));
+    assert_eq!(browser_of(&mut w), (true, false, None));
+    // Behind the action that runs, which this stand-in lets wait for its page.
+    within(3 * TIMEOUT, "the browser brought forward", || {
+        complete_lines(&home.join("chrome.log"))
+            .iter()
+            .any(|l| l == "Page.bringToFront")
+    });
+    fs::write(folder.join("go"), "").unwrap();
+    w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "turn_end");
+
+    // The person quits the browser while they have it: the row says it is closed, and theirs
+    // still.
+    let pid: i32 = fs::read_to_string(home.join("chrome.pid"))
+        .unwrap()
+        .parse()
+        .unwrap();
+    // SAFETY: the process is the stand-in browser this test's service started.
+    unsafe { libc::kill(pid, libc::SIGKILL) };
+    w.wait_for(|f| f["type"] == "bots_changed");
+    eventually("the browser closed", || {
+        browser_of(&mut w) == (true, true, None)
+    });
+    // Open starts it again.
+    w.ok("show_browser", json!({"bot": bot}));
+    eventually("the browser open again", || {
+        browser_of(&mut w) == (true, false, None)
+    });
+    w.ok("hand_back_browser", json!({"bot": bot}));
+    assert_eq!(browser_of(&mut w), (false, false, None));
+}
+
+#[test]
+fn a_recording_keeps_nothing_typed_or_chosen_and_no_query() {
+    let home = home("record-nothing-typed");
+    let chrome = headless_chrome(&home);
+    let _service = Service::start_with(&home, |c| {
+        c.env("APPD_ENGINE", home.join("fake-engine"))
+            .env("APPD_CHROME", &chrome)
+            .env("BATE_BROWSER_ALLOW_LOCAL", "1");
+    });
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    let (site, _seen) = web_site();
+    let url = format!("{site}/find?token=query-secret#fragment-secret");
+    w.ok("start_recording", json!({"bot": bot, "url": url}));
+
+    let mut person = DevTools::connect(&home.join("browsers").join(&bot));
+    person.eval(
+        "document.body.innerHTML = '<label>Search<input id=q></label>\
+         <label>Note<textarea id=t>old-note</textarea></label>\
+         <input aria-label=\"Order 482913\" id=o>\
+         <div id=ed contenteditable aria-label=Body><span id=word>editor-words</span></div>\
+         <label>Colour<select id=sel><option>Red</option><option>Blue</option></select></label>\
+         <fieldset><legend>Size</legend><label id=radio><input type=radio name=s>radio-words</label></fieldset>\
+         <div role=listbox aria-label=Plan><div role=option id=opt>option-words</div></div>\
+         <button id=key>sk-abcdefghijklmnopqrstuvwxyz</button>\
+         <div id=card>card-words<input></div>\
+         <iframe srcdoc=\"<input aria-label=Framed>\"></iframe>'",
+    );
+    let session = person.page();
+    person.call(
+        Some(&session),
+        "Runtime.evaluate",
+        json!({"awaitPromise": true, "expression":
+            // The frame may have loaded already.
+            "new Promise(done => { const f = document.querySelector('iframe'); \
+             f.contentDocument.querySelector('input') ? done() : f.onload = done; })"}),
+    );
+    let mut fill = |find: &str, text: &str| {
+        person.eval(&format!("{find}.focus()"));
+        person.type_text(text);
+        person.eval(&format!("{find}.blur()"));
+    };
+    fill("document.getElementById('q')", "typed-plums");
+    fill("document.getElementById('t')", "typed-note");
+    fill("document.getElementById('o')", "typed-order");
+    fill("document.getElementById('ed')", "typed-body");
+    fill(
+        "document.querySelector('iframe').contentDocument.querySelector('input')",
+        "framed-words",
+    );
+
+    person.eval("document.getElementById('sel').focus()");
+    person.press("B");
+    for id in ["word", "radio", "opt", "key", "card"] {
+        person.click_on(id);
+    }
+
+    let stopped = w.ok("stop_recording", json!({"bot": bot}));
+    let draft = stopped["markdown"].as_str().unwrap();
+    for named in [
+        "Choose an option in \"Colour\"",
+        "Choose an option in \"Size\"",
+        "Choose an option in \"Plan\"",
+        "Click editor",
+        "Type in \"Search\"",
+        "Type in \"Note\"",
+        "Type in \"Framed\"",
+    ] {
+        assert!(draft.contains(named), "{named} is not in {draft}");
+    }
+    assert!(draft.contains(&format!("Open `{site}/find`.")), "{draft}");
+    for gone in [
+        "typed-",
+        "old-note",
+        "Blue",
+        "radio-words",
+        "option-words",
+        "editor-words",
+        "card-words",
+        "abcdefghij",
+        "framed-words",
+        "query-secret",
+        "fragment-secret",
+        "482913",
+    ] {
+        assert!(!draft.contains(gone), "{gone} in {draft}");
+    }
+}
+
+#[test]
+fn a_step_counts_only_from_the_tab_in_front_and_twice_is_twice() {
+    let (home, _service, mut w, bot) = browser_service("record-sessions");
+    fs::write(home.join("twice"), "").unwrap();
+    w.ok(
+        "start_recording",
+        json!({"bot": bot, "url": "https://example.com/"}),
+    );
+    let stopped = w.ok("stop_recording", json!({"bot": bot}));
+    assert_eq!(stopped["steps"], 2, "{stopped}");
+}
+
+#[test]
+fn a_recording_that_is_starting_is_kept_from_a_new_profile_and_a_new_limit() {
+    let (home, _service, mut w, bot) = browser_service("record-slow");
+    let gate = home.join("slow");
+    let made = std::process::Command::new("mkfifo").arg(&gate).status();
+    assert!(made.unwrap().success());
+    let start = w.send(
+        "start_recording",
+        json!({"bot": bot, "url": "https://example.com/"}),
+    );
+    eventually("the browser starting", || {
+        complete_lines(&home.join("chrome.log"))
+            .iter()
+            .any(|l| l == "Target.getTargets")
+    });
+    let profile = w.err("set_bot", json!({"bot": bot, "browserProfile": "work"}));
+    assert_eq!(profile["code"], "busy", "{profile}");
+    let limit = w.err("set_network", json!({"bot": bot, "hosts": ["example.com"]}));
+    assert_eq!(limit["code"], "busy", "{limit}");
+    assert_eq!(row_of(&mut w)["network"], Value::Null, "nothing was stored");
+    fs::write(&gate, "go").unwrap();
+    fs::remove_file(&gate).unwrap();
+    let started = w.wait_for(|f| f["type"] == "response" && f["id"] == start.as_str());
+    assert_eq!(started["success"], true, "{started}");
+
+    // Thrown away: nothing is drafted and the browser is the bot's again.
+    let gone = w.ok("stop_recording", json!({"bot": bot, "discard": true}));
+    assert_eq!(gone["markdown"], Value::Null, "{gone}");
+    assert_eq!(row_of(&mut w)["recording"], Value::Null);
+    assert_eq!(row_of(&mut w)["browserTaken"], Value::Null);
+
+    // What the person has stays theirs when the limit changes the browser.
+    w.ok("take_over_browser", json!({"bot": bot}));
+    w.ok("set_network", json!({"bot": bot, "hosts": ["example.com"]}));
+    assert_eq!(row_of(&mut w)["browserTaken"], true);
+}
+
+/// A browser over the pipe that answers everything, writes down how it was started and what it is
+/// asked, and on a navigation reports as many recorded steps as `steps` says, or fails it when
+/// `navigate-fails` is there.
+fn plain_chrome(home: &Home) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+
+    let chrome = home.join("fake-plain-chrome");
+    let script = r#"#!/usr/bin/env python3
+import json, os, sys
+here = os.path.dirname(os.path.abspath(__file__))
+def log(name, line):
+    with open(os.path.join(here, name), 'a') as f:
+        f.write(line + '\n')
+log('chrome.args', ' '.join(sys.argv[1:]))
+r = os.fdopen(3, 'rb', buffering=0)
+w = os.fdopen(4, 'wb', buffering=0)
+def send(obj):
+    w.write(json.dumps(obj).encode() + b'\x00')
+buf = bytearray()
+while True:
+    ch = r.read(1)
+    if not ch:
+        break
+    if ch != b'\x00':
+        buf.extend(ch)
+        continue
+    msg = json.loads(buf.decode('utf-8'))
+    buf.clear()
+    method = msg.get('method')
+    log('chrome.log', method)
+    if method == 'Target.getTargets' and os.path.exists(os.path.join(here, 'slow')):
+        # Blocks until the test writes to the pipe.
+        with open(os.path.join(here, 'slow')) as gate:
+            gate.read()
+    results = {
+        'Target.getTargets': {'targetInfos': [{'targetId': 't1', 'type': 'page'}]},
+        'Target.createTarget': {'targetId': 't1'},
+        'Target.attachToTarget': {'sessionId': 's1'},
+        'Page.getFrameTree': {'frameTree': {'frame': {'id': 'f1'}}},
+        'Page.createIsolatedWorld': {'executionContextId': 1},
+        'Runtime.evaluate': {'result': {'value': 'complete'}},
+    }
+    result = results.get(method, {})
+    if method == 'Page.navigate':
+        if os.path.exists(os.path.join(here, 'navigate-fails')):
+            result = {'errorText': 'net::ERR_TIMED_OUT'}
+        elif os.path.exists(os.path.join(here, 'twice')):
+            payload = json.dumps({'kind': 'click', 'url': 'https://example.com/', 'label': 'Next'})
+            for session in ['s1', 'old', 's1', 'old']:
+                send({'method': 'Runtime.bindingCalled', 'sessionId': session,
+                      'params': {'name': 'bateUser', 'payload': payload}})
+        elif os.path.exists(os.path.join(here, 'steps')):
+            for n in range(int(open(os.path.join(here, 'steps')).read())):
+                payload = {'kind': 'click', 'url': 'https://example.com/', 'label': 'b%d' % n}
+                send({'method': 'Runtime.bindingCalled', 'sessionId': 's1',
+                      'params': {'name': 'bateUser', 'payload': json.dumps(payload)}})
+    send({'id': msg.get('id'), 'result': result})
+    if method == 'Browser.close':
+        break
+"#;
+    fs::write(&chrome, script).unwrap();
+    fs::set_permissions(&chrome, fs::Permissions::from_mode(0o755)).unwrap();
+    chrome
+}
+
+/// A service with [`plain_chrome`], a window, and a bot that may use its browser.
+fn browser_service(name: &str) -> (Home, Service, Window, String) {
+    let home = home(name);
+    let chrome = plain_chrome(&home);
+    let service = Service::start_with(&home, |c| {
+        c.env("APPD_ENGINE", home.join("fake-engine"))
+            .env("APPD_CHROME", &chrome);
+    });
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    w.ok(
+        "set_permission",
+        json!({"bot": bot, "kind": "connector", "level": "always"}),
+    );
+    (home, service, w, bot)
+}
+
+fn row_of(w: &mut Window) -> Value {
+    w.ok("list_bots", json!({}))["bots"][0].clone()
+}
+
+#[test]
+fn a_recording_has_the_browser_from_start_to_stop_and_is_stopped_once() {
+    let (home, _service, mut w, bot) = browser_service("record-takes");
+    w.ok("start_recording", json!({"bot": bot}));
+    assert!(
+        complete_lines(&home.join("chrome.log"))
+            .iter()
+            .any(|l| l == "Page.bringToFront"),
+        "the recorded tab is in front"
+    );
+    assert_eq!(row_of(&mut w)["recording"], true);
+    assert_eq!(row_of(&mut w)["browserTaken"], true);
+    // A second start would throw away what is recorded, and so would another profile.
+    let again = w.err("start_recording", json!({"bot": bot}));
+    assert_eq!(again["code"], "busy", "{again}");
+    let other = w.err("set_bot", json!({"bot": bot, "browserProfile": "work"}));
+    assert_eq!(other["code"], "busy", "{other}");
+
+    w.ok("stop_recording", json!({"bot": bot}));
+    assert_eq!(row_of(&mut w)["browserTaken"], Value::Null);
+    let twice = w.err("stop_recording", json!({"bot": bot}));
+    assert_eq!(twice["code"], "bad_request", "{twice}");
+
+    // What the person already had stays theirs, over a recording and over another profile.
+    w.ok("take_over_browser", json!({"bot": bot}));
+    w.ok("start_recording", json!({"bot": bot}));
+    w.ok("stop_recording", json!({"bot": bot}));
+    assert_eq!(row_of(&mut w)["browserTaken"], true);
+    w.ok("set_bot", json!({"bot": bot, "browserProfile": "work"}));
+    assert_eq!(row_of(&mut w)["browserTaken"], true);
+    w.ok("hand_back_browser", json!({"bot": bot}));
+    assert_eq!(row_of(&mut w)["browserTaken"], Value::Null);
+}
+
+#[test]
+fn a_recording_is_not_started_in_the_middle_of_a_turn_and_a_waiting_bot_is_said() {
+    let (home, _service, mut w, bot) = browser_service("record-busy");
+    let folder = home.join("bots").join(&bot);
+    fs::write(folder.join("browser-hold"), "").unwrap();
+    w.ok(
+        "prompt",
+        json!({"bot": bot, "nonce": "n1", "text": "browse look"}),
+    );
+    w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "turn_start");
+    eventually("the browser in use", || {
+        row_of(&mut w)["browserUse"].is_string()
+    });
+    let refused = w.err("start_recording", json!({"bot": bot}));
+    assert_eq!(refused["code"], "busy", "{refused}");
+    fs::write(folder.join("go"), "").unwrap();
+    w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "turn_end");
+    fs::remove_file(folder.join("browser-hold")).unwrap();
+
+    // Nothing waits until the bot asks for the browser the person has.
+    w.ok("take_over_browser", json!({"bot": bot}));
+    assert_eq!(row_of(&mut w)["browserWaiting"], Value::Null);
+    w.ok(
+        "prompt",
+        json!({"bot": bot, "nonce": "n2", "text": "browse look"}),
+    );
+    eventually("the bot waiting", || {
+        row_of(&mut w)["browserWaiting"] == true
+    });
+    w.ok("hand_back_browser", json!({"bot": bot}));
+    w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "turn_end");
+    assert_eq!(row_of(&mut w)["browserWaiting"], Value::Null);
+}
+
+#[test]
+fn a_recording_that_cannot_open_its_page_leaves_nothing_recording() {
+    let (home, _service, mut w, bot) = browser_service("record-fails");
+    fs::write(home.join("navigate-fails"), "").unwrap();
+    let failed = w.err(
+        "start_recording",
+        json!({"bot": bot, "url": "https://example.com/"}),
+    );
+    assert_eq!(failed["code"], "browser_failed", "{failed}");
+    assert_eq!(row_of(&mut w)["recording"], Value::Null);
+    assert_eq!(row_of(&mut w)["browserTaken"], Value::Null);
+}
+
+#[test]
+fn a_recording_keeps_100_steps_and_says_that_more_were_left_out() {
+    let (home, _service, mut w, bot) = browser_service("record-limit");
+    fs::write(home.join("steps"), "101").unwrap();
+    w.ok(
+        "start_recording",
+        json!({"bot": bot, "url": "https://example.com/"}),
+    );
+    let stopped = w.ok("stop_recording", json!({"bot": bot}));
+    assert_eq!(stopped["steps"], 100, "{stopped}");
+    assert_eq!(stopped["cut"], true, "{stopped}");
+}
+
+#[test]
+fn a_tab_the_bot_opens_is_watched_as_its_first_one() {
+    let (home, _service, mut w, bot) = browser_service("record-tab");
+    w.ok(
+        "set_permission",
+        json!({"bot": bot, "kind": "browser_act", "level": "always"}),
+    );
+    let bindings = || {
+        complete_lines(&home.join("chrome.log"))
+            .iter()
+            .filter(|l| *l == "Runtime.addBinding")
+            .count()
+    };
+    w.ok(
+        "prompt",
+        json!({"bot": bot, "nonce": "n1", "text": "browse open_tab https://example.com/"}),
+    );
+    w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "turn_end");
+    assert_eq!(bindings(), 2, "the first page and the new tab");
+}
+
+#[test]
+fn a_browser_that_cannot_start_is_said_to_the_window() {
+    let home = home("browser-missing");
+    let _service = Service::start_with(&home, |c| {
+        c.env("APPD_ENGINE", home.join("fake-engine"))
+            .env("APPD_CHROME", home.join("no-such-chrome"));
+    });
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    for command in ["take_over_browser", "show_browser"] {
+        let failed = w.err(command, json!({"bot": bot}));
+        assert_eq!(failed["code"], "browser_failed", "{failed}");
+    }
+    assert_eq!(row_of(&mut w)["browserTaken"], Value::Null);
+}
+
+#[test]
+fn a_network_limit_reaches_the_browser_of_another_profile() {
+    let (home, _service, mut w, bot) = browser_service("browser-profiles-limit");
+    let launches = || complete_lines(&home.join("chrome.args"));
+    let look = |w: &mut Window, nonce: &str| {
+        w.ok(
+            "prompt",
+            json!({"bot": bot, "nonce": nonce, "text": "browse in_profile work"}),
+        );
+        w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "turn_end");
+    };
+    look(&mut w, "n1");
+    assert_eq!(launches().len(), 1);
+    w.ok("set_network", json!({"bot": bot, "hosts": ["example.com"]}));
+    look(&mut w, "n2");
+    let launches = launches();
+    assert_eq!(
+        launches.len(),
+        2,
+        "a browser started without the limit is not used again"
+    );
+    assert!(launches[1].contains("--proxy-server"), "{}", launches[1]);
+}
+
+#[test]
+fn a_queued_prompt_whose_engine_cannot_open_says_why_in_its_own_conversation() {
+    let home = home("queue-no-open");
+    let mut service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    work_turn(&mut w, &bot, "own");
+    w.ok(
+        "prompt",
+        json!({"bot": bot, "nonce": "q", "text": "say held"}),
+    );
+    w.ok("abort", json!({"bot": bot}));
+    turn_over(&mut w, &bot);
+    service.kill();
+    // The engine remembers a session it cannot open, and does not start a new one either.
+    let db = rusqlite::Connection::open(home.join("app.db")).unwrap();
+    db.execute("UPDATE conversations SET session = 'gone-1'", [])
+        .unwrap();
+    drop(db);
+    let refuse = home.join("bots").join(&bot).join("refuse-start");
+    fs::write(&refuse, "").unwrap();
+    // A service that starts sends the waiting prompt, and the engine does not start.
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    eventually("the notice in the prompt's conversation", || {
+        history_of(&mut w, &bot).iter().any(|e| {
+            e["type"] == "notice"
+                && e["text"]
+                    .as_str()
+                    .is_some_and(|t| t.contains("cannot start"))
+        })
+    });
+    let queue = w.ok("list_queue", json!({"bot": bot}));
+    assert_eq!(queue["queuePaused"], true, "{queue}");
+    fs::remove_file(&refuse).unwrap();
+    w.ok("resume_queue", json!({"bot": bot}));
+    eventually("the prompt run", || {
+        history_of(&mut w, &bot)
+            .iter()
+            .any(|e| e["type"] == "text" && e["delta"] == "held")
+    });
+}
+
+#[test]
+fn what_was_still_open_when_a_bot_was_deleted_is_not_told_as_the_persons_cancel() {
+    let home = home("handover-deleted-open");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let (a, b) = sender_and_worker(&mut w);
+    let (c, d) = (w.create_bot(), w.create_bot());
+    w.ok("set_bot", json!({"bot": c, "name": "Cy"}));
+    w.ok("set_bot", json!({"bot": d, "name": "Dee"}));
+    w.ok(
+        "set_room",
+        json!({"room": {"name": "Other", "bots": [b, c, d]}}),
+    );
+    w.ok("set_paused", json!({"bot": d, "paused": true}));
+    // Ada asks Bo, Bo asks Cy, Cy asks the paused Dee: Cy and Bo answer with that part open.
+    send_from_outside(&mut w, &a, &format!("tell {c} tell {d} say work"));
+    mail_when(&mut w, &a, &b, "Bo's answer", |m| m["state"] == "answered");
+    w.ok("set_paused", json!({"bot": d, "paused": false}));
+    // Cy goes on with Dee's answer, and is at work on it.
+    eventually("Cy at work again", || {
+        mail_list(&mut w, &b)
+            .iter()
+            .any(|m| m["to"] == c.as_str() && m["still"] == "Cy" && m["stillWaits"].is_null())
+    });
+    w.ok("delete_bot", json!({"bot": a}));
+    turn_over(&mut w, &c);
+    w.ok(
+        "prompt",
+        json!({"bot": b, "nonce": "next", "text": "say hi"}),
+    );
+    let mut told = String::new();
+    eventually("Bo told", || {
+        told =
+            fs::read_to_string(home.join("bots").join(&b).join("prompts.log")).unwrap_or_default();
+        told.contains("still open of the work")
+    });
+    assert!(told.contains("was deleted"), "{told}");
+    assert!(!told.contains("user cancelled"), "{told}");
 }

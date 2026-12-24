@@ -94,6 +94,7 @@ pub fn export(cx: Ctx<'_>) -> V {
                         .child(
                             rich([
                                 span(c.name.clone()).weight(WEIGHT_STRONG),
+                                span(": "),
                                 code_span(k, &c.command),
                             ])
                             .font_size(SIZE_UI)
@@ -158,7 +159,7 @@ pub fn delete(cx: Ctx<'_>) -> V {
             k,
             cx.key("delete-cancel"),
             "Cancel",
-            Kind::Fill,
+            Kind::Ghost,
             false,
             true,
         )
@@ -181,7 +182,7 @@ pub fn delete(cx: Ctx<'_>) -> V {
             cx.key("confirm"),
             "Delete this bot?",
             flow,
-            forms::actions(vec![go, cancel]),
+            forms::actions(vec![cancel, go]),
             Some(cx.key("delete-cancel")),
             leave,
         ));

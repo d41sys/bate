@@ -15,6 +15,9 @@ const COVERS: Record<string, string> = {
   connector: "this connector tool, whatever it is given",
 };
 
+/** A permission's target as shown: a site by its host alone. */
+export const named = (target: string) => target.replace(/^site:/, "");
+
 /**
  * What a bot asks, with the choices the service offered: no "Always" where it did not offer one. `keys`
  * says the first card of a chat, whose Esc and ⌘Enter do the same as Deny and Allow once. The title and
@@ -22,7 +25,8 @@ const COVERS: Record<string, string> = {
  */
 export function QuestionCard({ q, keys, pending = false, answer }: { q: Question; keys: boolean; pending?: boolean; answer: (choice: string, secret?: string) => void }) {
   if (q.secret) return <SecretCard q={q} secret={q.secret} keys={keys} pending={pending} answer={answer} />;
-  const covers = COVERS[q.kind ?? ""] ?? "this exact action";
+  const site = q.target?.startsWith("site:") ?? false;
+  const covers = site ? "any page of this site" : (COVERS[q.kind ?? ""] ?? "this exact action");
   const tip = (choice: string) =>
     choice === "Approve" ? (keys ? "Allow once (⌘Enter)" : undefined)
     : choice === "Deny" ? (keys ? "Deny (Esc)" : undefined)
@@ -32,8 +36,9 @@ export function QuestionCard({ q, keys, pending = false, answer }: { q: Question
   return (
     <div className="question" role="group" aria-label={q.title} aria-busy={pending || undefined}>
       <p><Revealed text={q.title} /></p>
-      {q.target && <pre><Revealed text={q.target} /></pre>}
-      {hasHidden(q.title, q.target, q.folder, ...(q.askedBy ?? [])) && <p className="warning">Some characters here cannot be seen or change the order of the text. They are marked, like <mark className="hidden-char">U+200B</mark>. Check what you allow.</p>}
+      {q.target && <pre><Revealed text={named(q.target)} /></pre>}
+      {q.detail && <pre><Revealed text={q.detail} /></pre>}
+      {hasHidden(q.title, q.target, q.detail, q.folder, ...(q.askedBy ?? [])) && <p className="warning">Some characters here cannot be seen or change the order of the text. They are marked, like <mark className="hidden-char">U+200B</mark>. Check what you allow.</p>}
       {q.folder && <p className="note">In <code><Revealed text={q.folder} /></code></p>}
       {q.askedBy?.length ? <p className="note">Asked for by <Revealed text={q.askedBy.join(", who was asked by ")} /></p> : null}
       <div className="actions">
@@ -46,7 +51,7 @@ export function QuestionCard({ q, keys, pending = false, answer }: { q: Question
             disabled={pending}
             onClick={() => answer(choice)}
           >
-            {choice === "Always" ? <>Always allow <code>{q.target ? <Revealed text={shortTarget(q.target)} /> : "this action"}</code></> : CHOICES[choice] ?? choice}
+            {choice === "Always" ? <>Always allow <code>{q.target ? <Revealed text={shortTarget(q.target.replace(/^site:/, ""))} /> : "this action"}</code></> : CHOICES[choice] ?? choice}
           </button>
         ))}
       </div>

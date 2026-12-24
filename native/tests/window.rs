@@ -37,7 +37,10 @@ fn the_bots_are_listed_by_project_with_the_state_of_each() {
     for words in ["Working…", "Needs you", "Paused"] {
         assert!(all.iter().any(|t| t == words), "{words} in {all:?}");
     }
-    assert!(all.contains(&"Today's brief".to_owned()), "{all:?}");
+    assert!(
+        all.contains(&"What needs you, and what your bots did.".to_owned()),
+        "{all:?}"
+    );
 }
 
 #[test]
@@ -1686,6 +1689,7 @@ impl Drop for Scratch {
 /// The button asks for the panel that picks files, and the person chooses `paths` in it.
 fn attach_from(w: &mut World, paths: Vec<PathBuf>) {
     assert!(w.rt.press_key("attach"));
+    assert!(w.rt.press_key("add-menu:0"));
     let panels = w.rt.pending_panels();
     assert_eq!(panels.len(), 1, "one panel is asked for");
     assert_eq!(panels[0].tag, native::app::ATTACH_PANEL);
@@ -2011,6 +2015,7 @@ fn files_held_over_the_chat_light_the_box_and_the_ones_let_go_are_attached() {
 fn a_cancelled_panel_attaches_nothing() {
     let mut w = opened("b1");
     assert!(w.rt.press_key("attach"));
+    assert!(w.rt.press_key("add-menu:0"));
     assert!(w.rt.answer_panel(Vec::new()));
     native::window::rest(&mut w.rt);
     assert!(w.rt.state().state.files.is_empty());
@@ -2330,6 +2335,7 @@ fn a_second_press_where_pause_all_was_resumes_nothing_and_the_focus_stays() {
         assert_eq!(requests_of(&w.service, "set_paused").len(), 1, "at {part}");
         let again = node_of(&mut w.rt, "pause-all").expect("Pause all stays");
         assert_eq!(again["disabled"], true);
+        assert_eq!(again["label"], "All bots paused");
         assert!(has_key(&mut w.rt, "resume-all"));
     }
     let mut w = world();
@@ -2413,7 +2419,7 @@ fn the_drawer_keeps_its_pages_in_sight_and_uses_a_window_800_high() {
             "{key}: {row:?} {rows:?}"
         );
     }
-    assert!(rows.h > 500.0, "the list has the height: {rows:?}");
+    assert!(rows.h > 470.0, "the list has the height: {rows:?}");
     let foot = by_key(&mut w.rt, "pause-bar");
     assert!(
         foot.y + foot.h > 800.0 - 24.0,
