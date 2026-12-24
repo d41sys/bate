@@ -18,12 +18,11 @@ const ACT: &str = "addons:skills:act";
 /// Where `discover_skills` results are watched.
 const DISCOVER: &str = "addons:skills:discover";
 /// What a recording writes down and what it does not, said before one starts.
-const RECORDED: &str = "Recorded: the pages you open in that browser tab (only the site and the path of their address), what you click, and which fields you type or choose in. Up to 100 steps are kept.";
-const NOT_RECORDED: &str = "Not recorded: anything you type or choose in a field. You write the value the skill should use, if any, when you review the draft. Also not recorded: your screen, your voice, other tabs and other apps. The text of what you click is cut to 40 characters, and left out if it has four digits in a row.";
+const RECORDED: &str = "Recorded: the pages you open in that browser tab (only the site and the path of their address), what you click, and which fields you type or choose in, by name. Up to 100 steps are kept.";
+const NOT_RECORDED: &str = "Not recorded: what you type, which option you choose, your screen, your voice, other tabs and other apps. Text is kept only of buttons, links, tabs, menu commands and names of fields: at most 40 characters, and none with four digits in a row or a word over 24 characters.";
 
 /// Form field keys for browser skill recording and review.
 const RECORD_URL: &str = "skills:record:url";
-const REVIEW_PREFIX: &str = "skills:review:";
 const REVIEW_MD: &str = "skills:review:markdown";
 /// What the panel that picks a folder with a skill in it is asked for (`App::file_chosen`).
 pub const FOLDER_PANEL: &str = "skills-folder";
@@ -38,8 +37,8 @@ pub struct Page {
     /// Why the last preview or recording stop was refused.
     look_error: Option<String>,
     serial: u64,
-    /// The steps of the recording under review that type or choose: their number and field.
-    fields: Vec<(u64, String)>,
+    /// The bot whose Discard was pressed once: the next press throws the recording away.
+    pub(crate) discarding: Option<String>,
 }
 
 impl Page {
@@ -238,6 +237,7 @@ pub fn stop_recording(app: &mut App, bot: &str) {
             Some("The recording was not stopped: Bate's service is not connected.".to_owned());
         return;
     }
+    app.skills.discarding = None;
     app.skills.serial += 1;
     let key = format!("skills:stop:{}", app.skills.serial);
     app.skills.look_error = None;
@@ -272,14 +272,7 @@ pub fn opened(app: &mut App) {
             app.skills.stopping = None;
             let steps = value["steps"].as_u64().unwrap_or(0);
             let markdown = value["markdown"].as_str().unwrap_or_default().to_owned();
-            app.forms.forget_prefix(REVIEW_PREFIX);
             app.forms.set(REVIEW_MD, &markdown);
-            app.skills.fields = value["fields"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|f| Some((f["step"].as_u64()?, f["label"].as_str()?.to_owned())))
-                .collect();
             let cut = value["cut"].as_bool() == Some(true);
             sheet::open(app, sheet::Ask::Skill(Ask::Review { bot, steps, cut }));
         } else if let Some(why) = app.state.pages.error(&key) {
@@ -503,23 +496,6 @@ pub fn sheet(cx: &Cx, app: &App, k: &Tokens, ask: &Ask) -> Option<Content> {
                     "SKILL.md", SIZE_SMALL, LEADING, k.fg_muted,
                 ))
                 .child(forms::area(app, k, REVIEW_MD, "SKILL.md", "", 12).build(cx));
-            let mut fields = vec![(SPACE_3, SPACE_3, field)];
-            let mut values = String::new();
-            for (step, label) in &app.skills.fields {
-                let key = format!("{REVIEW_PREFIX}value:{step}");
-                let asks = format!("Step {step}, type in \"{label}\" (optional value)");
-                let typed = app.forms.value(&key, "").trim();
-                if !typed.is_empty() {
-                    values.push_str(&format!("- Step {step}, \"{label}\": {typed}\n"));
-                }
-                let value = weft::col()
-                    .gap(SPACE_1)
-                    .child(crate::controls::words(
-                        &asks, SIZE_SMALL, LEADING, k.fg_muted,
-                    ))
-                    .child(forms::field(app, k, &key, &asks, "").build(cx));
-                fields.push((SPACE_2, 0.0, value));
-            }
             let ready = !markdown.trim().is_empty();
             let left_out = if *cut {
                 format!(" Only the first {steps} steps were kept.")
@@ -529,7 +505,7 @@ pub fn sheet(cx: &Cx, app: &App, k: &Tokens, ask: &Ask) -> Option<Content> {
             Content {
                 title: "Review recorded skill".to_owned(),
                 about: Some(format!(
-                    "Captured {steps} {}.{left_out} Edit the SKILL.md below before saving, or cancel to discard it. What you typed or chose was not kept; a box below takes the value the skill should use.",
+                    "Captured {steps} {}.{left_out} Nothing you typed was kept. Write no password here; the bot asks for it or uses a saved secret.",
                     if *steps == 1 { "step" } else { "steps" }
                 )),
                 maker: None,
@@ -537,7 +513,7 @@ pub fn sheet(cx: &Cx, app: &App, k: &Tokens, ask: &Ask) -> Option<Content> {
                 facts: Vec::new(),
                 may: Vec::new(),
                 agree: None,
-                fields,
+                fields: vec![(SPACE_3, SPACE_3, field)],
                 who: Some(Who {
                     legend: "Save for",
                     items: bots(app),
@@ -550,11 +526,6 @@ pub fn sheet(cx: &Cx, app: &App, k: &Tokens, ask: &Ask) -> Option<Content> {
                 blocked: None,
                 ready,
                 steps: Box::new(move |ids, _| {
-                    let markdown = if values.is_empty() {
-                        markdown.clone()
-                    } else {
-                        format!("{}\n\nValues to use:\n{values}", markdown.trim_end())
-                    };
                     ids.iter()
                         .map(|bot| Step {
                             who: bot.clone(),

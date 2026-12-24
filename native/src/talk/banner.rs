@@ -123,15 +123,21 @@ pub fn browser_banner(app: &App, k: &Tokens, bot: &Bot) -> Option<V> {
         )
         .on_press(move |app: &mut App| crate::skills::stop_recording(app, &id));
         let id = bot.id.clone();
+        // Asked once: a press beside Stop loses every step.
+        let sure = app.skills.discarding.as_deref() == Some(bot.id.as_str());
         let discard = forms::action(
             k,
             DISCARD_RECORDING,
-            "Discard",
-            Kind::Fill,
+            if sure { "Discard all steps" } else { "Discard" },
+            Kind::Ghost,
             true,
-            app.skills.stopping.is_none(),
+            !app.state.pages.saves.busy(HAND_BACK_KEY),
         )
         .on_press(move |app: &mut App| {
+            if app.skills.discarding.take().as_deref() != Some(id.as_str()) {
+                app.skills.discarding = Some(id.clone());
+                return;
+            }
             let fields = json!({"bot": id, "discard": true});
             app.run(HAND_BACK_KEY, "stop_recording", fields, &[]);
         });

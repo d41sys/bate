@@ -135,7 +135,7 @@ fn teach_this_in_the_plus_menu_records_from_the_chat_and_saves_only_after_a_revi
     assert!(shows(&mut w.rt, "Recorded: the pages you open"));
     assert!(shows(
         &mut w.rt,
-        "Not recorded: anything you type or choose in a field."
+        "Not recorded: what you type, which option you choose"
     ));
     assert!(shows(&mut w.rt, "Up to 100 steps are kept."));
     assert!(requests_of(&w.service, "start_recording").is_empty());
@@ -169,6 +169,7 @@ fn teach_this_in_the_plus_menu_records_from_the_chat_and_saves_only_after_a_revi
         "only Cancel does"
     );
     assert!(requests_of(&w.service, "save_recorded_skill").is_empty());
+    assert!(shows(&mut w.rt, "Write no password here"));
     assert!(!has_key(&mut w.rt, "browser-banner"));
     press(&mut w, "sheet-go");
     let saved = sent(&mut w, "save_recorded_skill");
@@ -240,37 +241,12 @@ fn steps_left_out_of_a_recording_are_said_in_its_review() {
 }
 
 #[test]
-fn what_a_step_typed_is_written_by_the_person_in_the_review_and_never_prefilled() {
-    let mut w = opened("b1");
-    browser(&mut w, json!({"recording": true}));
-    w.service.answer(
-        "stop_recording",
-        json!({"name": "find", "description": "Find.", "steps": 1,
-               "fields": [{"step": 1, "label": "Search"}],
-               "markdown": "---\nname: find\ndescription: Find.\n---\n1. Type in \"Search\".\n"}),
-    );
-    press(&mut w, "stop-recording");
-    sent(&mut w, "stop_recording");
-    assert!(shows(
-        &mut w.rt,
-        "Step 1, type in \"Search\" (optional value)"
-    ));
-    let key = "skills:review:value:1";
-    assert_eq!(node_of(&mut w.rt, key).expect("the box")["value"], "");
-    type_into(&mut w, key, "blue plums");
-    press(&mut w, "sheet-go");
-    let saved = sent(&mut w, "save_recorded_skill");
-    let markdown = saved["markdown"].as_str().expect("markdown");
-    assert!(
-        markdown.ends_with("Values to use:\n- Step 1, \"Search\": blue plums\n"),
-        "{markdown}"
-    );
-}
-
-#[test]
 fn a_recording_is_thrown_away_from_its_banner() {
     let mut w = opened("b1");
     browser(&mut w, json!({"recording": true}));
+    press(&mut w, "discard-recording");
+    assert!(shows(&mut w.rt, "Discard all steps"), "asked once");
+    assert!(requests_of(&w.service, "stop_recording").is_empty());
     press(&mut w, "discard-recording");
     let asked = sent(&mut w, "stop_recording");
     assert_eq!(
@@ -287,6 +263,11 @@ fn a_stop_whose_reply_is_lost_with_the_connection_is_said_and_can_be_pressed_aga
     w.service.hold("stop_recording");
     press(&mut w, "stop-recording");
     w.service.wait_request(|r| r["type"] == "stop_recording");
+    // The service that comes back never had the stop: its rows still say that it records.
+    w.service.change(|d| {
+        let row = d.bots.iter_mut().find(|b| b["id"] == "b1").expect("b1");
+        row["recording"] = json!(true);
+    });
     w.service
         .send(json!({"type": "hello", "app": "appd", "protocols": [1], "pid": 2}));
     settle(&mut w.rt, |a| a.state.error.is_some() && a.state.idle());

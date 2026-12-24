@@ -94,10 +94,23 @@ const WATCH: &str = r#"(() => {
   for (const t of ['pointerdown', 'mousedown', 'keydown', 'touchstart']) {
     addEventListener(t, e => { if (e.isTrusted) bateUser(t); }, true);
   }
-  // A name or a piece of text of the page, never one that holds a number such as a code.
+  // A name or a piece of text of the page, never one that holds a number such as a code or a
+  // long unbroken word such as a key. The service cuts it, after taking the saved secrets out.
   const clean = s => {
     const text = String(s || '').trim().replace(/\s+/g, ' ');
-    return /\d{4}/.test(text) ? '' : text.slice(0, 40);
+    return /\d{4}|\S{25}/.test(text) ? '' : text.slice(0, 500);
+  };
+  const EDITOR = '[contenteditable]:not([contenteditable="false"])';
+  const CHOICE = 'input[type=radio],input[type=checkbox],[role=option],[role=radio],[role=checkbox],'
+    + '[role=menuitemradio],[role=menuitemcheckbox],[role=listbox] li';
+  // The name of the group a choice is in, never the text of the option.
+  const groupOf = el => {
+    const g = el.closest('fieldset,[role=group],[role=radiogroup],[role=listbox],[role=menu]');
+    if (!g) return '';
+    const by = g.getAttribute('aria-labelledby');
+    const named = by && document.getElementById(by);
+    const legend = g.querySelector(':scope > legend');
+    return clean(g.getAttribute('aria-label') || (named && named.textContent) || (legend && legend.textContent));
   };
   const FIELDS = 'input,textarea,select,[contenteditable]';
   // The words of `el` without what is in a field inside it.
@@ -156,14 +169,31 @@ const WATCH: &str = r#"(() => {
   addEventListener('popstate', noteOpen, true);
   addEventListener('click', e => {
     if (!e.isTrusted || !(e.target instanceof Element)) return;
-    const el = e.target.closest('a,button,input,select,textarea,summary,[role=button],[role=link],label') || e.target;
-    send({ kind: 'click', role: roleOf(el), label: labelOf(el), selector: selOf(el), url: address() });
+    // Nothing written in an editor is a name.
+    const editor = e.target.closest(EDITOR);
+    if (editor) {
+      send({ kind: 'click', role: 'editor', label: '', selector: selOf(editor), url: address() });
+      return;
+    }
+    const label = e.target.closest('label');
+    // A label passes the press on to its field or box, which is recorded then.
+    if (label && label.control && !label.control.contains(e.target)) return;
+    if (e.target.closest(CHOICE)) {
+      send({ kind: 'choose', label: groupOf(e.target), url: address() });
+      return;
+    }
+    const el = e.target.closest('a,button,input,select,textarea,summary,[role=button],[role=link],[role=tab],[role=menuitem]') || e.target;
+    let role = roleOf(el);
+    if (role === 'submit' || role === 'reset') role = 'button';
+    // Text is kept of what is a command, and a field is named; of anything else, neither.
+    const named = ['button', 'link', 'tab', 'menuitem'].includes(role) || el.matches('input,textarea,select');
+    send({ kind: 'click', role, label: named ? labelOf(el) : '', selector: selOf(el), url: address() });
   }, true);
   addEventListener('change', e => {
     if (!e.isTrusted || !(e.target instanceof Element)) return;
     const el = e.target;
     const kind = el.tagName === 'SELECT' ? 'select'
-      : el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' ? 'type' : '';
+      : el.tagName === 'TEXTAREA' || el.tagName === 'INPUT' && !el.matches(CHOICE) ? 'type' : '';
     // Which field, never what is in it.
     if (kind) send({ kind, role: roleOf(el), label: labelOf(el), selector: selOf(el), url: address() });
   }, true);
@@ -1802,16 +1832,14 @@ impl Handle {
     }
 }
 
-/// Formats recorded browser steps as a clean, editable `SKILL.md` draft. Password fields and any
-/// values matching the bot's saved Secrets are replaced with `Secret: <name>` placeholders and
-/// never appear in raw form.
+/// Drafts a `SKILL.md` from recorded steps. No step holds what was typed or chosen; a saved
+/// secret that shows up in a name or an address is replaced by `[secret <name>]`.
 pub fn draft_skill(
     name: &str,
     description: &str,
     steps: &[RecordedStep],
     secrets: &[Secret],
-) -> (String, Vec<(usize, String)>) {
-    let mut fields = Vec::new();
+) -> String {
     let mut out = format!(
         "---\nname: {name}\ndescription: {description}\n---\n\n\
          Use the browser tool to repeat this workflow:\n\n"
@@ -1820,7 +1848,11 @@ pub fn draft_skill(
     let mut last_url = String::new();
     for step in steps {
         let clean_url = redact(&step.url, secrets);
-        let clean_label = redact(step.label.trim(), secrets);
+        // Cut after the secrets are out, so that no part of one is left.
+        let clean_label: String = redact(step.label.trim(), secrets)
+            .chars()
+            .take(40)
+            .collect();
         let clean_selector = redact(step.selector.trim(), secrets);
         let target = match (clean_label.is_empty(), clean_selector.is_empty()) {
             (false, false) => format!("\"{clean_label}\" (`{clean_selector}`)"),
@@ -1844,19 +1876,12 @@ pub fn draft_skill(
                 };
                 lines.push(format!("Click {role} {target}."));
             }
-            "select" | "type" => {
-                let verb = if step.kind == "type" {
-                    "Type"
-                } else {
-                    "Choose"
-                };
-                let named = [&clean_label, &clean_selector]
-                    .into_iter()
-                    .find(|n| !n.is_empty())
-                    .map_or("the field", String::as_str);
-                fields.push((lines.len() + 1, named.to_owned()));
-                lines.push(format!("{verb} in {target}."));
-            }
+            "select" | "choose" => lines.push(if clean_label.is_empty() {
+                "Choose an option.".to_owned()
+            } else {
+                format!("Choose an option in \"{clean_label}\".")
+            }),
+            "type" => lines.push(format!("Type in {target}.")),
             _ => {}
         }
     }
@@ -1867,7 +1892,7 @@ pub fn draft_skill(
             out.push_str(&format!("{}. {line}\n", i + 1));
         }
     }
-    (out, fields)
+    out
 }
 
 /// Tracks the attached page's `WORLD` isolated execution context across CDP events so
@@ -2154,6 +2179,9 @@ impl Browser {
         }
         self.steps.lock().unwrap_or_else(|e| e.into_inner()).clear();
         let page = self.page()?;
+        // The person records in the tab they see, which only the one in front is heard from.
+        let chrome = self.chrome.as_mut().expect("`page` started it");
+        chrome.call(Some(&page), "Page.bringToFront", json!({}))?;
         self.recording.store(true, Ordering::SeqCst);
         if let Some(u) = url {
             let chrome = self.chrome.as_mut().expect("`page` started it");
@@ -3697,7 +3725,7 @@ mod tests {
                 ..Default::default()
             },
         ];
-        let (md, fields) = draft_skill("shop-signin", "Sign in to shop.", &steps, &secrets);
+        let md = draft_skill("shop-signin", "Sign in to shop.", &steps, &secrets);
         assert!(md.contains("name: shop-signin"), "{md}");
         assert!(
             md.contains("1. Open `https://shop.example.com/login`."),
@@ -3708,8 +3736,6 @@ mod tests {
             "{md}"
         );
         assert!(md.contains("3. Type in \"Password\" (`#pw`)."), "{md}");
-        assert_eq!(fields.len(), 2);
-        assert_eq!(fields[1], (3, "Password".to_owned()));
         assert!(
             md.contains("4. Click button \"Sign in\" (`button[name=\"go\"]`)."),
             "{md}"

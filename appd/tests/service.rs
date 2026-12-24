@@ -8025,6 +8025,36 @@ impl DevTools {
         attached["sessionId"].as_str().unwrap().to_owned()
     }
 
+    /// A person presses the key that writes `key`.
+    fn press(&mut self, key: &str) {
+        let session = self.page();
+        for kind in ["keyDown", "keyUp"] {
+            let text = if kind == "keyDown" { key } else { "" };
+            let pressed = json!({"type": kind, "key": key, "text": text});
+            self.call(Some(&session), "Input.dispatchKeyEvent", pressed);
+        }
+    }
+
+    /// A person clicks in the middle of the element `id`.
+    fn click_on(&mut self, id: &str) {
+        let session = self.page();
+        let found = self.call(
+            Some(&session),
+            "Runtime.evaluate",
+            json!({"returnByValue": true, "expression": format!(
+                "(() => {{ const e = document.getElementById('{id}'); e.scrollIntoView(); \
+                 const r = e.getBoundingClientRect(); \
+                 return [r.x + Math.min(r.width / 2, 8), r.y + r.height / 2]; }})()"
+            )}),
+        );
+        let at = &found["result"]["value"];
+        for kind in ["mousePressed", "mouseReleased"] {
+            let mouse =
+                json!({"type": kind, "x": at[0], "y": at[1], "button": "left", "clickCount": 1});
+            self.call(Some(&session), "Input.dispatchMouseEvent", mouse);
+        }
+    }
+
     /// A person types `text` where the focus is in the page.
     fn type_text(&mut self, text: &str) {
         let session = self.page();
@@ -23002,14 +23032,17 @@ while True:
     );
     assert!(md.contains("2. Type in \"API Token\" (`#tok`)."), "{md}");
     assert!(md.contains("3. Type in \"Password\" (`#pw`)."), "{md}");
-    assert_eq!(
-        stopped["fields"],
-        json!([{"step": 2, "label": "API Token"}, {"step": 3, "label": "Password"}])
-    );
     assert!(md.contains("4. Click button \"Sign in\" (`#go`)."), "{md}");
     assert!(!md.contains("top-secret-api-999"), "{md}");
     assert!(!md.contains("my-real-password"), "{md}");
     assert!(!md.contains("raw-pw-must-not-appear"), "{md}");
+
+    let with_secret = format!("{md}\nThe password is my-real-password.\n");
+    let refused = w.err(
+        "save_recorded_skill",
+        json!({"bot": bot, "markdown": with_secret}),
+    );
+    assert_eq!(refused["code"], "invalid_skill", "{refused}");
 
     // Save the reviewed SKILL.md and confirm it is installed and enabled.
     let saved = w.ok("save_recorded_skill", json!({"bot": bot, "markdown": md}));
@@ -46395,7 +46428,12 @@ fn a_recording_keeps_nothing_typed_or_chosen_and_no_query() {
         "document.body.innerHTML = '<label>Search<input id=q></label>\
          <label>Note<textarea id=t>old-note</textarea></label>\
          <input aria-label=\"Order 482913\" id=o>\
-         <div id=ed contenteditable aria-label=Body></div>\
+         <div id=ed contenteditable aria-label=Body><span id=word>editor-words</span></div>\
+         <label>Colour<select id=sel><option>Red</option><option>Blue</option></select></label>\
+         <fieldset><legend>Size</legend><label id=radio><input type=radio name=s>radio-words</label></fieldset>\
+         <div role=listbox aria-label=Plan><div role=option id=opt>option-words</div></div>\
+         <button id=key>sk-abcdefghijklmnopqrstuvwxyz</button>\
+         <div id=card>card-words<input></div>\
          <iframe srcdoc=\"<input aria-label=Framed>\"></iframe>'",
     );
     let session = person.page();
@@ -46419,9 +46457,19 @@ fn a_recording_keeps_nothing_typed_or_chosen_and_no_query() {
         "framed-words",
     );
 
+    person.eval("document.getElementById('sel').focus()");
+    person.press("B");
+    for id in ["word", "radio", "opt", "key", "card"] {
+        person.click_on(id);
+    }
+
     let stopped = w.ok("stop_recording", json!({"bot": bot}));
     let draft = stopped["markdown"].as_str().unwrap();
     for named in [
+        "Choose an option in \"Colour\"",
+        "Choose an option in \"Size\"",
+        "Choose an option in \"Plan\"",
+        "Click editor",
         "Type in \"Search\"",
         "Type in \"Note\"",
         "Type in \"Framed\"",
@@ -46432,6 +46480,12 @@ fn a_recording_keeps_nothing_typed_or_chosen_and_no_query() {
     for gone in [
         "typed-",
         "old-note",
+        "Blue",
+        "radio-words",
+        "option-words",
+        "editor-words",
+        "card-words",
+        "abcdefghij",
         "framed-words",
         "query-secret",
         "fragment-secret",
@@ -46463,10 +46517,10 @@ fn a_recording_that_is_starting_is_kept_from_a_new_profile_and_a_new_limit() {
         "start_recording",
         json!({"bot": bot, "url": "https://example.com/"}),
     );
-    eventually("the page asked for", || {
+    eventually("the browser starting", || {
         complete_lines(&home.join("chrome.log"))
             .iter()
-            .any(|l| l == "Page.navigate")
+            .any(|l| l == "Target.getTargets")
     });
     let profile = w.err("set_bot", json!({"bot": bot, "browserProfile": "work"}));
     assert_eq!(profile["code"], "busy", "{profile}");
@@ -46520,7 +46574,7 @@ while True:
     buf.clear()
     method = msg.get('method')
     log('chrome.log', method)
-    if method == 'Page.navigate' and os.path.exists(os.path.join(here, 'slow')):
+    if method == 'Target.getTargets' and os.path.exists(os.path.join(here, 'slow')):
         # Blocks until the test writes to the pipe.
         with open(os.path.join(here, 'slow')) as gate:
             gate.read()

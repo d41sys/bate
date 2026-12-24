@@ -5506,13 +5506,13 @@ impl Core {
                 if !self.browsers_of(&bot).any(browser::Handle::recording) {
                     return Err(bad("nothing is being recorded in this bot's browser"));
                 }
-                // Read before the steps are taken: a keychain that fails loses nothing.
                 // A recording thrown away needs no secrets, so no keychain.
                 if f.get("discard").and_then(Value::as_bool) == Some(true) {
                     self.browsers[&bot].stop_recording();
                     self.end_recording_hold(&bot);
                     return Ok(Some(json!({"discarded": true})));
                 }
+                // Read before the steps are taken: a keychain that fails loses nothing.
                 let secrets = self.secrets_of(&bot).map_err(|e| ("keychain_failed", e))?;
                 let (steps, cut) = self.browsers[&bot].stop_recording();
                 self.end_recording_hold(&bot);
@@ -5528,24 +5528,26 @@ impl Core {
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .unwrap_or("Repeatable browser workflow recorded in Bate.");
-                let (markdown, fields) = browser::draft_skill(name, description, &steps, &secrets);
-                let fields: Vec<_> = fields
-                    .into_iter()
-                    .map(|(step, label)| json!({"step": step, "label": label}))
-                    .collect();
+                let markdown = browser::draft_skill(name, description, &steps, &secrets);
                 self.broadcast(&json!({"type": "bots_changed"}));
                 Ok(Some(json!({
                     "name": name,
                     "description": description,
                     "steps": steps.len(),
                     "cut": cut,
-                    "fields": fields,
                     "markdown": markdown,
                 })))
             }
             "save_recorded_skill" => {
                 let bot = self.bot_of(f)?;
                 let markdown = str_field(f, "markdown")?;
+                let secrets = self.secrets_of(&bot).map_err(|e| ("keychain_failed", e))?;
+                if browser::redact(markdown, &secrets) != markdown {
+                    return Err((
+                        "invalid_skill",
+                        "the draft holds the value of a saved secret; take it out, the bot uses the saved secret".into(),
+                    ));
+                }
                 let skill =
                     skills::install_markdown(&bot, markdown).map_err(|e| ("invalid_skill", e))?;
                 self.store
