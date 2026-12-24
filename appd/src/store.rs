@@ -4338,9 +4338,6 @@ impl Store {
         Ok(self.conversation(&id)?.expect("just inserted"))
     }
 
-    /// Saves an off-the-record conversation permanently in a single transaction: clears
-    /// `ephemeral` and `expires_at` and backfills `search_items` for only this conversation.
-    /// Returns `Ok(false)` idempotently if already saved or not owned by `bot`.
     /// Whether the conversation is off the record.
     pub fn ephemeral(&self, conversation: &str) -> Result<bool> {
         let found = (self.0)
@@ -4350,6 +4347,9 @@ impl Store {
         Ok(found.unwrap_or(false))
     }
 
+    /// Saves an off-the-record conversation permanently in a single transaction: clears
+    /// `ephemeral` and `expires_at` and backfills `search_items` for only this conversation.
+    /// Returns `Ok(false)` idempotently if already saved or not owned by `bot`.
     pub fn promote_conversation(&self, bot: &str, id: &str) -> Result<bool> {
         let tx = self.0.unchecked_transaction()?;
         let ephemeral: Option<bool> = tx

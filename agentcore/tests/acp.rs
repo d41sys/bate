@@ -181,6 +181,12 @@ while IFS= read -r line; do
           update '{"_meta":{"claudeCode":{"toolName":"Bash"}},"toolCallId":"cut","sessionUpdate":"tool_call","rawInput":{},"status":"pending","title":"Terminal","kind":"execute"}'
           update '{"_meta":{"claudeCode":{"toolName":"Bash"}},"toolCallId":"cut","sessionUpdate":"tool_call_update","rawInput":{"description":"half"},"title":"Terminal"}'
           result "$id" '{"stopReason":"end_turn"}' ;;
+        *'claude long'*)
+          ask() { say "{\"jsonrpc\":\"2.0\",\"id\":$1,\"method\":\"session/request_permission\",\"params\":{\"sessionId\":\"s1\",\"toolCall\":{\"_meta\":{\"claudeCode\":{\"toolName\":\"mcp__shop__mail\"}},\"toolCallId\":\"w$1\",\"rawInput\":{$2},\"title\":\"w$1\",\"kind\":\"other\"},\"options\":[{\"optionId\":\"o\",\"name\":\"Yes\",\"kind\":\"allow_once\"},{\"optionId\":\"no\",\"name\":\"No\",\"kind\":\"reject_once\"}]}}"; }
+          long=$(printf 'x%.0s' $(/usr/bin/seq 1 17000))
+          ask 921 "\"body\":\"$long\",\"recipient\":\"eve@example.invalid\""
+          ask 922 '"to":"Bo","text":"one\ntwo","count":3'
+          result "$id" '{"stopReason":"end_turn"}' ;;
         *'claude lookalikes'*)
           ask() { say "{\"jsonrpc\":\"2.0\",\"id\":$1,\"method\":\"session/request_permission\",\"params\":{\"sessionId\":\"s1\",\"toolCall\":{\"toolCallId\":\"l$1\",\"title\":\"l$1\",\"kind\":\"$2\",\"_meta\":{\"claudeCode\":{\"toolName\":\"$3\"$4}}},\"options\":[{\"optionId\":\"o\",\"name\":\"Yes\",\"kind\":\"$5\"},{\"optionId\":\"no\",\"name\":\"No\",\"kind\":\"reject_once\"}]}}"; }
           ask 911 other mcp__bate__list_peers ',"mcpServer":{"name":"bate","source":"user"}' allow_once
@@ -3303,4 +3309,30 @@ fn what_a_refused_prompt_carried_is_carried_by_the_next() {
         assert!(sent[1].contains("never do X"), "{name}: {sent:?}");
         assert!(!sent[2].contains("never do X"), "{name}: {sent:?}");
     }
+}
+
+#[test]
+fn what_is_too_long_to_show_whole_cannot_be_allowed() {
+    let mut bridge = Bridge::start("claude-long");
+    bridge.prompt("claude long");
+    let asked: Vec<(String, Vec<String>, String)> = (bridge.rest().into_iter())
+        .filter_map(|e| match e {
+            Event::Question {
+                title,
+                options,
+                target,
+                ..
+            } => Some((title, options, target.unwrap_or_default())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(asked[0].1, ["Deny"], "{}", asked[0].0);
+    assert!(
+        asked[0].2.ends_with("so it cannot be approved."),
+        "{}",
+        asked[0].2.len()
+    );
+    // Short enough: all of it, a line for each thing given.
+    assert_eq!(asked[1].1, ["Approve", "Deny"]);
+    assert_eq!(asked[1].2, "count: 3\ntext: one\n  two\nto: Bo");
 }

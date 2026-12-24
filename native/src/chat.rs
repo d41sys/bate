@@ -2141,15 +2141,25 @@ mod tests {
         );
         // More than the model holds is shown as full, not past it.
         assert_eq!(
-            fullness_text(Fullness {
-                used: 900,
-                size: 800
-            }, false)
+            fullness_text(
+                Fullness {
+                    used: 900,
+                    size: 800
+                },
+                false
+            )
             .part,
             1.0
         );
         // An installed agent makes room its own way: nothing is promised of it.
-        let text = fullness_text(Fullness { used: 20_000, size: 1_000_000 }, true).text;
+        let text = fullness_text(
+            Fullness {
+                used: 20_000,
+                size: 1_000_000,
+            },
+            true,
+        )
+        .text;
         assert_eq!(text, "Context 2% full: 20k of 1000k tokens.");
         // The entry makes no line of its own in the chat.
         assert_eq!(build(&rows), vec![reply(2, "hi")]);

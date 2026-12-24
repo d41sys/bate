@@ -850,20 +850,27 @@ fn own_tool(name: &str) -> Option<&str> {
 }
 
 /// All a call was given, secrets masked, after what it names: for a card that says nothing else
-/// about it.
+/// about it. A line for each thing given; a value of several lines goes on indented, so that it
+/// cannot pass for another.
 fn all_given(named: Option<String>, input: &Value) -> Option<String> {
-    if input.as_object().is_none_or(Map::is_empty) {
+    let Some(given) = input.as_object().filter(|given| !given.is_empty()) else {
         return named;
-    }
-    let mut all = serde_json::to_string_pretty(&proto::safety::redact_tool_json(input)).ok()?;
-    if let Some(named) = named {
-        all = format!("{named}\n{all}");
-    }
-    if all.len() > MAX_TOOL_ARGS {
-        all.truncate(all.floor_char_boundary(MAX_TOOL_ARGS));
-        all.push_str("\n[truncated]");
-    }
-    Some(all)
+    };
+    let lines = |text: &str| text.replace('\n', "\n  ");
+    let given = given.iter().map(|(name, value)| {
+        let value = match proto::safety::redact_tool_json(value) {
+            Value::String(text) => text,
+            other => other.to_string(),
+        };
+        format!("{}: {}", lines(name), lines(&value))
+    });
+    Some(
+        named
+            .into_iter()
+            .chain(given)
+            .collect::<Vec<_>>()
+            .join("\n"),
+    )
 }
 
 /// Puts what a later report of a call says over what was held of it. An empty `rawInput` says
@@ -2277,13 +2284,13 @@ impl Bridge {
             && let Ok(done) = &result
         {
             let tokens = usage(&done["usage"]);
-            // A stopped turn is answered with zeros: the last report says more.
-            if done["stopReason"] != "cancelled"
-                || (tokens.as_ref()).is_some_and(|t| t.input + t.output > 0)
-            {
+            // A stopped turn is answered with zeros: the last report says more, if one came.
+            let zeros = done["stopReason"] == "cancelled"
+                && tokens.as_ref().is_none_or(|t| t.input + t.output == 0);
+            if !zeros || self.used == 0 {
                 self.counted = true;
                 out(&Event::Usage {
-                    reported: tokens.is_some(),
+                    reported: !zeros && tokens.is_some(),
                     tokens: tokens.unwrap_or_default(),
                 });
             }
@@ -2534,7 +2541,9 @@ impl Bridge {
                 if claude_tool(update).is_some_and(|tool| own_tool(tool).is_none())
                     && update["status"] == "pending" =>
             {
-                if let Some(id) = update["toolCallId"].as_str() {
+                if let Some(id) = update["toolCallId"].as_str()
+                    && !self.started.iter().any(|started| started == id)
+                {
                     self.preparing.insert(id.to_owned(), update.clone());
                 }
             }
@@ -2837,12 +2846,22 @@ impl Bridge {
         if kind.is_none() && !self.reads_only {
             target = all_given(target, &call["rawInput"]);
         }
+        // What cannot be shown whole cannot be allowed.
+        let mut options = vec![APPROVE.into(), DENY.into()];
+        if let Some(all) = target.as_mut()
+            && kind.is_none()
+            && all.len() > proto::brief::MAX_SHOWN
+        {
+            all.truncate(all.floor_char_boundary(proto::brief::MAX_SHOWN));
+            all.push_str("\n[Too long to show whole, so it cannot be approved.");
+            options.remove(0);
+        }
         self.unstored
             .insert(question.clone(), Instant::now() + deadlines::ACK.get());
         out(&Event::Question {
             question,
             title: call["title"].as_str().unwrap_or("Use a tool").to_owned(),
-            options: vec![APPROVE.into(), DENY.into()],
+            options,
             target,
             kind,
             secret: None,

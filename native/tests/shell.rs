@@ -2213,6 +2213,7 @@ fn a_quiet_notifier_says_nothing_and_a_window_not_made_ready_is_not_followed() {
                     &native::chat::Question {
                         question: "q".into(),
                         title: "t".into(),
+                        detail: None,
                         options: vec![],
                         kind: None,
                         target: None,

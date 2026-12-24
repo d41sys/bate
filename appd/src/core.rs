@@ -5665,13 +5665,15 @@ impl Core {
             "claude_code" => {
                 // What a bot on the person's own Claude plan needs: found, never signed in to.
                 let limits = self.plan_limits();
-                self.reply_later(client, id, "claude_code", || {
+                self.reply_later(client, id, "claude_code", move || {
                     let path = login_path::get();
                     let adapter = claude_code::adapter(path);
                     let mut found = claude_code::found(path);
                     let name = proto::claude::ADAPTER;
                     found["command"] = json!(adapter.is_ok().then_some([name]));
-                    found["limits"] = json!(limits);
+                    if !limits.is_empty() {
+                        found["limits"] = json!(limits);
+                    }
                     found["adapter"] = json!({"name": name,
                         "version": adapters::installed(name), "old": adapter.err().flatten()});
                     Ok(found)
@@ -12929,6 +12931,7 @@ impl Core {
             cancelled: Arc::default(),
             not_sent: Arc::default(),
             shown: None,
+            within: None,
             may_run: None,
             secrets,
         });
@@ -13080,8 +13083,9 @@ impl Core {
             "memory_write" => {
                 let name = arg_str("name").ok_or("`name` is required")?;
                 memory::check_name(name)?;
-                if arguments.get("text").and_then(Value::as_str).is_none() {
-                    return Err("`text` must be a string".into());
+                let text = arguments.get("text").and_then(Value::as_str);
+                if text.ok_or("`text` must be a string")?.len() > memory::MAX_NOTE {
+                    return Err("a note is at most 64 KiB".into());
                 }
                 Ok((
                     Kind::Write,
@@ -13601,6 +13605,13 @@ impl Core {
                 return;
             }
         };
+        // Sites are asked about for an agent's own turn; the service's command opens as before.
+        let target = match arguments.get("url").and_then(Value::as_str) {
+            Some(url) if reply.turn().is_none() && target.starts_with(store::SITE) => {
+                url.trim().to_owned()
+            }
+            _ => target,
+        };
         let risk = self.mcp_risk(&bot, &tool, &arguments);
         let decision = self.mcp_decision(
             &bot,
@@ -13672,6 +13683,9 @@ impl Core {
                 self.maybe_notify_push(crate::notify::EventKind::Approval, || {
                     crate::push::payload_for_question(&self.name_of(&bot), &title, false)
                 });
+                if reply.turn().is_some() {
+                    self.tell_chat_of_card(&bot, &title);
+                }
                 reply.set_waiting(true);
                 self.mcp_pending.insert(
                     qid,
@@ -14002,6 +14016,16 @@ impl Core {
                             }
                             _ => (None, None),
                         };
+                        // An opening the person allowed for a site stays on allowed sites.
+                        let within = match (reply.turn(), &action) {
+                            (
+                                Some(_),
+                                browser::Action::Open(url)
+                                | browser::Action::OpenTab(url)
+                                | browser::Action::PageWatchHash { url, .. },
+                            ) => self.allowed_sites(bot, conversation, url),
+                            _ => None,
+                        };
                         self.mcp_inflight.insert(
                             req_id.clone(),
                             McpInflight {
@@ -14020,6 +14044,7 @@ impl Core {
                             cancelled,
                             not_sent,
                             shown,
+                            within,
                             may_run,
                             secrets,
                         });
@@ -15497,6 +15522,7 @@ impl Core {
             cancelled,
             not_sent: Arc::default(),
             shown: None,
+            within: None,
             may_run: None,
             secrets,
         });
@@ -17625,6 +17651,10 @@ impl Core {
                         .map(|(kind, chat)| (kind, chat, None))
                 });
                 if let Some((kind, chat, reply_to)) = notify_chat {
+                    // What is cut for the chat cannot be allowed from it.
+                    let cut = target
+                        .as_deref()
+                        .is_some_and(|t| t.chars().count() > channels::MAX_TARGET_CHARS);
                     let inline_actions = secret.is_none()
                         && options.iter().any(|o| o == APPROVE)
                         && options.iter().any(|o| o == DENY);
@@ -17685,7 +17715,12 @@ impl Core {
                                 card.push_str(warning);
                             }
                         }
-                        if is_tier3 || risk.is_some() {
+                        if cut && !is_tier3 && risk.is_none() {
+                            card.push_str(
+                                "\n(Too long to show whole here: answer in Bate on your Mac.)",
+                            );
+                            self.say_in_thread(bot, kind, &chat, &card, reply_to.as_deref());
+                        } else if is_tier3 || risk.is_some() {
                             card.push_str(if is_tier3 {
                                 "\n(Tier-3 hard-stop: approve on your Mac.)"
                             } else {
@@ -20136,6 +20171,60 @@ impl Core {
         Some(model.unwrap_or(program).to_owned())
     }
 
+    /// The hosts an installed agent's opening of `url` may end on: the address it was allowed
+    /// for and the sites allowed before. `None`, any: the person chose to allow reading pages,
+    /// or it is not such a call.
+    fn allowed_sites(&self, bot: &str, conversation: &str, url: &str) -> Option<Vec<String>> {
+        let level = self.store.level_for(bot, Kind::BrowserRead, store::SITE);
+        if matches!(level, Ok(Level::Always)) {
+            return None;
+        }
+        let mut hosts = vec![proto::secrets::host(url)?];
+        let grants = self.store.grants(bot).unwrap_or_default();
+        let here = self.store.conversation_grants(bot).unwrap_or_default();
+        let here = (here.into_iter())
+            .filter(|(id, ..)| id == conversation)
+            .map(|(.., grant)| grant);
+        hosts.extend(grants.into_iter().chain(here).filter_map(|grant| {
+            let site = grant.target.strip_prefix(store::SITE)?;
+            (grant.kind == Kind::BrowserRead).then(|| site.to_owned())
+        }));
+        Some(hosts)
+    }
+
+    /// Tells the chat whose turn this is, or that a routine delivers to, that a card waits:
+    /// an installed agent's card is in Bate only.
+    fn tell_chat_of_card(&mut self, bot: &str, title: &str) {
+        let Some(r) = self.engines.get(bot) else {
+            return;
+        };
+        let asked = match &r.call {
+            Some(Call {
+                caller:
+                    Caller::Chat {
+                        kind,
+                        chat,
+                        reply_to,
+                        ..
+                    },
+                ..
+            }) => Some((*kind, chat.clone(), reply_to.clone())),
+            _ => None,
+        };
+        let routine = r.routine.as_ref().map(|r| r.routine.clone());
+        let routine = routine.as_deref();
+        let name = routine.and_then(|id| self.routine_name(bot, id));
+        let delivered = || {
+            let (kind, chat) = self.routine_delivery(bot, routine?)?;
+            Some((kind, chat, None))
+        };
+        if let Some((kind, chat, reply_to)) = asked.or_else(delivered) {
+            let note =
+                channels::format_run_approval_needed(name.as_deref(), title, None, false, false);
+            self.say_in_thread(bot, kind, &chat, &note, reply_to.as_deref());
+        }
+    }
+
     /// Keeps what an agent says of the person's plan, and warns once at each mark.
     fn on_plan_limit(&mut self, bot: &str, window: &str, percent: u8, resets_at: Option<u64>) {
         self.plan_limits
@@ -21620,27 +21709,21 @@ fn shown_mcp_args(
     }
 }
 
-/// Maps a tool the `claude` CLI asks about to the permission kind that decides it: a shell tool is
-/// `run` with the command as target, the web tools are the web (browser read) kind, a file
-/// write is a `write`, and any other tool always asks. Text shown and stored is redacted.
 /// The permission target of opening `url`: its site, or the whole address where it names none.
 fn site_target(url: &str) -> String {
     let site = proto::secrets::host(url);
     format!("{}{}", store::SITE, site.as_deref().unwrap_or(url))
 }
 
-/// A note's text as its card shows it: secrets masked, cut where a card could not be read.
+/// A note's text as its card shows it: all of it (the call is refused when it is too long to
+/// be a note), secrets masked.
 fn card_text(text: &str) -> String {
-    const MOST: usize = 8 << 10;
-    let (mut shown, _) = proto::safety::redact_tool_secrets(text);
-    if shown.len() > MOST {
-        let left = shown.len() - shown.floor_char_boundary(MOST);
-        shown.truncate(shown.floor_char_boundary(MOST));
-        shown.push_str(&format!("\n[{left} more bytes are not shown]"));
-    }
-    shown
+    proto::safety::redact_tool_secrets(text).0
 }
 
+/// Maps a tool the `claude` CLI asks about to the permission kind that decides it: a shell tool is
+/// `run` with the command as target, the web tools are the web (browser read) kind, a file
+/// write is a `write`, and any other tool always asks. Text shown and stored is redacted.
 fn classify_approve(
     arguments: &serde_json::Map<String, Value>,
 ) -> Result<(Kind, String, String), String> {

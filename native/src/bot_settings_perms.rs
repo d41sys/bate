@@ -17,12 +17,14 @@ use weft::{El, Span, col, span};
 type V = El<App>;
 
 /// The kinds of what a bot may do, in the order of the page.
-pub const KINDS: [&str; 7] = [
+pub const KINDS: [&str; 8] = [
     "read",
     "write",
     "run",
     "connector",
     "desktop",
+    // Only for a bot on an installed agent, which is asked by site.
+    "browser_read",
     "apple_read",
     "apple_change",
 ];
@@ -35,10 +37,17 @@ pub fn action(kind: &str) -> &'static str {
         "run" => "Run commands",
         "connector" => "Use connectors",
         "desktop" => "See and control other apps",
+        "browser_read" => "Open web pages",
+        "browser_act" => "Click and type on web pages",
         "apple_read" => "Read Messages, Mail, Notes, Reminders, Calendar, Contacts",
         "apple_change" => "Send and change in those apps (always shows what it sends)",
         _ => "Use something this window does not know",
     }
+}
+
+/// What a grant is for, as it is listed: a site by its host alone.
+fn named(target: &str) -> &str {
+    target.strip_prefix("site:").unwrap_or(target)
 }
 
 /// What `get_permissions` says.
@@ -141,6 +150,9 @@ pub fn may(cx: Ctx<'_>) -> V {
         for kind in KINDS {
             let level = found.levels.get(kind).map_or("", String::as_str);
             let agent = cx.bot.agent.is_some();
+            if kind == "browser_read" && !agent {
+                continue;
+            }
             let mut options: Vec<(&str, &str)> = Vec::new();
             if kind != "apple_change" {
                 options.push(("always", "always"));
@@ -202,10 +214,10 @@ pub fn always(cx: Ctx<'_>) -> Option<V> {
     }
     for (n, grant) in found.grants.iter().enumerate() {
         let (id, kind, target) = (cx.bot.id.clone(), grant.kind.clone(), grant.target.clone());
-        let label = format!("Remove: {}, {}", action(&grant.kind), grant.target);
+        let label = format!("Remove: {}, {}", action(&grant.kind), named(&grant.target));
         rows.push(
             row_of(cx, action(&grant.kind))
-                .hint(Hint::Rich(revealed(k, &grant.target)))
+                .hint(Hint::Rich(revealed(k, named(&grant.target))))
                 .control(
                     remove(cx, cx.key(&format!("grant-{n}")), &label, "Remove").on_press(
                         move |app: &mut App| {
@@ -234,7 +246,7 @@ pub fn in_conversation(cx: Ctx<'_>) -> Option<V> {
     }
     let mut rows: Vec<V> = Vec::new();
     for (n, grant) in found.conversation_grants.iter().enumerate() {
-        let mut hint = revealed(k, &grant.target);
+        let mut hint = revealed(k, named(&grant.target));
         hint.push(span(if grant.title.is_empty() {
             " in a conversation with no title yet. It ends with that conversation.".to_owned()
         } else {
@@ -249,7 +261,7 @@ pub fn in_conversation(cx: Ctx<'_>) -> Option<V> {
         let label = format!(
             "Remove: {}, {}, in one conversation",
             action(&grant.kind),
-            grant.target
+            named(&grant.target)
         );
         rows.push(
             row_of(cx, action(&grant.kind))
@@ -437,7 +449,7 @@ pub fn history(cx: Ctx<'_>) -> Option<V> {
         );
         rows.push(
             row_of(cx, action(&entry.kind))
-                .hint(Hint::Rich(revealed(k, &entry.target)))
+                .hint(Hint::Rich(revealed(k, named(&entry.target))))
                 .control(forms::note(k, &said)),
         );
     }

@@ -123,7 +123,7 @@ export type Connector = {
   toConfirm?: string[];
 };
 
-export const KINDS = ["read", "write", "run", "connector", "desktop", "apple_read", "apple_change"] as const;
+export const KINDS = ["read", "write", "run", "connector", "desktop", "browser_read", "apple_read", "apple_change"] as const;
 export type Kind = (typeof KINDS)[number];
 export type Level = "always" | "read_only" | "ask" | "never";
 export type Permissions = {

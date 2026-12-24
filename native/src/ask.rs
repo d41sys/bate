@@ -66,6 +66,7 @@ fn scrolled(inner: V, lines: f32) -> V {
 /// first card of the chat (`keys`), and what Always and Allow in this conversation cover.
 fn tip(q: &Question, choice: &str, keys: bool) -> Option<String> {
     let covers = match q.kind.as_deref() {
+        _ if q.target.as_deref().is_some_and(|t| t.starts_with("site:")) => "any page of this site",
         Some("read") => "this exact path",
         Some("write") => "this exact file",
         Some("run") => "this exact command",
@@ -308,6 +309,7 @@ pub fn card(
         c = c.child(risk_summary(q, risk, fill, k));
     }
     let target = q.target.as_deref().filter(|t| !t.is_empty());
+    let target = target.map(|t| t.strip_prefix("site:").unwrap_or(t));
     let detail = q.detail.as_deref().filter(|t| !t.is_empty());
     for shown in target.into_iter().chain(detail) {
         c = c.child(
@@ -578,8 +580,10 @@ pub fn queue_paused_banner(app: &App, k: &Tokens) -> Option<V> {
 
 #[cfg(test)]
 mod tests {
+    use super::tip;
     use crate::app::{App, picture_now};
     use crate::bridge::Bridge;
+    use crate::chat::Question;
     use crate::fixture::{Data, Fixture};
     use crate::window::{runtime, settle};
     use crate::zone::Zone;
@@ -629,6 +633,13 @@ mod tests {
         let tree = rt.tree().to_string();
         assert!(tree.contains("Owes Bo 12 EUR."), "{tree}");
         assert!(tree.contains("Always allow example.com"), "{tree}");
+        // The tip says all that Always covers, and the box names the host, not `site:`.
+        assert!(!tree.contains("site:example.com"), "{tree}");
+        let site: Question = serde_json::from_value(json!({"question": "q", "title": "t",
+            "options": [], "kind": "browser_read", "target": "site:example.com"}))
+        .expect("a question");
+        let covered = tip(&site, "Always", false).expect("a tip");
+        assert!(covered.contains("any page of this site"), "{covered}");
     }
 
     #[test]

@@ -17,6 +17,7 @@ fn the_chip_of_a_bot_on_claude_offers_the_models_claude_reports() {
     let service = Fixture::start(Data::sample());
     service.change(|d| {
         for bot in &mut d.bots {
+            bot.as_object_mut().expect("a bot").remove("model");
             bot["agent"] = json!(["claude-agent-acp"]);
             bot["agentModels"] = json!({
                 "models": [{"value": "opus", "name": "Opus 5.6"}, {"value": "haiku", "name": "Haiku 5.5"}],
@@ -45,5 +46,8 @@ fn the_chip_of_a_bot_on_claude_offers_the_models_claude_reports() {
     assert!(shows(&mut w.rt, "Haiku 5.5"));
     press(&mut w, "model-haiku");
     let set = sent(&w, |r| r["type"] == "set_model");
-    assert_eq!((&set["model"], &set["effort"]), (&json!("haiku"), &json!(null)));
+    assert_eq!(
+        (&set["model"], &set["effort"]),
+        (&json!("haiku"), &json!(null))
+    );
 }

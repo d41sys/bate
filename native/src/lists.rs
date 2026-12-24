@@ -70,12 +70,22 @@ pub fn conversation_chip(app: &App, k: &Tokens) -> Option<V> {
 
 /// The chip of the message box: the model the bot uses, and, pressed, the list of them.
 pub fn model_chip(app: &App, k: &Tokens) -> V {
-    let model = app.bot().map(crate::state::Bot::chosen_model).unwrap_or_default();
+    let model = app
+        .bot()
+        .map(crate::state::Bot::chosen_model)
+        .unwrap_or_default();
     let effort = app.bot().and_then(|b| b.effort.as_deref()).unwrap_or("");
     let offered = app.bot().and_then(crate::state::Bot::offered);
     // An installed agent's model and level by its own names.
     let model = offered.map_or(model, |o| named(&o.models, model));
-    let effort = offered.map_or(effort, |o| named(&o.efforts, app.bot().map(crate::state::Bot::chosen_effort).unwrap_or_default()));
+    let effort = offered.map_or(effort, |o| {
+        named(
+            &o.efforts,
+            app.bot()
+                .map(crate::state::Bot::chosen_effort)
+                .unwrap_or_default(),
+        )
+    });
     let lacks = |what: &str| {
         app.bot()
             .is_some_and(|b| b.model_lacks.iter().any(|l| l == what))
@@ -186,7 +196,9 @@ fn pick_row(k: &Tokens, key: String, label: &str) -> V {
 fn model_list(app: &App, cx: &Cx, k: &Tokens, tall: f32) -> V {
     let bot = app.bot();
     let model = bot.map(|b| b.chosen_model().to_owned()).unwrap_or_default();
-    let effort = bot.map(|b| b.chosen_effort().to_owned()).unwrap_or_default();
+    let effort = bot
+        .map(|b| b.chosen_effort().to_owned())
+        .unwrap_or_default();
     let offered = bot.and_then(crate::state::Bot::offered);
     let choices = app.model_choices();
     let query = app.model_query.trim().to_owned();
