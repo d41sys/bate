@@ -555,6 +555,15 @@ pub fn secrets(cx: Ctx<'_>) -> V {
         card = card.child(forms::actions(vec![
             forms::action(
                 k,
+                cx.key("secret-cancel"),
+                "Cancel",
+                Kind::Ghost,
+                true,
+                true,
+            )
+            .on_press(move |app: &mut App| close_secret_form(app, &b5)),
+            forms::action(
+                k,
                 cx.key("secret-save"),
                 "Save secret",
                 Kind::Primary,

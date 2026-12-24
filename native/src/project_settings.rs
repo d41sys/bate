@@ -578,6 +578,15 @@ fn delete(app: &App, k: &Tokens, project: &Project) -> V {
             .on_press(|app: &mut App| {
                 app.projects.settings.cancel_delete();
             }),
+            forms::action(
+                k,
+                "psettings-delete-go",
+                "Delete",
+                Kind::Danger,
+                false,
+                page.job.is_none(),
+            )
+            .on_press(move |app: &mut App| remove(app, &id, if with_bots { &ids } else { &[] })),
         ]));
     } else {
         rows.push(setting(

@@ -1983,10 +1983,7 @@ fn a_new_routine_shows_the_common_fields_and_keeps_the_rest_behind_more_options(
     ] {
         assert!(has_key(&mut w.rt, key), "{key} is there");
     }
-    for key in [
-        "routines:dialog:output_schema",
-        "routines:dialog:time",
-    ] {
+    for key in ["routines:dialog:output_schema", "routines:dialog:time"] {
         assert!(!has_key(&mut w.rt, key), "{key} waits behind More options");
     }
     assert!(
@@ -1996,11 +1993,7 @@ fn a_new_routine_shows_the_common_fields_and_keeps_the_rest_behind_more_options(
     press(&mut w, "routines:dialog:exact/summary");
     assert!(has_key(&mut w.rt, "routines:dialog:time"));
     more_options(&mut w);
-    for key in [
-        "routines:dialog:output_schema",
-    ] {
-        assert!(has_key(&mut w.rt, key), "{key} is there");
-    }
+    assert!(has_key(&mut w.rt, "routines:dialog:output_schema"));
 }
 
 #[test]
