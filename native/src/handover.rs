@@ -52,6 +52,11 @@ fn of_call(app: &App, call: &Call) -> Option<Mail> {
     })
 }
 
+/// The message a prompt of this nonce carries, or whose answer it is.
+pub(crate) fn carried(nonce: &str) -> Option<i64> {
+    numbered(nonce, "mail").or_else(|| numbered(nonce, "answer"))
+}
+
 /// The number of the message a prompt of this nonce carries: `<kind>-<number>`.
 fn numbered(nonce: &str, kind: &str) -> Option<i64> {
     nonce.strip_prefix(kind)?.strip_prefix('-')?.parse().ok()
@@ -125,10 +130,16 @@ fn answer(app: &App, k: &Tokens, key: &str, title: &str, said: &str) -> V {
     )
 }
 
-/// How a handover stands, from its message when the service has one, else from its call.
-fn stands(mail: Option<&Mail>, call: &Call, live: bool, asked: bool) -> (&'static str, Tone) {
+/// How a handover stands, from its message when the service has one, else from its call. A call
+/// that was sent and has no message here says only that: how the work went is not known.
+fn stands(mail: Option<&Mail>, call: &Call, live: bool, asked: bool) -> Option<(String, Tone)> {
     if let Some(m) = mail {
-        let word = mail::state_word(m);
+        let word = match &m.still {
+            Some(still) if !m.cancelled && m.state == "answered" => {
+                format!("Answered; {still} still works on a part")
+            }
+            _ => mail::state_word(m).to_owned(),
+        };
         let tone = if m.needs.is_some() {
             Tone::Warning
         } else if mail::failed(m) && !m.cancelled {
@@ -136,16 +147,20 @@ fn stands(mail: Option<&Mail>, call: &Call, live: bool, asked: bool) -> (&'stati
         } else {
             Tone::Neutral
         };
-        return (word, tone);
+        return Some((word, tone));
     }
-    match (call.is_error, &call.output) {
-        // The service sent nothing: the engine says why.
-        (Some(true), _) => ("Refused", Tone::Danger),
-        (_, Some(_)) => ("Done", Tone::Neutral),
+    let said = call.output.as_deref().unwrap_or_default();
+    let said = said.strip_prefix("error: ").unwrap_or(said);
+    // The engine's words for a message it did send.
+    let sent = said.starts_with("No reply from ") || said.starts_with("Aborted by the user. ");
+    let (word, tone) = match (call.is_error, &call.output) {
+        (Some(true), _) if !sent => ("Refused", Tone::Danger),
+        (_, Some(_)) => ("Sent", Tone::Neutral),
         _ if live && asked => ("Waiting for your approval", Tone::Warning),
         _ if live => ("Sending", Tone::Neutral),
-        _ => ("Not sent", Tone::Neutral),
-    }
+        _ => return None,
+    };
+    Some((word.to_owned(), tone))
 }
 
 /// What the handover has used, and what its limit can do.
@@ -165,10 +180,7 @@ fn cost(app: &App, k: &Tokens, m: &Mail) -> Vec<V> {
     if m.limit.is_some() && !m.stops {
         lines.push(small(
             k,
-            format!(
-                "The limit cannot stop {} part way: it runs an installed agent.",
-                name(app, &m.to)
-            ),
+            "The limit cannot stop this part way: an installed agent works on it.",
         ));
     }
     lines
@@ -187,17 +199,22 @@ pub(crate) fn row(app: &App, k: &Tokens, call: &Call, live: bool) -> V {
         }
     };
     let asked = live && !app.state.questions.is_empty();
-    let (word, tone) = stands(mail.as_ref(), call, live, asked);
+    let stands = stands(mail.as_ref(), call, live, asked);
     let title = format!("Asked {to_name}");
     let id = call.id;
     let when = mail
         .as_ref()
         .map(|m| conversations::when(m.at_ms, app.now, &app.zone));
-    let mut out = card(k, format!("handover-{id}"), format!("{title}: {word}"))
-        .child(head(k, &title, Some((word, tone)), when))
+    let label = match &stands {
+        Some((word, _)) => format!("{title}: {word}"),
+        None => title.clone(),
+    };
+    let state = stands.as_ref().map(|(word, tone)| (word.as_str(), *tone));
+    let mut out = card(k, format!("handover-{id}"), label)
+        .child(head(k, &title, state, when))
         .child(words(cut(&task), SIZE_UI, LEADING, k.fg));
     let Some(m) = mail else {
-        if call.is_error == Some(true)
+        if stands.as_ref().is_some_and(|s| s.0 == "Refused")
             && let Some(why) = &call.output
         {
             out = out.child(addons::small_error(
@@ -228,10 +245,11 @@ pub(crate) fn row(app: &App, k: &Tokens, call: &Call, live: bool) -> V {
     if let Some(check) = &m.check {
         out = out.child(mail::check_of(app, k, m.seq, check));
     }
-    if m.state == "answered" {
-        out = if m.cancelled {
-            out.child(small(k, "You cancelled it."))
-        } else if mail::failed(&m) {
+    if m.cancelled {
+        out = out.child(small(k, "It was cancelled."));
+    }
+    if m.state == "answered" && (m.answer.is_some() || !m.cancelled) {
+        out = if mail::failed(&m) {
             let why = m.error.as_deref().unwrap_or_default();
             out.child(addons::small_error(k, &format!("No answer: {why}")))
         } else {
@@ -240,7 +258,7 @@ pub(crate) fn row(app: &App, k: &Tokens, call: &Call, live: bool) -> V {
                 app,
                 k,
                 &format!("handover-{id}-answer"),
-                "Answer",
+                &format!("{to_name}\u{2019}s answer"),
                 said,
             ))
         };
@@ -251,7 +269,7 @@ pub(crate) fn row(app: &App, k: &Tokens, call: &Call, live: bool) -> V {
     }
     let mut actions = Vec::new();
     if let Some(needs) = &m.needs {
-        let label = format!("Answer {}", name(app, &needs.bot));
+        let label = format!("Go to {}\u{2019}s question", name(app, &needs.bot));
         actions.push(to(
             k,
             format!("handover-{id}-needs"),
@@ -260,7 +278,11 @@ pub(crate) fn row(app: &App, k: &Tokens, call: &Call, live: bool) -> V {
             &needs.conversation,
         ));
     }
-    if let Some(conversation) = &m.to_conversation {
+    // The button to the question already leads to the worker's conversation.
+    let asked_there = |c: &str| m.needs.as_ref().is_some_and(|n| n.conversation == c);
+    if let Some(conversation) = &m.to_conversation
+        && !asked_there(conversation)
+    {
         let label = format!("Open {to_name}\u{2019}s conversation");
         actions.push(to(
             k,
@@ -270,7 +292,7 @@ pub(crate) fn row(app: &App, k: &Tokens, call: &Call, live: bool) -> V {
             conversation,
         ));
     }
-    if m.state != "answered" {
+    if mail::open(&m) {
         let (bot, seq) = (m.from.clone(), m.seq);
         actions.push(
             forms::action(
@@ -307,7 +329,14 @@ pub(crate) fn prompt(app: &App, k: &Tokens, id: i64, nonce: &str) -> Option<V> {
             .child(head(
                 k,
                 &title,
-                Some((mail::state_word(&m), tone)),
+                // "Done" would stand above what the bot writes in its next turns here.
+                Some((
+                    match mail::state_word(&m) {
+                        "Done" => "Answered",
+                        word => word,
+                    },
+                    tone,
+                )),
                 Some(conversations::when(m.at_ms, app.now, &app.zone)),
             ))
             .child(words(m.text.clone(), SIZE_UI, LEADING, k.fg));

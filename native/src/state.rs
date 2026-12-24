@@ -66,6 +66,8 @@ pub struct Bot {
     pub browser_taken: bool,
     pub recording: bool,
     pub instructions: String,
+    /// What it does, as the person wrote it for the other bots.
+    pub about: String,
     pub step_limit: u32,
     pub web_search: bool,
     /// `off`, `own`, `model` or `bot`.

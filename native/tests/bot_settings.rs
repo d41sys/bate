@@ -404,6 +404,7 @@ fn the_bot_form_saves_what_was_typed_and_picked_in_one_set_bot() {
     let mut w = settings("b1");
     replace(&mut w, &k("b1", "name"), "Maplewood");
     replace(&mut w, &k("b1", "instructions"), "Keep the notes short.");
+    replace(&mut w, &k("b1", "about"), "Keeps the notes.");
     press(&mut w, &k("b1", "icon-wrench"));
     replace(&mut w, &k("b1", "rounds"), "12");
     replace(&mut w, &k("b1", "color"), "2F8F83");
@@ -420,7 +421,7 @@ fn the_bot_form_saves_what_was_typed_and_picked_in_one_set_bot() {
     assert_eq!(
         the_request(&w, "set_bot"),
         json!({"bot": "b1", "name": "Maplewood", "instructions": "Keep the notes short.",
-            "avatar": "wrench", "color": "#2f8f83", "stepLimit": 12})
+            "about": "Keeps the notes.", "avatar": "wrench", "color": "#2f8f83", "stepLimit": 12})
     );
     bot_is(&mut w, |b| b.name == "Maplewood");
     saved(&mut w, &k("b1", "look"));

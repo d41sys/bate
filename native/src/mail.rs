@@ -9,6 +9,7 @@
 use crate::addons;
 use crate::app::App;
 use crate::chat::Json;
+use crate::chat::{Item, Shown};
 use crate::controls::{self, words};
 use crate::conversations;
 use crate::forms::{self, Kind};
@@ -17,7 +18,7 @@ use crate::reveal::{self, Piece};
 use crate::routines::{badge, disclosure};
 use crate::tokens::*;
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{Value, json};
 use weft::{Align, El, col, rich, row, span, wrap_row};
 
 type V = El<App>;
@@ -31,8 +32,8 @@ const OPEN: &str = "mail-open";
 
 #[derive(Debug, Default)]
 pub struct Page {
-    /// The bot the watch is for.
-    watching: Option<String>,
+    /// What the watch asks: the bot, and the handovers its open conversation shows.
+    watching: Option<Value>,
     /// The message whose Cancel was pressed last.
     cancelling: Option<i64>,
 }
@@ -74,6 +75,8 @@ pub struct Mail {
     pub step: Option<Doing>,
     /// The open question the work waits for, the worker's or one further down.
     pub needs: Option<Needs>,
+    /// Answered, and yet this bot still works on a part of it.
+    pub still: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -107,15 +110,24 @@ pub fn failed(m: &Mail) -> bool {
 
 /// How a handover stands, as its tag says it.
 pub fn state_word(m: &Mail) -> &'static str {
+    if m.cancelled {
+        return "Cancelled";
+    }
     if failed(m) {
-        return if m.cancelled { "Cancelled" } else { "Failed" };
+        return "Failed";
     }
     match m.state.as_str() {
         "waiting" => "Queued",
         "working" if m.needs.is_some() => "Waiting for your approval",
         "working" => "Working",
+        _ if m.still.is_some() => "Answered",
         _ => "Done",
     }
+}
+
+/// Whether there is anything left of the handover to cancel.
+pub fn open(m: &Mail) -> bool {
+    !m.cancelled && (m.state != "answered" || m.still.is_some())
 }
 
 /// How the check stands, as its line says it.
@@ -147,22 +159,40 @@ fn cut(s: &str, n: usize) -> String {
     s.chars().take(n).collect()
 }
 
-/// The open bot is the one the list is of: watches it once it is known, and not again while it
-/// stays the same.
+/// The open bot is the one the list is of: watches it with the handovers its conversation
+/// shows, however old, and again only when those change.
 pub fn follow(app: &mut App) {
     let Some(bot) = app.state.open.as_ref().map(|o| o.bot.clone()) else {
         return;
     };
-    if app.mail.watching.as_ref() == Some(&bot) && app.state.pages.is_watched(&key(&bot)) {
+    let (mut calls, mut seqs) = (Vec::new(), Vec::new());
+    for shown in &app.shown {
+        match shown {
+            Shown::Handover { call, .. } => calls.push(call.call.clone()),
+            Shown::Item(Item::User(said)) => seqs.extend(crate::handover::carried(&said.nonce)),
+            _ => {}
+        }
+    }
+    let asks = json!({"bot": bot, "calls": calls, "seqs": seqs});
+    let watched = app.state.pages.is_watched(&key(&bot));
+    if app.mail.watching.as_ref() == Some(&asks) && watched {
         return;
     }
-    app.state.unwatch(PREFIX);
-    app.mail.watching = Some(bot.clone());
-    app.mail.cancelling = None;
+    if app
+        .mail
+        .watching
+        .as_ref()
+        .is_none_or(|w| w["bot"] != asks["bot"])
+        || !watched
+    {
+        app.state.unwatch(PREFIX);
+        app.mail.cancelling = None;
+    }
+    app.mail.watching = Some(asks.clone());
     app.watch(Resource::new(
         key(&bot),
         "list_mail",
-        json!({"bot": bot}),
+        asks,
         // A card that opens or closes changes what a handover waits for.
         &["mail_changed", "bots_changed"],
     ));
@@ -279,7 +309,7 @@ pub fn banner(app: &App, k: &Tokens, bot: &str) -> Option<V> {
             .find(|b| b.id == id)
             .map_or("(deleted bot)", |b| b.name.as_str())
     };
-    let open = mail.iter().filter(|m| m.state != "answered").count();
+    let open = mail.iter().filter(|m| self::open(m)).count();
     let said = format!(
         "Messages with other bots, {}",
         if open > 0 {
@@ -314,6 +344,9 @@ pub fn banner(app: &App, k: &Tokens, bot: &str) -> Option<V> {
                 if let Some(c) = &m.check {
                     what.push(check_of(app, k, m.seq, c));
                 }
+                if let Some(still) = &m.still {
+                    what.push(addons::small(k, &format!("{still} still works on a part.")));
+                }
                 if m.state == "answered" {
                     what.push(if failed(m) {
                         addons::small_error(
@@ -334,7 +367,7 @@ pub fn banner(app: &App, k: &Tokens, bot: &str) -> Option<V> {
                     what.push(addons::small_error(k, why).key(format!("mail-{}-error", m.seq)));
                 }
                 let mut actions = vec![badge(k, state_word(m), !failed(m) && m.needs.is_none())];
-                if m.state != "answered" {
+                if self::open(m) {
                     let (b, seq) = (bot_id.clone(), m.seq);
                     actions.push(
                         forms::action(

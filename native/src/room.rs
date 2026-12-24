@@ -469,12 +469,12 @@ fn composer(app: &App, cx: &Cx, k: &Tokens, project: &Project, members: &[&Bot])
     let ready = lead.is_some() && !typed.trim().is_empty() && !app.projects.room.sending;
     let room = crate::rooms::is_room(&project.id);
     let placeholder = if lead.is_some() {
-        let all = if room {
-            "the room's bots"
-        } else {
-            "the project's bots"
-        };
-        format!("Message {}", chosen.map_or(all, |b| b.name.as_str()))
+        match (chosen, lead) {
+            (Some(bot), _) => format!("Message {}", bot.name),
+            // Only the lead gets a message with no name in it.
+            (None, Some(lead)) if room => format!("Message {}, the lead", lead.name),
+            _ => "Message the project's bots".to_owned(),
+        }
     } else if room {
         "No bot is left in this room".to_owned()
     } else {
@@ -570,6 +570,7 @@ fn hints(k: &Tokens, lead: Option<&Bot>, count: usize, room: bool) -> V {
     }
     if room {
         r = r.child(say(vec![span(crate::rooms::SEEN)]));
+        r = r.child(say(vec![span(crate::rooms::HANDS)]));
     }
     column_in(
         THREAD_W,

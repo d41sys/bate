@@ -19,6 +19,8 @@ const NAME_MAX: usize = 80;
 const INSTRUCTIONS_MAX: usize = 8000;
 /// What a turn's tool rounds may be set to (the page's `min` and `max`).
 const ROUNDS: std::ops::RangeInclusive<u32> = 1..=1000;
+/// The most characters of what a bot does, as the service takes it.
+const ABOUT_MAX: usize = 200;
 
 /// `Pause`: one switch's worth of words and one button.
 pub fn pause(cx: Ctx<'_>) -> V {
@@ -57,6 +59,7 @@ pub fn pause(cx: Ctx<'_>) -> V {
 struct Look {
     name: String,
     instructions: String,
+    about: String,
     avatar: String,
     color: String,
     rounds: String,
@@ -67,6 +70,7 @@ fn look(app: &App, bot: &Bot) -> Look {
     Look {
         name: own("name", &bot.name),
         instructions: own("instructions", &bot.instructions),
+        about: own("about", &bot.about),
         avatar: own("avatar", &bot.avatar),
         color: own("color", &bot.color),
         rounds: own("rounds", &bot.step_limit.to_string()),
@@ -94,7 +98,7 @@ impl Look {
             return None;
         }
         Some(json!({
-            "bot": id, "name": self.name, "instructions": self.instructions,
+            "bot": id, "name": self.name, "instructions": self.instructions, "about": self.about,
             "avatar": self.avatar, "color": color_of(&self.color)?, "stepLimit": rounds,
         }))
     }
@@ -233,6 +237,17 @@ pub fn the_bot(cx: Ctx<'_>) -> V {
     .placeholder("What this bot is for and how it should answer")
     .max_len(INSTRUCTIONS_MAX)
     .build(cx.ui);
+    let about = forms::field(
+        cx.app,
+        k,
+        &cx.key("about"),
+        "What this bot does, shown to other bots",
+        &cx.bot.about,
+    )
+    .max_len(ABOUT_MAX)
+    .on_submit(|app: &mut App, _| save(app))
+    .build(cx.ui)
+    .w_full();
     let rounds = forms::number(
         cx.app,
         k,
@@ -258,6 +273,10 @@ pub fn the_bot(cx: Ctx<'_>) -> V {
         row_of(cx, "Instructions")
             .place(Place::Under)
             .control(instructions),
+        row_of(cx, "What this bot does, shown to other bots")
+            .hint("One line. Bots that may ask it read this to pick the right one; left empty, they are told only its name.")
+            .place(Place::Under)
+            .control(about),
         row_of(cx, "Icon")
             .place(Place::Under)
             .control(picker(cx, &look.avatar, &look.name)),

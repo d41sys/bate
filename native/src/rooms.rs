@@ -273,10 +273,10 @@ pub fn dialog(app: &App, cx: &Cx, k: &Tokens) -> Vec<V> {
             Some("It gets a message with no @name, and hands parts of the work to the others."),
         ));
     }
-    body = body.child(note(k, SEEN)).child(note(
-        k,
-        "Each bot keeps its own permissions and folder. Bots in a room can also hand work to each other outside it.",
-    ));
+    body = body
+        .child(note(k, SEEN))
+        .child(note(k, HANDS))
+        .child(note(k, "Each bot keeps its own permissions and folder."));
     if !d.error.is_empty() {
         body = body.child(forms::error(k, &d.error));
     }
@@ -320,6 +320,9 @@ pub fn dialog(app: &App, cx: &Cx, k: &Tokens) -> Vec<V> {
     };
     crate::dialog::dialog(k, cx, ask, close).into()
 }
+
+/// What being in a room lets its bots do outside it.
+pub const HANDS: &str = "Its bots can hand work to each other outside it too, also when a routine or a channel message starts them, and an answer can carry what the other bot read. The first time one asks a bot of another project, you are asked.";
 
 /// What the bots of a room see of each other's words.
 pub const SEEN: &str = "A bot sees what was said in this room since its last turn here, the last 10 lines of it. It does not see the others' own conversations or files.";

@@ -190,41 +190,48 @@ generic @0,0,900,760
          text @579.86,50,76.82,24 t="Settings"
         generic #page-menu-list:4:bar @579.86,78,76.82,2
       generic @276,80,592,1
-   generic #bot-settings @264,83,628,669 sc=0,2457,0,2457 end
-    generic @288,-2366,580,3110
-     generic @288,-2366,580,3110
-      generic @288,-2366,580,16
-      generic @288,-2350,580,3078
-       generic #group-pause @288,-2350,580,98
-        heading @288,-2350,580,18 t="Pause"
-        generic @288,-2328,580,76
-         generic @289,-2327,578,74
-          generic @305,-2319,546,58
-           generic @305,-2315,546,50
-            generic @305,-2315,471.01,50
-             text @305,-2315,471.01,18 t="Pause this bot"
-             text @305,-2297,471.01,32 t="Stops its turn, skips its routines and holds the messages other bots send it. It takes no message from you until you resume."
-            generic @792.01,-2303,58.99,26
-             generic @792.01,-2290,0,0
-             button #bot:b3:paused @800.01,-2303,50.99,26 lb="Pause" tab
-              text @808.01,-2297.5,34.99,15 t="Pause"
-       generic #group-bot @288,-2228,580,466
-        heading @288,-2228,580,18 t="The bot"
-        generic @288,-2206,580,444
-         generic @289,-2205,578,442
-          generic @305,-2197,546,40
-           generic @305,-2193,546,32
-            generic @305,-2186,35.25,18
-             text @305,-2186,35.25,18 t="Name"
-            generic @356.25,-2193,494.75,32
-             generic #bot:b3:name:box @356.25,-2193,494.75,32
-              textbox #bot:b3:name @366.25,-2192,474.75,30 lb="Name" v="Bram" sel=[4,4] caret=4 tab sc=0,0,0,0 end
-          generic @305,-2157,546,158
-           generic @305,-2153,546,18
-            text @305,-2153,546,18 t="Instructions"
-           generic @305,-2127,546,124
-            generic #bot:b3:instructions:box @305,-2127,546,124
-             textbox #bot:b3:instructions @315,-2119,526,108 lb="Instructions" v="Looks things up and keeps short notes." ph="What this bot is for and how it should answer" sel=[38,38] caret=38 multi tab sc=0,0,0,0 end
+   generic #bot-settings @264,83,628,669 sc=0,2555,0,2555 end
+    generic @288,-2464,580,3208
+     generic @288,-2464,580,3208
+      generic @288,-2464,580,16
+      generic @288,-2448,580,3176
+       generic #group-pause @288,-2448,580,98
+        heading @288,-2448,580,18 t="Pause"
+        generic @288,-2426,580,76
+         generic @289,-2425,578,74
+          generic @305,-2417,546,58
+           generic @305,-2413,546,50
+            generic @305,-2413,471.01,50
+             text @305,-2413,471.01,18 t="Pause this bot"
+             text @305,-2395,471.01,32 t="Stops its turn, skips its routines and holds the messages other bots send it. It takes no message from you until you resume."
+            generic @792.01,-2401,58.99,26
+             generic @792.01,-2388,0,0
+             button #bot:b3:paused @800.01,-2401,50.99,26 lb="Pause" tab
+              text @808.01,-2395.5,34.99,15 t="Pause"
+       generic #group-bot @288,-2326,580,564
+        heading @288,-2326,580,18 t="The bot"
+        generic @288,-2304,580,542
+         generic @289,-2303,578,540
+          generic @305,-2295,546,40
+           generic @305,-2291,546,32
+            generic @305,-2284,35.25,18
+             text @305,-2284,35.25,18 t="Name"
+            generic @356.25,-2291,494.75,32
+             generic #bot:b3:name:box @356.25,-2291,494.75,32
+              textbox #bot:b3:name @366.25,-2290,474.75,30 lb="Name" v="Bram" sel=[4,4] caret=4 tab sc=0,0,0,0 end
+          generic @305,-2255,546,158
+           generic @305,-2251,546,18
+            text @305,-2251,546,18 t="Instructions"
+           generic @305,-2225,546,124
+            generic #bot:b3:instructions:box @305,-2225,546,124
+             textbox #bot:b3:instructions @315,-2217,526,108 lb="Instructions" v="Looks things up and keeps short notes." ph="What this bot is for and how it should answer" sel=[38,38] caret=38 multi tab sc=0,0,0,0 end
+          generic @305,-2097,546,98
+           generic @305,-2093,546,50
+            text @305,-2093,546,18 t="What this bot does, shown to other bots"
+            text @305,-2075,546,32 t="One line. Bots that may ask it read this to pick the right one; left empty, they are told only its name."
+           generic @305,-2035,546,32
+            generic #bot:b3:about:box @305,-2035,546,32
+             textbox #bot:b3:about @315,-2034,526,30 lb="What this bot does, shown to other bots" v="" tab sc=0,0,0,0 end
           generic @305,-1999,546,98
            generic @305,-1995,546,18
             text @305,-1995,546,18 t="Icon"

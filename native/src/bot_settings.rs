@@ -48,7 +48,7 @@ impl Drop for Page {
 /// What of a bot a typed text stands for until it is saved.
 #[derive(Debug, Clone, PartialEq)]
 struct Seen {
-    look: (String, String, String, String, u32),
+    look: (String, String, String, String, String, u32),
     hosts: Vec<String>,
     agent: Vec<String>,
     fast_model: Option<String>,
@@ -61,6 +61,7 @@ impl Seen {
             look: (
                 bot.name.clone(),
                 bot.instructions.clone(),
+                bot.about.clone(),
                 bot.avatar.clone(),
                 bot.color.clone(),
                 bot.step_limit,
@@ -167,7 +168,7 @@ pub fn sync(app: &mut App) {
         return;
     };
     if before.look != now.look {
-        for name in ["name", "instructions", "avatar", "color", "rounds"] {
+        for name in ["name", "instructions", "about", "avatar", "color", "rounds"] {
             app.forms.forget(&key(&bot.id, name));
         }
     }

@@ -623,22 +623,39 @@ fn sidebar(app: &App, cx: &Cx, k: &Tokens) -> V {
     // `.app`'s padding is round the sidebar as it is round the sheet, and the sidebar's own is
     // inside it. What is above the foot is a column with the sidebar's gap; the foot is under it,
     // past the line that ends what scrolls.
-    let above = col()
-        .shrink(0.0)
-        .gap(SPACE_3)
-        .child(
-            col()
-                .gap(SPACE_0)
-                .child(foot_row(
-                    app,
-                    k,
-                    "today",
-                    "Today",
-                    Glyph::Clock,
-                    Screen::Today,
-                ))
-                .child(activity_row(app, k)),
-        )
+    let mut above = col().shrink(0.0).gap(SPACE_3).child(
+        col()
+            .gap(SPACE_0)
+            .child(foot_row(
+                app,
+                k,
+                "today",
+                "Today",
+                Glyph::Clock,
+                Screen::Today,
+            ))
+            .child(activity_row(app, k)),
+    );
+    let rooms_heading = heading(
+        "Rooms",
+        None,
+        Some(add_button(
+            k,
+            "new-room",
+            "New room",
+            "New room of chosen bots",
+            |app: &mut App, _| crate::rooms::ask(app, None),
+        )),
+        k,
+    );
+    // With a room to open they stand first, so that the open one stays in sight; with none, the
+    // way to make one waits under the bots.
+    let first = !app.rooms.list.is_empty();
+    let mut rooms = Some((rooms_heading, rooms));
+    if first && let Some((heading, rooms)) = rooms.take() {
+        above = above.child(heading).child(rooms);
+    }
+    above = above
         .child(heading(
             "Projects",
             None,
@@ -664,20 +681,10 @@ fn sidebar(app: &App, cx: &Cx, k: &Tokens) -> V {
             )),
             k,
         ))
-        .child(loose)
-        .child(heading(
-            "Rooms",
-            None,
-            Some(add_button(
-                k,
-                "new-room",
-                "New room",
-                "New room of chosen bots",
-                |app: &mut App, _| crate::rooms::ask(app, None),
-            )),
-            k,
-        ))
-        .child(rooms);
+        .child(loose);
+    if let Some((heading, rooms)) = rooms {
+        above = above.child(heading).child(rooms);
+    }
     let rows = col()
         .key("sidebar")
         .grow(1.0)

@@ -507,12 +507,13 @@ impl App {
         crate::addons::after_lines(self);
         crate::projects::after_lines(self);
         crate::later::follow(self);
-        crate::mail::follow(self);
         crate::routines::sync(self);
         crate::jobs::sync(self);
         crate::memory::sync(self);
         crate::channels::sync(self);
         self.refold();
+        // The rows it asks for are those of the conversation as it now stands.
+        crate::mail::follow(self);
         crate::turn_files::follow(self);
         if self.screen == Screen::BotSettings {
             crate::bot_settings::sync(self);

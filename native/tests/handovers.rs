@@ -60,7 +60,7 @@ fn asking() -> Vec<Value> {
         ),
         end(
             "m3",
-            "error: delegation cycle refused: Maple is already waiting on this chain",
+            "error: Maple already waits for this work, so it cannot be handed back to it",
             true,
         ),
         call(
@@ -153,6 +153,17 @@ fn press(w: &mut World, key: &str) {
     rest(&mut w.rt);
 }
 
+/// Says that the mail changed, and waits until the window has read it again.
+fn mail_changed(w: &mut World) {
+    let read = requests_of(&w.service, "list_mail").len();
+    w.service.send(json!({"type": "mail_changed"}));
+    let service = &w.service;
+    settle(&mut w.rt, |a| {
+        requests_of(service, "list_mail").len() > read && a.state.idle()
+    });
+    rest(&mut w.rt);
+}
+
 fn picture(w: &mut World, name: &str) {
     let Some(dir) = std::env::var_os("BATE_PICS") else {
         return;
@@ -173,8 +184,7 @@ fn each_handover_has_a_row_that_says_to_whom_what_and_how_it_stands() {
         "Asked Bram",
         "Waiting for your approval",
         "Bram waits for your answer: Run `make sign`?",
-        "Answer Bram",
-        "Open Bram\u{2019}s conversation",
+        "Go to Bram\u{2019}s question",
         "Asked Maple",
         "Refused",
     ] {
@@ -184,6 +194,9 @@ fn each_handover_has_a_row_that_says_to_whom_what_and_how_it_stands() {
             texts(&mut w.rt)
         );
     }
+    // One way to Bram, not two that look alike.
+    assert!(!shows(&mut w.rt, "Open Bram\u{2019}s conversation"));
+    assert!(shows(&mut w.rt, "Quill\u{2019}s answer"));
     assert!(
         !shows(&mut w.rt, "Fourteen, in four groups; the list"),
         "shut"
@@ -203,6 +216,48 @@ fn each_handover_has_a_row_that_says_to_whom_what_and_how_it_stands() {
         (&open.bot[..], open.conversation.as_deref()),
         ("b3", Some("c-b3"))
     );
+}
+
+#[test]
+fn a_handover_with_no_message_to_go_by_says_only_that_it_was_sent() {
+    let mut w = open("b1", (1280.0, 1400.0), false);
+    w.service
+        .answer_with("list_mail", |_, _| json!({"mail": []}));
+    mail_changed(&mut w);
+    // Each row's state, as it is named to a screen reader: the helpers have their own "Done".
+    for label in [
+        "Asked Quill: Sent",
+        "Asked Bram: Sending",
+        "Asked Maple: Refused",
+    ] {
+        let tree = w.rt.tree();
+        assert!(
+            find(&tree, &|n| n["label"] == label).is_some(),
+            "no `{label}`: {:?}",
+            texts(&mut w.rt)
+        );
+    }
+    // It asked for the rows of the calls on screen, however old.
+    let asked = requests_of(&w.service, "list_mail");
+    let last = asked.last().expect("asked");
+    assert_eq!(last["calls"], json!(["m1", "m3", "m2"]), "{last}");
+}
+
+#[test]
+fn an_answered_handover_with_a_part_still_open_says_so_and_can_be_cancelled() {
+    let mut w = open("b1", (1280.0, 1400.0), false);
+    w.service.answer_with("list_mail", |_, _| {
+        json!({"mail": [mail(1, "b2", json!({"call": "m1", "state": "answered",
+            "text": "List the functions.", "answer": "I have asked Bram.", "still": "Bram"}))]})
+    });
+    mail_changed(&mut w);
+    assert!(
+        shows(&mut w.rt, "Answered; Bram still works on a part"),
+        "{:?}",
+        texts(&mut w.rt)
+    );
+    press(&mut w, "handover-2-cancel");
+    assert_eq!(requests_of(&w.service, "cancel_mail")[0]["seq"], 1);
 }
 
 #[test]
@@ -249,8 +304,9 @@ fn a_room_of_chosen_bots_is_in_the_sidebar_and_says_what_its_bots_see() {
         "Harvest desk",
         "Maple, Wren \u{b7} Wren leads",
         "Who checks the plums?",
-        "Message the room's bots",
+        "Message Wren, the lead",
         "It does not see the others' own conversations or files.",
+        "Its bots can hand work to each other outside it too, also when a routine or a channel message starts them, and an answer can carry what the other bot read.",
     ] {
         assert!(
             shows(&mut w.rt, words) || placeholder_of(&mut w, words),
@@ -258,6 +314,13 @@ fn a_room_of_chosen_bots_is_in_the_sidebar_and_says_what_its_bots_see() {
             texts(&mut w.rt)
         );
     }
+    // The open room is in sight: the rooms stand above the projects.
+    let y = |w: &mut World, key: &str| {
+        node_of(&mut w.rt, key).expect("there")["bounds"]["y"]
+            .as_f64()
+            .expect("placed")
+    };
+    assert!(y(&mut w, "room-row-r-1") < y(&mut w, "new-project"));
     assert!(
         requests_of(&w.service, "list_room")
             .iter()
@@ -307,8 +370,21 @@ fn pictures() {
             press(&mut w, "handover-2-answer/summary");
             press(&mut w, "helper-4-0/summary");
             picture(&mut w, &name("opened"));
+            // A worker answered and a part it handed on is still open; a row with no message.
+            w.service.answer_with("list_mail", |_, _| {
+                json!({"mail": [mail(1, "b2", json!({"call": "m1", "state": "answered",
+                    "text": "List the functions of the updater that touch the manifest.",
+                    "answer": "I have asked Bram.", "still": "Bram", "tokens": 4210}))]})
+            });
+            mail_changed(&mut w);
+            picture(&mut w, &name("still"));
             let mut w = open("b2", (width, 700.0), dark);
             picture(&mut w, &name("worker"));
+            let mut w = open("b1", (width, 1100.0), dark);
+            go_page(&mut w, SETTINGS_PAGE);
+            settle(&mut w.rt, |a| a.state.idle());
+            rest(&mut w.rt);
+            picture(&mut w, &name("settings"));
             let mut w = open("b1", (width, 800.0), dark);
             if width < 760.0 {
                 press(&mut w, "nav-toggle");
