@@ -130,6 +130,8 @@ fn answer(app: &App, k: &Tokens, key: &str, title: &str, said: &str) -> V {
     )
 }
 
+const REST_CANCELLED: &str = "What was still open was cancelled.";
+
 /// How a handover stands, from its message when the service has one, else from its call. A call
 /// that was sent and has no message here says only that: how the work went is not known.
 fn stands(mail: Option<&Mail>, call: &Call, live: bool, asked: bool) -> Option<(String, Tone)> {
@@ -246,7 +248,15 @@ pub(crate) fn row(app: &App, k: &Tokens, call: &Call, live: bool) -> V {
         out = out.child(mail::check_of(app, k, m.seq, check));
     }
     if m.cancelled {
-        out = out.child(small(k, "It was cancelled."));
+        // The person's cancel says no more than that; anything else that ended it says why.
+        let why = m.error.as_deref().filter(|e| *e != "the user cancelled it");
+        out = out.child(small(
+            k,
+            why.map_or_else(|| "It was cancelled.".to_owned(), |why| format!("{why}.")),
+        ));
+    }
+    if m.rest_cancelled {
+        out = out.child(small(k, REST_CANCELLED));
     }
     if m.state == "answered" && (m.answer.is_some() || !m.cancelled) {
         out = if mail::failed(&m) {
@@ -340,6 +350,9 @@ pub(crate) fn prompt(app: &App, k: &Tokens, id: i64, nonce: &str) -> Option<V> {
                 Some(conversations::when(m.at_ms, app.now, &app.zone)),
             ))
             .child(words(m.text.clone(), SIZE_UI, LEADING, k.fg));
+        if m.rest_cancelled {
+            out = out.child(small(k, REST_CANCELLED));
+        }
         if let Some(conversation) = &m.from_conversation {
             let label = format!("Open {from}\u{2019}s conversation");
             out = out.child(forms::actions(vec![to(
@@ -361,6 +374,9 @@ pub(crate) fn prompt(app: &App, k: &Tokens, id: i64, nonce: &str) -> Option<V> {
     };
     let mut out =
         card(k, format!("answered-{id}"), title.clone()).child(head(k, &title, None, None));
+    if m.rest_cancelled {
+        out = out.child(small(k, REST_CANCELLED));
+    }
     let said = m
         .answer
         .as_deref()

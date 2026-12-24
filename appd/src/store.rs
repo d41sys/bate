@@ -429,8 +429,14 @@ pub struct Mail {
     /// it was sent.
     #[serde(skip)]
     pub round: u32,
-    /// The person, or a change to who shares what, cancelled it.
+    /// The person, or a change to who shares what, cancelled it or something of it: nothing
+    /// of it starts after that. What a window is told is by `mark`.
+    #[serde(skip)]
     pub cancelled: bool,
+    /// How a cancel found it: 0 none, 1 still open (that ended it), 2 answered with a part
+    /// still open (that part was ended), 3 answered and nothing open under it.
+    #[serde(skip)]
+    pub mark: i64,
     /// The first handover of the person's request it is part of.
     #[serde(skip)]
     pub request: i64,
@@ -505,6 +511,7 @@ fn mail_row(r: &rusqlite::Row) -> Result<Mail> {
         limit: r.get(18)?,
         round: r.get(19)?,
         cancelled: r.get(20)?,
+        mark: r.get(20)?,
         request: r.get(21)?,
         in_room: r.get(22)?,
     })
@@ -1327,6 +1334,13 @@ fn migrate(conn: &Connection) -> Result<()> {
             [],
         )?;
     }
+    // After the columns they are over are there: what is under a handover, how many a request
+    // led to, and which are not over.
+    tx.execute_batch(
+        "CREATE INDEX IF NOT EXISTS mail_parent ON mail(parent);
+         CREATE INDEX IF NOT EXISTS mail_request ON mail(request);
+         CREATE INDEX IF NOT EXISTS mail_state ON mail(state);",
+    )?;
     if !has_column(&tx, "token_limits", "handover")? {
         tx.execute("ALTER TABLE token_limits ADD COLUMN handover INTEGER", [])?;
     }
@@ -5525,10 +5539,30 @@ impl Store {
         )
     }
 
-    pub fn set_mail_cancelled(&self, seq: i64) -> Result<()> {
+    /// Marks `seq` as reached by a cancel, once; `open_below`: a part of it was still open.
+    pub fn set_mail_cancelled(&self, seq: i64, open_below: bool) -> Result<()> {
         self.0
-            .execute("UPDATE mail SET cancelled = 1 WHERE seq = ?1", [seq])
+            .execute(
+                "UPDATE mail SET cancelled = CASE WHEN state != 'answered' THEN 1 \
+                     WHEN ?2 THEN 2 ELSE 3 END \
+                 WHERE seq = ?1 AND cancelled = 0",
+                params![seq, open_below],
+            )
             .map(drop)
+    }
+
+    /// The handovers with something going on: not answered, their answer still to be read, or
+    /// numbered in `busy` (a turn or a card works on them).
+    pub fn live_mail(&self, busy: &[i64]) -> Result<Vec<Mail>> {
+        let mut stmt = self.0.prepare_cached(&format!(
+            "{MAIL} WHERE seq IN (\
+                 SELECT seq FROM mail WHERE state IN ('waiting', 'working') \
+                 UNION SELECT CAST(substr(nonce, 8) AS INTEGER) FROM queue \
+                     WHERE nonce GLOB 'answer-*' \
+                 UNION SELECT value FROM json_each(?1)) \
+             ORDER BY seq"
+        ))?;
+        stmt.query_map([json(&busy)], mail_row)?.collect()
     }
 
     /// Whether the sender of `seq` has yet to hear, with the person's next message, that it was
@@ -9154,7 +9188,8 @@ mod tests {
         // A database of version 2 whose mail table has no `parent` yet gets it, and keeps its rows.
         store
             .0
-            .execute_batch("ALTER TABLE mail DROP COLUMN parent")
+            // (Such a table has no index over it either.)
+            .execute_batch("DROP INDEX mail_parent; ALTER TABLE mail DROP COLUMN parent")
             .unwrap();
         drop(store);
         let store = Store::open(&dir.join("app.db")).unwrap();

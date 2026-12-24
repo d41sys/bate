@@ -65,7 +65,10 @@ pub struct Mail {
     pub call: Option<String>,
     pub from_conversation: Option<String>,
     pub to_conversation: Option<String>,
+    /// A cancel ended it. Work that had answered before is not.
     pub cancelled: bool,
+    /// It had answered when a cancel ended what was still open under it.
+    pub rest_cancelled: bool,
     pub tokens: u64,
     pub unreported: bool,
     pub limit: Option<u64>,

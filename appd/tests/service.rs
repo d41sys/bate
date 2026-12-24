@@ -37679,7 +37679,10 @@ fn nothing_left_of_work_for_another_bot_acts_in_the_next_turn() {
         json!({"bot": "Ada", "text": "START-BG"}),
     );
     // Ada's turn says nothing: the call answers with that once the turn has ended.
-    assert_eq!(sent["content"][0]["text"], "it ended without a reply");
+    assert_eq!(
+        sent["content"][0]["text"],
+        "No reply from the other bot: it ended without a reply"
+    );
     assert_eq!(s.entry("turn_end")["reason"], "done");
     let old = s.first_client();
     assert_started_anew(&mut s, old);
@@ -45868,6 +45871,172 @@ fn a_device_sees_and_cancels_no_handover_of_a_room_it_has_not() {
     assert_eq!(over["code"], "not_waiting", "{over}");
 }
 
+#[test]
+fn the_bound_on_one_request_holds_over_the_turns_its_answers_start() {
+    build_engine();
+    let model = router();
+    let home = home("handover-total-answers");
+    let _service = routed_service(&home, &model);
+    let mut w = Window::connect(&home);
+    let (a, b) = (member_bot(&mut w, "Ada"), member_bot(&mut w, "Bo"));
+    team(&mut w, "Team", &[&a, &b]);
+    // Eight a turn, and a paused Bo: the rest are sent in the turns its answers start.
+    w.ok("set_bot", json!({"bot": a, "stepLimit": 8}));
+    w.ok("set_paused", json!({"bot": b, "paused": true}));
+    w.ok(
+        "prompt",
+        json!({"bot": a, "nonce": "n1", "text": "flood Bo"}),
+    );
+    turn_over(&mut w, &a);
+    assert_eq!(mail_list(&mut w, &a).len(), 8);
+    w.ok("set_paused", json!({"bot": b, "paused": false}));
+    eventually("the bound, or more than it", || {
+        mail_list(&mut w, &a).len() > 20
+            || history_of(&mut w, &a)
+                .iter()
+                .any(|e| e["output"].to_string().contains("at most 20 handovers"))
+    });
+    assert_eq!(mail_list(&mut w, &a).len(), 20);
+}
+
+#[test]
+fn an_installed_agent_asks_before_its_first_handover_to_another_project() {
+    let home = home("handover-bridge-across");
+    let _service = Service::start_with(&home, |c| {
+        c.env("APPD_ENGINE", home.join("fake-engine"))
+            .env("APPD_LAN_PORT", "0");
+    });
+    let mut w = Window::connect(&home);
+    let (a, b) = (w.create_bot(), w.create_bot());
+    w.ok("set_bot", json!({"bot": b, "name": "Bo"}));
+    w.ok(
+        "set_room",
+        json!({"room": {"name": "Desk", "bots": [a, b]}}),
+    );
+    w.ok(
+        "set_permission",
+        json!({"bot": a, "kind": "connector", "level": "always"}),
+    );
+    let bridge = installed_agent_bridge(&mut w, &home, &a);
+    let call = std::thread::spawn(move || {
+        bridge_tool(
+            &bridge,
+            "message_bot",
+            json!({"bot": "Bo", "text": "say hi"}),
+        )
+    });
+    eventually("the card", || !questions(&mut w, &a).is_empty());
+    let card = questions(&mut w, &a)[0].clone();
+    assert!(mail_list(&mut w, &a).is_empty());
+    // A device may allow it this once, or refuse it, and grant nothing for good.
+    let mut device = device_on(&mut w);
+    let refused = device(
+        "answer",
+        json!({"bot": a, "question": card["question"], "choice": "Always"}),
+    );
+    assert_eq!(refused["code"], "forbidden", "{refused}");
+    let allowed = device(
+        "answer",
+        json!({"bot": a, "question": card["question"], "choice": "Approve"}),
+    );
+    assert_eq!(allowed["success"], true, "{allowed}");
+    let answer = call.join().unwrap();
+    assert_eq!(answer["content"][0]["text"], "hi", "{answer}");
+}
+
+#[test]
+fn a_tool_call_from_outside_a_turn_asks_before_its_first_handover_to_another_project() {
+    let home = home("handover-mcp-across");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let (a, b) = (w.create_bot(), w.create_bot());
+    w.ok("set_bot", json!({"bot": b, "name": "Bo"}));
+    w.ok(
+        "set_room",
+        json!({"room": {"name": "Desk", "bots": [a, b]}}),
+    );
+    w.ok(
+        "set_permission",
+        json!({"bot": a, "kind": "connector", "level": "always"}),
+    );
+    w.send(
+        "mcp_call",
+        json!({"bot": a, "tool": "message_bot", "arguments": {"bot": "Bo", "text": "say hi"}}),
+    );
+    eventually("the card, or a message sent without one", || {
+        !questions(&mut w, &a).is_empty() || !mail_list(&mut w, &a).is_empty()
+    });
+    assert!(mail_list(&mut w, &a).is_empty(), "sent without asking");
+}
+
+#[test]
+fn a_call_whose_bot_is_deleted_says_no_reply_came_not_that_it_was_refused() {
+    let home = home("handover-bridge-lost");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let (a, b) = (w.create_bot(), w.create_bot());
+    w.ok("set_bot", json!({"bot": b, "name": "Bo"}));
+    team(&mut w, "Team", &[&a, &b]);
+    w.ok(
+        "set_permission",
+        json!({"bot": a, "kind": "connector", "level": "always"}),
+    );
+    let bridge = installed_agent_bridge(&mut w, &home, &a);
+    let call = std::thread::spawn(move || {
+        bridge_tool(&bridge, "message_bot", json!({"bot": "Bo", "text": "hang"}))
+    });
+    eventually("Bo at work", || {
+        mail_list(&mut w, &a)
+            .iter()
+            .any(|m| m["state"] == "working")
+    });
+    w.ok("delete_bot", json!({"bot": b}));
+    let answer = call.join().unwrap();
+    let said = answer["content"][0]["text"].as_str().unwrap();
+    assert!(said.starts_with("No reply from "), "{answer}");
+}
+
+#[test]
+fn a_room_of_chosen_bots_across_projects_asks_without_a_grant_for_one_conversation() {
+    build_engine();
+    let model = router();
+    let home = home("handover-choices");
+    let _service = Service::start_with(&home, |c| {
+        c.env_remove("APPD_ENGINE")
+            .env_remove("BATE_MODEL_API_KEY")
+            .env("BATE_MODEL_BASE_URL", &model.url)
+            .env("APPD_LAN_PORT", "0");
+    });
+    let mut w = Window::connect(&home);
+    let (a, c) = (member_bot(&mut w, "Ada"), member_bot(&mut w, "Cy"));
+    w.ok(
+        "set_room",
+        json!({"room": {"name": "Desk", "bots": [a, c]}}),
+    );
+    w.ok(
+        "prompt",
+        json!({"bot": a, "nonce": "n1", "text": "ask Cy: hi"}),
+    );
+    eventually("Ada's card", || !questions(&mut w, &a).is_empty());
+    let card = questions(&mut w, &a)[0].clone();
+    assert_eq!(
+        card["options"],
+        json!(["Approve", "Always", "Deny"]),
+        "{card}"
+    );
+    let question = &card["question"];
+    w.err(
+        "answer",
+        json!({"bot": a, "question": question, "choice": "Conversation"}),
+    );
+    let mut device = device_on(&mut w);
+    let refused = device(
+        "answer",
+        json!({"bot": a, "question": question, "choice": "Always"}),
+    );
+    assert_eq!(refused["code"], "forbidden", "{refused}");
+}
+
 /// Ada asks Bo, who asks Cy, who asks Di while Di is busy and then answers Bo; Bo goes on.
 fn answered_in_the_middle(name: &str) -> (Router, Home, Service, Window, [String; 4]) {
     build_engine();
@@ -45904,10 +46073,14 @@ fn a_cancel_reaches_work_behind_an_answered_handover_and_nothing_of_it_starts_la
         answered_in_the_middle("handover-deep-cancel");
     let top = mail_when(&mut w, &a, &b, "Bo at work", |m| m["state"] == "working");
     w.ok("cancel_mail", json!({"seq": top["seq"]}));
-    for (from, to) in [(&a, &b), (&b, &c), (&c, &d)] {
+    for (from, to) in [(&a, &b), (&c, &d)] {
         let m = mail_when(&mut w, from, to, "the cancel", |m| m["cancelled"] == true);
         assert_eq!(m["state"], "answered", "{m}");
     }
+    // Cy had answered: that is done; only what was still open under it was cancelled.
+    let done = mail_when(&mut w, &b, &c, "what stays", |m| m["restCancelled"] == true);
+    assert_eq!(done["cancelled"], false, "{done}");
+    assert!(done["answer"].is_string(), "{done}");
     model.release();
     model.release();
     assert_eq!(turn_over(&mut w, &d)["reason"], "done");
@@ -45953,7 +46126,8 @@ fn an_answered_handover_with_work_open_under_it_says_who_still_works_and_can_be_
     let top = mail_when(&mut w, &a, &b, "Cy's card", |m| !m["needs"].is_null());
     assert_eq!(top["needs"]["bot"], c.as_str(), "{top}");
     w.ok("cancel_mail", json!({"seq": top["seq"]}));
-    let top = mail_when(&mut w, &a, &b, "the cancel", |m| m["cancelled"] == true);
+    let top = mail_when(&mut w, &a, &b, "the cancel", |m| m["restCancelled"] == true);
+    assert_eq!(top["cancelled"], false, "{top}");
     assert!(top["still"].is_null() && top["needs"].is_null(), "{top}");
     eventually("Cy's card to close", || questions(&mut w, &c).is_empty());
     assert!(!home.join("bots").join(&c).join("notes.txt").exists());
@@ -45962,6 +46136,46 @@ fn an_answered_handover_with_work_open_under_it_says_who_still_works_and_can_be_
         w.err("cancel_mail", json!({"seq": top["seq"]}))["error"],
         "that work is already over"
     );
+    // Ada is not told that answered work was not done.
+    let before = model.bodies().len();
+    w.ok("prompt", json!({"bot": a, "nonce": "n2", "text": "go on"}));
+    assert_eq!(turn_over(&mut w, &a)["reason"], "done");
+    let told = model.bodies()[before].to_string();
+    assert!(
+        told.contains("cancelled what was still open of the work you handed to Bo"),
+        "{told}"
+    );
+}
+
+#[test]
+fn a_cancel_says_nothing_of_work_that_was_finished_before_it() {
+    build_engine();
+    let model = router();
+    model
+        .linger
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let home = home("handover-finished");
+    let _service = routed_service(&home, &model);
+    let mut w = Window::connect(&home);
+    let (a, b, c) = (
+        member_bot(&mut w, "Ada"),
+        member_bot(&mut w, "Bo"),
+        member_bot(&mut w, "Cy"),
+    );
+    team(&mut w, "Team", &[&a, &b, &c]);
+    w.ok(
+        "prompt",
+        json!({"bot": a, "nonce": "n1", "text": "ask Bo: ask Cy: hi"}),
+    );
+    mail_when(&mut w, &b, &c, "Cy's answer", |m| m["state"] == "answered");
+    let top = mail_when(&mut w, &a, &b, "Bo at work", |m| m["state"] == "working");
+    w.ok("cancel_mail", json!({"seq": top["seq"]}));
+    mail_when(&mut w, &a, &b, "the cancel", |m| m["cancelled"] == true);
+    let done = mail_list(&mut w, &c).remove(0);
+    assert_eq!(done["cancelled"], false, "{done}");
+    assert!(done["restCancelled"].is_null(), "{done}");
+    assert_eq!(done["answer"], "ok", "{done}");
+    model.release();
 }
 
 #[test]

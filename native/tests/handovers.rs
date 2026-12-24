@@ -261,6 +261,52 @@ fn an_answered_handover_with_a_part_still_open_says_so_and_can_be_cancelled() {
 }
 
 #[test]
+fn a_cancel_leaves_finished_work_done_and_says_why_unshared_work_ended() {
+    let mails = |_: &str| {
+        json!({"mail": [
+            mail(1, "b2", json!({"call": "m1", "state": "answered", "answer": "Fourteen.",
+                "text": "List the functions.", "restCancelled": true})),
+            mail(2, "b3", json!({"call": "m2", "state": "answered", "cancelled": true,
+                "text": "Check the key.",
+                "error": "Maple and Bram no longer share a project or a room"})),
+        ]})
+    };
+    let mut w = open("b1", (1280.0, 1400.0), false);
+    w.service.answer_with("list_mail", move |_, _| mails("b1"));
+    mail_changed(&mut w);
+    let tree = w.rt.tree();
+    assert!(
+        find(&tree, &|n| n["label"] == "Asked Quill: Done").is_some(),
+        "{:?}",
+        texts(&mut w.rt)
+    );
+    for words in [
+        "What was still open was cancelled.",
+        "Quill\u{2019}s answer",
+        "Maple and Bram no longer share a project or a room.",
+    ] {
+        assert!(
+            shows(&mut w.rt, words),
+            "no `{words}`: {:?}",
+            texts(&mut w.rt)
+        );
+    }
+    assert!(!shows(&mut w.rt, "It was cancelled."));
+    // The worker's chat too.
+    let mut w = open("b2", (1280.0, 900.0), false);
+    w.service.answer_with("list_mail", move |_, _| mails("b2"));
+    mail_changed(&mut w);
+    for words in ["Answered", "What was still open was cancelled."] {
+        assert!(
+            shows(&mut w.rt, words),
+            "no `{words}`: {:?}",
+            texts(&mut w.rt)
+        );
+    }
+    assert!(!shows(&mut w.rt, "Cancelled"), "{:?}", texts(&mut w.rt));
+}
+
+#[test]
 fn helpers_are_one_group_with_a_line_for_each() {
     let mut w = open("b1", (1280.0, 1400.0), false);
     for words in [
