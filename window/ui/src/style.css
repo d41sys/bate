@@ -128,6 +128,10 @@ button.title:focus-visible, button.crumb:focus-visible { outline-offset: -2px; }
 .banner { background: var(--bg-soft); border-radius: var(--radius-m); padding: var(--space-3) var(--space-4); }
 .banner.error { background: var(--warn-soft); color: var(--warn); --fill: color-mix(in oklab, var(--fg) 8%, transparent); --fill-hover: color-mix(in oklab, var(--fg) 14%, transparent); }
 /* Messages with other bots: closed, with the count of the open ones; the rows are the list-row component. */
+.carried { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-1); max-width: 100%; padding: var(--space-2) var(--space-3); border-radius: var(--radius-m); background: var(--bg-soft); overflow-wrap: anywhere; }
+.carried-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.carried .badge { margin-left: 0; }
+.carried .words { white-space: pre-wrap; }
 .mail { margin-bottom: var(--space-2); }
 .mail > summary { font-weight: var(--weight-strong); }
 .mail .rows { margin-bottom: 0; }

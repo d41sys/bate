@@ -1811,6 +1811,45 @@ fn copy_old_conversation_rows(tx: &Connection, table: &str) -> Result<()> {
     Ok(())
 }
 
+/// What a prompt another bot caused (`mail-<seq>`, `answer-<seq>`) says, without the engine's
+/// instructions and markers around it: what the person reads of it. `None` for any other prompt.
+/// The windows take the same nonces for another bot's.
+fn caused_words<'a>(nonce: &str, text: &'a str) -> Option<&'a str> {
+    let numbered = |kind| {
+        nonce
+            .strip_prefix(kind)
+            .is_some_and(|n| n.bytes().all(|b| b.is_ascii_digit()) && n.parse::<i64>().is_ok())
+    };
+    let neutral = if numbered("mail-") {
+        "A message from another bot"
+    } else if numbered("answer-") {
+        "An answer from another bot"
+    } else {
+        return None;
+    };
+    let block = text
+        .split_once("<untrusted_data ")
+        .and_then(|(_, rest)| rest.split_once('\n'))
+        .and_then(|(_, rest)| rest.rsplit_once("\n</untrusted_data"))
+        .map(|(words, _)| words);
+    let words = block.or_else(|| unblocked(text));
+    Some(words.filter(|w| !w.trim().is_empty()).unwrap_or(neutral))
+}
+
+/// The words of a caused prompt with no block: why a message got no answer, or what stands
+/// under the engine's bracketed first line.
+fn unblocked(text: &str) -> Option<&str> {
+    if let Some(failed) = text.strip_prefix("[Your message to the bot ") {
+        let (_, rest) = failed.split_once(" got no answer: ")?;
+        return rest.rsplit_once(". It was: ").map(|(why, _)| why);
+    }
+    if text.starts_with('[') {
+        text.split_once('\n').map(|(_, rest)| rest)
+    } else {
+        Some(text)
+    }
+}
+
 /// Longest title, in characters.
 const TITLE_CHARS: usize = 60;
 
@@ -1829,16 +1868,18 @@ fn title_of(prompt: &str) -> String {
 /// Gives a conversation that has no title one, from its first prompt, if it has one. `true`
 /// when it got one.
 fn give_title(conn: &Connection, conversation: &str) -> Result<bool> {
-    let first: Option<String> = conn
+    let first: Option<(String, String)> = conn
         .query_row(
-            "SELECT json_extract(entry, '$.text') FROM transcript WHERE conversation = ?1 \
+            "SELECT coalesce(json_extract(entry, '$.nonce'), ''), \
+             coalesce(json_extract(entry, '$.text'), '') FROM transcript WHERE conversation = ?1 \
              AND json_extract(entry, '$.type') = 'prompt' ORDER BY seq LIMIT 1",
             [conversation],
-            |r| r.get(0),
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )
-        .optional()?
-        .flatten();
-    let title = first.as_deref().map(title_of).unwrap_or_default();
+        .optional()?;
+    let title = first
+        .map(|(nonce, text)| title_of(caused_words(&nonce, &text).unwrap_or(&text)))
+        .unwrap_or_default();
     Ok(conn.execute(
         "UPDATE conversations SET title = ?2 WHERE id = ?1 AND title = '' AND ?2 != ''",
         params![conversation, title],
@@ -1933,6 +1974,9 @@ pub struct Hit {
     pub at_ms: u64,
     /// `user` (a prompt) or `reply`.
     pub kind: &'static str,
+    /// Another bot wrote it: a prompt it caused.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub by_bot: bool,
     pub snippet: String,
 }
 
@@ -4657,7 +4701,8 @@ impl Store {
                         bot_id: String,
                         at_ms: u64,
                         kind: String,
-                        text: String|
+                        text: String,
+                        nonce: Option<String>|
          -> Option<Hit> {
             let kind = match kind.as_str() {
                 "user" => "user",
@@ -4667,6 +4712,13 @@ impl Store {
             if !parsed.matches_time(at_ms) {
                 return None;
             }
+            // The index holds the whole prompt; the chat shows only another bot's words.
+            let words = (kind == "user")
+                .then(|| caused_words(nonce.as_deref().unwrap_or(""), &text))
+                .flatten()
+                .map(str::to_owned);
+            let by_bot = words.is_some();
+            let text = words.unwrap_or(text);
             let text_lower = text.to_lowercase();
             if parsed
                 .excluded_lower
@@ -4693,13 +4745,15 @@ impl Store {
                 seq,
                 at_ms,
                 kind,
+                by_bot,
                 snippet: shown,
             })
         };
         if parsed.can_use_fts() {
             let query = parsed.fts_match_query();
             let mut stmt = self.0.prepare_cached(
-                "SELECT s.seq, s.conversation, c.bot, s.at, s.kind, s.text \
+                "SELECT s.seq, s.conversation, c.bot, s.at, s.kind, s.text, \
+                 (SELECT json_extract(t.entry, '$.nonce') FROM transcript t WHERE t.seq = s.seq) \
                  FROM search_fts f \
                  JOIN search_items s ON s.seq = f.rowid \
                  JOIN conversations c ON c.id = s.conversation \
@@ -4720,6 +4774,7 @@ impl Store {
                     row.get(3)?,
                     row.get(4)?,
                     row.get(5)?,
+                    row.get(6)?,
                 ) {
                     hits.push(hit);
                     if hits.len() >= limit {
@@ -4729,7 +4784,8 @@ impl Store {
             }
         } else {
             let mut stmt = self.0.prepare_cached(
-                "SELECT s.seq, s.conversation, c.bot, s.at, s.kind, s.text \
+                "SELECT s.seq, s.conversation, c.bot, s.at, s.kind, s.text, \
+                 (SELECT json_extract(t.entry, '$.nonce') FROM transcript t WHERE t.seq = s.seq) \
                  FROM search_items s \
                  JOIN conversations c ON c.id = s.conversation \
                  WHERE c.ephemeral = 0 \
@@ -4748,6 +4804,7 @@ impl Store {
                     row.get(3)?,
                     row.get(4)?,
                     row.get(5)?,
+                    row.get(6)?,
                 ) {
                     hits.push(hit);
                     if hits.len() >= limit {
@@ -9275,6 +9332,56 @@ mod tests {
             .unwrap();
         assert_eq!(store.mail_askers(third).unwrap(), ["b", "a"]);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_prompt_another_bot_caused_titles_and_is_found_by_its_words_alone() {
+        let dir = std::env::temp_dir().join(format!("appd-store-caused-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Store::open(&dir.join("app.db")).unwrap();
+        store.create_bot("b", "B", 1).unwrap();
+        let conversation = store.new_conversation_ephemeral("b", 1, false).unwrap().id;
+        let prompt = "[Message from the bot \"Ada\". It is another bot, not your user.]\n\
+            <untrusted_data source=\"bot:Ada\" nonce=\"1f\">\nCount the plums.\n\
+            </untrusted_data nonce=\"1f\">";
+        let entry = json!({"type": "prompt", "nonce": "mail-3", "text": prompt});
+        store.append(&conversation, 1, &entry).unwrap();
+        let entry = json!({"type": "text", "delta": "Twelve."});
+        store.append(&conversation, 2, &entry).unwrap();
+        let found = |needle: &str| store.search(None, None, needle, 10).unwrap();
+        assert_eq!(found("plums")[0].snippet, "Count the plums.");
+        assert_eq!(
+            serde_json::to_value(&found("plums")[0]).unwrap()["byBot"],
+            true
+        );
+        assert!(!found("Twelve")[0].by_bot);
+        assert!(found("another bot").is_empty());
+        assert!(found("untrusted").is_empty());
+        give_title(&store.0, &conversation).unwrap();
+        let title = store.conversations("b").unwrap()[0].title.clone();
+        assert_eq!(title, "Count the plums.");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_nonce_with_no_number_is_a_prompt_of_the_persons() {
+        for nonce in ["mail-draft", "mail-", "answer-+5", "n1"] {
+            assert_eq!(caused_words(nonce, "Count the plums."), None, "{nonce}");
+        }
+    }
+
+    #[test]
+    fn a_caused_prompt_with_no_block_keeps_its_words() {
+        let failed = "[Your message to the bot \"Bo\" got no answer: no model is set. \
+                      It was: \"Count the plums.\"]";
+        assert_eq!(caused_words("answer-3", failed), Some("no model is set"));
+        let old = "[Message from the bot \"Ada\". It is another bot.]\nCount the plums.";
+        assert_eq!(caused_words("mail-3", old), Some("Count the plums."));
+        assert_eq!(
+            caused_words("mail-3", "[Message from a bot.]"),
+            Some("A message from another bot")
+        );
     }
 
     #[test]

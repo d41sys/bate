@@ -104,6 +104,10 @@ const WATCH: &str = r#"(() => {
   const EDITOR = '[contenteditable]:not([contenteditable="false"])';
   const CHOICE = 'input[type=radio],input[type=checkbox],[role=option],[role=radio],[role=checkbox],'
     + '[role=menuitemradio],[role=menuitemcheckbox],[role=listbox] li';
+  // What shows the choice made in it: a combobox, anything that opens a list, and a button that
+  // opens a menu or a dialog.
+  const DROPDOWN = '[role=combobox],[aria-haspopup=listbox],'
+    + '[aria-haspopup]:not([aria-haspopup=false]):not([role=menuitem]):not(a:not([role=button]))';
   // The name of the group a choice is in, never the text of the option.
   const groupOf = el => {
     const g = el.closest('fieldset,[role=group],[role=radiogroup],[role=listbox],[role=menu]');
@@ -112,7 +116,7 @@ const WATCH: &str = r#"(() => {
     const named = by && document.getElementById(by);
     const legend = g.querySelector(':scope > legend');
     // A button that names its list shows what was chosen in it.
-    const title = named && !named.closest('button,[role=combobox]') && named.textContent;
+    const title = named && !named.closest(`button,[role=button],${DROPDOWN}`) && named.textContent;
     return clean(g.getAttribute('aria-label') || title || (legend && legend.textContent));
   };
   const FIELDS = 'input,textarea,select,[contenteditable]';
@@ -195,10 +199,9 @@ const WATCH: &str = r#"(() => {
     let role = roleOf(el);
     if (role === 'submit' || role === 'reset') role = 'button';
     // Text is kept of what is a command, and a field is named; of anything else, neither.
-    // A button that opens a list, a menu or a dialog may show the choice: that is no name.
+    // What shows the choice is no name.
     const named = el.matches('input,textarea,select')
-      || ['button', 'link', 'tab', 'menuitem'].includes(role)
-        && !el.matches('[role=combobox],[aria-haspopup]:not([aria-haspopup=false]):not([role=menuitem]):not(a)');
+      || ['button', 'link', 'tab', 'menuitem'].includes(role) && !el.matches(DROPDOWN);
     send({ kind: 'click', role, label: named ? labelOf(el) : '', selector: selOf(el), url: address() });
   }, true);
   addEventListener('change', e => {

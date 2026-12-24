@@ -446,6 +446,8 @@ pub struct Hit {
     pub at_ms: i64,
     /// `user` or `reply`.
     pub kind: String,
+    /// Another bot wrote it: a prompt it caused.
+    pub by_bot: bool,
     pub snippet: String,
 }
 
@@ -467,7 +469,11 @@ pub fn search_words(query: &str) -> Option<&str> {
 pub fn hit_choice(hit: &Hit, bots: &[Bot], when: &str) -> Choice {
     let bot = bots.iter().find(|b| b.id == hit.bot);
     let name = bot.map_or(hit.bot.as_str(), |b| b.name.as_str());
-    let who = if hit.kind == "user" { "you" } else { "reply" };
+    let who = match hit.kind.as_str() {
+        _ if hit.by_bot => "another bot",
+        "user" => "you",
+        _ => "reply",
+    };
     let mut c = Choice::new(
         IN_CONVERSATIONS,
         &hit.snippet,
@@ -692,6 +698,16 @@ mod tests {
     }
 
     #[test]
+    fn a_hit_of_another_bots_words_is_not_said_to_be_yours() {
+        let hit: Hit = serde_json::from_str(
+            r#"{"bot": "b1", "kind": "user", "byBot": true, "snippet": "Count the plums."}"#,
+        )
+        .expect("a hit");
+        let said = hit_choice(&hit, &[], "now").hint;
+        assert_eq!(said.as_deref(), Some("b1, now, another bot"));
+    }
+
+    #[test]
     fn a_bot_is_listed_under_its_project_or_among_the_bots_in_none() {
         let lists = sidebar(&bots(), &[project("p"), project("empty")]);
         assert_eq!(lists.projects, [(0, vec![0, 2]), (1, vec![])]);
@@ -892,6 +908,7 @@ mod tests {
             seq: 7,
             at_ms: 0,
             kind: "user".into(),
+            by_bot: false,
             snippet: "a maple tree".into(),
         };
         let hits = vec![hit_choice(&hit, &all, "Today, 9:30 AM")];

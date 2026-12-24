@@ -3,7 +3,7 @@ import path from "node:path";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { checkFields, checkValue } from "./check.ts";
-import { add, aim, build, canApproveChord, changedFiles, checkText, dayStarts, describe, fold, fullness, fullnessText, effortToSend, given, isLong, mergeOpenQuestions, planSteps, upsertQuestion, type Entry, type Part, type Question } from "./chat.ts";
+import { add, aim, build, canApproveChord, changedFiles, checkText, dayStarts, describe, fold, fullness, fullnessText, effortToSend, given, isLong, mergeOpenQuestions, planSteps, upsertQuestion, carriedCard, caused, hitBy, lastOwn, queuedWords, type Carried, type Entry, type Part, type Question } from "./chat.ts";
 
 test("a transcript becomes the chat the user reads", () => {
   const entries: Entry[] = [
@@ -445,4 +445,36 @@ test("a change of model sends an installed agent's thinking level only when it w
   assert.equal(effortToSend(undefined, offered, "high"), "");
   assert.equal(effortToSend("high", { efforts: [] }, "high"), "");
   assert.equal(effortToSend("low", undefined, "low"), "low");
+});
+
+test("a prompt another bot caused is a card with its words, never the person's and never the engine's text", () => {
+  assert.deepEqual(caused("mail-3"), { answer: false, seq: 3 });
+  assert.deepEqual(caused("answer-12"), { answer: true, seq: 12 });
+  assert.equal(caused("n1"), undefined);
+  const name = (id: string) => (id === "a" ? "Ada" : "Bo");
+  const m: Carried = { seq: 3, from: "a", to: "b", text: "Count the plums.", state: "answered", answer: "Twelve.", atMs: 5, fromConversation: "c" };
+  assert.deepEqual(carriedCard(false, m, name), {
+    title: "Asked by Ada", state: "Answered", bad: false, atMs: 5, words: "Count the plums.", rest: undefined,
+    open: { label: "Open Ada\u2019s conversation", bot: "a", conversation: "c" },
+  });
+  assert.deepEqual(carriedCard(true, m, name), { title: "Bo answered", back: "Twelve.", rest: undefined });
+  assert.equal(carriedCard(true, { ...m, error: "no model", answer: undefined }, name).title, "Bo did not answer");
+  assert.equal(carriedCard(true, { ...m, cancelled: true }, name).title, "You cancelled what Bo was asked");
+  assert.deepEqual(carriedCard(false, undefined, name), { title: "A message from another bot" });
+  assert.deepEqual(carriedCard(true, undefined, name), { title: "An answer from another bot" });
+  assert.equal(queuedWords({ nonce: "answer-3", text: "<untrusted_data>" }), "An answer from another bot");
+  assert.equal(queuedWords({ nonce: "n1", text: "hi" }), "hi");
+});
+
+test("Retry never sends another bot's prompt again as the person's", () => {
+  const own = build([{ seq: 1, entry: { type: "prompt", nonce: "n1", text: "hi" } }]);
+  assert.equal(lastOwn(own)?.text, "hi");
+  const after = add(own, { seq: 2, entry: { type: "prompt", nonce: "mail-3", text: "<untrusted_data>" } });
+  assert.equal(lastOwn(after), undefined);
+});
+
+test("a search hit of another bot's words is not said to be yours", () => {
+  assert.equal(hitBy({ kind: "user", byBot: true }), "another bot");
+  assert.equal(hitBy({ kind: "user" }), "you");
+  assert.equal(hitBy({ kind: "reply" }), "reply");
 });

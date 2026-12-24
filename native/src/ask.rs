@@ -489,6 +489,8 @@ pub fn queue(waiting: &[Queued], k: &Tokens) -> V {
         .pad_xy(0.0, SPACE_1)
         .children(waiting.iter().map(|p| {
             let nonce = p.nonce.clone();
+            // Another bot's answer waits here as the whole prompt the bot will read.
+            let said = crate::handover::unnamed(&p.nonce).unwrap_or(&p.text);
             let mut pill = row()
                 .key(format!("queued-{}", p.nonce))
                 .gap(SPACE_1)
@@ -521,7 +523,7 @@ pub fn queue(waiting: &[Queued], k: &Tokens) -> V {
                 );
             }
             pill.child(
-                text(&p.text)
+                text(said)
                     .max_lines(1)
                     .min_w(0.0)
                     .shrink(1.0)
@@ -533,7 +535,7 @@ pub fn queue(waiting: &[Queued], k: &Tokens) -> V {
                 row()
                     .key(format!("unqueue-{}", p.nonce))
                     .role(Role::Button)
-                    .label(format!("Remove from the queue: {}", p.text))
+                    .label(format!("Remove from the queue: {said}"))
                     .h(CONTROL_H_SMALL)
                     .shrink(0.0)
                     .pad_xy(SPACE_2, 0.0)
