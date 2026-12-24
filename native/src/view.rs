@@ -703,7 +703,7 @@ fn sidebar(app: &App, cx: &Cx, k: &Tokens) -> V {
         .pad_edges(Edges {
             top: SPACE_2,
             right: SPACE_2,
-            bottom: SPACE_6,
+            bottom: SPACE_5,
             left: SPACE_2,
         })
         .child(above);
@@ -714,7 +714,7 @@ fn sidebar(app: &App, cx: &Cx, k: &Tokens) -> V {
             .left(0.0)
             .right(0.0)
             .bottom(0.0)
-            .h(SPACE_6)
+            .h(SPACE_5)
             .linear_gradient(
                 180.0,
                 [(0.0, k.bg_raised.with_alpha(0.0)), (1.0, k.bg_raised)],

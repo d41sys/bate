@@ -19,7 +19,7 @@ use crate::routines::{badge, disclosure};
 use crate::tokens::*;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use weft::{Align, El, col, rich, row, span, wrap_row};
+use weft::{Align, El, Justify, col, rich, row, span, wrap_row};
 
 type V = El<App>;
 
@@ -306,6 +306,9 @@ pub(crate) fn refusal(app: &App, seq: i64) -> Option<&str> {
         .flatten()
 }
 
+/// The place of a message's Cancel.
+const CANCEL_W: f32 = SPACE_6 * 2.0;
+
 /// What the page shows above the conversation: the handovers that have no row in it, which were
 /// asked in another conversation. Nothing when there are none.
 pub fn banner(app: &App, k: &Tokens, bot: &str) -> Option<V> {
@@ -381,27 +384,32 @@ pub fn banner(app: &App, k: &Tokens, bot: &str) -> Option<V> {
                     what.push(addons::small_error(k, why).key(format!("mail-{}-error", m.seq)));
                 }
                 let mut actions = vec![badge(k, state_word(m), !failed(m) && m.needs.is_none())];
-                if self::open(m) {
+                // Cancel's place is kept on a closed message, so that the states stand in a column.
+                let cancel_button = self::open(m).then(|| {
                     let (b, seq) = (bot_id.clone(), m.seq);
-                    actions.push(
-                        forms::action(
-                            k,
-                            format!("mail-{seq}-cancel"),
-                            "Cancel",
-                            Kind::Fill,
-                            true,
-                            true,
-                        )
-                        .label(format!("Cancel: {title}"))
-                        .on_press(move |app: &mut App| cancel(app, &b, seq)),
-                    );
-                }
+                    forms::action(
+                        k,
+                        format!("mail-{seq}-cancel"),
+                        "Cancel",
+                        Kind::Fill,
+                        true,
+                        true,
+                    )
+                    .label(format!("Cancel: {title}"))
+                    .on_press(move |app: &mut App| cancel(app, &b, seq))
+                });
+                actions.push(
+                    row()
+                        .w(CANCEL_W)
+                        .justify(Justify::End)
+                        .children(cancel_button),
+                );
                 row()
                     .key(format!("mail-{}", m.seq))
                     .min_h(CONTROL_H)
                     .pad_xy(0.0, SPACE_2)
                     .gap(SPACE_3)
-                    .align(Align::Center)
+                    .align(Align::Start)
                     .child(col().w(0.0).grow(1.0).children(what))
                     .child(
                         row()
