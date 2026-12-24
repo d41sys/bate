@@ -12241,9 +12241,14 @@ fn a_message_to_a_busy_bot_waits_in_its_inbox_and_the_answer_comes_as_a_new_mess
     let id = w.send("cancel_mail", json!({"seq": second}));
     let again = w.wait_for(|f| f["type"] == "response" && f["id"] == id.as_str());
     assert_eq!(again["code"], "not_waiting");
-    eventually("the sender to hear of the cancel", || {
-        prompts_of(&a).contains("got no answer: the user cancelled it")
-    });
+    // No turn of the sender's starts for it: it hears with the person's next message.
+    assert!(!prompts_of(&a).contains("cancelled"), "{}", prompts_of(&a));
+    tell(&mut w, "n2b", &a, "again");
+    assert!(
+        prompts_of(&a).contains("The user cancelled the work you handed to"),
+        "{}",
+        prompts_of(&a)
+    );
 
     // Across a restart the waiting message reaches `b`, and its answer reaches `a` as a new
     // prompt.
@@ -36924,7 +36929,7 @@ fn an_installed_agent_working_for_another_bot_is_held_to_that_bot() {
             "message_bot",
             json!({"bot": "Ada", "text": "again"}),
         ),
-        "cycle",
+        "already waits for this work",
     );
 }
 
@@ -45410,7 +45415,7 @@ fn a_bot_is_told_what_the_others_do_and_asks_the_right_one_by_name() {
     team(&mut w, "Team", &[&a, &wren]);
     w.ok(
         "set_bot",
-        json!({"bot": wren, "instructions": "# Wren\n\nReads code and looks for bugs.\nNever edits."}),
+        json!({"bot": wren, "instructions": "Never edits.", "about": "Reads code and looks for bugs."}),
     );
     w.ok(
         "prompt",
@@ -45620,6 +45625,13 @@ fn a_room_of_chosen_bots_lets_them_hand_work_across_projects_and_no_further() {
     w.ok(
         "send_room",
         json!({"roomId": id, "text": "ask Cy: review it"}),
+    );
+    // Across projects, the first handover between two bots is asked about.
+    eventually("Ada's card", || !questions(&mut w, &a).is_empty());
+    let card = questions(&mut w, &a)[0]["question"].clone();
+    w.ok(
+        "answer",
+        json!({"bot": a, "question": card, "choice": "Approve"}),
     );
     eventually("the lead's reply", || said(&mut w).len() == 2);
     let lines = said(&mut w);
