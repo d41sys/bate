@@ -46441,7 +46441,9 @@ fn a_recording_keeps_nothing_typed_or_chosen_and_no_query() {
         Some(&session),
         "Runtime.evaluate",
         json!({"awaitPromise": true, "expression":
-            "new Promise(done => document.querySelector('iframe').onload = done)"}),
+            // The frame may have loaded already.
+            "new Promise(done => { const f = document.querySelector('iframe'); \
+             f.contentDocument.querySelector('input') ? done() : f.onload = done; })"}),
     );
     let mut fill = |find: &str, text: &str| {
         person.eval(&format!("{find}.focus()"));
