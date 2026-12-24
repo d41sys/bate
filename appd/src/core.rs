@@ -1674,6 +1674,9 @@ struct Running {
     mcp_bridge: Option<BridgeHandle>,
     /// The engine speaks ACP.
     acp: bool,
+    /// It runs the `claude` command line, whose turns always have the bridge: its permission
+    /// prompt is there even with the bot's connectors off.
+    claude: bool,
     /// The turn under way was told to stop: its bridge gets no authority back.
     aborted: bool,
     /// The installed agent could not be started anew after a limited turn: no turn gets the
@@ -3980,7 +3983,7 @@ impl Core {
                         ));
                     }
                     let turn = pending.reply.turn();
-                    self.mcp_gate(&bot, turn)
+                    self.mcp_gate(&bot, turn, &pending.tool)
                         .map_err(|why| ("not_allowed", why))?;
                 }
                 self.store
@@ -8566,13 +8569,12 @@ impl Core {
         };
         self.counter += 1;
         let generation = self.counter;
+        let connectors_off =
+            self.store.level(bot, Kind::Connector).map_err(internal)? == Level::Never;
         let mcp_bridge = match installed.filter(|a| a.capabilities().bridge) {
-            // A stdio server is not given to a CLI whose bot has connectors off.
-            Some(Agent::Cli(_))
-                if self.store.level(bot, Kind::Connector).map_err(internal)? == Level::Never =>
-            {
-                None
-            }
+            // A stdio server is not given to a CLI whose bot has connectors off, except to
+            // `claude`, which asks for its permissions through it.
+            Some(Agent::Cli(kind)) if connectors_off && kind != Cli::Claude => None,
             Some(Agent::Cli(_)) => Some(
                 match std::env::current_exe() {
                     Ok(appd_exe) => BridgeHandle::start_stdio(
@@ -8594,6 +8596,9 @@ impl Core {
         };
         let mut connectors = connectors;
         if let Some(bridge) = &mcp_bridge {
+            if installed == Some(Agent::Cli(Cli::Claude)) {
+                bridge.offer_only_approve(connectors_off);
+            }
             connectors.push(bridge.connector());
         }
         let egress = held.as_ref().map(|(proxy, key)| limit::Egress {
@@ -8778,6 +8783,7 @@ impl Core {
                 was: String::new(),
                 mcp_bridge,
                 acp: installed == Some(Agent::Acp),
+                claude: installed == Some(Agent::Cli(Cli::Claude)),
                 aborted: false,
                 tools_off: false,
                 approved_once: Vec::new(),
@@ -13613,8 +13619,8 @@ impl Core {
         );
     }
 
-    /// What stops every call of the bot, whatever it is for.
-    fn mcp_gate(&self, bot: &str, turn: Option<u64>) -> Result<(), String> {
+    /// What stops a call of the bot's `tool`, whatever it is for.
+    fn mcp_gate(&self, bot: &str, turn: Option<u64>, tool: &str) -> Result<(), String> {
         if self.is_paused(bot) {
             return Err("the bot is paused".into());
         }
@@ -13624,11 +13630,14 @@ impl Core {
         let Some(turn) = turn else {
             return Ok(());
         };
-        // The `bate` server is a connector of the bot.
-        match self.store.level(bot, Kind::Connector) {
-            Ok(Level::Never) => return Err(NOT_ALLOWED.into()),
-            Ok(_) => {}
-            Err(e) => return Err(format!("permissions not read: {e}")),
+        // The `bate` server is a connector of the bot. The `claude` command line's permission
+        // prompt is not a use of it: it decides the CLI's own file, shell and web tools.
+        if !(tool == "approve" && self.engines.get(bot).is_some_and(|r| r.claude)) {
+            match self.store.level(bot, Kind::Connector) {
+                Ok(Level::Never) => return Err(NOT_ALLOWED.into()),
+                Ok(_) => {}
+                Err(e) => return Err(format!("permissions not read: {e}")),
+            }
         }
         let generation = self.engines.get(bot).map(|r| r.generation);
         if !generation.is_some_and(|g| self.bridge_live(g, turn)) {
@@ -13649,6 +13658,17 @@ impl Core {
         delegated: bool,
     ) -> Option<&'static str> {
         if tool != "list_peers" && self.turn_denies(bot, kind, target, title) {
+            return Some(DENY);
+        }
+        // With connectors off, the CLI's prompt lets no connector's tool through either.
+        if tool == "approve"
+            && kind == Kind::HardStop
+            && target.starts_with("mcp__")
+            && !matches!(
+                self.store.level(bot, Kind::Connector),
+                Ok(Level::Ask | Level::Always | Level::ReadOnly)
+            )
+        {
             return Some(DENY);
         }
         // Of the bridge's tools, a run that only reads has those listed here and no new one.
@@ -13731,7 +13751,7 @@ impl Core {
                 p.reply.turn().is_some_and(|turn| {
                     let call = (p.kind, p.target.as_str(), p.title.as_str());
                     let high_risk = p.risk.is_some();
-                    self.mcp_gate(&p.bot, Some(turn)).is_err()
+                    self.mcp_gate(&p.bot, Some(turn), &p.tool).is_err()
                         || self.mcp_decision(
                             &p.bot,
                             &p.conversation,
@@ -13769,7 +13789,7 @@ impl Core {
         } else {
             (tool, arguments)
         };
-        if let Err(why) = self.mcp_gate(&bot, reply.turn()) {
+        if let Err(why) = self.mcp_gate(&bot, reply.turn(), &tool) {
             let refusal = mcp_refusal(&tool, why);
             return self.refuse_mcp(&bot, &conversation, &tool, arguments, refusal, reply);
         }
@@ -14002,7 +14022,7 @@ impl Core {
                 pending_target.as_str(),
                 pending_title.as_str(),
             );
-            let refused = self.mcp_gate(bot, turn).err().or_else(|| {
+            let refused = self.mcp_gate(bot, turn, &pending.tool).err().or_else(|| {
                 let decision = self.mcp_decision(
                     bot,
                     conversation,
@@ -14968,7 +14988,9 @@ impl Core {
             .engines
             .get(&event.bot)
             .is_none_or(|r| r.generation != event.generation)
-            || self.mcp_gate(&event.bot, Some(event.turn)).is_err()
+            || self
+                .mcp_gate(&event.bot, Some(event.turn), "bate/event")
+                .is_err()
         {
             return;
         }
@@ -15012,7 +15034,7 @@ impl Core {
                 .send(Err(SecretError::Unavailable("the bot stopped".into())));
             return;
         }
-        if let Err(why) = self.mcp_gate(&req.bot, Some(req.turn)) {
+        if let Err(why) = self.mcp_gate(&req.bot, Some(req.turn), "bate/resolve_secret") {
             let _ = req.reply.send(Err(SecretError::Unavailable(why)));
             return;
         }
@@ -15441,10 +15463,16 @@ impl Core {
         }
         // `bate` is the daemon's own name: only the bridge it starts is given to an engine under it.
         connectors.retain(|c| c.name != "bate");
-        if let Some(bridge) = self.engines.get(bot).and_then(|r| r.mcp_bridge.as_ref())
-            && !(bridge.is_stdio() && self.store.level(bot, Kind::Connector)? == Level::Never)
+        if let Some(r) = self.engines.get(bot)
+            && let Some(bridge) = &r.mcp_bridge
         {
-            connectors.push(bridge.connector());
+            let off = self.store.level(bot, Kind::Connector)? == Level::Never;
+            if r.claude {
+                bridge.offer_only_approve(off);
+            }
+            if r.claude || !(bridge.is_stdio() && off) {
+                connectors.push(bridge.connector());
+            }
         }
         Ok(connectors)
     }

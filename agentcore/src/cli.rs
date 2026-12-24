@@ -399,7 +399,7 @@ fn handle_claude(v: &Value, st: &mut ParseState) {
             if status != Some("connected") {
                 let seen = status.unwrap_or("missing");
                 st.error = Some(format!(
-                    "the `bate` tool server is not connected (status: {}), so shell and web tools cannot ask you; the turn was stopped",
+                    "the `bate` tool server is not connected (status: {}), so file changes, shell and web tools cannot ask you; the turn was stopped",
                     cap_text(seen)
                 ));
                 kill_child();
@@ -848,29 +848,15 @@ fn build_cli_command_in(
             ]);
             // Headless, nobody can answer a permission prompt, so what is not allowed here is
             // denied. A run that only reads has the tools that read and no others, so nothing
-            // is accepted unasked. Act with the bridge on: the CLI asks the bridge's `approve`
-            // tool about file changes, shell and web work, so the person's permission levels
-            // decide them; only Bate's own bridged tools are pre-approved, because the service
-            // asks before it runs them, and `--strict-mcp-config` keeps other MCP servers out.
-            // Act without the bridge (the bot's connectors are off): there is nobody to ask, so
-            // edits are accepted, confined by the engine's sandbox to the folders the bot may
-            // write, and the level of `write` does not hold.
-            match p.mode {
-                TurnMode::Plan => {
-                    cmd.args(["--permission-mode", "plan"]);
-                }
-                TurnMode::Act => {
-                    let mode = if bridge_on(p) {
-                        "default"
-                    } else {
-                        "acceptEdits"
-                    };
-                    cmd.args(["--permission-mode", mode]);
-                }
-                TurnMode::ReadOnly => {
-                    cmd.args(["--permission-mode", "default"]);
-                    cmd.args(["--tools", "Read,Glob,Grep"]);
-                }
+            // is accepted unasked. Act: the CLI asks the bridge's `approve` tool about file
+            // changes, shell and web work, so the person's permission levels decide them; only
+            // Bate's own bridged tools are pre-approved, because the service asks before it runs
+            // them, and `--strict-mcp-config` keeps other MCP servers out. The service gives
+            // every `claude` turn the bridge; without it what needs permission is denied.
+            let permission_mode = if p.mode.is_plan() { "plan" } else { "default" };
+            cmd.args(["--permission-mode", permission_mode]);
+            if p.mode == TurnMode::ReadOnly {
+                cmd.args(["--tools", "Read,Glob,Grep"]);
             }
             if !p.mode.is_plan() && bridge_on(p) {
                 cmd.args(["--allowedTools", "mcp__bate"]);
@@ -1513,8 +1499,8 @@ mod tests {
         );
         assert!(
             args.windows(2)
-                .any(|w| w == ["--permission-mode", "acceptEdits"]),
-            "with no bridge there is nobody to ask, so only edits are accepted: {args:?}"
+                .any(|w| w == ["--permission-mode", "default"]),
+            "nothing is accepted unasked, with no bridge either: {args:?}"
         );
         assert!(
             !args.contains(&"--allowedTools"),
@@ -1601,14 +1587,11 @@ mod tests {
         );
         assert_eq!(
             has(TurnMode::Act, Vec::new()),
-            want(false, false, "acceptEdits")
+            want(false, false, "default")
         );
         let mut off = bridge;
         off.enabled = false;
-        assert_eq!(
-            has(TurnMode::Act, vec![off]),
-            want(false, false, "acceptEdits")
-        );
+        assert_eq!(has(TurnMode::Act, vec![off]), want(false, false, "default"));
     }
 
     #[test]

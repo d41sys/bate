@@ -183,6 +183,8 @@ struct Authority {
     /// Counts the turns opened and revoked: what was accepted before is refused after.
     turn: u64,
     live: bool,
+    /// The bot's connectors are off: only the permission prompt is listed.
+    approve_only: bool,
 }
 
 impl Authority {
@@ -263,6 +265,7 @@ impl BridgeHandle {
             expected_auth: String::new(),
             turn: 0,
             live: false,
+            approve_only: false,
         };
         authority.new_token();
         let authority = Arc::new(Mutex::new(authority));
@@ -365,6 +368,11 @@ impl BridgeHandle {
     pub fn live(&self, turn: u64) -> bool {
         let authority = lock(&self.authority);
         authority.live && authority.turn == turn
+    }
+
+    /// Whether the tools listed from now on are `approve` alone.
+    pub fn offer_only_approve(&self, on: bool) {
+        lock(&self.authority).approve_only = on;
     }
 
     /// A new token, for the next turn of an engine that is given one each turn.
@@ -642,10 +650,12 @@ fn handle_connection(stream: &TcpStream, ctx: &BridgeCtx) {
         "ping" => json!({"jsonrpc": "2.0", "id": id, "result": {}}),
         "tools/list" => {
             let mut tools = tool_schemas();
-            if ctx.acp
-                && let Some(tools) = tools.as_array_mut()
-            {
-                tools.retain(|tool| tool["name"] != "approve");
+            if let Some(tools) = tools.as_array_mut() {
+                if ctx.acp {
+                    tools.retain(|tool| tool["name"] != "approve");
+                } else if lock(&ctx.authority).approve_only {
+                    tools.retain(|tool| tool["name"] == "approve");
+                }
             }
             json!({"jsonrpc": "2.0", "id": id, "result": {"tools": tools}})
         }

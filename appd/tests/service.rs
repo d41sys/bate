@@ -24352,6 +24352,87 @@ fn claude_cli_shell_and_web_tools_ask_the_person_through_the_approve_tool() {
         assert!(open["questions"].as_array().unwrap().is_empty(), "{open}");
     }
 
+    // With the bot's connectors off the CLI still has its permission prompt, and nothing else
+    // of the bridge: an edit is asked about or refused, never accepted unasked.
+    w.ok(
+        "set_permission",
+        json!({"bot": bot, "kind": "connector", "level": "never"}),
+    );
+    level(&mut w, "ask");
+    let calls = [
+        approve_call(10, "Write", input.clone()),
+        approve_call(11, "mcp__notes__add", json!({"text": "x"})),
+        json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+               "params": {"name": "memory_list", "arguments": {}}})
+        .to_string(),
+        json!({"jsonrpc": "2.0", "id": 3, "method": "tools/list"}).to_string(),
+    ];
+    fs::write(dir.join("calls.jsonl"), calls.join("\n") + "\n").unwrap();
+    turn(&mut w, "c1", None);
+    let asked = w.wait_for(|f| {
+        f["type"] == "transcript" && f["bot"] == bot && f["entry"]["type"] == "question"
+    });
+    assert_eq!(asked["entry"]["kind"], "write", "{asked}");
+    let open = w.ok("open_bot", json!({"bot": bot}));
+    assert_eq!(open["questions"].as_array().unwrap().len(), 1, "{open}");
+    let qid = asked["entry"]["question"].as_str().unwrap().to_owned();
+    w.ok(
+        "answer",
+        json!({"bot": bot, "question": qid, "choice": "Approve"}),
+    );
+    assert_eq!(ended(&mut w)["entry"]["reason"], "done");
+    let argv = fs::read_to_string(dir.join("argv.log")).unwrap();
+    assert!(argv.contains("--permission-mode default"), "{argv}");
+    assert!(
+        argv.contains("--permission-prompt-tool mcp__bate__approve"),
+        "{argv}"
+    );
+    let replies: Vec<Value> = fs::read_to_string(dir.join("replies.jsonl"))
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    let reply = |id: u64| {
+        &replies
+            .iter()
+            .find(|r| r["id"] == id)
+            .unwrap_or_else(|| panic!("no reply {id}: {replies:?}"))["result"]
+    };
+    let verdict = |id: u64| -> Value {
+        serde_json::from_str(reply(id)["content"][0]["text"].as_str().unwrap()).unwrap()
+    };
+    assert_eq!(verdict(10)["behavior"], "allow", "{replies:?}");
+    assert_eq!(verdict(11)["behavior"], "deny", "{replies:?}");
+    assert_eq!(reply(2)["isError"], true, "{replies:?}");
+    let listed = reply(3)["tools"].as_array().unwrap();
+    assert!(
+        listed.len() == 1 && listed[0]["name"] == "approve",
+        "{listed:?}"
+    );
+
+    // The same of an engine that starts with the connectors off already.
+    w.ok(
+        "set_agent",
+        json!({"bot": bot, "command": ["cli", "claude", mock.to_string_lossy()]}),
+    );
+    fs::remove_file(dir.join("replies.jsonl")).unwrap();
+    level(&mut w, "never");
+    write(&input);
+    turn(&mut w, "c2", None);
+    assert_eq!(ended(&mut w)["entry"]["reason"], "done");
+    let argv = fs::read_to_string(dir.join("argv.log")).unwrap();
+    assert!(
+        argv.contains("--permission-prompt-tool mcp__bate__approve"),
+        "{argv}"
+    );
+    assert_eq!(approve_answers(&dir)[0]["behavior"], "deny");
+    let open = w.ok("open_bot", json!({"bot": bot}));
+    assert!(open["questions"].as_array().unwrap().is_empty(), "{open}");
+    w.ok(
+        "set_permission",
+        json!({"bot": bot, "kind": "connector", "level": "ask"}),
+    );
+
     // 5. A `bate` server that did not connect ends the turn with an error that says so.
     fs::remove_file(dir.join("calls.jsonl")).unwrap();
     fs::write(dir.join("status"), "failed").unwrap();
@@ -35128,7 +35209,7 @@ printf '%s\n' '{{"type":"result","is_error":false,"session_id":"sess-e2e-1","usa
         rc != 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
     });
 
-    // 6. Setting `connector` permission to `never` gates off automatic `appd mcp serve` wiring.
+    // 6. With `connector` on `never` `claude` is still given the bridge: it asks through it.
     let bot2 = w.create_bot();
     let bot2_dir = home.join("bots").join(&bot2);
     w.ok(
@@ -35149,8 +35230,8 @@ printf '%s\n' '{{"type":"result","is_error":false,"session_id":"sess-e2e-1","usa
     assert_eq!(end2["entry"]["reason"], "done", "{end2}");
     let mcp_path2 = fs::read_to_string(bot2_dir.join("mcp-path.log")).unwrap();
     assert!(
-        mcp_path2.trim().is_empty(),
-        "connector=never must not wire --mcp-config: {mcp_path2:?}"
+        !mcp_path2.trim().is_empty(),
+        "connector=never must still wire --mcp-config for the permission prompt"
     );
 
     // 7. Paired LAN devices are refused `set_agent` (`forbidden`) and cannot switch engine binaries.
