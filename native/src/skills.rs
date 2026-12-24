@@ -17,6 +17,10 @@ type V = El<App>;
 const ACT: &str = "addons:skills:act";
 /// Where `discover_skills` results are watched.
 const DISCOVER: &str = "addons:skills:discover";
+/// What a recording writes down and what it does not, said before one starts.
+const RECORDED: &str = "Recorded: the pages you open in that browser tab, what you click, what you choose in lists and what you type in fields, so type nothing private there.";
+const NOT_RECORDED: &str = "Not recorded: what you type in password fields, your screen, your voice, other tabs and other apps. A saved secret is written by its name.";
+
 /// Form field keys for browser skill recording and review.
 const RECORD_URL: &str = "skills:record:url";
 const REVIEW_MD: &str = "skills:review:markdown";
@@ -115,6 +119,10 @@ pub enum Ask {
     Record {
         bot: String,
     },
+    /// "Teach this…" of a chat: the same recording, for the chat's bot.
+    Teach {
+        bot: String,
+    },
     Review {
         bot: String,
         steps: u64,
@@ -202,6 +210,22 @@ fn look(app: &mut App, source: Source, maker: &str) {
     app.read_now(&key, command, fields);
 }
 
+/// The recording in `bot`'s browser ends; the sheet with what was recorded opens when the
+/// service has said.
+pub fn stop_recording(app: &mut App, bot: &str) {
+    app.skills.serial += 1;
+    let key = format!("addons:skills:stop:{}", app.skills.serial);
+    app.skills.look_error = None;
+    app.skills.stopping = Some((key.clone(), bot.to_owned()));
+    app.read_now(&key, "stop_recording", json!({"bot": bot}));
+}
+
+/// "Teach this…": the sheet that says what a recording writes down, and starts it.
+pub fn teach(app: &mut App, bot: &str) {
+    app.forms.set(RECORD_URL, "");
+    sheet::open(app, sheet::Ask::Skill(Ask::Teach { bot: bot.to_owned() }));
+}
+
 /// A folder with a skill in it was chosen in the panel: it is looked at before anything is added.
 pub fn chosen(app: &mut App, folder: &std::path::Path) {
     look(
@@ -221,7 +245,12 @@ pub fn opened(app: &mut App) {
             app.forms.set(REVIEW_MD, &markdown);
             sheet::open(app, sheet::Ask::Skill(Ask::Review { bot, steps }));
         } else if let Some(why) = app.state.pages.error(&key) {
-            app.skills.look_error = Some(why.to_owned());
+            // In a chat there is no page of skills to say it on.
+            if app.screen == crate::app::Screen::Addons {
+                app.skills.look_error = Some(why.to_owned());
+            } else {
+                app.state.error = Some(why.to_owned());
+            }
             app.skills.stopping = None;
         }
     }
@@ -390,71 +419,37 @@ pub fn sheet(cx: &Cx, app: &App, k: &Tokens, ask: &Ask) -> Option<Content> {
             }
         }
         Ask::Record { bot } => {
-            let url = app.forms.value(RECORD_URL, "").trim().to_owned();
-            let field = weft::col()
-                .gap(SPACE_1)
-                .child(crate::controls::words(
-                    "Starting address (optional)",
-                    SIZE_SMALL,
-                    LEADING,
-                    k.fg_muted,
-                ))
-                .child(
-                    forms::field(app, k, RECORD_URL, "Starting address (optional)", "")
-                        .placeholder("https://example.com")
-                        .build(cx),
-                );
-            Content {
-                title: "Record a skill".to_owned(),
-                about: Some(
-                    "Perform the workflow in the bot's Chrome window, then press Stop recording to review the drafted SKILL.md. Passwords and saved Secrets are never recorded in plain text."
-                        .to_owned(),
-                ),
-                maker: None,
-                author: None,
-                facts: Vec::new(),
-                may: Vec::new(),
-                agree: None,
-                fields: vec![(SPACE_3, SPACE_3, field)],
-                who: Some(Who {
-                    legend: "Bot browser",
-                    items: app
-                        .state
-                        .bots
-                        .iter()
-                        .map(|b| Item {
-                            id: b.id.clone(),
-                            bot: Some(b.clone()),
-                            label: b.name.clone(),
-                            note: None,
-                            off: false,
-                        })
-                        .collect(),
-                    ticked: vec![bot.clone()],
-                    optional: false,
-                }),
-                action: "Start recording".to_owned(),
-                danger: false,
-                status: None,
-                blocked: None,
-                ready: true,
-                steps: Box::new(move |ids, _| {
-                    let mut out = Vec::new();
-                    if let Some(bot) = ids.first() {
-                        let mut fields = json!({"bot": bot});
-                        if !url.is_empty() {
-                            fields["url"] = json!(url);
-                        }
-                        out.push(Step {
-                            who: bot.clone(),
-                            command: "start_recording",
-                            fields,
-                            then: Vec::new(),
-                        });
-                    }
-                    out
-                }),
-            }
+            let about = format!(
+                "Perform the workflow in the bot's Chrome window, then press Stop recording to review the drafted SKILL.md. {RECORDED} {NOT_RECORDED}"
+            );
+            let mut sheet = recording(app, cx, k, bot);
+            sheet.title = "Record a skill".to_owned();
+            sheet.about = Some(about);
+            sheet.who = Some(Who {
+                legend: "Bot browser",
+                items: bots(app),
+                ticked: vec![bot.clone()],
+                optional: false,
+            });
+            sheet
+        }
+        Ask::Teach { bot } => {
+            let name = app
+                .state
+                .bots
+                .iter()
+                .find(|b| b.id == *bot)
+                .map_or_else(|| "the bot".to_owned(), |b| b.name.clone());
+            let about = format!(
+                "Do the task yourself in {name}'s browser, then press Stop in the chat. You check what was written down before anything is saved."
+            );
+            let mut sheet = recording(app, cx, k, bot);
+            sheet.title = format!("Teach {name} a task");
+            sheet.about = Some(about);
+            let says = |words: &str| crate::controls::words(words, SIZE_UI, LEADING, k.fg);
+            sheet.fields.insert(0, (SPACE_2, 0.0, says(RECORDED)));
+            sheet.fields.insert(1, (SPACE_2, 0.0, says(NOT_RECORDED)));
+            sheet
         }
         Ask::Review { bot, steps } => {
             let markdown = app.forms.value(REVIEW_MD, "").to_owned();
@@ -479,18 +474,7 @@ pub fn sheet(cx: &Cx, app: &App, k: &Tokens, ask: &Ask) -> Option<Content> {
                 fields: vec![(SPACE_3, SPACE_3, field)],
                 who: Some(Who {
                     legend: "Save for",
-                    items: app
-                        .state
-                        .bots
-                        .iter()
-                        .map(|b| Item {
-                            id: b.id.clone(),
-                            bot: Some(b.clone()),
-                            label: b.name.clone(),
-                            note: None,
-                            off: false,
-                        })
-                        .collect(),
+                    items: bots(app),
                     ticked: vec![bot.clone()],
                     optional: false,
                 }),
@@ -512,6 +496,70 @@ pub fn sheet(cx: &Cx, app: &App, k: &Tokens, ask: &Ask) -> Option<Content> {
             }
         }
     })
+}
+
+/// Every bot, as a sheet lists whom something is for.
+fn bots(app: &App) -> Vec<Item> {
+    app.state
+        .bots
+        .iter()
+        .map(|b| Item {
+            id: b.id.clone(),
+            bot: Some(b.clone()),
+            label: b.name.clone(),
+            note: None,
+            off: false,
+        })
+        .collect()
+}
+
+/// The sheet that starts a recording in `bot`'s browser, without its title and words.
+fn recording(app: &App, cx: &Cx, k: &Tokens, bot: &str) -> Content {
+    let url = app.forms.value(RECORD_URL, "").trim().to_owned();
+    let bot = bot.to_owned();
+    let field = weft::col()
+        .gap(SPACE_1)
+        .child(crate::controls::words(
+            "Starting address (optional)",
+            SIZE_SMALL,
+            LEADING,
+            k.fg_muted,
+        ))
+        .child(
+            forms::field(app, k, RECORD_URL, "Starting address (optional)", "")
+                .placeholder("https://example.com")
+                .build(cx),
+        );
+    Content {
+        title: String::new(),
+        about: None,
+        maker: None,
+        author: None,
+        facts: Vec::new(),
+        may: Vec::new(),
+        agree: None,
+        fields: vec![(SPACE_3, SPACE_3, field)],
+        who: None,
+        action: "Start recording".to_owned(),
+        danger: false,
+        status: None,
+        blocked: None,
+        ready: true,
+        // The bot ticked where the sheet lists them, else the one it was opened for.
+        steps: Box::new(move |ids, _| {
+            let who = ids.first().unwrap_or(&bot).clone();
+            let mut fields = json!({"bot": who});
+            if !url.is_empty() {
+                fields["url"] = json!(url);
+            }
+            vec![Step {
+                who,
+                command: "start_recording",
+                fields,
+                then: Vec::new(),
+            }]
+        }),
+    }
 }
 
 fn switch_to(bot: &str, name: &str, enabled: bool) -> impl Fn(&mut App) + 'static {
@@ -538,11 +586,7 @@ pub fn body(app: &App, cx: &Cx, k: &Tokens) -> V {
         head_buttons.push(
             forms::action(k, "skills-stop-record", &label, Kind::Primary, true, true).on_press(
                 move |app: &mut App| {
-                    app.skills.serial += 1;
-                    let key = format!("addons:skills:stop:{}", app.skills.serial);
-                    app.skills.look_error = None;
-                    app.skills.stopping = Some((key.clone(), bot_id.clone()));
-                    app.read_now(&key, "stop_recording", json!({"bot": bot_id}));
+                    stop_recording(app, &bot_id);
                 },
             ),
         );

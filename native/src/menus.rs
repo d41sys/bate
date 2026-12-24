@@ -59,13 +59,15 @@ pub fn bar(app: &App) -> MenuBar<App> {
         )
 }
 
-/// The item in the status bar: the icon, "Bate" as its hint, Open Bate, New Window, Pause All
-/// Bots and Resume All Bots with what the last of the two did, and Quit.
+/// The item in the status bar: the icon, "Bate" as its hint, Open Bate, Ask Bate (Quick Ask's
+/// panel), New Window, Pause All Bots and Resume All Bots with what the last of the two did, and
+/// Quit.
 pub fn tray(app: &App) -> Tray<App> {
     let mut tray = Tray::new()
         .icon_png(ICON)
         .tooltip(NAME)
         .command(Command::new("Open Bate").action(|_, act| act.show_main_window()))
+        .command(Command::new("Ask Bate…").action(crate::quick_ask::open))
         .command(Command::new("New Window").action(crate::window::new_window))
         .separator()
         .command(

@@ -65,6 +65,10 @@ pub struct Bot {
     pub browser_profile: Option<String>,
     pub browser_taken: bool,
     pub recording: bool,
+    /// The browser the person has, or records in, has closed.
+    pub browser_closed: bool,
+    /// The conversation whose turn uses the bot's browser.
+    pub browser_use: Option<String>,
     pub instructions: String,
     pub step_limit: u32,
     pub web_search: bool,
@@ -871,27 +875,14 @@ impl State {
             }
             Some("engine_stopped") => {
                 if let Some(id) = bot.as_deref() {
-                    self.set_browser_taken(id, false);
+                    // The turn is over with its engine; who has the browser is not changed by it.
+                    if let Some(entry) = self.bots.iter_mut().find(|b| b.id == id) {
+                        entry.browser_use = None;
+                    }
                     if self.is_open(id) {
                         self.questions.clear();
                         self.answering.clear();
                     }
-                }
-                Vec::new()
-            }
-            Some("browser_taken") | Some("takeover") => {
-                if let Some(id) = bot.as_deref() {
-                    let taken = frame["taken"]
-                        .as_bool()
-                        .or_else(|| frame["active"].as_bool())
-                        .unwrap_or(true);
-                    self.set_browser_taken(id, taken);
-                }
-                Vec::new()
-            }
-            Some("browser_handed_back") => {
-                if let Some(id) = bot.as_deref() {
-                    self.set_browser_taken(id, false);
                 }
                 Vec::new()
             }
@@ -924,17 +915,6 @@ impl State {
                 }
             }
             _ => Vec::new(),
-        }
-    }
-
-    /// Whether the person currently holds `bot`'s browser (defaults to `false`).
-    pub fn browser_taken(&self, bot: &str) -> bool {
-        self.bots.iter().any(|b| b.id == bot && b.browser_taken)
-    }
-
-    fn set_browser_taken(&mut self, bot: &str, taken: bool) {
-        if let Some(entry) = self.bots.iter_mut().find(|b| b.id == bot) {
-            entry.browser_taken = taken;
         }
     }
 
@@ -3072,66 +3052,6 @@ mod tests {
                 .is_empty(),
             "a word of a reply moves nothing"
         );
-    }
-
-    #[test]
-    fn browser_taken_defaults_false_and_tracks_events_and_bot_stop() {
-        let mut state = connected();
-        let asked = state.line(r#"{"type":"bots_changed"}"#);
-        let list = find(&asked, "list_bots");
-        state.line(&ok(
-            &list,
-            json!({"bots": [
-                {"id": "b1", "name": "Maple"},
-                {"id": "b2", "name": "Quill"}
-            ]}),
-        ));
-        assert!(!state.browser_taken("b1"));
-        assert!(!state.browser_taken("b2"));
-
-        // Direct daemon takeover event sets only that bot's flag.
-        assert!(
-            state
-                .line(r#"{"type":"browser_taken","bot":"b1"}"#)
-                .is_empty()
-        );
-        assert!(state.browser_taken("b1"));
-        assert!(!state.browser_taken("b2"));
-
-        // Explicit hand-back event clears it.
-        assert!(
-            state
-                .line(r#"{"type":"browser_handed_back","bot":"b1"}"#)
-                .is_empty()
-        );
-        assert!(!state.browser_taken("b1"));
-
-        // Takeover event with active flag sets it, and engine_stopped clears it.
-        assert!(
-            state
-                .line(r#"{"type":"takeover","bot":"b1","active":true}"#)
-                .is_empty()
-        );
-        assert!(state.browser_taken("b1"));
-        assert!(
-            state
-                .line(r#"{"type":"engine_stopped","bot":"b1"}"#)
-                .is_empty()
-        );
-        assert!(!state.browser_taken("b1"));
-
-        // list_bots with browserTaken: true also reflects daemon state.
-        let asked = state.line(r#"{"type":"bots_changed"}"#);
-        let list = find(&asked, "list_bots");
-        state.line(&ok(
-            &list,
-            json!({"bots": [
-                {"id": "b1", "name": "Maple", "browserTaken": true},
-                {"id": "b2", "name": "Quill"}
-            ]}),
-        ));
-        assert!(state.browser_taken("b1"));
-        assert!(!state.browser_taken("b2"));
     }
 
     #[test]

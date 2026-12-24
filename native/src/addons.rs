@@ -95,6 +95,9 @@ pub fn show(app: &mut App, tab: Tab) {
 /// what it says about what is installed went stale. Called once the window has taken in its lines.
 pub fn after_lines(app: &mut App) {
     if app.screen != crate::app::Screen::Addons {
+        // A chat teaches a skill through the same sheet.
+        sheet::advance(app);
+        skills::opened(app);
         return;
     }
     follow_bots(app);

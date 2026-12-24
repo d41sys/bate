@@ -11,7 +11,10 @@ mod find;
 mod jump;
 mod meter;
 
-pub use banner::{HAND_BACK, PROMOTE, banner, browser_banner, ephemeral_banner, hand_back, resume};
+pub use banner::{
+    HAND_BACK, PROMOTE, SHOW_BROWSER, STOP_RECORDING, TAKE_OVER, banner, browser_banner,
+    ephemeral_banner, resume,
+};
 pub use context::{
     BUTTON as CONTEXT_BUTTON, POPOVER as CONTEXT_POPOVER, REFRESH as CONTEXT_REFRESH,
     button as context_button, popover as context_popover,

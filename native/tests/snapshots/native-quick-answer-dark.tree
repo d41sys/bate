@@ -2,7 +2,9 @@ group #quick @0,0,560,340 lb="Quick Ask"
  generic @12,12,536,26
   generic @12,15,20,20
    text @16.63,17.5,10.74,15 t="M"
-  text @40,16,409.81,18 t="Maple"
+  text @40,16,355.9,18 t="Maple"
+  button #quick-copy @403.9,12,45.91,26 lb="Copy the answer" tab
+   text @411.9,17.5,29.91,15 t="Copy"
   button #quick-open @457.81,12,90.19,26 lb="Open in Bate" tab
    text @465.81,17.5,74.19,15 t="Open in Bate"
  text @12,46,536,18 t="Which plums keep their shape in the pan?"

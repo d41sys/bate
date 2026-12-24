@@ -1621,6 +1621,8 @@ mod tests {
         "install_skill",
         "discover_skills",
         "start_recording",
+        "take_over_browser",
+        "show_browser",
         "stop_recording",
         "save_recorded_skill",
         "preview_bot_file",

@@ -896,6 +896,10 @@ fn sheet(app: &App, cx: &Cx, k: &Tokens) -> V {
     waiting = waiting.children(voice_error_notice(app, k).map(|e| column_in(lane, e)));
     waiting = waiting.children(talk::banner(app, k, bot));
     waiting = waiting.children(talk::browser_banner(app, k, bot));
+    // The offer waits for a quiet moment.
+    if app.state.questions.is_empty() && !bot.paused && !bot.browser_taken && !bot.recording {
+        waiting = waiting.children(crate::quick_ask::offer(app, k).map(|b| column_in(lane, b)));
+    }
     waiting = waiting.children(talk::ephemeral_banner(app, k));
     if let Some(paused_queue) = ask::queue_paused_banner(app, k) {
         waiting = waiting.child(
@@ -973,6 +977,8 @@ fn sheet(app: &App, cx: &Cx, k: &Tokens) -> V {
             .into_iter()
             .flatten(),
     );
+    // "Teach this…" and its review.
+    s = s.children(crate::sheet::view(app, cx, k));
     // Files held over the chat land in the message box (`onDrop` of `.chat`).
     s.on_drop(|app: &mut App, ev| app.dropped(ev))
 }
@@ -2071,6 +2077,7 @@ fn line(cx: &Cx, app: &App, item: &Item, latest: bool, k: &Tokens) -> V {
 
 /// What a person is told before attaching or dropping a file: what a bot can read of it.
 const ATTACH_TIP: &str = "Attach text, code, PDF, Office files or pictures, up to 25 MiB each";
+const ADD_MENU: &str = "composer:add";
 const ATTACH_KINDS: &str = "Attach files, up to 25 MiB each. Bots read text and code, PDF, .docx, .xlsx, .pptx, and PNG, JPEG, GIF or WebP pictures up to 5 MiB.";
 
 /// `.composer`: a box that stands out from the sheet at the log's foot, with the words in the
@@ -2166,9 +2173,7 @@ fn composer(app: &App, cx: &Cx, k: &Tokens, bot: &Bot) -> V {
         });
         (None, send)
     };
-    let attach = controls::icon(k, ATTACH, "Attach files", Glyph::Plus, false, false)
-        .tip(ATTACH_TIP)
-        .on_press_with(|app: &mut App, act| app.choose_files(act));
+    let (attach, add_list) = add_menu(app, cx, k, bot);
     let tip_hold;
     let (dictate_label, dictate_tip, dictate_kind) = match app.voice_state() {
         VoiceState::Listening => (
@@ -2293,6 +2298,7 @@ fn composer(app: &App, cx: &Cx, k: &Tokens, bot: &Bot) -> V {
                         .gap(SPACE_1)
                         .align(Align::Center)
                         .child(attach)
+                        .children(add_list)
                         .child(dictate)
                         .children(plan_toggle)
                         .children(voice_status)
@@ -2310,6 +2316,41 @@ fn composer(app: &App, cx: &Cx, k: &Tokens, bot: &Bot) -> V {
         ))
         // The page's foot is the starters' (`.chat.fresh`), not the box's.
         .children((!starters::fresh(app)).then(|| el().h(SPACE_5).shrink(0.0)))
+}
+
+/// The `+` of the message box: attach files, or teach the bot a task in its browser.
+/// The button, and the list it opens.
+fn add_menu(app: &App, cx: &Cx, k: &Tokens, bot: &Bot) -> (V, Option<V>) {
+    let shown = app.forms.is_open(ADD_MENU);
+    let label = "Attach files or teach a task";
+    let mut button = controls::icon(k, ATTACH, label, Glyph::Plus, false, false)
+        .tip(ATTACH_TIP)
+        .on_press(|app: &mut App| app.forms.toggle(ADD_MENU));
+    if shown {
+        button = button.expanded(true);
+    }
+    let list = shown.then(|| {
+        let id = bot.id.clone();
+        // A recording takes the person's clicks in the browser a turn would be driving.
+        let (teach, off) = if bot.recording {
+            ("Teach this… (already recording)", true)
+        } else if app.working() {
+            ("Teach this… (after this reply)", true)
+        } else {
+            ("Teach this…", false)
+        };
+        let items = vec![
+            weft::MenuItem::new("Attach files…")
+                .on_press_with(|app: &mut App, act| app.choose_files(act)),
+            weft::MenuItem::new(teach)
+                .disabled(off)
+                .on_press(move |app: &mut App| crate::skills::teach(app, &id)),
+        ];
+        weft::menu(cx, "add-menu", ATTACH, items, |app: &mut App| {
+            app.forms.set_open(ADD_MENU, false)
+        })
+    });
+    (button, list)
 }
 
 /// Compact inline pill next to the microphone button while click-to-dictate is active.

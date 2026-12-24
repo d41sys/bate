@@ -4,6 +4,7 @@
 //! the bot runs reaches the browser any other way. The user may click or type in the window:
 //! that takes the browser over, and the bot's next action waits until the user hands it back.
 
+use crate::log;
 use crate::core::Msg;
 use crate::sys::now_ms;
 use serde_json::{Map, Value, json};
@@ -94,7 +95,14 @@ const WATCH: &str = r#"(() => {
     addEventListener(t, e => { if (e.isTrusted) bateUser(t); }, true);
   }
   const clean = s => String(s || '').trim().replace(/\s+/g, ' ').slice(0, 120);
-  const isPw = el => el && el.tagName === 'INPUT' && (el.type === 'password' || el.autocomplete === 'one-time-code');
+  // A field that was a password field stays one: "show password" makes it a text field.
+  const secret = new WeakSet();
+  const isPw = el => {
+    if (!el || el.tagName !== 'INPUT') return false;
+    if (el.type === 'password' || el.autocomplete === 'one-time-code') secret.add(el);
+    return secret.has(el);
+  };
+  addEventListener('focusin', e => isPw(e.target), true);
   const labelOf = el => {
     if (!el) return '';
     if (el.id) {
@@ -1621,6 +1629,8 @@ const CHANGED_ERROR: &str =
 enum Work {
     Act(Job),
     HandBack,
+    /// Bring the browser's window forward, starting the browser if it is closed.
+    Show,
     StartRecording {
         url: Option<String>,
         reply: Sender<Result<(), String>>,
@@ -1636,8 +1646,12 @@ pub struct Handle {
     taken: Arc<AtomicBool>,
     recording: Arc<AtomicBool>,
     steps: Arc<Mutex<Vec<RecordedStep>>>,
+    chrome_gone: ChromeGone,
     thread: Arc<Mutex<Option<thread::JoinHandle<()>>>>,
 }
+
+/// Whether the Chrome last started for a browser has closed; none while none was started.
+type ChromeGone = Arc<Mutex<Option<Arc<AtomicBool>>>>;
 
 impl Handle {
     /// `proxy`: the port of the proxy that holds the browser to the bot's hosts, for a bot
@@ -1657,6 +1671,7 @@ impl Handle {
         let taken = Arc::new(AtomicBool::new(false));
         let recording = Arc::new(AtomicBool::new(false));
         let steps = Arc::new(Mutex::new(Vec::new()));
+        let chrome_gone = ChromeGone::default();
         let profile_name = profile
             .file_name()
             .and_then(|n| n.to_str())
@@ -1670,6 +1685,7 @@ impl Handle {
             taken: taken.clone(),
             recording: recording.clone(),
             steps: steps.clone(),
+            chrome_gone: chrome_gone.clone(),
             proxy,
             chrome: None,
             takeover_wait,
@@ -1681,6 +1697,7 @@ impl Handle {
             taken,
             recording,
             steps,
+            chrome_gone,
             thread: Arc::new(Mutex::new(Some(handle))),
         }
     }
@@ -1696,9 +1713,31 @@ impl Handle {
 
     /// Marks the browser as taken over by the user; returns `true` if it transitioned from
     /// bot control to user control.
-    #[cfg(test)]
-    fn take_over(&self) -> bool {
+    pub fn take_over(&self) -> bool {
         !self.taken.swap(true, Ordering::SeqCst)
+    }
+
+    /// Whether this browser has a Chrome running.
+    pub fn open(&self) -> bool {
+        self.gone().is_some_and(|gone| !gone)
+    }
+
+    /// Whether this browser had a Chrome, and it has closed since.
+    pub fn closed(&self) -> bool {
+        self.gone() == Some(true)
+    }
+
+    fn gone(&self) -> Option<bool> {
+        self.chrome_gone
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .map(|gone| gone.load(Ordering::SeqCst))
+    }
+
+    /// Brings the browser's window forward.
+    pub fn show(&self) {
+        let _ = self.work.send(Work::Show);
     }
 
     /// Whether a skill recording session is active on this browser.
@@ -1967,6 +2006,7 @@ struct Browser {
     taken: Arc<AtomicBool>,
     recording: Arc<AtomicBool>,
     steps: Arc<Mutex<Vec<RecordedStep>>>,
+    chrome_gone: ChromeGone,
     proxy: Option<u16>,
     chrome: Option<Chrome>,
     takeover_wait: Duration,
@@ -2035,6 +2075,16 @@ impl Browser {
                         self.run(job);
                     }
                 }
+                Ok(Work::Show) => {
+                    self.last_used = Instant::now();
+                    let shown = self.page().and_then(|page| {
+                        let chrome = self.chrome.as_mut().expect("`page` started it");
+                        chrome.call(Some(&page), "Page.bringToFront", json!({}))
+                    });
+                    if let Err(why) = shown {
+                        log!("bot {}: the browser is not shown: {why}", self.bot);
+                    }
+                }
                 Ok(Work::StartRecording { url, reply }) => {
                     self.last_used = Instant::now();
                     let result = self.begin_recording(url.as_deref());
@@ -2093,24 +2143,8 @@ impl Browser {
             let mut steps = self.steps.lock().unwrap_or_else(|e| e.into_inner());
             steps.clear();
         }
-        let gone = self
-            .chrome
-            .as_ref()
-            .is_some_and(|c| c.gone.load(Ordering::SeqCst));
-        if gone && let Some(mut chrome) = self.chrome.take() {
-            chrome.stop();
-        }
-        if self.chrome.is_none() {
-            self.chrome = Some(self.launch()?);
-        }
-        let chrome = self.chrome.as_mut().expect("launched above");
-        let page = match chrome.page() {
-            Ok(page) => page,
-            Err(_) => {
-                chrome.reset_page();
-                chrome.page()?
-            }
-        };
+        let page = self.page()?;
+        let chrome = self.chrome.as_mut().expect("`page` started it");
         self.recording.store(true, Ordering::SeqCst);
         if let Some(u) = url {
             let went = chrome.call(Some(&page), "Page.navigate", json!({"url": u}))?;
@@ -2147,6 +2181,17 @@ impl Browser {
             not_sent.store(true, Ordering::SeqCst);
             why
         };
+        let page = self.page().map_err(unsent)?;
+        let chrome = self.chrome.as_mut().expect("`page` started it");
+        if let Some(may_run) = job.may_run.take() {
+            may_run.ask().map_err(unsent)?;
+        }
+        chrome.act(&page, job, &self.profile_name)
+    }
+
+    /// The page the browser is driven on, with Chrome started when it is not running. The page
+    /// may have been closed by the person: then another is found or opened, once.
+    fn page(&mut self) -> Result<String, String> {
         let gone = self
             .chrome
             .as_ref()
@@ -2155,21 +2200,19 @@ impl Browser {
             chrome.stop();
         }
         if self.chrome.is_none() {
-            self.chrome = Some(self.launch().map_err(unsent)?);
+            let chrome = self.launch()?;
+            *self.chrome_gone.lock().unwrap_or_else(|e| e.into_inner()) = Some(chrome.gone.clone());
+            let _ = self.tx.send(Msg::BrowserChanged);
+            self.chrome = Some(chrome);
         }
         let chrome = self.chrome.as_mut().expect("launched above");
-        // The page may have been closed by the user: then another is found or opened, once.
-        let page = match chrome.page() {
-            Ok(page) => page,
+        match chrome.page() {
+            Ok(page) => Ok(page),
             Err(_) => {
                 chrome.reset_page();
-                chrome.page().map_err(unsent)?
+                chrome.page()
             }
-        };
-        if let Some(may_run) = job.may_run.take() {
-            may_run.ask().map_err(unsent)?;
         }
-        chrome.act(&page, job, &self.profile_name)
     }
 
     fn launch(&self) -> Result<Chrome, String> {
@@ -2338,13 +2381,9 @@ impl Chrome {
                         if reader.skip_until(0).is_ok_and(|n| n > 0) {
                             continue;
                         }
-                        ended.store(true, Ordering::SeqCst);
-                        return;
+                        break;
                     }
-                    _ => {
-                        ended.store(true, Ordering::SeqCst);
-                        return;
-                    }
+                    _ => break,
                 }
                 let Ok(message) = serde_json::from_slice::<Value>(&message[..message.len() - 1])
                 else {
@@ -2382,6 +2421,8 @@ impl Chrome {
                         .on_event(&message);
                 }
             }
+            ended.store(true, Ordering::SeqCst);
+            let _ = tx.send(Msg::BrowserChanged);
         });
         Chrome {
             child,

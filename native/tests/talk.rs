@@ -900,11 +900,11 @@ fn a_browser_takeover_banner_shows_above_the_composer_only_when_taken_and_hands_
     let mut data = Data::sample();
     data.bots[0]["browserTaken"] = json!(true);
     let mut w = opened_on(data, "b1");
-    assert!(has_key(&mut w.rt, "browser-taken"));
-    assert!(shows(&mut w.rt, "You have control of the browser"));
+    assert!(has_key(&mut w.rt, "browser-banner"));
+    assert!(shows(&mut w.rt, "You have the browser. Maple waits."));
     let hand_back = node(&mut w.rt, talk::HAND_BACK).expect("Hand back button");
-    assert_eq!(hand_back["label"], "Hand back");
-    let (banner, boxed) = (by_key(&mut w.rt, "browser-taken"), by_key(&mut w.rt, "box"));
+    assert_eq!(hand_back["label"], "Hand it back");
+    let (banner, boxed) = (by_key(&mut w.rt, "browser-banner"), by_key(&mut w.rt, "box"));
     assert!(banner.y + banner.h <= boxed.y, "over the composer");
 
     // Another bot without takeover shows no browser banner.
@@ -913,7 +913,7 @@ fn a_browser_takeover_banner_shows_above_the_composer_only_when_taken_and_hands_
         a.state.loaded && a.state.open.as_ref().is_some_and(|o| o.bot == "b5")
     });
     w.rt.finish_rows();
-    assert!(!has_key(&mut w.rt, "browser-taken"));
+    assert!(!has_key(&mut w.rt, "browser-banner"));
 
     // Back to b1: pressing Hand back dispatches hand_back_browser and clears the banner on update.
     press(&mut w, "bot-b1");
@@ -921,7 +921,7 @@ fn a_browser_takeover_banner_shows_above_the_composer_only_when_taken_and_hands_
         a.state.loaded && a.state.open.as_ref().is_some_and(|o| o.bot == "b1")
     });
     w.rt.finish_rows();
-    assert!(has_key(&mut w.rt, "browser-taken"));
+    assert!(has_key(&mut w.rt, "browser-banner"));
     w.service
         .answer_with("hand_back_browser", |data: &mut Data, request: &Value| {
             let id = request["bot"].clone();
@@ -940,22 +940,14 @@ fn a_browser_takeover_banner_shows_above_the_composer_only_when_taken_and_hands_
     assert_eq!(sent["bot"], "b1");
     settle(&mut w.rt, |a| a.bot().is_some_and(|b| !b.browser_taken));
     w.rt.finish_rows();
-    assert!(!has_key(&mut w.rt, "browser-taken"));
+    assert!(!has_key(&mut w.rt, "browser-banner"));
 }
 
 #[test]
-fn browser_takeover_events_toggle_the_banner_and_refusals_say_why_under_it() {
-    let mut w = opened_on(Data::sample(), "b1");
-    assert!(
-        !has_key(&mut w.rt, "browser-taken"),
-        "default fixture has no browser takeover"
-    );
-    w.service
-        .send(json!({"type": "browser_taken", "bot": "b1"}));
-    settle(&mut w.rt, |a| a.bot().is_some_and(|b| b.browser_taken));
-    w.rt.finish_rows();
-    assert!(has_key(&mut w.rt, "browser-taken"));
-
+fn a_hand_back_the_service_refuses_is_said_under_the_banner() {
+    let mut data = Data::sample();
+    data.bots[0]["browserTaken"] = json!(true);
+    let mut w = opened_on(data, "b1");
     w.service
         .refuse("hand_back_browser", "failed", "The browser is not there.");
     press(&mut w, talk::HAND_BACK);
@@ -964,13 +956,7 @@ fn browser_takeover_events_toggle_the_banner_and_refusals_say_why_under_it() {
     });
     w.rt.finish_rows();
     assert!(shows(&mut w.rt, "The browser is not there."));
-    assert!(has_key(&mut w.rt, "browser-taken"));
-
-    w.service
-        .send(json!({"type": "browser_handed_back", "bot": "b1"}));
-    settle(&mut w.rt, |a| a.bot().is_some_and(|b| !b.browser_taken));
-    w.rt.finish_rows();
-    assert!(!has_key(&mut w.rt, "browser-taken"));
+    assert!(has_key(&mut w.rt, "browser-banner"));
 }
 
 // ---- The pictures ----

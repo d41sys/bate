@@ -336,6 +336,8 @@ pub enum Msg {
     BrowserTaken {
         bot: String,
     },
+    /// A bot's Chrome started or closed.
+    BrowserChanged,
     /// A browser skill-recording session finished starting off the core's thread.
     RecordingStarted {
         client: u64,
@@ -521,6 +523,7 @@ impl Msg {
             Msg::BrowserFramesStaged { .. } => "BrowserFramesStaged".into(),
             Msg::Applied { .. } => "Applied".into(),
             Msg::BrowserTaken { .. } => "BrowserTaken".into(),
+            Msg::BrowserChanged => "BrowserChanged".into(),
             Msg::RecordingStarted { .. } => "RecordingStarted".into(),
             Msg::Desktopped { .. } => "Desktopped".into(),
             Msg::ProjectExited { .. } => "ProjectExited".into(),
@@ -1603,6 +1606,8 @@ struct Running {
     /// The browser action the running turn waits on: set when the turn ends, so that an
     /// action still waiting for the user's hand-back is not run.
     browsing: Option<Arc<AtomicBool>>,
+    /// The running turn has used the bot's browser.
+    browser_used: bool,
     /// The periodic typing indicator running for a channel-started turn: set when the turn ends
     /// or pauses on a question.
     typing: Option<Arc<AtomicBool>>,
@@ -2658,6 +2663,7 @@ impl Core {
                 self.browser_ctx.remove(&bot);
                 self.broadcast(&json!({"type": "bots_changed"}));
             }
+            Msg::BrowserChanged => self.broadcast(&json!({"type": "bots_changed"})),
             Msg::RecordingStarted {
                 client,
                 id,
@@ -5353,13 +5359,31 @@ impl Core {
             }
             "hand_back_browser" => {
                 let bot = self.bot_of(f)?;
-                if let Some(handle) = self.browsers.get(&bot)
-                    && handle.taken()
-                {
-                    handle.hand_back();
+                let taken: Vec<_> = self.browsers_of(&bot).filter(|h| h.taken()).collect();
+                if !taken.is_empty() {
+                    taken.into_iter().for_each(browser::Handle::hand_back);
                     self.browser_ctx.remove(&bot);
                     self.broadcast(&json!({"type": "bots_changed"}));
                 }
+                Ok(Some(json!({})))
+            }
+            "take_over_browser" => {
+                let bot = self.bot_of(f)?;
+                self.start_browser(&bot)
+                    .map_err(|e| ("browser_failed", e))?;
+                for handle in self.browsers_of(&bot) {
+                    handle.take_over();
+                }
+                self.show_browser(&bot);
+                self.browser_ctx.remove(&bot);
+                self.broadcast(&json!({"type": "bots_changed"}));
+                Ok(Some(json!({})))
+            }
+            "show_browser" => {
+                let bot = self.bot_of(f)?;
+                self.start_browser(&bot)
+                    .map_err(|e| ("browser_failed", e))?;
+                self.show_browser(&bot);
                 Ok(Some(json!({})))
             }
             "list_browser_profiles" => {
@@ -7908,15 +7932,25 @@ impl Core {
                 .browser_profile(bot)
                 .unwrap_or_else(|_| proto::browser::DEFAULT_PROFILE.to_owned())
         );
-        if self.browsers.get(bot).is_some_and(browser::Handle::taken) {
+        let taken = self.browsers_of(bot).any(browser::Handle::taken);
+        let recording = self.browsers_of(bot).any(browser::Handle::recording);
+        let open = self.browsers_of(bot).any(browser::Handle::open);
+        if taken {
             row["browserTaken"] = json!(true);
         }
-        if self
-            .browsers
-            .get(bot)
-            .is_some_and(browser::Handle::recording)
-        {
+        if recording {
             row["recording"] = json!(true);
+        }
+        if (taken || recording) && !open && self.browsers_of(bot).any(browser::Handle::closed) {
+            row["browserClosed"] = json!(true);
+        }
+        if let Some(r) = self.engines.get(bot)
+            && r.browser_used
+            && open
+            && !taken
+            && !recording
+        {
+            row["browserUse"] = json!(r.conversation);
         }
         if let Ok(Some(agent)) = self.store.agent(bot) {
             row["agent"] = json!(agent);
@@ -8574,6 +8608,7 @@ impl Core {
                 said: String::new(),
                 telling: Vec::new(),
                 browsing: None,
+                browser_used: false,
                 typing: None,
                 steered: Vec::new(),
                 conversation: conversation.clone(),
@@ -8779,6 +8814,38 @@ impl Core {
 
     /// Starts `bot`'s browser unless it runs. A bot with a network limit has it held to its
     /// hosts from the start, or not started at all.
+    /// Every browser of `bot` that was started: its default one and its other profiles'.
+    fn browsers_of<'a>(&'a self, bot: &'a str) -> impl Iterator<Item = &'a browser::Handle> {
+        let others = self
+            .profile_browsers
+            .iter()
+            .filter(move |((of, _), _)| of == bot)
+            .map(|(_, handle)| handle);
+        self.browsers.get(bot).into_iter().chain(others)
+    }
+
+    /// Brings the windows of `bot`'s open browsers forward, or else starts its own again.
+    fn show_browser(&self, bot: &str) {
+        if self.browsers_of(bot).any(browser::Handle::open) {
+            for handle in self.browsers_of(bot).filter(|h| h.open()) {
+                handle.show();
+            }
+        } else if let Some(handle) = self.browsers.get(bot) {
+            handle.show();
+        }
+    }
+
+    /// The running turn of `bot` used its browser: the windows say so.
+    fn uses_browser(&mut self, bot: &str) {
+        if let Some(r) = self.engines.get_mut(bot)
+            && r.busy
+            && !r.browser_used
+        {
+            r.browser_used = true;
+            self.broadcast(&json!({"type": "bots_changed"}));
+        }
+    }
+
     fn start_browser(&mut self, bot: &str) -> Result<(), String> {
         if self.browsers.contains_key(bot) {
             return Ok(());
@@ -8796,6 +8863,10 @@ impl Core {
             .map_err(|e| format!("the bot's browser profile could not be read: {e}"))?;
         let profile = browser::profile_dir(&paths::home(), bot, &profile_name)?;
         let handle = browser::Handle::start(bot, profile, self.tx.clone(), proxy);
+        // What the person has taken stays theirs, whichever profile the bot turns to.
+        if self.browsers_of(bot).any(browser::Handle::taken) {
+            handle.take_over();
+        }
         self.browsers.insert(bot.to_owned(), handle);
         Ok(())
     }
@@ -13938,6 +14009,7 @@ impl Core {
                                 reply,
                             },
                         );
+                        self.uses_browser(bot);
                         self.browsers[bot].act(browser::Job {
                             request: req_id,
                             generation,
@@ -15411,6 +15483,7 @@ impl Core {
             old.store(true, Ordering::SeqCst);
         }
         let generation = r.generation;
+        self.uses_browser(bot);
         let handle = match sub_profile {
             None => &self.browsers[bot],
             Some(profile_name) => &self.profile_browsers[&(bot.to_owned(), profile_name)],
@@ -15464,6 +15537,9 @@ impl Core {
         };
         let dir = browser::profile_dir(&paths::home(), bot, profile_name)?;
         let handle = browser::Handle::start(bot, dir, self.tx.clone(), proxy);
+        if self.browsers_of(bot).any(browser::Handle::taken) {
+            handle.take_over();
+        }
         self.profile_browsers.insert(key, handle);
         Ok(())
     }
@@ -17027,6 +17103,7 @@ impl Core {
         // Work another bot asked for: read before the turn's end forgets who.
         let delegated = matches!(ev, Event::TurnEnd { .. }) && self.working_mail(bot).is_some();
         let mut renew = false;
+        let browser_let_go;
         let r = self.engines.get_mut(bot).expect("checked by generation");
         match &ev {
             Event::TurnStart { .. } => r.said.clear(),
@@ -17145,6 +17222,7 @@ impl Core {
                 if let Some(browsing) = r.browsing.take() {
                     browsing.store(true, Ordering::SeqCst);
                 }
+                browser_let_go = std::mem::take(&mut r.browser_used);
                 if !r.busy
                     && let Some(typing) = r.typing.take()
                 {
@@ -17184,6 +17262,9 @@ impl Core {
                     // A question the turn asked cannot outlive it (an aborted turn leaves it unanswered).
                     let conversation = r.conversation.clone();
                     self.close_questions(bot, &conversation);
+                }
+                if browser_let_go {
+                    self.broadcast(&json!({"type": "bots_changed"}));
                 }
                 // Before anything of this turn's end sends the bot another prompt.
                 if renew && let Err((_, e)) = self.renew_agent(bot, true) {

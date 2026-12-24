@@ -1,6 +1,6 @@
 //! The paused banner (`.banner.actions` of `Chat.tsx`): "<bot> is paused." and a small Resume,
-//! and the conditional browser takeover banner ("You have control of the browser" + "Hand back"),
-//! both rendered over the message box only when active.
+//! and the banner of the bot's browser (who has it, whether it records), both rendered over the
+//! message box only when active.
 
 use super::{HAND_BACK_KEY, RESUME_KEY};
 use crate::app::App;
@@ -16,8 +16,11 @@ type V = El<App>;
 
 /// The key of the Resume button.
 pub const RESUME: &str = "resume";
-/// The key of the Hand back button in the chat browser takeover banner.
+/// The keys of the buttons of the browser's banner.
 pub const HAND_BACK: &str = "hand-back-browser";
+pub const TAKE_OVER: &str = "take-over-browser";
+pub const SHOW_BROWSER: &str = "show-browser";
+pub const STOP_RECORDING: &str = "stop-recording";
 /// The key of the Keep conversation (Promote) button on an ephemeral conversation banner.
 pub const PROMOTE: &str = "promote-conversation";
 
@@ -62,40 +65,72 @@ pub fn banner(app: &App, k: &Tokens, bot: &Bot) -> Option<V> {
     Some(out.pad_xy(0.0, SPACE_2))
 }
 
-/// The person hands the open bot's browser back: `hand_back_browser`; `bots_changed` follows, and
-/// the banner goes with it. A refusal is said under the banner.
-pub fn hand_back(app: &mut App) {
+/// What the person does with the open bot's browser: `command` is `hand_back_browser`,
+/// `take_over_browser` or `show_browser`; `bots_changed` follows what it changes. A refusal is
+/// said under the banner.
+fn browser(app: &mut App, command: &'static str) {
     let Some(open) = &app.state.open else {
         return;
     };
     let fields = json!({"bot": open.bot});
-    app.run(HAND_BACK_KEY, "hand_back_browser", fields, &[]);
+    app.run(HAND_BACK_KEY, command, fields, &[]);
 }
 
-/// Compact Zinc/amber banner over the message box while the person controls the bot's browser;
-/// renders nothing when `bot.browser_taken` is false.
+/// The banner over the message box while the person has the bot's browser, records in it, or
+/// the bot uses it; nothing otherwise. Who has it is the service's word (`list_bots`).
 pub fn browser_banner(app: &App, k: &Tokens, bot: &Bot) -> Option<V> {
-    if !bot.browser_taken {
-        return None;
-    }
-    let words = "You have control of the browser";
-    let line = controls::banner(k, words, true)
-        .key("browser-taken")
+    let name = &bot.name;
+    let here = app.state.open.as_ref().and_then(|o| o.conversation.as_deref());
+    let button = |key: &'static str, label: &str| {
+        forms::action(
+            k,
+            key,
+            label,
+            Kind::Fill,
+            true,
+            !app.state.pages.saves.busy(HAND_BACK_KEY),
+        )
+    };
+    let open = || {
+        button(SHOW_BROWSER, "Open").on_press(|app: &mut App| browser(app, "show_browser"))
+    };
+    let (words, waits, buttons) = if bot.recording {
+        let words = if bot.browser_closed {
+            "The browser is closed. Stop to review what was recorded.".to_owned()
+        } else {
+            format!("Recording what you do in {name}'s browser.")
+        };
+        let id = bot.id.clone();
+        let stop = button(STOP_RECORDING, "Stop")
+            .on_press(move |app: &mut App| crate::skills::stop_recording(app, &id));
+        (words, true, vec![open(), stop])
+    } else if bot.browser_taken {
+        let words = if bot.browser_closed {
+            format!("The browser is closed. {name} waits.")
+        } else {
+            format!("You have the browser. {name} waits.")
+        };
+        let back = button(HAND_BACK, "Hand it back")
+            .on_press(|app: &mut App| browser(app, "hand_back_browser"));
+        (words, true, vec![open(), back])
+    } else {
+        let used = bot.browser_use.as_deref()?;
+        let words = if here == Some(used) {
+            format!("{name} is using the browser.")
+        } else {
+            format!("{name} is using the browser in another conversation.")
+        };
+        let take = button(TAKE_OVER, "Take over")
+            .on_press(|app: &mut App| browser(app, "take_over_browser"));
+        (words, false, vec![take, open()])
+    };
+    let line = controls::banner(k, &words, waits)
+        .key("browser-banner")
         .role(Role::Status)
-        .label(words)
-        .child(
-            forms::action(
-                k,
-                HAND_BACK,
-                "Hand back",
-                Kind::Fill,
-                true,
-                !app.state.pages.saves.busy(HAND_BACK_KEY),
-            )
-            .on_press(hand_back),
-        );
+        .label(words.clone())
+        .children(buttons);
     let mut out = col()
-        .key("browser-taken-box")
+        .key("browser-banner-box")
         .shrink(0.0)
         .child(column_in(crate::tokens::THREAD_W, line));
     if let Some(failure) = forms::failure(app, k, HAND_BACK_KEY) {

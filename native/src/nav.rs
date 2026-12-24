@@ -231,6 +231,12 @@ pub enum Do {
     NewBot,
     NewProject,
     NewWindow,
+    /// Record a skill in the open bot's browser.
+    Teach(String),
+    /// A conversation of the open bot that expires unless it is kept.
+    Temporary,
+    /// What the open bot changed in its folder.
+    Changes,
     /// Every bot is paused (`true`) or resumed.
     Pause(bool),
     /// Switch the active bot's browser profile (`set_bot` with `browserProfile`).
@@ -355,6 +361,24 @@ pub fn choices(bots: &[Bot], projects: &[Project], front: Front<'_>) -> Vec<Choi
     }
     if front.bot.is_some() {
         all.push(Choice::new(COMMANDS, "Find in chat", Do::Find).keys("⌘F"));
+    }
+    if let Some(bot) = front.bot {
+        // What is otherwise only in a conversation's list and the message box's `+`.
+        all.push(Choice::new(
+            COMMANDS,
+            format!("Teach {} a task…", bot.name),
+            Do::Teach(bot.id.clone()),
+        ));
+        all.push(Choice::new(
+            COMMANDS,
+            "New temporary conversation",
+            Do::Temporary,
+        ));
+        all.push(Choice::new(
+            COMMANDS,
+            format!("Show what {} changed", bot.name),
+            Do::Changes,
+        ));
     }
     if let Some(bot) = front.bot
         && let Some(current) = bot.browser_profile.as_deref()
