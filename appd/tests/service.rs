@@ -47959,6 +47959,22 @@ fn send_from_outside(w: &mut Window, from: &str, text: &str) {
     );
 }
 
+/// As `send_from_outside`, to a bot that only a room brings together with `from`: the call asks
+/// the person first, and is answered Approve.
+fn send_to_a_room_mate(w: &mut Window, from: &str, text: &str) {
+    let before = mail_list(w, from).len();
+    w.send(
+        "mcp_call",
+        json!({"bot": from, "tool": "message_bot", "arguments": {"bot": "Bo", "text": text}}),
+    );
+    let question = card(w, from);
+    w.ok(
+        "answer",
+        json!({"bot": from, "question": question, "choice": "Approve"}),
+    );
+    eventually("the message sent", || mail_list(w, from).len() > before);
+}
+
 #[test]
 fn a_delivery_that_fails_goes_on_to_the_messages_behind_it() {
     // The engine does not start, or it refuses the prompt.
@@ -48196,8 +48212,8 @@ fn a_bot_whose_engine_cannot_start_answers_every_waiting_message() {
         json!({"room": {"name": "Desk", "bots": [a, b]}}),
     );
     w.ok("set_paused", json!({"bot": b, "paused": true}));
-    send_from_outside(&mut w, &a, "say one");
-    send_from_outside(&mut w, &a, "say two");
+    send_to_a_room_mate(&mut w, &a, "say one");
+    send_to_a_room_mate(&mut w, &a, "say two");
     lose_its_folder(&mut w, &home, &b);
     w.ok("set_paused", json!({"bot": b, "paused": false}));
     eventually("both answered", || {
@@ -48225,7 +48241,7 @@ fn a_room_that_stops_sharing_cancels_what_waits_before_its_queue_is_released() {
         )["room"]["id"]
             .clone();
         work_turn(&mut w, &b, "own");
-        send_from_outside(&mut w, &a, "say one");
+        send_to_a_room_mate(&mut w, &a, "say one");
         w.ok("send_room", json!({"roomId": room, "text": "@Bo say own"}));
         w.ok("abort", json!({"bot": b}));
         turn_over(&mut w, &b);
@@ -48314,7 +48330,7 @@ fn deleting_a_bot_releases_the_queue_its_answer_left_empty_and_says_it_was_delet
     eventually("Bo hands on", || !mail_list(&mut w, &c).is_empty());
     turn_over(&mut w, &b);
     work_turn(&mut w, &b, "own");
-    send_from_outside(&mut w, &d, "say dee");
+    send_to_a_room_mate(&mut w, &d, "say dee");
     w.ok("set_paused", json!({"bot": c, "paused": false}));
     eventually("Cy's answer waits for Bo", || {
         !w.ok("list_queue", json!({"bot": b}))["queue"]
