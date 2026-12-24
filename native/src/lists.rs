@@ -13,8 +13,8 @@ use crate::models::EFFORTS;
 use crate::state::{Change, ExportFormat};
 use crate::tokens::*;
 use weft::{
-    Act, Align, Color, Cross, Cx, El, Justify, Placement, Role, Side, Span, col, overlay, rich,
-    row, span, text, text_field, wrap_row,
+    Act, Align, Cross, Cx, El, Justify, Placement, Role, Side, Span, col, el, overlay, rich, row,
+    span, text, text_field, wrap_row,
 };
 
 type V = El<App>;
@@ -22,15 +22,17 @@ type V = El<App>;
 /// A list's longest height, as a share of the window's: `max-height: 40vh`.
 const TALL: f32 = 0.4;
 
-/// `button.small.chip`: words and a chevron. In the header it is on a fill; in the message box it
-/// has none and a control's height.
-fn chip(k: &Tokens, key: &str, label: String, words: &str, height: f32, fill: Option<Color>) -> V {
-    let ink = if fill.is_some() { k.fg } else { k.fg_muted };
+/// `button.small.chip`: words and a chevron. In the header it has a line round it, so that it
+/// reads as something to press and not as something switched off; in the message box it has none
+/// and a control's height.
+fn chip(k: &Tokens, key: &str, label: String, words: &str, height: f32, lined: bool) -> V {
+    let ink = if lined { k.fg } else { k.fg_muted };
     let b = controls::button(k, key.to_owned(), &label, false)
         .h(height)
         .max_w(CHIP_W)
         .pad_xy(SPACE_2, 0.0)
         .gap(SPACE_1)
+        .hover_fill(k.bg_hover)
         .child(
             text(words)
                 .max_lines(1)
@@ -41,10 +43,7 @@ fn chip(k: &Tokens, key: &str, label: String, words: &str, height: f32, fill: Op
                 .shrink(1.0),
         )
         .child(sign(Glyph::ChevronDown, SIZE_SMALL, k.fg_muted).shrink(0.0));
-    match fill {
-        Some(fill) => b.fill(fill).hover_fill(k.fill_hover()),
-        None => b.hover_fill(k.bg_hover),
-    }
+    if lined { b.border(1.0, k.border) } else { b }
 }
 
 /// The chip of the header: the conversation shown, and, pressed, the list of them. None while the
@@ -58,14 +57,18 @@ pub fn conversation_chip(app: &App, k: &Tokens) -> Option<V> {
         .iter()
         .find(|c| c.id == shown)
         .map_or("…", conversations::label);
-    Some(chip(
-        k,
-        "conversation-chip",
-        format!("Conversation: {name}. Choose another"),
-        name,
-        CONTROL_H_SMALL,
-        Some(k.fill()),
-    ))
+    Some(
+        chip(
+            k,
+            "conversation-chip",
+            format!("Conversation: {name}. Choose another"),
+            name,
+            CONTROL_H_SMALL,
+            true,
+        )
+        // A long title is cut short on the chip.
+        .tip(name),
+    )
 }
 
 /// The chip of the message box: the model the bot uses, and, pressed, the list of them.
@@ -124,7 +127,7 @@ pub fn model_chip(app: &App, k: &Tokens) -> V {
         label = format!("{label}. {why}");
         shown = format!("{mark} · {shown}");
     }
-    chip(k, "model-chip", label, &shown, FIELD_H, None).tip(tip)
+    chip(k, "model-chip", label, &shown, FIELD_H, false).tip(tip)
 }
 
 /// The list or menu that is open, as an overlay against what opened it. Where it is written does
@@ -345,7 +348,9 @@ fn conversations_list(app: &App, k: &Tokens, tall: f32) -> V {
     if state.conversations.iter().any(|c| c.archived) {
         list = list.child(archived_switch(app, k));
     }
+    // Lines part what starts a conversation, what is done with the one shown, and what it holds.
     let mut foot = col()
+        .child(rule(k))
         .child(foot_row(k, "foot-new", "New conversation", false, |app| {
             app.new_conversation()
         }))
@@ -359,6 +364,7 @@ fn conversations_list(app: &App, k: &Tokens, tall: f32) -> V {
             )
             .tip("Off the record: expires after 24 h unless you keep it"),
         )
+        .child(rule(k))
         .child(foot_row_with(
             k,
             "foot-find",
@@ -400,6 +406,7 @@ fn conversations_list(app: &App, k: &Tokens, tall: f32) -> V {
         .is_some_and(|b| b.agent.as_ref().is_none_or(Vec::is_empty))
     {
         foot = foot
+            .child(rule(k))
             .child(
                 controls::button(k, "foot-context".to_owned(), "Context breakdown", false)
                     .w_full()
@@ -427,6 +434,14 @@ fn conversations_list(app: &App, k: &Tokens, tall: f32) -> V {
             );
     }
     list.child(foot)
+}
+
+/// A faint line between the parts of a list of commands.
+fn rule(k: &Tokens) -> V {
+    el().h(1.0)
+        .shrink(0.0)
+        .margin_xy(SPACE_2, SPACE_1)
+        .fill(k.border)
 }
 
 /// Popover for choosing `export_chat` options (`format`, `includeTools`, `includeThinking`).
@@ -482,7 +497,7 @@ fn export_popover(app: &App, k: &Tokens) -> V {
             .gap(SPACE_2)
             .justify(Justify::End)
             .child(
-                controls::small(k, "export-cancel".to_owned(), "Cancel", "Cancel", false)
+                controls::ghost(k, "export-cancel".to_owned(), "Cancel", "Cancel", false)
                     .on_press(|app: &mut App| app.close_popover()),
             )
             .child(
@@ -601,6 +616,17 @@ fn talk(app: &App, k: &Tokens, c: &Conversation, shown: &str) -> V {
             .child(
                 controls::action(
                     k,
+                    format!("rename-cancel-{}", c.id),
+                    "Cancel",
+                    controls::Kind::Ghost,
+                    false,
+                    true,
+                )
+                .on_press(|app: &mut App| app.renaming = None),
+            )
+            .child(
+                controls::action(
+                    k,
                     format!("rename-save-{}", c.id),
                     "Save",
                     controls::Kind::Primary,
@@ -608,17 +634,6 @@ fn talk(app: &App, k: &Tokens, c: &Conversation, shown: &str) -> V {
                     true,
                 )
                 .on_press(move |app: &mut App| app.save_name(&save)),
-            )
-            .child(
-                controls::action(
-                    k,
-                    format!("rename-cancel-{}", c.id),
-                    "Cancel",
-                    controls::Kind::Fill,
-                    false,
-                    true,
-                )
-                .on_press(|app: &mut App| app.renaming = None),
             );
     }
     let label = conversations::label(c);

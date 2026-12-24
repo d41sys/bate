@@ -99,23 +99,39 @@ pub enum Section {
 }
 
 impl Section {
+    /// Every category, those of one [`Section::part`] together.
     pub const ALL: [Section; 15] = [
         Section::Appearance,
+        Section::General,
+        Section::Notifications,
+        Section::Shortcuts,
+        Section::Quick,
+        Section::Voice,
         Section::ChatGpt,
         Section::Claude,
         Section::ClaudePlan,
         Section::Model,
+        Section::Vault,
         Section::Devices,
         Section::Helper,
-        Section::Quick,
-        Section::Voice,
-        Section::Shortcuts,
-        Section::Vault,
-        Section::General,
         Section::Updates,
-        Section::Notifications,
         Section::Report,
     ];
+
+    /// The part of the list the category stands under.
+    pub fn part(self) -> &'static str {
+        match self {
+            Section::Appearance
+            | Section::General
+            | Section::Notifications
+            | Section::Shortcuts
+            | Section::Quick
+            | Section::Voice => "App",
+            Section::ChatGpt | Section::Claude | Section::ClaudePlan | Section::Model => "Models",
+            Section::Vault | Section::Devices | Section::Helper => "Data and devices",
+            Section::Updates | Section::Report => "Help",
+        }
+    }
 
     /// What the group is keyed by (`group-<id>`).
     pub fn id(self) -> &'static str {
@@ -586,7 +602,8 @@ fn nav(app: &App, k: &Tokens, narrow: bool) -> V {
     let list = if narrow {
         wrap_row().line_gap(SPACE_0)
     } else {
-        col().w(NAV_W + SPACE_2)
+        // A short window scrolls the list, so that its end stays reachable by the pointer.
+        col().w(NAV_W + SPACE_2).h_full().scroll_y()
     };
     let mut list = list
         .key("settings-nav")
@@ -594,7 +611,26 @@ fn nav(app: &App, k: &Tokens, narrow: bool) -> V {
         .label("Settings sections")
         .shrink(0.0)
         .gap(SPACE_0);
+    let mut part = "";
     for section in Section::ALL {
+        // The first part needs no name: it is what Settings opens on, level with its heading. A
+        // narrow window wraps the list into lines, where a heading would read as a category.
+        if section.part() != part {
+            if !narrow && !part.is_empty() {
+                list = list.child(
+                    words(section.part(), SIZE_SMALL, LEADING_SMALL, k.fg_muted)
+                        .weight(WEIGHT_STRONG)
+                        .role(Role::Heading)
+                        .pad_edges(Edges {
+                            top: SPACE_3,
+                            right: SPACE_2,
+                            bottom: SPACE_1,
+                            left: SPACE_2,
+                        }),
+                );
+            }
+            part = section.part();
+        }
         let current = section == app.settings.current;
         let button = controls::button(
             k,
@@ -1265,6 +1301,15 @@ fn provider_profiles_panel(cx: &Cx, app: &App, k: &Tokens, profiles: &[ProviderP
         card = card.child(forms::actions(vec![
             forms::action(
                 k,
+                "settings-provider-cancel",
+                "Cancel",
+                Kind::Ghost,
+                true,
+                true,
+            )
+            .on_press(|app: &mut App| close_profile_form(app)),
+            forms::action(
+                k,
                 "settings-provider-save",
                 "Save profile",
                 Kind::Primary,
@@ -1272,15 +1317,6 @@ fn provider_profiles_panel(cx: &Cx, app: &App, k: &Tokens, profiles: &[ProviderP
                 true,
             )
             .on_press(|app: &mut App| save_profile_form(app)),
-            forms::action(
-                k,
-                "settings-provider-cancel",
-                "Cancel",
-                Kind::Fill,
-                true,
-                true,
-            )
-            .on_press(|app: &mut App| close_profile_form(app)),
         ]));
         section = section.child(card);
     }

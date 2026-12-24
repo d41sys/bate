@@ -584,7 +584,7 @@ fn adapter_rows(cx: Ctx<'_>, label: &str, adapter: &Adapter) -> Vec<V> {
         k,
         cx.key("adapter-cancel"),
         "Cancel",
-        Kind::Fill,
+        Kind::Ghost,
         false,
         true,
     )
@@ -617,7 +617,7 @@ fn adapter_rows(cx: Ctx<'_>, label: &str, adapter: &Adapter) -> Vec<V> {
                 cx.key("adapter-sheet"),
                 &title,
                 flow,
-                forms::actions(vec![go, cancel]),
+                forms::actions(vec![cancel, go]),
                 None,
                 dismiss,
             ));
@@ -686,7 +686,7 @@ fn adapter_rows(cx: Ctx<'_>, label: &str, adapter: &Adapter) -> Vec<V> {
                 cx.key("adapter-sheet"),
                 &title,
                 flow,
-                forms::actions(vec![go, cancel]),
+                forms::actions(vec![cancel, go]),
                 None,
                 dismiss,
             ));

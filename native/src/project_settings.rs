@@ -498,7 +498,7 @@ pub fn body(app: &App, cx: &Cx, k: &Tokens, project: &Project) -> V {
         SPACE_4,
         0.0,
         forms::actions(vec![
-            forms::action(k, "psettings-save", "Save", Kind::Fill, false, enabled)
+            forms::action(k, "psettings-save", "Save", Kind::Primary, false, enabled)
                 .on_press(move |app: &mut App| save(app, &save_project)),
         ]),
     );
@@ -569,6 +569,17 @@ fn delete(app: &App, k: &Tokens, project: &Project) -> V {
         rows.push(forms::actions(vec![
             forms::action(
                 k,
+                "psettings-delete-cancel",
+                "Cancel",
+                Kind::Ghost,
+                false,
+                page.job.is_none(),
+            )
+            .on_press(|app: &mut App| {
+                app.projects.settings.cancel_delete();
+            }),
+            forms::action(
+                k,
                 "psettings-delete-go",
                 "Delete",
                 Kind::Danger,
@@ -576,17 +587,6 @@ fn delete(app: &App, k: &Tokens, project: &Project) -> V {
                 page.job.is_none(),
             )
             .on_press(move |app: &mut App| remove(app, &id, if with_bots { &ids } else { &[] })),
-            forms::action(
-                k,
-                "psettings-delete-cancel",
-                "Cancel",
-                Kind::Fill,
-                false,
-                page.job.is_none(),
-            )
-            .on_press(|app: &mut App| {
-                app.projects.settings.cancel_delete();
-            }),
         ]));
     } else {
         rows.push(setting(

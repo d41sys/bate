@@ -280,7 +280,7 @@ fn the_actions_of_the_sheet_are_buttons_of_the_stylesheet_at_the_foot_of_the_car
     close(cancel.h, go.h, "Cancel");
     close(go.y, cancel.y, "the buttons are in one line");
     close(
-        cancel.x - (go.x + go.w),
+        go.x - (cancel.x + cancel.w),
         px(&rule(".actions, .tools, .find", "gap")),
         "the gap between the buttons",
     );
@@ -290,10 +290,11 @@ fn the_actions_of_the_sheet_are_buttons_of_the_stylesheet_at_the_foot_of_the_car
         px(&words(&rule(".sheet > form", "padding"))[1]) + 1.0,
         "the space under the buttons",
     );
+    // Bate's window ends the line with the main button, as macOS does.
     close(
-        go.x - panel.x,
+        (panel.x + panel.w) - (go.x + go.w),
         px(&words(&rule(".sheet > form", "padding"))[1]) + 1.0,
-        "the buttons start at the padding",
+        "the buttons end at the padding",
     );
 }
 

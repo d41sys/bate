@@ -3,6 +3,7 @@
 //! topic as the person may change it, what they add, and whether the summary goes too.
 
 use crate::app::{App, COMPOSER};
+use crate::brief;
 use crate::forms::{self, Kind};
 use crate::times;
 use crate::tokens::*;
@@ -114,12 +115,13 @@ fn show(app: &mut App, open: Open) {
 }
 
 /// `card`, as Today draws it, with what Study offers for it.
-pub fn offer(cx: &Cx, app: &App, k: &Tokens, card_view: V, card: &BriefCard) -> V {
+pub fn offer(cx: &Cx, app: &App, k: &Tokens, card: &BriefCard) -> V {
+    let drawn = |start| brief::card(cx, app, k, "today-brief", card, start);
     let Some(bot) = app.state.bots.iter().find(|b| b.id == card.bot) else {
-        return card_view;
+        return drawn(None);
     };
     if bot.agent.is_some() {
-        return card_view.child(forms::note(
+        return drawn(None).child(forms::note(
             k,
             &format!(
                 "Study takes Briefs of Bate's own engine only, and {} runs an installed agent.",
@@ -132,15 +134,13 @@ pub fn offer(cx: &Cx, app: &App, k: &Tokens, card_view: V, card: &BriefCard) -> 
         brief: card.id.clone(),
     };
     if app.study.as_ref() == Some(&open) {
-        return card_view.child(panel(cx, app, k, open));
+        return drawn(None).child(panel(cx, app, k, open));
     }
     let id = format!("today-study-{}-{}", card.bot, card.id);
-    card_view.child(
-        row().child(
-            forms::action(k, id, "Start Study", Kind::Fill, true, true)
-                .on_press(move |app: &mut App| show(app, open.clone())),
-        ),
-    )
+    drawn(Some(
+        forms::action(k, id, "Start Study", Kind::Ghost, true, true)
+            .on_press(move |app: &mut App| show(app, open.clone())),
+    ))
 }
 
 fn panel(cx: &Cx, app: &App, k: &Tokens, open: Open) -> V {
@@ -153,8 +153,9 @@ fn panel(cx: &Cx, app: &App, k: &Tokens, open: Open) -> V {
         .radius(RADIUS_M)
         .fill(k.bg_raised)
         .border(1.0, k.border);
-    let cancel =
-        || forms::action(k, "today-study-cancel", "Cancel", Kind::Fill, true, true).on_press(close);
+    let cancel = || {
+        forms::action(k, "today-study-cancel", "Cancel", Kind::Ghost, true, true).on_press(close)
+    };
     let asked = open.key("preview");
     let preview = saves.output(&asked).map(Preview::deserialize);
     let p = match preview {
@@ -189,7 +190,7 @@ fn panel(cx: &Cx, app: &App, k: &Tokens, open: Open) -> V {
                 app.open_conversation(&bot, &conversation);
                 act.focus(COMPOSER);
             });
-        return out.child(forms::actions(vec![go, cancel()]));
+        return out.child(forms::actions(vec![cancel(), go]));
     }
     let topic_key = open.key("topic");
     let saved = p.topic.clone().unwrap_or_default();
@@ -317,6 +318,6 @@ fn panel(cx: &Cx, app: &App, k: &Tokens, open: Open) -> V {
             app.run(&key, "start_study", fields, &[]);
         }),
     );
-    buttons.push(cancel());
+    buttons.insert(0, cancel());
     out.child(forms::actions(buttons))
 }

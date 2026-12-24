@@ -1,6 +1,6 @@
 //! What a page asks in a dialog: weft's [`weft_kit::Dialog`] with a body that scrolls when it is
-//! long, and its buttons, always in sight. A body that scrolls has a line under it and, until its
-//! end was seen, says that there is more.
+//! long, and its buttons, always in sight at the end of the bottom line, the main one last. A body
+//! that scrolls has a line under it and, until its end was seen, says that there is more.
 
 use crate::app::App;
 use crate::controls::{kit_cx_window, words};
@@ -48,10 +48,14 @@ pub fn dialog(k: &Tokens, cx: &Cx, ask: Ask, dismiss: impl Fn(&mut App) + 'stati
     // A field can be cut under the line at any height, so it is said that the form goes on.
     let actions = row()
         .align(Align::Center)
-        .justify(Justify::SpaceBetween)
+        .justify(Justify::End)
         .gap(SPACE_2)
-        .child(ask.actions)
-        .children(more.then(|| words("More below ↓", SIZE_SMALL, LEADING_SMALL, k.fg_muted)));
+        .children(more.then(|| {
+            words("More below ↓", SIZE_SMALL, LEADING_SMALL, k.fg_muted)
+                .w(0.0)
+                .grow(1.0)
+        }))
+        .child(ask.actions);
     kit_cx_window(k.scheme, window, |cx| {
         let mut d = weft_kit::Dialog::new(ask.key, ask.title)
             .size(width)

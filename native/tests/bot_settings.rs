@@ -1766,3 +1766,17 @@ fn the_engine_says_the_disk_and_who_decides_first_and_the_rest_when_asked() {
     ));
     assert!(in_sight(&mut w, "Its file changes have no Undo."));
 }
+
+#[test]
+fn a_link_under_the_title_brings_its_group_into_sight() {
+    let mut w = settings("b1");
+    let height = w.rt.tree()["rect"]["h"].as_f64().unwrap_or(760.0);
+    assert!(f64::from(by_key(&mut w.rt, "group-export").y) > height);
+    press(&mut w, "bot-settings-jump-export");
+    assert!(f64::from(by_key(&mut w.rt, "group-export").y) < height);
+    assert_eq!(
+        w.rt.focused().map(|k| k.as_str().to_owned()).as_deref(),
+        Some("group-export"),
+        "Tab goes on inside the group"
+    );
+}
