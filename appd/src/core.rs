@@ -8443,6 +8443,10 @@ impl Core {
                 .get_mut(bot)
                 .expect("engine just ensured")
                 .aborted = false;
+            self.engines
+                .get_mut(bot)
+                .expect("engine just ensured")
+                .cancel_stop = false;
             // A stdio `bate` server is started anew each turn, so each turn gets its own token.
             if let Some(bridge) = &self.engines[bot].mcp_bridge
                 && bridge.is_stdio()
@@ -19594,6 +19598,10 @@ impl Core {
                     }
                     // It stays first in line. Trying again at once could go on for ever, and
                     // nothing else would: the queue is held, for the person to resume.
+                    // One a cancel took out meanwhile holds nothing.
+                    Some(e) if self.store.queued(&prompt.nonce) != Ok(true) => {
+                        log!("bot {bot}: engine refused a prompt that no longer waits: {e}");
+                    }
                     Some(e) => {
                         self.queue_paused.insert(bot.to_owned());
                         let said = format!("A waiting prompt was not taken: {e}. It still waits.");

@@ -48407,7 +48407,8 @@ fn a_chat_stop_does_not_start_what_the_person_stopped() {
     turn_over(&mut w, &bot);
     // The active conversation is another one.
     let held = w.ok("list_conversations", json!({"bot": bot}))["conversations"][0]["id"].clone();
-    w.ok("new_conversation", json!({"bot": bot}));
+    let other = w.ok("new_conversation", json!({"bot": bot}))["conversation"]["id"].clone();
+    w.ok("compact", json!({"bot": bot, "conversation": other}));
     telegram.say(7, "/stop");
     assert_eq!(telegram.heard(7, 2), "Stopped.");
     let queue = w.ok("list_queue", json!({"bot": bot, "conversation": held}));
@@ -48444,6 +48445,10 @@ fn a_brief_card_of_a_turn_on_an_answer_counts_to_the_request_that_led_to_it() {
         bot
     });
     team(&mut w, "Team", &[&ann, &bo]);
+    w.ok(
+        "set_permission",
+        json!({"bot": ann, "kind": "connector", "level": "always"}),
+    );
     w.ok("set_paused", json!({"bot": bo, "paused": true}));
     w.ok("prompt", json!({"bot": ann, "nonce": "n1", "text": "go"}));
     turn_over(&mut w, &ann);
