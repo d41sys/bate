@@ -73,8 +73,22 @@ pub fn conversation_chip(app: &App, k: &Tokens) -> Option<V> {
 
 /// The chip of the message box: the model the bot uses, and, pressed, the list of them.
 pub fn model_chip(app: &App, k: &Tokens) -> V {
-    let model = app.bot().and_then(|b| b.model.as_deref()).unwrap_or("");
+    let model = app
+        .bot()
+        .map(crate::state::Bot::chosen_model)
+        .unwrap_or_default();
     let effort = app.bot().and_then(|b| b.effort.as_deref()).unwrap_or("");
+    let offered = app.bot().and_then(crate::state::Bot::offered);
+    // An installed agent's model and level by its own names.
+    let model = offered.map_or(model, |o| named(&o.models, model));
+    let effort = offered.map_or(effort, |o| {
+        named(
+            &o.efforts,
+            app.bot()
+                .map(crate::state::Bot::chosen_effort)
+                .unwrap_or_default(),
+        )
+    });
     let lacks = |what: &str| {
         app.bot()
             .is_some_and(|b| b.model_lacks.iter().any(|l| l == what))
@@ -97,7 +111,7 @@ pub fn model_chip(app: &App, k: &Tokens) -> V {
         why.to_owned()
     } else if model.is_empty() {
         "App default: this bot has no model of its own".to_owned()
-    } else if app.bot().is_some_and(crate::first_run::runs_agent) {
+    } else if offered.is_none() && app.bot().is_some_and(crate::first_run::runs_agent) {
         // Whether the agent takes the name is not known here.
         format!("Bate asks this bot's agent for {model}. Other bots keep their own.")
     } else if effort.is_empty() {
@@ -128,6 +142,12 @@ pub fn model_chip(app: &App, k: &Tokens) -> V {
         shown = format!("{mark} · {shown}");
     }
     chip(k, "model-chip", label, &shown, FIELD_H, false).tip(tip)
+}
+
+/// The name an installed agent gives `value`.
+fn named<'a>(choices: &'a [proto::Choice], value: &'a str) -> &'a str {
+    let choice = choices.iter().find(|c| c.value == value);
+    choice.map_or(value, |c| c.name.as_str())
 }
 
 /// The list or menu that is open, as an overlay against what opened it. Where it is written does
@@ -177,8 +197,12 @@ fn pick_row(k: &Tokens, key: String, label: &str) -> V {
 // ---- The model ----
 
 fn model_list(app: &App, cx: &Cx, k: &Tokens, tall: f32) -> V {
-    let model = app.bot().and_then(|b| b.model.clone()).unwrap_or_default();
-    let effort = app.bot().and_then(|b| b.effort.clone()).unwrap_or_default();
+    let bot = app.bot();
+    let model = bot.map(|b| b.chosen_model().to_owned()).unwrap_or_default();
+    let effort = bot
+        .map(|b| b.chosen_effort().to_owned())
+        .unwrap_or_default();
+    let offered = bot.and_then(crate::state::Bot::offered);
     let choices = app.model_choices();
     let query = app.model_query.trim().to_owned();
     let line = |m: &str, label: String| {
@@ -206,7 +230,7 @@ fn model_list(app: &App, cx: &Cx, k: &Tokens, tall: f32) -> V {
         r
     };
     let mut rows = col().key("models").role(Role::List).label("Models");
-    if app.bot().is_some_and(crate::first_run::runs_agent) {
+    if offered.is_none() && app.bot().is_some_and(crate::first_run::runs_agent) {
         rows = rows.child(
             text("This bot's agent takes only model names it knows.")
                 .font_size(SIZE_SMALL)
@@ -215,11 +239,13 @@ fn model_list(app: &App, cx: &Cx, k: &Tokens, tall: f32) -> V {
                 .pad_xy(SPACE_3, SPACE_1),
         );
     }
-    if query.is_empty() {
+    // An agent's list has its own default.
+    if query.is_empty() && offered.is_none() {
         rows = rows.child(line("", "App default".to_owned()));
     }
     for m in &choices.models {
-        rows = rows.child(line(m, m.clone()));
+        let label = offered.map_or(m.as_str(), |o| named(&o.models, m));
+        rows = rows.child(line(m, label.to_owned()));
     }
     if let Some(typed) = &choices.typed {
         rows = rows.child(line(typed, format!("Use “{typed}”")));
@@ -237,7 +263,7 @@ fn model_list(app: &App, cx: &Cx, k: &Tokens, tall: f32) -> V {
         text_field(MODEL_SEARCH)
             .label("Search models")
             .value(&app.model_query)
-            .placeholder(if app.state.models.is_empty() {
+            .placeholder(if offered.is_none() && app.state.models.is_empty() {
                 "Search, or type a model's name"
             } else {
                 "Search models"
@@ -257,14 +283,20 @@ fn model_list(app: &App, cx: &Cx, k: &Tokens, tall: f32) -> V {
     if !query.is_empty() && choices.models.is_empty() && choices.typed.is_none() {
         list = list.child(words("No model matches.", SIZE_UI, LEADING, k.fg_muted));
     }
+    let efforts: Vec<(&str, &str)> = match offered {
+        Some(offered) => (offered.efforts.iter())
+            .map(|e| (e.value.as_str(), e.name.as_str()))
+            .collect(),
+        None => std::iter::once(("", "default"))
+            .chain(EFFORTS.iter().map(|&e| (e, e)))
+            .collect(),
+    };
     let mut thinking = forms::select(
         app,
         cx,
         "effort",
         "Thinking",
-        &std::iter::once(("", "default"))
-            .chain(EFFORTS.iter().map(|&e| (e, e)))
-            .collect::<Vec<_>>(),
+        &efforts,
         &effort,
         |app, value| app.pick_effort(value),
     );
@@ -289,7 +321,9 @@ fn model_list(app: &App, cx: &Cx, k: &Tokens, tall: f32) -> V {
                 .pad_xy(SPACE_3, 0.0),
         );
     }
-    if let Some(why) = &app.state.models_error {
+    if offered.is_none()
+        && let Some(why) = &app.state.models_error
+    {
         list = list.child(
             col()
                 .gap(SPACE_1)

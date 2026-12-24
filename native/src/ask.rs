@@ -66,6 +66,7 @@ fn scrolled(inner: V, lines: f32) -> V {
 /// first card of the chat (`keys`), and what Always and Allow in this conversation cover.
 fn tip(q: &Question, choice: &str, keys: bool) -> Option<String> {
     let covers = match q.kind.as_deref() {
+        _ if q.target.as_deref().is_some_and(|t| t.starts_with("site:")) => "any page of this site",
         Some("read") => "this exact path",
         Some("write") => "this exact file",
         Some("run") => "this exact command",
@@ -96,9 +97,11 @@ fn choice_button(
     let label = match choice {
         "Always" => format!(
             "Always allow {}",
-            q.target
-                .as_deref()
-                .map_or_else(|| "this action".to_owned(), short)
+            q.target.as_deref().map_or_else(
+                || "this action".to_owned(),
+                // A site is named as the person knows it.
+                |t| short(t.strip_prefix("site:").unwrap_or(t))
+            )
         ),
         other => choice_words(other).to_owned(),
     };
@@ -306,7 +309,9 @@ pub fn card(
         c = c.child(risk_summary(q, risk, fill, k));
     }
     let target = q.target.as_deref().filter(|t| !t.is_empty());
-    if let Some(target) = target {
+    let target = target.map(|t| t.strip_prefix("site:").unwrap_or(t));
+    let detail = q.detail.as_deref().filter(|t| !t.is_empty());
+    for shown in target.into_iter().chain(detail) {
         c = c.child(
             col()
                 .shrink(0.0)
@@ -315,7 +320,7 @@ pub fn card(
                 .fill(fill)
                 .child(scrolled(
                     rich(
-                        revealed(target, k)
+                        revealed(shown, k)
                             .into_iter()
                             .map(Span::mono)
                             .collect::<Vec<_>>(),
@@ -330,6 +335,7 @@ pub fn card(
     let hidden_texts = [q.title.as_str()]
         .into_iter()
         .chain(target)
+        .chain(detail)
         .chain(q.risk.as_ref().map(|r| r.action.as_str()))
         .chain(q.risk.as_ref().map(|r| r.target.as_str()));
     if reveal::has_hidden(hidden_texts) {
@@ -574,8 +580,10 @@ pub fn queue_paused_banner(app: &App, k: &Tokens) -> Option<V> {
 
 #[cfg(test)]
 mod tests {
+    use super::tip;
     use crate::app::{App, picture_now};
     use crate::bridge::Bridge;
+    use crate::chat::Question;
     use crate::fixture::{Data, Fixture};
     use crate::window::{runtime, settle};
     use crate::zone::Zone;
@@ -601,6 +609,37 @@ mod tests {
                 collect_text(c, out);
             }
         }
+    }
+
+    #[test]
+    fn a_card_shows_the_notes_text_and_names_the_site_it_would_always_allow() {
+        let mut data = Data::sample();
+        let note = json!({"type": "question", "question": "q-note", "title": "Write memory note n.md",
+            "options": ["Approve", "Deny"], "kind": "write", "target": "memory/n.md",
+            "detail": "Owes Bo 12 EUR."});
+        let site = json!({"type": "question", "question": "q-site", "title": "Browser: open https://example.com/a",
+            "options": ["Approve", "Always", "Deny"], "kind": "browser_read", "target": "site:example.com"});
+        data.questions.insert("b3".into(), vec![note, site]);
+        let service = Fixture::start(data);
+        let bridge = Bridge::start(service.socket().to_path_buf());
+        let app = App::new(bridge, Zone::Fixed(0), Some(picture_now()), None);
+        let mut rt = runtime(app, (1180.0, 760.0), 1.0, false);
+        settle(&mut rt, |a| a.connected() && a.state.listed);
+        assert!(rt.press_key("bot-b3"));
+        settle(&mut rt, |a| {
+            a.state.loaded && a.state.open.as_ref().is_some_and(|o| o.bot == "b3")
+        });
+        rt.finish_rows();
+        let tree = rt.tree().to_string();
+        assert!(tree.contains("Owes Bo 12 EUR."), "{tree}");
+        assert!(tree.contains("Always allow example.com"), "{tree}");
+        // The tip says all that Always covers, and the box names the host, not `site:`.
+        assert!(!tree.contains("site:example.com"), "{tree}");
+        let site: Question = serde_json::from_value(json!({"question": "q", "title": "t",
+            "options": [], "kind": "browser_read", "target": "site:example.com"}))
+        .expect("a question");
+        let covered = tip(&site, "Always", false).expect("a tip");
+        assert!(covered.contains("any page of this site"), "{covered}");
     }
 
     #[test]

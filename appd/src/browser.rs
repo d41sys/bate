@@ -1565,6 +1565,18 @@ impl MayDispatch {
     }
 }
 
+/// Why an opening that ended on `href` is not read, when it may end only on the hosts `within`.
+fn strayed(within: Option<&[String]>, href: &str) -> Option<String> {
+    let host = proto::secrets::host(href);
+    let allowed = |within: &[String]| host.as_ref().is_some_and(|h| within.contains(h));
+    (!within.is_none_or(allowed)).then(|| {
+        format!(
+            "The page redirected to {href}, a site not allowed yet, so nothing of it was read. \
+             Open that address to ask for it."
+        )
+    })
+}
+
 /// One action, and whom to tell what came of it.
 pub struct Job {
     pub request: String,
@@ -1576,6 +1588,8 @@ pub struct Job {
     pub not_sent: Arc<AtomicBool>,
     /// The page a person approved this action on: it runs only while the page still is that.
     pub shown: Option<Shown>,
+    /// The hosts an opening may end on (a redirect is followed to these only); `None`: any.
+    pub within: Option<Vec<String>>,
     /// Asked once the browser is ready to act: an approved action may have been taken back
     /// while it waited.
     pub may_run: Option<Box<MayDispatch>>,
@@ -1619,7 +1633,7 @@ const CHANGED_ERROR: &str =
     "The page changed after the person approved this, so nothing was done. Read the page again.";
 
 enum Work {
-    Act(Job),
+    Act(Box<Job>),
     HandBack,
     StartRecording {
         url: Option<String>,
@@ -1686,7 +1700,7 @@ impl Handle {
     }
 
     pub fn act(&self, job: Job) {
-        let _ = self.work.send(Work::Act(job));
+        let _ = self.work.send(Work::Act(Box::new(job)));
     }
 
     /// Whether the user has the browser.
@@ -1939,6 +1953,8 @@ fn kill_process_group(child: &mut Child) {
 
 /// A running Chrome, and the page it is driven on.
 struct Chrome {
+    /// [`Job::within`] of the job under way.
+    within: Option<Vec<String>>,
     child: Child,
     to: Option<File>,
     replies: Receiver<Value>,
@@ -2013,6 +2029,7 @@ impl Browser {
             };
             match jobs.recv_timeout(step) {
                 Ok(Work::Act(job)) => {
+                    let job = *job;
                     if job.cancelled.load(Ordering::SeqCst) {
                         continue;
                     }
@@ -2169,6 +2186,7 @@ impl Browser {
         if let Some(may_run) = job.may_run.take() {
             may_run.ask().map_err(unsent)?;
         }
+        chrome.within.clone_from(&job.within);
         chrome.act(&page, job, &self.profile_name)
     }
 
@@ -2384,6 +2402,7 @@ impl Chrome {
             }
         });
         Chrome {
+            within: None,
             child,
             to: Some(to),
             replies,
@@ -2724,6 +2743,10 @@ impl Chrome {
             return Err(format!(
                 "The page went where a bot may not ({why}); it was closed."
             ));
+        }
+        if let Some(why) = strayed(self.within.as_deref(), href) {
+            let _ = self.call(Some(page), "Page.navigate", json!({"url": "about:blank"}));
+            return Err(why);
         }
         Ok(())
     }
@@ -4541,6 +4564,7 @@ mod tests {
             cancelled,
             not_sent: Arc::default(),
             shown: None,
+            within: None,
             may_run: None,
             secrets: Vec::new(),
         };
@@ -5184,5 +5208,14 @@ mod tests {
         assert!(!forged.contains("<|im_start|>"));
 
         assert!(parse_call_page_tool_result("search_docs", &json!("bad")).is_err());
+    }
+
+    #[test]
+    fn a_redirect_to_a_host_not_allowed_is_not_read() {
+        let within = Some(vec!["a.example.com".to_owned()]);
+        assert_eq!(strayed(within.as_deref(), "https://a.example.com/x"), None);
+        let why = strayed(within.as_deref(), "https://b.example.com/y").unwrap();
+        assert!(why.contains("https://b.example.com/y"), "{why}");
+        assert_eq!(strayed(None, "https://b.example.com/y"), None);
     }
 }

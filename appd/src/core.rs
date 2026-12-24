@@ -2,7 +2,7 @@
 //! and one engine per active bot. Everything reaches it as a `Msg`.
 
 use std::borrow::Cow;
-use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::fs;
 use std::io::{self, BufRead, Read};
 use std::path::{Path, PathBuf};
@@ -1232,6 +1232,30 @@ fn check_model(model: &str, effort: Option<&str>) -> Result<(), String> {
     Ok(())
 }
 
+/// The marks of a plan's limit at which the person is told, in percent.
+const PLAN_WARNINGS: [u8; 2] = [80, 95];
+
+/// What the person is told of a limit of their Claude plan.
+fn plan_limit_text(window: &str, percent: u8, resets_at: Option<u64>) -> String {
+    let limit = match window {
+        "five_hour" => "5-hour limit",
+        "seven_day" => "weekly limit",
+        "seven_day_opus" => "weekly Opus limit",
+        "seven_day_sonnet" => "weekly Sonnet limit",
+        _ => "limit",
+    };
+    let resets = resets_at
+        .and_then(|at| jiff::Timestamp::from_second(at.try_into().ok()?).ok())
+        .map(|at| {
+            let at = at.to_zoned(TimeZone::system());
+            format!("; it resets {}", at.strftime("%a %-d %b at %H:%M"))
+        });
+    format!(
+        "{percent}% of your Claude plan's {limit} is used{}.",
+        resets.unwrap_or_default()
+    )
+}
+
 /// The `model` of a request that names a model server's model.
 fn model_name(f: &Value) -> Result<&str, Refusal> {
     let model = str_field(f, "model")?.trim();
@@ -1962,6 +1986,10 @@ pub struct Core {
     holds: HashMap<String, Hold>,
     /// Loopback MCP bridge tool calls awaiting a `Needs you` approval card, by question id.
     mcp_pending: HashMap<String, McpPending>,
+    /// The limits of the person's own plan that an agent last reported, by the agent's name
+    /// for each: the share used and when it starts over; and which warnings were given.
+    plan_limits: BTreeMap<String, (u8, Option<u64>)>,
+    plan_warned: HashSet<(String, Option<u64>, u8)>,
     /// In-flight browser calls started by the loopback MCP bridge, by request id.
     mcp_inflight: HashMap<String, McpInflight>,
     /// Calls of installed agents that wait for another bot's answer, by their message id.
@@ -2154,6 +2182,8 @@ impl Core {
             testing: HashMap::new(),
             holds: HashMap::new(),
             mcp_pending: HashMap::new(),
+            plan_limits: BTreeMap::new(),
+            plan_warned: HashSet::new(),
             mcp_inflight: HashMap::new(),
             agent_messages: HashMap::new(),
             model_limits: HashMap::new(),
@@ -4210,7 +4240,7 @@ impl Core {
                     _ => serde_json::from_value(f.clone()).map_err(|e| bad(e.to_string()))?,
                 };
                 if let Op::SetModel { model, effort } = &op {
-                    check_model(model, effort.as_deref()).map_err(bad)?;
+                    self.check_chosen(&bot, model, effort.as_deref())?;
                 }
                 let settles = match &op {
                     Op::Rewind {
@@ -5634,12 +5664,16 @@ impl Core {
             }
             "claude_code" => {
                 // What a bot on the person's own Claude plan needs: found, never signed in to.
-                self.reply_later(client, id, "claude_code", || {
+                let limits = self.plan_limits();
+                self.reply_later(client, id, "claude_code", move || {
                     let path = login_path::get();
                     let adapter = claude_code::adapter(path);
                     let mut found = claude_code::found(path);
                     let name = proto::claude::ADAPTER;
                     found["command"] = json!(adapter.is_ok().then_some([name]));
+                    if !limits.is_empty() {
+                        found["limits"] = json!(limits);
+                    }
                     found["adapter"] = json!({"name": name,
                         "version": adapters::installed(name), "old": adapter.err().flatten()});
                     Ok(found)
@@ -5731,8 +5765,17 @@ impl Core {
             "get_permissions" => {
                 let bot = self.bot_of(f)?;
                 let mut levels = HashMap::new();
+                // What an installed agent opens over the bridge is asked about by site.
+                let bridged = (self.store.agent(&bot).map_err(internal)?)
+                    .and_then(|command| Agent::of(&command))
+                    .is_some_and(|agent| agent.capabilities().bridge);
                 for kind in Kind::ALL {
-                    levels.insert(kind, self.store.level(&bot, kind).map_err(internal)?);
+                    let target = match kind {
+                        Kind::BrowserRead if bridged => store::SITE,
+                        _ => "",
+                    };
+                    let level = self.store.level_for(&bot, kind, target);
+                    levels.insert(kind, level.map_err(internal)?);
                 }
                 let here: Vec<Value> = self
                     .store
@@ -7920,6 +7963,9 @@ impl Core {
         }
         if let Ok(Some(agent)) = self.store.agent(bot) {
             row["agent"] = json!(agent);
+            if let Ok(Some(choices)) = self.store.agent_choices(bot) {
+                row["agentModels"] = choices;
+            }
         }
         let profile = self.store.profile(bot).unwrap_or_default();
         row["instructions"] = json!(profile.instructions);
@@ -8394,7 +8440,8 @@ impl Core {
                 .map_err(failed)?,
             ),
             Some(Agent::Acp) => Some(
-                BridgeHandle::start(bot.to_owned(), generation, self.tx.clone()).map_err(failed)?,
+                BridgeHandle::start_acp(bot.to_owned(), generation, self.tx.clone())
+                    .map_err(failed)?,
             ),
             None => None,
         };
@@ -12884,6 +12931,7 @@ impl Core {
             cancelled: Arc::default(),
             not_sent: Arc::default(),
             shown: None,
+            within: None,
             may_run: None,
             secrets,
         });
@@ -13035,8 +13083,9 @@ impl Core {
             "memory_write" => {
                 let name = arg_str("name").ok_or("`name` is required")?;
                 memory::check_name(name)?;
-                if arguments.get("text").and_then(Value::as_str).is_none() {
-                    return Err("`text` must be a string".into());
+                let text = arguments.get("text").and_then(Value::as_str);
+                if text.ok_or("`text` must be a string")?.len() > memory::MAX_NOTE {
+                    return Err("a note is at most 64 KiB".into());
                 }
                 Ok((
                     Kind::Write,
@@ -13068,7 +13117,15 @@ impl Core {
                     .get("submit")
                     .and_then(Value::as_bool)
                     .unwrap_or(false);
-                let (kind, target) = if is_read {
+                let opened = match &parsed {
+                    browser::Action::Open(url)
+                    | browser::Action::OpenTab(url)
+                    | browser::Action::PageWatchHash { url, .. } => Some(url),
+                    _ => None,
+                };
+                let (kind, target) = if let Some(url) = opened {
+                    (Kind::BrowserRead, site_target(url))
+                } else if is_read {
                     (Kind::BrowserRead, format!("browser_read:{action}"))
                 } else if let browser::Action::CallPageTool { name, .. } = &parsed {
                     let page = self.browser_ctx.get(bot).map(|c| c.url.as_str());
@@ -13411,9 +13468,10 @@ impl Core {
         // Saying that there is nothing to say and putting a card up act on nothing: the engine's
         // own tools for them ask nothing either. A routine proposal is a card with its own
         // Create, so none stands before it; the notes vault asks its own questions (`vault_of`).
+        // The names of the project's bots are in the bot's own instructions already.
         if matches!(
             tool,
-            "nothing_to_report" | "emit_brief_card" | "propose_routine" | "vault"
+            "nothing_to_report" | "emit_brief_card" | "propose_routine" | "vault" | "list_peers"
         ) {
             return Some(APPROVE);
         }
@@ -13524,6 +13582,15 @@ impl Core {
             let why = Err(format!("`{tool}` is only for a bot's own turn"));
             return self.refuse_mcp(&bot, &conversation, &tool, arguments, why, reply);
         }
+        // Off the record, nothing is kept: an unreadable conversation counts as that.
+        if tool == "memory_write" && self.store.ephemeral(&conversation).unwrap_or(true) {
+            let why = Err(
+                "Off-the-record conversation: saving or editing memory notes is \
+                           disabled until this conversation is saved."
+                    .to_owned(),
+            );
+            return self.refuse_mcp(&bot, &conversation, &tool, arguments, why, reply);
+        }
         if tool == "request_secret" {
             return self.ask_secret(bot, conversation, arguments, reply);
         }
@@ -13537,6 +13604,13 @@ impl Core {
                 self.finish_mcp_bridge(&bot, &conversation, call_id, refusal, reply);
                 return;
             }
+        };
+        // Sites are asked about for an agent's own turn; the service's command opens as before.
+        let target = match arguments.get("url").and_then(Value::as_str) {
+            Some(url) if reply.turn().is_none() && target.starts_with(store::SITE) => {
+                url.trim().to_owned()
+            }
+            _ => target,
         };
         let risk = self.mcp_risk(&bot, &tool, &arguments);
         let decision = self.mcp_decision(
@@ -13581,6 +13655,18 @@ impl Core {
                 if tool == "approve" && matches!(kind, Kind::Write | Kind::Run) {
                     entry["folder"] = json!(self.work_folder(&bot));
                 }
+                // A site can be allowed for good; asked for another bot, or with a risk, once.
+                if target.starts_with(store::SITE)
+                    && risk.is_none()
+                    && self.askers(&bot).is_ok_and(|askers| askers.is_empty())
+                {
+                    entry["options"] = json!([APPROVE, ALWAYS, DENY]);
+                }
+                if tool == "memory_write"
+                    && let Some(text) = arguments.get("text").and_then(Value::as_str)
+                {
+                    entry["detail"] = json!(card_text(text));
+                }
                 let mut inspect = vec![title.as_str(), target.as_str(), tool.as_str()];
                 if let Some(url) = arguments.get("url").and_then(Value::as_str) {
                     inspect.push(url);
@@ -13597,6 +13683,9 @@ impl Core {
                 self.maybe_notify_push(crate::notify::EventKind::Approval, || {
                     crate::push::payload_for_question(&self.name_of(&bot), &title, false)
                 });
+                if reply.turn().is_some() {
+                    self.tell_chat_of_card(&bot, &title);
+                }
                 reply.set_waiting(true);
                 self.mcp_pending.insert(
                     qid,
@@ -13927,6 +14016,16 @@ impl Core {
                             }
                             _ => (None, None),
                         };
+                        // An opening the person allowed for a site stays on allowed sites.
+                        let within = match (reply.turn(), &action) {
+                            (
+                                Some(_),
+                                browser::Action::Open(url)
+                                | browser::Action::OpenTab(url)
+                                | browser::Action::PageWatchHash { url, .. },
+                            ) => self.allowed_sites(bot, conversation, url),
+                            _ => None,
+                        };
                         self.mcp_inflight.insert(
                             req_id.clone(),
                             McpInflight {
@@ -13945,6 +14044,7 @@ impl Core {
                             cancelled,
                             not_sent,
                             shown,
+                            within,
                             may_run,
                             secrets,
                         });
@@ -15189,7 +15289,7 @@ impl Core {
         target: &str,
         conversation: Option<&str>,
     ) {
-        let Ok(level) = self.store.level(bot, kind) else {
+        let Ok(level) = self.store.level_for(bot, kind, target) else {
             return;
         };
         if !matches!(level, Level::Ask | Level::ReadOnly) {
@@ -15422,6 +15522,7 @@ impl Core {
             cancelled,
             not_sent: Arc::default(),
             shown: None,
+            within: None,
             may_run: None,
             secrets,
         });
@@ -16146,6 +16247,27 @@ impl Core {
     }
 
     /// The model `bot`'s engine calls: the one chosen for it, else the environment's.
+    /// Whether the bot can be given `model` and `effort`: what its installed agent says it
+    /// offers, else Bate's own names.
+    fn check_chosen(&self, bot: &str, model: &str, effort: Option<&str>) -> Result<(), Refusal> {
+        let offered = self.store.agent_choices(bot).map_err(internal)?;
+        let Some(offered) = offered else {
+            return check_model(model, effort).map_err(bad);
+        };
+        check_model(model, None).map_err(bad)?;
+        let has = |list: &str, value: &str| {
+            let list = offered[list].as_array();
+            (list.into_iter().flatten()).any(|choice| choice["value"] == value)
+        };
+        if !model.is_empty() && !has("models", model) {
+            return Err(bad("the bot's agent does not offer this model"));
+        }
+        if effort.is_some_and(|effort| !has("efforts", effort)) {
+            return Err(bad("the bot's agent does not offer this `effort`"));
+        }
+        Ok(())
+    }
+
     fn model_of(&self, bot: &str) -> Option<String> {
         let chosen = self.store.model(bot).ok().flatten().map(|(model, _)| model);
         chosen.or_else(|| std::env::var("BATE_MODEL").ok().filter(|m| !m.is_empty()))
@@ -16553,6 +16675,27 @@ impl Core {
         if let Event::Usage { reported, tokens } = &ev {
             // Not for the transcript.
             return self.count_usage(bot, *reported, *tokens);
+        }
+        if let Event::AgentConfig { .. } = &ev {
+            // Not for the transcript: the bot's row says it.
+            let mut choices = serde_json::to_value(&ev).expect("serializable");
+            if let Some(fields) = choices.as_object_mut() {
+                fields.remove("type");
+            }
+            match self.store.set_agent_choices(bot, &choices) {
+                Ok(true) => self.broadcast(&json!({"type": "bots_changed"})),
+                Ok(false) => {}
+                Err(e) => log!("bot {bot}: the agent's models not stored: {e}"),
+            }
+            return;
+        }
+        if let Event::PlanLimit {
+            window,
+            percent,
+            resets_at,
+        } = &ev
+        {
+            return self.on_plan_limit(bot, window, *percent, *resets_at);
         }
         if let Event::Token { request, .. } = &ev
             && let Some(why) = self.token_stop(bot, self.unattended(bot))
@@ -17508,6 +17651,10 @@ impl Core {
                         .map(|(kind, chat)| (kind, chat, None))
                 });
                 if let Some((kind, chat, reply_to)) = notify_chat {
+                    // What is cut for the chat cannot be allowed from it.
+                    let cut = target
+                        .as_deref()
+                        .is_some_and(|t| t.chars().count() > channels::MAX_TARGET_CHARS);
                     let inline_actions = secret.is_none()
                         && options.iter().any(|o| o == APPROVE)
                         && options.iter().any(|o| o == DENY);
@@ -17568,7 +17715,12 @@ impl Core {
                                 card.push_str(warning);
                             }
                         }
-                        if is_tier3 || risk.is_some() {
+                        if cut && !is_tier3 && risk.is_none() {
+                            card.push_str(
+                                "\n(Too long to show whole here: answer in Bate on your Mac.)",
+                            );
+                            self.say_in_thread(bot, kind, &chat, &card, reply_to.as_deref());
+                        } else if is_tier3 || risk.is_some() {
                             card.push_str(if is_tier3 {
                                 "\n(Tier-3 hard-stop: approve on your Mac.)"
                             } else {
@@ -18147,7 +18299,7 @@ impl Core {
             return Some(DENY);
         }
         let hard_stop = self.is_hard_stop_action(bot, kind, target, title);
-        let known = self.store.level(bot, kind).and_then(|level| {
+        let known = self.store.level_for(bot, kind, target).and_then(|level| {
             let blocked = kind == Kind::Connector && self.store.is_blocked(bot, target)?;
             Ok(match level {
                 // A blocked tool is refused whatever the level and whatever was granted.
@@ -20007,6 +20159,106 @@ impl Core {
     /// Counts one answered model request of `bot` into today, in the conversation its engine
     /// has open, into `token_events` attribution, and into the turn's total. Also emits the
     /// once-per-day 80% daily `Token limit` soft warning notice if crossed.
+    /// The model an installed agent says it ran, else its program: what its tokens are
+    /// counted under.
+    fn agent_model(&self, bot: &str) -> Option<String> {
+        let command = self.store.agent(bot).ok().flatten()?;
+        let said = self.store.agent_choices(bot).ok().flatten();
+        let model = said
+            .as_ref()
+            .and_then(|said| (said["running"].as_str()).or_else(|| said["model"].as_str()));
+        let program = command.first()?.rsplit('/').next()?;
+        Some(model.unwrap_or(program).to_owned())
+    }
+
+    /// The hosts an installed agent's opening of `url` may end on: the address it was allowed
+    /// for and the sites allowed before. `None`, any: the person chose to allow reading pages,
+    /// or it is not such a call.
+    fn allowed_sites(&self, bot: &str, conversation: &str, url: &str) -> Option<Vec<String>> {
+        let level = self.store.level_for(bot, Kind::BrowserRead, store::SITE);
+        if matches!(level, Ok(Level::Always)) {
+            return None;
+        }
+        let mut hosts = vec![proto::secrets::host(url)?];
+        let grants = self.store.grants(bot).unwrap_or_default();
+        let here = self.store.conversation_grants(bot).unwrap_or_default();
+        let here = (here.into_iter())
+            .filter(|(id, ..)| id == conversation)
+            .map(|(.., grant)| grant);
+        hosts.extend(grants.into_iter().chain(here).filter_map(|grant| {
+            let site = grant.target.strip_prefix(store::SITE)?;
+            (grant.kind == Kind::BrowserRead).then(|| site.to_owned())
+        }));
+        Some(hosts)
+    }
+
+    /// Tells the chat whose turn this is, or that a routine delivers to, that a card waits:
+    /// an installed agent's card is in Bate only.
+    fn tell_chat_of_card(&mut self, bot: &str, title: &str) {
+        let Some(r) = self.engines.get(bot) else {
+            return;
+        };
+        let asked = match &r.call {
+            Some(Call {
+                caller:
+                    Caller::Chat {
+                        kind,
+                        chat,
+                        reply_to,
+                        ..
+                    },
+                ..
+            }) => Some((*kind, chat.clone(), reply_to.clone())),
+            _ => None,
+        };
+        let routine = r.routine.as_ref().map(|r| r.routine.clone());
+        let routine = routine.as_deref();
+        let name = routine.and_then(|id| self.routine_name(bot, id));
+        let delivered = || {
+            let (kind, chat) = self.routine_delivery(bot, routine?)?;
+            Some((kind, chat, None))
+        };
+        if let Some((kind, chat, reply_to)) = asked.or_else(delivered) {
+            let note =
+                channels::format_run_approval_needed(name.as_deref(), title, None, false, false);
+            self.say_in_thread(bot, kind, &chat, &note, reply_to.as_deref());
+        }
+    }
+
+    /// Keeps what an agent says of the person's plan, and warns once at each mark.
+    fn on_plan_limit(&mut self, bot: &str, window: &str, percent: u8, resets_at: Option<u64>) {
+        self.plan_limits
+            .insert(window.to_owned(), (percent, resets_at));
+        let Some(conversation) = self.engines.get(bot).map(|r| r.conversation.clone()) else {
+            return;
+        };
+        // One notice for a report that passed both marks.
+        let mut warn = false;
+        for mark in PLAN_WARNINGS {
+            if percent >= mark {
+                warn |= self
+                    .plan_warned
+                    .insert((window.to_owned(), resets_at, mark));
+            }
+        }
+        if warn {
+            let text = plan_limit_text(window, percent, resets_at);
+            self.record(bot, &conversation, json!({"type": "notice", "text": text}));
+        }
+    }
+
+    /// The limits of the person's plan as last reported, those that have not started over.
+    fn plan_limits(&self) -> Vec<Value> {
+        let now = now_ms() / 1000;
+        (self.plan_limits.iter())
+            .filter(|(_, (_, resets_at))| resets_at.is_none_or(|at| at > now))
+            .map(|(window, &(percent, resets_at))| {
+                json!({"window": window, "percent": percent, "resetsAt": resets_at,
+                    "text": plan_limit_text(window, percent, resets_at)})
+            })
+            .collect()
+    }
+
     fn count_usage(&mut self, bot: &str, reported: bool, used: proto::Tokens) {
         let (conversation, source, recorded_model) = {
             let Some(r) = self.engines.get_mut(bot) else {
@@ -20032,6 +20284,7 @@ impl Core {
         }
         if reported && (used.input > 0 || used.cached > 0 || used.output > 0) {
             let model = recorded_model
+                .or_else(|| self.agent_model(bot))
                 .or_else(|| self.model_of(bot))
                 .unwrap_or_else(|| "unknown".to_owned());
             if let Err(e) = self.store.add_token_event(bot, &source, &model, used, now) {
@@ -21456,6 +21709,18 @@ fn shown_mcp_args(
     }
 }
 
+/// The permission target of opening `url`: its site, or the whole address where it names none.
+fn site_target(url: &str) -> String {
+    let site = proto::secrets::host(url);
+    format!("{}{}", store::SITE, site.as_deref().unwrap_or(url))
+}
+
+/// A note's text as its card shows it: all of it (the call is refused when it is too long to
+/// be a note), secrets masked.
+fn card_text(text: &str) -> String {
+    proto::safety::redact_tool_secrets(text).0
+}
+
 /// Maps a tool the `claude` CLI asks about to the permission kind that decides it: a shell tool is
 /// `run` with the command as target, the web tools are the web (browser read) kind, a file
 /// write is a `write`, and any other tool always asks. Text shown and stored is redacted.
@@ -21498,7 +21763,7 @@ fn classify_approve(
         "WebFetch" => {
             let url = text("url", "a fetch")?;
             let title = format!("Fetch {url}");
-            (Kind::BrowserRead, url, title)
+            (Kind::BrowserRead, site_target(&url), title)
         }
         "WebSearch" => {
             let query = text("query", "a search")?;
@@ -22794,7 +23059,7 @@ mod approve_tests {
         let (kind, target, _) = asked("WebFetch", json!({"url": "https://example.com/a"})).unwrap();
         assert_eq!(
             (kind, target.as_str()),
-            (Kind::BrowserRead, "https://example.com/a")
+            (Kind::BrowserRead, "site:example.com")
         );
         let (kind, target, _) = asked("WebSearch", json!({"query": "rust"})).unwrap();
         assert_eq!((kind, target.as_str()), (Kind::BrowserRead, "rust"));

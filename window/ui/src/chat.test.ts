@@ -366,6 +366,7 @@ test("how full the model is comes from the newest context entry, and is said in 
   assert.deepEqual(fullnessText({ used: 124_400, size: 200_000 }), { part: 0.622, text: "Context 62% full: 124k of 200k tokens. Past 80% the bot summarises the older messages." });
   // More than the model holds is shown as full, not past it.
   assert.equal(fullnessText({ used: 900, size: 800 }).part, 1);
+  assert.equal(fullnessText({ used: 20_000, size: 1_000_000 }, true).text, "Context 2% full: 20k of 1000k tokens.");
   // The entry makes no line of its own in the chat.
   assert.deepEqual(build(rows), [{ id: 2, kind: "reply", text: "hi" }]);
 });

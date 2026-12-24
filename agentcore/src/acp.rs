@@ -14,7 +14,7 @@ use proto::safety::apply_child_env;
 #[cfg(test)]
 use proto::safety::is_sensitive_env_name;
 use proto::tooldefs::bridge_tool;
-use proto::{Event, MAX_EVENT_FRAME, MAX_OP_FRAME, Op, PROTOCOL, Request, Tokens, TurnEnd};
+use proto::{Choice, Event, MAX_EVENT_FRAME, MAX_OP_FRAME, Op, PROTOCOL, Request, Tokens, TurnEnd};
 use serde_json::{Map, Value, json};
 use std::collections::{HashMap, VecDeque};
 use std::fs;
@@ -270,6 +270,16 @@ struct Bridge {
     session: Option<String>,
     /// Between `turn_start` and `turn_end`.
     turn: bool,
+    /// The turn is in Plan mode, the agent would not switch to its own, and it showed a plan.
+    plan_turn: bool,
+    plan_refused: bool,
+    planned: bool,
+    /// The model that ran last, the last `agent_config` sent, the context and the plan's
+    /// limits last said.
+    running: String,
+    config_said: Option<Event>,
+    context_said: (u64, u64),
+    limits_said: HashMap<String, (u8, Option<u64>)>,
     /// The turn only reads: of what the agent asks, only its reads are called that.
     reads_only: bool,
     /// The agent replays an old conversation: its updates are history, not a turn.
@@ -324,8 +334,15 @@ struct Bridge {
     started: Vec<String>,
     /// The agent's ids of its calls of Bate's own tools, which the service shows.
     bridged: Vec<Bridged>,
+    /// Claude's calls whose arguments may still be coming, by their id: shown when they are
+    /// asked about, have run, or the turn ends.
+    preparing: HashMap<String, Value>,
     /// Output streamed while a tool call is still in progress, keyed by `toolCallId`.
     in_progress_output: HashMap<String, String>,
+    /// How much the model held at the last report, and whether this turn's tokens are counted:
+    /// a turn that is stopped or fails is reported with none.
+    used: u64,
+    counted: bool,
     /// Plans shown, to give each an id of its own.
     plans: u64,
     /// The turn was aborted: however the agent ends it, it ends `aborted`.
@@ -799,12 +816,111 @@ fn usage(usage: &Value) -> Option<Tokens> {
         usage["inputTokens"].as_u64(),
         usage["outputTokens"].as_u64(),
     );
-    (input.is_some() || output.is_some()).then(|| Tokens {
-        input: input.unwrap_or(0),
-        cached: usage["cachedReadTokens"].as_u64().unwrap_or(0),
-        cache_write: usage["cachedWriteTokens"].as_u64().unwrap_or(0),
-        output: output.unwrap_or(0),
+    (input.is_some() || output.is_some()).then(|| {
+        let mut input = input.unwrap_or(0);
+        let output = output.unwrap_or(0);
+        let cached = usage["cachedReadTokens"].as_u64().unwrap_or(0);
+        let cache_write = usage["cachedWriteTokens"].as_u64().unwrap_or(0);
+        // ACP leaves open whether `inputTokens` holds the cached ones, and Bate's `input` does.
+        // Claude's adapter counts them beside it, which its total says.
+        let beside = cached.saturating_add(cache_write);
+        if usage["totalTokens"].as_u64()
+            == Some(input.saturating_add(output).saturating_add(beside))
+        {
+            input = input.saturating_add(beside);
+        }
+        Tokens {
+            input,
+            cached,
+            cache_write,
+            output,
+        }
     })
+}
+
+/// The name Claude's adapter gives the tool of a call.
+fn claude_tool(call: &Value) -> Option<&str> {
+    call["_meta"]["claudeCode"]["toolName"].as_str()
+}
+
+/// The tool of Bate's bridge that `name` is, of those an installed agent is offered: `approve`
+/// is the permission prompt of `claude` run as a command, and is not one of them.
+fn own_tool(name: &str) -> Option<&str> {
+    bridge_tool(name).filter(|tool| *tool != "approve")
+}
+
+/// All a call was given, secrets masked, after what it names: for a card that says nothing else
+/// about it. A line for each thing given; a value of several lines goes on indented, so that it
+/// cannot pass for another.
+fn all_given(named: Option<String>, input: &Value) -> Option<String> {
+    let Some(given) = input.as_object().filter(|given| !given.is_empty()) else {
+        return named;
+    };
+    let lines = |text: &str| text.replace('\n', "\n  ");
+    let given = given.iter().map(|(name, value)| {
+        let value = match proto::safety::redact_tool_json(value) {
+            Value::String(text) => text,
+            other => other.to_string(),
+        };
+        format!("{}: {}", lines(name), lines(&value))
+    });
+    Some(
+        named
+            .into_iter()
+            .chain(given)
+            .collect::<Vec<_>>()
+            .join("\n"),
+    )
+}
+
+/// Puts what a later report of a call says over what was held of it. An empty `rawInput` says
+/// nothing, and `content` is taken where it comes.
+fn merge_call(held: &mut Value, later: &Value) {
+    let (Some(held), Some(later)) = (held.as_object_mut(), later.as_object()) else {
+        return;
+    };
+    for (key, value) in later {
+        let empty = value.is_null() || value.as_object().is_some_and(Map::is_empty);
+        if !empty && key != "content" {
+            held.insert(key.clone(), value.clone());
+        }
+    }
+}
+
+/// A block of text without the Markdown fence Claude's adapter wraps a result in.
+fn unfenced(text: &str) -> &str {
+    let ticks = text.len() - text.trim_start_matches('`').len();
+    if ticks < 3 {
+        return text;
+    }
+    let (fence, rest) = text.split_at(ticks);
+    rest.split_once('\n')
+        // The fence may name what is in it: `console` for a command's output.
+        .filter(|(named, _)| named.chars().all(|c| c.is_ascii_alphanumeric()))
+        .and_then(|(_, rest)| rest.strip_suffix(fence))
+        .and_then(|rest| rest.strip_suffix('\n'))
+        .unwrap_or(text)
+}
+
+/// What the `content` of a call that is over says.
+fn result_text(update: &Value) -> String {
+    let content = &update["content"];
+    match content.as_array() {
+        Some(blocks) if claude_tool(update).is_some() => {
+            let mut said = String::new();
+            for text in blocks.iter().map(text_of) {
+                let text = unfenced(&text);
+                if !text.is_empty() {
+                    if !said.is_empty() {
+                        said.push('\n');
+                    }
+                    said.push_str(text);
+                }
+            }
+            said
+        }
+        _ => text_of(content),
+    }
 }
 
 fn respond(id: String, result: Result<(), String>) {
@@ -882,11 +998,11 @@ fn push_diff_line(out: &mut String, prefix: &str, line: &str) -> bool {
 
 fn render_diff(path: &str, old_text: Option<&str>, new_text: Option<&str>) -> String {
     let old_header = match old_text {
-        Some(_) => format!("--- a/{path}"),
+        Some(_) => format!("--- a/{}", path.trim_start_matches('/')),
         None => "--- /dev/null".to_owned(),
     };
     let new_header = match new_text {
-        Some(_) => format!("+++ b/{path}"),
+        Some(_) => format!("+++ b/{}", path.trim_start_matches('/')),
         None => "+++ /dev/null".to_owned(),
     };
 
@@ -1170,8 +1286,65 @@ fn session_meta() -> Value {
         "settingsDelivery": "initialize",
         // Or `claude` is started able to leave every question out.
         "allowDangerouslySkipPermissions": false,
+        // Claude Code has tools that run on after the turn, or act off this Mac, some without
+        // asking: routines, messages, notices and other agents, which Bate has of its own.
+        // Only these are offered; the second list names what is left out, should the adapter
+        // add to the first.
+        "tools": CLAUDE_TOOLS,
+        "disallowedTools": CLAUDE_TOOLS_OFF,
+        // No connector of the person's Claude account or settings: the bot's own only.
+        "strictMcpConfig": true,
+        // No command or helper left running when the turn is over.
+        "env": {"CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1"},
     }}})
 }
+
+/// The built-in tools of Claude Code a session of Bate's has: they read, change and search,
+/// within the turn, and Claude asks Bate before those that act.
+const CLAUDE_TOOLS: [&str; 20] = [
+    "Agent",
+    "Bash",
+    "Edit",
+    "ExitPlanMode",
+    "Glob",
+    "Grep",
+    "ListMcpResourcesTool",
+    "NotebookEdit",
+    "Read",
+    "ReadMcpResourceTool",
+    "TaskCreate",
+    "TaskGet",
+    "TaskList",
+    "TaskUpdate",
+    "TodoWrite",
+    "ToolSearch",
+    "WaitForMcpServers",
+    "WebFetch",
+    "WebSearch",
+    "Write",
+];
+const CLAUDE_TOOLS_OFF: [&str; 20] = [
+    "CronCreate",
+    "CronDelete",
+    "CronList",
+    "EnterPlanMode",
+    "EnterWorktree",
+    "ExitWorktree",
+    "ListAgents",
+    "Monitor",
+    "PushNotification",
+    "RemoteTrigger",
+    "SavePlugin",
+    "ScheduleWakeup",
+    "SendMessage",
+    "SendToProject",
+    "SendToProjectContext",
+    "SendUserFile",
+    "ShareOnboardingGuide",
+    "Skill",
+    "TaskStop",
+    "Workflow",
+];
 
 /// Modes of an agent in which it acts without asking for it.
 const UNASKED_MODES: [&str; 4] = ["auto", "acceptEdits", "bypassPermissions", "dontAsk"];
@@ -1184,6 +1357,10 @@ const NO_ASKING_MODE: &str = "Nothing was sent: the agent is set to act without 
     no mode in which it asks.";
 const UNCONFIRMED: &str = "Nothing was sent: the agent did not confirm a change of its settings, \
     so it is not known whether it still asks before it acts.";
+const LEFT_PLAN: &str = "Nothing was sent: the agent is still in its Plan mode, in which it \
+    changes nothing, and it did not leave it.";
+/// The mode in which Claude Code and Gemini CLI plan without changing anything.
+const PLAN_MODE: &str = "plan";
 const LEFT_ASKING: &str = "The agent began to act without asking and did not switch back, so Bate \
     stopped it.";
 
@@ -1459,25 +1636,50 @@ impl Bridge {
         self.known.map_or(ASKING_MODE, |known| known.asking()[0])
     }
 
-    /// Asks an agent that acts without asking to ask again, if it offers to and was not asked.
+    /// Whether the agent has a mode of its own to plan in.
+    fn plans(&self) -> bool {
+        matches!(self.known, Some(Known::Claude | Known::Gemini))
+            && self.available_modes.iter().any(|m| m == PLAN_MODE)
+    }
+
+    /// The mode the agent is to be moved to before it is sent anything more: its plan mode for
+    /// a Plan turn, back to asking after one, or to asking when it does not ask.
+    fn wanted_mode(&self) -> Option<&'static str> {
+        let held = self.held.is_some();
+        if held && self.plan_turn && !self.plan_refused && self.plans() {
+            (self.mode != PLAN_MODE).then_some(PLAN_MODE)
+        } else if !self.asks(&self.mode) || (held && !self.plan_turn && self.left_planning()) {
+            Some(self.asking_mode())
+        } else {
+            None
+        }
+    }
+
+    fn left_planning(&self) -> bool {
+        self.plans() && self.mode == PLAN_MODE
+    }
+
+    /// Asks the agent to move to the mode it is to be in, if it offers that and was not asked.
     fn ask_again(&mut self) {
-        let asking = self.asking_mode();
-        let asked = (self.asked.values()).any(|a| matches!(a, Asked::Mode(m) if m == asking));
-        let offered = self.available_modes.iter().any(|m| m == asking);
-        if self.asks(&self.mode) || asked || !offered {
+        let Some(wanted) = self.wanted_mode() else {
+            return;
+        };
+        let asked = (self.asked.values()).any(|a| matches!(a, Asked::Mode(m) if m == wanted));
+        let offered = self.available_modes.iter().any(|m| m == wanted);
+        if asked || !offered {
             return;
         }
         let Some(session) = self.session.clone() else {
             return;
         };
-        self.last_sent_mode = Some(asking.into());
+        self.last_sent_mode = Some(wanted.into());
         if self.turn {
             self.expect_confirmation();
         }
         self.request(
             "session/set_mode",
-            json!({"sessionId": session, "modeId": asking}),
-            Asked::Mode(asking.into()),
+            json!({"sessionId": session, "modeId": wanted}),
+            Asked::Mode(wanted.into()),
         );
     }
 
@@ -1514,6 +1716,9 @@ impl Bridge {
                 NO_ASKING_MODE
             };
             return self.end_turn(TurnEnd::Error, Some(why.into()));
+        }
+        if !self.plan_turn && self.left_planning() {
+            return self.end_turn(TurnEnd::Error, Some(LEFT_PLAN.into()));
         }
         if let Some((params, briefs)) = self.held.take() {
             if briefs {
@@ -1690,7 +1895,10 @@ impl Bridge {
                     Ok(session) => {
                         respond(id, Ok(()));
                         self.turn = true;
+                        (self.used, self.counted) = (0, false);
                         self.reads_only = mode == proto::TurnMode::ReadOnly;
+                        (self.plan_turn, self.plan_refused, self.planned) =
+                            (mode.is_plan(), false, false);
                         out(&Event::TurnStart { nonce });
                         let mut blocks = Vec::new();
                         let briefs = !self.context_injected;
@@ -1958,7 +2166,22 @@ impl Bridge {
         }
     }
 
+    /// Counts a turn that was stopped or failed by what the model held at the last report, as
+    /// its input: the least it was asked to read.
+    fn count_cut_off(&mut self) {
+        if !std::mem::replace(&mut self.counted, true) && self.used > 0 {
+            out(&Event::Usage {
+                reported: true,
+                tokens: Tokens {
+                    input: self.used,
+                    ..Tokens::default()
+                },
+            });
+        }
+    }
+
     fn end_turn(&mut self, reason: TurnEnd, error: Option<String>) {
+        self.count_cut_off();
         self.close_permissions();
         self.turn = false;
         self.aborted = false;
@@ -1966,6 +2189,15 @@ impl Bridge {
         self.confirm_by = None;
         self.cancel_deadline = None;
         self.in_progress_output.clear();
+        // Not asked about and not over: shown without arguments, of which only half may
+        // have come.
+        for (_, mut held) in std::mem::take(&mut self.preparing) {
+            if let Some(held) = held.as_object_mut() {
+                held.remove("rawInput");
+                held.remove("locations");
+            }
+            self.start_tool(&held);
+        }
         for held in std::mem::take(&mut self.bridged) {
             held.over("the turn ended before this call did".into(), true);
         }
@@ -2052,10 +2284,16 @@ impl Bridge {
             && let Ok(done) = &result
         {
             let tokens = usage(&done["usage"]);
-            out(&Event::Usage {
-                reported: tokens.is_some(),
-                tokens: tokens.unwrap_or_default(),
-            });
+            // A stopped turn is answered with zeros: the last report says more, if one came.
+            let zeros = done["stopReason"] == "cancelled"
+                && tokens.as_ref().is_none_or(|t| t.input + t.output == 0);
+            if !zeros || self.used == 0 {
+                self.counted = true;
+                out(&Event::Usage {
+                    reported: !zeros && tokens.is_some(),
+                    tokens: tokens.unwrap_or_default(),
+                });
+            }
         }
         if matches!(asked, Asked::Prompt(true)) {
             // A prompt the agent refused, as one not signed in does, gave it nothing.
@@ -2146,6 +2384,7 @@ impl Bridge {
                         self.sync_config();
                         respond(op, Ok(()));
                         out(&Event::Session { session });
+                        self.say_config();
                     }
                     // The service finds the engine gone, and the next one opens what it can.
                     Err(e) if renewed => {
@@ -2162,6 +2401,8 @@ impl Bridge {
             Asked::Prompt(_) if self.aborted => self.end_turn(TurnEnd::Aborted, None),
             Asked::Prompt(_) => match result.map(|r| r["stopReason"].as_str().unwrap_or("")) {
                 Ok("end_turn") => self.end_turn(TurnEnd::Done, None),
+                // The adapter ends a turn so when the plan was not carried out.
+                Ok("cancelled") if self.planned => self.end_turn(TurnEnd::Done, None),
                 Ok("cancelled") => self.end_turn(TurnEnd::Aborted, None),
                 Ok(other) => {
                     let why = format!("the agent stopped: {}", other.replace('_', " "));
@@ -2176,14 +2417,25 @@ impl Bridge {
                 self.send_held();
             }
             Asked::Mode(mode) => {
+                let mut refused = false;
                 match result {
                     Ok(_) => self.mode = mode,
-                    Err(why) => eprintln!("the agent did not change its mode: {why}"),
+                    Err(why) => {
+                        eprintln!("the agent did not change its mode: {why}");
+                        // Bate's own rule for a Plan turn holds without the agent's mode.
+                        if mode == PLAN_MODE && self.plan_turn {
+                            self.plan_refused = true;
+                        } else {
+                            refused = true;
+                        }
+                    }
                 }
                 if self.held.is_some() {
                     // Once refused, it is not asked again for this prompt.
-                    if !self.asks(&self.mode) {
+                    if refused && !self.asks(&self.mode) {
                         self.end_turn(TurnEnd::Error, Some(NOT_SWITCHED.into()));
+                    } else if refused && self.left_planning() {
+                        self.end_turn(TurnEnd::Error, Some(LEFT_PLAN.into()));
                     } else {
                         self.send_held();
                     }
@@ -2216,9 +2468,17 @@ impl Bridge {
         {
             return;
         }
+        let held = self.preparing.remove(id).map(|mut held| {
+            merge_call(&mut held, call);
+            held
+        });
+        let (id, call) = match &held {
+            Some(held) => (held["toolCallId"].as_str().unwrap_or_default(), held),
+            None => (id, call),
+        };
         // A command is shown, whatever it is called.
-        let named = (call["_meta"]["claudeCode"]["toolName"].as_str())
-            .and_then(bridge_tool)
+        let named = claude_tool(call)
+            .and_then(own_tool)
             .filter(|_| call["kind"] != "execute");
         if let Some(tool) = named {
             let mut held = Bridged {
@@ -2251,17 +2511,42 @@ impl Bridge {
         }
         if update["sessionUpdate"] == "config_option_update" {
             if self.capture_config_options(update) {
+                if !self.opening {
+                    self.say_config();
+                }
                 self.sync_config();
             }
             return;
         }
-        if self.loading || !self.turn {
+        if update["sessionUpdate"] == "usage_update" {
+            if !self.loading {
+                self.usage_update(update);
+            }
+            return;
+        }
+        // Claude's search for the schema of a tool acts on nothing: it is no step to show,
+        // unless it failed.
+        let searched = claude_tool(update) == Some("ToolSearch") && update["status"] != "failed";
+        let planned = self.plan_turn && claude_tool(update) == Some("ExitPlanMode");
+        if self.loading || !self.turn || searched || planned {
             return;
         }
         let delta = || text_of(&update["content"]);
         match update["sessionUpdate"].as_str() {
             Some("agent_message_chunk") => out(&Event::Text { delta: delta() }),
             Some("agent_thought_chunk") => out(&Event::Thinking { delta: delta() }),
+            // Claude announces a call while the model still writes its arguments, and sends
+            // them as they come: what is there may be half of it.
+            Some("tool_call")
+                if claude_tool(update).is_some_and(|tool| own_tool(tool).is_none())
+                    && update["status"] == "pending" =>
+            {
+                if let Some(id) = update["toolCallId"].as_str()
+                    && !self.started.iter().any(|started| started == id)
+                {
+                    self.preparing.insert(id.to_owned(), update.clone());
+                }
+            }
             Some("tool_call") => self.start_tool(update),
             Some("tool_call_update") => {
                 let Some(id) = update["toolCallId"].as_str() else {
@@ -2271,7 +2556,7 @@ impl Bridge {
                 if let Some(at) = self.bridged.iter().position(|held| held.call == id) {
                     self.bridged[at].take_args(update);
                     if let Some("completed" | "failed") = status {
-                        let mut output = text_of(&update["content"]);
+                        let mut output = result_text(update);
                         cap_output(&mut output);
                         self.bridged
                             .remove(at)
@@ -2279,18 +2564,25 @@ impl Bridge {
                     }
                     return;
                 }
+                if let Some(held) = self.preparing.get_mut(id) {
+                    merge_call(held, update);
+                    // It has run: it had all it was given.
+                    if !update["_meta"]["claudeCode"]["toolResponse"].is_null() {
+                        self.start_tool(update);
+                    }
+                }
                 match status {
                     Some("completed" | "failed") => {
                         let failed = status == Some("failed");
                         // Some agents report a call only when it is over.
                         self.start_tool(update);
                         if let Some(at) = self.bridged.iter().position(|held| held.call == id) {
-                            let mut output = text_of(&update["content"]);
+                            let mut output = result_text(update);
                             cap_output(&mut output);
                             return self.bridged.remove(at).over(output, failed);
                         }
                         let streamed = self.in_progress_output.remove(id).unwrap_or_default();
-                        let mut output = text_of(&update["content"]);
+                        let mut output = result_text(update);
                         if !streamed.is_empty() {
                             if output.is_empty() {
                                 output = streamed;
@@ -2314,6 +2606,17 @@ impl Bridge {
                             is_error: failed,
                             undo: None,
                         });
+                    }
+                    // Without a status Claude says what the call is, not what it printed: a
+                    // command's description, or a file's change, each in place of the last.
+                    None if claude_tool(update).is_some() => {
+                        let changes = (update["content"].as_array().into_iter().flatten())
+                            .any(|block| block["type"] == "diff");
+                        if changes {
+                            let mut diff = text_of(&update["content"]);
+                            cap_output(&mut diff);
+                            self.in_progress_output.insert(id.to_owned(), diff);
+                        }
                     }
                     _ if status == Some("in_progress")
                         || (status.is_none()
@@ -2370,6 +2673,90 @@ impl Bridge {
         }
     }
 
+    /// What the model holds, which model it is and how much of the person's plan is used, as
+    /// the agent says after its model calls.
+    fn usage_update(&mut self, update: &Value) {
+        let (used, size) = (update["used"].as_u64(), update["size"].as_u64());
+        self.used = used.unwrap_or(self.used);
+        if let (true, Some(used), Some(size @ 1..)) = (self.turn, used, size)
+            && self.context_said != (used, size)
+        {
+            self.context_said = (used, size);
+            out(&Event::Context { used, size });
+        }
+        if let Some(model) = update["_meta"]["_claude/model"].as_str() {
+            model.clone_into(&mut self.running);
+            self.say_config();
+        }
+        let limit = &update["_meta"]["_claude/rateLimit"];
+        let windows = limit["unifiedWindows"].as_object().into_iter().flatten();
+        let mut windows: Vec<(&str, &Value)> = windows.map(|(k, v)| (k.as_str(), v)).collect();
+        if windows.is_empty()
+            && let Some(window) = limit["rateLimitType"].as_str()
+        {
+            windows.push((window, limit));
+        }
+        for (window, said) in windows {
+            // A share of one, or of a limit that refuses, all of it.
+            let part = said["utilization"].as_f64();
+            let part = part.or((said["status"] == "rejected").then_some(1.0));
+            let Some(part) = part else {
+                continue;
+            };
+            let now = (
+                (part * 100.0).clamp(0.0, 100.0) as u8,
+                said["resetsAt"].as_u64(),
+            );
+            if self.limits_said.insert(window.to_owned(), now) != Some(now) {
+                out(&Event::PlanLimit {
+                    window: window.to_owned(),
+                    percent: now.0,
+                    resets_at: now.1,
+                });
+            }
+        }
+    }
+
+    /// Tells the service what the agent offers to choose, when that changed.
+    fn say_config(&mut self) {
+        let choice = |category: &str| {
+            let option = self
+                .config_options
+                .iter()
+                .find(|o| o["category"] == category);
+            let values = option.map(|o| &o["options"]).and_then(Value::as_array);
+            let choices = (values.into_iter().flatten())
+                .flat_map(|o| match o["options"].as_array() {
+                    Some(group) => group.iter().collect(),
+                    None => vec![o],
+                })
+                .filter_map(|o| {
+                    let value = o["value"].as_str()?.to_owned();
+                    let name = o["name"].as_str().unwrap_or(&value).to_owned();
+                    Some(Choice { value, name })
+                })
+                .collect::<Vec<_>>();
+            let current = option.and_then(|o| o["currentValue"].as_str());
+            (choices, current.unwrap_or_default().to_owned())
+        };
+        let (models, model) = choice("model");
+        let (efforts, effort) = choice("thought_level");
+        if models.is_empty() && efforts.is_empty() && self.running.is_empty() {
+            return;
+        }
+        let said = Event::AgentConfig {
+            models,
+            model,
+            efforts,
+            effort,
+            running: self.running.clone(),
+        };
+        if self.config_said.as_ref() != Some(&said) {
+            out(&said);
+            self.config_said = Some(said);
+        }
+    }
+
     /// The agent asks whether a tool may run: a question for the service, which decides from
     /// the bot's permissions or asks the user.
     fn permission(&mut self, request: Value, params: &Value) {
@@ -2378,7 +2765,44 @@ impl Bridge {
             return self.send(&json!({"jsonrpc": "2.0", "id": request, "result": result}));
         }
         let call = &params["toolCall"];
-        self.start_tool(call);
+        // Claude's plan, which it asks to carry out: the person reads it and says so with their
+        // next message, so it stays in Plan mode.
+        if self.plan_turn && claude_tool(call) == Some("ExitPlanMode") {
+            let plan = match call["rawInput"]["plan"].as_str() {
+                Some(plan) => plan.to_owned(),
+                None => text_of(&call["content"]),
+            };
+            if !plan.trim().is_empty() {
+                out(&Event::Text {
+                    delta: format!("\n\n{plan}"),
+                });
+            }
+            self.planned = true;
+            let outcome = match pick_option(params, &["reject_once"]) {
+                Some(option) => json!({"outcome": "selected", "optionId": option}),
+                None => json!({"outcome": "cancelled"}),
+            };
+            let result = json!({"outcome": outcome});
+            return self.send(&json!({"jsonrpc": "2.0", "id": request, "result": result}));
+        }
+        if claude_tool(call) != Some("ToolSearch") {
+            self.start_tool(call);
+        }
+        // Bate's own tools: the service decides by the bot's permissions, and asks the person
+        // where they say so. The adapter says which server a tool is of, and Bate's is the
+        // one it was handed.
+        let server = &call["_meta"]["claudeCode"]["mcpServer"];
+        let own = claude_tool(call).and_then(own_tool).is_some()
+            && call["kind"] != "execute"
+            && server["name"] == "bate"
+            && server["source"] == "dynamic";
+        if (own || claude_tool(call) == Some("ToolSearch"))
+            && let Some(option) = pick_option(params, &["allow_once"])
+        {
+            let outcome = json!({"outcome": "selected", "optionId": option});
+            let result = json!({"outcome": outcome});
+            return self.send(&json!({"jsonrpc": "2.0", "id": request, "result": result}));
+        }
         // Codex's request for additional permissions: each way to grant it covers the rest of
         // the turn or longer, so there is no yes to give for one action.
         let lasting = (params["options"].as_array().into_iter().flatten())
@@ -2418,12 +2842,26 @@ impl Bridge {
         if self.reads_only && call["kind"] != "read" {
             (kind, target) = (None, None);
         }
+        // With no kind Bate knows, the card is all the person has to go by.
+        if kind.is_none() && !self.reads_only {
+            target = all_given(target, &call["rawInput"]);
+        }
+        // What cannot be shown whole cannot be allowed.
+        let mut options = vec![APPROVE.into(), DENY.into()];
+        if let Some(all) = target.as_mut()
+            && kind.is_none()
+            && all.len() > proto::brief::MAX_SHOWN
+        {
+            all.truncate(all.floor_char_boundary(proto::brief::MAX_SHOWN));
+            all.push_str("\n[Too long to show whole, so it cannot be approved.");
+            options.remove(0);
+        }
         self.unstored
             .insert(question.clone(), Instant::now() + deadlines::ACK.get());
         out(&Event::Question {
             question,
             title: call["title"].as_str().unwrap_or("Use a tool").to_owned(),
-            options: vec![APPROVE.into(), DENY.into()],
+            options,
             target,
             kind,
             secret: None,
@@ -3176,6 +3614,16 @@ fn start(program: &str, args: &[String]) -> io::Result<(Child, Bridge, mpsc::Rec
         reading: Arc::default(),
         started: Vec::new(),
         bridged: Vec::new(),
+        preparing: HashMap::new(),
+        plan_turn: false,
+        plan_refused: false,
+        planned: false,
+        running: String::new(),
+        config_said: None,
+        context_said: (0, 0),
+        limits_said: HashMap::new(),
+        used: 0,
+        counted: true,
         in_progress_output: HashMap::new(),
         plans: 0,
         aborted: false,

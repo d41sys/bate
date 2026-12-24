@@ -1186,6 +1186,18 @@ impl App {
 
     /// The rows of the model list for what is typed in its search box.
     pub fn model_choices(&self) -> models::Choices {
+        // An installed agent takes the names it listed, and no other.
+        if let Some(offered) = self.bot().and_then(crate::state::Bot::offered) {
+            let query = self.model_query.trim().to_lowercase();
+            let models = (offered.models.iter())
+                .filter(|m| m.name.to_lowercase().contains(&query))
+                .map(|m| m.value.clone())
+                .collect();
+            return models::Choices {
+                models,
+                typed: None,
+            };
+        }
         let seen: Vec<String> = self
             .state
             .bots
@@ -1201,10 +1213,15 @@ impl App {
 
     /// The open bot uses `model` from its next model call (empty: the app's default).
     pub fn pick_model(&mut self, model: &str) {
-        let effort = self
+        let mut effort = self
             .bot()
             .and_then(|b| b.effort.clone())
             .unwrap_or_default();
+        if let Some(offered) = self.bot().and_then(crate::state::Bot::offered)
+            && !offered.efforts.iter().any(|e| e.value == effort)
+        {
+            effort.clear();
+        }
         let requests = self.state.set_model(model, &effort);
         self.send_all(requests);
         self.close_popover();
@@ -1212,8 +1229,15 @@ impl App {
 
     /// The thinking effort of the model the open bot has (`""`: the default one).
     pub fn pick_effort(&mut self, effort: &str) {
-        let model = self.bot().and_then(|b| b.model.clone()).unwrap_or_default();
-        if model.is_empty() || !EFFORTS.contains(&effort) && !effort.is_empty() {
+        let Some(bot) = self.bot() else {
+            return;
+        };
+        let model = bot.chosen_model().to_owned();
+        let known = match bot.offered() {
+            Some(offered) => offered.efforts.iter().any(|e| e.value == effort),
+            None => effort.is_empty() || EFFORTS.contains(&effort),
+        };
+        if model.is_empty() || !known {
             return;
         }
         let requests = self.state.set_model(&model, effort);

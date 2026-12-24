@@ -1780,3 +1780,28 @@ fn a_link_under_the_title_brings_its_group_into_sight() {
         "Tab goes on inside the group"
     );
 }
+
+#[test]
+fn opening_web_pages_is_set_and_listed_in_words_for_a_bot_on_an_installed_agent() {
+    let mut w = settings("b1");
+    w.service
+        .change(|d| d.bots[0]["agent"] = json!(["codex-acp"]));
+    w.service.answer(
+        "get_permissions",
+        json!({"levels": {"browser_read": "ask"}, "blocked": [], "conversationGrants": [],
+            "grants": [{"kind": "browser_read", "target": "site:example.com", "atMs": 0}]}),
+    );
+    w.rt.update(|app, _| app.state.bots[0].agent = Some(vec!["codex-acp".to_owned()]));
+    w.service
+        .send(json!({"type": "permissions_changed", "bot": "b1"}));
+    settle(&mut w.rt, |a| {
+        a.state
+            .pages
+            .value::<native::bot_settings_perms::Permissions>(&k("b1", "permissions"))
+            .is_some_and(|p| !p.grants.is_empty())
+    });
+    native::window::rest(&mut w.rt);
+    assert!(shows(&mut w.rt, "Open web pages"));
+    assert!(shows(&mut w.rt, "example.com"));
+    assert!(!shows(&mut w.rt, "site:example.com"));
+}

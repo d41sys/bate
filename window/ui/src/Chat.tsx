@@ -769,7 +769,7 @@ export function Chat({ bot, conversation, onFork, jump, find = false, used = () 
           </button>
         )}
         <span className="end">
-          {filled && <Meter filled={filled} />}
+          {filled && <Meter filled={filled} agent={!!bot.agent?.length} />}
           {model}
           {bot.busy && message ? (
             <>
@@ -908,8 +908,8 @@ function Elapsed({ since }: { since: number }) {
 }
 
 /** How full the model's context is: a ring that fills, with the numbers as its name and tooltip. */
-function Meter({ filled }: { filled: Fullness }) {
-  const { part, text } = fullnessText(filled);
+function Meter({ filled, agent }: { filled: Fullness; agent: boolean }) {
+  const { part, text } = fullnessText(filled, agent);
   return (
     <span className={part >= 0.7 ? "meter near" : "meter"} role="img" aria-label={text} data-tip={text} tabIndex={0}>
       <svg viewBox="0 0 16 16" aria-hidden="true">

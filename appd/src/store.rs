@@ -306,6 +306,9 @@ pub struct Conversation {
     pub expires_at: Option<u64>,
 }
 
+/// What begins the permission target of a site an installed agent opens.
+pub const SITE: &str = "site:";
+
 const CONVERSATION: &str = "SELECT id, bot, created_at, touched_at, title, name, pinned, archived, ephemeral, expires_at FROM conversations";
 
 fn conversation_row(r: &rusqlite::Row) -> Result<Conversation> {
@@ -1382,6 +1385,10 @@ fn migrate(conn: &Connection) -> Result<()> {
             "ALTER TABLE bots ADD COLUMN browser_profile TEXT NOT NULL DEFAULT 'default'",
             [],
         )?;
+    }
+    // And one before an installed agent's choices were kept with it.
+    if !has_column(&tx, "agents", "choices")? {
+        tx.execute("ALTER TABLE agents ADD COLUMN choices TEXT", [])?;
     }
     // And one before a model server had a model chosen with it.
     if !has_column(&tx, "providers", "model")? {
@@ -4331,6 +4338,15 @@ impl Store {
         Ok(self.conversation(&id)?.expect("just inserted"))
     }
 
+    /// Whether the conversation is off the record.
+    pub fn ephemeral(&self, conversation: &str) -> Result<bool> {
+        let found = (self.0)
+            .prepare_cached("SELECT ephemeral FROM conversations WHERE id = ?1")?
+            .query_row([conversation], |r| r.get(0))
+            .optional()?;
+        Ok(found.unwrap_or(false))
+    }
+
     /// Saves an off-the-record conversation permanently in a single transaction: clears
     /// `ephemeral` and `expires_at` and backfills `search_items` for only this conversation.
     /// Returns `Ok(false)` idempotently if already saved or not owned by `bot`.
@@ -6288,8 +6304,33 @@ impl Store {
     }
 
     /// With `give_disk`, the bot gets the whole disk in the same transaction.
+    /// What the bot's agent last said it offers to choose (`agent_config`).
+    pub fn agent_choices(&self, bot: &str) -> Result<Option<Value>> {
+        let found = (self.0)
+            .prepare_cached("SELECT choices FROM agents WHERE bot = ?1")?
+            .query_row([bot], |r| r.get::<_, Option<String>>(0))
+            .optional()?;
+        Ok(found
+            .flatten()
+            .and_then(|text| serde_json::from_str(&text).ok()))
+    }
+
+    /// Keeps what the agent offers; true when that changed.
+    pub fn set_agent_choices(&self, bot: &str, choices: &Value) -> Result<bool> {
+        self.0
+            .execute(
+                "UPDATE agents SET choices = ?2 WHERE bot = ?1 AND choices IS NOT ?2",
+                params![bot, choices.to_string()],
+            )
+            .map(|changed| changed > 0)
+    }
+
     pub fn set_agent(&self, bot: &str, command: Option<&[String]>, give_disk: bool) -> Result<()> {
         let tx = self.0.unchecked_transaction()?;
+        // The names of one engine's models mean nothing to another.
+        if self.agent(bot)?.as_deref() != command {
+            tx.execute("DELETE FROM models WHERE bot = ?1", [bot])?;
+        }
         match command {
             Some(command) => tx.execute(
                 "INSERT OR REPLACE INTO agents(bot, command) VALUES (?1, ?2)",
@@ -6305,6 +6346,12 @@ impl Store {
 
     /// What the bot may do with actions of `kind`; the kind's default if the user never chose.
     pub fn level(&self, bot: &str, kind: Kind) -> Result<Level> {
+        self.level_for(bot, kind, "")
+    }
+
+    /// The level that holds for `target`. Opening a site over an installed agent's bridge
+    /// (`site:`) asks unless the person chose a level for reading pages.
+    pub fn level_for(&self, bot: &str, kind: Kind, target: &str) -> Result<Level> {
         let stored = self
             .0
             .query_row(
@@ -6313,7 +6360,10 @@ impl Store {
                 |r| parse(r.get(0)?),
             )
             .optional()?;
-        Ok(stored.unwrap_or(kind.default_level()))
+        Ok(stored.unwrap_or(match target.starts_with(SITE) {
+            true => Level::Ask,
+            false => kind.default_level(),
+        }))
     }
 
     pub fn set_level(&self, bot: &str, kind: Kind, level: Level) -> Result<()> {

@@ -371,6 +371,13 @@ pub const TRANSCRIPT_KINDS: &[&str] = &[
     "turn_end",
 ];
 
+/// One thing an installed agent offers to choose: the value it is told, and its name.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Choice {
+    pub value: String,
+    pub name: String,
+}
+
 /// Every event an engine sends. Closed: an unknown `type` does not parse.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(
@@ -562,6 +569,30 @@ pub enum Event {
     Context {
         used: u64,
         size: u64,
+    },
+    /// What an installed agent lets the person choose, as it reports it: its models and how
+    /// hard they think, which of each is chosen, and the model that ran last. Sent when one of
+    /// them changes. Not part of the transcript.
+    AgentConfig {
+        #[serde(default)]
+        models: Vec<Choice>,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        model: String,
+        #[serde(default)]
+        efforts: Vec<Choice>,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        effort: String,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        running: String,
+    },
+    /// How much of a limit of the person's own plan an installed agent says is used: `window`
+    /// is the agent's name for it, `resets_at` Unix seconds. Sent when it changes. Not part of
+    /// the transcript.
+    PlanLimit {
+        window: String,
+        percent: u8,
+        #[serde(rename = "resetsAt", default, skip_serializing_if = "Option::is_none")]
+        resets_at: Option<u64>,
     },
     /// Context window breakdown for the open `context_report` request (`request` is the op's `id`).
     /// Sent before that request's response. Not part of the transcript.

@@ -625,7 +625,6 @@ fn every_ai_is_told_of_bates_tools_in_the_same_words() {
         "read_surface",
         "list_peers",
         "vault",
-        "approve",
     ];
     let shared: Vec<&(String, String, Value)> = engine
         .iter()

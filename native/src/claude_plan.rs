@@ -53,6 +53,14 @@ struct Found {
     signed_in: Option<bool>,
     command: Option<Vec<String>>,
     adapter: Option<Adapter>,
+    /// The limits of the person's plan as a bot's Claude last reported them.
+    #[serde(default)]
+    limits: Vec<Limit>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+struct Limit {
+    text: String,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -651,6 +659,7 @@ pub fn steps(app: &App, k: &Tokens, bot: Option<&Bot>) -> V {
         .child(connect_step(app, k, &found, stands(1)))
         .child(sign_in_step(app, k, &found, stands(2)))
         .child(disk_step(app, k, bot, uses, allowed, stands(3)))
+        .children(found.limits.iter().map(|limit| paragraph(k, &limit.text)))
         .child(paragraph(
             k,
             "Your own Claude Code settings, deny rules, hooks and key helpers do not apply in Bate.",

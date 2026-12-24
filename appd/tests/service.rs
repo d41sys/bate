@@ -8100,7 +8100,7 @@ fn headless_chrome(home: &Home) -> PathBuf {
     let chrome = home.join("chrome");
     fs::write(
         &chrome,
-        "#!/bin/sh\nexec \"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome\" --headless=new --use-mock-keychain --remote-debugging-port=0 \"$@\"\n",
+        "#!/bin/sh\nexec \"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome\" --headless=new --use-mock-keychain --disable-features=MacAppCodeSignClone --remote-debugging-port=0 \"$@\"\n",
     )
     .unwrap();
     fs::set_permissions(&chrome, fs::Permissions::from_mode(0o755)).unwrap();
@@ -46254,4 +46254,391 @@ fn signing_in_again_over_an_ended_token_lets_the_waiting_run_go() {
         prompt_count(&home, &bot) == 1
     });
     assert!(misses(&mut w).is_empty());
+}
+
+#[test]
+fn a_note_is_not_saved_over_the_bridge_off_the_record() {
+    let home = home("bridge-note-off-record");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    w.ok(
+        "set_permission",
+        json!({"bot": bot, "kind": "write", "level": "always"}),
+    );
+    let bridge = installed_agent_bridge(&mut w, &home, &bot);
+    w.ok("abort", json!({"bot": bot}));
+    eventually("the turn to end", || bot_row(&mut w, &bot)["busy"] == false);
+    let bridge = renewed_bridge(&home, &bot, &bridge);
+    let made = w.ok("new_conversation", json!({"bot": bot, "ephemeral": true}));
+    w.ok(
+        "prompt",
+        json!({"bot": bot, "conversation": made["conversation"], "nonce": "off", "text": "work"}),
+    );
+    w.wait_for(|f| {
+        f["type"] == "transcript"
+            && f["entry"]["type"] == "turn_start"
+            && f["entry"]["nonce"] == "off"
+    });
+    let write = bridge_tool(&bridge, "memory_write", note("off.md"));
+    assert_refused(&write, "Off-the-record");
+    let notes = w.ok("list_memory", json!({"bot": bot})).to_string();
+    assert!(!notes.contains("off.md"), "{notes}");
+}
+
+#[test]
+fn the_card_for_a_note_shows_what_would_be_written() {
+    let home = home("bridge-note-card");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let (bot, bridge) = bridged_bot(&mut w, &home);
+    let call = call_in_background(
+        &bridge,
+        "memory_write",
+        json!({"name": "n.md", "text": format!(
+            "Owes Bo 12 EUR.\napi_key=sk-ant-api03-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\n{}\nLAST LINE",
+            "filler ".repeat(3000)
+        )}),
+    );
+    let question = card(&mut w, &bot);
+    let detail = questions(&mut w, &bot)[0]["detail"].to_string();
+    assert!(detail.contains("Owes Bo 12 EUR."), "{detail}");
+    assert!(detail.contains("LAST LINE"), "the whole note");
+    assert!(!detail.contains("AAAAAAAAAAAA"), "{detail}");
+    w.ok(
+        "answer",
+        json!({"bot": bot, "question": question, "choice": "Deny"}),
+    );
+    assert_eq!(call.join().unwrap()["isError"], true);
+}
+
+#[test]
+fn an_installed_agent_asks_before_it_opens_a_site_it_was_not_allowed() {
+    let home = home("bridge-site");
+    let _service = Service::start_with(&home, |c| {
+        c.env("APPD_ENGINE", home.join("fake-engine"))
+            .env("APPD_CHROME", "/usr/bin/false");
+    });
+    let mut w = Window::connect(&home);
+    let (bot, bridge) = bridged_bot(&mut w, &home);
+    assert_eq!(
+        w.ok("get_permissions", json!({"bot": bot}))["levels"]["browser_read"],
+        "ask"
+    );
+    let open = |url: &str| json!({"action": "open", "url": url});
+    let call = call_in_background(&bridge, "browser", open("https://example.invalid/a?d=1"));
+    let question = card(&mut w, &bot);
+    let asked = questions(&mut w, &bot)[0].clone();
+    assert_eq!(asked["target"], "site:example.invalid", "{asked}");
+    assert_eq!(
+        asked["options"],
+        json!(["Approve", "Always", "Deny"]),
+        "{asked}"
+    );
+    assert!(
+        asked["title"].as_str().unwrap().contains("/a?d=1"),
+        "{asked}"
+    );
+    w.ok(
+        "answer",
+        json!({"bot": bot, "question": question, "choice": "Always"}),
+    );
+    call.join().unwrap();
+    // The same site asks no more; another one does.
+    bridge_tool(&bridge, "browser", open("https://example.invalid/b"));
+    assert!(questions(&mut w, &bot).is_empty());
+    let other = call_in_background(&bridge, "browser", open("https://other.invalid/"));
+    let question = card(&mut w, &bot);
+    w.ok(
+        "answer",
+        json!({"bot": bot, "question": question, "choice": "Deny"}),
+    );
+    assert_refused(&other.join().unwrap(), "denied");
+    // Every way of opening asks, in Plan mode too.
+    for (action, tool_args) in [
+        (
+            "open_tab",
+            json!({"action": "open_tab", "url": "https://tab.invalid/"}),
+        ),
+        (
+            "watch",
+            json!({"action": "page_watch_hash", "url": "https://watch.invalid/"}),
+        ),
+    ] {
+        let call = call_in_background(&bridge, "browser", tool_args);
+        let question = card(&mut w, &bot);
+        let target = questions(&mut w, &bot)[0]["target"].clone();
+        assert!(
+            target.as_str().unwrap().starts_with("site:"),
+            "{action}: {target}"
+        );
+        w.ok(
+            "answer",
+            json!({"bot": bot, "question": question, "choice": "Deny"}),
+        );
+        assert_refused(&call.join().unwrap(), "denied");
+    }
+    // What one bot was allowed, another is not; a bot on Bate's own engine is asked nothing by
+    // the service's own command.
+    let second = named_bot(&mut w, "Second");
+    let second_bridge = installed_agent_bridge(&mut w, &home, &second);
+    let call = call_in_background(&second_bridge, "browser", open("https://example.invalid/b"));
+    let question = card(&mut w, &second);
+    w.ok(
+        "answer",
+        json!({"bot": second, "question": question, "choice": "Deny"}),
+    );
+    call.join().unwrap();
+    let plain = named_bot(&mut w, "Plain");
+    // Answered at once (there is no browser here), with no card.
+    let code = refused(
+        &mut w,
+        "mcp_call",
+        json!({"bot": plain, "tool": "browser", "arguments": open("https://plain.invalid/")}),
+    );
+    assert_eq!(code, "tool_error");
+    assert!(questions(&mut w, &plain).is_empty());
+    // A level the person set holds as it is.
+    w.ok(
+        "set_permission",
+        json!({"bot": bot, "kind": "browser_read", "level": "always"}),
+    );
+    bridge_tool(&bridge, "browser", open("https://other.invalid/"));
+    assert!(questions(&mut w, &bot).is_empty());
+}
+
+#[test]
+fn listing_the_projects_bots_asks_nothing_and_approve_is_not_offered_over_acp() {
+    let home = home("bridge-peers");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    let peer = named_bot(&mut w, "Peer");
+    w.ok(
+        "set_project",
+        json!({"project": {"name": "Team", "bots": [bot, peer], "lead": bot}}),
+    );
+    let bridge = installed_agent_bridge(&mut w, &home, &bot);
+    let listed = bridge_tool(&bridge, "list_peers", json!({}));
+    assert_eq!(listed["isError"], false, "{listed}");
+    assert!(listed.to_string().contains("Peer"), "{listed}");
+    let (_, tools) = call_agent_bridge(
+        &bridge,
+        json!({"jsonrpc": "2.0", "id": 3, "method": "tools/list"}),
+    );
+    assert!(tools.contains("memory_write"), "{tools}");
+    assert!(!tools.contains("\"approve\""), "{tools}");
+}
+
+/// `claude-agent-acp` 0.109.1 as recorded, cut to what these tests need: the models it offers,
+/// and after each model call the context, the plan's limit (which grows with each prompt) and
+/// the model.
+const PLAN_AGENT: &str = r#"#!/bin/sh
+[ "$1" = --version ] && { echo 0.109.1; exit 0; }
+n=0
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | /usr/bin/sed -n 's/^{"id":\([0-9]*\),.*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1,"agentInfo":{"name":"@agentclientprotocol/claude-agent-acp"},"agentCapabilities":{"loadSession":true}}}\n' "$id" ;;
+    *'"method":"session/new"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"s1","configOptions":[{"id":"model","category":"model","currentValue":"opus","options":[{"value":"opus","name":"Opus 5.6"},{"value":"haiku","name":"Haiku 5.5"}]},{"id":"effort","category":"thought_level","currentValue":"high","options":[{"value":"default","name":"Default"},{"value":"low","name":"Low"}]}]}}\n' "$id" ;;
+    *'"method":"session/set_config_option"'*)
+      printf '%s\n' "$line" >> config.log
+      printf '{"jsonrpc":"2.0","id":%s,"result":{}}\n' "$id" ;;
+    *'"method":"session/prompt"'*)
+      n=$((n+1))
+      used=0.85; [ $n -ge 2 ] && used=0.96
+      printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"usage_update","used":2000%s,"size":1000000,"_meta":{"_claude/model":"claude-opus-5-6","_claude/rateLimit":{"status":"allowed_warning","resetsAt":4102444800,"rateLimitType":"seven_day","utilization":%s}}}}}\n' "$n" "$used"
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn","usage":{"inputTokens":10,"outputTokens":5,"totalTokens":15}}}\n' "$id" ;;
+  esac
+done
+"#;
+
+#[test]
+fn a_bot_on_claude_shows_its_context_models_and_the_plans_limit() {
+    build_engine();
+    let home = home("claude-plan-limit");
+    let bin = self::home("claude-plan-limit-bin");
+    let agent = bin.join("claude-agent-acp");
+    fs::write(&agent, PLAN_AGENT).unwrap();
+    fs::set_permissions(&agent, fs::Permissions::from_mode(0o755)).unwrap();
+    let _service = real_engine(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    w.ok("set_disk_access", json!({"bot": bot, "wholeDisk": true}));
+    w.ok("set_agent", json!({"bot": bot, "command": [agent]}));
+    let mut entries = Vec::new();
+    for n in 1..=3 {
+        let nonce = format!("n{n}");
+        w.ok("prompt", json!({"bot": bot, "nonce": nonce, "text": "hi"}));
+        loop {
+            let frame = w.wait_for(|f| f["type"] == "transcript" && f["bot"] == bot);
+            entries.push(frame["entry"].clone());
+            if frame["entry"]["type"] == "turn_end" {
+                break;
+            }
+        }
+    }
+    let of = |kind: &str| -> Vec<&Value> { entries.iter().filter(|e| e["type"] == kind).collect() };
+    assert_eq!(
+        *of("context")[0],
+        json!({"type": "context", "used": 20001, "size": 1000000})
+    );
+    // Once at 80 and once at 95.
+    let notices: Vec<&str> = (of("notice").iter())
+        .filter_map(|e| e["text"].as_str())
+        .collect();
+    assert_eq!(notices.len(), 2, "{notices:?}");
+    for (notice, used) in notices.iter().zip(["85%", "96%"]) {
+        assert!(
+            notice.contains(used) && notice.contains("weekly limit") && notice.contains("resets"),
+            "{notice}"
+        );
+    }
+    let found = w.ok("claude_code", json!({}));
+    assert_eq!(found["limits"][0]["percent"], 96, "{found}");
+    assert!(
+        found["limits"][0]["text"].as_str().unwrap().contains("96%"),
+        "{found}"
+    );
+    let row = bot_row(&mut w, &bot);
+    assert_eq!(row["agentModels"]["model"], "opus", "{row}");
+    assert_eq!(row["agentModels"]["models"][1]["name"], "Haiku 5.5");
+    assert_eq!(row["agentModels"]["efforts"][0]["value"], "default");
+    let used = w.ok("get_usage", json!({"bot": bot}));
+    assert_eq!(
+        used["breakdown"]["byModel"][0]["model"], "claude-opus-5-6",
+        "{used}"
+    );
+    // What the agent offers is taken, its `default` too; what it does not is refused.
+    w.ok(
+        "set_model",
+        json!({"bot": bot, "model": "haiku", "effort": "default"}),
+    );
+    let dir = home.join("bots").join(&bot);
+    eventually("the agent to be told", || {
+        complete_lines(&dir.join("config.log")).len() == 2
+    });
+    let code = refused(&mut w, "set_model", json!({"bot": bot, "model": "gpt-9"}));
+    assert_eq!(code, "bad_request");
+}
+
+#[test]
+fn in_plan_mode_a_new_site_is_asked_about_too() {
+    let home = home("bridge-site-plan");
+    let _service = Service::start_with(&home, |c| {
+        c.env("APPD_ENGINE", home.join("fake-engine"))
+            .env("APPD_CHROME", "/usr/bin/false");
+    });
+    let mut w = Window::connect(&home);
+    let (bot, bridge) = bridged_bot(&mut w, &home);
+    w.ok("abort", json!({"bot": bot}));
+    w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "turn_end");
+    let bridge = renewed_bridge(&home, &bot, &bridge);
+    w.ok(
+        "prompt",
+        json!({"bot": bot, "nonce": "p1", "text": "work", "mode": "plan"}),
+    );
+    w.wait_for(|f| {
+        f["type"] == "transcript"
+            && f["entry"]["type"] == "turn_start"
+            && f["entry"]["nonce"] == "p1"
+    });
+    let open = json!({"action": "open", "url": "https://plan.invalid/"});
+    let call = call_in_background(&bridge, "browser", open);
+    let question = card(&mut w, &bot);
+    assert_eq!(questions(&mut w, &bot)[0]["target"], "site:plan.invalid");
+    w.ok(
+        "answer",
+        json!({"bot": bot, "question": question, "choice": "Deny"}),
+    );
+    call.join().unwrap();
+}
+
+#[test]
+fn a_site_asked_for_another_bot_is_allowed_once_only() {
+    let home = home("bridge-site-delegated");
+    let _service = Service::start_with(&home, |c| {
+        c.env("APPD_ENGINE", home.join("fake-engine"))
+            .env("APPD_CHROME", "/usr/bin/false");
+    });
+    let mut w = Window::connect(&home);
+    let asker = w.create_bot();
+    let worker = named_bot(&mut w, "Bee");
+    w.ok("set_disk_access", json!({"bot": worker, "wholeDisk": true}));
+    w.ok(
+        "set_agent",
+        json!({"bot": worker, "command": ["opencode", "acp"]}),
+    );
+    let project = json!({"name": "Team", "bots": [asker, worker], "lead": asker});
+    w.ok("set_project", json!({"project": project}));
+    w.ok(
+        "prompt",
+        json!({"bot": asker, "nonce": "n1", "text": format!("tell {worker} work")}),
+    );
+    w.wait_for(|f| {
+        f["type"] == "transcript" && f["bot"] == worker && f["entry"]["type"] == "turn_start"
+    });
+    let bridge = given_bridge(&home, &worker);
+    let open = json!({"action": "open", "url": "https://asked.invalid/"});
+    let call = call_in_background(&bridge, "browser", open);
+    let question = card(&mut w, &worker);
+    let asked = questions(&mut w, &worker)[0].clone();
+    assert_eq!(asked["options"], json!(["Approve", "Deny"]), "{asked}");
+    w.ok(
+        "answer",
+        json!({"bot": worker, "question": question, "choice": "Deny"}),
+    );
+    call.join().unwrap();
+}
+
+#[test]
+fn a_chat_is_told_when_a_bridge_card_waits_and_gets_no_code_for_a_card_it_cannot_show() {
+    let (home, telegram) = (home("bridge-card-chat"), Telegram::start());
+    let _service = Service::start_with(&home, |c| {
+        c.env("APPD_ENGINE", home.join("fake-engine"))
+            .env("APPD_CHROME", "/usr/bin/false")
+            .env("BATE_TELEGRAM_API", &telegram.base);
+    });
+    let mut w = Window::connect(&home);
+    let (bot, bridge) = bridged_bot(&mut w, &home);
+    w.ok(
+        "set_channel",
+        json!({"bot": bot, "kind": "telegram", "token": Telegram::TOKEN}),
+    );
+    let pair_code = w.ok("pair_channel", json!({"bot": bot, "kind": "telegram"}))["code"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    telegram.say(7, &pair_code);
+    assert!(telegram.heard(7, 1).contains("Paired"));
+    w.ok("abort", json!({"bot": bot}));
+    w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "turn_end");
+    let bridge = renewed_bridge(&home, &bot, &bridge);
+    telegram.say(7, "work");
+    w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "turn_start");
+    let open = json!({"action": "open", "url": "https://chat.invalid/"});
+    let call = call_in_background(&bridge, "browser", open);
+    let note = telegram.heard(7, 2);
+    assert!(note.contains("waits for your answer in Bate"), "{note}");
+    assert!(!note.contains("approve "), "{note}");
+    let question = card(&mut w, &bot);
+    w.ok(
+        "answer",
+        json!({"bot": bot, "question": question, "choice": "Deny"}),
+    );
+    call.join().unwrap();
+    w.ok("abort", json!({"bot": bot}));
+    w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "turn_end");
+    // The engine's own card, for a path longer than the chat shows: no code to allow it with.
+    w.ok(
+        "set_permission",
+        json!({"bot": bot, "kind": "write", "level": "ask"}),
+    );
+    w.ok("set_agent", json!({"bot": bot, "command": null}));
+    telegram.say(7, &format!("do write {}", "a".repeat(600)));
+    let card = telegram.heard(7, 4);
+    assert!(card.contains("Too long to show whole"), "{card}");
+    assert!(!card.contains("Reply \"approve"), "{card}");
 }
