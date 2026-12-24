@@ -602,6 +602,79 @@ fn shown(events: &[Event]) -> Vec<Value> {
 }
 
 #[test]
+fn a_row_and_its_question_never_show_half_of_what_was_given() {
+    let mut bridge = Bridge::start("claude-partials");
+    bridge.prompt("claude partials");
+    let events = bridge.rest();
+    let rows = shown(&events);
+    // A connector's tool has no kind Bate knows: its card carries all it was given, a secret
+    // masked.
+    assert_eq!(rows[0][0], "order", "{rows:?}");
+    assert_eq!(rows[0][1]["quantity"], 100);
+    assert_eq!(rows[0][1]["address"], "Elm 1");
+    let card = rows[1][1].as_str().expect("the input on the card");
+    assert_eq!(rows[1][0], Value::Null);
+    for part in ["chair", "100", "Elm 1"] {
+        assert!(card.contains(part), "{card}");
+    }
+    assert!(!card.contains("AAAAAAAAAAAA"), "{card}");
+    assert_eq!(
+        rows[2],
+        json!(["bash", {"description": "Tidy up", "command": "rm -r old"}])
+    );
+    assert_eq!(rows[3], json!(["run", "rm -r old"]));
+    assert_eq!(rows[4][1]["file_path"], "/work/a.txt");
+    assert_eq!(rows[5], json!(["write", "/work/a.txt"]));
+    // Shown though it never ended, and without the half of its arguments that came.
+    assert_eq!(rows[6], json!(["cut", null]), "{rows:?}");
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, Event::ToolEnd { call, is_error: true, .. } if call == "cut"))
+    );
+}
+
+#[test]
+fn only_bates_own_tool_as_the_adapter_names_it_is_allowed_without_asking() {
+    let mut bridge = Bridge::start("claude-lookalikes");
+    bridge.prompt("claude lookalikes");
+    let events = bridge.rest();
+    let asked: Vec<&str> = (events.iter())
+        .filter_map(|e| match e {
+            Event::Question { title, .. } => Some(title.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        asked,
+        ["l911", "l912", "l913", "l914", "l915", "l916", "l917"],
+        "{events:?}"
+    );
+    // The search for a tool's schema acts on nothing: allowed, and no step is shown.
+    let waited = Instant::now();
+    while !bridge.log().contains("\"id\":918,") && waited.elapsed().as_secs() < 5 {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert_eq!(bridge.last_reply(918)["result"]["outcome"]["optionId"], "o");
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, Event::ToolStart { call, .. } if call == "l918")),
+        "{events:?}"
+    );
+}
+
+#[test]
+fn a_turn_that_fails_is_counted_from_the_last_report() {
+    let mut bridge = Bridge::start("claude-cut-off");
+    bridge.prompt("claude cut off");
+    bridge.rest();
+    let usage = serde_json::to_value(&bridge.usage).unwrap();
+    assert_eq!(usage.as_array().map(Vec::len), Some(1), "{usage}");
+    assert_eq!(usage[0]["input"], 19821, "{usage}");
+}
+
+#[test]
 fn the_agents_plan_is_shown_as_the_plan_tool_is() {
     let mut bridge = Bridge::start("plan");
     bridge.prompt("make a plan");

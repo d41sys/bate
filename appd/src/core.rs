@@ -8403,7 +8403,8 @@ impl Core {
                 .map_err(failed)?,
             ),
             Some(Agent::Acp) => Some(
-                BridgeHandle::start(bot.to_owned(), generation, self.tx.clone()).map_err(failed)?,
+                BridgeHandle::start_acp(bot.to_owned(), generation, self.tx.clone())
+                    .map_err(failed)?,
             ),
             None => None,
         };
@@ -13540,6 +13541,15 @@ impl Core {
             )
         {
             let why = Err(format!("`{tool}` is only for a bot's own turn"));
+            return self.refuse_mcp(&bot, &conversation, &tool, arguments, why, reply);
+        }
+        // Off the record, nothing is kept: an unreadable conversation counts as that.
+        if tool == "memory_write" && self.store.ephemeral(&conversation).unwrap_or(true) {
+            let why = Err(
+                "Off-the-record conversation: saving or editing memory notes is \
+                           disabled until this conversation is saved."
+                    .to_owned(),
+            );
             return self.refuse_mcp(&bot, &conversation, &tool, arguments, why, reply);
         }
         if tool == "request_secret" {

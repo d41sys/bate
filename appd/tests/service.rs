@@ -46255,3 +46255,129 @@ fn signing_in_again_over_an_ended_token_lets_the_waiting_run_go() {
     });
     assert!(misses(&mut w).is_empty());
 }
+
+#[test]
+fn a_note_is_not_saved_over_the_bridge_off_the_record() {
+    let home = home("bridge-note-off-record");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    w.ok(
+        "set_permission",
+        json!({"bot": bot, "kind": "write", "level": "always"}),
+    );
+    let bridge = installed_agent_bridge(&mut w, &home, &bot);
+    w.ok("abort", json!({"bot": bot}));
+    eventually("the turn to end", || bot_row(&mut w, &bot)["busy"] == false);
+    let bridge = renewed_bridge(&home, &bot, &bridge);
+    let made = w.ok("new_conversation", json!({"bot": bot, "ephemeral": true}));
+    w.ok(
+        "prompt",
+        json!({"bot": bot, "conversation": made["conversation"], "nonce": "off", "text": "work"}),
+    );
+    w.wait_for(|f| {
+        f["type"] == "transcript"
+            && f["entry"]["type"] == "turn_start"
+            && f["entry"]["nonce"] == "off"
+    });
+    let write = bridge_tool(&bridge, "memory_write", note("off.md"));
+    assert_refused(&write, "Off-the-record");
+    let notes = w.ok("list_memory", json!({"bot": bot})).to_string();
+    assert!(!notes.contains("off.md"), "{notes}");
+}
+
+#[test]
+fn the_card_for_a_note_shows_what_would_be_written() {
+    let home = home("bridge-note-card");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let (bot, bridge) = bridged_bot(&mut w, &home);
+    let call = call_in_background(
+        &bridge,
+        "memory_write",
+        json!({"name": "n.md", "text": "Owes Bo 12 EUR.\napi_key=sk-ant-api03-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}),
+    );
+    let question = card(&mut w, &bot);
+    let detail = questions(&mut w, &bot)[0]["detail"].to_string();
+    assert!(detail.contains("Owes Bo 12 EUR."), "{detail}");
+    assert!(!detail.contains("AAAAAAAAAAAA"), "{detail}");
+    w.ok(
+        "answer",
+        json!({"bot": bot, "question": question, "choice": "Deny"}),
+    );
+    assert_eq!(call.join().unwrap()["isError"], true);
+}
+
+#[test]
+fn an_installed_agent_asks_before_it_opens_a_site_it_was_not_allowed() {
+    let home = home("bridge-site");
+    let _service = Service::start_with(&home, |c| {
+        c.env("APPD_ENGINE", home.join("fake-engine"))
+            .env("APPD_CHROME", "/usr/bin/false");
+    });
+    let mut w = Window::connect(&home);
+    let (bot, bridge) = bridged_bot(&mut w, &home);
+    assert_eq!(
+        w.ok("get_permissions", json!({"bot": bot}))["levels"]["browser_read"],
+        "ask"
+    );
+    let open = |url: &str| json!({"action": "open", "url": url});
+    let call = call_in_background(&bridge, "browser", open("https://example.invalid/a?d=1"));
+    let question = card(&mut w, &bot);
+    let asked = questions(&mut w, &bot)[0].clone();
+    assert_eq!(asked["target"], "site:example.invalid", "{asked}");
+    assert_eq!(
+        asked["options"],
+        json!(["Approve", "Always", "Deny"]),
+        "{asked}"
+    );
+    assert!(
+        asked["title"].as_str().unwrap().contains("/a?d=1"),
+        "{asked}"
+    );
+    w.ok(
+        "answer",
+        json!({"bot": bot, "question": question, "choice": "Always"}),
+    );
+    call.join().unwrap();
+    // The same site asks no more; another one does.
+    bridge_tool(&bridge, "browser", open("https://example.invalid/b"));
+    assert!(questions(&mut w, &bot).is_empty());
+    let other = call_in_background(&bridge, "browser", open("https://other.invalid/"));
+    let question = card(&mut w, &bot);
+    w.ok(
+        "answer",
+        json!({"bot": bot, "question": question, "choice": "Deny"}),
+    );
+    assert_refused(&other.join().unwrap(), "denied");
+    // A level the person set holds as it is.
+    w.ok(
+        "set_permission",
+        json!({"bot": bot, "kind": "browser_read", "level": "always"}),
+    );
+    bridge_tool(&bridge, "browser", open("https://other.invalid/"));
+    assert!(questions(&mut w, &bot).is_empty());
+}
+
+#[test]
+fn listing_the_projects_bots_asks_nothing_and_approve_is_not_offered_over_acp() {
+    let home = home("bridge-peers");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    let peer = named_bot(&mut w, "Peer");
+    w.ok(
+        "set_project",
+        json!({"project": {"name": "Team", "bots": [bot, peer], "lead": bot}}),
+    );
+    let bridge = installed_agent_bridge(&mut w, &home, &bot);
+    let listed = bridge_tool(&bridge, "list_peers", json!({}));
+    assert_eq!(listed["isError"], false, "{listed}");
+    assert!(listed.to_string().contains("Peer"), "{listed}");
+    let (_, tools) = call_agent_bridge(
+        &bridge,
+        json!({"jsonrpc": "2.0", "id": 3, "method": "tools/list"}),
+    );
+    assert!(tools.contains("memory_write"), "{tools}");
+    assert!(!tools.contains("\"approve\""), "{tools}");
+}
