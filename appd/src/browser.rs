@@ -2029,6 +2029,7 @@ impl Browser {
             };
             match jobs.recv_timeout(step) {
                 Ok(Work::Act(job)) => {
+                    let job = *job;
                     if job.cancelled.load(Ordering::SeqCst) {
                         continue;
                     }
