@@ -337,6 +337,8 @@ struct Bridge {
     preparing: HashMap<String, Value>,
     /// What `omp` said of each call, which its request for permission does not repeat.
     announced: HashMap<String, Value>,
+    /// The connectors the running agent was started knowing of, see `held_servers`.
+    started_with: Vec<String>,
     /// Output streamed while a tool call is still in progress, keyed by `toolCallId`.
     in_progress_output: HashMap<String, String>,
     /// How much the model held at the last report, and whether this turn's tokens are counted:
@@ -1535,6 +1537,12 @@ impl Bridge {
     }
 
     /// The bot's connectors as ACP wants them; an agent that takes no http ones gets none.
+    fn starts_anew_for(&self, connectors: &[Connector]) -> bool {
+        matches!(self.known, Some(Known::Opencode))
+            && !self.turn
+            && held_servers(connectors) != self.started_with
+    }
+
     fn servers(&self) -> Value {
         let pairs = |map: &std::collections::BTreeMap<String, String>| -> Value {
             map.iter()
@@ -3514,12 +3522,24 @@ fn version_of(program: &Path) -> Option<[u32; 3]> {
     }
 }
 
+/// The names of the connectors whose tools the agent has to be told to ask about: all it is
+/// given but Bate's own, which the service asks about.
+fn held_servers(connectors: &[Connector]) -> Vec<String> {
+    let mut names: Vec<String> = (connectors.iter())
+        .filter(|c| c.enabled && c.name != "bate")
+        .map(|c| c.name.clone())
+        .collect();
+    names.sort();
+    names
+}
+
 /// Starts the agent in a process group of its own; what it says arrives on `tx`, marked `life`.
 fn spawn_agent(
     program: &str,
     args: &[String],
     life: u32,
     tx: SyncSender<Input>,
+    connectors: &[String],
 ) -> io::Result<(Child, ChildStdin)> {
     let runnable = runnable(program)?;
     let dir = std::env::current_dir()?;
@@ -3534,7 +3554,7 @@ fn spawn_agent(
         Some(Known::Opencode) => {
             let work = std::env::var_os("BATE_WORK_DIR").filter(|d| !d.is_empty());
             let work = work.map_or(dir, PathBuf::from);
-            let settings = asking::opencode_settings(&runnable, &args, &work)?;
+            let settings = asking::opencode_settings(&runnable, &args, &work, connectors)?;
             command.env("OPENCODE_CONFIG_CONTENT", settings);
         }
         _ => {}
@@ -3577,7 +3597,7 @@ fn spawn_agent(
 
 fn start(program: &str, args: &[String]) -> io::Result<(Child, Bridge, mpsc::Receiver<Input>)> {
     let (tx, rx) = mpsc::sync_channel(256);
-    let (child, agent) = spawn_agent(program, args, 0, tx.clone())?;
+    let (child, agent) = spawn_agent(program, args, 0, tx.clone(), &[])?;
     let bridge_tx: SyncSender<Input> = tx.clone();
     thread::spawn(move || {
         let mut stdin = io::stdin().lock();
@@ -3642,6 +3662,7 @@ fn start(program: &str, args: &[String]) -> io::Result<(Child, Bridge, mpsc::Rec
         bridged: Vec::new(),
         preparing: HashMap::new(),
         announced: HashMap::new(),
+        started_with: Vec::new(),
         running: String::new(),
         config_said: None,
         context_said: (0, 0),
@@ -3732,6 +3753,21 @@ pub fn run(args: &[String]) -> i32 {
         let Some(input) = next else {
             break;
         };
+        // `opencode` is told as it starts to ask before a server's tool runs, by the server's
+        // name: for another set of connectors it is started anew.
+        let input = match input {
+            Input::Op(Request {
+                id,
+                op: Op::Connectors { connectors },
+            }) if !bridge.renewing && bridge.starts_anew_for(&connectors) => {
+                let load = bridge.session.is_some();
+                Input::Op(Request {
+                    id,
+                    op: Op::Renew { connectors, load },
+                })
+            }
+            input => input,
+        };
         match input {
             Input::Op(Request { id, op: Op::Stop }) => {
                 respond(id, Ok(()));
@@ -3755,7 +3791,8 @@ pub fn run(args: &[String]) -> i32 {
                 bridge.cancel_terminals();
                 kill_child(&mut child);
                 life += 1;
-                let agent = match spawn_agent(program, rest, life, bridge.tx.clone()) {
+                let servers = held_servers(&connectors);
+                let agent = match spawn_agent(program, rest, life, bridge.tx.clone(), &servers) {
                     Ok((new, agent)) => {
                         child = new;
                         agent
@@ -3767,6 +3804,7 @@ pub fn run(args: &[String]) -> i32 {
                     }
                 };
                 bridge.reset(agent);
+                bridge.started_with = servers;
                 bridge.connectors = connectors;
                 bridge.renewing = true;
                 bridge.initialize(Some((id, session)));

@@ -3307,6 +3307,22 @@ fn opencode_is_started_to_ask_and_its_own_modes_are_left() {
         "mine",
         "build plan mine",
     );
+    // A connector's name is one of those it is told to ask about: it is started anew with it.
+    let connector = proto::connectors::Connector {
+        name: "shop".into(),
+        enabled: true,
+        transport: proto::connectors::Transport::Stdio {
+            command: "/usr/bin/true".into(),
+            args: Vec::new(),
+            env: Default::default(),
+        },
+        oauth: false,
+        client_id: None,
+        signed_in: None,
+        tool_filter: None,
+    };
+    let connectors = vec![connector];
+    assert_eq!(bridge.request(Op::Connectors { connectors }), None);
     bridge.prompt("run it");
     question(&mut bridge);
     let env = fs::read_to_string(bridge.dir.join("env.log")).unwrap();
@@ -3318,6 +3334,7 @@ fn opencode_is_started_to_ask_and_its_own_modes_are_left() {
         serde_json::json!({"*": "ask"})
     );
     assert_eq!(settings["permission"]["edit"], "ask");
+    assert_eq!(settings["permission"]["shop_*"], "ask");
     assert_eq!(
         fs::read_to_string(bridge.dir.join("args.log")).unwrap(),
         "acp"

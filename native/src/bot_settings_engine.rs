@@ -165,13 +165,16 @@ pub fn engine_notice(agent: Option<&[String]>, whole_disk: bool) -> Option<(Stri
         ),
         Some("opencode" | "opencode-ai") => Some(
             "OpenCode asks Bate before it changes a file, runs a command, opens or searches the web, \
-             or works outside its folder, and what your own settings refuse stays refused; this \
-             bot's permissions then decide. It reads without asking, and starts no helper agents.",
+             works outside its folder, or uses a tool of an MCP server, and what your own settings \
+             refuse stays refused; this bot's permissions then decide. It reads without asking, and \
+             starts no helper agents. Tools of your OpenCode plugins and custom tool files run \
+             without asking.",
         ),
         Some("omp") => Some(
             "Unless your omp settings already allow the tool, omp asks Bate before it changes a \
-             file or runs a command; this bot's permissions then decide. It reads files and web \
-             pages without asking, and starts no helper agents.",
+             file, runs a command or uses a tool of an extension or an MCP server; this bot's \
+             permissions then decide. It reads files and web pages, and runs tools that declare \
+             they only read, without asking, and starts no helper agents.",
         ),
         _ => None,
     }

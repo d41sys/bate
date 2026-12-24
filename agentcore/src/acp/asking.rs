@@ -56,27 +56,140 @@ fn create_private(path: &Path) -> io::Result<fs::File> {
         .open(path)
 }
 
-/// `OPENCODE_CONFIG_CONTENT` for this run: asked about are edits, shell commands, the web and
-/// folders outside the one it works in. It is worked out from `opencode`'s own account of its
+/// `opencode`'s own tools that only read or keep its own notes: an `allow` of these stays.
+const OWN: [&str; 12] = [
+    "read",
+    "glob",
+    "grep",
+    "list",
+    "lsp",
+    "todowrite",
+    "todoread",
+    "skill",
+    "question",
+    "plan_enter",
+    "plan_exit",
+    "doom_loop",
+];
+
+/// The server of Bate's own tools: the service asks about those itself.
+const BRIDGE: &str = "bate";
+
+/// `OPENCODE_CONFIG_CONTENT` for this run: asked about are edits, shell commands, the web,
+/// folders outside the one it works in, the tools of MCP servers (the person's and those Bate
+/// hands it, `connectors`) and whatever else their settings allow. It is worked out from `opencode`'s own account of its
 /// settings, so that what the person refuses stays refused.
 pub(super) fn opencode_settings(
     program: &Path,
     args: &[String],
     work: &Path,
+    connectors: &[String],
 ) -> io::Result<String> {
     let settings = read_settings(program, args, work)?;
-    let mut held = json!({"permission": held_rules(&settings["permission"], None)?});
+    let common = &settings["permission"];
+    let mut rules = held_rules(common, None)?;
+    let own = (settings["mcp"].as_object().into_iter().flatten())
+        .filter(|(_, server)| server["enabled"] != false)
+        .map(|(name, _)| name);
+    hold_servers(&mut rules, common, own.chain(connectors))?;
+    spare_bridge(&mut rules, common, common);
+    let mut held = json!({});
+    // An empty object laid over a single word would replace it.
+    if !rules.is_empty() {
+        held["permission"] = Value::Object(rules);
+    }
     // What an agent of the person's own allows is decided after the rules for all of them.
     for (name, agent) in settings["agent"].as_object().into_iter().flatten() {
         let rules = &agent["permission"];
         if !rules.is_null() {
-            let rules = held_rules(rules, Some(name))?;
+            let mut held_own = held_rules(rules, Some(name))?;
+            spare_bridge(&mut held_own, rules, common);
+            let rules = held_own;
             if !rules.is_empty() {
                 held["agent"][name]["permission"] = Value::Object(rules);
             }
         }
     }
     Ok(held.to_string())
+}
+
+/// How `opencode` writes a server's name in the names of its tools.
+fn tool_prefix(server: &str) -> String {
+    let plain = |c: char| match c.is_ascii_alphanumeric() || c == '-' {
+        true => c,
+        false => '_',
+    };
+    server.chars().map(plain).chain(['_']).collect()
+}
+
+fn refuses(rule: &Value) -> bool {
+    rule == "deny"
+        || (rule.as_object()).is_some_and(|patterns| patterns.values().any(|a| a == "deny"))
+}
+
+/// Whether the rule named `key` speaks of some tool that begins with `prefix`, and whether of
+/// all of them.
+fn speaks_of(key: &str, prefix: &str) -> (bool, bool) {
+    let plain = key.find(['*', '?']).map_or(key, |at| &key[..at]);
+    let open = plain.len() < key.len();
+    let some = plain.starts_with(prefix) || (open && prefix.starts_with(plain));
+    let all = key.strip_suffix('*') == Some(plain) && prefix.starts_with(plain);
+    (some, all)
+}
+
+/// Adds `<server>_*: ask` for every server. `opencode` takes the last rule that matches, and a
+/// rule the person does not have yet lands after all of theirs, so none is added where it would
+/// lift a refusal.
+fn hold_servers<'a>(
+    out: &mut Map<String, Value>,
+    rules: &Value,
+    servers: impl Iterator<Item = &'a String>,
+) -> io::Result<()> {
+    if rules == "deny" {
+        return Ok(());
+    }
+    'server: for server in servers.filter(|s| *s != BRIDGE) {
+        let prefix = tool_prefix(server);
+        let all = format!("{prefix}*");
+        if !rules[&all].is_null() {
+            continue;
+        }
+        let mut refused = None;
+        for (key, rule) in rules.as_object().into_iter().flatten() {
+            let (some, every) = speaks_of(key, &prefix);
+            if !some || !refuses(rule) {
+                continue;
+            }
+            if every && rule == "deny" {
+                // All of it is refused as it is.
+                continue 'server;
+            }
+            refused = Some(key);
+        }
+        if let Some(key) = refused {
+            return Err(io::Error::other(format!(
+                "OpenCode's `permission.{key}` refuses some tools of the MCP server `{server}`, \
+                 which Bate cannot make ask without lifting that refusal: add `\"{all}\": \
+                 \"ask\"` to `permission`, before it"
+            )));
+        }
+        out.insert(all, json!("ask"));
+    }
+    Ok(())
+}
+
+/// A rule for all tools would have Bate's own asked about twice: by `opencode` and by the
+/// service. `rules` are those the rule for all is in.
+fn spare_bridge(out: &mut Map<String, Value>, rules: &Value, common: &Value) {
+    let asks = rules == "allow" || rules == "ask" || rules["*"] == "allow" || rules["*"] == "ask";
+    let prefix = tool_prefix(BRIDGE);
+    let refused = [rules, common].iter().any(|rules| {
+        (rules.as_object().into_iter().flatten())
+            .any(|(key, rule)| speaks_of(key, &prefix).0 && refuses(rule))
+    });
+    if asks && !refused {
+        out.insert(format!("{prefix}*"), json!("allow"));
+    }
 }
 
 /// The rules that, merged over `rules`, turn every `allow` of an action that changes something
@@ -107,6 +220,28 @@ fn held_rules(rules: &Value, agent: Option<&str>) -> io::Result<Map<String, Valu
     let everything = &rules["*"];
     if everything == "allow" {
         out.insert("*".into(), json!("ask"));
+    }
+    // What else they allow, by name or by pattern, asks as well.
+    for (key, rule) in rules.as_object().into_iter().flatten() {
+        let key = key.as_str();
+        if key == "*" || key == "task" || HELD.contains(&key) || OWN.contains(&key) {
+            continue;
+        }
+        match rule {
+            Value::String(one) if one == "allow" => {
+                out.insert(key.into(), json!("ask"));
+            }
+            Value::Object(patterns) => {
+                let held: Map<String, Value> = (patterns.iter())
+                    .filter(|(_, action)| *action == "allow")
+                    .map(|(pattern, _)| (pattern.clone(), json!("ask")))
+                    .collect();
+                if !held.is_empty() {
+                    out.insert(key.into(), Value::Object(held));
+                }
+            }
+            _ => {}
+        }
     }
     for key in HELD {
         match &rules[key] {
@@ -228,6 +363,36 @@ mod tests {
             ),
             json!({"edit": "ask"})
         );
+    }
+
+    #[test]
+    fn opencode_is_made_to_ask_before_a_servers_tool_without_lifting_a_refusal() {
+        let held = |given: Value| {
+            let servers = ["my srv".to_owned(), "bate".to_owned()];
+            let mut out = held_rules(&given, None).unwrap();
+            hold_servers(&mut out, &given, servers.iter())?;
+            spare_bridge(&mut out, &given, &given);
+            Ok::<_, io::Error>(Value::Object(out))
+        };
+        let rules = held(json!({"*": "allow", "other_*": "allow", "read": "allow"})).unwrap();
+        assert_eq!(rules["my_srv_*"], "ask");
+        assert_eq!(rules["other_*"], "ask");
+        assert_eq!(rules["bate_*"], "allow");
+        assert!(rules.get("read").is_none(), "{rules}");
+        // Their own rule for the server stays where it is, and asks if it allowed.
+        let rules = held(json!({"my_srv_*": "allow", "my_srv_drop": "deny"})).unwrap();
+        assert_eq!(rules["my_srv_*"], "ask");
+        // All of it refused: nothing is added. Some of it: no rule can go after the refusal.
+        for all in [json!({"my_srv_*": "deny"}), json!({"my*": "deny"})] {
+            let rules = held(all).unwrap();
+            assert_ne!(rules["my_srv_*"], "ask", "{rules}");
+        }
+        for some in [json!({"my_srv_drop": "deny"}), json!({"*_drop": "deny"})] {
+            assert!(held(some.clone()).is_err(), "{some}");
+        }
+        // A refusal of Bate's own tools is left alone.
+        let rules = held(json!({"*": "allow", "bate_*": "deny"})).unwrap();
+        assert!(rules.get("bate_*").is_none(), "{rules}");
     }
 
     #[test]
