@@ -18,16 +18,6 @@ fn press(w: &mut World, key: &str) {
     w.rt.finish_rows();
 }
 
-/// Takes in what was sent before this: a frame is in once a reply that follows it is.
-fn sync(w: &mut World) {
-    let lists = requests_of(&w.service, "list_bots").len();
-    w.service.send(json!({"type": "settings_changed"}));
-    let _ = lists;
-    std::thread::sleep(std::time::Duration::from_millis(200));
-    settle(&mut w.rt, |a| a.state.idle());
-    rest(&mut w.rt);
-}
-
 /// Waits for what the last press asked for, and for the rows it moved.
 fn quiet(w: &mut World) {
     settle(&mut w.rt, |a| a.state.idle() && !sheet::busy(a));
@@ -66,7 +56,7 @@ fn the_chat_says_who_has_the_bots_browser_and_offers_what_can_be_done() {
 
     // The bot uses it, in this conversation.
     browser(&mut w, json!({"browserUse": "c-b1"}));
-    assert!(shows(&mut w.rt, "Maple's browser is in use."));
+    assert!(shows(&mut w.rt, "Maple is using its browser."));
     // The same button comes first in every banner.
     let first = |w: &mut World, other: &str| {
         by_key(&mut w.rt, "show-browser").x < by_key(&mut w.rt, other).x
@@ -79,7 +69,7 @@ fn the_chat_says_who_has_the_bots_browser_and_offers_what_can_be_done() {
     browser(&mut w, json!({"browserUse": "c-b1-plums"}));
     assert!(shows(
         &mut w.rt,
-        "Maple's browser is in use in another conversation."
+        "Maple is using its browser in another conversation."
     ));
 
     // The person has it.
@@ -106,15 +96,28 @@ fn the_chat_says_who_has_the_bots_browser_and_offers_what_can_be_done() {
     assert!(has_key(&mut w.rt, "hand-back-browser"));
 
     // The bot's engine stops: the person still has the browser, with no new row to say so.
+    // That it no longer uses it shows that the frame is in.
+    browser(
+        &mut w,
+        json!({"browserTaken": true, "browserClosed": true, "browserUse": "c-b1"}),
+    );
     w.service
         .send(json!({"type": "engine_stopped", "bot": "b1"}));
-    sync(&mut w);
-    assert!(shows(&mut w.rt, "You have Maple's browser"));
-    // And the bot no longer uses it.
+    settle(&mut w.rt, |a| {
+        a.state.bots.iter().all(|b| b.browser_use.is_none())
+    });
+    rest(&mut w.rt);
+    assert!(shows(
+        &mut w.rt,
+        "You have Maple's browser, which is closed."
+    ));
     browser(&mut w, json!({"browserUse": "c-b1"}));
     w.service
         .send(json!({"type": "engine_stopped", "bot": "b1"}));
-    sync(&mut w);
+    settle(&mut w.rt, |a| {
+        a.state.bots.iter().all(|b| b.browser_use.is_none())
+    });
+    rest(&mut w.rt);
     assert!(!has_key(&mut w.rt, "browser-banner"));
 
     browser(&mut w, json!({}));
@@ -132,7 +135,7 @@ fn teach_this_in_the_plus_menu_records_from_the_chat_and_saves_only_after_a_revi
     assert!(shows(&mut w.rt, "Recorded: the pages you open"));
     assert!(shows(
         &mut w.rt,
-        "Not recorded: what you type in fields for passwords"
+        "Not recorded: anything you type or choose in a field."
     ));
     assert!(shows(&mut w.rt, "Up to 100 steps are kept."));
     assert!(requests_of(&w.service, "start_recording").is_empty());
@@ -147,18 +150,24 @@ fn teach_this_in_the_plus_menu_records_from_the_chat_and_saves_only_after_a_revi
         "Recording what you do in Maple's browser."
     ));
 
-    // Pressed twice: one stop, so the steps are not asked for again and lost.
+    // Pressed twice before the reply: one stop, so the steps are not asked for again and lost.
+    w.service.hold("stop_recording");
     assert!(w.rt.press_key("stop-recording"));
     w.rt.finish_rows();
     let _ = w.rt.press_key("stop-recording");
+    w.service.wait_request(|r| r["type"] == "stop_recording");
+    w.service.release("stop_recording");
     assert_eq!(sent(&mut w, "stop_recording")["bot"], "b1");
     assert_eq!(requests_of(&w.service, "stop_recording").len(), 1);
     // A press beside the review does not throw it away.
     w.rt.pointer_down(4.0, 700.0);
     w.rt.pointer_up(4.0, 700.0);
-    assert!(w.rt.key_down(&KeyEvent::new("Escape")) || true);
+    let _ = w.rt.key_down(&KeyEvent::new("Escape"));
     rest(&mut w.rt);
-    assert!(shows(&mut w.rt, "Review recorded skill"));
+    assert!(
+        shows(&mut w.rt, "Review recorded skill"),
+        "only Cancel does"
+    );
     assert!(requests_of(&w.service, "save_recorded_skill").is_empty());
     assert!(!has_key(&mut w.rt, "browser-banner"));
     press(&mut w, "sheet-go");
@@ -228,4 +237,62 @@ fn steps_left_out_of_a_recording_are_said_in_its_review() {
     press(&mut w, "stop-recording");
     sent(&mut w, "stop_recording");
     assert!(shows(&mut w.rt, "Only the first 100 steps were kept."));
+}
+
+#[test]
+fn what_a_step_typed_is_written_by_the_person_in_the_review_and_never_prefilled() {
+    let mut w = opened("b1");
+    browser(&mut w, json!({"recording": true}));
+    w.service.answer(
+        "stop_recording",
+        json!({"name": "find", "description": "Find.", "steps": 1,
+               "fields": [{"step": 1, "label": "Search"}],
+               "markdown": "---\nname: find\ndescription: Find.\n---\n1. Type in \"Search\".\n"}),
+    );
+    press(&mut w, "stop-recording");
+    sent(&mut w, "stop_recording");
+    assert!(shows(
+        &mut w.rt,
+        "Step 1, type in \"Search\" (optional value)"
+    ));
+    let key = "skills:review:value:1";
+    assert_eq!(node_of(&mut w.rt, key).expect("the box")["value"], "");
+    type_into(&mut w, key, "blue plums");
+    press(&mut w, "sheet-go");
+    let saved = sent(&mut w, "save_recorded_skill");
+    let markdown = saved["markdown"].as_str().expect("markdown");
+    assert!(
+        markdown.ends_with("Values to use:\n- Step 1, \"Search\": blue plums\n"),
+        "{markdown}"
+    );
+}
+
+#[test]
+fn a_recording_is_thrown_away_from_its_banner() {
+    let mut w = opened("b1");
+    browser(&mut w, json!({"recording": true}));
+    press(&mut w, "discard-recording");
+    let asked = sent(&mut w, "stop_recording");
+    assert_eq!(
+        (&asked["bot"], &asked["discard"]),
+        (&json!("b1"), &json!(true))
+    );
+    assert!(!shows(&mut w.rt, "Review recorded skill"));
+}
+
+#[test]
+fn a_stop_whose_reply_is_lost_with_the_connection_is_said_and_can_be_pressed_again() {
+    let mut w = opened("b1");
+    browser(&mut w, json!({"recording": true}));
+    w.service.hold("stop_recording");
+    press(&mut w, "stop-recording");
+    w.service.wait_request(|r| r["type"] == "stop_recording");
+    w.service
+        .send(json!({"type": "hello", "app": "appd", "protocols": [1], "pid": 2}));
+    settle(&mut w.rt, |a| a.state.error.is_some() && a.state.idle());
+    rest(&mut w.rt);
+    assert!(shows(&mut w.rt, "The connection was lost"));
+    press(&mut w, "stop-recording");
+    settle(&mut w.rt, |_| true);
+    assert_eq!(requests_of(&w.service, "stop_recording").len(), 2);
 }

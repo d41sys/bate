@@ -65,7 +65,7 @@ fn watch(app: &mut App) -> Vec<String> {
 pub fn enter(app: &mut App) -> Vec<String> {
     app.addons = Page::default();
     app.connectors = connectors::Page::default();
-    app.skills = skills::Page::default();
+    app.skills.fresh();
     app.workplaces = workplaces::Page::default();
     app.plugins = plugins::Page::default();
     watch(app)
@@ -83,7 +83,7 @@ pub fn show(app: &mut App, tab: Tab) {
         ..Page::default()
     };
     app.connectors = connectors::Page::default();
-    app.skills = skills::Page::default();
+    app.skills.fresh();
     app.workplaces = workplaces::Page::default();
     app.plugins = plugins::Page::default();
     let lines = watch(app);

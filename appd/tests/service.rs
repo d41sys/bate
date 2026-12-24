@@ -8108,7 +8108,7 @@ fn headless_chrome(home: &Home) -> PathBuf {
     let chrome = home.join("chrome");
     fs::write(
         &chrome,
-        "#!/bin/sh\nexec \"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome\" --headless=new --use-mock-keychain --remote-debugging-port=0 \"$@\"\n",
+        "#!/bin/sh\nexec \"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome\" --headless=new --use-mock-keychain --disable-features=MacAppCodeSignClone --remote-debugging-port=0 \"$@\"\n",
     )
     .unwrap();
     fs::set_permissions(&chrome, fs::Permissions::from_mode(0o755)).unwrap();
@@ -22941,6 +22941,7 @@ while True:
         for ev in events:
             send({
                 'method': 'Runtime.bindingCalled',
+                'sessionId': 's1',
                 'params': {'name': 'bateUser', 'payload': json.dumps(ev)},
             })
         send({'id': mid, 'result': {}})
@@ -22997,13 +22998,11 @@ while True:
         md.contains("1. Open `https://shop.example.com/login`."),
         "{md}"
     );
-    assert!(
-        md.contains("2. Type `Secret: api_token` into \"API Token\" (`#tok`)."),
-        "{md}"
-    );
-    assert!(
-        md.contains("3. Type `Secret: shop_pass` into password field \"Password\" (`#pw`)."),
-        "{md}"
+    assert!(md.contains("2. Type in \"API Token\" (`#tok`)."), "{md}");
+    assert!(md.contains("3. Type in \"Password\" (`#pw`)."), "{md}");
+    assert_eq!(
+        stopped["fields"],
+        json!([{"step": 2, "label": "API Token"}, {"step": 3, "label": "Password"}])
     );
     assert!(md.contains("4. Click button \"Sign in\" (`#go`)."), "{md}");
     assert!(!md.contains("top-secret-api-999"), "{md}");
@@ -46375,8 +46374,8 @@ while True:
 }
 
 #[test]
-fn a_recording_leaves_out_a_password_the_page_shows_as_text() {
-    let home = home("record-shown-password");
+fn a_recording_keeps_nothing_typed_or_chosen_and_no_query() {
+    let home = home("record-nothing-typed");
     let chrome = headless_chrome(&home);
     let _service = Service::start_with(&home, |c| {
         c.env("APPD_ENGINE", home.join("fake-engine"))
@@ -46386,51 +46385,107 @@ fn a_recording_leaves_out_a_password_the_page_shows_as_text() {
     let mut w = Window::connect(&home);
     let bot = w.create_bot();
     let (site, _seen) = web_site();
-    w.ok("start_recording", json!({"bot": bot, "url": site}));
+    let url = format!("{site}/find?token=query-secret#fragment-secret");
+    w.ok("start_recording", json!({"bot": bot, "url": url}));
 
     let mut person = DevTools::connect(&home.join("browsers").join(&bot));
-    // The page shows the password as text before the person ever touches the field.
     person.eval(
-        "document.body.innerHTML = '<input id=name><input id=pw type=password>\
-         <input id=code autocomplete=cc-csc><input name=cvv>\
-         <input autocomplete=new-password><iframe></iframe>'; \
-         const f = document.querySelector('iframe').contentDocument; \
-         f.body.innerHTML = '<input id=inner type=password>'",
+        "document.body.innerHTML = '<label>Search<input id=q></label>\
+         <label>Note<textarea id=t>old-note</textarea></label>\
+         <input aria-label=\"Order 482913\" id=o>\
+         <div id=ed contenteditable aria-label=Body></div>\
+         <iframe srcdoc=\"<input aria-label=Framed>\"></iframe>'",
     );
-    person.eval("document.getElementById('pw').type = 'text'");
+    let session = person.page();
+    person.call(
+        Some(&session),
+        "Runtime.evaluate",
+        json!({"awaitPromise": true, "expression":
+            "new Promise(done => document.querySelector('iframe').onload = done)"}),
+    );
     let mut fill = |find: &str, text: &str| {
         person.eval(&format!("{find}.focus()"));
         person.type_text(text);
         person.eval(&format!("{find}.blur()"));
     };
-    fill("document.getElementById('name')", "Ada Lovelace");
-    fill("document.getElementById('pw')", "shown-hunter2");
-    fill("document.getElementById('code')", "card-code-917");
-    fill("document.querySelector('[name=cvv]')", "cvv-code-418");
+    fill("document.getElementById('q')", "typed-plums");
+    fill("document.getElementById('t')", "typed-note");
+    fill("document.getElementById('o')", "typed-order");
+    fill("document.getElementById('ed')", "typed-body");
     fill(
-        "document.querySelector('[autocomplete=new-password]')",
-        "new-pass-555",
-    );
-    fill(
-        "document.querySelector('iframe').contentDocument.getElementById('inner')",
-        "framed-secret-7",
+        "document.querySelector('iframe').contentDocument.querySelector('input')",
+        "framed-words",
     );
 
     let stopped = w.ok("stop_recording", json!({"bot": bot}));
     let draft = stopped["markdown"].as_str().unwrap();
-    assert!(
-        draft.contains("Ada Lovelace"),
-        "typing is recorded: {draft}"
-    );
-    for secret in [
-        "shown-hunter2",
-        "card-code-917",
-        "cvv-code-418",
-        "new-pass-555",
-        "framed-secret-7",
+    for named in [
+        "Type in \"Search\"",
+        "Type in \"Note\"",
+        "Type in \"Framed\"",
     ] {
-        assert!(!draft.contains(secret), "{secret} in {draft}");
+        assert!(draft.contains(named), "{named} is not in {draft}");
     }
+    assert!(draft.contains(&format!("Open `{site}/find`.")), "{draft}");
+    for gone in [
+        "typed-",
+        "old-note",
+        "framed-words",
+        "query-secret",
+        "fragment-secret",
+        "482913",
+    ] {
+        assert!(!draft.contains(gone), "{gone} in {draft}");
+    }
+}
+
+#[test]
+fn a_step_counts_only_from_the_tab_in_front_and_twice_is_twice() {
+    let (home, _service, mut w, bot) = browser_service("record-sessions");
+    fs::write(home.join("twice"), "").unwrap();
+    w.ok(
+        "start_recording",
+        json!({"bot": bot, "url": "https://example.com/"}),
+    );
+    let stopped = w.ok("stop_recording", json!({"bot": bot}));
+    assert_eq!(stopped["steps"], 2, "{stopped}");
+}
+
+#[test]
+fn a_recording_that_is_starting_is_kept_from_a_new_profile_and_a_new_limit() {
+    let (home, _service, mut w, bot) = browser_service("record-slow");
+    let gate = home.join("slow");
+    let made = std::process::Command::new("mkfifo").arg(&gate).status();
+    assert!(made.unwrap().success());
+    let start = w.send(
+        "start_recording",
+        json!({"bot": bot, "url": "https://example.com/"}),
+    );
+    eventually("the page asked for", || {
+        complete_lines(&home.join("chrome.log"))
+            .iter()
+            .any(|l| l == "Page.navigate")
+    });
+    let profile = w.err("set_bot", json!({"bot": bot, "browserProfile": "work"}));
+    assert_eq!(profile["code"], "busy", "{profile}");
+    let limit = w.err("set_network", json!({"bot": bot, "hosts": ["example.com"]}));
+    assert_eq!(limit["code"], "busy", "{limit}");
+    assert_eq!(row_of(&mut w)["network"], Value::Null, "nothing was stored");
+    fs::write(&gate, "go").unwrap();
+    fs::remove_file(&gate).unwrap();
+    let started = w.wait_for(|f| f["type"] == "response" && f["id"] == start.as_str());
+    assert_eq!(started["success"], true, "{started}");
+
+    // Thrown away: nothing is drafted and the browser is the bot's again.
+    let gone = w.ok("stop_recording", json!({"bot": bot, "discard": true}));
+    assert_eq!(gone["markdown"], Value::Null, "{gone}");
+    assert_eq!(row_of(&mut w)["recording"], Value::Null);
+    assert_eq!(row_of(&mut w)["browserTaken"], Value::Null);
+
+    // What the person has stays theirs when the limit changes the browser.
+    w.ok("take_over_browser", json!({"bot": bot}));
+    w.ok("set_network", json!({"bot": bot, "hosts": ["example.com"]}));
+    assert_eq!(row_of(&mut w)["browserTaken"], true);
 }
 
 /// A browser over the pipe that answers everything, writes down how it was started and what it is
@@ -46463,6 +46518,10 @@ while True:
     buf.clear()
     method = msg.get('method')
     log('chrome.log', method)
+    if method == 'Page.navigate' and os.path.exists(os.path.join(here, 'slow')):
+        # Blocks until the test writes to the pipe.
+        with open(os.path.join(here, 'slow')) as gate:
+            gate.read()
     results = {
         'Target.getTargets': {'targetInfos': [{'targetId': 't1', 'type': 'page'}]},
         'Target.createTarget': {'targetId': 't1'},
@@ -46475,10 +46534,15 @@ while True:
     if method == 'Page.navigate':
         if os.path.exists(os.path.join(here, 'navigate-fails')):
             result = {'errorText': 'net::ERR_TIMED_OUT'}
+        elif os.path.exists(os.path.join(here, 'twice')):
+            payload = json.dumps({'kind': 'click', 'url': 'https://example.com/', 'label': 'Next'})
+            for session in ['s1', 'old', 's1', 'old']:
+                send({'method': 'Runtime.bindingCalled', 'sessionId': session,
+                      'params': {'name': 'bateUser', 'payload': payload}})
         elif os.path.exists(os.path.join(here, 'steps')):
             for n in range(int(open(os.path.join(here, 'steps')).read())):
                 payload = {'kind': 'click', 'url': 'https://example.com/', 'label': 'b%d' % n}
-                send({'method': 'Runtime.bindingCalled',
+                send({'method': 'Runtime.bindingCalled', 'sessionId': 's1',
                       'params': {'name': 'bateUser', 'payload': json.dumps(payload)}})
     send({'id': msg.get('id'), 'result': result})
     if method == 'Browser.close':

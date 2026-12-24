@@ -2584,7 +2584,7 @@ fn an_offer_is_answered_only_by_a_shortcut_that_was_saved() {
 }
 
 #[test]
-fn a_shortcut_set_in_settings_ends_the_offer() {
+fn a_shortcut_already_kept_ends_the_offer_for_good() {
     let home = Home::new("offer-settings");
     let offered = |after: fn(&Fixture)| {
         shell_from(Setup {

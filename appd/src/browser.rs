@@ -87,80 +87,50 @@ const BINDING: &str = "bateUser";
 const WORLD: &str = "bate";
 /// Runs in the isolated world of every page: input that a person made (not a script) is
 /// the user taking over, and while a skill recording is active, structured steps are sent
-/// over the same isolated-world binding. Password fields never have their values read.
+/// over the same isolated-world binding. What is in a field is never read.
 const WATCH: &str = r#"(() => {
   if (globalThis.__bateWatched) return;
   globalThis.__bateWatched = true;
   for (const t of ['pointerdown', 'mousedown', 'keydown', 'touchstart']) {
     addEventListener(t, e => { if (e.isTrusted) bateUser(t); }, true);
   }
-  const clean = s => String(s || '').trim().replace(/\s+/g, ' ').slice(0, 120);
-  // A field is secret when it is, was or reads like one for a password or a code, and it stays
-  // secret: "show password" makes it a text field. In doubt, its value is left out.
-  const secret = new WeakSet();
-  const AUTO = /(current|new)-password|one-time-code|cc-(number|csc|exp)/i;
-  const WORDS = /passw|pass.?(word|code|phrase)|pwd|secret|cvc|cvv|\bcsc\b|card.?(number|num|no\b)|cardnum|\botp\b|one.?time|\bpin\b/i;
-  const mark = el => {
-    if (!el || (el.tagName !== 'INPUT' && el.tagName !== 'TEXTAREA') || secret.has(el)) return;
-    const get = n => el.getAttribute(n) || '';
-    const labels = Array.from(el.labels || [], l => l.textContent).join(' ');
-    if (el.type === 'password' || AUTO.test(get('autocomplete'))
-        || WORDS.test([get('name'), get('id'), get('aria-label'), get('placeholder'), labels].join(' '))) secret.add(el);
+  // A name or a piece of text of the page, never one that holds a number such as a code.
+  const clean = s => {
+    const text = String(s || '').trim().replace(/\s+/g, ' ');
+    return /\d{4}/.test(text) ? '' : text.slice(0, 40);
   };
-  const sweep = node => {
-    if (!node || !node.querySelectorAll) return;
-    mark(node);
-    node.querySelectorAll('input,textarea').forEach(mark);
-  };
-  const changed = records => {
-    for (const r of records) {
-      if (r.type === 'childList') r.addedNodes.forEach(sweep);
-      else {
-        if (r.attributeName === 'type' && /^password$/i.test(r.oldValue || '')) secret.add(r.target);
-        mark(r.target);
-      }
-    }
-  };
-  const seen = new MutationObserver(changed);
-  seen.observe(document, { subtree: true, childList: true, attributes: true,
-    attributeFilter: ['type', 'autocomplete'], attributeOldValue: true });
-  const look = () => { changed(seen.takeRecords()); sweep(document); };
-  look();
-  // Before the page's own handlers, which may turn a password field into a text field.
-  for (const t of ['pointerdown', 'keydown', 'focusin']) addEventListener(t, look, true);
-  const isPw = el => {
-    changed(seen.takeRecords());
-    mark(el);
-    return !!el && secret.has(el);
-  };
-  // An address, with what reads like a password or a code in its query left out.
-  const address = () => {
-    try {
-      const u = new URL(location.href);
-      let cut = false;
-      for (const k of [...u.searchParams.keys()]) {
-        if (WORDS.test(k) || /token|secret|\bcode\b|\bkey\b|auth|session/i.test(k)) { u.searchParams.set(k, '...'); cut = true; }
-      }
-      return (cut ? u.href : location.href).slice(0, 2000);
-    } catch (_) { return ''; }
+  const FIELDS = 'input,textarea,select,[contenteditable]';
+  // The words of `el` without what is in a field inside it.
+  const textOf = el => {
+    if (!el.querySelector(FIELDS)) return el.innerText;
+    const copy = el.cloneNode(true);
+    copy.querySelectorAll(FIELDS).forEach(n => n.remove());
+    return copy.textContent;
   };
   const labelOf = el => {
     if (!el) return '';
     if (el.id) {
       const l = document.querySelector(`label[for="${CSS.escape(el.id)}"]`);
-      if (l && l.innerText) return clean(l.innerText);
+      if (l && textOf(l)) return clean(textOf(l));
     }
     const wrap = el.closest && el.closest('label');
-    if (wrap && wrap.innerText) return clean(wrap.innerText);
-    return clean(el.getAttribute && (el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.getAttribute('title') || el.getAttribute('name')) || (isPw(el) ? '' : el.innerText));
+    if (wrap && textOf(wrap).trim()) return clean(textOf(wrap));
+    const get = n => el.getAttribute && el.getAttribute(n);
+    const named = get('aria-label') || get('placeholder') || get('title') || get('name');
+    if (named) return clean(named);
+    // What a field holds is never its name.
+    return el.matches(FIELDS) || el.isContentEditable ? '' : clean(textOf(el));
   };
+  // An address as its scheme, host and path: no query, no fragment, no user.
+  const address = () => (location.protocol + '//' + location.host + location.pathname).slice(0, 2000);
   const selOf = el => {
     if (!el || !el.tagName) return '';
-    if (el.id) return '#' + el.id.slice(0, 60);
+    const short = v => v && !/\d{4}/.test(v) ? v.slice(0, 60) : '';
+    if (short(el.id)) return '#' + short(el.id);
     const tid = el.getAttribute && el.getAttribute('data-testid');
-    if (tid) return `[data-testid="${tid.slice(0, 60)}"]`;
+    if (short(tid)) return `[data-testid="${short(tid)}"]`;
     const name = el.getAttribute && el.getAttribute('name');
-    if (name) return `${el.tagName.toLowerCase()}[name="${name.slice(0, 60)}"]`;
+    if (short(name)) return `${el.tagName.toLowerCase()}[name="${short(name)}"]`;
     return el.tagName.toLowerCase();
   };
   const roleOf = el => {
@@ -172,7 +142,7 @@ const WATCH: &str = r#"(() => {
     if (tag === 'button') return 'button';
     if (tag === 'select') return 'select';
     if (tag === 'textarea') return 'field';
-    if (tag === 'input') return isPw(el) ? 'password' : (el.type || 'field');
+    if (tag === 'input') return el.type || 'field';
     return tag;
   };
   const send = obj => { try { bateUser(JSON.stringify(obj)); } catch (_) {} };
@@ -192,15 +162,10 @@ const WATCH: &str = r#"(() => {
   addEventListener('change', e => {
     if (!e.isTrusted || !(e.target instanceof Element)) return;
     const el = e.target;
-    if (el.tagName === 'SELECT') {
-      const opt = el.selectedOptions && el.selectedOptions[0] ? clean(el.selectedOptions[0].text) : '';
-      send({ kind: 'select', role: 'select', label: labelOf(el), selector: selOf(el), value: opt, url: address() });
-      return;
-    }
-    if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {
-      const pw = isPw(el);
-      send({ kind: 'type', role: roleOf(el), label: labelOf(el), selector: selOf(el), value: pw ? '' : String(el.value || '').slice(0, 500), password: pw, url: address() });
-    }
+    const kind = el.tagName === 'SELECT' ? 'select'
+      : el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' ? 'type' : '';
+    // Which field, never what is in it.
+    if (kind) send({ kind, role: roleOf(el), label: labelOf(el), selector: selOf(el), url: address() });
   }, true);
 })();"#;
 
@@ -218,10 +183,6 @@ pub struct RecordedStep {
     pub label: String,
     #[serde(default)]
     pub selector: String,
-    #[serde(default)]
-    pub value: String,
-    #[serde(default)]
-    pub password: bool,
 }
 
 /// What a `type` action puts in a field.
@@ -1849,7 +1810,8 @@ pub fn draft_skill(
     description: &str,
     steps: &[RecordedStep],
     secrets: &[Secret],
-) -> String {
+) -> (String, Vec<(usize, String)>) {
+    let mut fields = Vec::new();
     let mut out = format!(
         "---\nname: {name}\ndescription: {description}\n---\n\n\
          Use the browser tool to repeat this workflow:\n\n"
@@ -1882,22 +1844,18 @@ pub fn draft_skill(
                 };
                 lines.push(format!("Click {role} {target}."));
             }
-            "select" => {
-                let opt = redact_step_value(&step.value, secrets);
-                lines.push(format!("Select `{opt}` in {target}."));
-            }
-            "type" => {
-                if step.password {
-                    let secret_ref = secrets
-                        .iter()
-                        .find(|s| proto::secrets::origin_allowed(&s.site, &step.url))
-                        .map(|s| format!("Secret: {}", s.name))
-                        .unwrap_or_else(|| "Secret: <secret-name>".to_owned());
-                    lines.push(format!("Type `{secret_ref}` into password field {target}."));
+            "select" | "type" => {
+                let verb = if step.kind == "type" {
+                    "Type"
                 } else {
-                    let val = redact_step_value(&step.value, secrets);
-                    lines.push(format!("Type `{val}` into {target}."));
-                }
+                    "Choose"
+                };
+                let named = [&clean_label, &clean_selector]
+                    .into_iter()
+                    .find(|n| !n.is_empty())
+                    .map_or("the field", String::as_str);
+                fields.push((lines.len() + 1, named.to_owned()));
+                lines.push(format!("{verb} in {target}."));
             }
             _ => {}
         }
@@ -1909,17 +1867,7 @@ pub fn draft_skill(
             out.push_str(&format!("{}. {line}\n", i + 1));
         }
     }
-    out
-}
-
-/// Replaces any exact or embedded bot Secret value (raw or encoded) with `Secret: <name>`
-/// so recorded skill drafts never contain raw secret values.
-fn redact_step_value(value: &str, secrets: &[Secret]) -> String {
-    proto::secrets::scrub_with_marker(
-        value,
-        secrets.iter().map(|s| (s.name.as_str(), s.value.as_str())),
-        |name| format!("Secret: {name}"),
-    )
+    (out, fields)
 }
 
 /// Tracks the attached page's `WORLD` isolated execution context across CDP events so
@@ -2438,8 +2386,6 @@ impl Chrome {
         thread::spawn(move || {
             let mut reader = BufReader::new(from);
             let mut message = Vec::new();
-            // A tab attached to twice reports each step on both sessions.
-            let mut last = (String::new(), String::new());
             loop {
                 message.clear();
                 let read = (&mut reader)
@@ -2465,18 +2411,19 @@ impl Chrome {
                 {
                     let payload = message["params"]["payload"].as_str().unwrap_or("");
                     if payload.starts_with('{') {
-                        let session = message["sessionId"].as_str().unwrap_or("");
-                        let again = payload == last.0 && session != last.1;
-                        last = (payload.to_owned(), session.to_owned());
-                        if !again
+                        // A tab reports on every session it was attached with, and a tab the bot
+                        // left still reports: only what the session in front says is a step.
+                        let front = message["sessionId"].as_str()
+                            == world_events
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .session
+                                .as_deref();
+                        if front
                             && recording.load(Ordering::SeqCst)
                             && !quiet.load(Ordering::SeqCst)
-                            && let Ok(mut step) = serde_json::from_str::<RecordedStep>(payload)
+                            && let Ok(step) = serde_json::from_str::<RecordedStep>(payload)
                         {
-                            // Never keep any value from a password field even if a caller sent one.
-                            if step.password {
-                                step.value.clear();
-                            }
                             let mut list = steps.lock().unwrap_or_else(|e| e.into_inner());
                             // One over the limit is kept, to say that steps were left out.
                             if list.len() <= MAX_RECORDED_STEPS {
@@ -3700,7 +3647,7 @@ mod tests {
     }
 
     #[test]
-    fn recorded_steps_draft_a_skill_with_passwords_and_secrets_redacted() {
+    fn recorded_steps_draft_a_skill_that_names_its_fields_and_redacts_secrets() {
         let secrets = [
             Secret {
                 name: "shop_login".into(),
@@ -3730,10 +3677,8 @@ mod tests {
             RecordedStep {
                 kind: "type".into(),
                 url: "https://shop.example.com/login".into(),
-                label: "Token".into(),
+                label: "Token tok-998877".into(),
                 selector: "#token".into(),
-                value: "tok-998877".into(),
-                password: false,
                 ..Default::default()
             },
             RecordedStep {
@@ -3741,8 +3686,6 @@ mod tests {
                 url: "https://shop.example.com/login".into(),
                 label: "Password".into(),
                 selector: "#pw".into(),
-                value: "should-never-appear".into(),
-                password: true,
                 ..Default::default()
             },
             RecordedStep {
@@ -3754,27 +3697,25 @@ mod tests {
                 ..Default::default()
             },
         ];
-        let md = draft_skill("shop-signin", "Sign in to shop.", &steps, &secrets);
+        let (md, fields) = draft_skill("shop-signin", "Sign in to shop.", &steps, &secrets);
         assert!(md.contains("name: shop-signin"), "{md}");
         assert!(
             md.contains("1. Open `https://shop.example.com/login`."),
             "{md}"
         );
         assert!(
-            md.contains("2. Type `Secret: api_key` into \"Token\" (`#token`)."),
+            md.contains("2. Type in \"Token Secret: api_key\" (`#token`)."),
             "{md}"
         );
-        assert!(
-            md.contains("3. Type `Secret: shop_login` into password field \"Password\" (`#pw`)."),
-            "{md}"
-        );
+        assert!(md.contains("3. Type in \"Password\" (`#pw`)."), "{md}");
+        assert_eq!(fields.len(), 2);
+        assert_eq!(fields[1], (3, "Password".to_owned()));
         assert!(
             md.contains("4. Click button \"Sign in\" (`button[name=\"go\"]`)."),
             "{md}"
         );
         assert!(!md.contains("s3cr3t-pass!"), "{md}");
         assert!(!md.contains("tok-998877"), "{md}");
-        assert!(!md.contains("should-never-appear"), "{md}");
     }
 
     #[test]
@@ -4683,8 +4624,11 @@ mod tests {
 
         // r1 is immediately answered when superseded by r2; r2 is answered once takeover_wait elapses.
         let mut seen = Vec::new();
-        for _ in 0..2 {
+        let mut told = false;
+        while seen.len() < 2 {
             match rx.recv_timeout(Duration::from_secs(2)) {
+                // The window hears that a call of the bot's waits.
+                Ok(Msg::BrowserChanged) => told = true,
                 Ok(Msg::Browsed {
                     request, result, ..
                 }) => {
@@ -4695,6 +4639,7 @@ mod tests {
             }
         }
         assert_eq!(seen, vec!["r1".to_owned(), "r2".to_owned()]);
+        assert!(told);
 
         // 2. Cancelled waiting job is dropped cleanly and never runs on hand_back.
         let cancelled = Arc::new(AtomicBool::new(false));
@@ -4703,10 +4648,13 @@ mod tests {
         handle.hand_back();
         assert!(!handle.taken());
         drop(handle);
-        assert!(matches!(
-            rx.recv_timeout(Duration::from_secs(2)),
-            Err(RecvTimeoutError::Disconnected)
-        ));
+        let next = loop {
+            match rx.recv_timeout(Duration::from_secs(2)) {
+                Ok(Msg::BrowserChanged) => {}
+                other => break other,
+            }
+        };
+        assert!(matches!(next, Err(RecvTimeoutError::Disconnected)));
 
         // 3. Dropping the Handle while a job is waiting replies "the browser stopped".
         let (tx2, rx2) = mpsc::channel();
@@ -4720,7 +4668,13 @@ mod tests {
         assert!(handle2.take_over());
         handle2.act(make_job("r4", Arc::new(AtomicBool::new(false))));
         drop(handle2);
-        match rx2.recv_timeout(Duration::from_secs(2)) {
+        let next = loop {
+            match rx2.recv_timeout(Duration::from_secs(2)) {
+                Ok(Msg::BrowserChanged) => {}
+                other => break other,
+            }
+        };
+        match next {
             Ok(Msg::Browsed {
                 request, result, ..
             }) => {

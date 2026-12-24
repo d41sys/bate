@@ -338,7 +338,6 @@ pub enum Msg {
     },
     /// A bot's Chrome started or closed.
     BrowserChanged,
-    /// A browser skill-recording session finished starting off the core's thread.
     /// A browser that was not running was asked to show itself: how that went.
     BrowserShown {
         client: u64,
@@ -349,6 +348,7 @@ pub enum Msg {
         took: Vec<browser::Handle>,
         result: Result<(), String>,
     },
+    /// A browser skill-recording session finished starting off the core's thread.
     RecordingStarted {
         client: u64,
         id: Value,
@@ -5351,6 +5351,12 @@ impl Core {
                 {
                     return Err(("busy", "the bot is in a turn; stop it first".into()));
                 }
+                if switched && self.recording(&bot) {
+                    return Err((
+                        "busy",
+                        "the browser records for this bot; stop the recording first".into(),
+                    ));
+                }
                 self.store
                     .set_network(&bot, hosts.as_deref())
                     .map_err(internal)?;
@@ -5362,10 +5368,7 @@ impl Core {
                 // Likewise its browser, which is held to the proxy, or not, from its start; its
                 // Chrome closes with the handle.
                 if switched {
-                    self.browsers.remove(&bot);
-                    self.profile_browsers.retain(|(of, _), _| of != &bot);
-                    self.recording_took.remove(&bot);
-                    self.browser_ctx.remove(&bot);
+                    self.restart_browsers(&bot)?;
                 }
                 self.broadcast(&json!({"type": "bots_changed"}));
                 Ok(Some(json!({})))
@@ -5404,7 +5407,7 @@ impl Core {
                 }
                 Ok(Some(json!({})))
             }
-            command @ ("take_over_browser" | "show_browser") => {
+            "take_over_browser" | "show_browser" => {
                 let take = command == "take_over_browser";
                 let command = if take {
                     "take_over_browser"
@@ -5470,7 +5473,7 @@ impl Core {
                         }
                     }
                 };
-                if self.recording(&bot) || self.recording_took.contains_key(&bot) {
+                if self.recording(&bot) {
                     return Err(("busy", "a recording already runs for this bot".into()));
                 }
                 if self.checking(&bot) || self.engines.get(&bot).is_some_and(|r| r.busy) {
@@ -5500,10 +5503,16 @@ impl Core {
             }
             "stop_recording" => {
                 let bot = self.bot_of(f)?;
-                if !self.recording(&bot) {
+                if !self.browsers_of(&bot).any(browser::Handle::recording) {
                     return Err(bad("nothing is being recorded in this bot's browser"));
                 }
                 // Read before the steps are taken: a keychain that fails loses nothing.
+                // A recording thrown away needs no secrets, so no keychain.
+                if f.get("discard").and_then(Value::as_bool) == Some(true) {
+                    self.browsers[&bot].stop_recording();
+                    self.end_recording_hold(&bot);
+                    return Ok(Some(json!({"discarded": true})));
+                }
                 let secrets = self.secrets_of(&bot).map_err(|e| ("keychain_failed", e))?;
                 let (steps, cut) = self.browsers[&bot].stop_recording();
                 self.end_recording_hold(&bot);
@@ -5519,13 +5528,18 @@ impl Core {
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .unwrap_or("Repeatable browser workflow recorded in Bate.");
-                let markdown = browser::draft_skill(name, description, &steps, &secrets);
+                let (markdown, fields) = browser::draft_skill(name, description, &steps, &secrets);
+                let fields: Vec<_> = fields
+                    .into_iter()
+                    .map(|(step, label)| json!({"step": step, "label": label}))
+                    .collect();
                 self.broadcast(&json!({"type": "bots_changed"}));
                 Ok(Some(json!({
                     "name": name,
                     "description": description,
                     "steps": steps.len(),
                     "cut": cut,
+                    "fields": fields,
                     "markdown": markdown,
                 })))
             }
@@ -6435,20 +6449,11 @@ impl Core {
                                 "the browser records for this bot; stop the recording first".into(),
                             ));
                         }
-                        // What the person has taken stays theirs in the new profile.
-                        let taken = self.browsers_of(&bot).any(browser::Handle::taken);
                         self.store
                             .set_browser_profile(&bot, &next_profile)
                             .map_err(internal)?;
-                        // Shut down any idle or running browser for this bot so the next open
-                        // launches with the new isolated `--user-data-dir`.
-                        self.browsers.remove(&bot);
-                        self.profile_browsers.remove(&(bot.clone(), next_profile));
-                        if taken {
-                            self.start_browser(&bot)
-                                .map_err(|e| ("browser_failed", e))?;
-                            self.browsers[&bot].take_over();
-                        }
+                        // The next open launches with the new `--user-data-dir`.
+                        self.restart_browsers(&bot)?;
                     }
                 }
                 if let Some(next_folders) = extra_folders {
@@ -8902,9 +8907,22 @@ impl Core {
         Ok(port)
     }
 
-    /// Whether a skill recording runs in a browser of `bot`.
+    /// Whether a skill recording of `bot` runs or is starting.
     fn recording(&self, bot: &str) -> bool {
-        self.browsers_of(bot).any(browser::Handle::recording)
+        self.recording_took.contains_key(bot)
+    }
+
+    /// Closes the browsers of `bot`, to be launched anew; what the person has stays theirs.
+    fn restart_browsers(&mut self, bot: &str) -> Result<(), Refusal> {
+        let taken = self.browsers_of(bot).any(browser::Handle::taken);
+        self.browsers.remove(bot);
+        self.profile_browsers.retain(|(of, _), _| of != bot);
+        self.browser_ctx.remove(bot);
+        if taken {
+            self.start_browser(bot).map_err(|e| ("browser_failed", e))?;
+            self.browsers[bot].take_over();
+        }
+        Ok(())
     }
 
     /// A recording of `bot` is over: what it took from the bot is given back.

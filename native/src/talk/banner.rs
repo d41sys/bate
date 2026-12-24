@@ -21,6 +21,7 @@ pub const HAND_BACK: &str = "hand-back-browser";
 pub const TAKE_OVER: &str = "take-over-browser";
 pub const SHOW_BROWSER: &str = "show-browser";
 pub const STOP_RECORDING: &str = "stop-recording";
+pub const DISCARD_RECORDING: &str = "discard-recording";
 /// The key of the Keep conversation (Promote) button on an ephemeral conversation banner.
 pub const PROMOTE: &str = "promote-conversation";
 
@@ -121,7 +122,20 @@ pub fn browser_banner(app: &App, k: &Tokens, bot: &Bot) -> Option<V> {
             app.skills.stopping.is_none(),
         )
         .on_press(move |app: &mut App| crate::skills::stop_recording(app, &id));
-        (words, true, vec![open(), stop])
+        let id = bot.id.clone();
+        let discard = forms::action(
+            k,
+            DISCARD_RECORDING,
+            "Discard",
+            Kind::Fill,
+            true,
+            app.skills.stopping.is_none(),
+        )
+        .on_press(move |app: &mut App| {
+            let fields = json!({"bot": id, "discard": true});
+            app.run(HAND_BACK_KEY, "stop_recording", fields, &[]);
+        });
+        (words, true, vec![open(), stop, discard])
     } else if bot.browser_taken {
         let words = if bot.browser_closed {
             format!("You have {name}'s browser, which is closed.{waits}")
@@ -134,9 +148,9 @@ pub fn browser_banner(app: &App, k: &Tokens, bot: &Bot) -> Option<V> {
     } else {
         let used = bot.browser_use.as_deref()?;
         let words = if here == Some(used) {
-            format!("{name}'s browser is in use.")
+            format!("{name} is using its browser.")
         } else {
-            format!("{name}'s browser is in use in another conversation.")
+            format!("{name} is using its browser in another conversation.")
         };
         let take = button(TAKE_OVER, "Take over")
             .on_press(|app: &mut App| browser(app, "take_over_browser"));
