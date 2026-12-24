@@ -324,6 +324,8 @@ struct Bridge {
     started: Vec<String>,
     /// The agent's ids of its calls of Bate's own tools, which the service shows.
     bridged: Vec<Bridged>,
+    /// Claude's calls announced before their arguments, by their id: shown once they are in.
+    preparing: HashMap<String, Value>,
     /// Output streamed while a tool call is still in progress, keyed by `toolCallId`.
     in_progress_output: HashMap<String, String>,
     /// Plans shown, to give each an id of its own.
@@ -799,12 +801,81 @@ fn usage(usage: &Value) -> Option<Tokens> {
         usage["inputTokens"].as_u64(),
         usage["outputTokens"].as_u64(),
     );
-    (input.is_some() || output.is_some()).then(|| Tokens {
-        input: input.unwrap_or(0),
-        cached: usage["cachedReadTokens"].as_u64().unwrap_or(0),
-        cache_write: usage["cachedWriteTokens"].as_u64().unwrap_or(0),
-        output: output.unwrap_or(0),
+    (input.is_some() || output.is_some()).then(|| {
+        let mut input = input.unwrap_or(0);
+        let output = output.unwrap_or(0);
+        let cached = usage["cachedReadTokens"].as_u64().unwrap_or(0);
+        let cache_write = usage["cachedWriteTokens"].as_u64().unwrap_or(0);
+        // ACP leaves open whether `inputTokens` holds the cached ones, and Bate's `input` does.
+        // Claude's adapter counts them beside it, which its total says.
+        let beside = cached.saturating_add(cache_write);
+        if usage["totalTokens"].as_u64()
+            == Some(input.saturating_add(output).saturating_add(beside))
+        {
+            input = input.saturating_add(beside);
+        }
+        Tokens {
+            input,
+            cached,
+            cache_write,
+            output,
+        }
     })
+}
+
+/// The name Claude's adapter gives the tool of a call.
+fn claude_tool(call: &Value) -> Option<&str> {
+    call["_meta"]["claudeCode"]["toolName"].as_str()
+}
+
+/// Puts what a later report of a call says over what was held of it. An empty `rawInput` says
+/// nothing, and `content` is taken where it comes.
+fn merge_call(held: &mut Value, later: &Value) {
+    let (Some(held), Some(later)) = (held.as_object_mut(), later.as_object()) else {
+        return;
+    };
+    for (key, value) in later {
+        let empty = value.is_null() || value.as_object().is_some_and(Map::is_empty);
+        if !empty && key != "content" {
+            held.insert(key.clone(), value.clone());
+        }
+    }
+}
+
+/// A block of text without the Markdown fence Claude's adapter wraps a result in.
+fn unfenced(text: &str) -> &str {
+    let ticks = text.len() - text.trim_start_matches('`').len();
+    if ticks < 3 {
+        return text;
+    }
+    let (fence, rest) = text.split_at(ticks);
+    rest.split_once('\n')
+        // The fence may name what is in it: `console` for a command's output.
+        .filter(|(named, _)| named.chars().all(|c| c.is_ascii_alphanumeric()))
+        .and_then(|(_, rest)| rest.strip_suffix(fence))
+        .and_then(|rest| rest.strip_suffix('\n'))
+        .unwrap_or(text)
+}
+
+/// What the `content` of a call that is over says.
+fn result_text(update: &Value) -> String {
+    let content = &update["content"];
+    match content.as_array() {
+        Some(blocks) if claude_tool(update).is_some() => {
+            let mut said = String::new();
+            for text in blocks.iter().map(text_of) {
+                let text = unfenced(&text);
+                if !text.is_empty() {
+                    if !said.is_empty() {
+                        said.push('\n');
+                    }
+                    said.push_str(text);
+                }
+            }
+            said
+        }
+        _ => text_of(content),
+    }
 }
 
 fn respond(id: String, result: Result<(), String>) {
@@ -1966,6 +2037,8 @@ impl Bridge {
         self.confirm_by = None;
         self.cancel_deadline = None;
         self.in_progress_output.clear();
+        // Never shown, so there is nothing to end.
+        self.preparing.clear();
         for held in std::mem::take(&mut self.bridged) {
             held.over("the turn ended before this call did".into(), true);
         }
@@ -2216,8 +2289,16 @@ impl Bridge {
         {
             return;
         }
+        let held = self.preparing.remove(id).map(|mut held| {
+            merge_call(&mut held, call);
+            held
+        });
+        let (id, call) = match &held {
+            Some(held) => (held["toolCallId"].as_str().unwrap_or_default(), held),
+            None => (id, call),
+        };
         // A command is shown, whatever it is called.
-        let named = (call["_meta"]["claudeCode"]["toolName"].as_str())
+        let named = claude_tool(call)
             .and_then(bridge_tool)
             .filter(|_| call["kind"] != "execute");
         if let Some(tool) = named {
@@ -2255,13 +2336,24 @@ impl Bridge {
             }
             return;
         }
-        if self.loading || !self.turn {
+        // Claude's search for the schema of a tool acts on nothing: it is not a step to show.
+        if self.loading || !self.turn || claude_tool(update) == Some("ToolSearch") {
             return;
         }
         let delta = || text_of(&update["content"]);
         match update["sessionUpdate"].as_str() {
             Some("agent_message_chunk") => out(&Event::Text { delta: delta() }),
             Some("agent_thought_chunk") => out(&Event::Thinking { delta: delta() }),
+            // Claude announces a call while the model still writes its arguments.
+            Some("tool_call")
+                if claude_tool(update).is_some_and(|tool| bridge_tool(tool).is_none())
+                    && update["rawInput"].as_object().is_some_and(Map::is_empty)
+                    && update["status"] == "pending" =>
+            {
+                if let Some(id) = update["toolCallId"].as_str() {
+                    self.preparing.insert(id.to_owned(), update.clone());
+                }
+            }
             Some("tool_call") => self.start_tool(update),
             Some("tool_call_update") => {
                 let Some(id) = update["toolCallId"].as_str() else {
@@ -2271,7 +2363,7 @@ impl Bridge {
                 if let Some(at) = self.bridged.iter().position(|held| held.call == id) {
                     self.bridged[at].take_args(update);
                     if let Some("completed" | "failed") = status {
-                        let mut output = text_of(&update["content"]);
+                        let mut output = result_text(update);
                         cap_output(&mut output);
                         self.bridged
                             .remove(at)
@@ -2279,18 +2371,24 @@ impl Bridge {
                     }
                     return;
                 }
+                if let Some(held) = self.preparing.get_mut(id) {
+                    merge_call(held, update);
+                    if (update["rawInput"].as_object()).is_some_and(|args| !args.is_empty()) {
+                        self.start_tool(update);
+                    }
+                }
                 match status {
                     Some("completed" | "failed") => {
                         let failed = status == Some("failed");
                         // Some agents report a call only when it is over.
                         self.start_tool(update);
                         if let Some(at) = self.bridged.iter().position(|held| held.call == id) {
-                            let mut output = text_of(&update["content"]);
+                            let mut output = result_text(update);
                             cap_output(&mut output);
                             return self.bridged.remove(at).over(output, failed);
                         }
                         let streamed = self.in_progress_output.remove(id).unwrap_or_default();
-                        let mut output = text_of(&update["content"]);
+                        let mut output = result_text(update);
                         if !streamed.is_empty() {
                             if output.is_empty() {
                                 output = streamed;
@@ -2314,6 +2412,17 @@ impl Bridge {
                             is_error: failed,
                             undo: None,
                         });
+                    }
+                    // Without a status Claude says what the call is, not what it printed: a
+                    // command's description, or a file's change, each in place of the last.
+                    None if claude_tool(update).is_some() => {
+                        let changes = (update["content"].as_array().into_iter().flatten())
+                            .any(|block| block["type"] == "diff");
+                        if changes {
+                            let mut diff = text_of(&update["content"]);
+                            cap_output(&mut diff);
+                            self.in_progress_output.insert(id.to_owned(), diff);
+                        }
                     }
                     _ if status == Some("in_progress")
                         || (status.is_none()
@@ -2379,6 +2488,19 @@ impl Bridge {
         }
         let call = &params["toolCall"];
         self.start_tool(call);
+        // Bate's own tools: the service asks the person itself before it runs one. The
+        // adapter says which server a tool is of, and Bate's is the one it was handed.
+        let server = &call["_meta"]["claudeCode"]["mcpServer"];
+        if claude_tool(call).and_then(bridge_tool).is_some()
+            && call["kind"] != "execute"
+            && server["name"] == "bate"
+            && server["source"] == "dynamic"
+            && let Some(option) = pick_option(params, &["allow_once"])
+        {
+            let outcome = json!({"outcome": "selected", "optionId": option});
+            let result = json!({"outcome": outcome});
+            return self.send(&json!({"jsonrpc": "2.0", "id": request, "result": result}));
+        }
         // Codex's request for additional permissions: each way to grant it covers the rest of
         // the turn or longer, so there is no yes to give for one action.
         let lasting = (params["options"].as_array().into_iter().flatten())
@@ -3176,6 +3298,7 @@ fn start(program: &str, args: &[String]) -> io::Result<(Child, Bridge, mpsc::Rec
         reading: Arc::default(),
         started: Vec::new(),
         bridged: Vec::new(),
+        preparing: HashMap::new(),
         in_progress_output: HashMap::new(),
         plans: 0,
         aborted: false,

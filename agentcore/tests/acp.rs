@@ -154,6 +154,28 @@ while IFS= read -r line; do
           # One the agent never closes.
           update '{"_meta":{"claudeCode":{"toolName":"mcp__bate__mail"}},"toolCallId":"b2","sessionUpdate":"tool_call","rawInput":{"action":"list"},"status":"pending","title":"bate: mail","kind":"other"}'
           result "$id" '{"stopReason":"end_turn"}' ;;
+        *'claude frames'*)
+          # Recorded from claude-agent-acp 0.109.1 with Claude Code 2.1.356: ids and paths changed.
+          update '{"_meta":{"claudeCode":{"toolName":"Bash"}},"toolCallId":"cat","sessionUpdate":"tool_call","name":"Bash","rawInput":{},"status":"pending","title":"Terminal","kind":"execute","content":[]}'
+          update '{"_meta":{"claudeCode":{"toolName":"Bash"}},"toolCallId":"cat","sessionUpdate":"tool_call_update","rawInput":{"command":"cat notes.txt"},"title":"cat notes.txt"}'
+          update '{"_meta":{"claudeCode":{"toolName":"Bash"}},"toolCallId":"cat","sessionUpdate":"tool_call_update","rawInput":{"command":"cat notes.txt","description":"Print notes.txt"},"content":[{"type":"content","content":{"type":"text","text":"Print notes.txt"}}]}'
+          update '{"_meta":{"claudeCode":{"toolResponse":{"stdout":"Shopping: apples, rice.","stderr":"","interrupted":false,"isImage":false,"noOutputExpected":false},"toolName":"Bash"}},"toolCallId":"cat","sessionUpdate":"tool_call_update"}'
+          update '{"_meta":{"claudeCode":{"toolName":"Bash"}},"toolCallId":"cat","sessionUpdate":"tool_call_update","status":"completed","rawOutput":"Shopping: apples, rice.","content":[{"type":"content","content":{"type":"text","text":"```console\nShopping: apples, rice.\n```"}}]}'
+          update '{"_meta":{"claudeCode":{"toolName":"Bash"}},"toolCallId":"bash","sessionUpdate":"tool_call","name":"Bash","rawInput":{},"status":"pending","title":"Terminal","kind":"execute","content":[]}'
+          update '{"_meta":{"claudeCode":{"toolName":"Bash"}},"toolCallId":"bash","sessionUpdate":"tool_call_update","rawInput":{"command":"touch c1.txt"},"title":"touch c1.txt"}'
+          update '{"_meta":{"claudeCode":{"toolName":"Bash"}},"toolCallId":"bash","sessionUpdate":"tool_call_update","rawInput":{"command":"touch c1.txt","description":"Create empty file c1.txt"},"content":[{"type":"content","content":{"type":"text","text":"Create empty file c1.txt"}}]}'
+          update '{"_meta":{"claudeCode":{"toolResponse":{"stdout":"","stderr":"","interrupted":false,"isImage":false,"noOutputExpected":true},"toolName":"Bash"}},"toolCallId":"bash","sessionUpdate":"tool_call_update"}'
+          update '{"_meta":{"claudeCode":{"toolName":"Bash"}},"toolCallId":"bash","sessionUpdate":"tool_call_update","status":"completed","rawOutput":"(Bash completed with no output)"}'
+          update '{"_meta":{"claudeCode":{"toolName":"Write"}},"toolCallId":"write","sessionUpdate":"tool_call","name":"Write","rawInput":{},"status":"pending","title":"Preparing file…","kind":"edit","content":[],"locations":[]}'
+          update '{"_meta":{"claudeCode":{"toolName":"Write"}},"toolCallId":"write","sessionUpdate":"tool_call_update","rawInput":{"file_path":"/work/no.txt"},"title":"Write no.txt","locations":[{"path":"/work/no.txt"}]}'
+          update '{"_meta":{"claudeCode":{"toolName":"Write"}},"toolCallId":"write","sessionUpdate":"tool_call_update","rawInput":{"file_path":"/work/no.txt","content":"no\n"},"content":[{"type":"diff","path":"/work/no.txt","oldText":null,"newText":"no\n"}]}'
+          update '{"_meta":{"claudeCode":{"toolName":"Write","nonExecutionKind":"permission-rule"}},"toolCallId":"write","sessionUpdate":"tool_call_update","status":"failed","rawOutput":"User refused permission to run tool","content":[{"type":"content","content":{"type":"text","text":"```\nUser refused permission to run tool\n```"}}]}'
+          update '{"_meta":{"claudeCode":{"toolName":"ToolSearch"}},"toolCallId":"search","sessionUpdate":"tool_call","name":"ToolSearch","rawInput":{},"status":"pending","title":"ToolSearch","kind":"other","content":[]}'
+          update '{"_meta":{"claudeCode":{"toolName":"ToolSearch"}},"toolCallId":"search","sessionUpdate":"tool_call_update","rawInput":{"query":"select:mcp__bate__list_peers,mcp__bate__message_bot"}}'
+          update '{"_meta":{"claudeCode":{"toolResponse":{"matches":["mcp__bate__list_peers","mcp__bate__message_bot"],"query":"select:mcp__bate__list_peers,mcp__bate__message_bot","total_deferred_tools":63},"toolName":"ToolSearch"}},"toolCallId":"search","sessionUpdate":"tool_call_update"}'
+          update '{"_meta":{"claudeCode":{"toolName":"ToolSearch"}},"toolCallId":"search","sessionUpdate":"tool_call_update","status":"completed","rawOutput":[{"type":"tool_reference","tool_name":"mcp__bate__list_peers"},{"type":"tool_reference","tool_name":"mcp__bate__message_bot"}],"content":[{"type":"content","content":{"type":"text","text":"Tool: mcp__bate__list_peers"}},{"type":"content","content":{"type":"text","text":"Tool: mcp__bate__message_bot"}}]}'
+          update '{"_meta":{"claudeCode":{"toolName":"mcp__bate__list_peers"}},"toolCallId":"peers","sessionUpdate":"tool_call","name":"mcp__bate__list_peers","rawInput":{},"status":"pending","title":"bate: list_peers","kind":"other","content":[]}'
+          say '{"jsonrpc":"2.0","id":905,"method":"session/request_permission","params":{"toolCall":{"toolCallId":"peers","name":"mcp__bate__list_peers","status":"pending","rawInput":{},"title":"bate: list_peers","kind":"other","content":[],"_meta":{"claudeCode":{"toolName":"mcp__bate__list_peers","mcpServer":{"name":"bate","source":"dynamic"}}}},"options":[{"optionId":"allow-once","name":"Yes","kind":"allow_once"},{"optionId":"allow-with-updates","name":"Yes, and do not ask again for List Peers commands","kind":"allow_always"},{"optionId":"reject","name":"No","kind":"reject_once"}],"sessionId":"s1"}}' ;;
         *'make a plan'*)
           update '{"sessionUpdate":"plan","entries":[{"content":"Read the file","priority":"high","status":"completed"},{"content":"Fix it","priority":"medium","status":"in_progress"},{"content":"Test it","priority":"low","status":"pending"}]}'
           update '{"sessionUpdate":"plan","entries":[]}'
@@ -204,6 +226,10 @@ while IFS= read -r line; do
           update '{"sessionUpdate":"tool_call_update","toolCallId":"t1","status":"failed","rawOutput":"not allowed"}' ;;
       esac
       result "$prompt" '{"stopReason":"end_turn"}' ;;
+    '{"id":905,'*)
+      update '{"_meta":{"claudeCode":{"toolResponse":[{"type":"text","text":"[{\"id\":\"b0b0b0b0\",\"name\":\"Bo\",\"lead\":false}]"}],"toolName":"mcp__bate__list_peers"}},"toolCallId":"peers","sessionUpdate":"tool_call_update"}'
+      update '{"_meta":{"claudeCode":{"toolName":"mcp__bate__list_peers"}},"toolCallId":"peers","sessionUpdate":"tool_call_update","status":"completed","rawOutput":[{"type":"text","text":"[{\"id\":\"b0b0b0b0\",\"name\":\"Bo\",\"lead\":false}]"}],"content":[{"type":"content","content":{"type":"text","text":"[{\"id\":\"b0b0b0b0\",\"name\":\"Bo\",\"lead\":false}]"}}]}'
+      result "$prompt" '{"stopReason":"end_turn","usage":{"inputTokens":2,"outputTokens":8,"cachedReadTokens":12024,"cachedWriteTokens":7787,"totalTokens":19821}}' ;;
     '{"id":902,'*|'{"id":904,'*)
       result "$prompt" '{"stopReason":"end_turn"}' ;;
     '{"id":903,'*)
@@ -478,6 +504,56 @@ fn a_report_is_left_to_the_service_only_by_the_tools_own_name() {
                 "isError": true}),
         ],
         "{events:?}"
+    );
+}
+
+#[test]
+fn claudes_calls_are_shown_with_what_they_were_given_and_what_came_of_them() {
+    let mut bridge = Bridge::start("claude-frames");
+    bridge.prompt("claude frames");
+    let events = bridge.rest();
+    // No question: the service asks about Bate's own tool when it is called.
+    assert!(
+        !events.iter().any(|e| matches!(e, Event::Question { .. })),
+        "{events:?}"
+    );
+    assert_eq!(
+        bridge.last_reply(905)["result"]["outcome"]["optionId"],
+        "allow-once"
+    );
+    let rows: Vec<Value> = events
+        .iter()
+        .filter_map(|e| match e {
+            Event::ToolStart { call, args, .. } => Some(json!([call, args["rawInput"]])),
+            Event::ToolEnd {
+                call,
+                output,
+                is_error,
+                ..
+            } => Some(json!([call, output, is_error])),
+            _ => None,
+        })
+        .collect();
+    let refused = "--- /dev/null\n+++ b//work/no.txt\n@@ -0,0 +1,1 @@\n+no\n\
+                   User refused permission to run tool";
+    assert_eq!(
+        rows,
+        [
+            json!(["cat", {"command": "cat notes.txt"}]),
+            json!(["cat", "Shopping: apples, rice.", false]),
+            json!(["bash", {"command": "touch c1.txt"}]),
+            json!(["bash", "(Bash completed with no output)", false]),
+            json!(["write", {"file_path": "/work/no.txt"}]),
+            json!(["write", refused, true]),
+        ],
+        "{events:?}"
+    );
+    // Bate's `input` holds the cached tokens, which this adapter counts beside it.
+    let usage = serde_json::to_value(&bridge.usage).unwrap();
+    assert_eq!(
+        (&usage[0]["input"], &usage[0]["cached"]),
+        (&json!(2 + 12024 + 7787), &json!(12024)),
+        "{usage}"
     );
 }
 
