@@ -2016,6 +2016,8 @@ pub struct Core {
     profile_browsers: HashMap<(String, String), browser::Handle>,
     /// What a bot's running recording took from the bot, to give back when it ends.
     recording_took: HashMap<String, Vec<browser::Handle>>,
+    /// The bots whose recordings were drafted since the service started.
+    drafted: HashSet<String>,
     /// Coalescer for busy-turn queued channel bursts and optional idle debounce.
     coalescer: channels::ChannelCoalescer,
     /// `delivery_outbox` row ids currently being sent off `Core::run`.
@@ -2193,6 +2195,7 @@ impl Core {
             browsers: HashMap::new(),
             profile_browsers: HashMap::new(),
             recording_took: HashMap::new(),
+            drafted: HashSet::new(),
             coalescer: channels::ChannelCoalescer::new(channels::channel_debounce_ms()),
             outbox_inflight: HashSet::new(),
             remote_codes: HashMap::new(),
@@ -5515,6 +5518,7 @@ impl Core {
                 // Read before the steps are taken: a keychain that fails loses nothing.
                 let secrets = self.secrets_of(&bot).map_err(|e| ("keychain_failed", e))?;
                 let (steps, cut) = self.browsers[&bot].stop_recording();
+                self.drafted.insert(bot.clone());
                 self.end_recording_hold(&bot);
                 let name = f
                     .get("name")
@@ -5541,7 +5545,11 @@ impl Core {
             "save_recorded_skill" => {
                 let bot = self.bot_of(f)?;
                 let markdown = str_field(f, "markdown")?;
-                let secrets = self.secrets_of(&bot).map_err(|e| ("keychain_failed", e))?;
+                // Also those of a bot that was recorded: the draft may be saved to another.
+                let mut secrets = Vec::new();
+                for of in self.drafted.clone().iter().chain([&bot]) {
+                    secrets.extend(self.secrets_of(of).map_err(|e| ("keychain_failed", e))?);
+                }
                 if browser::redact(markdown, &secrets) != markdown {
                     return Err((
                         "invalid_skill",

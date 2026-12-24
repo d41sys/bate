@@ -46632,8 +46632,14 @@ fn row_of(w: &mut Window) -> Value {
 
 #[test]
 fn a_recording_has_the_browser_from_start_to_stop_and_is_stopped_once() {
-    let (_home, _service, mut w, bot) = browser_service("record-takes");
+    let (home, _service, mut w, bot) = browser_service("record-takes");
     w.ok("start_recording", json!({"bot": bot}));
+    assert!(
+        complete_lines(&home.join("chrome.log"))
+            .iter()
+            .any(|l| l == "Page.bringToFront"),
+        "the recorded tab is in front"
+    );
     assert_eq!(row_of(&mut w)["recording"], true);
     assert_eq!(row_of(&mut w)["browserTaken"], true);
     // A second start would throw away what is recorded, and so would another profile.
