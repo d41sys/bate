@@ -13,7 +13,7 @@ generic @0,0,900,760
       generic @230.87,23,20.13,20
        text @236.87,25.5,8.13,15 t="K"
    generic @9,49,254,521
-    generic #sidebar @9,49,254,521 sc=0,0,0,35
+    generic #sidebar @9,49,254,521 sc=0,0,0,19
      generic @17,57,238,508
       generic @17,57,238,62
        button #today @17,57,238,30 lb="Today" tab
@@ -134,7 +134,7 @@ generic @0,0,900,760
         button #new-room @229,535,26,26 lb="New room" tab tip="New room of chosen bots"
          image @235,541,14,14 deco
        generic @17,565,238,0
-    generic @9,530,254,40
+    generic @9,546,254,24
    generic @9,570,254,1
    generic @9,571,254,102
     button #new-conversation @17,575,238,30 lb="New conversation" tab

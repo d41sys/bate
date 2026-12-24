@@ -396,7 +396,7 @@ while IFS= read -r line; do
     *'"type":"instructions"'*) printf '%s\n' "$line" >> instructions.log; echo "$ok" ;;
     *'"type":"step_limit"'*) printf '%s\n' "$line" >> step_limits.log; echo "$ok" ;;
     *'"type":"web_search"'*) printf '%s\n' "$line" >> web_search.log; echo "$ok" ;;
-    *'"type":"set_model"'*) printf '%s\n' "$line" >> models.log; echo "$ok" ;;
+    *'"type":"set_model"'*) printf '%s\n' "$line" >> models.log; [ -e refusal ] && cat refusal; echo "$ok" ;;
     *'"type":"check_back_result"'*) printf '%s\n' "$line" >> later.log; echo "$ok"; echo '{"type":"turn_end","reason":"done"}' ;;
     *'"type":"apple_result"'*)
       printf '%s\n' "$line" >> apple.log; echo "$ok"
@@ -49211,6 +49211,15 @@ fn in_plan_mode_a_new_site_is_asked_about_too() {
     assert_eq!(odd["isError"], true, "{odd}");
     assert!(odd.to_string().contains("host cannot be read"), "{odd}");
     assert!(questions(&mut w, &bot).is_empty());
+    // Claude fetches such an address itself, as approved: its card is as it was.
+    let fetch = json!({"tool_name": "WebFetch", "input": {"url": "https://münchen.de/"}});
+    let fetch = call_in_background(&bridge, "approve", fetch);
+    let question = card(&mut w, &bot);
+    w.ok(
+        "answer",
+        json!({"bot": bot, "question": question, "choice": "Deny"}),
+    );
+    fetch.join().unwrap();
     let open = json!({"action": "open", "url": "https://plan.invalid/"});
     let call = call_in_background(&bridge, "browser", open);
     let question = card(&mut w, &bot);
@@ -50334,4 +50343,24 @@ fn a_prompt_cancelled_while_its_engine_opens_does_not_strand_what_waits_behind_i
     eventually("the message behind it ended", || {
         mail_list(&mut w, &a)[1]["state"] == "answered"
     });
+}
+
+#[test]
+fn a_refusal_of_an_earlier_pick_leaves_the_later_one() {
+    let home = home("refused-late");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    // A bot on an installed agent, its engine running.
+    let (bot, _bridge) = bridged_bot(&mut w, &home);
+    let dir = home.join("bots").join(&bot);
+    w.ok("set_model", json!({"bot": bot, "model": "m1"}));
+    // What the engine says of the first pick comes when the second is already chosen.
+    let late = json!({"type": "agent_config", "model": "m0", "refusedModel": "m1",
+                      "models": [{"value": "m0", "name": "Zero"}]});
+    fs::write(dir.join("refusal"), format!("{late}\n")).unwrap();
+    w.ok("set_model", json!({"bot": bot, "model": "m2"}));
+    eventually("what the engine said to be kept", || {
+        bot_row(&mut w, &bot)["agentModels"]["model"] == "m0"
+    });
+    assert_eq!(bot_row(&mut w, &bot)["model"], "m2");
 }

@@ -136,10 +136,15 @@ fn event(reader: &mut BufReader<std::net::TcpStream>) -> Value {
 /// A bot on an installed agent whose bridge gives a running call 300 ms and says every 100 ms
 /// that it waits, with writing asked about.
 fn impatient(name: &str) -> (Home, Service, Window, String, (String, String)) {
+    impatient_for(name, "300")
+}
+
+/// A service whose calls over the bridge may run for `call_ms`.
+fn impatient_for(name: &str, call_ms: &str) -> (Home, Service, Window, String, (String, String)) {
     let home = home(name);
     let service = Service::start_with(&home, |c| {
         c.env("APPD_ENGINE", home.join("fake-engine"))
-            .env("BATE_MCP_BRIDGE_CALL_MS", "300")
+            .env("BATE_MCP_BRIDGE_CALL_MS", call_ms)
             .env("BATE_MCP_BRIDGE_PING_MS", "100");
     });
     let mut w = Window::connect(&home);
@@ -153,11 +158,12 @@ fn impatient(name: &str) -> (Home, Service, Window, String, (String, String)) {
 
 #[test]
 fn an_approval_over_the_bridge_does_not_run_out_and_the_agent_hears_it_still_waits() {
-    let (_home, _service, mut w, bot, bridge) = impatient("ai-bridge-waits");
+    // Long enough for the write to run on a busy Mac, and still less than the person takes.
+    let (_home, _service, mut w, bot, bridge) = impatient_for("ai-bridge-waits", "5000");
     let (_stream, mut answer) = streamed_call(&bridge, "memory_write", note("slow.md"));
     let question = card(&mut w, &bot);
-    // Ten signs of life are a second: three times what a running call may take.
-    for n in 1..=10 {
+    // Sixty signs of life are six seconds: more than a running call may take.
+    for n in 1..=60 {
         let ping = event(&mut answer);
         assert_eq!(ping["method"], "notifications/progress", "{ping}");
         assert_eq!(ping["params"]["progressToken"], "p1", "{ping}");

@@ -50,6 +50,11 @@ fn messages_that_wait_look_as_the_queue_does() {
 }
 
 #[test]
+fn messages_that_are_held_say_so_and_offer_to_go() {
+    run("queue-paused", &["--queue-paused"]);
+}
+
+#[test]
 fn the_activity_screen_looks_as_it_did() {
     run("activity", &[]);
 }
@@ -116,6 +121,7 @@ fn every_script_in_the_folder_is_run_by_a_test() {
             "model",
             "model-effort",
             "queue",
+            "queue-paused",
             "secret",
             "tip",
             "today",

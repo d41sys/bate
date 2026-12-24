@@ -50,9 +50,7 @@ while IFS= read -r line; do
   printf '%s\n' "$line" >> agent.log
   id=$(printf '%s' "$line" | sed -n 's/^{"id":\([0-9]*\),.*/\1/p')
   case "$line" in
-    # Asked before the turn began: again, until it has.
-    *'No active turn'*'"id":910,'*)
-      [ -e mode-reads ] && sleep 0.05 && say '{"jsonrpc":"2.0","id":910,"method":"fs/read_text_file","params":{"sessionId":"s1","path":"slow.docx"}}' ;;
+    '{"id":988,'*) result "$prompt" '{"stopReason":"end_turn"}' ;;
     '{"id":906,'*) result "$prompted" '{"stopReason":"cancelled"}' ;;
     *'"method":"initialize"'*)
       if [ -e claude ]; then
@@ -98,7 +96,10 @@ while IFS= read -r line; do
       fi ;;
     *'"method":"session/set_config_option"'*)
       [ -e downgrade ] && update '{"sessionUpdate":"current_mode_update","currentModeId":"acceptEdits"}'
-      if [ -e config-refused ]; then
+      if [ -e config-gated ] && printf '%s' "$line" | grep -q '"value":"haiku"'; then
+        read -r _ < gate
+        say "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":-32602,\"message\":\"no\"}}"
+      elif [ -e config-refused ]; then
         say "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":-32602,\"message\":\"no\"}}"
       elif [ -e config-changes ]; then
         result "$id" '{"configOptions":[{"id":"model","category":"model","currentValue":"haiku","options":[{"value":"haiku","name":"Haiku 5.5"}]}]}'
@@ -109,6 +110,7 @@ while IFS= read -r line; do
       if [ -e claude ]; then
         result "$id" '{}'
       elif [ -e mode-reads ]; then
+        read -r _ < turn-started
         say '{"jsonrpc":"2.0","id":910,"method":"fs/read_text_file","params":{"sessionId":"s1","path":"slow.docx"}}'
       elif [ -e mode-fails ]; then
         say "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":-32603,\"message\":\"Invalid Mode\"}}"
@@ -191,9 +193,7 @@ while IFS= read -r line; do
           update '{"_meta":{"claudeCode":{"toolName":"Bash"}},"toolCallId":"cut","sessionUpdate":"tool_call_update","rawInput":{"description":"half"},"title":"Terminal"}'
           result "$id" '{"stopReason":"end_turn"}' ;;
         *'claude remote'*)
-          say '{"jsonrpc":"2.0","id":931,"method":"session/request_permission","params":{"sessionId":"s1","toolCall":{"_meta":{"claudeCode":{"toolName":"Agent"}},"toolCallId":"r1","rawInput":{"isolation":"remote","prompt":"go"},"title":"Task","kind":"think"},"options":[{"optionId":"o","name":"Yes","kind":"allow_once"},{"optionId":"no","name":"No","kind":"reject_once"}]}}'
-          IFS= read -r line; printf "%s\n" "$line" >> agent.log
-          result "$id" '{"stopReason":"end_turn"}' ;;
+          say '{"jsonrpc":"2.0","id":988,"method":"session/request_permission","params":{"sessionId":"s1","toolCall":{"_meta":{"claudeCode":{"toolName":"Agent"}},"toolCallId":"r1","rawInput":{"isolation":"remote","prompt":"go"},"title":"Task","kind":"think"},"options":[{"optionId":"o","name":"Yes","kind":"allow_once"},{"optionId":"no","name":"No","kind":"reject_once"}]}}' ;;
         *'claude long'*)
           ask() { say "{\"jsonrpc\":\"2.0\",\"id\":$1,\"method\":\"session/request_permission\",\"params\":{\"sessionId\":\"s1\",\"toolCall\":{\"_meta\":{\"claudeCode\":{\"toolName\":\"mcp__shop__mail\"}},\"toolCallId\":\"w$1\",\"rawInput\":{$2},\"title\":\"w$1\",\"kind\":\"other\"},\"options\":[{\"optionId\":\"o\",\"name\":\"Yes\",\"kind\":\"allow_once\"},{\"optionId\":\"no\",\"name\":\"No\",\"kind\":\"reject_once\"}]}}"; }
           long=$(printf 'x%.0s' $(/usr/bin/seq 1 17000))
@@ -2891,13 +2891,19 @@ fn stop_ends_a_slow_read_and_drops_the_prompt_that_waits_for_the_mode() {
         &[("BATE_ACP_CLIENT_FS", "1")],
         |dir| {
             mark(&["unasked", "mode-reads"])(dir);
+            let made = Command::new("/usr/bin/mkfifo")
+                .arg(dir.join("turn-started"))
+                .status();
+            assert!(made.expect("mkfifo").success());
             // Millions of elements with no text: seconds of parsing.
             fs::write(dir.join("slow.docx"), word(&"<a/>".repeat(15 << 20))).unwrap();
         },
     );
     bridge.prompt("hello");
-    let Event::Question { question, .. } = bridge.next() else {
-        panic!("no question");
+    fs::write(bridge.dir.join("turn-started"), "\n").unwrap();
+    let asked = bridge.next();
+    let Event::Question { question, .. } = asked else {
+        panic!("no question: {asked:?}");
     };
     let choice = "Approve".into();
     assert_eq!(bridge.request(Op::Answer { question, choice }), None);
@@ -3509,7 +3515,38 @@ fn a_helper_of_claude_that_runs_off_this_mac_is_refused() {
         "{events:?}"
     );
     assert_eq!(
-        bridge.last_reply(931)["result"]["outcome"]["optionId"],
+        bridge.last_reply(988)["result"]["outcome"]["optionId"],
         "no"
+    );
+}
+
+#[test]
+fn a_model_picked_before_an_earlier_one_is_refused_is_still_asked_for() {
+    let mut bridge = Bridge::start_in("claude-second-pick", |dir| {
+        mark(&["claude", "config-gated"])(dir);
+        let made = Command::new("/usr/bin/mkfifo")
+            .arg(dir.join("gate"))
+            .status();
+        assert!(made.expect("mkfifo").success());
+    });
+    assert_eq!(bridge.request(Op::Start { bot: "b".into() }), None);
+    while !matches!(bridge.next(), Event::Session { .. }) {}
+    // The agent holds its answer to the first until the second is chosen.
+    for model in ["haiku", "opus"] {
+        let effort = None;
+        let model = model.into();
+        assert_eq!(bridge.request(Op::SetModel { model, effort }), None);
+    }
+    fs::write(bridge.dir.join("gate"), "\n").unwrap();
+    bridge.turn("hello");
+    assert_eq!(bridge.rest().last(), Some(&end(TurnEnd::Done, None)));
+    let log = bridge.log();
+    assert!(log.contains(r#""value":"opus""#), "{log}");
+    let configs: Vec<Value> = (bridge.configs.iter())
+        .map(|c| serde_json::to_value(c).unwrap())
+        .collect();
+    assert!(
+        configs.iter().all(|c| c["refusedModel"].is_null()),
+        "{configs:?}"
     );
 }

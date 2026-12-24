@@ -251,6 +251,8 @@ struct Asked {
     today: bool,
     /// A made-up world in which a bot asks for a secret.
     secret: bool,
+    /// A made-up world in which the messages waiting behind Quill's turn are held.
+    queue_paused: bool,
     /// A made-up world for a bot's Settings: what it reads and changes is answered.
     bot_settings: bool,
     /// A made-up world for a bot's Routines, Memory, Channels and Mail.
@@ -278,6 +280,7 @@ fn ask(args: impl IntoIterator<Item = String>) -> Result<Asked, String> {
         fixture: false,
         today: false,
         secret: false,
+        queue_paused: false,
         bot_settings: false,
         bot_pages: false,
         changes: false,
@@ -295,6 +298,7 @@ fn ask(args: impl IntoIterator<Item = String>) -> Result<Asked, String> {
             "--fixture" => asked.fixture = true,
             "--today" => asked.today = true,
             "--secret" => asked.secret = true,
+            "--queue-paused" => asked.queue_paused = true,
             "--bot-settings" => asked.bot_settings = true,
             "--bot-pages" => asked.bot_pages = true,
             "--changes" => asked.changes = true,
@@ -335,6 +339,7 @@ fn default_snapshots(script: &Path) -> PathBuf {
 ///   is the same each time (a script presses things, which the real service must not feel);
 /// - `--messages N`: the made-up conversation has N messages more;
 /// - `--secret`: in the made-up world Bram asks for a secret too;
+/// - `--queue-paused`: the messages waiting behind Quill's turn are held;
 /// - `--bot-settings`: the made-up service answers what a bot's Settings reads and changes.
 /// - `--voice`: a dictation has heard some words by the time the microphone is open.
 /// - `--changes`: in the made-up world Maple wrote files that can be undone.
@@ -348,16 +353,21 @@ pub fn main(args: impl IntoIterator<Item = String>) -> Result<(), String> {
     let made_up = asked.fixture
         || asked.messages.is_some()
         || asked.secret
+        || asked.queue_paused
         || asked.changes
         || args.script.is_some();
     let data = |asked: &Asked| {
-        if asked.secret {
+        let mut data = if asked.secret {
             Data::with_secret()
         } else if asked.changes {
             Data::with_changes()
         } else {
             asked.messages.map_or_else(Data::sample, Data::long)
+        };
+        if asked.queue_paused {
+            data.queue_paused.insert("b2".into(), true);
         }
+        data
     };
     let start = |asked: &Asked| {
         let service = Fixture::start(data(asked));
