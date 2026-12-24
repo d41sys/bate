@@ -5,10 +5,10 @@
 //! Every script is fixed text. What the model wrote reaches it only as `argv`, never as part
 //! of the source, so no text can turn into AppleScript.
 
-use std::borrow::Cow;
 use proto::apple::App;
 use proto::permissions::Kind;
 use serde_json::{Map, Value};
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::fs::{self, OpenOptions};

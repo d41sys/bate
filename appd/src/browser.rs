@@ -4,10 +4,10 @@
 //! the bot runs reaches the browser any other way. The user may click or type in the window:
 //! that takes the browser over, and the bot's next action waits until the user hands it back.
 
-use std::borrow::Cow;
 use crate::core::Msg;
 use crate::sys::now_ms;
 use serde_json::{Map, Value, json};
+use std::borrow::Cow;
 use std::ffi::OsString;
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, Read, Write};

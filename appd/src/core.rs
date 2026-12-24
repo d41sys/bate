@@ -8692,7 +8692,7 @@ impl Core {
                                 bot: name.clone(),
                                 generation,
                                 name: connector.to_owned(),
-                                why: crate::log::redacted_head(&why, 500),
+                                why: crate::log::redacted_head(why, 500),
                             });
                         }
                     }

@@ -8159,7 +8159,7 @@ fn headless_chrome(home: &Home) -> PathBuf {
     let chrome = home.join("chrome");
     fs::write(
         &chrome,
-        "#!/bin/sh\nexec \"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome\" --headless=new --use-mock-keychain --remote-debugging-port=0 \"$@\"\n",
+        "#!/bin/sh\nexec \"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome\" --headless=new --use-mock-keychain --disable-features=MacAppCodeSignClone --remote-debugging-port=0 \"$@\"\n",
     )
     .unwrap();
     fs::set_permissions(&chrome, fs::Permissions::from_mode(0o755)).unwrap();
@@ -47977,7 +47977,8 @@ fn a_delivery_that_fails_goes_on_to_the_messages_behind_it() {
         w.ok("set_paused", json!({"bot": b, "paused": false}));
         eventually(&format!("both answered ({name})"), || {
             let mail = mail_list(&mut w, &a);
-            mail.iter().all(|m| m["state"] == "answered" && !m["error"].is_null())
+            mail.iter()
+                .all(|m| m["state"] == "answered" && !m["error"].is_null())
         });
     }
 }
@@ -47989,7 +47990,10 @@ fn a_held_queue_emptied_by_hand_gives_the_message_that_waits() {
         let _service = Service::start(&home);
         let mut w = Window::connect(&home);
         let (a, b) = sender_and_worker(&mut w);
-        let room = w.ok("set_room", json!({"room": {"name": "Desk", "bots": [a, b]}}))["room"]["id"]
+        let room = w.ok(
+            "set_room",
+            json!({"room": {"name": "Desk", "bots": [a, b]}}),
+        )["room"]["id"]
             .clone();
         work_turn(&mut w, &b, "own");
         send_from_outside(&mut w, &a, "say one");
@@ -48019,7 +48023,10 @@ fn a_cancel_that_empties_a_held_queue_gives_the_message_that_waits() {
     let (a, b) = sender_and_worker(&mut w);
     let c = w.create_bot();
     w.ok("set_bot", json!({"bot": c, "name": "Cy"}));
-    w.ok("set_room", json!({"room": {"name": "Other", "bots": [b, c]}}));
+    w.ok(
+        "set_room",
+        json!({"room": {"name": "Other", "bots": [b, c]}}),
+    );
     w.ok("set_paused", json!({"bot": c, "paused": true}));
     // Bo hands on to Cy, then does its user's work while another message waits.
     send_from_outside(&mut w, &a, &format!("tell {c} say ok"));
@@ -48051,7 +48058,10 @@ fn cancel_stops_an_answer_the_engine_was_sent_and_has_not_admitted() {
     let (a, b) = sender_and_worker(&mut w);
     let c = w.create_bot();
     w.ok("set_bot", json!({"bot": c, "name": "Cy"}));
-    w.ok("set_room", json!({"room": {"name": "Other", "bots": [b, c]}}));
+    w.ok(
+        "set_room",
+        json!({"room": {"name": "Other", "bots": [b, c]}}),
+    );
     w.ok("set_paused", json!({"bot": c, "paused": true}));
     // Cy answers "hang": Bo's engine never admits the prompt that carries it.
     send_from_outside(&mut w, &a, &format!("tell {c} say hang"));
@@ -48125,7 +48135,10 @@ fn a_brief_action_from_a_card_made_in_a_room_stays_the_rooms() {
         w.ok("set_model", json!({"bot": bot, "model": "m1"}));
         bot
     });
-    let room = w.ok("set_room", json!({"room": {"name": "Desk", "bots": [ann, bo]}}))["room"]["id"]
+    let room = w.ok(
+        "set_room",
+        json!({"room": {"name": "Desk", "bots": [ann, bo]}}),
+    )["room"]["id"]
         .clone();
     w.ok("send_room", json!({"roomId": room, "text": "@Ann go"}));
     w.wait_for(|f| f["bot"] == ann.as_str() && f["entry"]["type"] == "turn_end");
@@ -48150,7 +48163,10 @@ fn deleting_a_bot_stops_what_others_still_do_for_it() {
         let (a, b) = sender_and_worker(&mut w);
         let c = w.create_bot();
         w.ok("set_bot", json!({"bot": c, "name": "Cy"}));
-        w.ok("set_room", json!({"room": {"name": "Other", "bots": [b, c]}}));
+        w.ok(
+            "set_room",
+            json!({"room": {"name": "Other", "bots": [b, c]}}),
+        );
         send_from_outside(&mut w, &a, &format!("tell {c} work"));
         mail_when(&mut w, &b, &c, "Cy at work", |m| m["state"] == "working");
         let before = ops_of(&home, &c).len();
