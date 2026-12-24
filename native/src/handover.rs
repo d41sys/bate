@@ -164,7 +164,7 @@ fn stands(mail: Option<&Mail>, call: &Call, live: bool, asked: bool) -> Option<(
 }
 
 /// What the handover has used, and what its limit can do.
-fn cost(app: &App, k: &Tokens, m: &Mail) -> Vec<V> {
+fn cost(k: &Tokens, m: &Mail) -> Vec<V> {
     if m.state == "waiting" {
         return Vec::new();
     }
@@ -263,7 +263,7 @@ pub(crate) fn row(app: &App, k: &Tokens, call: &Call, live: bool) -> V {
             ))
         };
     }
-    out = out.children(cost(app, k, &m));
+    out = out.children(cost(k, &m));
     if let Some(why) = mail::refusal(app, m.seq) {
         out = out.child(addons::small_error(k, why));
     }
