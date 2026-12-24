@@ -49189,13 +49189,20 @@ fn a_recording_names_no_option_by_a_label_a_dropdown_or_a_long_id() {
          <button id=menu aria-haspopup=menu>menu-words</button>\
          <button id=dialog aria-haspopup=dialog>dialog-words</button>\
          <button id=popup aria-haspopup=true>popup-words</button>\
+         <a id=fake role=button aria-haspopup=listbox>anchor-words</a>\
+         <div role=listbox aria-labelledby=fake><div role=option id=opt2>Two</div></div>\
+         <a id=plain aria-haspopup=listbox>plain-words</a>\
+         <div role=listbox aria-labelledby=plain><div role=option id=opt3>Three</div></div>\
+         <div id=box role=button aria-haspopup=listbox>div-words</div>\
+         <div role=listbox aria-labelledby=box><div role=option id=opt4>Four</div></div>\
          <button id={long}>Long</button>'"
     ));
     person.eval("document.getElementById('other').focus()");
     person.type_text("typed-words");
     person.eval("document.getElementById('other').blur()");
     for id in [
-        "eye", "wrapped", "dd", "opt", "menu", "dialog", "popup", &long,
+        "eye", "wrapped", "dd", "opt", "menu", "dialog", "popup", "fake", "opt2", "plain", "opt3",
+        "box", "opt4", &long,
     ] {
         person.click_on(id);
     }
@@ -49213,6 +49220,9 @@ fn a_recording_names_no_option_by_a_label_a_dropdown_or_a_long_id() {
         "menu-words",
         "dialog-words",
         "popup-words",
+        "anchor-words",
+        "plain-words",
+        "div-words",
         "iiiiiiii",
     ] {
         assert!(!draft.contains(gone), "{gone} in {draft}");
