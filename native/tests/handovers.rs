@@ -305,11 +305,43 @@ fn a_room_of_chosen_bots_is_in_the_sidebar_and_says_what_its_bots_see() {
         "Maple, Wren \u{b7} Wren leads",
         "Who checks the plums?",
         "Message Wren, the lead",
-        "It does not see the others' own conversations or files.",
-        "Its bots can hand work to each other outside it too, also when a routine or a channel message starts them, and an answer can carry what the other bot read.",
     ] {
         assert!(
             shows(&mut w.rt, words) || placeholder_of(&mut w, words),
+            "no `{words}`: {:?}",
+            texts(&mut w.rt)
+        );
+    }
+    // Two lines under the composer at any width; the rest is a press away.
+    let rest_of_it = [
+        "A bot that is busy gets it when it is free.",
+        "It does not see the others' own conversations or files.",
+        "Its bots can hand work to each other outside it too, also when a routine or a channel message starts them, and an answer can carry what the other bot read.",
+    ];
+    for words in rest_of_it {
+        assert!(
+            !shows(&mut w.rt, words),
+            "`{words}` before it was asked for"
+        );
+    }
+    for width in [620.0, 1280.0] {
+        let mut narrow = open("b1", (width, 900.0), false);
+        if width < 760.0 {
+            press(&mut narrow, "nav-toggle");
+        }
+        press(&mut narrow, "room-row-r-1");
+        let tall = node_of(&mut narrow.rt, "room-hints").expect("the hint")["bounds"]["h"]
+            .as_f64()
+            .expect("laid out");
+        assert!(
+            tall <= 2.0 * f64::from(native::tokens::LEADING) + 8.0,
+            "{tall} at {width}"
+        );
+    }
+    press(&mut w, "room-more/summary");
+    for words in rest_of_it {
+        assert!(
+            shows(&mut w.rt, words),
             "no `{words}`: {:?}",
             texts(&mut w.rt)
         );

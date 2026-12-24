@@ -99,13 +99,17 @@ fn a_routines_tile_has_the_padding_the_lines_and_the_gap_of_the_stylesheet() {
     let (_, leading) = body_font();
     let small = token("size-small");
     let small_line = token("leading-small");
-    for line in ["Every day from 08:00", "Used 18,840 tokens"] {
+    for line in ["Every day at 08:00, this Mac's time", "Used 18,840 tokens"] {
         let at = by_text_under(&mut w.rt, "routine-r1", line);
         check_text(&mut w.rt, at, line, small, small_line, ".what > small");
     }
     // The lines are one under the other with no gap, and the title is the page's strong line.
     let (first, second) = (
-        by_text_under(&mut w.rt, "routine-r1", "Every day from 08:00"),
+        by_text_under(
+            &mut w.rt,
+            "routine-r1",
+            "Every day at 08:00, this Mac's time",
+        ),
         by_text_under(&mut w.rt, "routine-r1", "Used 18,840 tokens"),
     );
     assert!(second.y > first.y);

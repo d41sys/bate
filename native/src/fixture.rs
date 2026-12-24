@@ -1399,7 +1399,8 @@ fn answer(shared: &Shared, request: &Value) -> (String, Vec<Value>) {
             items.extend(inner.data.more_attention.iter().cloned());
             json!({"items": items})
         }
-        "list_today" => json!({"briefs": [], "runs": [], "spend": []}),
+        "list_today" => json!({"briefs": [], "runs": [], "spend": [], "missed": []}),
+        "get_awake" => json!({"enabled": false, "onBattery": false, "holding": false}),
         "list_proposals" => json!({"vault": null, "proposals": []}),
         "get_vault" => json!({"vault": null}),
         "list_changes" => sample_changes(),

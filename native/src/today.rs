@@ -17,6 +17,7 @@ use crate::times::Calendar;
 use crate::tokens::*;
 use crate::view::avatar;
 use proto::brief::{ActionStatus, BriefCard};
+use proto::routines::Miss;
 use serde::Deserialize;
 use serde_json::json;
 use weft::{Align, Cx, Edges, El, col, row};
@@ -38,6 +39,17 @@ struct Listed {
     briefs: Vec<BriefCard>,
     runs: Vec<Ran>,
     spend: Vec<Spend>,
+    #[serde(default)]
+    missed: Vec<Missed>,
+}
+
+/// A routine that did not run and is not yet answered.
+#[derive(Debug, Deserialize)]
+struct Missed {
+    bot: String,
+    routine: String,
+    name: String,
+    miss: Miss,
 }
 
 #[derive(Debug, Deserialize)]
@@ -221,6 +233,9 @@ fn sections(cx: &Cx, app: &App, k: &Tokens, listed: &Listed) -> V {
             "Pending decisions",
             pending(cx, app, k, listed),
         ));
+    if !listed.missed.is_empty() {
+        page = page.child(group("today-missed", "Did not run", missed(app, k, listed)));
+    }
     // No bot has done anything yet: what one could is offered, under what waits for the person.
     if listed.briefs.is_empty() && listed.runs.is_empty() {
         page = page.children(crate::jobs::view(app, cx, k, None));
@@ -234,6 +249,32 @@ fn sections(cx: &Cx, app: &App, k: &Tokens, listed: &Listed) -> V {
         runs(app, k, listed),
     ))
     .child(group("today-spend", "Today's spend", spend(app, k, listed)))
+}
+
+fn missed(app: &App, k: &Tokens, listed: &Listed) -> Vec<V> {
+    (listed.missed.iter())
+        .map(|m| {
+            let ran_since = listed.runs.iter().any(|r| {
+                (r.bot == m.bot && r.routine == m.routine)
+                    && r.run.at_ms as u64 > m.miss.due_ms
+                    && matches!(r.run.outcome.as_str(), "done" | "sent" | "silent")
+            });
+            let id = format!("today-missed-{}-{}", m.bot, m.routine);
+            let answer = crate::missed::block(
+                app,
+                k,
+                &id,
+                (&m.bot, &m.routine),
+                &m.miss,
+                ran_since,
+                "today:missed",
+                LISTED,
+            );
+            forms::tile(k, vec![whose(app, k, &m.bot, &m.name), answer])
+                .pad_xy(SPACE_4, SPACE_3)
+                .gap(SPACE_2)
+        })
+        .collect()
 }
 
 fn quiet(k: &Tokens, says: &str) -> V {

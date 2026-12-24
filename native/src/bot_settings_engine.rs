@@ -2,7 +2,7 @@
 //! the adapters Bate can fetch for those that need one (`preview_agent`, `install_agent`,
 //! `remove_agent`), as `Settings.tsx`, `agents.ts` and `AdapterRow.tsx` have them.
 
-use crate::addons::Flow;
+use crate::addons::{self, Flow};
 use crate::app::App;
 use crate::bot_settings_rows::{
     Ctx, Hint, Place, code_span, key, row_of, run, sheet, sheet_danger, sheet_heading, sheet_list,
@@ -146,36 +146,66 @@ pub fn adapter_facts(p: &Preview) -> Vec<String> {
     ]
 }
 
-/// What the person has to know about the installed agent a bot runs on: what holds it, from
-/// the same table the service checks. `None` for Bate's own engine.
-pub fn engine_notice(agent: Option<&[String]>, whole_disk: bool) -> Option<String> {
+/// What the Engine group says of an installed agent, from the same table the service checks: first
+/// what a person decides by (the disk it has, and who decides what it does), then the rest, which
+/// stays closed until asked for. `None` for Bate's own engine.
+pub fn engine_notice(agent: Option<&[String]>, whole_disk: bool) -> Option<(String, String)> {
     let caps = InstalledAgent::of(agent?)?.capabilities();
-    let plan = match caps.plan {
+    let words: Vec<&str> = agent?.iter().map(String::as_str).collect();
+    // What is said of Codex and Gemini is true only while the engine holds them to such a mode.
+    let asks = match proto::claude::run_name(&words) {
+        Some("codex-acp") => Some(
+            "Unless your Codex settings already allow it, Codex asks Bate before it changes a file \
+             or lets a command use the network; this bot's permissions then decide. It reads without \
+             asking.",
+        ),
+        Some("gemini" | "gemini-cli") => Some(
+            "Unless its own settings already allow it, Gemini CLI asks Bate before it changes a \
+             file or runs a command; this bot's permissions then decide. It reads without asking.",
+        ),
+        Some("opencode" | "opencode-ai") => {
+            Some("OpenCode decides by its own settings what it does without asking Bate.")
+        }
+        _ => None,
+    }
+    .filter(|_| whole_disk);
+    const REACH: &str = "Bate's permissions reach only what it asks Bate for.";
+    let mut rest = Vec::new();
+    let mut first = if caps.confinement && !whole_disk {
+        format!(
+            "This installed agent runs inside the Seatbelt folder limit and the bot's network \
+             limit. {REACH}"
+        )
+    } else if !whole_disk {
+        "This installed agent has no Seatbelt or network confinement, so it will not start until \
+         the bot has the whole disk."
+            .to_owned()
+    } else {
+        rest.extend(asks.map(|_| REACH));
+        format!(
+            "This installed agent runs with your whole disk, with no Seatbelt or network \
+             confinement. {}",
+            asks.unwrap_or(REACH)
+        )
+    };
+    rest.push(match caps.plan {
         Plan::Enforced => "Plan mode is enforced.",
         Plan::Instructed => "Plan mode is only an instruction to it.",
         Plan::Refused => "Plan mode cannot be enforced, so Plan turns are refused.",
-    };
-    let undo = if caps.undo {
-        "Its file changes can be undone."
+    });
+    // What cannot be taken back, and what of the person's own is left out, stay in sight.
+    if caps.undo {
+        rest.push("Its file changes can be undone.");
     } else {
-        "Its file changes have no Undo."
-    };
-    let mut notice = if caps.confinement && !whole_disk {
-        "This installed agent runs inside the Seatbelt folder limit and the bot's network limit. Bate's permissions reach only what it asks Bate for."
-    } else if !whole_disk {
-        "This installed agent has no Seatbelt or network confinement, so it will not start until the bot has the whole disk."
-    } else {
-        "Explicitly trusted engine: no Seatbelt or network confinement. This installed agent runs with your whole disk, and Bate's permissions reach only what it asks Bate for."
-    }
-    .to_owned();
-    for part in [plan, undo] {
-        notice.push(' ');
-        notice.push_str(part);
+        first.push_str(" Its file changes have no Undo.");
     }
     if caps.resume == Resume::Load {
-        notice.push_str(" Its model requests are not seen, so no token limit is enforced on it.");
+        rest.push("Its model requests are not seen, so no token limit is enforced on it.");
     }
-    Some(notice)
+    if matches!(words[..], ["cli", "codex", ..]) {
+        first.push_str(" Codex runs here without your own network and extra-folder settings.");
+    }
+    Some((first, rest.join(" ")))
 }
 
 /// Choice sentinel for entering a custom fast-model name not in the server's list.
@@ -738,8 +768,17 @@ pub fn engine(cx: Ctx<'_>) -> Option<V> {
     if choice == CLAUDE_PLAN {
         rows.push(claude_plan::steps(cx.app, k, Some(bot)).pad_xy(0.0, SPACE_2));
     }
-    if let Some(notice) = engine_notice(bot.agent.as_deref(), bot.whole_disk) {
-        rows.push(forms::note(k, &notice));
+    if let Some((first, rest)) = engine_notice(bot.agent.as_deref(), bot.whole_disk) {
+        rows.push(forms::note(k, &first));
+        let label = "More about this agent";
+        rows.push(addons::details(
+            cx.app,
+            k,
+            &cx.key("engine-more"),
+            label,
+            vec![addons::summary_text(k, label)],
+            || vec![forms::note(k, &rest)],
+        ));
     }
 
     if choice == OTHER {
@@ -856,7 +895,9 @@ mod tests {
     fn the_engine_notice_says_what_holds_each_installed_agent() {
         let command = |words: &str| words.split(' ').map(str::to_owned).collect::<Vec<_>>();
         let notice = |words: &str, whole_disk| {
-            engine_notice(Some(command(words).as_slice()), whole_disk).expect("an installed agent")
+            let (first, rest) = engine_notice(Some(command(words).as_slice()), whole_disk)
+                .expect("an installed agent");
+            format!("{first} {rest}")
         };
         assert_eq!(engine_notice(None, false), None);
         let kept = notice("scout acp", false);
@@ -878,6 +919,27 @@ mod tests {
         assert!(confined.contains("Plan mode is enforced"), "{confined}");
         assert!(notice("cli codex", true).contains(trusted));
         assert!(notice("cli opencode", false).contains("Plan turns are refused"));
+        // What Codex and Gemini CLI are kept asking about, and what not.
+        for words in ["codex-acp", "gemini --experimental-acp"] {
+            let said = notice(words, true);
+            assert!(
+                said.contains("this bot's permissions then decide"),
+                "{said}"
+            );
+            assert!(said.contains("reads without asking"), "{said}");
+            assert!(!said.contains("Bate asks you"), "{said}");
+        }
+        let own = notice("opencode acp", true);
+        assert!(
+            own.contains("OpenCode decides by its own settings"),
+            "{own}"
+        );
+        let codex = notice("cli codex", false);
+        assert!(
+            codex.contains("without your own network and extra-folder settings"),
+            "{codex}"
+        );
+        assert!(!notice("scout acp", true).contains("reads without asking"));
     }
     #[test]
     fn fast_model_and_auto_route_payloads_match_set_bot_contract() {

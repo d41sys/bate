@@ -10,6 +10,7 @@ use crate::forms;
 use crate::icons::{Glyph, sign};
 use crate::projects::small_line;
 use crate::resource::Resource;
+use crate::routines::disclosure;
 use crate::state::{Bot, Project};
 use crate::times::Calendar;
 use crate::tokens::*;
@@ -532,8 +533,10 @@ fn composer(app: &App, cx: &Cx, k: &Tokens, project: &Project, members: &[&Bot])
     column_in(THREAD_W, place.child(boxed))
 }
 
+const BUSY: &str = "A bot that is busy gets it when it is free.";
+
 /// `.hints`: what a message does, in the small size.
-fn hints(k: &Tokens, lead: Option<&Bot>, count: usize, room: bool) -> V {
+fn hints(app: &App, k: &Tokens, lead: Option<&Bot>, count: usize, room: bool) -> V {
     let bold = |s: &str| span(s.to_owned()).weight(WEIGHT_STRONG).color(k.fg);
     let say = |spans: Vec<weft::Span>| {
         rich(spans)
@@ -541,7 +544,7 @@ fn hints(k: &Tokens, lead: Option<&Bot>, count: usize, room: bool) -> V {
             .line_height(LEADING)
             .color(k.fg_muted)
     };
-    let mut r = wrap_row().gap(SPACE_3).line_gap(0.0).key("room-hints");
+    let mut r = wrap_row().gap(SPACE_3).line_gap(0.0);
     match lead {
         Some(lead) => {
             r = r.child(say(vec![
@@ -556,9 +559,9 @@ fn hints(k: &Tokens, lead: Option<&Bot>, count: usize, room: bool) -> V {
                     span(" to write to one bot."),
                 ]));
             }
-            r = r.child(say(vec![span(
-                "A bot that is busy gets it when it is free.",
-            )]));
+            if !room {
+                r = r.child(say(vec![span(BUSY)]));
+            }
         }
         None => {
             r = r.child(say(vec![span(if room {
@@ -568,16 +571,41 @@ fn hints(k: &Tokens, lead: Option<&Bot>, count: usize, room: bool) -> V {
             })]));
         }
     }
-    if room {
-        r = r.child(say(vec![span(crate::rooms::SEEN)]));
-        r = r.child(say(vec![span(crate::rooms::HANDS)]));
+    let edges = weft::Edges {
+        top: SPACE_1,
+        ..weft::Edges::default()
+    };
+    if !room {
+        return column_in(
+            THREAD_W,
+            r.key("room-hints").pad_xy(SPACE_3, 0.0).pad_edges(edges),
+        );
     }
+    // A room of chosen bots has more to say than fits under the composer: two lines there, the
+    // rest a press away.
+    let summary = "Busy bots, and what they see and may do";
+    let more = disclosure(
+        app,
+        k,
+        "room-more",
+        summary,
+        0.0,
+        vec![say(vec![span(summary)])],
+        || {
+            [BUSY, crate::rooms::SEEN, crate::rooms::HANDS]
+                .map(|words| say(vec![span(words)]))
+                .into()
+        },
+        |_| {},
+    );
     column_in(
         THREAD_W,
-        r.pad_xy(SPACE_3, 0.0).pad_edges(weft::Edges {
-            top: SPACE_1,
-            ..weft::Edges::default()
-        }),
+        col()
+            .key("room-hints")
+            .child(r)
+            .child(more)
+            .pad_xy(SPACE_3, 0.0)
+            .pad_edges(edges),
     )
 }
 
@@ -641,6 +669,7 @@ pub fn body(app: &App, cx: &Cx, k: &Tokens, project: &Project) -> V {
     c.child(el().h(SPACE_2).shrink(0.0))
         .child(composer(app, cx, k, project, &members))
         .child(hints(
+            app,
             k,
             lead,
             members.len(),

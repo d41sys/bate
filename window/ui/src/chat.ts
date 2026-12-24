@@ -21,7 +21,16 @@ export type Entry =
   | { type: "checked"; result: CheckResult; note: string; by?: string }
   | { type: "fork"; nonce: string }
   // How full the model is: `used` tokens of the `size` it holds.
-  | { type: "context"; used: number; size: number };
+  | { type: "context"; used: number; size: number }
+  // The pictures a call's result held, for the Mac's window.
+  | { type: "tool_pictures"; call: string; frames: string[] }
+  // What only the Mac's window can act on: a brief's actions, a routine a bot proposed.
+  | { type: "brief_card"; id: string; title: string }
+  | { type: "routine_card"; id: string; status: string }
+  // What was kept of the messages a rewind left behind.
+  | { type: "rewind_lesson"; lesson: string }
+  // What a routine's run says to the service and to the routines that wait on it.
+  | { type: "silent" | "structured_output" };
 
 /** `failed`: the bot goes on with the notes; `not_passed`: the last check allowed found something; `not_checked`: it could not be made. */
 export type CheckResult = "passed" | "failed" | "not_passed" | "not_checked";
@@ -187,6 +196,27 @@ function put(items: Item[], { seq: id, at, entry }: Row) {
       }
       items.push({ id, kind: "forked" });
       break;
+    case "brief_card":
+      items.push({ id, kind: "notice", text: `A brief was made: ${entry.title}. Open it on the Mac.` });
+      break;
+    case "routine_card":
+      items.push({ id, kind: "notice", text: entry.status === "pending" ? "A routine was proposed. Create it on the Mac." : "A routine was proposed." });
+      break;
+    case "rewind_lesson":
+      items.push({ id, kind: "notice", text: `Lesson kept from the rewound messages: ${entry.lesson}` });
+      break;
+    // Not lines of their own: a question has its card, the rest belong to other parts of the page.
+    case "session":
+    case "question":
+    case "context":
+    case "tool_pictures":
+    case "silent":
+    case "structured_output":
+      break;
+    default:
+      // A new kind does not compile until it has its case; one of a newer service is still said.
+      entry satisfies never;
+      items.push({ id, kind: "notice", text: "Something here can only be seen on the Mac." });
   }
 }
 

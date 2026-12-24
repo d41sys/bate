@@ -86,6 +86,7 @@ pub fn view(
         );
     // A settled card keeps its name and time; what it would have asked is in the routine.
     if status == CardStatus::Pending {
+        card = card.child(line(crate::missed::TOLD, k.fg_muted).key(at("miss")));
         card = card.child(part(
             k,
             "Each time, the bot is asked",

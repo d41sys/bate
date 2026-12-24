@@ -19,10 +19,11 @@ use crate::icons::{Glyph, sign};
 use crate::later::Later;
 use crate::resource::Resource;
 use crate::state::Bot;
-use crate::times::{self, Calendar, Schedule};
+use crate::times::{self, Calendar};
 use crate::tokens::*;
 use proto::routines::{
-    Frequency as ProtoFrequency, SchedulePreview, Weekday, leading_schedule, parse_natural_schedule,
+    Frequency as ProtoFrequency, MissWhy, Schedule, SchedulePreview, Weekday, leading_schedule,
+    parse_natural_schedule, schedule_words,
 };
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -52,6 +53,9 @@ const OUTCOMES: [(&str, &str); 3] = [
 /// The word beside a switch ("On", "Off") has this width at least, so the buttons before it stay in
 /// line from row to row (`3ch`, in the page's 13 px digits).
 const SWITCH_WORD_W: f32 = 3.0 * 7.0;
+
+/// A time handled this much after it was due was not on time (as the service counts it).
+const LATE_MS: i64 = 2 * 60_000;
 
 // ---- What the screen keeps ----
 
@@ -87,6 +91,8 @@ pub struct Dialog {
     preview_error: Option<String>,
     after_bot: String,
     after_outcome: String,
+    /// `""`: as it was before there was a choice, or, for a new one, the service's own.
+    after_miss: String,
     connector: String,
     /// `""` or `"<channel>:<chat>"` for optional Routine → Channel delivery.
     deliver: String,
@@ -208,7 +214,7 @@ pub fn enter(app: &mut App) -> Vec<String> {
         list_key(&bot),
         "list_routines",
         json!({"bot": bot}),
-        &["routines_changed"],
+        &["routines_changed", "awake_changed"],
     ));
     app.watch(Resource::new(
         key(&bot, "later"),
@@ -429,6 +435,8 @@ pub struct Run {
     pub run_id: Option<String>,
     pub missed_count: Option<u32>,
     pub first_missed_at_ms: Option<i64>,
+    /// When the time the run stands for was due.
+    pub due_at_ms: Option<i64>,
 }
 
 impl Run {
@@ -460,6 +468,11 @@ impl Run {
 
     /// What the outcome's one word leaves out.
     pub fn note(&self, cal: &impl Calendar, now: i64) -> Option<String> {
+        // More than a moment after its time: the run says when it was due.
+        let late = self
+            .due_at_ms
+            .filter(|&due| self.at_ms - due > LATE_MS)
+            .map(|due| times::day_time(cal, due, now));
         match self.outcome.as_str() {
             "sent" if self.run_id.is_none() => Some("How it ended was not recorded.".to_owned()),
             "missed" => {
@@ -467,12 +480,21 @@ impl Run {
                     .first_missed_at_ms
                     .map(|at| format!(", the first {}", times::day_time(cal, at, now)))
                     .unwrap_or_default();
+                let why = match self.reason.as_deref() {
+                    Some("asleep") => Some(MissWhy::Asleep),
+                    Some("not_running") => Some(MissWhy::NotRunning),
+                    _ => None,
+                };
+                let why = why
+                    .map(|why| format!(" {}", crate::missed::because(why)))
+                    .unwrap_or_default();
                 Some(match self.missed_count {
-                    Some(n) if n > 1 => format!("{n} slots were missed{since}."),
-                    _ => format!("A slot was missed{since}."),
+                    Some(n) if n > 1 => format!("{n} slots were missed{since}.{why}"),
+                    _ => format!("A slot was missed{since}.{why}"),
                 })
             }
-            _ => None,
+            "skipped" => late.map(|due| format!("It was due: {due}.")),
+            _ => late.map(|due| format!("Ran late. It was due: {due}.")),
         }
     }
 }
@@ -558,6 +580,12 @@ pub struct Routine {
     pub last_run: Option<Run>,
     pub backoff: Option<Backoff>,
     pub last_check: Option<Check>,
+    /// `"tell"` or `"run"`; none for a routine from before there was a choice.
+    pub after_miss: Option<String>,
+    /// The runs that did not happen and are not yet answered.
+    pub miss: Option<proto::routines::Miss>,
+    /// Given when the Mac will probably be asleep at the next run.
+    pub sleeps_after_min: Option<u32>,
 }
 
 #[derive(Deserialize)]
@@ -806,6 +834,7 @@ fn open_dialog(app: &mut App, edit: Option<Value>) {
             .watch
             .as_ref()
             .map_or(String::new(), |w| w.connector.clone()),
+        after_miss: r.after_miss.clone().unwrap_or_default(),
         deliver: match (&r.deliver_channel, &r.deliver_chat) {
             (Some(ch), Some(chat)) => format!("{ch}:{chat}"),
             _ => String::new(),
@@ -981,6 +1010,11 @@ fn routine_of(app: &App, d: &Dialog) -> Result<Value, String> {
     r.insert("enabled".into(), json!(enabled));
     r.insert("webhook".into(), json!(d.webhook));
     r.insert("chat".into(), json!(d.chat));
+    if d.after_miss.is_empty() {
+        r.remove("afterMiss");
+    } else {
+        r.insert("afterMiss".into(), json!(d.after_miss));
+    }
     let precheck = typed(app, "precheck").trim();
     if precheck.is_empty() {
         r.remove("precheck");
@@ -1313,15 +1347,17 @@ fn row_of(app: &App, k: &Tokens, cx: &Cx, bot: &Bot, r: &Routine) -> V {
     } else if let Some(a) = &r.after {
         let name = app.state.bots.iter().find(|b| b.id == a.bot);
         after_text(a, name.map(|b| b.name.as_str()))
-    } else if let Some(s) = r
-        .schedule
-        .as_ref()
-        .filter(|s| s.frequency == times::Frequency::Once)
-        && let Some(ms) = s.run_at_ms.filter(|&ms| ms > 0)
-    {
-        format!("Once · {}", day(ms as i64))
+    } else if let Some(s) = &r.schedule {
+        match s
+            .run_at_ms
+            .filter(|&ms| s.frequency == ProtoFrequency::Once && ms > 0)
+        {
+            // A moment the window writes is in the Mac's zone, whichever the schedule names.
+            Some(ms) => schedule_words(s, Some(&day(ms as i64)), None),
+            None => schedule_words(s, None, s.timezone.as_deref()),
+        }
     } else {
-        times::when(r.schedule.as_ref())
+        "Not on a schedule".to_owned()
     };
     let mut lines = vec![title, addons::small(k, &when)];
     if let Some(c) = &r.last_check {
@@ -1346,7 +1382,7 @@ fn row_of(app: &App, k: &Tokens, cx: &Cx, bot: &Bot, r: &Routine) -> V {
             if r.watch.is_some() {
                 "Next check"
             } else {
-                "Next"
+                "Next run"
             },
             day(next)
         );
@@ -1363,6 +1399,17 @@ fn row_of(app: &App, k: &Tokens, cx: &Cx, bot: &Bot, r: &Routine) -> V {
     }
     if !when_next.is_empty() {
         lines.push(addons::small(k, &when_next));
+    }
+    if r.enabled
+        && let Some(min) = r.sleeps_after_min
+    {
+        lines.push(addons::small(
+            k,
+            &format!(
+                "With nobody at it, this Mac sleeps after about {}, so it will probably be asleep then.",
+                addons::counted(min as usize, "minute", "minutes")
+            ),
+        ));
     }
     if let Some(last) = &r.last_run {
         lines.extend(reason_line(k, last));
@@ -1399,6 +1446,25 @@ fn row_of(app: &App, k: &Tokens, cx: &Cx, bot: &Bot, r: &Routine) -> V {
             );
         }
     }
+    // The notice has a Run now of its own.
+    let mut notice_runs = false;
+    if let Some(miss) = &r.miss {
+        let ran_since = r.last_run.as_ref().is_some_and(|last| {
+            last.at_ms as u64 > miss.due_ms
+                && matches!(last.outcome.as_str(), "done" | "sent" | "silent")
+        });
+        notice_runs = !ran_since;
+        lines.push(crate::missed::block(
+            app,
+            k,
+            &format!("routine-{}-missed", r.id),
+            (&bot.id, &r.id),
+            miss,
+            ran_since,
+            &key(&bot.id, "missed"),
+            &list_key(&bot.id),
+        ));
+    }
     if r.read_only {
         lines.push(addons::small(
             k,
@@ -1430,7 +1496,7 @@ fn row_of(app: &App, k: &Tokens, cx: &Cx, bot: &Bot, r: &Routine) -> V {
     let (id, bot_id) = (r.id.clone(), bot.id.clone());
     let dry_run = {
         let (id, bot) = (id.clone(), bot_id.clone());
-        addons::button(k, format!("routine-{id}-dry-run"), "Test run", "Test run").on_press(
+        addons::button(k, format!("routine-{id}-dry-run"), "Preview", "Preview").on_press(
             move |app: &mut App| {
                 let dkey = dry_run_key(&bot, &id);
                 app.routines.dry_run_open = Some(id.clone());
@@ -1441,7 +1507,7 @@ fn row_of(app: &App, k: &Tokens, cx: &Cx, bot: &Bot, r: &Routine) -> V {
     };
     let test = {
         let (id, bot) = (id.clone(), bot_id.clone());
-        addons::button(k, format!("routine-{id}-test"), "Test", "Test").on_press(
+        addons::button(k, format!("routine-{id}-test"), "Run now", "Run now").on_press(
             move |app: &mut App| {
                 run(
                     app,
@@ -1520,7 +1586,14 @@ fn row_of(app: &App, k: &Tokens, cx: &Cx, bot: &Bot, r: &Routine) -> V {
     addons::tile(
         k,
         format!("routine-{id}"),
-        addons::tile_line(addons::what_of(lines), vec![dry_run, test, switch, menu]),
+        addons::tile_line(
+            addons::what_of(lines),
+            [dry_run]
+                .into_iter()
+                .chain((!notice_runs).then_some(test))
+                .chain([switch, menu])
+                .collect(),
+        ),
         more,
     )
 }
@@ -1533,7 +1606,7 @@ fn dry_run_preview(app: &App, k: &Tokens, bot: &str, id: &str) -> V {
     let close = addons::button(
         k,
         format!("routine-{id}-dry-run-close"),
-        "Close dry-run preview",
+        "Close the preview",
         "Close",
     )
     .on_press(move |app: &mut App| {
@@ -1568,7 +1641,7 @@ fn dry_run_preview(app: &App, k: &Tokens, bot: &str, id: &str) -> V {
                 .gap(SPACE_2)
                 .align(Align::Center)
                 .child(
-                    words("Running dry-run…", SIZE_UI, LEADING, k.fg_muted)
+                    words("Getting the preview…", SIZE_UI, LEADING, k.fg_muted)
                         .w(0.0)
                         .grow(1.0),
                 )
@@ -2141,17 +2214,29 @@ fn runs(app: &App, d: &Dialog) -> Option<String> {
         let date = typed(app, "date").trim();
         times::parse_date(date)?;
         let time = typed(app, "time").trim();
-        return Some(format!("Runs: Once on {date} at {time}, this Mac's time"));
+        let schedule = proto::routines::Schedule {
+            frequency: ProtoFrequency::Once,
+            interval: 1,
+            days_of_week: Vec::new(),
+            month_day: None,
+            month: None,
+            time: time.to_owned(),
+            timezone: None,
+            run_at_ms: None,
+        };
+        let at = format!("on {date} at {time}");
+        return Some(format!(
+            "Runs: {}",
+            schedule_words(&schedule, Some(&at), None)
+        ));
     }
     let routine = routine_of(app, d).ok()?;
     let schedule: proto::routines::Schedule =
         serde_json::from_value(routine["schedule"].clone()).ok()?;
-    let words = proto::routines::canonical_schedule(&schedule);
-    let zone = match schedule.timezone.as_deref() {
-        Some(zone) => format!("{zone} time"),
-        None => "this Mac's time".to_owned(),
-    };
-    Some(format!("Runs: {words}, {zone}"))
+    Some(format!(
+        "Runs: {}",
+        schedule_words(&schedule, None, schedule.timezone.as_deref())
+    ))
 }
 
 const WEEKDAYS: [(Weekday, &str, &str); 7] = [
@@ -2401,6 +2486,7 @@ fn dialog(app: &App, cx: &Cx, k: &Tokens, bot: &Bot, d: &Dialog) -> [V; 2] {
                 ),
             );
         }
+        after_miss_field(&mut flow, app, cx, k, d);
     }
     flow.push(
         SPACE_3,
@@ -2622,6 +2708,52 @@ fn dialog(app: &App, cx: &Cx, k: &Tokens, bot: &Bot, d: &Dialog) -> [V; 2] {
         Some(field_key("name")),
         close_dialog,
     )
+}
+
+/// What happens when the Mac slept, or the bot could not run, at the routine's time.
+fn after_miss_field(flow: &mut Flow, app: &App, cx: &Cx, k: &Tokens, d: &Dialog) {
+    let mut choices = vec![("tell", "Tell me"), ("run", "Run it once when back")];
+    // One made before there was a choice keeps what it did until it is changed.
+    let shown = if !d.after_miss.is_empty() {
+        d.after_miss.as_str()
+    } else if d.editing() {
+        choices.insert(0, ("", "As before: run if under 6 hours late"));
+        ""
+    } else if d.edit.as_ref().is_some_and(|e| e["readOnly"] == true)
+        && matches!(d.frequency.as_str(), "minutes" | "hourly")
+    {
+        "run"
+    } else {
+        "tell"
+    };
+    flow.push(
+        SPACE_3,
+        SPACE_3,
+        labelled(
+            k,
+            "If it is missed",
+            forms::select(
+                app,
+                cx,
+                &field_key("after-miss"),
+                "If it is missed",
+                &choices,
+                shown,
+                |app, v| {
+                    let v = v.to_owned();
+                    edit(app, |d| d.after_miss = v)
+                },
+            ),
+        ),
+    );
+    flow.p(note(
+        k,
+        match shown {
+            "run" => "One run, however many times were missed, as soon as nothing holds it back: a pause, a limit or its active hours.",
+            "tell" => "A missed time is not run later. Today and this page say what did not run.",
+            _ => "Up to 6 hours late it runs once. Later it does not. Today and this page say so.",
+        },
+    ));
 }
 
 /// Live preview banner rendered only while the person is describing a schedule in plain English.

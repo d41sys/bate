@@ -212,6 +212,16 @@ fn an_open_of_a_file_that_is_only_shown_leaves_it_usable_and_in_reach_of_finder(
 }
 
 #[test]
+fn a_look_that_failed_for_another_reason_does_not_call_the_file_unavailable() {
+    let mut w = world((1180.0, 900.0), false);
+    w.service
+        .refuse("turn_file", "internal", "the database is locked");
+    act(&mut w, "file-n3-0");
+    assert_eq!(chip(&mut w, 0), "index.md, Text · 214 B");
+    assert!(has_key(&mut w.rt, "turn-file-open") && has_key(&mut w.rt, "turn-file-reveal"));
+}
+
+#[test]
 fn a_turn_that_also_proposed_a_routine_has_its_card_and_under_it_the_files() {
     let mut w = world((1180.0, 900.0), false);
     w.service.say(

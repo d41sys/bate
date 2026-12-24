@@ -2052,7 +2052,57 @@ fn the_sign_in_of_a_chat_closes_the_bot_and_shows_the_first_run() {
 }
 
 #[test]
-fn an_installed_agent_needs_no_sign_in_and_keeps_its_model_chip_off() {
+fn beside_a_bot_on_claude_code_the_sign_in_of_another_offers_no_second_one() {
+    let mut s = shell_from(Setup {
+        signed_in: false,
+        open: Some("b1"),
+        after: Box::new(|service| {
+            service.change(|d| {
+                d.bots[1]["agent"] = json!(["claude-agent-acp"]);
+                d.bots[1]["wholeDisk"] = json!(true);
+            });
+        }),
+        ..Setup::new()
+    });
+    assert!(
+        !has_key(&mut s.w.rt, "model-chip"),
+        "the model is the sign-in's"
+    );
+    press(&mut s.w, "sign-in");
+    assert!(shows(&mut s.w.rt, "Welcome to Bate"));
+    assert!(has_key(&mut s.w.rt, "first-run-chatgpt"));
+    assert!(!has_key(&mut s.w.rt, "first-claude-plan/summary"));
+    assert!(shows(
+        &mut s.w.rt,
+        "This bot can use Claude Code too: choose it in the bot's Settings, under Engine."
+    ));
+}
+
+#[test]
+fn an_agents_model_is_asked_for_and_not_said_to_be_in_use() {
+    let mut s = shell_from(Setup {
+        open: Some("b1"),
+        after: Box::new(|service| {
+            service.change(|d| {
+                d.bots[0]["agent"] = json!(["scout-agent", "--acp"]);
+                d.bots[0]["model"] = json!("model-one");
+            });
+        }),
+        ..Setup::new()
+    });
+    assert_eq!(
+        node_of(&mut s.w.rt, "model-chip").expect("the chip")["tooltip"],
+        "Bate asks this bot's agent for model-one. Other bots keep their own."
+    );
+    press(&mut s.w, "model-chip");
+    assert!(shows(
+        &mut s.w.rt,
+        "This bot's agent takes only model names it knows."
+    ));
+}
+
+#[test]
+fn an_installed_agent_needs_no_sign_in_and_has_its_model_chip() {
     let mut s = shell_from(Setup {
         signed_in: false,
         open: Some("b1"),
@@ -2063,6 +2113,7 @@ fn an_installed_agent_needs_no_sign_in_and_keeps_its_model_chip_off() {
     });
     assert!(!shows(&mut s.w.rt, "has no model to answer with yet."));
     assert!(!has_key(&mut s.w.rt, "sign-in"));
+    assert!(has_key(&mut s.w.rt, "model-chip"));
 }
 
 #[test]

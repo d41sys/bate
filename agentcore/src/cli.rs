@@ -906,6 +906,16 @@ fn build_cli_command_in(
                 cmd.args(["resume", sid]);
             }
             cmd.args(["--json", "--skip-git-repo-check"]);
+            // The person's own settings may name a reviewer that decides, with no person, what
+            // leaves the sandbox, or open the sandbox wider: neither holds for a bot.
+            for setting in [
+                r#"approvals_reviewer="user""#,
+                r#"approval_policy="never""#,
+                "sandbox_workspace_write.network_access=false",
+                "sandbox_workspace_write.writable_roots=[]",
+            ] {
+                cmd.args(["-c", setting]);
+            }
             if let Some(m) = &p.model {
                 cmd.args(["--model", m]);
             }
@@ -1792,6 +1802,27 @@ mod tests {
             args.windows(2).any(|w| w == ["--sandbox", "read-only"]),
             "plan codex turn must use --sandbox read-only: {args:?}"
         );
+    }
+
+    #[test]
+    fn codex_is_held_to_its_sandbox_whatever_the_persons_settings_say() {
+        for (mode, session) in [(TurnMode::Act, None), (TurnMode::Act, Some("thr-99"))] {
+            let (cmd, _) =
+                build_cli_command(&sample_turn_params(Kind::Codex, mode, session)).unwrap();
+            let args: Vec<&str> = cmd.get_args().map(|a| a.to_str().unwrap()).collect();
+            for setting in [
+                // Its automatic reviewer would decide what may leave the sandbox.
+                r#"approvals_reviewer="user""#,
+                r#"approval_policy="never""#,
+                "sandbox_workspace_write.network_access=false",
+                "sandbox_workspace_write.writable_roots=[]",
+            ] {
+                assert!(
+                    args.windows(2).any(|w| w == ["-c", setting]),
+                    "{setting}: {args:?}"
+                );
+            }
+        }
     }
 
     #[test]

@@ -94,6 +94,9 @@ pub fn model_chip(app: &App, k: &Tokens) -> V {
         why.to_owned()
     } else if model.is_empty() {
         "App default: this bot has no model of its own".to_owned()
+    } else if app.bot().is_some_and(crate::first_run::runs_agent) {
+        // Whether the agent takes the name is not known here.
+        format!("Bate asks this bot's agent for {model}. Other bots keep their own.")
     } else if effort.is_empty() {
         format!("This bot uses {model}. Other bots keep their own.")
     } else {
@@ -200,6 +203,15 @@ fn model_list(app: &App, cx: &Cx, k: &Tokens, tall: f32) -> V {
         r
     };
     let mut rows = col().key("models").role(Role::List).label("Models");
+    if app.bot().is_some_and(crate::first_run::runs_agent) {
+        rows = rows.child(
+            text("This bot's agent takes only model names it knows.")
+                .font_size(SIZE_SMALL)
+                .line_height(LEADING)
+                .color(k.fg_muted)
+                .pad_xy(SPACE_3, SPACE_1),
+        );
+    }
     if query.is_empty() {
         rows = rows.child(line("", "App default".to_owned()));
     }

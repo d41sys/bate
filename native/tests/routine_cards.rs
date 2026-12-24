@@ -545,3 +545,25 @@ fn an_offered_job_is_a_card_whose_edge_is_the_columns() {
     });
     assert!(lined, "the closed job has no edge to line up with");
 }
+
+#[test]
+fn a_proposal_and_a_job_say_what_follows_a_missed_time_before_they_are_made() {
+    const TOLD: &str = "If a time is missed, Bate tells you and does not run it later.";
+    let mut w = carded();
+    assert!(shows(&mut w.rt, TOLD), "{:?}", texts(&mut w.rt));
+    changed(&mut w, "created");
+    assert!(!shows(&mut w.rt, TOLD));
+
+    let mut w = fresh(recipes(&[]));
+    press(&mut w, "jobs-morning-brief-set-up");
+    assert!(shows(&mut w.rt, TOLD), "{:?}", texts(&mut w.rt));
+
+    let mut often = recipes(&[]);
+    often["recipes"][0]["schedule"] = json!({"frequency": "hourly", "time": "00:00"});
+    let mut w = fresh(often);
+    press(&mut w, "jobs-morning-brief-set-up");
+    assert!(shows(
+        &mut w.rt,
+        "If a time is missed, it runs once when the bot can take it."
+    ));
+}

@@ -144,7 +144,7 @@ fn the_routines_come_in_their_words_each_with_what_starts_it_and_how_it_went() {
         "Morning digest",
         "Check Quill's work",
         "New issues",
-        "Every day from 08:00",
+        "Every day at 08:00, this Mac's time",
         "After Quill finishes a turn",
         "Watches tracker: list_issues, every 15 minutes",
         "From a paired chat: write /run Morning digest",
@@ -376,7 +376,7 @@ fn a_run_that_was_skipped_for_a_sign_in_has_a_button_that_opens_the_browser() {
     assert!(said(&mut w, "The connector docs needs a sign-in."));
     assert!(said_part(&mut w, "3 failed in a row"));
     assert!(said_part(&mut w, "Checks first: "));
-    assert!(said(&mut w, "Every 2 hours from 09:00"));
+    assert!(said(&mut w, "Every 2 hours from 09:00, this Mac's time"));
     press(&mut w, "routine-r9-signin");
     let r = sent(&w, |r| r["type"] == "sign_in_connector");
     assert_eq!(
@@ -495,7 +495,7 @@ fn edit_opens_the_dialog_with_the_routine_and_save_sends_it_back_with_the_change
         "the dialog closes when it went"
     );
     assert!(said(&mut w, "Saved"));
-    assert!(said_part(&mut w, "Every week from 08:00"));
+    assert!(said_part(&mut w, "Mon at 08:00, this Mac's time"));
 }
 
 #[test]
@@ -690,7 +690,7 @@ fn one_shot_once_routine_can_be_created_and_edited_without_losing_schedule() {
     assert_eq!(schedule.run_at_ms, Some(expected_ms));
     assert!(!has_key(&mut w.rt, "routines-dialog"));
     assert!(said(&mut w, "Launch checklist"));
-    assert!(said_part(&mut w, "Once · Tomorrow 14:30"));
+    assert!(said_part(&mut w, "Once, Tomorrow 14:30, this Mac's time"));
 
     // Edit the existing `once` routine without touching its date/time: schedule is preserved.
     press(&mut w, "routine-r-made-4-more");
@@ -1935,4 +1935,19 @@ fn a_new_routine_is_made_in_the_kit_dialog() {
     press(&mut w, "routines-new");
     assert!(has_key(&mut w.rt, "routines-dialog:scrim"));
     assert!(has_key(&mut w.rt, "routines-dialog:title"));
+}
+
+#[test]
+fn a_listed_routine_says_the_days_and_the_zone_its_dialog_says() {
+    let mut w = opened("b1");
+    w.service.answer(
+        "list_routines",
+        json!({"routines": [{"id": "r8", "name": "Mail", "prompt": "Look.", "enabled": true,
+            "webhook": false, "chat": false,
+            "schedule": {"frequency": "weekly", "interval": 1, "time": "09:00",
+                "daysOfWeek": ["mon", "tue", "wed", "thu", "fri"], "timezone": "Europe/Berlin"}}]}),
+    );
+    go_page(&mut w, ROUTINES);
+    quiet(&mut w);
+    assert!(said(&mut w, "Weekdays at 09:00, Europe/Berlin time"));
 }

@@ -151,7 +151,9 @@ pub fn follow(app: &mut App) {
 fn look(app: &mut App) {
     if let Some(chip) = &app.turn_files.open
         && let Some(looked) = app.state.pages.fetched(CHECK)
-        && (looked.value.is_some() || looked.error.is_some())
+        // Only `refused` says the file cannot be used: a look that failed otherwise says nothing
+        // of it.
+        && (looked.value.is_some() || looked.error.as_ref().is_some_and(|e| e.code == "refused"))
     {
         let why = looked.error.as_ref().map(|e| e.message.clone());
         app.turn_files.seen.insert(chip.clone(), why);

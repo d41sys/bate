@@ -222,6 +222,7 @@ dependencies = [
 name = "appd"
 version = "0.1.0"
 dependencies = [
+ "core-foundation 0.10.1",
  "jiff",
  "libc",
  "objc2 0.6.5",

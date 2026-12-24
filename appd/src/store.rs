@@ -16,7 +16,7 @@ use proto::connectors::{Connector, Transport};
 use proto::permissions::{Grant, GrantScope, Kind, Level};
 use proto::projects::{Project, Room};
 use proto::routines::RoutineCard;
-use proto::routines::{ENDED_RESTART, Routine, RoutineRun};
+use proto::routines::{ENDED_RESTART, Miss, Routine, RoutineRun};
 use proto::vault::ProposalStatus;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
@@ -385,6 +385,8 @@ pub struct NewMail<'a> {
     pub round: u32,
     /// The request it is part of; 0: it is the first of one.
     pub request: i64,
+    /// It was asked in a room of chosen bots, or for work that was.
+    pub in_room: bool,
 }
 
 /// A message from one bot to another, kept until it is answered and after.
@@ -432,6 +434,9 @@ pub struct Mail {
     /// The first handover of the person's request it is part of.
     #[serde(skip)]
     pub request: i64,
+    /// It was asked in a room of chosen bots, or for work that was: a device is not shown it.
+    #[serde(skip)]
+    pub in_room: bool,
 }
 
 /// The acceptance command of a message (`message_bot`'s `check`).
@@ -473,7 +478,7 @@ fn room_row(r: &rusqlite::Row) -> Result<RoomEntry> {
     })
 }
 
-const MAIL: &str = "SELECT seq, from_bot, to_bot, text, state, answer, error, at, parent, check_cmd, check_state, check_note, check_out, call, from_conversation, to_conversation, tokens, unreported, cap, round, cancelled, request FROM mail";
+const MAIL: &str = "SELECT seq, from_bot, to_bot, text, state, answer, error, at, parent, check_cmd, check_state, check_note, check_out, call, from_conversation, to_conversation, tokens, unreported, cap, round, cancelled, request, in_room FROM mail";
 
 fn mail_row(r: &rusqlite::Row) -> Result<Mail> {
     Ok(Mail {
@@ -501,6 +506,7 @@ fn mail_row(r: &rusqlite::Row) -> Result<Mail> {
         round: r.get(19)?,
         cancelled: r.get(20)?,
         request: r.get(21)?,
+        in_room: r.get(22)?,
     })
 }
 
@@ -619,6 +625,8 @@ CREATE TABLE IF NOT EXISTS token_limits(bot TEXT PRIMARY KEY REFERENCES bots(id)
 CREATE TABLE IF NOT EXISTS blocked_tools(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, tool TEXT NOT NULL, PRIMARY KEY(bot, tool));
 CREATE TABLE IF NOT EXISTS read_tools(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, tool TEXT NOT NULL, PRIMARY KEY(bot, tool));
 CREATE TABLE IF NOT EXISTS routines(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, id TEXT NOT NULL, routine TEXT NOT NULL, webhook_hmac_header TEXT, webhook_rate_limit INTEGER, PRIMARY KEY(bot, id));
+CREATE TABLE IF NOT EXISTS routine_miss(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, routine TEXT NOT NULL, miss TEXT NOT NULL, PRIMARY KEY(bot, routine));
+CREATE TABLE IF NOT EXISTS keep_awake(id INTEGER PRIMARY KEY CHECK (id = 1), enabled INTEGER NOT NULL, on_battery INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS routine_runs(seq INTEGER PRIMARY KEY AUTOINCREMENT, bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, routine TEXT NOT NULL, run TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS routine_runs_of ON routine_runs(bot, routine, seq);
 CREATE TABLE IF NOT EXISTS webhook_deliveries(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, routine TEXT NOT NULL, delivery_id TEXT NOT NULL, seen_at INTEGER NOT NULL, PRIMARY KEY(bot, routine, delivery_id));
@@ -655,7 +663,7 @@ CREATE TABLE IF NOT EXISTS quick_ask(id INTEGER PRIMARY KEY CHECK (id = 1), shor
 CREATE TABLE IF NOT EXISTS chatgpt(id INTEGER PRIMARY KEY CHECK (id = 1), host_id TEXT NOT NULL, client_id TEXT NOT NULL, access_token TEXT NOT NULL, refresh_token TEXT NOT NULL, expires_ms INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS channels(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, kind TEXT NOT NULL, token TEXT NOT NULL, allow_groups INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(bot, kind));
 CREATE TABLE IF NOT EXISTS chats(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, kind TEXT NOT NULL, chat TEXT NOT NULL, name TEXT NOT NULL, sender TEXT NOT NULL DEFAULT '', PRIMARY KEY(bot, kind, chat));
-CREATE TABLE IF NOT EXISTS mail(seq INTEGER PRIMARY KEY AUTOINCREMENT, from_bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, to_bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, text TEXT NOT NULL, state TEXT NOT NULL, answer TEXT, error TEXT, at INTEGER NOT NULL, parent INTEGER, check_cmd TEXT, check_state TEXT, check_note TEXT NOT NULL DEFAULT '', check_out TEXT NOT NULL DEFAULT '', call TEXT, from_conversation TEXT, to_conversation TEXT, tokens INTEGER NOT NULL DEFAULT 0, unreported INTEGER NOT NULL DEFAULT 0, cap INTEGER, round INTEGER NOT NULL DEFAULT 0, cancelled INTEGER NOT NULL DEFAULT 0, untold INTEGER NOT NULL DEFAULT 0, request INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS mail(seq INTEGER PRIMARY KEY AUTOINCREMENT, from_bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, to_bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, text TEXT NOT NULL, state TEXT NOT NULL, answer TEXT, error TEXT, at INTEGER NOT NULL, parent INTEGER, check_cmd TEXT, check_state TEXT, check_note TEXT NOT NULL DEFAULT '', check_out TEXT NOT NULL DEFAULT '', call TEXT, from_conversation TEXT, to_conversation TEXT, tokens INTEGER NOT NULL DEFAULT 0, unreported INTEGER NOT NULL DEFAULT 0, cap INTEGER, round INTEGER NOT NULL DEFAULT 0, cancelled INTEGER NOT NULL DEFAULT 0, untold INTEGER NOT NULL DEFAULT 0, request INTEGER NOT NULL DEFAULT 0, in_room INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS rooms(id TEXT PRIMARY KEY, name TEXT NOT NULL, bots TEXT NOT NULL, lead TEXT);
 CREATE TABLE IF NOT EXISTS room(seq INTEGER PRIMARY KEY AUTOINCREMENT, project TEXT NOT NULL, author TEXT NOT NULL, to_bot TEXT NOT NULL, text TEXT NOT NULL, at INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS room_project ON room(project, seq);
@@ -716,6 +724,7 @@ const BOT_TABLES: &[&str] = &[
     "blocked_tools",
     "read_tools",
     "routines",
+    "routine_miss",
     "routine_runs",
     "webhook_deliveries",
     "routine_dedup",
@@ -1061,22 +1070,27 @@ fn migrate_briefs(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
-/// An adapter known to be too old is not run any more: a bot saved with a command that starts one
-/// goes on with `claude-agent-acp`.
-fn moved_off_the_old_claude_adapter(conn: &Connection) -> Result<()> {
-    let mut stored = conn.prepare("SELECT bot, command FROM agents")?;
-    let rows = stored.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
-    for row in rows.collect::<std::result::Result<Vec<_>, _>>()? {
-        let (bot, text) = row;
-        let Ok(command) = serde_json::from_str::<Vec<String>>(&text) else {
-            continue;
-        };
-        if proto::claude::starts_old_adapter(&command) {
-            let new = serde_json::to_string(&[proto::claude::ADAPTER]).expect("serializable");
-            conn.execute(
-                "UPDATE agents SET command = ?2 WHERE bot = ?1",
-                [&bot, &new],
-            )?;
+/// The old listed choice for Claude, the one word `claude-code-acp`, is not run any more: a bot
+/// saved with it goes on with `claude-agent-acp`, and its conversation says so. A command of the
+/// person's own stays as it is; the service does not start one that starts an old adapter.
+fn moved_off_the_old_claude_adapter(store: &Store, at: u64) -> Result<()> {
+    let old = json(&[proto::claude::PREDECESSOR]);
+    let new = json(&[proto::claude::ADAPTER]);
+    let bots = (store.0)
+        .prepare("SELECT bot FROM agents WHERE command = ?1")?
+        .query_map([&old], |r| r.get::<_, String>(0))?
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    for bot in bots {
+        store.0.execute(
+            "UPDATE agents SET command = ?2 WHERE bot = ?1",
+            [&bot, &new],
+        )?;
+        if let Some(conversation) = store.current_conversation_apart(&bot)? {
+            let said = "Bate changed this bot's engine from claude-code-acp to claude-agent-acp: \
+                        the old one shows your secrets to other programs on this Mac. You can \
+                        change it in the bot's Settings, under Engine.";
+            let notice = serde_json::json!({"type": "notice", "text": said});
+            store.append(&conversation, at, &notice)?;
         }
     }
     Ok(())
@@ -1301,6 +1315,7 @@ fn migrate(conn: &Connection) -> Result<()> {
             "cancelled INTEGER NOT NULL DEFAULT 0",
             "untold INTEGER NOT NULL DEFAULT 0",
             "request INTEGER NOT NULL DEFAULT 0",
+            "in_room INTEGER NOT NULL DEFAULT 0",
         ] {
             tx.execute(&format!("ALTER TABLE mail ADD COLUMN {column}"), [])?;
         }
@@ -2611,14 +2626,18 @@ impl Store {
             [],
         )?;
         conn.execute("DELETE FROM questions", [])?;
-        let tx = conn.unchecked_transaction()?;
+        let store = Store(conn);
+        let tx = store.0.unchecked_transaction()?;
         interrupted_briefs(&tx)?;
         renamed_brief_arguments(&tx)?;
-        moved_off_the_old_claude_adapter(&tx)?;
+        let at = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| since.as_millis() as u64);
+        moved_off_the_old_claude_adapter(&store, at)?;
         lost_runs(&tx)?;
         tx.commit()?;
-        move_secrets(&conn)?;
-        Ok(Store(conn))
+        move_secrets(&store.0)?;
+        Ok(store)
     }
 
     /// Opens an existing WAL database read-only for off-thread queries without contending with
@@ -4500,6 +4519,13 @@ impl Store {
 
     /// Appends one transcript entry; returns its sequence number.
     pub fn append(&self, conversation: &str, at: u64, entry: &Value) -> Result<i64> {
+        debug_assert!(
+            entry["type"]
+                .as_str()
+                .is_some_and(|kind| proto::TRANSCRIPT_KINDS.contains(&kind)),
+            "a kind of transcript entry that proto::TRANSCRIPT_KINDS does not list: {}",
+            entry["type"]
+        );
         self.0.execute(
             "INSERT INTO transcript(conversation, at, entry) VALUES (?1, ?2, ?3)",
             params![conversation, at, json(entry)],
@@ -5415,8 +5441,8 @@ impl Store {
     /// Stores a message; its number. `parent` is the message its sender was working on, if any.
     pub fn put_mail(&self, mail: NewMail) -> Result<i64> {
         self.0.execute(
-            "INSERT INTO mail(from_bot, to_bot, text, state, at, parent, check_cmd, call, from_conversation, cap, round, request) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+            "INSERT INTO mail(from_bot, to_bot, text, state, at, parent, check_cmd, call, from_conversation, cap, round, request, in_room) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
             params![
                 mail.from,
                 mail.to,
@@ -5429,7 +5455,8 @@ impl Store {
                 mail.from_conversation,
                 mail.limit,
                 mail.round,
-                mail.request
+                mail.request,
+                mail.in_room
             ],
         )?;
         let seq = self.0.last_insert_rowid();
@@ -6100,6 +6127,7 @@ impl Store {
             "DELETE FROM routine_runs WHERE bot = ?1 AND routine = ?2",
             [bot, id],
         )?;
+        self.delete_miss(bot, id)?;
         self.0.execute(
             "DELETE FROM webhook_deliveries WHERE bot = ?1 AND routine = ?2",
             [bot, id],
@@ -6285,10 +6313,73 @@ impl Store {
             "UPDATE routine_runs SET run = ?3 WHERE seq =
              (SELECT max(seq) FROM routine_runs WHERE bot = ?1 AND routine = ?2)
              AND json_extract(run, '$.outcome') = 'skipped'
-             AND json_extract(run, '$.reason') IS json_extract(?3, '$.reason')",
+             AND json_extract(run, '$.reason') IS json_extract(?3, '$.reason')
+             AND (json_extract(run, '$.dueAtMs') IS NULL) = (json_extract(?3, '$.dueAtMs') IS NULL)",
             params![bot, routine, json(run)],
         )?;
         Ok(replaced > 0)
+    }
+
+    /// The times a routine did not run that wait for the person.
+    pub fn miss(&self, bot: &str, routine: &str) -> Result<Option<Miss>> {
+        self.0
+            .query_row(
+                "SELECT miss FROM routine_miss WHERE bot = ?1 AND routine = ?2",
+                [bot, routine],
+                |r| parse(r.get(0)?),
+            )
+            .optional()
+    }
+
+    /// Every one of them, by bot and routine.
+    pub fn misses(&self) -> Result<Vec<(String, String, Miss)>> {
+        let mut stmt = self
+            .0
+            .prepare_cached("SELECT bot, routine, miss FROM routine_miss")?;
+        stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, parse(r.get(2)?)?)))?
+            .collect()
+    }
+
+    pub fn put_miss(&self, bot: &str, routine: &str, miss: &Miss) -> Result<()> {
+        self.0
+            .execute(
+                "INSERT INTO routine_miss(bot, routine, miss) VALUES (?1, ?2, ?3) \
+                 ON CONFLICT(bot, routine) DO UPDATE SET miss = ?3",
+                params![bot, routine, json(miss)],
+            )
+            .map(drop)
+    }
+
+    /// Whether there was one.
+    pub fn delete_miss(&self, bot: &str, routine: &str) -> Result<bool> {
+        let gone = self.0.execute(
+            "DELETE FROM routine_miss WHERE bot = ?1 AND routine = ?2",
+            [bot, routine],
+        )?;
+        Ok(gone > 0)
+    }
+
+    /// Whether to keep the Mac awake, and also on battery.
+    pub fn keep_awake(&self) -> Result<(bool, bool)> {
+        Ok(self
+            .0
+            .query_row(
+                "SELECT enabled, on_battery FROM keep_awake WHERE id = 1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?
+            .unwrap_or_default())
+    }
+
+    pub fn set_keep_awake(&self, enabled: bool, on_battery: bool) -> Result<()> {
+        self.0
+            .execute(
+                "INSERT INTO keep_awake(id, enabled, on_battery) VALUES (1, ?1, ?2) \
+                 ON CONFLICT(id) DO UPDATE SET enabled = ?1, on_battery = ?2",
+                [enabled, on_battery],
+            )
+            .map(drop)
     }
 
     /// A routine's past runs, newest first.
@@ -8344,30 +8435,71 @@ fn outbox_row_from(r: &rusqlite::Row<'_>) -> Result<OutboxRow> {
 mod tests {
 
     #[test]
-    fn a_bot_on_the_old_claude_connection_is_moved_to_the_new() {
+    fn a_bot_on_the_old_claude_connection_is_moved_to_the_new_and_told_once() {
         let dir = std::env::temp_dir().join(format!("appd-store-adapter-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let store = Store::open(&dir.join("app.db")).unwrap();
-        store.create_bot("b1", "Ada", 1).unwrap();
-        store.create_bot("b2", "Bee", 1).unwrap();
-        let old = ["claude-code-acp".to_owned()];
-        let other = [
-            "npx".to_owned(),
-            "@zed-industries/claude-code-acp".to_owned(),
+        let commands = [
+            r#"["claude-code-acp"]"#,
+            r#"["ssh","build-box","npx","@zed-industries/claude-code-acp"]"#,
+            r#"["docker","run","-i","my-image","claude-code-acp"]"#,
+            r#"["env","CLAUDE_CONFIG_DIR=/x","npx","@agentclientprotocol/claude-agent-acp@0.107.0"]"#,
+            r#"["opencode","acp","--cwd","/Users/a/dev/claude-code-acp"]"#,
+            r#"["/opt/claude-code-acp"]"#,
+            r#"["claude-code-acp","--x"]"#,
         ];
-        store.set_agent("b1", Some(&old), false).unwrap();
-        store.set_agent("b2", Some(&other), false).unwrap();
+        for (i, command) in commands.iter().enumerate() {
+            let bot = format!("b{i}");
+            store.create_bot(&bot, &bot, 1).unwrap();
+            let words: Vec<String> = serde_json::from_str(command).unwrap();
+            store.set_agent(&bot, Some(&words), false).unwrap();
+            store
+                .0
+                .execute(
+                    "UPDATE agents SET command = ?2 WHERE bot = ?1",
+                    [&bot, *command],
+                )
+                .unwrap();
+        }
         drop(store);
+        // Opened twice: what was said is said once.
+        drop(Store::open(&dir.join("app.db")).unwrap());
         let store = Store::open(&dir.join("app.db")).unwrap();
-        assert_eq!(
-            store.agent("b1").unwrap(),
-            Some(vec!["claude-agent-acp".to_owned()])
-        );
-        assert_eq!(
-            store.agent("b2").unwrap(),
-            Some(vec!["claude-agent-acp".to_owned()])
-        );
+        for (i, command) in commands.iter().enumerate() {
+            let bot = format!("b{i}");
+            let kept: String = store
+                .0
+                .query_row("SELECT command FROM agents WHERE bot = ?1", [&bot], |r| {
+                    r.get(0)
+                })
+                .unwrap();
+            let told: Vec<String> = store
+                .0
+                .prepare(
+                    "SELECT entry FROM transcript JOIN conversations \
+                     ON conversations.id = transcript.conversation WHERE bot = ?1",
+                )
+                .unwrap()
+                .query_map([&bot], |r| r.get(0))
+                .unwrap()
+                .collect::<std::result::Result<_, _>>()
+                .unwrap();
+            if i == 0 {
+                assert_eq!(kept, r#"["claude-agent-acp"]"#);
+                assert_eq!(told.len(), 1, "{told:?}");
+                let said = &told[0];
+                assert!(said.contains(r#""type":"notice""#), "{said}");
+                assert!(
+                    said.contains("claude-code-acp to claude-agent-acp"),
+                    "{said}"
+                );
+                assert!(said.contains("Settings, under Engine"), "{said}");
+            } else {
+                assert_eq!(&kept, command);
+                assert!(told.is_empty(), "{told:?}");
+            }
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -8504,6 +8636,7 @@ mod tests {
             missed_count: None,
             first_missed_at_ms: None,
             diff: None,
+            due_at_ms: None,
         };
         for at in 1..=MAX_RUNS as u64 + 5 {
             store
