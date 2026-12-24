@@ -131,8 +131,8 @@ fn connectors_are_one_row_each_with_how_many_bots_have_it_on_and_what_needs_a_lo
         "tracker",
         "https://docs.example.net/mcp",
         "tracker-mcp --stdio",
-        "On for 2 of 3 bots that have it",
-        "On for 2 of 2 bots that have it",
+        "On for 2 of 6 bots",
+        "On for 2 of 6 bots",
         "1 to look at",
     ] {
         assert!(shows(&mut w.rt, words), "`{words}` is shown");
@@ -535,8 +535,8 @@ fn skills_are_one_row_each_and_a_switch_tells_a_bot_of_it_or_not() {
         "pruning-guide",
         "harvest-log",
         "jam-recipes",
-        "On for 2 of 2 bots that have it",
-        "On for 0 of 1 bot that have it",
+        "On for 2 of 6 bots",
+        "On for none of your bots",
         "By Orchard Society (not checked)",
     ] {
         assert!(shows(&mut w.rt, words), "`{words}` is shown");

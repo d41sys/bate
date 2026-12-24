@@ -115,7 +115,7 @@ fn a_name_and_the_small_lines_under_it_have_the_sizes_of_the_stylesheet() {
     // The line that says how many bots have it, in the row's `details > summary`.
     text_matches(
         &mut w.rt,
-        "On for 0 of 1 bot that have it",
+        "On for none of your bots",
         px(&rule(".rows li > details > summary", "font-size")),
         body_font().1,
         "the summary of a row",

@@ -665,8 +665,26 @@ fn sidebar(app: &App, cx: &Cx, k: &Tokens) -> V {
         .grow(1.0)
         .h(0.0)
         .scroll_y()
-        .pad_xy(SPACE_2, SPACE_2)
+        .pad_edges(Edges {
+            top: SPACE_2,
+            right: SPACE_2,
+            bottom: SPACE_6,
+            left: SPACE_2,
+        })
         .child(above);
+    // A row that is only half in sight fades out: there is more to scroll. At the end the
+    // padding under the last row is what the fade lies on.
+    let rows = col().grow(1.0).h(0.0).child(rows).child(
+        el().absolute()
+            .left(0.0)
+            .right(0.0)
+            .bottom(0.0)
+            .h(SPACE_6)
+            .linear_gradient(
+                180.0,
+                [(0.0, k.bg_raised.with_alpha(0.0)), (1.0, k.bg_raised)],
+            ),
+    );
     col()
         .child(
             col()

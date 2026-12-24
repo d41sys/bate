@@ -250,6 +250,7 @@ pub fn screen(app: &App, ui: &Cx, k: &Tokens, bot: &Bot) -> V {
     col()
         .grow(1.0)
         .h(0.0)
+        .child(el().h(SPACE_2).shrink(0.0))
         .child(links(k, has_engine, current))
         .child(el().h(1.0).shrink(0.0).fill(if scrolled {
             k.border

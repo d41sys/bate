@@ -12,129 +12,131 @@ generic @0,0,900,760
        text @210.77,25.5,11.11,15 t="⌘"
       generic @230.87,23,20.13,20
        text @236.87,25.5,8.13,15 t="K"
-   generic #sidebar @9,49,254,521 sc=0,0,0,55
-    generic @17,57,238,560
-     generic @17,57,238,62
-      button #today @17,57,238,30 lb="Today" tab
-       image @25,64,16,16 deco
-       text @49,63,198,18 t="Today"
-      button #activity @17,89,238,30 lb="Activity" tab
-       image @25,96,16,16 deco
-       text @49,95,103.59,18 t="Activity"
-       generic @160.59,95,86.41,18
-        text @169.59,96.5,68.41,15 t="1 needs you"
-     generic @17,131,238,380
-      generic @17,131,238,30
-       generic @25,137,47.66,18
-        heading @25,137,47.66,18 t="Projects"
-       button #new-project @229,133,26,26 lb="New project" tab tip="New project"
-        image @235,139,14,14 deco
-      generic @17,163,238,348
-       generic @17,163,238,284
-        button #project-p1 @17,163,238,30 lb="Orchard" tab
-         image @25,170,16,16 deco
-         text @49,169,198,18 t="Orchard"
-        generic @17,195,238,252
-         generic #member-b1 @17,195,238,188
-          generic @17,195,12,188
-          generic #li-b1 @29,195,226,188
-           generic @29,195,226,30
-            button #bot-b1 @29,195,226,30 lb="Maple" tab tip="Alt+↑ and Alt+↓ move it"
-             generic @37,200,20,20
-              image @39,202,16,16 deco
-             text @65,201,182,18 t="Maple"
-            generic @225,195,26,30
-             button #bot-more-b1 @225,197,26,26 lb="More actions: Maple" tab tip="More actions"
-              image @231,203,14,14 deco
-           generic @29,227,226,156
-            generic @45,229,1,146
-            generic @54,229,201,146
-             generic @54,229,201,18
-              generic @62,229,98.58,18
-               heading @62,229,82.86,18 t="Conversations"
-               text @152.86,229,7.72,18 t="4"
-             generic @54,249,201,126
-              button #talk-c-b1-pears @54,249,201,30 lb="Pruning the pear trees" tab tip="Pruning the pear trees"
-               text @62,255,115.32,18 t="Pruning the pear trees"
-               text @185.32,255,61.68,18 t="3 days ago"
-              button #talk-c-b1-frost @54,281,201,30 lb="Frost on the apple blossoms" tab tip="Frost on the apple blossoms"
-               text @62,287,120.86,18 t="Frost on the apple blossoms"
-               text @190.86,287,56.14,18 t="Working…"
-              button #talk-c-b1 @54,313,201,30 lb="Notes about the orchard" tab tip="Notes about the orchard"
-               text @62,319,129.36,18 t="Notes about the orchard"
-               text @199.36,319,47.64,18 t="12 h ago"
-              button #talk-c-b1-plums @54,345,201,30 lb="Plum jam, three ways" tab tip="Plum jam, three ways"
-               text @62,351,123.39,18 t="Plum jam, three ways"
-               text @193.39,351,53.61,18 t="1 day ago"
-         generic #member-b2 @17,385,238,30
-          generic @17,385,12,30
-          generic #li-b2 @29,385,226,30
-           generic @29,385,226,30
-            button #bot-b2 @29,385,226,30 lb="Quill" tab tip="Alt+↑ and Alt+↓ move it"
-             generic @37,390,20,20
-              image @39,392,16,16 deco
-             text @65,391,101.86,18 t="Quill"
-             text @174.86,392.5,56.14,15 t="Working…"
-             generic #pulse-b2 @239,396,8,8
-            generic @225,385,26,30
-             button #bot-more-b2 @225,387,26,26 lb="More actions: Quill" tab tip="More actions"
-              image @231,393,14,14 deco
-         generic #member-b3 @17,417,238,30
-          generic @17,417,12,30
-          generic #li-b3 @29,417,226,30
-           generic @29,417,226,30
-            button #bot-b3 @29,417,226,30 lb="Bram" tab tip="Alt+↑ and Alt+↓ move it"
-             generic @37,422,20,20
-              image @39,424,16,16 deco
-             text @65,423,94.81,18 t="Bram"
-             generic @167.81,423,79.19,18
-              text @176.81,424.5,61.19,15 t="Needs you"
-            generic @225,417,26,30
-             button #bot-more-b3 @225,419,26,26 lb="More actions: Bram" tab tip="More actions"
-              image @231,425,14,14 deco
-       generic @17,449,238,62
-        button #project-p2 @17,449,238,30 lb="Harbor" tab
-         image @25,456,16,16 deco
-         text @49,455,198,18 t="Harbor"
-        generic @17,481,238,30
-         generic #member-b4 @17,481,238,30
-          generic @17,481,12,30
-          generic #li-b4 @29,481,226,30
-           generic @29,481,226,30
-            button #bot-b4 @29,481,226,30 lb="Moss" tab tip="Alt+↑ and Alt+↓ move it"
-             generic @37,486,20,20
-              image @39,488,16,16 deco
-             text @65,487,113.47,18 t="Moss"
-             generic @186.47,487,60.53,18
-              text @195.47,488.5,42.53,15 t="Paused"
-            generic @225,481,26,30
-             button #bot-more-b4 @225,483,26,26 lb="More actions: Moss" tab tip="More actions"
-              image @231,489,14,14 deco
-     generic @17,523,238,94
-      generic @17,523,238,30
-       generic @25,529,26.21,18
-        heading @25,529,26.21,18 t="Bots"
-       button #new-bot @229,525,26,26 lb="New bot" tab tip="New bot (⌘N)"
-        image @235,531,14,14 deco
-      generic @17,555,238,62
-       generic #li-b5 @17,555,238,30
-        generic @17,555,238,30
-         button #bot-b5 @17,555,238,30 lb="Wren" tab tip="Alt+↑ and Alt+↓ move it"
-          generic @25,560,20,20
-           image @27,562,16,16 deco
-          text @53,561,194,18 t="Wren"
-         generic @225,555,26,30
-          button #bot-more-b5 @225,557,26,26 lb="More actions: Wren" tab tip="More actions"
-           image @231,563,14,14 deco
-       generic #li-b6 @17,587,238,30
-        generic @17,587,238,30
-         button #bot-b6 @17,587,238,30 lb="Sedge" tab tip="Alt+↑ and Alt+↓ move it"
-          generic @25,592,20,20
-           text @31.03,594.5,7.93,15 t="S"
-          text @53,593,194,18 t="Sedge"
-         generic @225,587,26,30
-          button #bot-more-b6 @225,589,26,26 lb="More actions: Sedge" tab tip="More actions"
-           image @231,595,14,14 deco
+   generic @9,49,254,521
+    generic #sidebar @9,49,254,521 sc=0,0,0,87
+     generic @17,57,238,560
+      generic @17,57,238,62
+       button #today @17,57,238,30 lb="Today" tab
+        image @25,64,16,16 deco
+        text @49,63,198,18 t="Today"
+       button #activity @17,89,238,30 lb="Activity" tab
+        image @25,96,16,16 deco
+        text @49,95,103.59,18 t="Activity"
+        generic @160.59,95,86.41,18
+         text @169.59,96.5,68.41,15 t="1 needs you"
+      generic @17,131,238,380
+       generic @17,131,238,30
+        generic @25,137,47.66,18
+         heading @25,137,47.66,18 t="Projects"
+        button #new-project @229,133,26,26 lb="New project" tab tip="New project"
+         image @235,139,14,14 deco
+       generic @17,163,238,348
+        generic @17,163,238,284
+         button #project-p1 @17,163,238,30 lb="Orchard" tab
+          image @25,170,16,16 deco
+          text @49,169,198,18 t="Orchard"
+         generic @17,195,238,252
+          generic #member-b1 @17,195,238,188
+           generic @17,195,12,188
+           generic #li-b1 @29,195,226,188
+            generic @29,195,226,30
+             button #bot-b1 @29,195,226,30 lb="Maple" tab tip="Alt+↑ and Alt+↓ move it"
+              generic @37,200,20,20
+               image @39,202,16,16 deco
+              text @65,201,182,18 t="Maple"
+             generic @225,195,26,30
+              button #bot-more-b1 @225,197,26,26 lb="More actions: Maple" tab tip="More actions"
+               image @231,203,14,14 deco
+            generic @29,227,226,156
+             generic @45,229,1,146
+             generic @54,229,201,146
+              generic @54,229,201,18
+               generic @62,229,98.58,18
+                heading @62,229,82.86,18 t="Conversations"
+                text @152.86,229,7.72,18 t="4"
+              generic @54,249,201,126
+               button #talk-c-b1-pears @54,249,201,30 lb="Pruning the pear trees" tab tip="Pruning the pear trees"
+                text @62,255,115.32,18 t="Pruning the pear trees"
+                text @185.32,255,61.68,18 t="3 days ago"
+               button #talk-c-b1-frost @54,281,201,30 lb="Frost on the apple blossoms" tab tip="Frost on the apple blossoms"
+                text @62,287,120.86,18 t="Frost on the apple blossoms"
+                text @190.86,287,56.14,18 t="Working…"
+               button #talk-c-b1 @54,313,201,30 lb="Notes about the orchard" tab tip="Notes about the orchard"
+                text @62,319,129.36,18 t="Notes about the orchard"
+                text @199.36,319,47.64,18 t="12 h ago"
+               button #talk-c-b1-plums @54,345,201,30 lb="Plum jam, three ways" tab tip="Plum jam, three ways"
+                text @62,351,123.39,18 t="Plum jam, three ways"
+                text @193.39,351,53.61,18 t="1 day ago"
+          generic #member-b2 @17,385,238,30
+           generic @17,385,12,30
+           generic #li-b2 @29,385,226,30
+            generic @29,385,226,30
+             button #bot-b2 @29,385,226,30 lb="Quill" tab tip="Alt+↑ and Alt+↓ move it"
+              generic @37,390,20,20
+               image @39,392,16,16 deco
+              text @65,391,101.86,18 t="Quill"
+              text @174.86,392.5,56.14,15 t="Working…"
+              generic #pulse-b2 @239,396,8,8
+             generic @225,385,26,30
+              button #bot-more-b2 @225,387,26,26 lb="More actions: Quill" tab tip="More actions"
+               image @231,393,14,14 deco
+          generic #member-b3 @17,417,238,30
+           generic @17,417,12,30
+           generic #li-b3 @29,417,226,30
+            generic @29,417,226,30
+             button #bot-b3 @29,417,226,30 lb="Bram" tab tip="Alt+↑ and Alt+↓ move it"
+              generic @37,422,20,20
+               image @39,424,16,16 deco
+              text @65,423,94.81,18 t="Bram"
+              generic @167.81,423,79.19,18
+               text @176.81,424.5,61.19,15 t="Needs you"
+             generic @225,417,26,30
+              button #bot-more-b3 @225,419,26,26 lb="More actions: Bram" tab tip="More actions"
+               image @231,425,14,14 deco
+        generic @17,449,238,62
+         button #project-p2 @17,449,238,30 lb="Harbor" tab
+          image @25,456,16,16 deco
+          text @49,455,198,18 t="Harbor"
+         generic @17,481,238,30
+          generic #member-b4 @17,481,238,30
+           generic @17,481,12,30
+           generic #li-b4 @29,481,226,30
+            generic @29,481,226,30
+             button #bot-b4 @29,481,226,30 lb="Moss" tab tip="Alt+↑ and Alt+↓ move it"
+              generic @37,486,20,20
+               image @39,488,16,16 deco
+              text @65,487,113.47,18 t="Moss"
+              generic @186.47,487,60.53,18
+               text @195.47,488.5,42.53,15 t="Paused"
+             generic @225,481,26,30
+              button #bot-more-b4 @225,483,26,26 lb="More actions: Moss" tab tip="More actions"
+               image @231,489,14,14 deco
+      generic @17,523,238,94
+       generic @17,523,238,30
+        generic @25,529,26.21,18
+         heading @25,529,26.21,18 t="Bots"
+        button #new-bot @229,525,26,26 lb="New bot" tab tip="New bot (⌘N)"
+         image @235,531,14,14 deco
+       generic @17,555,238,62
+        generic #li-b5 @17,555,238,30
+         generic @17,555,238,30
+          button #bot-b5 @17,555,238,30 lb="Wren" tab tip="Alt+↑ and Alt+↓ move it"
+           generic @25,560,20,20
+            image @27,562,16,16 deco
+           text @53,561,194,18 t="Wren"
+          generic @225,555,26,30
+           button #bot-more-b5 @225,557,26,26 lb="More actions: Wren" tab tip="More actions"
+            image @231,563,14,14 deco
+        generic #li-b6 @17,587,238,30
+         generic @17,587,238,30
+          button #bot-b6 @17,587,238,30 lb="Sedge" tab tip="Alt+↑ and Alt+↓ move it"
+           generic @25,592,20,20
+            text @31.03,594.5,7.93,15 t="S"
+           text @53,593,194,18 t="Sedge"
+          generic @225,587,26,30
+           button #bot-more-b6 @225,589,26,26 lb="More actions: Sedge" tab tip="More actions"
+            image @231,595,14,14 deco
+    generic @9,530,254,40
    generic @9,570,254,1
    generic @9,571,254,102
     button #new-conversation @17,575,238,30 lb="New conversation" tab
@@ -195,26 +197,27 @@ generic @0,0,900,760
         generic #page-menu-list:4:bar @579.86,78,76.82,2
       generic @276,80,592,1
    generic @264,83,628,669
-    group #bot-settings-links @264,83,628,26 lb="Parts of the settings"
-     generic @280,83,596,26
-      button #bot-settings-jump-bot @280,83,60.56,26 lb="Go to The bot" tab
-       text @288,88.5,44.56,15 t="The bot"
-      button #bot-settings-jump-tokens @340.56,83,56.88,26 lb="Go to Tokens" tab
-       text @348.56,88.5,40.88,15 t="Tokens"
-      button #bot-settings-jump-may @397.44,83,102.74,26 lb="Go to What it may do" tab
-       text @405.44,88.5,86.74,15 t="What it may do"
-      button #bot-settings-jump-secrets @500.18,83,60.22,26 lb="Go to Secrets" tab
-       text @508.18,88.5,44.22,15 t="Secrets"
-      button #bot-settings-jump-files @560.4,83,42.79,26 lb="Go to Files" tab
-       text @568.4,88.5,26.79,15 t="Files"
-      button #bot-settings-jump-engine @603.19,83,55.25,26 lb="Go to Engine" tab
-       text @611.19,88.5,39.25,15 t="Engine"
-      button #bot-settings-jump-export @658.44,83,54.02,26 lb="Go to Export" tab
-       text @666.44,88.5,38.02,15 t="Export"
-      button #bot-settings-jump-delete @712.46,83,53.49,26 lb="Go to Delete" tab
-       text @720.46,88.5,37.49,15 t="Delete"
-    generic @264,109,628,1
-    generic #bot-settings @264,110,628,642 sc=0,2576,0,2576 end
+    generic @264,83,628,8
+    group #bot-settings-links @264,91,628,26 lb="Parts of the settings"
+     generic @280,91,596,26
+      button #bot-settings-jump-bot @280,91,60.56,26 lb="Go to The bot" tab
+       text @288,96.5,44.56,15 t="The bot"
+      button #bot-settings-jump-tokens @340.56,91,56.88,26 lb="Go to Tokens" tab
+       text @348.56,96.5,40.88,15 t="Tokens"
+      button #bot-settings-jump-may @397.44,91,102.74,26 lb="Go to What it may do" tab
+       text @405.44,96.5,86.74,15 t="What it may do"
+      button #bot-settings-jump-secrets @500.18,91,60.22,26 lb="Go to Secrets" tab
+       text @508.18,96.5,44.22,15 t="Secrets"
+      button #bot-settings-jump-files @560.4,91,42.79,26 lb="Go to Files" tab
+       text @568.4,96.5,26.79,15 t="Files"
+      button #bot-settings-jump-engine @603.19,91,55.25,26 lb="Go to Engine" tab
+       text @611.19,96.5,39.25,15 t="Engine"
+      button #bot-settings-jump-export @658.44,91,54.02,26 lb="Go to Export" tab
+       text @666.44,96.5,38.02,15 t="Export"
+      button #bot-settings-jump-delete @712.46,91,53.49,26 lb="Go to Delete" tab
+       text @720.46,96.5,37.49,15 t="Delete"
+    generic @264,117,628,1
+    generic #bot-settings @264,118,628,634 sc=0,2584,0,2584 end
      generic @288,-2458,580,3202
       generic @288,-2458,580,3202
        generic @288,-2458,580,16
@@ -419,9 +422,9 @@ generic @0,0,900,760
               text @305,-1126,302,18 t="Read files"
              generic @623,-1133,228,32
               generic @623,-1117,0,0
-              combobox #bot:b1:perm-read @631,-1133,220,32 lb="always" tab
+              combobox #bot:b1:perm-read @631,-1133,220,32 lb="Always" tab
                generic #bot:b1:perm-read:body @644,-1133,172,32
-                text @644,-1125,172,16 t="always"
+                text @644,-1125,172,16 t="Always"
                generic #bot:b1:perm-read:chevron @820,-1131,28,28
                 image @827,-1124,14,14 deco
            generic @305,-1097,546,40
@@ -430,9 +433,9 @@ generic @0,0,900,760
               text @305,-1086,302,18 t="Change files"
              generic @623,-1093,228,32
               generic @623,-1077,0,0
-              combobox #bot:b1:perm-write @631,-1093,220,32 lb="ask me" tab
+              combobox #bot:b1:perm-write @631,-1093,220,32 lb="Ask me" tab
                generic #bot:b1:perm-write:body @644,-1093,172,32
-                text @644,-1085,172,16 t="ask me"
+                text @644,-1085,172,16 t="Ask me"
                generic #bot:b1:perm-write:chevron @820,-1091,28,28
                 image @827,-1084,14,14 deco
            generic @305,-1057,546,40
@@ -441,21 +444,21 @@ generic @0,0,900,760
               text @305,-1046,302,18 t="Run commands"
              generic @623,-1053,228,32
               generic @623,-1037,0,0
-              combobox #bot:b1:perm-run @631,-1053,220,32 lb="ask me" tab
+              combobox #bot:b1:perm-run @631,-1053,220,32 lb="Ask me" tab
                generic #bot:b1:perm-run:body @644,-1053,172,32
-                text @644,-1045,172,16 t="ask me"
+                text @644,-1045,172,16 t="Ask me"
                generic #bot:b1:perm-run:chevron @820,-1051,28,28
                 image @827,-1044,14,14 deco
            generic @305,-1017,546,74
             generic @305,-1013,546,66
-             generic @305,-1013,290.75,66
-              text @305,-1013,290.75,18 t="Use connectors"
-              text @305,-995,290.75,48 t="A tool its connector marks read-only runs without a question once you have confirmed it under Add-ons. Every other tool asks."
-             generic @611.75,-996,239.25,32
-              generic @611.75,-980,0,0
-              combobox #bot:b1:perm-connector @619.75,-996,231.25,32 lb="read-only tools without asking" tab
-               generic #bot:b1:perm-connector:body @632.75,-996,183.25,32
-                text @632.75,-988,183.25,16 t="read-only tools without asking"
+             generic @305,-1013,287.21,66
+              text @305,-1013,287.21,18 t="Use connectors"
+              text @305,-995,287.21,48 t="A tool its connector marks read-only runs without a question once you have confirmed it under Add-ons. Every other tool asks."
+             generic @608.21,-996,242.79,32
+              generic @608.21,-980,0,0
+              combobox #bot:b1:perm-connector @616.21,-996,234.79,32 lb="Read-only tools without asking" tab
+               generic #bot:b1:perm-connector:body @629.21,-996,186.79,32
+                text @629.21,-988,186.79,16 t="Read-only tools without asking"
                generic #bot:b1:perm-connector:chevron @820,-994,28,28
                 image @827,-987,14,14 deco
            generic @305,-943,546,40
@@ -464,9 +467,9 @@ generic @0,0,900,760
               text @305,-932,302,18 t="See and control other apps"
              generic @623,-939,228,32
               generic @623,-923,0,0
-              combobox #bot:b1:perm-desktop @631,-939,220,32 lb="never" tab
+              combobox #bot:b1:perm-desktop @631,-939,220,32 lb="Never" tab
                generic #bot:b1:perm-desktop:body @644,-939,172,32
-                text @644,-931,172,16 t="never"
+                text @644,-931,172,16 t="Never"
                generic #bot:b1:perm-desktop:chevron @820,-937,28,28
                 image @827,-930,14,14 deco
            generic @305,-903,546,44
@@ -475,9 +478,9 @@ generic @0,0,900,760
               text @305,-899,302,36 t="Read Messages, Mail, Notes, Reminders, Calendar, Contacts"
              generic @623,-897,228,32
               generic @623,-881,0,0
-              combobox #bot:b1:perm-apple_read @631,-897,220,32 lb="ask me" tab
+              combobox #bot:b1:perm-apple_read @631,-897,220,32 lb="Ask me" tab
                generic #bot:b1:perm-apple_read:body @644,-897,172,32
-                text @644,-889,172,16 t="ask me"
+                text @644,-889,172,16 t="Ask me"
                generic #bot:b1:perm-apple_read:chevron @820,-895,28,28
                 image @827,-888,14,14 deco
            generic @305,-859,546,44
@@ -486,9 +489,9 @@ generic @0,0,900,760
               text @305,-855,302,36 t="Send and change in those apps (always shows what it sends)"
              generic @623,-853,228,32
               generic @623,-837,0,0
-              combobox #bot:b1:perm-apple_change @631,-853,220,32 lb="ask me" tab
+              combobox #bot:b1:perm-apple_change @631,-853,220,32 lb="Ask me" tab
                generic #bot:b1:perm-apple_change:body @644,-853,172,32
-                text @644,-845,172,16 t="ask me"
+                text @644,-845,172,16 t="Ask me"
                generic #bot:b1:perm-apple_change:chevron @820,-851,28,28
                 image @827,-844,14,14 deco
         generic #group-always @288,-782,580,124

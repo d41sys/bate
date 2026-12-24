@@ -262,11 +262,14 @@ pub fn placed<T: Clone>(
     rows.into_iter().map(|(_, row)| row).collect()
 }
 
-/// The one line of a row: on for how many of the bots that have it.
-pub fn on_for(on: usize, copies: usize, bots: usize) -> String {
-    let plural = if copies == 1 { "bot" } else { "bots" };
-    let some = if copies < bots { " that have it" } else { "" };
-    format!("On for {on} of {copies} {plural}{some}")
+/// The one line of a row: which of the person's `bots` it is on for, `on` by name.
+pub fn on_for(on: &[&str], bots: usize) -> String {
+    match on {
+        [] => "On for none of your bots".to_owned(),
+        [one] => format!("On for {one}"),
+        all if all.len() >= bots => "On for all your bots".to_owned(),
+        some => format!("On for {} of {bots} bots", some.len()),
+    }
 }
 
 /// Every word of `query` is in one of the texts, in any case; no query matches all.
@@ -655,10 +658,11 @@ mod tests {
     }
 
     #[test]
-    fn a_row_says_how_many_of_the_bots_that_have_it_have_it_on() {
-        assert_eq!(on_for(1, 2, 2), "On for 1 of 2 bots");
-        assert_eq!(on_for(1, 1, 3), "On for 1 of 1 bot that have it");
-        assert_eq!(on_for(2, 2, 6), "On for 2 of 2 bots that have it");
+    fn a_row_says_which_bots_it_is_on_for() {
+        assert_eq!(on_for(&[], 3), "On for none of your bots");
+        assert_eq!(on_for(&["Maple"], 3), "On for Maple");
+        assert_eq!(on_for(&["Maple", "Quill"], 3), "On for 2 of 3 bots");
+        assert_eq!(on_for(&["Maple", "Quill"], 2), "On for all your bots");
     }
 
     #[test]

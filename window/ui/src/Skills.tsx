@@ -99,7 +99,7 @@ export function Skills({ bots }: { bots: Bot[] }) {
               />
             </div>
             <details>
-              <summary>{onFor(r.users.map((u) => u.item), bots.length)}</summary>
+              <summary>{onFor(r.users.filter((u) => u.item.enabled).map((u) => names([u.bot])), bots.length)}</summary>
               <ul className="rows">
                 {r.users.map(({ bot, item }) => (
                   <li key={bot}>

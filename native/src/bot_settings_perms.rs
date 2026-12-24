@@ -155,13 +155,13 @@ pub fn may(cx: Ctx<'_>) -> V {
             }
             let mut options: Vec<(&str, &str)> = Vec::new();
             if kind != "apple_change" {
-                options.push(("always", "always"));
+                options.push(("always", "Always"));
             }
             if kind == "connector" && (!agent || level == "read_only") {
-                options.push(("read_only", "read-only tools without asking"));
+                options.push(("read_only", "Read-only tools without asking"));
             }
-            options.push(("ask", "ask me"));
-            options.push(("never", "never"));
+            options.push(("ask", "Ask me"));
+            options.push(("never", "Never"));
             let hint = if kind != "connector" {
                 None
             } else if agent {

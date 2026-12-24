@@ -19,7 +19,7 @@ use proto::brief::{ActionStatus, BriefCard};
 use proto::routines::Miss;
 use serde::Deserialize;
 use serde_json::json;
-use weft::{Align, Cx, Edges, El, col, el, row};
+use weft::{Align, Cx, Edges, El, Justify, col, el, row};
 
 type V = El<App>;
 
@@ -436,9 +436,20 @@ fn run_row(app: &App, k: &Tokens, i: usize, ran: &Ran, again: bool) -> V {
     } else {
         routines::outcome_badge(k, run)
     };
-    let title = whose(app, k, &ran.bot, name)
-        .child(words(&when, SIZE_SMALL, LEADING_SMALL, k.fg_muted))
-        .child(state);
+    let mut title = row().gap(SPACE_2).align(Align::Center);
+    if let Some(bot) = app.state.bots.iter().find(|b| b.id == ran.bot) {
+        title = title.child(avatar(bot, AVATAR, k));
+    }
+    let title = title
+        .child(
+            words(bot_name(app, &ran.bot), SIZE_UI, LEADING, k.fg)
+                .weight(500)
+                .max_lines(1)
+                .w(RUN_BOT_W),
+        )
+        .child(words(name, SIZE_UI, LEADING, k.fg_muted).w(0.0).grow(1.0))
+        .child(words(&when, SIZE_SMALL, LEADING_SMALL, k.fg_muted).w(CONTROL_W_SHORT))
+        .child(row().w(CONTROL_W_SHORT).child(state));
     let mut what = col().w(0.0).grow(1.0).gap(SPACE_0).child(title);
     what = what.children(routines::reason_line(k, run));
     what = what.children(
@@ -465,7 +476,7 @@ fn run_row(app: &App, k: &Tokens, i: usize, ran: &Ran, again: bool) -> V {
         if let Some(why) = saves.error(&key) {
             what = what.child(forms::error(k, why));
         }
-        let press = forms::action(k, id, "Run again", Kind::Fill, true, !saves.busy(&key))
+        let press = forms::action(k, id, "Run again", Kind::Fill, false, !saves.busy(&key))
             .on_press(move |app: &mut App| {
                 if !app.state.pages.saves.busy(&key) {
                     let fields = json!({"bot": bot, "routineId": routine});
@@ -485,8 +496,19 @@ fn run_row(app: &App, k: &Tokens, i: usize, ran: &Ran, again: bool) -> V {
         .gap(SPACE_3)
         .pad_xy(0.0, SPACE_2)
         .child(what)
-        .children(button)
+        .child(
+            row()
+                .w(RUN_AGAIN_W)
+                .shrink(0.0)
+                .justify(Justify::End)
+                .children(button),
+        )
 }
+
+/// The columns of a run's line: the bot's name, and the place of "Run again", kept on every line
+/// so that the columns before it stand under one another.
+const RUN_BOT_W: f32 = AVATAR * 4.0;
+const RUN_AGAIN_W: f32 = CONTROL_W_SHORT;
 
 fn dollars(cents: u64) -> String {
     format!("≈ ${}.{:02}", cents / 100, cents % 100)

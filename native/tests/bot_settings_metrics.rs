@@ -192,7 +192,7 @@ fn a_select_is_a_box_of_the_controls_width_and_height_at_the_end_of_its_row() {
     let group = by_key(&mut w.rt, "group-check");
     for (name, shown) in [
         ("check", "Bot Quill"),
-        ("perm-connector", "read-only tools without asking"),
+        ("perm-connector", "Read-only tools without asking"),
         ("limit-stops", "Unattended work"),
     ] {
         let key = k("b1", name);
@@ -406,8 +406,8 @@ fn the_page_is_the_thread_wide_column_and_scrolls_under_its_header() {
     let links = by_key(&mut w.rt, "bot-settings-links");
     close(
         links.y,
-        header.y + header.h,
-        "the links are under the header",
+        header.y + header.h + px("var(--space-2)"),
+        "the links are under the header, with room",
     );
     // Between them is the line that shows once the page is scrolled.
     close(

@@ -708,13 +708,17 @@ pub fn body(app: &App, cx: &Cx, k: &Tokens) -> V {
                 }),
             ],
         )];
-        let on = r.users.iter().filter(|(_, s)| s.enabled).count();
+        let on: Vec<String> = (r.users.iter())
+            .filter(|(_, s)| s.enabled)
+            .map(|(b, _)| addons::bot_name(app, b))
+            .collect();
+        let on: Vec<&str> = on.iter().map(String::as_str).collect();
         let inside = addons::details(
             app,
             k,
             &format!("addons:skills:open:{}", r.name),
-            &addons::on_for(on, r.users.len(), bots),
-            vec![summary_text(k, &addons::on_for(on, r.users.len(), bots))],
+            &addons::on_for(&on, bots),
+            vec![summary_text(k, &addons::on_for(&on, bots))],
             || {
                 vec![addons::inner_rows(
                     r.users

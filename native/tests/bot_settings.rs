@@ -703,18 +703,18 @@ fn what_could_not_be_read_of_the_usage_is_said_in_its_group() {
 #[test]
 fn each_kind_has_its_level_and_a_choice_changes_it() {
     let mut w = settings("b1");
-    assert_eq!(chosen(&mut w.rt, &k("b1", "perm-read")), "always");
-    assert_eq!(chosen(&mut w.rt, &k("b1", "perm-run")), "ask me");
-    assert_eq!(chosen(&mut w.rt, &k("b1", "perm-desktop")), "never");
+    assert_eq!(chosen(&mut w.rt, &k("b1", "perm-read")), "Always");
+    assert_eq!(chosen(&mut w.rt, &k("b1", "perm-run")), "Ask me");
+    assert_eq!(chosen(&mut w.rt, &k("b1", "perm-desktop")), "Never");
     press(&mut w, &k("b1", "perm-apple_change"));
     assert_eq!(
         options_of(&mut w.rt, &k("b1", "perm-apple_change")),
-        ["ask me", "never"],
+        ["Ask me", "Never"],
         "what changes other apps is never always allowed"
     );
     assert!(w.rt.key_down(&KeyEvent::new("Escape")));
     native::window::rest(&mut w.rt);
-    choose(&mut w, &k("b1", "perm-run"), "always");
+    choose(&mut w, &k("b1", "perm-run"), "Always");
     assert_eq!(
         the_request(&w, "set_permission"),
         json!({"bot": "b1", "kind": "run", "level": "always"})
@@ -724,7 +724,7 @@ fn each_kind_has_its_level_and_a_choice_changes_it() {
     native::window::rest(&mut w.rt);
     assert_eq!(
         chosen(&mut w.rt, &k("b1", "perm-run")),
-        "always",
+        "Always",
         "read again after permissions_changed"
     );
 }
@@ -734,20 +734,20 @@ fn connectors_may_run_their_read_only_tools_without_a_question() {
     let mut w = settings("b1");
     assert_eq!(
         chosen(&mut w.rt, &k("b1", "perm-connector")),
-        "read-only tools without asking"
+        "Read-only tools without asking"
     );
     assert!(shows(
         &mut w.rt,
         "A tool its connector marks read-only runs without a question once you have confirmed it under Add-ons. Every other tool asks."
     ));
-    choose(&mut w, &k("b1", "perm-connector"), "ask me");
+    choose(&mut w, &k("b1", "perm-connector"), "Ask me");
     settle(&mut w.rt, |a| a.state.idle());
     native::window::rest(&mut w.rt);
-    assert_eq!(chosen(&mut w.rt, &k("b1", "perm-connector")), "ask me");
+    assert_eq!(chosen(&mut w.rt, &k("b1", "perm-connector")), "Ask me");
     press(&mut w, &k("b1", "perm-connector"));
     assert!(
         options_of(&mut w.rt, &k("b1", "perm-connector"))
-            .contains(&"read-only tools without asking".to_owned()),
+            .contains(&"Read-only tools without asking".to_owned()),
         "a bot on Bate's own engine is offered it"
     );
 }
@@ -757,16 +757,16 @@ fn a_bot_on_an_agent_is_not_offered_read_only_tools_unless_it_has_them() {
     let mut w = settings("b3");
     assert_eq!(
         chosen(&mut w.rt, &k("b3", "perm-connector")),
-        "read-only tools without asking",
+        "Read-only tools without asking",
         "the made-up level is read-only, so it is shown as chosen"
     );
-    choose(&mut w, &k("b3", "perm-connector"), "ask me");
+    choose(&mut w, &k("b3", "perm-connector"), "Ask me");
     settle(&mut w.rt, |a| a.state.idle());
     native::window::rest(&mut w.rt);
     press(&mut w, &k("b3", "perm-connector"));
     assert!(
         !options_of(&mut w.rt, &k("b3", "perm-connector"))
-            .contains(&"read-only tools without asking".to_owned())
+            .contains(&"Read-only tools without asking".to_owned())
     );
     assert!(shows(
         &mut w.rt,
@@ -779,12 +779,12 @@ fn a_refused_level_says_why_by_its_row() {
     let mut w = settings("b1");
     w.service
         .refuse("set_permission", "forbidden", "Not from this window.");
-    choose(&mut w, &k("b1", "perm-write"), "never");
+    choose(&mut w, &k("b1", "perm-write"), "Never");
     failed(&mut w, &k("b1", "perm-write"));
     assert!(shows(&mut w.rt, "Not from this window."));
     assert_eq!(
         chosen(&mut w.rt, &k("b1", "perm-write")),
-        "ask me",
+        "Ask me",
         "nothing changed"
     );
 }
