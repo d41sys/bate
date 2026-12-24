@@ -63,6 +63,8 @@ export type Question = {
   options: string[];
   kind?: string;
   target?: string;
+  /** More of what would be done, to read before answering: a note's text. */
+  detail?: string;
   /** Set when the bot asks the person to type a secret: the name it will use and the site's host (the service made it). */
   secret?: { name: string; site: string };
   /** Where a file or a command would act: the bot's folder, or its project's. */

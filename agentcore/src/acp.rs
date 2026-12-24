@@ -324,10 +324,15 @@ struct Bridge {
     started: Vec<String>,
     /// The agent's ids of its calls of Bate's own tools, which the service shows.
     bridged: Vec<Bridged>,
-    /// Claude's calls announced before their arguments, by their id: shown once they are in.
+    /// Claude's calls whose arguments may still be coming, by their id: shown when they are
+    /// asked about, have run, or the turn ends.
     preparing: HashMap<String, Value>,
     /// Output streamed while a tool call is still in progress, keyed by `toolCallId`.
     in_progress_output: HashMap<String, String>,
+    /// How much the model held at the last report, and whether this turn's tokens are counted:
+    /// a turn that is stopped or fails is reported with none.
+    used: u64,
+    counted: bool,
     /// Plans shown, to give each an id of its own.
     plans: u64,
     /// The turn was aborted: however the agent ends it, it ends `aborted`.
@@ -826,6 +831,29 @@ fn usage(usage: &Value) -> Option<Tokens> {
 /// The name Claude's adapter gives the tool of a call.
 fn claude_tool(call: &Value) -> Option<&str> {
     call["_meta"]["claudeCode"]["toolName"].as_str()
+}
+
+/// The tool of Bate's bridge that `name` is, of those an installed agent is offered: `approve`
+/// is the permission prompt of `claude` run as a command, and is not one of them.
+fn own_tool(name: &str) -> Option<&str> {
+    bridge_tool(name).filter(|tool| *tool != "approve")
+}
+
+/// All a call was given, secrets masked, after what it names: for a card that says nothing else
+/// about it.
+fn all_given(named: Option<String>, input: &Value) -> Option<String> {
+    if input.as_object().is_none_or(Map::is_empty) {
+        return named;
+    }
+    let mut all = serde_json::to_string_pretty(&proto::safety::redact_tool_json(input)).ok()?;
+    if let Some(named) = named {
+        all = format!("{named}\n{all}");
+    }
+    if all.len() > MAX_TOOL_ARGS {
+        all.truncate(all.floor_char_boundary(MAX_TOOL_ARGS));
+        all.push_str("\n[truncated]");
+    }
+    Some(all)
 }
 
 /// Puts what a later report of a call says over what was held of it. An empty `rawInput` says
@@ -1761,6 +1789,7 @@ impl Bridge {
                     Ok(session) => {
                         respond(id, Ok(()));
                         self.turn = true;
+                        (self.used, self.counted) = (0, false);
                         self.reads_only = mode == proto::TurnMode::ReadOnly;
                         out(&Event::TurnStart { nonce });
                         let mut blocks = Vec::new();
@@ -2029,7 +2058,22 @@ impl Bridge {
         }
     }
 
+    /// Counts a turn that was stopped or failed by what the model held at the last report, as
+    /// its input: the least it was asked to read.
+    fn count_cut_off(&mut self) {
+        if !std::mem::replace(&mut self.counted, true) && self.used > 0 {
+            out(&Event::Usage {
+                reported: true,
+                tokens: Tokens {
+                    input: self.used,
+                    ..Tokens::default()
+                },
+            });
+        }
+    }
+
     fn end_turn(&mut self, reason: TurnEnd, error: Option<String>) {
+        self.count_cut_off();
         self.close_permissions();
         self.turn = false;
         self.aborted = false;
@@ -2037,8 +2081,15 @@ impl Bridge {
         self.confirm_by = None;
         self.cancel_deadline = None;
         self.in_progress_output.clear();
-        // Never shown, so there is nothing to end.
-        self.preparing.clear();
+        // Not asked about and not over: shown without arguments, of which only half may
+        // have come.
+        for (_, mut held) in std::mem::take(&mut self.preparing) {
+            if let Some(held) = held.as_object_mut() {
+                held.remove("rawInput");
+                held.remove("locations");
+            }
+            self.start_tool(&held);
+        }
         for held in std::mem::take(&mut self.bridged) {
             held.over("the turn ended before this call did".into(), true);
         }
@@ -2125,10 +2176,16 @@ impl Bridge {
             && let Ok(done) = &result
         {
             let tokens = usage(&done["usage"]);
-            out(&Event::Usage {
-                reported: tokens.is_some(),
-                tokens: tokens.unwrap_or_default(),
-            });
+            // A stopped turn is answered with zeros: the last report says more.
+            if done["stopReason"] != "cancelled"
+                || (tokens.as_ref()).is_some_and(|t| t.input + t.output > 0)
+            {
+                self.counted = true;
+                out(&Event::Usage {
+                    reported: tokens.is_some(),
+                    tokens: tokens.unwrap_or_default(),
+                });
+            }
         }
         if matches!(asked, Asked::Prompt(true)) {
             // A prompt the agent refused, as one not signed in does, gave it nothing.
@@ -2299,7 +2356,7 @@ impl Bridge {
         };
         // A command is shown, whatever it is called.
         let named = claude_tool(call)
-            .and_then(bridge_tool)
+            .and_then(own_tool)
             .filter(|_| call["kind"] != "execute");
         if let Some(tool) = named {
             let mut held = Bridged {
@@ -2336,18 +2393,26 @@ impl Bridge {
             }
             return;
         }
-        // Claude's search for the schema of a tool acts on nothing: it is not a step to show.
-        if self.loading || !self.turn || claude_tool(update) == Some("ToolSearch") {
+        if update["sessionUpdate"] == "usage_update" {
+            if !self.loading {
+                self.used = update["used"].as_u64().unwrap_or(self.used);
+            }
+            return;
+        }
+        // Claude's search for the schema of a tool acts on nothing: it is no step to show,
+        // unless it failed.
+        let searched = claude_tool(update) == Some("ToolSearch") && update["status"] != "failed";
+        if self.loading || !self.turn || searched {
             return;
         }
         let delta = || text_of(&update["content"]);
         match update["sessionUpdate"].as_str() {
             Some("agent_message_chunk") => out(&Event::Text { delta: delta() }),
             Some("agent_thought_chunk") => out(&Event::Thinking { delta: delta() }),
-            // Claude announces a call while the model still writes its arguments.
+            // Claude announces a call while the model still writes its arguments, and sends
+            // them as they come: what is there may be half of it.
             Some("tool_call")
-                if claude_tool(update).is_some_and(|tool| bridge_tool(tool).is_none())
-                    && update["rawInput"].as_object().is_some_and(Map::is_empty)
+                if claude_tool(update).is_some_and(|tool| own_tool(tool).is_none())
                     && update["status"] == "pending" =>
             {
                 if let Some(id) = update["toolCallId"].as_str() {
@@ -2373,7 +2438,8 @@ impl Bridge {
                 }
                 if let Some(held) = self.preparing.get_mut(id) {
                     merge_call(held, update);
-                    if (update["rawInput"].as_object()).is_some_and(|args| !args.is_empty()) {
+                    // It has run: it had all it was given.
+                    if !update["_meta"]["claudeCode"]["toolResponse"].is_null() {
                         self.start_tool(update);
                     }
                 }
@@ -2487,14 +2553,18 @@ impl Bridge {
             return self.send(&json!({"jsonrpc": "2.0", "id": request, "result": result}));
         }
         let call = &params["toolCall"];
-        self.start_tool(call);
-        // Bate's own tools: the service asks the person itself before it runs one. The
-        // adapter says which server a tool is of, and Bate's is the one it was handed.
+        if claude_tool(call) != Some("ToolSearch") {
+            self.start_tool(call);
+        }
+        // Bate's own tools: the service decides by the bot's permissions, and asks the person
+        // where they say so. The adapter says which server a tool is of, and Bate's is the
+        // one it was handed.
         let server = &call["_meta"]["claudeCode"]["mcpServer"];
-        if claude_tool(call).and_then(bridge_tool).is_some()
+        let own = claude_tool(call).and_then(own_tool).is_some()
             && call["kind"] != "execute"
             && server["name"] == "bate"
-            && server["source"] == "dynamic"
+            && server["source"] == "dynamic";
+        if (own || claude_tool(call) == Some("ToolSearch"))
             && let Some(option) = pick_option(params, &["allow_once"])
         {
             let outcome = json!({"outcome": "selected", "optionId": option});
@@ -2539,6 +2609,10 @@ impl Bridge {
         // An agent's "search" may be a search of the web.
         if self.reads_only && call["kind"] != "read" {
             (kind, target) = (None, None);
+        }
+        // With no kind Bate knows, the card is all the person has to go by.
+        if kind.is_none() && !self.reads_only {
+            target = all_given(target, &call["rawInput"]);
         }
         self.unstored
             .insert(question.clone(), Instant::now() + deadlines::ACK.get());
@@ -3299,6 +3373,8 @@ fn start(program: &str, args: &[String]) -> io::Result<(Child, Bridge, mpsc::Rec
         started: Vec::new(),
         bridged: Vec::new(),
         preparing: HashMap::new(),
+        used: 0,
+        counted: true,
         in_progress_output: HashMap::new(),
         plans: 0,
         aborted: false,

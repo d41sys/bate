@@ -5731,8 +5731,17 @@ impl Core {
             "get_permissions" => {
                 let bot = self.bot_of(f)?;
                 let mut levels = HashMap::new();
+                // What an installed agent opens over the bridge is asked about by site.
+                let bridged = (self.store.agent(&bot).map_err(internal)?)
+                    .and_then(|command| Agent::of(&command))
+                    .is_some_and(|agent| agent.capabilities().bridge);
                 for kind in Kind::ALL {
-                    levels.insert(kind, self.store.level(&bot, kind).map_err(internal)?);
+                    let target = match kind {
+                        Kind::BrowserRead if bridged => store::SITE,
+                        _ => "",
+                    };
+                    let level = self.store.level_for(&bot, kind, target);
+                    levels.insert(kind, level.map_err(internal)?);
                 }
                 let here: Vec<Value> = self
                     .store
@@ -13068,7 +13077,15 @@ impl Core {
                     .get("submit")
                     .and_then(Value::as_bool)
                     .unwrap_or(false);
-                let (kind, target) = if is_read {
+                let opened = match &parsed {
+                    browser::Action::Open(url)
+                    | browser::Action::OpenTab(url)
+                    | browser::Action::PageWatchHash { url, .. } => Some(url),
+                    _ => None,
+                };
+                let (kind, target) = if let Some(url) = opened {
+                    (Kind::BrowserRead, site_target(url))
+                } else if is_read {
                     (Kind::BrowserRead, format!("browser_read:{action}"))
                 } else if let browser::Action::CallPageTool { name, .. } = &parsed {
                     let page = self.browser_ctx.get(bot).map(|c| c.url.as_str());
@@ -13411,9 +13428,10 @@ impl Core {
         // Saying that there is nothing to say and putting a card up act on nothing: the engine's
         // own tools for them ask nothing either. A routine proposal is a card with its own
         // Create, so none stands before it; the notes vault asks its own questions (`vault_of`).
+        // The names of the project's bots are in the bot's own instructions already.
         if matches!(
             tool,
-            "nothing_to_report" | "emit_brief_card" | "propose_routine" | "vault"
+            "nothing_to_report" | "emit_brief_card" | "propose_routine" | "vault" | "list_peers"
         ) {
             return Some(APPROVE);
         }
@@ -13580,6 +13598,18 @@ impl Core {
                 entry["mcpBridge"] = json!(true);
                 if tool == "approve" && matches!(kind, Kind::Write | Kind::Run) {
                     entry["folder"] = json!(self.work_folder(&bot));
+                }
+                // A site can be allowed for good; asked for another bot, or with a risk, once.
+                if target.starts_with(store::SITE)
+                    && risk.is_none()
+                    && self.askers(&bot).is_ok_and(|askers| askers.is_empty())
+                {
+                    entry["options"] = json!([APPROVE, ALWAYS, DENY]);
+                }
+                if tool == "memory_write"
+                    && let Some(text) = arguments.get("text").and_then(Value::as_str)
+                {
+                    entry["detail"] = json!(card_text(text));
                 }
                 let mut inspect = vec![title.as_str(), target.as_str(), tool.as_str()];
                 if let Some(url) = arguments.get("url").and_then(Value::as_str) {
@@ -15189,7 +15219,7 @@ impl Core {
         target: &str,
         conversation: Option<&str>,
     ) {
-        let Ok(level) = self.store.level(bot, kind) else {
+        let Ok(level) = self.store.level_for(bot, kind, target) else {
             return;
         };
         if !matches!(level, Level::Ask | Level::ReadOnly) {
@@ -18147,7 +18177,7 @@ impl Core {
             return Some(DENY);
         }
         let hard_stop = self.is_hard_stop_action(bot, kind, target, title);
-        let known = self.store.level(bot, kind).and_then(|level| {
+        let known = self.store.level_for(bot, kind, target).and_then(|level| {
             let blocked = kind == Kind::Connector && self.store.is_blocked(bot, target)?;
             Ok(match level {
                 // A blocked tool is refused whatever the level and whatever was granted.
@@ -21459,6 +21489,24 @@ fn shown_mcp_args(
 /// Maps a tool the `claude` CLI asks about to the permission kind that decides it: a shell tool is
 /// `run` with the command as target, the web tools are the web (browser read) kind, a file
 /// write is a `write`, and any other tool always asks. Text shown and stored is redacted.
+/// The permission target of opening `url`: its site, or the whole address where it names none.
+fn site_target(url: &str) -> String {
+    let site = proto::secrets::host(url);
+    format!("{}{}", store::SITE, site.as_deref().unwrap_or(url))
+}
+
+/// A note's text as its card shows it: secrets masked, cut where a card could not be read.
+fn card_text(text: &str) -> String {
+    const MOST: usize = 8 << 10;
+    let (mut shown, _) = proto::safety::redact_tool_secrets(text);
+    if shown.len() > MOST {
+        let left = shown.len() - shown.floor_char_boundary(MOST);
+        shown.truncate(shown.floor_char_boundary(MOST));
+        shown.push_str(&format!("\n[{left} more bytes are not shown]"));
+    }
+    shown
+}
+
 fn classify_approve(
     arguments: &serde_json::Map<String, Value>,
 ) -> Result<(Kind, String, String), String> {
@@ -21498,7 +21546,7 @@ fn classify_approve(
         "WebFetch" => {
             let url = text("url", "a fetch")?;
             let title = format!("Fetch {url}");
-            (Kind::BrowserRead, url, title)
+            (Kind::BrowserRead, site_target(&url), title)
         }
         "WebSearch" => {
             let query = text("query", "a search")?;
@@ -22794,7 +22842,7 @@ mod approve_tests {
         let (kind, target, _) = asked("WebFetch", json!({"url": "https://example.com/a"})).unwrap();
         assert_eq!(
             (kind, target.as_str()),
-            (Kind::BrowserRead, "https://example.com/a")
+            (Kind::BrowserRead, "site:example.com")
         );
         let (kind, target, _) = asked("WebSearch", json!({"query": "rust"})).unwrap();
         assert_eq!((kind, target.as_str()), (Kind::BrowserRead, "rust"));

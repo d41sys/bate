@@ -33,7 +33,8 @@ export function QuestionCard({ q, keys, pending = false, answer }: { q: Question
     <div className="question" role="group" aria-label={q.title} aria-busy={pending || undefined}>
       <p><Revealed text={q.title} /></p>
       {q.target && <pre><Revealed text={q.target} /></pre>}
-      {hasHidden(q.title, q.target, q.folder, ...(q.askedBy ?? [])) && <p className="warning">Some characters here cannot be seen or change the order of the text. They are marked, like <mark className="hidden-char">U+200B</mark>. Check what you allow.</p>}
+      {q.detail && <pre><Revealed text={q.detail} /></pre>}
+      {hasHidden(q.title, q.target, q.detail, q.folder, ...(q.askedBy ?? [])) && <p className="warning">Some characters here cannot be seen or change the order of the text. They are marked, like <mark className="hidden-char">U+200B</mark>. Check what you allow.</p>}
       {q.folder && <p className="note">In <code><Revealed text={q.folder} /></code></p>}
       {q.askedBy?.length ? <p className="note">Asked for by <Revealed text={q.askedBy.join(", who was asked by ")} /></p> : null}
       <div className="actions">
@@ -46,7 +47,7 @@ export function QuestionCard({ q, keys, pending = false, answer }: { q: Question
             disabled={pending}
             onClick={() => answer(choice)}
           >
-            {choice === "Always" ? <>Always allow <code>{q.target ? <Revealed text={shortTarget(q.target)} /> : "this action"}</code></> : CHOICES[choice] ?? choice}
+            {choice === "Always" ? <>Always allow <code>{q.target ? <Revealed text={shortTarget(q.target.replace(/^site:/, ""))} /> : "this action"}</code></> : CHOICES[choice] ?? choice}
           </button>
         ))}
       </div>

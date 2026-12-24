@@ -155,6 +155,8 @@ pub struct Question {
     pub options: Vec<String>,
     pub kind: Option<String>,
     pub target: Option<String>,
+    /// More of what would be done, to read before answering: a note's text.
+    pub detail: Option<String>,
     /// Set when the bot asks the person to type a secret: the name it will use and the site's host (the service made it).
     pub secret: Option<Secret>,
     /// Where a file or a command would act: the bot's folder, or its project's.

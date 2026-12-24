@@ -306,6 +306,9 @@ pub struct Conversation {
     pub expires_at: Option<u64>,
 }
 
+/// What begins the permission target of a site an installed agent opens.
+pub const SITE: &str = "site:";
+
 const CONVERSATION: &str = "SELECT id, bot, created_at, touched_at, title, name, pinned, archived, ephemeral, expires_at FROM conversations";
 
 fn conversation_row(r: &rusqlite::Row) -> Result<Conversation> {
@@ -4334,6 +4337,15 @@ impl Store {
     /// Saves an off-the-record conversation permanently in a single transaction: clears
     /// `ephemeral` and `expires_at` and backfills `search_items` for only this conversation.
     /// Returns `Ok(false)` idempotently if already saved or not owned by `bot`.
+    /// Whether the conversation is off the record.
+    pub fn ephemeral(&self, conversation: &str) -> Result<bool> {
+        let found = (self.0)
+            .prepare_cached("SELECT ephemeral FROM conversations WHERE id = ?1")?
+            .query_row([conversation], |r| r.get(0))
+            .optional()?;
+        Ok(found.unwrap_or(false))
+    }
+
     pub fn promote_conversation(&self, bot: &str, id: &str) -> Result<bool> {
         let tx = self.0.unchecked_transaction()?;
         let ephemeral: Option<bool> = tx
@@ -6305,6 +6317,12 @@ impl Store {
 
     /// What the bot may do with actions of `kind`; the kind's default if the user never chose.
     pub fn level(&self, bot: &str, kind: Kind) -> Result<Level> {
+        self.level_for(bot, kind, "")
+    }
+
+    /// The level that holds for `target`. Opening a site over an installed agent's bridge
+    /// (`site:`) asks unless the person chose a level for reading pages.
+    pub fn level_for(&self, bot: &str, kind: Kind, target: &str) -> Result<Level> {
         let stored = self
             .0
             .query_row(
@@ -6313,7 +6331,10 @@ impl Store {
                 |r| parse(r.get(0)?),
             )
             .optional()?;
-        Ok(stored.unwrap_or(kind.default_level()))
+        Ok(stored.unwrap_or(match target.starts_with(SITE) {
+            true => Level::Ask,
+            false => kind.default_level(),
+        }))
     }
 
     pub fn set_level(&self, bot: &str, kind: Kind, level: Level) -> Result<()> {

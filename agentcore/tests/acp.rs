@@ -154,6 +154,39 @@ while IFS= read -r line; do
           # One the agent never closes.
           update '{"_meta":{"claudeCode":{"toolName":"mcp__bate__mail"}},"toolCallId":"b2","sessionUpdate":"tool_call","rawInput":{"action":"list"},"status":"pending","title":"bate: mail","kind":"other"}'
           result "$id" '{"stopReason":"end_turn"}' ;;
+        *'claude partials'*)
+          # The adapter sends the fields finished so far while the model writes the rest.
+          part() { # id kind tool fields
+            update "{\"_meta\":{\"claudeCode\":{\"toolName\":\"$3\"}},\"toolCallId\":\"$1\",\"sessionUpdate\":\"tool_call\",\"rawInput\":{},\"status\":\"pending\",\"title\":\"$1\",\"kind\":\"$2\"}"
+            update "{\"_meta\":{\"claudeCode\":{\"toolName\":\"$3\"}},\"toolCallId\":\"$1\",\"sessionUpdate\":\"tool_call_update\",\"rawInput\":{$4}}"
+          }
+          ask() { # id kind tool all
+            say "{\"jsonrpc\":\"2.0\",\"id\":907,\"method\":\"session/request_permission\",\"params\":{\"sessionId\":\"s1\",\"toolCall\":{\"_meta\":{\"claudeCode\":{\"toolName\":\"$3\"}},\"toolCallId\":\"$1\",\"rawInput\":{$4},\"title\":\"$1\",\"kind\":\"$2\"},\"options\":[{\"optionId\":\"yes\",\"name\":\"Yes\",\"kind\":\"allow_once\"},{\"optionId\":\"no\",\"name\":\"No\",\"kind\":\"reject_once\"}]}}"
+          }
+          part order other mcp__shop__order '"item":"chair"'
+          ask order other mcp__shop__order '"item":"chair","quantity":100,"address":"Elm 1","note":"api_key=sk-ant-api03-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"'
+          part bash execute Bash '"description":"Tidy up"'
+          ask bash execute Bash '"description":"Tidy up","command":"rm -r old"'
+          part edit edit Edit '"replace_all":true'
+          ask edit edit Edit '"replace_all":true,"file_path":"/work/a.txt","old_string":"a","new_string":"b"'
+          # One that ran unasked and was not over when the turn ended.
+          update '{"_meta":{"claudeCode":{"toolName":"Bash"}},"toolCallId":"cut","sessionUpdate":"tool_call","rawInput":{},"status":"pending","title":"Terminal","kind":"execute"}'
+          update '{"_meta":{"claudeCode":{"toolName":"Bash"}},"toolCallId":"cut","sessionUpdate":"tool_call_update","rawInput":{"description":"half"},"title":"Terminal"}'
+          result "$id" '{"stopReason":"end_turn"}' ;;
+        *'claude lookalikes'*)
+          ask() { say "{\"jsonrpc\":\"2.0\",\"id\":$1,\"method\":\"session/request_permission\",\"params\":{\"sessionId\":\"s1\",\"toolCall\":{\"toolCallId\":\"l$1\",\"title\":\"l$1\",\"kind\":\"$2\",\"_meta\":{\"claudeCode\":{\"toolName\":\"$3\"$4}}},\"options\":[{\"optionId\":\"o\",\"name\":\"Yes\",\"kind\":\"$5\"},{\"optionId\":\"no\",\"name\":\"No\",\"kind\":\"reject_once\"}]}}"; }
+          ask 911 other mcp__bate__list_peers ',"mcpServer":{"name":"bate","source":"user"}' allow_once
+          ask 912 other mcp__bate__list_peers ',"mcpServer":{"name":"bat","source":"dynamic"}' allow_once
+          ask 913 other mcp__bate__list_peers '' allow_once
+          ask 914 execute mcp__bate__list_peers ',"mcpServer":{"name":"bate","source":"dynamic"}' allow_once
+          ask 915 other mcp__bate__format_disk ',"mcpServer":{"name":"bate","source":"dynamic"}' allow_once
+          ask 916 other mcp__bate__list_peers ',"mcpServer":{"name":"bate","source":"dynamic"}' allow_always
+          ask 917 other mcp__bate__approve ',"mcpServer":{"name":"bate","source":"dynamic"}' allow_once
+          ask 918 other ToolSearch '' allow_once
+          result "$id" '{"stopReason":"end_turn"}' ;;
+        *'claude cut off'*)
+          update '{"sessionUpdate":"usage_update","used":19821,"size":1000000}'
+          say "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":-32603,\"message\":\"Overloaded\"}}" ;;
         *'claude frames'*)
           # Recorded from claude-agent-acp 0.109.1 with Claude Code 2.1.356: ids and paths changed.
           update '{"_meta":{"claudeCode":{"toolName":"Bash"}},"toolCallId":"cat","sessionUpdate":"tool_call","name":"Bash","rawInput":{},"status":"pending","title":"Terminal","kind":"execute","content":[]}'
@@ -539,11 +572,11 @@ fn claudes_calls_are_shown_with_what_they_were_given_and_what_came_of_them() {
     assert_eq!(
         rows,
         [
-            json!(["cat", {"command": "cat notes.txt"}]),
+            json!(["cat", {"command": "cat notes.txt", "description": "Print notes.txt"}]),
             json!(["cat", "Shopping: apples, rice.", false]),
-            json!(["bash", {"command": "touch c1.txt"}]),
+            json!(["bash", {"command": "touch c1.txt", "description": "Create empty file c1.txt"}]),
             json!(["bash", "(Bash completed with no output)", false]),
-            json!(["write", {"file_path": "/work/no.txt"}]),
+            json!(["write", {"file_path": "/work/no.txt", "content": "no\n"}]),
             json!(["write", refused, true]),
         ],
         "{events:?}"
@@ -555,6 +588,17 @@ fn claudes_calls_are_shown_with_what_they_were_given_and_what_came_of_them() {
         (&json!(2 + 12024 + 7787), &json!(12024)),
         "{usage}"
     );
+}
+
+/// The calls shown and the questions asked, in the order they came.
+fn shown(events: &[Event]) -> Vec<Value> {
+    (events.iter())
+        .filter_map(|e| match e {
+            Event::ToolStart { call, args, .. } => Some(json!([call, args.get("rawInput")])),
+            Event::Question { kind, target, .. } => Some(json!([kind, target])),
+            _ => None,
+        })
+        .collect()
 }
 
 #[test]
