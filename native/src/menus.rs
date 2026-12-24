@@ -13,8 +13,9 @@ use crate::app::App;
 use crate::palette::covered;
 use weft::{Command, Menu, MenuBar, MenuEntry, Standard, Strings, Tray};
 
-/// The status item's mark: the app's icon, which the web-view window's shows too.
-const ICON: &[u8] = include_bytes!("../../window/icons/icon.png");
+/// The status item's mark. macOS draws its shape in the menu bar's own colour, so it is the letter
+/// alone, not the app's icon (`window/icons/make.sh`).
+const ICON: &[u8] = include_bytes!("../../window/icons/tray.png");
 
 /// The name the system's own items (About, Hide, Quit) carry.
 pub const NAME: &str = "Bate";
@@ -59,7 +60,7 @@ pub fn bar(app: &App) -> MenuBar<App> {
         )
 }
 
-/// The item in the status bar: the icon, "Bate" as its hint, Open Bate, Quick Ask, New Window, Pause All Bots and Resume All Bots with what the last of the two did, and
+/// The item in the status bar: the mark, "Bate" as its hint, Open Bate, Quick Ask, New Window, Pause All Bots and Resume All Bots with what the last of the two did, and
 /// Quit.
 pub fn tray(app: &App) -> Tray<App> {
     let mut tray = Tray::new()
