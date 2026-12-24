@@ -123,7 +123,7 @@ generic @0,0,1180,1800
         button #new-room @229,473,26,26 lb="New room" tab tip="New room of chosen bots"
          image @235,479,14,14 deco
        generic @17,503,238,0
-    generic @9,1602,254,40
+    generic @9,1618,254,24
    generic @9,1642,254,1
    generic @9,1643,254,70
     generic @17,1647,238,62
