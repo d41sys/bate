@@ -9251,11 +9251,17 @@ mod tests {
         store
             .0
             // (Such a table has no index over it either.)
-            .execute_batch("DROP INDEX mail_parent; ALTER TABLE mail DROP COLUMN parent")
+            .execute_batch(
+                "DROP INDEX mail_parent; ALTER TABLE mail DROP COLUMN parent; \
+                 ALTER TABLE mail DROP COLUMN why",
+            )
             .unwrap();
         drop(store);
         let store = Store::open(&dir.join("app.db")).unwrap();
         assert_eq!(store.mail(first).unwrap().unwrap().from, "a");
+        store.set_mail_cancelled(first, false, "gone").unwrap();
+        let why = store.mail(first).unwrap().unwrap().why;
+        assert_eq!(why.as_deref(), Some("gone"));
         let third = store
             .put_mail(NewMail {
                 from: "b",

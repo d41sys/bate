@@ -8153,6 +8153,12 @@ impl Core {
         Ok(paths::bot_dir(from).join(proto::skills::DIR).join(name))
     }
 
+    /// Whether the work of the message `seq` was for `bot`, however far up.
+    fn asked_for(&self, seq: i64, bot: &str) -> Result<bool, Refusal> {
+        let asked = self.store.mail_askers(seq).map_err(internal)?;
+        Ok(asked.iter().any(|a| a == bot))
+    }
+
     /// What `delete_bot` does once the bot's folder is in the Trash: its engine, what waits for
     /// it, its browser and its rows go.
     fn forget_bot(&mut self, bot: &str) -> Result<Vec<browser::Handle>, Refusal> {
@@ -8160,10 +8166,19 @@ impl Core {
         // hold that work to what it, and those who asked it, may do.
         let why = format!("{} was deleted", self.name_of(bot));
         for mail in self.live_mail().map_err(internal)? {
-            let asked = self.store.mail_askers(mail.seq).map_err(internal)?;
-            if asked.iter().any(|a| a == bot) {
-                self.end_handover(mail.seq, &why);
+            if !self.asked_for(mail.seq, bot)? {
+                continue;
             }
+            // From the highest handover that stays and was for it: that one's sender is told.
+            // An answer not yet admitted is all that is live of what led to it.
+            let mut top = mail;
+            while let Some(parent) = top.parent {
+                match self.store.mail(parent).map_err(internal)? {
+                    Some(up) if up.from != bot && self.asked_for(up.seq, bot)? => top = up,
+                    _ => break,
+                }
+            }
+            self.end_handover(top.seq, &why);
         }
         self.on_engine_gone(bot);
         self.cancel_mcp_bridge(bot, "the bot was deleted");
@@ -10626,7 +10641,6 @@ impl Core {
             && self.engines.get(bot).is_none_or(|r| r.compacting == 0)
     }
 
-    /// Whether `bot` is paused. Unreadable counts as paused: no turn starts on a guess.
     /// What Today shows besides the open questions: the cards of the day and every one that
     /// still waits, the runs since `since_ms`, and what each bot spent since `day_start_ms`.
     fn today(&mut self, since_ms: u64, day_start_ms: u64) -> Result<Value, Refusal> {
@@ -10665,6 +10679,7 @@ impl Core {
         Ok(json!({"briefs": briefs, "runs": runs, "spend": spend, "missed": told}))
     }
 
+    /// Whether `bot` is paused. Unreadable counts as paused: no turn starts on a guess.
     fn is_paused(&self, bot: &str) -> bool {
         self.store.paused(bot).unwrap_or(true)
     }
@@ -10769,8 +10784,6 @@ impl Core {
         }
     }
 
-    /// Sends the bot's first queued prompt if the bot is free; the next one goes when its
-    /// turn ends.
     /// What a bot is told of work it handed over that was cancelled.
     fn cancel_notice(&self, mail: &store::Mail) -> String {
         let name = self.name_of(&mail.to);
@@ -10815,10 +10828,19 @@ impl Core {
             .and_then(|q| q.into_iter().find(|q| q.nonce == nonce))
             .map(|q| q.conversation)
         else {
-            return log!("bot {bot}: engine refused a prompt that no longer waits: {why}");
+            log!("bot {bot}: engine refused a prompt that no longer waits: {why}");
+            // What it was in the way of goes on.
+            return self.drain_queue(bot);
         };
         self.queue_paused.insert(bot.to_owned());
-        let said = format!("A waiting prompt was not taken: {why}. It still waits.");
+        // A signed-out agent asks for the message again. This one still waits: sent again, it
+        // would run twice.
+        let why = why.replace(", then send your message again", "");
+        let why = why.trim_end_matches('.');
+        let said = format!(
+            "A waiting prompt was not taken: {why}. It still waits: press Resume queue when this \
+             is solved."
+        );
         self.record(bot, &conversation, json!({"type": "notice", "text": said}));
         self.broadcast(&json!({"type": "queue_changed", "bot": bot, "conversation": conversation}));
     }
@@ -10842,6 +10864,8 @@ impl Core {
         }
     }
 
+    /// Sends the bot's first queued prompt if the bot is free; the next one goes when its
+    /// turn ends.
     fn drain_queue(&mut self, bot: &str) {
         if self.queue_paused.contains(bot) {
             return;
@@ -20225,6 +20249,11 @@ impl Core {
             ""
         };
         for (waiter, abort) in waiters {
+            // A queued prompt is told of by itself: see `hold_refused`.
+            let more = match waiter {
+                Waiter::Queued { .. } => "",
+                _ => more,
+            };
             let error = (!abort)
                 .then(|| format!("the engine could not open the conversation: {why}{more}"));
             self.on_response(bot, waiter, error);
