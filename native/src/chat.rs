@@ -221,6 +221,9 @@ pub enum Entry {
         output: String,
         is_error: bool,
         undo: Option<String>,
+        /// The service refused this `message_bot` call: nothing was sent.
+        #[serde(default)]
+        refused: bool,
     },
     /// The person undid the change the call `undo` names (`undo_change`).
     Undone {
@@ -321,6 +324,8 @@ pub struct Call {
     pub args: Json,
     pub output: Option<String>,
     pub is_error: Option<bool>,
+    /// The service said the message of this call was refused.
+    pub refused: bool,
     /// The filmstrip's frames of its result's pictures.
     pub pictures: Vec<String>,
     pub undo: Option<String>,
@@ -543,6 +548,7 @@ fn late(items: &mut [Item], row: &Row) -> Option<bool> {
             output,
             is_error,
             undo,
+            refused,
         } => {
             // Its start is near the end.
             let started = items.iter_mut().rev().find_map(|item| match item {
@@ -553,6 +559,7 @@ fn late(items: &mut [Item], row: &Row) -> Option<bool> {
             if let Some(started) = started {
                 started.output = Some(output.clone());
                 started.is_error = Some(*is_error);
+                started.refused = *refused;
                 if let Some(undo) = undo.as_ref().filter(|u| !u.is_empty()) {
                     started.undo = Some(undo.clone());
                 }
@@ -1490,6 +1497,7 @@ mod tests {
                 output: output.to_string(),
                 is_error,
                 undo: None,
+                refused: false,
             });
         }
         entries
@@ -1665,6 +1673,7 @@ mod tests {
                 output: "Plan updated.".to_string(),
                 is_error: false,
                 undo: None,
+                refused: false,
             },
             plan("agent1/s1", "in_progress"),
             plan("c2", "done"),

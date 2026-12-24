@@ -156,7 +156,7 @@ fn stands(mail: Option<&Mail>, call: &Call, live: bool, asked: bool) -> Option<(
     // The engine's words for a message it did send.
     let sent = said.starts_with("No reply from ") || said.starts_with("Aborted by the user. ");
     let (word, tone) = match (call.is_error, &call.output) {
-        (Some(true), _) if !sent => ("Refused", Tone::Danger),
+        (Some(true), _) if call.refused || !sent => ("Refused", Tone::Danger),
         (_, Some(_)) => ("Sent", Tone::Neutral),
         _ if live && asked => ("Waiting for your approval", Tone::Warning),
         _ if live => ("Sending", Tone::Neutral),
@@ -219,10 +219,13 @@ pub(crate) fn row(app: &App, k: &Tokens, call: &Call, live: bool) -> V {
         if stands.as_ref().is_some_and(|s| s.0 == "Refused")
             && let Some(why) = &call.output
         {
-            out = out.child(addons::small_error(
-                k,
-                why.strip_prefix("error: ").unwrap_or(why),
-            ));
+            let why = why.strip_prefix("error: ").unwrap_or(why);
+            // Bate's engine puts "No reply from <name>: " before every error, a refusal too.
+            let why = match why.strip_prefix("No reply from ") {
+                Some(rest) if call.refused => rest.split_once(": ").map_or(why, |(_, why)| why),
+                _ => why,
+            };
+            out = out.child(addons::small_error(k, why));
         }
         return out;
     };

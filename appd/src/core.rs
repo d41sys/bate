@@ -2029,6 +2029,8 @@ pub struct Core {
     mcp_inflight: HashMap<String, McpInflight>,
     /// Calls of installed agents that wait for another bot's answer, by their message id.
     agent_messages: HashMap<String, McpInflight>,
+    /// The `message_bot` calls (bot, call) that were refused and whose end is yet to be kept.
+    refused_calls: HashSet<(String, String)>,
     /// What each model a bot asked was found not to take (tools, pictures), by bot and model.
     /// Kept while the service runs and the bot has that provider.
     model_limits: HashMap<String, HashMap<String, BTreeSet<&'static str>>>,
@@ -2219,6 +2221,7 @@ impl Core {
             mcp_pending: HashMap::new(),
             mcp_inflight: HashMap::new(),
             agent_messages: HashMap::new(),
+            refused_calls: HashSet::new(),
             model_limits: HashMap::new(),
             brief_looks: HashMap::new(),
             deleting: HashSet::new(),
@@ -3548,6 +3551,14 @@ impl Core {
     fn record(&mut self, bot: &str, conversation: &str, mut entry: Value) {
         self.scrub_for_bot(bot, &mut entry);
         crate::log::redact_json_for_bot(bot, &mut entry);
+        if entry["type"] == "tool_end"
+            && let Some(call) = entry["call"].as_str()
+            && self
+                .refused_calls
+                .remove(&(bot.to_owned(), call.to_owned()))
+        {
+            entry["refused"] = json!(true);
+        }
         let at = now_ms();
         match self.store.append(conversation, at, &entry) {
             Ok(seq) => self.broadcast(&json!({
@@ -10792,9 +10803,17 @@ impl Core {
                 self.send_reply(from, generation, message, Ok(note));
             }
             Err(e) => {
+                if let Some(call) = call {
+                    self.refused(from, &call);
+                }
                 self.send_reply(from, generation, message, Err(e));
             }
         }
+    }
+
+    /// Has the end of `bot`'s call `call` say that the message was refused: nothing was sent.
+    fn refused(&mut self, bot: &str, call: &str) {
+        self.refused_calls.insert((bot.to_owned(), call.to_owned()));
     }
 
     /// `Some`: the message waits, and what the sender is told.
@@ -10907,8 +10926,8 @@ impl Core {
             mail: seq,
         };
         if let Err((_, e)) = self.send_prompt(to, prompt, |p| Waiter::Peer { caller, prompt: p }) {
-            self.answer_mail(seq, Err(e.clone()), None);
-            return Err(e);
+            // Stored, so it was not refused: the sender hears of it as of any lost answer.
+            self.answer_mail(seq, Err(e), None);
         }
         Ok(None)
     }
@@ -14320,6 +14339,9 @@ impl Core {
                 // Shown like any call: the agent's own report of it is not.
                 let call_id = format!("mcp-{}", sys::random_hex(6));
                 self.record_bridge_call(&bot, &conversation, &call_id, &tool, arguments);
+                if tool == "message_bot" {
+                    self.refused(&bot, &call_id);
+                }
                 let refusal = mcp_refusal(&tool, why);
                 self.finish_mcp_bridge(&bot, &conversation, call_id, refusal, reply);
                 return;
@@ -14339,6 +14361,9 @@ impl Core {
                 self.read_refused(&bot, kind, &target);
                 let call_id = format!("mcp-{}", sys::random_hex(6));
                 self.record_bridge_call(&bot, &conversation, &call_id, &tool, arguments);
+                if tool == "message_bot" {
+                    self.refused(&bot, &call_id);
+                }
                 let refusal = mcp_refusal(&tool, NOT_ALLOWED.into());
                 self.finish_mcp_bridge(&bot, &conversation, call_id, refusal, reply);
             }
@@ -14557,6 +14582,9 @@ impl Core {
                 _ => "denied by user",
             };
             let refusal = mcp_refusal(&pending.tool, why.into());
+            if pending.tool == "message_bot" {
+                self.refused(bot, &call_id);
+            }
             self.finish_mcp_bridge(bot, conversation, call_id, refusal, pending.reply);
         } else {
             // A card that carried a risk was answered `Approve` just now: that is a person
@@ -15001,6 +15029,7 @@ impl Core {
         let check = text_of("check").filter(|c| !c.is_empty());
         if self.bridge_crowded(bot, &reply) {
             let why = Err(CROWDED.to_owned());
+            self.refused(bot, &call_id);
             return self.finish_mcp_bridge(bot, conversation, call_id, why, reply.unsent());
         }
         let peer = self
@@ -15015,6 +15044,7 @@ impl Core {
         let peer = match peer {
             Ok(peer) => peer,
             Err(e) => {
+                self.refused(bot, &call_id);
                 return self.finish_mcp_bridge(bot, conversation, call_id, Err(e), reply.unsent());
             }
         };
@@ -15045,9 +15075,12 @@ impl Core {
                 Ok(Some(note)) => {
                     self.answer_agent_message(&message, Ok(note));
                 }
-                Err(e) => {
+                // A call already answered was for a message that was sent.
+                Err(e) if self.agent_messages.contains_key(&message) => {
+                    self.refused(bot, &call);
                     self.answer_agent_message(&message, Err(e));
                 }
+                Err(_) => {}
             }
             return;
         }
@@ -15083,6 +15116,9 @@ impl Core {
                 Ok(format!("Sent message #{seq} to {}.", peer.name))
             });
         // Nothing is sent when any of this fails.
+        if res.is_err() {
+            self.refused(bot, &call_id);
+        }
         let reply = if res.is_err() { reply.unsent() } else { reply };
         self.finish_mcp_bridge(bot, conversation, call_id, res, reply);
     }
@@ -15092,9 +15128,6 @@ impl Core {
         let Some(call) = self.agent_messages.remove(message) else {
             return false;
         };
-        // The words Bate's engine has for a message that was sent and brought no answer: a
-        // window reads them when the message is gone, and must not call it refused.
-        let reply = reply.map_err(|why| format!("No reply from the other bot: {why}"));
         self.finish_mcp_bridge(
             &call.bot,
             &call.conversation,
@@ -15115,7 +15148,8 @@ impl Core {
             .map(|(k, _)| k.clone())
             .collect();
         for message in ended {
-            self.answer_agent_message(&message, Err(why.to_owned()));
+            // Sent: a refused one was answered at once.
+            self.answer_agent_message(&message, Err(no_reply_from_it(why)));
         }
     }
 
@@ -15317,6 +15351,9 @@ impl Core {
         }
         let call_id = format!("mcp-{}", sys::random_hex(6));
         self.record_bridge_call(bot, conversation, &call_id, tool, args);
+        if tool == "message_bot" && result.is_err() {
+            self.refused(bot, &call_id);
+        }
         self.finish_mcp_bridge(bot, conversation, call_id, result, reply);
     }
 
@@ -15603,7 +15640,9 @@ impl Core {
         reply: Result<String, String>,
     ) -> bool {
         if message.starts_with(AGENT_MESSAGE) {
-            return self.answer_agent_message(&message, reply);
+            // Only the answer of a stored message comes this way (`answer_mail`).
+            return self
+                .answer_agent_message(&message, reply.map_err(|why| no_reply_from_it(&why)));
         }
         // A turn that is over has no message open: the answer would be dropped, so it is queued.
         if (self.engines.get(to)).is_none_or(|e| e.generation != generation || !e.busy) {
@@ -22277,6 +22316,12 @@ const NOT_ALLOWED: &str = "not allowed by this bot's permissions";
 
 /// What the id of an installed agent's message to a bot starts with; an engine's never does.
 const AGENT_MESSAGE: &str = "mcp:";
+
+/// What a waiting installed agent is told when a message that was sent brings no answer: the
+/// words Bate's engine has for it.
+fn no_reply_from_it(why: &str) -> String {
+    format!("No reply from the other bot: {why}")
+}
 
 /// The one choice of a card that only tells.
 const DISMISS: &str = "Dismiss";

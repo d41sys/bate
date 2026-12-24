@@ -8,6 +8,7 @@ mod stand_ins;
 
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
+use std::os::unix::fs::FileTypeExt;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
@@ -489,7 +490,23 @@ impl Service {
             // Nothing of the person who runs the tests is looked up or run.
             .env("HOME", "/var/empty");
         engine(&mut appd);
-        let child = appd
+        // A service that takes itself to be signed refuses this program, so it greets nobody here.
+        let greets = appd.get_envs().all(|(name, _)| name != "BATE_SIGNER_LEAF");
+        let deadline = Instant::now() + TIMEOUT;
+        // A service before this one has ended once its lock is free: a child it was starting can
+        // hold the lock, and its socket, a moment longer than it. That socket is then removed,
+        // so that whoever answers below is the new service.
+        let socket = home.join("run/appd.sock");
+        if let Ok(lock) = fs::OpenOptions::new()
+            .write(true)
+            .open(home.join("run/appd.lock"))
+        {
+            eventually("the old appd to end", || lock.try_lock().is_ok());
+            if fs::symlink_metadata(&socket).is_ok_and(|m| m.file_type().is_socket()) {
+                fs::remove_file(&socket).unwrap();
+            }
+        }
+        let mut child = appd
             .env("APPD_HOME", home)
             // Any free port: the tests run side by side.
             .env("APPD_HOOK_PORT", "0")
@@ -503,10 +520,25 @@ impl Service {
             )
             .spawn()
             .unwrap();
-        let deadline = Instant::now() + TIMEOUT;
-        while UnixStream::connect(home.join("run/appd.sock")).is_err() {
+        let stream = loop {
+            if let Ok(stream) = UnixStream::connect(&socket) {
+                break stream;
+            }
+            if let Some(status) = child.try_wait().unwrap() {
+                panic!("appd ended before it served: {status}");
+            }
             assert!(Instant::now() < deadline, "appd did not open its socket");
             std::thread::sleep(Duration::from_millis(20));
+        };
+        // Ready is `hello`: a connection that ends without one is a failure, not retried.
+        if greets {
+            stream.set_read_timeout(Some(TIMEOUT)).unwrap();
+            let mut hello = String::new();
+            BufReader::new(stream).read_line(&mut hello).unwrap();
+            assert!(
+                hello.contains(r#""type":"hello""#),
+                "appd did not say hello: {hello:?}"
+            );
         }
         Service(child)
     }
@@ -522,6 +554,30 @@ impl Drop for Service {
     fn drop(&mut self) {
         self.kill();
     }
+}
+
+/// The service before may still be going: its lock and its socket can outlive it for as long
+/// as a child it was starting holds them. A new one is not there until it has said `hello`.
+#[test]
+fn a_started_service_is_the_new_one_not_what_is_left_of_the_old() {
+    let home = home("left-of-the-old");
+    fs::create_dir_all(home.join("run")).unwrap();
+    fs::set_permissions(home.join("run"), fs::Permissions::from_mode(0o700)).unwrap();
+    let lock = fs::File::create(home.join("run/appd.lock")).unwrap();
+    lock.lock().unwrap();
+    let listener = std::os::unix::net::UnixListener::bind(home.join("run/appd.sock")).unwrap();
+    let (ready, returned) = std::sync::mpsc::channel();
+    std::thread::scope(|scope| {
+        scope.spawn(|| ready.send(Service::start(&home)).unwrap());
+        // For as long as this looks, the old one still holds what it had.
+        assert!(
+            returned.recv_timeout(Duration::from_millis(300)).is_err(),
+            "taken for the new service while the old one still holds its lock and socket"
+        );
+        drop((listener, lock));
+        let _service = returned.recv_timeout(TIMEOUT).unwrap();
+        Window::connect(&home);
+    });
 }
 
 struct Window {
@@ -45897,6 +45953,14 @@ fn the_bound_on_one_request_holds_over_the_turns_its_answers_start() {
                 .any(|e| e["output"].to_string().contains("at most 20 handovers"))
     });
     assert_eq!(mail_list(&mut w, &a).len(), 20);
+    // Bate's own engine: the refused call says so on its entry too.
+    eventually("the refusal in the conversation", || {
+        history_of(&mut w, &a).iter().any(|e| {
+            e["type"] == "tool_end"
+                && e["output"].to_string().contains("at most 20 handovers")
+                && e["refused"] == true
+        })
+    });
 }
 
 #[test]
@@ -45994,6 +46058,188 @@ fn a_call_whose_bot_is_deleted_says_no_reply_came_not_that_it_was_refused() {
     let answer = call.join().unwrap();
     let said = answer["content"][0]["text"].as_str().unwrap();
     assert!(said.starts_with("No reply from "), "{answer}");
+}
+
+/// The bridge of the installed agent's engine as it was last told.
+fn bridge_now(home: &Path, bot: &str) -> (String, String) {
+    let told = input_of(home, bot)
+        .lines()
+        .rev()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .find(|f| f["type"] == "connectors" || f["type"] == "renew")
+        .unwrap();
+    let transport = &told["connectors"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["name"] == "bate")
+        .unwrap()["transport"];
+    let said = |v: &Value| v.as_str().unwrap().to_owned();
+    (
+        said(&transport["url"]),
+        said(&transport["headers"]["Authorization"]),
+    )
+}
+
+/// What the call said, and the entry of its end in the asker's conversation.
+fn call_and_entry(w: &mut Window, bot: &str, answer: Value) -> (String, Value) {
+    let said = answer["content"][0]["text"].as_str().unwrap().to_owned();
+    let entry = history_of(w, bot)
+        .into_iter()
+        .rev()
+        .find(|e| e["type"] == "tool_end" && e["output"] == said.as_str())
+        .unwrap_or_else(|| panic!("no entry for {said}"));
+    (said, entry)
+}
+
+#[test]
+fn a_refused_call_of_an_installed_agent_says_the_refusal_and_that_it_was_refused() {
+    let home = home("handover-bridge-refused");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let (a, b, c) = (w.create_bot(), w.create_bot(), w.create_bot());
+    w.ok("set_bot", json!({"bot": a, "name": "Ada"}));
+    w.ok("set_bot", json!({"bot": b, "name": "Bo"}));
+    w.ok("set_bot", json!({"bot": c, "name": "Cy"}));
+    team(&mut w, "Team", &[&a, &b, &c]);
+    let level = |w: &mut Window, bot: &str, level: &str| {
+        w.ok(
+            "set_permission",
+            json!({"bot": bot, "kind": "connector", "level": level}),
+        );
+    };
+    level(&mut w, &a, "always");
+    level(&mut w, &b, "always");
+    level(&mut w, &c, "always");
+    w.ok("set_paused", json!({"bot": c, "paused": true}));
+    let bridge = installed_agent_bridge(&mut w, &home, &a);
+    let ask = |w: &mut Window, bridge: &(String, String), to: &str, text: &str| {
+        let answer = bridge_tool(bridge, "message_bot", json!({"bot": to, "text": text}));
+        call_and_entry(w, &a, answer)
+    };
+    let refused = |(said, entry): (String, Value), why: &str| {
+        assert!(said.contains(why), "{said}");
+        assert!(!said.starts_with("No reply from"), "{said}");
+        assert_eq!(entry["refused"], true, "{entry}");
+    };
+    // Not a peer.
+    refused(ask(&mut w, &bridge, "Nobody", "hi"), "you cannot ask a bot");
+    // The inbox of the worker is full of others' messages: one, and 19 copies of it.
+    let (said, _) = ask(&mut w, &bridge, "Cy", "wait your turn");
+    assert!(said.contains("is paused"), "{said}");
+    let db = rusqlite::Connection::open(home.join("app.db")).unwrap();
+    db.execute_batch(
+        "CREATE TEMP TABLE t AS SELECT * FROM mail;
+         UPDATE t SET seq = NULL, request = 0, call = NULL;",
+    )
+    .unwrap();
+    db.execute("UPDATE t SET from_bot = ?1", [&b]).unwrap();
+    for _ in 0..19 {
+        db.execute("INSERT INTO mail SELECT * FROM t", []).unwrap();
+    }
+    refused(ask(&mut w, &bridge, "Cy", "one more"), "already wait");
+    // One request leads to 20 handovers.
+    w.ok("set_paused", json!({"bot": b, "paused": true}));
+    for n in 0..19 {
+        let (said, entry) = ask(&mut w, &bridge, "Bo", &format!("part {n}"));
+        assert!(entry["refused"].is_null(), "{said}");
+    }
+    refused(ask(&mut w, &bridge, "Bo", "one too many"), "at most 20");
+    // The person says no.
+    level(&mut w, &a, "ask");
+    let no = {
+        let bridge = bridge.clone();
+        std::thread::spawn(move || {
+            bridge_tool(
+                &bridge,
+                "message_bot",
+                json!({"bot": "Bo", "text": "may I"}),
+            )
+        })
+    };
+    eventually("the card", || !questions(&mut w, &a).is_empty());
+    let question = questions(&mut w, &a)[0]["question"].clone();
+    w.ok(
+        "answer",
+        json!({"bot": a, "question": question, "choice": "Deny"}),
+    );
+    refused(call_and_entry(&mut w, &a, no.join().unwrap()), "");
+    // Work handed back to the bot that waits for it.
+    level(&mut w, &a, "always");
+    w.ok("set_paused", json!({"bot": b, "paused": false}));
+    w.ok("set_paused", json!({"bot": c, "paused": false}));
+    w.ok("abort", json!({"bot": a}));
+    w.send(
+        "mcp_call",
+        json!({"bot": b, "tool": "message_bot",
+            "arguments": {"bot": "Ada", "text": "work"}}),
+    );
+    eventually("Ada at Bo's work", || {
+        mail_list(&mut w, &b)
+            .iter()
+            .any(|m| m["state"] == "working")
+            && input_of(&home, &a)
+                .matches("\"text\":\"[Message from")
+                .count()
+                == 1
+    });
+    let bridge = bridge_now(&home, &a);
+    refused(ask(&mut w, &bridge, "Bo", "you do it"), "already waits");
+}
+
+#[test]
+fn a_sent_message_of_an_installed_agent_that_brings_no_answer_says_no_reply() {
+    let home = home("handover-bridge-unanswered");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let (a, b, c) = (w.create_bot(), w.create_bot(), w.create_bot());
+    w.ok("set_bot", json!({"bot": b, "name": "Bo"}));
+    w.ok("set_bot", json!({"bot": c, "name": "Cy"}));
+    team(&mut w, "Team", &[&a, &b, &c]);
+    w.ok(
+        "set_permission",
+        json!({"bot": a, "kind": "connector", "level": "always"}),
+    );
+    let bridge = installed_agent_bridge(&mut w, &home, &a);
+    let send = |text: &str| {
+        let (bridge, text) = (bridge.clone(), text.to_owned());
+        std::thread::spawn(move || {
+            bridge_tool(&bridge, "message_bot", json!({"bot": "Bo", "text": text}))
+        })
+    };
+    let lost = |w: &mut Window, answer: Value, why: &str| {
+        let (said, entry) = call_and_entry(w, &a, answer);
+        assert!(said.starts_with("No reply from the other bot: "), "{said}");
+        assert!(said.contains(why), "{said}");
+        assert!(entry["refused"].is_null(), "{entry}");
+    };
+    // Its turn fails.
+    let answer = send("limit_with out of tokens").join().unwrap();
+    lost(&mut w, answer, "out of tokens");
+    // The person cancels it.
+    let call = send("hang");
+    let mut seq = Value::Null;
+    eventually("Bo at work", || {
+        let mail = mail_list(&mut w, &a);
+        let working = mail.iter().find(|m| m["state"] == "working");
+        working.map(|m| seq = m["seq"].clone()).is_some()
+    });
+    w.ok("cancel_mail", json!({"seq": seq}));
+    lost(&mut w, call.join().unwrap(), "cancelled");
+    // Its own turn is stopped while it waits.
+    let call = {
+        let bridge = bridge.clone();
+        std::thread::spawn(move || {
+            bridge_tool(&bridge, "message_bot", json!({"bot": "Cy", "text": "hang"}))
+        })
+    };
+    eventually("Cy at work", || {
+        mail_list(&mut w, &a)
+            .iter()
+            .any(|m| m["state"] == "working")
+    });
+    w.ok("abort", json!({"bot": a}));
+    lost(&mut w, call.join().unwrap(), "");
 }
 
 #[test]

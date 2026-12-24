@@ -147,6 +147,19 @@ fn open(bot: &str, size: (f32, f32), dark: bool) -> World {
     World { rt, service }
 }
 
+/// A new window on the same service.
+fn reopen(w: World, bot: &str) -> World {
+    let service = w.service;
+    let bridge = Bridge::start(service.socket().to_path_buf());
+    let app = App::new(bridge, Zone::Fixed(0), Some(picture_now()), Some(bot));
+    let mut rt = runtime(app, (1280.0, 1400.0), 1.0, false);
+    settle(&mut rt, |a| {
+        a.connected() && a.state.loaded && a.state.idle()
+    });
+    rest(&mut rt);
+    World { rt, service }
+}
+
 fn press(w: &mut World, key: &str) {
     assert!(w.rt.press_key(key), "no `{key}` to press");
     settle(&mut w.rt, |a| a.state.idle());
@@ -304,6 +317,40 @@ fn a_cancel_leaves_finished_work_done_and_says_why_unshared_work_ended() {
         );
     }
     assert!(!shows(&mut w.rt, "Cancelled"), "{:?}", texts(&mut w.rt));
+}
+
+#[test]
+fn a_row_the_service_says_was_refused_reads_refused_whatever_its_words() {
+    let w = open("b1", (1280.0, 1400.0), false);
+    w.service.change(|d| {
+        let mut over = end(
+            "m9",
+            "error: No reply from Maple: Maple already waits for this work",
+            true,
+        );
+        over["refused"] = json!(true);
+        d.transcripts.insert(
+            "b1".into(),
+            rows(&[
+                json!({"type": "prompt", "nonce": "p9", "text": "Ask Maple."}),
+                call(
+                    "m9",
+                    "message_bot",
+                    json!({"bot": "Maple", "text": "Do it."}),
+                ),
+                over,
+            ]),
+        );
+    });
+    let mut w = reopen(w, "b1");
+    let tree = w.rt.tree();
+    assert!(
+        find(&tree, &|n| n["label"] == "Asked Maple: Refused").is_some(),
+        "{:?}",
+        texts(&mut w.rt)
+    );
+    assert!(shows(&mut w.rt, "Maple already waits for this work"));
+    assert!(!shows(&mut w.rt, "No reply from"), "{:?}", texts(&mut w.rt));
 }
 
 #[test]
