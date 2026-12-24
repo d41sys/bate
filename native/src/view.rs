@@ -136,6 +136,7 @@ pub fn view(app: &App, cx: &Cx) -> V {
     // The list or menu a chip or a title opened: weft draws it over the rest.
     // The palette is a sheet over all of it.
     window
+        .children(crate::rooms::dialog(app, cx, &k))
         .children(lists::open_list(app, cx, &k))
         .children(crate::palette::view(app, cx, &k))
 }
@@ -565,6 +566,21 @@ fn sidebar(app: &App, cx: &Cx, k: &Tokens) -> V {
                 )),
         );
     }
+    let rooms = col()
+        .gap(SPACE_0)
+        .shrink(0.0)
+        .children(app.rooms.list.iter().map(|room| {
+            let current =
+                app.screen.of_project() && app.project.as_deref() == Some(room.id.as_str());
+            let id = room.id.clone();
+            side_row(k, format!("room-row-{}", room.id), &room.name, current)
+                .on_press(move |app: &mut App| crate::rooms::open(app, &id))
+                .child(sign_icon(
+                    Glyph::CircleDot,
+                    if current { k.fg } else { k.fg_muted },
+                ))
+                .child(name_text(&room.name, k))
+        }));
     let order = reorder(app, "loose", &lists.loose);
     let loose = col().gap(SPACE_0).shrink(0.0).children(
         lists
@@ -608,24 +624,40 @@ fn sidebar(app: &App, cx: &Cx, k: &Tokens) -> V {
     // `.app`'s padding is round the sidebar as it is round the sheet, and the sidebar's own is
     // inside it. What is above the foot is a column with the sidebar's gap; the foot is under it,
     // past the line that ends what scrolls.
-    let above = col()
-        .shrink(0.0)
-        .gap(SPACE_3)
-        .child(
-            col()
-                .gap(SPACE_0)
-                .child(foot_row(
-                    app,
-                    k,
-                    "today",
-                    "Today",
-                    Glyph::Clock,
-                    Screen::Today,
-                ))
-                .child(activity_row(app, k)),
-        )
-        // A heading and its rows are one block: the column's gap parts the blocks, not a heading
-        // from what it heads.
+    let mut above = col().shrink(0.0).gap(SPACE_3).child(
+        col()
+            .gap(SPACE_0)
+            .child(foot_row(
+                app,
+                k,
+                "today",
+                "Today",
+                Glyph::Clock,
+                Screen::Today,
+            ))
+            .child(activity_row(app, k)),
+    );
+    let rooms_heading = heading(
+        "Rooms",
+        None,
+        Some(add_button(
+            k,
+            "new-room",
+            "New room",
+            "New room of chosen bots",
+            |app: &mut App, _| crate::rooms::ask(app, None),
+        )),
+        k,
+    );
+    // With a room to open they stand first, so that the open one stays in sight; with none, the
+    // way to make one waits under the bots. A heading and its rows are one block: the column's
+    // gap parts the blocks, not a heading from what it heads.
+    let first = !app.rooms.list.is_empty();
+    let mut rooms = Some(col().gap(SPACE_0).child(rooms_heading).child(rooms));
+    if first && let Some(rooms) = rooms.take() {
+        above = above.child(rooms);
+    }
+    above = above
         .child(
             col()
                 .gap(SPACE_0)
@@ -660,6 +692,9 @@ fn sidebar(app: &App, cx: &Cx, k: &Tokens) -> V {
                 ))
                 .child(loose),
         );
+    if let Some(rooms) = rooms {
+        above = above.child(rooms);
+    }
     let rows = col()
         .key("sidebar")
         .grow(1.0)
@@ -668,7 +703,7 @@ fn sidebar(app: &App, cx: &Cx, k: &Tokens) -> V {
         .pad_edges(Edges {
             top: SPACE_2,
             right: SPACE_2,
-            bottom: SPACE_6,
+            bottom: SPACE_5,
             left: SPACE_2,
         })
         .child(above);
@@ -679,7 +714,7 @@ fn sidebar(app: &App, cx: &Cx, k: &Tokens) -> V {
             .left(0.0)
             .right(0.0)
             .bottom(0.0)
-            .h(SPACE_6)
+            .h(SPACE_5)
             .linear_gradient(
                 180.0,
                 [(0.0, k.bg_raised.with_alpha(0.0)), (1.0, k.bg_raised)],
@@ -879,9 +914,12 @@ fn sheet(app: &App, cx: &Cx, k: &Tokens) -> V {
                 Screen::ProjectMemory => crate::memory::project_body(app, cx, k, project),
                 _ => crate::project_settings::body(app, cx, k, project),
             };
-            return s
-                .child(pages::project_header(app, cx, k, project))
-                .child(body);
+            let head = if crate::rooms::is_room(&project.id) {
+                crate::rooms::header(app, cx, k, project)
+            } else {
+                pages::project_header(app, cx, k, project)
+            };
+            return s.child(head).child(body);
         }
         Screen::Chat => {}
     }
@@ -1217,6 +1255,20 @@ fn row_text(app: &App, i: usize) -> String {
         Some(Shown::Item(Item::Thinking { text, .. })) => text.clone(),
         Some(Shown::Item(Item::Steered { text, .. })) => format!("You steered: {text}"),
         Some(Shown::Run { parts, .. }) => run_words(&chat::describe(parts, false, false)),
+        Some(Shown::Handover { call, .. }) => {
+            let arg = |name| {
+                call.args
+                    .get(name)
+                    .and_then(chat::Json::as_str)
+                    .unwrap_or("")
+            };
+            format!("Asked {}: {}", arg("bot"), arg("text"))
+        }
+        Some(Shown::Helpers { parts, .. }) => chat::helpers(parts)
+            .iter()
+            .map(|h| h.task)
+            .collect::<Vec<_>>()
+            .join("\n"),
         Some(Shown::Plan { steps, .. }) => steps
             .iter()
             .map(|s| s.step.as_str())
@@ -1268,9 +1320,17 @@ fn message(app: &App, cx: &Cx, i: usize) -> V {
             Shown::Item(Item::User(_) | Item::Reply { .. })
                 | Shown::Run { .. }
                 | Shown::Plan { .. }
+                | Shown::Handover { .. }
+                | Shown::Helpers { .. }
         )
     });
+    // A prompt another bot caused is a card of its own, never a message of the person's.
+    let from_bot = match item {
+        Shown::Item(Item::User(said)) => crate::handover::prompt(app, &k, said.id, &said.nonce),
+        _ => None,
+    };
     match item {
+        Shown::Item(Item::User(_)) if from_bot.is_some() => inner = inner.children(from_bot),
         Shown::Item(Item::User(said)) => {
             person = true;
             inner = inner
@@ -1313,6 +1373,18 @@ fn message(app: &App, cx: &Cx, i: usize) -> V {
             inner = inner.child(run(app, cx, (i, *id, parts), took, live, &k));
         }
         Shown::Plan { id, steps } => inner = inner.child(plan(*id, steps, &k)),
+        Shown::Handover { call, .. } => {
+            let going = live || (call.output.is_none() && turn_runs(app, i));
+            inner = inner.child(crate::handover::row(app, &k, call, going));
+        }
+        Shown::Helpers { id, parts } => {
+            let waits = parts
+                .iter()
+                .any(|p| matches!(p, Part::Tool(c) if c.output.is_none()));
+            let going = live || (waits && turn_runs(app, i));
+            let room = column_room(app, cx) - 2.0 * SPACE_3;
+            inner = inner.child(crate::handover::helpers(app, &k, *id, parts, going, room));
+        }
         Shown::Item(item) => inner = inner.child(line(cx, app, item, latest, &k)),
     }
     if let Some(files) = crate::turn_files::chips(app, i, &k) {
@@ -1890,7 +1962,14 @@ fn part_row(app: &App, part: &Part, alone: bool, live: bool, room: f32, k: &Toke
     }
 }
 
-fn call_row(app: &App, call: &Call, alone: bool, live: bool, room: f32, k: &Tokens) -> V {
+pub(crate) fn call_row(
+    app: &App,
+    call: &Call,
+    alone: bool,
+    live: bool,
+    room: f32,
+    k: &Tokens,
+) -> V {
     let id = call.id;
     let open = app.calls.get(&id).copied().unwrap_or(alone);
     let asked = live && !app.state.questions.is_empty();

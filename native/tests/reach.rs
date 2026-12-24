@@ -277,3 +277,15 @@ fn a_stop_whose_reply_is_lost_with_the_connection_is_said_and_can_be_pressed_aga
     settle(&mut w.rt, |_| true);
     assert_eq!(requests_of(&w.service, "stop_recording").len(), 2);
 }
+
+#[test]
+fn an_armed_discard_does_not_outlive_its_recording() {
+    let mut w = opened("b1");
+    browser(&mut w, json!({"recording": true}));
+    press(&mut w, "discard-recording");
+    assert!(shows(&mut w.rt, "Discard all steps"));
+    // It ends another way, and another recording starts.
+    browser(&mut w, json!({}));
+    browser(&mut w, json!({"recording": true}));
+    assert!(!shows(&mut w.rt, "Discard all steps"), "asked again first");
+}

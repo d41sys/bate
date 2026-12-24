@@ -978,6 +978,7 @@ fn answer(shared: &Shared, request: &Value) -> (String, Vec<Value>) {
         "hello" => json!({"protocol": 1}),
         "list_bots" => json!({"bots": inner.data.bots}),
         "list_projects" => json!({"projects": inner.data.projects}),
+        "list_rooms" => json!({"rooms": []}),
         "list_conversations" => {
             let at = inner.clock;
             let listed = inner.data.talks.get(bot_id).cloned().unwrap_or_else(|| {

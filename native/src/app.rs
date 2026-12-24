@@ -247,6 +247,8 @@ pub struct App {
     pub filmstrip: crate::filmstrip::Page,
     pub call_pictures: crate::call_pictures::Pictures,
     pub projects: crate::projects::Page,
+    /// The rooms of chosen bots, and the dialog that makes one.
+    pub rooms: crate::rooms::Page,
     pub talk: crate::talk::Page,
     pub later: crate::later::Page,
     pub routines: crate::routines::Page,
@@ -368,6 +370,7 @@ impl App {
             filmstrip: Default::default(),
             call_pictures: Default::default(),
             projects: Default::default(),
+            rooms: Default::default(),
             talk: Default::default(),
             later: Default::default(),
             routines: Default::default(),
@@ -504,12 +507,13 @@ impl App {
         crate::addons::after_lines(self);
         crate::projects::after_lines(self);
         crate::later::follow(self);
-        crate::mail::follow(self);
         crate::routines::sync(self);
         crate::jobs::sync(self);
         crate::memory::sync(self);
         crate::channels::sync(self);
         self.refold();
+        // The rows it asks for are those of the conversation as it now stands.
+        crate::mail::follow(self);
         crate::turn_files::follow(self);
         if self.screen == Screen::BotSettings {
             crate::bot_settings::sync(self);
@@ -661,7 +665,10 @@ impl App {
         // A bot that waits for the person says so in its header, once, and is not at work.
         self.working()
             && self.state.questions.is_empty()
-            && !matches!(self.shown.last(), Some(Shown::Run { .. }))
+            && !matches!(
+                self.shown.last(),
+                Some(Shown::Run { .. } | Shown::Handover { .. } | Shown::Helpers { .. })
+            )
     }
 
     /// The bot works: a turn runs in the conversation shown, or the service says it is busy.
@@ -785,10 +792,10 @@ impl App {
         self.go(to);
     }
 
-    /// The project whose pages are shown, as the service lists it.
+    /// The project whose pages are shown, as the service lists it, or the room of chosen bots.
     pub fn project(&self) -> Option<&crate::state::Project> {
         let id = self.project.as_deref()?;
-        self.state.projects.iter().find(|p| p.id == id)
+        (self.state.projects.iter().chain(&self.rooms.list)).find(|p| p.id == id)
     }
 
     /// The person goes to another screen of the sheet. Leaving Settings, a bot's Settings or

@@ -56,9 +56,11 @@ fn first_preview_str(text: &str) -> String {
     }) else {
         return String::new();
     };
+    // Secrets go before the cut: one cut in two would not be found afterwards.
+    let line = crate::log::redact(line);
     match line.char_indices().nth(MAX_PREVIEW_CHARS) {
         Some((end, _)) => format!("{}…", &line[..end]),
-        None => line.to_owned(),
+        None => line,
     }
 }
 

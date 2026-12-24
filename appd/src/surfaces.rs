@@ -507,6 +507,14 @@ fn check_part_bytes(value: &Value) -> Result<(), String> {
 
 /// Shortens `text` to at most `max` bytes, at a character's edge.
 fn cut(text: &str, max: usize) -> String {
+    // Secrets go before the cut: one cut in two would not be found afterwards.
+    let redacted;
+    let text = if text.len() > max {
+        redacted = crate::log::redact(text);
+        &redacted
+    } else {
+        text
+    };
     let mut end = text.len().min(max);
     while !text.is_char_boundary(end) {
         end -= 1;

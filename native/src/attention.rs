@@ -23,6 +23,8 @@ pub struct AttentionItem {
     /// How the turn the person has not seen ended: `done`, `limit` or `error`.
     pub ended: Option<String>,
     pub error: Option<String>,
+    /// The bots a running turn works for, nearest first.
+    pub asked_by: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

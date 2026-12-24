@@ -2843,6 +2843,7 @@ fn a_message_can_carry_an_acceptance_command_the_card_shows_and_a_bad_one_is_ref
         id: "b2".into(),
         name: "Scout".into(),
         lead: false,
+        about: String::new(),
     }];
     assert_eq!(
         engine.request(Op::Peers {
@@ -2916,6 +2917,7 @@ fn the_card_for_a_message_to_another_bot_has_the_whole_message() {
         id: "b2".into(),
         name: "Scout".into(),
         lead: false,
+        about: String::new(),
     }];
     assert_eq!(
         engine.request(Op::Peers {
@@ -2959,11 +2961,13 @@ fn a_bot_messages_another_bot_after_asking_and_gets_its_reply_or_why_there_is_no
             id: "b2".into(),
             name: "Scout".into(),
             lead: false,
+            about: String::new(),
         },
         Peer {
             id: "b3".into(),
             name: "Boss".into(),
             lead: true,
+            about: String::new(),
         },
     ];
     assert_eq!(
@@ -3041,7 +3045,10 @@ fn a_bot_messages_another_bot_after_asking_and_gets_its_reply_or_why_there_is_no
     assert_eq!(result(1), "Two.");
     assert_eq!(result(2), "No reply from Scout: it is busy");
     // A bot it was not given is not asked about, nor messaged.
-    assert_eq!(result(3), "No bot `Nobody`. You can message: Scout, Boss.");
+    assert_eq!(
+        result(3),
+        "You cannot ask a bot called Nobody. You can ask: Scout, Boss."
+    );
 }
 
 #[test]
@@ -3056,6 +3063,7 @@ fn a_bot_alone_has_no_message_tool_and_a_lead_is_told_what_it_may_do() {
         id: "b2".into(),
         name: "Scout".into(),
         lead: false,
+        about: String::new(),
     }];
     assert_eq!(engine.request(Op::Peers { peers, leads: true }), None);
     engine.prompt_as("n2", "hi again");
@@ -3087,6 +3095,7 @@ fn two_bots_with_one_name_are_listed_with_their_ids_and_messaged_by_id() {
         id: id.into(),
         name: "Scout".into(),
         lead: false,
+        about: String::new(),
     };
     let peers = vec![peer("b2"), peer("b3")];
     assert_eq!(
@@ -7390,6 +7399,7 @@ fn plan_mode_restricts_tools_and_blocks_mutating_calls_while_allowing_reads() {
                 id: "b2".into(),
                 name: "Helper".into(),
                 lead: false,
+                about: String::new(),
             }],
             leads: true,
         }),

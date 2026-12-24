@@ -223,6 +223,9 @@ pub enum Entry {
         output: String,
         is_error: bool,
         undo: Option<String>,
+        /// The service refused this `message_bot` call: nothing was sent.
+        #[serde(default)]
+        refused: bool,
     },
     /// The person undid the change the call `undo` names (`undo_change`).
     Undone {
@@ -323,6 +326,8 @@ pub struct Call {
     pub args: Json,
     pub output: Option<String>,
     pub is_error: Option<bool>,
+    /// The service said the message of this call was refused.
+    pub refused: bool,
     /// The filmstrip's frames of its result's pictures.
     pub pictures: Vec<String>,
     pub undo: Option<String>,
@@ -549,6 +554,7 @@ fn late(items: &mut [Item], row: &Row) -> Option<bool> {
             output,
             is_error,
             undo,
+            refused,
         } => {
             // Its start is near the end.
             let started = items.iter_mut().rev().find_map(|item| match item {
@@ -559,6 +565,7 @@ fn late(items: &mut [Item], row: &Row) -> Option<bool> {
             if let Some(started) = started {
                 started.output = Some(output.clone());
                 started.is_error = Some(*is_error);
+                started.refused = *refused;
                 if let Some(undo) = undo.as_ref().filter(|u| !u.is_empty()) {
                     started.undo = Some(undo.clone());
                 }
@@ -938,15 +945,34 @@ pub enum Part {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Shown {
     Item(Item),
-    Run { id: i64, parts: Vec<Part> },
-    Plan { id: i64, steps: Vec<Step> },
+    Run {
+        id: i64,
+        parts: Vec<Part>,
+    },
+    Plan {
+        id: i64,
+        steps: Vec<Step>,
+    },
+    /// Work handed to another bot: one `message_bot` call, a row of its own.
+    Handover {
+        id: i64,
+        call: Call,
+    },
+    /// Helpers that follow each other (`agent`, `fan_out`) with the calls they made, as one group.
+    Helpers {
+        id: i64,
+        parts: Vec<Part>,
+    },
 }
 
 impl Shown {
     pub fn id(&self) -> i64 {
         match self {
             Shown::Item(item) => item.id(),
-            Shown::Run { id, .. } | Shown::Plan { id, .. } => *id,
+            Shown::Run { id, .. }
+            | Shown::Plan { id, .. }
+            | Shown::Handover { id, .. }
+            | Shown::Helpers { id, .. } => *id,
         }
     }
 
@@ -955,6 +981,8 @@ impl Shown {
             Shown::Item(item) => item.kind(),
             Shown::Run { .. } => "run",
             Shown::Plan { .. } => "plan",
+            Shown::Handover { .. } => "handover",
+            Shown::Helpers { .. } => "helpers",
         }
     }
 }
@@ -968,6 +996,101 @@ fn join_run(shown: &mut Vec<Shown>, id: i64, part: Part) {
             parts: vec![part],
         });
     }
+}
+
+fn starts_helpers(call: &Call) -> bool {
+    matches!(call.tool.as_str(), "agent" | "fan_out")
+}
+
+/// A call a helper made: `agent<n>/…` or `fanout<i>/…`.
+fn is_helpers_call(call: &Call) -> bool {
+    let whose = scope(&call.call);
+    whose.starts_with("agent") || whose.starts_with("fanout")
+}
+
+/// Puts a helper, or a call of one, with the group before it; a helper's plan does not part
+/// them. A helper's call whose group is on an older page stays an ordinary call.
+fn join_helpers(shown: &mut Vec<Shown>, call: &Call) {
+    let part = Part::Tool(call.clone());
+    let group = shown
+        .iter_mut()
+        .rev()
+        .find(|s| !matches!(s, Shown::Plan { .. }));
+    match group {
+        Some(Shown::Helpers { parts, .. }) => parts.push(part),
+        _ if starts_helpers(call) => shown.push(Shown::Helpers {
+            id: call.id,
+            parts: vec![part],
+        }),
+        _ => join_run(shown, call.id, part),
+    }
+}
+
+/// One helper of a group: what it was given, how it went and what it did.
+#[derive(Debug, PartialEq)]
+pub struct Helper<'a> {
+    /// The `agent` or `fan_out` call it is of.
+    pub of: &'a Call,
+    pub task: &'a str,
+    /// Whether it came back well; none while it has not come back.
+    pub ok: Option<bool>,
+    pub answer: Option<String>,
+    pub calls: Vec<&'a Call>,
+}
+
+/// The helpers of a group, a line each: an `agent` call is one, a `fan_out` one per task.
+pub fn helpers(parts: &[Part]) -> Vec<Helper<'_>> {
+    let mut list: Vec<Helper> = Vec::new();
+    // Where the newest `agent`'s and `fan_out`'s lines start.
+    let (mut agent, mut fanned) = (None, 0);
+    for part in parts {
+        let Part::Tool(call) = part else { continue };
+        let whose = scope(&call.call);
+        if let Some(n) = whose.strip_prefix("fanout") {
+            let at = n.trim_end_matches('/').parse::<usize>().ok();
+            if let Some(helper) = at.and_then(|i| list.get_mut(fanned + i)) {
+                helper.calls.push(call);
+            }
+        } else if !whose.is_empty() {
+            if let Some(helper) = agent.and_then(|i: usize| list.get_mut(i)) {
+                helper.calls.push(call);
+            }
+        } else if call.tool == "agent" {
+            agent = Some(list.len());
+            list.push(Helper {
+                of: call,
+                task: call.args.get("task").and_then(Json::as_str).unwrap_or(""),
+                ok: (call.output.is_some() || call.is_error == Some(true))
+                    .then(|| call.is_error != Some(true)),
+                answer: call.output.clone(),
+                calls: Vec::new(),
+            });
+        } else {
+            fanned = list.len();
+            let Some(Json::Array(tasks)) = call.args.get("tasks") else {
+                continue;
+            };
+            let results = call
+                .output
+                .as_deref()
+                .and_then(|o| serde_json::from_str::<serde_json::Value>(o).ok());
+            for (i, task) in tasks.iter().enumerate() {
+                let result = results.as_ref().map(|r| &r["results"][i]);
+                let said = result.and_then(|r| r["answer"].as_str().or(r["error"].as_str()));
+                let failed = call.is_error == Some(true);
+                list.push(Helper {
+                    of: call,
+                    task: task.as_str().unwrap_or(""),
+                    ok: result.map(|r| r["ok"] == true).or(failed.then_some(false)),
+                    answer: said
+                        .map(str::to_owned)
+                        .or_else(|| call.output.clone().filter(|_| failed)),
+                    calls: Vec::new(),
+                });
+            }
+        }
+    }
+    list
 }
 
 /// The conversation's items with each run of calls and thinking folded into one.
@@ -986,6 +1109,11 @@ pub fn fold(items: &[Item]) -> Vec<Shown> {
             continue;
         }
         match item {
+            Item::Tool(c) if c.tool == "message_bot" => shown.push(Shown::Handover {
+                id: c.id,
+                call: c.clone(),
+            }),
+            Item::Tool(c) if starts_helpers(c) || is_helpers_call(c) => join_helpers(&mut shown, c),
             Item::Tool(c) => join_run(&mut shown, c.id, Part::Tool(c.clone())),
             Item::Thinking { id, text } => join_run(
                 &mut shown,
@@ -1375,6 +1503,7 @@ mod tests {
                 output: output.to_string(),
                 is_error,
                 undo: None,
+                refused: false,
             });
         }
         entries
@@ -1550,6 +1679,7 @@ mod tests {
                 output: "Plan updated.".to_string(),
                 is_error: false,
                 undo: None,
+                refused: false,
             },
             plan("agent1/s1", "in_progress"),
             plan("c2", "done"),
@@ -1781,6 +1911,32 @@ mod tests {
             })
             .collect();
         assert_eq!(of, ["thinking", "tool", "tool", "tool"]);
+    }
+
+    #[test]
+    fn work_handed_over_is_a_row_of_its_own_and_helpers_are_one_group() {
+        let shown = fold(&chat_of(
+            [
+                call(1, "read", r#"{"path":"a"}"#, Some("A"), false),
+                call(
+                    2,
+                    "message_bot",
+                    r#"{"bot":"Bo","text":"x"}"#,
+                    Some("y"),
+                    false,
+                ),
+                call(3, "agent", r#"{"task":"look"}"#, Some("seen"), false),
+                call(4, "fan_out", r#"{"tasks":["one","two"]}"#, None, false),
+                call(5, "run", r#"{"command":"ls"}"#, Some("a"), false),
+            ]
+            .concat(),
+        ));
+        assert_eq!(kinds(&shown), ["run", "handover", "helpers", "run"]);
+        let Shown::Helpers { parts, .. } = &shown[2] else {
+            panic!("not helpers")
+        };
+        let lines: Vec<_> = helpers(parts).iter().map(|h| (h.task, h.ok)).collect();
+        assert_eq!(lines, [("look", Some(true)), ("one", None), ("two", None)]);
     }
 
     #[test]

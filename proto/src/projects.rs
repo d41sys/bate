@@ -11,6 +11,25 @@ pub struct Peer {
     /// It is the project's lead.
     #[serde(default)]
     pub lead: bool,
+    /// What it does, as the person wrote it for the other bots; empty when they wrote nothing.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub about: String,
+}
+
+/// A room of bots the person chose, in or out of projects. Shape of `list_rooms` and
+/// `set_room`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Room {
+    /// Daemon-made. Missing in `set_room`: create.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub id: String,
+    pub name: String,
+    /// 2 to 6 bots' ids.
+    pub bots: Vec<String>,
+    /// The bot that gets a message with no `@name`, and splits up work: one of `bots`; the
+    /// first when not set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lead: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

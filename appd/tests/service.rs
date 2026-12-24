@@ -8,6 +8,7 @@ mod stand_ins;
 
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
+use std::os::unix::fs::FileTypeExt;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
@@ -93,7 +94,7 @@ while IFS= read -r line; do
       if [ -e call-error ]; then echo "{\"type\":\"response\",\"id\":\"$id\",\"error\":\"$(cat call-error)\"}"
       else echo "{\"type\":\"call_output\",\"request\":\"$id\",\"output\":\"$(cat answer)\"}"; echo "$ok"; fi ;;
     *'"type":"start"'*)
-      if [ -e refuse-start ]; then echo "{\"type\":\"response\",\"id\":\"$id\",\"error\":\"cannot start\"}"; continue; fi
+      if [ -e refuse-start ]; then echo "{\"type\":\"response\",\"id\":\"$id\",\"error\":\"cannot start$(cat refuse-start)\"}"; continue; fi
       echo new >> starts.log; printf 'bad \377 byte\n' >&2; echo "engine says hi" >&2; echo "$ok"
       echo "{\"type\":\"session\",\"session\":\"s$(wc -l < starts.log | tr -d ' ')\"}" ;;
     *'"type":"open"'*'"session":"gone-'*) echo "{\"type\":\"response\",\"id\":\"$id\",\"error\":\"cannot open that conversation\"}" ;;
@@ -115,6 +116,7 @@ while IFS= read -r line; do
           words=$(printf '%s' "$line" | sed 's/.*"text":"say \([^"]*\)".*/\1/')
           echo "$ok"; echo "{\"type\":\"turn_start\",\"nonce\":\"$nonce\"}"
           echo "{\"type\":\"text\",\"delta\":\"$words\"}"; echo '{"type":"turn_end","reason":"done"}' ;;
+        *'"text":"refuse_prompt"'*) echo "{\"type\":\"response\",\"id\":\"$id\",\"error\":\"no room for it\"}" ;;
         *'"text":"limit_with '*|*'\nlimit_with '*)
           err=$(printf '%s' "$line" | sed 's/.*limit_with \([^"]*\)".*/\1/')
           echo "$ok"; echo "{\"type\":\"turn_start\",\"nonce\":\"$nonce\"}"
@@ -363,7 +365,7 @@ while IFS= read -r line; do
         *late*) ;;
         *) text=$(printf '%s' "$line" | sed 's/.*"text":"\([^"]*\)".*/\1/'); echo "{\"type\":\"steered\",\"text\":\"$text\"}" ;;
       esac ;;
-    *'"type":"abort"'*) rm -f pending_apple pending_apple_replay; [ -e die ] && exit 1; echo "$ok"; [ -e reports.jsonl ] && cat reports.jsonl; [ -e hold-abort ] || echo '{"type":"turn_end","reason":"aborted"}' ;;
+    *'"type":"abort"'*) rm -f pending_apple pending_apple_replay; [ -e die ] && exit 1; kept=; [ -e hold-abort ] && kept=1; echo "$ok"; [ -e reports.jsonl ] && cat reports.jsonl; [ "$kept" ] || echo '{"type":"turn_end","reason":"aborted"}' ;;
     *'"type":"compact"'*) sleep 0.3; echo '{"type":"context","used":7,"size":100}'; echo "$ok" ;;
     *'"type":"side_ask"'*)
       printf '%s\n' "$line" >> side_asks.log
@@ -491,7 +493,23 @@ impl Service {
             // Nothing of the person who runs the tests is looked up or run.
             .env("HOME", "/var/empty");
         engine(&mut appd);
-        let child = appd
+        // A service that takes itself to be signed refuses this program, so it greets nobody here.
+        let greets = appd.get_envs().all(|(name, _)| name != "BATE_SIGNER_LEAF");
+        let deadline = Instant::now() + TIMEOUT;
+        // A service before this one has ended once its lock is free: a child it was starting can
+        // hold the lock, and its socket, a moment longer than it. That socket is then removed,
+        // so that whoever answers below is the new service.
+        let socket = home.join("run/appd.sock");
+        if let Ok(lock) = fs::OpenOptions::new()
+            .write(true)
+            .open(home.join("run/appd.lock"))
+        {
+            eventually("the old appd to end", || lock.try_lock().is_ok());
+            if fs::symlink_metadata(&socket).is_ok_and(|m| m.file_type().is_socket()) {
+                fs::remove_file(&socket).unwrap();
+            }
+        }
+        let mut child = appd
             .env("APPD_HOME", home)
             // Any free port: the tests run side by side.
             .env("APPD_HOOK_PORT", "0")
@@ -505,10 +523,25 @@ impl Service {
             )
             .spawn()
             .unwrap();
-        let deadline = Instant::now() + TIMEOUT;
-        while UnixStream::connect(home.join("run/appd.sock")).is_err() {
+        let stream = loop {
+            if let Ok(stream) = UnixStream::connect(&socket) {
+                break stream;
+            }
+            if let Some(status) = child.try_wait().unwrap() {
+                panic!("appd ended before it served: {status}");
+            }
             assert!(Instant::now() < deadline, "appd did not open its socket");
             std::thread::sleep(Duration::from_millis(20));
+        };
+        // Ready is `hello`: a connection that ends without one is a failure, not retried.
+        if greets {
+            stream.set_read_timeout(Some(TIMEOUT)).unwrap();
+            let mut hello = String::new();
+            BufReader::new(stream).read_line(&mut hello).unwrap();
+            assert!(
+                hello.contains(r#""type":"hello""#),
+                "appd did not say hello: {hello:?}"
+            );
         }
         Service(child)
     }
@@ -524,6 +557,30 @@ impl Drop for Service {
     fn drop(&mut self) {
         self.kill();
     }
+}
+
+/// The service before may still be going: its lock and its socket can outlive it for as long
+/// as a child it was starting holds them. A new one is not there until it has said `hello`.
+#[test]
+fn a_started_service_is_the_new_one_not_what_is_left_of_the_old() {
+    let home = home("left-of-the-old");
+    fs::create_dir_all(home.join("run")).unwrap();
+    fs::set_permissions(home.join("run"), fs::Permissions::from_mode(0o700)).unwrap();
+    let lock = fs::File::create(home.join("run/appd.lock")).unwrap();
+    lock.lock().unwrap();
+    let listener = std::os::unix::net::UnixListener::bind(home.join("run/appd.sock")).unwrap();
+    let (ready, returned) = std::sync::mpsc::channel();
+    std::thread::scope(|scope| {
+        scope.spawn(|| ready.send(Service::start(&home)).unwrap());
+        // For as long as this looks, the old one still holds what it had.
+        assert!(
+            returned.recv_timeout(Duration::from_millis(300)).is_err(),
+            "taken for the new service while the old one still holds its lock and socket"
+        );
+        drop((listener, lock));
+        let _service = returned.recv_timeout(TIMEOUT).unwrap();
+        Window::connect(&home);
+    });
 }
 
 struct Window {
@@ -6955,9 +7012,10 @@ fn bots_in_a_project_message_each_other_and_the_reply_comes_back() {
     });
 
     // A bot does one thing at a time: the lead's message waits, and the lead goes on.
+    // Its turn lasts until it is stopped, so it is busy for as long as this looks.
     w.ok(
         "prompt",
-        json!({"bot": b, "nonce": "n-own", "text": "work for the user"}),
+        json!({"bot": b, "nonce": "n-own", "text": "work"}),
     );
     let said = tell(&mut w, "n3", &b, "drop that and do this");
     assert!(
@@ -6965,6 +7023,7 @@ fn bots_in_a_project_message_each_other_and_the_reply_comes_back() {
         "{said}"
     );
     assert!(!prompts_of(&b).contains("drop that"));
+    w.ok("abort", json!({"bot": b}));
     eventually("the answer to come to the lead", || {
         prompts_of(&a).contains("[Answer from the bot")
     });
@@ -12278,9 +12337,14 @@ fn a_message_to_a_busy_bot_waits_in_its_inbox_and_the_answer_comes_as_a_new_mess
     let id = w.send("cancel_mail", json!({"seq": second}));
     let again = w.wait_for(|f| f["type"] == "response" && f["id"] == id.as_str());
     assert_eq!(again["code"], "not_waiting");
-    eventually("the sender to hear of the cancel", || {
-        prompts_of(&a).contains("got no answer: the user cancelled it")
-    });
+    // No turn of the sender's starts for it: it hears with the person's next message.
+    assert!(!prompts_of(&a).contains("cancelled"), "{}", prompts_of(&a));
+    tell(&mut w, "n2b", &a, "again");
+    assert!(
+        prompts_of(&a).contains("The user cancelled the work you handed to"),
+        "{}",
+        prompts_of(&a)
+    );
 
     // Across a restart the waiting message reaches `b`, and its answer reaches `a` as a new
     // prompt.
@@ -23044,6 +23108,16 @@ while True:
         json!({"bot": bot, "markdown": with_secret}),
     );
     assert_eq!(refused["code"], "invalid_skill", "{refused}");
+    // Nor to another bot: the recorded one's secret is still in it, and is named.
+    let other = w.create_bot();
+    let refused = w.err(
+        "save_recorded_skill",
+        json!({"bot": other, "markdown": with_secret}),
+    );
+    assert_eq!(refused["code"], "invalid_skill", "{refused}");
+    let said = refused["error"].as_str().unwrap();
+    assert!(said.contains("Ada's saved secret \"shop_pass\""), "{said}");
+    assert!(!said.contains("my-real-password"), "{said}");
 
     // Save the reviewed SKILL.md and confirm it is installed and enabled.
     let saved = w.ok("save_recorded_skill", json!({"bot": bot, "markdown": md}));
@@ -32215,7 +32289,7 @@ fn delegation_cycle_is_refused_without_looping() {
     // Direct 2-hop cycle: Ann -> Bo -> Ann is refused without looping back into Ann.
     let said = tell(&mut w, "c1", &format!("tell {bo} tell {ann} say boom"));
     assert!(
-        said.contains("delegation cycle refused: Ann is already earlier in this message chain"),
+        said.contains("Ann already waits for this work, so it cannot be handed back to it"),
         "{said}"
     );
     assert!(!prompts_of(&ann).contains("\"nonce\":\"mail-"));
@@ -32234,7 +32308,7 @@ fn delegation_cycle_is_refused_without_looping() {
         &format!("tell {bo} tell {cy} tell {ann} say boom3"),
     );
     assert!(
-        said.contains("delegation cycle refused: Ann is already earlier in this message chain"),
+        said.contains("Ann already waits for this work, so it cannot be handed back to it"),
         "{said}"
     );
     assert!(!prompts_of(&ann).contains("\"nonce\":\"mail-"));
@@ -32282,12 +32356,12 @@ fn delegation_depth_limit_refuses_chains_beyond_max_depth() {
     // 6 hops (B0 -> B1 -> ... -> B6) is within the limit and succeeds.
     let ok = run(&mut w, "d6", &tell_chain(&bots[1..=6], "say ok6"));
     assert!(ok.contains("ok6"), "{ok}");
-    assert!(!ok.contains("delegation depth limit"), "{ok}");
+    assert!(!ok.contains("handed on 6 times"), "{ok}");
 
     // 7th hop (B6 -> B7) is refused cleanly and never reaches B7.
     let blocked = run(&mut w, "d7", &tell_chain(&bots[1..=7], "say too-deep"));
     assert!(
-        blocked.contains("delegation depth limit (6) reached"),
+        blocked.contains("this work has already been handed on 6 times, which is the most"),
         "{blocked}"
     );
     assert_eq!(prompt_count(&home, &bots[7]), 0);
@@ -36484,7 +36558,7 @@ fn a_brief_card_of_delegated_work_is_held_to_who_asked_for_it_after_a_restart_to
         reply["error"]
             .as_str()
             .unwrap()
-            .contains("delegation cycle refused"),
+            .contains("already waits for this work"),
         "{reply}"
     );
 
@@ -37323,7 +37397,7 @@ fn an_installed_agent_working_for_another_bot_is_held_to_that_bot() {
             "message_bot",
             json!({"bot": "Ada", "text": "again"}),
         ),
-        "cycle",
+        "already waits for this work",
     );
 }
 
@@ -38075,7 +38149,10 @@ fn nothing_left_of_work_for_another_bot_acts_in_the_next_turn() {
         json!({"bot": "Ada", "text": "START-BG"}),
     );
     // Ada's turn says nothing: the call answers with that once the turn has ended.
-    assert_eq!(sent["content"][0]["text"], "it ended without a reply");
+    assert_eq!(
+        sent["content"][0]["text"],
+        "No reply from the other bot: it ended without a reply"
+    );
     assert_eq!(s.entry("turn_end")["reason"], "done");
     let old = s.first_client();
     assert_started_anew(&mut s, old);
@@ -45521,6 +45598,1623 @@ fn an_off_the_record_conversation_takes_its_cards_with_it() {
     });
 }
 
+// Work handed to other bots: what the person is shown of it, rooms of chosen bots, and what a
+// handover costs.
+
+/// A model server for several of Bate's engines at once. What it answers is read off the request:
+/// a line `ask <Name>: <task>` hands `<task>` to that bot, `write <path>` writes the file,
+/// `slow` waits for [`Router::release`], and `repeat-me` hands the same on again; after a tool's
+/// result it says `done: <result>`, and else `ok`. Each request reports 100 tokens in, 20 out.
+struct Router {
+    url: String,
+    bodies: std::sync::Arc<std::sync::Mutex<Vec<Value>>>,
+    gate: std::sync::Arc<(std::sync::Mutex<usize>, std::sync::Condvar)>,
+    /// Set: the bot Ada hands work to is held once its own handover has answered.
+    linger: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Router {
+    fn bodies(&self) -> Vec<Value> {
+        self.bodies.lock().unwrap().clone()
+    }
+
+    /// Lets one held request go on.
+    fn release(&self) {
+        *self.gate.0.lock().unwrap() += 1;
+        self.gate.1.notify_all();
+    }
+}
+
+/// The tool call, or else the words, that answer the request `body`.
+fn routed(body: &Value, n: usize) -> (Option<(String, Value)>, String) {
+    let messages = body["messages"].as_array().unwrap();
+    let last = messages.last().unwrap();
+    let said = last["content"].as_str().unwrap_or_default();
+    // `flood <Name>`: hands that bot one piece of work after another until it is refused.
+    let flooded = messages.iter().find_map(|m| {
+        let words = m["content"].as_str()?;
+        (m["role"] == "user").then_some(words.strip_prefix("flood ")?)
+    });
+    if let Some(to) = flooded
+        && !said.contains("handovers")
+    {
+        let args = json!({"bot": to, "text": format!("part {n}")});
+        return (Some(("message_bot".into(), args)), String::new());
+    }
+    if last["role"] == "tool" {
+        return (None, format!("done: {said}"));
+    }
+    if said.contains("repeat-me") && !said.starts_with("[Message from") {
+        let args = json!({"bot": "Bo", "text": "repeat-me"});
+        return (Some(("message_bot".into(), args)), String::new());
+    }
+    // An answer quotes what was asked, which is not to be done again.
+    if said.starts_with("[Answer from") {
+        return (None, "heard".into());
+    }
+    for line in said.lines() {
+        if let Some((to, task)) = line.strip_prefix("ask ").and_then(|l| l.split_once(": ")) {
+            let args = match task.split_once(" !check ") {
+                Some((task, check)) => json!({"bot": to, "text": task, "check": check}),
+                None => json!({"bot": to, "text": task}),
+            };
+            return (Some(("message_bot".into(), args)), String::new());
+        }
+        if let Some(path) = line.strip_prefix("write ") {
+            let args = json!({"path": path, "content": format!("{n}")});
+            return (Some(("write".into(), args)), String::new());
+        }
+    }
+    (None, "ok".into())
+}
+
+fn router() -> Router {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/v1", listener.local_addr().unwrap());
+    let router = Router {
+        url,
+        bodies: Default::default(),
+        gate: Default::default(),
+        linger: Default::default(),
+    };
+    let (bodies, gate) = (router.bodies.clone(), router.gate.clone());
+    let linger = router.linger.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let (mut stream, bodies, gate) = (stream.unwrap(), bodies.clone(), gate.clone());
+            let linger = linger.clone();
+            std::thread::spawn(move || {
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut length = 0;
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                        return;
+                    }
+                    if line == "\r\n" {
+                        break;
+                    }
+                    if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                        length = v.trim().parse().unwrap();
+                    }
+                }
+                let mut body = vec![0; length];
+                if reader.read_exact(&mut body).is_err() {
+                    return;
+                }
+                let body: Value = serde_json::from_slice(&body).unwrap();
+                let n = {
+                    let mut bodies = bodies.lock().unwrap();
+                    bodies.push(body.clone());
+                    bodies.len()
+                };
+                let said = body["messages"].as_array().unwrap().last().unwrap().clone();
+                let words = said["content"].as_str().unwrap_or_default();
+                let held = words.lines().any(|l| l == "slow")
+                    || (words.starts_with("[Answer from") && words.contains("repeat-me"));
+                let lingers = said["role"] == "tool"
+                    && linger.load(std::sync::atomic::Ordering::SeqCst)
+                    && body["messages"].as_array().unwrap().iter().any(|m| {
+                        let words = m["content"].as_str().unwrap_or_default();
+                        words.starts_with("[Message from the bot \"Ada\"")
+                    });
+                if (said["role"] == "user" && held) || lingers {
+                    let mut go = gate.0.lock().unwrap();
+                    while *go == 0 {
+                        go = gate.1.wait(go).unwrap();
+                    }
+                    *go -= 1;
+                }
+                let (call, text) = routed(&body, n);
+                let delta = match call {
+                    Some((tool, args)) => json!({"tool_calls": [{"index": 0,
+                        "id": format!("call{n}"), "type": "function",
+                        "function": {"name": tool, "arguments": args.to_string()}}]}),
+                    None => json!({"content": text}),
+                };
+                let chunk = json!({"choices": [{"index": 0, "delta": delta}],
+                    "usage": {"prompt_tokens": 100, "completion_tokens": 20}});
+                // The engine may be gone: a stopped turn, or a restarted service.
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\ndata: {chunk}\n\ndata: [DONE]\n\n"
+                );
+            });
+        }
+    });
+    router
+}
+
+fn routed_service(home: &Path, model: &Router) -> Service {
+    Service::start_with(home, |c| {
+        c.env_remove("APPD_ENGINE")
+            .env_remove("BATE_MODEL_API_KEY")
+            .env("BATE_MODEL_BASE_URL", &model.url);
+    })
+}
+
+/// A bot of Bate's engine called `name`, which may message the others without asking.
+fn member_bot(w: &mut Window, name: &str) -> String {
+    let bot = w.ok("create_bot", json!({"name": name}))["bot"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    w.ok("set_model", json!({"bot": bot, "model": "m1"}));
+    w.ok(
+        "set_permission",
+        json!({"bot": bot, "kind": "connector", "level": "always"}),
+    );
+    bot
+}
+
+fn team(w: &mut Window, name: &str, bots: &[&String]) -> String {
+    w.ok(
+        "set_project",
+        json!({"project": {"name": name, "bots": bots}}),
+    )["project"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+fn mail_list(w: &mut Window, bot: &str) -> Vec<Value> {
+    w.ok("list_mail", json!({"bot": bot}))["mail"]
+        .as_array()
+        .unwrap()
+        .clone()
+}
+
+/// The message from `from` to `to`, once `ready` holds of it.
+fn mail_when(
+    w: &mut Window,
+    from: &str,
+    to: &str,
+    what: &str,
+    ready: impl Fn(&Value) -> bool,
+) -> Value {
+    let mut found = Value::Null;
+    eventually(what, || {
+        let list = mail_list(w, from);
+        let mail = list.iter().find(|m| m["from"] == from && m["to"] == to);
+        match mail {
+            Some(m) if ready(m) => {
+                found = m.clone();
+                true
+            }
+            _ => false,
+        }
+    });
+    found
+}
+
+/// The entries of the bot's current conversation.
+fn history_of(w: &mut Window, bot: &str) -> Vec<Value> {
+    w.ok("open_bot", json!({"bot": bot}))["history"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["entry"].clone())
+        .collect()
+}
+
+fn turn_over(w: &mut Window, bot: &str) -> Value {
+    let mut end = Value::Null;
+    eventually("the turn to end", || {
+        let entries = history_of(w, bot);
+        match entries.last() {
+            Some(e) if e["type"] == "turn_end" => {
+                end = e.clone();
+                true
+            }
+            _ => false,
+        }
+    });
+    end
+}
+
+#[test]
+fn a_chain_of_handovers_is_followed_from_call_to_answer_with_what_it_cost_and_a_cycle_is_refused() {
+    build_engine();
+    let model = router();
+    let home = home("handover-chain");
+    let _service = routed_service(&home, &model);
+    let mut w = Window::connect(&home);
+    let (a, b, c) = (
+        member_bot(&mut w, "Ada"),
+        member_bot(&mut w, "Bo"),
+        member_bot(&mut w, "Cy"),
+    );
+    team(&mut w, "Team", &[&a, &b, &c]);
+
+    w.ok(
+        "prompt",
+        json!({"bot": a, "nonce": "n1", "text": "ask Bo: ask Cy: ask Ada: hi"}),
+    );
+    assert_eq!(turn_over(&mut w, &a)["reason"], "done");
+
+    let first = mail_when(&mut w, &a, &b, "Bo's answer", |m| m["state"] == "answered");
+    let second = mail_when(&mut w, &b, &c, "Cy's answer", |m| m["state"] == "answered");
+    // The row of the asking bot is its call, and leads to both conversations.
+    let call = history_of(&mut w, &a)
+        .into_iter()
+        .find(|e| e["type"] == "tool_start" && e["tool"] == "message_bot")
+        .expect("the call");
+    assert_eq!(first["call"], call["call"], "{first}");
+    let current =
+        |w: &mut Window, bot: &str| w.ok("open_bot", json!({"bot": bot}))["conversation"].clone();
+    assert_eq!(first["fromConversation"], current(&mut w, &a));
+    assert_eq!(first["toConversation"], current(&mut w, &b));
+    // Cy may not ask back up the chain, and says so to Bo.
+    assert!(
+        second["answer"]
+            .to_string()
+            .contains("already waits for this work"),
+        "{second}"
+    );
+    // Bo's two requests and Cy's two are the first handover's; Cy's two the second's.
+    assert_eq!(first["tokens"], 480, "{first}");
+    assert_eq!(second["tokens"], 240, "{second}");
+    assert_eq!(first["unreported"], false);
+}
+
+#[test]
+fn a_bot_is_told_what_the_others_do_and_asks_the_right_one_by_name() {
+    build_engine();
+    let model = router();
+    let home = home("handover-about");
+    let _service = routed_service(&home, &model);
+    let mut w = Window::connect(&home);
+    let (a, wren) = (member_bot(&mut w, "Ada"), member_bot(&mut w, "Wren"));
+    team(&mut w, "Team", &[&a, &wren]);
+    w.ok(
+        "set_bot",
+        json!({"bot": wren, "instructions": "Never edits.", "about": "Reads code and looks for bugs."}),
+    );
+    w.ok(
+        "prompt",
+        json!({"bot": a, "nonce": "n1", "text": "ask Wren: check this"}),
+    );
+    assert_eq!(turn_over(&mut w, &a)["reason"], "done");
+    let asked = mail_when(&mut w, &a, &wren, "Wren's answer", |m| {
+        m["state"] == "answered"
+    });
+    assert_eq!(asked["answer"], "ok", "{asked}");
+    let system = model.bodies()[0]["messages"][0]["content"].to_string();
+    assert!(
+        system.contains("- Wren") && system.contains(": Reads code and looks for bugs."),
+        "{system}"
+    );
+}
+
+#[test]
+fn a_workers_approval_is_reached_from_the_asking_chat_and_a_cancel_stops_the_whole_chain() {
+    build_engine();
+    let model = router();
+    let home = home("handover-cancel");
+    let _service = routed_service(&home, &model);
+    let mut w = Window::connect(&home);
+    let (a, b, c) = (
+        member_bot(&mut w, "Ada"),
+        member_bot(&mut w, "Bo"),
+        member_bot(&mut w, "Cy"),
+    );
+    team(&mut w, "Team", &[&a, &b, &c]);
+    w.ok(
+        "prompt",
+        json!({"bot": a, "nonce": "n1", "text": "ask Bo: ask Cy: write notes.txt"}),
+    );
+    let first = mail_when(&mut w, &a, &b, "Cy's card", |m| !m["needs"].is_null());
+    assert_eq!(first["state"], "working");
+    assert_eq!(first["needs"]["bot"], c.as_str(), "{first}");
+    assert_eq!(first["step"]["tool"], "message_bot", "{first}");
+    let second = mail_when(&mut w, &b, &c, "Cy's card", |m| !m["needs"].is_null());
+    assert_eq!(second["step"]["tool"], "write", "{second}");
+    let card = questions(&mut w, &c);
+    assert_eq!(card[0]["askedBy"], json!(["Bo", "Ada"]), "{card:?}");
+
+    w.ok("cancel_mail", json!({"seq": first["seq"]}));
+    // Ada's turn goes on with that in hand; Bo and Cy stop, and Cy's card closes.
+    assert_eq!(turn_over(&mut w, &a)["reason"], "done");
+    assert_eq!(turn_over(&mut w, &b)["reason"], "aborted");
+    assert_eq!(turn_over(&mut w, &c)["reason"], "aborted");
+    assert!(questions(&mut w, &c).is_empty());
+    for (from, to) in [(&a, &b), (&b, &c)] {
+        let m = mail_when(&mut w, from, to, "the cancel", |m| m["state"] == "answered");
+        assert_eq!(m["cancelled"], true, "{m}");
+        assert!(m["needs"].is_null(), "{m}");
+    }
+    assert!(!home.join("bots").join(&c).join("notes.txt").exists());
+    let heard = history_of(&mut w, &a)
+        .into_iter()
+        .find(|e| e["type"] == "tool_end")
+        .unwrap();
+    assert!(
+        heard["output"]
+            .to_string()
+            .contains("the user cancelled it"),
+        "{heard}"
+    );
+    // Neither is told of the cancel by a turn of its own.
+    assert_eq!(w.ok("list_queue", json!({"bot": b}))["queue"], json!([]));
+}
+
+#[test]
+fn a_restart_in_the_middle_of_a_handover_says_so_on_it() {
+    build_engine();
+    let model = router();
+    let home = home("handover-restart");
+    let mut service = routed_service(&home, &model);
+    let mut w = Window::connect(&home);
+    let (a, b) = (member_bot(&mut w, "Ada"), member_bot(&mut w, "Bo"));
+    team(&mut w, "Team", &[&a, &b]);
+    w.ok(
+        "prompt",
+        json!({"bot": a, "nonce": "n1", "text": "ask Bo: slow"}),
+    );
+    mail_when(&mut w, &a, &b, "Bo at work", |m| m["state"] == "working");
+    eventually("Bo to ask its model", || model.bodies().len() == 2);
+    drop(w);
+    service.kill();
+    let _service = routed_service(&home, &model);
+    let mut w = Window::connect(&home);
+    let m = mail_when(&mut w, &a, &b, "the loss", |m| m["state"] == "answered");
+    assert_eq!(m["error"], "the service restarted before it answered");
+    assert_eq!(m["cancelled"], false);
+}
+
+#[test]
+fn a_handover_over_its_token_limit_stops_with_a_sentence_that_says_so() {
+    build_engine();
+    let model = router();
+    let home = home("handover-limit");
+    let _service = routed_service(&home, &model);
+    let mut w = Window::connect(&home);
+    let (a, b, c) = (
+        member_bot(&mut w, "Ada"),
+        member_bot(&mut w, "Bo"),
+        member_bot(&mut w, "Cy"),
+    );
+    team(&mut w, "Team", &[&a, &b, &c]);
+    // What Bo itself spends reaches it: nothing more is asked of a model for this work.
+    w.ok("set_token_limit", json!({"bot": a, "handover": 100}));
+    assert_eq!(
+        w.ok("get_usage", json!({"bot": a}))["limit"]["handover"],
+        100
+    );
+    w.ok(
+        "prompt",
+        json!({"bot": a, "nonce": "n1", "text": "ask Bo: ask Cy: hi"}),
+    );
+    assert_eq!(turn_over(&mut w, &a)["reason"], "done");
+    let m = mail_when(&mut w, &a, &b, "the stop", |m| m["state"] == "answered");
+    assert!(
+        m["error"]
+            .as_str()
+            .unwrap()
+            .contains("the work Ada handed to Bo used its limit of 100 tokens"),
+        "{m}"
+    );
+    assert_eq!(m["limit"], 100);
+    assert_eq!(m["stops"], true);
+    assert_eq!(m["tokens"], 120, "{m}");
+    assert!(mail_list(&mut w, &c).is_empty(), "Bo handed nothing on");
+}
+
+#[test]
+fn a_bot_cannot_go_back_and_forth_with_another_for_ever() {
+    build_engine();
+    let model = router();
+    let home = home("handover-rounds");
+    let _service = routed_service(&home, &model);
+    let mut w = Window::connect(&home);
+    let (a, b) = (member_bot(&mut w, "Ada"), member_bot(&mut w, "Bo"));
+    team(&mut w, "Team", &[&a, &b]);
+    // Bo is paused at each handover, so that its answer starts a new turn of Ada's, which hands
+    // the same on again.
+    w.ok("set_paused", json!({"bot": b, "paused": true}));
+    w.ok(
+        "prompt",
+        json!({"bot": a, "nonce": "n1", "text": "repeat-me"}),
+    );
+    let refused = |w: &mut Window| {
+        history_of(w, &a)
+            .iter()
+            .any(|e| e["type"] == "tool_end" && e["output"].to_string().contains("without you"))
+    };
+    for round in 1.. {
+        assert!(round <= 8, "the two go on: {:?}", mail_list(&mut w, &a));
+        assert_eq!(turn_over(&mut w, &a)["reason"], "done");
+        if refused(&mut w) {
+            assert_eq!(mail_list(&mut w, &a).len(), 6);
+            break;
+        }
+        let asked = model.bodies().len();
+        w.ok("set_paused", json!({"bot": b, "paused": false}));
+        eventually("the answer to reach Ada", || {
+            model.bodies().iter().skip(asked).any(|body| {
+                body["messages"].as_array().unwrap().last().unwrap()["content"]
+                    .as_str()
+                    .is_some_and(|t| t.starts_with("[Answer from"))
+            })
+        });
+        w.ok("set_paused", json!({"bot": b, "paused": true}));
+        model.release();
+    }
+}
+
+#[test]
+fn a_room_of_chosen_bots_lets_them_hand_work_across_projects_and_no_further() {
+    build_engine();
+    let model = router();
+    let home = home("handover-room");
+    let _service = routed_service(&home, &model);
+    let mut w = Window::connect(&home);
+    let (a, b, c) = (
+        member_bot(&mut w, "Ada"),
+        member_bot(&mut w, "Bo"),
+        member_bot(&mut w, "Cy"),
+    );
+    team(&mut w, "One", &[&a, &b]);
+    team(&mut w, "Two", &[&c]);
+
+    for bots in [json!([a]), json!([a, a]), json!([a, "nobody"])] {
+        w.err("set_room", json!({"room": {"name": "Desk", "bots": bots}}));
+    }
+    let room = w.ok(
+        "set_room",
+        json!({"room": {"name": "Desk", "bots": [a, c], "lead": a}}),
+    )["room"]
+        .clone();
+    let id = room["id"].as_str().unwrap().to_owned();
+    assert_eq!(w.ok("list_rooms", json!({}))["rooms"], json!([room]));
+
+    let said = |w: &mut Window| {
+        w.ok("list_room", json!({"roomId": id}))["room"]
+            .as_array()
+            .unwrap()
+            .clone()
+    };
+    // No name: the lead splits up the work, and hands a part to a bot of another project.
+    w.ok(
+        "send_room",
+        json!({"roomId": id, "text": "ask Cy: review it"}),
+    );
+    // Across projects, the first handover between two bots is asked about.
+    eventually("Ada's card", || !questions(&mut w, &a).is_empty());
+    let card = questions(&mut w, &a)[0]["question"].clone();
+    w.ok(
+        "answer",
+        json!({"bot": a, "question": card, "choice": "Approve"}),
+    );
+    eventually("the lead's reply", || said(&mut w).len() == 2);
+    let lines = said(&mut w);
+    assert_eq!(lines[1]["from"], a.as_str());
+    assert_eq!(lines[1]["text"], "done: ok", "{lines:?}");
+    let first = model.bodies()[0].to_string();
+    assert!(first.contains("You lead this room"), "{first}");
+    assert_eq!(
+        mail_when(&mut w, &a, &c, "Cy's answer", |m| m["state"] == "answered")["answer"],
+        "ok"
+    );
+
+    // Cy's reply set nobody off; and Bo, who is not in the room, is not Cy's to ask.
+    w.ok("send_room", json!({"roomId": id, "text": "@Cy ask Bo: hi"}));
+    eventually("Cy's reply", || said(&mut w).len() == 4);
+    assert!(
+        said(&mut w)[3]["text"]
+            .as_str()
+            .unwrap()
+            .contains("You cannot ask a bot called Bo"),
+        "{:?}",
+        said(&mut w)
+    );
+    assert!(mail_list(&mut w, &b).is_empty());
+
+    w.ok("delete_room", json!({"roomId": id}));
+    assert_eq!(w.ok("list_rooms", json!({}))["rooms"], json!([]));
+    w.err("list_room", json!({"roomId": id}));
+    // Out of the room, they are strangers again.
+    w.ok(
+        "prompt",
+        json!({"bot": c, "nonce": "n9", "text": "ask Ada: hi"}),
+    );
+    assert_eq!(turn_over(&mut w, &c)["reason"], "done");
+    assert!(
+        history_of(&mut w, &c)
+            .iter()
+            .all(|e| { !e["output"].to_string().contains("done") })
+    );
+    assert_eq!(
+        mail_list(&mut w, &c).len(),
+        1,
+        "only what was sent in the room"
+    );
+}
+
+#[test]
+fn an_installed_agent_hands_work_over_the_bridge_and_says_where_tokens_are_not_known() {
+    let home = home("handover-bridge");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let (a, b) = (w.create_bot(), w.create_bot());
+    w.ok("set_bot", json!({"bot": b, "name": "Bo"}));
+    w.ok("set_bot", json!({"bot": b, "about": "Reads maps."}));
+    team(&mut w, "Team", &[&a, &b]);
+    w.ok(
+        "set_permission",
+        json!({"bot": a, "kind": "connector", "level": "always"}),
+    );
+    let bridge = installed_agent_bridge(&mut w, &home, &a);
+    let peers = bridge_tool(&bridge, "list_peers", json!({}));
+    assert!(peers.to_string().contains("Reads maps."), "{peers}");
+
+    let answer = bridge_tool(
+        &bridge,
+        "message_bot",
+        json!({"bot": "Bo", "text": "say hi"}),
+    );
+    assert_eq!(answer["content"][0]["text"], "hi", "{answer}");
+    let m = mail_when(&mut w, &a, &b, "Bo's answer", |m| m["state"] == "answered");
+    let row = history_of(&mut w, &a)
+        .into_iter()
+        .find(|e| e["type"] == "tool_start" && e["tool"] == "bate__message_bot")
+        .expect("the call");
+    assert_eq!(m["call"], row["call"], "{m}");
+    assert_eq!(m["stops"], true, "{m}");
+
+    // Bo on an installed agent too: it runs its own loop, so no limit can stop it part way.
+    w.ok("set_disk_access", json!({"bot": b, "wholeDisk": true}));
+    w.ok(
+        "set_agent",
+        json!({"bot": b, "command": ["opencode", "acp"]}),
+    );
+    let answer = bridge_tool(
+        &bridge,
+        "message_bot",
+        json!({"bot": "Bo", "text": "say yes"}),
+    );
+    assert_eq!(answer["content"][0]["text"], "yes", "{answer}");
+    let list = mail_list(&mut w, &a);
+    let m = list.last().unwrap();
+    assert_eq!(m["stops"], false, "{m}");
+    assert_eq!(m["unreported"], true, "it said nothing of tokens: {m}");
+}
+
+#[test]
+fn a_device_can_neither_read_nor_write_a_room_of_chosen_bots() {
+    let home = home("handover-room-device");
+    let _service = Service::start_with(&home, |c| {
+        c.env("APPD_LAN_PORT", "0");
+    });
+    let mut w = Window::connect(&home);
+    let (a, b) = (w.create_bot(), w.create_bot());
+    let id = w.ok(
+        "set_room",
+        json!({"room": {"name": "Desk", "bots": [a, b]}}),
+    )["room"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let mut device = device_on(&mut w);
+    for (command, frame) in [
+        ("list_room", json!({"roomId": id})),
+        ("send_room", json!({"roomId": id, "text": "hi"})),
+    ] {
+        assert_eq!(device(command, frame)["code"], "forbidden", "{command}");
+    }
+}
+
+/// A device paired with the service of `w`: it sends one command and returns the answer to it.
+fn device_on(w: &mut Window) -> impl FnMut(&str, Value) -> Value {
+    let port = w.ok("set_lan", json!({"on": true}))["port"]
+        .as_u64()
+        .unwrap();
+    let code = w.ok("pair_device", json!({}))["code"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let mut device = Device::new(port);
+    let body = json!({"code": code, "name": "Phone"}).to_string();
+    let (status, _, cookie) = device.call("POST", "/api/pair", &body, true);
+    assert_eq!(status, 200);
+    device.cookie = Some(cookie.unwrap().split(';').next().unwrap().to_owned());
+    let session: Value = serde_json::from_str(&device.post("/api/session", "").1).unwrap();
+    let session = session["session"].as_str().unwrap().to_owned();
+    let mut sent = 0;
+    let mut ask = move |command: &str, mut frame: Value| -> Value {
+        sent += 1;
+        let n = sent.to_string();
+        frame["id"] = n.clone().into();
+        frame["type"] = command.into();
+        let path = format!("/api/send?session={session}");
+        assert_eq!(device.post(&path, &frame.to_string()).0, 200);
+        (0..10)
+            .find_map(|_| {
+                let path = format!("/api/recv?session={session}");
+                let (_, body, _) = device.call("GET", &path, "", true);
+                let lines: Vec<Value> = serde_json::from_str(&body).unwrap();
+                lines
+                    .into_iter()
+                    .find(|v| v["type"] == "response" && v["id"] == n)
+            })
+            .expect("an answer")
+    };
+    ask("hello", json!({"protocol": 1}));
+    ask
+}
+
+#[test]
+fn a_device_sees_and_cancels_no_handover_of_a_room_it_has_not() {
+    build_engine();
+    let model = router();
+    let home = home("handover-device-mail");
+    let _service = Service::start_with(&home, |c| {
+        c.env_remove("APPD_ENGINE")
+            .env_remove("BATE_MODEL_API_KEY")
+            .env("BATE_MODEL_BASE_URL", &model.url)
+            .env("APPD_LAN_PORT", "0");
+    });
+    let mut w = Window::connect(&home);
+    let (a, b, c) = (
+        member_bot(&mut w, "Ada"),
+        member_bot(&mut w, "Bo"),
+        member_bot(&mut w, "Cy"),
+    );
+    team(&mut w, "One", &[&a, &b]);
+    let room = |w: &mut Window, bots: Value| {
+        w.ok(
+            "set_room",
+            json!({"room": {"name": "Desk", "bots": bots, "lead": a}}),
+        )["room"]["id"]
+            .clone()
+    };
+    let mates = room(&mut w, json!([a, b]));
+    room(&mut w, json!([a, c]));
+    // Between mates of a project, asked in the bot's own chat: a device sees it.
+    w.ok(
+        "prompt",
+        json!({"bot": a, "nonce": "n1", "text": "ask Bo: open"}),
+    );
+    assert_eq!(turn_over(&mut w, &a)["reason"], "done");
+    // Asked in a room of chosen bots.
+    w.ok(
+        "send_room",
+        json!({"roomId": mates, "text": "ask Bo: in the room"}),
+    );
+    eventually("the room's reply", || {
+        w.ok("list_room", json!({"roomId": mates}))["room"]
+            .as_array()
+            .unwrap()
+            .len()
+            == 2
+    });
+    // Between bots that only a room of chosen bots brings together.
+    w.ok(
+        "prompt",
+        json!({"bot": a, "nonce": "n2", "text": "ask Cy: apart"}),
+    );
+    eventually("Ada's card", || !questions(&mut w, &a).is_empty());
+    let card = questions(&mut w, &a)[0]["question"].clone();
+    w.ok(
+        "answer",
+        json!({"bot": a, "question": card, "choice": "Approve"}),
+    );
+    let apart = mail_when(&mut w, &a, &c, "Cy's answer", |m| m["state"] == "answered");
+    let all = mail_list(&mut w, &a);
+    assert_eq!(all.len(), 3, "{all:?}");
+
+    let mut device = device_on(&mut w);
+    let seen = device("list_mail", json!({"bot": a}))["data"]["mail"].clone();
+    assert_eq!(seen.as_array().unwrap().len(), 1, "{seen}");
+    assert_eq!(seen[0]["text"], "open", "{seen}");
+    let named = device("list_mail", json!({"bot": a, "seqs": [apart["seq"]]}));
+    assert_eq!(
+        named["data"]["mail"].as_array().unwrap().len(),
+        1,
+        "{named}"
+    );
+    for hidden in &all[1..] {
+        let refused = device("cancel_mail", json!({"seq": hidden["seq"]}));
+        assert_eq!(refused["code"], "forbidden", "{refused}");
+    }
+    let over = device("cancel_mail", json!({"seq": all[0]["seq"]}));
+    assert_eq!(over["code"], "not_waiting", "{over}");
+}
+
+#[test]
+fn the_bound_on_one_request_holds_over_the_turns_its_answers_start() {
+    build_engine();
+    let model = router();
+    let home = home("handover-total-answers");
+    let _service = routed_service(&home, &model);
+    let mut w = Window::connect(&home);
+    let (a, b) = (member_bot(&mut w, "Ada"), member_bot(&mut w, "Bo"));
+    team(&mut w, "Team", &[&a, &b]);
+    // Eight a turn, and a paused Bo: the rest are sent in the turns its answers start.
+    w.ok("set_bot", json!({"bot": a, "stepLimit": 8}));
+    w.ok("set_paused", json!({"bot": b, "paused": true}));
+    w.ok(
+        "prompt",
+        json!({"bot": a, "nonce": "n1", "text": "flood Bo"}),
+    );
+    turn_over(&mut w, &a);
+    assert_eq!(mail_list(&mut w, &a).len(), 8);
+    w.ok("set_paused", json!({"bot": b, "paused": false}));
+    eventually("the bound, or more than it", || {
+        mail_list(&mut w, &a).len() > 20
+            || history_of(&mut w, &a)
+                .iter()
+                .any(|e| e["output"].to_string().contains("at most 20 handovers"))
+    });
+    assert_eq!(mail_list(&mut w, &a).len(), 20);
+    // Bate's own engine: the refused call says so on its entry too.
+    eventually("the refusal in the conversation", || {
+        history_of(&mut w, &a).iter().any(|e| {
+            e["type"] == "tool_end"
+                && e["output"].to_string().contains("at most 20 handovers")
+                && e["refused"] == true
+        })
+    });
+}
+
+#[test]
+fn an_installed_agent_asks_before_its_first_handover_to_another_project() {
+    let home = home("handover-bridge-across");
+    let _service = Service::start_with(&home, |c| {
+        c.env("APPD_ENGINE", home.join("fake-engine"))
+            .env("APPD_LAN_PORT", "0");
+    });
+    let mut w = Window::connect(&home);
+    let (a, b) = (w.create_bot(), w.create_bot());
+    w.ok("set_bot", json!({"bot": b, "name": "Bo"}));
+    w.ok(
+        "set_room",
+        json!({"room": {"name": "Desk", "bots": [a, b]}}),
+    );
+    w.ok(
+        "set_permission",
+        json!({"bot": a, "kind": "connector", "level": "always"}),
+    );
+    let bridge = installed_agent_bridge(&mut w, &home, &a);
+    let call = std::thread::spawn(move || {
+        bridge_tool(
+            &bridge,
+            "message_bot",
+            json!({"bot": "Bo", "text": "say hi"}),
+        )
+    });
+    eventually("the card", || !questions(&mut w, &a).is_empty());
+    let card = questions(&mut w, &a)[0].clone();
+    assert!(mail_list(&mut w, &a).is_empty());
+    // A device may allow it this once, or refuse it, and grant nothing for good.
+    let mut device = device_on(&mut w);
+    let refused = device(
+        "answer",
+        json!({"bot": a, "question": card["question"], "choice": "Always"}),
+    );
+    assert_eq!(refused["code"], "forbidden", "{refused}");
+    let allowed = device(
+        "answer",
+        json!({"bot": a, "question": card["question"], "choice": "Approve"}),
+    );
+    assert_eq!(allowed["success"], true, "{allowed}");
+    let answer = call.join().unwrap();
+    assert_eq!(answer["content"][0]["text"], "hi", "{answer}");
+}
+
+#[test]
+fn a_tool_call_from_outside_a_turn_asks_before_its_first_handover_to_another_project() {
+    let home = home("handover-mcp-across");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let (a, b) = (w.create_bot(), w.create_bot());
+    w.ok("set_bot", json!({"bot": b, "name": "Bo"}));
+    w.ok(
+        "set_room",
+        json!({"room": {"name": "Desk", "bots": [a, b]}}),
+    );
+    w.ok(
+        "set_permission",
+        json!({"bot": a, "kind": "connector", "level": "always"}),
+    );
+    w.send(
+        "mcp_call",
+        json!({"bot": a, "tool": "message_bot", "arguments": {"bot": "Bo", "text": "say hi"}}),
+    );
+    eventually("the card, or a message sent without one", || {
+        !questions(&mut w, &a).is_empty() || !mail_list(&mut w, &a).is_empty()
+    });
+    assert!(mail_list(&mut w, &a).is_empty(), "sent without asking");
+}
+
+#[test]
+fn a_call_whose_bot_is_deleted_says_no_reply_came_not_that_it_was_refused() {
+    let home = home("handover-bridge-lost");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let (a, b) = (w.create_bot(), w.create_bot());
+    w.ok("set_bot", json!({"bot": b, "name": "Bo"}));
+    team(&mut w, "Team", &[&a, &b]);
+    w.ok(
+        "set_permission",
+        json!({"bot": a, "kind": "connector", "level": "always"}),
+    );
+    let bridge = installed_agent_bridge(&mut w, &home, &a);
+    let call = std::thread::spawn(move || {
+        bridge_tool(&bridge, "message_bot", json!({"bot": "Bo", "text": "hang"}))
+    });
+    eventually("Bo at work", || {
+        mail_list(&mut w, &a)
+            .iter()
+            .any(|m| m["state"] == "working")
+    });
+    w.ok("delete_bot", json!({"bot": b}));
+    let answer = call.join().unwrap();
+    let said = answer["content"][0]["text"].as_str().unwrap();
+    assert!(said.starts_with("No reply from "), "{answer}");
+}
+
+/// The bridge of the installed agent's engine as it was last told.
+fn bridge_now(home: &Path, bot: &str) -> (String, String) {
+    let told = input_of(home, bot)
+        .lines()
+        .rev()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .find(|f| f["type"] == "connectors" || f["type"] == "renew")
+        .unwrap();
+    let transport = &told["connectors"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["name"] == "bate")
+        .unwrap()["transport"];
+    let said = |v: &Value| v.as_str().unwrap().to_owned();
+    (
+        said(&transport["url"]),
+        said(&transport["headers"]["Authorization"]),
+    )
+}
+
+/// What the call said, and the entry of its end in the asker's conversation.
+fn call_and_entry(w: &mut Window, bot: &str, answer: Value) -> (String, Value) {
+    let said = answer["content"][0]["text"].as_str().unwrap().to_owned();
+    let entry = history_of(w, bot)
+        .into_iter()
+        .rev()
+        .find(|e| e["type"] == "tool_end" && e["output"] == said.as_str())
+        .unwrap_or_else(|| panic!("no entry for {said}"));
+    (said, entry)
+}
+
+#[test]
+fn a_refused_call_of_an_installed_agent_says_the_refusal_and_that_it_was_refused() {
+    let home = home("handover-bridge-refused");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let (a, b, c) = (w.create_bot(), w.create_bot(), w.create_bot());
+    w.ok("set_bot", json!({"bot": a, "name": "Ada"}));
+    w.ok("set_bot", json!({"bot": b, "name": "Bo"}));
+    w.ok("set_bot", json!({"bot": c, "name": "Cy"}));
+    team(&mut w, "Team", &[&a, &b, &c]);
+    let level = |w: &mut Window, bot: &str, level: &str| {
+        w.ok(
+            "set_permission",
+            json!({"bot": bot, "kind": "connector", "level": level}),
+        );
+    };
+    level(&mut w, &a, "always");
+    level(&mut w, &b, "always");
+    level(&mut w, &c, "always");
+    w.ok("set_paused", json!({"bot": c, "paused": true}));
+    let bridge = installed_agent_bridge(&mut w, &home, &a);
+    let ask = |w: &mut Window, bridge: &(String, String), to: &str, text: &str| {
+        let answer = bridge_tool(bridge, "message_bot", json!({"bot": to, "text": text}));
+        call_and_entry(w, &a, answer)
+    };
+    let refused = |(said, entry): (String, Value), why: &str| {
+        assert!(said.contains(why), "{said}");
+        assert!(!said.starts_with("No reply from"), "{said}");
+        assert_eq!(entry["refused"], true, "{entry}");
+    };
+    // Not a peer.
+    refused(ask(&mut w, &bridge, "Nobody", "hi"), "you cannot ask a bot");
+    // The inbox of the worker is full of others' messages: one, and 19 copies of it.
+    let (said, _) = ask(&mut w, &bridge, "Cy", "wait your turn");
+    assert!(said.contains("is paused"), "{said}");
+    let db = rusqlite::Connection::open(home.join("app.db")).unwrap();
+    db.execute_batch(
+        "CREATE TEMP TABLE t AS SELECT * FROM mail;
+         UPDATE t SET seq = NULL, request = 0, call = NULL;",
+    )
+    .unwrap();
+    db.execute("UPDATE t SET from_bot = ?1", [&b]).unwrap();
+    for _ in 0..19 {
+        db.execute("INSERT INTO mail SELECT * FROM t", []).unwrap();
+    }
+    refused(ask(&mut w, &bridge, "Cy", "one more"), "already wait");
+    // One request leads to 20 handovers.
+    w.ok("set_paused", json!({"bot": b, "paused": true}));
+    for n in 0..19 {
+        let (said, entry) = ask(&mut w, &bridge, "Bo", &format!("part {n}"));
+        assert!(entry["refused"].is_null(), "{said}");
+    }
+    refused(ask(&mut w, &bridge, "Bo", "one too many"), "at most 20");
+    // The person says no.
+    level(&mut w, &a, "ask");
+    let no = {
+        let bridge = bridge.clone();
+        std::thread::spawn(move || {
+            bridge_tool(
+                &bridge,
+                "message_bot",
+                json!({"bot": "Bo", "text": "may I"}),
+            )
+        })
+    };
+    eventually("the card", || !questions(&mut w, &a).is_empty());
+    let question = questions(&mut w, &a)[0]["question"].clone();
+    w.ok(
+        "answer",
+        json!({"bot": a, "question": question, "choice": "Deny"}),
+    );
+    refused(call_and_entry(&mut w, &a, no.join().unwrap()), "");
+    // Work handed back to the bot that waits for it.
+    level(&mut w, &a, "always");
+    w.ok("set_paused", json!({"bot": b, "paused": false}));
+    w.ok("set_paused", json!({"bot": c, "paused": false}));
+    w.ok("abort", json!({"bot": a}));
+    w.send(
+        "mcp_call",
+        json!({"bot": b, "tool": "message_bot",
+            "arguments": {"bot": "Ada", "text": "work"}}),
+    );
+    // Its bridge has authority from the turn's start, not from the prompt's admission.
+    eventually("Ada at Bo's work", || {
+        history_of(&mut w, &a).iter().any(|e| {
+            e["type"] == "turn_start" && e["nonce"].as_str().is_some_and(|n| n.starts_with("mail-"))
+        })
+    });
+    let bridge = bridge_now(&home, &a);
+    refused(ask(&mut w, &bridge, "Bo", "you do it"), "already waits");
+}
+
+#[test]
+fn a_sent_message_of_an_installed_agent_that_brings_no_answer_says_no_reply() {
+    let home = home("handover-bridge-unanswered");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let (a, b, c) = (w.create_bot(), w.create_bot(), w.create_bot());
+    w.ok("set_bot", json!({"bot": b, "name": "Bo"}));
+    w.ok("set_bot", json!({"bot": c, "name": "Cy"}));
+    team(&mut w, "Team", &[&a, &b, &c]);
+    w.ok(
+        "set_permission",
+        json!({"bot": a, "kind": "connector", "level": "always"}),
+    );
+    let bridge = installed_agent_bridge(&mut w, &home, &a);
+    let send = |text: &str| {
+        let (bridge, text) = (bridge.clone(), text.to_owned());
+        std::thread::spawn(move || {
+            bridge_tool(&bridge, "message_bot", json!({"bot": "Bo", "text": text}))
+        })
+    };
+    let lost = |w: &mut Window, answer: Value, why: &str| {
+        let (said, entry) = call_and_entry(w, &a, answer);
+        assert!(said.starts_with("No reply from the other bot: "), "{said}");
+        assert!(said.contains(why), "{said}");
+        assert!(entry["refused"].is_null(), "{entry}");
+    };
+    // Its turn fails.
+    let answer = send("limit_with out of tokens").join().unwrap();
+    lost(&mut w, answer, "out of tokens");
+    // The person cancels it.
+    let call = send("hang");
+    let mut seq = Value::Null;
+    eventually("Bo at work", || {
+        let mail = mail_list(&mut w, &a);
+        let working = mail.iter().find(|m| m["state"] == "working");
+        working.map(|m| seq = m["seq"].clone()).is_some()
+    });
+    w.ok("cancel_mail", json!({"seq": seq}));
+    lost(&mut w, call.join().unwrap(), "cancelled");
+    // Its own turn is stopped while it waits.
+    let call = {
+        let bridge = bridge.clone();
+        std::thread::spawn(move || {
+            bridge_tool(&bridge, "message_bot", json!({"bot": "Cy", "text": "hang"}))
+        })
+    };
+    eventually("Cy at work", || {
+        mail_list(&mut w, &a)
+            .iter()
+            .any(|m| m["state"] == "working")
+    });
+    w.ok("abort", json!({"bot": a}));
+    lost(&mut w, call.join().unwrap(), "");
+}
+
+/// `bot` alone in a project whose folder is then removed: its engine cannot start.
+fn lose_its_folder(w: &mut Window, home: &Path, bot: &str) {
+    // Beside Bate's own folder: none inside it can be a project's.
+    let folder = home.with_extension("site");
+    let _ = fs::remove_dir_all(&folder);
+    fs::create_dir(&folder).unwrap();
+    let folder = folder.canonicalize().unwrap();
+    w.ok(
+        "set_project",
+        json!({"project": {"name": "Site", "folder": folder, "bots": [bot]}}),
+    );
+    fs::remove_dir_all(&folder).unwrap();
+}
+
+/// The asker hears once, in the turn that asked, that no answer came: no turn is queued for it.
+fn heard_at_once(w: &mut Window, asker: &str, name: &str) {
+    turn_over(w, asker);
+    let history = history_of(w, asker);
+    let said = history
+        .iter()
+        .rev()
+        .find(|e| e["type"] == "tool_end")
+        .unwrap();
+    assert!(
+        said["output"]
+            .as_str()
+            .unwrap()
+            .contains(&format!("No reply from {name}: ")),
+        "{said}"
+    );
+    assert_eq!(
+        w.ok("list_queue", json!({"bot": asker}))["queue"],
+        json!([])
+    );
+    assert!(
+        history.iter().all(|e| !e["nonce"]
+            .as_str()
+            .unwrap_or_default()
+            .starts_with("answer-")),
+        "{history:?}"
+    );
+}
+
+#[test]
+fn bates_engine_hears_at_once_that_the_other_bot_cannot_start() {
+    build_engine();
+    let model = router();
+    let home = home("handover-cannot-start");
+    let _service = routed_service(&home, &model);
+    let mut w = Window::connect(&home);
+    let (a, b, c) = (
+        member_bot(&mut w, "Ada"),
+        member_bot(&mut w, "Bo"),
+        member_bot(&mut w, "Cy"),
+    );
+    team(&mut w, "Team", &[&a, &c]);
+    w.ok(
+        "set_room",
+        json!({"room": {"name": "Desk", "bots": [a, b]}}),
+    );
+    lose_its_folder(&mut w, &home, &b);
+    w.ok(
+        "prompt",
+        json!({"bot": a, "nonce": "n1", "text": "ask Bo: hi"}),
+    );
+    eventually("Ada's card", || !questions(&mut w, &a).is_empty());
+    let question = questions(&mut w, &a)[0]["question"].clone();
+    w.ok(
+        "answer",
+        json!({"bot": a, "question": question, "choice": "Approve"}),
+    );
+    heard_at_once(&mut w, &a, "Bo");
+    // An agent that cannot be spawned fails only after the prompt was taken.
+    w.ok("set_disk_access", json!({"bot": c, "wholeDisk": true}));
+    w.ok(
+        "set_agent",
+        json!({"bot": c, "command": ["/nonexistent/agent"]}),
+    );
+    w.ok(
+        "prompt",
+        json!({"bot": a, "nonce": "n2", "text": "ask Cy: hi"}),
+    );
+    heard_at_once(&mut w, &a, "Cy");
+}
+
+#[test]
+fn an_installed_agent_hears_at_once_that_the_other_bot_cannot_start() {
+    let home = home("handover-bridge-cannot-start");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let (a, b, c) = (w.create_bot(), w.create_bot(), w.create_bot());
+    w.ok("set_bot", json!({"bot": b, "name": "Bo"}));
+    w.ok("set_bot", json!({"bot": c, "name": "Cy"}));
+    team(&mut w, "Team", &[&a, &c]);
+    w.ok(
+        "set_room",
+        json!({"room": {"name": "Desk", "bots": [a, b]}}),
+    );
+    w.ok(
+        "set_permission",
+        json!({"bot": a, "kind": "connector", "level": "always"}),
+    );
+    let bridge = installed_agent_bridge(&mut w, &home, &a);
+    fs::create_dir_all(home.join("bots").join(&c)).unwrap();
+    fs::write(home.join("bots").join(&c).join("refuse-start"), "").unwrap();
+    lose_its_folder(&mut w, &home, &b);
+    for name in ["Cy", "Bo"] {
+        let call = {
+            let bridge = bridge.clone();
+            std::thread::spawn(move || {
+                bridge_tool(&bridge, "message_bot", json!({"bot": name, "text": "hi"}))
+            })
+        };
+        if name == "Bo" {
+            eventually("the card", || !questions(&mut w, &a).is_empty());
+            let question = questions(&mut w, &a)[0]["question"].clone();
+            w.ok(
+                "answer",
+                json!({"bot": a, "question": question, "choice": "Approve"}),
+            );
+        }
+        let (said, _) = call_and_entry(&mut w, &a, call.join().unwrap());
+        assert!(said.starts_with("No reply from the other bot: "), "{said}");
+    }
+    assert_eq!(w.ok("list_queue", json!({"bot": a}))["queue"], json!([]));
+}
+
+#[test]
+fn a_message_from_outside_a_turn_waits_for_a_paused_or_busy_bot_and_goes_in_order_once() {
+    let home = home("handover-mcp-waits");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let b = w.create_bot();
+    w.ok("set_bot", json!({"bot": b, "name": "Bo"}));
+    w.ok("set_paused", json!({"paused": true}));
+    // Made after "Pause all": it is not paused itself.
+    let a = w.create_bot();
+    team(&mut w, "Team", &[&a, &b]);
+    w.ok(
+        "set_permission",
+        json!({"bot": a, "kind": "connector", "level": "always"}),
+    );
+    let message = |text: &str| json!({"bot": a, "tool": "message_bot", "arguments": {"bot": "Bo", "text": text}});
+    let prompted = || fs::read_to_string(home.join("bots").join(&b).join("prompts.log"));
+    let states = |w: &mut Window| -> Vec<(String, String)> {
+        let said = |v: &Value| v.as_str().unwrap_or_default().to_owned();
+        mail_list(w, &a)
+            .iter()
+            .map(|m| (said(&m["state"]), said(&m["answer"])))
+            .collect()
+    };
+    let is = |state: &str, answer: &str| (state.to_owned(), answer.to_owned());
+    w.ok("mcp_call", message("say one"));
+    w.ok("mcp_call", message("say two"));
+    assert_eq!(states(&mut w), [is("waiting", ""), is("waiting", "")]);
+    assert!(prompted().is_err(), "the paused bot was given a prompt");
+    w.ok("set_paused", json!({"paused": false}));
+    let done = [is("answered", "one"), is("answered", "two")];
+    eventually("both answered", || states(&mut w) == done);
+    let log = prompted().unwrap();
+    assert_eq!(log.lines().count(), 2, "{log}");
+    assert!(log.find("say one") < log.find("say two"), "{log}");
+    // Busy with its user's work.
+    work_turn(&mut w, &b, "own");
+    w.ok("mcp_call", message("say three"));
+    assert_eq!(states(&mut w)[2], is("waiting", ""));
+    assert_eq!(prompted().unwrap().lines().count(), 3);
+    w.ok("abort", json!({"bot": b}));
+    eventually("the third answered", || {
+        states(&mut w)[2] == is("answered", "three")
+    });
+    // The inbox has the same bound as from a turn: two senders fill it.
+    w.ok("set_paused", json!({"bot": b, "paused": true}));
+    for n in 0..17 {
+        w.ok("mcp_call", message(&format!("say {n}")));
+    }
+    let c = w.create_bot();
+    let id = w.ok("list_projects", json!({}))["projects"][0]["id"].clone();
+    w.ok(
+        "set_project",
+        json!({"project": {"id": id, "name": "Team", "bots": [a, b, c]}}),
+    );
+    w.ok(
+        "set_permission",
+        json!({"bot": c, "kind": "connector", "level": "always"}),
+    );
+    let other = |text: &str| {
+        let mut call = message(text);
+        call["bot"] = json!(c);
+        call
+    };
+    for n in 0..3 {
+        w.ok("mcp_call", other(&format!("say {n}")));
+    }
+    let full = w.err("mcp_call", other("say more"));
+    assert!(full.to_string().contains("already wait"), "{full}");
+}
+
+#[test]
+fn a_room_of_chosen_bots_across_projects_asks_without_a_grant_for_one_conversation() {
+    build_engine();
+    let model = router();
+    let home = home("handover-choices");
+    let _service = Service::start_with(&home, |c| {
+        c.env_remove("APPD_ENGINE")
+            .env_remove("BATE_MODEL_API_KEY")
+            .env("BATE_MODEL_BASE_URL", &model.url)
+            .env("APPD_LAN_PORT", "0");
+    });
+    let mut w = Window::connect(&home);
+    let (a, c) = (member_bot(&mut w, "Ada"), member_bot(&mut w, "Cy"));
+    w.ok(
+        "set_room",
+        json!({"room": {"name": "Desk", "bots": [a, c]}}),
+    );
+    w.ok(
+        "prompt",
+        json!({"bot": a, "nonce": "n1", "text": "ask Cy: hi"}),
+    );
+    eventually("Ada's card", || !questions(&mut w, &a).is_empty());
+    let card = questions(&mut w, &a)[0].clone();
+    assert_eq!(
+        card["options"],
+        json!(["Approve", "Always", "Deny"]),
+        "{card}"
+    );
+    let question = &card["question"];
+    w.err(
+        "answer",
+        json!({"bot": a, "question": question, "choice": "Conversation"}),
+    );
+    let mut device = device_on(&mut w);
+    let refused = device(
+        "answer",
+        json!({"bot": a, "question": question, "choice": "Always"}),
+    );
+    assert_eq!(refused["code"], "forbidden", "{refused}");
+}
+
+/// Ada asks Bo, who asks Cy, who asks Di while Di is busy and then answers Bo; Bo goes on.
+fn answered_in_the_middle(name: &str) -> (Router, Home, Service, Window, [String; 4]) {
+    build_engine();
+    let model = router();
+    model
+        .linger
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let home = home(name);
+    let service = routed_service(&home, &model);
+    let mut w = Window::connect(&home);
+    let bots = ["Ada", "Bo", "Cy", "Di"].map(|n| member_bot(&mut w, n));
+    team(&mut w, "Team", &[&bots[0], &bots[1], &bots[2], &bots[3]]);
+    w.ok(
+        "prompt",
+        json!({"bot": bots[3], "nonce": "own", "text": "slow"}),
+    );
+    eventually("Di at work", || model.bodies().len() == 1);
+    w.ok(
+        "prompt",
+        json!({"bot": bots[0], "nonce": "n1", "text": "ask Bo: ask Cy: ask Di: deep"}),
+    );
+    mail_when(&mut w, &bots[1], &bots[2], "Cy's answer", |m| {
+        m["state"] == "answered"
+    });
+    mail_when(&mut w, &bots[2], &bots[3], "Di's part to wait", |m| {
+        m["state"] == "waiting"
+    });
+    (model, home, service, w, bots)
+}
+
+#[test]
+fn a_cancel_reaches_work_behind_an_answered_handover_and_nothing_of_it_starts_later() {
+    let (model, _home, _service, mut w, [a, b, c, d]) =
+        answered_in_the_middle("handover-deep-cancel");
+    let top = mail_when(&mut w, &a, &b, "Bo at work", |m| m["state"] == "working");
+    w.ok("cancel_mail", json!({"seq": top["seq"]}));
+    for (from, to) in [(&a, &b), (&c, &d)] {
+        let m = mail_when(&mut w, from, to, "the cancel", |m| m["cancelled"] == true);
+        assert_eq!(m["state"], "answered", "{m}");
+    }
+    // Cy had answered: that is done; only what was still open under it was cancelled.
+    let done = mail_when(&mut w, &b, &c, "what stays", |m| m["restCancelled"] == true);
+    assert_eq!(done["cancelled"], false, "{done}");
+    assert!(done["answer"].is_string(), "{done}");
+    model.release();
+    model.release();
+    assert_eq!(turn_over(&mut w, &d)["reason"], "done");
+    assert_eq!(w.ok("list_queue", json!({"bot": c}))["queue"], json!([]));
+    let asked = model.bodies();
+    assert!(
+        !asked.iter().any(|b| {
+            let last = b["messages"]
+                .as_array()
+                .unwrap()
+                .last()
+                .unwrap()
+                .to_string();
+            last.contains("Message from the bot \\\"Cy")
+                || last.contains("Answer from the bot \\\"Di")
+        }),
+        "{asked:#?}"
+    );
+}
+
+#[test]
+fn an_answered_handover_with_work_open_under_it_says_who_still_works_and_can_be_cancelled() {
+    build_engine();
+    let model = router();
+    let home = home("handover-still");
+    let _service = routed_service(&home, &model);
+    let mut w = Window::connect(&home);
+    let (a, b, c) = (
+        member_bot(&mut w, "Ada"),
+        member_bot(&mut w, "Bo"),
+        member_bot(&mut w, "Cy"),
+    );
+    team(&mut w, "Team", &[&a, &b, &c]);
+    w.ok("prompt", json!({"bot": c, "nonce": "own", "text": "slow"}));
+    eventually("Cy at work", || model.bodies().len() == 1);
+    w.ok(
+        "prompt",
+        json!({"bot": a, "nonce": "n1", "text": "ask Bo: ask Cy: write notes.txt"}),
+    );
+    let top = mail_when(&mut w, &a, &b, "Bo's answer", |m| m["state"] == "answered");
+    assert_eq!(top["still"], "Cy", "{top}");
+    // Cy is busy with its own work: its part waits, and nobody works on it yet.
+    assert_eq!(top["stillWaits"], true, "{top}");
+    model.release();
+    let top = mail_when(&mut w, &a, &b, "Cy's card", |m| !m["needs"].is_null());
+    assert_eq!(top["needs"]["bot"], c.as_str(), "{top}");
+    w.ok("cancel_mail", json!({"seq": top["seq"]}));
+    let top = mail_when(&mut w, &a, &b, "the cancel", |m| m["restCancelled"] == true);
+    assert_eq!(top["cancelled"], false, "{top}");
+    assert!(top["still"].is_null() && top["needs"].is_null(), "{top}");
+    eventually("Cy's card to close", || questions(&mut w, &c).is_empty());
+    assert!(!home.join("bots").join(&c).join("notes.txt").exists());
+    assert_eq!(w.ok("list_queue", json!({"bot": b}))["queue"], json!([]));
+    assert_eq!(
+        w.err("cancel_mail", json!({"seq": top["seq"]}))["error"],
+        "that work is already over"
+    );
+    // Ada is not told that answered work was not done.
+    let before = model.bodies().len();
+    w.ok("prompt", json!({"bot": a, "nonce": "n2", "text": "go on"}));
+    assert_eq!(turn_over(&mut w, &a)["reason"], "done");
+    let told = model.bodies()[before].to_string();
+    assert!(
+        told.contains("cancelled what was still open of the work you handed to Bo"),
+        "{told}"
+    );
+}
+
+#[test]
+fn a_cancel_says_nothing_of_work_that_was_finished_before_it() {
+    build_engine();
+    let model = router();
+    model
+        .linger
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let home = home("handover-finished");
+    let _service = routed_service(&home, &model);
+    let mut w = Window::connect(&home);
+    let (a, b, c) = (
+        member_bot(&mut w, "Ada"),
+        member_bot(&mut w, "Bo"),
+        member_bot(&mut w, "Cy"),
+    );
+    team(&mut w, "Team", &[&a, &b, &c]);
+    w.ok(
+        "prompt",
+        json!({"bot": a, "nonce": "n1", "text": "ask Bo: ask Cy: hi"}),
+    );
+    mail_when(&mut w, &b, &c, "Cy's answer", |m| m["state"] == "answered");
+    let top = mail_when(&mut w, &a, &b, "Bo at work", |m| m["state"] == "working");
+    w.ok("cancel_mail", json!({"seq": top["seq"]}));
+    mail_when(&mut w, &a, &b, "the cancel", |m| m["cancelled"] == true);
+    let done = mail_list(&mut w, &c).remove(0);
+    assert_eq!(done["cancelled"], false, "{done}");
+    assert!(done["restCancelled"].is_null(), "{done}");
+    assert_eq!(done["answer"], "ok", "{done}");
+    model.release();
+}
+
+#[test]
+fn a_cancel_while_the_acceptance_command_runs_stops_it() {
+    build_engine();
+    let model = router();
+    let home = home("handover-check-cancel");
+    let _service = routed_service(&home, &model);
+    let mut w = Window::connect(&home);
+    let (a, b) = (member_bot(&mut w, "Ada"), member_bot(&mut w, "Bo"));
+    team(&mut w, "Team", &[&a, &b]);
+    for bot in [&a, &b] {
+        w.ok(
+            "set_permission",
+            json!({"bot": bot, "kind": "run", "level": "always"}),
+        );
+    }
+    w.ok(
+        "prompt",
+        json!({"bot": a, "nonce": "n1", "text": "ask Bo: hi !check sleep 30"}),
+    );
+    let m = mail_when(&mut w, &a, &b, "the command", |m| {
+        m["check"]["state"] == "running"
+    });
+    w.ok("cancel_mail", json!({"seq": m["seq"]}));
+    let m = mail_when(&mut w, &a, &b, "the cancel", |m| m["cancelled"] == true);
+    assert_eq!(m["check"]["state"], "not_run", "{m}");
+    assert_eq!(turn_over(&mut w, &a)["reason"], "done");
+}
+
+#[test]
+fn a_cancel_starts_no_turn_of_the_asker_which_hears_of_it_with_the_next_message() {
+    build_engine();
+    let model = router();
+    let home = home("handover-told");
+    let _service = routed_service(&home, &model);
+    let mut w = Window::connect(&home);
+    let (a, b) = (member_bot(&mut w, "Ada"), member_bot(&mut w, "Bo"));
+    team(&mut w, "Team", &[&a, &b]);
+    w.ok("prompt", json!({"bot": b, "nonce": "own", "text": "slow"}));
+    eventually("Bo at work", || model.bodies().len() == 1);
+    w.ok(
+        "prompt",
+        json!({"bot": a, "nonce": "n1", "text": "ask Bo: hi"}),
+    );
+    assert_eq!(turn_over(&mut w, &a)["reason"], "done");
+    let m = mail_when(&mut w, &a, &b, "the wait", |m| m["state"] == "waiting");
+    let before = model.bodies().len();
+    w.ok("cancel_mail", json!({"seq": m["seq"]}));
+    assert_eq!(w.ok("list_queue", json!({"bot": a}))["queue"], json!([]));
+    w.ok(
+        "prompt",
+        json!({"bot": a, "nonce": "n2", "text": "and now?"}),
+    );
+    assert_eq!(turn_over(&mut w, &a)["reason"], "done");
+    let bodies = model.bodies();
+    assert_eq!(bodies.len(), before + 1, "one turn, the person's");
+    let told = bodies[before].to_string();
+    assert!(
+        told.contains("The user cancelled the work you handed to Bo"),
+        "{told}"
+    );
+}
+
+#[test]
+fn one_request_leads_to_a_bounded_number_of_handovers() {
+    build_engine();
+    let model = router();
+    let home = home("handover-total");
+    let _service = routed_service(&home, &model);
+    let mut w = Window::connect(&home);
+    let (a, b) = (member_bot(&mut w, "Ada"), member_bot(&mut w, "Bo"));
+    team(&mut w, "Team", &[&a, &b]);
+    w.ok("set_bot", json!({"bot": a, "stepLimit": 100}));
+    w.ok(
+        "prompt",
+        json!({"bot": a, "nonce": "n1", "text": "flood Bo"}),
+    );
+    assert_eq!(turn_over(&mut w, &a)["reason"], "done");
+    assert_eq!(mail_list(&mut w, &a).len(), 20);
+    let said = model.bodies().last().unwrap().to_string();
+    assert!(
+        said.contains("one request of your user can lead to at most 20 handovers"),
+        "{said}"
+    );
+}
+
+#[test]
+fn others_are_told_only_what_the_person_wrote_for_them() {
+    let home = home("handover-about");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let (a, b) = (w.create_bot(), w.create_bot());
+    w.ok(
+        "set_bot",
+        json!({"bot": b, "instructions": "The door code is 4711."}),
+    );
+    team(&mut w, "Team", &[&a, &b]);
+    w.ok(
+        "prompt",
+        json!({"bot": a, "nonce": "n1", "text": "nothing"}),
+    );
+    let peers =
+        || fs::read_to_string(home.join("bots").join(&a).join("peers.log")).unwrap_or_default();
+    eventually("the peers", || peers().contains("\"name\""));
+    assert!(
+        !peers().contains("4711") && !peers().contains("about"),
+        "{}",
+        peers()
+    );
+    for hidden in ["a\u{200b}b", "a\u{202e}b", "a\u{e0041}b", "two\nlines"] {
+        w.err("set_bot", json!({"bot": b, "about": hidden}));
+    }
+    w.ok("set_bot", json!({"bot": b, "about": "Reads contracts."}));
+    eventually("what it does", || peers().contains("Reads contracts."));
+    let listed = w.ok("list_bots", json!({}))["bots"].clone();
+    assert!(listed.to_string().contains("Reads contracts."), "{listed}");
+}
+
+#[test]
+fn a_handover_across_projects_asks_the_first_time_and_a_room_that_goes_takes_what_waits() {
+    build_engine();
+    let model = router();
+    let home = home("handover-across");
+    let _service = routed_service(&home, &model);
+    let mut w = Window::connect(&home);
+    let (a, c) = (member_bot(&mut w, "Ada"), member_bot(&mut w, "Cy"));
+    team(&mut w, "One", &[&a]);
+    team(&mut w, "Two", &[&c]);
+    let room = w.ok(
+        "set_room",
+        json!({"room": {"name": "Desk", "bots": [a, c]}}),
+    )["room"]["id"]
+        .clone();
+    w.ok(
+        "prompt",
+        json!({"bot": a, "nonce": "n1", "text": "ask Cy: hi"}),
+    );
+    eventually("Ada's card", || !questions(&mut w, &a).is_empty());
+    let card = questions(&mut w, &a)[0].clone();
+    assert!(card["options"].to_string().contains("Always"), "{card}");
+    w.ok(
+        "answer",
+        json!({"bot": a, "question": card["question"], "choice": "Always"}),
+    );
+    assert_eq!(turn_over(&mut w, &a)["reason"], "done");
+
+    // Once allowed for the pair, it goes without a card, and waits for a busy Cy.
+    w.ok("prompt", json!({"bot": c, "nonce": "own", "text": "slow"}));
+    let before = model.bodies().len();
+    eventually("Cy at work", || model.bodies().len() > before - 1);
+    w.ok(
+        "prompt",
+        json!({"bot": a, "nonce": "n2", "text": "ask Cy: later"}),
+    );
+    assert_eq!(turn_over(&mut w, &a)["reason"], "done");
+    mail_when(&mut w, &a, &c, "the wait", |m| {
+        m["state"] == "waiting" || m["text"] != "later"
+    });
+    w.ok("delete_room", json!({"roomId": room}));
+    let list = mail_list(&mut w, &a);
+    let later = list.iter().find(|m| m["text"] == "later").unwrap();
+    assert_eq!(later["state"], "answered", "{later}");
+    assert_eq!(later["cancelled"], true, "{later}");
+    assert_eq!(
+        later["error"],
+        "Ada and Cy no longer share a project or a room"
+    );
+    assert_eq!(w.ok("list_queue", json!({"bot": a}))["queue"], json!([]));
+    model.release();
+    assert_eq!(turn_over(&mut w, &c)["reason"], "done");
+    assert!(!model.bodies().iter().any(|b| {
+        let last = b["messages"]
+            .as_array()
+            .unwrap()
+            .last()
+            .unwrap()
+            .to_string();
+        last.contains("Message from the bot") && last.contains("later")
+    }));
+}
+
 // ---- Runs that did not happen, and keeping the Mac awake ----
 
 const HOUR: u64 = 3_600_000;
@@ -46659,6 +48353,553 @@ fn signing_in_again_over_an_ended_token_lets_the_waiting_run_go() {
     assert!(misses(&mut w).is_empty());
 }
 
+/// `a` may message `b` of its team, from outside a turn, on the fake engine.
+fn sender_and_worker(w: &mut Window) -> (String, String) {
+    let (a, b) = (w.create_bot(), w.create_bot());
+    w.ok("set_bot", json!({"bot": b, "name": "Bo"}));
+    w.ok(
+        "set_permission",
+        json!({"bot": a, "kind": "connector", "level": "always"}),
+    );
+    team(w, "Team", &[&a, &b]);
+    (a, b)
+}
+
+fn send_from_outside(w: &mut Window, from: &str, text: &str) {
+    w.ok(
+        "mcp_call",
+        json!({"bot": from, "tool": "message_bot", "arguments": {"bot": "Bo", "text": text}}),
+    );
+}
+
+/// As `send_from_outside`, to a bot that only a room brings together with `from`: the call asks
+/// the person first, and is answered Approve.
+fn send_to_a_room_mate(w: &mut Window, from: &str, text: &str) {
+    let before = mail_list(w, from).len();
+    w.send(
+        "mcp_call",
+        json!({"bot": from, "tool": "message_bot", "arguments": {"bot": "Bo", "text": text}}),
+    );
+    let question = card(w, from);
+    w.ok(
+        "answer",
+        json!({"bot": from, "question": question, "choice": "Approve"}),
+    );
+    eventually("the message sent", || mail_list(w, from).len() > before);
+}
+
+#[test]
+fn a_delivery_that_fails_goes_on_to_the_messages_behind_it() {
+    // The engine does not start, or it refuses the prompt.
+    for (name, text) in [("start", "say one"), ("prompt", "refuse_prompt")] {
+        let home = home(&format!("handover-failed-{name}"));
+        let _service = Service::start(&home);
+        let mut w = Window::connect(&home);
+        let (a, b) = sender_and_worker(&mut w);
+        w.ok("set_paused", json!({"bot": b, "paused": true}));
+        send_from_outside(&mut w, &a, text);
+        send_from_outside(&mut w, &a, text);
+        if name == "start" {
+            fs::create_dir_all(home.join("bots").join(&b)).unwrap();
+            fs::write(home.join("bots").join(&b).join("refuse-start"), "").unwrap();
+        }
+        w.ok("set_paused", json!({"bot": b, "paused": false}));
+        eventually(&format!("both answered ({name})"), || {
+            let mail = mail_list(&mut w, &a);
+            mail.iter()
+                .all(|m| m["state"] == "answered" && !m["error"].is_null())
+        });
+    }
+}
+
+#[test]
+fn a_held_queue_emptied_by_hand_gives_the_message_that_waits() {
+    for way in ["removed", "room deleted"] {
+        let home = home(&format!("handover-held-{}", &way[..4]));
+        let _service = Service::start(&home);
+        let mut w = Window::connect(&home);
+        let (a, b) = sender_and_worker(&mut w);
+        let room = w.ok(
+            "set_room",
+            json!({"room": {"name": "Desk", "bots": [a, b]}}),
+        )["room"]["id"]
+            .clone();
+        work_turn(&mut w, &b, "own");
+        send_from_outside(&mut w, &a, "say one");
+        match way {
+            "removed" => w.ok("prompt", json!({"bot": b, "nonce": "q", "text": "say own"})),
+            _ => w.ok("send_room", json!({"roomId": room, "text": "@Bo say own"})),
+        };
+        // Stop holds the user's queue.
+        w.ok("abort", json!({"bot": b}));
+        turn_over(&mut w, &b);
+        assert_eq!(mail_list(&mut w, &a)[0]["state"], "waiting", "{way}");
+        match way {
+            "removed" => w.ok("remove_queued", json!({"bot": b, "nonce": "q"})),
+            _ => w.ok("delete_room", json!({"roomId": room})),
+        };
+        eventually(&format!("the message answered ({way})"), || {
+            mail_list(&mut w, &a)[0]["answer"] == "one"
+        });
+    }
+}
+
+#[test]
+fn a_cancel_that_empties_a_held_queue_gives_the_message_that_waits() {
+    let home = home("handover-held-cancel");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let (a, b) = sender_and_worker(&mut w);
+    let c = w.create_bot();
+    w.ok("set_bot", json!({"bot": c, "name": "Cy"}));
+    w.ok(
+        "set_room",
+        json!({"room": {"name": "Other", "bots": [b, c]}}),
+    );
+    w.ok("set_paused", json!({"bot": c, "paused": true}));
+    // Bo hands on to Cy, then does its user's work while another message waits.
+    send_from_outside(&mut w, &a, &format!("tell {c} say ok"));
+    eventually("Bo hands on", || !mail_list(&mut w, &c).is_empty());
+    turn_over(&mut w, &b);
+    work_turn(&mut w, &b, "own");
+    send_from_outside(&mut w, &a, "say later");
+    w.ok("set_paused", json!({"bot": c, "paused": false}));
+    eventually("Cy's answer waits for Bo", || {
+        !w.ok("list_queue", json!({"bot": b}))["queue"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    });
+    w.ok("abort", json!({"bot": b}));
+    turn_over(&mut w, &b);
+    let seq = mail_list(&mut w, &a)[0]["seq"].clone();
+    w.ok("cancel_mail", json!({"seq": seq}));
+    eventually("the message behind it answered", || {
+        mail_list(&mut w, &a)[1]["answer"] == "later"
+    });
+}
+
+#[test]
+fn cancel_stops_an_answer_the_engine_was_sent_and_has_not_admitted() {
+    let home = home("handover-cancel-sent");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let (a, b) = sender_and_worker(&mut w);
+    let c = w.create_bot();
+    w.ok("set_bot", json!({"bot": c, "name": "Cy"}));
+    w.ok(
+        "set_room",
+        json!({"room": {"name": "Other", "bots": [b, c]}}),
+    );
+    w.ok("set_paused", json!({"bot": c, "paused": true}));
+    // Cy answers "hang": Bo's engine never admits the prompt that carries it.
+    send_from_outside(&mut w, &a, &format!("tell {c} say hang"));
+    eventually("Bo hands on", || !mail_list(&mut w, &c).is_empty());
+    turn_over(&mut w, &b);
+    w.ok("set_paused", json!({"bot": c, "paused": false}));
+    let prompts = |ops: &[String]| ops.iter().filter(|o| *o == "prompt").count();
+    eventually("the answer sent to Bo", || prompts(&ops_of(&home, &b)) == 2);
+    let before = ops_of(&home, &b).len();
+    let seq = mail_list(&mut w, &a)[0]["seq"].clone();
+    w.ok("cancel_mail", json!({"seq": seq}));
+    eventually("Bo told to stop", || {
+        ops_of(&home, &b)[before..].iter().any(|o| o == "abort")
+    });
+}
+
+#[test]
+fn a_cancel_does_not_hold_the_workers_own_prompts() {
+    let home = home("handover-cancel-own");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let (a, b) = sender_and_worker(&mut w);
+    send_from_outside(&mut w, &a, "work");
+    mail_when(&mut w, &a, &b, "Bo at work", |m| m["state"] == "working");
+    w.ok("prompt", json!({"bot": b, "nonce": "q", "text": "say own"}));
+    let seq = mail_list(&mut w, &a)[0]["seq"].clone();
+    w.ok("cancel_mail", json!({"seq": seq}));
+    eventually("Bo's own prompt run", || {
+        history_of(&mut w, &b)
+            .iter()
+            .any(|e| e["type"] == "text" && e["delta"] == "own")
+    });
+}
+
+#[test]
+fn a_check_too_long_is_refused_from_outside_a_turn_too() {
+    let home = home("handover-long-check");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let (a, _) = sender_and_worker(&mut w);
+    let call = json!({"bot": a, "tool": "message_bot",
+        "arguments": {"bot": "Bo", "text": "say one", "check": "x".repeat(5000)}});
+    let refused = w.err("mcp_call", call);
+    assert!(refused.to_string().contains("check"), "{refused}");
+    assert!(mail_list(&mut w, &a).is_empty());
+}
+
+#[test]
+fn a_brief_action_from_a_card_made_in_a_room_stays_the_rooms() {
+    build_engine();
+    let home = home("brief-room");
+    let card = json!({"title": "Triage", "summary": "Ready",
+        "actions": [proposed("a1", "message_bot", json!({"bot": "Bo", "text": "carry on"}))]});
+    let said = |text: &str| json!({"choices": [{"index": 0, "delta": {"content": text}}]});
+    let (url, requests) = scripted_model(vec![
+        tool_call_chunk("c1", "emit_brief_card", card),
+        said("Done."),
+        said("On it."),
+        said("Done."),
+    ]);
+    std::thread::spawn(move || requests.iter().count());
+    let _service = Service::start_with(&home, |c| {
+        c.env_remove("APPD_ENGINE")
+            .env_remove("BATE_MODEL_API_KEY")
+            .env("BATE_MODEL_BASE_URL", &url)
+            .env("APPD_LAN_PORT", "0");
+    });
+    let mut w = Window::connect(&home);
+    let [ann, bo] = ["Ann", "Bo"].map(|name| {
+        let bot = named_bot(&mut w, name);
+        w.ok("set_model", json!({"bot": bot, "model": "m1"}));
+        bot
+    });
+    // One project too: a device would be shown a message between them that no room made.
+    team(&mut w, "Team", &[&ann, &bo]);
+    let room = w.ok(
+        "set_room",
+        json!({"room": {"name": "Desk", "bots": [ann, bo]}}),
+    )["room"]["id"]
+        .clone();
+    w.ok("send_room", json!({"roomId": room, "text": "@Ann go"}));
+    w.wait_for(|f| f["bot"] == ann.as_str() && f["entry"]["type"] == "turn_end");
+    let card = w.ok("list_briefs", json!({"bot": ann}))["briefs"][0].clone();
+    let ran = w.ok("act_brief", decide(&ann, &card, "a1", "approve", 1));
+    assert_eq!(ran["dispatched"], true, "{ran}");
+    // A device has no rooms of chosen bots, so it is shown nothing asked in one.
+    let mut device = device_on(&mut w);
+    assert_eq!(
+        device("list_mail", json!({"bot": ann}))["data"]["mail"],
+        json!([])
+    );
+}
+
+#[test]
+fn deleting_a_bot_stops_what_others_still_do_for_it() {
+    // The bot deleted is the one that handed the work on, or the one that asked that one.
+    for gone in ["sender", "first"] {
+        let home = home(&format!("handover-delete-{gone}"));
+        let _service = Service::start(&home);
+        let mut w = Window::connect(&home);
+        let (a, b) = sender_and_worker(&mut w);
+        let c = w.create_bot();
+        w.ok("set_bot", json!({"bot": c, "name": "Cy"}));
+        w.ok(
+            "set_room",
+            json!({"room": {"name": "Other", "bots": [b, c]}}),
+        );
+        send_from_outside(&mut w, &a, &format!("tell {c} work"));
+        mail_when(&mut w, &b, &c, "Cy at work", |m| m["state"] == "working");
+        let before = ops_of(&home, &c).len();
+        let doomed = if gone == "sender" { &b } else { &a };
+        w.ok("delete_bot", json!({"bot": doomed}));
+        eventually(&format!("Cy told to stop ({gone} deleted)"), || {
+            ops_of(&home, &c)[before..].iter().any(|o| o == "abort")
+        });
+    }
+}
+
+#[test]
+fn a_bot_whose_engine_cannot_start_answers_every_waiting_message() {
+    let home = home("handover-no-folder");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let (a, b) = (w.create_bot(), w.create_bot());
+    w.ok("set_bot", json!({"bot": b, "name": "Bo"}));
+    w.ok(
+        "set_permission",
+        json!({"bot": a, "kind": "connector", "level": "always"}),
+    );
+    w.ok(
+        "set_room",
+        json!({"room": {"name": "Desk", "bots": [a, b]}}),
+    );
+    w.ok("set_paused", json!({"bot": b, "paused": true}));
+    send_to_a_room_mate(&mut w, &a, "say one");
+    send_to_a_room_mate(&mut w, &a, "say two");
+    lose_its_folder(&mut w, &home, &b);
+    w.ok("set_paused", json!({"bot": b, "paused": false}));
+    eventually("both answered", || {
+        mail_list(&mut w, &a)
+            .iter()
+            .all(|m| m["state"] == "answered" && !m["error"].is_null())
+    });
+}
+
+#[test]
+fn a_room_that_stops_sharing_cancels_what_waits_before_its_queue_is_released() {
+    for way in ["deleted", "left"] {
+        let home = home(&format!("handover-room-gone-{way}"));
+        let _service = Service::start(&home);
+        let mut w = Window::connect(&home);
+        let (a, b, c) = (w.create_bot(), w.create_bot(), w.create_bot());
+        w.ok("set_bot", json!({"bot": b, "name": "Bo"}));
+        w.ok(
+            "set_permission",
+            json!({"bot": a, "kind": "connector", "level": "always"}),
+        );
+        let room = w.ok(
+            "set_room",
+            json!({"room": {"name": "Desk", "bots": [a, b, c]}}),
+        )["room"]["id"]
+            .clone();
+        work_turn(&mut w, &b, "own");
+        send_to_a_room_mate(&mut w, &a, "say one");
+        w.ok("send_room", json!({"roomId": room, "text": "@Bo say own"}));
+        w.ok("abort", json!({"bot": b}));
+        turn_over(&mut w, &b);
+        match way {
+            "deleted" => w.ok("delete_room", json!({"roomId": room})),
+            _ => w.ok(
+                "set_room",
+                json!({"room": {"id": room, "name": "Desk", "bots": [a, c]}}),
+            ),
+        };
+        let mail = mail_when(&mut w, &a, &b, "the message ended", |m| {
+            m["state"] != "waiting"
+        });
+        assert_eq!(mail["cancelled"], true, "{way}: {mail}");
+    }
+}
+
+/// Bo's own prompt queued behind the handover it works on, on the fake engine.
+fn working_with_an_own_prompt_waiting(w: &mut Window) -> (String, String, Value) {
+    let (a, b) = sender_and_worker(w);
+    send_from_outside(w, &a, "work");
+    mail_when(w, &a, &b, "Bo at work", |m| m["state"] == "working");
+    w.ok("prompt", json!({"bot": b, "nonce": "q", "text": "say own"}));
+    let seq = mail_list(w, &a)[0]["seq"].clone();
+    (a, b, seq)
+}
+
+#[test]
+fn a_cancel_after_stop_does_not_start_what_the_stop_holds() {
+    let home = home("handover-stop-cancel");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let (_, b, seq) = working_with_an_own_prompt_waiting(&mut w);
+    let hold = home.join("bots").join(&b).join("hold-abort");
+    fs::write(&hold, "").unwrap();
+    w.ok("abort", json!({"bot": b}));
+    fs::remove_file(&hold).unwrap();
+    // The turn has not ended yet: the cancel's own abort ends it.
+    w.ok("cancel_mail", json!({"seq": seq}));
+    assert_eq!(turn_over(&mut w, &b)["reason"], "aborted");
+    let queue = w.ok("list_queue", json!({"bot": b}));
+    assert_eq!(queue["queuePaused"], true, "{queue}");
+    assert_eq!(queue["queue"].as_array().unwrap().len(), 1, "{queue}");
+}
+
+#[test]
+fn a_cancel_lets_own_prompts_go_on_when_the_turn_end_restarts_the_engine() {
+    let home = home("handover-cancel-restart");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let (a, b, seq) = working_with_an_own_prompt_waiting(&mut w);
+    // Moved to another folder during the turn, so the engine is restarted when it ends.
+    let id = w.ok("list_projects", json!({}))["projects"][0]["id"].clone();
+    let folder = home.with_extension("moved");
+    fs::create_dir_all(&folder).unwrap();
+    w.ok(
+        "set_project",
+        json!({"project": {"id": id, "name": "Team", "bots": [a, b], "folder": folder}}),
+    );
+    w.ok("cancel_mail", json!({"seq": seq}));
+    eventually("Bo's own prompt run", || {
+        history_of(&mut w, &b)
+            .iter()
+            .any(|e| e["type"] == "text" && e["delta"] == "own")
+    });
+}
+
+#[test]
+fn deleting_a_bot_releases_the_queue_its_answer_left_empty_and_says_it_was_deleted() {
+    let home = home("handover-delete-held");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let (a, b) = sender_and_worker(&mut w);
+    let (c, d) = (w.create_bot(), w.create_bot());
+    w.ok("set_bot", json!({"bot": c, "name": "Cy"}));
+    w.ok(
+        "set_room",
+        json!({"room": {"name": "Other", "bots": [b, c, d]}}),
+    );
+    w.ok(
+        "set_permission",
+        json!({"bot": d, "kind": "connector", "level": "always"}),
+    );
+    w.ok("set_paused", json!({"bot": c, "paused": true}));
+    send_from_outside(&mut w, &a, &format!("tell {c} say ok"));
+    eventually("Bo hands on", || !mail_list(&mut w, &c).is_empty());
+    turn_over(&mut w, &b);
+    work_turn(&mut w, &b, "own");
+    send_to_a_room_mate(&mut w, &d, "say dee");
+    w.ok("set_paused", json!({"bot": c, "paused": false}));
+    eventually("Cy's answer waits for Bo", || {
+        !w.ok("list_queue", json!({"bot": b}))["queue"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    });
+    w.ok("abort", json!({"bot": b}));
+    turn_over(&mut w, &b);
+    w.ok("delete_bot", json!({"bot": a}));
+    eventually("Dee's message answered", || {
+        mail_list(&mut w, &d)[0]["answer"] == "dee"
+    });
+}
+
+#[test]
+fn a_deleted_asker_is_told_as_deleted_not_as_a_cancel() {
+    let home = home("handover-deleted-reason");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let (a, b) = sender_and_worker(&mut w);
+    let c = w.create_bot();
+    w.ok("set_bot", json!({"bot": c, "name": "Cy"}));
+    w.ok(
+        "set_room",
+        json!({"room": {"name": "Other", "bots": [b, c]}}),
+    );
+    send_from_outside(&mut w, &a, &format!("tell {c} work"));
+    mail_when(&mut w, &b, &c, "Cy at work", |m| m["state"] == "working");
+    w.ok("delete_bot", json!({"bot": a}));
+    let under = mail_when(&mut w, &b, &c, "it ended", |m| m["state"] == "answered");
+    assert!(
+        under["error"].as_str().unwrap().contains("was deleted"),
+        "{under}"
+    );
+}
+
+#[test]
+fn a_refused_queued_prompt_holds_the_queue_so_that_the_person_can_resume_it() {
+    let home = home("queue-refused");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    work_turn(&mut w, &bot, "own");
+    w.ok(
+        "prompt",
+        json!({"bot": bot, "nonce": "q", "text": "refuse_prompt"}),
+    );
+    w.ok("abort", json!({"bot": bot}));
+    turn_over(&mut w, &bot);
+    w.ok("resume_queue", json!({"bot": bot}));
+    eventually("the queue held again", || {
+        let queue = w.ok("list_queue", json!({"bot": bot}));
+        queue["queuePaused"] == true && queue["queue"].as_array().unwrap().len() == 1
+    });
+    assert!(history_of(&mut w, &bot).iter().any(|e| {
+        e["type"] == "notice"
+            && e["text"]
+                .as_str()
+                .is_some_and(|t| t.contains("no room for it"))
+    }));
+}
+
+#[test]
+fn a_chat_stop_does_not_start_what_the_person_stopped() {
+    let (home, telegram) = (home("channel-stop-held"), Telegram::start());
+    let _service = Service::start_with(&home, |c| {
+        c.env("APPD_ENGINE", home.join("fake-engine"))
+            .env("BATE_TELEGRAM_API", &telegram.base);
+    });
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    w.ok("set_model", json!({"bot": bot, "model": "gpt-test"}));
+    let on = json!({"bot": bot, "kind": "telegram"});
+    let mut with_token = on.clone();
+    with_token["token"] = json!(Telegram::TOKEN);
+    w.ok("set_channel", with_token);
+    let code = w.ok("pair_channel", on)["code"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    telegram.say(7, &code);
+    assert!(telegram.heard(7, 1).contains("Paired"));
+    work_turn(&mut w, &bot, "own");
+    w.ok(
+        "prompt",
+        json!({"bot": bot, "nonce": "q", "text": "say held"}),
+    );
+    w.ok("abort", json!({"bot": bot}));
+    turn_over(&mut w, &bot);
+    // The active conversation is another one.
+    let held = w.ok("list_conversations", json!({"bot": bot}))["conversations"][0]["id"].clone();
+    let other = w.ok("new_conversation", json!({"bot": bot}))["conversation"]["id"].clone();
+    w.ok("compact", json!({"bot": bot, "conversation": other}));
+    telegram.say(7, "/stop");
+    assert_eq!(telegram.heard(7, 2), "Stopped.");
+    let queue = w.ok("list_queue", json!({"bot": bot, "conversation": held}));
+    assert_eq!(queue["queuePaused"], true, "{queue}");
+    assert_eq!(queue["queue"].as_array().unwrap().len(), 1, "{queue}");
+}
+
+#[test]
+fn a_brief_card_of_a_turn_on_an_answer_counts_to_the_request_that_led_to_it() {
+    build_engine();
+    let home = home("brief-request");
+    let card = json!({"title": "Triage", "summary": "Ready",
+        "actions": [proposed("a1", "message_bot", json!({"bot": "Bo", "text": "carry on"}))]});
+    let said = |text: &str| json!({"choices": [{"index": 0, "delta": {"content": text}}]});
+    let (url, requests) = scripted_model(vec![
+        tool_call_chunk("c1", "message_bot", json!({"bot": "Bo", "text": "triage"})),
+        said("Done."),
+        said("Bo is done."),
+        tool_call_chunk("c2", "emit_brief_card", card),
+        said("Done."),
+        said("On it."),
+        said("Done."),
+    ]);
+    std::thread::spawn(move || requests.iter().count());
+    let _service = Service::start_with(&home, |c| {
+        c.env_remove("APPD_ENGINE")
+            .env_remove("BATE_MODEL_API_KEY")
+            .env("BATE_MODEL_BASE_URL", &url);
+    });
+    let mut w = Window::connect(&home);
+    let [ann, bo] = ["Ann", "Bo"].map(|name| {
+        let bot = named_bot(&mut w, name);
+        w.ok("set_model", json!({"bot": bot, "model": "m1"}));
+        bot
+    });
+    team(&mut w, "Team", &[&ann, &bo]);
+    w.ok(
+        "set_permission",
+        json!({"bot": ann, "kind": "connector", "level": "always"}),
+    );
+    w.ok("set_paused", json!({"bot": bo, "paused": true}));
+    w.ok("prompt", json!({"bot": ann, "nonce": "n1", "text": "go"}));
+    turn_over(&mut w, &ann);
+    w.ok("set_paused", json!({"bot": bo, "paused": false}));
+    let mut card = Value::Null;
+    eventually("the card", || {
+        card = w.ok("list_briefs", json!({"bot": ann}))["briefs"][0].clone();
+        !card.is_null()
+    });
+    w.ok("act_brief", decide(&ann, &card, "a1", "approve", 1));
+    let db = rusqlite::Connection::open(home.join("app.db")).unwrap();
+    let requests: Vec<i64> = db
+        .prepare("SELECT request FROM mail ORDER BY seq")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[0], requests[1], "{requests:?}");
+}
+
 #[test]
 fn a_note_is_not_saved_over_the_bridge_off_the_record() {
     let home = home("bridge-note-off-record");
@@ -47275,6 +49516,62 @@ fn a_recording_keeps_nothing_typed_or_chosen_and_no_query() {
 }
 
 #[test]
+fn a_recording_names_no_option_by_a_label_a_dropdown_or_a_long_id() {
+    let home = home("record-names");
+    let chrome = headless_chrome(&home);
+    let _service = Service::start_with(&home, |c| {
+        c.env("APPD_ENGINE", home.join("fake-engine"))
+            .env("APPD_CHROME", &chrome)
+            .env("BATE_BROWSER_ALLOW_LOCAL", "1");
+    });
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    let (site, _seen) = web_site();
+    w.ok("start_recording", json!({"bot": bot, "url": site}));
+
+    let mut person = DevTools::connect(&home.join("browsers").join(&bot));
+    let long = "i".repeat(61);
+    person.eval(&format!(
+        "document.body.innerHTML = '<label>Password<input type=password>\
+         <button type=button id=eye aria-label=\"Show password\">o</button></label>\
+         <div role=button><label><input type=radio><span id=wrapped>wrapped-words</span></label></div>\
+         <label><input type=radio>beside-words <input aria-label=Other id=other></label>\
+         <button id=dd aria-haspopup=listbox>listbox-words</button>\
+         <div role=listbox aria-labelledby=dd><div role=option id=opt>One</div></div>\
+         <button id=menu aria-haspopup=menu>menu-words</button>\
+         <button id=dialog aria-haspopup=dialog>dialog-words</button>\
+         <button id=popup aria-haspopup=true>popup-words</button>\
+         <button id={long}>Long</button>'"
+    ));
+    person.eval("document.getElementById('other').focus()");
+    person.type_text("typed-words");
+    person.eval("document.getElementById('other').blur()");
+    for id in [
+        "eye", "wrapped", "dd", "opt", "menu", "dialog", "popup", &long,
+    ] {
+        person.click_on(id);
+    }
+
+    let stopped = w.ok("stop_recording", json!({"bot": bot}));
+    let draft = stopped["markdown"].as_str().unwrap();
+    for named in ["\"Show password\"", "Type in \"Other\"", "\"Long\""] {
+        assert!(draft.contains(named), "{named} is not in {draft}");
+    }
+    for gone in [
+        "button \"Password\"",
+        "wrapped-words",
+        "beside-words",
+        "listbox-words",
+        "menu-words",
+        "dialog-words",
+        "popup-words",
+        "iiiiiiii",
+    ] {
+        assert!(!draft.contains(gone), "{gone} in {draft}");
+    }
+}
+
+#[test]
 fn a_step_counts_only_from_the_tab_in_front_and_twice_is_twice() {
     let (home, _service, mut w, bot) = browser_service("record-sessions");
     fs::write(home.join("twice"), "").unwrap();
@@ -47884,4 +50181,157 @@ fn pi_cli_asks_and_the_levels_decide_within_the_bots_limits() {
     assert!(argv.starts_with("--mode rpc -e "), "{argv}");
     let _ = fs::remove_dir_all(&outside);
     let _ = fs::remove_dir_all(&bin);
+}
+
+#[test]
+fn a_queued_prompt_whose_engine_cannot_open_says_why_in_its_own_conversation() {
+    let home = home("queue-no-open");
+    let mut service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    work_turn(&mut w, &bot, "own");
+    w.ok(
+        "prompt",
+        json!({"bot": bot, "nonce": "q", "text": "say held"}),
+    );
+    w.ok("abort", json!({"bot": bot}));
+    turn_over(&mut w, &bot);
+    service.kill();
+    // The engine remembers a session it cannot open, and does not start a new one either.
+    let db = rusqlite::Connection::open(home.join("app.db")).unwrap();
+    db.execute("UPDATE conversations SET session = 'gone-1'", [])
+        .unwrap();
+    drop(db);
+    let refuse = home.join("bots").join(&bot).join("refuse-start");
+    // The words of a signed-out agent, which ask for the message again.
+    fs::write(&refuse, ", then send your message again.").unwrap();
+    // A service that starts sends the waiting prompt, and the engine does not start.
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    eventually("the notice in the prompt's conversation", || {
+        history_of(&mut w, &bot).iter().any(|e| {
+            e["type"] == "notice"
+                && e["text"]
+                    .as_str()
+                    .is_some_and(|t| t.contains("cannot start"))
+        })
+    });
+    let said = history_of(&mut w, &bot)
+        .iter()
+        .filter(|e| e["type"] == "notice")
+        .filter_map(|e| e["text"].as_str().map(str::to_owned))
+        .find(|t| t.contains("cannot start"))
+        .unwrap();
+    assert!(
+        said.ends_with("It still waits: press Resume queue when this is solved."),
+        "{said}"
+    );
+    assert!(
+        !said.contains("again") && !said.contains("still waits in the queue"),
+        "{said}"
+    );
+    let queue = w.ok("list_queue", json!({"bot": bot}));
+    assert_eq!(queue["queuePaused"], true, "{queue}");
+    fs::remove_file(&refuse).unwrap();
+    w.ok("resume_queue", json!({"bot": bot}));
+    eventually("the prompt run", || {
+        history_of(&mut w, &bot)
+            .iter()
+            .any(|e| e["type"] == "text" && e["delta"] == "held")
+    });
+}
+
+#[test]
+fn what_was_still_open_when_a_bot_was_deleted_is_not_told_as_the_persons_cancel() {
+    for way in ["at work", "queued"] {
+        let home = home(&format!("handover-deleted-open-{}", &way[..2]));
+        let _service = Service::start(&home);
+        let mut w = Window::connect(&home);
+        let (a, b) = sender_and_worker(&mut w);
+        let (c, d) = (w.create_bot(), w.create_bot());
+        w.ok("set_bot", json!({"bot": c, "name": "Cy"}));
+        w.ok("set_bot", json!({"bot": d, "name": "Dee"}));
+        w.ok(
+            "set_room",
+            json!({"room": {"name": "Other", "bots": [b, c, d]}}),
+        );
+        w.ok("set_paused", json!({"bot": d, "paused": true}));
+        // Ada asks Bo, Bo asks Cy, Cy asks the paused Dee: Cy and Bo answer with that part open.
+        send_from_outside(&mut w, &a, &format!("tell {c} tell {d} say work"));
+        mail_when(&mut w, &a, &b, "Bo's answer", |m| m["state"] == "answered");
+        if way == "queued" {
+            w.ok("set_paused", json!({"bot": c, "paused": true}));
+        }
+        w.ok("set_paused", json!({"bot": d, "paused": false}));
+        // Cy goes on with Dee's answer and is at work on it, or has not been given it.
+        eventually("Dee's answer with Cy", || {
+            mail_list(&mut w, &b).iter().any(|m| {
+                m["to"] == c.as_str()
+                    && m["still"] == "Cy"
+                    && m["stillWaits"].is_null() != (way == "queued")
+            })
+        });
+        w.ok("delete_bot", json!({"bot": a}));
+        w.ok(
+            "prompt",
+            json!({"bot": b, "nonce": "next", "text": "say hi"}),
+        );
+        let mut told = String::new();
+        eventually("Bo told", || {
+            told = fs::read_to_string(home.join("bots").join(&b).join("prompts.log"))
+                .unwrap_or_default();
+            told.contains("still open of the work")
+        });
+        assert!(told.contains("was deleted"), "{told}");
+        assert!(!told.contains("user cancelled"), "{told}");
+    }
+}
+
+#[test]
+fn a_prompt_cancelled_while_its_engine_opens_does_not_strand_what_waits_behind_it() {
+    let home = home("handover-cancel-opening");
+    let mut service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let (a, b) = sender_and_worker(&mut w);
+    let c = w.create_bot();
+    w.ok("set_bot", json!({"bot": c, "name": "Cy"}));
+    w.ok(
+        "set_room",
+        json!({"room": {"name": "Other", "bots": [b, c]}}),
+    );
+    w.ok("set_paused", json!({"bot": c, "paused": true}));
+    send_from_outside(&mut w, &a, &format!("tell {c} say ok"));
+    eventually("Bo hands on", || !mail_list(&mut w, &c).is_empty());
+    turn_over(&mut w, &b);
+    w.ok("set_paused", json!({"bot": b, "paused": true}));
+    w.ok("set_paused", json!({"bot": c, "paused": false}));
+    eventually("Cy's answer waits for Bo", || {
+        !w.ok("list_queue", json!({"bot": b}))["queue"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    });
+    send_from_outside(&mut w, &a, "say later");
+    service.kill();
+    // Bo's engine is slow to say that it cannot open the conversation, and cannot start one.
+    let db = rusqlite::Connection::open(home.join("app.db")).unwrap();
+    db.execute(
+        "UPDATE conversations SET session = 'slowgone-1' WHERE bot = ?1",
+        [&b],
+    )
+    .unwrap();
+    drop(db);
+    let dir = home.join("bots").join(&b);
+    fs::write(dir.join("refuse-start"), "").unwrap();
+    let _ = fs::remove_file(dir.join("holding"));
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    w.ok("set_paused", json!({"bot": b, "paused": false}));
+    eventually("Bo's engine opening", || dir.join("holding").exists());
+    let seq = mail_list(&mut w, &a)[0]["seq"].clone();
+    w.ok("cancel_mail", json!({"seq": seq}));
+    fs::write(dir.join("go"), "").unwrap();
+    eventually("the message behind it ended", || {
+        mail_list(&mut w, &a)[1]["state"] == "answered"
+    });
 }

@@ -1580,6 +1580,14 @@ fn split_pieces(text: &str) -> Vec<String> {
 }
 
 fn truncate_chars(text: &str, max_chars: usize) -> String {
+    // Secrets go before the cut: one cut in two would not be found afterwards.
+    let redacted;
+    let text = if text.chars().count() > max_chars {
+        redacted = crate::log::redact(text);
+        &redacted
+    } else {
+        text
+    };
     let mut out: String = text.chars().take(max_chars).collect();
     if text.chars().count() > max_chars {
         out.push('…');

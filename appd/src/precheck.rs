@@ -145,7 +145,7 @@ fn killpg(child: &std::process::Child) {
 /// The first line of `out` that says something, cut to 200 characters.
 pub fn first_line(out: &str) -> Option<String> {
     let line = out.lines().map(str::trim).find(|l| !l.is_empty())?;
-    Some(line.chars().take(200).collect())
+    Some(crate::log::redacted_head(line, 200))
 }
 
 #[cfg(test)]

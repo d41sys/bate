@@ -559,7 +559,7 @@ pub fn queue_paused_banner(app: &App, k: &Tokens) -> Option<V> {
         return None;
     }
     let paused_bot = app.bot().is_some_and(|b| b.paused);
-    let words = "Queue paused after stopping the last turn.";
+    let words = "Queue paused. Waiting prompts go when you resume.";
     Some(
         controls::banner(k, words, true)
             .key("queue-paused-banner")

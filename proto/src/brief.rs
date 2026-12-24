@@ -93,6 +93,14 @@ pub struct BriefCard {
     /// goes on from that message.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mail: Option<i64>,
+    /// The work that proposed the card was asked in a room of chosen bots, and so is what an
+    /// approved action of it sends.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub in_room: bool,
+    /// The request the work that proposed the card counted to, so that an approved action of it
+    /// counts there too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request: Option<i64>,
 }
 
 /// `text` as the person is shown it: nothing in it is hidden or changes the order it reads in.

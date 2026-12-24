@@ -64,7 +64,7 @@ pub const REFINEMENTS: &[(&str, &str, &str)] = &[
 ];
 
 /// What the service keeps for Quick Ask, as the main window reads it.
-const KEPT: &str = "shell:quick";
+pub(crate) const KEPT: &str = "shell:quick";
 /// What the panel opens with.
 const CONTEXT: &str = "quick:context";
 /// The screenshot the panel asks for.
@@ -313,6 +313,8 @@ pub struct Hold {
     pub(crate) keys: Box<dyn Keys>,
     /// The shortcut held, as the service writes it, and the system's hold on it.
     held: Option<(String, Held)>,
+    /// A shortcut was sent to be saved and the service has not said how that went.
+    pub(crate) saving: bool,
     /// How many replies of `get_quick_ask` were looked at.
     seen: u64,
     /// `get_quick_ask` was asked and not yet answered: the talk key waits for the answer, so it
@@ -333,6 +335,7 @@ impl Default for Hold {
         Hold {
             keys: Box::new(NoKeys),
             held: None,
+            saving: false,
             seen: 0,
             waiting: false,
             rechecked: false,
@@ -746,7 +749,14 @@ fn follow(app: &mut App) {
     let in_settings = app.screen == Screen::Settings;
     let again = in_settings && !app.shell.quick.rechecked;
     app.shell.quick.rechecked = in_settings;
-    if replies == app.shell.quick.seen && !again {
+    // A save that is refused lets the new key go: what the service still keeps is held again.
+    let key = run_key("shortcut");
+    let mut refused_save = false;
+    if app.shell.quick.saving && !app.state.pages.saves.busy(&key) {
+        app.shell.quick.saving = false;
+        refused_save = app.state.pages.saves.error(&key).is_some();
+    }
+    if replies == app.shell.quick.seen && !again && !refused_save {
         return;
     }
     app.shell.quick.seen = replies;

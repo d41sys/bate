@@ -404,6 +404,7 @@ fn the_bot_form_saves_what_was_typed_and_picked_in_one_set_bot() {
     let mut w = settings("b1");
     replace(&mut w, &k("b1", "name"), "Maplewood");
     replace(&mut w, &k("b1", "instructions"), "Keep the notes short.");
+    replace(&mut w, &k("b1", "about"), "Keeps the notes.");
     press(&mut w, &k("b1", "icon-wrench"));
     replace(&mut w, &k("b1", "rounds"), "12");
     replace(&mut w, &k("b1", "color"), "2F8F83");
@@ -420,7 +421,7 @@ fn the_bot_form_saves_what_was_typed_and_picked_in_one_set_bot() {
     assert_eq!(
         the_request(&w, "set_bot"),
         json!({"bot": "b1", "name": "Maplewood", "instructions": "Keep the notes short.",
-            "avatar": "wrench", "color": "#2f8f83", "stepLimit": 12})
+            "about": "Keeps the notes.", "avatar": "wrench", "color": "#2f8f83", "stepLimit": 12})
     );
     bot_is(&mut w, |b| b.name == "Maplewood");
     saved(&mut w, &k("b1", "look"));
@@ -655,7 +656,8 @@ fn the_tokens_say_what_was_used_and_the_limits_are_saved_with_what_they_stop() {
     press(&mut w, &k("b1", "save-limits"));
     assert_eq!(
         the_request(&w, "set_token_limit"),
-        json!({"bot": "b1", "day": 250000, "month": null, "stops": "everything"})
+        json!({"bot": "b1", "day": 250000, "month": null, "stops": "everything",
+            "handover": null})
     );
     saved(&mut w, &k("b1", "limits"));
     // The limits are read again after they were saved, and the boxes hold what the service has.

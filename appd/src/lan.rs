@@ -1070,6 +1070,8 @@ fn filter_lan_frame(body: &[u8]) -> LanFrame {
                     "autoRouteFast",
                     "browserProfile",
                     "extraFolders",
+                    // What the other bots are told of this one goes into their prompts.
+                    "about",
                 ]
                     .iter()
                     .any(|k| f.get(*k).is_some()))
@@ -1589,6 +1591,9 @@ mod tests {
     /// The commands that were refused to a device before the list was turned round: each is still
     /// refused. A new command goes in this list or in `ALLOWED_OVER_LAN`, never in neither.
     const REFUSED_OVER_LAN: &[&str] = &[
+        "list_rooms",
+        "set_room",
+        "delete_room",
         "lan_status",
         "set_lan",
         "pair_device",

@@ -142,6 +142,8 @@ pub mod channels;
 #[cfg(feature = "gui")]
 pub mod first_run;
 #[cfg(feature = "gui")]
+pub mod handover;
+#[cfg(feature = "gui")]
 pub mod mail;
 #[cfg(feature = "gui")]
 pub mod memory;
@@ -167,6 +169,8 @@ pub mod projects_made_up;
 pub mod quick_ask;
 #[cfg(feature = "gui")]
 pub mod room;
+#[cfg(feature = "gui")]
+pub mod rooms;
 #[cfg(feature = "gui")]
 pub mod routine_card;
 pub mod routines;

@@ -708,6 +708,12 @@ pub fn redact(text: &str) -> String {
     proto::secrets::scrub(text, guard.values().map(|(n, v)| (n.as_str(), v.as_str())))
 }
 
+/// The first `chars` characters of `text`, its secrets taken out before the cut: a secret cut
+/// in two would not be found afterwards.
+pub fn redacted_head(text: &str, chars: usize) -> String {
+    redact(text).chars().take(chars).collect()
+}
+
 /// Scrubs `text` against active secrets belonging to `bot`.
 pub fn redact_for_bot(bot: &str, text: &str) -> String {
     let prefix = format!("secret:{bot}:");

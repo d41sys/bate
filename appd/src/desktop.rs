@@ -497,6 +497,8 @@ fn check_call_allowed(call: &Call, denylist: &Denylist) -> Result<(), String> {
 /// Defense-in-depth enforcement on helper replies: enforces byte caps and re-checks active
 /// context and window listings against the local denylist.
 fn sanitize_reply(kind: ReplyKind, output: String, denylist: &Denylist) -> Result<String, String> {
+    // Secrets go before any of the cuts below: one cut in two would not be found afterwards.
+    let output = crate::log::redact(&output);
     match kind {
         ReplyKind::Look => Ok(truncate_utf8_bytes(&output, MAX_TREE_BYTES).0),
         ReplyKind::ActiveContext => {

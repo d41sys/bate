@@ -1067,6 +1067,8 @@ fn check(file: BotFile, now: u64) -> Result<Checked, String> {
         instructions: file.instructions,
         avatar: file.avatar,
         color: file.color,
+        // Written by the person for their own bots; a file from elsewhere brings none.
+        about: String::new(),
     };
 
     let at_most = |what: &str, n: usize, most: usize| {
