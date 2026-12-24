@@ -734,8 +734,12 @@ fn prepare_recipe(
     })
 }
 
-/// Shortens `text` to at most `max` bytes, at a character's edge.
+/// Shortens `text` to at most `max` bytes, at a character's edge. What is shortened has its
+/// secrets taken out first: a secret cut in two would not be found afterwards.
 fn cut(text: &mut String, max: usize) {
+    if text.len() > max {
+        *text = crate::log::redact(text);
+    }
     let mut end = text.len().min(max);
     while !text.is_char_boundary(end) {
         end -= 1;
@@ -1630,6 +1634,8 @@ struct Running {
     /// they were sent into. One still here when the turn ends never reached it, and goes to the
     /// bot as the next prompt in that same mode.
     steered: Vec<(String, TurnMode)>,
+    /// A cancel told this turn to stop, so its end holds none of the bot's own prompts.
+    cancel_stop: bool,
     /// The conversation the engine has open, which its events belong to. It changes only
     /// between turns.
     conversation: String,
@@ -1699,6 +1705,8 @@ pub enum McpReply {
         action: String,
         /// The message whose work proposed the card: what this action sends goes on from it.
         mail: Option<i64>,
+        /// Its card was made for a room of chosen bots: see [`BriefCard::in_room`].
+        in_room: bool,
         /// The call failed before anything outside happened.
         not_sent: bool,
     },
@@ -1852,12 +1860,21 @@ fn check_about(about: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Refuses an acceptance `check` of a handover that is not one command within the bound.
+fn check_is_one_command(check: Option<&str>) -> Result<(), String> {
+    match check {
+        Some(c) if c.trim().is_empty() || c.chars().count() > proto::MAX_CHECK => Err(format!(
+            "`check` must be one command of 1 to {} characters",
+            proto::MAX_CHECK
+        )),
+        _ => Ok(()),
+    }
+}
+
 /// A call's arguments as a handover's row holds them: the short values, the long ones cut.
 fn step_args(args: &serde_json::Map<String, Value>) -> Value {
     let cut = |v: &Value| match v {
-        Value::String(s) => Some(Value::String(crate::log::redact(
-            &s.chars().take(ABOUT_CHARS).collect::<String>(),
-        ))),
+        Value::String(s) => Some(Value::String(crate::log::redacted_head(s, ABOUT_CHARS))),
         Value::Number(_) | Value::Bool(_) => Some(v.clone()),
         _ => None,
     };
@@ -4296,6 +4313,9 @@ impl Core {
                 // A worker whose acceptance command runs has no turn to stop: the command stops.
                 if command == "abort" {
                     self.stop_check(&bot);
+                    if let Some(r) = self.engines.get_mut(&bot) {
+                        r.cancel_stop = false;
+                    }
                 }
                 let op = match command {
                     "abort" => Op::Abort,
@@ -4403,12 +4423,10 @@ impl Core {
                 let Some(conversation) = waited else {
                     return Err(("no_such_prompt", "that prompt is not waiting".into()));
                 };
-                if self.store.queue(&bot).map_err(internal)?.is_empty() {
-                    self.queue_paused.remove(&bot);
-                }
                 self.broadcast(
                     &json!({"type": "queue_changed", "bot": bot, "conversation": conversation}),
                 );
+                self.queue_shrunk(&bot);
                 Ok(Some(json!({})))
             }
             "resume_queue" => {
@@ -7953,6 +7971,15 @@ impl Core {
     /// What `delete_bot` does once the bot's folder is in the Trash: its engine, what waits for
     /// it, its browser and its rows go.
     fn forget_bot(&mut self, bot: &str) -> Result<Vec<browser::Handle>, Refusal> {
+        // What others still do for it stops: once its messages are gone with it, nothing would
+        // hold that work to what it, and those who asked it, may do.
+        let mut workers = HashSet::new();
+        for mail in self.live_mail().map_err(internal)? {
+            let asked = self.store.mail_askers(mail.seq).map_err(internal)?;
+            if asked.iter().any(|a| a == bot) {
+                workers.extend(self.end_handover(mail.seq).into_iter().map(|m| m.to));
+            }
+        }
         self.on_engine_gone(bot);
         self.cancel_mcp_bridge(bot, "the bot was deleted");
         // Its acceptance command, if one still runs, ends with it; whoever waits is told.
@@ -8004,6 +8031,9 @@ impl Core {
         }
         if project.is_some() {
             self.projects_changed(&[bot.to_owned()]);
+        }
+        for worker in &workers {
+            self.drain_queue(worker);
         }
         self.broadcast(&json!({"type": "bots_changed"}));
         Ok(browsers)
@@ -8662,7 +8692,7 @@ impl Core {
                                 bot: name.clone(),
                                 generation,
                                 name: connector.to_owned(),
-                                why: why.chars().take(500).collect(),
+                                why: crate::log::redacted_head(&why, 500),
                             });
                         }
                     }
@@ -8741,6 +8771,7 @@ impl Core {
                 browsing: None,
                 typing: None,
                 steered: Vec::new(),
+                cancel_stop: false,
                 conversation: conversation.clone(),
                 session_of: None,
                 opening: 0,
@@ -10511,6 +10542,15 @@ impl Core {
         }
     }
 
+    /// Waiting prompts of `bot` were taken out by hand. With none left, what the person stopped
+    /// is nothing to hold any more, and what waits behind it goes on.
+    fn queue_shrunk(&mut self, bot: &str) {
+        if self.store.queue(bot).is_ok_and(|q| q.is_empty()) {
+            self.queue_paused.remove(bot);
+        }
+        self.drain_queue(bot);
+    }
+
     fn drain_queue(&mut self, bot: &str) {
         if self.queue_paused.contains(bot) {
             return;
@@ -10628,7 +10668,7 @@ impl Core {
             if n > left && !news.is_empty() {
                 break;
             }
-            news.push(line.chars().take(left).collect::<String>());
+            news.push(crate::log::redacted_head(&line, left));
             // The line break that joins it counts too.
             left = left.saturating_sub(n + 1);
             if left == 0 {
@@ -10829,12 +10869,7 @@ impl Core {
             return Err("a bot cannot message itself".into());
         }
         // The engine checks it too; this is the service's own bound on what becomes a command.
-        if check.is_some_and(|c| c.trim().is_empty() || c.chars().count() > proto::MAX_CHECK) {
-            return Err(format!(
-                "`check` must be one command of 1 to {} characters",
-                proto::MAX_CHECK
-            ));
-        }
+        check_is_one_command(check)?;
         if self.is_paused(from) {
             return Err("you are paused, so your message was not sent".into());
         }
@@ -10861,7 +10896,7 @@ impl Core {
         let parent = self.working_mail(from);
         self.check_chain(parent, to, &name)?;
         let round = self.next_round(from, parent)?;
-        let request = self.request_of(from, parent)?;
+        let request = self.request_of(Some(from), parent)?;
         let in_room = self.in_room(from, parent);
         let cap = self
             .store
@@ -10979,8 +11014,8 @@ impl Core {
 
     /// The request a handover of `from` is part of, 0 for the first of a new one; an error
     /// when that request has had all the handovers one may lead to.
-    fn request_of(&self, from: &str, parent: Option<i64>) -> Result<i64, String> {
-        let running = self.engines.get(from);
+    fn request_of(&self, from: Option<&str>, parent: Option<i64>) -> Result<i64, String> {
+        let running = from.and_then(|from| self.engines.get(from));
         let of = |seq| {
             let mail = self.store.mail(seq).map_err(|e| e.to_string())?;
             Ok::<_, String>(mail.map(|m| m.request))
@@ -11076,10 +11111,21 @@ impl Core {
     /// The person cancels the handover `seq`: its worker stops, and so does all that was
     /// handed on from it, through what has answered as well. Nothing of it starts later.
     fn cancel_handover(&mut self, seq: i64) {
+        for mail in self.end_handover(seq) {
+            self.drain_queue(&mail.to);
+            self.queue_shrunk(&mail.from);
+        }
+    }
+
+    /// Ends all of the handover `seq` without giving anyone what waits behind it; its messages.
+    fn end_handover(&mut self, seq: i64) -> Vec<store::Mail> {
         let root = match self.store.mail(seq) {
             Ok(Some(mail)) => mail,
-            Ok(None) => return,
-            Err(e) => return log!("message {seq} not read: {e}"),
+            Ok(None) => return Vec::new(),
+            Err(e) => {
+                log!("message {seq} not read: {e}");
+                return Vec::new();
+            }
         };
         let mut all = vec![root];
         all.extend(self.under(seq));
@@ -11098,19 +11144,29 @@ impl Core {
         }
         // A turn that goes on with an answer from inside it stops, and no other starts.
         let seqs: HashSet<i64> = all.iter().map(|m| m.seq).collect();
+        let of = |caller: &Caller| caller.mail().is_some_and(|m| seqs.contains(&m));
         let going: Vec<String> = self
             .engines
             .iter_mut()
             .filter_map(|(bot, r)| {
-                r.call
-                    .take_if(|c| c.caller.mail().is_some_and(|m| seqs.contains(&m)))
-                    .map(|_| bot.clone())
+                let turn = r.call.take_if(|c| of(&c.caller)).is_some();
+                // Sent and not yet admitted: the abort follows it.
+                let sent = r.waiting.values().any(|w| match w {
+                    Waiter::Peer { caller, .. } => of(caller),
+                    Waiter::Queued { prompt, caller, .. } => {
+                        let answer = prompt.nonce.strip_prefix("answer-");
+                        caller.as_ref().is_some_and(of)
+                            || answer
+                                .and_then(|n| n.parse().ok())
+                                .is_some_and(|n| seqs.contains(&n))
+                    }
+                    _ => false,
+                });
+                (turn || sent).then(|| bot.clone())
             })
             .collect();
         for bot in going {
-            if let Err((_, e)) = self.send_op(&bot, Op::Abort, Waiter::Quiet) {
-                log!("bot {bot}: not stopped: {e}");
-            }
+            self.abort_cancelled(&bot);
         }
         for mail in &all {
             match self
@@ -11128,10 +11184,7 @@ impl Core {
             log!("message {seq}: cancel not kept: {e}");
         }
         self.broadcast(&json!({"type": "mail_changed"}));
-        for mail in &all {
-            self.drain_queue(&mail.to);
-            self.drain_queue(&mail.from);
-        }
+        all
     }
 
     /// Stops the work on the open handover `mail`. `true`: its sender waited for it, and has
@@ -11170,17 +11223,31 @@ impl Core {
                 stop = true;
             } else if let Some(caller) = r.waiting.values().find_map(|w| match w {
                 // The engine has not taken the prompt yet: the abort follows it.
-                Waiter::Peer { caller, .. } if caller.mail() == Some(seq) => Some(caller),
+                Waiter::Peer { caller, .. }
+                | Waiter::Queued {
+                    caller: Some(caller),
+                    ..
+                } if caller.mail() == Some(seq) => Some(caller),
                 _ => None,
             }) {
                 waiting = sender(caller);
                 stop = true;
             }
         }
-        if stop && let Err((_, e)) = self.send_op(&bot, Op::Abort, Waiter::Quiet) {
-            log!("bot {bot}: not stopped: {e}");
+        if stop {
+            self.abort_cancelled(&bot);
         }
         self.answer_mail(seq, Err(CANCELLED.into()), waiting)
+    }
+
+    /// Stops the turn of `bot` for a cancel. Unlike Stop, this holds none of its own prompts.
+    fn abort_cancelled(&mut self, bot: &str) {
+        if let Some(r) = self.engines.get_mut(bot) {
+            r.cancel_stop = true;
+        }
+        if let Err((_, e)) = self.send_op(bot, Op::Abort, Waiter::Quiet) {
+            log!("bot {bot}: not stopped: {e}");
+        }
     }
 
     fn under(&self, seq: i64) -> Vec<store::Mail> {
@@ -11191,29 +11258,34 @@ impl Core {
     }
 
     /// The bot that still works on a part of the answered handover `mail`.
-    fn still(&self, mail: &store::Mail) -> Option<String> {
+    fn still(&self, mail: &store::Mail) -> Option<(String, bool)> {
         let under = self.under(mail.seq);
         self.still_of(mail, &under.iter().collect::<Vec<_>>())
     }
 
-    /// `still`, told of what is under `mail` only.
-    fn still_of(&self, mail: &store::Mail, under: &[&store::Mail]) -> Option<String> {
+    /// `still`, told of what is under `mail` only. `true` with a name: that bot has the part
+    /// still to do, and does not work on it now.
+    fn still_of(&self, mail: &store::Mail, under: &[&store::Mail]) -> Option<(String, bool)> {
         if mail.state != "answered" || mail.cancelled {
             return None;
         }
-        if let Some(open) = under.iter().find(|m| m.state != "answered") {
-            return Some(self.name_of(&open.to));
+        let open = |m: &&&store::Mail| m.state != "answered";
+        if let Some(on) = under.iter().filter(open).find(|m| m.state != "waiting") {
+            return Some((self.name_of(&on.to), false));
         }
-        if let Some(due) = under
-            .iter()
-            .find(|m| self.store.queued(&format!("answer-{}", m.seq)) == Ok(true))
-        {
-            return Some(self.name_of(&due.from));
-        }
-        self.engines.iter().find_map(|(bot, r)| {
+        let busy = self.engines.iter().find_map(|(bot, r)| {
             let on = r.call.as_ref().and_then(|c| c.caller.mail())?;
             (r.busy && (on == mail.seq || under.iter().any(|m| m.seq == on)))
-                .then(|| self.name_of(bot))
+                .then(|| (self.name_of(bot), false))
+        });
+        busy.or_else(|| {
+            let waits = under.iter().find(open).map(|m| &m.to).or_else(|| {
+                under
+                    .iter()
+                    .find(|m| self.store.queued(&format!("answer-{}", m.seq)) == Ok(true))
+                    .map(|m| &m.from)
+            })?;
+            Some((self.name_of(waits), true))
         })
     }
 
@@ -11287,8 +11359,11 @@ impl Core {
                 row["unreported"] = json!(true);
             }
             let still = self.still_of(&m, under);
-            if let Some(still) = &still {
-                row["still"] = json!(still);
+            if let Some((name, waits)) = &still {
+                row["still"] = json!(name);
+                if *waits {
+                    row["stillWaits"] = json!(true);
+                }
             }
             if m.state != "answered"
                 && let Some((tool, args)) = self
@@ -11418,6 +11493,7 @@ impl Core {
                     self.broadcast(
                         &json!({"type": "queue_changed", "bot": bot, "conversation": conversation}),
                     );
+                    self.queue_shrunk(&bot);
                 }
             }
             Err(e) => log!("room {room}: waiting messages not removed: {e}"),
@@ -11474,28 +11550,36 @@ impl Core {
     /// Gives the bot the first message waiting in its inbox, if it can take it now: it is not
     /// paused, it is free and none of its own prompts waits. Else it stays there, and
     /// `drain_queue` comes back to it.
+    /// A message whose delivery fails is answered with why, and the one behind it is tried.
     fn deliver_mail(&mut self, bot: &str) {
-        let queued = !self.store.queue(bot).is_ok_and(|q| q.is_empty());
-        if self.is_paused(bot) || !self.free(bot) || queued {
-            return;
-        }
-        let mail = match self.store.mail_in("waiting", Some(bot)) {
-            Ok(waiting) => waiting.into_iter().next(),
-            Err(e) => return log!("bot {bot}: inbox not read: {e}"),
-        };
-        let Some(mail) = mail else { return };
-        let prompt = Self::mail_prompt(mail.seq, &self.name_of(&mail.from), &mail.text);
-        let caller = Caller::Mail { seq: mail.seq };
-        match self.send_prompt(bot, prompt, |p| Waiter::Peer { caller, prompt: p }) {
-            Ok(()) => {
-                if let Err(e) = self.store.set_mail(mail.seq, "working", None, None) {
-                    log!("bot {bot}: message {} not updated: {e}", mail.seq);
-                }
-                self.set_mail_conversation(mail.seq, bot);
-                self.broadcast(&json!({"type": "mail_changed"}));
+        let mut tried = None;
+        loop {
+            let queued = !self.store.queue(bot).is_ok_and(|q| q.is_empty());
+            if self.is_paused(bot) || !self.free(bot) || queued {
+                return;
             }
-            Err((_, e)) => {
-                self.answer_mail(mail.seq, Err(e), None);
+            let mail = match self.store.mail_in("waiting", Some(bot)) {
+                Ok(waiting) => waiting.into_iter().next(),
+                Err(e) => return log!("bot {bot}: inbox not read: {e}"),
+            };
+            // The same one again: its answer could not be kept, so it still waits.
+            let Some(mail) = mail.filter(|m| tried != Some(m.seq)) else {
+                return;
+            };
+            tried = Some(mail.seq);
+            let prompt = Self::mail_prompt(mail.seq, &self.name_of(&mail.from), &mail.text);
+            let caller = Caller::Mail { seq: mail.seq };
+            match self.send_prompt(bot, prompt, |p| Waiter::Peer { caller, prompt: p }) {
+                Ok(()) => {
+                    if let Err(e) = self.store.set_mail(mail.seq, "working", None, None) {
+                        log!("bot {bot}: message {} not updated: {e}", mail.seq);
+                    }
+                    self.set_mail_conversation(mail.seq, bot);
+                    return self.broadcast(&json!({"type": "mail_changed"}));
+                }
+                Err((_, e)) => {
+                    self.answer_mail(mail.seq, Err(e), None);
+                }
             }
         }
     }
@@ -12580,8 +12664,16 @@ impl Core {
                 self.stop_check(bot);
                 let running_busy =
                     self.occupied(bot) || self.engines.get(bot).is_some_and(|r| r.compacting > 0);
-                if running_busy && let Err((_, e)) = self.send_op(bot, Op::Abort, Waiter::Quiet) {
-                    log!("bot {bot}: /stop abort not sent: {e}");
+                if let Some(r) = self.engines.get_mut(bot) {
+                    r.cancel_stop = false;
+                }
+                if running_busy {
+                    if let Err((_, e)) = self.send_op(bot, Op::Abort, Waiter::Quiet) {
+                        log!("bot {bot}: /stop abort not sent: {e}");
+                    }
+                } else {
+                    // No turn's end will come to what waits for this bot.
+                    self.drain_queue(bot);
                 }
                 self.say(bot, kind, chat, "Stopped.");
             }
@@ -13275,7 +13367,7 @@ impl Core {
         } else {
             (act.tool.clone(), Risk::Medium)
         };
-        act.label = label.chars().take(proto::brief::MAX_LABEL).collect();
+        act.label = crate::log::redacted_head(&label, proto::brief::MAX_LABEL);
         act.risk = risk;
         act.preview = proto::brief::shown_call(&act.tool, &act.arguments);
         if let Some(builtin) = builtin {
@@ -13633,6 +13725,7 @@ impl Core {
                 brief: card.id.clone(),
                 action: action_id.to_owned(),
                 mail: card.mail,
+                in_room: card.in_room,
                 not_sent: false,
             };
             // A page tool that turns out to have consequences the card did not show is not
@@ -14992,7 +15085,7 @@ impl Core {
             }
             "nothing_to_report" => {
                 let reason = arguments.get("reason").and_then(Value::as_str);
-                let reason = reason.unwrap_or("").chars().take(500).collect();
+                let reason = crate::log::redacted_head(reason.unwrap_or(""), 500);
                 self.on_event(bot, Event::Silent { reason });
                 let said = Ok("Marked silent: nothing to report.".to_owned());
                 self.finish_mcp_bridge(bot, conversation, call_id, said, reply);
@@ -15097,18 +15190,21 @@ impl Core {
             }
             return;
         }
-        // An approved Brief action goes on from the work that proposed it.
-        let parent = match &reply {
-            McpReply::Brief { mail, .. } => *mail,
+        // An approved Brief action goes on from the work that proposed its card, whatever the
+        // bot does by now: both where it counts and where it is shown come from the card.
+        let card = match &reply {
+            McpReply::Brief { mail, in_room, .. } => Some((*mail, *in_room)),
             _ => None,
         };
+        let parent = card.and_then(|(mail, _)| mail);
+        let running = card.is_none().then_some(bot);
         let cap = self.store.token_limit(bot).ok().and_then(|l| l.handover);
-        let res = self
-            .check_chain(parent, &peer.id, &peer.name)
+        let res = check_is_one_command(check)
+            .and_then(|()| self.check_chain(parent, &peer.id, &peer.name))
             .and_then(|()| self.room_in_inbox(&peer.id))
-            .and_then(|()| self.request_of(bot, parent))
+            .and_then(|()| self.request_of(running, parent))
             .and_then(|request| {
-                let in_room = self.in_room(bot, parent);
+                let in_room = card.map_or_else(|| self.in_room(bot, parent), |(_, room)| room);
                 let waits = NewMail {
                     from: bot,
                     to: &peer.id,
@@ -17186,7 +17282,7 @@ impl Core {
     ) {
         let error = error
             .filter(|s| !s.is_empty())
-            .map(|s| s.chars().take(500).collect());
+            .map(|s| crate::log::redacted_head(&s, 500));
         let entry = self
             .connector_reports
             .entry(bot.to_owned())
@@ -18243,6 +18339,7 @@ impl Core {
                 let conversation = r.conversation.clone();
                 let held = conversation.clone();
                 let mail = self.working_mail(bot);
+                let in_room = self.in_room(bot, mail);
                 // Who the work is for bounds what an approval may do: unread, the card is not
                 // kept at all.
                 match self.askers(bot) {
@@ -18257,6 +18354,7 @@ impl Core {
                             at_ms: now_ms(),
                             askers,
                             mail,
+                            in_room,
                         };
                         match self.store.put_brief(&card) {
                             Ok(_) => self.brief_changed(&card),
@@ -18419,7 +18517,7 @@ impl Core {
                                 {
                                     let marked_target = proto::reveal::mark_plain(t.trim());
                                     let mut truncated: String =
-                                        marked_target.chars().take(500).collect();
+                                        crate::log::redacted_head(&marked_target, 500);
                                     if marked_target.chars().count() > 500 {
                                         truncated.push('…');
                                     }
@@ -18534,7 +18632,12 @@ impl Core {
                 let steered = std::mem::take(&mut r.steered);
                 self.requeue(bot, &conversation, steered);
             }
+            let cancel = self
+                .engines
+                .get_mut(bot)
+                .is_some_and(|r| std::mem::take(&mut r.cancel_stop));
             if matches!(reason, proto::TurnEnd::Aborted)
+                && !cancel
                 && self.store.queue(bot).is_ok_and(|q| !q.is_empty())
             {
                 self.queue_paused.insert(bot.to_owned());
@@ -19393,7 +19496,9 @@ impl Core {
                 match error {
                     Some(e) => {
                         self.chat_routine_failed(bot, &caller, &e);
-                        self.answer_caller(bot, caller, Err(e))
+                        self.answer_caller(bot, caller, Err(e));
+                        // No turn will end to bring what waits behind it.
+                        self.drain_queue(bot);
                     }
                     None => {
                         let routine = match &caller {
@@ -21230,7 +21335,8 @@ impl Core {
         let hash =
             crate::download::hex(digest::digest(&digest::SHA256, answer.as_bytes()).as_ref());
         let cut = answer.len() > MAX_WATCHED;
-        let seen = &answer[..answer.floor_char_boundary(MAX_WATCHED)];
+        let seen = cap_utf8(&answer, MAX_WATCHED);
+        let seen = seen.as_str();
         let history = r.dedupe_history.unwrap_or(1) as usize;
         let before = r.last_check.take().unwrap_or_default();
         let diff_from_last = !before.hash.is_empty() && before.hash != hash;
@@ -21565,7 +21671,8 @@ impl Core {
         let hash =
             crate::download::hex(digest::digest(&digest::SHA256, answer.as_bytes()).as_ref());
         let cut = answer.len() > MAX_WATCHED;
-        let seen = &answer[..answer.floor_char_boundary(MAX_WATCHED)];
+        let seen = cap_utf8(&answer, MAX_WATCHED);
+        let seen = seen.as_str();
         let scrubbed_watch = cap_utf8(&self.scrub_str_for_bot(bot, seen), MAX_WATCHED);
         let before_hash = r.last_check.as_ref().map_or("", |c| c.hash.as_str());
         let history = r.dedupe_history.unwrap_or(1) as usize;
@@ -22116,16 +22223,12 @@ impl Core {
         };
         let line = match structured {
             Some(val) => {
-                let compact = serde_json::to_string(val).unwrap_or_default();
-                if compact.len() > MAX_AFTER_STRUCTURED_BYTES {
-                    let end = compact.floor_char_boundary(MAX_AFTER_STRUCTURED_BYTES);
-                    compact[..end].to_owned()
-                } else {
-                    compact
-                }
+                let mut compact = serde_json::to_string(val).unwrap_or_default();
+                cut(&mut compact, MAX_AFTER_STRUCTURED_BYTES);
+                compact
             }
             None => (said.lines().rev().map(str::trim).find(|l| !l.is_empty()))
-                .map(|l| l.chars().take(1000).collect::<String>())
+                .map(|l| crate::log::redacted_head(l, 1000))
                 .unwrap_or_default(),
         };
         for (target, r) in all {
@@ -22531,11 +22634,9 @@ struct Testing {
 }
 
 fn cap_utf8(text: &str, max_bytes: usize) -> String {
-    if text.len() <= max_bytes {
-        text.to_owned()
-    } else {
-        text[..text.floor_char_boundary(max_bytes)].to_owned()
-    }
+    let mut text = text.to_owned();
+    cut(&mut text, max_bytes);
+    text
 }
 
 fn run_of(outcome: RunOutcome, error: Option<String>) -> RoutineRun {

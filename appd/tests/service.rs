@@ -48139,3 +48139,25 @@ fn a_brief_action_from_a_card_made_in_a_room_stays_the_rooms() {
         json!([])
     );
 }
+
+#[test]
+fn deleting_a_bot_stops_what_others_still_do_for_it() {
+    // The bot deleted is the one that handed the work on, or the one that asked that one.
+    for gone in ["sender", "first"] {
+        let home = home(&format!("handover-delete-{gone}"));
+        let _service = Service::start(&home);
+        let mut w = Window::connect(&home);
+        let (a, b) = sender_and_worker(&mut w);
+        let c = w.create_bot();
+        w.ok("set_bot", json!({"bot": c, "name": "Cy"}));
+        w.ok("set_room", json!({"room": {"name": "Other", "bots": [b, c]}}));
+        send_from_outside(&mut w, &a, &format!("tell {c} work"));
+        mail_when(&mut w, &b, &c, "Cy at work", |m| m["state"] == "working");
+        let before = ops_of(&home, &c).len();
+        let doomed = if gone == "sender" { &b } else { &a };
+        w.ok("delete_bot", json!({"bot": doomed}));
+        eventually(&format!("Cy told to stop ({gone} deleted)"), || {
+            ops_of(&home, &c)[before..].iter().any(|o| o == "abort")
+        });
+    }
+}

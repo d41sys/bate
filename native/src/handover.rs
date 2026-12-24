@@ -138,7 +138,7 @@ fn stands(mail: Option<&Mail>, call: &Call, live: bool, asked: bool) -> Option<(
     if let Some(m) = mail {
         let word = match &m.still {
             Some(still) if !m.cancelled && m.state == "answered" => {
-                format!("Answered; {still} still works on a part")
+                format!("Answered; {still} {}", mail::still_part(m))
             }
             _ => mail::state_word(m).to_owned(),
         };

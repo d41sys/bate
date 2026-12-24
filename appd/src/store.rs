@@ -1804,7 +1804,8 @@ const TITLE_CHARS: usize = 60;
 /// squeezed, cut short.
 fn title_of(prompt: &str) -> String {
     let line = prompt.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
-    let line = line.split_whitespace().collect::<Vec<_>>().join(" ");
+    // Secrets go before the cut: one cut in two would not be found afterwards.
+    let line = crate::log::redact(&line.split_whitespace().collect::<Vec<_>>().join(" "));
     match line.char_indices().nth(TITLE_CHARS) {
         Some((end, _)) => format!("{}…", &line[..end]),
         None => line,
@@ -2157,6 +2158,8 @@ fn fallback_snippet(text: &str, strip_frontmatter: bool) -> String {
         text
     };
     let collapsed = source.split_whitespace().collect::<Vec<_>>().join(" ");
+    // Secrets go before the cut: one cut in two would not be found afterwards.
+    let collapsed = crate::log::redact(&collapsed);
     let mut chars = collapsed.chars();
     let head: String = chars.by_ref().take(FILTER_ONLY_SNIPPET_CHARS).collect();
     if chars.next().is_some() {
@@ -8819,6 +8822,7 @@ mod tests {
                     at_ms: 1,
                     askers: Vec::new(),
                     mail: None,
+                    in_room: false,
                 })
                 .unwrap();
             store.set_blocked(id, "web__x", true).unwrap();
@@ -10025,6 +10029,7 @@ mod tests {
             at_ms: 1,
             askers: Vec::new(),
             mail: None,
+            in_room: false,
         };
         let entry = serde_json::json!({"type": "brief_card", "id": "one", "actions": []});
         store.append(&kept, 1, &entry).unwrap();

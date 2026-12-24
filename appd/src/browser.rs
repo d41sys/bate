@@ -4,6 +4,7 @@
 //! the bot runs reaches the browser any other way. The user may click or type in the window:
 //! that takes the browser over, and the bot's next action waits until the user hands it back.
 
+use std::borrow::Cow;
 use crate::core::Msg;
 use crate::sys::now_ms;
 use serde_json::{Map, Value, json};
@@ -949,15 +950,15 @@ pub struct PageToolsSnapshot {
     pub dropped: usize,
 }
 
-fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> (&str, bool) {
+/// At most `max_bytes` of `s`, and whether it was cut. What is cut has its secrets taken out
+/// first: a secret cut in two would not be found afterwards.
+fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> (Cow<'_, str>, bool) {
     if s.len() <= max_bytes {
-        return (s, false);
+        return (Cow::Borrowed(s), false);
     }
-    let mut end = max_bytes;
-    while end > 0 && !s.is_char_boundary(end) {
-        end -= 1;
-    }
-    (&s[..end], true)
+    let mut s = crate::log::redact(s);
+    s.truncate(s.floor_char_boundary(max_bytes));
+    (Cow::Owned(s), true)
 }
 
 fn sanitize_inline_text(raw: &str, max_chars: usize) -> String {
@@ -1207,7 +1208,7 @@ pub fn parse_page_tools_payload(raw: &Value) -> Result<PageToolsSnapshot, String
                     truncate_utf8_bytes(&cleaned, proto::browser::MAX_PAGE_TOOL_SCHEMA_BYTES);
                 // One line: a newline in it could start a listing line or a banner of the page's own.
                 let one_line =
-                    sanitize_inline_text(cut, proto::browser::MAX_PAGE_TOOL_SCHEMA_BYTES);
+                    sanitize_inline_text(&cut, proto::browser::MAX_PAGE_TOOL_SCHEMA_BYTES);
                 if one_line.is_empty() {
                     (None, false)
                 } else {
@@ -1219,7 +1220,7 @@ pub fn parse_page_tools_payload(raw: &Value) -> Result<PageToolsSnapshot, String
                     let cleaned = proto::safety::strip_special_tokens(&s);
                     let (cut, was_cut) =
                         truncate_utf8_bytes(&cleaned, proto::browser::MAX_PAGE_TOOL_SCHEMA_BYTES);
-                    (Some(cut.to_owned()), was_cut)
+                    (Some(cut.into_owned()), was_cut)
                 }
                 Err(_) => (None, false),
             },
@@ -1532,7 +1533,7 @@ pub fn parse_call_page_tool_result(tool_name: &str, raw: &Value) -> Result<Strin
     if bounded.is_empty() {
         out.push_str("(no output)");
     } else {
-        out.push_str(bounded);
+        out.push_str(&bounded);
         if was_cut {
             out.push_str("\n[output truncated]");
         }
@@ -2651,7 +2652,7 @@ impl Chrome {
             let why = e["exception"]["description"]
                 .as_str()
                 .or(e["text"].as_str());
-            let why: String = why.unwrap_or("an error").chars().take(300).collect();
+            let why = crate::log::redacted_head(why.unwrap_or("an error"), 300);
             return Err(format!("the page refused: {why}"));
         }
         Ok(result["result"]["value"].clone())
@@ -2683,7 +2684,7 @@ impl Chrome {
             let why = e["exception"]["description"]
                 .as_str()
                 .or(e["text"].as_str());
-            let why: String = why.unwrap_or("an error").chars().take(300).collect();
+            let why = crate::log::redacted_head(why.unwrap_or("an error"), 300);
             return Err(format!("the page refused: {why}"));
         }
         Ok(result["result"]["value"].clone())
@@ -3126,7 +3127,7 @@ impl Chrome {
                 for b in digest.as_ref() {
                     hex.push_str(&format!("{b:02x}"));
                 }
-                let snippet: String = text.chars().take(400).collect();
+                let snippet = crate::log::redacted_head(text, 400);
                 return Ok(json!({
                     "sha256": hex,
                     "url": url,

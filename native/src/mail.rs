@@ -78,8 +78,10 @@ pub struct Mail {
     pub step: Option<Doing>,
     /// The open question the work waits for, the worker's or one further down.
     pub needs: Option<Needs>,
-    /// Answered, and yet this bot still works on a part of it.
+    /// Answered, and yet this bot has a part of it still to do or at work.
     pub still: Option<String>,
+    /// That part waits: nobody works on it now.
+    pub still_waits: bool,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -109,6 +111,15 @@ fn key(bot: &str) -> String {
 /// A message answered with a reason instead of an answer: the other bot failed, or it was cancelled.
 pub fn failed(m: &Mail) -> bool {
     m.state == "answered" && m.error.as_deref().is_some_and(|e| !e.is_empty())
+}
+
+/// What the bot an answered handover names in `still` has left to do with it.
+pub(crate) fn still_part(m: &Mail) -> &'static str {
+    if m.still_waits {
+        "is still to do a part"
+    } else {
+        "still works on a part"
+    }
 }
 
 /// How a handover stands, as its tag says it.
@@ -348,7 +359,7 @@ pub fn banner(app: &App, k: &Tokens, bot: &str) -> Option<V> {
                     what.push(check_of(app, k, m.seq, c));
                 }
                 if let Some(still) = &m.still {
-                    what.push(addons::small(k, &format!("{still} still works on a part.")));
+                    what.push(addons::small(k, &format!("{still} {}.", still_part(m))));
                 }
                 if m.state == "answered" {
                     what.push(if failed(m) {
