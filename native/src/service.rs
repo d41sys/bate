@@ -50,6 +50,11 @@ pub fn note_of(out: &Output) -> Option<String> {
             .map(str::trim)
             .find(|l| !l.is_empty())
             .unwrap_or("it stopped without a reason");
+        // A line of the service's log starts with its time in milliseconds.
+        let why = match why.split_once(' ') {
+            Some((time, rest)) if time.parse::<u64>().is_ok() => rest,
+            _ => why,
+        };
         return Some(format!("Bate's service could not be started: {why}"));
     }
     first
@@ -82,10 +87,13 @@ mod tests {
             )),
             Some("macOS needs your approval: switch on Bate in Login Items.".into())
         );
-        let failed = note_of(&out(1, "", "log line\nappd: move it to /Applications\n")).unwrap();
-        assert!(
-            failed.ends_with("appd: move it to /Applications"),
-            "{failed}"
+        assert_eq!(
+            note_of(&out(
+                1,
+                "",
+                "log line\n1700000000000 appd: move it to /Applications\n"
+            )),
+            Some("Bate's service could not be started: appd: move it to /Applications".into())
         );
     }
 
