@@ -2223,8 +2223,10 @@ impl Browser {
                 }
                 Ok(Work::Flush(reply)) => {
                     self.last_used = Instant::now();
-                    if let (Some(chrome), Some(page)) = (self.chrome.as_mut(), &self.page) {
-                        chrome.flush(page);
+                    if let Some(chrome) = self.chrome.as_mut()
+                        && let Some(page) = chrome.page.clone()
+                    {
+                        chrome.flush(&page);
                     }
                     let _ = reply.send(());
                 }
