@@ -6,6 +6,7 @@
 mod codex;
 mod pi;
 
+use crate::processes;
 use crate::tools::{OUTPUT_CAP, kill_group, lock};
 use proto::agents::{Agent, Cli as Kind, Plan, Resume, cli_rest};
 use proto::connectors::{Connector, Transport};
@@ -67,8 +68,8 @@ struct TurnOutcome {
     end: Event,
 }
 
-/// The running CLI's process group, or 0. A CLI is started under this lock, so an abort either
-/// comes first, and nothing starts, or finds the group to kill.
+/// The running CLI, which leads a process group, or 0. A CLI is started under this lock, so an
+/// abort either comes first, and nothing starts, or finds what to end.
 static CHILD_PID: Mutex<i32> = Mutex::new(0);
 
 fn out(event: &Event) {
@@ -84,7 +85,7 @@ fn out(event: &Event) {
 fn kill_child() {
     let pid = std::mem::take(&mut *lock(&CHILD_PID));
     if pid > 0 {
-        kill_group(pid);
+        processes::end(pid, &[]);
     }
 }
 

@@ -8761,8 +8761,8 @@ impl Core {
         Ok(())
     }
 
-    /// Has the installed agent of `bot` ended, its whole process group with it, and started again
-    /// with a new token, so that nothing it still runs can use Bate's tools in a later turn. With
+    /// Has the installed agent of `bot` ended, with all it started, and started again with a
+    /// new token, so that nothing it still runs can use Bate's tools in a later turn. With
     /// `load` it loads the open conversation again; an agent that cannot goes on, without them.
     fn renew_agent(&mut self, bot: &str, load: bool) -> Result<(), Refusal> {
         if let Some(bridge) = self.engines.get(bot).and_then(|r| r.mcp_bridge.as_ref()) {

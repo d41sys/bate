@@ -2,7 +2,8 @@
 //! a tool runs: each ask becomes the engine's `question`.
 
 use super::{CHILD_PID, ParseState, TurnParams, cap_text, handle_pi, kill_child, out, shown_args};
-use crate::tools::{kill_group, lock};
+use crate::processes;
+use crate::tools::lock;
 use proto::permissions::{APPROVE, DENY, Kind};
 use proto::safety::{check_builtin_sensitive_path, check_credential_path, redact_tool_secrets};
 use proto::{Event, TurnMode};
@@ -137,7 +138,7 @@ fn converse(p: &TurnParams, stdout: impl BufRead, st: &mut ParseState) -> Result
         thread::sleep(END_GRACE);
         let running = lock(&CHILD_PID);
         if pid > 0 && *running == pid {
-            kill_group(pid);
+            processes::end(pid, &[]);
         }
     });
     for line in lines {

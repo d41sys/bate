@@ -10,6 +10,7 @@ mod mcp;
 mod memory;
 mod model;
 mod outline;
+mod processes;
 mod router;
 mod safety;
 mod session;
