@@ -527,9 +527,12 @@ fn ask(app: &mut App, name: &str, label: &str, mode: Mode) {
         label: label.to_owned(),
         mode,
     });
-    if mode != Mode::Remove {
-        let preview = preview_key(&bot.id, name);
+    let preview = preview_key(&bot.id, name);
+    // Why the last look at the list failed is over with the next press.
+    if mode != Mode::Remove || app.state.pages.error(&preview).is_some() {
         app.state.unwatch(&preview);
+    }
+    if mode != Mode::Remove {
         app.read_now(&preview, "preview_agent", json!({"name": name}));
     }
 }

@@ -1414,6 +1414,10 @@ fn what_cannot_be_looked_at_says_why_by_the_adapters_row() {
     native::window::rest(&mut w.rt);
     assert!(shows(&mut w.rt, "The list is not reachable."));
     assert!(!has_key(&mut w.rt, &k("b3", "adapter-sheet")));
+    // It was said of that look: another press, even one that is taken back, is past it.
+    press(&mut w, &k("b3", "adapter-remove-scout-agent"));
+    press(&mut w, &k("b3", "adapter-cancel"));
+    assert!(!shows(&mut w.rt, "The list is not reachable."));
 }
 
 /// b3's Settings where the scout agent was found as `command` with `adapter`, and the list has
