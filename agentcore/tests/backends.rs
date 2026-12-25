@@ -815,19 +815,22 @@ fn cli_engine_opencode_stream_tools_usage_and_multi_turn_resume() {
     let work_dir = temp_dir("cli-opencode-work");
     let fake = work_dir.join("fake-opencode.sh");
     let args_log = work_dir.join("opencode-args.log");
+    let prompts = work_dir.join("opencode-prompts.log");
 
     write_exec_script(
         &fake,
         &format!(
             r#"#!/bin/sh
 printf '%s\n' "$*" >> "{}"
+{{ cat; echo; }} >> "{}"
 printf '%s\n' '{{"type":"tool_use","sessionID":"oc-sess-99","part":{{"callID":"oc_c1","tool":"bash","state":{{"status":"running","input":{{"command":"ls"}}}}}}}}'
 printf '%s\n' '{{"type":"tool_use","sessionID":"oc-sess-99","part":{{"callID":"oc_c1","tool":"bash","state":{{"status":"completed","input":{{"command":"ls"}},"output":"README.md\n"}}}}}}'
 printf '%s\n' '{{"type":"text","sessionID":"oc-sess-99","part":{{"text":"Found README.md."}}}}'
 printf '%s\n' '{{"type":"step_finish","sessionID":"oc-sess-99","part":{{"tokens":{{"input":200,"output":35,"cache":{{"read":60}}}}}}}}'
 printf '%s\n' '{{"type":"step_finish","sessionID":"oc-sess-99","part":{{"tokens":{{"input":50,"output":10,"cache":{{"read":15}}}}}}}}'
 "#,
-            args_log.display()
+            args_log.display(),
+            prompts.display()
         ),
     );
 
@@ -931,6 +934,11 @@ printf '%s\n' '{{"type":"step_finish","sessionID":"oc-sess-99","part":{{"tokens"
         lines[1].starts_with("run --format json --model openai/gpt-5 --session oc-sess-99"),
         "turn 2 missing --session resume: {}",
         lines[1]
+    );
+    // On its command line `opencode` puts a prompt with a space in quotes.
+    assert_eq!(
+        fs::read_to_string(&prompts).unwrap(),
+        "inspect repo\nnext step\n"
     );
 }
 

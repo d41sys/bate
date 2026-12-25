@@ -19,6 +19,8 @@ use crate::sys::{self, log};
 
 /// How long the shell may take: a login shell runs the user's rc files, which may wait for anything.
 const WAIT: Duration = Duration::from_secs(5);
+/// How long it may take when it is asked again, with nobody waiting for the answer.
+const WAIT_AGAIN: Duration = Duration::from_secs(120);
 /// Rc files may print what they like: the answer is what lies between these.
 const BEGIN: &str = "bate-path-begin:";
 const END: &str = ":bate-path-end";
@@ -26,6 +28,9 @@ const END: &str = ":bate-path-end";
 const MAX_OUTPUT: usize = 1 << 16;
 
 static COMBINED: OnceLock<OsString> = OnceLock::new();
+/// What a shell that did not answer in time said when it was asked again; it takes the place of
+/// `COMBINED`.
+static LATER: OnceLock<OsString> = OnceLock::new();
 static WARMING: AtomicBool = AtomicBool::new(false);
 /// The folders the person's own Terminal looks in, as far as the shell said; unset where it did
 /// not.
@@ -33,14 +38,16 @@ static SHELL_OWN: OnceLock<OsString> = OnceLock::new();
 
 /// The combined `PATH`, read from the shell once per run, at the first call. That call waits for
 /// the shell (up to `WAIT`): the caller must not be the thread that answers requests, unless a
-/// call on a thread of its own has made the answer ready.
+/// call on a thread of its own has made the answer ready. A shell that is slower is asked again
+/// in the background, and its folders are there from then on.
 pub fn get() -> &'static OsStr {
-    COMBINED.get_or_init(combined).as_os_str()
+    let first = COMBINED.get_or_init(combined);
+    LATER.get().unwrap_or(first).as_os_str()
 }
 
 /// Returns the combined `PATH` if it has already been warmed, without spawning a login shell.
 pub fn try_get() -> Option<&'static OsStr> {
-    COMBINED.get().map(OsString::as_os_str)
+    COMBINED.get().map(|_| get())
 }
 
 /// Returns the warmed combined `PATH` immediately if available; otherwise returns the current
@@ -127,16 +134,30 @@ pub fn is_executable_on_path(bin: &str, path_env: Option<&OsStr>) -> bool {
 }
 
 fn combined() -> OsString {
-    let all = join(&login_paths(), local_bin().as_os_str());
+    with_bates_folders(&login_paths(WAIT).unwrap_or_else(|own| {
+        let _ = thread::Builder::new()
+            .name("login-path-again".into())
+            .spawn(|| {
+                if let Ok(all) = login_paths(WAIT_AGAIN) {
+                    let _ = LATER.set(with_bates_folders(&all));
+                }
+            });
+        own
+    }))
+}
+
+fn with_bates_folders(paths: &OsStr) -> OsString {
+    let all = join(paths, local_bin().as_os_str());
     let mut dirs: Vec<PathBuf> = env::split_paths(&all).filter(|d| d.is_absolute()).collect();
     dirs.push(crate::adapters::bin_dir());
     env::join_paths(dirs).unwrap_or(all)
 }
 
-fn login_paths() -> OsString {
+/// `Err`: the service's own folders alone, since the shell did not say its.
+fn login_paths(wait: Duration) -> Result<OsString, OsString> {
     let own = join(&env::var_os("PATH").unwrap_or_default(), OsStr::new(""));
     let count = |p: &OsStr| env::split_paths(p).filter(|d| d.is_absolute()).count();
-    match from_shell() {
+    match from_shell(wait) {
         Ok(shell) => {
             let _ = SHELL_OWN.set(shell.clone());
             let all = join(&own, &shell);
@@ -147,11 +168,11 @@ fn login_paths() -> OsString {
                 count(&all).saturating_sub(own_count),
                 own_count
             );
-            all
+            Ok(all)
         }
         Err(why) => {
             log!("login shell PATH not read ({why}): the service's own is used");
-            own
+            Err(own)
         }
     }
 }
@@ -202,9 +223,9 @@ fn shell_command(shell: &Path) -> (PathBuf, Vec<String>) {
 }
 
 /// What the user's login shell has as `PATH`.
-fn from_shell() -> Result<OsString, String> {
+fn from_shell(wait: Duration) -> Result<OsString, String> {
     let shell = env::var_os("SHELL").map(PathBuf::from).unwrap_or_default();
-    read_shell_path(&shell, WAIT)
+    read_shell_path(&shell, wait)
 }
 
 fn read_shell_path(shell: &Path, wait: Duration) -> Result<OsString, String> {

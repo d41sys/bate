@@ -848,6 +848,9 @@ fn build_cli_command_in(
             }
         }
         Kind::OpenCode => {
+            // Its prompt goes over stdin: one on the command line that has a space reaches the
+            // model in quotes, with those in it escaped.
+            cmd.stdin(Stdio::piped());
             cmd.args(["run", "--format", "json"]);
             if let Some(m) = &p.model {
                 cmd.args(["--model", m]);
@@ -859,7 +862,7 @@ fn build_cli_command_in(
     }
     cmd.args(&p.extra_args);
     // The prompt of an `rpc` turn goes over the protocol.
-    if !asks_over_rpc(p) {
+    if !asks_over_rpc(p) && p.kind != Kind::OpenCode {
         cmd.arg("--").arg(&p.prompt);
     }
     Ok((cmd, mcp_guard))
@@ -900,7 +903,14 @@ fn run_turn_thread(p: TurnParams, tx: Sender<Input>) {
     };
     let _child_guard = ChildGroupGuard(child.id() as i32);
 
-    let (stdin, stdout) = (child.stdin.take(), child.stdout.take());
+    let (mut stdin, stdout) = (child.stdin.take(), child.stdout.take());
+    if p.kind == Kind::OpenCode
+        && let Some(mut stdin) = stdin.take()
+    {
+        let prompt = p.prompt.clone();
+        // An `opencode` that is gone shows as the end of its output.
+        thread::spawn(move || stdin.write_all(prompt.as_bytes()));
+    }
     let Some(stdout) = stdout else {
         kill_child();
         let _ = tx.send(Input::TurnDone(TurnOutcome {
@@ -1344,7 +1354,8 @@ mod tests {
     fn build_cli_command_places_extra_args_before_double_dash_and_prompt() {
         // `codex` is told its model and prompt over its protocol, not on the command line.
         // So is `pi` in Act, over `rpc`.
-        for kind in [Kind::Claude, Kind::Omp, Kind::OpenCode] {
+        // `opencode` takes its prompt on stdin.
+        for kind in [Kind::Claude, Kind::Omp] {
             let params = TurnParams {
                 kind,
                 program: kind.default_bin().into(),
