@@ -547,6 +547,36 @@ echo '{"method":"turn/completed","params":{"threadId":"thread-77","turn":{"statu
 }
 
 #[test]
+fn cli_engine_codex_shows_a_reply_that_is_stopped_before_its_end() {
+    let dir = temp_dir("cli-codex-stopped");
+    let fake = dir.join("fake-codex.sh");
+    // The reply begins, and nothing more comes.
+    write_exec_script(
+        &fake,
+        &codex_script(
+            r#"echo '{"method":"item/agentMessage/delta","params":{"threadId":"thread-77","itemId":"msg_1","delta":"Half a"}}'"#,
+        ),
+    );
+    let fake = fake.to_string_lossy().into_owned();
+    let mut eng = EngineProc::start(&dir, &dir, &["cli", "codex", &fake]);
+    eng.send(Op::Start { bot: "b".into() });
+    eng.send(prompt_op("go", "n1"));
+    loop {
+        match eng.next_event() {
+            Event::Text { delta } => {
+                assert_eq!(delta, "Half a");
+                eng.send(Op::Abort);
+            }
+            Event::TurnEnd { reason, .. } => {
+                assert_eq!(reason, TurnEnd::Aborted);
+                break;
+            }
+            _ => {}
+        }
+    }
+}
+
+#[test]
 fn cli_engine_pi_stream_tools_usage_and_session_file() {
     let bot_dir = temp_dir("cli-pi-bot");
     let work_dir = temp_dir("cli-pi-work");

@@ -7626,21 +7626,54 @@ fn claude_adapter(dir: &Path, version: &str) -> PathBuf {
     path
 }
 
-#[test]
-fn a_login_shell_that_is_slow_when_the_service_starts_is_asked_again() {
-    let home = home("slow-shell");
-    let tools = home.join("tools");
-    program(&tools, "opencode");
-    // The first time it is still busy when the service has waited long enough.
+/// A login shell with the folder `tools` on its `PATH`, which has `opencode`. The first time it is
+/// asked it is still busy when the service has waited long enough.
+fn slow_shell(home: &Path, tools: &Path) {
+    program(tools, "opencode");
     let asked = home.join("asked");
     fake_shell(
-        &home,
+        home,
         &format!(
             "if [ ! -e '{0}' ]; then : > '{0}'; exec /bin/sleep 600; fi; printf 'bate-path-begin:%s:bate-path-end' '{1}'",
             asked.display(),
             tools.display()
         ),
     );
+}
+
+/// Waits until the service has the folders of [`slow_shell`].
+fn slow_shell_answered(w: &mut Window) {
+    eventually("the agent that is only on the shell's PATH", || {
+        w.ok("list_agents", json!({}))["agents"][0]["label"] == "opencode"
+    });
+}
+
+#[test]
+fn an_agent_that_runs_is_not_started_anew_when_a_slow_login_shell_answers() {
+    build_engine();
+    let home = home("slow-shell-acp");
+    slow_shell(&home, &home.join("tools"));
+    let agent = home.join("agent.sh");
+    fs::write(&agent, WORKING_AGENT).unwrap();
+    fs::set_permissions(&agent, fs::Permissions::from_mode(0o755)).unwrap();
+    let _service = Service::start_with(&home, |c| {
+        c.env_remove("APPD_ENGINE").env("PATH", "/usr/bin:/bin");
+    });
+    let mut w = Window::connect(&home);
+    // It cannot open a conversation again: started anew it would remember nothing.
+    let bot = working_bot(&mut w, &home, &agent, "Ada", &["no-load"]);
+    turn(&mut w, &bot, "early", "one");
+    slow_shell_answered(&mut w);
+    turn(&mut w, &bot, "later", "two");
+    let agents = fs::read_to_string(home.join("bots").join(&bot).join("agents.pid")).unwrap();
+    assert_eq!(agents.lines().count(), 1, "{agents}");
+}
+
+#[test]
+fn a_login_shell_that_is_slow_when_the_service_starts_is_asked_again() {
+    let home = home("slow-shell");
+    let tools = home.join("tools");
+    slow_shell(&home, &tools);
     let _service = Service::start_with(&home, |c| {
         c.env("APPD_ENGINE", home.join("fake-engine"))
             .env("PATH", "/usr/bin:/bin");
@@ -7653,9 +7686,7 @@ fn a_login_shell_that_is_slow_when_the_service_starts_is_asked_again() {
     );
     // Sent before the shell has answered: the engine does not have its folders.
     turn(&mut w, &bot, "early", "say early");
-    eventually("the agent that is only on the shell's PATH", || {
-        w.ok("list_agents", json!({}))["agents"][0]["label"] == "opencode"
-    });
+    slow_shell_answered(&mut w);
     // The next turns are of an engine that has them, started once.
     turn(&mut w, &bot, "later", "say later");
     turn(&mut w, &bot, "again", "say again");
