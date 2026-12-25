@@ -1609,7 +1609,7 @@ fn tokens(usage: &Value, input: &str, output: &str) -> Option<Tokens> {
     Some(Tokens {
         input: i.unwrap_or(0),
         cached: details["cached_tokens"].as_u64().unwrap_or(0),
-        cache_write: 0,
+        cache_write: details["cache_write_tokens"].as_u64().unwrap_or(0),
         output: o.unwrap_or(0),
     })
 }
@@ -2196,14 +2196,14 @@ mod tests {
     fn a_responses_stream_counts_the_usage_of_its_completed_event() {
         let reply = read_responses(&[
             r#"data: {"type":"response.output_text.delta","delta":"hi"}"#,
-            r#"data: {"type":"response.completed","response":{"usage":{"input_tokens":50,"output_tokens":7,"input_tokens_details":{"cached_tokens":10}}}}"#,
+            r#"data: {"type":"response.completed","response":{"usage":{"input_tokens":50,"output_tokens":7,"input_tokens_details":{"cached_tokens":10,"cache_write_tokens":30}}}}"#,
         ]);
         assert_eq!(
             reply.usage,
             Some(Tokens {
                 input: 50,
                 cached: 10,
-                cache_write: 0,
+                cache_write: 30,
                 output: 7
             })
         );

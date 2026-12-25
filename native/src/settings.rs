@@ -1511,8 +1511,8 @@ fn model(cx: &Cx, app: &App, k: &Tokens) -> V {
 // ---- Notifications ----
 
 const NOTIFICATION_LEVELS: [(&str, &str); 3] = [
-    ("approvals_only", "Approvals only"),
-    ("briefs_and_approvals", "Briefs and approvals"),
+    ("approvals_only", "Approvals and problems"),
+    ("briefs_and_approvals", "Everything"),
     ("silent", "Silent"),
 ];
 
@@ -1578,7 +1578,9 @@ fn notifications(app: &App, cx: &Cx, k: &Tokens) -> V {
             forms::setting(
                 k,
                 "Level",
-                Some("When Bate alerts you while the window is not in front."),
+                Some(
+                    "When Bate alerts you while the window is not in front. A problem is a routine that failed or did not run. Everything adds finished work.",
+                ),
                 controls_of(app, k, NOTIFY_LEVEL, vec![level_select]),
             ),
             NOTIFY_LEVEL,
@@ -1610,7 +1612,9 @@ fn notifications(app: &App, cx: &Cx, k: &Tokens) -> V {
             forms::setting(
                 k,
                 "Quiet hours start",
-                Some("Local 24-hour HH:MM (empty turns quiet hours off)."),
+                Some(
+                    "Local 24-hour HH:MM (empty turns quiet hours off). What still waits is told when they end.",
+                ),
                 start_field,
             ),
             NOTIFY_QUIET,
@@ -1669,7 +1673,7 @@ fn notifications(app: &App, cx: &Cx, k: &Tokens) -> V {
                 times::day_time(&app.zone, policy.snooze_until_ms as i64, now)
             )
         } else {
-            "Pause all notifications for a while.".to_owned()
+            "Hold all notifications for a while. What still waits is told after.".to_owned()
         };
         let one_hour = small(k, "settings-notify-snooze-1h", "1 hour", Kind::Fill, true).on_press(
             |app: &mut App| {

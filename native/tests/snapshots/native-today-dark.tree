@@ -357,5 +357,5 @@ generic @0,0,1180,1800
            text @374,1377,45.45,18 t="All bots"
            text @431.45,1377,575.68,18 t=""
            text @1019.13,1377,42.87,18 t="≈ $1.13"
-          text @374,1399,688,16 t="An estimate from each model request."
+          text @374,1399,688,16 t="An estimate from published prices. A plan and a model on this Mac charge nothing per use."
   generic @1172,8,8,1784

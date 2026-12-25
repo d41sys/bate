@@ -214,7 +214,7 @@ function Notifications() {
       <Problem text={error("load")} />
       {policy && (
         <>
-          <Setting id="notifications-level" title="Level" hint="When Bate alerts you while the window is not in front." error={error("level")} saved={saved("level")}>
+          <Setting id="notifications-level" title="Level" hint="When Bate alerts you while the window is not in front. A problem is a routine that failed or did not run. Everything adds finished work." error={error("level")} saved={saved("level")}>
             <select
               value={policy.level}
               onChange={(e) => {
@@ -223,8 +223,8 @@ function Notifications() {
                 void run("level", request<NotificationPolicy>("set_notifications", { level }).then(apply));
               }}
             >
-              <option value="approvals_only">Approvals only</option>
-              <option value="briefs_and_approvals">Briefs and approvals</option>
+              <option value="approvals_only">Approvals and problems</option>
+              <option value="briefs_and_approvals">Everything</option>
               <option value="silent">Silent</option>
             </select>
           </Setting>
@@ -237,7 +237,7 @@ function Notifications() {
               );
             }}
           >
-            <Setting id="notifications-quiet-start" title="Quiet hours start" hint="Local 24-hour HH:MM (empty turns quiet hours off)." error={error("quiet")}>
+            <Setting id="notifications-quiet-start" title="Quiet hours start" hint="Local 24-hour HH:MM (empty turns quiet hours off). What still waits is told when they end." error={error("quiet")}>
               <input
                 className="short"
                 placeholder="22:00"

@@ -71,6 +71,12 @@ const MAX_STDERR_BYTES: usize = 4096;
 /// Darwin `<sys/fcntl.h>` `O_NOFOLLOW`: refuse symlinks when creating or reading temp files.
 const O_NOFOLLOW: i32 = 0x0100;
 
+/// Bate's bundle identifier; the helper's, the dictation helper's and a variant's start with it.
+const BATE_ID: &str = "com.oursnever.bate";
+/// What an action aimed at Bate is told.
+pub const BATE_WINDOW_ERROR: &str =
+    "Bate's own windows cannot be used: the desktop tool never acts on Bate.";
+
 type Raw = *const c_void;
 
 /// Owns a CoreFoundation / CoreGraphics object created under the create rule and releases it on drop.
@@ -120,6 +126,7 @@ unsafe extern "C" {
     fn AXUIElementCreateApplication(pid: i32) -> Raw;
     fn AXUIElementCreateSystemWide() -> Raw;
     fn AXUIElementGetPid(element: Raw, pid: *mut i32) -> i32;
+    fn AXUIElementCopyElementAtPosition(app: Raw, x: f32, y: f32, element: *mut Raw) -> i32;
     fn AXUIElementCopyAttributeValue(element: Raw, attribute: Raw, value: *mut Raw) -> i32;
     fn AXUIElementSetAttributeValue(element: Raw, attribute: Raw, value: Raw) -> i32;
     fn AXUIElementPerformAction(element: Raw, action: Raw) -> i32;
@@ -224,6 +231,8 @@ pub struct Win {
     pub pid: i32,
     pub owner: String,
     pub bundle_id: Option<String>,
+    /// The process's program file, if it can be told.
+    pub exe: Option<PathBuf>,
     pub title: String,
     pub width: i64,
     pub height: i64,
@@ -263,17 +272,62 @@ pub fn bundle_id_for_exe(exe: &Path) -> Option<String> {
     string(get(info.as_CFTypeRef(), "CFBundleIdentifier"))
 }
 
-fn bundle_id_for_pid(pid: i32, cache: &mut HashMap<i32, Option<String>>) -> Option<String> {
-    if let Some(cached) = cache.get(&pid) {
-        return cached.clone();
-    }
-    let resolved = pid_exe(pid).and_then(|exe| bundle_id_for_exe(&exe));
-    cache.insert(pid, resolved.clone());
-    resolved
+/// A process's program file and the bundle identifier of the app around it.
+type Program = (Option<PathBuf>, Option<String>);
+
+fn program(pid: i32, cache: &mut HashMap<i32, Program>) -> Program {
+    cache
+        .entry(pid)
+        .or_insert_with(|| {
+            let exe = pid_exe(pid);
+            let bundle = exe.as_deref().and_then(bundle_id_for_exe);
+            (exe, bundle)
+        })
+        .clone()
 }
 
-/// Refuses fail-closed if `win` belongs to a protected app, bundle ID, or sensitive window title.
+/// Whether `name` is exactly, in any case, a program or window owner of Bate's.
+fn is_bate_name(name: &str) -> bool {
+    ["bate", "bate helper", "bate-helper", "bate-voice"]
+        .iter()
+        .any(|n| name.eq_ignore_ascii_case(n))
+}
+
+/// Whether a process is Bate's (the app with its Quick Ask panel, or a helper), whatever its
+/// copy is called: by its pid, the owner of its window, its bundle identifier or its program.
+/// An unbundled build's window program is `native`, beside the service it was built with.
+fn is_bate(pid: i32, owner: &str, bundle_id: Option<&str>, exe: Option<&Path>) -> bool {
+    u32::try_from(pid).is_ok_and(|pid| pid == std::process::id())
+        || is_bate_name(owner)
+        || bundle_id.is_some_and(|id| {
+            id.to_ascii_lowercase()
+                .strip_prefix(BATE_ID)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with(['.', '-']))
+        })
+        || exe.is_some_and(|exe| {
+            exe.file_name().and_then(OsStr::to_str).is_some_and(|name| {
+                is_bate_name(name) || (name == "native" && exe.with_file_name("appd").is_file())
+            })
+        })
+}
+
+impl Win {
+    fn is_bate(&self) -> bool {
+        is_bate(
+            self.pid,
+            &self.owner,
+            self.bundle_id.as_deref(),
+            self.exe.as_deref(),
+        )
+    }
+}
+
+/// Refuses fail-closed if `win` is Bate's, or belongs to a protected app, bundle ID, or sensitive
+/// window title.
 pub fn check_window_allowed(win: &Win, denylist: &Denylist) -> Result<(), String> {
+    if win.is_bate() {
+        return Err(BATE_WINDOW_ERROR.into());
+    }
     if denylist.is_sensitive_app(&win.owner, win.bundle_id.as_deref(), Some(&win.title)) {
         return Err(SENSITIVE_APP_ERROR.into());
     }
@@ -283,7 +337,7 @@ pub fn check_window_allowed(win: &Win, denylist: &Denylist) -> Result<(), String
 /// Refuses fail-closed if any visible non-Bate window on screen matches the denylist.
 pub fn check_screen_allowed(wins: &[Win], denylist: &Denylist) -> Result<(), String> {
     for win in wins {
-        if is_bate(&win.owner) {
+        if win.is_bate() {
             continue;
         }
         check_window_allowed(win, denylist)?;
@@ -291,7 +345,7 @@ pub fn check_screen_allowed(wins: &[Win], denylist: &Denylist) -> Result<(), Str
     Ok(())
 }
 
-/// Filters all denylisted windows out of `wins`.
+/// Filters Bate's and all denylisted windows out of `wins`.
 pub fn filter_windows(wins: Vec<Win>, denylist: &Denylist) -> Vec<Win> {
     wins.into_iter()
         .filter(|w| check_window_allowed(w, denylist).is_ok())
@@ -342,7 +396,7 @@ fn every_layer() -> Vec<Win> {
     // SAFETY: `list` is a CFArray, which that call returns.
     let count = unsafe { CFArrayGetCount(list.as_CFTypeRef().cast()) };
     let mut wins = Vec::new();
-    let mut bundles = HashMap::new();
+    let mut programs = HashMap::new();
     for i in 0..count {
         // SAFETY: `i` is in range; the entries are dictionaries.
         let entry = unsafe { CFArrayGetValueAtIndex(list.as_CFTypeRef().cast(), i) };
@@ -366,11 +420,13 @@ fn every_layer() -> Vec<Win> {
             continue;
         }
         let pid = pid as i32;
+        let (exe, bundle_id) = program(pid, &mut programs);
         wins.push(Win {
             id: id as u32,
             pid,
             owner,
-            bundle_id: bundle_id_for_pid(pid, &mut bundles),
+            bundle_id,
+            exe,
             // Without Screen Recording macOS leaves the title out.
             title: string(get(entry, "kCGWindowName")).unwrap_or_default(),
             width,
@@ -388,7 +444,8 @@ pub fn windows(denylist: &Denylist) -> Vec<Win> {
     filter_windows(raw_windows(), denylist)
 }
 
-/// The apps and their windows, as the bot reads them. Denylisted windows are always omitted.
+/// The apps and their windows, as the bot reads them. Bate's and denylisted windows are always
+/// omitted.
 pub fn apps_text(wins: &[Win], denylist: &Denylist) -> String {
     let visible: Vec<&Win> = wins
         .iter()
@@ -420,7 +477,7 @@ pub fn apps_text(wins: &[Win], denylist: &Denylist) -> String {
 }
 
 /// The window the bot means: the app's `window`, or its front one. Refuses fail-closed if the
-/// requested app or matched window is on the denylist.
+/// requested app or matched window is Bate or on the denylist.
 pub fn find_target<'a>(
     raw_wins: &'a [Win],
     app: &str,
@@ -428,6 +485,9 @@ pub fn find_target<'a>(
     denylist: &Denylist,
 ) -> Result<&'a Win, String> {
     let app = app.trim();
+    if is_bate_name(app) {
+        return Err(BATE_WINDOW_ERROR.into());
+    }
     if denylist.is_sensitive_app(app, None, None) {
         return Err(SENSITIVE_APP_ERROR.into());
     }
@@ -653,17 +713,72 @@ fn settled(ready: impl Fn() -> bool) -> bool {
 
 /// The window an event at `point` lands on: the frontmost of `wins` (front to back) holding it.
 fn window_at(wins: &[Win], point: CGPoint) -> Option<u32> {
-    wins.iter()
-        .find(|w| {
-            (w.x..w.x + w.width as f64).contains(&point.x)
-                && (w.y..w.y + w.height as f64).contains(&point.y)
-        })
-        .map(|w| w.id)
+    wins.iter().find(|w| holds(w, point)).map(|w| w.id)
+}
+
+fn holds(w: &Win, point: CGPoint) -> bool {
+    (w.x..w.x + w.width as f64).contains(&point.x)
+        && (w.y..w.y + w.height as f64).contains(&point.y)
+}
+
+/// The process that draws notifications.
+const NOTIFICATIONS_ID: &str = "com.apple.notificationcenterui";
+
+/// Refuses `point` if something else of Bate's may lie there in front of `target`: a window, or
+/// a notification, whose buttons answer Bate's question. `wins` are the windows at every layer,
+/// front to back: Quick Ask's panel floats over other apps. While a notification shows, its
+/// window is as large as the screen, so `owner_at` says whose the point is; not known, it is
+/// refused. An app may draw a page in a process of its own, so any other owner will do.
+fn free_of_bate(
+    wins: &[Win],
+    target: &Win,
+    point: CGPoint,
+    owner_at: impl Fn(CGPoint) -> Option<i32>,
+) -> Result<(), String> {
+    let mut over = (wins.iter().take_while(|w| w.id != target.id)).filter(|w| holds(w, point));
+    if over.clone().any(Win::is_bate) {
+        return Err(BATE_WINDOW_ERROR.into());
+    }
+    let banner = over.find(|w| w.bundle_id.as_deref() == Some(NOTIFICATIONS_ID));
+    if banner.is_some_and(|b| owner_at(point).is_none_or(|pid| pid == b.pid)) {
+        return Err(
+            "A notification lies at that point; nothing was sent. Try again once it is gone."
+                .into(),
+        );
+    }
+    Ok(())
+}
+
+/// The process whose element is on top at `point`, as the accessibility API finds it.
+fn pid_at(point: CGPoint) -> Option<i32> {
+    // SAFETY: the created element is ours to release, which the wrapper does.
+    let system = unsafe { CFType::wrap_under_create_rule(AXUIElementCreateSystemWide()) };
+    let mut found: Raw = null();
+    // SAFETY: `system` is alive and `found` takes one element.
+    let status = unsafe {
+        AXUIElementCopyElementAtPosition(
+            system.as_CFTypeRef(),
+            point.x as f32,
+            point.y as f32,
+            &mut found,
+        )
+    };
+    if status != 0 || found.is_null() {
+        return None;
+    }
+    // SAFETY: the copy is ours (create rule) and is not null.
+    let element = unsafe { CFType::wrap_under_create_rule(found as CFTypeRef) };
+    let mut pid = 0;
+    // SAFETY: `element` is alive and `pid` takes one number.
+    (unsafe { AXUIElementGetPid(element.as_CFTypeRef(), &mut pid) } == 0).then_some(pid)
 }
 
 /// Refuses unless `win` is what an event at `point` reaches.
 fn reaches(win: &Win, point: CGPoint) -> Result<(), String> {
-    if settled(|| window_at(&raw_windows(), point) == Some(win.id)) {
+    let front = settled(|| window_at(&raw_windows(), point) == Some(win.id));
+    // Looked at last, just before the events are posted.
+    free_of_bate(&every_layer(), win, point, pid_at)?;
+    if front {
         return Ok(());
     }
     Err(format!(
@@ -1037,7 +1152,7 @@ pub fn active_context_with<F>(
 where
     F: FnOnce(&Win, &Denylist, usize) -> Result<(Option<String>, String, bool), String>,
 {
-    let front = raw_wins.iter().find(|w| !is_bate(&w.owner));
+    let front = raw_wins.iter().find(|w| !w.is_bate());
     if let Some(win) = front {
         // Always enforce the denylist fail-closed before inspecting permissions or metadata.
         check_window_allowed(win, denylist)?;
@@ -1878,12 +1993,14 @@ pub fn screen(denylist: &Denylist) -> Result<Vec<u8>, String> {
     let count = unsafe { CFArrayGetCount(list.as_CFTypeRef().cast()) };
     let mut ids = Vec::new();
     let mut visible = Vec::new();
-    let mut bundles = HashMap::new();
+    let mut programs = HashMap::new();
     for i in 0..count {
         // SAFETY: `i` is in range; the entries are dictionaries.
         let entry = unsafe { CFArrayGetValueAtIndex(list.as_CFTypeRef().cast(), i) };
         let owner = string(get(entry, "kCGWindowOwnerName")).unwrap_or_default();
-        if is_bate(&owner) {
+        let pid = int(get(entry, "kCGWindowOwnerPID")).unwrap_or(0) as i32;
+        let (exe, bundle_id) = program(pid, &mut programs);
+        if is_bate(pid, &owner, bundle_id.as_deref(), exe.as_deref()) {
             continue;
         }
         let alpha = float(get(entry, "kCGWindowAlpha")).unwrap_or(1.0);
@@ -1896,13 +2013,13 @@ pub fn screen(denylist: &Denylist) -> Result<Vec<u8>, String> {
             })
             .unwrap_or((0.0, 0.0, 0, 0));
         if alpha > 0.0 && width >= 2 && height >= 2 && !owner.is_empty() {
-            let pid = int(get(entry, "kCGWindowOwnerPID")).unwrap_or(0) as i32;
             let id = int(get(entry, "kCGWindowNumber")).unwrap_or(0) as u32;
             visible.push(Win {
                 id,
                 pid,
                 owner,
-                bundle_id: bundle_id_for_pid(pid, &mut bundles),
+                bundle_id,
+                exe,
                 title: string(get(entry, "kCGWindowName")).unwrap_or_default(),
                 width,
                 height,
@@ -1944,11 +2061,6 @@ pub fn screen(denylist: &Denylist) -> Result<Vec<u8>, String> {
     encode(image)
 }
 
-/// Bate's own windows: the app, its Quick Ask panel.
-fn is_bate(owner: &str) -> bool {
-    owner.eq_ignore_ascii_case("bate")
-}
-
 /// `NSStatusWindowLevel`: the layer of a menu-bar status item, and of the Quick Ask panel.
 const STATUS_LAYER: i64 = 25;
 /// Taller than any menu bar: a status-layer window this low is a status item, not a panel.
@@ -1957,8 +2069,8 @@ const MENU_BAR_MAX_HEIGHT: f64 = 50.0;
 /// Whether a window keeps `screencapture` from drawing the screen: one of Bate's, but not its
 /// menu-bar status item, which shows only Bate's icon and is up as long as Bate runs. The Quick
 /// Ask panel shares the status item's layer, so the window's height tells them apart.
-fn blocks_capture(owner: &str, layer: i64, height: f64) -> bool {
-    is_bate(owner) && !(layer == STATUS_LAYER && height <= MENU_BAR_MAX_HEIGHT)
+fn blocks_capture(bate: bool, layer: i64, height: f64) -> bool {
+    bate && !(layer == STATUS_LAYER && height <= MENU_BAR_MAX_HEIGHT)
 }
 
 /// Whether a window of Bate's other than its status item is on screen now, at any layer. Fails
@@ -1973,17 +2085,21 @@ fn bate_shown() -> bool {
     let list = unsafe { CFType::wrap_under_create_rule(list as CFTypeRef) };
     // SAFETY: `list` is a CFArray, which that call returns.
     let count = unsafe { CFArrayGetCount(list.as_CFTypeRef().cast()) };
+    let mut programs = HashMap::new();
     (0..count).any(|i| {
         // SAFETY: `i` is in range; the entries are dictionaries.
         let entry = unsafe { CFArrayGetValueAtIndex(list.as_CFTypeRef().cast(), i) };
         let Some(owner) = string(get(entry, "kCGWindowOwnerName")) else {
             return false;
         };
+        let pid = int(get(entry, "kCGWindowOwnerPID")).unwrap_or(0) as i32;
+        let (exe, bundle_id) = program(pid, &mut programs);
+        let bate = is_bate(pid, &owner, bundle_id.as_deref(), exe.as_deref());
         let layer = int(get(entry, "kCGWindowLayer")).unwrap_or(0);
         let height = get(entry, "kCGWindowBounds")
             .and_then(|bounds| float(get(bounds.as_CFTypeRef(), "Height")))
             .unwrap_or(f64::MAX);
-        blocks_capture(&owner, layer, height)
+        blocks_capture(bate, layer, height)
     })
 }
 
@@ -1991,7 +2107,7 @@ fn bate_shown() -> bool {
 /// with tabs between.
 pub fn windows_list(wins: &[Win], denylist: &Denylist) -> String {
     wins.iter()
-        .filter(|w| !is_bate(&w.owner) && check_window_allowed(w, denylist).is_ok())
+        .filter(|w| check_window_allowed(w, denylist).is_ok())
         .map(|w| format!("{}\t{}\t{}\n", w.id, clip(&w.owner), clip(&w.title)))
         .collect()
 }
@@ -1999,7 +2115,7 @@ pub fn windows_list(wins: &[Win], denylist: &Denylist) -> String {
 /// The text selected in the app in front of Bate's windows, or none (empty). Refuses fail-closed
 /// if the frontmost non-Bate app or window is denylisted. Never reads a password field.
 pub fn selection(raw_wins: &[Win], denylist: &Denylist) -> Result<String, String> {
-    let Some(front) = raw_wins.iter().find(|w| !is_bate(&w.owner)) else {
+    let Some(front) = raw_wins.iter().find(|w| !w.is_bate()) else {
         return Ok(String::new());
     };
     check_window_allowed(front, denylist)?;
@@ -2063,6 +2179,7 @@ mod tests {
             pid: 1,
             owner: owner.into(),
             bundle_id: None,
+            exe: None,
             title: title.into(),
             width: 500,
             height: 400,
@@ -2078,6 +2195,7 @@ mod tests {
             pid: 1,
             owner: owner.into(),
             bundle_id: Some(bundle.into()),
+            exe: None,
             title: title.into(),
             width: 500,
             height: 400,
@@ -2110,23 +2228,106 @@ mod tests {
 
     #[test]
     fn only_bates_own_windows_block_a_capture_and_its_status_item_does_not() {
+        assert!(!blocks_capture(true, STATUS_LAYER, 24.0), "the status item");
         assert!(
-            !blocks_capture("Bate", STATUS_LAYER, 24.0),
-            "the status item"
-        );
-        assert!(
-            !blocks_capture("Bate", STATUS_LAYER, 37.0),
+            !blocks_capture(true, STATUS_LAYER, 37.0),
             "on a notched display"
         );
-        assert!(blocks_capture("Bate", 0, 24.0), "a window");
-        assert!(blocks_capture("Bate", 0, 700.0));
+        assert!(blocks_capture(true, 0, 24.0), "a window");
+        assert!(blocks_capture(true, 0, 700.0));
         assert!(
-            blocks_capture("Bate", STATUS_LAYER, 340.0),
+            blocks_capture(true, STATUS_LAYER, 340.0),
             "the Quick Ask panel"
         );
-        assert!(blocks_capture("bate", 3, 200.0), "a floating panel");
-        assert!(!blocks_capture("Notes", 0, 700.0));
-        assert!(!blocks_capture("Notes", STATUS_LAYER, 24.0));
+        assert!(blocks_capture(true, 3, 200.0), "a floating panel");
+        assert!(!blocks_capture(false, 0, 700.0));
+        assert!(!blocks_capture(false, STATUS_LAYER, 24.0));
+    }
+
+    #[test]
+    fn bate_is_known_by_bundle_program_or_pid_and_not_by_a_name_that_only_contains_it() {
+        let is = |owner, bundle, exe: &str| {
+            is_bate(1, owner, bundle, (!exe.is_empty()).then(|| Path::new(exe)))
+        };
+        assert!(is("Trial", Some("com.oursnever.bate"), ""));
+        assert!(is("Trial", Some("com.oursnever.bate.helper"), ""));
+        assert!(is("Trial", Some("Com.Oursnever.Bate-trial"), ""));
+        assert!(is("Trial", None, "/tmp/Trial.app/Contents/MacOS/bate"));
+        assert!(is("Trial", None, "/tmp/target/debug/bate-helper"));
+        assert!(is("Bate Helper", None, ""));
+        assert!(is_bate(std::process::id() as i32, "x", None, None));
+        assert!(!is("Notes", Some("com.apple.Notes"), "/a/Notes"));
+        assert!(!is("Rebate", Some("com.example.rebate"), "/a/rebate"));
+        assert!(!is("Bate Calc", Some("com.oursnever.batecalc"), "/a/bated"));
+
+        // A dev window is `native` only beside the service.
+        let dir = std::env::temp_dir().join(format!("bate-dev-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let native = dir.join("native");
+        let alone = is_bate(1, "native", None, Some(&native));
+        std::fs::write(dir.join("appd"), "").unwrap();
+        let beside = is_bate(1, "native", None, Some(&native));
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(!alone && beside);
+    }
+
+    #[test]
+    fn a_trial_copy_of_bate_is_refused_as_a_target_and_left_out_of_the_lists() {
+        let dl = Denylist::new();
+        let wins = [
+            win_with_bundle(1, "Bate Trial", "com.oursnever.bate", "Trial"),
+            win(2, "Rebate", "Sheet"),
+        ];
+        for (app, window) in [("Bate", None), ("bate helper", None), ("Bate Trial", None)]
+            .into_iter()
+            .chain([("Bate Trial", Some(1))])
+        {
+            assert_eq!(
+                find_target(&wins, app, window, &dl).unwrap_err(),
+                BATE_WINDOW_ERROR
+            );
+        }
+        assert_eq!(find_target(&wins, "Rebate", None, &dl).unwrap().id, 2);
+        let missing = find_target(&wins, "Notes", None, &dl).unwrap_err();
+        for list in [apps_text(&wins, &dl), windows_list(&wins, &dl), missing] {
+            assert!(list.contains("Rebate") && !list.contains("Trial"), "{list}");
+        }
+        assert_eq!(filter_windows(wins.to_vec(), &dl).len(), 1);
+    }
+
+    #[test]
+    fn a_point_is_refused_where_bate_or_a_notification_lies_over_the_named_window() {
+        let panel = Win {
+            x: 100.0,
+            y: 100.0,
+            width: 100,
+            height: 100,
+            layer: 3,
+            ..win(1, "Bate", "Quick Ask")
+        };
+        let notes = Win {
+            pid: 7,
+            ..win(2, "Notes", "")
+        };
+        let on = CGPoint { x: 150.0, y: 150.0 };
+        let off = CGPoint { x: 50.0, y: 50.0 };
+        let ours = |wins: &[Win], point| free_of_bate(wins, &notes, point, |_| None);
+        let over = [panel.clone(), notes.clone()];
+        assert_eq!(ours(&over, on).unwrap_err(), BATE_WINDOW_ERROR);
+        assert!(ours(&over, off).is_ok(), "the panel is elsewhere");
+        assert!(
+            ours(&[notes.clone(), panel], on).is_ok(),
+            "Bate is underneath"
+        );
+
+        // A banner's window covers the screen: the point is the named app's, the banner's, or
+        // nobody can say.
+        let banner = win_with_bundle(3, "Notification Center", NOTIFICATIONS_ID, "");
+        let shown = [banner, notes.clone()];
+        let at = |owner: Option<i32>| free_of_bate(&shown, &notes, on, |_| owner);
+        assert!(at(Some(7)).is_ok() && at(Some(8)).is_ok());
+        assert!(at(Some(1)).is_err() && at(None).is_err());
+        assert!(free_of_bate(std::slice::from_ref(&notes), &notes, on, |_| None).is_ok());
     }
 
     #[test]

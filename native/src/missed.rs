@@ -4,7 +4,7 @@ use crate::app::App;
 use crate::forms::{self, Kind};
 use crate::times::{Calendar, day_time};
 use crate::tokens::*;
-use proto::routines::{Miss, MissWhy};
+use proto::routines::Miss;
 use serde_json::json;
 use weft::{El, col, row, wrap_row};
 
@@ -13,25 +13,10 @@ type V = El<App>;
 /// What is said before a routine is made that is not run late.
 pub const TOLD: &str = "If a time is missed, Bate tells you and does not run it later.";
 
-pub fn because(why: MissWhy) -> &'static str {
-    match why {
-        MissWhy::Asleep => "This Mac was asleep, or its clock was set forward.",
-        MissWhy::NotRunning => "Bate was not running.",
-        MissWhy::Paused => "The bot was paused.",
-        MissWhy::Limit => "The bot had reached its token limit.",
-        MissWhy::SpendCap => "The bot had reached its daily spend cap.",
-        MissWhy::Busy => "The bot was busy.",
-        MissWhy::SignedOut => "A connector needed a sign-in.",
-        MissWhy::Backoff => "It was held back after failed runs.",
-        MissWhy::Precheck => "Its check could not run.",
-        MissWhy::Ended => "The routine reached its end first.",
-    }
-}
-
 /// What did not happen, when and why.
 pub fn says(miss: &Miss, cal: &impl Calendar, now: i64) -> String {
     let due = day_time(cal, miss.due_ms as i64, now);
-    let why = because(miss.why);
+    let why = miss.why.says();
     let mut said = match miss.count {
         0 | 1 => format!("Did not run. It was due: {due}. {why}"),
         n => format!("Did not run {n} times. The last was due: {due}. {why}"),

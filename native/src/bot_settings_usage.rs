@@ -44,12 +44,58 @@ impl Default for Limit {
     }
 }
 
+/// What the requests of a day cost, by published prices, and the limit on it.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Spend {
+    pub today_cents: u64,
+    /// The requests of today whose price is not known.
+    pub unpriced: u64,
+    pub daily_cap_cents: Option<u64>,
+}
+
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
 pub struct Usage {
     pub today: Tally,
     pub month: Tally,
     pub limit: Limit,
+    pub spend: Spend,
+}
+
+/// What requests cost: an estimate in dollars, that nothing is charged for them, or that their
+/// price is not known.
+pub fn cost_text(cents: u64, unpriced: u64) -> String {
+    match (cents, unpriced) {
+        (0, 0) => "No charge per use".to_owned(),
+        (0, _) => "Price not known".to_owned(),
+        (_, 0) => format!("≈ ${}", dollars(cents)),
+        _ => format!("≈ ${} or more", dollars(cents)),
+    }
+}
+
+/// `200` as "2.00".
+fn dollars(cents: u64) -> String {
+    format!("{}.{:02}", cents / 100, cents % 100)
+}
+
+/// The cost of today for Settings, and what is to be known of it.
+fn spent_text(usage: &Usage) -> (String, &'static str) {
+    let (spend, today) = (&usage.spend, &usage.today);
+    if today.input.saturating_add(today.output) == 0 && spend.unpriced == 0 {
+        return ("Nothing yet".to_owned(), "");
+    }
+    let hint = match (spend.today_cents, spend.unpriced) {
+        (0, 0) => "A plan, or a model on this Mac.",
+        (_, 0) => "An estimate from the provider\u{2019}s published prices.",
+        _ if today.unreported > 0 => {
+            "Bate does not know what some requests cost, so the spend limit does not count them. Those the server gave no token count for are in no limit."
+        }
+        _ => {
+            "Bate has no published price for some requests, so the spend limit does not count them. A limit in tokens does."
+        }
+    };
+    (cost_text(spend.today_cents, spend.unpriced), hint)
 }
 
 /// "12,345 tokens": what a limit counts, input and output.
@@ -111,6 +157,31 @@ fn limit_of(typed: &str) -> Option<Value> {
         .map(|n| json!(n))
 }
 
+/// The largest spend limit the service takes, in cents.
+const MAX_SPEND: u64 = 1_000_000;
+
+/// A spend limit as typed, in cents: empty is none, else dollars with at most two decimals after
+/// a point or a comma; `None` is not a limit.
+fn cents_of(typed: &str) -> Option<Value> {
+    let typed = typed.trim().trim_start_matches('$').trim_start();
+    if typed.is_empty() {
+        return Some(Value::Null);
+    }
+    let (whole, part) = typed.split_once(['.', ',']).unwrap_or((typed, ""));
+    let digits = |s: &str| s.bytes().all(|b| b.is_ascii_digit());
+    if whole.len() > 9 || part.len() > 2 || !digits(whole) || !digits(part) {
+        return None;
+    }
+    let number = |s: &str| s.parse::<u64>().unwrap_or(0);
+    let cents = number(whole) * 100 + number(&format!("{part:0<2}"));
+    (1..=MAX_SPEND).contains(&cents).then(|| json!(cents))
+}
+
+/// The spend limit as its box shows it.
+fn saved_spend(usage: &Usage) -> String {
+    usage.spend.daily_cap_cents.map(dollars).unwrap_or_default()
+}
+
 /// The fields of `set_token_limit` from what the boxes hold.
 fn fields(app: &App, id: &str, usage: &Usage) -> Option<Value> {
     let saved_day = usage.limit.day.map(|n| n.to_string()).unwrap_or_default();
@@ -127,6 +198,7 @@ fn fields(app: &App, id: &str, usage: &Usage) -> Option<Value> {
         "month": limit_of(&typed("limit-month", &saved_month))?,
         "stops": typed("limit-stops", &usage.limit.stops),
         "handover": limit_of(&typed("limit-handover", &saved_handover))?,
+        "dailySpendCents": cents_of(&typed("limit-spend", &saved_spend(usage)))?,
     }))
 }
 
@@ -159,6 +231,12 @@ pub fn tokens(cx: Ctx<'_>) -> V {
                 words(&value, SIZE_UI, LEADING, k.fg).key(cx.key(&format!("used-{name}"))),
             ));
         }
+        let (value, hint) = spent_text(&usage);
+        let mut cost = row_of(cx, "Cost today");
+        if !hint.is_empty() {
+            cost = cost.hint(hint);
+        }
+        rows.push(cost.control(words(&value, SIZE_UI, LEADING, k.fg).key(cx.key("used-cost"))));
         if cx.bot.agent.is_some() {
             rows.push(forms::note(
                 k,
@@ -183,10 +261,21 @@ pub fn tokens(cx: Ctx<'_>) -> V {
         .on_submit(|app: &mut App, _| save(app))
         .build(cx.ui)
         .w(CONTROL_W_SHORT);
+        let spend = forms::field(
+            cx.app,
+            k,
+            &cx.key("limit-spend"),
+            "Spend limit per day, in US dollars",
+            &saved_spend(&usage),
+        )
+        .placeholder("No limit")
+        .on_submit(|app: &mut App, _| save(app))
+        .build(cx.ui)
+        .w(CONTROL_W_SHORT);
         let id = cx.bot.id.clone();
         let stops = cx.select(
             "limit-stops",
-            "The limit stops",
+            "The limits stop",
             &[
                 ("unattended", "Unattended work"),
                 ("everything", "Everything, your messages too"),
@@ -209,8 +298,13 @@ pub fn tokens(cx: Ctx<'_>) -> V {
                 .control(month),
         );
         rows.push(
-            row_of(cx, "The limit stops")
-                .hint("Unattended work is routines and messages from other bots and from channels. A turn that reaches the limit ends with the reason; a routine is skipped.")
+            row_of(cx, "Spend limit per day")
+                .hint("US dollars, by published prices, counted from midnight. Empty: no limit.")
+                .control(spend),
+        );
+        rows.push(
+            row_of(cx, "The limits stop")
+                .hint("Unattended work is routines and messages from other bots and from channels. A turn that reaches a limit ends with the reason; a routine is skipped.")
                 .control(stops),
         );
         let saved_handover = usage
@@ -296,6 +390,51 @@ mod tests {
         assert_eq!(limit_of(""), Some(Value::Null));
         assert_eq!(limit_of(" 50 "), Some(json!(50)));
         assert_eq!(limit_of("0"), None);
+    }
+
+    #[test]
+    fn a_spend_limit_is_typed_in_dollars_with_a_point_or_a_comma() {
+        for (typed, cents) in [
+            ("", Some(Value::Null)),
+            ("2", Some(json!(200))),
+            ("2.5", Some(json!(250))),
+            (" $2,05 ", Some(json!(205))),
+            (".50", Some(json!(50))),
+            ("10000", Some(json!(1_000_000))),
+            ("10000.01", None),
+            ("0", None),
+            ("2.505", None),
+            ("1.000.000", None),
+            ("two", None),
+            ("-1", None),
+        ] {
+            assert_eq!(cents_of(typed), cents, "{typed}");
+        }
+        let usage = Usage {
+            spend: Spend {
+                daily_cap_cents: Some(205),
+                ..Spend::default()
+            },
+            ..Usage::default()
+        };
+        assert_eq!(saved_spend(&usage), "2.05");
+        assert_eq!(cents_of(&saved_spend(&usage)), Some(json!(205)));
+    }
+
+    #[test]
+    fn a_cost_is_an_estimate_no_charge_or_not_known() {
+        assert_eq!(cost_text(0, 0), "No charge per use");
+        assert_eq!(cost_text(0, 3), "Price not known");
+        assert_eq!(cost_text(112, 0), "≈ $1.12");
+        assert_eq!(cost_text(112, 1), "≈ $1.12 or more");
+        let mut usage = Usage::default();
+        assert_eq!(spent_text(&usage).0, "Nothing yet");
+        usage.today.output = 5;
+        assert_eq!(spent_text(&usage).0, "No charge per use");
+        usage.spend.unpriced = 1;
+        assert!(spent_text(&usage).1.ends_with("A limit in tokens does."));
+        usage.today.unreported = 1;
+        assert!(spent_text(&usage).1.ends_with("are in no limit."));
     }
 
     #[test]

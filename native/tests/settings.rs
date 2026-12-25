@@ -1261,10 +1261,16 @@ fn notifications_section_changes_level_saves_quiet_hours_and_snoozes_determinist
     open(&mut w);
     category(&mut w, "notifications");
 
-    assert_eq!(chosen(&mut w.rt, "settings-notify-level"), "Approvals only");
+    assert_eq!(
+        chosen(&mut w.rt, "settings-notify-level"),
+        "Approvals and problems"
+    );
     assert_eq!(node(&mut w, "settings:quiet-start")["value"], "22:00");
     assert_eq!(node(&mut w, "settings:quiet-end")["value"], "08:00");
-    assert!(shows(&mut w.rt, "Pause all notifications for a while."));
+    assert!(shows(
+        &mut w.rt,
+        "Hold all notifications for a while. What still waits is told after."
+    ));
     assert_eq!(
         node(&mut w, "settings-notify-snooze-clear")["disabled"],
         true
@@ -1368,7 +1374,10 @@ fn notifications_section_changes_level_saves_quiet_hours_and_snoozes_determinist
         fields_of(&requests_of(&w.service, "set_notifications")[5]),
         json!({"snoozeUntilMs": 0})
     );
-    assert!(shows(&mut w.rt, "Pause all notifications for a while."));
+    assert!(shows(
+        &mut w.rt,
+        "Hold all notifications for a while. What still waits is told after."
+    ));
     assert_eq!(
         node(&mut w, "settings-notify-snooze-clear")["disabled"],
         true

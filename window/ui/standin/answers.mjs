@@ -388,7 +388,7 @@ export const answers = (now) => {
     act_surface: { ok: true, text: "Done." },
     watch_surfaces: {},
     // Settings of a bot
-    get_usage: { today: { input: 182_000, cached: 120_000, output: 6_400, unreported: 0 }, month: { input: 2_900_000, cached: 1_800_000, output: 91_000, unreported: 2 }, limit: { day: 500_000, month: 6_000_000, stops: "unattended" } },
+    get_usage: { today: { input: 182_000, cached: 120_000, output: 6_400, unreported: 0 }, month: { input: 2_900_000, cached: 1_800_000, output: 91_000, unreported: 2 }, limit: { day: 500_000, month: 6_000_000, stops: "unattended" }, spend: { todayCents: 112, unpriced: 0, dailyCapCents: 200, defaultCapCents: 200, exceeded: false } },
     set_token_limit: {},
     get_permissions: {
       levels: { read: "always", write: "ask", run: "ask", connector: "read_only", desktop: "never", apple_read: "ask", apple_change: "ask" },

@@ -633,13 +633,14 @@ CREATE TABLE IF NOT EXISTS approval_log(id INTEGER PRIMARY KEY, bot TEXT NOT NUL
 CREATE INDEX IF NOT EXISTS idx_approval_log_bot ON approval_log(bot, id);
 CREATE TABLE IF NOT EXISTS conversation_grants(conversation TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE, kind TEXT NOT NULL, target TEXT NOT NULL, at INTEGER NOT NULL, scope TEXT NOT NULL DEFAULT 'exact', PRIMARY KEY(conversation, kind, target));
 CREATE TABLE IF NOT EXISTS usage(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, day TEXT NOT NULL, conversation TEXT NOT NULL, input INTEGER NOT NULL DEFAULT 0, cached INTEGER NOT NULL DEFAULT 0, output INTEGER NOT NULL DEFAULT 0, unreported INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(bot, day, conversation));
-CREATE TABLE IF NOT EXISTS token_events(seq INTEGER PRIMARY KEY AUTOINCREMENT, bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, source TEXT NOT NULL, model TEXT NOT NULL, input INTEGER NOT NULL, cached INTEGER NOT NULL, output INTEGER NOT NULL, at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS token_events(seq INTEGER PRIMARY KEY AUTOINCREMENT, bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, source TEXT NOT NULL, model TEXT NOT NULL, input INTEGER NOT NULL, cached INTEGER NOT NULL, output INTEGER NOT NULL, at INTEGER NOT NULL, cost INTEGER);
 CREATE INDEX IF NOT EXISTS idx_token_events_bot_at ON token_events(bot, at);
 CREATE TABLE IF NOT EXISTS token_limits(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE, day INTEGER, month INTEGER, everything INTEGER NOT NULL DEFAULT 0, daily_spend_cents INTEGER DEFAULT 200);
 CREATE TABLE IF NOT EXISTS blocked_tools(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, tool TEXT NOT NULL, PRIMARY KEY(bot, tool));
 CREATE TABLE IF NOT EXISTS read_tools(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, tool TEXT NOT NULL, PRIMARY KEY(bot, tool));
 CREATE TABLE IF NOT EXISTS routines(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, id TEXT NOT NULL, routine TEXT NOT NULL, webhook_hmac_header TEXT, webhook_rate_limit INTEGER, PRIMARY KEY(bot, id));
 CREATE TABLE IF NOT EXISTS routine_miss(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, routine TEXT NOT NULL, miss TEXT NOT NULL, PRIMARY KEY(bot, routine));
+CREATE TABLE IF NOT EXISTS held_notices(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, kind TEXT NOT NULL, conversation TEXT NOT NULL, about TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY(bot, kind, conversation, about));
 CREATE TABLE IF NOT EXISTS keep_awake(id INTEGER PRIMARY KEY CHECK (id = 1), enabled INTEGER NOT NULL, on_battery INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS routine_runs(seq INTEGER PRIMARY KEY AUTOINCREMENT, bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, routine TEXT NOT NULL, run TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS routine_runs_of ON routine_runs(bot, routine, seq);
@@ -688,17 +689,17 @@ CREATE INDEX IF NOT EXISTS file_copies_path ON file_copies(path);
 CREATE TABLE IF NOT EXISTS seen(conversation TEXT PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE, seq INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS search_items(seq INTEGER PRIMARY KEY, conversation TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE, at INTEGER NOT NULL, kind TEXT NOT NULL, text TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS search_items_conversation ON search_items(conversation, seq);
-CREATE VIRTUAL TABLE IF NOT EXISTS search_fts USING fts5(text, content='search_items', content_rowid='seq', tokenize='trigram');
-CREATE TRIGGER IF NOT EXISTS search_items_ai AFTER INSERT ON search_items BEGIN INSERT INTO search_fts(rowid, text) VALUES (new.seq, new.text); END;
-CREATE TRIGGER IF NOT EXISTS search_items_ad AFTER DELETE ON search_items BEGIN INSERT INTO search_fts(search_fts, rowid, text) VALUES('delete', old.seq, old.text); END;
-CREATE TRIGGER IF NOT EXISTS search_items_au AFTER UPDATE ON search_items BEGIN INSERT INTO search_fts(search_fts, rowid, text) VALUES('delete', old.seq, old.text); INSERT INTO search_fts(rowid, text) VALUES (new.seq, new.text); END;
+CREATE VIRTUAL TABLE IF NOT EXISTS search_fts USING fts5(text, content='', contentless_delete=1, tokenize='trigram');
+CREATE TRIGGER IF NOT EXISTS search_items_ai AFTER INSERT ON search_items BEGIN SELECT 1; END;
+CREATE TRIGGER IF NOT EXISTS search_items_ad AFTER DELETE ON search_items BEGIN DELETE FROM search_fts WHERE rowid = old.seq; END;
+CREATE TRIGGER IF NOT EXISTS search_items_au AFTER UPDATE ON search_items BEGIN SELECT 1; END;
 CREATE TABLE IF NOT EXISTS memory_index(id INTEGER PRIMARY KEY AUTOINCREMENT, owner_key TEXT NOT NULL, bot TEXT REFERENCES bots(id) ON DELETE CASCADE, project TEXT REFERENCES projects(id) ON DELETE CASCADE, name TEXT NOT NULL, text TEXT NOT NULL, modified_ms INTEGER NOT NULL, UNIQUE(owner_key, name));
 CREATE INDEX IF NOT EXISTS memory_index_bot ON memory_index(bot);
 CREATE INDEX IF NOT EXISTS memory_index_project ON memory_index(project);
-CREATE VIRTUAL TABLE IF NOT EXISTS memory_fts USING fts5(name, text, content='memory_index', content_rowid='id', tokenize='trigram');
-CREATE TRIGGER IF NOT EXISTS memory_index_ai AFTER INSERT ON memory_index BEGIN INSERT INTO memory_fts(rowid, name, text) VALUES (new.id, new.name, new.text); END;
-CREATE TRIGGER IF NOT EXISTS memory_index_ad AFTER DELETE ON memory_index BEGIN INSERT INTO memory_fts(memory_fts, rowid, name, text) VALUES('delete', old.id, old.name, old.text); END;
-CREATE TRIGGER IF NOT EXISTS memory_index_au AFTER UPDATE ON memory_index BEGIN INSERT INTO memory_fts(memory_fts, rowid, name, text) VALUES('delete', old.id, old.name, old.text); INSERT INTO memory_fts(rowid, name, text) VALUES (new.id, new.name, new.text); END;
+CREATE VIRTUAL TABLE IF NOT EXISTS memory_fts USING fts5(name, text, content='', contentless_delete=1, tokenize='trigram');
+CREATE TRIGGER IF NOT EXISTS memory_index_ai AFTER INSERT ON memory_index BEGIN SELECT 1; END;
+CREATE TRIGGER IF NOT EXISTS memory_index_ad AFTER DELETE ON memory_index BEGIN DELETE FROM memory_fts WHERE rowid = old.id; END;
+CREATE TRIGGER IF NOT EXISTS memory_index_au AFTER UPDATE ON memory_index BEGIN SELECT 1; END;
 CREATE TABLE IF NOT EXISTS memory_vectors(owner_key TEXT NOT NULL, bot TEXT REFERENCES bots(id) ON DELETE CASCADE, project TEXT REFERENCES projects(id) ON DELETE CASCADE, name TEXT NOT NULL, chunk INTEGER NOT NULL DEFAULT 0, content_hash TEXT NOT NULL, dims INTEGER NOT NULL, embedding BLOB NOT NULL, PRIMARY KEY(owner_key, name, chunk));
 CREATE INDEX IF NOT EXISTS memory_vectors_bot ON memory_vectors(bot);
 CREATE INDEX IF NOT EXISTS memory_vectors_project ON memory_vectors(project);
@@ -720,8 +721,43 @@ CREATE TABLE IF NOT EXISTS study_handoffs(conversation TEXT PRIMARY KEY REFERENC
 /// What `PRAGMA user_version` holds: 0 before relations were foreign keys, 1 for those, 2 once
 /// a bot has many conversations and the transcript, the waiting prompts and the open questions
 /// belong to a conversation, 3 once `ledger` records a SHA-256 `text_hash` per prompt nonce, 4
-/// once Brief actions have outcomes and revisions.
-const SCHEMA_VERSION: i64 = 4;
+/// once Brief actions have outcomes and revisions, 5 once the search indexes hold text without
+/// its marks.
+const SCHEMA_VERSION: i64 = 5;
+
+/// What the search indexes hold is the text `proto::fold` makes of a row, which SQL alone cannot
+/// make. So the triggers that fill them are each connection's own: one stored in the database
+/// would call a function that an older service does not have, and every write of its would fail.
+/// The stored triggers of the same tables only take rows out, and hold the names an older service
+/// would otherwise give its own. What it writes meanwhile is indexed when this one moves the
+/// database again. A change to `proto::fold` needs a new `SCHEMA_VERSION` and another re-index.
+fn index_triggers(conn: &Connection) -> Result<()> {
+    use rusqlite::functions::FunctionFlags;
+    conn.create_scalar_function(
+        "fold",
+        1,
+        FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,
+        |ctx| {
+            let text = ctx
+                .get_raw(0)
+                .as_str()
+                .map_err(|e| rusqlite::Error::UserFunctionError(Box::new(e)))?;
+            Ok(proto::fold::fold(text))
+        },
+    )?;
+    conn.execute_batch(
+        "CREATE TEMP TRIGGER IF NOT EXISTS search_fold_ai AFTER INSERT ON main.search_items BEGIN \
+           INSERT INTO search_fts(rowid, text) VALUES (new.seq, fold(new.text)); END; \
+         CREATE TEMP TRIGGER IF NOT EXISTS search_fold_au AFTER UPDATE ON main.search_items BEGIN \
+           DELETE FROM search_fts WHERE rowid = old.seq; \
+           INSERT INTO search_fts(rowid, text) VALUES (new.seq, fold(new.text)); END; \
+         CREATE TEMP TRIGGER IF NOT EXISTS memory_fold_ai AFTER INSERT ON main.memory_index BEGIN \
+           INSERT INTO memory_fts(rowid, name, text) VALUES (new.id, fold(new.name), fold(new.text)); END; \
+         CREATE TEMP TRIGGER IF NOT EXISTS memory_fold_au AFTER UPDATE ON main.memory_index BEGIN \
+           DELETE FROM memory_fts WHERE rowid = old.id; \
+           INSERT INTO memory_fts(rowid, name, text) VALUES (new.id, fold(new.name), fold(new.text)); END;",
+    )
+}
 
 /// Every table that holds rows of a bot, in its `bot` column, besides `bots`, `mail` and
 /// `conversations`. A test compares it with the schema: a new table with a `bot` column that is
@@ -760,6 +796,7 @@ const BOT_TABLES: &[&str] = &[
     "chats",
     "usage",
     "token_events",
+    "held_notices",
     "token_limits",
     "secrets",
     "later",
@@ -1158,6 +1195,13 @@ fn interrupted_briefs(conn: &Connection) -> Result<()> {
 /// A run in flight when the service stopped has no one left to end it: it failed.
 fn lost_runs(conn: &Connection) -> Result<()> {
     let now = crate::sys::now_ms();
+    conn.execute(
+        "INSERT OR IGNORE INTO held_notices(bot, kind, conversation, about, at) \
+         SELECT bot, 'lost', '', routine, ?1 FROM routine_runs \
+         WHERE json_extract(run, '$.outcome') = 'sent' \
+         AND json_extract(run, '$.runId') IS NOT NULL",
+        [now],
+    )?;
     for (table, column, run) in [
         ("routine_runs", "run", "$"),
         ("routines", "routine", "$.lastRun"),
@@ -1280,7 +1324,26 @@ fn migrate(conn: &Connection) -> Result<()> {
     }
     let first_seen = !has_table(&tx, "seen")?;
     let first_search = !has_table(&tx, "search_items")?;
+    // Indexes from before version 5 hold the text with its marks: they are made again, in this
+    // transaction. An empty database has none to drop and nothing to fill them with.
+    let version: i64 = tx.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    let refold = version < 5;
+    if refold {
+        tx.execute_batch(
+            "DROP TRIGGER IF EXISTS search_items_ai; DROP TRIGGER IF EXISTS search_items_ad; \
+             DROP TRIGGER IF EXISTS search_items_au; DROP TRIGGER IF EXISTS memory_index_ai; \
+             DROP TRIGGER IF EXISTS memory_index_ad; DROP TRIGGER IF EXISTS memory_index_au; \
+             DROP TABLE IF EXISTS search_fts; DROP TABLE IF EXISTS memory_fts;",
+        )?;
+    }
     tx.execute_batch(SCHEMA)?;
+    index_triggers(&tx)?;
+    if refold {
+        tx.execute_batch(
+            "INSERT INTO search_fts(rowid, text) SELECT seq, fold(text) FROM search_items; \
+             INSERT INTO memory_fts(rowid, name, text) SELECT id, fold(name), fold(text) FROM memory_index;",
+        )?;
+    }
     if unchunked {
         // A short note is one piece, so its old vector is its piece 0. A longer note is left
         // out, and the backfill below embeds its pieces.
@@ -1351,6 +1414,10 @@ fn migrate(conn: &Connection) -> Result<()> {
          CREATE INDEX IF NOT EXISTS mail_request ON mail(request);
          CREATE INDEX IF NOT EXISTS mail_state ON mail(state);",
     )?;
+    // What a request cost, in millionths of a dollar: none is not known, 0 is no charge.
+    if !has_column(&tx, "token_events", "cost")? {
+        tx.execute("ALTER TABLE token_events ADD COLUMN cost INTEGER", [])?;
+    }
     if !has_column(&tx, "token_limits", "handover")? {
         tx.execute("ALTER TABLE token_limits ADD COLUMN handover INTEGER", [])?;
     }
@@ -1563,7 +1630,8 @@ fn migrate(conn: &Connection) -> Result<()> {
     if first_search {
         rebuild_search_index(&tx)?;
     }
-    if old_version(&tx)?.is_some() {
+    // Only from before version 4: a later move must not doubt actions that still wait.
+    if old_version(&tx)?.is_some_and(|v| v < 4) {
         migrate_briefs(&tx)?;
     }
     backfill_memory_vectors(&tx)?;
@@ -2009,17 +2077,10 @@ const PHRASE_BONUS: f64 = 0.2;
 /// rounded score are tied and ranked alike (so recency can order them).
 const SCORE_STEP: f64 = 0.05;
 
-/// Whether `needle` can be answered directly by SQLite FTS5's `trigram` tokenizer without
-/// missing Unicode case-folded matches.
+/// Whether the folded `needle` can be answered by the `trigram` indexes, which hold folded text;
+/// else the rows are scanned.
 fn can_use_trigram(needle: &str) -> bool {
-    if needle.chars().count() < 3 || needle.contains('\0') {
-        return false;
-    }
-    // FTS5 trigram folds ASCII case by default; caseless Unicode (e.g. CJK, digits, symbols)
-    // matches verbatim, while cased non-ASCII letters fall back to scanning `search_items`.
-    needle
-        .chars()
-        .all(|c| c.is_ascii() || (!c.is_uppercase() && !c.is_lowercase()))
+    needle.chars().count() >= 3 && !needle.contains('\0')
 }
 
 /// Wraps a single search term as a safe FTS5 literal phrase (double-quoted, `"` -> `""`, NUL stripped).
@@ -2030,10 +2091,11 @@ fn fts_phrase(needle: &str) -> String {
 
 #[derive(Debug, Default, PartialEq, Eq)]
 struct ParsedQuery {
+    /// As typed, for the vectors; the rest is as `proto::fold` makes it.
     positive: Vec<String>,
-    positive_lower: Vec<String>,
-    excluded_lower: Vec<String>,
-    file_filters_lower: Vec<String>,
+    positive_folded: Vec<String>,
+    excluded_folded: Vec<String>,
+    file_filters_folded: Vec<String>,
     after_ms: Option<u64>,
     before_ms: Option<u64>,
 }
@@ -2041,18 +2103,18 @@ struct ParsedQuery {
 impl ParsedQuery {
     fn is_empty(&self) -> bool {
         self.positive.is_empty()
-            && self.excluded_lower.is_empty()
-            && self.file_filters_lower.is_empty()
+            && self.excluded_folded.is_empty()
+            && self.file_filters_folded.is_empty()
             && self.after_ms.is_none()
             && self.before_ms.is_none()
     }
 
     fn can_use_fts(&self) -> bool {
-        !self.positive.is_empty() && self.positive.iter().all(|t| can_use_trigram(t))
+        !self.positive_folded.is_empty() && self.positive_folded.iter().all(|t| can_use_trigram(t))
     }
 
     fn fts_match_query(&self) -> String {
-        self.positive
+        self.positive_folded
             .iter()
             .map(|t| fts_phrase(t))
             .collect::<Vec<_>>()
@@ -2152,24 +2214,28 @@ fn tokenize_query(raw: &str) -> Vec<RawToken> {
 
 fn parse_search_query(raw: &str, allow_file_filter: bool) -> ParsedQuery {
     let mut parsed = ParsedQuery::default();
+    // A term of marks alone folds to nothing, which every text would hold.
     let push_pos = |p: &mut ParsedQuery, term: String| {
-        if !term.is_empty() {
-            p.positive_lower.push(term.to_lowercase());
+        let folded = proto::fold::fold(&term);
+        if !folded.is_empty() {
+            p.positive_folded.push(folded);
             p.positive.push(term);
+        }
+    };
+    let push_folded = |terms: &mut Vec<String>, term: &str| {
+        let folded = proto::fold::fold(term);
+        if !folded.is_empty() {
+            terms.push(folded);
         }
     };
 
     for tok in tokenize_query(raw) {
         match tok {
             RawToken::Quoted(s) => push_pos(&mut parsed, s),
-            RawToken::NegQuoted(s) => {
-                if !s.is_empty() {
-                    parsed.excluded_lower.push(s.to_lowercase());
-                }
-            }
+            RawToken::NegQuoted(s) => push_folded(&mut parsed.excluded_folded, &s),
             RawToken::FileQuoted(s) => {
                 if allow_file_filter {
-                    parsed.file_filters_lower.push(s.to_lowercase());
+                    push_folded(&mut parsed.file_filters_folded, &s);
                 } else {
                     push_pos(&mut parsed, format!("file:{s}"));
                 }
@@ -2190,14 +2256,14 @@ fn parse_search_query(raw: &str, allow_file_filter: bool) -> ParsedQuery {
                         && prefix.eq_ignore_ascii_case("file")
                         && !rest.is_empty()
                     {
-                        parsed.file_filters_lower.push(rest.to_lowercase());
+                        push_folded(&mut parsed.file_filters_folded, rest);
                         continue;
                     }
                 }
                 if let Some(neg) = s.strip_prefix('-')
                     && !neg.is_empty()
                 {
-                    parsed.excluded_lower.push(neg.to_lowercase());
+                    push_folded(&mut parsed.excluded_folded, neg);
                     continue;
                 }
                 push_pos(&mut parsed, s);
@@ -2235,22 +2301,28 @@ fn owner_parts(owner: Owner<'_>) -> (String, Option<&str>, Option<&str>) {
     }
 }
 
-/// Up to 40 characters either side of the first `needle` (lower case) in `text`, if there is one.
+/// Up to 40 characters either side of the first `needle` (folded) in `text`, as written, if
+/// there is one.
 fn snippet(text: &str, needle: &str) -> Option<String> {
-    // Lower case can change lengths ('İ' is two characters): each lower-case byte keeps the
-    // place of the character it came from.
+    // Folding changes lengths ('à' as two characters is one byte folded): each folded byte keeps
+    // the place of the character it came from.
     let chars: Vec<char> = text.chars().collect();
-    let mut lower = String::new();
+    let mut folded = String::new();
     let mut from_char = Vec::new();
-    for (i, c) in chars.iter().enumerate() {
-        for l in c.to_lowercase() {
-            lower.push(l);
-            from_char.resize(lower.len(), i);
-        }
+    for (i, &c) in chars.iter().enumerate() {
+        proto::fold::push(c, &mut folded);
+        from_char.resize(folded.len(), i);
     }
-    let at = lower.find(needle)?;
+    let at = folded.find(needle)?;
     let (start, end) = (from_char[at], from_char[at + needle.len() - 1] + 1);
-    let (from, to) = (start.saturating_sub(40), (end + 40).min(chars.len()));
+    let (mut from, mut to) = (start.saturating_sub(40), (end + 40).min(chars.len()));
+    // A mark is not cut from its letter.
+    while from > 0 && proto::fold::is_mark(chars[from]) {
+        from -= 1;
+    }
+    while to < chars.len() && proto::fold::is_mark(chars[to]) {
+        to += 1;
+    }
     let mut shown: String = chars[from..to].iter().collect();
     if from > 0 {
         shown.insert(0, '…');
@@ -2271,6 +2343,27 @@ pub struct TokenBreakdownRow {
     pub input: u64,
     pub cached: u64,
     pub output: u64,
+}
+
+/// What model requests cost, by published prices.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Spent {
+    /// Millionths of a dollar, of the requests whose price is known.
+    pub micros: u64,
+    /// How many requests have no known price.
+    pub unpriced: u64,
+}
+
+/// Something the person is told when quiet hours or a snooze end, if it still holds then.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HeldNotice {
+    pub bot: String,
+    /// `question`, `failed`, `missed`, or `lost`: a run the service's own end cut short, which
+    /// has still to be looked at.
+    pub kind: String,
+    /// Of a question; else empty.
+    pub conversation: String,
+    pub about: String,
 }
 
 /// What a bot may use, in tokens and daily USD cents; a missing number is no limit.
@@ -2738,6 +2831,7 @@ impl Store {
         conn.pragma_update(None, "synchronous", "FULL")?;
         conn.pragma_update(None, "secure_delete", true)?;
         conn.pragma_update(None, "foreign_keys", true)?;
+        index_triggers(&conn)?;
         Ok(Store(conn))
     }
 
@@ -3272,11 +3366,11 @@ impl Store {
         .collect()
     }
 
-    /// What each bot's model requests used since `since_ms`, of the 90 days that are kept.
-    pub fn spend_since(&self, since_ms: u64) -> Result<Vec<(String, proto::Tokens)>> {
+    /// What each bot's model requests used and cost since `since_ms`, of the 90 days that are kept.
+    pub fn spend_since(&self, since_ms: u64) -> Result<Vec<(String, proto::Tokens, Spent)>> {
         let mut stmt = self.0.prepare_cached(
-            "SELECT bot, SUM(input), SUM(cached), SUM(output) FROM token_events \
-             WHERE at >= ?1 GROUP BY bot ORDER BY bot",
+            "SELECT bot, SUM(input), SUM(cached), SUM(output), COALESCE(SUM(cost), 0), SUM(cost IS NULL) \
+             FROM token_events WHERE at >= ?1 GROUP BY bot ORDER BY bot",
         )?;
         stmt.query_map([since_ms], |r| {
             let used = proto::Tokens {
@@ -3285,9 +3379,67 @@ impl Store {
                 output: r.get(3)?,
                 ..proto::Tokens::default()
             };
-            Ok((r.get(0)?, used))
+            let spent = Spent {
+                micros: r.get(4)?,
+                unpriced: r.get(5)?,
+            };
+            Ok((r.get(0)?, used, spent))
         })?
         .collect()
+    }
+
+    /// What `bot`'s model requests cost since `since_ms`.
+    pub fn spent(&self, bot: &str, since_ms: u64) -> Result<Spent> {
+        let mut stmt = self.0.prepare_cached(
+            "SELECT COALESCE(SUM(cost), 0), COALESCE(SUM(cost IS NULL), 0) \
+             FROM token_events WHERE bot = ?1 AND at >= ?2",
+        )?;
+        stmt.query_row(params![bot, since_ms], |r| {
+            Ok(Spent {
+                micros: r.get(0)?,
+                unpriced: r.get(1)?,
+            })
+        })
+    }
+
+    /// Keeps, without its text, something the person is to be told later. `about` is the question
+    /// or the routine.
+    pub fn hold_notice(&self, held: &HeldNotice, at_ms: u64) -> Result<()> {
+        self.0
+            .execute(
+                "INSERT OR IGNORE INTO held_notices(bot, kind, conversation, about, at) VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![held.bot, held.kind, held.conversation, held.about, at_ms],
+            )
+            .map(drop)
+    }
+
+    pub fn holds_notices(&self) -> Result<bool> {
+        self.0
+            .query_row("SELECT EXISTS(SELECT 1 FROM held_notices)", [], |r| {
+                r.get(0)
+            })
+    }
+
+    /// Takes out the notices that are held, oldest first: each is told at most once. `lost`: only
+    /// the runs that ended with the service, else only the others.
+    pub fn take_held_notices(&self, lost: bool) -> Result<Vec<HeldNotice>> {
+        let mut stmt = self.0.prepare_cached(
+            "DELETE FROM held_notices WHERE (kind = 'lost') = ?1 \
+             RETURNING at, bot, kind, conversation, about",
+        )?;
+        let mut rows = stmt
+            .query_map([lost], |r| {
+                let held = HeldNotice {
+                    bot: r.get(1)?,
+                    kind: r.get(2)?,
+                    conversation: r.get(3)?,
+                    about: r.get(4)?,
+                };
+                Ok((r.get::<_, u64>(0)?, held))
+            })?
+            .collect::<Result<Vec<_>>>()?;
+        rows.sort_by_key(|(at, _)| *at);
+        Ok(rows.into_iter().map(|(_, held)| held).collect())
     }
 
     /// Fetches a single Brief Card by id for `bot`.
@@ -3645,7 +3797,8 @@ impl Store {
         )
     }
 
-    /// Records one attributed model-call usage delta in `token_events` and prunes events for
+    /// Records one attributed model-call usage delta in `token_events`, with what it `cost` in
+    /// millionths of a dollar (`None`: not known), and prunes events for
     /// `bot` older than `TOKEN_EVENTS_RETENTION_MS` (90 days).
     pub fn add_token_event(
         &self,
@@ -3653,11 +3806,12 @@ impl Store {
         source: &str,
         model: &str,
         used: proto::Tokens,
+        cost: Option<u64>,
         at_ms: u64,
     ) -> Result<()> {
         self.0.execute(
-            "INSERT INTO token_events(bot, source, model, input, cached, output, at) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            "INSERT INTO token_events(bot, source, model, input, cached, output, at, cost) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             params![
                 bot,
                 source,
@@ -3665,7 +3819,8 @@ impl Store {
                 used.input,
                 used.cached,
                 used.output,
-                at_ms
+                at_ms,
+                cost
             ],
         )?;
         if let Some(cutoff) = at_ms.checked_sub(TOKEN_EVENTS_RETENTION_MS) {
@@ -3693,7 +3848,7 @@ impl Store {
         let mut by_source_stmt = self.0.prepare_cached(
             "SELECT source, COALESCE(SUM(input), 0), COALESCE(SUM(cached), 0), COALESCE(SUM(output), 0) \
              FROM token_events \
-             WHERE bot = ?1 AND at >= ?2 \
+             WHERE bot = ?1 AND at >= ?2 AND input + output > 0 \
              GROUP BY source \
              ORDER BY (SUM(input) + SUM(output)) DESC, source ASC",
         )?;
@@ -3711,7 +3866,7 @@ impl Store {
         let mut by_model_stmt = self.0.prepare_cached(
             "SELECT model, COALESCE(SUM(input), 0), COALESCE(SUM(cached), 0), COALESCE(SUM(output), 0) \
              FROM token_events \
-             WHERE bot = ?1 AND at >= ?2 \
+             WHERE bot = ?1 AND at >= ?2 AND input + output > 0 \
              GROUP BY model \
              ORDER BY (SUM(input) + SUM(output)) DESC, model ASC",
         )?;
@@ -3729,7 +3884,7 @@ impl Store {
         Ok((by_source, by_model))
     }
 
-    /// The token and daily spend limit of `bot`; defaults to $2.00/day spend cap unless changed.
+    /// The token and daily spend limit of `bot`; a bot costs at most $2.00 a day unless that is changed.
     pub fn token_limit(&self, bot: &str) -> Result<TokenLimit> {
         let row = self
             .0
@@ -4719,22 +4874,22 @@ impl Store {
                 .map(str::to_owned);
             let by_bot = words.is_some();
             let text = words.unwrap_or(text);
-            let text_lower = text.to_lowercase();
+            let folded = proto::fold::fold(&text);
             if parsed
-                .excluded_lower
+                .excluded_folded
                 .iter()
-                .any(|ex| text_lower.contains(ex.as_str()))
+                .any(|ex| folded.contains(ex.as_str()))
             {
                 return None;
             }
             if !parsed
-                .positive_lower
+                .positive_folded
                 .iter()
-                .all(|pos| text_lower.contains(pos.as_str()))
+                .all(|pos| folded.contains(pos.as_str()))
             {
                 return None;
             }
-            let shown = if let Some(first) = parsed.positive_lower.first() {
+            let shown = if let Some(first) = parsed.positive_folded.first() {
                 snippet(&text, first)?
             } else {
                 fallback_snippet(&text, false)
@@ -4927,23 +5082,21 @@ impl Store {
                 if !parsed.matches_time(modified_ms) {
                     return None;
                 }
-                let name_lower = name.to_lowercase();
+                let name_folded = proto::fold::fold(name);
                 if !parsed
-                    .file_filters_lower
+                    .file_filters_folded
                     .iter()
-                    .all(|f| name_lower.contains(f.as_str()))
+                    .all(|f| name_folded.contains(f.as_str()))
                 {
                     return None;
                 }
-                let text_lower = text.to_lowercase();
-                if parsed
-                    .excluded_lower
-                    .iter()
-                    .any(|ex| text_lower.contains(ex.as_str()) || name_lower.contains(ex.as_str()))
-                {
+                let text_folded = proto::fold::fold(text);
+                if parsed.excluded_folded.iter().any(|ex| {
+                    text_folded.contains(ex.as_str()) || name_folded.contains(ex.as_str())
+                }) {
                     return None;
                 }
-                Some((name_lower, text_lower))
+                Some((name_folded, text_folded))
             };
 
         let mut push_lexical = |owner_key: String,
@@ -4954,27 +5107,27 @@ impl Store {
                                 modified_ms: u64,
                                 bm25_raw: Option<f64>|
          -> bool {
-            let Some((name_lower, text_lower)) = passes_filters(&name, &text, modified_ms) else {
+            let Some((name_folded, text_folded)) = passes_filters(&name, &text, modified_ms) else {
                 return false;
             };
             if !parsed
-                .positive_lower
+                .positive_folded
                 .iter()
-                .all(|pos| text_lower.contains(pos.as_str()) || name_lower.contains(pos.as_str()))
+                .all(|pos| text_folded.contains(pos.as_str()) || name_folded.contains(pos.as_str()))
             {
                 return false;
             }
-            let shown = if parsed.positive_lower.is_empty() {
+            let shown = if parsed.positive_folded.is_empty() {
                 let s = fallback_snippet(&text, true);
                 if s.is_empty() { name.clone() } else { s }
             } else {
                 let Some(s) = parsed
-                    .positive_lower
+                    .positive_folded
                     .iter()
                     .find_map(|pos| snippet(&text, pos))
                     .or_else(|| {
                         parsed
-                            .positive_lower
+                            .positive_folded
                             .iter()
                             .find_map(|pos| snippet(&name, pos))
                     })
@@ -4986,8 +5139,8 @@ impl Store {
             let pinned = proto::memory::parse_frontmatter(&text).meta.pinned;
             // Match score only (recency is its own list in the fusion below), rounded to the
             // nearest `SCORE_STEP`: a hair of difference in length or wording is a tie.
-            let phrase = parsed.positive_lower.len() > 1
-                && text_lower.contains(&parsed.positive_lower.join(" "));
+            let phrase = parsed.positive_folded.len() > 1
+                && text_folded.contains(&parsed.positive_folded.join(" "));
             let lex_score = bm25_raw.map_or(0.0, |raw| {
                 let mag = (-raw).max(0.0);
                 mag / (1.0 + mag)
@@ -5111,10 +5264,10 @@ impl Store {
                     if best.get(&id).is_some_and(|b| b.0 >= sim) {
                         continue;
                     }
-                    if !parsed.file_filters_lower.is_empty() {
-                        let name = row.get_ref(1)?.as_str()?.to_lowercase();
+                    if !parsed.file_filters_folded.is_empty() {
+                        let name = proto::fold::fold(row.get_ref(1)?.as_str()?);
                         if !parsed
-                            .file_filters_lower
+                            .file_filters_folded
                             .iter()
                             .all(|f| name.contains(f.as_str()))
                         {
@@ -8722,6 +8875,202 @@ mod tests {
         );
         assert_eq!(super::snippet("Hello", "hello").unwrap(), "Hello");
         assert_eq!(super::snippet("Hello", "bye"), None);
+        // Marks written apart are bytes and characters that folding drops.
+        let marked = "e\u{301}".repeat(50);
+        let text = format!("{marked}needle{}", "x".repeat(50));
+        assert_eq!(
+            super::snippet(&text, "needle").unwrap(),
+            format!("…{}needle{}…", "e\u{301}".repeat(20), "x".repeat(40))
+        );
+        assert_eq!(
+            super::snippet("ca\u{300} phe\u{302}", "phe").unwrap(),
+            "ca\u{300} phe\u{302}"
+        );
+    }
+
+    #[test]
+    fn search_finds_words_without_their_marks_and_shows_them_as_written() {
+        let dir = std::env::temp_dir().join(format!("appd-store-fold-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Store::open(&dir.join("app.db")).unwrap();
+        store.create_bot("a", "Ada", 1).unwrap();
+        let conv = store.current_conversation("a").unwrap();
+        let composed = "Quán cà phê ở Đà Nẵng";
+        let apart = "To\u{302}i uo\u{302}\u{301}ng ca\u{300} phe\u{302}";
+        let prompt = |nonce: &str, text: &str| {
+            let entry = serde_json::json!({"type": "prompt", "nonce": nonce, "text": text});
+            store.append(&conv, 1, &entry).unwrap()
+        };
+        let p1 = prompt("n1", composed);
+        let p2 = prompt("n2", apart);
+        // A reply that grows piece by piece is indexed again each time.
+        let mut reply = 0;
+        for delta in ["Mật", " ong"] {
+            let seq = store
+                .append(
+                    &conv,
+                    2,
+                    &serde_json::json!({"type": "text", "delta": delta}),
+                )
+                .unwrap();
+            if reply == 0 {
+                reply = seq;
+            }
+        }
+        let found = |query: &str| -> Vec<(i64, String)> {
+            let hits = store.search(None, None, query, 10).unwrap();
+            hits.into_iter().map(|h| (h.seq, h.snippet)).collect()
+        };
+        let both = [(p2, apart.to_owned()), (p1, composed.to_owned())];
+        for query in ["ca phe", "cà phê", "ca\u{300} phe\u{302}", "CA PHE", "ca"] {
+            assert_eq!(found(query), both, "{query}");
+        }
+        let one = [(p1, composed.to_owned())];
+        for query in [
+            "da nang",
+            "Đà Nẵng",
+            "đà nẵng",
+            "da",
+            "ca phe -uong",
+            "phe -uống",
+        ] {
+            assert_eq!(found(query), one, "{query}");
+        }
+        let other = [(p2, apart.to_owned())];
+        for query in ["ca phe -nang", "ca phe -Nẵng", "ca phe -\"Đà Nẵng\""] {
+            assert_eq!(found(query), other, "{query}");
+        }
+        assert_eq!(found("mat ong"), [(reply, "Mật ong".to_owned())]);
+
+        let note = |name: &str, text: &str, at: u64| {
+            store
+                .upsert_memory(Owner::Bot("a"), name, text, at)
+                .unwrap();
+        };
+        note("du-lịch.md", composed, 100);
+        note("sang.md", apart, 200);
+        let notes = |query: &str| -> Vec<(String, String)> {
+            let hits = store.search_memory(Some("a"), None, query, 10).unwrap();
+            let mut all: Vec<_> = hits.into_iter().map(|h| (h.name, h.snippet)).collect();
+            all.sort();
+            all
+        };
+        let travel = ("du-lịch.md".to_owned(), composed.to_owned());
+        let morning = ("sang.md".to_owned(), apart.to_owned());
+        for query in ["ca phe", "cà phê", "ca\u{300} phe\u{302}"] {
+            assert_eq!(notes(query), [travel.clone(), morning.clone()], "{query}");
+        }
+        // The vectors may add a note that only comes close.
+        for query in ["da nang", "Đà Nẵng", "da"] {
+            assert!(notes(query).contains(&travel), "{query}");
+        }
+        for query in [
+            "file:du-lich ca phe",
+            "file:\"du-lịch\" ca phe",
+            "ca phe -uong",
+        ] {
+            assert_eq!(notes(query), std::slice::from_ref(&travel), "{query}");
+        }
+        for query in ["ca phe -nang", "ca phe -Đà"] {
+            assert_eq!(notes(query), std::slice::from_ref(&morning), "{query}");
+        }
+        note("sang.md", "Trà đá", 300);
+        store
+            .delete_memory_entry(Owner::Bot("a"), "du-lịch.md")
+            .unwrap();
+        assert!(notes("ca phe").is_empty());
+        assert_eq!(notes("tra da")[0].0, "sang.md");
+        for index in ["search_fts", "memory_fts"] {
+            let sql = format!("INSERT INTO {index}({index}) VALUES('integrity-check')");
+            store.0.execute(&sql, []).unwrap();
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_database_of_version_4_is_indexed_again_once_and_an_older_service_can_still_write_it() {
+        let dir = std::env::temp_dir().join(format!("appd-store-refold-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("app.db");
+        let store = Store::open(&db_path).unwrap();
+        store.create_bot("a", "Ada", 1).unwrap();
+        let conv = store.current_conversation("a").unwrap();
+        let entry = serde_json::json!({"type": "prompt", "nonce": "n1", "text": "Cà phê Đà Nẵng"});
+        let seq = store.append(&conv, 1, &entry).unwrap();
+        store
+            .upsert_memory(Owner::Bot("a"), "quán.md", "Cà phê Đà Nẵng", 1)
+            .unwrap();
+        // An action that waits is as sure after the move as before it.
+        let waiting: BriefCard = serde_json::from_value(serde_json::json!({
+            "id": "one", "bot": "a", "conversation": conv, "title": "T", "summary": "S",
+            "atMs": 1, "actions": [{"id": "x", "label": "Send it", "preview": "p",
+                "tool": "mail__send", "status": "pending"}],
+        }))
+        .unwrap();
+        store.put_brief(&waiting).unwrap();
+        drop(store);
+
+        // The indexes and triggers as version 4 made them.
+        let old = Connection::open(&db_path).unwrap();
+        old.execute_batch(
+            "DROP TRIGGER search_items_ai; DROP TRIGGER search_items_ad; DROP TRIGGER search_items_au;
+             DROP TRIGGER memory_index_ai; DROP TRIGGER memory_index_ad; DROP TRIGGER memory_index_au;
+             DROP TABLE search_fts; DROP TABLE memory_fts;
+             CREATE VIRTUAL TABLE search_fts USING fts5(text, content='search_items', content_rowid='seq', tokenize='trigram');
+             CREATE TRIGGER search_items_ai AFTER INSERT ON search_items BEGIN INSERT INTO search_fts(rowid, text) VALUES (new.seq, new.text); END;
+             CREATE TRIGGER search_items_ad AFTER DELETE ON search_items BEGIN INSERT INTO search_fts(search_fts, rowid, text) VALUES('delete', old.seq, old.text); END;
+             CREATE TRIGGER search_items_au AFTER UPDATE ON search_items BEGIN INSERT INTO search_fts(search_fts, rowid, text) VALUES('delete', old.seq, old.text); INSERT INTO search_fts(rowid, text) VALUES (new.seq, new.text); END;
+             CREATE VIRTUAL TABLE memory_fts USING fts5(name, text, content='memory_index', content_rowid='id', tokenize='trigram');
+             CREATE TRIGGER memory_index_ai AFTER INSERT ON memory_index BEGIN INSERT INTO memory_fts(rowid, name, text) VALUES (new.id, new.name, new.text); END;
+             CREATE TRIGGER memory_index_ad AFTER DELETE ON memory_index BEGIN INSERT INTO memory_fts(memory_fts, rowid, name, text) VALUES('delete', old.id, old.name, old.text); END;
+             CREATE TRIGGER memory_index_au AFTER UPDATE ON memory_index BEGIN INSERT INTO memory_fts(memory_fts, rowid, name, text) VALUES('delete', old.id, old.name, old.text); INSERT INTO memory_fts(rowid, name, text) VALUES (new.id, new.name, new.text); END;
+             INSERT INTO search_fts(search_fts) VALUES('rebuild');
+             INSERT INTO memory_fts(memory_fts) VALUES('rebuild');
+             PRAGMA user_version = 4;",
+        )
+        .unwrap();
+        drop(old);
+
+        let store = Store::open(&db_path).unwrap();
+        // Quoted, every term is long enough for the index; else the rows are read.
+        let phrase = "\"ca phe\"";
+        for query in [phrase, "ca phe", "da nang"] {
+            assert_eq!(store.search(None, None, query, 10).unwrap()[0].seq, seq);
+            let notes = store.search_memory(Some("a"), None, query, 10).unwrap();
+            assert_eq!(notes[0].name, "quán.md");
+        }
+        assert!(dir.join("app.db.before-5").exists());
+        assert_eq!(store.brief("a", "one").unwrap(), Some(waiting));
+        // A row taken out of the index by hand stays out: a second open does not make it again.
+        store
+            .0
+            .execute("DELETE FROM search_fts WHERE rowid = ?1", [seq])
+            .unwrap();
+        drop(store);
+        let store = Store::open(&db_path).unwrap();
+        assert!(store.search(None, None, phrase, 10).unwrap().is_empty());
+        drop(store);
+
+        // A service that has no `fold` writes, changes and deletes rows without an error.
+        let older = Connection::open(&db_path).unwrap();
+        older
+            .execute(
+                "INSERT INTO search_items(seq, conversation, at, kind, text) VALUES (999, ?1, 2, 'reply', 'x')",
+                [&conv],
+            )
+            .unwrap();
+        older
+            .execute_batch(
+                "UPDATE search_items SET text = text || 'y' WHERE seq = 999;
+                 DELETE FROM search_items;
+                 UPDATE memory_index SET text = 'z';
+                 DELETE FROM memory_index;",
+            )
+            .unwrap();
+        drop(older);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     use super::*;
@@ -8950,7 +9299,9 @@ mod tests {
             store
                 .add_usage(id, "2026-01-01", &conversation[id], true, used)
                 .unwrap();
-            store.add_token_event(id, "chat", "m", used, 1).unwrap();
+            store
+                .add_token_event(id, "chat", "m", used, Some(1), 1)
+                .unwrap();
             let limit = TokenLimit {
                 day: Some(1),
                 ..TokenLimit::default()
@@ -10669,7 +11020,7 @@ mod tests {
                 }),
             )
             .unwrap();
-        for q in ["12345é", "a日本語", "test 😀", "é", "日本"] {
+        for q in ["12345é", "a日本語", "test 😀", "日本"] {
             let hits = store.search(None, None, q, 10).unwrap();
             assert_eq!(hits.len(), 1, "query `{q}`");
             assert_eq!(hits[0].seq, p_utf8);
@@ -11470,19 +11821,19 @@ mod tests {
 
         // Insert an expired row first, then recent rows; inserting at `now` auto-prunes the old row.
         store
-            .add_token_event("a", "chat", "m-old", tok(500, 0, 500), old)
+            .add_token_event("a", "chat", "m-old", tok(500, 0, 500), Some(7), old)
             .unwrap();
         store
-            .add_token_event("a", "chat", "m1", tok(100, 40, 20), recent)
+            .add_token_event("a", "chat", "m1", tok(100, 40, 20), Some(7), recent)
             .unwrap();
         store
-            .add_token_event("a", "routine:r1", "m1", tok(200, 100, 50), now)
+            .add_token_event("a", "routine:r1", "m1", tok(200, 100, 50), Some(7), now)
             .unwrap();
         store
-            .add_token_event("a", "check", "m2", tok(50, 0, 10), now)
+            .add_token_event("a", "check", "m2", tok(50, 0, 10), Some(7), now)
             .unwrap();
         store
-            .add_token_event("b", "chat", "m1", tok(30, 10, 5), old)
+            .add_token_event("b", "chat", "m1", tok(30, 10, 5), Some(7), old)
             .unwrap();
 
         let (by_source, by_model) = store
@@ -11528,6 +11879,20 @@ mod tests {
                 },
             ]
         );
+
+        // What a day cost: a row with no known price is counted and adds nothing.
+        store
+            .add_token_event("a", "chat", "m3", tok(9, 0, 9), None, now)
+            .unwrap();
+        let spent = Spent {
+            micros: 14,
+            unpriced: 1,
+        };
+        assert_eq!(store.spent("a", now).unwrap(), spent);
+        assert_eq!(store.spent("b", now).unwrap(), Spent::default());
+        let since = store.spend_since(now).unwrap();
+        assert_eq!(since.len(), 1);
+        assert_eq!((since[0].0.as_str(), since[0].2), ("a", spent));
 
         // Explicit prune removes expired rows for other bots too.
         let pruned = store

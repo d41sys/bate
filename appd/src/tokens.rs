@@ -5,15 +5,14 @@
 use crate::store::TokenLimit;
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
-use proto::Tokens;
 
 /// The largest limit a bot may be given.
 pub const MAX_LIMIT: u64 = 1_000_000_000_000;
 
-/// Default per-bot daily spend cap in USD cents (`$2.00/day`).
+/// What a bot may cost a day unless the person changes it, in cents of a dollar.
 pub const DEFAULT_DAILY_SPEND_CENTS: u64 = 200;
 
-/// Maximum editable daily spend cap in USD cents (`$10,000.00/day`).
+/// The largest spend limit a bot may be given, in cents.
 pub const MAX_SPEND_CENTS: u64 = 1_000_000;
 
 /// Soft-warning threshold for a bot's daily `Token limit` (80%).
@@ -61,25 +60,9 @@ pub fn cache_hit_pct(input: u64, cached: u64) -> f64 {
     (tenths as f64) / 10.0
 }
 
-/// Conservative blended pricing in microdollars ($1e-6) per 1M tokens:
-/// - uncached input: $3.00 / 1M tokens (3 microdollars per token)
-/// - cached input:   $0.30 / 1M tokens (0.3 microdollars per token)
-/// - output:        $15.00 / 1M tokens (15 microdollars per token)
-pub fn estimate_microdollars(used: Tokens) -> u64 {
-    let cached = used.cached.min(used.input);
-    let uncached = used.input.saturating_sub(cached);
-    let uncached_micro = uncached.saturating_mul(3);
-    // 0.3 microdollars per cached token (rounded up when non-zero)
-    let cached_micro = cached.saturating_mul(3).div_ceil(10);
-    let output_micro = used.output.saturating_mul(15);
-    uncached_micro
-        .saturating_add(cached_micro)
-        .saturating_add(output_micro)
-}
-
-/// Converts microdollars ($1e-6) to whole USD cents ($0.01 = 10,000 microdollars).
-pub fn spend_cents(used: Tokens) -> u64 {
-    estimate_microdollars(used) / 10_000
+/// Millionths of a dollar as cents, rounded up: what cost something is never shown as nothing.
+pub fn cents(micros: u64) -> u64 {
+    micros.div_ceil(10_000)
 }
 
 /// Formats USD cents (e.g., `200` -> `"$2.00"`).
@@ -92,6 +75,13 @@ pub fn days(now_ms: u64, zone: &TimeZone) -> (String, String) {
     let at = Timestamp::from_millisecond(now_ms as i64).unwrap_or(Timestamp::UNIX_EPOCH);
     let today = at.to_zoned(zone.clone()).date();
     (today.to_string(), today.first_of_month().to_string())
+}
+
+/// Unix milliseconds of the local midnight the day at `now_ms` began with.
+pub fn midnight(now_ms: u64, zone: &TimeZone) -> u64 {
+    let at = Timestamp::from_millisecond(now_ms as i64).unwrap_or(Timestamp::UNIX_EPOCH);
+    let start = at.to_zoned(zone.clone()).start_of_day();
+    start.map_or(now_ms, |s| s.timestamp().as_millisecond().max(0) as u64)
 }
 
 /// Why a bot may not make a model request when it used `day` tokens today and `month` this
@@ -109,19 +99,16 @@ pub fn reached(limit: &TokenLimit, day: u64, month: u64) -> Option<String> {
     ))
 }
 
-/// Checks the per-bot daily spend cap (USD cents) against today's token usage.
-pub fn spend_reached(limit: &TokenLimit, today: Tokens) -> Option<String> {
-    let cap_cents = limit.daily_spend_cents?;
-    let used_micro = estimate_microdollars(today);
-    let cap_micro = cap_cents.saturating_mul(10_000);
-    if used_micro >= cap_micro {
-        Some(format!(
-            "the bot reached its daily spend cap of {}; raise it in Settings or wait until midnight",
-            format_cents(cap_cents)
-        ))
-    } else {
-        None
-    }
+/// Why a bot whose requests cost `micros` millionths of a dollar today may not make another;
+/// `None` when it may. As [`reached`].
+pub fn spend_reached(limit: &TokenLimit, micros: u64) -> Option<String> {
+    let max = limit.daily_spend_cents?;
+    (micros >= max.saturating_mul(10_000)).then(|| {
+        format!(
+            "the bot reached its spend limit of {} for today; it counts again from midnight, and the limit is in the bot's Settings, under Tokens",
+            format_cents(max)
+        )
+    })
 }
 
 #[cfg(test)]
@@ -161,38 +148,27 @@ mod tests {
     }
 
     #[test]
-    fn daily_spend_cap_defaults_to_two_dollars_and_hard_stops_when_crossed() {
-        let default_limit = TokenLimit::default();
-        assert_eq!(default_limit.daily_spend_cents, Some(200));
-
-        // 100k output tokens = $1.50 (150 cents) -> under $2.00 cap
-        let under = Tokens {
-            input: 0,
-            cached: 0,
-            cache_write: 0,
-            output: 100_000,
-        };
-        assert_eq!(spend_cents(under), 150);
-        assert_eq!(spend_reached(&default_limit, under), None);
-
-        // 140k output tokens = $2.10 (210 cents) -> crosses $2.00 cap
-        let over = Tokens {
-            input: 0,
-            cached: 0,
-            cache_write: 0,
-            output: 140_000,
-        };
-        assert_eq!(spend_cents(over), 210);
-        let msg = spend_reached(&default_limit, over).unwrap();
-        assert!(msg.contains("$2.00"), "{msg}");
-
-        // Clearing the spend cap disables the hard-stop.
+    fn a_spend_limit_is_two_dollars_unless_changed_and_is_reached_at_its_number() {
+        let limit = TokenLimit::default();
+        assert_eq!(spend_reached(&limit, 1_999_999), None);
+        let why = spend_reached(&limit, 2_000_000).unwrap();
+        assert!(why.contains("$2.00"), "{why}");
         let cleared = TokenLimit {
             daily_spend_cents: None,
-            handover: None,
-            ..default_limit
+            ..limit
         };
-        assert_eq!(spend_reached(&cleared, over), None);
+        assert_eq!(spend_reached(&cleared, u64::MAX), None);
+        // What cost less than a cent is one, not none.
+        assert_eq!((cents(0), cents(1), cents(10_001)), (0, 1, 2));
+    }
+
+    #[test]
+    fn midnight_is_the_local_one() {
+        let auckland = TimeZone::get("Pacific/Auckland").unwrap();
+        let hour = 3_600_000;
+        let now = AUCKLAND_NEW_YEAR_EVE;
+        assert_eq!(midnight(now, &TimeZone::UTC), now - 12 * hour);
+        assert_eq!(midnight(now, &auckland), now - hour);
     }
 
     #[test]

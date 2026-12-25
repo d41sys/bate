@@ -83,7 +83,8 @@ fn the_groups_come_in_the_pages_order_with_its_words() {
         "Used this month",
         "Limit per day",
         "Limit per month",
-        "The limit stops",
+        "Spend limit per day",
+        "The limits stop",
         "Read files",
         "Change files",
         "Run commands",
@@ -643,6 +644,9 @@ fn the_tokens_say_what_was_used_and_the_limits_are_saved_with_what_they_stop() {
     assert_eq!(node(&mut w, &k("b1", "limit-month"))["value"], "6000000");
     replace(&mut w, &k("b1", "limit-day"), "250000");
     replace(&mut w, &k("b1", "limit-month"), "");
+    assert!(shows(&mut w.rt, "≈ $1.12"));
+    assert_eq!(node(&mut w, &k("b1", "limit-spend"))["value"], "2.00");
+    replace(&mut w, &k("b1", "limit-spend"), "3,5");
     assert_eq!(
         chosen(&mut w.rt, &k("b1", "limit-stops")),
         "Unattended work"
@@ -657,7 +661,7 @@ fn the_tokens_say_what_was_used_and_the_limits_are_saved_with_what_they_stop() {
     assert_eq!(
         the_request(&w, "set_token_limit"),
         json!({"bot": "b1", "day": 250000, "month": null, "stops": "everything",
-            "handover": null})
+            "handover": null, "dailySpendCents": 350})
     );
     saved(&mut w, &k("b1", "limits"));
     // The limits are read again after they were saved, and the boxes hold what the service has.

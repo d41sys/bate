@@ -8,7 +8,7 @@ import { CodeBlock, Group, Problem, Saved, Setting, useSaves } from "./Form.tsx"
 import { Revealed } from "./Reveal.tsx";
 import { inShell, listen, request } from "./service.ts";
 import { hostLines, hostsHint } from "./network.ts";
-import { usedText } from "./usage.ts";
+import { spentText, usedText } from "./usage.ts";
 import { named } from "./Question.tsx";
 import { KINDS, type Bot, type Kind, type Level, type Permissions, type Usage } from "./types.ts";
 import { IconPicker } from "./Avatar.tsx";
@@ -80,12 +80,12 @@ export function Settings({ bot, onDeleted }: { bot: Bot; onDeleted: () => void }
   }, [bot.id]);
 
   const [usage, setUsage] = useState<Usage>();
-  const [caps, setCaps] = useState({ day: "", month: "", stops: "unattended" as Usage["limit"]["stops"] });
+  const [caps, setCaps] = useState({ day: "", month: "", spend: "", stops: "unattended" as Usage["limit"]["stops"] });
   // `fill`: the limit boxes take what the service has (the bot changed, or the limits were just saved); else only the counts are renewed.
   const loadUsage = (fill: boolean) =>
     request<Usage>("get_usage", { bot: bot.id }).then((u) => {
       setUsage(u);
-      if (fill) setCaps({ day: u.limit.day?.toString() ?? "", month: u.limit.month?.toString() ?? "", stops: u.limit.stops });
+      if (fill) setCaps({ day: u.limit.day?.toString() ?? "", month: u.limit.month?.toString() ?? "", spend: u.spend.dailyCapCents === null ? "" : (u.spend.dailyCapCents / 100).toFixed(2), stops: u.limit.stops });
     }, (e: Error) => saves.fail("usage", e.message));
   useEffect(() => void loadUsage(true), [bot.id]);
   // A turn that ended has counted.
@@ -204,16 +204,22 @@ export function Settings({ bot, onDeleted }: { bot: Bot; onDeleted: () => void }
                 <span>{usedText(usage[period]).value}</span>
               </Setting>
             ))}
+            <Setting title="Cost today" hint={spentText(usage.spend, usage.today).hint}>
+              <span>{spentText(usage.spend, usage.today).value}</span>
+            </Setting>
             {bot.agent && <p className="note">This bot runs on an installed agent: it is counted only if the agent says what it used, and a limit does not stop it.</p>}
             {inShell ? (
-              <form onSubmit={(e) => { e.preventDefault(); run("limits", request("set_token_limit", { bot: bot.id, day: caps.day.trim() ? Number(caps.day) : null, month: caps.month.trim() ? Number(caps.month) : null, stops: caps.stops }).then(() => loadUsage(true))); }}>
+              <form onSubmit={(e) => { e.preventDefault(); run("limits", request("set_token_limit", { bot: bot.id, day: caps.day.trim() ? Number(caps.day) : null, month: caps.month.trim() ? Number(caps.month) : null, dailySpendCents: caps.spend.trim() ? Math.round(Number(caps.spend) * 100) : null, stops: caps.stops }).then(() => loadUsage(true))); }}>
                 <Setting id="bot-limit-day" title="Limit per day" hint="Input and output tokens, counted from midnight. Empty: no limit.">
                   <input className="short" type="number" min={1} step={1} placeholder="No limit" value={caps.day} onChange={(e) => (edit("limits"), setCaps({ ...caps, day: e.target.value }))} />
                 </Setting>
                 <Setting id="bot-limit-month" title="Limit per month" hint="Counted from the 1st. Empty: no limit.">
                   <input className="short" type="number" min={1} step={1} placeholder="No limit" value={caps.month} onChange={(e) => (edit("limits"), setCaps({ ...caps, month: e.target.value }))} />
                 </Setting>
-                <Setting id="bot-limit-stops" title="The limit stops" hint="Unattended work is routines and messages from other bots and from channels. A turn that reaches the limit ends with the reason; a routine is skipped.">
+                <Setting id="bot-limit-spend" title="Spend limit per day" hint="US dollars, by published prices, counted from midnight. Empty: no limit.">
+                  <input className="short" type="number" min={0.01} max={10000} step={0.01} placeholder="No limit" value={caps.spend} onChange={(e) => (edit("limits"), setCaps({ ...caps, spend: e.target.value }))} />
+                </Setting>
+                <Setting id="bot-limit-stops" title="The limits stop" hint="Unattended work is routines and messages from other bots and from channels. A turn that reaches a limit ends with the reason; a routine is skipped.">
                   <select value={caps.stops} onChange={(e) => (edit("limits"), setCaps({ ...caps, stops: e.target.value as Usage["limit"]["stops"] }))}>
                     <option value="unattended">Unattended work</option>
                     <option value="everything">Everything, your messages too</option>
@@ -226,7 +232,7 @@ export function Settings({ bot, onDeleted }: { bot: Bot; onDeleted: () => void }
                 </div>
               </form>
             ) : (
-              <p className="note">{usage.limit.day === null && usage.limit.month === null ? "No limit is set." : "A limit is set."} Limits are set in Bate's own window.</p>
+              <p className="note">{usage.limit.day === null && usage.limit.month === null && usage.spend.dailyCapCents === null ? "No limit is set." : "A limit is set."} Limits are set in Bate's own window.</p>
             )}
           </>
         )}

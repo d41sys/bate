@@ -88,6 +88,7 @@ impl SocketClient {
         };
         let mut hello = Map::new();
         hello.insert("protocol".into(), json!(WINDOW_PROTOCOL));
+        hello.insert("tool".into(), json!(true));
         client
             .request("hello", hello, Some(HANDSHAKE_TIMEOUT))
             .map_err(|e| io::Error::other(format!("handshake failed: {e}")))?;

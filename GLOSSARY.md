@@ -16,7 +16,11 @@ _Avoid_: disabled, muted, stopped
 
 **Token limit**:
 What a bot may use per day and per month, in tokens. It stops unattended work (routines, other bots' messages, channels) or everything. A bot may also have a limit per **Handover**.
-_Avoid_: budget, quota, spend cap
+_Avoid_: budget, quota
+
+**Spend limit**:
+What a bot's model requests may cost per day, in US dollars, by the published prices of the models that answer. $2 unless changed. It stops what the **Token limit** stops, and does not count a request whose price is not known.
+_Avoid_: spend cap, budget, quota
 
 **Check**:
 A second model request, with no tools, that reads a bot's answer to the person before the turn ends and says `OK` or `FIX`. On `FIX` the bot gets the notes and works once more. The person chooses who reads it: the bot's own model, another model, or another bot of its project (its model and instructions only). Off unless chosen.

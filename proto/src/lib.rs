@@ -19,6 +19,7 @@ pub mod connectors;
 pub mod deadlines;
 pub mod desktop;
 pub mod dir;
+pub mod fold;
 pub mod keys;
 pub mod memory;
 pub mod net;
@@ -563,6 +564,10 @@ pub enum Event {
     /// 0). Not part of the transcript.
     Usage {
         reported: bool,
+        /// The model that answered, at the server the service named for the request. Missing when
+        /// another server answered, and from an installed agent.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
         #[serde(flatten)]
         tokens: Tokens,
     },

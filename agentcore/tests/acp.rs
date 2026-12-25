@@ -488,10 +488,12 @@ fn what_the_agent_says_it_used_is_reported_and_its_silence_is_said_so() {
         [
             Event::Usage {
                 reported: true,
+                model: None,
                 tokens: used
             },
             Event::Usage {
                 reported: false,
+                model: None,
                 tokens: Tokens::default()
             }
         ]

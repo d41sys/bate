@@ -2400,12 +2400,15 @@ impl Turn {
                     d => on(d),
                 })
         };
+        // What answered: the model of the last call at `url`, or none when another server did.
+        let mut answered = Some(ask.model.to_owned());
         let mut reply = if !failover {
             call_endpoint(url, key, api, ask).map_err(|f| f.why)?
         } else if let Some((policy, breaker)) = &self.fallback {
             let route = lock(breaker).route_at(Instant::now());
             match route {
                 Route::Fallback => {
+                    answered = None;
                     self.out.send(&Event::Fallback {
                         from: ask.model.to_owned(),
                         to: policy.target.model.clone(),
@@ -2438,6 +2441,7 @@ impl Turn {
                         let eligible = policy.matches(&fail);
                         lock(breaker).record_primary_failure_at(Instant::now(), eligible);
                         if eligible {
+                            answered = None;
                             self.out.send(&Event::Fallback {
                                 from: ask.model.to_owned(),
                                 to: policy.target.model.clone(),
@@ -2473,6 +2477,7 @@ impl Turn {
             } else {
                 Ask { ..*ask }
             };
+            answered = Some(effective.model.to_owned());
             match call_endpoint(url, key, api, &effective) {
                 Ok(reply) => reply,
                 Err(fail)
@@ -2493,6 +2498,7 @@ impl Turn {
                             effort: None,
                             ..*ask
                         };
+                        answered = Some(fb.to_owned());
                         call_endpoint(url, key, api, &backup).map_err(|f| f.why)?
                     } else {
                         return Err(fail.why);
@@ -2505,6 +2511,7 @@ impl Turn {
         if !reply.aborted {
             self.out.send(&Event::Usage {
                 reported: reply.usage.is_some(),
+                model: answered,
                 tokens: reply.usage.unwrap_or_default(),
             });
         }
@@ -2927,6 +2934,7 @@ impl Turn {
         if !reply.aborted {
             self.out.send(&Event::Usage {
                 reported: reply.usage.is_some(),
+                model: Some(model),
                 tokens: reply.usage.unwrap_or_default(),
             });
         }

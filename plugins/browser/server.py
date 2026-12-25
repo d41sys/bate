@@ -223,7 +223,7 @@ def call_appd_browser(action: str, args: dict) -> str:
         if greeting.get("type") != "hello":
             raise RuntimeError("unexpected greeting from Bate daemon")
 
-        send_frame({"id": "browser-hello", "type": "hello", "protocol": WINDOW_PROTOCOL})
+        send_frame({"id": "browser-hello", "type": "hello", "protocol": WINDOW_PROTOCOL, "tool": True})
         hello_resp = read_response("browser-hello")
         if not hello_resp.get("success"):
             raise RuntimeError(hello_resp.get("error") or "Bate daemon rejected hello")

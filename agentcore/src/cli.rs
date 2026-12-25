@@ -963,6 +963,7 @@ fn run_turn_thread(p: TurnParams, tx: Sender<Input>) {
     if let Some(tokens) = st.usage {
         out(&Event::Usage {
             reported: true,
+            model: None,
             tokens,
         });
     }

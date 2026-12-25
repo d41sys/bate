@@ -34,8 +34,8 @@ test("isSnoozed and snoozeSummary reflect active and expired snoozes", () => {
   assert.equal(isSnoozed(now, now), false);
   assert.equal(isSnoozed(now + ONE_HOUR_MS, now), true);
 
-  assert.equal(snoozeSummary(0, now), "Pause all notifications for a while.");
-  assert.equal(snoozeSummary(now, now), "Pause all notifications for a while.");
+  assert.equal(snoozeSummary(0, now), "Hold all notifications for a while. What still waits is told after.");
+  assert.equal(snoozeSummary(now, now), "Hold all notifications for a while. What still waits is told after.");
   assert.match(snoozeSummary(now + ONE_HOUR_MS, now), /^Snoozed until Today /);
   assert.match(snoozeSummary(untilTomorrowMs(now), now), /^Snoozed until Tomorrow /);
 });
