@@ -243,6 +243,65 @@ pub fn start() -> io::Result<()> {
     Ok(())
 }
 
+/// `appd restart`: the service of this program serves from now on, started anew. One of another
+/// build that `appd launch` registered makes way, as in [`start`]. A service that another job runs
+/// (a trial's, with settings of its own) is started anew by that job when it runs this very
+/// program; any other is not this program's to end, and is named.
+pub fn restart() -> io::Result<()> {
+    let before = serving();
+    if let Some(pid) = before {
+        let job = job_of(pid)?;
+        if job.as_deref() != Some(label().as_str()) {
+            let own = fs::canonicalize(std::env::current_exe()?)?;
+            if let Some(target) = job.map(|job| format!("{}/{job}", domain()))
+                && program_of(&target).and_then(|p| fs::canonicalize(p).ok()) == Some(own)
+            {
+                return launchctl(&["kickstart", "-k", &target]);
+            }
+            let program = proto::desktop::pid_exe(pid).unwrap_or_default();
+            return Err(io::Error::other(format!(
+                "another service is running, which this app did not start: end process {pid} ({}) and try again",
+                program.display()
+            )));
+        }
+    }
+    start()?;
+    // `start` leaves a service alone that is this very build's.
+    if before.is_some() && serving() == before {
+        launchctl(&["kickstart", "-k", &service_target()])?;
+    }
+    Ok(())
+}
+
+/// The process that serves the data folder now, if one does.
+fn serving() -> Option<i32> {
+    let stream = std::os::unix::net::UnixStream::connect(paths::socket()).ok()?;
+    proto::desktop::peer_pid(&stream)
+}
+
+/// The label of the user's launchd job whose process is `pid`, if one is.
+fn job_of(pid: i32) -> io::Result<Option<String>> {
+    Ok(job_in(&launchctl_says(&["list"])?, pid))
+}
+
+/// [`job_of`] in what `launchctl list` says: a line `pid<tab>status<tab>label` for each job.
+fn job_in(list: &str, pid: i32) -> Option<String> {
+    list.lines().find_map(|line| {
+        let mut columns = line.split('\t');
+        (columns.next()?.parse() == Ok(pid)).then_some(())?;
+        columns.nth(1).map(str::to_owned)
+    })
+}
+
+/// The program that the launchd job `target` runs, if it can be told.
+fn program_of(target: &str) -> Option<PathBuf> {
+    let says = launchctl_says(&["print", target]).ok()?;
+    let program = says
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("program = "));
+    program.map(PathBuf::from)
+}
+
 /// `appd unregister`: whether there was a registration to remove, of either kind.
 pub fn stop() -> io::Result<bool> {
     if app_service().is_some() {
@@ -433,6 +492,10 @@ fn protected_folder_in(path: &Path, home: &Path) -> Option<&'static str> {
 }
 
 fn launchctl(args: &[&str]) -> io::Result<()> {
+    launchctl_says(args).map(drop)
+}
+
+fn launchctl_says(args: &[&str]) -> io::Result<String> {
     let child = {
         let _spawning = sys::SPAWN.lock().unwrap_or_else(|e| e.into_inner());
         Command::new("/bin/launchctl")
@@ -444,7 +507,7 @@ fn launchctl(args: &[&str]) -> io::Result<()> {
     };
     let out = child.wait_with_output()?;
     if out.status.success() {
-        return Ok(());
+        return Ok(String::from_utf8_lossy(&out.stdout).into_owned());
     }
     let detail = String::from_utf8_lossy(if out.stderr.is_empty() {
         &out.stdout
@@ -492,6 +555,13 @@ fn write_plist(dir: &Path, file_name: &str, plist: &str) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_job_is_found_by_its_process_and_a_job_that_does_not_run_is_none() {
+        let list = "PID\tStatus\tLabel\n-\t0\tcom.example.off\n412\t0\tcom.example.other\n41\t-9\tcom.example.bate\n";
+        assert_eq!(job_in(list, 41).as_deref(), Some("com.example.bate"));
+        assert_eq!(job_in(list, 4), None);
+    }
 
     #[test]
     fn the_real_agent_runs_under_bates_label_with_data_in_application_support() {

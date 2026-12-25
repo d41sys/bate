@@ -10,10 +10,11 @@ use std::sync::mpsc::{self, Sender};
 use std::thread;
 use std::time::Duration;
 
-use proto::{MAX_WINDOW_FRAME, read_frame};
-use serde_json::Value;
+use proto::{MAX_WINDOW_FRAME, read_frame, write_frame};
+use serde_json::{Value, json};
 
 use crate::core::Msg;
+use crate::log::Repeated;
 use crate::sys::{self, log};
 
 /// A client whose unsent output exceeds this is dropped.
@@ -59,7 +60,19 @@ impl ClientHandle {
     }
 }
 
+/// Tells a program that is not signed like the service why its connection ends. It is told nothing
+/// else, and nothing it sends is read.
+fn refuse(mut stream: UnixStream) {
+    let why = json!({"type": "refused", "code": "other_signer",
+        "error": "this program and the Bate service are from different builds: they are not signed alike"});
+    // The line fits in the empty buffer of a new socket, so this does not wait for the program.
+    let _ = write_frame(&mut stream, &why, MAX_WINDOW_FRAME);
+}
+
 pub fn accept_loop(listener: UnixListener, tx: Sender<Msg>) {
+    static OTHER_USER: Repeated = Repeated::new("refused a connection from another user");
+    static OTHER_SIGNER: Repeated =
+        Repeated::new("refused a connection from a program not signed like the service");
     let mut next_id = 0u64;
     for stream in listener.incoming() {
         let stream = match stream {
@@ -71,12 +84,13 @@ pub fn accept_loop(listener: UnixListener, tx: Sender<Msg>) {
             }
         };
         if !sys::peer_is_self(&stream) {
-            log!("refused a connection from another user");
+            OTHER_USER.write();
             continue;
         }
         // With a certificate-signed service, only a window signed with the same one connects.
         if !proto::signer::peer_is_same_signer(&stream) {
-            log!("refused a connection from a program not signed like the service");
+            OTHER_SIGNER.write();
+            refuse(stream);
             continue;
         }
         next_id += 1;

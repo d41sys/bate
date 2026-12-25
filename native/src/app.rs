@@ -497,6 +497,7 @@ impl App {
             let requests = self.state.line(&line);
             self.send_all(requests);
         }
+        crate::shell::follow_service(self);
         crate::shell::after_lines(self, act);
         crate::activity::after_lines(self);
         crate::brief::after_lines(self);

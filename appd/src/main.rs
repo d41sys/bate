@@ -84,6 +84,7 @@ const USAGE: &str = "usage:
   appd mcp [serve] --bot <id-or-name> [--mode all|browser|memory|desktop]
                     serve a bot's local tools over stdio JSON-RPC 2.0 MCP
   appd launch       register this appd with launchd and start it; from Bate.app, as the app's login item
+  appd restart      start the service anew, in place of one of another build
   appd unregister   stop the service and remove its registration
   appd gate chatgpt [model]
                     sign in to ChatGPT in the browser, send one request, print the reply
@@ -148,6 +149,7 @@ fn main() -> ExitCode {
             args.get(4).cloned(),
         ),
         (Some("launch"), _) => launch::start(),
+        (Some("restart"), _) => launch::restart(),
         (Some("unregister"), _) => launch::stop().map(|removed| {
             if !removed {
                 println!("not registered");

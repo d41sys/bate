@@ -109,8 +109,10 @@ pub fn probe_socket(socket: &Path) -> Result<LiveStatus, String> {
     let greeting: Value = read_frame(&mut reader, MAX_EVENT_FRAME, &mut buf)
         .map_err(|e| format!("failed to read greeting: {e}"))?
         .ok_or_else(|| "socket closed before greeting".to_owned())?;
-    if greeting.get("type").and_then(Value::as_str) != Some("hello") {
-        return Err("unexpected greeting frame".to_owned());
+    match greeting.get("type").and_then(Value::as_str) {
+        Some("hello") => {}
+        Some("refused") => return Err(crate::cli::error_of(&greeting)),
+        _ => return Err("unexpected greeting frame".to_owned()),
     }
     let pid = greeting.get("pid").and_then(Value::as_u64);
 

@@ -8,7 +8,9 @@ use std::io::{self, Write};
 use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Mutex, MutexGuard, OnceLock};
+use std::thread;
+use std::time::Duration;
 
 pub const CAP_BYTES: u64 = 5 << 20;
 pub const KEEP: usize = 3;
@@ -782,10 +784,89 @@ pub fn write(line: &str) {
     write_level(Level::Info, line);
 }
 
+/// How long a [`Repeated`] line is counted before the count is written.
+const REPEAT: Duration = Duration::from_secs(60);
+
+/// A line that another program can cause as often as it likes: written the first time, then only
+/// how many times more, once a minute for as long as it goes on.
+pub struct Repeated {
+    line: &'static str,
+    /// How many times since it was last written; `None` when it is not being counted.
+    more: Mutex<Option<u64>>,
+}
+
+impl Repeated {
+    pub const fn new(line: &'static str) -> Repeated {
+        Repeated {
+            line,
+            more: Mutex::new(None),
+        }
+    }
+
+    pub fn write(&'static self) {
+        if !self.begins() {
+            return;
+        }
+        crate::sys::log!("{}", self.line);
+        let counting = thread::Builder::new().spawn(move || {
+            loop {
+                thread::sleep(REPEAT);
+                let Some(more) = self.counted() else {
+                    return;
+                };
+                crate::sys::log!("{} ({more} more times)", self.line);
+            }
+        });
+        if counting.is_err() {
+            *self.lock() = None;
+        }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Option<u64>> {
+        self.more.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Whether this is the first time, to be written now; any other is counted.
+    fn begins(&self) -> bool {
+        let mut more = self.lock();
+        match more.as_mut() {
+            Some(more) => {
+                *more += 1;
+                false
+            }
+            None => {
+                *more = Some(0);
+                true
+            }
+        }
+    }
+
+    /// What was counted, and the count starts again; `None` when there was nothing, and the next
+    /// time is a first one.
+    fn counted(&self) -> Option<u64> {
+        let mut more = self.lock();
+        let seen = more.take().filter(|&n| n > 0);
+        *more = seen.map(|_| 0);
+        seen
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn a_line_that_repeats_is_written_once_then_counted_until_it_stops() {
+        let line = Repeated::new("refused");
+        assert!(line.begins());
+        assert_eq!((0..500).filter(|_| line.begins()).count(), 0);
+        assert_eq!(line.counted(), Some(500));
+        assert!(!line.begins(), "it still goes on");
+        assert_eq!(line.counted(), Some(1));
+        assert_eq!(line.counted(), None);
+        assert!(line.begins(), "it had stopped");
+    }
 
     #[test]
     fn the_log_rotates_at_the_cap_and_keeps_a_bounded_number_of_files() {

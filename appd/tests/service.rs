@@ -1066,15 +1066,32 @@ fn a_service_signed_with_a_certificate_refuses_a_window_signed_otherwise() {
         c.env("APPD_ENGINE", home.join("fake-engine"))
             .env("BATE_SIGNER_LEAF", "0".repeat(40));
     });
-    let stream = UnixStream::connect(home.join("run/appd.sock")).unwrap();
-    // macOS refuses a timeout on a socket whose peer is already gone: then there is nothing to wait for.
-    let _ = stream.set_read_timeout(Some(TIMEOUT));
-    let mut line = String::new();
-    // Closed without the `hello` every accepted window gets first.
-    let read = BufReader::new(stream).read_line(&mut line).unwrap();
-    assert_eq!((read, line.as_str()), (0, ""));
+    for _ in 0..20 {
+        let stream = UnixStream::connect(home.join("run/appd.sock")).unwrap();
+        // macOS refuses a timeout on a socket whose peer is already gone: then there is nothing to wait for.
+        let _ = stream.set_read_timeout(Some(TIMEOUT));
+        let mut said = String::new();
+        BufReader::new(stream).read_to_string(&mut said).unwrap();
+        // Told why, in place of the `hello` every accepted window gets first, and nothing more.
+        let refused: Value = serde_json::from_str(&said).unwrap();
+        assert_eq!(refused["type"], "refused");
+        assert_eq!(refused["code"], "other_signer");
+    }
     let log = fs::read_to_string(home.join("logs/appd.log")).unwrap();
-    assert!(log.contains("not signed like the service"), "{log}");
+    let lines = log.matches("not signed like the service").count();
+    assert_eq!(lines, 1, "a window that goes on trying: {log}");
+
+    // The command line says why too.
+    let out = stand_ins::appd(&home)
+        .env("APPD_HOME", &*home)
+        .args(["run", "--bot", "any", "hello"])
+        .output()
+        .unwrap();
+    let why = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        !out.status.success() && why.contains("different builds"),
+        "{why}"
+    );
 }
 
 /// `appd <command>` as if run from `app`, with a fake in place of macOS's login items.

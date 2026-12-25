@@ -143,12 +143,13 @@ The file is parsed in a process of its own (`agentcore __document <kind>`, the f
 
 ## Window ⇄ service (v1)
 
-`appd` is the per-user service (launchd label `com.oursnever.bate.appd`). Its data lives in `~/Library/Application Support/Bate/`, or in `$APPD_HOME`; a custom home gets the label `com.oursnever.bate.appd.<hash>` so a test never touches the real agent. `appd launch` registers and starts it; `appd unregister` stops and removes it. From `Bate.app` (an `appd` in the app's `Contents/MacOS`, with the default home) they use the app's login item instead (see The app). A second `appd` for the same home exits at once (`run/appd.lock`). The service log is `logs/appd.log`, capped at 5 MiB; older lines move to `appd.1.log` … `appd.3.log` and the oldest file is dropped.
+`appd` is the per-user service (launchd label `com.oursnever.bate.appd`). Its data lives in `~/Library/Application Support/Bate/`, or in `$APPD_HOME`; a custom home gets the label `com.oursnever.bate.appd.<hash>` so a test never touches the real agent. `appd launch` registers and starts it; `appd restart` does the same and starts it anew, in the place of one of another build (one that neither `appd launch` nor a job of this same program started is left alone, and named); `appd unregister` stops and removes it. From `Bate.app` (an `appd` in the app's `Contents/MacOS`, with the default home) they use the app's login item instead (see The app). A second `appd` for the same home exits at once (`run/appd.lock`). The service log is `logs/appd.log`, capped at 5 MiB; older lines move to `appd.1.log` … `appd.3.log` and the oldest file is dropped.
 
 ### Transport
 
 - Unix socket `run/appd.sock` in the data folder. The folder is mode 0700, the socket 0600, and the service refuses a peer running as another user.
 - One JSON object per line. Window → service lines are capped at `proto::MAX_WINDOW_FRAME` (1 MiB); a longer line closes the connection.
+- A service signed with a certificate takes only programs signed with the same one. To any other it sends one line in place of `hello`, `{"type":"refused","code":"other_signer","error":"text"}`, and closes; it reads nothing. An older service closes without the line. The log has the refusal once, then once a minute how many more there were. The window says that it and the service are from different builds, offers **Restart service** (`appd restart`), and tries again after 1 s, then twice as long each time, up to 15 s.
 - On connect the service sends `{"type":"hello","app":"appd","protocols":[1],"pid":N,"version":"…"}`. The window answers with the request `hello {protocol: 1}`. Any other request before it gets `hello_required`.
 
 ### Requests and responses

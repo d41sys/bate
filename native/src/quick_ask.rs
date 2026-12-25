@@ -1355,8 +1355,12 @@ fn error_line(k: &Tokens, why: &str) -> V {
         .shrink(0.0)
 }
 
-/// What went wrong that the panel says: its own, or the service's refusal of an answer.
+/// What went wrong that the panel says: that the service does not take it, its own, or the
+/// service's refusal of an answer.
 fn problem(app: &App, panel: &Panel) -> Option<String> {
+    if app.bridge().refused() {
+        return Some(crate::shell::OTHER_BUILD.to_owned());
+    }
     panel.error.clone().or_else(|| app.state.error.clone())
 }
 
