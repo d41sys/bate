@@ -29,13 +29,15 @@ pub const OTHER: &str = "other";
 const EXAMPLE_COMMAND: &str = "scout-agent --acp";
 
 /// Bate's own copy of an agent's adapter: `version` is none when it has none, `used` when the
-/// program found is that copy.
+/// program found is that copy, `older_than` the version this Bate was tried with when the copy is
+/// older.
 #[derive(Debug, Clone, Default, Deserialize)]
-#[serde(default)]
+#[serde(default, rename_all = "camelCase")]
 pub struct Adapter {
     pub name: String,
     pub version: Option<String>,
     pub used: bool,
+    pub older_than: Option<String>,
 }
 
 /// An installed agent the service found.
@@ -83,6 +85,14 @@ pub struct Preview {
     pub missing: Option<String>,
 }
 
+impl Preview {
+    /// Whether the list has a newer one than the copy of `version`, which may have been put there
+    /// since it was read.
+    fn offers_update(&self, version: &str) -> bool {
+        self.update && self.version != version
+    }
+}
+
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
 pub struct Runtime {
@@ -95,7 +105,7 @@ pub struct Runtime {
 pub enum Mode {
     /// Fetch it: its sheet shows what would be fetched.
     Install,
-    /// Look for a newer one: a sheet only if there is one, else a line that it is up to date.
+    /// Look for a newer one: a sheet only if there is one, else a line that there is none.
     Check,
     /// Remove Bate's copy: a sheet asks first.
     Remove,
@@ -501,20 +511,25 @@ fn save_command(app: &mut App) {
     );
 }
 
+/// What the list said of the adapter `name`, kept until the screen is left.
+fn preview_key(bot: &str, name: &str) -> String {
+    key(bot, &format!("preview-{name}"))
+}
+
 /// A press on a button of an adapter's row.
 fn ask(app: &mut App, name: &str, label: &str, mode: Mode) {
     let Some(bot) = app.bot().cloned() else {
         return;
     };
-    let preview = key(&bot.id, "preview");
     app.state.pages.saves.clear(&key(&bot.id, "adapter"));
-    app.state.unwatch(&preview);
     app.bot_settings.ask = Some(Ask {
         name: name.to_owned(),
         label: label.to_owned(),
         mode,
     });
     if mode != Mode::Remove {
+        let preview = preview_key(&bot.id, name);
+        app.state.unwatch(&preview);
         app.read_now(&preview, "preview_agent", json!({"name": name}));
     }
 }
@@ -527,8 +542,39 @@ fn dismiss(app: &mut App) {
     }
 }
 
-/// `AdapterRow`: a row for Bate's copy of an agent's adapter, and its sheet when it is asked for.
-fn adapter_rows(cx: Ctx<'_>, label: &str, adapter: &Adapter) -> Vec<V> {
+/// What is said of the version of Bate's copy. That a newer one can be had is said only when the
+/// list, read because the person asked, has it.
+fn adapter_note(
+    adapter: &Adapter,
+    version: &str,
+    preview: Option<&Preview>,
+    busy: bool,
+) -> Option<String> {
+    match (preview, &adapter.older_than) {
+        _ if busy => Some("Looking for a newer version…".to_owned()),
+        (None, Some(tried)) => Some(format!(
+            "It is older than the one this Bate was tested with, {tried}."
+        )),
+        (None, None) => None,
+        (Some(p), _) if p.offers_update(version) => Some(format!(
+            "Version {} is newer and can be installed.",
+            p.version
+        )),
+        (Some(_), Some(_)) => Some("No newer version is listed yet.".to_owned()),
+        (Some(p), None) if p.version == version => Some(format!(
+            "Up to date: version {version} is the newest listed."
+        )),
+        (Some(p), None) => Some(format!(
+            "Up to date: the newest listed is {}, which is older.",
+            p.version
+        )),
+    }
+}
+
+/// `AdapterRow`: a row for an agent's adapter, and its sheet when it is asked for. `own` is where
+/// the person's own copy is, when that is the one used: they update it, not Bate.
+fn adapter_rows(cx: Ctx<'_>, label: &str, adapter: &Adapter, own: Option<&str>) -> Vec<V> {
+    const THEIRS: &str = "Bate does not update yours: you do, the way you installed it.";
     let k = cx.k;
     let mine = cx
         .app
@@ -536,23 +582,13 @@ fn adapter_rows(cx: Ctx<'_>, label: &str, adapter: &Adapter) -> Vec<V> {
         .ask
         .as_ref()
         .filter(|a| a.name == adapter.name);
-    let preview_key = cx.key("preview");
-    let preview: Option<Preview> = mine
-        .filter(|a| a.mode != Mode::Remove)
-        .and_then(|_| cx.app.state.pages.value(&preview_key));
-    let preview_failure = mine
-        .filter(|a| a.mode != Mode::Remove)
-        .and_then(|_| cx.app.state.pages.error(&preview_key))
-        .map(str::to_owned);
+    let preview_key = preview_key(&cx.bot.id, &adapter.name);
+    let preview: Option<Preview> = cx.app.state.pages.value(&preview_key);
+    let preview_failure = cx.app.state.pages.error(&preview_key).map(str::to_owned);
     let busy = mine
         .is_some_and(|a| a.mode != Mode::Remove && preview.is_none() && preview_failure.is_none());
-    let note = match (mine, &preview) {
-        (Some(a), Some(p)) if a.mode == Mode::Check && !p.update => Some(format!(
-            "Up to date: version {} is the newest listed.",
-            p.version
-        )),
-        _ => None,
-    };
+    let update = (adapter.version.as_deref())
+        .is_some_and(|version| preview.as_ref().is_some_and(|p| p.offers_update(version)));
     let button = |what: &str, shown: &str, mode: Mode| {
         let (name, label) = (adapter.name.clone(), label.to_owned());
         controls::small(
@@ -569,38 +605,47 @@ fn adapter_rows(cx: Ctx<'_>, label: &str, adapter: &Adapter) -> Vec<V> {
             .filter(|_| label != CLAUDE_LABEL)
     };
     let mut out = Vec::new();
-    match &adapter.version {
-        None => out.push(
+    match (&adapter.version, own) {
+        (None, Some(path)) => out.push(
+            row_of(cx, &format!("{label} adapter, your own"))
+                .icon(mark())
+                .hint(Hint::Rich(vec![
+                    code_span(k, path),
+                    span(format!(" {THEIRS}")),
+                ]))
+                .control(col()),
+        ),
+        (None, None) => out.push(
             row_of(cx, &format!("{label} adapter"))
                 .icon(mark())
                 .hint("Bate can fetch the program that connects it, into its own folder.")
                 .error(preview_failure.clone())
                 .control(button("install", "Install…", Mode::Install)),
         ),
-        Some(version) => {
-            let mut hint = vec![span(format!(
-                "Version {version}.{}",
-                if adapter.used {
-                    ""
-                } else {
-                    " Your own copy comes first on the PATH, so this one is not used."
+        (Some(version), own) => {
+            let mut hint = format!("Version {version}.");
+            let mut buttons = Vec::new();
+            if own.is_some() {
+                hint += " Your own copy comes first on the PATH, so this one is not used. ";
+                hint += THEIRS;
+            } else {
+                if let Some(note) = adapter_note(adapter, version, preview.as_ref(), busy) {
+                    hint = format!("{hint} {note}");
                 }
-            ))];
-            if let Some(note) = note {
-                hint.push(span(format!(" {note}")));
+                let shown = if update {
+                    "Update…"
+                } else {
+                    "Check for updates"
+                };
+                buttons.push(button("check", shown, Mode::Check));
             }
+            buttons.push(button("remove", "Remove…", Mode::Remove));
             out.push(
                 row_of(cx, &format!("{label} adapter, installed by Bate"))
                     .icon(mark())
-                    .hint(Hint::Rich(hint))
+                    .hint(hint.as_str())
                     .error(preview_failure.clone())
-                    .control(
-                        forms::actions(vec![
-                            button("check", "Check for updates", Mode::Check),
-                            button("remove", "Remove…", Mode::Remove),
-                        ])
-                        .gap(SPACE_2),
-                    ),
+                    .control(forms::actions(buttons).gap(SPACE_2)),
             );
         }
     }
@@ -653,7 +698,7 @@ fn adapter_rows(cx: Ctx<'_>, label: &str, adapter: &Adapter) -> Vec<V> {
                 dismiss,
             ));
         }
-        (mode, Some(p)) if mode == Mode::Install || p.update => {
+        (mode, Some(p)) if mode == Mode::Install || update => {
             let verb = if p.installed_version.is_some() {
                 "Update"
             } else {
@@ -848,8 +893,11 @@ pub fn engine(cx: Ctx<'_>) -> Option<V> {
         );
     }
     for agent in &found.agents {
-        if let Some(adapter) = agent.adapter.as_ref().filter(|a| a.version.is_some()) {
-            rows.extend(adapter_rows(cx, &agent.label, adapter));
+        if let Some(adapter) = &agent.adapter {
+            // `cli <name>` is the agent itself, found where no adapter is.
+            let is_adapter = agent.command.first().is_some_and(|word| word != "cli");
+            let own = (is_adapter && !adapter.used).then_some(agent.path.as_str());
+            rows.extend(adapter_rows(cx, &agent.label, adapter, own));
         }
     }
     for (n, missing) in found.missing.iter().enumerate() {
@@ -866,7 +914,7 @@ pub fn engine(cx: Ctx<'_>) -> Option<V> {
             None => rows.push(row_of(cx, &title).icon(mark).control(col())),
         }
         if let Some(adapter) = &missing.adapter {
-            rows.extend(adapter_rows(cx, &missing.label, adapter));
+            rows.extend(adapter_rows(cx, &missing.label, adapter, None));
         }
     }
     if !found.missing.is_empty() {
