@@ -16,13 +16,17 @@
 # /private/tmp/bate-trial-<user id> unless one is given; two trials at once need two folders.
 #
 # What a bot reaches is made up: window/trial/server.py is the model server and Telegram, and says
-# how to make the model call a tool and how to write to a bot; window/trial/osascript is Mail,
-# Calendar and the other Apple apps. Installed agents (Claude Code and the like), web sites, Discord and
-# commands a bot is allowed to run are the real ones.
+# how to make the model call a tool and how to write to a bot, and makes the Messages history;
+# window/trial/osascript is Mail, Calendar and the other Apple apps. Real are: installed agents (Claude
+# Code and the like), web sites, Discord, the files and commands a bot is allowed, and the `desktop` tool
+# and Quick Ask, which see and control the apps on this Mac once you allow it. macOS asks for that anew:
+# the trial's Bate Helper has an id of its own and nothing of what you gave the installed one.
 #
 # It is signed as window/bundle.sh signs. With a certificate the service takes connections only from
 # programs signed with it, as the installed one does; SIGN_IDENTITY=- signs ad hoc, and any
-# program of yours can then talk to the socket.
+# program of yours can then talk to the socket. A trial that keeps a secret (a model key, a channel's
+# token) and is then signed in another way, or ad hoc after a change, is a stranger to its own keychain,
+# and macOS asks for a password nobody has: `remove` it first.
 set -eu
 
 die() {
@@ -31,8 +35,9 @@ die() {
 }
 usage="usage: window/trial.sh [open | stop | remove] [folder]"
 root=$(cd "$(dirname "$0")/.." && pwd -P)
-command=${1:-open}
-dir=${2:-/private/tmp/bate-trial-$(id -u)}
+command=${1-open}
+dir=${2-/private/tmp/bate-trial-$(id -u)}
+[ -n "$dir" ] || die "the folder is an empty word: $usage"
 case "$dir" in /*) ;; *) dir=$PWD/$dir ;; esac
 [ $# -le 2 ] || die "$usage"
 case "$command" in
@@ -51,11 +56,21 @@ esac
 dir=$(cd "$dir" && pwd -P)
 [ "$(stat -f %u "$dir")" = "$(id -u)" ] || die "$dir belongs to somebody else"
 
+# One at a time in a folder: a second `open` waits, and then finds it open.
+until shlock -f "$dir/lock" -p $$; do
+    [ -d "$dir" ] || die "$dir was removed"
+    sleep 1
+done
+trap 'rm -f -- "$dir/lock"' EXIT
+trap 'exit 1' HUP INT TERM
+
 app="$dir/Bate Trial.app"
 domain="gui/$(id -u)"
 name=com.oursnever.bate.trial.$(printf '%s' "$dir" | cksum | cut -d ' ' -f 1)
 runs() { launchctl print "$domain/$name.$1" > /dev/null 2>&1; }
-window() { pgrep -f "^$app/Contents/MacOS/bate\$" > /dev/null; }
+# The window's program as pgrep and pkill look for it: a pattern, so what is special in one is escaped.
+program="^$(printf '%s' "$app" | sed 's/[][\\.*^$+?(){}|]/\\&/g')/Contents/MacOS/bate\$"
+window() { pgrep -f "$program" > /dev/null; }
 
 # Waits up to $1 seconds until the rest, a command, succeeds.
 await() {
@@ -100,7 +115,7 @@ not_running() { ! runs "$1"; }
 no_window() { ! window; }
 
 if [ "$command" != open ]; then
-    pkill -f "^$app/Contents/MacOS/bate\$" || true
+    pkill -f "$program" || true
     await 10 no_window || die "the window does not close"
     end service
     end servers
@@ -117,6 +132,7 @@ if ! runs service && ! runs servers && ! window; then
     echo "Building (the log is $dir/build.log)..."
     # It never updates itself: with no key it takes no release for Bate's.
     if ! env -u BATE_UPDATE_PUBKEY -u BATE_SIGNING -u BATE_NOTARIZE_PROFILE BATE_TRIAL="$dir/home" \
+        BATE_IMESSAGE_DB="$dir/stand-ins/messages.db" \
         "$root/window/bundle.sh" "$dir" > "$dir/build.log" 2>&1; then
         tail -20 "$dir/build.log" >&2
         die "it does not build"
@@ -169,5 +185,5 @@ Bate Trial is open.
   model      $servers/v1 (a line like: tool run {"command":"date"})
   Telegram   any token like 1:trial; to write to the bot: curl -d 'hello' '$servers/say?chat=7'
   restart    launchctl kickstart -k $domain/$name.service
-  end        window/trial.sh stop $dir   (or remove)
+  end        window/trial.sh stop '$dir'   (or remove)
 END

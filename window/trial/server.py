@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""The model server and the Telegram of a trial (window/trial.sh), made up, for this Mac only.
+"""The model server, the Telegram and the Messages history of a trial (window/trial.sh), made up, for
+this Mac only.
 
     server.py <folder>     serves on the port in <folder>/port, or on a free one it writes there
 
@@ -20,10 +21,13 @@ Telegram takes any token of the form 1:word. Writing to the bot and pressing its
     curl -d '<callback_data>' 'http://127.0.0.1:<port>/press?chat=7'
 
 What the bot sent, its buttons with their callback_data too, is in telegram.log.
+
+The Messages history, which Bate Helper reads, is stand-ins/messages.db.
 """
 
 import json
 import re
+import sqlite3
 import sys
 import threading
 import time
@@ -212,7 +216,39 @@ class Handler(BaseHTTPRequestHandler):
         self.give({"ok": True, "result": result})
 
 
+def make_messages():
+    """The history as macOS keeps it, of the tables and columns that Bate reads."""
+    path = FOLDER / "stand-ins" / "messages.db"
+    if path.exists():
+        return
+    made = path.with_suffix(".new")
+    made.unlink(missing_ok=True)
+    history = sqlite3.connect(made)
+    history.executescript("""
+        CREATE TABLE handle (id TEXT);
+        CREATE TABLE chat (chat_identifier TEXT, display_name TEXT);
+        CREATE TABLE chat_message_join (chat_id INTEGER, message_id INTEGER);
+        CREATE TABLE message (date INTEGER, is_from_me INTEGER, handle_id INTEGER, text TEXT, attributedBody BLOB);
+        INSERT INTO handle VALUES ('ada@example.com'), ('+15550100');
+        INSERT INTO chat VALUES ('ada@example.com', ''), ('+15550100', '');
+    """)
+    said = [
+        (90, 0, 1, "Are you coming on Friday?"),
+        (80, 1, 1, "Yes, see you at 12:30"),
+        (30, 0, 2, "The parcel is at the door"),
+    ]
+    for number, (minutes, mine, who, text) in enumerate(said, 1):
+        # Nanoseconds since 2001.
+        date = (int(time.time()) - minutes * 60 - 978_307_200) * 1_000_000_000
+        history.execute("INSERT INTO message VALUES (?, ?, ?, ?, NULL)", (date, mine, who, text))
+        history.execute("INSERT INTO chat_message_join VALUES (?, ?)", (who, number))
+    history.commit()
+    history.close()
+    made.rename(path)
+
+
 def main():
+    make_messages()
     kept = FOLDER / "port"
     port = int(kept.read_text()) if kept.exists() else 0
     server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
