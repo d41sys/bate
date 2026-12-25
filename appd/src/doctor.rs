@@ -1695,6 +1695,17 @@ mod tests {
         }
     }
 
+    /// Leaves a socket file at `sock` with nobody behind it. A child another test is starting
+    /// holds a copy of the listener until it runs its program, and so it answers until then.
+    fn left_socket(sock: &Path) {
+        drop(UnixListener::bind(sock).unwrap());
+        let deadline = std::time::Instant::now() + Duration::from_secs(60);
+        while UnixStream::connect(sock).is_ok() {
+            assert!(std::time::Instant::now() < deadline, "still answered");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
     #[test]
     fn home_dir_permissions_check_accepts_0700_and_rejects_0755() {
         let dir = TempDir::new("home-modes");
@@ -1734,8 +1745,7 @@ mod tests {
         let sock = dir.path().join("appd.sock");
         assert_eq!(check_socket(&sock).status, CheckStatus::Warn);
 
-        let listener = UnixListener::bind(&sock).unwrap();
-        drop(listener);
+        left_socket(&sock);
 
         fs::set_permissions(&sock, fs::Permissions::from_mode(0o644)).unwrap();
         let bad = check_socket(&sock);
@@ -1795,7 +1805,7 @@ mod tests {
         assert_eq!(off.status, CheckStatus::Ok);
         assert!(off.detail.contains("not running"), "{}", off.detail);
         // A socket file with nobody behind it is a service that is not running.
-        drop(UnixListener::bind(&sock).unwrap());
+        left_socket(&sock);
         assert_eq!(check_core_loop(&sock, &logs).status, CheckStatus::Ok);
 
         let fresh = json!({"uptimeMs": 10, "lastStallMs": 0, "longestStallMs": 0});

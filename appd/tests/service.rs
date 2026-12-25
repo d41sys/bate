@@ -8001,7 +8001,7 @@ impl DevTools {
         DevTools { stream, next: 0 }
     }
 
-    fn send(&mut self, session: Option<&str>, method: &str, params: Value) {
+    fn call(&mut self, session: Option<&str>, method: &str, params: Value) -> Value {
         self.next += 1;
         let mut message = json!({"id": self.next, "method": method, "params": params});
         if let Some(session) = session {
@@ -8020,10 +8020,6 @@ impl DevTools {
         frame.extend([0; 4]);
         frame.extend(data);
         self.stream.write_all(&frame).unwrap();
-    }
-
-    fn call(&mut self, session: Option<&str>, method: &str, params: Value) -> Value {
-        self.send(session, method, params);
         loop {
             let mut head = [0; 2];
             self.stream.read_exact(&mut head).unwrap();
@@ -8059,28 +8055,6 @@ impl DevTools {
             json!({"expression": script}),
         );
         assert!(done.get("exceptionDetails").is_none(), "{done}");
-    }
-
-    /// Waits until the page is there in full: an address counts as opened before it has a body.
-    fn loaded(&mut self) {
-        let session = self.page();
-        let done = self.call(
-            Some(&session),
-            "Runtime.evaluate",
-            json!({"awaitPromise": true, "expression":
-                "new Promise(done => document.readyState === 'complete' \
-                 ? done() : addEventListener('load', () => done()))"}),
-        );
-        assert!(done.get("exceptionDetails").is_none(), "{done}");
-    }
-
-    /// The person quits the browser of the only bot. Bate says it is closed once it has read all
-    /// the browser reported, so what they did last has arrived by then.
-    fn quit(mut self, w: &mut Window) {
-        // The page has reported its last click before it answers this.
-        self.eval("0");
-        self.send(None, "Browser.close", json!({}));
-        within(6 * TIMEOUT, "the browser closed", || browser_of(w).1);
     }
 
     /// Makes the page the bot works on the focused one, for as long as this connection lasts.
@@ -49513,7 +49487,6 @@ fn a_recording_keeps_nothing_typed_or_chosen_and_no_query() {
     w.ok("start_recording", json!({"bot": bot, "url": url}));
 
     let mut person = DevTools::connect(&home.join("browsers").join(&bot));
-    person.loaded();
     person.eval(
         "document.body.innerHTML = '<label>Search<input id=q></label>\
          <label>Note<textarea id=t>old-note</textarea></label>\
@@ -49554,7 +49527,6 @@ fn a_recording_keeps_nothing_typed_or_chosen_and_no_query() {
     for id in ["word", "radio", "opt", "key", "card"] {
         person.click_on(id);
     }
-    person.quit(&mut w);
 
     let stopped = w.ok("stop_recording", json!({"bot": bot}));
     let draft = stopped["markdown"].as_str().unwrap();
@@ -49604,7 +49576,6 @@ fn a_recording_names_no_option_by_a_label_a_dropdown_or_a_long_id() {
 
     let mut person = DevTools::connect(&home.join("browsers").join(&bot));
     let long = "i".repeat(61);
-    person.loaded();
     person.eval(&format!(
         "document.body.innerHTML = '<label>Password<input type=password>\
          <button type=button id=eye aria-label=\"Show password\">o</button></label>\
@@ -49632,7 +49603,6 @@ fn a_recording_names_no_option_by_a_label_a_dropdown_or_a_long_id() {
     ] {
         person.click_on(id);
     }
-    person.quit(&mut w);
 
     let stopped = w.ok("stop_recording", json!({"bot": bot}));
     let draft = stopped["markdown"].as_str().unwrap();
