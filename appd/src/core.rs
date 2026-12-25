@@ -6003,7 +6003,14 @@ impl Core {
                         // Bate's own copy of the adapter, if it has one: used when the person has none.
                         let copy = known.adapter.map(|name| {
                             let version = adapters::installed(name);
-                            json!({"name": name, "version": version})
+                            let tried = adapters::tried(name);
+                            let newer = tried.zip(version.as_deref());
+                            let older = newer.is_some_and(|(t, v)| adapters::is_newer(t, v));
+                            let mut copy = json!({"name": name, "version": version});
+                            if older {
+                                copy["olderThan"] = json!(tried);
+                            }
+                            copy
                         });
                         match found {
                             Some((command, at)) => {

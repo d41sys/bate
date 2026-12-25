@@ -19039,16 +19039,26 @@ fn an_adapter_is_installed_updated_and_removed_from_pinned_packages_and_the_user
     assert_eq!(
         agents[0],
         json!({"label": "Codex", "command": ["codex-acp"], "path": script,
-            "adapter": {"name": "codex-acp", "version": "1.0.0", "used": true}})
+            "adapter": {"name": "codex-acp", "version": "1.0.0", "used": true,
+                "olderThan": tried_codex()}})
     );
     let run = Command::new(&script).env("PATH", &tools).output().unwrap();
     assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "one");
+
+    // An older one is not an update.
+    serve_list(
+        &files,
+        "agents",
+        vec![adapter_entry(&host, &files, "0.10.0", "old")],
+    );
+    let preview = w.ok("preview_agent", json!({"name": "codex-acp"}));
+    assert_eq!(preview["update"], false, "{preview}");
 
     // A newer one is offered, and applied only when asked, whole: nothing of the old stays.
     serve_list(
         &files,
         "agents",
-        vec![adapter_entry(&host, &files, "2.0.0", "two")],
+        vec![adapter_entry(&host, &files, "99.0.0", "two")],
     );
     let preview = w.ok("preview_agent", json!({"name": "codex-acp"}));
     assert_eq!(
@@ -19061,9 +19071,9 @@ fn an_adapter_is_installed_updated_and_removed_from_pinned_packages_and_the_user
     assert_eq!(installed_version(&home), "1.0.0");
     w.ok(
         "install_agent",
-        json!({"name": "codex-acp", "version": "2.0.0"}),
+        json!({"name": "codex-acp", "version": "99.0.0"}),
     );
-    assert_eq!(installed_version(&home), "2.0.0");
+    assert_eq!(installed_version(&home), "99.0.0");
     let run = Command::new(&script).env("PATH", &tools).output().unwrap();
     assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "two");
     staging_is_empty(&home);
@@ -19074,7 +19084,7 @@ fn an_adapter_is_installed_updated_and_removed_from_pinned_packages_and_the_user
     assert_eq!(
         agents[0],
         json!({"label": "Codex", "command": ["codex-acp"], "path": theirs,
-            "adapter": {"name": "codex-acp", "version": "2.0.0", "used": false}})
+            "adapter": {"name": "codex-acp", "version": "99.0.0", "used": false}})
     );
     w.ok("remove_agent", json!({"name": "codex-acp"}));
     assert!(theirs.is_file(), "the user's own copy stays");
@@ -19103,6 +19113,14 @@ fn an_adapter_is_installed_updated_and_removed_from_pinned_packages_and_the_user
             "{name}"
         );
     }
+}
+
+/// The version of Codex's adapter that Bate's own list pins, and that it was tried with.
+fn tried_codex() -> Value {
+    let list: Value = serde_json::from_str(include_str!("../../catalog/agents.json")).unwrap();
+    let agents = list["agents"].as_array().unwrap();
+    let codex = agents.iter().find(|a| a["name"] == "codex-acp").unwrap();
+    codex["version"].clone()
 }
 
 fn installed_version(home: &Path) -> String {

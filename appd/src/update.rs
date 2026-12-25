@@ -81,7 +81,7 @@ fn install_dir() -> io::Result<PathBuf> {
 }
 
 /// `a.b.c`, three whole numbers: anything else is never newer than anything.
-fn parse_version(v: &str) -> Option<[u64; 3]> {
+pub fn parse_version(v: &str) -> Option<[u64; 3]> {
     let mut parts = v.split('.').map(|p| {
         let digits = !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit());
         digits.then(|| p.parse::<u64>().ok()).flatten()

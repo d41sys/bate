@@ -1377,7 +1377,7 @@ const LEFT_ASKING: &str = "The agent began to act without asking and did not swi
     stopped it.";
 
 /// An agent whose modes Bate knows, from the source of the versions it was read from:
-/// claude-agent-acp 0.109.1, codex-acp 2.9.0, Gemini CLI 0.74.1, opencode 1.18.19 and omp 19.8.14.
+/// claude-agent-acp 0.119.2, codex-acp 2.18.0, Gemini CLI 0.74.1, opencode 1.18.19 and omp 19.8.14.
 #[derive(Clone, Copy)]
 enum Known {
     Claude,
