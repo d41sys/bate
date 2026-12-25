@@ -184,6 +184,7 @@ fn serve() -> io::Result<()> {
     };
     // Only the instance that holds the lock owns (and rotates) the log file.
     log::init(&paths::logs())?;
+    login_path::keep_in(home.join("login-path"));
     skills::sweep();
     let (tx, rx) = mpsc::channel();
     // Before anything reads a secret: the service never waits for a question of macOS.

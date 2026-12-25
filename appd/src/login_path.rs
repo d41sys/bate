@@ -16,7 +16,6 @@ use std::sync::{OnceLock, mpsc};
 use std::time::Duration;
 use std::{env, thread};
 
-use crate::paths::home;
 use crate::sys::{self, log};
 
 /// How long the shell may take: a login shell runs the user's rc files, which may wait for anything.
@@ -34,6 +33,8 @@ static COMBINED: OnceLock<OsString> = OnceLock::new();
 /// `COMBINED`.
 static LATER: OnceLock<OsString> = OnceLock::new();
 static WARMING: AtomicBool = AtomicBool::new(false);
+/// See [`keep_in`].
+static LAST_SAID: OnceLock<PathBuf> = OnceLock::new();
 /// The folders the person's own Terminal looks in, as far as the shell said; unset where it did
 /// not.
 static SHELL_OWN: OnceLock<OsString> = OnceLock::new();
@@ -74,15 +75,17 @@ pub fn current_nonblocking() -> OsString {
     fallback_path(Some(&own), &crate::adapters::bin_dir())
 }
 
-/// Where the shell's last answer is kept, for a start at which it is slow: launchd starts the
-/// service while the Mac is still busy, and a message may be waiting by then.
-fn last_said_file() -> PathBuf {
-    home().join("login-path")
+/// Has the shell's last answer kept in `file`, for a start at which it is slow: launchd starts
+/// the service while the Mac is still busy, and a message may be waiting by then. Only the
+/// service that owns the home calls this; without it nothing is read or written.
+pub fn keep_in(file: PathBuf) {
+    let _ = LAST_SAID.set(file);
 }
 
 /// What the shell said the last time it answered; empty where it never did.
 fn last_said() -> OsString {
-    OsString::from_vec(fs::read(last_said_file()).unwrap_or_default())
+    let kept = LAST_SAID.get().and_then(|file| fs::read(file).ok());
+    OsString::from_vec(kept.unwrap_or_default())
 }
 
 /// What the person types in Terminal to run the `claude` found at `claude`: its name, or its
@@ -174,7 +177,8 @@ fn login_paths(wait: Duration) -> Result<OsString, OsString> {
         Ok(shell) => {
             let _ = SHELL_OWN.set(shell.clone());
             if last_said() != shell
-                && let Err(e) = sys::write_private_atomic(&last_said_file(), shell.as_bytes())
+                && let Some(file) = LAST_SAID.get()
+                && let Err(e) = sys::write_private_atomic(file, shell.as_bytes())
             {
                 log!("login shell PATH not kept: {e}");
             }
