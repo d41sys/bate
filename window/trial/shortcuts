@@ -1,0 +1,5 @@
+#!/bin/sh
+# Stands in for /usr/bin/shortcuts in a trial (window/trial.sh): one shortcut, which does nothing.
+set -eu
+printf 'shortcuts [%s]\n' "$*" >> "$(dirname "$0")/apple.log"
+[ "${1:-}" != list ] || echo "Trial Shortcut (00000000-0000-4000-8000-000000000001)"

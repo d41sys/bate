@@ -19,6 +19,7 @@ fn shell_scripts_pass_sh_syntax_check() {
         "dev-identity.sh",
         "smoke-bundle.sh",
         "release.sh",
+        "trial.sh",
     ] {
         let path = window_dir().join(rel);
         let out = Command::new("sh")
@@ -496,6 +497,10 @@ fn the_three_signing_tiers_are_chosen_by_name_and_say_what_they_give() {
     refused(
         &[("BATE_SIGNING", "adhoc"), ("SIGN_IDENTITY", "Somebody")],
         "SIGN_IDENTITY",
+    );
+    refused(
+        &[("BATE_SIGNING", "adhoc"), ("BATE_TRIAL", "1")],
+        "makes no release",
     );
     chosen(&[("BATE_SIGNING", "adhoc")], "no certificate");
     fs::create_dir_all(home.join("Library/Keychains")).unwrap();

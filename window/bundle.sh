@@ -16,6 +16,12 @@
 # `notarytool` keychain profile (`xcrun notarytool store-credentials`) and SIGN_IDENTITY is a
 # Developer ID Application certificate: the app is then signed with the hardened runtime,
 # submitted, and the ticket stapled to it.
+#
+# BATE_TRIAL=<folder> makes "Bate Trial.app" for window/trial.sh, never for a release, with <folder>
+# for its data: it is in the app, so that the app opened in any way (Finder, the Dock, a
+# notification) finds it and never the data and the service of the installed Bate. It has an id and a
+# name of its own, and a service that, like a debug build's, takes stand-ins for Mail, Calendar and
+# Shortcuts. All else is what a release has.
 set -eu
 
 tmp_icon=
@@ -25,7 +31,8 @@ trap 'rm -rf -- "${tmp_icon:-}" "${tmp_zip:-}"' EXIT INT TERM
 root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$root"
 target=${CARGO_TARGET_DIR:-target}
-app="${1:-$target/release}/Bate.app"
+trial=${BATE_TRIAL:-}
+app="${1:-$target/release}/Bate${trial:+ Trial}.app"
 
 identity=${SIGN_IDENTITY:-}
 # The keychain file "Bate Dev" is in; a named identity is looked for in the user's own.
@@ -34,6 +41,7 @@ refuse() {
     echo "bundle: $*" >&2
     exit 2
 }
+[ -z "$trial" ] || [ -z "${BATE_SIGNING:-}${BATE_NOTARIZE_PROFILE:-}" ] || refuse "BATE_TRIAL makes no release: unset BATE_SIGNING and BATE_NOTARIZE_PROFILE"
 dev_keychain="$HOME/Library/Keychains/bate-dev.keychain-db"
 case "${BATE_SIGNING:-}" in
 "")
@@ -79,7 +87,12 @@ sign_options="--options runtime"
 
 # The page is built first: appd embeds it to serve other devices on the local network.
 (cd window/ui && { [ -d node_modules ] || npm ci; } && npm run build)
-cargo build --release --locked -p appd -p agentcore -p native
+if [ -n "$trial" ]; then
+    set -- --config profile.release.package.appd.debug-assertions=true
+else
+    set --
+fi
+cargo build --release --locked -p appd -p agentcore -p native "$@"
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 # Distinct monotonic CFBundleVersion per build (two 32-bit integers: commit count + Unix seconds),
 # so LaunchServices and backgroundtaskmanagementd can tell a replaced app from the build before (#167).
@@ -120,6 +133,13 @@ done
 cp -R recipes "$app/Contents/Resources/recipes"
 window/voice-helper/build.sh "$app/Contents/MacOS/bate-voice"
 sed -e "s/__VERSION__/$version/g" -e "s/__BUILD__/$build/g" window/bundle/Info.plist > "$app/Contents/Info.plist"
+if [ -n "$trial" ]; then
+    plutil -replace CFBundleIdentifier -string com.oursnever.bate.trial "$app/Contents/Info.plist"
+    plutil -replace CFBundleName -string "Bate Trial" "$app/Contents/Info.plist"
+    plutil -replace CFBundleDisplayName -string "Bate Trial" "$app/Contents/Info.plist"
+    plutil -insert LSEnvironment -dictionary "$app/Contents/Info.plist"
+    plutil -insert LSEnvironment.APPD_HOME -string "$trial" "$app/Contents/Info.plist"
+fi
 plutil -lint "$app/Contents/Info.plist"
 cp window/bundle/com.oursnever.bate.appd.plist "$app/Contents/Library/LaunchAgents/"
 # Every size an app icon has, from the one drawing (window/icons/make.sh).

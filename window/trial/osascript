@@ -1,0 +1,66 @@
+#!/bin/sh
+# Stands in for /usr/bin/osascript in a trial (window/trial.sh): Mail and Calendar hold what is
+# written here, no app is asked, and every call is a line of apple.log beside this file.
+# The service runs it as `osascript -l AppleScript -e <source> -- <arguments>`.
+set -eu
+# A question to macOS about which app opens a file; it reaches no app.
+[ "${2:-}" != JavaScript ] || exec /usr/bin/osascript "$@"
+here=$(dirname "$0")
+source=${4:-}
+while [ $# -gt 0 ] && [ "$1" != -- ]; do shift; done
+[ $# -eq 0 ] || shift
+case "$source" in
+*'application "Mail"'*) app=mail ;;
+*'application "Calendar"'*) app=calendar ;;
+*'application "Contacts"'*) app=contacts ;;
+*'application "Notes"'*) app=notes ;;
+*'application "Reminders"'*) app=reminders ;;
+*'application "Messages"'*) app=messages ;;
+*) app=other ;;
+esac
+{
+    printf '%s' "$app"
+    for arg in "$@"; do printf ' [%s]' "$(printf '%s' "$arg" | tr '\n\t' '  ')"; done
+    echo
+} >> "$here/apple.log"
+
+today=$(date +%Y-%m-%d)
+row() {
+    printf '%s\t%s\t%s\t%s' "$1" "$2" "$3" "$4"
+    shift 4
+    for field in "$@"; do printf '\t%s' "$field"; done
+    echo
+}
+# The message $1: who wrote it, when, its subject and its text.
+message() {
+    printf 'from\t%s\ndate\t%s\nsubject\t%s\n\n%s\n' "$1" "$2" "$3" "$4"
+}
+case "$app ${1:-}" in
+"mail search")
+    row 101 "${today}T07:10:00" "Ada Example <ada@example.com>" "Lunch on Friday?"
+    row 102 "${today}T06:30:00" "Ben Example <ben@example.com>" "Draft of the report"
+    row 103 "${today}T05:00:00" "News Example <news@example.com>" "This week in gardens"
+    ;;
+"mail read")
+    case "${3:-}" in
+    101) message "Ada Example <ada@example.com>" "${today}T07:10:00" "Lunch on Friday?" "Hi! Are you free for lunch on Friday at 12:30? Ada" ;;
+    102) message "Ben Example <ben@example.com>" "${today}T06:30:00" "Draft of the report" "The draft is ready. Can you read it by tomorrow? Ben" ;;
+    103) message "News Example <news@example.com>" "${today}T05:00:00" "This week in gardens" "Plant the bulbs before the frost." ;;
+    *)
+        echo "execution error: Mail got an error: Can't get message." >&2
+        exit 1
+        ;;
+    esac
+    ;;
+"mail draft") echo "drafted: the message is open in Mail, unsent" ;;
+"mail send") echo "sent" ;;
+"calendar list")
+    row event-1 Work "Team meeting" "${today}T09:30:00" "${today}T10:00:00" "Room 2"
+    row event-2 Home "Dentist" "${today}T16:00:00" "${today}T16:45:00" "Main Street 1"
+    ;;
+"calendar create") echo "created event-3" ;;
+"calendar edit") echo "edited" ;;
+"calendar delete") echo "deleted" ;;
+*" search" | *" list") ;;
+*) echo "ok" ;;
+esac
