@@ -72,7 +72,13 @@ pub const MAX_SCREENSHOT_BYTES: usize = 4 << 20;
 /// Maximum viewport coordinate accepted by `click_at`.
 pub const MAX_COORD: f64 = 16_384.0;
 /// How long Stop waits for the page to say what it still holds, before it takes what has come.
-const FLUSH: Duration = Duration::from_secs(2);
+/// A test sets `BATE_RECORD_FLUSH_MS` to keep the wait open.
+fn flush_limit() -> Duration {
+    std::env::var("BATE_RECORD_FLUSH_MS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .map_or(Duration::from_secs(2), Duration::from_millis)
+}
 /// Maximum time a queued action waits for the user to hand back the browser before failing fast.
 const TAKEOVER_WAIT: Duration = Duration::from_secs(300);
 /// Poll interval while an action is parked behind user takeover so aborts clean up promptly.
@@ -222,10 +228,15 @@ const WATCH: &str = r#"(() => {
     if (held === e.target) held = null;
     changed(e.target);
   }, true);
-  // Asked for by the service when a recording stops.
+  // Asked for by the service when a recording starts and stops: at Start nothing is heard, and
+  // what was held before is let go. A field left or emptied since was not finished: no step.
   globalThis.bateHeld = () => {
-    if (held) changed(held);
+    if (held && held === document.activeElement && held.value !== '') changed(held);
     held = null;
+    for (let i = 0; i < frames.length; i++) {
+      // A frame of another site cannot be asked.
+      try { frames[i].bateHeld(); } catch (_) {}
+    }
   };
 })();"#;
 
@@ -1849,13 +1860,13 @@ impl Handle {
         rx.recv().map_err(|_| "the browser stopped".to_owned())?
     }
 
-    /// Waits, at most [`FLUSH`], until the steps the page sent before now are counted, and asks
+    /// Waits, at most [`flush_limit`], until the steps the page sent before now are counted, and asks
     /// it for the step of a field still being typed in. A browser that is busy, gone or stuck
     /// behind a dialog is not waited for longer. Call off `Core::run`.
     pub fn flush(&self) {
         let (tx, rx) = mpsc::channel();
         if self.work.send(Work::Flush(tx)).is_ok() {
-            let _ = rx.recv_timeout(FLUSH);
+            let _ = rx.recv_timeout(flush_limit());
         }
     }
 
@@ -2287,6 +2298,8 @@ impl Browser {
         // The person records in the tab they see, which only the one in front is heard from.
         let chrome = self.chrome.as_mut().expect("`page` started it");
         chrome.call(Some(&page), "Page.bringToFront", json!({}))?;
+        // What was typed before Start is not part of the recording: nothing is heard yet.
+        chrome.flush(&page);
         self.recording.store(true, Ordering::SeqCst);
         if let Some(u) = url {
             let chrome = self.chrome.as_mut().expect("`page` started it");
@@ -2641,17 +2654,21 @@ impl Chrome {
 
     /// One round trip to `page`: what it sent before the answer has been read by then.
     fn flush(&mut self, page: &str) {
-        let mut params = json!({"expression": "globalThis.bateHeld && bateHeld()"});
         let context = self
             .world
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .context_id;
-        if let Some(context) = context {
-            params["contextId"] = json!(context);
-        }
+        // With no world of the service's known, the page's own would be asked: it is given no
+        // name of the service's there, only the round trip.
+        let params = match context {
+            Some(context) => {
+                json!({"expression": "globalThis.bateHeld && bateHeld()", "contextId": context})
+            }
+            None => json!({"expression": "0"}),
+        };
         // Failed or late, Stop goes on with what has come.
-        let _ = self.call_within(Some(page), "Runtime.evaluate", params, FLUSH);
+        let _ = self.call_within(Some(page), "Runtime.evaluate", params, flush_limit());
     }
 
     /// One DevTools call; `session`: on that page, else on the browser.

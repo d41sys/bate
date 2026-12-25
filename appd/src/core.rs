@@ -5739,7 +5739,9 @@ impl Core {
             "stop_recording" => {
                 let bot = self.bot_of(f)?;
                 let discard = f.get("discard").and_then(Value::as_bool) == Some(true);
-                if !discard && self.stopping.contains_key(&bot) {
+                // One whose window is gone is asked again.
+                let waited = self.stopping.get(&bot);
+                if !discard && waited.is_some_and(|(of, _)| self.clients.contains_key(of)) {
                     return Err(("busy", "the recording is already being stopped".into()));
                 }
                 if !self.browsers_of(&bot).any(browser::Handle::recording) {
@@ -5766,6 +5768,8 @@ impl Core {
                     .filter(|s| !s.is_empty())
                     .unwrap_or("Repeatable browser workflow recorded in Bate.")
                     .to_owned();
+                // Read before the browser is asked: a keychain that fails changes nothing.
+                self.secrets_of(&bot).map_err(|e| ("keychain_failed", e))?;
                 // The click made just before Stop may still be on its way: ask the browser first.
                 self.stopping.insert(bot.clone(), (client, id.clone()));
                 let handle = self.browsers[&bot].clone();
@@ -9329,6 +9333,10 @@ impl Core {
             ));
         }
         self.stopping.remove(bot);
+        // Steps sent to nobody would be lost: the recording stays, to be stopped again.
+        if !self.clients.contains_key(&client) {
+            return Err(("bad_request", "the window that asked is gone".into()));
+        }
         // Read before the steps are taken: a keychain that fails loses nothing.
         let secrets = self.secrets_of(bot).map_err(|e| ("keychain_failed", e))?;
         let (steps, cut) = self.browsers[bot].stop_recording();
