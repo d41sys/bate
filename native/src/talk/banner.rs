@@ -107,7 +107,14 @@ pub fn browser_banner(app: &App, k: &Tokens, bot: &Bot) -> Option<V> {
     };
     // Show browser is first in each.
     let (words, warns, buttons) = if bot.recording {
-        let words = if bot.browser_closed {
+        let stopping = app
+            .skills
+            .stopping
+            .as_ref()
+            .is_some_and(|(_, of)| *of == bot.id);
+        let words = if stopping {
+            "Stopping…".to_owned()
+        } else if bot.browser_closed {
             format!("{name}'s browser is closed. Stop to review what was recorded.{waits}")
         } else {
             format!("Recording what you do in {name}'s browser.{waits}")
@@ -138,6 +145,8 @@ pub fn browser_banner(app: &App, k: &Tokens, bot: &Bot) -> Option<V> {
                 app.skills.discarding = Some(id.clone());
                 return;
             }
+            // The Stop still waited for is thrown away with the rest: its refusal is not news.
+            app.skills.stopping.take_if(|(_, of)| *of == id);
             let fields = json!({"bot": id, "discard": true});
             app.run(HAND_BACK_KEY, "stop_recording", fields, &[]);
         });

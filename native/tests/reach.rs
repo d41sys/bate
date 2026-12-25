@@ -289,3 +289,22 @@ fn an_armed_discard_does_not_outlive_its_recording() {
     browser(&mut w, json!({"recording": true}));
     assert!(!shows(&mut w.rt, "Discard all steps"), "asked again first");
 }
+
+#[test]
+fn while_stop_is_waited_for_the_banner_says_so_and_a_discard_opens_no_review() {
+    let mut w = opened("b1");
+    browser(&mut w, json!({"recording": true}));
+    w.service.hold("stop_recording");
+    press(&mut w, "stop-recording");
+    w.service.wait_request(|r| r["type"] == "stop_recording");
+    assert!(shows(&mut w.rt, "Stopping…"));
+    press(&mut w, "discard-recording");
+    press(&mut w, "discard-recording");
+    w.service
+        .wait_request(|r| r["type"] == "stop_recording" && r["discard"] == true);
+    // The Stop's answer comes after the Discard: it is nothing to show.
+    w.service.release("stop_recording");
+    quiet(&mut w);
+    assert!(!shows(&mut w.rt, "Review recorded skill"));
+    assert!(!shows(&mut w.rt, "Stopping…"));
+}

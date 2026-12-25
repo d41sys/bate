@@ -51,15 +51,19 @@ export function Skills({ bots }: { bots: Bot[] }) {
       (err: Error) => setError(err.message),
     );
 
-  const stopRecording = (bot: string) =>
-    request<{ steps: number; cut?: boolean; markdown: string }>("stop_recording", { bot }).then(
+  // The steps come once, and after the page has said what it still holds.
+  const [stopping, setStopping] = useState(false);
+  const stopRecording = (bot: string) => {
+    setStopping(true);
+    return request<{ steps: number; cut?: boolean; markdown: string }>("stop_recording", { bot }).then(
       (draft) => {
         setRecordingBot(undefined);
         setError("");
         setAsk({ review: { bot, steps: draft.steps, cut: !!draft.cut, markdown: draft.markdown } });
       },
       (e: Error) => setError(e.message),
-    );
+    ).finally(() => setStopping(false));
+  };
 
   return (
     <section>
@@ -68,8 +72,8 @@ export function Skills({ bots }: { bots: Bot[] }) {
         <div className="actions">
           {inShell && bots.length > 0 && (
             activeRecording ? (
-              <button type="button" className="small" onClick={() => void stopRecording(activeRecording)}>
-                Stop recording ({names([activeRecording])})
+              <button type="button" className="small" disabled={stopping} onClick={() => void stopRecording(activeRecording)}>
+                {stopping ? "Stopping…" : `Stop recording (${names([activeRecording])})`}
               </button>
             ) : (
               <button type="button" className="small" onClick={() => setAsk({ record: { bot: bots[0].id, url: "" } })}>
