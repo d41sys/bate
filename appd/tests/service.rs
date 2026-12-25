@@ -59,7 +59,8 @@ use serde_json::{Value, json};
 /// A turn that starts from a bot's own note (`[A turn you set yourself …]`) or from another bot's
 /// end (`[The bot … ended a turn …]` in a routine) runs the same way, after those lines.
 /// While the file `die` is there, an `abort` makes the engine exit, as an engine that crashes does.
-/// `pay <tokens>` (0: the server does not say) asks for the model server first, as an engine does before each model call, and
+/// `pay <tokens>` (0: the server does not say; `elsewhere`: nor does another server, which
+/// answered in its place) asks for the model server first, as an engine does before each model call, and
 /// says it used that many input tokens of the model it was given.
 /// `check_back <minutes> <note>` (or `at=<time>` for the minutes) calls the `check_back` tool; what the service
 /// answers is logged to `later.log`, and the turn ends.
@@ -173,7 +174,9 @@ while IFS= read -r line; do
             *)
               model=$(printf '%s' "$told" | sed -n 's/.*"model":"\([^"]*\)".*/\1/p')
               [ "$amt" = 0 ] && said=false || said=true
-              echo "{\"type\":\"usage\",\"reported\":$said,\"model\":\"$model\",\"input\":$amt,\"cached\":0,\"output\":0}"
+              from="\"model\":\"$model\","
+              case "$line" in *'pay elsewhere"'*) said=false; amt=0; from= ;; esac
+              echo "{\"type\":\"usage\",\"reported\":$said,$from\"input\":$amt,\"cached\":0,\"output\":0}"
               echo '{"type":"turn_end","reason":"done"}' ;;
           esac ;;
         *'"text":"untrusted_change '*)
@@ -48437,6 +48440,16 @@ fn what_costs_nothing_or_has_no_known_price_is_never_stopped_by_the_spend_limit(
             (&json!(0), &json!(3 * unpriced), &json!(false)),
             "{name}"
         );
+        // Answered by another server than the bot's own: that one may charge.
+        w.ok(
+            "prompt",
+            json!({"bot": bot, "nonce": "n2", "text": "pay elsewhere"}),
+        );
+        eventually(name, || {
+            w.ok("get_usage", json!({"bot": bot}))["today"]["unreported"] == 2
+        });
+        let used = w.ok("get_usage", json!({"bot": bot}));
+        assert_eq!(used["spend"]["unpriced"], 3 * unpriced + 1, "{name}");
     }
 }
 
