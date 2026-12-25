@@ -49503,6 +49503,7 @@ fn a_recording_keeps_nothing_typed_or_chosen_and_no_query() {
     w.ok("start_recording", json!({"bot": bot, "url": url}));
 
     let mut person = DevTools::connect(&home.join("browsers").join(&bot));
+    person.loaded(&url);
     person.eval(
         "document.body.innerHTML = '<label>Search<input id=q></label>\
          <label>Note<textarea id=t>old-note</textarea></label>\
