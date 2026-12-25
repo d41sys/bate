@@ -7649,6 +7649,41 @@ fn slow_shell_answered(w: &mut Window) {
 }
 
 #[test]
+fn a_slow_login_shell_leaves_an_agent_the_folders_it_said_at_an_earlier_start() {
+    let home = home("slow-shell-again");
+    let tools = home.join("tools");
+    slow_shell(&home, &tools);
+    let start = || {
+        Service::start_with(&home, |c| {
+            c.env("APPD_ENGINE", home.join("fake-engine"))
+                .env("PATH", "/usr/bin:/bin");
+        })
+    };
+    // At the first start the shell answers at once.
+    fs::write(home.join("asked"), "").unwrap();
+    let service = start();
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    slow_shell_answered(&mut w);
+    w.ok(
+        "set_agent",
+        json!({"bot": bot, "command": ["cli", "codex"], "wholeDisk": true}),
+    );
+    drop(w);
+    drop(service);
+
+    fs::remove_file(home.join("asked")).unwrap();
+    let _service = start();
+    let mut w = Window::connect(&home);
+    turn(&mut w, &bot, "early", "say early");
+    let log = fs::read_to_string(home.join("bots").join(&bot).join("path.log")).unwrap();
+    assert!(
+        std::env::split_paths(log.trim()).any(|dir| dir == tools),
+        "{log}"
+    );
+}
+
+#[test]
 fn an_agent_that_runs_is_not_started_anew_when_a_slow_login_shell_answers() {
     build_engine();
     let home = home("slow-shell-acp");

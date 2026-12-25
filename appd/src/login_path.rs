@@ -6,6 +6,7 @@
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::{self, Read};
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -15,6 +16,7 @@ use std::sync::{OnceLock, mpsc};
 use std::time::Duration;
 use std::{env, thread};
 
+use crate::paths::home;
 use crate::sys::{self, log};
 
 /// How long the shell may take: a login shell runs the user's rc files, which may wait for anything.
@@ -67,9 +69,20 @@ pub fn current_nonblocking() -> OsString {
                 let _ = COMBINED.get_or_init(combined);
             });
     }
-    let own = env::var_os("PATH").unwrap_or_default();
+    let own = join(&env::var_os("PATH").unwrap_or_default(), &last_said());
     let own = join(&own, local_bin().as_os_str());
     fallback_path(Some(&own), &crate::adapters::bin_dir())
+}
+
+/// Where the shell's last answer is kept, for a start at which it is slow: launchd starts the
+/// service while the Mac is still busy, and a message may be waiting by then.
+fn last_said_file() -> PathBuf {
+    home().join("login-path")
+}
+
+/// What the shell said the last time it answered; empty where it never did.
+fn last_said() -> OsString {
+    OsString::from_vec(fs::read(last_said_file()).unwrap_or_default())
 }
 
 /// What the person types in Terminal to run the `claude` found at `claude`: its name, or its
@@ -153,13 +166,18 @@ fn with_bates_folders(paths: &OsStr) -> OsString {
     env::join_paths(dirs).unwrap_or(all)
 }
 
-/// `Err`: the service's own folders alone, since the shell did not say its.
+/// `Err`: the service's own folders and those the shell said last, since it did not answer.
 fn login_paths(wait: Duration) -> Result<OsString, OsString> {
     let own = join(&env::var_os("PATH").unwrap_or_default(), OsStr::new(""));
     let count = |p: &OsStr| env::split_paths(p).filter(|d| d.is_absolute()).count();
     match from_shell(wait) {
         Ok(shell) => {
             let _ = SHELL_OWN.set(shell.clone());
+            if last_said() != shell
+                && let Err(e) = sys::write_private_atomic(&last_said_file(), shell.as_bytes())
+            {
+                log!("login shell PATH not kept: {e}");
+            }
             let all = join(&own, &shell);
             let own_count = count(&own);
             log!(
@@ -171,8 +189,14 @@ fn login_paths(wait: Duration) -> Result<OsString, OsString> {
             Ok(all)
         }
         Err(why) => {
-            log!("login shell PATH not read ({why}): the service's own is used");
-            Err(own)
+            let last = last_said();
+            let with = if last.is_empty() {
+                ""
+            } else {
+                ", with what the shell said last"
+            };
+            log!("login shell PATH not read ({why}): the service's own is used{with}");
+            Err(join(&own, &last))
         }
     }
 }
