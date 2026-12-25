@@ -695,6 +695,17 @@ fn give_codex_the_bridge(cmd: &mut Command, connectors: &[Connector]) {
     cmd.arg("-c").arg(empty);
 }
 
+/// `omp` takes `--session` only for a file that is there, where `pi` makes it. So a conversation
+/// of `omp` without one goes by an id, made of its name, which `omp` starts it under or opens.
+fn omp_session_id(kind: Kind, file: &Path) -> Option<String> {
+    let hex = file.file_stem()?.to_str()?.strip_prefix("cli-omp-")?;
+    let named = hex.len() == 16 && hex.bytes().all(|b| b.is_ascii_hexdigit());
+    (kind == Kind::Omp && named && !file.exists()).then(|| {
+        let (a, b, c) = (&hex[..8], &hex[8..12], &hex[12..]);
+        format!("{a}-{b}-{c}-0000-000000000000")
+    })
+}
+
 /// `pi` in Act. A run that only reads has no tool to ask about.
 fn asks_over_rpc(p: &TurnParams) -> bool {
     p.kind == Kind::Pi && p.mode == TurnMode::Act
@@ -827,7 +838,13 @@ fn build_cli_command_in(
                 cmd.args(["--append-system-prompt", &p.instructions]);
             }
             if let Some(sf) = &p.pi_session_file {
-                cmd.arg("--session").arg(sf);
+                match omp_session_id(p.kind, sf) {
+                    Some(id) => cmd
+                        .arg("--session-dir")
+                        .arg(sf.with_file_name(".omp-sessions"))
+                        .args(["--session-id", &id]),
+                    None => cmd.arg("--session").arg(sf),
+                };
             }
         }
         Kind::OpenCode => {

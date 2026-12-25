@@ -464,7 +464,10 @@ fn cli_engine_codex_app_server_and_multi_turn_resume() {
         &codex_script(
             r#"echo '{"method":"item/started","params":{"item":{"id":"cmd_1","type":"commandExecution","command":"ls"}}}'
 echo '{"method":"item/completed","params":{"item":{"id":"cmd_1","type":"commandExecution","command":"ls","status":"completed","aggregatedOutput":"a.txt","exitCode":0}}}'
+echo '{"method":"item/agentMessage/delta","params":{"threadId":"thread-77","itemId":"msg_1","delta":"Done "}}'
+echo '{"method":"item/agentMessage/delta","params":{"threadId":"thread-77","itemId":"msg_1","delta":"checking."}}'
 echo '{"method":"item/completed","params":{"item":{"id":"msg_1","type":"agentMessage","text":"Done checking."}}}'
+echo '{"method":"item/completed","params":{"item":{"id":"msg_2","type":"agentMessage","text":" All fine."}}}'
 echo '{"method":"thread/tokenUsage/updated","params":{"threadId":"thread-77","tokenUsage":{"last":{"inputTokens":300,"cachedInputTokens":50,"outputTokens":20}}}}'
 echo '{"method":"turn/completed","params":{"threadId":"thread-77","turn":{"status":"completed"}}}'"#,
         ),
@@ -505,7 +508,7 @@ echo '{"method":"turn/completed","params":{"threadId":"thread-77","turn":{"statu
             _ => {}
         }
     }
-    assert_eq!(text, "Done checking.");
+    assert_eq!(text, "Done checking. All fine.");
     assert!(tool_ok);
     assert_eq!(used, Some((true, 300, 50, 20)));
 
@@ -685,6 +688,10 @@ fn cli_engine_omp_stream_and_session_handling() {
         &format!(
             r#"#!/bin/sh
 printf '%s\n' "$*" >> "{}"
+while [ $# -gt 0 ]; do
+  if [ "$1" = --session ] && [ ! -f "$2" ]; then echo "Session \"$2\" not found." >&2; exit 1; fi
+  shift
+done
 printf '%s\n' '{{"type":"session","id":"omp-sess-1"}}'
 printf '%s\n' '{{"type":"message_update","assistantMessageEvent":{{"type":"thinking_delta","delta":"Thinking with omp."}}}}'
 printf '%s\n' '{{"type":"tool_execution_start","toolCallId":"omp_t1","toolName":"read","args":{{"path":"a.txt"}}}}'
@@ -750,6 +757,7 @@ printf '%s\n' '{{"type":"message_end","message":{{"role":"assistant","usage":{{"
     assert!(got_tool && got_usage);
 
     // Reopen a named session and verify omp switches to its .jsonl session file.
+    fs::write(bot_dir.join("saved-omp.jsonl"), "").unwrap();
     eng.send(Op::Open {
         bot: "omp-bot".into(),
         session: "saved-omp".into(),
@@ -786,7 +794,14 @@ printf '%s\n' '{{"type":"message_end","message":{{"role":"assistant","usage":{{"
     let lines: Vec<&str> = log.lines().collect();
     assert_eq!(lines.len(), 2);
     assert!(lines[0].starts_with("-p --mode json"));
-    session_flag_of(lines[0], &bot_dir, "cli-omp-");
+    // `omp` opens no file that is not there: a new conversation goes by an id of its own.
+    let folder = canonical_bot.join(".omp-sessions");
+    let started = format!("--session-dir {} --session-id ", folder.display());
+    let (_, id) = lines[0].split_once(&started).unwrap();
+    let parts: Vec<usize> = (id.split(' ').next().unwrap().split('-'))
+        .map(str::len)
+        .collect();
+    assert_eq!(parts, [8, 4, 4, 4, 12], "{id}");
     assert!(
         lines[1].contains(&opened_session),
         "turn 2 missing `{opened_session}`: {}",
