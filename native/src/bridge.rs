@@ -243,7 +243,6 @@ impl Bridge {
         if let Some(stream) = self.to.lock().unwrap_or_else(|e| e.into_inner()).take() {
             let _ = stream.shutdown(std::net::Shutdown::Both);
         }
-        self.pause.end();
         self.lines.close();
     }
 
