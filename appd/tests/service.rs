@@ -7627,6 +7627,32 @@ fn claude_adapter(dir: &Path, version: &str) -> PathBuf {
 }
 
 #[test]
+fn a_login_shell_that_is_slow_when_the_service_starts_is_asked_again() {
+    let home = home("slow-shell");
+    let (bin, tools) = (home.join("bin"), home.join("tools"));
+    fs::create_dir_all(&bin).unwrap();
+    program(&tools, "opencode");
+    // The first time it is still busy when the service has waited long enough.
+    let asked = home.join("asked");
+    fake_shell(
+        &home,
+        &format!(
+            "if [ ! -e '{0}' ]; then : > '{0}'; exec /bin/sleep 600; fi; printf 'bate-path-begin:%s:bate-path-end' '{1}'",
+            asked.display(),
+            tools.display()
+        ),
+    );
+    let _service = Service::start_with(&home, |c| {
+        c.env("APPD_ENGINE", home.join("fake-engine"))
+            .env("PATH", &bin);
+    });
+    let mut w = Window::connect(&home);
+    eventually("the agent that is only on the shell's PATH", || {
+        w.ok("list_agents", json!({}))["agents"][0]["label"] == "opencode"
+    });
+}
+
+#[test]
 fn the_window_is_told_which_known_agents_are_installed_and_how_to_get_the_others() {
     let home = home("agents");
     let (bin, tools) = (home.join("bin"), home.join("tools"));
