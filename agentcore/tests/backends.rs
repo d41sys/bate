@@ -795,9 +795,10 @@ printf '%s\n' '{{"type":"message_end","message":{{"role":"assistant","usage":{{"
     assert_eq!(lines.len(), 2);
     assert!(lines[0].starts_with("-p --mode json"));
     // `omp` opens no file that is not there: a new conversation goes by an id of its own.
-    let folder = canonical_bot.join(".omp-sessions");
-    let started = format!("--session-dir {} --session-id ", folder.display());
-    let (_, id) = lines[0].split_once(&started).unwrap();
+    let folder = canonical_bot.join(".omp-sessions/cli-omp-");
+    let started = format!("--session-dir {}", folder.display());
+    let (_, named) = lines[0].split_once(&started).unwrap();
+    let (_, id) = named.split_once(" --session-id ").unwrap();
     let parts: Vec<usize> = (id.split(' ').next().unwrap().split('-'))
         .map(str::len)
         .collect();

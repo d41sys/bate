@@ -22848,6 +22848,7 @@ impl Core {
             }
         };
         let mut stale_files: Vec<PathBuf> = Vec::new();
+        let mut stale_folders: Vec<PathBuf> = Vec::new();
         let mut changed_bots: HashSet<String> = HashSet::new();
         for (bot, conv_id, session) in swept {
             if let Some(r) = self.engines.get_mut(&bot)
@@ -22868,6 +22869,9 @@ impl Core {
                 let name = format!("{sess}.jsonl");
                 stale_files.push(bot_dir.join(".agentcore").join("sessions").join(&name));
                 stale_files.push(bot_dir.join("sessions").join(&name));
+                // Those of `cli pi` and `cli omp`.
+                stale_files.push(bot_dir.join(&name));
+                stale_folders.push(bot_dir.join(".omp-sessions").join(&sess));
             }
             changed_bots.insert(bot);
         }
@@ -22878,6 +22882,13 @@ impl Core {
                         && e.kind() != std::io::ErrorKind::NotFound
                     {
                         log!("stale session file {} not removed: {e}", path.display());
+                    }
+                }
+                for path in stale_folders {
+                    if let Err(e) = fs::remove_dir_all(&path)
+                        && e.kind() != std::io::ErrorKind::NotFound
+                    {
+                        log!("stale session folder {} not removed: {e}", path.display());
                     }
                 }
             });

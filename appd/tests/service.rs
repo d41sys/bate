@@ -27304,6 +27304,18 @@ fn ephemeral_conversations_search_promote_sweep_and_lan_policy() {
     fs::create_dir_all(&stale_dir).unwrap();
     let stale_file = stale_dir.join("stale123.jsonl");
     fs::write(&stale_file, "{}\n").unwrap();
+    // Where `cli pi` and `cli omp` keep theirs; another conversation's stays.
+    let bot_dir = home.join("bots").join(&bot);
+    let stale_pi = bot_dir.join("stale123.jsonl");
+    fs::write(&stale_pi, "{}\n").unwrap();
+    let (stale_omp, other_omp) = (
+        bot_dir.join(".omp-sessions/stale123"),
+        bot_dir.join(".omp-sessions/other"),
+    );
+    for folder in [&stale_omp, &other_omp] {
+        fs::create_dir_all(folder).unwrap();
+        fs::write(folder.join("a_b.jsonl"), "{}\n").unwrap();
+    }
     service.kill();
     let db = rusqlite::Connection::open(home.join("app.db")).unwrap();
     db.execute(
@@ -27328,8 +27340,9 @@ fn ephemeral_conversations_search_promote_sweep_and_lan_policy() {
         "expired off-the-record conversation should be swept on startup: {after_restart}"
     );
     eventually("stale session file deleted off-thread", || {
-        !stale_file.exists()
+        !stale_file.exists() && !stale_pi.exists() && !stale_omp.exists()
     });
+    assert!(other_omp.join("a_b.jsonl").exists());
 }
 
 #[test]

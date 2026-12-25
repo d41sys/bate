@@ -839,9 +839,13 @@ fn build_cli_command_in(
             }
             if let Some(sf) = &p.pi_session_file {
                 match omp_session_id(p.kind, sf) {
+                    // A folder for each, so that the service can remove one conversation's.
                     Some(id) => cmd
                         .arg("--session-dir")
-                        .arg(sf.with_file_name(".omp-sessions"))
+                        .arg(
+                            sf.with_file_name(".omp-sessions")
+                                .join(sf.file_stem().unwrap_or_default()),
+                        )
                         .args(["--session-id", &id]),
                     None => cmd.arg("--session").arg(sf),
                 };
