@@ -17,7 +17,7 @@
 #
 # What a bot reaches is made up: window/trial/server.py is the model server and Telegram, and says
 # how to make the model call a tool and how to write to a bot; window/trial/osascript is Mail,
-# Calendar and the other Apple apps. Installed agents (Claude Code and the like), web sites and
+# Calendar and the other Apple apps. Installed agents (Claude Code and the like), web sites, Discord and
 # commands a bot is allowed to run are the real ones.
 #
 # It is signed as window/bundle.sh signs. With a certificate the service takes connections only from
