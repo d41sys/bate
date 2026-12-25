@@ -7629,8 +7629,7 @@ fn claude_adapter(dir: &Path, version: &str) -> PathBuf {
 #[test]
 fn a_login_shell_that_is_slow_when_the_service_starts_is_asked_again() {
     let home = home("slow-shell");
-    let (bin, tools) = (home.join("bin"), home.join("tools"));
-    fs::create_dir_all(&bin).unwrap();
+    let tools = home.join("tools");
     program(&tools, "opencode");
     // The first time it is still busy when the service has waited long enough.
     let asked = home.join("asked");
@@ -7644,12 +7643,28 @@ fn a_login_shell_that_is_slow_when_the_service_starts_is_asked_again() {
     );
     let _service = Service::start_with(&home, |c| {
         c.env("APPD_ENGINE", home.join("fake-engine"))
-            .env("PATH", &bin);
+            .env("PATH", "/usr/bin:/bin");
     });
     let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    w.ok(
+        "set_agent",
+        json!({"bot": bot, "command": ["cli", "codex"], "wholeDisk": true}),
+    );
+    // Sent before the shell has answered: the engine does not have its folders.
+    turn(&mut w, &bot, "early", "say early");
     eventually("the agent that is only on the shell's PATH", || {
         w.ok("list_agents", json!({}))["agents"][0]["label"] == "opencode"
     });
+    // The next turns are of an engine that has them, started once.
+    turn(&mut w, &bot, "later", "say later");
+    turn(&mut w, &bot, "again", "say again");
+    let log = fs::read_to_string(home.join("bots").join(&bot).join("path.log")).unwrap();
+    let has_tools: Vec<bool> = log
+        .lines()
+        .map(|path| std::env::split_paths(path).any(|dir| dir == tools))
+        .collect();
+    assert_eq!(has_tools, [false, true], "{log}");
 }
 
 #[test]
@@ -37728,7 +37743,7 @@ sid="vendor-$$"
 prev=""
 for a in "$@"; do
   [ "$a" = "--" ] && break
-  case "$prev" in --resume|resume|--session) sid="$a" ;; esac
+  case "$prev" in --resume|resume|--session|--session-id) sid="$a" ;; esac
   prev="$a"
 done
 used() { printf '%s\n' "$sid" >> "$W/sid.log"; }
@@ -37754,13 +37769,14 @@ case "$0" in
         printf 'turn\n' >> "$sid"
         echo '{"type":"agent_settled"}' ;;
     esac; done; exit ;;
+  # It opens a session file only if it is there, and makes none by that name.
+  */mock-omp) case " $* " in *" --session "*) echo 'Session not found' >&2; exit 1 ;; esac ;;
 esac
 used
 case "$0" in
   *claude*) printf '{"type":"system","subtype":"init","session_id":"%s","mcp_servers":[{"name":"bate","status":"connected"}]}\n' "$sid"
     printf '{"type":"result","is_error":false,"session_id":"%s"}\n' "$sid" ;;
   *opencode*) printf '{"type":"text","sessionID":"%s","part":{"text":"ok"}}\n' "$sid" ;;
-  *) printf 'turn\n' >> "$sid" ;;
 esac
 "#;
 

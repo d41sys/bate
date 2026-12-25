@@ -3,6 +3,7 @@
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use std::ffi::OsString;
 use std::fs;
 use std::io::{self, BufRead, Read};
 use std::path::{Path, PathBuf};
@@ -1705,6 +1706,8 @@ struct Running {
     was: String,
     /// Per-session loopback MCP tool bridge for installed ACP agents; dropped when the engine stops.
     mcp_bridge: Option<BridgeHandle>,
+    /// The `PATH` an installed agent was started with; `None` for Bate's own engine.
+    path: Option<OsString>,
     /// The engine speaks ACP.
     acp: bool,
     /// It runs the `claude` command line, whose turns always have the bridge: its permission
@@ -8640,6 +8643,18 @@ impl Core {
     /// Has the bot's engine open `conversation`, starting the engine if it has none. An engine
     /// that works in another conversation moves to this one between turns only.
     fn focus(&mut self, bot: &str, conversation: &str) -> Result<(), Refusal> {
+        // An agent started before the login shell gave its folders does not find `node` in what
+        // it has: an idle one is started anew.
+        if self.engines.get(bot).is_some_and(|r| {
+            !r.busy
+                && r.compacting == 0
+                && r.waiting.is_empty()
+                && r.path
+                    .as_deref()
+                    .is_some_and(|had| login_path::try_get().is_some_and(|now| now != had))
+        }) {
+            self.on_engine_gone(bot);
+        }
         self.ensure_engine(bot, Some(conversation))?;
         if self.engines[bot].conversation == conversation {
             return Ok(());
@@ -8893,6 +8908,10 @@ impl Core {
             key,
         });
         let cli_path = cli_args.map(|_| login_path::current_nonblocking());
+        let agent_path = match &cli_path {
+            Some(path) => Some(path.clone()),
+            None => agent.as_ref().map(|_| login_path::get().to_owned()),
+        };
         let mut extra_read_files = Vec::new();
         if !whole_disk
             && let Some(cli) = cli_args
@@ -8943,7 +8962,7 @@ impl Core {
                 command
                     .arg("acp")
                     .args(agent)
-                    .env("PATH", login_path::get());
+                    .env("PATH", agent_path.as_deref().unwrap_or_default());
                 // Their own `claude`, unchanged, in place of the copy the adapter carries.
                 if is_claude_adapter(agent)
                     && let Some(claude) = project_server::on_path_in(login_path::get(), "claude")
@@ -9072,6 +9091,7 @@ impl Core {
                 held: Vec::new(),
                 was: String::new(),
                 mcp_bridge,
+                path: agent_path,
                 acp: installed == Some(Agent::Acp),
                 claude: installed == Some(Agent::Cli(Cli::Claude)),
                 aborted: false,
