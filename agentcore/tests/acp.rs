@@ -18,7 +18,8 @@ use std::time::Instant;
 /// id 900) and goes on when answered (when the request is called off, it ends its turn as if
 /// done, leaving the call unfinished); `make a plan` sends a plan and then an emptied one;
 /// `run a command` works on one in a process group of its own until cancelled, and answers before
-/// that has ended (with `ends-shell`, once its shell alone has);
+/// that has ended (with `ends-shell`, once its shell alone has; with `second-cancel` too, only
+/// when it is asked again); with `talks` it goes on saying things meanwhile;
 /// `stream tool` sends `in_progress` tool output before completing; `hang` works until cancelled;
 /// `stop early` runs out of tokens; `count tokens` says what it used; `die` exits; anything else
 /// is answered with a thought and two pieces of text.
@@ -158,7 +159,8 @@ while IFS= read -r line; do
           shell=$!
           set +m
           while [ ! -e command.pid ]; do sleep 0.01; done
-          chunk agent_message_chunk "working" ;;
+          chunk agent_message_chunk "working"
+          [ -e talks ] && while chunk agent_message_chunk "more"; do sleep 0.01; done 2>/dev/null & ;;
         *'spawn child'*)
           sleep 60 </dev/null >/dev/null 2>&1 &
           gpid=$!
@@ -291,7 +293,7 @@ while IFS= read -r line; do
         say "{\"jsonrpc\":\"2.0\",\"id\":903,\"method\":\"session/request_permission\",\"params\":{\"sessionId\":\"$session\",\"toolCall\":{\"toolCallId\":\"t3\",\"title\":\"Late tool\",\"kind\":\"execute\",\"rawInput\":{\"command\":\"echo hi\"}},\"options\":[{\"optionId\":\"yes\",\"name\":\"Allow\",\"kind\":\"allow_once\"},{\"optionId\":\"no\",\"name\":\"Reject\",\"kind\":\"reject_once\"}]}}"
       elif [ ! -e ignore-cancel ]; then
         [ -e ends-shell ] && { kill -9 "$shell"; wait "$shell"; } 2>/dev/null
-        result "$prompt" '{"stopReason":"cancelled"}'
+        if [ -e second-cancel ]; then rm second-cancel; else result "$prompt" '{"stopReason":"cancelled"}'; fi
       fi ;;
     '{"id":900,'*)
       case "$line" in
@@ -2334,6 +2336,7 @@ fn a_stopped_turn_leaves_no_command_of_the_agent_running() {
     for (name, files) in [
         ("command-renew", &[][..]),
         ("command-orphan", &["ends-shell"]),
+        ("command-twice", &["ends-shell", "second-cancel"]),
         ("command-forced", &["ignore-cancel"]),
         ("command-stop", &[]),
     ] {
@@ -2341,17 +2344,16 @@ fn a_stopped_turn_leaves_no_command_of_the_agent_running() {
             Bridge::start_custom(name, AGENT, &[("BATE_ACP_CANCEL_MS", "300")], mark(files));
         bridge.prompt("run a command");
         assert_eq!(bridge.next(), text("working"));
-        let command: i32 = fs::read_to_string(bridge.dir.join("command.pid"))
-            .unwrap()
-            .trim()
-            .parse()
-            .unwrap();
-        // SAFETY: signal 0 only checks whether the process exists.
-        let runs = || unsafe { libc::kill(command, 0) } == 0;
-        assert!(runs(), "{name}: the command should be running");
+        let command = command_of(&bridge);
+        assert!(runs(command), "{name}: the command should be running");
 
         if name != "command-stop" {
             assert_eq!(bridge.request(Op::Abort), None);
+            if name == "command-twice" {
+                // Stop is pressed again once the shell is gone, and what it ran has no parent.
+                until(|| !bridge.dir.join("second-cancel").exists(), name);
+                assert_eq!(bridge.request(Op::Abort), None);
+            }
             let events = bridge.rest();
             assert!(
                 matches!(
@@ -2366,7 +2368,7 @@ fn a_stopped_turn_leaves_no_command_of_the_agent_running() {
         }
         match name {
             // As the service does after a stopped turn.
-            "command-renew" | "command-orphan" => {
+            "command-renew" | "command-orphan" | "command-twice" => {
                 let renew = Op::Renew {
                     connectors: Vec::new(),
                     load: true,
@@ -2376,15 +2378,60 @@ fn a_stopped_turn_leaves_no_command_of_the_agent_running() {
             "command-stop" => assert_eq!(bridge.request(Op::Stop), None),
             _ => {}
         }
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while runs() {
-            if std::time::Instant::now() >= deadline {
-                // SAFETY: the test's own command, before failing.
-                unsafe { libc::kill(command, libc::SIGKILL) };
-                panic!("{name}: the command outlived the agent");
-            }
-            std::thread::sleep(std::time::Duration::from_millis(10));
+        ends(command, name);
+    }
+}
+
+/// A service that is killed closes all it had of the engine at once. That has nobody to tell of
+/// what the agent still says, and ends the agent and its command all the same.
+#[test]
+fn a_service_that_is_gone_leaves_no_command_of_the_agent_running() {
+    for (name, files) in [("gone-quiet", &[][..]), ("gone-talking", &["talks"])] {
+        let mut bridge = Bridge::start_in(name, mark(files));
+        bridge.prompt("run a command");
+        assert_eq!(bridge.next(), text("working"));
+        let command = command_of(&bridge);
+        assert!(runs(command), "{name}: the command should be running");
+        let mut engine = bridge.engine;
+        drop((engine.output, engine.stderr));
+        // What the agent says is found to have no reader before the end of our input is.
+        if name == "gone-talking" {
+            engine.child.wait().unwrap();
         }
+        drop(engine.input);
+        engine.child.wait().unwrap();
+        ends(command, name);
+    }
+}
+
+fn command_of(bridge: &Bridge) -> i32 {
+    let pid = fs::read_to_string(bridge.dir.join("command.pid")).unwrap();
+    pid.trim().parse().unwrap()
+}
+
+fn runs(pid: i32) -> bool {
+    // SAFETY: signal 0 only checks whether the process exists.
+    unsafe { libc::kill(pid, 0) == 0 }
+}
+
+/// Waits until the test's command `pid` is over; one that is not is ended before the failure.
+fn ends(pid: i32, name: &str) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while runs(pid) {
+        if std::time::Instant::now() >= deadline {
+            // SAFETY: a process this test started.
+            unsafe { libc::kill(pid, libc::SIGKILL) };
+            panic!("{name}: the command outlived the agent");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+fn until(done: impl Fn() -> bool, name: &str) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while !done() {
+        assert!(std::time::Instant::now() < deadline, "{name}: not in time");
+        std::thread::sleep(std::time::Duration::from_millis(10));
     }
 }
 

@@ -358,9 +358,6 @@ struct Bridge {
     plans: u64,
     /// The turn was aborted: however the agent ends it, it ends `aborted`.
     aborted: bool,
-    /// What ran under the agent when a turn was last aborted. The agent may answer that before
-    /// it has ended all of it.
-    stopping: Vec<Process>,
     /// Deadline for the agent to finish an aborted turn before we escalate.
     cancel_deadline: Option<Instant>,
     /// Writes waiting for `keep_result`, by operation.
@@ -801,9 +798,13 @@ fn bind_write(work: &Path, path: &str) -> Result<Binding, String> {
 /// The agent's pid, so neither it nor what it started survives exit.
 static AGENT_PID: AtomicI32 = AtomicI32::new(0);
 
-/// Ends the agent and all it started, with what is left of `stopping`.
-fn kill_child(child: &mut Child, stopping: &[Process]) {
-    processes::end(child.id() as i32, stopping);
+/// What ran under the agent when a turn was aborted. The agent may answer that before it has
+/// ended all of it.
+static STOPPING: Mutex<Vec<Process>> = Mutex::new(Vec::new());
+
+/// Ends the agent and all it started.
+fn kill_child(child: &mut Child) {
+    processes::end(child.id() as i32, &std::mem::take(&mut *lock(&STOPPING)));
     let _ = child.kill();
     let _ = child.wait();
     AGENT_PID.store(0, Ordering::SeqCst);
@@ -818,7 +819,8 @@ fn out(event: &Event) {
         if pid > 0 {
             processes::end(pid, &[]);
         }
-        // The service stdout pipe is gone; abort immediately after killing the child agent.
+        // Its terminals run under us, not under it.
+        processes::end_ours(&lock(&STOPPING));
         #[allow(clippy::disallowed_methods)]
         std::process::exit(1);
     }
@@ -1951,7 +1953,8 @@ impl Bridge {
                     self.end_turn(TurnEnd::Aborted, None);
                 } else if self.turn {
                     self.aborted = true;
-                    self.stopping = processes::under(AGENT_PID.load(Ordering::SeqCst));
+                    // Added to what an earlier abort of the turn found: its parent may be over.
+                    processes::add_under(AGENT_PID.load(Ordering::SeqCst), &mut lock(&STOPPING));
                     self.cancel_deadline
                         .get_or_insert_with(|| Instant::now() + cancel_timeout());
                     self.close_permissions();
@@ -2131,7 +2134,6 @@ impl Bridge {
         self.announced.clear();
         self.in_progress_output.clear();
         self.aborted = false;
-        self.stopping.clear();
         self.cancel_deadline = None;
     }
 
@@ -3589,7 +3591,7 @@ fn spawn_agent(
     AGENT_PID.store(child.id() as i32, Ordering::SeqCst);
     let agent = child.stdin.take().expect("piped");
     if let Err(e) = set_nonblocking(&agent) {
-        kill_child(&mut child, &[]);
+        kill_child(&mut child);
         return Err(e);
     }
     let from_agent = child.stdout.take().expect("piped");
@@ -3691,7 +3693,6 @@ fn start(program: &str, args: &[String]) -> io::Result<(Child, Bridge, mpsc::Rec
         in_progress_output: HashMap::new(),
         plans: 0,
         aborted: false,
-        stopping: Vec::new(),
         cancel_deadline: None,
         keeping: HashMap::new(),
         unstored: HashMap::new(),
@@ -3710,7 +3711,7 @@ fn start_anew(
     then: Then,
 ) -> io::Result<()> {
     bridge.cancel_terminals();
-    kill_child(child, &bridge.stopping);
+    kill_child(child);
     *life += 1;
     let servers = held_servers(&connectors);
     let (new, agent) = spawn_agent(program, args, *life, bridge.tx.clone(), &servers)?;
@@ -3903,7 +3904,7 @@ pub fn run(args: &[String]) -> i32 {
         }
     }
     bridge.cleanup_terminals();
-    kill_child(&mut child, &bridge.stopping);
+    kill_child(&mut child);
     if let Some((reason, error)) = forced
         && bridge.turn
     {

@@ -4,36 +4,56 @@
 use crate::tools::kill_group;
 
 /// A running process. Its start tells it from a later one with the same number.
+#[derive(PartialEq)]
 pub struct Process {
     pid: i32,
     started: (u64, u64),
 }
 
-/// What runs under the process `agent` now, itself left out.
-pub fn under(agent: i32) -> Vec<Process> {
-    let mut found = vec![agent];
-    let mut next = 0;
-    while let Some(&pid) = found.get(next) {
-        add_children(pid, &mut found);
-        next += 1;
+/// Adds what runs under the process `parent` now to `seen`, and leaves out what is over.
+pub fn add_under(parent: i32, seen: &mut Vec<Process>) {
+    seen.retain(runs);
+    for pid in under(parent) {
+        if let Some(started) = started(pid) {
+            let process = Process { pid, started };
+            if !seen.contains(&process) {
+                seen.push(process);
+            }
+        }
     }
-    found[1..]
-        .iter()
-        .filter_map(|&pid| started(pid).map(|started| Process { pid, started }))
-        .collect()
 }
 
 /// Ends the process `agent`, which leads its process group, with everything that runs under it.
 /// Of `before`, seen under it earlier, what still runs is ended too: it may have lost the
 /// parent that led to it.
 pub fn end(agent: i32, before: &[Process]) {
-    let mut found = vec![agent];
-    found.extend(
-        before
-            .iter()
-            .filter(|p| started(p.pid) == Some(p.started))
-            .map(|p| p.pid),
-    );
+    end_all(vec![agent], before);
+    // One that is over by itself has no group to ask for, and may have left some of it.
+    kill_group(agent);
+}
+
+/// Ends everything that runs under this process, and what still runs of `before`.
+pub fn end_ours(before: &[Process]) {
+    end_all(under(std::process::id() as i32), before);
+}
+
+fn under(parent: i32) -> Vec<i32> {
+    let mut found = vec![parent];
+    let mut next = 0;
+    while let Some(&pid) = found.get(next) {
+        add_children(pid, &mut found);
+        next += 1;
+    }
+    found.remove(0);
+    found
+}
+
+fn runs(process: &Process) -> bool {
+    started(process.pid) == Some(process.started)
+}
+
+fn end_all(mut found: Vec<i32>, before: &[Process]) {
+    found.extend(before.iter().filter(|p| runs(p)).map(|p| p.pid));
     // A process that is held starts no other. One may have been starting as it was held, so
     // they are looked through until nothing is new.
     loop {
@@ -51,7 +71,7 @@ pub fn end(agent: i32, before: &[Process]) {
     }
     // SAFETY: plain syscall without preconditions.
     let ours = unsafe { libc::getpgrp() };
-    let mut groups = vec![agent];
+    let mut groups = Vec::new();
     for &pid in &found {
         // SAFETY: plain syscall; a process that is gone only returns -1.
         let group = unsafe { libc::getpgid(pid) };

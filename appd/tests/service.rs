@@ -37913,7 +37913,8 @@ fn a_queued_prompt_that_can_no_longer_run_leaves_the_queue_and_the_rest_go_on() 
 /// client, which a load replaces) and can keep working after a turn. A prompt with `START-BG`
 /// starts background work that, once there is a file `fire`, writes a note through Bate's tools
 /// twice: with what it held when it began and with the client as it is then. A prompt with
-/// `STAY` runs until it is cancelled. Files in its folder: `no-load` (it cannot load),
+/// `STAY` runs until it is cancelled, and with `COMMAND` too it runs one in a process group of its
+/// own meanwhile (`command.pid`). Files in its folder: `no-load` (it cannot load),
 /// `hold-load` (a load waits for `load-go`), `fail-load`, `fail-init`.
 const WORKING_AGENT: &str = r#"#!/bin/sh
 printf '%s\n' "$$" >> agents.pid
@@ -37950,6 +37951,13 @@ while IFS= read -r line; do
             call "$(url)" "$(auth)" bg-reloaded.md
             : > fired ) </dev/null >/dev/null 2>&1 &
           printf '%s\n' "$!" > bg.pid.tmp; /bin/mv bg.pid.tmp bg.pid ;;
+      esac
+      case "$line" in
+        *COMMAND*)
+          set -m
+          /bin/sleep 60 </dev/null >/dev/null 2>&1 &
+          set +m
+          printf '%s\n' "$!" > command.tmp; /bin/mv command.tmp command.pid ;;
       esac
       case "$line" in
         *STAY*) ;;
@@ -38326,6 +38334,31 @@ fn a_restriction_holds_over_a_restart_of_the_service() {
     s.running_turn("n2");
     s.assert_background_gets_nothing(first);
     assert_ne!(s.client().1, old.1);
+}
+
+/// launchd ends the whole process group of a service it stops, unless the job says otherwise. The
+/// engine has to outlive that: only it knows what its agent runs in groups of their own.
+#[test]
+fn a_service_ended_with_its_process_group_leaves_no_command_of_an_agent_running() {
+    let mut s = Working::new("acp-service-group", &[]);
+    for round in 0..3 {
+        s.service = None;
+        s.service = Some(Service::start_with(&s.home, |c| {
+            c.env_remove("APPD_ENGINE");
+            std::os::unix::process::CommandExt::process_group(c, 0);
+        }));
+        s.w = Window::connect(&s.home);
+        s.prompt(&format!("n{round}"), "STAY COMMAND", "act");
+        let pid = s.dir.join("command.pid");
+        eventually("the agent's command", || pid.exists());
+        let command: i32 = fs::read_to_string(&pid).unwrap().trim().parse().unwrap();
+        fs::remove_file(&pid).unwrap();
+        assert!(!group_is_gone(command));
+        let service = s.service.as_ref().unwrap().0.id() as i32;
+        // SAFETY: the service leads this group, and is not reaped yet.
+        unsafe { libc::killpg(service, libc::SIGKILL) };
+        eventually("the agent's command to end", || group_is_gone(command));
+    }
 }
 
 #[test]

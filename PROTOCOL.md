@@ -64,7 +64,7 @@ Each request is `{"id":"…","type":"<op>",…fields}`. `id` is a string chosen 
 | `asked` | `question`, `error?` | The answer to a `question` the engine waits on: without `error` it is stored, and the person has as long as they take; with it the person cannot be asked, and nothing is done. |
 | `stop` | none | Finish and exit. The engine answers, then closes its output and exits with status 0. |
 
-An engine also exits when its standard input closes: the service has stopped or crashed, and a new service starts new engines.
+An engine also exits when its standard input closes: the service has stopped or crashed, and a new service starts new engines. It ends what it runs first, commands and an installed agent with everything under it. So that it can, `Engine::run` gives it a process group of its own: launchd ends the group of a service it stops, unless the job has `AbandonProcessGroup`.
 
 ## Events (engine → service)
 
