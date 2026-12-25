@@ -8057,6 +8057,22 @@ impl DevTools {
         assert!(done.get("exceptionDetails").is_none(), "{done}");
     }
 
+    /// Waits until the page is the one at `site`, loaded: a navigation is answered before that.
+    fn loaded(&mut self, site: &str) {
+        let session = self.page();
+        eventually("the page loading", || {
+            let found = self.call(
+                Some(&session),
+                "Runtime.evaluate",
+                json!({"returnByValue": true, "expression": format!(
+                    "location.href.startsWith('{site}') && !!document.body \
+                     && document.readyState === 'complete'"
+                )}),
+            );
+            found["result"]["value"] == true
+        });
+    }
+
     /// Makes the page the bot works on the focused one, for as long as this connection lasts.
     fn focus(&mut self) {
         let session = self.page();
@@ -21249,6 +21265,7 @@ const ANSWERS_LATER: &[&str] = &[
     "prompt",
     "take_over_browser",
     "show_browser",
+    "stop_recording",
     "answer",
     "answer_secret",
     "steer",
@@ -49563,6 +49580,7 @@ fn a_recording_names_no_option_by_a_label_a_dropdown_or_a_long_id() {
     w.ok("start_recording", json!({"bot": bot, "url": site}));
 
     let mut person = DevTools::connect(&home.join("browsers").join(&bot));
+    person.loaded(&site);
     let long = "i".repeat(61);
     person.eval(&format!(
         "document.body.innerHTML = '<label>Password<input type=password>\
@@ -49612,6 +49630,71 @@ fn a_recording_names_no_option_by_a_label_a_dropdown_or_a_long_id() {
     ] {
         assert!(!draft.contains(gone), "{gone} in {draft}");
     }
+}
+
+#[test]
+fn a_click_still_on_its_way_when_stop_is_pressed_is_recorded() {
+    let (home, _service, mut w, bot) = browser_service("record-late");
+    fs::write(home.join("late"), "").unwrap();
+    w.ok("start_recording", json!({"bot": bot}));
+    let stopped = w.ok("stop_recording", json!({"bot": bot}));
+    assert_eq!(stopped["steps"], 1, "{stopped}");
+    let draft = stopped["markdown"].as_str().unwrap();
+    assert!(draft.contains("Click button \"Last\""), "{draft}");
+}
+
+#[test]
+fn stop_does_not_wait_for_a_stuck_browser_and_returns_what_was_recorded() {
+    let (home, _service, mut w, bot) = browser_service("record-hung");
+    fs::write(home.join("steps"), "2").unwrap();
+    fs::write(home.join("hung"), "").unwrap();
+    let start = json!({"bot": bot, "url": "https://example.com/"});
+    w.ok("start_recording", start.clone());
+    let began = Instant::now();
+    let stop = w.send("stop_recording", json!({"bot": bot}));
+    // Meanwhile: not stopped twice, and no new recording over this one.
+    let twice = w.err("stop_recording", json!({"bot": bot}));
+    assert_eq!(twice["code"], "busy", "{twice}");
+    let again = w.err("start_recording", start.clone());
+    assert_eq!(again["code"], "busy", "{again}");
+    let stopped = w.wait_for(|f| f["type"] == "response" && f["id"] == stop.as_str());
+    assert!(began.elapsed() < Duration::from_secs(10), "{stopped}");
+    assert_eq!(stopped["data"]["steps"], 2, "{stopped}");
+    assert_eq!(row_of(&mut w)["recording"], Value::Null);
+    assert_eq!(row_of(&mut w)["browserTaken"], Value::Null);
+
+    // Thrown away while it is waited for: the waiting Stop is told, and drafts nothing.
+    w.ok("start_recording", start);
+    let stop = w.send("stop_recording", json!({"bot": bot}));
+    w.ok("stop_recording", json!({"bot": bot, "discard": true}));
+    let told = w.wait_for(|f| f["type"] == "response" && f["id"] == stop.as_str());
+    assert_eq!(told["success"], false, "{told}");
+    assert_eq!(told["data"]["markdown"], Value::Null, "{told}");
+}
+
+#[test]
+fn what_is_still_being_typed_at_stop_is_a_step_without_the_words() {
+    let home = home("record-typing");
+    let chrome = headless_chrome(&home);
+    let _service = Service::start_with(&home, |c| {
+        c.env("APPD_ENGINE", home.join("fake-engine"))
+            .env("APPD_CHROME", &chrome)
+            .env("BATE_BROWSER_ALLOW_LOCAL", "1");
+    });
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    let (site, _seen) = web_site();
+    w.ok("start_recording", json!({"bot": bot, "url": site}));
+    let mut person = DevTools::connect(&home.join("browsers").join(&bot));
+    person.loaded(&site);
+    person.eval("document.querySelector('input[name=q]').focus()");
+    person.type_text("typed-words");
+
+    let stopped = w.ok("stop_recording", json!({"bot": bot}));
+    let draft = stopped["markdown"].as_str().unwrap();
+    assert!(draft.contains("Type in \"Query\""), "{draft}");
+    assert_eq!(draft.matches("Type in").count(), 1, "{draft}");
+    assert!(!draft.contains("typed-words"), "{draft}");
 }
 
 #[test]
@@ -49697,6 +49780,15 @@ while True:
         # Blocks until the test writes to the pipe.
         with open(os.path.join(here, 'slow')) as gate:
             gate.read()
+    if method == 'Runtime.evaluate' and 'bateHeld()' in msg['params']['expression']:
+        # A stuck page: the question of a stopping recording is never answered.
+        if os.path.exists(os.path.join(here, 'hung')):
+            continue
+        # A click whose report is still on its way when Stop is pressed.
+        if os.path.exists(os.path.join(here, 'late')):
+            payload = json.dumps({'kind': 'click', 'url': 'https://example.com/', 'role': 'button', 'label': 'Last'})
+            send({'method': 'Runtime.bindingCalled', 'sessionId': 's1',
+                  'params': {'name': 'bateUser', 'payload': payload}})
     results = {
         'Target.getTargets': {'targetInfos': [{'targetId': 't1', 'type': 'page'}]},
         'Target.createTarget': {'targetId': 't1'},

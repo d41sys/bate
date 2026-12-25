@@ -71,6 +71,8 @@ const MAX_MESSAGE: usize = 64 << 20;
 pub const MAX_SCREENSHOT_BYTES: usize = 4 << 20;
 /// Maximum viewport coordinate accepted by `click_at`.
 pub const MAX_COORD: f64 = 16_384.0;
+/// How long Stop waits for the page to say what it still holds, before it takes what has come.
+const FLUSH: Duration = Duration::from_secs(2);
 /// Maximum time a queued action waits for the user to hand back the browser before failing fast.
 const TAKEOVER_WAIT: Duration = Duration::from_secs(300);
 /// Poll interval while an action is parked behind user takeover so aborts clean up promptly.
@@ -204,14 +206,27 @@ const WATCH: &str = r#"(() => {
       || ['button', 'link', 'tab', 'menuitem'].includes(role) && !el.matches(DROPDOWN);
     send({ kind: 'click', role, label: named ? labelOf(el) : '', selector: selOf(el), url: address() });
   }, true);
-  addEventListener('change', e => {
-    if (!e.isTrusted || !(e.target instanceof Element)) return;
-    const el = e.target;
+  // The field typed in whose `change` has not come: Stop can be pressed before it does.
+  let held = null;
+  addEventListener('input', e => {
+    if (e.isTrusted && e.target instanceof Element) held = e.target;
+  }, true);
+  const changed = el => {
     const kind = el.tagName === 'SELECT' ? 'select'
       : el.tagName === 'TEXTAREA' || el.tagName === 'INPUT' && !el.matches(CHOICE) ? 'type' : '';
     // Which field, never what is in it.
     if (kind) send({ kind, role: roleOf(el), label: labelOf(el), selector: selOf(el), url: address() });
+  };
+  addEventListener('change', e => {
+    if (!e.isTrusted || !(e.target instanceof Element)) return;
+    if (held === e.target) held = null;
+    changed(e.target);
   }, true);
+  // Asked for by the service when a recording stops.
+  globalThis.bateHeld = () => {
+    if (held) changed(held);
+    held = null;
+  };
 })();"#;
 
 /// One user action captured from the isolated-world `bateUser` binding during a skill recording.
@@ -1692,6 +1707,8 @@ enum Work {
     HandBack,
     /// Bring the browser's window forward, starting the browser if it is closed.
     Show(Sender<Result<(), String>>),
+    /// Answered once what the page sent so far is read.
+    Flush(Sender<()>),
     StartRecording {
         url: Option<String>,
         reply: Sender<Result<(), String>>,
@@ -1830,6 +1847,16 @@ impl Handle {
             .send(Work::StartRecording { url, reply: tx })
             .map_err(|_| "the browser stopped".to_owned())?;
         rx.recv().map_err(|_| "the browser stopped".to_owned())?
+    }
+
+    /// Waits, at most [`FLUSH`], until the steps the page sent before now are counted, and asks
+    /// it for the step of a field still being typed in. A browser that is busy, gone or stuck
+    /// behind a dialog is not waited for longer. Call off `Core::run`.
+    pub fn flush(&self) {
+        let (tx, rx) = mpsc::channel();
+        if self.work.send(Work::Flush(tx)).is_ok() {
+            let _ = rx.recv_timeout(FLUSH);
+        }
     }
 
     /// Stops recording and returns the steps captured since `start_recording`, with whether
@@ -2193,6 +2220,13 @@ impl Browser {
                     self.last_used = Instant::now();
                     let result = self.begin_recording(url.as_deref());
                     let _ = reply.send(result);
+                }
+                Ok(Work::Flush(reply)) => {
+                    self.last_used = Instant::now();
+                    if let (Some(chrome), Some(page)) = (self.chrome.as_mut(), &self.page) {
+                        chrome.flush(page);
+                    }
+                    let _ = reply.send(());
                 }
                 Ok(Work::Close) => break,
                 Err(RecvTimeoutError::Timeout) => {
@@ -2603,12 +2637,37 @@ impl Chrome {
         }
     }
 
+    /// One round trip to `page`: what it sent before the answer has been read by then.
+    fn flush(&mut self, page: &str) {
+        let mut params = json!({"expression": "globalThis.bateHeld && bateHeld()"});
+        let context = self
+            .world
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .context_id;
+        if let Some(context) = context {
+            params["contextId"] = json!(context);
+        }
+        // Failed or late, Stop goes on with what has come.
+        let _ = self.call_within(Some(page), "Runtime.evaluate", params, FLUSH);
+    }
+
     /// One DevTools call; `session`: on that page, else on the browser.
     fn call(
         &mut self,
         session: Option<&str>,
         method: &str,
         params: Value,
+    ) -> Result<Value, String> {
+        self.call_within(session, method, params, CALL)
+    }
+
+    fn call_within(
+        &mut self,
+        session: Option<&str>,
+        method: &str,
+        params: Value,
+        limit: Duration,
     ) -> Result<Value, String> {
         self.next += 1;
         let id = self.next;
@@ -2623,7 +2682,7 @@ impl Chrome {
             .ok_or_else(|| "the browser was closed".to_owned())?
             .write_all(&bytes)
             .map_err(|_| "the browser was closed".to_owned())?;
-        let deadline = Instant::now() + CALL;
+        let deadline = Instant::now() + limit;
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
             match self.replies.recv_timeout(left) {

@@ -355,6 +355,15 @@ pub enum Msg {
         bot: String,
         result: Result<(), String>,
     },
+    /// The browser of a recording that was asked to stop has said what it held, or was not
+    /// waited for any longer.
+    RecordingStopped {
+        client: u64,
+        id: Value,
+        bot: String,
+        name: String,
+        description: String,
+    },
     /// What the helper app did for a bot.
     Desktopped {
         bot: String,
@@ -535,6 +544,7 @@ impl Msg {
             Msg::BrowserTaken { .. } => "BrowserTaken".into(),
             Msg::BrowserChanged => "BrowserChanged".into(),
             Msg::RecordingStarted { .. } => "RecordingStarted".into(),
+            Msg::RecordingStopped { .. } => "RecordingStopped".into(),
             Msg::BrowserShown { .. } => "BrowserShown".into(),
             Msg::Desktopped { .. } => "Desktopped".into(),
             Msg::ProjectExited { .. } => "ProjectExited".into(),
@@ -2146,6 +2156,8 @@ pub struct Core {
     profile_browsers: HashMap<(String, String), browser::Handle>,
     /// What a bot's running recording took from the bot, to give back when it ends.
     recording_took: HashMap<String, Vec<browser::Handle>>,
+    /// The `stop_recording` request (client and id) whose browser is being waited for, by bot.
+    stopping: HashMap<String, (u64, Value)>,
     /// The bots whose recordings were drafted since the service started.
     drafted: HashSet<String>,
     /// Coalescer for busy-turn queued channel bursts and optional idle debounce.
@@ -2331,6 +2343,7 @@ impl Core {
             browsers: HashMap::new(),
             profile_browsers: HashMap::new(),
             recording_took: HashMap::new(),
+            stopping: HashMap::new(),
             drafted: HashSet::new(),
             coalescer: channels::ChannelCoalescer::new(channels::channel_debounce_ms()),
             outbox_inflight: HashSet::new(),
@@ -2856,6 +2869,16 @@ impl Core {
                     }
                 };
                 self.reply(client, &id, "start_recording", reply);
+            }
+            Msg::RecordingStopped {
+                client,
+                id,
+                bot,
+                name,
+                description,
+            } => {
+                let reply = self.draft_recording(client, &id, &bot, &name, &description);
+                self.reply(client, &id, "stop_recording", reply);
             }
             Msg::Desktopped {
                 bot,
@@ -5715,41 +5738,49 @@ impl Core {
             }
             "stop_recording" => {
                 let bot = self.bot_of(f)?;
+                let discard = f.get("discard").and_then(Value::as_bool) == Some(true);
+                if !discard && self.stopping.contains_key(&bot) {
+                    return Err(("busy", "the recording is already being stopped".into()));
+                }
                 if !self.browsers_of(&bot).any(browser::Handle::recording) {
                     return Err(bad("nothing is being recorded in this bot's browser"));
                 }
                 // A recording thrown away needs no secrets, so no keychain.
-                if f.get("discard").and_then(Value::as_bool) == Some(true) {
+                if discard {
+                    self.stopping.remove(&bot);
                     self.browsers[&bot].stop_recording();
                     self.end_recording_hold(&bot);
                     return Ok(Some(json!({"discarded": true})));
                 }
-                // Read before the steps are taken: a keychain that fails loses nothing.
-                let secrets = self.secrets_of(&bot).map_err(|e| ("keychain_failed", e))?;
-                let (steps, cut) = self.browsers[&bot].stop_recording();
-                self.drafted.insert(bot.clone());
-                self.end_recording_hold(&bot);
                 let name = f
                     .get("name")
                     .and_then(Value::as_str)
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
-                    .unwrap_or("recorded-workflow");
+                    .unwrap_or("recorded-workflow")
+                    .to_owned();
                 let description = f
                     .get("description")
                     .and_then(Value::as_str)
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
-                    .unwrap_or("Repeatable browser workflow recorded in Bate.");
-                let markdown = browser::draft_skill(name, description, &steps, &secrets);
-                self.broadcast(&json!({"type": "bots_changed"}));
-                Ok(Some(json!({
-                    "name": name,
-                    "description": description,
-                    "steps": steps.len(),
-                    "cut": cut,
-                    "markdown": markdown,
-                })))
+                    .unwrap_or("Repeatable browser workflow recorded in Bate.")
+                    .to_owned();
+                // The click made just before Stop may still be on its way: ask the browser first.
+                self.stopping.insert(bot.clone(), (client, id.clone()));
+                let handle = self.browsers[&bot].clone();
+                let (tx, id) = (self.tx.clone(), id.clone());
+                thread::spawn(move || {
+                    handle.flush();
+                    let _ = tx.send(Msg::RecordingStopped {
+                        client,
+                        id,
+                        bot,
+                        name,
+                        description,
+                    });
+                });
+                Ok(None)
             }
             "save_recorded_skill" => {
                 let bot = self.bot_of(f)?;
@@ -8229,6 +8260,7 @@ impl Core {
         }
         self.browser_ctx.remove(bot);
         self.recording_took.remove(bot);
+        self.stopping.remove(bot);
         self.desktop_ctx.remove(bot);
         self.secret_cache.remove(bot);
         if let Some(cp) = &self.cred_proxy {
@@ -9274,9 +9306,42 @@ impl Core {
         Ok(port)
     }
 
-    /// Whether a skill recording of `bot` runs or is starting.
+    /// Whether a skill recording of `bot` runs, is starting or is being stopped.
     fn recording(&self, bot: &str) -> bool {
-        self.recording_took.contains_key(bot)
+        self.recording_took.contains_key(bot) || self.stopping.contains_key(bot)
+    }
+
+    /// The draft of the recording that the request `id` of `client` stopped, unless it was thrown
+    /// away, or its bot deleted, while the browser was waited for.
+    fn draft_recording(
+        &mut self,
+        client: u64,
+        id: &Value,
+        bot: &str,
+        name: &str,
+        description: &str,
+    ) -> Result<Value, Refusal> {
+        let asked = self.stopping.get(bot);
+        if !asked.is_some_and(|(of, asked)| *of == client && asked == id) {
+            return Err((
+                "bad_request",
+                "the recording was thrown away before it was drafted".into(),
+            ));
+        }
+        self.stopping.remove(bot);
+        // Read before the steps are taken: a keychain that fails loses nothing.
+        let secrets = self.secrets_of(bot).map_err(|e| ("keychain_failed", e))?;
+        let (steps, cut) = self.browsers[bot].stop_recording();
+        self.drafted.insert(bot.to_owned());
+        self.end_recording_hold(bot);
+        let markdown = browser::draft_skill(name, description, &steps, &secrets);
+        Ok(json!({
+            "name": name,
+            "description": description,
+            "steps": steps.len(),
+            "cut": cut,
+            "markdown": markdown,
+        }))
     }
 
     /// Closes the browsers of `bot`, to be launched anew; what the person has stays theirs.
