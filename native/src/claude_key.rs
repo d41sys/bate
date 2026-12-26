@@ -273,7 +273,7 @@ fn models(app: &App, k: &Tokens, list: &Listed) -> V {
             } else {
                 k.bg_hover
             })
-            .children(on.then(|| controls::chosen(k, "claude-models")))
+            .children(on.then(|| controls::chosen(k, "claude-models", &model.id)))
             .disabled(held)
             .on_press(move |app: &mut App| {
                 if !busy(app) {

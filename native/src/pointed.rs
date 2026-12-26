@@ -16,7 +16,10 @@ const LINGER: f32 = 0.08;
 pub struct Pointed {
     row: Option<String>,
     left: bool,
-    /// One more each time the list scrolls: a fill of another run is another fill.
+    /// The rows have moved since the pointer came to one.
+    moved: bool,
+    /// One more for the first row reached after they moved: a fill of another run is another fill,
+    /// which does not slide from the one before.
     run: u32,
 }
 
@@ -31,6 +34,9 @@ impl Pointed {
             self.left = false;
             if self.row() != Some(row) {
                 self.row = Some(row.to_owned());
+                self.run = self
+                    .run
+                    .wrapping_add(u32::from(std::mem::take(&mut self.moved)));
             }
         } else if self.row() == Some(row) {
             self.left = true;
@@ -39,7 +45,7 @@ impl Pointed {
 
     /// The rows moved under the pointer.
     pub fn scrolled(&mut self) {
-        self.run = self.run.wrapping_add(1);
+        self.moved = true;
     }
 
     pub fn forget(&mut self) {
@@ -57,7 +63,9 @@ pub fn row(app: &App, k: &Tokens, key: &str, row: El<App>) -> El<App> {
         return row;
     }
     row.child(
-        el().absolute()
+        // A key of its own: what else is first in a row has none, and weft would take one for the other.
+        el().key(format!("{key}:pointed"))
+            .absolute()
             .left(0.0)
             .right(0.0)
             .top(0.0)

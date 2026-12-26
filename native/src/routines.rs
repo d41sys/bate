@@ -1477,6 +1477,7 @@ fn row_of(app: &App, k: &Tokens, cx: &Cx, bot: &Bot, r: &Routine) -> V {
             (&bot.id, &r.id),
             miss,
             ran_since,
+            false,
             &key(&bot.id, "missed"),
             &list_key(&bot.id),
         ));

@@ -995,7 +995,7 @@ fn go_on(app: &mut App) {
         && let Some(why) = app.state.error.take()
     {
         // What was refused is not lost: the words stay in the box, as the page keeps them.
-        app.state.returned = None;
+        app.state.forget_returned();
         // And is unsent again for the next panel.
         if stage == Stage::Sending {
             locked(&panel_of(app).draft).text.clone_from(&app.text);

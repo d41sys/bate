@@ -52,9 +52,10 @@ pub fn slip() -> Motion {
 }
 
 /// The fill under the chosen one of a list, put in that one before its words: it slides there from
-/// the one chosen before. `list` names the list.
-pub fn chosen(k: &Tokens, list: &str) -> V {
+/// the one chosen before. `list` names the list, `item` the one.
+pub fn chosen(k: &Tokens, list: &str, item: &str) -> V {
     weft::el()
+        .key(format!("{list}:{item}:chosen"))
         .absolute()
         .left(0.0)
         .right(0.0)

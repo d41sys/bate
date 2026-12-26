@@ -177,7 +177,7 @@ generic @0,0,1000,700
     generic #settings @264,66,728,626
      group #settings-nav @280,66,176,626 lb="Settings sections" sc=0,0,0,0 end
       button #settings-nav-appearance @280,66,176,30 lb="Appearance" ck tab
-       generic @280,66,176,30
+       generic #settings-nav:appearance:chosen @280,66,176,30
        text @288,72,72.88,18 t="Appearance"
       button #settings-nav-general @280,98,176,30 lb="General" ck=false tab
        text @288,104,47.02,18 t="General"

@@ -268,7 +268,7 @@ fn sections(cx: &Cx, app: &App, k: &Tokens, listed: &Listed) -> V {
     page
 }
 
-fn missed(app: &App, k: &Tokens, listed: &Listed) -> Vec<V> {
+fn missed(app: &App, k: &Tokens, listed: &Listed, main: &mut bool) -> Vec<V> {
     (listed.missed.iter())
         .map(|m| {
             let ran_since = listed.runs.iter().any(|r| {
@@ -284,10 +284,12 @@ fn missed(app: &App, k: &Tokens, listed: &Listed) -> Vec<V> {
                 (&m.bot, &m.routine),
                 &m.miss,
                 ran_since,
+                !ran_since && std::mem::take(main),
                 "today:missed",
                 LISTED,
             );
             forms::tile(k, vec![whose(app, k, &m.bot, &m.name), answer])
+                .key(format!("{id}-tile"))
                 .pad_xy(SPACE_4, SPACE_3)
                 .gap(SPACE_2)
         })
@@ -375,7 +377,7 @@ fn needs_you(cx: &Cx, app: &App, k: &Tokens, listed: &Listed) -> Vec<V> {
             .map(|c| study::offer(cx, app, k, c, std::mem::take(&mut main))),
     );
     out.extend(notes::waiting(app, k, app.today.day_start, &mut main));
-    out.extend(missed(app, k, listed));
+    out.extend(missed(app, k, listed, &mut main));
     out
 }
 

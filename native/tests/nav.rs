@@ -1309,6 +1309,11 @@ fn the_sidebar_with_a_row_menu_looks_as_its_goldens() {
 }
 
 #[test]
+fn the_fill_under_the_pointed_row_goes_from_row_to_row_as_in_its_goldens() {
+    run_script("nav/fill", &["--snapshots", "tests/snapshots"]);
+}
+
+#[test]
 fn the_import_of_a_bot_is_asked_in_the_kit_dialog() {
     let mut w = on_new_bot();
     press(&mut w, "newbot-choose");

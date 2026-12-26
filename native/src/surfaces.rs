@@ -678,7 +678,7 @@ pub fn body(app: &App, _cx: &Cx, k: &Tokens, project: &Project) -> V {
                         } else {
                             k.bg_hover
                         })
-                        .children(on.then(|| controls::chosen(k, "surfaces")))
+                        .children(on.then(|| controls::chosen(k, "surfaces", &uri)))
                         .child(
                             col()
                                 .w(0.0)

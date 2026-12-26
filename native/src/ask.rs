@@ -255,7 +255,7 @@ fn risk_summary(q: &Question, risk: &RiskSummary, fill: Color, k: &Tokens) -> V 
 /// the choices the service offered. `place` is the bot and conversation it is of when that is not
 /// the open one, as on a card of Activity; `framed` is false there too, where the card of the
 /// conversation is the box. A secret is typed into the card, hidden, and goes in `answer_secret`.
-/// `main`: Allow once is the main button of the page.
+/// `main`: Allow once, or Save for a secret, is the main button of the page.
 pub fn card(
     cx: &Cx,
     app: &App,
@@ -396,7 +396,7 @@ pub fn card(
         .align(Align::Center)
         .shrink(0.0);
     if q.secret.is_some() {
-        actions = actions.child(save_button(app, q, place.clone(), k));
+        actions = actions.child(save_button(app, q, place.clone(), main, k));
     }
     let offered = |choice: &&String| {
         choice.as_str() != "Deny"
@@ -497,15 +497,25 @@ fn secret_field(
         .child(toggle)
 }
 
-/// Save: primary once there is something to save.
-fn save_button(app: &App, q: &Question, place: Option<(String, String)>, k: &Tokens) -> V {
+/// Save: primary, as `main` says, once there is something to save.
+fn save_button(
+    app: &App,
+    q: &Question,
+    place: Option<(String, String)>,
+    main: bool,
+    k: &Tokens,
+) -> V {
     let ready = !app.typed(&q.question).is_empty() && app.state.answered(&q.question).is_none();
     let question = q.question.clone();
     controls::action(
         k,
         format!("secret-save-{}", q.question),
         "Save",
-        controls::Kind::Primary,
+        if main {
+            controls::Kind::Primary
+        } else {
+            controls::Kind::Fill
+        },
         false,
         ready,
     )

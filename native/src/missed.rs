@@ -43,7 +43,8 @@ pub fn says(miss: &Miss, cal: &impl Calendar, now: i64) -> String {
 }
 
 /// The words, and Run now (not once it has run since) and Dismiss. `keys` is where what the service answers is kept, one
-/// for each place that shows the buttons; `list` is read again after either.
+/// for each place that shows the buttons; `list` is read again after either. `main`: Run now is the
+/// main button of the page.
 #[expect(clippy::too_many_arguments, reason = "one caller each, all plain")]
 pub fn block(
     app: &App,
@@ -52,6 +53,7 @@ pub fn block(
     (bot, routine): (&str, &str),
     miss: &Miss,
     ran_since: bool,
+    main: bool,
     keys: &str,
     list: &str,
 ) -> V {
@@ -61,14 +63,14 @@ pub fn block(
     }
     let saves = &app.state.pages.saves;
     let key = format!("{keys}:{bot}:{routine}");
-    let button = |name: &str, shown: &str, command: &'static str| {
+    let button = |name: &str, shown: &str, kind: Kind, command: &'static str| {
         let (key, list) = (key.clone(), list.to_owned());
         let fields = json!({"bot": bot, "routineId": routine});
         forms::action(
             k,
             format!("{id}-{name}"),
             shown,
-            Kind::Fill,
+            kind,
             true,
             !saves.busy(&key),
         )
@@ -96,7 +98,17 @@ pub fn block(
     }
     let mut answers = wrap_row().gap(SPACE_2);
     if !ran_since {
-        answers = answers.child(button("run", "Run now", "run_routine"));
+        answers = answers.child(button(
+            "run",
+            "Run now",
+            if main { Kind::Primary } else { Kind::Fill },
+            "run_routine",
+        ));
     }
-    block.child(answers.child(button("dismiss", "Dismiss", "dismiss_missed_run")))
+    block.child(answers.child(button(
+        "dismiss",
+        "Dismiss",
+        Kind::Fill,
+        "dismiss_missed_run",
+    )))
 }

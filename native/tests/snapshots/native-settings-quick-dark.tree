@@ -185,7 +185,7 @@ generic @0,0,1000,700
       button #settings-nav-shortcuts @280,162,176,30 lb="Shortcuts" ck=false tab
        text @288,168,58.89,18 t="Shortcuts"
       button #settings-nav-quick @280,194,176,30 lb="Quick Ask" ck tab
-       generic @280,194,176,30
+       generic #settings-nav:quick:chosen @280,194,176,30
        text @288,200,60.63,18 t="Quick Ask"
       button #settings-nav-voice @280,226,176,30 lb="Voice" ck=false tab
        text @288,232,33.34,18 t="Voice"

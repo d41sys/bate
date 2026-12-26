@@ -200,7 +200,7 @@ generic @0,0,760,700
     generic @288,81,440,170
      list #surfaces @288,81,440,170 lb="Surfaces of the project"
       button #surface-surface://orchard/trees @288,89,440,50 lb="Trees" tab
-       generic @288,89,440,50
+       generic #surfaces:surface://orchard/trees:chosen @288,89,440,50
        generic @296,97,424,34
         text @296,97,424,18 t="Trees"
         text @296,115,424,16 t="Table: What grows where"

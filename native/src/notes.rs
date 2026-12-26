@@ -52,6 +52,11 @@ impl Change {
         )
     }
 
+    /// It is the person's turn: a change that is being written or undone waits for nobody.
+    fn waits(&self) -> bool {
+        self.open() && !matches!(self.status.as_str(), "applying" | "undoing")
+    }
+
     fn says(&self) -> &'static str {
         match self.status.as_str() {
             "pending" => "proposes a change to",
@@ -90,15 +95,15 @@ fn shown(app: &App, day: i64) -> Vec<Change> {
 /// page's main button while it is not given (`main`).
 pub fn waiting(app: &App, k: &Tokens, day: i64, main: &mut bool) -> Vec<V> {
     (shown(app, day).iter())
-        .filter(|c| c.open())
+        .filter(|c| c.waits())
         .map(|c| tile(app, k, c, c.can_approve && std::mem::take(main)))
         .collect()
 }
 
-/// The tiles of the changes that were made or undone today, none when there is nothing to show.
+/// The tiles of the changes that are being made, or were made or undone today, none when there is nothing to show.
 pub fn done(app: &App, k: &Tokens, day: i64) -> Vec<V> {
     let mut tiles: Vec<V> = (shown(app, day).iter())
-        .filter(|c| !c.open())
+        .filter(|c| !c.waits())
         .map(|c| tile(app, k, c, false))
         .collect();
     if let Some(why) = app.state.pages.error(LISTED) {

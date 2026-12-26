@@ -650,7 +650,7 @@ fn nav(app: &App, k: &Tokens, narrow: bool) -> V {
             k.bg_hover
         })
         .on_press_with(move |app: &mut App, act| show(app, act, section))
-        .children(current.then(|| controls::chosen(k, "settings-nav")))
+        .children(current.then(|| controls::chosen(k, "settings-nav", section.id())))
         .child(words(section.title(), SIZE_UI, LEADING, k.fg).weight(400));
         list = list.child(if narrow { button } else { button.w_full() });
     }

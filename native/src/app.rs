@@ -569,12 +569,18 @@ impl App {
                 act.focus(COMPOSER);
             }
         }
-        // Quick Ask's panel keeps its words itself until they are in.
-        if let Some(words) = self.state.returned.take()
-            && self.panel.is_none()
-        {
-            self.take_back(&words);
-            act.focus(COMPOSER);
+        // While a message is edited the box holds that one: the others wait until it is over.
+        if self.panel.is_some() {
+            self.state.forget_returned();
+        } else if self.editing.is_none() {
+            let returned = self.state.take_returned();
+            if !returned.is_empty() {
+                act.focus(COMPOSER);
+            }
+            // Each goes before what is there, so the last one first.
+            for message in returned.iter().rev() {
+                self.take_back(message);
+            }
         }
         if std::mem::take(&mut self.to_end) {
             crate::talk::to_end(self, act);

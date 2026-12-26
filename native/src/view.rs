@@ -195,9 +195,15 @@ pub(crate) fn parse_color(hex: &str) -> Option<Color> {
 /// A line of the sidebar: a bot's, or a page's. While the pointer is on another one the fill is
 /// there, and the current row is told by its words' weight.
 fn side_row(app: &App, k: &Tokens, key: String, name: &str, current: bool) -> V {
+    let line = side_line(app, k, key.clone(), name, current);
+    pointed::row(app, k, &key, line)
+}
+
+/// `side_row` that says nothing of the pointer.
+fn side_line(app: &App, k: &Tokens, key: String, name: &str, current: bool) -> V {
     let filled = current && app.pointed.row().is_none_or(|row| row == key);
-    let line = row()
-        .key(key.clone())
+    row()
+        .key(key)
         .role(Role::Button)
         .label(name)
         .enter(crate::controls::arrive())
@@ -217,8 +223,7 @@ fn side_row(app: &App, k: &Tokens, key: String, name: &str, current: bool) -> V 
         .cursor(Cursor::Pointer)
         .focusable()
         .focus_ring(k.accent)
-        .align(Align::Center);
-    pointed::row(app, k, &key, line)
+        .align(Align::Center)
 }
 
 /// The bot's non-default browser profile in the header, as a button that offers the others.
@@ -773,24 +778,27 @@ fn pause_all(app: &App, k: &Tokens) -> V {
     } else {
         "All bots paused"
     };
-    let main = side_row(app, k, "pause-all".to_owned(), says, false)
-        .disabled(!can_pause)
-        // The press that turns it off leaves the focus on it.
-        .focus_when_disabled()
-        .child(
-            weft::icon(weft::Builtin::Pause)
-                .size(ICON)
-                .color(k.fg_muted)
-                .el(),
-        )
-        .child(name_text(says, false, k));
+    let key = "pause-all".to_owned();
+    // What cannot be pressed has no fill under the pointer, and gives up the one it had.
     let main = if can_pause {
-        main.on_press(|app: &mut App| crate::palette::pause(app, None, true))
+        side_row(app, k, key, says, false)
+            .on_press(|app: &mut App| crate::palette::pause(app, None, true))
     } else {
-        main.opacity(0.6)
+        side_line(app, k, key, says, false)
+            .opacity(0.6)
             .cursor(Cursor::Default)
-            .on_hover(|_: &mut App, _| {})
-    };
+            .on_hover(|app: &mut App, _| app.pointed.forget())
+    }
+    .disabled(!can_pause)
+    // The press that turns it off leaves the focus on it.
+    .focus_when_disabled()
+    .child(
+        weft::icon(weft::Builtin::Pause)
+            .size(ICON)
+            .color(k.fg_muted)
+            .el(),
+    )
+    .child(name_text(says, false, k));
     let resume = paused.then(|| {
         let resume = side_row(app, k, "resume-all".to_owned(), "Resume all", false)
             .disabled(!idle)
