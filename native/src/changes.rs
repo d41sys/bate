@@ -1583,23 +1583,21 @@ fn comments(app: &App, k: &Tokens) -> V {
                 .cursor(Cursor::Pointer)
                 .focus_ring(k.accent)
                 .child(words(said, SIZE_UI, LEADING, k.fg));
-            let mut rows = col()
-                .key("changes-comment-rows")
-                .gap(SPACE_1)
-                .max_h(ROW_H * COMMENT_ROWS)
-                .scroll_y();
-            if open {
-                for c in kept {
-                    rows = rows.child(comment_row(k, c));
-                }
-            }
-            weft::disclosure_with(
+            controls::fold(
                 "changes-comments-list",
                 summary,
                 open,
                 |app: &mut App, to| app.forms.set_open("changes:comments", to),
-                // `.rows` has `margin: var(--space-2) 0`.
-                col().pad_xy(0.0, SPACE_2).child(rows),
+                || {
+                    let rows = col()
+                        .key("changes-comment-rows")
+                        .gap(SPACE_1)
+                        .max_h(ROW_H * COMMENT_ROWS)
+                        .scroll_y()
+                        .children(kept.iter().map(|c| comment_row(k, c)));
+                    // `.rows` has `margin: var(--space-2) 0`.
+                    col().pad_xy(0.0, SPACE_2).child(rows)
+                },
             )
         });
     if let Some(why) = &page.failed {

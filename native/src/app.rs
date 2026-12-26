@@ -170,7 +170,7 @@ pub struct App {
     pub shown: Vec<Shown>,
     /// The messages that are the first of their day: they say the day too.
     pub days: BTreeSet<i64>,
-    made_from: u64,
+    made_from: (u64, u64),
     /// The Markdown of the replies that were drawn lately: one that streams adds to what is there.
     pub markdown: RefCell<Replies>,
     /// Runs and calls the person opened or folded, by the id of their first entry.
@@ -323,7 +323,7 @@ impl App {
             follow_clock: now.is_none(),
             shown: Vec::new(),
             days: BTreeSet::new(),
-            made_from: u64::MAX,
+            made_from: (u64::MAX, u64::MAX),
             markdown: RefCell::new(Replies::default()),
             runs: HashMap::new(),
             calls: HashMap::new(),
@@ -564,6 +564,13 @@ impl App {
                 act.focus(COMPOSER);
             }
         }
+        // Quick Ask's panel keeps its words itself until they are in.
+        if let Some(words) = self.state.returned.take()
+            && self.panel.is_none()
+        {
+            self.take_back(&words);
+            act.focus(COMPOSER);
+        }
         if std::mem::take(&mut self.to_end) {
             crate::talk::to_end(self, act);
         }
@@ -571,6 +578,21 @@ impl App {
             act.open_url(url);
         }
         crate::talk::took_in(self, act);
+    }
+
+    /// A message that did not go is in the box again, before what was typed since, and its files
+    /// are attached again.
+    fn take_back(&mut self, message: &str) {
+        let (typed, files) = chat::attached(message);
+        for path in files {
+            self.state.attach_again(path);
+        }
+        let words = [typed, self.text.as_str()]
+            .into_iter()
+            .filter(|words| !words.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        self.type_composer(&words);
     }
 
     /// `job` runs on the app at the window's next turn, after the view that asks for it has been
@@ -645,12 +667,21 @@ impl App {
 
     /// Makes `shown` and `days` again if the conversation's items changed.
     fn refold(&mut self) {
-        if self.made_from == self.state.revision {
+        let from = (self.state.revision, self.state.sending_revision);
+        if self.made_from == from {
             return;
         }
-        self.made_from = self.state.revision;
+        self.made_from = from;
         self.shown = chat::fold(&self.state.items);
+        self.shown
+            .extend(self.state.sending.iter().map(|s| Shown::Item(s.item())));
         self.days = chat::day_starts(&self.state.items, &self.zone);
+    }
+
+    /// The message with `nonce` was sent from this window: it was on the screen already when the
+    /// service made its entry.
+    pub fn sent_here(&self, nonce: &str) -> bool {
+        nonce.starts_with(&self.nonce_prefix)
     }
 
     /// The bot the person has open.
@@ -1119,6 +1150,7 @@ impl App {
         let nonce = self.nonce();
         let requests = self.state.send("Continue.", &nonce);
         self.send_all(requests);
+        self.refold();
         self.to_end = true;
     }
 
@@ -1678,6 +1710,7 @@ impl App {
         }
         self.state.files.clear();
         self.state.compacted = false;
+        self.refold();
         self.to_end = true;
         true
     }

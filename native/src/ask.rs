@@ -92,6 +92,7 @@ fn choice_button(
     choice: &str,
     place: Option<(String, String)>,
     keys: bool,
+    given: bool,
     k: &Tokens,
 ) -> V {
     let label = match choice {
@@ -116,13 +117,16 @@ fn choice_button(
             .variant(variant)
             .danger(danger)
             .size(weft_kit::ButtonSize::Small)
+            .disabled(given)
             .on_press(move |app: &mut App, _| match &place {
                 Some((bot, conversation)) => app.answer_in(bot, conversation, &id, &picked),
                 None => app.answer(&id, &picked),
             })
             .build(cx)
     })
-    .min_w(0.0);
+    .min_w(0.0)
+    // The press that turns it off leaves the focus on it, for when the answer is refused.
+    .focus_when_disabled();
     if let Some(tip) = tip(q, choice, keys) {
         b = b.tip(tip);
     }
@@ -259,6 +263,8 @@ pub fn card(
     k: &Tokens,
 ) -> V {
     let fill = k.fg.with_alpha(0.08);
+    let answer = app.state.answered(&q.question);
+    let given = answer.is_some();
     // Esc and ⌘Enter answer the first card of the chat.
     let keys = place.is_none()
         && app
@@ -395,16 +401,35 @@ pub fn card(
             && (q.risk.is_none() || choice.as_str() == "Approve")
     };
     for choice in q.options.iter().filter(offered) {
-        actions = actions.child(choice_button(q, choice, place.clone(), keys, k));
+        actions = actions.child(choice_button(q, choice, place.clone(), keys, given, k));
     }
-    if q.options.iter().any(|o| o == "Deny") {
+    // The answer shows as taken from the press on, until the service closes the question. It
+    // stands in the empty room before Deny, so that no button moves.
+    let taken = answer.map(|allows| {
+        let says = match (allows, q.secret.is_some()) {
+            (true, true) => "Saving…",
+            (true, false) => "Allowing…",
+            (false, _) => "Denying…",
+        };
+        controls::words(says, SIZE_SMALL, LEADING, k.fg_muted)
+            .key(format!("answering-{}", q.question))
+            .role(Role::Status)
+            .shrink(0.0)
+            .enter(controls::arrive())
+    });
+    let deny = (q.options.iter().any(|o| o == "Deny"))
+        .then(|| choice_button(q, "Deny", place, keys, given, k));
+    if taken.is_some() || deny.is_some() {
         // The room before Deny and Deny are one item of the row, so that a Deny that does not
         // fit is at the end of the next line and never under Allow once.
         actions = actions.child(
             row()
                 .grow(1.0)
+                .gap(SPACE_2)
+                .align(Align::Center)
                 .justify(weft::Justify::End)
-                .child(choice_button(q, "Deny", place, keys, k)),
+                .children(taken)
+                .children(deny),
         );
     }
     c.child(actions)
@@ -463,7 +488,7 @@ fn secret_field(
 
 /// Save: primary once there is something to save.
 fn save_button(app: &App, q: &Question, place: Option<(String, String)>, k: &Tokens) -> V {
-    let empty = app.typed(&q.question).is_empty();
+    let ready = !app.typed(&q.question).is_empty() && app.state.answered(&q.question).is_none();
     let question = q.question.clone();
     controls::action(
         k,
@@ -471,7 +496,7 @@ fn save_button(app: &App, q: &Question, place: Option<(String, String)>, k: &Tok
         "Save",
         controls::Kind::Primary,
         false,
-        !empty,
+        ready,
     )
     .on_press(move |app: &mut App| give(app, &question, &place))
 }

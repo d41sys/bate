@@ -950,11 +950,19 @@ fn sheet(app: &App, cx: &Cx, k: &Tokens) -> V {
     // What the bot asks, and what waits, is between the conversation and the message box, in the
     // column's width. The box keeps its place in the sheet whether there is any or not, so that the
     // focus in it is not lost when a question comes.
-    let mut waiting = col().key("asks").shrink(0.0);
+    // What comes and goes in it eases its height, and the conversation moves up and down with
+    // it; another conversation's is as high as it is at once.
+    let mut waiting = col()
+        .key(format!("asks-{}", rows_key(app)))
+        .shrink(0.0)
+        .ease_height(controls::unfold());
     let lane = THREAD_W;
     for q in &app.state.questions {
         waiting = waiting.child(
             col()
+                .key(format!("ask-{}", q.question))
+                .enter(controls::arrive())
+                .exit(controls::arrive())
                 .shrink(0.0)
                 .pad_xy(0.0, SPACE_1)
                 .child(column_in(lane, ask::card(cx, app, q, None, true, k))),
@@ -1040,7 +1048,9 @@ fn sheet(app: &App, cx: &Cx, k: &Tokens) -> V {
                 .child(column_in(lane, strip)),
         );
     }
-    s = s.child(waiting).child(composer(app, cx, k, bot));
+    s = s
+        .child(col().key("asks").shrink(0.0).child(waiting))
+        .child(composer(app, cx, k, bot));
     if starters::fresh(app) {
         s = s.child(starters::foot(app, cx, k, lane, &bot.id));
     }
@@ -1223,7 +1233,7 @@ fn conversation(app: &App, cx: &Cx, k: &Tokens) -> V {
     // in front of them leaves the rows that were read, their measured heights and the place of
     // the view where they were: weft follows the first row that is built.
     let ids: Vec<i64> = app.shown.iter().map(Shown::id).collect();
-    let mut log = col()
+    let log = col()
         .key(LOG)
         .grow(1.0)
         .h(0.0)
@@ -1233,7 +1243,7 @@ fn conversation(app: &App, cx: &Cx, k: &Tokens) -> V {
         .selectable()
         .child(
             list(
-                key,
+                key.clone(),
                 count,
                 move |i| ids[i],
                 |app: &App, cx: &Cx, i| message(app, cx, i),
@@ -1243,12 +1253,12 @@ fn conversation(app: &App, cx: &Cx, k: &Tokens) -> V {
                 move |i| guesses.get(i).copied().unwrap_or(ROW_GUESS)
             })
             .row_text(|app: &App, i| row_text(app, i)),
-        );
-    if app.show_working() {
+        )
         // After the list, not a row of it: a row that is built does not play how it comes in.
-        log = log.child(working_row(cx, k));
-    }
-    log
+        .children(app.show_working().then(|| working_row(cx, k)));
+    // Each conversation has a scroll view of its own, which starts at its end: the place the
+    // last one was read at is not shown for a frame.
+    col().key(format!("log-{key}")).grow(1.0).h(0.0).child(log)
 }
 
 /// What a row says as plain text, for a copy that reaches a row that is not built.
@@ -1291,11 +1301,14 @@ fn message(app: &App, cx: &Cx, i: usize) -> V {
     let took = turn_took(app, i);
     let latest = i + 1 == app.shown.len();
     let live = app.working() && latest;
-    // A message that arrives fades in; one built as it is scrolled to does not play this.
-    let mut inner = col()
-        .gap(SPACE_1)
-        .pad_xy(0.0, SPACE_2)
-        .enter(crate::controls::arrive());
+    // A message that arrives fades in; one built as it is scrolled to does not play this. The
+    // entry of a message sent here takes the place of what was shown since it went.
+    let seen =
+        matches!(item, Shown::Item(Item::User(said)) if said.id > 0 && app.sent_here(&said.nonce));
+    let mut inner = col().gap(SPACE_1).pad_xy(0.0, SPACE_2);
+    if !seen {
+        inner = inner.enter(crate::controls::arrive());
+    }
     let mut person = false;
     // The first thing the bot did in a turn: who speaks is said there, and how long it took.
     let first_of_turn = matches!(
@@ -1505,7 +1518,9 @@ fn user_message(app: &App, cx: &Cx, said: &Said, k: &Tokens) -> Vec<V> {
         );
     }
     // `.item .meta`: what can be done with it, and when it was said, while it is pointed at.
+    // One that is still on its way can only be copied.
     let busy = !app.free();
+    let on_its_way = said.id < 0;
     let mut actions = row().child(copy_button(
         format!("copy-{}", said.id),
         "Copy the message",
@@ -1528,7 +1543,7 @@ fn user_message(app: &App, cx: &Cx, said: &Said, k: &Tokens) -> Vec<V> {
     }
     // Retry, Edit and Fork go back in the conversation: not past what it has been taken back to,
     // and not for an installed agent's.
-    if !said.past && app.can_go_back() {
+    if !said.past && !on_its_way && app.can_go_back() {
         let (id, nonce) = (said.id, said.nonce.clone());
         let words = said.text.clone();
         let (retry, edit, fork) = (
@@ -1651,6 +1666,8 @@ pub(crate) fn reply(app: &App, cx: &Cx, id: i64, words: &str) -> V {
         weft_md::Markdown::new()
             .key(format!("m{id}"))
             .style(MARKDOWN)
+            // The words of a reply that is being written step in, as they come in lumps.
+            .reveal(true)
             .on_link(|app: &mut App, act, url| {
                 match (crate::pane::in_folder(url), app.bot().map(|b| b.id.clone())) {
                     // A link to a file in the bot's folder opens in the pane.
@@ -1766,7 +1783,7 @@ fn dot(color: Color) -> V {
 }
 
 /// The head of a fold, as weft's disclosure row draws one: the chevron, the glyph and the words.
-/// The engine's `disclosure_with` makes it the control, with its keys and its states.
+/// [`controls::fold`] makes it the control, with its keys and its states.
 fn fold_head(mark: V, words: &str, open: bool, k: &Tokens) -> V {
     row()
         .gap(SPACE_2)
@@ -1777,15 +1794,7 @@ fn fold_head(mark: V, words: &str, open: bool, k: &Tokens) -> V {
         .hover_fill(k.bg_hover)
         .cursor(Cursor::Pointer)
         .focus_ring(k.accent)
-        .child(sign(
-            if open {
-                Glyph::ChevronDown
-            } else {
-                Glyph::ChevronRight
-            },
-            12.0,
-            k.fg_muted,
-        ))
+        .child(controls::chevron(open, k.fg_muted))
         .child(mark)
         .child(
             text(words)
@@ -1875,8 +1884,8 @@ fn run(
     } else {
         clean.then(|| sign(Glyph::CircleCheck, 12.0, k.fg_muted))
     });
-    let body = if open {
-        // No box of its own: each thing in it has one.
+    // No box of its own: each thing in it has one.
+    let body = || {
         col()
             .shrink(0.0)
             .pad_edges(Edges {
@@ -1890,10 +1899,8 @@ fn run(
                     .iter()
                     .map(|part| part_row(app, part, alone, going, room - SPACE_4, k)),
             )
-    } else {
-        col()
     };
-    let fold = weft::disclosure_with(
+    let fold = controls::fold(
         format!("run-{id}"),
         head,
         open,
@@ -1995,7 +2002,7 @@ pub(crate) fn call_row(
     if state == call_words::State::Going {
         head = head.child(dot(k.accent));
     }
-    let shown = if open {
+    let shown = || {
         let given = chat::given(&call.args);
         col()
             .gap(SPACE_1)
@@ -2018,10 +2025,8 @@ pub(crate) fn call_row(
                     .map(|o| detail(app, format!("call-{id}:output"), "Output", o, k)),
             )
             .children(crate::call_pictures::shown(app, id, &call.pictures, k))
-    } else {
-        col()
     };
-    let out = weft::disclosure_with(
+    let out = controls::fold(
         format!("call-{id}"),
         head,
         open,

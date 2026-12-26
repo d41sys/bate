@@ -39,6 +39,53 @@ pub fn arrive() -> Transition {
     Transition::fade(Motion::ease(FAST))
 }
 
+/// How everything that opens and shuts gets to its height, and moves what is below it: the kit's
+/// own spring for that, which never goes past its end. A fold in a fold sets the outer one a new
+/// height at each frame, and a spring takes that on without starting again.
+pub fn unfold() -> Motion {
+    Motion::spring_bouncy(UNFOLD, 0.0)
+}
+
+/// The arrow before the words of what opens and shuts: it turns down as it opens.
+pub fn chevron(open: bool, color: Color) -> V {
+    crate::icons::sign(Glyph::ChevronRight, SIZE_SMALL, color)
+        .shrink(0.0)
+        .rotate(if open { 90.0 } else { 0.0 })
+        .animate(unfold())
+}
+
+/// What the person opens and shuts: `head` is always there and is the control (`<key>/summary`),
+/// `body` (`<key>/body`) is built only while it is `open`. As `weft::disclosure_with`, with the
+/// one motion of everything that folds: the height eases both ways, and the body fades as it goes.
+pub fn fold(
+    key: impl Into<String>,
+    head: V,
+    open: bool,
+    toggle: impl Fn(&mut App, bool) + 'static,
+    body: impl FnOnce() -> V,
+) -> V {
+    let key = key.into();
+    let head = head
+        .key(format!("{key}/summary"))
+        .role(Role::Summary)
+        .focusable()
+        .expanded(open)
+        .on_press(move |app: &mut App| toggle(app, !open));
+    let body = open.then(|| {
+        weft::el()
+            .key(format!("{key}/body"))
+            .enter(arrive())
+            .exit(arrive())
+            .child(body())
+    });
+    weft::col()
+        .key(key)
+        .role(Role::Disclosure)
+        .ease_height(unfold())
+        .child(head)
+        .children(body)
+}
+
 /// How the card of a dialog comes in over its dim: the kit dialog's small rise.
 pub fn rise() -> Transition {
     Transition::fade(Motion::ease(SLOW))

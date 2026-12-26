@@ -434,19 +434,9 @@ fn fold(
     } else {
         Glyph::ChevronRight
     };
-    let body = if open {
-        fields().pad_edges(weft::Edges {
-            top: SPACE_1,
-            right: SPACE_3,
-            bottom: SPACE_3,
-            left: SPACE_3,
-        })
-    } else {
-        col()
-    };
     tile(
         k,
-        weft::disclosure_with(
+        controls::fold(
             key,
             choice_head(k, head, title, hint, mark),
             open,
@@ -459,7 +449,14 @@ fn fold(
                     crate::claude_plan::look(app);
                 }
             },
-            body,
+            || {
+                fields().pad_edges(weft::Edges {
+                    top: SPACE_1,
+                    right: SPACE_3,
+                    bottom: SPACE_3,
+                    left: SPACE_3,
+                })
+            },
         ),
     )
 }

@@ -293,6 +293,8 @@ pub const SIZE_TOKENS: &[(&str, f32)] = &[
 /// Seconds: `--fast`, `--slow`, `--spin`, `--beat`.
 pub const FAST: f32 = 0.1;
 pub const SLOW: f32 = 0.18;
+/// How long what opens or shuts takes to get to its height, in the window alone.
+pub const UNFOLD: f32 = 0.24;
 pub const SPIN: f32 = 0.9;
 pub const BEAT: f32 = 1.4;
 
