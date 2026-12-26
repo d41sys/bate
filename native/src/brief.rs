@@ -310,12 +310,8 @@ pub fn action(
         let buttons = if pending {
             let act = act.clone();
             vec![
-                button(
-                    "save",
-                    "Save",
-                    if main { Kind::Primary } else { Kind::Fill },
-                )
-                .on_press(move |app: &mut App| save(app, &at, &act)),
+                button("save", "Save", Kind::Primary)
+                    .on_press(move |app: &mut App| save(app, &at, &act)),
                 button("cancel", "Cancel", Kind::Fill)
                     .on_press(move |app: &mut App| close(app, &key)),
             ]

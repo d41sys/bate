@@ -569,18 +569,10 @@ impl App {
                 act.focus(COMPOSER);
             }
         }
-        // While a message is edited the box holds that one: the others wait until it is over.
         if self.panel.is_some() {
             self.state.forget_returned();
-        } else if self.editing.is_none() {
-            let returned = self.state.take_returned();
-            if !returned.is_empty() {
-                act.focus(COMPOSER);
-            }
-            // Each goes before what is there, so the last one first.
-            for message in returned.iter().rev() {
-                self.take_back(message);
-            }
+        } else if self.take_returned() {
+            act.focus(COMPOSER);
         }
         if std::mem::take(&mut self.to_end) {
             crate::talk::to_end(self, act);
@@ -589,6 +581,20 @@ impl App {
             act.open_url(url);
         }
         crate::talk::took_in(self, act);
+    }
+
+    /// The messages that did not go are in the box again, if there are any. While one is edited the
+    /// box holds that one, and the others wait until it is over.
+    fn take_returned(&mut self) -> bool {
+        if self.editing.is_some() {
+            return false;
+        }
+        let returned = self.state.take_returned();
+        // Each goes before what is there, so the last one first.
+        for message in returned.iter().rev() {
+            self.take_back(message);
+        }
+        !returned.is_empty()
     }
 
     /// A message that did not go is in the box again, before what was typed since, and its files
@@ -1181,6 +1187,7 @@ impl App {
         self.editing = None;
         self.rewind_keep_lesson = false;
         self.text.clear();
+        self.take_returned();
     }
 
     /// Fork on a message of the person's: a new conversation from before it, with its words in the

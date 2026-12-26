@@ -722,7 +722,7 @@ fn sidebar(app: &App, cx: &Cx, k: &Tokens) -> V {
         .grow(1.0)
         .h(0.0)
         .scroll_y()
-        .on_scroll(|app: &mut App, _| app.pointed.scrolled())
+        .on_scroll(|app: &mut App, at| app.pointed.scrolled(at.offset.y))
         .pad_edges(Edges {
             top: SPACE_2,
             right: SPACE_2,

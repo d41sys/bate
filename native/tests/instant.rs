@@ -64,6 +64,23 @@ fn a_message_the_service_refuses_is_in_the_box_again_before_what_was_typed_since
 }
 
 #[test]
+fn a_refused_message_waits_while_another_is_edited_and_is_in_the_box_after_cancel() {
+    let mut w = opened("b1");
+    w.service.refuse("prompt", "busy", "the bot is paused");
+    w.service.hold("prompt");
+    send(&mut w, "Which pears keep best?");
+    w.rt.update(|app, _| {
+        app.editing = Some("n1".to_owned());
+        app.text = "An older message".to_owned();
+    });
+    w.service.release("prompt");
+    settle(&mut w.rt, |a| a.state.error.is_some());
+    assert_eq!(w.rt.state().text, "An older message");
+    w.rt.update(|app, _| app.cancel_edit());
+    assert_eq!(w.rt.state().text, "Which pears keep best?");
+}
+
+#[test]
 fn an_answer_says_that_it_is_taken_moves_no_button_and_can_be_given_again_when_refused() {
     let mut w = opened("b3");
     let question = w.rt.state().state.questions[0].question.clone();

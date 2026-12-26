@@ -16,6 +16,8 @@ const LINGER: f32 = 0.08;
 pub struct Pointed {
     row: Option<String>,
     left: bool,
+    /// How far the list is scrolled.
+    offset: f32,
     /// The rows have moved since the pointer came to one.
     moved: bool,
     /// One more for the first row reached after they moved: a fill of another run is another fill,
@@ -43,9 +45,11 @@ impl Pointed {
         }
     }
 
-    /// The rows moved under the pointer.
-    pub fn scrolled(&mut self) {
-        self.moved = true;
+    /// The list is scrolled to `offset`: the rows moved under the pointer, unless only their number
+    /// changed.
+    pub fn scrolled(&mut self, offset: f32) {
+        self.moved |= offset != self.offset;
+        self.offset = offset;
     }
 
     pub fn forget(&mut self) {

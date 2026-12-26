@@ -351,7 +351,7 @@ enum Asked {
     /// emptied from it once the service has them; otherwise (Retry) they went with the rewind, and
     /// go back into the box if the service refuses them.
     Prompt {
-        text: String,
+        message: Unsent,
         edit: bool,
     },
     /// `rewind` with `fork`: the conversation made is opened, with `text` in the box.
@@ -499,19 +499,21 @@ impl Unsent {
 
     /// Whether the conversation, as it was just read, has it.
     fn is_in(&self, items: &[Item], queue: &[Queued]) -> bool {
-        match &self.nonce {
-            Some(nonce) => {
-                queue.iter().any(|q| q.nonce == *nonce)
-                    || (items.iter().rev())
-                        .any(|item| matches!(item, Item::User(said) if said.nonce == *nonce))
-            }
-            None => {
-                queue.iter().any(|q| q.text.trim() == self.text.trim())
-                    || (items.iter().rev().take_while(|item| item.id() > self.after)).any(
-                        |item| matches!(item, Item::Steered { text, .. } if text.trim() == self.text.trim()),
-                    )
-            }
+        if let Some(nonce) = &self.nonce {
+            return queue.iter().any(|q| q.nonce == *nonce)
+                || (items.iter().rev())
+                    .any(|item| matches!(item, Item::User(said) if said.nonce == *nonce));
         }
+        // A steer that its turn did not take waits in the queue, and is then a message.
+        let same = |text: &str| text.trim() == self.text.trim();
+        queue.iter().any(|q| same(&q.text))
+            || (items.iter().rev())
+                .take_while(|item| item.id() > self.after)
+                .any(|item| match item {
+                    Item::Steered { text, .. } => same(text),
+                    Item::User(said) => same(&said.text),
+                    _ => false,
+                })
     }
 }
 
@@ -1989,7 +1991,11 @@ impl State {
         let from = self.lost.len();
         self.lost
             .extend(self.asked.drain().filter_map(|(_, asked)| match asked {
-                Asked::Send(message) => Some(message),
+                Asked::Send(message)
+                | Asked::Prompt {
+                    message,
+                    edit: false,
+                } => Some(message),
                 _ => None,
             }));
         self.lost[from..].sort_by_key(|m| m.id);
@@ -2087,16 +2093,8 @@ impl State {
                     return Vec::new();
                 }
                 // A message sent again that the service refuses is not lost.
-                Asked::Prompt { text: words, edit } if !edit => {
-                    let open = self.open.clone();
-                    self.returned.push(Unsent {
-                        id,
-                        bot: open.as_ref().map(|o| o.bot.clone()).unwrap_or_default(),
-                        conversation: open.and_then(|o| o.conversation),
-                        nonce: None,
-                        text: words.clone(),
-                        after: 0,
-                    });
+                Asked::Prompt { message, edit } if !edit => {
+                    self.returned.push(message.clone());
                 }
                 Asked::Send(message) => {
                     self.keep_sending(|s| s.id != id);
@@ -2183,7 +2181,16 @@ impl State {
                     text,
                     edit,
                 } = follow;
-                vec![self.request(Asked::Prompt { text, edit }, command, fields)]
+                let of = |name: &str| fields[name].as_str().map(str::to_owned);
+                let message = Unsent {
+                    id: self.next_id + 1,
+                    bot: of("bot").unwrap_or_default(),
+                    conversation: of("conversation"),
+                    nonce: of("nonce"),
+                    text,
+                    after: 0,
+                };
+                vec![self.request(Asked::Prompt { message, edit }, command, fields)]
             }
             Asked::Prompt { edit, .. } => {
                 if edit {
@@ -3200,6 +3207,14 @@ mod tests {
             // The same words from before it was sent are not it.
             (vec![entry(1, taken.clone())], vec!["not that"]),
             (vec![entry(1, taken.clone()), entry(9, taken)], vec![]),
+            // Its turn ended first: it became a message.
+            (
+                vec![entry(
+                    9,
+                    json!({"type": "prompt", "nonce": "s9", "text": "not that"}),
+                )],
+                vec![],
+            ),
         ] {
             let mut state = opened();
             state.line(&row(
