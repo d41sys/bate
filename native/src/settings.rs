@@ -699,12 +699,6 @@ fn appearance(app: &App, cx: &Cx, k: &Tokens) -> V {
 // ---- ChatGPT ----
 
 #[derive(Debug, Deserialize)]
-struct Chatgpt {
-    #[serde(rename = "signedIn")]
-    signed_in: bool,
-}
-
-#[derive(Debug, Deserialize)]
 struct Keychain {
     refused: bool,
 }
@@ -739,36 +733,33 @@ fn chatgpt(app: &App, k: &Tokens) -> V {
     rows.extend(loading(app, k, CHATGPT));
     rows.extend(load_problem(app, k, CHATGPT));
     rows.extend(keychain_notice(app, k));
-    match app
-        .state
-        .pages
-        .value::<Chatgpt>(CHATGPT)
-        .map(|c| c.signed_in)
-    {
-        Some(true) => rows.push(forms::setting(
-            k,
-            "Signed in",
-            Some(if claude_saved(app) {
-                "Every bot runs on your ChatGPT plan, not on your Claude key."
-            } else {
-                "Every bot runs on your ChatGPT plan, not on the model server."
-            }),
-            small(k, "settings-sign-out", "Sign out", Kind::Fill, true).on_press(
-                |app: &mut App| {
-                    app.run(SIGN, "sign_out_chatgpt", json!({}), &[CHATGPT]);
-                },
-            ),
-        )),
-        Some(false) => {
+    let sign = app.state.pages.value::<first_run::ChatGpt>(CHATGPT);
+    let waiting = sign.as_ref().and_then(|c| c.signing_in.as_deref());
+    match sign.as_ref().map(|c| c.signed_in) {
+        Some(true) => {
+            let mut buttons = vec![
+                small(k, "settings-sign-out", "Sign out", Kind::Fill, true).on_press(
+                    |app: &mut App| {
+                        app.run(SIGN, "sign_out_chatgpt", json!({}), &[CHATGPT]);
+                    },
+                ),
+            ];
+            if waiting.is_none() {
+                buttons.push(first_run::another_account(k, "settings-another", SIGN));
+            }
             rows.push(forms::setting(
                 k,
-                "Not signed in",
+                "Signed in",
                 Some(if claude_saved(app) {
-                    "Bots without a profile or an installed agent then run on your ChatGPT plan, \
-                     not on your Claude key. The sign-in happens in your browser."
+                    "Every bot runs on your ChatGPT plan, not on your Claude key."
                 } else {
-                    "Bots then run on your ChatGPT plan. The sign-in happens in your browser."
+                    "Every bot runs on your ChatGPT plan, not on the model server."
                 }),
+                forms::actions(buttons),
+            ));
+        }
+        Some(false) if waiting.is_none() => {
+            let mut buttons = vec![
                 small(
                     k,
                     "settings-sign-in",
@@ -780,9 +771,26 @@ fn chatgpt(app: &App, k: &Tokens) -> V {
                     claude_key::end(app);
                     app.sign_in(SIGN, "sign_in_chatgpt", json!({}));
                 }),
+            ];
+            if sign.as_ref().is_some_and(|c| c.registered) {
+                buttons.push(first_run::another_account(k, "settings-another", SIGN));
+            }
+            rows.push(forms::setting(
+                k,
+                "Not signed in",
+                Some(if claude_saved(app) {
+                    "Bots without a profile or an installed agent then run on your ChatGPT plan, \
+                     not on your Claude key. The sign-in happens in your browser."
+                } else {
+                    "Bots then run on your ChatGPT plan. The sign-in happens in your browser."
+                }),
+                forms::actions(buttons),
             ));
         }
-        None => {}
+        _ => {}
+    }
+    if let Some(url) = waiting {
+        rows.push(first_run::chatgpt_waiting(k, "settings", SIGN, url));
     }
     rows.extend(run_problem(app, k, &run_key("keychain")));
     rows.extend(run_problem(app, k, SIGN));
@@ -812,7 +820,7 @@ fn claude(cx: &Cx, app: &App, k: &Tokens) -> V {
         let signed_in = app
             .state
             .pages
-            .value::<Chatgpt>(CHATGPT)
+            .value::<first_run::ChatGpt>(CHATGPT)
             .is_some_and(|c| c.signed_in);
         let url = provider.url.as_deref().filter(|_| !provider.from_env);
         let saved = claude_saved(app);

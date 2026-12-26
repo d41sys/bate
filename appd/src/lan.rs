@@ -1656,6 +1656,7 @@ mod tests {
         "sign_in_chatgpt",
         "set_token_limit",
         "sign_out_chatgpt",
+        "cancel_chatgpt_sign_in",
         "models_reset_seen",
         "open_helper_settings",
         "get_quick_ask",

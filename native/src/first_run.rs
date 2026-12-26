@@ -16,7 +16,7 @@ use crate::tokens::*;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::path::PathBuf;
-use weft::{Align, Cx, El, Justify, Role, TextAlign, col, row, text};
+use weft::{Act, Align, Cx, El, Justify, Role, TextAlign, col, row, text};
 
 type V = El<App>;
 
@@ -69,8 +69,56 @@ struct Provider {
 /// What the service says of ChatGPT (`get_chatgpt`).
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct ChatGpt {
-    signed_in: bool,
+pub(crate) struct ChatGpt {
+    pub signed_in: bool,
+    /// A registration is saved: another account can be asked for.
+    #[serde(default)]
+    pub registered: bool,
+    /// The address of the sign-in that waits for the browser.
+    #[serde(default)]
+    pub signing_in: Option<String>,
+}
+
+/// Starts a sign-in for another ChatGPT account; the run is kept under `run`.
+pub(crate) fn another_account(k: &Tokens, key: &str, run: &'static str) -> V {
+    forms::action(k, key, "Use another account", Kind::Ghost, true, true).on_press(
+        move |app: &mut App| {
+            crate::claude_key::end(app);
+            app.shell.first_run.error = None;
+            app.sign_in(run, "sign_in_chatgpt", json!({"another": true}));
+        },
+    )
+}
+
+/// What a window shows while a ChatGPT sign-in waits for the browser, which was sent to `url`.
+pub(crate) fn chatgpt_waiting(k: &Tokens, prefix: &str, run: &'static str, url: &str) -> V {
+    let url = url.to_owned();
+    col()
+        .gap(SPACE_2)
+        .child(words("Waiting for your browser…", SIZE_UI, LEADING, k.fg).role(Role::Status))
+        .child(forms::actions(vec![
+            forms::action(
+                k,
+                format!("{prefix}-reopen"),
+                "Open the page again",
+                Kind::Fill,
+                true,
+                true,
+            )
+            .on_press_with(move |_: &mut App, act: &mut Act| act.open_url(url.clone())),
+            another_account(k, &format!("{prefix}-another"), run),
+            forms::action(
+                k,
+                format!("{prefix}-cancel"),
+                "Cancel",
+                Kind::Ghost,
+                true,
+                true,
+            )
+            .on_press(move |app: &mut App| {
+                app.run(run, "cancel_chatgpt_sign_in", json!({}), &[]);
+            }),
+        ]))
 }
 
 /// Whether no provider is set yet: neither ChatGPT nor a model server. `fromEnv` does not count:
@@ -511,16 +559,34 @@ fn card(cx: &Cx, app: &App, k: &Tokens) -> V {
         app.shell.first_run.error = None;
         app.sign_in(SIGN_IN, "sign_in_chatgpt", json!({}));
     });
-    let chatgpt = tile(
-        k,
-        choice_head(
+    let sign = app.state.pages.value::<ChatGpt>(CHATGPT);
+    let chatgpt = match sign.as_ref().and_then(|c| c.signing_in.as_deref()) {
+        Some(url) => tile(
             k,
-            chatgpt.radius(RADIUS_M),
-            "Sign in with ChatGPT",
-            "Your plan. Opens the browser.",
-            Glyph::External,
+            chatgpt_waiting(k, "first-run", SIGN_IN, url).pad_xy(SPACE_3, SPACE_2),
         ),
-    );
+        None => {
+            let choice = tile(
+                k,
+                choice_head(
+                    k,
+                    chatgpt.radius(RADIUS_M),
+                    "Sign in with ChatGPT",
+                    "Your plan. Opens the browser.",
+                    Glyph::External,
+                ),
+            );
+            if sign.is_some_and(|c| c.registered) {
+                let another = another_account(k, "first-run-another", SIGN_IN);
+                col()
+                    .gap(SPACE_1)
+                    .child(choice)
+                    .child(row().justify(Justify::End).child(another))
+            } else {
+                choice
+            }
+        }
+    };
     // With bots already there, none is made.
     let lead = if app.state.bots.is_empty() {
         "Choose how your bots reach a model. Bate then makes your first bot to talk to."

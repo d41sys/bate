@@ -25,6 +25,18 @@ export const screens = [
     name: "first-run", title: "First run (Welcome to Bate)", steps: [], parts: [".first-run"],
     answers: { get_chatgpt: { signedIn: false }, list_bots: { bots: [] }, list_projects: { projects: [] }, list_attention: { items: [] } },
   },
+  {
+    name: "first-run-waiting", title: "First run, a sign-in waiting for the browser", steps: [], parts: [".first-run [role=status]"],
+    answers: { get_chatgpt: { signedIn: false, registered: true, signingIn: "https://auth.example.net/sign-in" }, list_bots: { bots: [] }, list_projects: { projects: [] }, list_attention: { items: [] } },
+  },
+  {
+    name: "chatgpt-signed-out", title: "Settings, ChatGPT not signed in", steps: [SETTINGS], parts: ["#settings-chatgpt"],
+    answers: { get_chatgpt: { signedIn: false, registered: true, signingIn: null } },
+  },
+  {
+    name: "chatgpt-waiting", title: "Settings, ChatGPT waiting for the browser", steps: [SETTINGS], parts: ["#settings-chatgpt"],
+    answers: { get_chatgpt: { signedIn: false, registered: true, signingIn: "https://auth.example.net/sign-in" } },
+  },
   { name: "new-bot", title: "New bot", steps: ["button[aria-label='New bot']"], parts: [".starters", ".fields"] },
   { name: "new-project", title: "New project", steps: ["button[aria-label='New project']"], parts: ["#dialog-title", "#project-folder", "#new-bot-name", "#lead-role"] },
 

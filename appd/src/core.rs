@@ -2034,11 +2034,26 @@ fn effective_owner_sender<'a>(
 /// News of the ChatGPT sign-in, from the threads that talk to OpenAI.
 pub enum ChatGptNews {
     /// Bate was registered; the browser's sign-in is not through yet.
-    Registered(chatgpt::Saved),
-    SignedIn(Result<chatgpt::Saved, String>),
+    Registered(Arc<AtomicBool>, chatgpt::Saved),
+    /// How an attempt ended; its flag says whether it was given up meanwhile.
+    SignedIn(Arc<AtomicBool>, Result<chatgpt::Saved, chatgpt::Refused>),
     /// What came of a renewal, and the refresh token it used: the result is for the sign-in
     /// that still has that token, and for no other.
     Renewed(String, Result<chatgpt::Saved, chatgpt::Failed>),
+}
+
+/// Asks OpenAI to end the session of `saved`, if it has one.
+fn end_chatgpt_session(saved: chatgpt::Saved) {
+    if saved.refresh_token.is_empty() {
+        return;
+    }
+    // shortcut: one try, and a failure is only logged; the user can also disconnect Bate in
+    // ChatGPT's settings. Retry when that is not enough.
+    std::thread::spawn(move || {
+        if let Err(e) = chatgpt::revoke(&chatgpt::auth(), &saved) {
+            log!("ChatGPT sign-out was not confirmed by OpenAI: {e}");
+        }
+    });
 }
 
 /// What is asked of the ChatGPT sign-in: a bot's `token` request, or a window's `list_models`.
@@ -2090,8 +2105,11 @@ pub struct Core {
     plan_models: Option<Vec<(String, Option<usize>)>>,
     /// The custom model server's models and context sizes, as last listed; cleared on `set_provider`.
     server_models: Option<Vec<(String, Option<usize>)>>,
-    /// The flag that ends the ChatGPT sign-in begun last, should the user begin another.
-    chatgpt_signing: Option<Arc<std::sync::atomic::AtomicBool>>,
+    /// The ChatGPT sign-in that waits for the browser: the flag that gives it up, and the
+    /// address the browser was sent to.
+    chatgpt_signing: Option<(Arc<AtomicBool>, String)>,
+    /// The sign-in was replaced or ended since the running renewal began.
+    chatgpt_replaced: bool,
     /// Where webhooks are served; `None` if the port could not be opened.
     hook_port: Option<u16>,
     /// The network limit's proxy; `None` if its port could not be opened: a process that is to
@@ -2340,6 +2358,7 @@ impl Core {
             plan_models: None,
             server_models: None,
             chatgpt_signing: None,
+            chatgpt_replaced: false,
             browsers: HashMap::new(),
             profile_browsers: HashMap::new(),
             recording_took: HashMap::new(),
@@ -7198,40 +7217,55 @@ impl Core {
             }
             "get_chatgpt" => {
                 let saved = self.store.chatgpt().map_err(internal)?;
-                Ok(Some(
-                    json!({"signedIn": saved.is_some_and(|s| s.signed_in())}),
-                ))
+                let waiting = self.chatgpt_signing.as_ref().map(|(_, url)| url);
+                Ok(Some(json!({
+                    "signedIn": saved.as_ref().is_some_and(chatgpt::Saved::signed_in),
+                    "registered": saved.is_some_and(|s| !s.client_id.is_empty()),
+                    "signingIn": waiting,
+                })))
             }
             "sign_in_chatgpt" => {
+                let another = match f.get("another") {
+                    None | Some(Value::Null) => false,
+                    Some(v) => {
+                        (v.as_bool()).ok_or_else(|| bad("`another` must be true or false"))?
+                    }
+                };
                 let old = self.store.chatgpt().map_err(internal)?;
                 let (pending, url) =
-                    chatgpt::begin(&chatgpt::auth(), &chatgpt::api(), old.as_ref())
+                    chatgpt::begin(&chatgpt::auth(), &chatgpt::api(), old.as_ref(), another)
                         .map_err(|e| ("sign_in_failed", e))?;
                 // One at a time: the attempt before stops waiting, gives its port back and
                 // says nothing, so a tab left open cannot end as an error ten minutes on.
+                self.give_up_chatgpt_sign_in();
                 let over = pending.over.clone();
-                if let Some(before) = self.chatgpt_signing.replace(over.clone()) {
-                    before.store(true, std::sync::atomic::Ordering::Relaxed);
-                }
+                self.chatgpt_signing = Some((over.clone(), url.clone()));
                 let tx = self.tx.clone();
                 // Waits for the browser, then the network: not on this thread.
                 std::thread::spawn(move || {
                     let registered = |saved: &chatgpt::Saved| {
-                        let news = ChatGptNews::Registered(saved.clone());
+                        let news = ChatGptNews::Registered(over.clone(), saved.clone());
                         tx.send(Msg::ChatGpt(news)).map_err(|e| e.to_string())
                     };
                     let result = chatgpt::finish(pending, registered);
-                    if !over.load(std::sync::atomic::Ordering::Relaxed) {
-                        let _ = tx.send(Msg::ChatGpt(ChatGptNews::SignedIn(result)));
-                    }
+                    let _ = tx.send(Msg::ChatGpt(ChatGptNews::SignedIn(over, result)));
                 });
+                self.broadcast(&json!({"type": "chatgpt_changed"}));
                 Ok(Some(json!({"url": url})))
+            }
+            "cancel_chatgpt_sign_in" => {
+                if self.give_up_chatgpt_sign_in() {
+                    self.broadcast(&json!({"type": "chatgpt_changed"}));
+                }
+                Ok(Some(json!({})))
             }
             "models_reset_seen" => {
                 self.store.set_unseen_model_resets(&[]).map_err(internal)?;
                 Ok(Some(json!({})))
             }
             "sign_out_chatgpt" => {
+                self.give_up_chatgpt_sign_in();
+                self.chatgpt_replaced = true;
                 if let Some(saved) = self.store.chatgpt().map_err(internal)? {
                     // The registration stays for the next sign-in; the tokens go now.
                     let out = chatgpt::Saved {
@@ -7240,15 +7274,7 @@ impl Core {
                         ..Default::default()
                     };
                     self.store.set_chatgpt(&out).map_err(internal)?;
-                    if !saved.refresh_token.is_empty() {
-                        // shortcut: one try, and a failure is only logged; the user can also
-                        // disconnect Bate in ChatGPT's settings. Retry when that is not enough.
-                        std::thread::spawn(move || {
-                            if let Err(e) = chatgpt::revoke(&chatgpt::auth(), &saved) {
-                                log!("ChatGPT sign-out was not confirmed by OpenAI: {e}");
-                            }
-                        });
-                    }
+                    end_chatgpt_session(saved);
                 }
                 self.follow_provider(true);
                 self.broadcast(&json!({"type": "chatgpt_changed"}));
@@ -17449,6 +17475,7 @@ impl Core {
             return waiting.push(ask);
         }
         self.chatgpt_waiting = Some(vec![ask]);
+        self.chatgpt_replaced = false;
         let tx = self.tx.clone();
         std::thread::spawn(move || {
             let result = chatgpt::renew(&chatgpt::auth(), &chatgpt::api(), &saved);
@@ -17776,6 +17803,16 @@ impl Core {
         }
     }
 
+    /// Ends the sign-in that waits for the browser, if one does: its port is given back and
+    /// whatever it still says is dropped.
+    fn give_up_chatgpt_sign_in(&mut self) -> bool {
+        let Some((over, _)) = self.chatgpt_signing.take() else {
+            return false;
+        };
+        over.store(true, Ordering::Relaxed);
+        true
+    }
+
     fn on_chatgpt(&mut self, news: ChatGptNews) {
         let read = self.store.chatgpt();
         // Not read is not signed out: nothing below may act on it as if it were.
@@ -17791,21 +17828,42 @@ impl Core {
         };
         match news {
             // Never over a sign-in: registration is news only while there is none.
-            ChatGptNews::Registered(saved) => {
-                if now.is_none() && !unread {
+            ChatGptNews::Registered(over, saved) => {
+                if now.is_none() && !unread && !over.load(Ordering::Relaxed) {
                     keep(self, &saved);
                 }
             }
-            ChatGptNews::SignedIn(result) => {
-                let error = match result {
-                    Ok(saved) => {
-                        keep(self, &saved);
-                        self.follow_provider(false);
-                        Value::Null
+            ChatGptNews::SignedIn(over, result) => {
+                // Given up while it ran: tokens it still got are nobody's, so they are ended.
+                if over.load(Ordering::Relaxed) {
+                    if let Ok(saved) = result {
+                        end_chatgpt_session(saved);
                     }
-                    Err(e) => {
-                        log!("ChatGPT sign-in failed: {e}");
-                        json!(e)
+                    return;
+                }
+                self.chatgpt_signing = None;
+                let error = match result {
+                    Ok(saved) => match self.store.set_chatgpt(&saved) {
+                        Ok(()) => {
+                            // Only now that the new one is kept is the old one ended.
+                            if let Some(old) =
+                                now.filter(|old| old.refresh_token != saved.refresh_token)
+                            {
+                                end_chatgpt_session(old);
+                            }
+                            self.chatgpt_replaced = true;
+                            self.plan_models = None;
+                            self.follow_provider(false);
+                            Value::Null
+                        }
+                        Err(e) => {
+                            log!("the ChatGPT sign-in was not saved: {e}");
+                            json!("the sign-in could not be saved")
+                        }
+                    },
+                    Err(refused) => {
+                        log!("ChatGPT sign-in failed: {}", refused.log);
+                        json!(refused.said)
                     }
                 };
                 self.broadcast(&json!({"type": "chatgpt_changed", "error": error}));
@@ -17813,8 +17871,14 @@ impl Core {
             ChatGptNews::Renewed(used, result) => {
                 let waiting = self.chatgpt_waiting.take().unwrap_or_default();
                 // Signed out, or signed in anew, while the renewal ran: what came of it is
-                // neither kept nor held against the sign-in there is now.
-                let now = now.filter(|n| n.signed_in() && n.refresh_token == used);
+                // neither kept nor held against the sign-in there is now, and the tokens it got
+                // are ended.
+                let replaced = self.chatgpt_replaced;
+                if let (true, Ok(new)) = (replaced, &result) {
+                    end_chatgpt_session(new.clone());
+                }
+                let unread = unread && !replaced;
+                let now = now.filter(|n| !replaced && n.signed_in() && n.refresh_token == used);
                 let answer: Result<chatgpt::Saved, String> = match (result, now) {
                     // Each renewal replaces the refresh token: a new one is kept even when
                     // the old can no longer be read to compare, else it would be lost.

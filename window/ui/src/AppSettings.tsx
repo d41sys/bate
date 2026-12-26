@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState } from "react";
+import { chatgptActions, type ChatGptSign } from "./chatgpt.ts";
+import { ChatGptActions } from "./ChatGptActions.tsx";
 import { Devices } from "./Devices.tsx";
 import { Group, Problem, Saved, Setting, useSaves } from "./Form.tsx";
 import { Helper } from "./Helper.tsx";
@@ -81,11 +83,11 @@ function Appearance() {
 }
 
 function ChatGpt() {
-  const [signedIn, setSignedIn] = useState<boolean>();
+  const [sign, setSign] = useState<ChatGptSign>();
   const { run, fail, error } = useSaves();
   useEffect(() => {
     // `run`: a failure shows, and a read that works after it takes the failure away (macOS answered).
-    const load = () => void run("load", request<{ signedIn: boolean }>("get_chatgpt").then((c) => setSignedIn(c.signedIn)));
+    const load = () => void run("load", request<ChatGptSign>("get_chatgpt").then(setSign));
     load();
     return listen((frame) => {
       if (frame.type !== "chatgpt_changed" && frame.type !== "keychain_changed") return;
@@ -93,20 +95,30 @@ function ChatGpt() {
       load();
     });
   }, []);
+  const actions = sign && chatgptActions(sign);
+  const ran = (p: Promise<unknown>) => void run("chatgpt", p);
   return (
     <Group id="settings-chatgpt" title="ChatGPT">
-      {signedIn === undefined && !error("load") && <p className="note">Loading…</p>}
+      {sign === undefined && !error("load") && <p className="note">Loading…</p>}
       <Problem text={error("load")} />
       <KeychainNotice />
-      {signedIn === true && (
-        <Setting title="Signed in" hint="Every bot runs on your ChatGPT plan, not on the model server.">
-          <button onClick={() => run("chatgpt", request("sign_out_chatgpt"))}>Sign out</button>
+      {actions && actions.sign.length > 0 && (
+        <Setting
+          title={sign?.signedIn ? "Signed in" : "Not signed in"}
+          hint={sign?.signedIn ? "Every bot runs on your ChatGPT plan, not on the model server." : "Bots then run on your ChatGPT plan. The sign-in happens in your browser."}
+        >
+          <div className="actions">
+            <ChatGptActions actions={actions.sign} run={ran} />
+          </div>
         </Setting>
       )}
-      {signedIn === false && (
-        <Setting title="Not signed in" hint="Bots then run on your ChatGPT plan. The sign-in happens in your browser.">
-          <button className="primary" onClick={() => run("chatgpt", request<{ url: string }>("sign_in_chatgpt").then((d) => openInBrowser(d.url)))}>Sign in with ChatGPT</button>
-        </Setting>
+      {actions && actions.waiting.length > 0 && (
+        <>
+          <p role="status">Waiting for your browser…</p>
+          <div className="actions">
+            <ChatGptActions actions={actions.waiting} url={sign?.signingIn} run={ran} />
+          </div>
+        </>
       )}
       <Problem text={error("chatgpt")} />
     </Group>
