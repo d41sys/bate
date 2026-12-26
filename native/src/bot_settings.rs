@@ -5,7 +5,7 @@
 //! (what was asked of an adapter) and what it asks of the service when it is shown: the keys of
 //! all of it start `bot:<id>:` and are forgotten when the screen is left.
 
-use crate::app::App;
+use crate::app::{App, Popover};
 use crate::bot_settings_access as access;
 use crate::bot_settings_engine::{self as engine, Ask};
 use crate::bot_settings_export as export;
@@ -13,12 +13,13 @@ use crate::bot_settings_look as look;
 use crate::bot_settings_perms as perms;
 use crate::bot_settings_rows::{Ctx, key};
 use crate::bot_settings_usage as usage;
-use crate::forms;
+use crate::icons::{Glyph, sign};
 use crate::resource::Resource;
 use crate::state::{Bot, ExtraFolder};
 use crate::tokens::*;
+use crate::{controls, forms, lists};
 use serde_json::json;
-use weft::{Align, Cx, El, Role, col, el, wrap_row};
+use weft::{Cx, El, Role, Side, col, el};
 
 type V = El<App>;
 
@@ -37,7 +38,7 @@ pub struct Page {
     pub secret_error: Option<String>,
     /// Whether the "Add folder" control creates a read-write mount (defaults to read-only).
     pub extra_folder_writable: bool,
-    /// The part a link above the page was last pressed for, and where the page stood once it
+    /// The part last chosen in the list of them, and where the page stood once it
     /// got there: scrolled on from there, no part is marked.
     part: Option<(&'static str, Option<f32>)>,
 }
@@ -203,7 +204,7 @@ pub fn sync(app: &mut App) {
 /// What is under the header of the open bot (`bot`).
 pub fn screen(app: &App, ui: &Cx, k: &Tokens, bot: &Bot) -> V {
     let cx = Ctx { app, ui, k, bot };
-    // The part a link led to takes the focus, so that Tab goes on inside it.
+    // The part the list led to takes the focus, so that Tab goes on inside it.
     let current = app.bot_settings.part.map(|(part, _)| part);
     let led = |id: &str, group: V| match current == Some(id) {
         true => group.focusable().focus_ring(k.accent),
@@ -224,13 +225,11 @@ pub fn screen(app: &App, ui: &Cx, k: &Tokens, bot: &Bot) -> V {
     groups.push(led("secrets", perms::secrets(cx)));
     groups.push(led("files", access::files_and_network(cx)));
     groups.extend(access::browser(cx));
-    let engine = engine::engine(cx);
-    let has_engine = engine.is_some();
-    groups.extend(engine.map(|group| led("engine", group)));
+    groups.extend(engine::engine(cx).map(|group| led("engine", group)));
     groups.push(led("export", export::export(cx)));
     groups.push(led("delete", export::delete(cx)));
     // `.group` has a margin above it, the first too: the page's own padding is part of it.
-    let page = forms::page(
+    forms::page(
         PAGE,
         THREAD_W,
         col()
@@ -245,76 +244,66 @@ pub fn screen(app: &App, ui: &Cx, k: &Tokens, bot: &Bot) -> V {
             Some((_, Some(got))) if (got - y).abs() > 4.0 => None,
             kept => kept,
         };
-    });
-    // A line under the links while something is scrolled away behind them.
-    let scrolled = ui.scroll(PAGE).is_some_and(|at| at.offset.y > 0.0);
-    col()
-        .grow(1.0)
-        .h(0.0)
-        .child(el().h(SPACE_2).shrink(0.0))
-        .child(links(k, has_engine, current))
-        .child(el().h(1.0).shrink(0.0).fill(if scrolled {
-            k.border
-        } else {
-            weft::Color::TRANSPARENT
-        }))
-        .child(page)
+    })
 }
 
 const PAGE: &str = "bot-settings";
 
-/// The page is long: its main groups are a press away, always in sight above it.
-fn links(k: &Tokens, has_engine: bool, current: Option<&str>) -> V {
-    let links = [
-        ("bot", "The bot"),
-        ("tokens", "Tokens"),
-        ("may", "What it may do"),
-        ("secrets", "Secrets"),
-        ("files", "Files"),
-        ("engine", "Engine"),
-        ("export", "Export"),
-        ("delete", "Delete"),
-    ];
-    let buttons = links
+/// The page is long: its main groups, each a choice of the header's list.
+const PARTS: [(&str, &str); 8] = [
+    ("bot", "The bot"),
+    ("tokens", "Tokens"),
+    ("may", "What it may do"),
+    ("secrets", "Secrets"),
+    ("files", "Files"),
+    ("engine", "Engine"),
+    ("export", "Export"),
+    ("delete", "Delete"),
+];
+
+const PARTS_CHIP: &str = "bot-settings-parts";
+
+/// The chip at the end of the header, where a chat has its conversations: pressed, the list of
+/// the page's parts.
+pub fn parts_chip(k: &Tokens) -> V {
+    let label = "Go to a part of the settings".to_owned();
+    lists::chip(k, PARTS_CHIP, label, "Go to", CONTROL_H_SMALL, true)
+        .on_press(|app: &mut App| app.toggle(Popover::Parts))
+}
+
+/// The list the chip opens: a press brings the part to the top of the page.
+pub fn parts_list(app: &App, ui: &Cx, k: &Tokens) -> Option<V> {
+    let bot = app.bot()?;
+    let has_engine = engine::there(Ctx { app, ui, k, bot });
+    let current = app.bot_settings.part.map(|(part, _)| part);
+    let rows = PARTS
         .into_iter()
         .filter(|(id, _)| has_engine || *id != "engine")
         .map(|(id, label)| {
-            let link = forms::action(
-                k,
-                format!("bot-settings-jump-{id}"),
-                label,
-                forms::Kind::Ghost,
-                true,
-                true,
-            )
-            .label(format!("Go to {label}"))
-            .color(k.fg_muted)
-            .on_press_with(move |app: &mut App, act| {
-                app.bot_settings.part = Some((id, None));
-                // From the end, so that the group comes to the top and not to the bottom.
-                act.scroll_to_end(PAGE);
-                act.scroll_into_view(format!("group-{id}"));
-                act.focus(format!("group-{id}"));
-            });
-            if current == Some(id) {
-                link.checked(true).fill(k.bg_current)
-            } else {
-                link
-            }
-        })
-        .collect::<Vec<_>>();
-    col()
-        .key("bot-settings-links")
-        .role(Role::Group)
-        .label("Parts of the settings")
-        .shrink(0.0)
-        .align(Align::Center)
-        // The words stand on the content's edge: a link's own padding is outside the column.
-        .pad_xy(SPACE_5 - SPACE_2, 0.0)
-        .child(
-            wrap_row()
-                .w_full()
-                .max_w(THREAD_W + 2.0 * SPACE_2)
-                .children(buttons),
+            lists::pick_row(k, format!("bot-settings-jump-{id}"), label)
+                .on_press_with(move |app: &mut App, act| {
+                    app.close_popover();
+                    app.bot_settings.part = Some((id, None));
+                    // From the end, so that the group comes to the top and not to the bottom.
+                    act.scroll_to_end(PAGE);
+                    act.scroll_into_view(format!("group-{id}"));
+                    act.focus(format!("group-{id}"));
+                })
+                .child(controls::words(label, SIZE_UI, LEADING, k.fg))
+                .children(
+                    (current == Some(id)).then(|| sign(Glyph::Check, ICON, k.fg_muted).shrink(0.0)),
+                )
+        });
+    Some(
+        lists::popover(
+            k,
+            "bot-settings-parts-list",
+            "Parts of the settings",
+            PARTS_CHIP,
+            Side::Bottom,
+            SPACE_1,
         )
+        .w(CHIP_W)
+        .child(col().role(Role::List).label("Parts").children(rows)),
+    )
 }

@@ -204,6 +204,7 @@ generic @0,0,1280,760
         text @296,97,456,18 t="Trees"
         text @296,115,456,16 t="Table: What grows where"
       button #surface-surface://orchard/plots @288,141,472,50 lb="Plots" tab
+       generic @288,141,472,50
        generic @296,149,456,34
         text @296,149,456,18 t="Plots"
         text @296,167,456,16 t="Tree"

@@ -197,55 +197,57 @@ generic @0,0,900,720
          text @580.4,50,75.66,24 t="Settings"
         generic @580.4,78,75.66,2
       generic @276,80,592,1
-   generic #log @264,83,628,329 sc=0,0,0,0 end
-    list #rows-b3-c-b3 @264,83,628,114 ls=2,0,1
-     generic #1 @264,83,628,70 i=0
-      generic @264,83,628,16
-      generic @264,99,628,54
-       group @288,99,580,54 lb="You"
-        generic @492.1,107,375.9,38
-         generic @492.1,119,178.96,26
-          generic @492.1,119,104,26
-           button #copy-1 @492.1,119,26,26 lb="Copy the message" tab tip="Copy the message"
-            image @498.1,125,14,14 deco
-           button #retry-1 @518.1,119,26,26 lb="Retry" dis tip="Retry: send it again"
-            image @524.1,125,14,14 deco dis
-           button #edit-1 @544.1,119,26,26 lb="Edit" dis tip="Edit"
-            image @550.1,125,14,14 deco dis
-           button #fork-1 @570.1,119,26,26 lb="Fork" dis tip="Fork: a new conversation from before this message; this one stays as it is"
-            image @576.1,125,14,14 deco dis
-          text @600.1,124,70.96,16 t="Today 09:30"
-         generic @679.06,107,188.94,38
-          text @695.06,115,156.94,22 t="Tidy up the notes folder."
-     generic #3 @264,153,628,44 i=1
-      group @288,153,580,44 lb="Bram"
-       generic #m3 @288,161,580,28
-        text #m3/b1 @288,161,580,28 t="I need to look at what is in the notes folder first."
-       generic @812,167,56,30
-        button #copy-reply-3 @814,169,26,26 lb="Copy the reply" tab tip="Copy the reply"
-         image @820,175,14,14 deco
-        button #read-3 @840,169,26,26 lb="Read aloud" dis tip="Read aloud"
-         image @846,175,14,14 deco dis
+   generic #log-rows-b3-c-b3 @264,83,628,329
+    generic #log @264,83,628,329 sc=0,0,0,0 end
+     list #rows-b3-c-b3 @264,83,628,114 ls=2,0,1
+      generic #1 @264,83,628,70 i=0
+       generic @264,83,628,16
+       generic @264,99,628,54
+        group @288,99,580,54 lb="You"
+         generic @492.1,107,375.9,38
+          generic @492.1,119,178.96,26
+           generic @492.1,119,104,26
+            button #copy-1 @492.1,119,26,26 lb="Copy the message" tab tip="Copy the message"
+             image @498.1,125,14,14 deco
+            button #retry-1 @518.1,119,26,26 lb="Retry" dis tip="Retry: send it again"
+             image @524.1,125,14,14 deco dis
+            button #edit-1 @544.1,119,26,26 lb="Edit" dis tip="Edit"
+             image @550.1,125,14,14 deco dis
+            button #fork-1 @570.1,119,26,26 lb="Fork" dis tip="Fork: a new conversation from before this message; this one stays as it is"
+             image @576.1,125,14,14 deco dis
+           text @600.1,124,70.96,16 t="Today 09:30"
+          generic @679.06,107,188.94,38
+           text @695.06,115,156.94,22 t="Tidy up the notes folder."
+      generic #3 @264,153,628,44 i=1
+       group @288,153,580,44 lb="Bram"
+        generic #m3 @288,161,580,28
+         text #m3/b1 @288,161,580,28 t="I need to look at what is in the notes folder first."
+        generic @812,167,56,30
+         button #copy-reply-3 @814,169,26,26 lb="Copy the reply" tab tip="Copy the reply"
+          image @820,175,14,14 deco
+         button #read-3 @840,169,26,26 lb="Read aloud" dis tip="Read aloud"
+          image @846,175,14,14 deco dis
    generic #asks @264,412,628,176
-    generic @264,412,628,176
-     generic @264,416,628,168
-      group #question-q-bram @288,416,580,168 lb="Run a command"
-       generic @305,433,546,18 sc=0,0,0,0 end
-        text @305,433,546,18 t="Run a command"
-       generic @305,459,546,42
-        generic @321,471,514,18 sc=0,0,0,0 end
-         text @321,471,514,18 t="ls -la notes"
-       text @305,509,546,18 t="In orchard"
-       generic @305,535,546,32
-        button #answer-q-bram-Approve @305,535,91.35,32 lb="Allow once" tab tip="Allow once (⌘Enter)"
-         text @317,543,67.35,16 t="Allow once"
-        button #answer-q-bram-Conversation @404.35,535,181.8,32 lb="Allow in this conversation" tab tip="Bate stops asking for this exact command in this conversation only. Another conversation, a fork and a routine's run still ask. Remove it in Settings."
-         text @416.35,543,157.8,16 t="Allow in this conversation"
-        button #answer-q-bram-Always @594.15,535,175.18,32 lb="Always allow ls -la notes" tab tip="Bate stops asking for this exact command. The bot still asks again for anything else. Remove it in Settings."
-         text @606.15,543,151.18,16 t="Always allow ls -la notes"
-        generic @777.33,535,73.67,32
-         button #answer-q-bram-Deny @793.31,535,57.69,32 lb="Deny" tab tip="Deny (Esc)"
-          text @806.31,543,31.69,16 t="Deny"
+    generic #asks-rows-b3-c-b3 @264,412,628,176
+     generic #ask-q-bram @264,412,628,176
+      generic @264,416,628,168
+       group #question-q-bram @288,416,580,168 lb="Run a command"
+        generic @305,433,546,18 sc=0,0,0,0 end
+         text @305,433,546,18 t="Run a command"
+        generic @305,459,546,42
+         generic @321,471,514,18 sc=0,0,0,0 end
+          text @321,471,514,18 t="ls -la notes"
+        text @305,509,546,18 t="In orchard"
+        generic @305,535,546,32
+         button #answer-q-bram-Approve @305,535,91.35,32 lb="Allow once" tab tip="Allow once (⌘Enter)"
+          text @317,543,67.35,16 t="Allow once"
+         button #answer-q-bram-Conversation @404.35,535,181.8,32 lb="Allow in this conversation" tab tip="Bate stops asking for this exact command in this conversation only. Another conversation, a fork and a routine's run still ask. Remove it in Settings."
+          text @416.35,543,157.8,16 t="Allow in this conversation"
+         button #answer-q-bram-Always @594.15,535,175.18,32 lb="Always allow ls -la notes" tab tip="Bate stops asking for this exact command. The bot still asks again for anything else. Remove it in Settings."
+          text @606.15,543,151.18,16 t="Always allow ls -la notes"
+         generic @777.33,535,73.67,32
+          button #answer-q-bram-Deny @793.31,535,57.69,32 lb="Deny" tab tip="Deny (Esc)"
+           text @806.31,543,31.69,16 t="Deny"
    generic @264,588,628,124
     generic @264,588,628,8
     generic @264,596,628,92

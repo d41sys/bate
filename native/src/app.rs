@@ -144,6 +144,8 @@ pub enum Popover {
     Context,
     /// Export options (`format`, `includeTools`, `includeThinking`).
     Export,
+    /// The parts of a bot's settings, to go to one.
+    Parts,
 }
 
 /// A secret as it is typed into a card, and whether the card shows it.
@@ -222,6 +224,8 @@ pub struct App {
     pub secrets: HashMap<String, Typed>,
     /// The list that is open, if one is.
     pub popover: Option<Popover>,
+    /// The sidebar's row the pointer is on.
+    pub pointed: crate::pointed::Pointed,
     /// What is typed in the model list's search box.
     pub model_query: String,
     /// The conversations list shows the archived ones too.
@@ -351,6 +355,7 @@ impl App {
             editing: None,
             secrets: HashMap::new(),
             popover: None,
+            pointed: Default::default(),
             model_query: String::new(),
             archived: false,
             renaming: None,

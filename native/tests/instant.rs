@@ -109,3 +109,29 @@ fn a_bot_opened_again_shows_its_conversation_before_the_service_answers() {
     w.service.release("open_bot");
     settle(&mut w.rt, |a| a.state.idle());
 }
+
+/// Where the fill under the pointed row is drawn, by where the row itself is.
+fn over(w: &mut World, key: &str) {
+    let at = by_key(&mut w.rt, key);
+    w.rt.pointer_move(at.x + at.w / 2.0, at.y + at.h / 2.0);
+}
+
+#[test]
+fn the_sidebars_fill_waits_for_the_next_row_and_goes_when_the_pointer_does() {
+    let mut w = opened("b1");
+    over(&mut w, "bot-b2");
+    assert_eq!(w.rt.state().pointed.row(), Some("bot-b2"));
+    // Off the row, in the gap to the next one: it is there still, and soon is not.
+    let at = by_key(&mut w.rt, "bot-b2");
+    w.rt.pointer_move(at.x - 2.0, at.y + at.h / 2.0);
+    assert_eq!(w.rt.state().pointed.row(), Some("bot-b2"));
+    w.rt.advance(0.2);
+    assert_eq!(w.rt.state().pointed.row(), None);
+    over(&mut w, "bot-b3");
+    over(&mut w, "bot-b2");
+    w.rt.advance(0.2);
+    assert_eq!(w.rt.state().pointed.row(), Some("bot-b2"));
+    // Out of the sidebar altogether.
+    w.rt.pointer_move(700.0, 300.0);
+    assert_eq!(w.rt.state().pointed.row(), None);
+}

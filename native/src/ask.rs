@@ -92,6 +92,7 @@ fn choice_button(
     choice: &str,
     place: Option<(String, String)>,
     keys: bool,
+    main: bool,
     given: bool,
     k: &Tokens,
 ) -> V {
@@ -107,7 +108,7 @@ fn choice_button(
         other => choice_words(other).to_owned(),
     };
     let (variant, danger) = match choice {
-        "Approve" => (weft_kit::ButtonVariant::Primary, false),
+        "Approve" if main => (weft_kit::ButtonVariant::Primary, false),
         "Deny" => (weft_kit::ButtonVariant::Outline, true),
         _ => (weft_kit::ButtonVariant::Secondary, false),
     };
@@ -254,12 +255,14 @@ fn risk_summary(q: &Question, risk: &RiskSummary, fill: Color, k: &Tokens) -> V 
 /// the choices the service offered. `place` is the bot and conversation it is of when that is not
 /// the open one, as on a card of Activity; `framed` is false there too, where the card of the
 /// conversation is the box. A secret is typed into the card, hidden, and goes in `answer_secret`.
+/// `main`: Allow once is the main button of the page.
 pub fn card(
     cx: &Cx,
     app: &App,
     q: &Question,
     place: Option<(String, String)>,
     framed: bool,
+    main: bool,
     k: &Tokens,
 ) -> V {
     let fill = k.fg.with_alpha(0.08);
@@ -401,7 +404,15 @@ pub fn card(
             && (q.risk.is_none() || choice.as_str() == "Approve")
     };
     for choice in q.options.iter().filter(offered) {
-        actions = actions.child(choice_button(q, choice, place.clone(), keys, given, k));
+        actions = actions.child(choice_button(
+            q,
+            choice,
+            place.clone(),
+            keys,
+            main,
+            given,
+            k,
+        ));
     }
     // The answer shows as taken from the press on, until the service closes the question. It
     // stands in the empty room before Deny, so that no button moves.
@@ -418,7 +429,7 @@ pub fn card(
             .enter(controls::arrive())
     });
     let deny = (q.options.iter().any(|o| o == "Deny"))
-        .then(|| choice_button(q, "Deny", place, keys, given, k));
+        .then(|| choice_button(q, "Deny", place, keys, main, given, k));
     if taken.is_some() || deny.is_some() {
         // The room before Deny and Deny are one item of the row, so that a Deny that does not
         // fit is at the end of the next line and never under Allow once.

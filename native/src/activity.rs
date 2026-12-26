@@ -209,7 +209,7 @@ fn briefs_body(cx: &Cx, app: &App, k: &Tokens) -> V {
         return quiet(msg, k);
     }
     for card in cards {
-        list = list.child(brief::card(cx, app, k, "activity-brief", &card, None));
+        list = list.child(brief::card(cx, app, k, "activity-brief", &card, None, true));
     }
     col()
         .key("activity-briefs")
@@ -348,6 +348,7 @@ fn card(cx: &Cx, app: &App, item: &AttentionItem, section: Section, k: &Tokens) 
             q,
             Some((item.bot.clone(), item.conversation.clone())),
             false,
+            true,
             k,
         ));
     }

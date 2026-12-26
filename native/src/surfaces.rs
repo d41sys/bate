@@ -672,12 +672,13 @@ pub fn body(app: &App, _cx: &Cx, k: &Tokens, project: &Project) -> V {
                         .w_full()
                         .pad_xy(SPACE_2, SPACE_2)
                         .justify(weft::Justify::Start)
-                        .fill(if on {
-                            k.bg_current
-                        } else {
+                        .fill(weft::Color::TRANSPARENT)
+                        .hover_fill(if on {
                             weft::Color::TRANSPARENT
+                        } else {
+                            k.bg_hover
                         })
-                        .hover_fill(if on { k.bg_current } else { k.bg_hover })
+                        .children(on.then(|| controls::chosen(k, "surfaces")))
                         .child(
                             col()
                                 .w(0.0)

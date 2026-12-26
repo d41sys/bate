@@ -208,6 +208,7 @@ generic @0,0,1280,760
         text @296,149,456,18 t="Plots"
         text @296,167,456,16 t="Tree"
       button #surface-surface://orchard/prune.py @288,193,472,50 lb="Pruning script" tab
+       generic @288,193,472,50
        generic @296,201,456,34
         text @296,201,456,18 t="Pruning script"
         text @296,219,456,16 t="Code: Sorts the trees by age"

@@ -643,13 +643,14 @@ fn nav(app: &App, k: &Tokens, narrow: bool) -> V {
         .pad_xy(SPACE_2, 0.0)
         .gap(SPACE_2)
         .justify(Justify::Start)
-        .fill(if current {
-            k.bg_current
-        } else {
+        .fill(weft::Color::TRANSPARENT)
+        .hover_fill(if current {
             weft::Color::TRANSPARENT
+        } else {
+            k.bg_hover
         })
-        .hover_fill(k.bg_hover)
         .on_press_with(move |app: &mut App, act| show(app, act, section))
+        .children(current.then(|| controls::chosen(k, "settings-nav")))
         .child(words(section.title(), SIZE_UI, LEADING, k.fg).weight(400));
         list = list.child(if narrow { button } else { button.w_full() });
     }

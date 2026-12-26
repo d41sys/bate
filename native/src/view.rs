@@ -23,6 +23,7 @@ use crate::lists;
 use crate::live_strip;
 use crate::nav::{self, RowState};
 use crate::pages;
+use crate::pointed;
 use crate::settings;
 use crate::starters;
 use crate::state::Bot;
@@ -191,10 +192,12 @@ pub(crate) fn parse_color(hex: &str) -> Option<Color> {
         .map(Color::hex)
 }
 
-/// A line of the sidebar: a bot's, or a page's.
-fn side_row(k: &Tokens, key: String, name: &str, current: bool) -> V {
-    row()
-        .key(key)
+/// A line of the sidebar: a bot's, or a page's. While the pointer is on another one the fill is
+/// there, and the current row is told by its words' weight.
+fn side_row(app: &App, k: &Tokens, key: String, name: &str, current: bool) -> V {
+    let filled = current && app.pointed.row().is_none_or(|row| row == key);
+    let line = row()
+        .key(key.clone())
         .role(Role::Button)
         .label(name)
         .enter(crate::controls::arrive())
@@ -204,18 +207,18 @@ fn side_row(k: &Tokens, key: String, name: &str, current: bool) -> V {
         .pad_xy(SPACE_2, 0.0)
         .gap(SPACE_2)
         .radius(RADIUS_M)
-        .fill(if current {
+        .fill(if filled {
             k.bg_current
         } else {
             Color::TRANSPARENT
         })
-        .hover_fill(if current { k.bg_current } else { k.bg_hover })
         .pressed_fill(k.bg_current)
         .animate(Motion::ease(FAST))
         .cursor(Cursor::Pointer)
         .focusable()
         .focus_ring(k.accent)
-        .align(Align::Center)
+        .align(Align::Center);
+    pointed::row(app, k, &key, line)
 }
 
 /// The bot's non-default browser profile in the header, as a button that offers the others.
@@ -223,8 +226,9 @@ fn profile_pill_button(key: String, label: &str, k: &Tokens) -> V {
     controls::small(k, key, &format!("Browser profile: {label}"), label, false)
 }
 
-fn name_text(name: &str, k: &Tokens) -> V {
+fn name_text(name: &str, current: bool, k: &Tokens) -> V {
     text(name)
+        .weight(if current { 500 } else { 400 })
         .max_lines(1)
         .font_size(SIZE_UI)
         .line_height(LEADING)
@@ -241,7 +245,7 @@ fn bot_row(app: &App, cx: &Cx, k: &Tokens, bot: &Bot, order: &Reorder<App>, inde
     let current = app.screen.of_bot() && app.state.open.as_ref().is_some_and(|o| o.bot == bot.id);
     let id = bot.id.clone();
     let row_key = format!("bot-{}", bot.id);
-    let mut r = side_row(k, row_key.clone(), &bot.name, current)
+    let mut r = side_row(app, k, row_key.clone(), &bot.name, current)
         .tip("Alt+↑ and Alt+↓ move it")
         .on_press_with(move |app: &mut App, act| {
             app.open_keeping_page(&id);
@@ -250,7 +254,7 @@ fn bot_row(app: &App, cx: &Cx, k: &Tokens, bot: &Bot, order: &Reorder<App>, inde
             }
         })
         .child(avatar(bot, AVATAR, k))
-        .child(name_text(&bot.name, k));
+        .child(name_text(&bot.name, current, k));
     if let Some(profile) = nav::profile_badge(bot.browser_profile.as_deref()) {
         r = r.child(
             controls::tag(k, &profile, KitTone::Neutral).key(format!("bot-profile-{}", bot.id)),
@@ -420,13 +424,13 @@ fn add_button(
 fn activity_row(app: &App, k: &Tokens) -> V {
     let needs = app.needs();
     let active = app.screen == Screen::Activity;
-    let mut r = side_row(k, "activity".to_owned(), "Activity", active)
+    let mut r = side_row(app, k, "activity".to_owned(), "Activity", active)
         .on_press(|app: &mut App| app.activity())
         .child(sign_icon(
             Glyph::Inbox,
             if active { k.fg } else { k.fg_muted },
         ))
-        .child(name_text("Activity", k));
+        .child(name_text("Activity", active, k));
     if needs > 0 {
         let verb = if needs == 1 { "needs" } else { "need" };
         r = r.child(controls::tag(
@@ -458,6 +462,7 @@ fn talks(app: &App, k: &Tokens) -> Option<V> {
         };
         list = list.child(
             side_row(
+                app,
                 k,
                 format!("talk-{}", c.id),
                 conversations::label(c),
@@ -468,7 +473,7 @@ fn talks(app: &App, k: &Tokens) -> Option<V> {
                 app.open_conversation(&bot, &id);
                 act.focus(COMPOSER);
             })
-            .child(name_text(conversations::label(c), k))
+            .child(name_text(conversations::label(c), current, k))
             .child(
                 text(said)
                     .font_size(SIZE_SMALL)
@@ -544,13 +549,19 @@ fn sidebar(app: &App, cx: &Cx, k: &Tokens) -> V {
                     let id = project.id.clone();
                     let current = app.screen.of_project()
                         && app.project.as_deref() == Some(project.id.as_str());
-                    side_row(k, format!("project-{}", project.id), &project.name, current)
-                        .on_press(move |app: &mut App| app.open_project(&id))
-                        .child(sign_icon(
-                            Glyph::Folder,
-                            if current { k.fg } else { k.fg_muted },
-                        ))
-                        .child(name_text(&project.name, k))
+                    side_row(
+                        app,
+                        k,
+                        format!("project-{}", project.id),
+                        &project.name,
+                        current,
+                    )
+                    .on_press(move |app: &mut App| app.open_project(&id))
+                    .child(sign_icon(
+                        Glyph::Folder,
+                        if current { k.fg } else { k.fg_muted },
+                    ))
+                    .child(name_text(&project.name, current, k))
                 })
                 .child(col().gap(SPACE_0).pad_xy(0.0, 0.0).children(
                     members.iter().enumerate().map(|(i, &b)| {
@@ -573,13 +584,13 @@ fn sidebar(app: &App, cx: &Cx, k: &Tokens) -> V {
             let current =
                 app.screen.of_project() && app.project.as_deref() == Some(room.id.as_str());
             let id = room.id.clone();
-            side_row(k, format!("room-row-{}", room.id), &room.name, current)
+            side_row(app, k, format!("room-row-{}", room.id), &room.name, current)
                 .on_press(move |app: &mut App| crate::rooms::open(app, &id))
                 .child(sign_icon(
                     Glyph::CircleDot,
                     if current { k.fg } else { k.fg_muted },
                 ))
-                .child(name_text(&room.name, k))
+                .child(name_text(&room.name, current, k))
         }));
     let order = reorder(app, "loose", &lists.loose);
     let loose = col().gap(SPACE_0).shrink(0.0).children(
@@ -592,13 +603,19 @@ fn sidebar(app: &App, cx: &Cx, k: &Tokens) -> V {
     let mut foot = col().gap(SPACE_0).shrink(0.0);
     if state.open.is_some() {
         foot = foot.child(
-            side_row(k, "new-conversation".to_owned(), "New conversation", false)
-                .on_press_with(|app: &mut App, act| {
-                    app.new_conversation();
-                    act.focus(COMPOSER);
-                })
-                .child(sign_icon(Glyph::NewConversation, k.fg_muted))
-                .child(name_text("New conversation", k)),
+            side_row(
+                app,
+                k,
+                "new-conversation".to_owned(),
+                "New conversation",
+                false,
+            )
+            .on_press_with(|app: &mut App, act| {
+                app.new_conversation();
+                act.focus(COMPOSER);
+            })
+            .child(sign_icon(Glyph::NewConversation, k.fg_muted))
+            .child(name_text("New conversation", false, k)),
         );
     }
     foot = foot.child(
@@ -700,6 +717,7 @@ fn sidebar(app: &App, cx: &Cx, k: &Tokens) -> V {
         .grow(1.0)
         .h(0.0)
         .scroll_y()
+        .on_scroll(|app: &mut App, _| app.pointed.scrolled())
         .pad_edges(Edges {
             top: SPACE_2,
             right: SPACE_2,
@@ -720,7 +738,7 @@ fn sidebar(app: &App, cx: &Cx, k: &Tokens) -> V {
                 [(0.0, k.bg_raised.with_alpha(0.0)), (1.0, k.bg_raised)],
             ),
     );
-    col()
+    let panel = col()
         .child(
             col()
                 .shrink(0.0)
@@ -737,7 +755,8 @@ fn sidebar(app: &App, cx: &Cx, k: &Tokens) -> V {
         // the line says there may be more of them.
         .child(el().h(1.0).shrink(0.0).fill(k.border))
         .child(foot.pad_xy(SPACE_2, SPACE_1))
-        .children((!state.bots.is_empty()).then(|| pause_all(app, k)))
+        .children((!state.bots.is_empty()).then(|| pause_all(app, k)));
+    pointed::list(app, panel)
 }
 
 /// The controls for all bots, under the sidebar's rows and in the look of them, and what the
@@ -754,7 +773,7 @@ fn pause_all(app: &App, k: &Tokens) -> V {
     } else {
         "All bots paused"
     };
-    let main = side_row(k, "pause-all".to_owned(), says, false)
+    let main = side_row(app, k, "pause-all".to_owned(), says, false)
         .disabled(!can_pause)
         // The press that turns it off leaves the focus on it.
         .focus_when_disabled()
@@ -764,14 +783,16 @@ fn pause_all(app: &App, k: &Tokens) -> V {
                 .color(k.fg_muted)
                 .el(),
         )
-        .child(name_text(says, k));
+        .child(name_text(says, false, k));
     let main = if can_pause {
         main.on_press(|app: &mut App| crate::palette::pause(app, None, true))
     } else {
-        main.opacity(0.6).cursor(Cursor::Default)
+        main.opacity(0.6)
+            .cursor(Cursor::Default)
+            .on_hover(|_: &mut App, _| {})
     };
     let resume = paused.then(|| {
-        let resume = side_row(k, "resume-all".to_owned(), "Resume all", false)
+        let resume = side_row(app, k, "resume-all".to_owned(), "Resume all", false)
             .disabled(!idle)
             .child(
                 weft::icon(weft::Builtin::Play)
@@ -779,7 +800,7 @@ fn pause_all(app: &App, k: &Tokens) -> V {
                     .color(k.fg_muted)
                     .el(),
             )
-            .child(name_text("Resume all", k));
+            .child(name_text("Resume all", false, k));
         if idle {
             resume.on_press(|app: &mut App| crate::palette::pause(app, None, false))
         } else {
@@ -965,7 +986,7 @@ fn sheet(app: &App, cx: &Cx, k: &Tokens) -> V {
                 .exit(controls::arrive())
                 .shrink(0.0)
                 .pad_xy(0.0, SPACE_1)
-                .child(column_in(lane, ask::card(cx, app, q, None, true, k))),
+                .child(column_in(lane, ask::card(cx, app, q, None, true, true, k))),
         );
     }
     waiting = waiting.children(crate::shell::keychain_notice(app, k).map(|b| column_in(lane, b)));
@@ -1068,10 +1089,10 @@ fn sheet(app: &App, cx: &Cx, k: &Tokens) -> V {
 /// `.sidebar .foot` rows of pages: Add-ons and Settings.
 fn foot_row(app: &App, k: &Tokens, key: &str, name: &str, glyph: Glyph, screen: Screen) -> V {
     let active = app.screen == screen;
-    side_row(k, key.to_owned(), name, active)
+    side_row(app, k, key.to_owned(), name, active)
         .on_press(move |app: &mut App| app.go(screen))
         .child(sign_icon(glyph, if active { k.fg } else { k.fg_muted }))
-        .child(name_text(name, k))
+        .child(name_text(name, active, k))
 }
 
 /// `.note`: what is loading, or what to do, in a quiet line.
@@ -1171,6 +1192,9 @@ pub(crate) fn header(app: &App, cx: &Cx, bot: &Bot, k: &Tokens) -> V {
         && let Some(chip) = lists::conversation_chip(app, k)
     {
         trailing.push(chip.on_press(|app: &mut App| app.toggle(Popover::Conversations)));
+    }
+    if app.screen == Screen::BotSettings {
+        trailing.push(crate::bot_settings::parts_chip(k));
     }
     pages::header(
         app,
@@ -1775,6 +1799,9 @@ fn detail(app: &App, key: String, label: &str, words: &str, k: &Tokens) -> V {
         }
         block.build(cx)
     })
+    // The frame is the call's, round all that is said of it.
+    .border(0.0, Color::TRANSPARENT)
+    .radius(0.0)
 }
 
 /// A state's small mark.
@@ -1782,9 +1809,9 @@ fn dot(color: Color) -> V {
     el().size(6.0, 6.0).shrink(0.0).radius(3.0).fill(color)
 }
 
-/// The head of a fold, as weft's disclosure row draws one: the chevron, the glyph and the words.
-/// [`controls::fold`] makes it the control, with its keys and its states.
-fn fold_head(mark: V, words: &str, open: bool, k: &Tokens) -> V {
+/// The head of a fold, as weft's disclosure row draws one: the chevron, a glyph where it says
+/// something, and the words. [`controls::fold`] makes it the control, with its keys and its states.
+fn fold_head(mark: Option<V>, words: &str, open: bool, k: &Tokens) -> V {
     row()
         .gap(SPACE_2)
         .pad_xy(SPACE_1, SPACE_0)
@@ -1795,7 +1822,7 @@ fn fold_head(mark: V, words: &str, open: bool, k: &Tokens) -> V {
         .cursor(Cursor::Pointer)
         .focus_ring(k.accent)
         .child(controls::chevron(open, k.fg_muted))
-        .child(mark)
+        .children(mark)
         .child(
             text(words)
                 .max_lines(1)
@@ -1863,7 +1890,7 @@ fn run(
             .color(k.fg_muted)
             .el()
     };
-    let mut head = fold_head(mark, &words, open, k)
+    let mut head = fold_head(Some(mark), &words, open, k)
         .label(words.clone())
         // Its words are cut where the column ends, so that the sign after them stays in sight.
         .max_w(room)
@@ -1960,20 +1987,34 @@ fn part_row(app: &App, part: &Part, alone: bool, live: bool, room: f32, k: &Toke
     match part {
         Part::Thinking { id, text: words } => {
             let (id, open) = (*id, app.calls.get(id).copied().unwrap_or(true));
-            let words = bounded(words);
-            controls::kit_cx(k.scheme, |cx| {
-                weft_kit::ReasoningCard::new(format!("thought-{id}"), "Thought", words)
-                    .bare(true)
-                    .open(open)
-                    .on_toggle(move |app: &mut App, _| {
-                        app.calls.insert(id, !open);
-                    })
-                    .build(cx)
-            })
+            controls::fold(
+                format!("thought-{id}"),
+                fold_head(None, "Thought", open, k).max_w(room),
+                open,
+                move |app: &mut App, to| {
+                    app.calls.insert(id, to);
+                },
+                || {
+                    text(bounded(words))
+                        .font_size(SIZE_UI)
+                        .line_height(LEADING)
+                        .color(k.fg_muted)
+                        .selectable()
+                        .pad_edges(FOLDED)
+                },
+            )
         }
         Part::Tool(call) => call_row(app, call, alone, live, room, k),
     }
 }
+
+/// The room round what a fold of a run opens: it starts where the words of the fold's head do.
+const FOLDED: Edges = Edges {
+    top: 0.0,
+    right: SPACE_2,
+    bottom: SPACE_2,
+    left: SPACE_1 + SIZE_SMALL + SPACE_2,
+};
 
 pub(crate) fn call_row(
     app: &App,
@@ -1988,42 +2029,39 @@ pub(crate) fn call_row(
     let asked = live && !app.state.questions.is_empty();
     let state = call_words::state(call, live, asked);
     let name = call_words::line(call, state);
+    // A mark only where there is something to see to, after the words, so that all start on one
+    // line: a row that went well is its words.
     let mark = match state {
-        call_words::State::Failed => sign(Glyph::CircleAlert, 14.0, k.danger),
-        call_words::State::Waiting => sign(Glyph::CircleAlert, 14.0, k.warn),
-        _ => weft::icon(weft::Builtin::SquareTerminal)
-            .size(14.0)
-            .color(k.fg_muted)
-            .el(),
+        call_words::State::Failed => Some(sign(Glyph::CircleAlert, 14.0, k.danger)),
+        call_words::State::Waiting => Some(sign(Glyph::CircleAlert, 14.0, k.warn)),
+        call_words::State::Going => Some(dot(k.accent)),
+        _ => None,
     };
-    let mut head = fold_head(mark, &name, open, k)
+    let head = fold_head(None, &name, open, k)
         .label(name.clone())
-        .max_w(room);
-    if state == call_words::State::Going {
-        head = head.child(dot(k.accent));
-    }
+        .max_w(room)
+        .children(mark);
     let shown = || {
         let given = chat::given(&call.args);
+        let output = call.output.as_deref();
+        // What the row's own words say is not said again over its output.
+        let given = (output.is_none() || given.trim() != name)
+            .then(|| detail(app, format!("call-{id}:given"), "Arguments", &given, k));
+        let line =
+            (given.is_some() && output.is_some()).then(|| el().h(1.0).shrink(0.0).fill(k.border));
+        // One frame for both, with a line between them.
+        let block = col()
+            .radius(RADIUS_M)
+            .border(1.0, k.border)
+            .fill(k.bg_raised)
+            .clip()
+            .children(given)
+            .children(line)
+            .children(output.map(|o| detail(app, format!("call-{id}:output"), "Output", o, k)));
         col()
             .gap(SPACE_1)
-            .pad_edges(Edges {
-                top: 0.0,
-                right: SPACE_2,
-                bottom: SPACE_2,
-                left: SPACE_5,
-            })
-            .child(detail(
-                app,
-                format!("call-{id}:given"),
-                "Arguments",
-                &given,
-                k,
-            ))
-            .children(
-                call.output
-                    .as_deref()
-                    .map(|o| detail(app, format!("call-{id}:output"), "Output", o, k)),
-            )
+            .pad_edges(FOLDED)
+            .child(block)
             .children(crate::call_pictures::shown(app, id, &call.pictures, k))
     };
     let out = controls::fold(
@@ -2190,7 +2228,7 @@ fn line(cx: &Cx, app: &App, item: &Item, latest: bool, k: &Tokens) -> V {
                 );
             if let Some(bot) = app.state.open.as_ref().map(|o| o.bot.as_str()) {
                 for act in actions {
-                    card = card.child(brief::action(cx, app, k, "brief", bot, brief_id, act));
+                    card = card.child(brief::action(cx, app, k, "brief", bot, brief_id, act, true));
                 }
             }
             card

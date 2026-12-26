@@ -11,7 +11,7 @@ use crate::state::Bot;
 use crate::times::{self, Calendar};
 use crate::tokens::*;
 use crate::view;
-use weft::{Align, Cursor, Cx, Edges, El, Family, Justify, Role, col, row, text, wrap_row};
+use weft::{Align, Cursor, Cx, Edges, El, Justify, Role, col, row, text, wrap_row};
 
 type V = El<App>;
 
@@ -80,7 +80,6 @@ pub fn greeting(app: &App, k: &Tokens, bot: &Bot) -> V {
                 .child(
                     text(times::greeting(app.zone.hour(app.now)))
                         .max_lines(1)
-                        .family(Family::Serif)
                         .font_size(SIZE_GREETING)
                         .line_height(LEADING_GREETING)
                         .letter_spacing(SIZE_GREETING * TRACKING_HEAD)

@@ -211,10 +211,11 @@ generic @0,0,900,720
       generic @276,80,592,1
    generic #log @264,83,628,231.5
     generic #greeting @264,246.5,628,68
-     generic @448.76,250.5,36,36
-      text @458.52,257.5,16.47,22 t="M"
-     text @500.76,246.5,230.48,44 t="Good evening."
+     generic @452.48,250.5,36,36
+      text @462.24,257.5,16.47,22 t="M"
+     text @504.48,246.5,223.04,44 t="Good evening."
    generic #asks @264,314.5,628,0
+    generic #asks-rows-b1-c-b1-new @264,314.5,628,0
    generic @264,314.5,628,124
     generic @264,314.5,628,8
     generic @264,322.5,628,116

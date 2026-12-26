@@ -1461,6 +1461,7 @@ fn answering(app: &App, cx: &Cx, k: &Tokens, panel: &Panel, root: V) -> V {
             q,
             Some((bot_id.clone(), conversation.clone())),
             true,
+            true,
             k,
         ));
     }

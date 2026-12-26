@@ -115,8 +115,8 @@ fn show(app: &mut App, open: Open) {
 }
 
 /// `card`, as Today draws it, with what Study offers for it.
-pub fn offer(cx: &Cx, app: &App, k: &Tokens, card: &BriefCard) -> V {
-    let drawn = |start| brief::card(cx, app, k, "today-brief", card, start);
+pub fn offer(cx: &Cx, app: &App, k: &Tokens, card: &BriefCard, main: bool) -> V {
+    let drawn = |start| brief::card(cx, app, k, "today-brief", card, start, main);
     let Some(bot) = app.state.bots.iter().find(|b| b.id == card.bot) else {
         return drawn(None);
     };

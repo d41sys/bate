@@ -264,15 +264,16 @@ fn models(app: &App, k: &Tokens, list: &Listed) -> V {
         let id = model.id.clone();
         let row = controls::button(k, format!("claude-pick-{}", model.id), &model.name, false);
         row.checked(on)
-            .fill(if on {
-                k.bg_current
-            } else {
-                weft::Color::TRANSPARENT
-            })
+            .fill(weft::Color::TRANSPARENT)
             .h(CONTROL_H)
             .pad_xy(SPACE_2, 0.0)
             .gap(SPACE_2)
-            .hover_fill(if on { k.bg_current } else { k.bg_hover })
+            .hover_fill(if on {
+                weft::Color::TRANSPARENT
+            } else {
+                k.bg_hover
+            })
+            .children(on.then(|| controls::chosen(k, "claude-models")))
             .disabled(held)
             .on_press(move |app: &mut App| {
                 if !busy(app) {

@@ -197,56 +197,58 @@ generic @0,0,900,720
          text @580.4,50,75.66,24 t="Settings"
         generic @580.4,78,75.66,2
       generic @276,80,592,1
-   generic #log @264,83,628,467 sc=0,0,0,0 end
-    list #rows-b2-c-b2 @264,83,628,114 ls=2,0,1
-     generic #1 @264,83,628,70 i=0
-      generic @264,83,628,16
-      generic @264,99,628,54
-       group @288,99,580,54 lb="You"
-        generic @410.77,107,457.23,38
-         generic @410.77,119,178.96,26
-          generic @410.77,119,104,26
-           button #copy-1 @410.77,119,26,26 lb="Copy the message" tab tip="Copy the message"
-            image @416.77,125,14,14 deco
-           button #retry-1 @436.77,119,26,26 lb="Retry" dis tip="Retry: send it again"
-            image @442.77,125,14,14 deco dis
-           button #edit-1 @462.77,119,26,26 lb="Edit" dis tip="Edit"
-            image @468.77,125,14,14 deco dis
-           button #fork-1 @488.77,119,26,26 lb="Fork" dis tip="Fork: a new conversation from before this message; this one stays as it is"
-            image @494.77,125,14,14 deco dis
-          text @518.77,124,70.96,16 t="Today 09:30"
-         generic @597.73,107,270.27,38
-          text @613.73,115,238.27,22 t="Rename the crates in the barn folder."
-     generic #3 @264,153,628,44 i=1
-      group @288,153,580,44 lb="Quill"
-       generic #m3 @288,161,580,28
-        text #m3/b1 @288,161,580,28 t="I'll list the crates first, then rename each one."
-       generic @812,167,56,30
-        button #copy-reply-3 @814,169,26,26 lb="Copy the reply" tab tip="Copy the reply"
-         image @820,175,14,14 deco
-        button #read-3 @840,169,26,26 lb="Read aloud" dis tip="Read aloud"
-         image @846,175,14,14 deco dis
-    generic @264,197,628,34
-     generic @288,197,580,34
-      status @288,205,580,18 lb="Working…"
-       generic @288,211.5,23,5
-        generic #working-dot-0 @288,211.5,5,5
-        generic #working-dot-1 @297,211.5,5,5
-        generic #working-dot-2 @306,211.5,5,5
-       text @315,205,60.21,18 t="Working…"
+   generic #log-rows-b2-c-b2 @264,83,628,467
+    generic #log @264,83,628,467 sc=0,0,0,0 end
+     list #rows-b2-c-b2 @264,83,628,114 ls=2,0,1
+      generic #1 @264,83,628,70 i=0
+       generic @264,83,628,16
+       generic @264,99,628,54
+        group @288,99,580,54 lb="You"
+         generic @410.77,107,457.23,38
+          generic @410.77,119,178.96,26
+           generic @410.77,119,104,26
+            button #copy-1 @410.77,119,26,26 lb="Copy the message" tab tip="Copy the message"
+             image @416.77,125,14,14 deco
+            button #retry-1 @436.77,119,26,26 lb="Retry" dis tip="Retry: send it again"
+             image @442.77,125,14,14 deco dis
+            button #edit-1 @462.77,119,26,26 lb="Edit" dis tip="Edit"
+             image @468.77,125,14,14 deco dis
+            button #fork-1 @488.77,119,26,26 lb="Fork" dis tip="Fork: a new conversation from before this message; this one stays as it is"
+             image @494.77,125,14,14 deco dis
+           text @518.77,124,70.96,16 t="Today 09:30"
+          generic @597.73,107,270.27,38
+           text @613.73,115,238.27,22 t="Rename the crates in the barn folder."
+      generic #3 @264,153,628,44 i=1
+       group @288,153,580,44 lb="Quill"
+        generic #m3 @288,161,580,28
+         text #m3/b1 @288,161,580,28 t="I'll list the crates first, then rename each one."
+        generic @812,167,56,30
+         button #copy-reply-3 @814,169,26,26 lb="Copy the reply" tab tip="Copy the reply"
+          image @820,175,14,14 deco
+         button #read-3 @840,169,26,26 lb="Read aloud" dis tip="Read aloud"
+          image @846,175,14,14 deco dis
+     generic @264,197,628,34
+      generic @288,197,580,34
+       status @288,205,580,18 lb="Working…"
+        generic @288,211.5,23,5
+         generic #working-dot-0 @288,211.5,5,5
+         generic #working-dot-1 @297,211.5,5,5
+         generic #working-dot-2 @306,211.5,5,5
+        text @315,205,60.21,18 t="Working…"
    generic #asks @264,550,628,38
-    generic @264,550,628,38
-     group #queue @288,550,580,38 lb="Waiting to be sent"
-      generic #queued-n-q2 @288,554,217.51,30
-       image @300,563,12,12 deco
-       text @316,560,155.51,18 t="And then count what is left."
-       button #unqueue-n-q2 @475.51,556,28,26 lb="Remove from the queue: And then count what is left." tab
-        image @483.51,563,12,12 deco
-      generic #queued-n-q3 @509.51,554,194.19,30
-       image @521.51,563,12,12 deco
-       text @537.51,560,132.19,18 t="Tell me when it is done."
-       button #unqueue-n-q3 @673.71,556,28,26 lb="Remove from the queue: Tell me when it is done." tab
-        image @681.71,563,12,12 deco
+    generic #asks-rows-b2-c-b2 @264,550,628,38
+     generic @264,550,628,38
+      group #queue @288,550,580,38 lb="Waiting to be sent"
+       generic #queued-n-q2 @288,554,217.51,30
+        image @300,563,12,12 deco
+        text @316,560,155.51,18 t="And then count what is left."
+        button #unqueue-n-q2 @475.51,556,28,26 lb="Remove from the queue: And then count what is left." tab
+         image @483.51,563,12,12 deco
+       generic #queued-n-q3 @509.51,554,194.19,30
+        image @521.51,563,12,12 deco
+        text @537.51,560,132.19,18 t="Tell me when it is done."
+        button #unqueue-n-q3 @673.71,556,28,26 lb="Remove from the queue: Tell me when it is done." tab
+         image @681.71,563,12,12 deco
    generic @264,588,628,124
     generic @264,588,628,8
     generic @264,596,628,92

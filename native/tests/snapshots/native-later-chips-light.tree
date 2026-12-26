@@ -206,52 +206,54 @@ generic @0,0,900,720
          text @580.4,50,75.66,24 t="Settings"
         generic @580.4,78,75.66,2
       generic @276,80,592,1
-   generic #log @264,83,628,433 sc=0,0,0,0 end
-    list #rows-b1-c-b1-plums @264,83,628,168 ls=2,0,1
-     generic #1 @264,83,628,70 i=0
-      generic @264,83,628,16
-      generic @264,99,628,54
-       group @288,99,580,54 lb="You"
-        generic @415.16,107,452.84,38
-         generic @415.16,119,200.62,26
-          generic @415.16,119,104,26
-           button #copy-1 @415.16,119,26,26 lb="Copy the message" tab tip="Copy the message"
-            image @421.16,125,14,14 deco
-           button #retry-1 @441.16,119,26,26 lb="Retry" tab tip="Retry: send it again"
-            image @447.16,125,14,14 deco
-           button #edit-1 @467.16,119,26,26 lb="Edit" tab tip="Edit"
-            image @473.16,125,14,14 deco
-           button #fork-1 @493.16,119,26,26 lb="Fork" tab tip="Fork: a new conversation from before this message; this one stays as it is"
-            image @499.16,125,14,14 deco
-          text @523.16,124,92.62,16 t="Yesterday 20:45"
-         generic @623.78,107,244.22,38
-          text @639.78,115,212.22,22 t="Which plums make the best jam?"
-     generic #3 @264,153,628,98 i=1
-      group @288,153,580,98 lb="Maple"
-       text @288,161,580,16 t="Took 8 s"
-       generic #m3 @288,181,580,28
-        text #m3/b1 @288,181,580,28 t="The late blue plums: they hold their shape."
-       generic @288,213,56,30
-        button #copy-reply-3 @290,215,26,26 lb="Copy the reply" tab tip="Copy the reply"
-         image @296,221,14,14 deco
-        button #read-3 @316,215,26,26 lb="Read aloud" tab tip="Read aloud"
-         image @322,221,14,14 deco
+   generic #log-rows-b1-c-b1-plums @264,83,628,433
+    generic #log @264,83,628,433 sc=0,0,0,0 end
+     list #rows-b1-c-b1-plums @264,83,628,168 ls=2,0,1
+      generic #1 @264,83,628,70 i=0
+       generic @264,83,628,16
+       generic @264,99,628,54
+        group @288,99,580,54 lb="You"
+         generic @415.16,107,452.84,38
+          generic @415.16,119,200.62,26
+           generic @415.16,119,104,26
+            button #copy-1 @415.16,119,26,26 lb="Copy the message" tab tip="Copy the message"
+             image @421.16,125,14,14 deco
+            button #retry-1 @441.16,119,26,26 lb="Retry" tab tip="Retry: send it again"
+             image @447.16,125,14,14 deco
+            button #edit-1 @467.16,119,26,26 lb="Edit" tab tip="Edit"
+             image @473.16,125,14,14 deco
+            button #fork-1 @493.16,119,26,26 lb="Fork" tab tip="Fork: a new conversation from before this message; this one stays as it is"
+             image @499.16,125,14,14 deco
+           text @523.16,124,92.62,16 t="Yesterday 20:45"
+          generic @623.78,107,244.22,38
+           text @639.78,115,212.22,22 t="Which plums make the best jam?"
+      generic #3 @264,153,628,98 i=1
+       group @288,153,580,98 lb="Maple"
+        text @288,161,580,16 t="Took 8 s"
+        generic #m3 @288,181,580,28
+         text #m3/b1 @288,181,580,28 t="The late blue plums: they hold their shape."
+        generic @288,213,56,30
+         button #copy-reply-3 @290,215,26,26 lb="Copy the reply" tab tip="Copy the reply"
+          image @296,221,14,14 deco
+         button #read-3 @316,215,26,26 lb="Read aloud" tab tip="Read aloud"
+          image @322,221,14,14 deco
    generic #asks @264,516,628,72
-    generic @264,516,628,72
-     generic @288,516,580,72
-      group #later @288,516,580,72 lb="Later turns"
-       generic #later-1 @288,520,331.1,30
-        image @300,529,12,12 deco
-        text @316,526,98.09,18 t="Tomorrow 08:00"
-        text @418.09,526,163.01,18 t="Ask whether the jam has set."
-        button #later-cancel-1 @585.1,522,32,26 lb="Cancel the later turn: Ask whether the jam has set." tab
-         image @593.1,527,16,16 deco
-       generic #later-2 @288,554,348.53,30
-        image @300,563,12,12 deco
-        text @316,560,58.33,18 t="Thu 17:30"
-        text @378.33,560,220.2,18 t="Ask what to do with the leftover plums."
-        button #later-cancel-2 @602.53,556,32,26 lb="Cancel the later turn: Ask what to do with the leftover plums." tab
-         image @610.53,561,16,16 deco
+    generic #asks-rows-b1-c-b1-plums @264,516,628,72
+     generic @264,516,628,72
+      generic @288,516,580,72
+       group #later @288,516,580,72 lb="Later turns"
+        generic #later-1 @288,520,331.1,30
+         image @300,529,12,12 deco
+         text @316,526,98.09,18 t="Tomorrow 08:00"
+         text @418.09,526,163.01,18 t="Ask whether the jam has set."
+         button #later-cancel-1 @585.1,522,32,26 lb="Cancel the later turn: Ask whether the jam has set." tab
+          image @593.1,527,16,16 deco
+        generic #later-2 @288,554,348.53,30
+         image @300,563,12,12 deco
+         text @316,560,58.33,18 t="Thu 17:30"
+         text @378.33,560,220.2,18 t="Ask what to do with the leftover plums."
+         button #later-cancel-2 @602.53,556,32,26 lb="Cancel the later turn: Ask what to do with the leftover plums." tab
+          image @610.53,561,16,16 deco
    generic @264,588,628,124
     generic @264,588,628,8
     generic @264,596,628,92

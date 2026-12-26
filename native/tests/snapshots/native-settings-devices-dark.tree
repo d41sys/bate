@@ -201,6 +201,7 @@ generic @0,0,1000,700
       button #settings-nav-vault @280,454,176,30 lb="Notes vault" ck=false tab
        text @288,460,68.57,18 t="Notes vault"
       button #settings-nav-devices @280,486,176,30 lb="Other devices" ck tab
+       generic @280,486,176,30
        text @288,492,84.49,18 t="Other devices"
       button #settings-nav-helper @280,518,176,30 lb="Bate Helper" ck=false tab
        text @288,524,71.27,18 t="Bate Helper"

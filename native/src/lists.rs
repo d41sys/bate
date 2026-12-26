@@ -25,7 +25,14 @@ const TALL: f32 = 0.4;
 /// `button.small.chip`: words and a chevron. In the header it has a line round it, so that it
 /// reads as something to press and not as something switched off; in the message box it has none
 /// and a control's height.
-fn chip(k: &Tokens, key: &str, label: String, words: &str, height: f32, lined: bool) -> V {
+pub(crate) fn chip(
+    k: &Tokens,
+    key: &str,
+    label: String,
+    words: &str,
+    height: f32,
+    lined: bool,
+) -> V {
     let ink = if lined { k.fg } else { k.fg_muted };
     let b = controls::button(k, key.to_owned(), &label, false)
         .h(height)
@@ -159,13 +166,14 @@ pub fn open_list(app: &App, cx: &Cx, k: &Tokens) -> Option<V> {
         Popover::Model => Some(model_list(app, cx, k, tall)),
         Popover::Context => Some(crate::talk::context_popover(app, k)),
         Popover::Export => Some(export_popover(app, k)),
+        Popover::Parts => crate::bot_settings::parts_list(app, cx, k),
     }
 }
 
 /// `.popover`: the raised box a chip's list is in, put against the chip `anchor` on `side` with
 /// `gap` between them, and lined up with the chip's end. It closes on Escape and on a press
 /// outside it.
-fn popover(k: &Tokens, key: &str, label: &str, anchor: &str, side: Side, gap: f32) -> V {
+pub(crate) fn popover(k: &Tokens, key: &str, label: &str, anchor: &str, side: Side, gap: f32) -> V {
     overlay()
         .key(key.to_owned())
         .role(Role::Dialog)
@@ -184,7 +192,7 @@ fn popover(k: &Tokens, key: &str, label: &str, anchor: &str, side: Side, gap: f3
 }
 
 /// `.row.plain`: a line of a list that is pressed. The one in use has a ✓, not a fill.
-fn pick_row(k: &Tokens, key: String, label: &str) -> V {
+pub(crate) fn pick_row(k: &Tokens, key: String, label: &str) -> V {
     controls::button(k, key, label, false)
         .w_full()
         .min_h(CONTROL_H + SPACE_2)

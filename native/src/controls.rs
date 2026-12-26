@@ -46,6 +46,26 @@ pub fn unfold() -> Motion {
     Motion::spring_bouncy(UNFOLD, 0.0)
 }
 
+/// How a mark goes from one item of a list to the next.
+pub fn slip() -> Motion {
+    Motion::spring_bouncy(SLOW, 0.0)
+}
+
+/// The fill under the chosen one of a list, put in that one before its words: it slides there from
+/// the one chosen before. `list` names the list.
+pub fn chosen(k: &Tokens, list: &str) -> V {
+    weft::el()
+        .absolute()
+        .left(0.0)
+        .right(0.0)
+        .top(0.0)
+        .bottom(0.0)
+        .radius(RADIUS_M)
+        .fill(k.bg_current)
+        .shared(format!("chosen-{list}"))
+        .animate(slip())
+}
+
 /// The arrow before the words of what opens and shuts: it turns down as it opens.
 pub fn chevron(open: bool, color: Color) -> V {
     crate::icons::sign(Glyph::ChevronRight, SIZE_SMALL, color)

@@ -208,6 +208,7 @@ generic @0,0,1000,700
       button #settings-nav-updates @280,584,176,30 lb="Updates" ck=false tab
        text @288,590,51,18 t="Updates"
       button #settings-nav-report @280,616,176,30 lb="Bug report" ck tab
+       generic @280,616,176,30
        text @288,622,64.55,18 t="Bug report"
      generic #settings-page @480,66,496,626 sc=0,0,0,0 end
       generic @480,74,488,82

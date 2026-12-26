@@ -90,10 +90,29 @@ pub fn group(k: &Tokens, id: &str, title: &str, rows: Vec<V>) -> V {
 
 /// [`group`] for what already stands apart, such as tiles: the heading and no card round them.
 pub fn section(k: &Tokens, id: &str, title: &str, content: V) -> V {
+    under(id, heading(k, title), content)
+}
+
+/// `section`, with how many things are in it said after the heading.
+pub fn counted_section(k: &Tokens, id: &str, title: &str, count: usize, content: V) -> V {
+    let head = row()
+        .gap(SPACE_2)
+        .align(Align::Center)
+        .child(heading(k, title))
+        .child(words(
+            count.to_string(),
+            SIZE_SMALL,
+            LEADING_SMALL,
+            k.fg_muted,
+        ));
+    under(id, head, content)
+}
+
+fn under(id: &str, head: V, content: V) -> V {
     col()
         .key(format!("group-{id}"))
         .gap(SPACE_1)
-        .child(heading(k, title))
+        .child(head)
         .child(content)
 }
 

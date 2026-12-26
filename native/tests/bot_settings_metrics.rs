@@ -402,18 +402,10 @@ fn the_page_is_the_thread_wide_column_and_scrolls_under_its_header() {
     let header = find(&tree, &|n| n["key"] == "header")
         .map(bounds_of)
         .expect("the header");
-    // The links to the page's parts stay above what scrolls.
-    let links = by_key(&mut w.rt, "bot-settings-links");
-    close(
-        links.y,
-        header.y + header.h + px("var(--space-2)"),
-        "the links are under the header, with room",
-    );
-    // Between them is the line that shows once the page is scrolled.
     close(
         scroller.y,
-        links.y + links.h + 1.0,
-        "the page is under the links",
+        header.y + header.h,
+        "nothing is between the header and the page",
     );
 }
 
