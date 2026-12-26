@@ -7,6 +7,10 @@ export type ChatGptSign = {
   signingIn?: string | null;
 };
 
+/** What a `chatgpt_changed` frame says of the sign-in that failed; nothing for any other news,
+ * which takes an earlier failure away. */
+export const signInError = (frame: { type?: unknown; error?: unknown }) => (typeof frame.error === "string" ? frame.error : "");
+
 export type ChatGptAction = "signOut" | "signIn" | "another" | "reopen" | "cancel";
 
 /** What can be done: by the sign-in itself, and, while one waits for the browser, under its line. */

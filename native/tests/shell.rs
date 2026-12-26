@@ -1433,6 +1433,27 @@ fn the_first_run_offers_another_account_and_shows_a_waiting_sign_in() {
 }
 
 #[test]
+fn a_failed_chatgpt_sign_in_is_gone_from_the_card_and_settings_with_the_next_news() {
+    let mut s = first_run();
+    let why = "ChatGPT did not come back to Bate.";
+    s.w.service
+        .send(json!({"type": "chatgpt_changed", "error": why}));
+    settle(&mut s.w.rt, |a| {
+        a.state.pages.saves.error("settings:run:chatgpt") == Some(why) && a.state.idle()
+    });
+    s.w.rt.finish_rows();
+    assert!(shows(&mut s.w.rt, why));
+    // A new attempt or a success, begun here or elsewhere: its frame has no error.
+    s.w.service
+        .send(json!({"type": "chatgpt_changed", "error": null}));
+    settle(&mut s.w.rt, |a| {
+        a.state.pages.saves.error("settings:run:chatgpt").is_none() && a.state.idle()
+    });
+    s.w.rt.finish_rows();
+    assert!(!shows(&mut s.w.rt, why));
+}
+
+#[test]
 fn sign_in_with_chatgpt_asks_the_service_and_opens_the_address_it_gives() {
     let mut s = first_run();
     press(&mut s.w, "first-run-chatgpt");

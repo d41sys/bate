@@ -79,46 +79,64 @@ pub(crate) struct ChatGpt {
     pub signing_in: Option<String>,
 }
 
-/// Starts a sign-in for another ChatGPT account; the run is kept under `run`.
-pub(crate) fn another_account(k: &Tokens, key: &str, run: &'static str) -> V {
-    forms::action(k, key, "Use another account", Kind::Ghost, true, true).on_press(
-        move |app: &mut App| {
+/// Starts a sign-in for another ChatGPT account, by a button that says `words`; the run is
+/// kept under `run`.
+pub(crate) fn another_account(
+    k: &Tokens,
+    key: impl Into<String>,
+    words: &str,
+    run: &'static str,
+) -> V {
+    forms::action(k, key, words, Kind::Ghost, true, true)
+        .label("Use another account")
+        .on_press(move |app: &mut App| {
             crate::claude_key::end(app);
             app.shell.first_run.error = None;
             app.sign_in(run, "sign_in_chatgpt", json!({"another": true}));
-        },
-    )
+        })
 }
 
-/// What a window shows while a ChatGPT sign-in waits for the browser, which was sent to `url`.
-pub(crate) fn chatgpt_waiting(k: &Tokens, prefix: &str, run: &'static str, url: &str) -> V {
+/// What a window shows while a ChatGPT sign-in waits for the browser, which was sent to `url`;
+/// with a `title`, the line that it waits is said small, under it.
+pub(crate) fn chatgpt_waiting(
+    k: &Tokens,
+    title: Option<&str>,
+    prefix: &str,
+    run: &'static str,
+    url: &str,
+) -> V {
     let url = url.to_owned();
-    col()
-        .gap(SPACE_2)
-        .child(words("Waiting for your browser…", SIZE_UI, LEADING, k.fg).role(Role::Status))
-        .child(forms::actions(vec![
-            forms::action(
-                k,
-                format!("{prefix}-reopen"),
-                "Open the page again",
-                Kind::Fill,
-                true,
-                true,
-            )
-            .on_press_with(move |_: &mut App, act: &mut Act| act.open_url(url.clone())),
-            another_account(k, &format!("{prefix}-another"), run),
-            forms::action(
-                k,
-                format!("{prefix}-cancel"),
-                "Cancel",
-                Kind::Ghost,
-                true,
-                true,
-            )
-            .on_press(move |app: &mut App| {
-                app.run(run, "cancel_chatgpt_sign_in", json!({}), &[]);
-            }),
-        ]))
+    let line = "Waiting for your browser…";
+    let said = match title {
+        Some(title) => col()
+            .child(words(title, SIZE_UI, LEADING, k.fg).weight(500))
+            .child(words(line, SIZE_SMALL, LEADING_SMALL, k.fg_muted).role(Role::Status)),
+        None => col().child(words(line, SIZE_UI, LEADING, k.fg).role(Role::Status)),
+    };
+    col().gap(SPACE_2).child(said).child(forms::actions(vec![
+        forms::action(
+            k,
+            format!("{prefix}-reopen"),
+            "Open again",
+            Kind::Fill,
+            true,
+            true,
+        )
+        .label("Open the page again")
+        .on_press_with(move |_: &mut App, act: &mut Act| act.open_url(url.clone())),
+        another_account(k, format!("{prefix}-another"), "Another account", run),
+        forms::action(
+            k,
+            format!("{prefix}-cancel"),
+            "Cancel",
+            Kind::Ghost,
+            true,
+            true,
+        )
+        .on_press(move |app: &mut App| {
+            app.run(run, "cancel_chatgpt_sign_in", json!({}), &[]);
+        }),
+    ]))
 }
 
 /// Whether no provider is set yet: neither ChatGPT nor a model server. `fromEnv` does not count:
@@ -216,19 +234,23 @@ pub fn signs_in(app: &App, bot: &Bot) -> bool {
     no_provider(app) == Some(true) && !runs_agent(bot)
 }
 
-/// A frame the service sends: a sign-in that failed in the browser says why on the card.
+/// A frame the service sends: a sign-in that failed in the browser says why on the card, and
+/// any other news of the sign-in takes that away.
 pub fn observe(app: &mut App, line: &str) {
-    if !(line.contains("chatgpt_changed") && line.contains("error")) {
+    if !line.contains("chatgpt_changed") {
         return;
     }
     let Ok(frame) = serde_json::from_str::<Value>(line) else {
         return;
     };
-    if frame["type"] == "chatgpt_changed"
-        && let Some(why) = frame["error"].as_str()
-    {
-        app.shell.first_run.error = Some(why.to_owned());
+    if frame["type"] != "chatgpt_changed" {
+        return;
     }
+    let why = frame["error"].as_str().map(str::to_owned);
+    if why.is_none() {
+        app.state.pages.saves.clear(SIGN_IN);
+    }
+    app.shell.first_run.error = why;
 }
 
 /// After the lines that came: the first bot is made when the person has signed in, and the next
@@ -563,7 +585,8 @@ fn card(cx: &Cx, app: &App, k: &Tokens) -> V {
     let chatgpt = match sign.as_ref().and_then(|c| c.signing_in.as_deref()) {
         Some(url) => tile(
             k,
-            chatgpt_waiting(k, "first-run", SIGN_IN, url).pad_xy(SPACE_3, SPACE_2),
+            chatgpt_waiting(k, Some("Sign in with ChatGPT"), "first-run", SIGN_IN, url)
+                .pad_xy(SPACE_3, SPACE_2),
         ),
         None => {
             let choice = tile(
@@ -577,11 +600,19 @@ fn card(cx: &Cx, app: &App, k: &Tokens) -> V {
                 ),
             );
             if sign.is_some_and(|c| c.registered) {
-                let another = another_account(k, "first-run-another", SIGN_IN);
-                col()
-                    .gap(SPACE_1)
-                    .child(choice)
-                    .child(row().justify(Justify::End).child(another))
+                // In the tile, its words under the tile's words.
+                let another =
+                    another_account(k, "first-run-another", "Use another account", SIGN_IN);
+                choice.child(
+                    row()
+                        .pad_edges(weft::Edges {
+                            top: 0.0,
+                            right: SPACE_1,
+                            bottom: SPACE_1,
+                            left: SPACE_1,
+                        })
+                        .child(another),
+                )
             } else {
                 choice
             }

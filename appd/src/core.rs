@@ -88,6 +88,9 @@ pub struct PreparedRecipeInstall {
     pub replace_answer: bool,
 }
 
+/// The models a plan lists, each with its context window when one is said.
+type PlanList = Vec<(String, Option<usize>)>;
+
 pub enum Msg {
     ClientConnected {
         id: u64,
@@ -122,7 +125,7 @@ pub enum Msg {
         /// `Err`: the ChatGPT plan's list could not be read.
         models: Result<Vec<String>, String>,
         /// The ChatGPT plan's list, when that is what was read.
-        plan: Option<Vec<(String, Option<usize>)>>,
+        plan: Option<(u64, PlanList)>,
         /// The custom model server's list and context sizes, when that is what was read.
         server: Option<Vec<(String, Option<usize>)>>,
     },
@@ -132,6 +135,8 @@ pub enum Msg {
         bot: String,
         request: String,
         key: String,
+        /// The sign-in the list was asked for (`Core::chatgpt_epoch`).
+        epoch: u64,
         listed: Result<Vec<(String, Option<usize>)>, String>,
     },
     ChatGpt(ChatGptNews),
@@ -2039,7 +2044,7 @@ pub enum ChatGptNews {
     SignedIn(Arc<AtomicBool>, Result<chatgpt::Saved, chatgpt::Refused>),
     /// What came of a renewal, and the refresh token it used: the result is for the sign-in
     /// that still has that token, and for no other.
-    Renewed(String, Result<chatgpt::Saved, chatgpt::Failed>),
+    Renewed(String, u64, Result<chatgpt::Saved, chatgpt::Failed>),
 }
 
 /// Asks OpenAI to end the session of `saved`, if it has one.
@@ -2108,8 +2113,9 @@ pub struct Core {
     /// The ChatGPT sign-in that waits for the browser: the flag that gives it up, and the
     /// address the browser was sent to.
     chatgpt_signing: Option<(Arc<AtomicBool>, String)>,
-    /// The sign-in was replaced or ended since the running renewal began.
-    chatgpt_replaced: bool,
+    /// Counts the sign-ins that were replaced or ended: what was asked for an earlier one is
+    /// not kept for the one there is now.
+    chatgpt_epoch: u64,
     /// Where webhooks are served; `None` if the port could not be opened.
     hook_port: Option<u16>,
     /// The network limit's proxy; `None` if its port could not be opened: a process that is to
@@ -2358,7 +2364,7 @@ impl Core {
             plan_models: None,
             server_models: None,
             chatgpt_signing: None,
-            chatgpt_replaced: false,
+            chatgpt_epoch: 0,
             browsers: HashMap::new(),
             profile_browsers: HashMap::new(),
             recording_took: HashMap::new(),
@@ -2958,7 +2964,9 @@ impl Core {
                 plan,
                 server,
             } => {
-                if let Some(plan) = plan {
+                if let Some((epoch, plan)) = plan
+                    && epoch == self.chatgpt_epoch
+                {
                     self.keep_plan_models(plan);
                 }
                 if let Some(server) = server {
@@ -2973,8 +2981,13 @@ impl Core {
                 bot,
                 request,
                 key,
+                epoch,
                 listed,
             } => {
+                if epoch != self.chatgpt_epoch {
+                    let why = "the ChatGPT sign-in changed: send it again".to_owned();
+                    return self.send_plan_token(&bot, request, Err(why), None);
+                }
                 // Also when it failed: the list is asked for once, not before every model call.
                 match &listed {
                     Ok(listed) => self.keep_plan_models(listed.clone()),
@@ -7264,8 +7277,6 @@ impl Core {
                 Ok(Some(json!({})))
             }
             "sign_out_chatgpt" => {
-                self.give_up_chatgpt_sign_in();
-                self.chatgpt_replaced = true;
                 if let Some(saved) = self.store.chatgpt().map_err(internal)? {
                     // The registration stays for the next sign-in; the tokens go now.
                     let out = chatgpt::Saved {
@@ -7276,6 +7287,9 @@ impl Core {
                     self.store.set_chatgpt(&out).map_err(internal)?;
                     end_chatgpt_session(saved);
                 }
+                // Only once that is done: a sign-out that fails changes nothing.
+                self.give_up_chatgpt_sign_in();
+                self.chatgpt_epoch += 1;
                 self.follow_provider(true);
                 self.broadcast(&json!({"type": "chatgpt_changed"}));
                 Ok(Some(json!({})))
@@ -17475,11 +17489,10 @@ impl Core {
             return waiting.push(ask);
         }
         self.chatgpt_waiting = Some(vec![ask]);
-        self.chatgpt_replaced = false;
-        let tx = self.tx.clone();
+        let (tx, epoch) = (self.tx.clone(), self.chatgpt_epoch);
         std::thread::spawn(move || {
             let result = chatgpt::renew(&chatgpt::auth(), &chatgpt::api(), &saved);
-            let news = ChatGptNews::Renewed(saved.refresh_token, result);
+            let news = ChatGptNews::Renewed(saved.refresh_token, epoch, result);
             let _ = tx.send(Msg::ChatGpt(news));
         });
     }
@@ -17491,6 +17504,7 @@ impl Core {
             }
             (PlanAsk::Models { client, id }, Ok(saved)) => {
                 let (tx, key) = (self.tx.clone(), saved.access_token.clone());
+                let epoch = self.chatgpt_epoch;
                 std::thread::spawn(move || {
                     let plan = chatgpt::models(&chatgpt::api(), &key);
                     let names = |plan: &Vec<(String, Option<usize>)>| {
@@ -17500,7 +17514,7 @@ impl Core {
                         client,
                         id,
                         models: plan.as_ref().map(names).map_err(String::clone),
-                        plan: plan.ok(),
+                        plan: plan.ok().map(|plan| (epoch, plan)),
                         server: None,
                     });
                 });
@@ -17738,12 +17752,14 @@ impl Core {
             // No model chosen: the bot gets the first one the plan lists, OpenAI's default.
             // A chosen one: the list says how much it holds.
             let (tx, bot, key) = (self.tx.clone(), bot.to_owned(), saved.access_token.clone());
+            let epoch = self.chatgpt_epoch;
             std::thread::spawn(move || {
                 let listed = chatgpt::models(&chatgpt::api(), &key);
                 let _ = tx.send(Msg::PlanModel {
                     bot,
                     request,
                     key,
+                    epoch,
                     listed,
                 });
             });
@@ -17851,13 +17867,14 @@ impl Core {
                             {
                                 end_chatgpt_session(old);
                             }
-                            self.chatgpt_replaced = true;
+                            self.chatgpt_epoch += 1;
                             self.plan_models = None;
                             self.follow_provider(false);
                             Value::Null
                         }
                         Err(e) => {
                             log!("the ChatGPT sign-in was not saved: {e}");
+                            end_chatgpt_session(saved);
                             json!("the sign-in could not be saved")
                         }
                     },
@@ -17868,12 +17885,12 @@ impl Core {
                 };
                 self.broadcast(&json!({"type": "chatgpt_changed", "error": error}));
             }
-            ChatGptNews::Renewed(used, result) => {
+            ChatGptNews::Renewed(used, epoch, result) => {
                 let waiting = self.chatgpt_waiting.take().unwrap_or_default();
                 // Signed out, or signed in anew, while the renewal ran: what came of it is
                 // neither kept nor held against the sign-in there is now, and the tokens it got
                 // are ended.
-                let replaced = self.chatgpt_replaced;
+                let replaced = epoch != self.chatgpt_epoch;
                 if let (true, Ok(new)) = (replaced, &result) {
                     end_chatgpt_session(new.clone());
                 }
@@ -17900,6 +17917,7 @@ impl Core {
                             ..Default::default()
                         };
                         keep(self, &out);
+                        self.chatgpt_epoch += 1;
                         // With no server to go to, the choices are for the next sign-in.
                         self.follow_provider(false);
                         self.broadcast(&json!({"type": "chatgpt_changed"}));

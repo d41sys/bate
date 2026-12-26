@@ -4,7 +4,7 @@
 //! service uses it for bots (#8); the gate (#1) for its one request.
 
 use crate::oauth;
-use crate::sys::{now_ms, random_hex};
+use crate::sys::{log, now_ms, random_hex};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::io::{ErrorKind, Read, Write};
@@ -217,7 +217,10 @@ pub fn finish(
     pending: Pending,
     keep: impl FnOnce(&Saved) -> Result<(), String>,
 ) -> Result<Saved, Refused> {
-    let query = come_back(&pending.listener, &pending.state, &pending.over).map_err(|why| {
+    let query = come_back(&pending.listener, &pending.state, &pending.over);
+    // The port is given back now: the rest talks to the sign-in server.
+    drop(pending.listener);
+    let query = query.map_err(|why| {
         if why != TIMED_OUT {
             return Refused::from(why);
         }
@@ -243,16 +246,9 @@ pub fn finish(
         } else {
             format!("ChatGPT refused the sign-in: {error} {more}")
         };
-        // Only a plain error word of the callback goes to the log.
-        let word = error.len() <= 64 && error.bytes().all(|b| b.is_ascii_lowercase() || b == b'_');
-        let word = if word {
-            error.as_str()
-        } else {
-            "another error"
-        };
         return Err(Refused {
             said,
-            log: format!("ChatGPT refused the sign-in: {word}"),
+            log: format!("ChatGPT refused the sign-in: {}", word(&error)),
         });
     }
     let code = field("code").ok_or("the browser came back without a code")?;
@@ -285,12 +281,30 @@ pub fn finish(
         log: "cannot reach the sign-in server".to_owned(),
     })?;
     if !ok {
-        return Err(Refused {
-            said: format!("the code was refused ({status}):\n{}", shown(&text)),
-            log: format!("the code was refused ({status})"),
-        });
+        // The status and the error word only: the answer may repeat the code.
+        let answer: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+        let word = word(error_code(&answer));
+        return Err(format!("the code was refused ({status}): {word}").into());
     }
     let tokens: Value = serde_json::from_str(&text).map_err(|e| format!("bad tokens: {e}"))?;
+    let taken = take_tokens(saved.clone(), &tokens, &pending.nonce);
+    if taken.is_err()
+        && let Some(refresh) = tokens["refresh_token"].as_str()
+    {
+        // Tokens nobody will use: their session is ended.
+        let unused = Saved {
+            refresh_token: refresh.to_owned(),
+            ..saved
+        };
+        if let Err(e) = revoke(&pending.auth, &unused) {
+            log!("an unused ChatGPT session was not ended: {e}");
+        }
+    }
+    taken
+}
+
+/// The tokens of a code exchange, if they are for this sign-in and may use the plan.
+fn take_tokens(saved: Saved, tokens: &Value, nonce: &str) -> Result<Saved, Refused> {
     let granted = tokens["scope"].as_str().unwrap_or("");
     if !granted.split(' ').any(|scope| scope == PLAN) {
         return Err(Refused {
@@ -307,10 +321,27 @@ pub fn finish(
         .and_then(|token| token.split('.').nth(1))
         .and_then(|part| proto::base64::decode(&part.replace('-', "+").replace('_', "/")))
         .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
-    if claims.as_ref().and_then(|c| c["nonce"].as_str()) != Some(pending.nonce.as_str()) {
+    if claims.as_ref().and_then(|c| c["nonce"].as_str()) != Some(nonce) {
         return Err("the ID token is not for this sign-in (another nonce)".into());
     }
-    Ok(with_tokens(saved, &tokens)?)
+    Ok(with_tokens(saved, tokens)?)
+}
+
+/// The error word of an answer: OAuth's `error` is a word, OpenAI's own errors are an object
+/// with a `code`.
+fn error_code(answer: &Value) -> &str {
+    [&answer["error"], &answer["error"]["code"], &answer["code"]]
+        .into_iter()
+        .find_map(Value::as_str)
+        .unwrap_or("")
+}
+
+/// `error` when it is a plain error word: nothing else of a server's answer is repeated.
+fn word(error: &str) -> &str {
+    let plain = !error.is_empty()
+        && error.len() <= 64
+        && error.bytes().all(|b| b.is_ascii_lowercase() || b == b'_');
+    if plain { error } else { "another error" }
 }
 
 /// Posts a grant to the token endpoint: whether it was given, the status, and the answer.
@@ -367,11 +398,7 @@ pub fn renew(auth: &str, api: &str, saved: &Saved) -> Result<Saved, Failed> {
     if ok {
         return with_tokens(saved.clone(), &answer).map_err(later);
     }
-    // OAuth's `error` is a word; OpenAI's own errors are an object with a `code`.
-    let code = [&answer["error"], &answer["error"]["code"], &answer["code"]]
-        .into_iter()
-        .find_map(Value::as_str)
-        .unwrap_or("");
+    let code = error_code(&answer);
     Err(Failed {
         forget: ENDED.contains(&code),
         why: format!("ChatGPT did not renew the sign-in ({status}): {code}"),

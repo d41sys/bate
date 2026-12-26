@@ -745,7 +745,12 @@ fn chatgpt(app: &App, k: &Tokens) -> V {
                 ),
             ];
             if waiting.is_none() {
-                buttons.push(first_run::another_account(k, "settings-another", SIGN));
+                buttons.push(first_run::another_account(
+                    k,
+                    "settings-another",
+                    "Use another account",
+                    SIGN,
+                ));
             }
             rows.push(forms::setting(
                 k,
@@ -773,7 +778,12 @@ fn chatgpt(app: &App, k: &Tokens) -> V {
                 }),
             ];
             if sign.as_ref().is_some_and(|c| c.registered) {
-                buttons.push(first_run::another_account(k, "settings-another", SIGN));
+                buttons.push(first_run::another_account(
+                    k,
+                    "settings-another",
+                    "Use another account",
+                    SIGN,
+                ));
             }
             rows.push(forms::setting(
                 k,
@@ -790,7 +800,7 @@ fn chatgpt(app: &App, k: &Tokens) -> V {
         _ => {}
     }
     if let Some(url) = waiting {
-        rows.push(first_run::chatgpt_waiting(k, "settings", SIGN, url));
+        rows.push(first_run::chatgpt_waiting(k, None, "settings", SIGN, url));
     }
     rows.extend(run_problem(app, k, &run_key("keychain")));
     rows.extend(run_problem(app, k, SIGN));

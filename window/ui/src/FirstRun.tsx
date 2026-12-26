@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { chatgptActions, type ChatGptSign } from "./chatgpt.ts";
+import { chatgptActions, type ChatGptSign, signInError } from "./chatgpt.ts";
 import { ChatGptActions } from "./ChatGptActions.tsx";
 import { inShell, listen, request } from "./service.ts";
 import { FIRST_BOT, needsProvider, type Provider } from "./firstRun.ts";
@@ -71,8 +71,9 @@ export function FirstRun({ needed, hasBots, refresh, later, opened }: {
     const load = () => request<ChatGptSign>("get_chatgpt").then(setSign, () => {});
     if (needed) void load();
     return listen((frame) => {
-      if (frame.type !== "chatgpt_changed") return;
-      if (typeof frame.error === "string") setError(frame.error);
+      // `connected`: a service that restarted sends no news of the wait it lost.
+      if (frame.type === "chatgpt_changed") setError(signInError(frame));
+      else if (frame.type !== "connected") return;
       void load();
     });
   }, [needed]);
@@ -116,7 +117,7 @@ export function FirstRun({ needed, hasBots, refresh, later, opened }: {
       <p>Sign in, and Bate makes your first bot to talk to. The sign-in happens in your browser.</p>
       {actions.waiting.length > 0 && <p role="status">Waiting for your browser…</p>}
       <div className="actions">
-        <ChatGptActions actions={actions.waiting.length ? actions.waiting : actions.sign} url={sign.signingIn} run={run} />
+        <ChatGptActions actions={actions.waiting.length ? actions.waiting : actions.sign} url={sign.signingIn} short={actions.waiting.length > 0} run={run} />
       </div>
       <details>
         <summary>Use a model server instead</summary>

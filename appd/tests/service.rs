@@ -10778,6 +10778,9 @@ struct ChatGpt {
     ended: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// Held by a test to keep a renewal from being answered.
     renewal: std::sync::Arc<std::sync::Mutex<()>>,
+    /// The same for the trade of a code, and for the list of models.
+    exchange: std::sync::Arc<std::sync::Mutex<()>>,
+    listing: std::sync::Arc<std::sync::Mutex<()>>,
 }
 
 fn base64url(data: &[u8]) -> String {
@@ -10803,7 +10806,10 @@ impl ChatGpt {
             nonce: Default::default(),
             ended: Default::default(),
             renewal: Default::default(),
+            exchange: Default::default(),
+            listing: Default::default(),
         };
+        let (exchange, listing) = (openai.exchange.clone(), openai.listing.clone());
         let (seen, nonce, ended, renewal) = (
             openai.seen.clone(),
             openai.nonce.clone(),
@@ -10819,6 +10825,7 @@ impl ChatGpt {
                     ended.clone(),
                     renewal.clone(),
                 );
+                let (exchange, listing) = (exchange.clone(), listing.clone());
                 std::thread::spawn(move || {
                     let mut reader = BufReader::new(stream.try_clone().unwrap());
                     let (mut first, mut auth, mut length) = (String::new(), String::new(), 0);
@@ -10857,7 +10864,12 @@ impl ChatGpt {
                                     json!({"error": "invalid_grant"}).to_string(),
                                 )
                             } else {
-                                let tokens = json!({"access_token": "plan-at-2", "refresh_token": "plan-rt-2",
+                                let (access, refresh) = if body.contains("client_id=oaiapp_2") {
+                                    ("other-at-2", "other-rt-2")
+                                } else {
+                                    ("plan-at-2", "plan-rt-2")
+                                };
+                                let tokens = json!({"access_token": access, "refresh_token": refresh,
                                 "token_type": "Bearer", "expires_in": 3600, "scope": scope});
                                 (200, "application/json", tokens.to_string())
                             }
@@ -10869,7 +10881,13 @@ impl ChatGpt {
                             (400, "application/json", refused.to_string())
                         }
                         "POST /api/accounts/oauth/token" => {
-                            let claims = json!({"sub": "user-1", "nonce": *nonce.lock().unwrap()});
+                            drop(exchange.lock().unwrap());
+                            let nonce = if body.contains("code=nonce-") {
+                                "another".to_owned()
+                            } else {
+                                nonce.lock().unwrap().clone()
+                            };
+                            let claims = json!({"sub": "user-1", "nonce": nonce});
                             let id_token =
                                 format!("e30.{}.sig", base64url(claims.to_string().as_bytes()));
                             // At its end at once: the first model call has to renew it.
@@ -10878,6 +10896,11 @@ impl ChatGpt {
                                 ("other-at", "other-rt")
                             } else {
                                 ("plan-at-1", "plan-rt-1")
+                            };
+                            let scope = if body.contains("code=noplan-") {
+                                "openid profile email offline_access"
+                            } else {
+                                scope
                             };
                             let tokens = json!({"access_token": access, "refresh_token": refresh,
                             "id_token": id_token, "token_type": "Bearer", "expires_in": 0, "scope": scope});
@@ -10889,7 +10912,13 @@ impl ChatGpt {
                             (200, "application/json", meta.to_string())
                         }
                         "POST /oauth/revoke" => (200, "text/plain", String::new()),
+                        "GET /v1/models" if auth.contains("other-at") => {
+                            let models =
+                                json!({"models": [{"slug": "gpt-other", "visibility": "list"}]});
+                            (200, "application/json", models.to_string())
+                        }
                         "GET /v1/models" => {
+                            drop(listing.lock().unwrap());
                             let models = json!({"models": [
                                 {"slug": "hidden", "visibility": "hide"},
                                 {"slug": "gpt-test", "display_name": "GPT Test", "visibility": "list"},
@@ -11364,7 +11393,9 @@ fn the_log_of_a_failed_chatgpt_sign_in_holds_no_code_state_or_address() {
     let mut w = Window::connect(&home);
     let url = begin_chatgpt(&mut w, false);
     // The stand-in's refusal repeats the code, as a server may.
-    come_back(&mut w, &openai, &url, "code=bad-c0de&client_id=oaiapp_1");
+    let changed = come_back(&mut w, &openai, &url, "code=bad-c0de&client_id=oaiapp_1");
+    let said = changed["error"].as_str().unwrap();
+    assert!(said.ends_with("): invalid_grant"), "{said}");
     let url2 = begin_chatgpt(&mut w, false);
     let state = query_param(&url2, "state").unwrap();
     let what = format!("error=denied&error_description=see%20http%3A%2F%2Fx%2F%3Fstate%3D{state}");
@@ -11416,6 +11447,157 @@ fn a_renewal_that_ran_while_another_chatgpt_account_signed_in_is_ended_not_kept(
             .iter()
             .any(|r| r.contains("token=other-rt") && r.contains("client_id=oaiapp_2"))
     });
+}
+
+/// The browser comes back to `url` for the second account; nothing is waited for.
+fn call_back_for_another(openai: &ChatGpt, url: &str) {
+    *openai.nonce.lock().unwrap() = query_param(url, "nonce").unwrap();
+    let back = format!(
+        "{}?code=c0de&client_id=oaiapp_2&state={}",
+        query_param(url, "redirect_uri").unwrap(),
+        query_param(url, "state").unwrap()
+    );
+    assert_eq!(ureq::get(&back).call().unwrap().status(), 200);
+}
+
+/// How often the session of the refresh token `token` was ended.
+fn revoked(openai: &ChatGpt, token: &str) -> usize {
+    let token = format!("token={token}&");
+    (openai.seen("POST /oauth/revoke").iter())
+        .filter(|r| r.contains(&token))
+        .count()
+}
+
+#[test]
+fn a_chatgpt_sign_in_given_up_while_its_code_is_traded_changes_nothing() {
+    let openai = ChatGpt::start();
+    let (home, _service) = chatgpt_home("chatgpt-trading", &openai, None);
+    let mut w = Window::connect(&home);
+    for (n, end) in ["cancel", "sign out", "start anew"].into_iter().enumerate() {
+        sign_in_chatgpt(&mut w, &openai);
+        let held = openai.exchange.lock().unwrap();
+        let url = begin_chatgpt(&mut w, true);
+        call_back_for_another(&openai, &url);
+        eventually("the code is being traded", || {
+            let trades = openai.seen("POST /api/accounts/oauth/token");
+            trades.iter().filter(|r| r.contains("oaiapp_2")).count() == n + 1
+        });
+        // Given back before the trade began, not when the trade is over.
+        let port = std::net::TcpStream::connect(("127.0.0.1", callback_port(&url)));
+        assert!(port.is_err(), "{end}: the port is still held");
+        let (signed_in, waiting) = match end {
+            "cancel" => {
+                w.ok("cancel_chatgpt_sign_in", json!({}));
+                (true, None)
+            }
+            "sign out" => {
+                w.ok("sign_out_chatgpt", json!({}));
+                (false, None)
+            }
+            _ => (true, Some(begin_chatgpt(&mut w, true))),
+        };
+        drop(held);
+        eventually("the unwanted session is ended", || {
+            revoked(&openai, "other-rt") == n + 1
+        });
+        // Whatever the attempt's end had to say came before this answer.
+        let id = w.send("get_chatgpt", json!({}));
+        let reply = w.wait_for(|f| {
+            assert!(f["type"] != "chatgpt_changed", "{end}: {f}");
+            f["type"] == "response" && f["id"] == id.as_str()
+        });
+        assert_eq!(
+            reply["data"],
+            json!({"signedIn": signed_in, "registered": true, "signingIn": waiting}),
+            "{end}"
+        );
+        w.ok("cancel_chatgpt_sign_in", json!({}));
+    }
+}
+
+#[test]
+fn chatgpt_tokens_that_are_refused_or_cannot_be_saved_are_ended() {
+    let openai = ChatGpt::start();
+    let (home, _service) = chatgpt_home("chatgpt-unused", &openai, None);
+    let mut w = Window::connect(&home);
+    for (n, code) in ["noplan-c0de", "nonce-c0de"].into_iter().enumerate() {
+        let url = begin_chatgpt(&mut w, false);
+        let what = format!("code={code}&client_id=oaiapp_1");
+        let changed = come_back(&mut w, &openai, &url, &what);
+        assert!(changed["error"].is_string(), "{changed}");
+        eventually("the unused session is ended", || {
+            revoked(&openai, "plan-rt-1") == n + 1
+        });
+    }
+    let db = rusqlite::Connection::open(home.join("app.db")).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER unsaved BEFORE INSERT ON chatgpt BEGIN SELECT RAISE(FAIL, 'no'); END;",
+    )
+    .unwrap();
+    let url = begin_chatgpt(&mut w, false);
+    let changed = come_back(&mut w, &openai, &url, "code=c0de&client_id=oaiapp_1");
+    assert_eq!(changed["error"], "the sign-in could not be saved");
+    eventually("the session that was not saved is ended", || {
+        revoked(&openai, "plan-rt-1") == 3
+    });
+}
+
+#[test]
+fn a_model_list_of_the_chatgpt_account_left_behind_is_not_kept() {
+    build_engine();
+    let openai = ChatGpt::start();
+    let home = home("chatgpt-list");
+    let _service = Service::start_with(&home, |c| {
+        c.env_remove("APPD_ENGINE")
+            .env("BATE_CHATGPT_AUTH", &openai.base)
+            .env("BATE_CHATGPT_API", format!("{}/v1", openai.base));
+    });
+    let mut w = Window::connect(&home);
+    sign_in_chatgpt(&mut w, &openai);
+    let bot = w.create_bot();
+    let held = openai.listing.lock().unwrap();
+    // A bot with no model: the list of the plan is asked for before its first call.
+    w.ok("prompt", json!({"bot": bot, "nonce": "n1", "text": "hi"}));
+    eventually("the list is under way", || {
+        !openai.seen("GET /v1/models").is_empty()
+    });
+    let url = begin_chatgpt(&mut w, true);
+    let changed = come_back(&mut w, &openai, &url, "code=c0de&client_id=oaiapp_2");
+    assert_eq!(changed["error"], Value::Null, "{changed}");
+    drop(held);
+    let end = w.wait_for(|f| f["entry"]["type"] == "turn_end");
+    assert!(
+        (end["entry"]["error"].as_str()).is_some_and(|e| e.contains("sign-in changed")),
+        "{end}"
+    );
+    let bots = w.ok("list_bots", json!({}))["bots"].clone();
+    assert!(bots[0]["model"].is_null(), "{bots}");
+}
+
+#[test]
+fn a_chatgpt_sign_out_that_fails_leaves_the_waiting_sign_in() {
+    let openai = ChatGpt::start();
+    let home = home("chatgpt-no-sign-out");
+    let _service = start_asking(&home, |c| {
+        c.env("BATE_CHATGPT_AUTH", &openai.base)
+            .env("BATE_CHATGPT_API", format!("{}/v1", openai.base));
+    });
+    let mut w = Window::connect(&home);
+    for account in ["chatgpt.access", "chatgpt.refresh"] {
+        say_yes(&home, account);
+    }
+    sign_in_chatgpt(&mut w, &openai);
+    let url = begin_chatgpt(&mut w, true);
+    forget_yes(&home, "chatgpt.access");
+    forget_yes(&home, "chatgpt.refresh");
+    assert_eq!(
+        refused(&mut w, "sign_out_chatgpt", json!({})),
+        "keychain_waiting"
+    );
+    say_yes(&home, "chatgpt.access");
+    say_yes(&home, "chatgpt.refresh");
+    w.wait_for(|f| f["type"] == "keychain_changed");
+    assert_eq!(w.ok("get_chatgpt", json!({}))["signingIn"], url.as_str());
 }
 
 /// A stand-in for the release host: serves the files put in it, by path.

@@ -794,15 +794,19 @@ impl State {
         };
         let mut requests = self.event(&frame);
         if let Some(kind) = frame["type"].as_str() {
-            // A sign-in that failed says why, by the button that began it.
-            if kind == "chatgpt_changed"
-                && let Some(message) = frame["error"].as_str()
-            {
-                let failure = Failure {
-                    message: message.to_owned(),
-                    code: "sign_in_failed".to_owned(),
-                };
-                self.pages.saves.failed("settings:run:chatgpt", failure);
+            // A sign-in that failed says why, by the button that began it; any other news of
+            // the sign-in (a new attempt, a success) takes that away.
+            if kind == "chatgpt_changed" {
+                match frame["error"].as_str() {
+                    Some(message) => {
+                        let failure = Failure {
+                            message: message.to_owned(),
+                            code: "sign_in_failed".to_owned(),
+                        };
+                        self.pages.saves.failed("settings:run:chatgpt", failure);
+                    }
+                    None => self.pages.saves.clear("settings:run:chatgpt"),
+                }
             }
             for resource in self.pages.stale(kind, &frame) {
                 requests.push(self.fetch(&resource));

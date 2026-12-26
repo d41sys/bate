@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { chatgptActions, type ChatGptSign } from "./chatgpt.ts";
+import { chatgptActions, type ChatGptSign, signInError } from "./chatgpt.ts";
 import { ChatGptActions } from "./ChatGptActions.tsx";
 import { Devices } from "./Devices.tsx";
 import { Group, Problem, Saved, Setting, useSaves } from "./Form.tsx";
@@ -84,14 +84,18 @@ function Appearance() {
 
 function ChatGpt() {
   const [sign, setSign] = useState<ChatGptSign>();
-  const { run, fail, error } = useSaves();
+  const { run, fail, clear, error } = useSaves();
   useEffect(() => {
     // `run`: a failure shows, and a read that works after it takes the failure away (macOS answered).
     const load = () => void run("load", request<ChatGptSign>("get_chatgpt").then(setSign));
     load();
     return listen((frame) => {
       if (frame.type !== "chatgpt_changed" && frame.type !== "keychain_changed") return;
-      if (typeof frame.error === "string") fail("chatgpt", frame.error);
+      if (frame.type === "chatgpt_changed") {
+        const why = signInError(frame);
+        if (why) fail("chatgpt", why);
+        else clear("chatgpt");
+      }
       load();
     });
   }, []);
@@ -106,6 +110,7 @@ function ChatGpt() {
         <Setting
           title={sign?.signedIn ? "Signed in" : "Not signed in"}
           hint={sign?.signedIn ? "Every bot runs on your ChatGPT plan, not on the model server." : "Bots then run on your ChatGPT plan. The sign-in happens in your browser."}
+          wide
         >
           <div className="actions">
             <ChatGptActions actions={actions.sign} run={ran} />
@@ -116,7 +121,7 @@ function ChatGpt() {
         <>
           <p role="status">Waiting for your browser…</p>
           <div className="actions">
-            <ChatGptActions actions={actions.waiting} url={sign?.signingIn} run={ran} />
+            <ChatGptActions actions={actions.waiting} url={sign?.signingIn} short run={ran} />
           </div>
         </>
       )}
