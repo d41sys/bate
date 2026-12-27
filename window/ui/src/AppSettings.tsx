@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { chatgptActions, type ChatGptSign, signInError } from "./chatgpt.ts";
+import { chatgptActions, type ChatGptSign, IF_REFUSED, signInError } from "./chatgpt.ts";
 import { ChatGptActions } from "./ChatGptActions.tsx";
 import { Devices } from "./Devices.tsx";
 import { Group, Problem, Saved, Setting, useSaves } from "./Form.tsx";
@@ -120,6 +120,7 @@ function ChatGpt() {
       {actions && actions.waiting.length > 0 && (
         <>
           <p role="status">Waiting for your browser…</p>
+          {sign?.reusing && <p className="note">{IF_REFUSED}</p>}
           <div className="actions">
             <ChatGptActions actions={actions.waiting} url={sign?.signingIn} short run={ran} />
           </div>

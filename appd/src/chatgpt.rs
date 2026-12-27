@@ -84,10 +84,17 @@ pub struct Pending {
     host_id: String,
     /// The registration this sign-in is for; none when Bate is to be registered.
     client_id: Option<String>,
-    /// A registration is saved, so the person can be told to choose another account.
+    /// A registration is saved that an ordinary sign-in would use again.
     registered: bool,
     /// Set when the attempt is given up: it stops waiting and gives its port back.
     pub over: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Pending {
+    /// The saved registration this sign-in uses; none when Bate is to be registered.
+    pub fn saved_registration(&self) -> Option<&str> {
+        self.client_id.as_deref()
+    }
 }
 
 /// Why a sign-in gave no tokens: what the person is told, and what the log says, which never
@@ -95,6 +102,8 @@ pub struct Pending {
 pub struct Refused {
     pub said: String,
     pub log: String,
+    /// The browser never came back.
+    pub unanswered: bool,
 }
 
 impl From<String> for Refused {
@@ -103,6 +112,7 @@ impl From<String> for Refused {
         Refused {
             said: why.clone(),
             log: why,
+            unanswered: false,
         }
     }
 }
@@ -160,13 +170,15 @@ fn wait() -> Duration {
 }
 
 /// Starts a sign-in: listens for the browser, and gives the address to open in it. With
-/// `old`, the sign-in is for that registration; without, or for `another` account, Bate is
+/// `old`, the sign-in is for that registration; without, for `another` account, or when the
+/// registration is `suspect` (nobody came back from the last sign-in that used it), Bate is
 /// registered first, on the same host.
 pub fn begin(
     auth: &str,
     api: &str,
     old: Option<&Saved>,
     another: bool,
+    suspect: bool,
 ) -> Result<(Pending, String), String> {
     // The documented port; another when it is taken (only the port may differ).
     let listener = TcpListener::bind("127.0.0.1:1455")
@@ -182,8 +194,10 @@ pub fn begin(
         nonce: random_hex(16),
         verifier: random_hex(32),
         host_id: old.map_or_else(new_host_id, |s| s.host_id.clone()),
-        client_id: old.filter(|_| !another).map(|s| s.client_id.clone()),
-        registered: old.is_some(),
+        client_id: old
+            .filter(|_| !another && !suspect)
+            .map(|s| s.client_id.clone()),
+        registered: old.is_some() && !suspect,
         over: Default::default(),
     };
     let challenge = oauth::base64url(&oauth::sha256(pending.verifier.as_bytes()));
@@ -224,8 +238,10 @@ pub fn finish(
         if why != TIMED_OUT {
             return Refused::from(why);
         }
-        let next = if pending.registered {
-            "or you use a different account now, choose Use another account"
+        let next = if pending.client_id.is_some() {
+            "sign in again: Bate then registers anew"
+        } else if pending.registered {
+            "choose Use another account again"
         } else {
             "sign in again"
         };
@@ -234,6 +250,7 @@ pub fn finish(
                 "ChatGPT did not come back to Bate. If its page showed an error, {next}."
             ),
             log: why,
+            unanswered: true,
         }
     })?;
     let field = |name: &str| param(&query, name);
@@ -255,6 +272,7 @@ pub fn finish(
         return Err(Refused {
             said,
             log: format!("ChatGPT refused the sign-in: {}", word(&error)),
+            unanswered: false,
         });
     }
     let code = field("code").ok_or("the browser came back without a code")?;
@@ -285,6 +303,7 @@ pub fn finish(
     let (ok, status, text) = grant(&pending.auth, &fields).map_err(|said| Refused {
         said,
         log: "cannot reach the sign-in server".to_owned(),
+        unanswered: false,
     })?;
     if !ok {
         // The status and the error word only: the answer may repeat the code.
@@ -318,6 +337,7 @@ fn take_tokens(saved: Saved, tokens: &Value, nonce: &str) -> Result<Saved, Refus
                 "signed in, but use of the ChatGPT plan was not granted (scopes: {granted})"
             ),
             log: "signed in, but use of the ChatGPT plan was not granted".to_owned(),
+            unanswered: false,
         });
     }
     // shortcut: the ID token's signature is not checked: it came straight from OpenAI over

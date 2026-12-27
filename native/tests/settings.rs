@@ -304,9 +304,10 @@ fn another_chatgpt_account_is_offered_where_a_registration_is_saved() {
 fn a_waiting_chatgpt_sign_in_can_be_opened_again_replaced_or_cancelled() {
     for signed_in in [false, true] {
         let mut w = world();
+        // Signed out, the wait is for the saved registration; signed in, for another account.
         let state = Arc::new(Mutex::new(
             json!({"signedIn": signed_in, "registered": true,
-            "signingIn": "https://auth.example.net/waiting"}),
+            "signingIn": "https://auth.example.net/waiting", "reusing": !signed_in}),
         ));
         keeps(&w, "get_chatgpt", &state);
         let flip = Arc::clone(&state);
@@ -318,6 +319,8 @@ fn a_waiting_chatgpt_sign_in_can_be_opened_again_replaced_or_cancelled() {
         open(&mut w);
         category(&mut w, "chatgpt");
         assert!(shows(&mut w.rt, "Waiting for your browser…"));
+        let refused = "If the page shows an error, use another account.";
+        assert_eq!(shows(&mut w.rt, refused), !signed_in);
         assert!(!has_key(&mut w.rt, "settings-sign-in"));
         assert_eq!(has_key(&mut w.rt, "settings-sign-out"), signed_in);
         press(&mut w, "settings-reopen");
