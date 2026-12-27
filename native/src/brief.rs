@@ -208,21 +208,29 @@ pub fn card(
     let first = (card.actions.iter()).position(|a| a.status == ActionStatus::Pending);
     for (at, act) in card.actions.iter().enumerate() {
         let main = main && first == Some(at);
-        out = out.child(action(cx, app, k, place, &card.bot, &card.id, act, main));
+        let on = On {
+            place,
+            bot: &card.bot,
+            card: &card.id,
+        };
+        out = out.child(action(cx, app, k, on, act, main));
     }
     out
 }
 
-/// The row of one action of the card `card` of `bot`; `place` starts its elements' keys, and
-/// `main` makes its Approve the main button.
-#[allow(clippy::too_many_arguments)]
+/// The card an action is on, and the `place` that shows it, which starts its elements' keys.
+pub struct On<'a> {
+    pub place: &'a str,
+    pub bot: &'a str,
+    pub card: &'a str,
+}
+
+/// The row of one action of a card; `main` makes its Approve the main button.
 pub fn action(
     cx: &Cx,
     app: &App,
     k: &Tokens,
-    place: &str,
-    bot: &str,
-    card: &str,
+    On { place, bot, card }: On<'_>,
     act: &BriefAction,
     main: bool,
 ) -> V {

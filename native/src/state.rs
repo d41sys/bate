@@ -540,7 +540,9 @@ struct Follow {
     /// `prompt`, or `steer` to put the words into the turn that runs.
     command: &'static str,
     fields: Value,
-    text: String,
+    message: Unsent,
+    /// The nonce of the message it takes the place of.
+    entry: String,
     edit: bool,
 }
 
@@ -1605,10 +1607,19 @@ impl State {
                 fields["mode"] = json!("plan");
             }
         }
+        let open = self.open.clone();
         let follow = Follow {
+            message: Unsent {
+                id: self.next_id + 1,
+                bot: open.as_ref().map(|o| o.bot.clone()).unwrap_or_default(),
+                conversation: open.and_then(|o| o.conversation),
+                nonce: fields["nonce"].as_str().map(str::to_owned),
+                text: text.to_owned(),
+                after: 0,
+            },
             command,
             fields,
-            text: text.to_owned(),
+            entry: entry.to_owned(),
             edit,
         };
         vec![self.request(Asked::Rewind { follow }, "rewind", rewind)]
@@ -1996,6 +2007,12 @@ impl State {
                     message,
                     edit: false,
                 } => Some(message),
+                // Whether it went back is told by the message it was to replace: that one is there
+                // still, or its words are nowhere.
+                Asked::Rewind { follow } if !follow.edit => Some(Unsent {
+                    nonce: Some(follow.entry),
+                    ..follow.message
+                }),
                 _ => None,
             }));
         self.lost[from..].sort_by_key(|m| m.id);
@@ -2178,18 +2195,11 @@ impl State {
                 let Follow {
                     command,
                     fields,
-                    text,
+                    mut message,
                     edit,
+                    ..
                 } = follow;
-                let of = |name: &str| fields[name].as_str().map(str::to_owned);
-                let message = Unsent {
-                    id: self.next_id + 1,
-                    bot: of("bot").unwrap_or_default(),
-                    conversation: of("conversation"),
-                    nonce: of("nonce"),
-                    text,
-                    after: 0,
-                };
+                message.id = self.next_id + 1;
                 vec![self.request(Asked::Prompt { message, edit }, command, fields)]
             }
             Asked::Prompt { edit, .. } => {
@@ -3185,6 +3195,43 @@ mod tests {
                 assert_eq!(state.take_returned(), back, "at work: {at_work}");
             }
         }
+    }
+
+    #[test]
+    fn a_retry_the_connection_was_lost_in_gives_its_words_back_only_if_it_went_back() {
+        let old = json!({"type": "prompt", "nonce": "n0", "text": "hi"});
+        let new = json!({"type": "prompt", "nonce": "n1", "text": "hi"});
+        // `rewound`: the service answered the rewind, and the message was on its way.
+        for (rewound, entries, back) in [
+            (false, vec![], vec!["hi"]),
+            (false, vec![entry(1, old)], vec![]),
+            (true, vec![], vec!["hi"]),
+            (true, vec![entry(3, new)], vec![]),
+        ] {
+            let mut state = opened();
+            let rewind = find(&state.retry("n0", "hi", "n1"), "rewind");
+            if rewound {
+                find(&state.line(&ok(&rewind, json!({}))), "prompt");
+            }
+            let open = connected_again(&mut state);
+            state.line(&ok(&open, history("c1", entries)));
+            assert_eq!(state.take_returned(), back, "rewound: {rewound}");
+            assert!(!state.changing());
+        }
+    }
+
+    #[test]
+    fn a_retry_refused_after_the_person_went_elsewhere_waits_in_its_own_conversation() {
+        let mut state = opened();
+        let rewind = find(&state.retry("n0", "hi", "n1"), "rewind");
+        let other = find(&state.open("b2", None), "open_bot");
+        let prompt = find(&state.line(&ok(&rewind, json!({}))), "prompt");
+        state.line(&ok(&other, history("c9", Vec::new())));
+        state.line(&refused(&prompt, "no"));
+        assert!(state.take_returned().is_empty());
+        let back = find(&state.open("b1", Some("c1")), "open_bot");
+        state.line(&ok(&back, history("c1", Vec::new())));
+        assert_eq!(state.take_returned(), ["hi"]);
     }
 
     #[test]
