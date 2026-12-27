@@ -189,10 +189,14 @@ fn a_refused_call_is_not_named_as_done_however_long_its_command_is() {
         })
         .expect("the row"),
     );
-    let message = by_text(&mut rt, "Do it.");
+    let band = find(&tree, &|n| {
+        n["key"].as_str().is_some_and(|k| k.starts_with("said-"))
+    })
+    .map(bounds_of)
+    .expect("the person's message, as wide as the column");
     assert!(
-        row.x + row.w <= message.x + message.w + 24.0,
-        "{row:?} runs past the column, {message:?}"
+        row.x + row.w <= band.x + band.w + 0.5,
+        "{row:?} runs past the column, {band:?}"
     );
 }
 

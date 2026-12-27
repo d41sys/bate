@@ -267,7 +267,7 @@ fn the_fold_shows_the_fields_left_aligned_and_a_second_gap_under_its_summary() {
     let url = by_key(&mut w.rt, "first-url:box");
     let pad = words(&rule("main > .first-run", "padding"));
     // The fields are inside their choice's tile, which pads them.
-    let side = px(&pad[0]) + native::tokens::SPACE_3;
+    let side = px(&pad[0]) + native::tokens::SPACE_4;
     near(
         url.x - card.x,
         side,

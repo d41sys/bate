@@ -333,11 +333,7 @@ fn card(cx: &Cx, app: &App, item: &AttentionItem, section: Section, k: &Tokens) 
         })
         .radius(RADIUS_L)
         // One card look; what needs the person has the wash of what is at stake.
-        .fill(match (needs, risk) {
-            (true, Some(RiskCategory::Payment | RiskCategory::Delete)) => k.diff_del,
-            (true, _) => k.warn_soft,
-            (false, _) => k.bg_card,
-        })
+        .fill(if needs { ask::wash(risk, k) } else { k.bg_card })
         .child(open);
     for q in &item.questions {
         card = card.child(ask::card(

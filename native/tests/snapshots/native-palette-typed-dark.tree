@@ -193,8 +193,8 @@ generic @0,0,1180,760
         generic @654.4,68,75.66,2
       generic @350,70,732,1
    generic #log-rows-b1-c-b1 @264,73,916,571
-    generic #log @264,73,916,571 sc=0,538,0,538 end
-     list #rows-b1-c-b1 @264,-465,916,1109 ls=8,3,7
+    generic #log @264,73,916,571 sc=0,560,0,560 end
+     list #rows-b1-c-b1 @264,-487,916,1131 ls=8,3,7
       generic #14 @264,-190,916,594 i=3
        generic @362,-190,720,594
         generic #m14 @362,-182,720,578
@@ -272,8 +272,8 @@ generic @0,0,1180,760
        generic @264,420,916,62
         group @362,420,720,62 lb="You"
          generic #said-17 @362,428,720,46
-          generic @378,440,688,22
-           text @378,440,688,22 t="Yes, please. Start with the plums and keep it short."
+          generic @378,440,448,22
+           text @378,440,448,22 t="Yes, please. Start with the plums and keep it short."
           generic @932.21,438,139.79,26
            generic @932.21,438,104,26
             button #copy-17 @932.21,438,26,26 lb="Copy the message" tab tip="Copy the message"

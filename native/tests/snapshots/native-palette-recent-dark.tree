@@ -187,8 +187,8 @@ generic @0,0,1180,760
        generic @264,89,916,62
         group @362,89,720,62 lb="You"
          generic #said-1 @362,97,720,46
-          generic @378,109,688,22
-           text @378,109,688,22 t="Pack the list for the trip."
+          generic @378,109,448,22
+           text @378,109,448,22 t="Pack the list for the trip."
           generic @893.04,107,178.96,26
            generic @893.04,107,104,26
             button #copy-1 @893.04,107,26,26 lb="Copy the message" tab tip="Copy the message"

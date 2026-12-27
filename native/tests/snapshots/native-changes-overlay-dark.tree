@@ -193,8 +193,8 @@ generic @0,0,820,700
         generic @580.4,68,75.66,2
       generic @276,70,520,1
    generic #log-rows-b1-c-b1 @264,73,556,511
-    generic #log @264,73,556,511 sc=0,754,0,754 end
-     list #rows-b1-c-b1 @264,-681,556,1265 ls=11,3,10
+    generic #log @264,73,556,511 sc=0,776,0,776 end
+     list #rows-b1-c-b1 @264,-703,556,1287 ls=11,3,10
       generic #14 @264,-406,556,594 i=3
        generic @288,-406,508,594
         generic #m14 @288,-398,508,578

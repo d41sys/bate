@@ -396,3 +396,18 @@ pub fn category(w: &mut World, id: &str) {
     press(w, &format!("settings-nav-{id}"));
     w.rt.finish_rows();
 }
+
+/// The keys of the elements that start with `prefix`.
+pub fn keys_with(rt: &mut Runtime<App>, prefix: &str) -> Vec<String> {
+    fn walk(node: &Value, prefix: &str, out: &mut Vec<String>) {
+        if let Some(key) = node["key"].as_str().filter(|k| k.starts_with(prefix)) {
+            out.push(key.to_owned());
+        }
+        for child in node["children"].as_array().into_iter().flatten() {
+            walk(child, prefix, out);
+        }
+    }
+    let mut out = Vec::new();
+    walk(&rt.tree(), prefix, &mut out);
+    out
+}

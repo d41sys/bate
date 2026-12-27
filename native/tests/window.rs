@@ -583,21 +583,6 @@ fn the_dots_under_the_last_message_breathe_while_the_bot_works_and_go_when_it_st
 
 // ---- What is done with a message shows while it is pointed at ----
 
-/// The keys of the elements that start with `prefix`.
-fn keys_with(rt: &mut Runtime<App>, prefix: &str) -> Vec<String> {
-    fn walk(node: &Value, prefix: &str, out: &mut Vec<String>) {
-        if let Some(key) = node["key"].as_str().filter(|k| k.starts_with(prefix)) {
-            out.push(key.to_owned());
-        }
-        for child in node["children"].as_array().into_iter().flatten() {
-            walk(child, prefix, out);
-        }
-    }
-    let mut out = Vec::new();
-    walk(&rt.tree(), prefix, &mut out);
-    out
-}
-
 /// How many pictures (signs) are drawn inside `area`.
 fn signs_in(rt: &mut Runtime<App>, area: Rect) -> usize {
     rt.frame()
@@ -2322,6 +2307,12 @@ fn resize_to(w: &mut World, width: f32) {
         &mut w.rt,
         weft_platform::WindowInfo {
             size: weft::Size::new(width, 800.0),
+            // As a Mac says it for a content that runs under the title bar.
+            inset: weft_platform::Inset {
+                leading: 87.0,
+                trailing: 0.0,
+                height: 36.0,
+            },
             ..Default::default()
         },
     );
@@ -2354,6 +2345,56 @@ fn the_drawer_is_open_only_when_it_is_asked_for() {
     resize_to(&mut w, 1180.0);
     resize_to(&mut w, 620.0);
     assert!(!drawer_open(&mut w), "widened and narrowed");
+}
+
+#[test]
+fn a_narrow_window_keeps_clear_of_its_own_buttons() {
+    let mut w = opened("b1");
+    resize_to(&mut w, 620.0);
+    let toggle = by_key(&mut w.rt, "nav-toggle");
+    assert!(toggle.y >= native::tokens::TITLEBAR_H, "{toggle:?}");
+    press(&mut w, "nav-toggle");
+    rest(&mut w.rt);
+    let new = by_key(&mut w.rt, "new-conversation");
+    assert!(new.x > 90.0, "beside the buttons: {new:?}");
+    let search = by_key(&mut w.rt, "search");
+    assert!(search.y >= native::tokens::TITLEBAR_H, "{search:?}");
+    press(&mut w, "nav-scrim");
+    assert!(!drawer_open(&mut w), "a press outside shuts it");
+}
+
+#[test]
+fn a_question_that_can_lose_data_is_red_in_the_chat_on_today_and_on_activity() {
+    use native::tokens::Tokens;
+    let mut data = Data::sample();
+    data.questions.get_mut("b3").expect("Bram asks")[0]["risk"] = json!({
+        "category": proto::risk::RiskCategory::Delete, "action": "Delete the notes",
+        "target": "notes", "impact": "They cannot be brought back."
+    });
+    let mut w = opened_on(data, "b3");
+    rest(&mut w.rt);
+    let red = rgb(Tokens::of(Scheme::Light).diff_del);
+    let is_red = |w: &mut World, prefix: &str| {
+        let key = keys_with(&mut w.rt, prefix)
+            .into_iter()
+            .next()
+            .unwrap_or_else(|| panic!("no {prefix}"));
+        let card = by_key(&mut w.rt, &key);
+        let at = ((card.x + 6.0) as usize, (card.y + card.h / 2.0) as usize);
+        if let Some(seen) = pixel(&mut w.rt, at.0, at.1) {
+            assert!(
+                seen.iter().zip(red).all(|(a, b)| a.abs_diff(b) <= 2),
+                "{key}: {seen:?}, not {red:?}"
+            );
+        }
+    };
+    is_red(&mut w, "question-");
+    press(&mut w, "activity");
+    idle(&mut w);
+    is_red(&mut w, "card-");
+    press(&mut w, "today");
+    idle(&mut w);
+    is_red(&mut w, "today-ask-");
 }
 
 #[test]

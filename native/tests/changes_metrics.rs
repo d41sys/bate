@@ -879,3 +879,13 @@ fn the_buttons_under_a_run_and_its_line_have_the_size_the_padding_the_gap_and_th
         "they share a middle (align-items: center)",
     );
 }
+
+/// The window's own buttons stand on whatever is at the window's top left.
+#[test]
+fn a_pane_that_reaches_under_the_windows_buttons_starts_below_them() {
+    let mut w = pane_at((520.0, 700.0));
+    let head = by_key(&mut w.rt, "pane-head");
+    assert!(head.y >= native::tokens::TITLEBAR_H, "{head:?}");
+    let mut w = pane_at((820.0, 700.0));
+    assert!(!has_key(&mut w.rt, "pane-bar"), "it is far from them");
+}

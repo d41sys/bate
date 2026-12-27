@@ -391,7 +391,7 @@ pub fn overlay(app: &App, cx: &Cx, k: &Tokens) -> Vec<V> {
     vec![scrim, sheet]
 }
 
-/// `.pane .grip`: the gap between the two sheets, which resizes the pane when dragged (and by the
+/// `.pane .grip`: the strip before the pane, which resizes the pane when dragged (and by the
 /// arrow keys).
 fn grip(k: &Tokens, width: f32) -> V {
     let handle = el()
@@ -490,8 +490,16 @@ fn aside(app: &App, cx: &Cx, k: &Tokens, width: f32, overlay: bool) -> V {
         })
         // Beside the page one line parts the two; over it the dim does.
         .children((!overlay).then(|| edge(k)))
+        .children(under_buttons(cx, width))
         .child(head)
         .child(inner)
+}
+
+/// Room for the window's own buttons over a pane so wide that it reaches under them.
+pub(crate) fn under_buttons(cx: &Cx, width: f32) -> Option<V> {
+    let inset = cx.titlebar_inset();
+    (inset.height > 0.0 && cx.size().0 - width < inset.leading)
+        .then(|| el().key("pane-bar").titlebar().h(TITLEBAR_H).shrink(0.0))
 }
 
 /// The line between the page and what stands beside it.

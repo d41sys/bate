@@ -535,9 +535,9 @@ fn fold(
             || {
                 fields().pad_edges(weft::Edges {
                     top: SPACE_1,
-                    right: SPACE_3,
-                    bottom: SPACE_3,
-                    left: SPACE_3,
+                    right: SPACE_4,
+                    bottom: SPACE_4,
+                    left: SPACE_4,
                 })
             },
         ),
@@ -603,7 +603,7 @@ fn card(cx: &Cx, app: &App, k: &Tokens) -> V {
                 url,
                 sign.as_ref().is_some_and(|c| c.reusing),
             )
-            .pad_xy(SPACE_3, SPACE_2),
+            .pad_xy(SPACE_4, SPACE_3),
         ),
         None => {
             let choice = tile(
@@ -624,9 +624,9 @@ fn card(cx: &Cx, app: &App, k: &Tokens) -> V {
                     row()
                         .pad_edges(weft::Edges {
                             top: 0.0,
-                            right: SPACE_1,
-                            bottom: SPACE_1,
-                            left: SPACE_1,
+                            right: SPACE_2,
+                            bottom: SPACE_2,
+                            left: SPACE_2,
                         })
                         .child(another),
                 )

@@ -601,7 +601,7 @@ pub fn pane(app: &App, cx: &Cx, k: &Tokens) -> Option<V> {
             .exit(crate::controls::arrive())
             .shrink(0.0)
             .child(grip(app, k, width))
-            .child(aside(app, k, width, false)),
+            .child(aside(app, cx, k, width, false)),
     )
 }
 
@@ -640,7 +640,7 @@ pub fn overlay(app: &App, cx: &Cx, k: &Tokens) -> Vec<V> {
             row()
                 .h_full()
                 .child(grip(app, k, width))
-                .child(aside(app, k, width, true)),
+                .child(aside(app, cx, k, width, true)),
         );
     vec![scrim, sheet]
 }
@@ -651,7 +651,7 @@ fn frame(app: &App, cx: &Cx) -> Option<(f32, bool)> {
     Some(placed(app.changes.want.unwrap_or(PANE_W), cx.size().0))
 }
 
-/// `.pane .grip`: the gap between the two sheets, which resizes the pane when dragged (and by the
+/// `.pane .grip`: the strip before the pane, which resizes the pane when dragged (and by the
 /// arrow keys).
 fn grip(app: &App, k: &Tokens, width: f32) -> V {
     let _ = app;
@@ -697,7 +697,7 @@ fn grip(app: &App, k: &Tokens, width: f32) -> V {
 }
 
 /// `aside.pane`: a sheet with its head, and the changes under it.
-fn aside(app: &App, k: &Tokens, width: f32, overlay: bool) -> V {
+fn aside(app: &App, cx: &Cx, k: &Tokens, width: f32, overlay: bool) -> V {
     let name = app
         .changes
         .open
@@ -747,6 +747,7 @@ fn aside(app: &App, k: &Tokens, width: f32, overlay: bool) -> V {
             left: SPACE_3,
         })
         .children((!overlay).then(|| crate::pane::edge(k)))
+        .children(crate::pane::under_buttons(cx, width))
         .child(head)
         .child(changes(app, k))
 }

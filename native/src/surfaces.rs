@@ -802,8 +802,8 @@ fn target_of(app: &App, drawn: &Option<String>) -> Option<String> {
         .or_else(|| drawn.clone())
 }
 
-/// `[aria-selected]`: a row, node or line that can be chosen is filled when it is chosen, and
-/// has a bar at its start (`inset 3px 0 0 ink`). A press chooses it, a double click opens it.
+/// `[aria-selected]`: a row, node or line that can be chosen is filled when it is chosen.
+/// A press chooses it, a double click opens it.
 fn pickable(k: &Tokens, id: &str, on: bool, key: String, cell: V, first: bool) -> V {
     let (press_id, key_id, open_id) = (id.to_owned(), id.to_owned(), id.to_owned());
     let mut c = cell

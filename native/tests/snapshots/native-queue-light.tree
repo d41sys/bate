@@ -191,8 +191,8 @@ generic @0,0,900,720
        generic @264,89,636,62
         group @288,89,588,62 lb="You"
          generic #said-1 @288,97,588,46
-          generic @304,109,556,22
-           text @304,109,556,22 t="Rename the crates in the barn folder."
+          generic @304,109,316,22
+           text @304,109,316,22 t="Rename the crates in the barn folder."
           generic @687.04,107,178.96,26
            generic @687.04,107,104,26
             button #copy-1 @687.04,107,26,26 lb="Copy the message" tab tip="Copy the message"

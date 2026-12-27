@@ -320,7 +320,8 @@ fn chip(nonce: &str, at: usize, file: &Entry, is_open: bool, gone: bool, k: &Tok
         .focusable()
         .focus_ring(k.accent)
         .tip(mark_plain(&file.path))
-        .child(sign(glyph, 14.0, k.fg_muted))
+        // The open one's sign is in the ink too: bolder words would move the chips beside it.
+        .child(sign(glyph, 14.0, if is_open { k.fg } else { k.fg_muted }))
         .child(
             text(name)
                 .max_lines(1)

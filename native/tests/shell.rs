@@ -2085,6 +2085,17 @@ fn a_card_taller_than_its_window_keeps_the_main_button_in_view_and_says_that_it_
     assert!(has_key(&mut s.w.rt, "first-run-more"));
 }
 
+#[test]
+fn a_first_run_too_high_for_its_window_says_that_there_is_more_below() {
+    let mut s = shell_from(Setup {
+        signed_in: false,
+        bots: false,
+        size: (640.0, 480.0),
+        ..Setup::new()
+    });
+    assert!(has_key(&mut s.w.rt, "first-run-more"));
+}
+
 // ---- A chat with no model ----
 
 #[test]

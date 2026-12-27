@@ -34,8 +34,8 @@ use crate::tokens::*;
 use crate::voice::{self, VoiceState};
 use weft::motion::Motion;
 use weft::{
-    Align, Color, ColorExt, Cursor, Cx, Edges, El, Justify, Reorder, Role, col, el, list, row,
-    text, text_area, wrap_row,
+    Align, Color, ColorExt, Cursor, Cx, Edges, El, Justify, Placement, Rect, Reorder, Role, Side,
+    col, el, list, row, text, text_area, wrap_row,
 };
 use weft_kit::Tone as KitTone;
 use weft_md::{CodeHeader, MdStyle, Quote, TableRules};
@@ -61,7 +61,7 @@ pub(crate) fn side_taken(cx: &Cx) -> f32 {
     if narrow(cx) { 0.0 } else { SIDE_W }
 }
 
-/// What a bubble of the person's is a share of: the room the conversation's column has (the
+/// The room the conversation's column has (the
 /// column is `w_full().max_w(THREAD_W)`, so it is the room up to `THREAD_W`).
 fn column_room(app: &App, cx: &Cx) -> f32 {
     let (w, _) = cx.size();
@@ -85,15 +85,7 @@ pub fn view(app: &App, cx: &Cx) -> V {
     }
     let mut window = window.child(main);
     if narrow(cx) && app.drawer {
-        let width = (cx.size().0 - 4.0 * SPACE_6).min(SIDE_W);
-        let sheet = weft_kit::Sheet::new("nav-drawer", "Bate", weft_kit::Edge::Left)
-            .close_label("Close")
-            .size(width)
-            // The drawer's body has no height of its own to share out: the rows are given one.
-            .child(sidebar(app, cx, &k).h((cx.size().1 - 2.0 * SPACE_5 - SPACE_6).max(0.0)))
-            .on_dismiss(|app: &mut App, _| app.drawer = false)
-            .build(cx);
-        window = window.children(sheet);
+        window = window.children(drawer(app, cx, &k));
     }
     // A pane too wide for the row floats over all of it, with the scrim that closes it.
     for over in changes::overlay(app, cx, &k) {
@@ -108,6 +100,42 @@ pub fn view(app: &App, cx: &Cx) -> V {
         .children(crate::rooms::dialog(app, cx, &k))
         .children(lists::open_list(app, cx, &k))
         .children(crate::palette::view(app, cx, &k))
+}
+
+/// The sidebar over the page of a narrow window, whole: its first bar has the window's own buttons
+/// on it, as it has in a wide one. A press outside it and Escape shut it.
+fn drawer(app: &App, cx: &Cx, k: &Tokens) -> [V; 2] {
+    let (window_w, window_h) = cx.size();
+    let scrim = el()
+        .key("nav-scrim")
+        .absolute()
+        .left(0.0)
+        .top(0.0)
+        .right(0.0)
+        .bottom(0.0)
+        .fill(k.scrim)
+        .enter(crate::controls::arrive())
+        .exit(crate::controls::arrive())
+        .on_press(|app: &mut App| app.drawer = false);
+    let sheet = weft::overlay()
+        .key("nav-drawer")
+        .role(Role::Dialog)
+        .label("Sidebar")
+        .enter(weft::Transition::fade(Motion::ease(SLOW)).offset(-SPACE_5, 0.0))
+        .exit(crate::controls::arrive())
+        .anchor_rect(Rect::new(0.0, 0.0, 0.0, window_h))
+        .placement(Placement::default().side(Side::Right).gap(0.0).margin(0.0))
+        .initial_focus("search")
+        .on_dismiss(|app: &mut App| app.drawer = false)
+        .on_key(|app: &mut App, ev| ev.key == "Escape" && std::mem::take(&mut app.drawer))
+        .h(window_h)
+        .child(
+            sidebar(app, cx, k)
+                .w((window_w - 4.0 * SPACE_6).min(SIDE_W))
+                .h(window_h)
+                .fill(k.bg_side),
+        );
+    [scrim, sheet]
 }
 
 // ---- The sidebar ----
@@ -370,7 +398,7 @@ fn heading(name: &str, count: Option<usize>, add: Option<V>, k: &Tokens) -> V {
             text(count.to_string())
                 .font_size(SIZE_SMALL)
                 .line_height(LEADING)
-                .color(k.fg_muted.with_alpha(0.6)),
+                .color(k.fg_muted),
         );
     }
     let mut line = row()
@@ -698,8 +726,6 @@ fn sidebar(app: &App, cx: &Cx, k: &Tokens) -> V {
             left: SPACE_2,
         })
         .child(above);
-    // The drawer is a sheet over the page, and has the tone of what floats.
-    let ground = if narrow(cx) { k.bg_raised } else { k.bg_side };
     // A row that is only half in sight fades out: there is more to scroll. At the end the
     // padding under the last row is what the fade lies on.
     let rows = col().grow(1.0).h(0.0).child(rows).child(
@@ -708,7 +734,7 @@ fn sidebar(app: &App, cx: &Cx, k: &Tokens) -> V {
             .right(0.0)
             .bottom(0.0)
             .h(SPACE_5)
-            .linear_gradient(180.0, [(0.0, ground.with_alpha(0.0)), (1.0, ground)]),
+            .linear_gradient(180.0, [(0.0, k.bg_side.with_alpha(0.0)), (1.0, k.bg_side)]),
     );
     let panel = col()
         // The window's own buttons are on this bar, which moves the window.
@@ -1456,6 +1482,9 @@ fn turn_took(app: &App, i: usize) -> Option<String> {
     }
 }
 
+/// The room the actions of a message of the person's and its time take at most.
+const ACTIONS_W: f32 = 240.0;
+
 fn user_message(app: &App, cx: &Cx, said: &Said, k: &Tokens) -> Vec<V> {
     let (typed, files) = chat::attached(&said.text);
     let long = chat::is_long(typed);
@@ -1469,7 +1498,13 @@ fn user_message(app: &App, cx: &Cx, said: &Said, k: &Tokens) -> Vec<V> {
     }
     // What the person asked is the head of the turn: a band as wide as the column, which the
     // answer stands under.
+    // The actions lie over the end of the band while it is pointed at: where there is room for it,
+    // the words end before them, so that none is covered.
+    let room = column_room(app, cx) - 2.0 * SPACE_4 - ACTIONS_W;
     let mut words_box = col().clip().child(body);
+    if room >= ACTIONS_W {
+        words_box = words_box.max_w(room);
+    }
     if long && !whole {
         words_box = words_box.h(BUBBLE_FOLDED_H);
     }
@@ -2407,7 +2442,7 @@ fn composer(app: &App, cx: &Cx, k: &Tokens, bot: &Bot) -> V {
             if on { k.accent } else { k.fg_muted },
         ))
         .child(
-            text("Plan")
+            text(if on { "Plan on" } else { "Plan" })
                 .font_size(SIZE_SMALL)
                 .line_height(LEADING_SMALL)
                 .weight(if on { WEIGHT_STRONG } else { 500 })

@@ -69,7 +69,7 @@ const CONTRAST_ROWS: ReadonlyMap<string, readonly [over: string, under: string]>
   ["Secondary text on a tile or a well", ["--fg-muted", "--bg-soft"]],
   ["Secondary text on a control's fill on a tile", ["--fg-muted", "--bg-soft-2"]],
   ["Secondary text on the chosen row", ["--fg-muted", "--bg-current"]],
-  ["Text on the main button", ["--on-ink", "--ink"]],
+  ["Text on the main button", ["--on-lit", "--lit"]],
   ["Link on the page", ["--accent", "--bg"]],
   ["Link on a tile or a well", ["--accent", "--bg-soft"]],
   ["Error text on the page", ["--danger", "--bg"]],

@@ -83,7 +83,7 @@ fn tip(q: &Question, choice: &str, keys: bool) -> Option<String> {
     }
 }
 
-/// One button of a card: weft's button. Allow once alone has a fill, so that one thing leads.
+/// One button of a card: weft's button. Allow once alone is lit, so that one thing leads.
 fn choice_button(
     q: &Question,
     choice: &str,
@@ -123,20 +123,36 @@ fn choice_button(
             })
             .build(cx)
     })
-    .min_w(0.0)
-    // The press that turns it off leaves the focus on it, for when the answer is refused.
-    .focus_when_disabled();
+    .min_w(0.0);
+    // What allows more than once is a button too, quieter than the one that leads.
+    if !matches!(choice, "Approve" | "Deny") {
+        b = b
+            .fill(k.fg.with_alpha(0.08))
+            .hover_fill(k.fg.with_alpha(0.14));
+    }
+    b = b
+        // The press that turns it off leaves the focus on it, for when the answer is refused.
+        .focus_when_disabled();
     if let Some(tip) = tip(q, choice, keys) {
         b = b.tip(tip);
     }
     b
 }
 
-/// The ink of a high-risk category and the fill of its card.
-fn risk_palette(category: RiskCategory, k: &Tokens) -> (Color, Color) {
+/// The ink of a high-risk category on its card.
+fn risk_ink(category: RiskCategory, k: &Tokens) -> Color {
     match category {
-        RiskCategory::Payment | RiskCategory::Delete => (k.danger, k.diff_del),
-        RiskCategory::ExternalSend | RiskCategory::SensitiveSubmit => (k.warn, k.warn_soft),
+        RiskCategory::Payment | RiskCategory::Delete => k.danger,
+        RiskCategory::ExternalSend | RiskCategory::SensitiveSubmit => k.warn,
+    }
+}
+
+/// The wash of a card that asks: red where money or data can be lost, else amber. The chat, Today
+/// and Activity all take it from here.
+pub(crate) fn wash(risk: Option<RiskCategory>, k: &Tokens) -> Color {
+    match risk {
+        Some(RiskCategory::Payment | RiskCategory::Delete) => k.diff_del,
+        _ => k.warn_soft,
     }
 }
 
@@ -171,8 +187,8 @@ fn risk_badge(q: &Question, risk: &RiskSummary, k: &Tokens) -> V {
 }
 
 /// Structured Action / Target / Impact summary block on high-risk approval cards.
-fn risk_summary(q: &Question, risk: &RiskSummary, fill: Color, k: &Tokens) -> V {
-    let (ink, _) = risk_palette(risk.category, k);
+fn risk_summary(q: &Question, risk: &RiskSummary, k: &Tokens) -> V {
+    let ink = risk_ink(risk.category, k);
     let label_col = |name: &'static str| {
         text(name)
             .w(56.0)
@@ -237,10 +253,8 @@ fn risk_summary(q: &Question, risk: &RiskSummary, fill: Color, k: &Tokens) -> V 
     col()
         .key(format!("risk-summary-{}", q.question))
         .shrink(0.0)
+        // On the wash itself: a darker layer took the impact's words under 4.5:1.
         .gap(SPACE_1)
-        .pad_xy(SPACE_3, SPACE_2)
-        .radius(RADIUS_M)
-        .fill(fill)
         .child(action_row)
         .child(target_row)
         .child(impact_row)
@@ -278,11 +292,8 @@ pub fn card(
         .gap(SPACE_2);
     if framed {
         // A wash of what is at stake, and no line: it is the one lit thing on the page.
-        let wash = match &q.risk {
-            Some(risk) => risk_palette(risk.category, k).1,
-            None => k.warn_soft,
-        };
-        c = c.pad(SPACE_4).radius(RADIUS_L).fill(wash);
+        let risk = q.risk.as_ref().map(|r| r.category);
+        c = c.pad(SPACE_4).radius(RADIUS_L).fill(wash(risk, k));
     } else {
         c = c.pad_edges(Edges {
             top: SPACE_1,
@@ -306,7 +317,7 @@ pub fn card(
         5.0,
     ));
     if let Some(risk) = &q.risk {
-        c = c.child(risk_summary(q, risk, fill, k));
+        c = c.child(risk_summary(q, risk, k));
     }
     let target = q.target.as_deref().filter(|t| !t.is_empty());
     let target = target.map(|t| t.strip_prefix("site:").unwrap_or(t));

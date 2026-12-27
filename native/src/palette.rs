@@ -557,7 +557,7 @@ pub fn view(app: &App, cx: &Cx, k: &Tokens) -> Vec<V> {
 }
 
 /// `.palette input`: the words, in the title's size with `--space-4` over and under and
-/// `--space-5` at the sides, no fill; focused, a line of the accent under it.
+/// `--space-5` at the sides, no fill, and one line under it.
 fn search_box(app: &App, k: &Tokens, shown: usize) -> V {
     let field = text_field(INPUT)
         .role(Role::ComboBox)

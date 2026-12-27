@@ -4,6 +4,7 @@
 use crate::addons;
 use crate::app::App;
 use crate::ask;
+use crate::attention;
 use crate::bot_settings_usage::{Tally, token_count};
 use crate::controls::words;
 use crate::forms::{self, Kind};
@@ -367,7 +368,7 @@ fn needs_you(cx: &Cx, app: &App, k: &Tokens, listed: &Listed) -> Vec<V> {
             forms::tile(k, content)
                 .pad_xy(SPACE_4, SPACE_3)
                 .gap(SPACE_2)
-                .fill(k.warn_soft)
+                .fill(ask::wash(attention::risk_category(item), k))
                 .key(format!("today-ask-{}", item.conversation)),
         );
     }

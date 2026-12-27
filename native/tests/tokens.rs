@@ -116,6 +116,10 @@ fn the_theme_is_made_of_the_tokens() {
 #[test]
 fn nothing_casts_a_shadow() {
     for scheme in [Scheme::Light, Scheme::Dark] {
+        let kit = tokens::theme(scheme).shadows;
+        for s in [kit.low, kit.mid, kit.high] {
+            assert_eq!((s.blur, s.spread), (0.0, 0.0), "{scheme:?}: {s:?}");
+        }
         let edge = tokens::edge(scheme);
         assert!(!edge.is_empty(), "{scheme:?}");
         for line in edge {

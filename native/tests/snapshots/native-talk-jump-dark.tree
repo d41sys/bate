@@ -193,225 +193,196 @@ generic @0,0,900,720 hov
         generic @580.4,68,75.66,2
       generic @276,70,600,1
    generic #log-rows-b1-c-b1 @264,73,636,531 hov
-    generic #log @264,73,636,531 hov sc=0,6807,0,8398
-     list #rows-b1-c-b1 @264,-6734,636,8929 hov ls=68,49,57
-      generic #106 @264,-351,636,181 i=49
-       group @288,-351,588,181 lb="Maple"
-        text @288,-343,588,16 t="Took 8 s"
-        generic #m106 @288,-323,588,145
-         text #m106/b1 @288,-323,588,24 t="Step 20 goes in three parts: gather, sort and store."
-         list #m106/b2 @288,-291,588,81
-          generic @288,-291,8,81
-          generic #m106/b2/items @296,-291,580,81
-           listitem #m106/b2/i0 @296,-291,580,24
-            generic @296,-291,22,24
-             text #m106/b2/i0/m @296,-291,22,24 t="•"
-            generic #m106/b2/i0/body @326,-291,550,24
-             text #m106/b2/i0/0 @326,-291,550,24 t="gather the fruit"
-           listitem #m106/b2/i1 @296,-263,580,24
-            generic @296,-263,22,24
-             text #m106/b2/i1/m @296,-263,22,24 t="•"
-            generic #m106/b2/i1/body @326,-263,550,24
-             text #m106/b2/i1/0 @326,-263,550,24 t="sort it by size"
-           listitem #m106/b2/i2 @296,-235,580,25
-            generic @296,-235,22,25
-             text #m106/b2/i2/m @296,-235,22,24 t="•"
-            generic #m106/b2/i2/body @326,-235,550,25
-             text #m106/b2/i2/0 @326,-235,550,25 t="store it in crate-20"
-         text #m106/b3 @288,-202,588,24 t="It takes about a day."
-        generic @820,-200,56,30
-         button #copy-reply-106 @822,-198,26,26 lb="Copy the reply" tab tip="Copy the reply"
-          image @828,-192,14,14 deco
-         button #read-106 @848,-198,26,26 lb="Read aloud" tab tip="Read aloud"
-          image @854,-192,14,14 deco
-      generic #108 @264,-170,636,78 i=50
-       generic @264,-170,636,16
-       generic @264,-154,636,62
-        group @288,-154,588,62 lb="You"
-         generic #said-108 @288,-146,588,46
-          generic @304,-134,556,22
-           text @304,-134,556,22 t="Question 21: how does step 21 of the harvest plan go?"
-          generic @724.94,-136,141.06,26
-           generic @724.94,-136,104,26
-            button #copy-108 @724.94,-136,26,26 lb="Copy the message" tab tip="Copy the message"
-             image @730.94,-130,14,14 deco
-            button #retry-108 @750.94,-136,26,26 lb="Retry" tab tip="Retry: send it again"
-             image @756.94,-130,14,14 deco
-            button #edit-108 @776.94,-136,26,26 lb="Edit" tab tip="Edit"
-             image @782.94,-130,14,14 deco
-            button #fork-108 @802.94,-136,26,26 lb="Fork" tab tip="Fork: a new conversation from before this message; this one stays as it is"
-             image @808.94,-130,14,14 deco
-           text @832.94,-131,33.06,16 t="09:37"
-      generic #110 @264,-92,636,181 i=51
-       group @288,-92,588,181 lb="Maple"
-        text @288,-84,588,16 t="Took 8 s"
-        generic #m110 @288,-64,588,145
-         text #m110/b1 @288,-64,588,24 t="Step 21 goes in three parts: gather, sort and store."
-         list #m110/b2 @288,-32,588,81
-          generic @288,-32,8,81
-          generic #m110/b2/items @296,-32,580,81
-           listitem #m110/b2/i0 @296,-32,580,24
-            generic @296,-32,22,24
-             text #m110/b2/i0/m @296,-32,22,24 t="•"
-            generic #m110/b2/i0/body @326,-32,550,24
-             text #m110/b2/i0/0 @326,-32,550,24 t="gather the fruit"
-           listitem #m110/b2/i1 @296,-4,580,24
-            generic @296,-4,22,24
-             text #m110/b2/i1/m @296,-4,22,24 t="•"
-            generic #m110/b2/i1/body @326,-4,550,24
-             text #m110/b2/i1/0 @326,-4,550,24 t="sort it by size"
-           listitem #m110/b2/i2 @296,24,580,25
-            generic @296,24,22,25
-             text #m110/b2/i2/m @296,24,22,24 t="•"
-            generic #m110/b2/i2/body @326,24,550,25
-             text #m110/b2/i2/0 @326,24,550,25 t="store it in crate-21"
-         text #m110/b3 @288,57,588,24 t="It takes about a day."
-        generic @820,59,56,30
-         button #copy-reply-110 @822,61,26,26 lb="Copy the reply" tab tip="Copy the reply"
-          image @828,67,14,14 deco
-         button #read-110 @848,61,26,26 lb="Read aloud" tab tip="Read aloud"
-          image @854,67,14,14 deco
-      generic #112 @264,89,636,78 i=52
-       generic @264,89,636,16
-       generic @264,105,636,62
-        group @288,105,588,62 lb="You"
-         generic #said-112 @288,113,588,46
-          generic @304,125,556,22
-           text @304,125,556,22 t="Question 22: how does step 22 of the harvest plan go?"
-          generic @724.94,123,141.06,26
-           generic @724.94,123,104,26
-            button #copy-112 @724.94,123,26,26 lb="Copy the message" tab tip="Copy the message"
-             image @730.94,129,14,14 deco
-            button #retry-112 @750.94,123,26,26 lb="Retry" tab tip="Retry: send it again"
-             image @756.94,129,14,14 deco
-            button #edit-112 @776.94,123,26,26 lb="Edit" tab tip="Edit"
-             image @782.94,129,14,14 deco
-            button #fork-112 @802.94,123,26,26 lb="Fork" tab tip="Fork: a new conversation from before this message; this one stays as it is"
-             image @808.94,129,14,14 deco
-           text @832.94,128,33.06,16 t="09:37"
-      generic #114 @264,167,636,181 i=53 hov
-       group @288,167,588,181 lb="Maple" hov
-        text @288,175,588,16 t="Took 8 s"
-        generic #m114 @288,195,588,145 hov
-         text #m114/b1 @288,195,588,24 t="Step 22 goes in three parts: gather, sort and store."
-         list #m114/b2 @288,227,588,81 hov
-          generic @288,227,8,81
-          generic #m114/b2/items @296,227,580,81 hov
-           listitem #m114/b2/i0 @296,227,580,24
-            generic @296,227,22,24
-             text #m114/b2/i0/m @296,227,22,24 t="•"
-            generic #m114/b2/i0/body @326,227,550,24
-             text #m114/b2/i0/0 @326,227,550,24 t="gather the fruit"
-           listitem #m114/b2/i1 @296,255,580,24
-            generic @296,255,22,24
-             text #m114/b2/i1/m @296,255,22,24 t="•"
-            generic #m114/b2/i1/body @326,255,550,24
-             text #m114/b2/i1/0 @326,255,550,24 t="sort it by size"
-           listitem #m114/b2/i2 @296,283,580,25 hov
-            generic @296,283,22,25
-             text #m114/b2/i2/m @296,283,22,24 t="•"
-            generic #m114/b2/i2/body @326,283,550,25 hov
-             text #m114/b2/i2/0 @326,283,550,25 t="store it in crate-22" hov
-         text #m114/b3 @288,316,588,24 t="It takes about a day."
-        generic @820,318,56,30
-         button #copy-reply-114 @822,320,26,26 lb="Copy the reply" tab tip="Copy the reply"
-          image @828,326,14,14 deco
-         button #read-114 @848,320,26,26 lb="Read aloud" tab tip="Read aloud"
-          image @854,326,14,14 deco
-      generic #116 @264,348,636,78 i=54
-       generic @264,348,636,16
-       generic @264,364,636,62
-        group @288,364,588,62 lb="You"
-         generic #said-116 @288,372,588,46
-          generic @304,384,556,22
-           text @304,384,556,22 t="Question 23: how does step 23 of the harvest plan go?"
-          generic @724.11,382,141.89,26
-           generic @724.11,382,104,26
-            button #copy-116 @724.11,382,26,26 lb="Copy the message" tab tip="Copy the message"
-             image @730.11,388,14,14 deco
-            button #retry-116 @750.11,382,26,26 lb="Retry" tab tip="Retry: send it again"
-             image @756.11,388,14,14 deco
-            button #edit-116 @776.11,382,26,26 lb="Edit" tab tip="Edit"
-             image @782.11,388,14,14 deco
-            button #fork-116 @802.11,382,26,26 lb="Fork" tab tip="Fork: a new conversation from before this message; this one stays as it is"
-             image @808.11,388,14,14 deco
-           text @832.11,387,33.89,16 t="09:38"
-      generic #118 @264,426,636,181 i=55
-       group @288,426,588,181 lb="Maple"
-        text @288,434,588,16 t="Took 8 s"
-        generic #m118 @288,454,588,145
-         text #m118/b1 @288,454,588,24 t="Step 23 goes in three parts: gather, sort and store."
-         list #m118/b2 @288,486,588,81
-          generic @288,486,8,81
-          generic #m118/b2/items @296,486,580,81
-           listitem #m118/b2/i0 @296,486,580,24
-            generic @296,486,22,24
-             text #m118/b2/i0/m @296,486,22,24 t="•"
-            generic #m118/b2/i0/body @326,486,550,24
-             text #m118/b2/i0/0 @326,486,550,24 t="gather the fruit"
-           listitem #m118/b2/i1 @296,514,580,24
-            generic @296,514,22,24
-             text #m118/b2/i1/m @296,514,22,24 t="•"
-            generic #m118/b2/i1/body @326,514,550,24
-             text #m118/b2/i1/0 @326,514,550,24 t="sort it by size"
-           listitem #m118/b2/i2 @296,542,580,25
-            generic @296,542,22,25
-             text #m118/b2/i2/m @296,542,22,24 t="•"
-            generic #m118/b2/i2/body @326,542,550,25
-             text #m118/b2/i2/0 @326,542,550,25 t="store it in crate-23"
-         text #m118/b3 @288,575,588,24 t="It takes about a day."
-        generic @820,577,56,30
-         button #copy-reply-118 @822,579,26,26 lb="Copy the reply" tab tip="Copy the reply"
-          image @828,585,14,14 deco
-         button #read-118 @848,579,26,26 lb="Read aloud" tab tip="Read aloud"
-          image @854,585,14,14 deco
-      generic #120 @264,607,636,78 i=56
-       generic @264,607,636,16
-       generic @264,623,636,62
-        group @288,623,588,62 lb="You"
-         generic #said-120 @288,631,588,46
-          generic @304,643,556,22
-           text @304,643,556,22 t="Question 24: how does step 24 of the harvest plan go?"
-          generic @724.11,641,141.89,26
-           generic @724.11,641,104,26
-            button #copy-120 @724.11,641,26,26 lb="Copy the message" tab tip="Copy the message"
-             image @730.11,647,14,14 deco
-            button #retry-120 @750.11,641,26,26 lb="Retry" tab tip="Retry: send it again"
-             image @756.11,647,14,14 deco
-            button #edit-120 @776.11,641,26,26 lb="Edit" tab tip="Edit"
-             image @782.11,647,14,14 deco
-            button #fork-120 @802.11,641,26,26 lb="Fork" tab tip="Fork: a new conversation from before this message; this one stays as it is"
-             image @808.11,647,14,14 deco
-           text @832.11,646,33.89,16 t="09:38"
-      generic #122 @264,685,636,181 i=57
-       group @288,685,588,181 lb="Maple"
-        text @288,693,588,16 t="Took 8 s"
-        generic #m122 @288,713,588,145
-         text #m122/b1 @288,713,588,24 t="Step 24 goes in three parts: gather, sort and store."
-         list #m122/b2 @288,745,588,81
-          generic @288,745,8,81
-          generic #m122/b2/items @296,745,580,81
-           listitem #m122/b2/i0 @296,745,580,24
-            generic @296,745,22,24
-             text #m122/b2/i0/m @296,745,22,24 t="•"
-            generic #m122/b2/i0/body @326,745,550,24
-             text #m122/b2/i0/0 @326,745,550,24 t="gather the fruit"
-           listitem #m122/b2/i1 @296,773,580,24
-            generic @296,773,22,24
-             text #m122/b2/i1/m @296,773,22,24 t="•"
-            generic #m122/b2/i1/body @326,773,550,24
-             text #m122/b2/i1/0 @326,773,550,24 t="sort it by size"
-           listitem #m122/b2/i2 @296,801,580,25
-            generic @296,801,22,25
-             text #m122/b2/i2/m @296,801,22,24 t="•"
-            generic #m122/b2/i2/body @326,801,550,25
-             text #m122/b2/i2/0 @326,801,550,25 t="store it in crate-24"
-         text #m122/b3 @288,834,588,24 t="It takes about a day."
-        generic @820,836,56,30
-         button #copy-reply-122 @822,838,26,26 lb="Copy the reply" tab tip="Copy the reply"
-          image @828,844,14,14 deco
-         button #read-122 @848,838,26,26 lb="Read aloud" tab tip="Read aloud"
-          image @854,844,14,14 deco
+    generic #log @264,73,636,531 hov sc=0,6999,0,8599
+     list #rows-b1-c-b1 @264,-6926,636,9130 hov ls=68,51,58
+      generic #110 @264,-259,636,181 i=51
+       group @288,-259,588,181 lb="Maple"
+        text @288,-251,588,16 t="Took 8 s"
+        generic #m110 @288,-231,588,145
+         text #m110/b1 @288,-231,588,24 t="Step 21 goes in three parts: gather, sort and store."
+         list #m110/b2 @288,-199,588,81
+          generic @288,-199,8,81
+          generic #m110/b2/items @296,-199,580,81
+           listitem #m110/b2/i0 @296,-199,580,24
+            generic @296,-199,22,24
+             text #m110/b2/i0/m @296,-199,22,24 t="•"
+            generic #m110/b2/i0/body @326,-199,550,24
+             text #m110/b2/i0/0 @326,-199,550,24 t="gather the fruit"
+           listitem #m110/b2/i1 @296,-171,580,24
+            generic @296,-171,22,24
+             text #m110/b2/i1/m @296,-171,22,24 t="•"
+            generic #m110/b2/i1/body @326,-171,550,24
+             text #m110/b2/i1/0 @326,-171,550,24 t="sort it by size"
+           listitem #m110/b2/i2 @296,-143,580,25
+            generic @296,-143,22,25
+             text #m110/b2/i2/m @296,-143,22,24 t="•"
+            generic #m110/b2/i2/body @326,-143,550,25
+             text #m110/b2/i2/0 @326,-143,550,25 t="store it in crate-21"
+         text #m110/b3 @288,-110,588,24 t="It takes about a day."
+        generic @820,-108,56,30
+         button #copy-reply-110 @822,-106,26,26 lb="Copy the reply" tab tip="Copy the reply"
+          image @828,-100,14,14 deco
+         button #read-110 @848,-106,26,26 lb="Read aloud" tab tip="Read aloud"
+          image @854,-100,14,14 deco
+      generic #112 @264,-78,636,100 i=52
+       generic @264,-78,636,16
+       generic @264,-62,636,84
+        group @288,-62,588,84 lb="You"
+         generic #said-112 @288,-54,588,68
+          generic @304,-42,316,44
+           text @304,-42,316,44 t="Question 22: how does step 22 of the harvest plan go?"
+          generic @724.94,-44,141.06,26
+           generic @724.94,-44,104,26
+            button #copy-112 @724.94,-44,26,26 lb="Copy the message" tab tip="Copy the message"
+             image @730.94,-38,14,14 deco
+            button #retry-112 @750.94,-44,26,26 lb="Retry" tab tip="Retry: send it again"
+             image @756.94,-38,14,14 deco
+            button #edit-112 @776.94,-44,26,26 lb="Edit" tab tip="Edit"
+             image @782.94,-38,14,14 deco
+            button #fork-112 @802.94,-44,26,26 lb="Fork" tab tip="Fork: a new conversation from before this message; this one stays as it is"
+             image @808.94,-38,14,14 deco
+           text @832.94,-39,33.06,16 t="09:37"
+      generic #114 @264,22,636,181 i=53
+       group @288,22,588,181 lb="Maple"
+        text @288,30,588,16 t="Took 8 s"
+        generic #m114 @288,50,588,145
+         text #m114/b1 @288,50,588,24 t="Step 22 goes in three parts: gather, sort and store."
+         list #m114/b2 @288,82,588,81
+          generic @288,82,8,81
+          generic #m114/b2/items @296,82,580,81
+           listitem #m114/b2/i0 @296,82,580,24
+            generic @296,82,22,24
+             text #m114/b2/i0/m @296,82,22,24 t="•"
+            generic #m114/b2/i0/body @326,82,550,24
+             text #m114/b2/i0/0 @326,82,550,24 t="gather the fruit"
+           listitem #m114/b2/i1 @296,110,580,24
+            generic @296,110,22,24
+             text #m114/b2/i1/m @296,110,22,24 t="•"
+            generic #m114/b2/i1/body @326,110,550,24
+             text #m114/b2/i1/0 @326,110,550,24 t="sort it by size"
+           listitem #m114/b2/i2 @296,138,580,25
+            generic @296,138,22,25
+             text #m114/b2/i2/m @296,138,22,24 t="•"
+            generic #m114/b2/i2/body @326,138,550,25
+             text #m114/b2/i2/0 @326,138,550,25 t="store it in crate-22"
+         text #m114/b3 @288,171,588,24 t="It takes about a day."
+        generic @820,173,56,30
+         button #copy-reply-114 @822,175,26,26 lb="Copy the reply" tab tip="Copy the reply"
+          image @828,181,14,14 deco
+         button #read-114 @848,175,26,26 lb="Read aloud" tab tip="Read aloud"
+          image @854,181,14,14 deco
+      generic #116 @264,203,636,100 i=54 hov
+       generic @264,203,636,16
+       generic @264,219,636,84 hov
+        group @288,219,588,84 lb="You" hov
+         generic #said-116 @288,227,588,68
+          generic @304,239,316,44
+           text @304,239,316,44 t="Question 23: how does step 23 of the harvest plan go?"
+          generic @724.11,237,141.89,26
+           generic @724.11,237,104,26
+            button #copy-116 @724.11,237,26,26 lb="Copy the message" tab tip="Copy the message"
+             image @730.11,243,14,14 deco
+            button #retry-116 @750.11,237,26,26 lb="Retry" tab tip="Retry: send it again"
+             image @756.11,243,14,14 deco
+            button #edit-116 @776.11,237,26,26 lb="Edit" tab tip="Edit"
+             image @782.11,243,14,14 deco
+            button #fork-116 @802.11,237,26,26 lb="Fork" tab tip="Fork: a new conversation from before this message; this one stays as it is"
+             image @808.11,243,14,14 deco
+           text @832.11,242,33.89,16 t="09:38"
+      generic #118 @264,303,636,181 i=55
+       group @288,303,588,181 lb="Maple"
+        text @288,311,588,16 t="Took 8 s"
+        generic #m118 @288,331,588,145
+         text #m118/b1 @288,331,588,24 t="Step 23 goes in three parts: gather, sort and store."
+         list #m118/b2 @288,363,588,81
+          generic @288,363,8,81
+          generic #m118/b2/items @296,363,580,81
+           listitem #m118/b2/i0 @296,363,580,24
+            generic @296,363,22,24
+             text #m118/b2/i0/m @296,363,22,24 t="•"
+            generic #m118/b2/i0/body @326,363,550,24
+             text #m118/b2/i0/0 @326,363,550,24 t="gather the fruit"
+           listitem #m118/b2/i1 @296,391,580,24
+            generic @296,391,22,24
+             text #m118/b2/i1/m @296,391,22,24 t="•"
+            generic #m118/b2/i1/body @326,391,550,24
+             text #m118/b2/i1/0 @326,391,550,24 t="sort it by size"
+           listitem #m118/b2/i2 @296,419,580,25
+            generic @296,419,22,25
+             text #m118/b2/i2/m @296,419,22,24 t="•"
+            generic #m118/b2/i2/body @326,419,550,25
+             text #m118/b2/i2/0 @326,419,550,25 t="store it in crate-23"
+         text #m118/b3 @288,452,588,24 t="It takes about a day."
+        generic @820,454,56,30
+         button #copy-reply-118 @822,456,26,26 lb="Copy the reply" tab tip="Copy the reply"
+          image @828,462,14,14 deco
+         button #read-118 @848,456,26,26 lb="Read aloud" tab tip="Read aloud"
+          image @854,462,14,14 deco
+      generic #120 @264,484,636,100 i=56
+       generic @264,484,636,16
+       generic @264,500,636,84
+        group @288,500,588,84 lb="You"
+         generic #said-120 @288,508,588,68
+          generic @304,520,316,44
+           text @304,520,316,44 t="Question 24: how does step 24 of the harvest plan go?"
+          generic @724.11,518,141.89,26
+           generic @724.11,518,104,26
+            button #copy-120 @724.11,518,26,26 lb="Copy the message" tab tip="Copy the message"
+             image @730.11,524,14,14 deco
+            button #retry-120 @750.11,518,26,26 lb="Retry" tab tip="Retry: send it again"
+             image @756.11,524,14,14 deco
+            button #edit-120 @776.11,518,26,26 lb="Edit" tab tip="Edit"
+             image @782.11,524,14,14 deco
+            button #fork-120 @802.11,518,26,26 lb="Fork" tab tip="Fork: a new conversation from before this message; this one stays as it is"
+             image @808.11,524,14,14 deco
+           text @832.11,523,33.89,16 t="09:38"
+      generic #122 @264,584,636,181 i=57
+       group @288,584,588,181 lb="Maple"
+        text @288,592,588,16 t="Took 8 s"
+        generic #m122 @288,612,588,145
+         text #m122/b1 @288,612,588,24 t="Step 24 goes in three parts: gather, sort and store."
+         list #m122/b2 @288,644,588,81
+          generic @288,644,8,81
+          generic #m122/b2/items @296,644,580,81
+           listitem #m122/b2/i0 @296,644,580,24
+            generic @296,644,22,24
+             text #m122/b2/i0/m @296,644,22,24 t="•"
+            generic #m122/b2/i0/body @326,644,550,24
+             text #m122/b2/i0/0 @326,644,550,24 t="gather the fruit"
+           listitem #m122/b2/i1 @296,672,580,24
+            generic @296,672,22,24
+             text #m122/b2/i1/m @296,672,22,24 t="•"
+            generic #m122/b2/i1/body @326,672,550,24
+             text #m122/b2/i1/0 @326,672,550,24 t="sort it by size"
+           listitem #m122/b2/i2 @296,700,580,25
+            generic @296,700,22,25
+             text #m122/b2/i2/m @296,700,22,24 t="•"
+            generic #m122/b2/i2/body @326,700,550,25
+             text #m122/b2/i2/0 @326,700,550,25 t="store it in crate-24"
+         text #m122/b3 @288,733,588,24 t="It takes about a day."
+        generic @820,735,56,30
+         button #copy-reply-122 @822,737,26,26 lb="Copy the reply" tab tip="Copy the reply"
+          image @828,743,14,14 deco
+         button #read-122 @848,737,26,26 lb="Read aloud" tab tip="Read aloud"
+          image @854,743,14,14 deco
+      generic #124 @264,765,636,100 i=58
+       generic @264,765,636,16
+       generic @264,781,636,84
+        group @288,781,588,84 lb="You"
+         generic #said-124 @288,789,588,68
+          generic @304,801,316,44
+           text @304,801,316,44 t="Question 25: how does step 25 of the harvest plan go?"
+          generic @724.11,799,141.89,26
+           generic @724.11,799,104,26
+            button #copy-124 @724.11,799,26,26 lb="Copy the message" tab tip="Copy the message"
+             image @730.11,805,14,14 deco
+            button #retry-124 @750.11,799,26,26 lb="Retry" tab tip="Retry: send it again"
+             image @756.11,805,14,14 deco
+            button #edit-124 @776.11,799,26,26 lb="Edit" tab tip="Edit"
+             image @782.11,805,14,14 deco
+            button #fork-124 @802.11,799,26,26 lb="Fork" tab tip="Fork: a new conversation from before this message; this one stays as it is"
+             image @808.11,805,14,14 deco
+           text @832.11,804,33.89,16 t="09:38"
    generic #asks @264,604,636,0
     generic #asks-rows-b1-c-b1 @264,604,636,0
    generic @264,604,636,116

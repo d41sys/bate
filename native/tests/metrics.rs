@@ -118,6 +118,9 @@ fn the_column_is_centred_and_as_wide_as_the_chat_width_at_most() {
             column.x + native::tokens::SPACE_4,
             &format!("a message's words at {width}"),
         );
+        let bands = keys_with(&mut w.rt, "said-");
+        let band = by_key(&mut w.rt, &bands[0]);
+        close(band.w, column.w, &format!("a message's band at {width}"));
     }
 }
 
