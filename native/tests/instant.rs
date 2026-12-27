@@ -368,6 +368,215 @@ fn a_conversation_left_in_an_edit_keeps_what_was_in_the_box_before_it() {
     assert_eq!(w.rt.state().editing, None);
 }
 
+/// The service has `draft` for `b1`'s conversation, from another window; empty: it dropped it.
+fn from_elsewhere(w: &mut World, draft: &str) {
+    w.service.change(|d| {
+        d.drafts.insert("c-b1".to_owned(), draft.to_owned());
+    });
+    w.service
+        .send(json!({"type": "draft_changed", "bot": "b1", "conversation": "c-b1"}));
+    settle(&mut w.rt, |a| {
+        a.state.draft.as_deref().unwrap_or_default() == draft
+    });
+}
+
+/// What the service was given last as the draft of `b1`'s first conversation.
+fn last_saved(w: &World) -> Option<String> {
+    (requests_of(&w.service, "set_draft").iter())
+        .rfind(|r| r["bot"] == "b1" && r["conversation"] == "c-b1")
+        .and_then(|r| r["text"].as_str().map(str::to_owned))
+}
+
+#[test]
+fn words_typed_while_a_new_conversation_is_made_are_for_that_one() {
+    for temporary in [false, true] {
+        for end in ["made", "refused", "lost", "left"] {
+            let mut w = opened("b1");
+            drafted(&mut w, "A thought");
+            if end == "refused" {
+                w.service.refuse("new_conversation", "busy", "not now");
+            }
+            w.service.hold("new_conversation");
+            w.rt.update(move |app, _| {
+                if temporary {
+                    app.new_ephemeral_conversation();
+                } else {
+                    app.new_conversation();
+                }
+                assert_eq!(app.text, "");
+                app.type_composer("Something else");
+                // The pause after typing ends before the service answers.
+                app.flush_draft();
+                assert!(!app.submit(false), "it would go to the old one");
+            });
+            // The old one's draft is read again, and is not for this box.
+            from_elsewhere(&mut w, "A newer thought");
+            assert_eq!(w.rt.state().text, "Something else");
+            assert_eq!(last_saved(&w).as_deref(), Some("A thought"));
+            match end {
+                "left" => {
+                    press(&mut w, "bot-b2");
+                    settle(&mut w.rt, |a| a.state.loaded);
+                    w.service.release("new_conversation");
+                }
+                "lost" => {
+                    service_again(&mut w);
+                    w.service.release("new_conversation");
+                }
+                _ => w.service.release("new_conversation"),
+            }
+            settle(&mut w.rt, |a| {
+                !a.state.making() && a.state.loaded && a.state.idle()
+            });
+            let what = format!("{end}, temporary: {temporary}");
+            let open = w.rt.state().state.open.clone().expect("a conversation");
+            let both = "A newer thought\n\nSomething else";
+            match end {
+                "made" => {
+                    assert_ne!(open.conversation.as_deref(), Some("c-b1"), "{what}");
+                    assert_eq!(w.rt.state().text, "Something else", "{what}");
+                    w.rt.update(|app, _| app.open_conversation("b1", "c-b1"));
+                    settle(&mut w.rt, |a| a.state.loaded && a.state.idle());
+                    assert_eq!(w.rt.state().text, "A newer thought", "{what}");
+                }
+                "left" => {
+                    assert_eq!(open.bot, "b2", "{what}");
+                    assert_eq!(w.rt.state().text, "", "{what}");
+                    assert_eq!(last_saved(&w).as_deref(), Some(both), "{what}");
+                }
+                _ => {
+                    assert_eq!(open.conversation.as_deref(), Some("c-b1"), "{what}");
+                    assert_eq!(w.rt.state().text, both, "{what}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_new_conversation_with_no_service_leaves_the_box_as_it_is() {
+    let mut w = opened("b1");
+    drafted(&mut w, "A thought");
+    service_away(&mut w);
+    w.rt.update(|app, _| {
+        app.new_conversation();
+        assert_eq!(app.text, "A thought");
+        app.new_ephemeral_conversation();
+        assert_eq!(app.text, "A thought");
+    });
+    assert!(requests_of(&w.service, "new_conversation").is_empty());
+    w.service.release("hello");
+}
+
+/// The service stops answering, until `hello` is released.
+fn service_away(w: &mut World) {
+    w.service.hold("hello");
+    w.service
+        .send(json!({"type": "hello", "app": "appd", "protocols": [1]}));
+    settle(&mut w.rt, |a| !a.connected());
+}
+
+#[test]
+fn a_conversation_opened_again_has_its_draft_before_the_service_says_it() {
+    for away in [false, true] {
+        let mut w = opened("b2");
+        drafted(&mut w, "A thought");
+        press(&mut w, "bot-b1");
+        settle(&mut w.rt, |a| a.state.loaded && a.state.idle());
+        if away {
+            service_away(&mut w);
+        } else {
+            w.service.hold("open_bot");
+        }
+        w.rt.update(|app, _| {
+            app.open("b2");
+            assert_eq!(app.text, "A thought", "away: {away}");
+            app.type_composer("A thought and more");
+            app.flush_draft();
+        });
+        w.service.release(if away { "hello" } else { "open_bot" });
+        settle(&mut w.rt, |a| {
+            a.connected() && a.state.loaded && a.state.idle()
+        });
+        assert_eq!(w.rt.state().text, "A thought and more", "away: {away}");
+        away_and_back(&mut w, "b2");
+        assert_eq!(w.rt.state().text, "A thought and more", "away: {away}");
+    }
+}
+
+#[test]
+fn words_typed_before_a_draft_is_seen_go_after_it() {
+    for away in [false, true] {
+        for named in [false, true] {
+            // This window never had the draft, so it cannot show it.
+            let mut w = opened("b2");
+            w.service
+                .change(|d| drop(d.drafts.insert("c-b1".to_owned(), "A thought".to_owned())));
+            if away {
+                service_away(&mut w);
+            } else {
+                w.service.hold("open_bot");
+            }
+            w.rt.update(|app, _| {
+                if named {
+                    app.open_conversation("b1", "c-b1");
+                } else {
+                    app.open("b1");
+                }
+                app.type_composer("Something else");
+                // The pause after typing ends first.
+                app.flush_draft();
+            });
+            w.service.release(if away { "hello" } else { "open_bot" });
+            settle(&mut w.rt, |a| {
+                a.connected() && a.state.loaded && a.state.idle()
+            });
+            let both = "A thought\n\nSomething else";
+            assert_eq!(w.rt.state().text, both, "away: {away}, named: {named}");
+            away_and_back(&mut w, "b1");
+            assert_eq!(w.rt.state().text, both, "away: {away}, named: {named}");
+        }
+    }
+}
+
+#[test]
+fn the_draft_of_a_conversation_does_not_go_to_the_one_that_is_current_now() {
+    let mut w = opened("b2");
+    drafted(&mut w, "A thought");
+    press(&mut w, "bot-b1");
+    settle(&mut w.rt, |a| a.state.loaded && a.state.idle());
+    // Another device started a new conversation: that one is what opens.
+    w.service.answer(
+        "open_bot",
+        json!({"conversation": "c-b2-new", "history": []}),
+    );
+    w.service.hold("open_bot");
+    press(&mut w, "bot-b2");
+    assert_eq!(w.rt.state().text, "A thought");
+    w.service.release("open_bot");
+    settle(&mut w.rt, |a| a.state.loaded && a.state.idle());
+    let open = w.rt.state().state.open.clone().expect("a conversation");
+    assert_eq!(open.conversation.as_deref(), Some("c-b2-new"));
+    assert_eq!(w.rt.state().text, "");
+}
+
+#[test]
+fn a_newer_draft_of_another_window_replaces_only_words_nobody_touched() {
+    for (touched, shown) in [(false, "A newer thought"), (true, "A thought of mine")] {
+        let mut w = opened("b1");
+        drafted(&mut w, "A thought");
+        from_elsewhere(&mut w, "");
+        assert_eq!(w.rt.state().text, "A thought", "not lost with the message");
+        if touched {
+            w.rt.update(|app, _| app.type_composer("A thought of mine"));
+        }
+        from_elsewhere(&mut w, "A newer thought");
+        assert_eq!(w.rt.state().text, shown);
+        away_and_back(&mut w, "b1");
+        assert_eq!(w.rt.state().text, shown);
+    }
+}
+
 #[test]
 fn an_answer_says_that_it_is_taken_moves_no_button_and_can_be_given_again_when_refused() {
     let mut w = opened("b3");

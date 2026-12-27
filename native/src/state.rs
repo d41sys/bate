@@ -265,6 +265,8 @@ pub struct State {
     pub compose: Option<String>,
     /// The bot and conversation a fork made, to be opened. The window takes it once.
     pub forked: Option<(String, String)>,
+    /// The new conversation that was asked for last is made, and open.
+    pub made: bool,
     /// What the message box of each conversation was last known to hold.
     drafts: HashMap<Place, Draft>,
     /// The drafts the service may not have: they go to it as soon as it is there again.
@@ -326,8 +328,10 @@ enum Asked {
         conversation: String,
         before: i64,
     },
+    /// `new_conversation`, asked in `conversation`.
     NewConversation {
         bot: String,
+        conversation: Option<String>,
     },
     Queue {
         bot: String,
@@ -907,6 +911,7 @@ impl State {
             compacted: false,
             compose: None,
             forked: None,
+            made: false,
             drafts: HashMap::new(),
             unsaved: BTreeSet::new(),
             returned: Vec::new(),
@@ -1395,28 +1400,33 @@ impl State {
     /// The person starts a new conversation with the open bot; the one the service makes is opened
     /// when it answers.
     pub fn new_conversation(&mut self) -> Vec<String> {
-        let Some(open) = self.connected_open() else {
-            return Vec::new();
-        };
-        let fields = json!({"bot": open.bot});
-        vec![self.request(
-            Asked::NewConversation { bot: open.bot },
-            "new_conversation",
-            fields,
-        )]
+        self.make_conversation(false)
     }
 
     /// Starts a new temporary (ephemeral) off-the-record conversation with the open bot.
     pub fn new_ephemeral_conversation(&mut self) -> Vec<String> {
+        self.make_conversation(true)
+    }
+
+    fn make_conversation(&mut self, ephemeral: bool) -> Vec<String> {
         let Some(open) = self.connected_open() else {
             return Vec::new();
         };
-        let fields = json!({"bot": open.bot, "ephemeral": true});
-        vec![self.request(
-            Asked::NewConversation { bot: open.bot },
-            "new_conversation",
-            fields,
-        )]
+        self.made = false;
+        let mut fields = json!({"bot": open.bot});
+        if ephemeral {
+            fields["ephemeral"] = json!(true);
+        }
+        let asked = Asked::NewConversation {
+            bot: open.bot,
+            conversation: open.conversation,
+        };
+        vec![self.request(asked, "new_conversation", fields)]
+    }
+
+    /// The service has yet to answer `new_conversation`.
+    pub fn making(&self) -> bool {
+        (self.asked.values()).any(|asked| matches!(asked, Asked::NewConversation { .. }))
     }
 
     /// Saves an ephemeral conversation permanently (`promote_conversation`).
@@ -1938,6 +1948,15 @@ impl State {
         self.open.as_ref().is_some_and(|open| open.bot == bot)
     }
 
+    /// The person is where something was asked for: in `conversation` of `bot`, or in the one that
+    /// was open before the service had said which.
+    fn is_here(&self, bot: &str, conversation: Option<&String>) -> bool {
+        self.open.as_ref().is_some_and(|open| {
+            open.bot == bot
+                && (conversation.is_none() || open.conversation.as_ref() == conversation)
+        })
+    }
+
     /// The open bot, when there is one and the service can be asked; else the person is told.
     fn connected_open(&mut self) -> Option<Open> {
         let open = self.open.clone()?;
@@ -2317,13 +2336,14 @@ impl State {
                 }
                 Vec::new()
             }
-            Asked::NewConversation { bot } => {
-                if !self.is_open(&bot) {
+            Asked::NewConversation { bot, conversation } => {
+                if !self.is_here(&bot, conversation.as_ref()) {
                     return Vec::new();
                 }
                 let Some(made) = self.read::<Made>("new_conversation", data) else {
                     return Vec::new();
                 };
+                self.made = true;
                 self.open(&bot, Some(&made.conversation))
             }
             Asked::Rewind { follow } => {
@@ -2393,10 +2413,7 @@ impl State {
                     edit: false,
                 });
                 // The person may have gone elsewhere: then it is in the list, and nothing moves.
-                let here = self.open.as_ref().is_some_and(|open| {
-                    open.bot == bot && (conversation.is_none() || open.conversation == conversation)
-                });
-                if here {
+                if self.is_here(&bot, conversation.as_ref()) {
                     self.forked = Some((bot, made.conversation));
                 }
                 Vec::new()
@@ -3864,6 +3881,19 @@ mod tests {
                 .is_empty()
         );
         assert_eq!(state.open.as_ref().unwrap().bot, "b2");
+
+        // Nor from one who opened another conversation of the same bot.
+        state.open("b1", Some("c1"));
+        let sent = state.new_conversation();
+        assert!(state.making());
+        state.open("b1", Some("c2"));
+        let made = ok(&request(&sent[0]), json!({"conversation": "c4"}));
+        assert!(state.line(&made).is_empty());
+        assert!(!state.making() && !state.made);
+        assert_eq!(
+            state.open.as_ref().unwrap().conversation.as_deref(),
+            Some("c2")
+        );
     }
 
     #[test]
