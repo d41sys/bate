@@ -623,10 +623,6 @@ fn on_new_bot() -> World {
     w
 }
 
-fn focused_key(w: &mut World) -> Option<String> {
-    w.rt.focused().map(|k| k.as_str().to_owned())
-}
-
 #[test]
 fn the_page_for_a_new_bot_has_the_name_box_ready_and_says_what_it_offers() {
     let mut w = on_new_bot();

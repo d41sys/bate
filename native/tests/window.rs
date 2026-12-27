@@ -2359,18 +2359,41 @@ fn a_narrow_window_keeps_clear_of_its_own_buttons() {
     assert!(new.x > 90.0, "beside the buttons: {new:?}");
     let search = by_key(&mut w.rt, "search");
     assert!(search.y >= native::tokens::TITLEBAR_H, "{search:?}");
-    press(&mut w, "nav-scrim");
+    // A press outside, which the page under it does not get.
+    press_at(&mut w.rt, 500.0, 60.0);
+    rest(&mut w.rt);
     assert!(!drawer_open(&mut w), "a press outside shuts it");
+    // By the keyboard: the focus goes in, stays in, and comes back.
+    press(&mut w, "nav-toggle");
+    rest(&mut w.rt);
+    assert_eq!(focused_key(&mut w).as_deref(), Some("search"));
+    for _ in 0..40 {
+        w.rt.key_down(&KeyEvent::new("Tab"));
+        let at = focused_key(&mut w).expect("something has the focus");
+        assert!(by_key(&mut w.rt, &at).x < 264.0, "{at} is under the drawer");
+    }
+    assert!(w.rt.key_down(&KeyEvent::new("Escape")));
+    rest(&mut w.rt);
+    assert!(!drawer_open(&mut w), "Escape shuts it");
 }
 
 #[test]
 fn a_question_that_can_lose_data_is_red_in_the_chat_on_today_and_on_activity() {
     use native::tokens::Tokens;
     let mut data = Data::sample();
-    data.questions.get_mut("b3").expect("Bram asks")[0]["risk"] = json!({
+    // A message out waits before it: the card of both is as grave as the gravest.
+    let asked = data.questions.get_mut("b3").expect("Bram asks");
+    let mut send = asked[0].clone();
+    send["question"] = json!("q-send");
+    send["risk"] = json!({
+        "category": proto::risk::RiskCategory::ExternalSend, "action": "Send the notes",
+        "target": "team@orchard", "impact": "It cannot be unsent."
+    });
+    asked[0]["risk"] = json!({
         "category": proto::risk::RiskCategory::Delete, "action": "Delete the notes",
         "target": "notes", "impact": "They cannot be brought back."
     });
+    asked.insert(0, send);
     let mut w = opened_on(data, "b3");
     rest(&mut w.rt);
     let red = rgb(Tokens::of(Scheme::Light).diff_del);
@@ -2388,7 +2411,7 @@ fn a_question_that_can_lose_data_is_red_in_the_chat_on_today_and_on_activity() {
             );
         }
     };
-    is_red(&mut w, "question-");
+    is_red(&mut w, "question-q-bram");
     press(&mut w, "activity");
     idle(&mut w);
     is_red(&mut w, "card-");

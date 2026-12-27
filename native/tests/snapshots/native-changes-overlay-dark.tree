@@ -382,7 +382,7 @@ generic @0,0,820,700
        button #send @756,636,32,32 lb="Send" dis tip="Send (Enter)"
         image @765,645,14,14 deco dis
     generic @264,676,556,24
- generic #pane-scrim @0,0,820,700
+ button #pane-scrim @0,0,820,700 lb="Close the pane"
  generic #pane-place @332,0,488,700 ovl side="left"
   generic @332,0,488,700
    generic @332,0,8,700

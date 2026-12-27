@@ -411,3 +411,7 @@ pub fn keys_with(rt: &mut Runtime<App>, prefix: &str) -> Vec<String> {
     walk(&rt.tree(), prefix, &mut out);
     out
 }
+
+pub fn focused_key(w: &mut World) -> Option<String> {
+    w.rt.focused().map(|k| k.as_str().to_owned())
+}

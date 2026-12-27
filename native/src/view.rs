@@ -108,6 +108,8 @@ fn drawer(app: &App, cx: &Cx, k: &Tokens) -> [V; 2] {
     let (window_w, window_h) = cx.size();
     let scrim = el()
         .key("nav-scrim")
+        .role(Role::Button)
+        .label("Close the sidebar")
         .absolute()
         .left(0.0)
         .top(0.0)
@@ -120,6 +122,7 @@ fn drawer(app: &App, cx: &Cx, k: &Tokens) -> [V; 2] {
     let sheet = weft::overlay()
         .key("nav-drawer")
         .role(Role::Dialog)
+        .modal()
         .label("Sidebar")
         .enter(weft::Transition::fade(Motion::ease(SLOW)).offset(-SPACE_5, 0.0))
         .exit(crate::controls::arrive())

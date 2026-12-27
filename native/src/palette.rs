@@ -477,6 +477,7 @@ pub fn view(app: &App, cx: &Cx, k: &Tokens) -> Vec<V> {
     let mut panel = col()
         .key(PANEL)
         .role(Role::Dialog)
+        .modal()
         .label("Command palette")
         .w_full()
         .max_w(THREAD_W)

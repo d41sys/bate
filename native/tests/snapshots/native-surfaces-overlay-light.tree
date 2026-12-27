@@ -198,7 +198,7 @@ generic @0,0,760,700
        generic @296,201,432,34
         text @296,201,432,18 t="Pruning script"
         text @296,219,432,16 t="Code: Sorts the trees by age"
- generic #pane-scrim @0,0,760,700
+ button #pane-scrim @0,0,760,700 lb="Close the pane"
  generic #pane-place @272,0,488,700 ovl side="left"
   generic @272,0,488,700
    generic @272,0,8,700

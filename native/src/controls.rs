@@ -286,8 +286,8 @@ pub fn action(
     .radius(RADIUS_M);
     if waits {
         return b
-            .fill(k.fill())
-            .hover_fill(k.fill())
+            .fill(k.tile_fill())
+            .hover_fill(k.tile_fill())
             .color(k.fg_muted)
             .opacity(1.0);
     }

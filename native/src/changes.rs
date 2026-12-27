@@ -617,6 +617,8 @@ pub fn overlay(app: &App, cx: &Cx, k: &Tokens) -> Vec<V> {
     // The overlay takes the press, so the scrim's own is for a key or a reader.
     let scrim = el()
         .key(SCRIM)
+        .role(Role::Button)
+        .label("Close the pane")
         .absolute()
         .left(0.0)
         .top(0.0)
@@ -628,6 +630,7 @@ pub fn overlay(app: &App, cx: &Cx, k: &Tokens) -> Vec<V> {
         .on_press(|app: &mut App| close(app));
     let sheet = weft::overlay()
         .key("pane-place")
+        .modal()
         .enter(crate::controls::slide())
         .exit(crate::controls::arrive())
         .anchor_rect(Rect::new(window_w, 0.0, 0.0, window_h))
