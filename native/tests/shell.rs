@@ -1419,8 +1419,13 @@ fn the_first_run_offers_another_account_and_shows_a_waiting_sign_in() {
     let sent = s.w.service.wait_request(|r| r["type"] == "sign_in_chatgpt");
     assert_eq!(sent["another"], true);
 
+    state.lock().expect("lock")["reusing"] = json!(true);
     changed(&mut s, json!("https://auth.example.net/waiting"));
     assert!(shows(&mut s.w.rt, "Waiting for your browser…"));
+    assert!(shows(
+        &mut s.w.rt,
+        "If the page shows an error, cancel and sign in again."
+    ));
     assert!(!has_key(&mut s.w.rt, "first-run-chatgpt"));
     for key in ["first-run-reopen", "first-run-another", "first-run-cancel"] {
         assert!(has_key(&mut s.w.rt, key), "{key}");

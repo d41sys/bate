@@ -801,7 +801,10 @@ fn chatgpt(app: &App, k: &Tokens) -> V {
         _ => {}
     }
     if let Some(url) = waiting {
-        rows.push(first_run::chatgpt_waiting(k, None, "settings", SIGN, url));
+        let reusing = sign.as_ref().is_some_and(|c| c.reusing);
+        rows.push(first_run::chatgpt_waiting(
+            k, None, "settings", SIGN, url, reusing,
+        ));
     }
     rows.extend(run_problem(app, k, &run_key("keychain")));
     rows.extend(run_problem(app, k, SIGN));

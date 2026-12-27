@@ -77,6 +77,9 @@ pub(crate) struct ChatGpt {
     /// The address of the sign-in that waits for the browser.
     #[serde(default)]
     pub signing_in: Option<String>,
+    /// That sign-in uses the saved registration, which OpenAI may refuse on its own page.
+    #[serde(default)]
+    pub reusing: bool,
 }
 
 /// Starts a sign-in for another ChatGPT account, by a button that says `words`; the run is
@@ -97,13 +100,15 @@ pub(crate) fn another_account(
 }
 
 /// What a window shows while a ChatGPT sign-in waits for the browser, which was sent to `url`;
-/// with a `title`, the line that it waits is said small, under it.
+/// with a `title`, the line that it waits is said small, under it. `reusing`: the saved
+/// registration is used, so the person is told what to do if OpenAI's page refuses it.
 pub(crate) fn chatgpt_waiting(
     k: &Tokens,
     title: Option<&str>,
     prefix: &str,
     run: &'static str,
     url: &str,
+    reusing: bool,
 ) -> V {
     let url = url.to_owned();
     let line = "Waiting for your browser…";
@@ -113,6 +118,14 @@ pub(crate) fn chatgpt_waiting(
             .child(words(line, SIZE_SMALL, LEADING_SMALL, k.fg_muted).role(Role::Status)),
         None => col().child(words(line, SIZE_UI, LEADING, k.fg).role(Role::Status)),
     };
+    let said = said.children(reusing.then(|| {
+        words(
+            "If the page shows an error, cancel and sign in again.",
+            SIZE_SMALL,
+            LEADING_SMALL,
+            k.fg_muted,
+        )
+    }));
     col().gap(SPACE_2).child(said).child(forms::actions(vec![
         forms::action(
             k,
@@ -579,8 +592,15 @@ fn card(cx: &Cx, app: &App, k: &Tokens) -> V {
     let chatgpt = match sign.as_ref().and_then(|c| c.signing_in.as_deref()) {
         Some(url) => tile(
             k,
-            chatgpt_waiting(k, Some("Sign in with ChatGPT"), "first-run", SIGN_IN, url)
-                .pad_xy(SPACE_3, SPACE_2),
+            chatgpt_waiting(
+                k,
+                Some("Sign in with ChatGPT"),
+                "first-run",
+                SIGN_IN,
+                url,
+                sign.as_ref().is_some_and(|c| c.reusing),
+            )
+            .pad_xy(SPACE_3, SPACE_2),
         ),
         None => {
             let choice = tile(

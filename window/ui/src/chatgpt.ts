@@ -5,7 +5,13 @@ export type ChatGptSign = {
   registered?: boolean;
   /** The address of the sign-in that waits for the browser. */
   signingIn?: string | null;
+  /** That sign-in uses the saved registration, which OpenAI may refuse on its own page. */
+  reusing?: boolean;
 };
+
+/** What to do if OpenAI's page refuses the saved registration: said only while a sign-in that
+ * uses it waits for the browser. */
+export const refusedLine = ({ signingIn, reusing }: ChatGptSign) => (signingIn && reusing ? "If the page shows an error, cancel and sign in again." : "");
 
 /** What a `chatgpt_changed` frame says of the sign-in that failed; nothing for any other news,
  * which takes an earlier failure away. */
