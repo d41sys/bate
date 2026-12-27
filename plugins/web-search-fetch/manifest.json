@@ -11,7 +11,7 @@
   },
   "needs": {
     "folders": [],
-    "hosts": ["html.duckduckgo.com"],
+    "hosts": ["*"],
     "commands": ["python3"],
     "secrets": []
   }

@@ -256,7 +256,12 @@ pub fn enter(app: &mut App) -> Vec<String> {
 }
 
 fn watch_all(app: &mut App) {
-    app.watch(Resource::new(PLUGINS_KEY, "list_plugins", json!({}), &[]));
+    app.watch(Resource::new(
+        PLUGINS_KEY,
+        "list_plugins",
+        json!({}),
+        &["plugins_changed"],
+    ));
     app.watch(Resource::new(RECIPES_KEY, "list_recipes", json!({}), &[]));
 }
 
