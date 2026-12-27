@@ -569,6 +569,30 @@ fn the_draft_of_a_conversation_does_not_go_to_the_one_that_is_current_now() {
 }
 
 #[test]
+fn words_too_long_to_be_saved_stay_in_the_box_when_another_conversation_is_current() {
+    let mut w = opened("b2");
+    drafted(&mut w, "A thought");
+    press(&mut w, "bot-b1");
+    settle(&mut w.rt, |a| a.state.loaded && a.state.idle());
+    w.service.answer(
+        "open_bot",
+        json!({"conversation": "c-b2-new", "history": []}),
+    );
+    w.service.hold("open_bot");
+    let long = "word ".repeat(20_000);
+    let kept = long.clone();
+    // Taken in by hand, so that it is never drawn: only what the box holds is asked here.
+    w.rt.update(|app, _| {
+        app.open("b2");
+        app.type_composer(&long);
+    });
+    w.service.release("open_bot");
+    settle(&mut w.rt, |a| a.state.loaded && a.state.idle());
+    assert!(w.rt.state().text == kept);
+    w.rt.update(|app, _| app.type_composer(""));
+}
+
+#[test]
 fn a_draft_that_another_window_sent_is_no_draft_here() {
     let sent = json!({"type": "prompt", "nonce": "other-1", "text": "A thought"});
     let is_in = |a: &App| {
@@ -576,15 +600,29 @@ fn a_draft_that_another_window_sent_is_no_draft_here() {
             .any(|i| matches!(i, native::chat::Item::User(said) if said.nonce == "other-1"))
     };
     // It is open here: the draft goes before the message is there, and the box is left as it is.
-    let mut w = opened("b1");
-    drafted(&mut w, "A thought");
-    from_elsewhere(&mut w, "");
-    assert_eq!(w.rt.state().text, "A thought");
-    w.service.say("b1", sent.clone());
-    settle(&mut w.rt, is_in);
-    away_and_back(&mut w, "b1");
-    assert_eq!(w.rt.state().text, "");
-    assert_eq!(requests_of(&w.service, "set_draft").len(), 1);
+    for queued in [false, true] {
+        let mut w = opened("b1");
+        drafted(&mut w, "A thought");
+        from_elsewhere(&mut w, "");
+        assert_eq!(w.rt.state().text, "A thought");
+        if queued {
+            w.service.change(|d| {
+                let waits = json!({"nonce": "other-1", "text": "A thought"});
+                d.queue.insert("b1".to_owned(), vec![waits]);
+            });
+            w.service
+                .send(json!({"type": "queue_changed", "bot": "b1", "conversation": "c-b1"}));
+            settle(&mut w.rt, |a| !a.state.queue.is_empty());
+        } else {
+            w.service.say("b1", sent.clone());
+            settle(&mut w.rt, is_in);
+        }
+        // To another page, and to another conversation.
+        w.rt.update(|app, _| app.go(native::app::Screen::Settings));
+        away_and_back(&mut w, "b1");
+        assert_eq!(w.rt.state().text, "", "queued: {queued}");
+        assert_eq!(requests_of(&w.service, "set_draft").len(), 1);
+    }
 
     // Another conversation is open here.
     let mut w = opened("b1");

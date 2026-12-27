@@ -1090,7 +1090,8 @@ impl App {
             std::thread::spawn(move || {
                 std::thread::sleep(std::time::Duration::from_millis(450));
                 proxy.send(move |app: &mut App, _| {
-                    if app.draft_gen == gen_id {
+                    // What the service dropped is saved when it is left, not by a pause begun before.
+                    if app.draft_gen == gen_id && app.text != app.saved {
                         app.flush_draft();
                     }
                 });
@@ -1100,6 +1101,9 @@ impl App {
 
     /// Saves what is in the box as the draft of the open conversation, if the service has it not.
     pub fn flush_draft(&mut self) {
+        if self.dropped && self.text == self.saved && self.was_sent() {
+            self.dropped = false;
+        }
         // Too long to be saved: it stays what the box has.
         if self.editing.is_some()
             || self.anew
@@ -1136,7 +1140,12 @@ impl App {
         let here = self.open_conversation_id().map(str::to_owned);
         let was_in = std::mem::replace(&mut self.saved_in, here);
         let first = std::mem::take(&mut self.unread);
-        if was_in.is_some() && was_in != self.saved_in && !self.saved.is_empty() {
+        // Too long to be saved there, it stays in the box.
+        if was_in.is_some()
+            && was_in != self.saved_in
+            && !self.saved.is_empty()
+            && self.text.len() <= crate::state::MAX_DRAFT_BYTES
+        {
             // Another device made another conversation the current one: the box had the draft of the
             // old one, which keeps it with what was added.
             if self.text != self.saved
@@ -1167,12 +1176,14 @@ impl App {
         }
     }
 
-    /// What the box holds is a message of the open conversation: another window sent it.
+    /// What the box holds is a message of the open conversation, or waits in its queue: another
+    /// window sent it.
     fn was_sent(&self) -> bool {
         let words = self.text.trim();
-        (self.state.items.iter().rev()).any(
-            |item| matches!(item, chat::Item::User(said) if chat::attached(&said.text).0.trim() == words),
-        )
+        let is = |message: &str| chat::attached(message).0.trim() == words;
+        self.state.queue.iter().any(|queued| is(&queued.text))
+            || (self.state.items.iter().rev())
+                .any(|item| matches!(item, chat::Item::User(said) if is(&said.text)))
     }
 
     fn open_conversation_id(&self) -> Option<&str> {
@@ -1190,9 +1201,6 @@ impl App {
         self.unread = false;
         if self.editing.is_some() {
             self.end_edit();
-        }
-        if self.dropped && self.text == self.saved && self.was_sent() {
-            self.dropped = false;
         }
         self.flush_draft();
     }
