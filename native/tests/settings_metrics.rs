@@ -227,8 +227,9 @@ fn a_row_of_settings_has_the_height_the_lines_and_the_control_at_its_end_of_the_
     let small_line = px(&rule(".what > small", "line-height"));
     let small_size = px(&rule("small", "font-size"));
     let pad = px(&words(&rule(".setting", "padding"))[0]);
-    // "Signed in" has one line of hint: its row is those two lines and the padding, if that is
-    // more than the row's minimum height.
+    // Beside its two buttons, the hint of "Signed in" takes two lines: its row is the name, those
+    // lines and the padding, if that is more than the row's minimum height.
+    let hint_h = 2.0 * small_line;
     let name = under(&mut w, "group-chatgpt", "Signed in");
     is_text(&mut w, name, "Signed in", size, line, "a row's name");
     let hint = under(
@@ -241,24 +242,25 @@ fn a_row_of_settings_has_the_height_the_lines_and_the_control_at_its_end_of_the_
         hint,
         "Every bot runs on your ChatGPT plan, not on the model server.",
         small_size,
-        small_line,
-        "a row's small line",
+        hint_h,
+        "a row's small lines",
     );
     close(
         hint.y - (name.y + name.h),
         0.0,
         "the small line follows the name",
     );
-    let row_h = (line + small_line + 2.0 * pad).max(px(&rule(".setting", "min-height")));
+    let row_h = (line + hint_h + 2.0 * pad).max(px(&rule(".setting", "min-height")));
     let button = by_key(&mut w.rt, "settings-sign-out");
+    let last = by_key(&mut w.rt, "settings-another");
     let group = by_key(&mut w.rt, "group-chatgpt");
-    // The control is at the row's end, and centred on it.
+    // The controls are at the row's end, and centred on it.
     close(
-        button.x + button.w,
+        last.x + last.w,
         group.x + group.w - CARD_SIDE,
-        "the control is at the row's end",
+        "the last control is at the row's end",
     );
-    let row_top = name.y - pad - ((row_h - (line + small_line + 2.0 * pad)) / 2.0);
+    let row_top = name.y - pad - ((row_h - (line + hint_h + 2.0 * pad)) / 2.0);
     close(
         button.y + button.h / 2.0,
         row_top + row_h / 2.0,

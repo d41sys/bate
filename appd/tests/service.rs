@@ -11482,9 +11482,11 @@ fn a_chatgpt_sign_in_given_up_while_its_code_is_traded_changes_nothing() {
             let trades = openai.seen("POST /api/accounts/oauth/token");
             trades.iter().filter(|r| r.contains("oaiapp_2")).count() == n + 1
         });
-        // Given back before the trade began, not when the trade is over.
-        let port = std::net::TcpStream::connect(("127.0.0.1", callback_port(&url)));
-        assert!(port.is_err(), "{end}: the port is still held");
+        // Given back while the trade is still held, not when it is over. Another test may take
+        // the freed port for a moment, so it is asked until nobody has it.
+        eventually(&format!("{end}: the port to be given back"), || {
+            std::net::TcpStream::connect(("127.0.0.1", callback_port(&url))).is_err()
+        });
         let (signed_in, waiting) = match end {
             "cancel" => {
                 w.ok("cancel_chatgpt_sign_in", json!({}));

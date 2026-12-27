@@ -240,9 +240,15 @@ pub fn finish(
     if let Some(error) = field("error") {
         let more = field("error_description").unwrap_or_default();
         let said = if error == "access_denied" {
-            "ChatGPT did not give Bate access, so nothing changed. To sign in, allow Bate on \
-             its page."
-                .to_owned()
+            // OpenAI's own reason, when it gives one: it may not be the person's "no".
+            let why = match more.trim().trim_end_matches('.') {
+                "" => String::new(),
+                why => format!(" ({why})"),
+            };
+            format!(
+                "ChatGPT did not give Bate access{why}, so nothing changed. To sign in, allow \
+                 Bate on its page."
+            )
         } else {
             format!("ChatGPT refused the sign-in: {error} {more}")
         };
