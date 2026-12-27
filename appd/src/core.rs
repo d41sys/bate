@@ -7300,10 +7300,13 @@ impl Core {
             }
             "cancel_chatgpt_sign_in" => {
                 if let Some(given_up) = self.give_up_chatgpt_sign_in() {
-                    if let Some(client_id) = given_up.saved {
-                        self.suspect_chatgpt(&client_id);
+                    let mut news = json!({"type": "chatgpt_changed"});
+                    if let Some(client_id) = given_up.saved
+                        && !self.suspect_chatgpt(&client_id)
+                    {
+                        news["error"] = json!(chatgpt::UNMARKED);
                     }
-                    self.broadcast(&json!({"type": "chatgpt_changed"}));
+                    self.broadcast(&news);
                 }
                 Ok(Some(json!({})))
             }
@@ -17862,12 +17865,15 @@ impl Core {
         Some(signing)
     }
 
-    /// The next ordinary sign-in registers Bate anew instead of using `client_id`.
-    fn suspect_chatgpt(&self, client_id: &str) {
-        match self.store.set_chatgpt_suspect(Some(client_id)) {
+    /// The next ordinary sign-in registers Bate anew instead of using `client_id`; false when
+    /// that could not be kept, so it must not be promised.
+    fn suspect_chatgpt(&self, client_id: &str) -> bool {
+        let marked = self.store.set_chatgpt_suspect(Some(client_id));
+        match &marked {
             Ok(()) => log!("the next ChatGPT sign-in registers Bate anew"),
             Err(e) => log!("the ChatGPT registration was not marked: {e}"),
         }
+        marked.is_ok()
     }
 
     fn on_chatgpt(&mut self, news: ChatGptNews) {
@@ -17924,10 +17930,12 @@ impl Core {
                     },
                     Err(refused) => {
                         log!("ChatGPT sign-in failed: {}", refused.log);
-                        if let Some(client_id) = used.filter(|_| refused.unanswered) {
-                            self.suspect_chatgpt(&client_id);
+                        match used.filter(|_| refused.unanswered) {
+                            Some(client_id) if !self.suspect_chatgpt(&client_id) => {
+                                json!(chatgpt::UNMARKED)
+                            }
+                            _ => json!(refused.said),
                         }
-                        json!(refused.said)
                     }
                 };
                 self.broadcast(&json!({"type": "chatgpt_changed", "error": error}));

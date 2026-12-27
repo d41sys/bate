@@ -22,6 +22,9 @@ const MAX_SHOWN: usize = 2000;
 const WAIT: Duration = Duration::from_secs(600);
 /// What [`come_back`] says when the browser never came.
 const TIMED_OUT: &str = "the browser did not come back in 10 minutes";
+/// What is said instead of a new registration when the saved one could not be marked.
+pub const UNMARKED: &str = "ChatGPT did not come back to Bate. If its page showed an error, \
+    choose Use another account.";
 /// Most bytes read of one browser callback request head (RFC 8252 §7.3 / CWE-400).
 const MAX_CALLBACK_HEAD: usize = 16 * 1024;
 /// Total per-connection deadline for reading one callback request head.

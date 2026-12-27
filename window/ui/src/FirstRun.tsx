@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { chatgptActions, type ChatGptSign, IF_REFUSED, signInError } from "./chatgpt.ts";
+import { chatgptActions, type ChatGptSign, refusedLine, signInError } from "./chatgpt.ts";
 import { ChatGptActions } from "./ChatGptActions.tsx";
 import { inShell, listen, request } from "./service.ts";
 import { FIRST_BOT, needsProvider, type Provider } from "./firstRun.ts";
@@ -116,7 +116,7 @@ export function FirstRun({ needed, hasBots, refresh, later, opened }: {
       <h1>Welcome to Bate</h1>
       <p>Sign in, and Bate makes your first bot to talk to. The sign-in happens in your browser.</p>
       {actions.waiting.length > 0 && <p role="status">Waiting for your browser…</p>}
-      {actions.waiting.length > 0 && sign.reusing && <p className="note">{IF_REFUSED}</p>}
+      {refusedLine(sign) && <p className="note">{refusedLine(sign)}</p>}
       <div className="actions">
         <ChatGptActions actions={actions.waiting.length ? actions.waiting : actions.sign} url={sign.signingIn} short={actions.waiting.length > 0} run={run} />
       </div>

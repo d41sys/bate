@@ -120,7 +120,7 @@ pub(crate) fn chatgpt_waiting(
     };
     let said = said.children(reusing.then(|| {
         words(
-            "If the page shows an error, use another account.",
+            "If the page shows an error, cancel and sign in again.",
             SIZE_SMALL,
             LEADING_SMALL,
             k.fg_muted,

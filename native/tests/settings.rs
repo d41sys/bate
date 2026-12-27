@@ -319,7 +319,7 @@ fn a_waiting_chatgpt_sign_in_can_be_opened_again_replaced_or_cancelled() {
         open(&mut w);
         category(&mut w, "chatgpt");
         assert!(shows(&mut w.rt, "Waiting for your browser…"));
-        let refused = "If the page shows an error, use another account.";
+        let refused = "If the page shows an error, cancel and sign in again.";
         assert_eq!(shows(&mut w.rt, refused), !signed_in);
         assert!(!has_key(&mut w.rt, "settings-sign-in"));
         assert_eq!(has_key(&mut w.rt, "settings-sign-out"), signed_in);

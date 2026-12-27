@@ -11369,23 +11369,28 @@ fn a_chatgpt_sign_in_that_times_out_says_what_to_try() {
     let openai = ChatGpt::start();
     let (home, _service) = chatgpt_home("chatgpt-timeout", &openai, Some("4000"));
     let mut w = Window::connect(&home);
-    let ended = |w: &mut Window| {
-        begin_chatgpt(w, false);
+    let ended = |w: &mut Window, another: bool| {
+        begin_chatgpt(w, another);
         w.wait_for(|f| f["type"] == "chatgpt_changed" && f["error"].is_string())["error"].clone()
     };
     assert_eq!(
-        ended(&mut w),
+        ended(&mut w, false),
         "ChatGPT did not come back to Bate. If its page showed an error, sign in again."
     );
     sign_in_chatgpt(&mut w, &openai);
     w.ok("sign_out_chatgpt", json!({}));
     assert_eq!(
-        ended(&mut w),
+        ended(&mut w, true),
+        "ChatGPT did not come back to Bate. If its page showed an error, choose Use another \
+         account again."
+    );
+    assert_eq!(
+        ended(&mut w, false),
         "ChatGPT did not come back to Bate. If its page showed an error, sign in again: Bate \
          then registers anew."
     );
     assert_eq!(
-        ended(&mut w),
+        ended(&mut w, false),
         "ChatGPT did not come back to Bate. If its page showed an error, sign in again."
     );
 }
@@ -11426,11 +11431,11 @@ fn a_saved_chatgpt_registration_nobody_came_back_from_is_not_used_again() {
             .contains("oaiapp_1")
     );
 
-    // A sign-in that gets through clears it: the new registration is used from then on.
-    let changed = come_back(&mut w, &openai, &url, "code=c0de&client_id=oaiapp_2");
+    // A sign-in that gets through clears it, also when OpenAI gives the same client id again.
+    let changed = come_back(&mut w, &openai, &url, "code=c0de&client_id=oaiapp_1");
     assert_eq!(changed["error"], Value::Null, "{changed}");
     w.ok("sign_out_chatgpt", json!({}));
-    assert_eq!(client(&begin_chatgpt(&mut w, false)), "oaiapp_2");
+    assert_eq!(client(&begin_chatgpt(&mut w, false)), "oaiapp_1");
 }
 
 #[test]
@@ -11495,6 +11500,31 @@ fn only_giving_up_on_a_saved_chatgpt_registration_marks_it() {
         client(&begin_chatgpt(&mut w, false)),
         "dynamic_agent_client"
     );
+}
+
+#[test]
+fn a_new_registration_is_not_promised_when_the_chatgpt_mark_cannot_be_written() {
+    let openai = ChatGpt::start();
+    let (home, _service) = chatgpt_home("chatgpt-unwritten", &openai, Some("4000"));
+    let mut w = Window::connect(&home);
+    sign_in_chatgpt(&mut w, &openai);
+    w.ok("sign_out_chatgpt", json!({}));
+    rusqlite::Connection::open(home.join("app.db"))
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER no_mark BEFORE INSERT ON chatgpt_suspect \
+             BEGIN SELECT RAISE(ABORT, 'full'); END;",
+        )
+        .unwrap();
+    let said = "ChatGPT did not come back to Bate. If its page showed an error, choose Use \
+                another account.";
+    begin_chatgpt(&mut w, false);
+    let changed = w.wait_for(|f| f["type"] == "chatgpt_changed" && f["error"].is_string());
+    assert_eq!(changed["error"], said);
+    begin_chatgpt(&mut w, false);
+    w.send("cancel_chatgpt_sign_in", json!({}));
+    let changed = w.wait_for(|f| f["type"] == "chatgpt_changed" && f["error"].is_string());
+    assert_eq!(changed["error"], said);
 }
 
 #[test]
