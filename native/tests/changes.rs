@@ -1013,6 +1013,25 @@ fn send_puts_all_comments_in_one_message_to_the_bot_and_clears_them_when_it_is_i
 }
 
 #[test]
+fn sending_comments_leaves_the_draft_in_the_box() {
+    let mut w = world_at((1280.0, 800.0));
+    w.rt.update(|app, _| {
+        app.type_composer("A thought");
+        app.flush_draft();
+    });
+    open_pane(&mut w);
+    comment_on_pears(&mut w, "line-notes/pears.md-4", "Why this month?");
+    press(&mut w, "changes-send");
+    settle(&mut w.rt, |a| {
+        a.state.pages.saves.saved("changes:send") && a.state.idle()
+    });
+    // The service drops the draft with the message, and has it again after it.
+    w.service
+        .change(|d| assert_eq!(d.drafts.get("c-b1").map(String::as_str), Some("A thought")));
+    assert_eq!(w.rt.state().text, "A thought");
+}
+
+#[test]
 fn a_send_the_service_refuses_keeps_the_comments_and_says_why_by_the_button() {
     let mut w = world_at((1280.0, 800.0));
     open_pane(&mut w);

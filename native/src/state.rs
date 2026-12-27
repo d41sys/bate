@@ -265,9 +265,8 @@ pub struct State {
     pub compose: Option<String>,
     /// The bot and conversation a fork made, to be opened. The window takes it once.
     pub forked: Option<(String, String)>,
-    /// What the message box of each conversation was last known to hold, as a draft: read from the
-    /// service, saved by the window, or empty when it was sent.
-    drafts: HashMap<Place, String>,
+    /// What the message box of each conversation was last known to hold.
+    drafts: HashMap<Place, Draft>,
     /// The drafts the service may not have: they go to it as soon as it is there again.
     unsaved: BTreeSet<Place>,
     /// The messages the service refused, or that a lost connection took with it: each goes back into
@@ -486,6 +485,15 @@ impl Sending {
 /// A bot and one of its conversations, or with `None` its current one.
 type Place = (String, Option<String>);
 
+/// What a message box holds unsent: read from the service, saved by the window, or empty when it
+/// was sent.
+#[derive(Debug, Clone, Default)]
+struct Draft {
+    text: String,
+    /// What the service had when it was sent: read again, it is not a draft but old.
+    sent: Option<String>,
+}
+
 /// A message that goes back into the message box.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Returned {
@@ -516,6 +524,17 @@ struct Unsent {
 impl Unsent {
     fn is_for(&self, bot: &str, conversation: &str) -> bool {
         self.bot == bot && (self.conversation.as_deref()).is_none_or(|c| c == conversation)
+    }
+
+    /// Whether the message it is to replace is still in the conversation. `unread`: where what is
+    /// read begins, if there is more before it. Going back takes away a message and all after it,
+    /// so with only newer ones read it is there.
+    fn replaced_is_in(&self, items: &[Item], unread: Option<i64>) -> bool {
+        self.instead.as_ref().is_some_and(|entry| {
+            unread.is_some_and(|first| first > self.after)
+                || (items.iter())
+                    .any(|item| matches!(item, Item::User(said) if said.nonce == *entry))
+        })
     }
 
     /// Whether the conversation, as it was just read, has it.
@@ -1325,11 +1344,15 @@ impl State {
             return Vec::new();
         };
         let conversation = open.conversation.as_deref().unwrap_or_default();
+        let read = (&self.items[..], self.oldest.filter(|_| self.more));
         (self.returned)
             .extract_if(.., |m| m.is_for(&open.bot, conversation))
             .map(|m| Returned {
+                instead: m
+                    .instead
+                    .clone()
+                    .filter(|_| m.replaced_is_in(read.0, read.1)),
                 text: m.text,
-                instead: m.instead,
             })
             .collect()
     }
@@ -1447,53 +1470,62 @@ impl State {
             return Vec::new();
         }
         let place = (bot.to_owned(), conversation.map(str::to_owned));
-        self.drafts.insert(place.clone(), text.to_owned());
-        if self.connection != Connection::Connected {
-            self.unsaved.insert(place);
-            return Vec::new();
-        }
+        let draft = Draft {
+            text: text.to_owned(),
+            sent: None,
+        };
+        self.drafts.insert(place.clone(), draft);
         self.save_draft(place).into_iter().collect()
     }
 
-    /// `set_draft` with what `drafts` has for `place`.
+    /// `set_draft` with what `drafts` has for `place`, or later when there is no connection.
     fn save_draft(&mut self, place: Place) -> Option<String> {
-        let mut fields = json!({"bot": place.0, "text": self.drafts.get(&place)?});
+        let draft = self.drafts.get(&place)?;
+        if self.connection != Connection::Connected {
+            self.unsaved.insert(place);
+            return None;
+        }
+        let mut fields = json!({"bot": place.0, "text": draft.text});
         if let Some(conversation) = &place.1 {
             fields["conversation"] = json!(conversation);
         }
         Some(self.request(Asked::SaveDraft(place), "set_draft", fields))
     }
 
-    /// The draft of the open conversation is saved again: the service drops it with any message it
-    /// takes, also one that did not come from the box.
-    pub fn draft_again(&mut self) -> Option<String> {
-        let open = self.open.clone()?;
-        self.draft_again_in((open.bot, open.conversation))
-    }
-
-    fn draft_again_in(&mut self, place: Place) -> Option<String> {
-        self.drafts.get(&place).filter(|text| !text.is_empty())?;
+    /// The draft of a conversation is saved again: the service drops it with any message it takes,
+    /// also one that did not come from the box.
+    pub fn draft_again(&mut self, bot: &str, conversation: Option<&str>) -> Option<String> {
+        let place = (bot.to_owned(), conversation.map(str::to_owned));
+        self.drafts.get(&place).filter(|d| !d.text.is_empty())?;
         self.save_draft(place)
     }
 
-    /// What was in the box of the open conversation before a message was edited in it.
+    /// The draft of the open conversation, as the service was last known to have it.
     pub fn draft_here(&self) -> &str {
         (self.open.clone())
             .and_then(|open| self.drafts.get(&(open.bot, open.conversation)))
-            .map_or("", String::as_str)
+            .map_or("", |draft| &draft.text)
     }
 
-    /// The box of the open conversation was emptied by sending what was in it.
-    pub fn draft_sent(&mut self) {
-        if let Some(open) = self.open.clone() {
-            let place = (open.bot, open.conversation);
-            self.unsaved.remove(&place);
-            self.drafts.insert(place, String::new());
+    /// The box of the open conversation was emptied by sending what was in it. The service drops
+    /// the draft with a prompt it takes, but not with one `steered` into the turn that runs.
+    pub fn draft_sent(&mut self, steered: bool) -> Option<String> {
+        let open = self.open.clone()?;
+        let place = (open.bot, open.conversation);
+        let had = self.drafts.remove(&place).unwrap_or_default();
+        let sent = Some(had.text).filter(|text| !text.is_empty()).or(had.sent);
+        let clear = steered && sent.is_some();
+        let text = String::new();
+        self.drafts.insert(place.clone(), Draft { text, sent });
+        if clear {
+            return self.save_draft(place);
         }
+        self.unsaved.remove(&place);
+        None
     }
 
     /// The service says `draft` is that of `conversation`, the open one: which is so unless the
-    /// window's own is on its way, or the draft is what a message was made of that now goes back.
+    /// window's own is on its way, or it is the one that was sent.
     fn draft_came(&mut self, conversation: &str, draft: Option<String>) {
         let Some(bot) = self.open.as_ref().map(|open| open.bot.clone()) else {
             return;
@@ -1504,15 +1536,16 @@ impl State {
         let is_here = |of: &Place| of.0 == place.0 && (of.1.is_none() || of.1 == place.1);
         let saving =
             (self.asked.values()).any(|asked| matches!(asked, Asked::SaveDraft(of) if is_here(of)));
-        let own = early.or_else(|| self.drafts.get(&place).cloned());
-        let goes_back = (self.returned.iter()).any(|m| m.is_for(&place.0, conversation));
-        let text = match own {
-            Some(own) if saving || own.is_empty() && goes_back => own,
-            _ => draft.unwrap_or_default(),
-        };
-        self.draft = (!text.is_empty()).then(|| text.clone());
+        let draft = draft.filter(|text| !text.is_empty());
+        let own = early.or_else(|| self.drafts.remove(&place));
+        let own = own.filter(|own| saving || own.sent.is_some() && own.sent == draft);
+        let now = own.unwrap_or_else(|| Draft {
+            text: draft.unwrap_or_default(),
+            sent: None,
+        });
+        self.draft = Some(now.text.clone()).filter(|text| !text.is_empty());
         self.draft_synced = self.draft_synced.wrapping_add(1);
-        self.drafts.insert(place, text);
+        self.drafts.insert(place, now);
     }
 
     /// The person answers `question` of the open conversation with `choice`, one of its options.
@@ -2301,9 +2334,9 @@ impl State {
                 for sent in self.sending.iter_mut().filter(|s| s.id == id) {
                     sent.id = message.id;
                 }
-                let place = (message.bot.clone(), message.conversation.clone());
+                let (bot, conversation) = (message.bot.clone(), message.conversation.clone());
                 let mut lines = vec![self.request(Asked::Prompt(message), command, fields)];
-                lines.extend(self.draft_again_in(place));
+                lines.extend(self.draft_again(&bot, conversation.as_deref()));
                 lines
             }
             Asked::Send(Unsent { nonce, text, .. }) | Asked::Prompt(Unsent { nonce, text, .. }) => {
@@ -2501,7 +2534,8 @@ impl State {
             }
         }
         self.items = history.items;
-        self.settle_sending(&conversation, &queue, history.running, history.first);
+        let unread = history.first.filter(|_| more);
+        self.settle_sending(&conversation, &queue, history.running, unread);
         self.revision += 1;
         self.context = history.context;
         self.running = history.running;
@@ -2529,24 +2563,18 @@ impl State {
         conversation: &str,
         queue: &[Queued],
         running: bool,
-        first: Option<i64>,
+        unread: Option<i64>,
     ) {
         let bot = self.open.as_ref().map_or("", |open| open.bot.as_str());
         let mut gone = Vec::new();
         for mut message in (self.lost).extract_if(.., |m| m.is_for(bot, conversation)) {
             gone.push(message.id);
-            if let Some(entry) = &message.instead {
-                // Going back takes away the message and all after it: with only newer ones read, it
-                // did not.
-                let there = first.is_some_and(|first| first > message.after)
-                    || (self.items.iter())
-                        .any(|item| matches!(item, Item::User(said) if said.nonce == *entry));
-                if !there {
-                    message.instead = None;
-                } else if !message.edit {
+            if message.replaced_is_in(&self.items, unread) {
+                // The words of a Retry are those of the message that is there.
+                if !message.edit {
                     continue;
                 }
-            } else if message.is_in(&self.items, queue) {
+            } else if message.instead.take().is_none() && message.is_in(&self.items, queue) {
                 continue;
             }
             self.returned.push(message);
@@ -3495,13 +3523,19 @@ mod tests {
 
     #[test]
     fn a_draft_that_was_sent_is_no_draft_again_when_the_message_comes_back() {
-        for lost in [false, true] {
+        // Another window wrote a draft meanwhile: that one is.
+        for (lost, had, draft) in [
+            (false, "do", None),
+            (true, "do", None),
+            (false, "a newer one", Some("a newer one")),
+        ] {
             let mut state = opened();
-            state.set_draft("b1", Some("c1"), "do");
+            let save = find(&state.set_draft("b1", Some("c1"), "do"), "set_draft");
+            state.line(&ok(&save, json!({})));
             let prompt = find(&state.send("do it", "n1"), "prompt");
-            state.draft_sent();
+            assert_eq!(state.draft_sent(false), None);
             let mut read = history("c1", Vec::new());
-            read["draft"] = json!("do");
+            read["draft"] = json!(had);
             let open = if lost {
                 connected_again(&mut state)
             } else {
@@ -3510,9 +3544,37 @@ mod tests {
                 find(&state.open("b1", Some("c1")), "open_bot")
             };
             state.line(&ok(&open, read));
-            assert_eq!(state.draft, None, "lost: {lost}");
+            assert_eq!(state.draft.as_deref(), draft, "lost: {lost}");
             assert_eq!(given_back(&mut state), ["do it"]);
         }
+    }
+
+    #[test]
+    fn an_edit_is_gone_on_with_only_if_its_message_is_there_when_it_comes_back() {
+        let mut state = opened();
+        let rewind = find(&state.replace("n0", "hi there", "n1", false), "rewind");
+        // Another window went back past it.
+        let changed = json!({"type": "history_changed", "bot": "b1", "conversation": "c1"});
+        let open = find(&state.line(&changed.to_string()), "open_bot");
+        let lesson = entry(2, json!({"type": "text", "delta": "Before."}));
+        state.line(&ok(&open, history("c1", vec![lesson])));
+        state.line(&refused(&rewind, "no such message"));
+        let back = Returned {
+            text: "hi there".to_owned(),
+            instead: None,
+        };
+        assert_eq!(state.take_returned(), [back]);
+    }
+
+    #[test]
+    fn a_retry_that_took_the_first_message_away_gives_its_words_back() {
+        let mut state = opened();
+        state.retry("n0", "hi", "n1");
+        let open = connected_again(&mut state);
+        // All there is was written after it, and there is no more to read.
+        let newer = entry(3, json!({"type": "text", "delta": "A lesson."}));
+        state.line(&ok(&open, history("c1", vec![newer])));
+        assert_eq!(given_back(&mut state), ["hi"]);
     }
 
     #[test]

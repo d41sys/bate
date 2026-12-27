@@ -1692,6 +1692,10 @@ fn send_comments(app: &mut App) {
     app.changes.sent = false;
     app.changes.failed = None;
     app.run(SEND, "prompt", fields, &[]);
+    let draft = app
+        .state
+        .draft_again(&subject.bot, subject.conversation.as_deref());
+    app.send_all(draft.into_iter().collect());
 }
 
 // ---- In the conversation ----

@@ -199,8 +199,8 @@ pub struct App {
     draft_gen: u64,
     /// Last `state.draft_synced` generation applied to `self.text`.
     draft_seen_sync: u64,
-    /// Last `(bot, conversation, text)` saved via `set_draft` to avoid echoing our own writes.
-    draft_last_sent: Option<(String, String, String)>,
+    /// What the box held before the message in `editing` was put in it.
+    aside: String,
     /// Last `(bot, conversation, revision)` for which `mark_seen` was sent.
     seen_sent: Option<(String, String, u64)>,
     nonce_prefix: String,
@@ -341,7 +341,7 @@ impl App {
             draft_dirty: false,
             draft_gen: 0,
             draft_seen_sync: 0,
-            draft_last_sent: None,
+            aside: String::new(),
             seen_sent: None,
             nonce_prefix: format!("w{}-{started:x}", std::process::id()),
             sent: 0,
@@ -534,21 +534,8 @@ impl App {
             self.draft_seen_sync = self.state.draft_synced;
             if self.editing.is_none() && !self.draft_dirty {
                 let incoming = self.state.draft.as_deref().unwrap_or_default();
-                let open_ids = self
-                    .state
-                    .open
-                    .as_ref()
-                    .and_then(|o| o.conversation.as_ref().map(|c| (o.bot.clone(), c.clone())));
-                let echoed = open_ids.as_ref().is_some_and(|(b, c)| {
-                    self.draft_last_sent
-                        .as_ref()
-                        .is_some_and(|(sb, sc, st)| sb == b && sc == c && st == incoming)
-                });
-                if !echoed && (self.text.is_empty() || !incoming.is_empty()) {
+                if self.text.is_empty() || !incoming.is_empty() {
                     self.text = incoming.to_owned();
-                    if let Some((b, c)) = open_ids {
-                        self.draft_last_sent = Some((b, c, incoming.to_owned()));
-                    }
                 }
             }
         }
@@ -597,6 +584,7 @@ impl App {
             && let [one] = returned.as_mut_slice()
         {
             self.editing = one.instead.take();
+            self.aside.clear();
         }
         // Each goes before what is there, so the last one first.
         for message in returned.iter().rev() {
@@ -755,7 +743,6 @@ impl App {
         self.forget_view();
         self.text.clear();
         self.draft_dirty = false;
-        self.draft_last_sent = None;
         self.seen_sent = None;
         self.refold();
         self.was_loaded = false;
@@ -789,7 +776,6 @@ impl App {
         self.forget_view();
         self.text.clear();
         self.draft_dirty = false;
-        self.draft_last_sent = None;
         self.seen_sent = None;
         self.refold();
         self.was_loaded = false;
@@ -827,7 +813,6 @@ impl App {
         self.forget_view();
         self.text.clear();
         self.draft_dirty = false;
-        self.draft_last_sent = None;
         self.seen_sent = None;
         self.refold();
         self.was_loaded = false;
@@ -963,7 +948,6 @@ impl App {
         self.forget_view();
         self.text.clear();
         self.draft_dirty = false;
-        self.draft_last_sent = None;
         self.seen_sent = None;
     }
 
@@ -976,7 +960,6 @@ impl App {
         self.forget_view();
         self.text.clear();
         self.draft_dirty = false;
-        self.draft_last_sent = None;
         self.seen_sent = None;
     }
 
@@ -1073,30 +1056,27 @@ impl App {
 
     /// Immediately persists any unsaved composer draft for the open conversation via `set_draft`.
     pub fn flush_draft(&mut self) {
-        if !self.draft_dirty || self.editing.is_some() {
+        if self.editing.is_some() {
             return;
         }
-        let Some(open) = self.state.open.clone() else {
+        // Words that are in the box although the service has them no longer: a message from another
+        // window took them out of there.
+        let kept = self.state.loaded && !self.text.is_empty();
+        if !(self.draft_dirty || kept) || self.text == self.state.draft_here() {
             self.draft_dirty = false;
             return;
-        };
-        let conv = open.conversation.clone();
-        let text = self.text.clone();
+        }
         // Too long to be saved: it stays what the box has.
-        if text.len() > crate::state::MAX_DRAFT_BYTES {
+        if self.text.len() > crate::state::MAX_DRAFT_BYTES {
             return;
         }
-        let key = (
-            open.bot.clone(),
-            conv.clone().unwrap_or_default(),
-            text.clone(),
-        );
         self.draft_dirty = false;
-        if self.draft_last_sent.as_ref() == Some(&key) {
+        let Some(open) = self.state.open.clone() else {
             return;
-        }
-        let requests = self.state.set_draft(&open.bot, conv.as_deref(), &text);
-        self.draft_last_sent = Some(key);
+        };
+        let requests = self
+            .state
+            .set_draft(&open.bot, open.conversation.as_deref(), &self.text);
         self.send_all(requests);
     }
 
@@ -1181,8 +1161,11 @@ impl App {
         }
         let nonce = self.nonce();
         let mut requests = self.state.send("Continue.", &nonce);
-        if !requests.is_empty() {
-            requests.extend(self.state.draft_again());
+        if let (false, Some(open)) = (requests.is_empty(), self.state.open.clone()) {
+            requests.extend(
+                self.state
+                    .draft_again(&open.bot, open.conversation.as_deref()),
+            );
         }
         self.send_all(requests);
         self.refold();
@@ -1196,8 +1179,10 @@ impl App {
             return;
         }
         self.flush_draft();
-        self.editing = Some(entry.to_owned());
-        self.text = text.to_owned();
+        let was = std::mem::replace(&mut self.text, text.to_owned());
+        if self.editing.replace(entry.to_owned()).is_none() {
+            self.aside = was;
+        }
         act.focus(COMPOSER);
     }
 
@@ -1211,7 +1196,12 @@ impl App {
     fn end_edit(&mut self) {
         self.editing = None;
         self.rewind_keep_lesson = false;
-        self.text = self.state.draft_here().to_owned();
+        self.text = std::mem::take(&mut self.aside);
+        // Another window may have changed it meanwhile.
+        let draft = self.state.draft_here();
+        if !draft.is_empty() && self.text.len() <= crate::state::MAX_DRAFT_BYTES {
+            self.text = draft.to_owned();
+        }
     }
 
     /// Fork on a message of the person's: a new conversation from before it, with its words in the
@@ -1748,14 +1738,8 @@ impl App {
         self.send_all(requests);
         self.text.clear();
         self.draft_dirty = false;
-        self.state.draft_sent();
-        if let Some(open) = &self.state.open {
-            self.draft_last_sent = Some((
-                open.bot.clone(),
-                open.conversation.clone().unwrap_or_default(),
-                String::new(),
-            ));
-        }
+        let cleared = self.state.draft_sent(steered);
+        self.send_all(cleared.into_iter().collect());
         self.state.files.clear();
         self.state.compacted = false;
         self.refold();

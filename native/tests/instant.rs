@@ -231,6 +231,97 @@ fn words_typed_while_the_service_is_away_outlast_the_draft_it_had() {
     assert_eq!(w.rt.state().text, "Half a thought");
 }
 
+/// The person opens another bot, and `bot` again.
+fn away_and_back(w: &mut World, bot: &str) {
+    for row in ["bot-b4", &format!("bot-{bot}")] {
+        press(w, row);
+        settle(&mut w.rt, |a| a.state.loaded && a.state.idle());
+    }
+    rest(&mut w.rt);
+}
+
+/// `words` are in the box, and the service has them as the draft.
+fn drafted(w: &mut World, words: &str) {
+    w.rt.update(|app, _| {
+        app.type_composer(words);
+        app.flush_draft();
+    });
+    settle(&mut w.rt, |a| a.state.idle());
+}
+
+#[test]
+fn continue_leaves_the_draft_in_the_box() {
+    let mut w = opened("b6");
+    drafted(&mut w, "A thought");
+    press(&mut w, "continue-turn");
+    settle(&mut w.rt, |a| a.state.idle());
+    w.service
+        .change(|d| assert_eq!(d.drafts.get("c-b6").map(String::as_str), Some("A thought")));
+    assert_eq!(w.rt.state().text, "A thought");
+}
+
+#[test]
+fn words_in_the_box_outlast_a_message_from_another_window() {
+    for edited in [false, true] {
+        let mut w = opened("b1");
+        drafted(&mut w, "A thought");
+        // The service drops the draft with the message it takes from there.
+        w.service.change(|d| drop(d.drafts.remove("c-b1")));
+        w.service
+            .send(json!({"type": "draft_changed", "bot": "b1", "conversation": "c-b1"}));
+        settle(&mut w.rt, |a| a.state.draft.is_none() && a.state.idle());
+        assert_eq!(w.rt.state().text, "A thought");
+        if edited {
+            let edit = keys_of(&mut w, "edit-").pop().expect("Edit");
+            press(&mut w, &edit);
+            press(&mut w, "editing-cancel");
+            assert_eq!(w.rt.state().text, "A thought");
+        }
+        away_and_back(&mut w, "b1");
+        assert_eq!(w.rt.state().text, "A thought", "edited: {edited}");
+    }
+}
+
+#[test]
+fn a_draft_too_long_to_be_saved_is_in_the_box_again_after_an_edit() {
+    let mut w = opened("b1");
+    let long = "word ".repeat(20_000);
+    // In one step, so that it is never drawn: only what the box holds is asked here.
+    let kept = long.clone();
+    w.rt.update(move |app, act| {
+        app.type_composer(&long);
+        app.edit("n2", "An older message", act);
+        assert_eq!(app.text, "An older message");
+        app.cancel_edit();
+        assert!(app.text == kept, "the words are in the box again");
+        app.type_composer("");
+    });
+}
+
+#[test]
+fn a_steered_message_is_no_draft_afterwards_and_words_typed_since_are() {
+    for (refused, since, back) in [
+        (false, "", ""),
+        (false, "And then right", "And then right"),
+        (true, "And then right", "Go left\n\nAnd then right"),
+    ] {
+        let mut w = opened("b2");
+        drafted(&mut w, "Go left");
+        if refused {
+            w.service.refuse("steer", "busy", "the turn has ended");
+        }
+        w.rt.update(|app, _| assert!(app.submit(true)));
+        assert_eq!(w.rt.state().text, "");
+        w.rt.update(|app, _| app.type_composer(since));
+        settle(&mut w.rt, |a| a.state.idle());
+        // Nor for another window, or this one started again.
+        w.service.change(|d| assert_eq!(d.drafts.get("c-b2"), None));
+        away_and_back(&mut w, "b2");
+        assert_eq!(w.rt.state().text, back, "refused: {refused}");
+        assert_eq!(requests_of(&w.service, "steer").len(), 1);
+    }
+}
+
 #[test]
 fn an_answer_says_that_it_is_taken_moves_no_button_and_can_be_given_again_when_refused() {
     let mut w = opened("b3");
@@ -257,7 +348,8 @@ fn an_answer_says_that_it_is_taken_moves_no_button_and_can_be_given_again_when_r
     assert!(!shows(&mut w.rt, "Allowing…"));
     // Refused: it can be given again.
     press(&mut w, &deny);
-    assert_eq!(requests_of(&w.service, "answer").len(), 2);
+    let service = &w.service;
+    settle(&mut w.rt, |_| requests_of(service, "answer").len() == 2);
 }
 
 #[test]
