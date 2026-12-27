@@ -290,9 +290,10 @@ export const answers = (now) => {
     // Models and sign-in
     list_models: { models: ["gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.2-lumen"] },
     set_model: {},
-    get_chatgpt: { signedIn: true },
+    get_chatgpt: { signedIn: true, registered: true, signingIn: null },
     sign_in_chatgpt: { url: "https://auth.example.net/sign-in" },
     sign_out_chatgpt: {},
+    cancel_chatgpt_sign_in: {},
     get_provider: { url: null, hasKey: false, fromEnv: false },
     set_provider: {},
     // Routines

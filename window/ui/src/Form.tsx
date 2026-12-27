@@ -11,6 +11,8 @@ export function useSaves() {
       p.then(() => (setSaved(key), setErrors(({ [key]: _gone, ...rest }) => rest)), (e: Error) => fail(key, e.message)),
     /** A failure that no save caused (a list that would not load). */
     fail,
+    /** What was wrong under `key` is over. */
+    clear: (key: string) => setErrors(({ [key]: _gone, ...rest }) => rest),
     /** The control is being edited again: its "Saved" goes. */
     edit: (key: string) => setSaved((s) => (s === key ? "" : s)),
     saved: (key: string) => saved === key,

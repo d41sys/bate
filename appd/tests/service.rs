@@ -1991,7 +1991,7 @@ fn plant_old_secrets(home: &Path) {
 /// Every secret of `plant_old_secrets` is in use, through the commands that need it.
 fn assert_old_secrets_work(w: &mut Window) {
     assert_eq!(w.ok("get_provider", json!({}))["hasKey"], true);
-    assert_eq!(w.ok("get_chatgpt", json!({})), json!({"signedIn": true}));
+    chatgpt_state(w, true, true);
     let connectors = w.ok("list_connectors", json!({"bot": "b1"}));
     assert_eq!(connectors["connectors"][0]["signedIn"], true);
     let channels = w.ok("get_channels", json!({"bot": "b1"}));
@@ -2105,7 +2105,7 @@ fn a_renewed_chatgpt_sign_in_is_not_lost_when_the_keychain_refuses_it() {
     service.kill();
     let _service = start();
     let mut w = Window::connect(&home);
-    assert_eq!(w.ok("get_chatgpt", json!({})), json!({"signedIn": true}));
+    chatgpt_state(&mut w, true, true);
 }
 
 /// A service whose Keychain asks (a debug build's `APPD_KEYCHAIN_ASK`) about each account whose
@@ -2254,7 +2254,7 @@ fn a_chatgpt_sign_in_macos_would_ask_about_is_neither_ended_nor_lost_while_it_wa
     say_yes(&home, "chatgpt.refresh");
     say_yes(&home, "chatgpt.access");
     w.wait_for(|f| f["type"] == "keychain_changed");
-    assert_eq!(w.ok("get_chatgpt", json!({})), json!({"signedIn": true}));
+    chatgpt_state(&mut w, true, true);
 }
 
 #[test]
@@ -10776,6 +10776,11 @@ struct ChatGpt {
     nonce: std::sync::Arc<std::sync::Mutex<String>>,
     /// The sign-in was ended at OpenAI: a renewal is refused for good.
     ended: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// Held by a test to keep a renewal from being answered.
+    renewal: std::sync::Arc<std::sync::Mutex<()>>,
+    /// The same for the trade of a code, and for the list of models.
+    exchange: std::sync::Arc<std::sync::Mutex<()>>,
+    listing: std::sync::Arc<std::sync::Mutex<()>>,
 }
 
 fn base64url(data: &[u8]) -> String {
@@ -10800,94 +10805,144 @@ impl ChatGpt {
             seen: Default::default(),
             nonce: Default::default(),
             ended: Default::default(),
+            renewal: Default::default(),
+            exchange: Default::default(),
+            listing: Default::default(),
         };
-        let (seen, nonce, ended) = (
+        let (exchange, listing) = (openai.exchange.clone(), openai.listing.clone());
+        let (seen, nonce, ended, renewal) = (
             openai.seen.clone(),
             openai.nonce.clone(),
             openai.ended.clone(),
+            openai.renewal.clone(),
         );
         std::thread::spawn(move || {
             for mut stream in listener.incoming().flatten() {
-                let mut reader = BufReader::new(stream.try_clone().unwrap());
-                let (mut first, mut auth, mut length) = (String::new(), String::new(), 0);
-                reader.read_line(&mut first).unwrap();
-                loop {
-                    let mut line = String::new();
-                    reader.read_line(&mut line).unwrap();
-                    if line == "\r\n" || line.is_empty() {
-                        break;
-                    }
-                    let lower = line.to_ascii_lowercase();
-                    if let Some(v) = lower.strip_prefix("content-length:") {
-                        length = v.trim().parse().unwrap();
-                    }
-                    if lower.starts_with("authorization:") {
-                        auth = line["authorization:".len()..].trim().to_owned();
-                    }
-                }
-                let mut body = vec![0; length];
-                reader.read_exact(&mut body).unwrap();
-                let first = first.trim_end().trim_end_matches(" HTTP/1.1").to_owned();
-                let body = String::from_utf8(body).unwrap();
-                seen.lock()
-                    .unwrap()
-                    .push(format!("{first} | {auth} | {body}"));
-                let scope =
-                    "chatgpt.tokens.use.direct email offline_access openid profile resource.invoke";
-                let (status, kind, answer) = match first.as_str() {
-                    "POST /api/accounts/oauth/token"
-                        if body.contains("grant_type=refresh_token") =>
-                    {
-                        if ended.load(Ordering::SeqCst) {
-                            (
-                                400,
-                                "application/json",
-                                json!({"error": "invalid_grant"}).to_string(),
-                            )
-                        } else {
-                            let tokens = json!({"access_token": "plan-at-2", "refresh_token": "plan-rt-2",
-                                "token_type": "Bearer", "expires_in": 3600, "scope": scope});
-                            (200, "application/json", tokens.to_string())
+                let (base, seen, nonce, ended, renewal) = (
+                    base.clone(),
+                    seen.clone(),
+                    nonce.clone(),
+                    ended.clone(),
+                    renewal.clone(),
+                );
+                let (exchange, listing) = (exchange.clone(), listing.clone());
+                std::thread::spawn(move || {
+                    let mut reader = BufReader::new(stream.try_clone().unwrap());
+                    let (mut first, mut auth, mut length) = (String::new(), String::new(), 0);
+                    reader.read_line(&mut first).unwrap();
+                    loop {
+                        let mut line = String::new();
+                        reader.read_line(&mut line).unwrap();
+                        if line == "\r\n" || line.is_empty() {
+                            break;
+                        }
+                        let lower = line.to_ascii_lowercase();
+                        if let Some(v) = lower.strip_prefix("content-length:") {
+                            length = v.trim().parse().unwrap();
+                        }
+                        if lower.starts_with("authorization:") {
+                            auth = line["authorization:".len()..].trim().to_owned();
                         }
                     }
-                    "POST /api/accounts/oauth/token" => {
-                        let claims = json!({"sub": "user-1", "nonce": *nonce.lock().unwrap()});
-                        let id_token =
-                            format!("e30.{}.sig", base64url(claims.to_string().as_bytes()));
-                        // At its end at once: the first model call has to renew it.
-                        let tokens = json!({"access_token": "plan-at-1", "refresh_token": "plan-rt-1",
+                    let mut body = vec![0; length];
+                    reader.read_exact(&mut body).unwrap();
+                    let first = first.trim_end().trim_end_matches(" HTTP/1.1").to_owned();
+                    let body = String::from_utf8(body).unwrap();
+                    seen.lock()
+                        .unwrap()
+                        .push(format!("{first} | {auth} | {body}"));
+                    let scope = "chatgpt.tokens.use.direct email offline_access openid profile resource.invoke";
+                    let (status, kind, answer) = match first.as_str() {
+                        "POST /api/accounts/oauth/token"
+                            if body.contains("grant_type=refresh_token") =>
+                        {
+                            drop(renewal.lock().unwrap());
+                            if ended.load(Ordering::SeqCst) {
+                                (
+                                    400,
+                                    "application/json",
+                                    json!({"error": "invalid_grant"}).to_string(),
+                                )
+                            } else {
+                                let (access, refresh) = if body.contains("client_id=oaiapp_2") {
+                                    ("other-at-2", "other-rt-2")
+                                } else {
+                                    ("plan-at-2", "plan-rt-2")
+                                };
+                                let tokens = json!({"access_token": access, "refresh_token": refresh,
+                                "token_type": "Bearer", "expires_in": 3600, "scope": scope});
+                                (200, "application/json", tokens.to_string())
+                            }
+                        }
+                        "POST /api/accounts/oauth/token" if body.contains("code=bad-") => {
+                            let why = format!("the grant {body} is refused");
+                            let refused =
+                                json!({"error": "invalid_grant", "error_description": why});
+                            (400, "application/json", refused.to_string())
+                        }
+                        "POST /api/accounts/oauth/token" => {
+                            drop(exchange.lock().unwrap());
+                            let nonce = if body.contains("code=nonce-") {
+                                "another".to_owned()
+                            } else {
+                                nonce.lock().unwrap().clone()
+                            };
+                            let claims = json!({"sub": "user-1", "nonce": nonce});
+                            let id_token =
+                                format!("e30.{}.sig", base64url(claims.to_string().as_bytes()));
+                            // At its end at once: the first model call has to renew it.
+                            // The second account has tokens of its own.
+                            let (access, refresh) = if body.contains("client_id=oaiapp_2") {
+                                ("other-at", "other-rt")
+                            } else {
+                                ("plan-at-1", "plan-rt-1")
+                            };
+                            let scope = if body.contains("code=noplan-") {
+                                "openid profile email offline_access"
+                            } else {
+                                scope
+                            };
+                            let tokens = json!({"access_token": access, "refresh_token": refresh,
                             "id_token": id_token, "token_type": "Bearer", "expires_in": 0, "scope": scope});
-                        (200, "application/json", tokens.to_string())
-                    }
-                    "GET /.well-known/openid-configuration" => {
-                        let meta = json!({"revocation_endpoint": format!("{base}/oauth/revoke")});
-                        (200, "application/json", meta.to_string())
-                    }
-                    "POST /oauth/revoke" => (200, "text/plain", String::new()),
-                    "GET /v1/models" => {
-                        let models = json!({"models": [
-                            {"slug": "hidden", "visibility": "hide"},
-                            {"slug": "gpt-test", "display_name": "GPT Test", "visibility": "list"},
-                            {"slug": "gpt-small", "visibility": "list", "context_window": 20},
-                        ]});
-                        (200, "application/json", models.to_string())
-                    }
-                    "POST /v1/responses" => {
-                        let events = [
-                            json!({"type": "response.output_text.delta", "delta": "Hello."}),
-                            json!({"type": "response.completed"}),
-                        ];
-                        let stream: String =
-                            events.iter().map(|e| format!("data: {e}\n\n")).collect();
-                        (200, "text/event-stream", stream)
-                    }
-                    _ => (404, "text/plain", String::new()),
-                };
-                let _ = write!(
-                    stream,
-                    "HTTP/1.1 {status} -\r\ncontent-type: {kind}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{answer}",
-                    answer.len()
-                );
+                            (200, "application/json", tokens.to_string())
+                        }
+                        "GET /.well-known/openid-configuration" => {
+                            let meta =
+                                json!({"revocation_endpoint": format!("{base}/oauth/revoke")});
+                            (200, "application/json", meta.to_string())
+                        }
+                        "POST /oauth/revoke" => (200, "text/plain", String::new()),
+                        "GET /v1/models" if auth.contains("other-at") => {
+                            let models =
+                                json!({"models": [{"slug": "gpt-other", "visibility": "list"}]});
+                            (200, "application/json", models.to_string())
+                        }
+                        "GET /v1/models" => {
+                            drop(listing.lock().unwrap());
+                            let models = json!({"models": [
+                                {"slug": "hidden", "visibility": "hide"},
+                                {"slug": "gpt-test", "display_name": "GPT Test", "visibility": "list"},
+                                {"slug": "gpt-small", "visibility": "list", "context_window": 20},
+                            ]});
+                            (200, "application/json", models.to_string())
+                        }
+                        "POST /v1/responses" => {
+                            let events = [
+                                json!({"type": "response.output_text.delta", "delta": "Hello."}),
+                                json!({"type": "response.completed"}),
+                            ];
+                            let stream: String =
+                                events.iter().map(|e| format!("data: {e}\n\n")).collect();
+                            (200, "text/event-stream", stream)
+                        }
+                        _ => (404, "text/plain", String::new()),
+                    };
+                    let _ = write!(
+                        stream,
+                        "HTTP/1.1 {status} -\r\ncontent-type: {kind}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{answer}",
+                        answer.len()
+                    );
+                });
             }
         });
         openai
@@ -10942,7 +10997,7 @@ fn sign_in_chatgpt(w: &mut Window, openai: &ChatGpt) -> String {
     assert_eq!(ureq::get(&back).call().unwrap().status(), 200);
     let changed = w.wait_for(|f| f["type"] == "chatgpt_changed");
     assert_eq!(changed["error"], Value::Null, "{changed}");
-    assert_eq!(w.ok("get_chatgpt", json!({})), json!({"signedIn": true}));
+    chatgpt_state(w, true, true);
     url
 }
 
@@ -10959,7 +11014,7 @@ fn bots_run_on_a_chatgpt_sign_in_that_is_renewed_and_can_be_ended() {
             .env("BATE_MODEL_BASE_URL", "http://127.0.0.1:9/v1");
     });
     let mut w = Window::connect(&home);
-    assert_eq!(w.ok("get_chatgpt", json!({})), json!({"signedIn": false}));
+    chatgpt_state(&mut w, false, false);
 
     // The first sign-in registers Bate, and asks for use of the plan.
     let url = sign_in_chatgpt(&mut w, &openai);
@@ -11011,7 +11066,7 @@ fn bots_run_on_a_chatgpt_sign_in_that_is_renewed_and_can_be_ended() {
 
     // Signing out ends the session at OpenAI and keeps the registration.
     w.ok("sign_out_chatgpt", json!({}));
-    assert_eq!(w.ok("get_chatgpt", json!({})), json!({"signedIn": false}));
+    chatgpt_state(&mut w, false, true);
     eventually("the session is revoked", || {
         let revoked = openai.seen("POST /oauth/revoke");
         revoked
@@ -11036,7 +11091,7 @@ fn bots_run_on_a_chatgpt_sign_in_that_is_renewed_and_can_be_ended() {
             .contains("sign in again in Settings"),
         "{end}"
     );
-    assert_eq!(w.ok("get_chatgpt", json!({})), json!({"signedIn": false}));
+    chatgpt_state(&mut w, false, true);
 }
 
 #[test]
@@ -11164,6 +11219,385 @@ fn a_new_chatgpt_sign_in_ends_the_one_before() {
     // The tab left open signs nobody in: its port is closed, or is another sign-in's.
     assert!(ureq::get(&back).call().is_err());
     assert_eq!(openai.seen("POST /api/accounts/oauth/token").len(), 1);
+}
+
+/// The registration, the tokens and the waiting address, as a window is told them.
+fn chatgpt_state(w: &mut Window, signed_in: bool, registered: bool) {
+    assert_eq!(
+        w.ok("get_chatgpt", json!({})),
+        json!({"signedIn": signed_in, "registered": registered, "signingIn": null})
+    );
+}
+
+/// The browser comes back to the attempt of `url` with `what` (`code=…&client_id=…`, or an
+/// error); gives the frame that says how it ended.
+fn come_back(w: &mut Window, openai: &ChatGpt, url: &str, what: &str) -> Value {
+    *openai.nonce.lock().unwrap() = query_param(url, "nonce").unwrap();
+    let back = format!(
+        "{}?{what}&state={}",
+        query_param(url, "redirect_uri").unwrap(),
+        query_param(url, "state").unwrap()
+    );
+    assert_eq!(ureq::get(&back).call().unwrap().status(), 200);
+    w.wait_for(|f| f["type"] == "chatgpt_changed")
+}
+
+fn begin_chatgpt(w: &mut Window, another: bool) -> String {
+    let url = w.ok("sign_in_chatgpt", json!({"another": another}))["url"].clone();
+    url.as_str().unwrap().to_owned()
+}
+
+fn chatgpt_home(name: &str, openai: &ChatGpt, wait_ms: Option<&str>) -> (Home, Service) {
+    let home = home(name);
+    let service = Service::start_with(&home, |c| {
+        c.env("BATE_CHATGPT_AUTH", &openai.base)
+            .env("BATE_CHATGPT_API", format!("{}/v1", openai.base));
+        if let Some(ms) = wait_ms {
+            c.env("BATE_CHATGPT_WAIT_MS", ms);
+        }
+    });
+    (home, service)
+}
+
+/// The port of the address the browser is to come back to.
+fn callback_port(url: &str) -> u16 {
+    let back = query_param(url, "redirect_uri").unwrap();
+    let port = back.rsplit_once(':').unwrap().1.split('/').next().unwrap();
+    port.parse().unwrap()
+}
+
+#[test]
+fn another_chatgpt_account_replaces_the_sign_in_only_once_it_has_its_tokens() {
+    let openai = ChatGpt::start();
+    let (_home, _service) = chatgpt_home("chatgpt-another", &openai, None);
+    let mut w = Window::connect(&_home);
+    chatgpt_state(&mut w, false, false);
+    let first = sign_in_chatgpt(&mut w, &openai);
+    let host = query_param(&first, "ext_agent_host_id").unwrap();
+
+    // Asked anew, on the same host; the sign-in there is stays while the browser is out.
+    let url = begin_chatgpt(&mut w, true);
+    assert_eq!(
+        query_param(&url, "client_id").unwrap(),
+        "dynamic_agent_client"
+    );
+    assert_eq!(query_param(&url, "agent_name_hint").unwrap(), "Bate");
+    assert_eq!(query_param(&url, "ext_agent_host_id").unwrap(), host);
+    assert_eq!(
+        w.ok("get_chatgpt", json!({})),
+        json!({"signedIn": true, "registered": true, "signingIn": url})
+    );
+
+    // A code that is refused, and a refusal in the browser, leave it as it was.
+    let changed = come_back(&mut w, &openai, &url, "code=bad-c0de&client_id=oaiapp_2");
+    assert!(
+        changed["error"].as_str().unwrap().contains("refused"),
+        "{changed}"
+    );
+    chatgpt_state(&mut w, true, true);
+    let url = begin_chatgpt(&mut w, true);
+    let changed = come_back(&mut w, &openai, &url, "error=access_denied");
+    assert_eq!(
+        changed["error"],
+        "ChatGPT did not give Bate access, so nothing changed. To sign in, allow Bate on its page."
+    );
+    chatgpt_state(&mut w, true, true);
+    assert!(openai.seen("POST /oauth/revoke").is_empty());
+    let url = begin_chatgpt(&mut w, false);
+    assert_eq!(query_param(&url, "client_id").unwrap(), "oaiapp_1");
+
+    // With its tokens, the new one takes its place and the old session is ended.
+    let url = begin_chatgpt(&mut w, true);
+    let changed = come_back(&mut w, &openai, &url, "code=c0de&client_id=oaiapp_2");
+    assert_eq!(changed["error"], Value::Null, "{changed}");
+    chatgpt_state(&mut w, true, true);
+    eventually("the old session is revoked", || {
+        openai
+            .seen("POST /oauth/revoke")
+            .iter()
+            .any(|r| r.contains("token=plan-rt-1") && r.contains("client_id=oaiapp_1"))
+    });
+    assert_eq!(openai.seen("POST /oauth/revoke").len(), 1);
+
+    // Signed out, another account that does not get through keeps the registration.
+    w.ok("sign_out_chatgpt", json!({}));
+    let url = begin_chatgpt(&mut w, true);
+    come_back(&mut w, &openai, &url, "code=bad-c0de&client_id=oaiapp_3");
+    chatgpt_state(&mut w, false, true);
+    let url = begin_chatgpt(&mut w, false);
+    assert_eq!(query_param(&url, "client_id").unwrap(), "oaiapp_2");
+}
+
+#[test]
+fn a_cancelled_chatgpt_sign_in_gives_the_port_back_and_signs_nobody_in() {
+    let openai = ChatGpt::start();
+    let (home, _service) = chatgpt_home("chatgpt-cancel", &openai, None);
+    let mut w = Window::connect(&home);
+    for end in ["cancel_chatgpt_sign_in", "sign_out_chatgpt"] {
+        let url = begin_chatgpt(&mut w, false);
+        // A window opened now is told of the wait.
+        let mut later = Window::connect(&home);
+        assert_eq!(
+            later.ok("get_chatgpt", json!({}))["signingIn"],
+            url.as_str()
+        );
+        w.ok(end, json!({}));
+        chatgpt_state(&mut w, false, false);
+        eventually("the port is given back", || {
+            std::net::TcpStream::connect(("127.0.0.1", callback_port(&url))).is_err()
+        });
+    }
+    assert!(openai.seen("POST /api/accounts/oauth/token").is_empty());
+    // Nothing was said as an error.
+    let url = begin_chatgpt(&mut w, false);
+    let id = w.send("cancel_chatgpt_sign_in", json!({}));
+    let said = std::cell::RefCell::new(Vec::new());
+    w.wait_for(|f| {
+        said.borrow_mut().push(f.clone());
+        f["type"] == "response" && f["id"] == id.as_str()
+    });
+    let said = said.into_inner();
+    let changed: Vec<&Value> = (said.iter())
+        .filter(|f| f["type"] == "chatgpt_changed")
+        .collect();
+    assert_eq!(changed.len(), 1, "{url}: {said:?}");
+    assert_eq!(changed[0]["error"], Value::Null);
+}
+
+#[test]
+fn a_chatgpt_sign_in_that_times_out_says_what_to_try() {
+    let openai = ChatGpt::start();
+    let (home, _service) = chatgpt_home("chatgpt-timeout", &openai, Some("4000"));
+    let mut w = Window::connect(&home);
+    let ended = |w: &mut Window| {
+        begin_chatgpt(w, false);
+        w.wait_for(|f| f["type"] == "chatgpt_changed" && f["error"].is_string())["error"].clone()
+    };
+    assert_eq!(
+        ended(&mut w),
+        "ChatGPT did not come back to Bate. If its page showed an error, sign in again."
+    );
+    sign_in_chatgpt(&mut w, &openai);
+    w.ok("sign_out_chatgpt", json!({}));
+    assert_eq!(
+        ended(&mut w),
+        "ChatGPT did not come back to Bate. If its page showed an error, or you use a different \
+         account now, choose Use another account."
+    );
+}
+
+#[test]
+fn the_log_of_a_failed_chatgpt_sign_in_holds_no_code_state_or_address() {
+    let openai = ChatGpt::start();
+    let (home, _service) = chatgpt_home("chatgpt-log", &openai, None);
+    let mut w = Window::connect(&home);
+    let url = begin_chatgpt(&mut w, false);
+    // The stand-in's refusal repeats the code, as a server may.
+    let changed = come_back(&mut w, &openai, &url, "code=bad-c0de&client_id=oaiapp_1");
+    let said = changed["error"].as_str().unwrap();
+    assert!(said.ends_with("): invalid_grant"), "{said}");
+    let url2 = begin_chatgpt(&mut w, false);
+    let state = query_param(&url2, "state").unwrap();
+    let what = format!("error=denied&error_description=see%20http%3A%2F%2Fx%2F%3Fstate%3D{state}");
+    come_back(&mut w, &openai, &url2, &what);
+    let log = || fs::read_to_string(home.join("logs/appd.log")).unwrap();
+    eventually("both failures are logged", || {
+        log().matches("ChatGPT sign-in failed").count() == 2
+    });
+    let log = log();
+    for secret in ["bad-c0de", &state, "http://x", "/authorize?"] {
+        assert!(!log.contains(secret), "{secret}: {log}");
+    }
+}
+
+#[test]
+fn a_renewal_that_ran_while_another_chatgpt_account_signed_in_is_ended_not_kept() {
+    let openai = ChatGpt::start();
+    let (home, _service) = chatgpt_home("chatgpt-renewing", &openai, None);
+    let mut w = Window::connect(&home);
+    sign_in_chatgpt(&mut w, &openai);
+    let held = openai.renewal.lock().unwrap();
+    // The access token is at its end: asking for the models renews it.
+    let asked = w.send("list_models", json!({}));
+    eventually("the renewal is under way", || {
+        !openai
+            .seen("POST /api/accounts/oauth/token")
+            .iter()
+            .filter(|r| r.contains("grant_type=refresh_token"))
+            .collect::<Vec<_>>()
+            .is_empty()
+    });
+    let url = begin_chatgpt(&mut w, true);
+    let changed = come_back(&mut w, &openai, &url, "code=c0de&client_id=oaiapp_2");
+    assert_eq!(changed["error"], Value::Null, "{changed}");
+    drop(held);
+    let reply = w.wait_for(|f| f["type"] == "response" && f["id"] == asked.as_str());
+    assert_eq!(reply["success"], false, "{reply}");
+    eventually("the renewed session is ended too", || {
+        openai
+            .seen("POST /oauth/revoke")
+            .iter()
+            .any(|r| r.contains("token=plan-rt-2"))
+    });
+    chatgpt_state(&mut w, true, true);
+    w.ok("sign_out_chatgpt", json!({}));
+    eventually("the new account was the one kept", || {
+        openai
+            .seen("POST /oauth/revoke")
+            .iter()
+            .any(|r| r.contains("token=other-rt") && r.contains("client_id=oaiapp_2"))
+    });
+}
+
+/// The browser comes back to `url` for the second account; nothing is waited for.
+fn call_back_for_another(openai: &ChatGpt, url: &str) {
+    *openai.nonce.lock().unwrap() = query_param(url, "nonce").unwrap();
+    let back = format!(
+        "{}?code=c0de&client_id=oaiapp_2&state={}",
+        query_param(url, "redirect_uri").unwrap(),
+        query_param(url, "state").unwrap()
+    );
+    assert_eq!(ureq::get(&back).call().unwrap().status(), 200);
+}
+
+/// How often the session of the refresh token `token` was ended.
+fn revoked(openai: &ChatGpt, token: &str) -> usize {
+    let token = format!("token={token}&");
+    (openai.seen("POST /oauth/revoke").iter())
+        .filter(|r| r.contains(&token))
+        .count()
+}
+
+#[test]
+fn a_chatgpt_sign_in_given_up_while_its_code_is_traded_changes_nothing() {
+    let openai = ChatGpt::start();
+    let (home, _service) = chatgpt_home("chatgpt-trading", &openai, None);
+    let mut w = Window::connect(&home);
+    for (n, end) in ["cancel", "sign out", "start anew"].into_iter().enumerate() {
+        sign_in_chatgpt(&mut w, &openai);
+        let held = openai.exchange.lock().unwrap();
+        let url = begin_chatgpt(&mut w, true);
+        call_back_for_another(&openai, &url);
+        eventually("the code is being traded", || {
+            let trades = openai.seen("POST /api/accounts/oauth/token");
+            trades.iter().filter(|r| r.contains("oaiapp_2")).count() == n + 1
+        });
+        // Given back before the trade began, not when the trade is over.
+        let port = std::net::TcpStream::connect(("127.0.0.1", callback_port(&url)));
+        assert!(port.is_err(), "{end}: the port is still held");
+        let (signed_in, waiting) = match end {
+            "cancel" => {
+                w.ok("cancel_chatgpt_sign_in", json!({}));
+                (true, None)
+            }
+            "sign out" => {
+                w.ok("sign_out_chatgpt", json!({}));
+                (false, None)
+            }
+            _ => (true, Some(begin_chatgpt(&mut w, true))),
+        };
+        drop(held);
+        eventually("the unwanted session is ended", || {
+            revoked(&openai, "other-rt") == n + 1
+        });
+        // Whatever the attempt's end had to say came before this answer.
+        let id = w.send("get_chatgpt", json!({}));
+        let reply = w.wait_for(|f| {
+            assert!(f["type"] != "chatgpt_changed", "{end}: {f}");
+            f["type"] == "response" && f["id"] == id.as_str()
+        });
+        assert_eq!(
+            reply["data"],
+            json!({"signedIn": signed_in, "registered": true, "signingIn": waiting}),
+            "{end}"
+        );
+        w.ok("cancel_chatgpt_sign_in", json!({}));
+    }
+}
+
+#[test]
+fn chatgpt_tokens_that_are_refused_or_cannot_be_saved_are_ended() {
+    let openai = ChatGpt::start();
+    let (home, _service) = chatgpt_home("chatgpt-unused", &openai, None);
+    let mut w = Window::connect(&home);
+    for (n, code) in ["noplan-c0de", "nonce-c0de"].into_iter().enumerate() {
+        let url = begin_chatgpt(&mut w, false);
+        let what = format!("code={code}&client_id=oaiapp_1");
+        let changed = come_back(&mut w, &openai, &url, &what);
+        assert!(changed["error"].is_string(), "{changed}");
+        eventually("the unused session is ended", || {
+            revoked(&openai, "plan-rt-1") == n + 1
+        });
+    }
+    let db = rusqlite::Connection::open(home.join("app.db")).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER unsaved BEFORE INSERT ON chatgpt BEGIN SELECT RAISE(FAIL, 'no'); END;",
+    )
+    .unwrap();
+    let url = begin_chatgpt(&mut w, false);
+    let changed = come_back(&mut w, &openai, &url, "code=c0de&client_id=oaiapp_1");
+    assert_eq!(changed["error"], "the sign-in could not be saved");
+    eventually("the session that was not saved is ended", || {
+        revoked(&openai, "plan-rt-1") == 3
+    });
+}
+
+#[test]
+fn a_model_list_of_the_chatgpt_account_left_behind_is_not_kept() {
+    build_engine();
+    let openai = ChatGpt::start();
+    let home = home("chatgpt-list");
+    let _service = Service::start_with(&home, |c| {
+        c.env_remove("APPD_ENGINE")
+            .env("BATE_CHATGPT_AUTH", &openai.base)
+            .env("BATE_CHATGPT_API", format!("{}/v1", openai.base));
+    });
+    let mut w = Window::connect(&home);
+    sign_in_chatgpt(&mut w, &openai);
+    let bot = w.create_bot();
+    let held = openai.listing.lock().unwrap();
+    // A bot with no model: the list of the plan is asked for before its first call.
+    w.ok("prompt", json!({"bot": bot, "nonce": "n1", "text": "hi"}));
+    eventually("the list is under way", || {
+        !openai.seen("GET /v1/models").is_empty()
+    });
+    let url = begin_chatgpt(&mut w, true);
+    let changed = come_back(&mut w, &openai, &url, "code=c0de&client_id=oaiapp_2");
+    assert_eq!(changed["error"], Value::Null, "{changed}");
+    drop(held);
+    let end = w.wait_for(|f| f["entry"]["type"] == "turn_end");
+    assert!(
+        (end["entry"]["error"].as_str()).is_some_and(|e| e.contains("sign-in changed")),
+        "{end}"
+    );
+    let bots = w.ok("list_bots", json!({}))["bots"].clone();
+    assert!(bots[0]["model"].is_null(), "{bots}");
+}
+
+#[test]
+fn a_chatgpt_sign_out_that_fails_leaves_the_waiting_sign_in() {
+    let openai = ChatGpt::start();
+    let home = home("chatgpt-no-sign-out");
+    let _service = start_asking(&home, |c| {
+        c.env("BATE_CHATGPT_AUTH", &openai.base)
+            .env("BATE_CHATGPT_API", format!("{}/v1", openai.base));
+    });
+    let mut w = Window::connect(&home);
+    for account in ["chatgpt.access", "chatgpt.refresh"] {
+        say_yes(&home, account);
+    }
+    sign_in_chatgpt(&mut w, &openai);
+    let url = begin_chatgpt(&mut w, true);
+    forget_yes(&home, "chatgpt.access");
+    forget_yes(&home, "chatgpt.refresh");
+    assert_eq!(
+        refused(&mut w, "sign_out_chatgpt", json!({})),
+        "keychain_waiting"
+    );
+    say_yes(&home, "chatgpt.access");
+    say_yes(&home, "chatgpt.refresh");
+    w.wait_for(|f| f["type"] == "keychain_changed");
+    assert_eq!(w.ok("get_chatgpt", json!({}))["signingIn"], url.as_str());
 }
 
 /// A stand-in for the release host: serves the files put in it, by path.

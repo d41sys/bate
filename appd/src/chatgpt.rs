@@ -4,7 +4,7 @@
 //! service uses it for bots (#8); the gate (#1) for its one request.
 
 use crate::oauth;
-use crate::sys::{now_ms, random_hex};
+use crate::sys::{log, now_ms, random_hex};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::io::{ErrorKind, Read, Write};
@@ -20,6 +20,8 @@ const MAX_ANSWER: u64 = 16 << 20;
 const MAX_SHOWN: usize = 2000;
 /// How long the browser may take to come back.
 const WAIT: Duration = Duration::from_secs(600);
+/// What [`come_back`] says when the browser never came.
+const TIMED_OUT: &str = "the browser did not come back in 10 minutes";
 /// Most bytes read of one browser callback request head (RFC 8252 §7.3 / CWE-400).
 const MAX_CALLBACK_HEAD: usize = 16 * 1024;
 /// Total per-connection deadline for reading one callback request head.
@@ -80,10 +82,35 @@ pub struct Pending {
     nonce: String,
     verifier: String,
     host_id: String,
-    /// The registration this sign-in is for; none yet the first time.
+    /// The registration this sign-in is for; none when Bate is to be registered.
     client_id: Option<String>,
-    /// Set when another sign-in has begun: this one stops waiting and gives its port back.
+    /// A registration is saved, so the person can be told to choose another account.
+    registered: bool,
+    /// Set when the attempt is given up: it stops waiting and gives its port back.
     pub over: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+/// Why a sign-in gave no tokens: what the person is told, and what the log says, which never
+/// holds the code, the state or an address.
+pub struct Refused {
+    pub said: String,
+    pub log: String,
+}
+
+impl From<String> for Refused {
+    /// A reason that names nothing secret.
+    fn from(why: String) -> Refused {
+        Refused {
+            said: why.clone(),
+            log: why,
+        }
+    }
+}
+
+impl From<&str> for Refused {
+    fn from(why: &str) -> Refused {
+        why.to_owned().into()
+    }
 }
 
 /// Why a renewal gave no tokens.
@@ -122,9 +149,25 @@ pub fn shown(text: &str) -> String {
     text.chars().take(MAX_SHOWN).collect()
 }
 
+/// How long the browser is waited for (`BATE_CHATGPT_WAIT_MS` shortens it in a debug build).
+fn wait() -> Duration {
+    let short = cfg!(debug_assertions)
+        .then(|| std::env::var("BATE_CHATGPT_WAIT_MS").ok())
+        .flatten();
+    short
+        .and_then(|ms| ms.parse().ok())
+        .map_or(WAIT, Duration::from_millis)
+}
+
 /// Starts a sign-in: listens for the browser, and gives the address to open in it. With
-/// `old`, the sign-in is for that registration; without, Bate is registered first.
-pub fn begin(auth: &str, api: &str, old: Option<&Saved>) -> Result<(Pending, String), String> {
+/// `old`, the sign-in is for that registration; without, or for `another` account, Bate is
+/// registered first, on the same host.
+pub fn begin(
+    auth: &str,
+    api: &str,
+    old: Option<&Saved>,
+    another: bool,
+) -> Result<(Pending, String), String> {
     // The documented port; another when it is taken (only the port may differ).
     let listener = TcpListener::bind("127.0.0.1:1455")
         .or_else(|_| TcpListener::bind("127.0.0.1:0"))
@@ -139,7 +182,8 @@ pub fn begin(auth: &str, api: &str, old: Option<&Saved>) -> Result<(Pending, Str
         nonce: random_hex(16),
         verifier: random_hex(32),
         host_id: old.map_or_else(new_host_id, |s| s.host_id.clone()),
-        client_id: old.map(|s| s.client_id.clone()),
+        client_id: old.filter(|_| !another).map(|s| s.client_id.clone()),
+        registered: old.is_some(),
         over: Default::default(),
     };
     let challenge = oauth::base64url(&oauth::sha256(pending.verifier.as_bytes()));
@@ -172,12 +216,40 @@ pub fn begin(auth: &str, api: &str, old: Option<&Saved>) -> Result<(Pending, Str
 pub fn finish(
     pending: Pending,
     keep: impl FnOnce(&Saved) -> Result<(), String>,
-) -> Result<Saved, String> {
-    let query = come_back(&pending.listener, &pending.state, &pending.over)?;
+) -> Result<Saved, Refused> {
+    let query = come_back(&pending.listener, &pending.state, &pending.over);
+    // The port is given back now: the rest talks to the sign-in server.
+    drop(pending.listener);
+    let query = query.map_err(|why| {
+        if why != TIMED_OUT {
+            return Refused::from(why);
+        }
+        let next = if pending.registered {
+            "or you use a different account now, choose Use another account"
+        } else {
+            "sign in again"
+        };
+        Refused {
+            said: format!(
+                "ChatGPT did not come back to Bate. If its page showed an error, {next}."
+            ),
+            log: why,
+        }
+    })?;
     let field = |name: &str| param(&query, name);
     if let Some(error) = field("error") {
         let more = field("error_description").unwrap_or_default();
-        return Err(format!("ChatGPT refused the sign-in: {error} {more}"));
+        let said = if error == "access_denied" {
+            "ChatGPT did not give Bate access, so nothing changed. To sign in, allow Bate on \
+             its page."
+                .to_owned()
+        } else {
+            format!("ChatGPT refused the sign-in: {error} {more}")
+        };
+        return Err(Refused {
+            said,
+            log: format!("ChatGPT refused the sign-in: {}", word(&error)),
+        });
     }
     let code = field("code").ok_or("the browser came back without a code")?;
     let (client_id, new) = match (&pending.client_id, field("client_id")) {
@@ -204,19 +276,43 @@ pub fn finish(
         ("redirect_uri", pending.redirect.as_str()),
         ("resource", pending.api.as_str()),
     ];
-    let (ok, status, text) = grant(&pending.auth, &fields)?;
+    let (ok, status, text) = grant(&pending.auth, &fields).map_err(|said| Refused {
+        said,
+        log: "cannot reach the sign-in server".to_owned(),
+    })?;
     if !ok {
-        return Err(format!(
-            "the code was refused ({status}):\n{}",
-            shown(&text)
-        ));
+        // The status and the error word only: the answer may repeat the code.
+        let answer: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+        let word = word(error_code(&answer));
+        return Err(format!("the code was refused ({status}): {word}").into());
     }
     let tokens: Value = serde_json::from_str(&text).map_err(|e| format!("bad tokens: {e}"))?;
+    let taken = take_tokens(saved.clone(), &tokens, &pending.nonce);
+    if taken.is_err()
+        && let Some(refresh) = tokens["refresh_token"].as_str()
+    {
+        // Tokens nobody will use: their session is ended.
+        let unused = Saved {
+            refresh_token: refresh.to_owned(),
+            ..saved
+        };
+        if let Err(e) = revoke(&pending.auth, &unused) {
+            log!("an unused ChatGPT session was not ended: {e}");
+        }
+    }
+    taken
+}
+
+/// The tokens of a code exchange, if they are for this sign-in and may use the plan.
+fn take_tokens(saved: Saved, tokens: &Value, nonce: &str) -> Result<Saved, Refused> {
     let granted = tokens["scope"].as_str().unwrap_or("");
     if !granted.split(' ').any(|scope| scope == PLAN) {
-        return Err(format!(
-            "signed in, but use of the ChatGPT plan was not granted (scopes: {granted})"
-        ));
+        return Err(Refused {
+            said: format!(
+                "signed in, but use of the ChatGPT plan was not granted (scopes: {granted})"
+            ),
+            log: "signed in, but use of the ChatGPT plan was not granted".to_owned(),
+        });
     }
     // shortcut: the ID token's signature is not checked: it came straight from OpenAI over
     // TLS and only its nonce is used. Check it against the JWKS when the identity is kept.
@@ -225,10 +321,27 @@ pub fn finish(
         .and_then(|token| token.split('.').nth(1))
         .and_then(|part| proto::base64::decode(&part.replace('-', "+").replace('_', "/")))
         .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
-    if claims.as_ref().and_then(|c| c["nonce"].as_str()) != Some(pending.nonce.as_str()) {
+    if claims.as_ref().and_then(|c| c["nonce"].as_str()) != Some(nonce) {
         return Err("the ID token is not for this sign-in (another nonce)".into());
     }
-    with_tokens(saved, &tokens)
+    Ok(with_tokens(saved, tokens)?)
+}
+
+/// The error word of an answer: OAuth's `error` is a word, OpenAI's own errors are an object
+/// with a `code`.
+fn error_code(answer: &Value) -> &str {
+    [&answer["error"], &answer["error"]["code"], &answer["code"]]
+        .into_iter()
+        .find_map(Value::as_str)
+        .unwrap_or("")
+}
+
+/// `error` when it is a plain error word: nothing else of a server's answer is repeated.
+fn word(error: &str) -> &str {
+    let plain = !error.is_empty()
+        && error.len() <= 64
+        && error.bytes().all(|b| b.is_ascii_lowercase() || b == b'_');
+    if plain { error } else { "another error" }
 }
 
 /// Posts a grant to the token endpoint: whether it was given, the status, and the answer.
@@ -285,11 +398,7 @@ pub fn renew(auth: &str, api: &str, saved: &Saved) -> Result<Saved, Failed> {
     if ok {
         return with_tokens(saved.clone(), &answer).map_err(later);
     }
-    // OAuth's `error` is a word; OpenAI's own errors are an object with a `code`.
-    let code = [&answer["error"], &answer["error"]["code"], &answer["code"]]
-        .into_iter()
-        .find_map(Value::as_str)
-        .unwrap_or("");
+    let code = error_code(&answer);
     Err(Failed {
         forget: ENDED.contains(&code),
         why: format!("ChatGPT did not renew the sign-in ({status}): {code}"),
@@ -431,7 +540,7 @@ fn come_back(
     let listening = |e: std::io::Error| format!("cannot listen for the browser: {e}");
     // Not blocking, so that a sign-in nobody finishes gives the port back.
     listener.set_nonblocking(true).map_err(listening)?;
-    let until = Instant::now() + WAIT;
+    let until = Instant::now() + wait();
     loop {
         let accepted = listener.accept();
         // Also with a connection in hand: a tab left open is not answered.
@@ -439,7 +548,7 @@ fn come_back(
             return Err("another sign-in was started".into());
         }
         if Instant::now() > until {
-            return Err("the browser did not come back in 10 minutes".into());
+            return Err(TIMED_OUT.into());
         }
         let stream = match accepted {
             Ok((stream, _)) => stream,

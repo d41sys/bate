@@ -277,6 +277,70 @@ fn chatgpt_not_signed_in_asks_for_the_sign_in_and_opens_the_browser_at_its_addre
 }
 
 #[test]
+fn another_chatgpt_account_is_offered_where_a_registration_is_saved() {
+    for (signed_in, registered) in [(false, false), (false, true), (true, true)] {
+        let mut w = world();
+        w.service.answer(
+            "get_chatgpt",
+            json!({"signedIn": signed_in, "registered": registered, "signingIn": null}),
+        );
+        open(&mut w);
+        category(&mut w, "chatgpt");
+        assert_eq!(has_key(&mut w.rt, "settings-another"), registered);
+        assert!(!shows(&mut w.rt, "Waiting for your browser…"));
+        if registered {
+            press(&mut w, "settings-another");
+            idle(&mut w);
+            assert_eq!(
+                fields_of(&only(&w, "sign_in_chatgpt")),
+                json!({"another": true})
+            );
+            assert_eq!(w.rt.opened_urls(), ["https://auth.example.net/sign-in"]);
+        }
+    }
+}
+
+#[test]
+fn a_waiting_chatgpt_sign_in_can_be_opened_again_replaced_or_cancelled() {
+    for signed_in in [false, true] {
+        let mut w = world();
+        let state = Arc::new(Mutex::new(
+            json!({"signedIn": signed_in, "registered": true,
+            "signingIn": "https://auth.example.net/waiting"}),
+        ));
+        keeps(&w, "get_chatgpt", &state);
+        let flip = Arc::clone(&state);
+        w.service
+            .answer_with("cancel_chatgpt_sign_in", move |_, _| {
+                flip.lock().expect("lock")["signingIn"] = json!(null);
+                json!({})
+            });
+        open(&mut w);
+        category(&mut w, "chatgpt");
+        assert!(shows(&mut w.rt, "Waiting for your browser…"));
+        assert!(!has_key(&mut w.rt, "settings-sign-in"));
+        assert_eq!(has_key(&mut w.rt, "settings-sign-out"), signed_in);
+        press(&mut w, "settings-reopen");
+        assert_eq!(w.rt.opened_urls(), ["https://auth.example.net/waiting"]);
+        assert!(has_key(&mut w.rt, "settings-another"));
+        press(&mut w, "settings-cancel");
+        w.service
+            .wait_request(|r| r["type"] == "cancel_chatgpt_sign_in");
+        w.service.send(json!({"type": "chatgpt_changed"}));
+        settle(&mut w.rt, |a| {
+            a.state
+                .pages
+                .get(settings::CHATGPT)
+                .is_some_and(|c| c["signingIn"].is_null())
+                && a.state.idle()
+        });
+        w.rt.finish_rows();
+        assert!(!shows(&mut w.rt, "Waiting for your browser…"));
+        assert_eq!(has_key(&mut w.rt, "settings-sign-in"), !signed_in);
+    }
+}
+
+#[test]
 fn a_refused_sign_in_and_a_sign_in_that_failed_show_by_the_button() {
     let mut w = world();
     w.service.answer("get_chatgpt", json!({"signedIn": false}));

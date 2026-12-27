@@ -73,7 +73,7 @@ fn browser() -> OsString {
 /// The browser's part: registration the first time, then the user's consent; back comes a
 /// code, which is traded for tokens.
 fn sign_in(auth: &str, api: &str, old: Option<&Saved>, file: &Path) -> Result<Saved, String> {
-    let (pending, address) = chatgpt::begin(auth, api, old)?;
+    let (pending, address) = chatgpt::begin(auth, api, old, false)?;
     println!("Sign in to ChatGPT in the browser. If none opened, open this address:\n{address}");
     println!(
         "(Should the browser show an error and not come back: Ctrl-C, and note what it shows.)"
@@ -90,7 +90,7 @@ fn sign_in(auth: &str, api: &str, old: Option<&Saved>, file: &Path) -> Result<Sa
     if let Ok(mut child) = child {
         let _ = child.wait();
     }
-    let saved = chatgpt::finish(pending, |saved| save(file, saved))?;
+    let saved = chatgpt::finish(pending, |saved| save(file, saved)).map_err(|r| r.said)?;
     save(file, &saved)?;
     Ok(saved)
 }

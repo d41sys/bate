@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from "react";
-import { inShell, listen, openInBrowser, request } from "./service.ts";
+import { chatgptActions, type ChatGptSign, signInError } from "./chatgpt.ts";
+import { ChatGptActions } from "./ChatGptActions.tsx";
+import { inShell, listen, request } from "./service.ts";
 import { FIRST_BOT, needsProvider, type Provider } from "./firstRun.ts";
 import type { Bot } from "./types.ts";
 
@@ -64,7 +66,17 @@ export function FirstRun({ needed, hasBots, refresh, later, opened }: {
       gone.current = true;
     };
   }, []);
-  useEffect(() => listen((frame) => typeof frame.error === "string" && frame.type === "chatgpt_changed" && setError(frame.error)), []);
+  const [sign, setSign] = useState<ChatGptSign>({ signedIn: false });
+  useEffect(() => {
+    const load = () => request<ChatGptSign>("get_chatgpt").then(setSign, () => {});
+    if (needed) void load();
+    return listen((frame) => {
+      // `connected`: a service that restarted sends no news of the wait it lost.
+      if (frame.type === "chatgpt_changed") setError(signInError(frame));
+      else if (frame.type !== "connected") return;
+      void load();
+    });
+  }, [needed]);
   useEffect(() => {
     const signedIn = wasNeeded.current && needed === false;
     wasNeeded.current = needed === true;
@@ -98,11 +110,15 @@ export function FirstRun({ needed, hasBots, refresh, later, opened }: {
         if (!gone.current) setError(e.message);
       },
     );
+  const actions = chatgptActions(sign);
   return (
     <section className="first-run" aria-label="First run">
       <h1>Welcome to Bate</h1>
       <p>Sign in, and Bate makes your first bot to talk to. The sign-in happens in your browser.</p>
-      <button className="primary" onClick={() => run(request<{ url: string }>("sign_in_chatgpt").then((d) => openInBrowser(d.url)))}>Sign in with ChatGPT</button>
+      {actions.waiting.length > 0 && <p role="status">Waiting for your browser…</p>}
+      <div className="actions">
+        <ChatGptActions actions={actions.waiting.length ? actions.waiting : actions.sign} url={sign.signingIn} short={actions.waiting.length > 0} run={run} />
+      </div>
       <details>
         <summary>Use a model server instead</summary>
         <form
