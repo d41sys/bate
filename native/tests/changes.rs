@@ -832,7 +832,7 @@ fn the_pane_is_resized_by_dragging_its_edge_or_with_the_arrow_keys_within_what_t
     w.rt.key_down(&KeyEvent::new("ArrowLeft"));
     w.rt.key_down(&KeyEvent::new("ArrowLeft"));
     native::window::rest(&mut w.rt);
-    // 1280 - 280 - 340 = 660 is all the conversation leaves.
+    // 1280 - 348 - 340 = 592 is all the conversation leaves.
     close(by_key(&mut w.rt, "pane").w, 564.0, "two steps wider");
     for _ in 0..10 {
         w.rt.key_down(&KeyEvent::new("ArrowLeft"));
@@ -840,7 +840,7 @@ fn the_pane_is_resized_by_dragging_its_edge_or_with_the_arrow_keys_within_what_t
     native::window::rest(&mut w.rt);
     close(
         by_key(&mut w.rt, "pane").w,
-        660.0,
+        592.0,
         "never more than the room",
     );
     for _ in 0..30 {

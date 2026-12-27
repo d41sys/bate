@@ -698,17 +698,17 @@ fn escape_closes_the_pane_before_it_stops_a_bot() {
 
 #[test]
 fn the_scrim_of_an_overlay_pane_closes_it_and_the_window_is_too_narrow_for_it_beside() {
-    let mut w = start_sized(Data::sample(), (800.0, 700.0));
+    let mut w = start_sized(Data::sample(), (900.0, 700.0));
     open_project(&mut w, "p1");
     on(&mut w, Screen::Surfaces);
     open_surface(&mut w, TREES);
     assert!(
         has_key(&mut w.rt, "pane-scrim"),
-        "under 860 px the pane floats"
+        "under 928 px the pane floats"
     );
     let pane = by_key(&mut w.rt, "pane");
     assert!(
-        (pane.x + pane.w - 800.0).abs() < 1.0,
+        (pane.x + pane.w - 900.0).abs() < 1.0,
         "against the window's right edge"
     );
     press(&mut w, "pane-scrim");
@@ -732,8 +732,10 @@ fn a_wide_window_has_the_pane_beside_the_sheet_with_no_scrim() {
 fn the_grip_resizes_the_pane_by_the_arrow_keys_and_by_a_drag() {
     let mut w = surfaces_page();
     open_surface(&mut w, TREES);
-    let start = by_key(&mut w.rt, "pane").w;
     assert!(w.rt.focus("pane-grip"));
+    // From a width that leaves room to grow.
+    assert!(key(&mut w, "ArrowRight"));
+    let start = by_key(&mut w.rt, "pane").w;
     assert!(key(&mut w, "ArrowLeft"));
     let wider = by_key(&mut w.rt, "pane").w;
     assert!((wider - start - 24.0).abs() < 1.0, "{start} -> {wider}");
@@ -879,7 +881,8 @@ fn a_link_to_a_file_in_a_reply_opens_it_in_the_pane() {
 
 #[test]
 fn the_project_crumb_in_a_bots_header_opens_the_projects_room() {
-    let mut w = chat("b1");
+    // Where the name, the tabs and the list do not fit in one bar.
+    let mut w = page_sized((1000.0, 760.0));
     let crumb = node(&mut w, "crumb");
     assert_eq!(crumb["role"], "button");
     assert_eq!(crumb["label"], "Orchard");

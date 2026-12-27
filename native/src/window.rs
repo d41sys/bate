@@ -47,7 +47,7 @@ pub fn prepare(rt: &mut Runtime<App>) {
     rt.set_window_options(
         options
             .full_size_content()
-            .traffic_lights(tokens::SPACE_4, BUTTONS_Y),
+            .traffic_lights(tokens::SPACE_3, BUTTONS_Y),
     );
     rt.set_menu_bar(crate::menus::bar);
     rt.set_tray(crate::menus::tray);

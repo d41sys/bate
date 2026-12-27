@@ -406,7 +406,7 @@ fn the_context_ring_is_wefts_and_says_its_share_to_the_keyboard() {
 }
 
 #[test]
-fn title_tabs_and_messages_start_on_one_edge() {
+fn title_tabs_and_messages_start_on_one_edge_where_they_are_over_one_another() {
     let data = transcript(
         "b6",
         vec![
@@ -416,7 +416,7 @@ fn title_tabs_and_messages_start_on_one_edge() {
             end("done"),
         ],
     );
-    let (_service, mut rt) = open_at(data, "b6", (1280.0, 800.0));
+    let (_service, mut rt) = open_at(data, "b6", (1000.0, 800.0));
     let title = by_key(&mut rt, native::pages::TITLE);
     let tab = by_text(&mut rt, "Chat");
     let reply = by_text(&mut rt, "Here it is.");

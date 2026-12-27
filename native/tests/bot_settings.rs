@@ -102,7 +102,7 @@ fn the_groups_come_in_the_pages_order_with_its_words() {
     }
     // The header names the bot and the page; the title is the menu that goes back to the chat.
     let header = find(&tree, &|n| n["key"] == "header").expect("the header");
-    for words in ["Orchard", "Maple", "Settings"] {
+    for words in ["Maple", "Settings"] {
         assert!(
             find(header, &|n| n["text"] == words || n["label"] == words).is_some(),
             "the header says `{words}`"

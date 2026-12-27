@@ -1,236 +1,249 @@
 generic @0,0,1000,700
- generic @0,0,264,700
-  generic #side-bar @0,0,264,40
-   button #new-conversation @224,4,32,32 lb="New conversation" tab tip="New conversation"
-    image @233,13,14,14 deco
-  generic @0,40,264,32
-   button #search @8,40,248,32 lb="Search and commands" tab
-    image @16,48,16,16 deco
-    text @40,47,181.07,18 t="Search"
-    text @229.07,47,18.93,18 t="⌘K"
-  generic @0,72,264,494
-   generic #sidebar @0,72,264,494 sc=0,0,0,156
-    generic @8,80,248,618
-     generic @8,80,248,62
-      button #today @8,80,248,30 lb="Today" tab
-       image @16,87,16,16 deco
-       text @40,86,208,18 t="Today"
-      button #activity @8,112,248,30 lb="Activity" tab
-       image @16,119,16,16 deco
-       text @40,118,130.6,18 t="Activity"
-       text @178.6,118,69.4,18 t="1 needs you"
-     generic @8,158,248,382
-      generic @8,158,248,30
-       generic @16,164,47.66,18
-        heading @16,164,47.66,18 t="Projects"
-       button #new-project @230,160,26,26 lb="New project" tab tip="New project"
-        image @236,166,14,14 deco
-      generic @8,190,248,350
-       generic @8,190,248,286
-        button #project-p1 @8,190,248,30 lb="Orchard" tab
-         image @16,197,16,16 deco
-         text @40,196,208,18 t="Orchard"
-        generic @8,222,248,254
-         generic #member-b1 @8,222,248,190
-          generic @8,222,12,190
-          generic #li-b1 @20,222,236,190
-           generic @20,222,236,30
-            button #bot-b1 @20,222,236,30 lb="Maple" tab tip="Alt+↑ and Alt+↓ move it"
-             generic @28,227,20,20
-              text @32.63,229.5,10.74,15 t="M"
-             text @56,228,192,18 t="Maple"
-            generic @226,222,26,30
-             button #bot-more-b1 @226,224,26,26 lb="More actions: Maple" tab tip="More actions"
-              image @232,230,14,14 deco
-           generic @20,254,236,158
-            generic @48,258,208,18
-             generic @56,258,98.58,18
-              heading @56,258,82.86,18 t="Conversations"
-              text @146.86,258,7.72,18 t="4"
-            generic @48,278,208,126
-             button #talk-c-b1-pears @48,278,208,30 lb="Pruning the pear trees" tab tip="Pruning the pear trees"
-              text @56,284,122.32,18 t="Pruning the pear trees"
-              text @186.32,284,61.68,18 t="3 days ago"
-             button #talk-c-b1-frost @48,310,208,30 lb="Frost on the apple blossoms" tab tip="Frost on the apple blossoms"
-              text @56,316,127.86,18 t="Frost on the apple blossoms"
-              text @191.86,316,56.14,18 t="Working…"
-             button #talk-c-b1 @48,342,208,30 lb="Notes about the orchard" tab tip="Notes about the orchard"
-              text @56,348,136.36,18 t="Notes about the orchard"
-              text @200.36,348,47.64,18 t="12 h ago"
-             button #talk-c-b1-plums @48,374,208,30 lb="Plum jam, three ways" tab tip="Plum jam, three ways"
-              text @56,380,130.39,18 t="Plum jam, three ways"
-              text @194.39,380,53.61,18 t="1 day ago"
-         generic #member-b2 @8,414,248,30
-          generic @8,414,12,30
-          generic #li-b2 @20,414,236,30
-           generic @20,414,236,30
-            button #bot-b2 @20,414,236,30 lb="Quill" tab tip="Alt+↑ and Alt+↓ move it"
-             generic @28,419,20,20
-              text @33.31,421.5,9.37,15 t="Q"
-             text @56,420,111.86,18 t="Quill"
-             text @175.86,421.5,56.14,15 t="Working…"
-             generic #pulse-b2 @240,425,8,8
-            generic @226,414,26,30
-             button #bot-more-b2 @226,416,26,26 lb="More actions: Quill" tab tip="More actions"
-              image @232,422,14,14 deco
-         generic #member-b3 @8,446,248,30
-          generic @8,446,12,30
-          generic #li-b3 @20,446,236,30
-           generic @20,446,236,30
-            button #bot-b3 @20,446,236,30 lb="Bram" tab tip="Alt+↑ and Alt+↓ move it"
-             generic @28,451,20,20
-              text @33.92,453.5,8.16,15 t="B"
-             text @56,452,121.96,18 t="Bram"
-             text @185.96,452,62.04,18 t="Needs you"
-            generic @226,446,26,30
-             button #bot-more-b3 @226,448,26,26 lb="More actions: Bram" tab tip="More actions"
-              image @232,454,14,14 deco
-       generic @8,478,248,62
-        button #project-p2 @8,478,248,30 lb="Harbor" tab
-         image @16,485,16,16 deco
-         text @40,484,208,18 t="Harbor"
-        generic @8,510,248,30
-         generic #member-b4 @8,510,248,30
-          generic @8,510,12,30
-          generic #li-b4 @20,510,236,30
-           generic @20,510,236,30
-            button #bot-b4 @20,510,236,30 lb="Moss" tab tip="Alt+↑ and Alt+↓ move it"
-             generic @28,515,20,20
-              text @32.63,517.5,10.74,15 t="M"
-             text @56,516,142.48,18 t="Moss"
-             text @206.48,516,41.52,18 t="Paused"
-            generic @226,510,26,30
-             button #bot-more-b4 @226,512,26,26 lb="More actions: Moss" tab tip="More actions"
-              image @232,518,14,14 deco
-     generic @8,556,248,94
-      generic @8,556,248,30
-       generic @16,562,26.21,18
-        heading @16,562,26.21,18 t="Bots"
-       button #new-bot @230,558,26,26 lb="New bot" tab tip="New bot (⌘N)"
-        image @236,564,14,14 deco
-      generic @8,588,248,62
-       generic #li-b5 @8,588,248,30
-        generic @8,588,248,30
-         button #bot-b5 @8,588,248,30 lb="Wren" tab tip="Alt+↑ and Alt+↓ move it"
-          generic @16,593,20,20
-           text @20.04,595.5,11.93,15 t="W"
-          text @44,594,204,18 t="Wren"
-         generic @226,588,26,30
-          button #bot-more-b5 @226,590,26,26 lb="More actions: Wren" tab tip="More actions"
-           image @232,596,14,14 deco
-       generic #li-b6 @8,620,248,30
-        generic @8,620,248,30
-         button #bot-b6 @8,620,248,30 lb="Sedge" tab tip="Alt+↑ and Alt+↓ move it"
-          generic @16,625,20,20
-           text @22.03,627.5,7.93,15 t="S"
-          text @44,626,204,18 t="Sedge"
-         generic @226,620,26,30
-          button #bot-more-b6 @226,622,26,26 lb="More actions: Sedge" tab tip="More actions"
-           image @232,628,14,14 deco
-     generic @8,666,248,32
-      generic @8,666,248,30
-       generic @16,672,39.45,18
-        heading @16,672,39.45,18 t="Rooms"
-       button #new-room @230,668,26,26 lb="New room" tab tip="New room of chosen bots"
-        image @236,674,14,14 deco
-      generic @8,698,248,0
-   generic @0,542,264,24
-  generic @0,566,264,64
-   button #addons @8,566,248,30 lb="Add-ons" tab
-    image @16,573,16,16 deco
-    text @40,572,208,18 t="Add-ons"
-   button #settings @8,598,248,30 lb="Settings" tab
-    image @16,605,16,16 deco
-    text @40,604,208,18 t="Settings"
-  generic #pause-bar @0,630,264,70
-   button #resume-all @8,630,248,30 lb="Resume all" tab
-    image @16,637,16,16 deco
-    text @40,636,208,18 t="Resume all"
-   button #pause-all @8,662,248,30 lb="Pause all" tab
-    image @16,669,16,16 deco
-    text @40,668,208,18 t="Pause all"
- generic @264,0,736,700
-  generic #sheet @264,0,736,700
-   generic #header @264,0,736,78
-    generic @288,16,688,50
-     generic @288,16,688,50
-      generic @288,16,688,50
-       generic @288,16,688,50
-        generic #page-menu @288,16,688,32
-         heading @288,16,88.97,32 t="Settings"
-        text @288,50,688,16 t="How Bate works on this Mac."
-   generic @264,78,736,622
-    generic #settings @264,78,736,622
-     group #settings-nav @280,78,176,622 lb="Settings sections" sc=0,0,0,0 end
-      button #settings-nav-appearance @280,78,176,30 lb="Appearance" ck=false tab
-       text @288,84,72.88,18 t="Appearance"
-      button #settings-nav-general @280,110,176,30 lb="General" ck=false tab
-       text @288,116,47.02,18 t="General"
-      button #settings-nav-notifications @280,142,176,30 lb="Notifications" ck=false tab
-       text @288,148,76.64,18 t="Notifications"
-      button #settings-nav-shortcuts @280,174,176,30 lb="Shortcuts" ck=false tab
-       text @288,180,58.89,18 t="Shortcuts"
-      button #settings-nav-quick @280,206,176,30 lb="Quick Ask" ck tab
-       generic #settings-nav:quick:chosen @280,206,176,30
-       text @288,212,63.23,18 t="Quick Ask"
-      button #settings-nav-voice @280,238,176,30 lb="Voice" ck=false tab
-       text @288,244,33.34,18 t="Voice"
-      heading @280,270,176,32 t="Models"
-      button #settings-nav-chatgpt @280,304,176,30 lb="ChatGPT" ck=false tab
-       text @288,310,54.52,18 t="ChatGPT"
-      button #settings-nav-claude @280,336,176,30 lb="Claude API key" ck=false tab
-       text @288,342,90.61,18 t="Claude API key"
-      button #settings-nav-claude-plan @280,368,176,30 lb="Claude plan" ck=false tab
-       text @288,374,71.56,18 t="Claude plan"
-      button #settings-nav-model @280,400,176,30 lb="Model server" ck=false tab
-       text @288,406,78.9,18 t="Model server"
-      heading @280,432,176,32 t="Data and devices"
-      button #settings-nav-vault @280,466,176,30 lb="Notes vault" ck=false tab
-       text @288,472,68.57,18 t="Notes vault"
-      button #settings-nav-devices @280,498,176,30 lb="Other devices" ck=false tab
-       text @288,504,84.49,18 t="Other devices"
-      button #settings-nav-helper @280,530,176,30 lb="Bate Helper" ck=false tab
-       text @288,536,71.27,18 t="Bate Helper"
-      heading @280,562,176,32 t="Help"
-      button #settings-nav-updates @280,596,176,30 lb="Updates" ck=false tab
-       text @288,602,51,18 t="Updates"
-      button #settings-nav-report @280,628,176,30 lb="Bug report" ck=false tab
-       text @288,634,64.55,18 t="Bug report"
-     generic #settings-page @480,78,504,622 sc=0,0,0,0 end
-      generic @480,84,496,232
-       generic #settings-top @480,84,496,0
-       generic @480,84,496,232
-        generic #group-quick @480,84,496,232
-         heading @480,84,496,18 t="Quick Ask"
-         generic @480,110,496,206
-          generic @496,118,464,74
-           generic @496,122,319.13,66
-            text @496,122,319.13,18 t="Shortcut"
-            text @496,140,319.13,48 t="Opens a small panel over any app, to ask a bot at once. Off until you set one. It needs Ctrl, Alt or Cmd. “Quick Ask…” in the menu bar opens the same panel."
-           generic @831.13,142,128.87,26
-            generic @831.13,142,128.87,26
-             generic @831.13,142,128.87,26
-              button #settings-shortcut @831.13,142,74.36,26 lb="Shortcut" tab
-               text @839.13,147.5,58.36,15 t="⌃⌥Space"
-              button #settings-shortcut-clear @913.5,142,46.5,26 lb="Clear" tab
-               text @921.5,147.5,30.5,15 t="Clear"
-          generic @496,192,464,58
-           generic @496,196,420,50
-            text @496,196,420,18 t="Use selected text"
-            text @496,214,420,32 t="The text selected in the front app goes with your question as a quote. macOS asks for Accessibility the first time."
-           generic @932,213,28,16
-            switch #settings-selection @932,213,28,16 lb="Use selected text" ck tab
-             generic @932,213,28,16
-              generic #settings-selection:pre @935,221,12,0
-              generic #settings-selection:knob @947,216,10,10
-              generic #settings-selection:post @957,221,0,0
-          generic @496,250,464,58
-           generic @496,254,420,50
-            text @496,254,420,18 t="Attach a screenshot"
-            text @496,272,420,32 t="The screen, or a window you pick, goes with your question as a picture. macOS asks for Screen Recording the first time."
-           generic @932,271,28,16
-            switch #settings-screenshot @932,271,28,16 lb="Attach a screenshot" ck=false tab
-             generic @932,271,28,16
-              generic #settings-screenshot:pre @935,279,0,0
-              generic #settings-screenshot:knob @935,274,10,10
-              generic #settings-screenshot:post @945,279,12,0
+ generic @0,0,348,700
+  generic #rail @0,0,84,700
+   generic #side-bar @0,0,84,40
+   generic @22,40,40,64
+    generic @22,52,40,40
+     image @22,52,40,40 deco
+     image @22,52,40,40 deco
+   generic @12,104,60,124
+    button #today @12,104,60,60 lb="Today" tab
+     generic @24.67,114,34.65,40
+      image @32,114,20,20 deco
+      text @24.67,138,34.65,16 t="Today"
+    button #activity @12,168,60,60 lb="Activity, 1 needs you" tab
+     generic @20.1,178,43.8,40
+      image @32,178,20,20 deco
+      text @20.1,202,43.8,16 t="Activity"
+     generic #needs-badge @52,172,16,16
+      text @57.03,172,5.93,16 t="1"
+   generic @42,228,0,336
+   generic @12,564,60,124
+    button #addons @12,564,60,60 lb="Add-ons" tab
+     generic @17.17,574,49.66,40
+      image @32,574,20,20 deco
+      text @17.17,598,49.66,16 t="Add-ons"
+    button #settings @12,628,60,60 lb="Settings" tab
+     generic @17.88,638,48.25,40
+      image @32,638,20,20 deco
+      text @17.88,662,48.25,16 t="Settings"
+   generic @42,688,0,12
+  generic @84,0,264,700
+   generic #list-bar @84,0,264,40
+    heading @100,10,41.01,20 t="Chats"
+    button #new-conversation @308,4,32,32 lb="New conversation" tab tip="New conversation"
+     image @317,13,14,14 deco
+   generic @84,40,264,32
+    button #search @92,40,248,32 lb="Search and commands" tab
+     image @100,48,16,16 deco
+     text @124,47,181.07,18 t="Search"
+     text @313.07,47,18.93,18 t="⌘K"
+   generic @84,72,264,558
+    generic #sidebar @84,72,264,558 sc=0,0,0,102
+     generic @92,80,248,628
+      generic @92,80,248,434
+       generic @92,80,248,30
+        generic @100,86,47.66,18
+         heading @100,86,47.66,18 t="Projects"
+        button #new-project @314,82,26,26 lb="New project" tab tip="New project"
+         image @320,88,14,14 deco
+       generic @92,112,248,402
+        generic @92,112,248,320
+         button #project-p1 @92,112,248,30 lb="Orchard" tab
+          image @100,119,16,16 deco
+          text @124,118,208,18 t="Orchard"
+         generic @92,144,248,288
+          generic #li-b1 @92,144,248,188
+           generic @92,144,248,48
+            button #bot-b1 @92,144,248,48 lb="Maple" tab tip="Alt+↑ and Alt+↓ move it"
+             generic @100,152,32,32
+              text @109.41,159,13.18,18 t="M"
+             generic @140,152,192,32
+              text @140,152,192,16 t="Maple"
+              text @140,168,192,16 t="Ready"
+            generic @310,144,26,48
+             button #bot-more-b1 @310,155,26,26 lb="More actions: Maple" tab tip="More actions"
+              image @316,161,14,14 deco
+           generic @92,194,248,138
+            generic @132,198,208,126
+             button #talk-c-b1-pears @132,198,208,30 lb="Pruning the pear trees" tab tip="Pruning the pear trees"
+              text @140,204,122.32,18 t="Pruning the pear trees"
+              text @270.32,204,61.68,18 t="3 days ago"
+             button #talk-c-b1-frost @132,230,208,30 lb="Frost on the apple blossoms" tab tip="Frost on the apple blossoms"
+              text @140,236,127.86,18 t="Frost on the apple blossoms"
+              text @275.86,236,56.14,18 t="Working…"
+             button #talk-c-b1 @132,262,208,30 lb="Notes about the orchard" tab tip="Notes about the orchard"
+              text @140,268,136.36,18 t="Notes about the orchard"
+              text @284.36,268,47.64,18 t="12 h ago"
+             button #talk-c-b1-plums @132,294,208,30 lb="Plum jam, three ways" tab tip="Plum jam, three ways"
+              text @140,300,130.39,18 t="Plum jam, three ways"
+              text @278.39,300,53.61,18 t="1 day ago"
+          generic #li-b2 @92,334,248,48
+           generic @92,334,248,48
+            button #bot-b2 @92,334,248,48 lb="Quill" tab tip="Alt+↑ and Alt+↓ move it"
+             generic @100,342,32,32
+              text @110.26,349,11.48,18 t="Q"
+             generic @140,342,176,32
+              text @140,342,176,16 t="Quill"
+              text @140,358,176,16 t="Working…"
+             generic #pulse-b2 @324,354,8,8
+            generic @310,334,26,48
+             button #bot-more-b2 @310,345,26,26 lb="More actions: Quill" tab tip="More actions"
+              image @316,351,14,14 deco
+          generic #li-b3 @92,384,248,48
+           generic @92,384,248,48
+            button #bot-b3 @92,384,248,48 lb="Bram" tab tip="Alt+↑ and Alt+↓ move it"
+             generic @100,392,32,32
+              text @111.02,399,9.97,18 t="B"
+             generic @140,392,176,32
+              text @140,392,176,16 t="Bram"
+              text @140,408,176,16 t="Needs you"
+             generic #waits-b3 @324,404,8,8
+            generic @310,384,26,48
+             button #bot-more-b3 @310,395,26,26 lb="More actions: Bram" tab tip="More actions"
+              image @316,401,14,14 deco
+        generic @92,434,248,80
+         button #project-p2 @92,434,248,30 lb="Harbor" tab
+          image @100,441,16,16 deco
+          text @124,440,208,18 t="Harbor"
+         generic @92,466,248,48
+          generic #li-b4 @92,466,248,48
+           generic @92,466,248,48
+            button #bot-b4 @92,466,248,48 lb="Moss" tab tip="Alt+↑ and Alt+↓ move it"
+             generic @100,474,32,32
+              text @109.41,481,13.18,18 t="M"
+             generic @140,474,192,32
+              text @140,474,192,16 t="Moss"
+              text @140,490,192,16 t="Paused"
+            generic @310,466,26,48
+             button #bot-more-b4 @310,477,26,26 lb="More actions: Moss" tab tip="More actions"
+              image @316,483,14,14 deco
+      generic @92,530,248,130
+       generic @92,530,248,30
+        generic @100,536,26.21,18
+         heading @100,536,26.21,18 t="Bots"
+        button #new-bot @314,532,26,26 lb="New bot" tab tip="New bot (⌘N)"
+         image @320,538,14,14 deco
+       generic @92,562,248,98
+        generic #li-b5 @92,562,248,48
+         generic @92,562,248,48
+          button #bot-b5 @92,562,248,48 lb="Wren" tab tip="Alt+↑ and Alt+↓ move it"
+           generic @100,570,32,32
+            text @108.66,577,14.68,18 t="W"
+           generic @140,570,192,32
+            text @140,570,192,16 t="Wren"
+            text @140,586,192,16 t="Ready"
+          generic @310,562,26,48
+           button #bot-more-b5 @310,573,26,26 lb="More actions: Wren" tab tip="More actions"
+            image @316,579,14,14 deco
+        generic #li-b6 @92,612,248,48
+         generic @92,612,248,48
+          button #bot-b6 @92,612,248,48 lb="Sedge" tab tip="Alt+↑ and Alt+↓ move it"
+           generic @100,620,32,32
+            text @111.16,627,9.68,18 t="S"
+           generic @140,620,192,32
+            text @140,620,192,16 t="Sedge"
+            text @140,636,192,16 t="Ready"
+          generic @310,612,26,48
+           button #bot-more-b6 @310,623,26,26 lb="More actions: Sedge" tab tip="More actions"
+            image @316,629,14,14 deco
+      generic @92,676,248,32
+       generic @92,676,248,30
+        generic @100,682,39.45,18
+         heading @100,682,39.45,18 t="Rooms"
+        button #new-room @314,678,26,26 lb="New room" tab tip="New room of chosen bots"
+         image @320,684,14,14 deco
+       generic @92,708,248,0
+    generic @84,606,264,24
+   generic #pause-bar @84,630,264,70
+    button #resume-all @92,630,248,30 lb="Resume all" tab
+     image @100,637,16,16 deco
+     text @124,636,208,18 t="Resume all"
+    button #pause-all @92,662,248,30 lb="Pause all" tab
+     image @100,669,16,16 deco
+     text @124,668,208,18 t="Pause all"
+ generic @348,0,652,700
+  generic #sheet @348,0,652,700
+   generic #header @348,0,652,78
+    generic @372,16,604,50
+     generic @372,16,604,50
+      generic @372,16,604,50
+       generic @372,16,604,50
+        generic #page-menu @372,16,604,32
+         heading @372,16,88.97,32 t="Settings"
+        text @372,50,604,16 t="How Bate works on this Mac."
+   generic @348,78,652,622
+    generic #settings @348,78,652,622
+     group #settings-nav @364,78,176,622 lb="Settings sections" sc=0,0,0,0 end
+      button #settings-nav-appearance @364,78,176,30 lb="Appearance" ck=false tab
+       text @372,84,72.88,18 t="Appearance"
+      button #settings-nav-general @364,110,176,30 lb="General" ck=false tab
+       text @372,116,47.02,18 t="General"
+      button #settings-nav-notifications @364,142,176,30 lb="Notifications" ck=false tab
+       text @372,148,76.64,18 t="Notifications"
+      button #settings-nav-shortcuts @364,174,176,30 lb="Shortcuts" ck=false tab
+       text @372,180,58.89,18 t="Shortcuts"
+      button #settings-nav-quick @364,206,176,30 lb="Quick Ask" ck tab
+       generic #settings-nav:quick:chosen @364,206,176,30
+       text @372,212,63.23,18 t="Quick Ask"
+      button #settings-nav-voice @364,238,176,30 lb="Voice" ck=false tab
+       text @372,244,33.34,18 t="Voice"
+      heading @364,270,176,32 t="Models"
+      button #settings-nav-chatgpt @364,304,176,30 lb="ChatGPT" ck=false tab
+       text @372,310,54.52,18 t="ChatGPT"
+      button #settings-nav-claude @364,336,176,30 lb="Claude API key" ck=false tab
+       text @372,342,90.61,18 t="Claude API key"
+      button #settings-nav-claude-plan @364,368,176,30 lb="Claude plan" ck=false tab
+       text @372,374,71.56,18 t="Claude plan"
+      button #settings-nav-model @364,400,176,30 lb="Model server" ck=false tab
+       text @372,406,78.9,18 t="Model server"
+      heading @364,432,176,32 t="Data and devices"
+      button #settings-nav-vault @364,466,176,30 lb="Notes vault" ck=false tab
+       text @372,472,68.57,18 t="Notes vault"
+      button #settings-nav-devices @364,498,176,30 lb="Other devices" ck=false tab
+       text @372,504,84.49,18 t="Other devices"
+      button #settings-nav-helper @364,530,176,30 lb="Bate Helper" ck=false tab
+       text @372,536,71.27,18 t="Bate Helper"
+      heading @364,562,176,32 t="Help"
+      button #settings-nav-updates @364,596,176,30 lb="Updates" ck=false tab
+       text @372,602,51,18 t="Updates"
+      button #settings-nav-report @364,628,176,30 lb="Bug report" ck=false tab
+       text @372,634,64.55,18 t="Bug report"
+     generic #settings-page @564,78,420,622 sc=0,0,0,0 end
+      generic @564,84,412,264
+       generic #settings-top @564,84,412,0
+       generic @564,84,412,264
+        generic #group-quick @564,84,412,264
+         heading @564,84,412,18 t="Quick Ask"
+         generic @564,110,412,238
+          generic @580,118,380,90
+           generic @580,122,235.13,82
+            text @580,122,235.13,18 t="Shortcut"
+            text @580,140,235.13,64 t="Opens a small panel over any app, to ask a bot at once. Off until you set one. It needs Ctrl, Alt or Cmd. “Quick Ask…” in the menu bar opens the same panel."
+           generic @831.13,150,128.87,26
+            generic @831.13,150,128.87,26
+             generic @831.13,150,128.87,26
+              button #settings-shortcut @831.13,150,74.36,26 lb="Shortcut" tab
+               text @839.13,155.5,58.36,15 t="⌃⌥Space"
+              button #settings-shortcut-clear @913.5,150,46.5,26 lb="Clear" tab
+               text @921.5,155.5,30.5,15 t="Clear"
+          generic @580,208,380,58
+           generic @580,212,336,50
+            text @580,212,336,18 t="Use selected text"
+            text @580,230,336,32 t="The text selected in the front app goes with your question as a quote. macOS asks for Accessibility the first time."
+           generic @932,229,28,16
+            switch #settings-selection @932,229,28,16 lb="Use selected text" ck tab
+             generic @932,229,28,16
+              generic #settings-selection:pre @935,237,12,0
+              generic #settings-selection:knob @947,232,10,10
+              generic #settings-selection:post @957,237,0,0
+          generic @580,266,380,74
+           generic @580,270,336,66
+            text @580,270,336,18 t="Attach a screenshot"
+            text @580,288,336,48 t="The screen, or a window you pick, goes with your question as a picture. macOS asks for Screen Recording the first time."
+           generic @932,295,28,16
+            switch #settings-screenshot @932,295,28,16 lb="Attach a screenshot" ck=false tab
+             generic @932,295,28,16
+              generic #settings-screenshot:pre @935,303,0,0
+              generic #settings-screenshot:knob @935,298,10,10
+              generic #settings-screenshot:post @945,303,12,0

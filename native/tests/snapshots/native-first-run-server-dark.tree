@@ -1,193 +1,210 @@
 generic @0,0,1000,700
- generic @0,0,264,700
-  generic #side-bar @0,0,264,40
-  generic @0,40,264,32
-   button #search @8,40,248,32 lb="Search and commands" tab
-    image @16,48,16,16 deco
-    text @40,47,181.07,18 t="Search"
-    text @229.07,47,18.93,18 t="⌘K"
-  generic @0,72,264,494
-   generic #sidebar @0,72,264,494 sc=0,0,0,0 end
-    generic @8,80,248,458
-     generic @8,80,248,62
-      button #today @8,80,248,30 lb="Today" tab
-       image @16,87,16,16 deco
-       text @40,86,208,18 t="Today"
-      button #activity @8,112,248,30 lb="Activity" tab
-       image @16,119,16,16 deco
-       text @40,118,130.6,18 t="Activity"
-       text @178.6,118,69.4,18 t="1 needs you"
-     generic @8,158,248,222
-      generic @8,158,248,30
-       generic @16,164,47.66,18
-        heading @16,164,47.66,18 t="Projects"
-       button #new-project @230,160,26,26 lb="New project" tab tip="New project"
-        image @236,166,14,14 deco
-      generic @8,190,248,190
-       generic @8,190,248,126
-        button #project-p1 @8,190,248,30 lb="Orchard" tab
-         image @16,197,16,16 deco
-         text @40,196,208,18 t="Orchard"
-        generic @8,222,248,94
-         generic #member-b1 @8,222,248,30
-          generic @8,222,12,30
-          generic #li-b1 @20,222,236,30
-           generic @20,222,236,30
-            button #bot-b1 @20,222,236,30 lb="Maple" tab tip="Alt+↑ and Alt+↓ move it"
-             generic @28,227,20,20
-              text @32.63,229.5,10.74,15 t="M"
-             text @56,228,192,18 t="Maple"
-            generic @226,222,26,30
-             button #bot-more-b1 @226,224,26,26 lb="More actions: Maple" tab tip="More actions"
-              image @232,230,14,14 deco
-         generic #member-b2 @8,254,248,30
-          generic @8,254,12,30
-          generic #li-b2 @20,254,236,30
-           generic @20,254,236,30
-            button #bot-b2 @20,254,236,30 lb="Quill" tab tip="Alt+↑ and Alt+↓ move it"
-             generic @28,259,20,20
-              text @33.31,261.5,9.37,15 t="Q"
-             text @56,260,111.86,18 t="Quill"
-             text @175.86,261.5,56.14,15 t="Working…"
-             generic #pulse-b2 @240,265,8,8
-            generic @226,254,26,30
-             button #bot-more-b2 @226,256,26,26 lb="More actions: Quill" tab tip="More actions"
-              image @232,262,14,14 deco
-         generic #member-b3 @8,286,248,30
-          generic @8,286,12,30
-          generic #li-b3 @20,286,236,30
-           generic @20,286,236,30
-            button #bot-b3 @20,286,236,30 lb="Bram" tab tip="Alt+↑ and Alt+↓ move it"
-             generic @28,291,20,20
-              text @33.92,293.5,8.16,15 t="B"
-             text @56,292,121.96,18 t="Bram"
-             text @185.96,292,62.04,18 t="Needs you"
-            generic @226,286,26,30
-             button #bot-more-b3 @226,288,26,26 lb="More actions: Bram" tab tip="More actions"
-              image @232,294,14,14 deco
-       generic @8,318,248,62
-        button #project-p2 @8,318,248,30 lb="Harbor" tab
-         image @16,325,16,16 deco
-         text @40,324,208,18 t="Harbor"
-        generic @8,350,248,30
-         generic #member-b4 @8,350,248,30
-          generic @8,350,12,30
-          generic #li-b4 @20,350,236,30
-           generic @20,350,236,30
-            button #bot-b4 @20,350,236,30 lb="Moss" tab tip="Alt+↑ and Alt+↓ move it"
-             generic @28,355,20,20
-              text @32.63,357.5,10.74,15 t="M"
-             text @56,356,142.48,18 t="Moss"
-             text @206.48,356,41.52,18 t="Paused"
-            generic @226,350,26,30
-             button #bot-more-b4 @226,352,26,26 lb="More actions: Moss" tab tip="More actions"
-              image @232,358,14,14 deco
-     generic @8,396,248,94
-      generic @8,396,248,30
-       generic @16,402,26.21,18
-        heading @16,402,26.21,18 t="Bots"
-       button #new-bot @230,398,26,26 lb="New bot" tab tip="New bot (⌘N)"
-        image @236,404,14,14 deco
-      generic @8,428,248,62
-       generic #li-b5 @8,428,248,30
-        generic @8,428,248,30
-         button #bot-b5 @8,428,248,30 lb="Wren" tab tip="Alt+↑ and Alt+↓ move it"
-          generic @16,433,20,20
-           text @20.04,435.5,11.93,15 t="W"
-          text @44,434,204,18 t="Wren"
-         generic @226,428,26,30
-          button #bot-more-b5 @226,430,26,26 lb="More actions: Wren" tab tip="More actions"
-           image @232,436,14,14 deco
-       generic #li-b6 @8,460,248,30
-        generic @8,460,248,30
-         button #bot-b6 @8,460,248,30 lb="Sedge" tab tip="Alt+↑ and Alt+↓ move it"
-          generic @16,465,20,20
-           text @22.03,467.5,7.93,15 t="S"
-          text @44,466,204,18 t="Sedge"
-         generic @226,460,26,30
-          button #bot-more-b6 @226,462,26,26 lb="More actions: Sedge" tab tip="More actions"
-           image @232,468,14,14 deco
-     generic @8,506,248,32
-      generic @8,506,248,30
-       generic @16,512,39.45,18
-        heading @16,512,39.45,18 t="Rooms"
-       button #new-room @230,508,26,26 lb="New room" tab tip="New room of chosen bots"
-        image @236,514,14,14 deco
-      generic @8,538,248,0
-   generic @0,542,264,24
-  generic @0,566,264,64
-   button #addons @8,566,248,30 lb="Add-ons" tab
-    image @16,573,16,16 deco
-    text @40,572,208,18 t="Add-ons"
-   button #settings @8,598,248,30 lb="Settings" tab
-    image @16,605,16,16 deco
-    text @40,604,208,18 t="Settings"
-  generic #pause-bar @0,630,264,70
-   button #resume-all @8,630,248,30 lb="Resume all" tab
-    image @16,637,16,16 deco
-    text @40,636,208,18 t="Resume all"
-   button #pause-all @8,662,248,30 lb="Pause all" tab
-    image @16,669,16,16 deco
-    text @40,668,208,18 t="Pause all"
- generic @264,0,736,700
-  generic #sheet @264,0,736,700
-   generic @264,0,736,700
-    generic #empty @264,0,736,684 sc=0,0,0,80
-     generic @632,16,0,0
-     group #first-run @416,16,432,748 lb="First run"
-      generic @440,40,384,64
-       generic @600,40,64,64
-        image @600,40,64,64 deco
-        image @600,40,64,64 deco
-      heading @440,116,384,32 t="Welcome to Bate"
-      text @440,160,384,18 t="Choose how your bots reach a model."
-      generic @440,190,384,506
-       generic @440,190,384,58
-        button #first-run-chatgpt @440,190,384,58 lb="Sign in with ChatGPT" tab
-         generic @456,202,328,34
-          text @456,202,328,18 t="Sign in with ChatGPT"
-          text @456,220,328,16 t="Your plan. Opens the browser."
-         image @792,211,16,16 deco
-       generic @440,256,384,58
-        disclosure #first-claude-plan @440,256,384,58
-         summary #first-claude-plan/summary @440,256,384,58 lb="Claude Code on this Mac, with your own Claude plan" tab
-          generic @456,268,328,34
-           text @456,268,328,18 t="Claude Code on this Mac, with your own Claude plan"
-           text @456,286,328,16 t="The Claude Code you have, on your subscription."
-          image @792,277,16,16 deco
-       generic @440,322,384,58
-        disclosure #first-claude @440,322,384,58
-         summary #first-claude/summary @440,322,384,58 lb="Claude API key" tab
-          generic @456,334,328,34
-           text @456,334,328,18 t="Claude API key"
-           text @456,352,328,16 t="Claude models, billed by Anthropic."
-          image @792,343,16,16 deco
-       generic @440,388,384,308
-        disclosure #first-server @440,388,384,308
-         summary #first-server/summary @440,388,384,58 lb="Another model server" tab
-          generic @456,400,328,34
-           text @456,400,328,18 t="Another model server"
-           text @456,418,328,16 t="A local or hosted server, by its address."
-          image @792,409,16,16 deco
-         generic #first-server/body @440,446,384,250
-          generic @440,446,384,250
-           generic @456,450,352,54
-            text @456,450,352,18 t="URL"
-            generic #first-url:box @456,472,352,32
-             textbox #first-url @466,473,332,30 lb="URL" v="" ph="http://127.0.0.1:1234/v1" tab sc=0,0,0,0 end
-           generic @456,516,352,54
-            text @456,516,352,18 t="Model"
-            generic #first-model:box @456,538,352,32
-             textbox #first-model @466,539,332,30 lb="Model" v="" ph="the model's name" tab sc=0,0,0,0 end
-           generic @456,582,352,54
-            text @456,582,352,18 t="API key"
-            generic #first-key:box @456,604,352,32
-             password #first-key @466,605,332,30 lb="API key" mask len=0 ph="optional" tab sc=0,0,0,0 end
-           button #first-run-server @456,648,352,32 lb="Use this server" dis
-            text @585.46,656,93.07,16 t="Use this server" dis
-      button #first-run-later @440,708,384,32 lb="Set up later" tab
-       text @596.22,716,71.57,16 t="Set up later"
-     generic @632,764,0,0
-    generic #first-run-more @264,684,736,16
-     image @580.41,684,16,16 deco
-     text @600.41,684,83.19,16 t="Scroll for more"
+ generic @0,0,348,700
+  generic #rail @0,0,84,700
+   generic #side-bar @0,0,84,40
+   generic @22,40,40,64
+    generic @22,52,40,40
+     image @22,52,40,40 deco
+     image @22,52,40,40 deco
+   generic @12,104,60,124
+    button #today @12,104,60,60 lb="Today" tab
+     generic @24.67,114,34.65,40
+      image @32,114,20,20 deco
+      text @24.67,138,34.65,16 t="Today"
+    button #activity @12,168,60,60 lb="Activity, 1 needs you" tab
+     generic @20.1,178,43.8,40
+      image @32,178,20,20 deco
+      text @20.1,202,43.8,16 t="Activity"
+     generic #needs-badge @52,172,16,16
+      text @57.03,172,5.93,16 t="1"
+   generic @42,228,0,336
+   generic @12,564,60,124
+    button #addons @12,564,60,60 lb="Add-ons" tab
+     generic @17.17,574,49.66,40
+      image @32,574,20,20 deco
+      text @17.17,598,49.66,16 t="Add-ons"
+    button #settings @12,628,60,60 lb="Settings" tab
+     generic @17.88,638,48.25,40
+      image @32,638,20,20 deco
+      text @17.88,662,48.25,16 t="Settings"
+   generic @42,688,0,12
+  generic @84,0,264,700
+   generic #list-bar @84,0,264,40
+    heading @100,10,41.01,20 t="Chats"
+   generic @84,40,264,32
+    button #search @92,40,248,32 lb="Search and commands" tab
+     image @100,48,16,16 deco
+     text @124,47,181.07,18 t="Search"
+     text @313.07,47,18.93,18 t="⌘K"
+   generic @84,72,264,558
+    generic #sidebar @84,72,264,558 sc=0,0,0,0 end
+     generic @92,80,248,488
+      generic @92,80,248,294
+       generic @92,80,248,30
+        generic @100,86,47.66,18
+         heading @100,86,47.66,18 t="Projects"
+        button #new-project @314,82,26,26 lb="New project" tab tip="New project"
+         image @320,88,14,14 deco
+       generic @92,112,248,262
+        generic @92,112,248,180
+         button #project-p1 @92,112,248,30 lb="Orchard" tab
+          image @100,119,16,16 deco
+          text @124,118,208,18 t="Orchard"
+         generic @92,144,248,148
+          generic #li-b1 @92,144,248,48
+           generic @92,144,248,48
+            button #bot-b1 @92,144,248,48 lb="Maple" tab tip="Alt+↑ and Alt+↓ move it"
+             generic @100,152,32,32
+              text @109.41,159,13.18,18 t="M"
+             generic @140,152,192,32
+              text @140,152,192,16 t="Maple"
+              text @140,168,192,16 t="Ready"
+            generic @310,144,26,48
+             button #bot-more-b1 @310,155,26,26 lb="More actions: Maple" tab tip="More actions"
+              image @316,161,14,14 deco
+          generic #li-b2 @92,194,248,48
+           generic @92,194,248,48
+            button #bot-b2 @92,194,248,48 lb="Quill" tab tip="Alt+↑ and Alt+↓ move it"
+             generic @100,202,32,32
+              text @110.26,209,11.48,18 t="Q"
+             generic @140,202,176,32
+              text @140,202,176,16 t="Quill"
+              text @140,218,176,16 t="Working…"
+             generic #pulse-b2 @324,214,8,8
+            generic @310,194,26,48
+             button #bot-more-b2 @310,205,26,26 lb="More actions: Quill" tab tip="More actions"
+              image @316,211,14,14 deco
+          generic #li-b3 @92,244,248,48
+           generic @92,244,248,48
+            button #bot-b3 @92,244,248,48 lb="Bram" tab tip="Alt+↑ and Alt+↓ move it"
+             generic @100,252,32,32
+              text @111.02,259,9.97,18 t="B"
+             generic @140,252,176,32
+              text @140,252,176,16 t="Bram"
+              text @140,268,176,16 t="Needs you"
+             generic #waits-b3 @324,264,8,8
+            generic @310,244,26,48
+             button #bot-more-b3 @310,255,26,26 lb="More actions: Bram" tab tip="More actions"
+              image @316,261,14,14 deco
+        generic @92,294,248,80
+         button #project-p2 @92,294,248,30 lb="Harbor" tab
+          image @100,301,16,16 deco
+          text @124,300,208,18 t="Harbor"
+         generic @92,326,248,48
+          generic #li-b4 @92,326,248,48
+           generic @92,326,248,48
+            button #bot-b4 @92,326,248,48 lb="Moss" tab tip="Alt+↑ and Alt+↓ move it"
+             generic @100,334,32,32
+              text @109.41,341,13.18,18 t="M"
+             generic @140,334,192,32
+              text @140,334,192,16 t="Moss"
+              text @140,350,192,16 t="Paused"
+            generic @310,326,26,48
+             button #bot-more-b4 @310,337,26,26 lb="More actions: Moss" tab tip="More actions"
+              image @316,343,14,14 deco
+      generic @92,390,248,130
+       generic @92,390,248,30
+        generic @100,396,26.21,18
+         heading @100,396,26.21,18 t="Bots"
+        button #new-bot @314,392,26,26 lb="New bot" tab tip="New bot (⌘N)"
+         image @320,398,14,14 deco
+       generic @92,422,248,98
+        generic #li-b5 @92,422,248,48
+         generic @92,422,248,48
+          button #bot-b5 @92,422,248,48 lb="Wren" tab tip="Alt+↑ and Alt+↓ move it"
+           generic @100,430,32,32
+            text @108.66,437,14.68,18 t="W"
+           generic @140,430,192,32
+            text @140,430,192,16 t="Wren"
+            text @140,446,192,16 t="Ready"
+          generic @310,422,26,48
+           button #bot-more-b5 @310,433,26,26 lb="More actions: Wren" tab tip="More actions"
+            image @316,439,14,14 deco
+        generic #li-b6 @92,472,248,48
+         generic @92,472,248,48
+          button #bot-b6 @92,472,248,48 lb="Sedge" tab tip="Alt+↑ and Alt+↓ move it"
+           generic @100,480,32,32
+            text @111.16,487,9.68,18 t="S"
+           generic @140,480,192,32
+            text @140,480,192,16 t="Sedge"
+            text @140,496,192,16 t="Ready"
+          generic @310,472,26,48
+           button #bot-more-b6 @310,483,26,26 lb="More actions: Sedge" tab tip="More actions"
+            image @316,489,14,14 deco
+      generic @92,536,248,32
+       generic @92,536,248,30
+        generic @100,542,39.45,18
+         heading @100,542,39.45,18 t="Rooms"
+        button #new-room @314,538,26,26 lb="New room" tab tip="New room of chosen bots"
+         image @320,544,14,14 deco
+       generic @92,568,248,0
+    generic @84,606,264,24
+   generic #pause-bar @84,630,264,70
+    button #resume-all @92,630,248,30 lb="Resume all" tab
+     image @100,637,16,16 deco
+     text @124,636,208,18 t="Resume all"
+    button #pause-all @92,662,248,30 lb="Pause all" tab
+     image @100,669,16,16 deco
+     text @124,668,208,18 t="Pause all"
+ generic @348,0,652,700
+  generic #sheet @348,0,652,700
+   generic @348,0,652,700
+    generic #empty @348,0,652,684 sc=0,0,0,80
+     generic @674,16,0,0
+     group #first-run @458,16,432,748 lb="First run"
+      generic @482,40,384,64
+       generic @642,40,64,64
+        image @642,40,64,64 deco
+        image @642,40,64,64 deco
+      heading @482,116,384,32 t="Welcome to Bate"
+      text @482,160,384,18 t="Choose how your bots reach a model."
+      generic @482,190,384,506
+       generic @482,190,384,58
+        button #first-run-chatgpt @482,190,384,58 lb="Sign in with ChatGPT" tab
+         generic @498,202,328,34
+          text @498,202,328,18 t="Sign in with ChatGPT"
+          text @498,220,328,16 t="Your plan. Opens the browser."
+         image @834,211,16,16 deco
+       generic @482,256,384,58
+        disclosure #first-claude-plan @482,256,384,58
+         summary #first-claude-plan/summary @482,256,384,58 lb="Claude Code on this Mac, with your own Claude plan" tab
+          generic @498,268,328,34
+           text @498,268,328,18 t="Claude Code on this Mac, with your own Claude plan"
+           text @498,286,328,16 t="The Claude Code you have, on your subscription."
+          image @834,277,16,16 deco
+       generic @482,322,384,58
+        disclosure #first-claude @482,322,384,58
+         summary #first-claude/summary @482,322,384,58 lb="Claude API key" tab
+          generic @498,334,328,34
+           text @498,334,328,18 t="Claude API key"
+           text @498,352,328,16 t="Claude models, billed by Anthropic."
+          image @834,343,16,16 deco
+       generic @482,388,384,308
+        disclosure #first-server @482,388,384,308
+         summary #first-server/summary @482,388,384,58 lb="Another model server" tab
+          generic @498,400,328,34
+           text @498,400,328,18 t="Another model server"
+           text @498,418,328,16 t="A local or hosted server, by its address."
+          image @834,409,16,16 deco
+         generic #first-server/body @482,446,384,250
+          generic @482,446,384,250
+           generic @498,450,352,54
+            text @498,450,352,18 t="URL"
+            generic #first-url:box @498,472,352,32
+             textbox #first-url @508,473,332,30 lb="URL" v="" ph="http://127.0.0.1:1234/v1" tab sc=0,0,0,0 end
+           generic @498,516,352,54
+            text @498,516,352,18 t="Model"
+            generic #first-model:box @498,538,352,32
+             textbox #first-model @508,539,332,30 lb="Model" v="" ph="the model's name" tab sc=0,0,0,0 end
+           generic @498,582,352,54
+            text @498,582,352,18 t="API key"
+            generic #first-key:box @498,604,352,32
+             password #first-key @508,605,332,30 lb="API key" mask len=0 ph="optional" tab sc=0,0,0,0 end
+           button #first-run-server @498,648,352,32 lb="Use this server" dis
+            text @627.46,656,93.07,16 t="Use this server" dis
+      button #first-run-later @482,708,384,32 lb="Set up later" tab
+       text @638.22,716,71.57,16 t="Set up later"
+     generic @674,764,0,0
+    generic #first-run-more @348,684,652,16
+     image @622.41,684,16,16 deco
+     text @642.41,684,83.19,16 t="Scroll for more"

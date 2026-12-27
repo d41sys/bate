@@ -427,7 +427,7 @@ fn the_system_switching_between_light_and_dark_keeps_bates_colours() {
         let bar = native::tokens::theme(scheme);
         let x = (at.x - bar.prose.quote_pad_x - bar.prose.quote_bar / 2.0) as usize;
         let y = (at.y + at.h / 2.0) as usize;
-        let (Some(side), Some(panel)) = (pixel(&mut w.rt, 5, 300), pixel(&mut w.rt, x, y)) else {
+        let (Some(side), Some(panel)) = (pixel(&mut w.rt, 88, 300), pixel(&mut w.rt, x, y)) else {
             return;
         };
         let close = |a: [u8; 3], b: [u8; 3]| a.iter().zip(b).all(|(x, y)| x.abs_diff(y) <= 1);
@@ -859,9 +859,7 @@ fn the_sidebar_lists_the_open_bots_conversations_and_one_is_opened_by_a_press() 
             .position(|t| t == words)
             .unwrap_or_else(|| panic!("no `{words}`"))
     };
-    // The count is of the ones that are not archived; the pinned one is first, then the newest.
-    assert!(all.iter().any(|t| t == "Conversations"));
-    assert!(all.iter().any(|t| t == "4"));
+    // The pinned one is first, then the newest.
     assert!(at("Pruning the pear trees") < at("Frost on the apple blossoms"));
     assert!(at("Frost on the apple blossoms") < at("Notes about the orchard"));
     assert!(at("Notes about the orchard") < at("Plum jam, three ways"));
@@ -899,7 +897,8 @@ fn the_sidebar_lists_the_open_bots_conversations_and_one_is_opened_by_a_press() 
 fn activity_says_how_many_need_the_person_and_opens_to_the_cards() {
     let mut w = world();
     assert!(shows(&mut w.rt, "Activity"));
-    assert!(shows(&mut w.rt, "1 needs you"));
+    let tile = node_of(&mut w.rt, "activity").expect("the page of the rail");
+    assert_eq!(tile["label"], "Activity, 1 needs you");
     assert!(w.rt.press_key("activity"));
     native::window::rest(&mut w.rt);
     for words in [
@@ -2360,7 +2359,7 @@ fn a_narrow_window_keeps_clear_of_its_own_buttons() {
     let search = by_key(&mut w.rt, "search");
     assert!(search.y >= native::tokens::TITLEBAR_H, "{search:?}");
     // A press outside, which the page under it does not get.
-    press_at(&mut w.rt, 500.0, 60.0);
+    press_at(&mut w.rt, 560.0, 60.0);
     rest(&mut w.rt);
     assert!(!drawer_open(&mut w), "a press outside shuts it");
     // By the keyboard: the focus goes in, stays in, and comes back.
@@ -2370,7 +2369,7 @@ fn a_narrow_window_keeps_clear_of_its_own_buttons() {
     for _ in 0..40 {
         w.rt.key_down(&KeyEvent::new("Tab"));
         let at = focused_key(&mut w).expect("something has the focus");
-        assert!(by_key(&mut w.rt, &at).x < 264.0, "{at} is under the drawer");
+        assert!(by_key(&mut w.rt, &at).x < 348.0, "{at} is under the drawer");
     }
     assert!(w.rt.key_down(&KeyEvent::new("Escape")));
     rest(&mut w.rt);
@@ -2435,7 +2434,7 @@ fn the_drawer_keeps_its_pages_in_sight_and_uses_a_window_800_high() {
     for key in ["addons", "settings"] {
         let row = by_key(&mut w.rt, key);
         assert!(
-            row.y >= rows.y + rows.h && row.y + row.h <= 800.0,
+            row.x + row.w <= rows.x && row.y + row.h <= 800.0,
             "{key}: {row:?} {rows:?}"
         );
     }
@@ -2453,7 +2452,7 @@ fn the_drawer_keeps_its_pages_in_sight_and_uses_a_window_800_high() {
 
 #[test]
 fn the_header_of_a_bot_is_low_and_starts_on_one_left_edge() {
-    for width in [620.0, 840.0, 1280.0] {
+    for width in [620.0, 840.0, 1000.0] {
         let mut w = opened("b1");
         resize_to(&mut w, width);
         let name = by_text_under(&mut w.rt, "header", "Orchard").x;
@@ -2478,6 +2477,45 @@ fn the_header_of_a_bot_is_low_and_starts_on_one_left_edge() {
         // The name with the state beside it, and the tabs: two lines.
         assert!(header.h <= 76.0, "{width}: {}", header.h);
     }
+}
+
+#[test]
+fn a_pointer_on_the_rail_leaves_the_lists_chosen_row_its_fill() {
+    use native::tokens::Tokens;
+    let mut w = opened("b1");
+    let chosen = by_key(&mut w.rt, "talk-c-b1");
+    let at = ((chosen.x + 3.0) as usize, (chosen.y + 15.0) as usize);
+    let current = rgb(Tokens::of(Scheme::Light).bg_current);
+    let tile = by_key(&mut w.rt, "addons");
+    let other = by_key(&mut w.rt, "bot-b5");
+    for (over, filled) in [(tile, true), (other, false)] {
+        w.rt.pointer_move(over.x + 30.0, over.y + 20.0);
+        rest(&mut w.rt);
+        let Some(seen) = pixel(&mut w.rt, at.0, at.1) else {
+            return;
+        };
+        let same = seen.iter().zip(current).all(|(a, b)| a.abs_diff(b) <= 2);
+        assert_eq!(same, filled, "{seen:?} {current:?}");
+    }
+}
+
+#[test]
+fn a_wide_page_has_its_name_its_tabs_and_its_list_in_one_bar() {
+    let mut w = opened("b1");
+    let header = by_key(&mut w.rt, "header");
+    assert_eq!(header.h, native::tokens::TITLEBAR_H);
+    let name = by_text_under(&mut w.rt, "header", "Maple");
+    let tab = by_text_under(&mut w.rt, "header", "Chat");
+    let list = by_key(&mut w.rt, "conversation-chip");
+    assert!(name.x + name.w < tab.x && tab.x < list.x);
+    let end = by_text_under(&mut w.rt, "header", "Settings");
+    assert!(end.x + end.w < list.x, "{end:?} {list:?}");
+    // They are read as one line.
+    let middle = |b: Bounds| b.y + b.h / 2.0;
+    assert!(
+        (middle(name) - middle(tab)).abs() <= 1.5,
+        "{name:?} {tab:?}"
+    );
 }
 
 #[test]

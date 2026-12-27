@@ -2,7 +2,7 @@
 # Run it with `--scale 1`.
 size 900 720
 settle
-move 315 664
+move 380 692
 tick 300
 expect-missing weft-tooltip
 tick 400

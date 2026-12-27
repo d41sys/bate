@@ -45,6 +45,9 @@ fn fresh(size: (f32, f32)) -> World {
     w.service.change(|d| {
         d.transcripts.insert("b5".into(), Vec::new());
     });
+    if size.0 < native::tokens::DRAWER_W {
+        press(&mut w, "nav-toggle");
+    }
     press(&mut w, "bot-b5");
     settle(&mut w.rt, |a| {
         a.state.loaded && a.state.idle() && native::starters::fresh(a)
@@ -98,12 +101,12 @@ fn the_list_of_later_turns_has_the_margin_the_gap_and_the_size_of_the_stylesheet
     // The chips of a line are a gap apart.
     close(first.y, second.y, "both chips are on one line");
     close(second.x - right(first), gap, ".queue gap");
-    // Nothing else is above the box but the chips: the box's own margin is all that is left.
+    // Nothing else is above the foot's line but the chips.
     let boxed = node_bounds(&mut w, "box");
     close(
         boxed.y - bottom(list),
-        px(&rule(".composer", "margin-top")),
-        ".composer margin-top under the chips",
+        native::tokens::SPACE_3 + 1.0,
+        "the room over the foot and its line",
     );
     // `.queue` is `display: flex; flex-wrap: wrap`.
     assert_eq!(rule(".attached, .queue", "display"), "flex");
@@ -245,7 +248,7 @@ fn the_column_of_an_empty_conversation_is_as_wide_as_a_page() {
     // A conversation with something said is in the same column.
     let mut said = page_sized(PAGE);
     close(
-        node_bounds(&mut said, "box").w,
+        node_bounds(&mut said, "box").w - 2.0 * native::tokens::SPACE_4,
         px("var(--thread-w)"),
         "the conversation's column",
     );
@@ -388,7 +391,7 @@ fn the_starters_have_the_margin_the_gap_and_the_buttons_of_the_stylesheet() {
 
 #[test]
 fn starters_that_do_not_fit_one_line_wrap_a_row_gap_apart_and_stay_in_the_middle() {
-    let mut w = fresh((760.0, 760.0));
+    let mut w = fresh((600.0, 760.0));
     let keys: Vec<String> = native::starters::STARTERS
         .iter()
         .map(|(label, _, _)| native::starters::key(label))

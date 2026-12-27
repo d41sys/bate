@@ -24,36 +24,38 @@ fn body_font() -> (f32, f32) {
 }
 
 #[test]
-fn the_rows_of_the_sidebar_have_one_height_and_one_gap() {
+fn the_pages_of_the_rail_are_squares_with_one_room_round_them() {
+    use native::tokens::{AVATAR_LIST, RAIL_TILE, RAIL_W, SPACE_0, SPACE_1, SPACE_2};
     let mut w = page_sized(PAGE);
-    let rows: Vec<_> = ["today", "activity", "addons", "settings", "bot-b5"]
+    let rows: Vec<_> = ["today", "activity", "addons", "settings"]
         .iter()
         .map(|key| by_key(&mut w.rt, key))
         .collect();
     for row in &rows {
-        close(row.h, native::tokens::CONTROL_H, "a row's height");
-        close(row.x, rows[0].x, "a row's start");
-        close(row.w, rows[0].w, "a row's width");
+        close(row.h, RAIL_TILE, "a page's height");
+        close(row.w, RAIL_TILE, "a page's width");
+        close(row.x, RAIL_W - (row.x + row.w), "the room at its sides");
     }
-    for pair in [(0, 1), (2, 3)] {
-        close(
-            rows[pair.1].y - (rows[pair.0].y + rows[pair.0].h),
-            native::tokens::SPACE_0,
-            "the gap between two rows",
-        );
+    for (a, b) in [(0, 1), (2, 3)] {
+        close(rows[b].y - (rows[a].y + rows[a].h), SPACE_1, "between two");
     }
+    // A bot's row: the same room round its face on three sides, and the rows a hair apart.
+    let row = by_key(&mut w.rt, "bot-b5");
+    close(row.h, AVATAR_LIST + 2.0 * SPACE_2, "a bot's row");
+    let next = by_key(&mut w.rt, "bot-b6");
+    close(next.y - (row.y + row.h), SPACE_0, "between two bots");
 }
 
 #[test]
 fn the_text_of_the_sidebar_has_the_sizes_of_the_stylesheet() {
     let mut w = page_sized(PAGE);
-    let (size, line) = body_font();
+    let (size, _) = body_font();
     text_matches(
         &mut w.rt,
         "Wren",
         size,
-        line,
-        "a bot's name (the body's font)",
+        native::tokens::LEADING_SMALL,
+        "a bot's name (the body's size)",
     );
     text_matches(
         &mut w.rt,
@@ -91,13 +93,20 @@ fn the_column_is_centred_and_as_wide_as_the_chat_width_at_most() {
         let side_w = if width < native::tokens::DRAWER_W {
             0.0
         } else {
-            side_w
+            native::tokens::RAIL_W + side_w
         };
         // The page meets the sidebar and the window's edge.
         let main_x = side_w;
         let main_w = width - side_w;
         let room = main_w - 2.0 * main_pad;
-        let column = by_key(&mut w.rt, "box");
+        // The box of the foot goes past the column by what it keeps round its words.
+        let boxed = by_key(&mut w.rt, "box");
+        let past = native::tokens::SPACE_4;
+        let column = Bounds {
+            x: boxed.x + past,
+            w: boxed.w - 2.0 * past,
+            ..boxed
+        };
         close(
             column.w,
             room.min(chat_w),
@@ -108,19 +117,15 @@ fn the_column_is_centred_and_as_wide_as_the_chat_width_at_most() {
             main_x + main_w / 2.0,
             &format!("column centre at {width}"),
         );
-        // The person's message is a band as wide as the column, its words inside its padding.
+        // The person's message starts where the column does.
         let said = by_text(
             &mut w.rt,
             "Yes, please. Start with the plums and keep it short.",
         );
-        close(
-            said.x,
-            column.x + native::tokens::SPACE_4,
-            &format!("a message's words at {width}"),
-        );
-        let bands = keys_with(&mut w.rt, "said-");
-        let band = by_key(&mut w.rt, &bands[0]);
-        close(band.w, column.w, &format!("a message's band at {width}"));
+        close(said.x, column.x, &format!("a message's words at {width}"));
+        let asked = keys_with(&mut w.rt, "said-");
+        let head = by_key(&mut w.rt, &asked[0]);
+        close(head.w, column.w, &format!("a message at {width}"));
     }
 }
 
@@ -130,9 +135,9 @@ fn what_the_person_and_the_bot_say_has_the_sizes_of_the_stylesheet() {
     text_matches(
         &mut w.rt,
         "Yes, please. Start with the plums and keep it short.",
-        px(&rule(".item.user .bubble", "font-size")),
-        px(&rule(".item.user .bubble", "line-height")),
-        "the person's message",
+        native::tokens::SIZE_CHAT_HEAD,
+        native::tokens::LEADING_CHAT_HEAD,
+        "the person's message, the title of the turn",
     );
     text_matches(
         &mut w.rt,
@@ -205,12 +210,11 @@ fn the_message_box_has_the_padding_the_text_and_the_height_of_the_stylesheet() {
         native::tokens::FIELD_H,
         "a button",
     );
-    // The box ends at the sheet's foot with the main area's bottom padding under it.
+    // The box ends the sheet: its own room and the foot's.
     let sheet = by_key(&mut w.rt, "sheet");
-    let main_pad_bottom = px(&words(&rule("main", "padding"))[2]);
     close(
         sheet.y + sheet.h - (boxed.y + boxed.h),
-        main_pad_bottom,
+        native::tokens::SPACE_1,
         "the room under the message box",
     );
 }
