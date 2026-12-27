@@ -24,6 +24,9 @@ export type Entry =
   | { type: "context"; used: number; size: number }
   // The pictures a call's result held, for the Mac's window.
   | { type: "tool_pictures"; call: string; frames: string[] }
+  // A sub-agent at work: its calls' ids begin with `calls`, and `call` is the one that started it.
+  | { type: "agent_start"; agent: string; parent?: string; call: string; calls: string; task: string; model?: string; readOnly?: boolean }
+  | { type: "agent_end"; agent: string; state: "done" | "failed" | "stopped"; tokens: number; rounds: number; error?: string }
   // What only the Mac's window can act on: a brief's actions, a routine a bot proposed.
   | { type: "brief_card"; id: string; title: string }
   | { type: "routine_card"; id: string; status: string }
@@ -212,6 +215,9 @@ function put(items: Item[], { seq: id, at, entry }: Row) {
     case "question":
     case "context":
     case "tool_pictures":
+    // The call that started a sub-agent has its line, and says what came of it.
+    case "agent_start":
+    case "agent_end":
     case "silent":
     case "structured_output":
       break;

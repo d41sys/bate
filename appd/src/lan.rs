@@ -938,6 +938,8 @@ const ALLOWED_OVER_LAN: &[&str] = &[
     "set_paused",
     "get_usage",
     "abort",
+    // Less than `abort`: it ends a part of the turn that `abort` ends whole.
+    "stop_agent",
     "set_model",
     "rewind",
     "compact",

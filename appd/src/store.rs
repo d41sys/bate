@@ -408,7 +408,7 @@ pub struct Mail {
     pub error: Option<String>,
     pub at_ms: u64,
     /// The message its sender was answering when it sent this one (see `mail_askers`).
-    #[serde(skip)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub parent: Option<i64>,
     /// The acceptance command that came with it, and how it went.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -444,7 +444,6 @@ pub struct Mail {
     #[serde(skip)]
     pub why: Option<String>,
     /// The first handover of the person's request it is part of.
-    #[serde(skip)]
     pub request: i64,
     /// It was asked in a room of chosen bots, or for work that was: a device is not shown it.
     #[serde(skip)]

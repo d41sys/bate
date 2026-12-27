@@ -1393,6 +1393,8 @@ enum Waiter {
     Quiet,
     /// The service's own `answer` to a question its permissions decided.
     Decision,
+    /// The same for a question that was on a card, which a later grant then covered.
+    Covered(String),
     /// A short-code `approve <code>` / `deny <code>` answer from a paired channel chat.
     RemoteAnswer {
         question: String,
@@ -1613,6 +1615,17 @@ const MAX_APPROVED_ONCE: usize = 64;
 /// Maximum byte length of a rewound-branch lesson stored in transcripts and returned in RPC responses.
 const MAX_REWIND_LESSON_BYTES: usize = 1536;
 
+/// A sub-agent of a running turn, as `list_attention` gives it.
+struct AtWork {
+    agent: String,
+    parent: Option<String>,
+    /// What the ids of its tool calls begin with.
+    calls: String,
+    task: String,
+    /// Its newest call, as `Running::step`.
+    step: Option<(String, Value)>,
+}
+
 /// One run of a routine whose prompt was sent: what its end is recorded on.
 #[derive(Clone)]
 struct RunRef {
@@ -1648,6 +1661,8 @@ struct Running {
     /// The newest call of the running turn, its long values cut: what a handover shows of
     /// its worker.
     step: Option<(String, Value)>,
+    /// The sub-agents at work in the running turn, in the order they began.
+    agents: Vec<AtWork>,
     /// The message whose answer started the running turn.
     answer_of: Option<i64>,
     /// The request of the person that the handovers of the running turn are counted to, once
@@ -4474,6 +4489,28 @@ impl Core {
                 }
                 Ok(Some(json!({})))
             }
+            "stop_agent" => {
+                let bot = self.bot_of(f)?;
+                let agent = str_field(f, "agent")?;
+                let at_work = (self.engines.get(&bot))
+                    .is_some_and(|r| r.agents.iter().any(|a| a.agent == agent));
+                if !at_work {
+                    return Err(("no_such_agent", "that sub-agent is not at work".into()));
+                }
+                self.send_op(
+                    &bot,
+                    Op::StopAgent {
+                        agent: agent.into(),
+                    },
+                    Waiter::Window {
+                        client,
+                        id: id.clone(),
+                        command: command.into(),
+                        settles: Settles::Nothing,
+                    },
+                )?;
+                Ok(None)
+            }
             "abort" | "set_model" | "rewind" | "compact" => {
                 let bot = self.bot_of(f)?;
                 // A worker whose acceptance command runs has no turn to stop: the command stops.
@@ -4684,7 +4721,24 @@ impl Core {
                                 .collect(),
                             false => Vec::new(),
                         };
+                        let running = self.engines.get(&b.id).filter(|r| busy && r.busy);
+                        let step = |step: &Option<(String, Value)>| {
+                            let mut step = step
+                                .as_ref()
+                                .map(|(tool, args)| json!({"tool": tool, "args": args}))?;
+                            self.scrub_for_bot(&b.id, &mut step);
+                            Some(step)
+                        };
+                        let agents: Vec<Value> = (running.iter().flat_map(|r| &r.agents))
+                            .map(|a| {
+                                json!({
+                                    "agent": a.agent, "parent": a.parent,
+                                    "task": self.scrub_text(&b.id, &a.task), "step": step(&a.step),
+                                })
+                            })
+                            .collect();
                         items.push(json!({
+                            "step": running.and_then(|r| step(&r.step)), "agents": agents,
                             "askedBy": asked_by,
                             "bot": b.id, "conversation": c.id,
                             "title": if c.name.is_empty() { &c.title } else { &c.name },
@@ -9149,6 +9203,7 @@ impl Core {
                 call: None,
                 message_call: None,
                 step: None,
+                agents: Vec::new(),
                 answer_of: None,
                 request: None,
                 routine: None,
@@ -13753,6 +13808,7 @@ impl Core {
             detail: None,
             secret: None,
             risk: None,
+            agent: None,
         };
         let mut entry = serde_json::to_value(&ev).expect("serializable");
         entry["folder"] = json!(self.work_folder(bot));
@@ -14769,6 +14825,7 @@ impl Core {
             detail: None,
             secret: None,
             risk: None,
+            agent: None,
         })
         .expect("serializable");
         entry["gaveUp"] = json!(true);
@@ -15088,6 +15145,7 @@ impl Core {
                     detail: None,
                     secret: None,
                     risk: risk.clone(),
+                    agent: None,
                 })
                 .expect("serializable");
                 entry["mcpBridge"] = json!(true);
@@ -15941,6 +15999,7 @@ impl Core {
             detail: None,
             secret: Some(wanted),
             risk: None,
+            agent: None,
         })
         .expect("serializable");
         entry["mcpBridge"] = json!(true);
@@ -18757,19 +18816,51 @@ impl Core {
         let r = self.engines.get_mut(bot).expect("checked by generation");
         let mut stepped = false;
         match &ev {
-            Event::TurnStart { .. } => {
-                r.said.clear();
+            Event::TurnStart { .. } | Event::TurnEnd { .. } => {
+                if matches!(ev, Event::TurnStart { .. }) {
+                    r.said.clear();
+                }
                 r.step = None;
+                r.agents.clear();
+            }
+            Event::AgentStart {
+                agent,
+                parent,
+                calls,
+                task,
+                ..
+            } => r.agents.push(AtWork {
+                agent: agent.clone(),
+                parent: parent.clone(),
+                calls: calls.clone(),
+                task: crate::log::redacted_head(task, ABOUT_CHARS),
+                step: None,
+            }),
+            Event::AgentEnd { agent, state, .. } => {
+                if let Some(i) = r.agents.iter().position(|a| a.agent == *agent) {
+                    let over = r.agents.remove(i);
+                    // What it still wanted done in the browser is not done after it.
+                    if *state == proto::AgentState::Stopped
+                        && (r.picture_call.as_ref()).is_some_and(|c| c.starts_with(&over.calls))
+                        && let Some(browsing) = r.browsing.take()
+                    {
+                        browsing.store(true, Ordering::SeqCst);
+                    }
+                }
+                let conversation = r.conversation.clone();
+                self.close_questions(bot, &conversation, Some(agent));
             }
             Event::ToolStart { tool, args, call } => {
                 r.said.clear();
                 if tool == "message_bot" {
                     r.message_call = Some(call.clone());
                 }
-                if r.call.as_ref().is_some_and(|c| c.caller.mail().is_some()) {
-                    r.step = Some((tool.clone(), step_args(args)));
-                    stepped = true;
+                let step = (tool.clone(), step_args(args));
+                if let Some(at_work) = r.agents.iter_mut().find(|a| call.starts_with(&a.calls)) {
+                    at_work.step = Some(step.clone());
                 }
+                r.step = Some(step);
+                stepped = r.call.as_ref().is_some_and(|c| c.caller.mail().is_some());
                 if matches!(tool.as_str(), "browser" | "desktop")
                     && let Event::ToolStart { call, .. } = &ev
                 {
@@ -18935,7 +19026,7 @@ impl Core {
                 if !r.busy {
                     // A question the turn asked cannot outlive it (an aborted turn leaves it unanswered).
                     let conversation = r.conversation.clone();
-                    self.close_questions(bot, &conversation);
+                    self.close_questions(bot, &conversation, None);
                 }
                 if browser_let_go {
                     self.broadcast(&json!({"type": "bots_changed"}));
@@ -19223,6 +19314,7 @@ impl Core {
                 detail: _,
                 secret,
                 risk,
+                agent: _,
             } => {
                 if let Some(typing) = r.typing.take() {
                     typing.store(true, Ordering::SeqCst);
@@ -20060,20 +20152,77 @@ impl Core {
         Ok(())
     }
 
-    fn close_questions(&mut self, bot: &str, conversation: &str) {
+    /// Closes what is still asked in `conversation`: all of it, or what the sub-agent `agent`
+    /// asked. `take_question` takes the chat codes of each with it.
+    fn close_questions(&mut self, bot: &str, conversation: &str, agent: Option<&str>) {
         let open = match self.store.questions(conversation) {
             Ok(open) => open,
             Err(e) => return log!("bot {bot}: store: {e}"),
         };
+        let mut closed = false;
         // A card that says an agent gave up stays until the person has seen it.
-        for q in open.iter().filter(|q| q.get("gaveUp").is_none()) {
+        for q in open
+            .iter()
+            .filter(|q| q.get("gaveUp").is_none() && agent.is_none_or(|agent| q["agent"] == agent))
+        {
+            closed = true;
             let q = q["question"].as_str().unwrap_or_default();
             if let Err(e) = self.take_question(bot, conversation, q) {
                 log!("bot {bot}: question not closed: {e}");
             }
         }
-        self.remote_codes
-            .retain(|_, (b, c, _)| !(b == bot && c == conversation));
+        match agent {
+            None => self
+                .remote_codes
+                .retain(|_, (b, c, _)| !(b == bot && c == conversation)),
+            Some(_) if closed => self.broadcast(&json!({"type": "bots_changed"})),
+            Some(_) => {}
+        }
+    }
+
+    /// Allows what else is asked in `conversation` that a grant given just now covers: calls
+    /// and sub-agents that run side by side can have asked before it was there.
+    fn answer_covered(&mut self, bot: &str, conversation: &str) {
+        let open = match self.store.questions(conversation) {
+            Ok(open) => open,
+            Err(e) => return log!("bot {bot}: store: {e}"),
+        };
+        for asked in open {
+            let own = ["mcpBridge", "secret", "risk", "gaveUp"];
+            let kind = serde_json::from_value::<Kind>(asked["kind"].clone());
+            let (Ok(kind), Some(question), Some(target)) =
+                (kind, asked["question"].as_str(), asked["target"].as_str())
+            else {
+                continue;
+            };
+            let title = asked["title"].as_str().unwrap_or_default();
+            if own.iter().any(|field| asked.get(field).is_some())
+                || self.turn_denies(bot, kind, target, title)
+                || self.is_hard_stop_action(bot, kind, target, title)
+                || self.decide_with_title(bot, kind, target, title, false) != Some(APPROVE)
+                || (self.validate_live_approval(bot, conversation, question, APPROVE, None))
+                    .is_err()
+            {
+                continue;
+            }
+            if let Some(r) = self.engines.get_mut(bot) {
+                r.answering_questions.insert(question.to_owned());
+            }
+            let op = Op::Answer {
+                question: question.to_owned(),
+                choice: APPROVE.into(),
+            };
+            let waiter = Waiter::Covered(question.to_owned());
+            match self.send_op(bot, op, waiter) {
+                Ok(()) => self.log_rule_approval(bot, kind, target, Some(conversation)),
+                Err((_, e)) => {
+                    log!("bot {bot}: decision not sent: {e}");
+                    if let Some(r) = self.engines.get_mut(bot) {
+                        r.answering_questions.remove(question);
+                    }
+                }
+            }
+        }
     }
 
     /// "Fork from here": the engine went on in a copy of its conversation `from`. The bot goes on
@@ -20145,8 +20294,12 @@ impl Core {
                                 self.store.put_grant(bot, &grant)
                             };
                             match put {
-                                Ok(()) => self
-                                    .broadcast(&json!({"type": "permissions_changed", "bot": bot})),
+                                Ok(()) => {
+                                    self.broadcast(
+                                        &json!({"type": "permissions_changed", "bot": bot}),
+                                    );
+                                    self.answer_covered(bot, &conversation);
+                                }
                                 Err(e) => log!("bot {bot}: grant not stored: {e}"),
                             }
                         }
@@ -20448,6 +20601,18 @@ impl Core {
             Waiter::Decision => {
                 if let Some(e) = error {
                     log!("bot {bot}: engine refused the decision: {e}");
+                }
+            }
+            Waiter::Covered(question) => {
+                if let Some(r) = self.engines.get_mut(bot) {
+                    r.answering_questions.remove(&question);
+                }
+                match error {
+                    None => match self.take_question(bot, &conversation, &question) {
+                        Ok(()) => self.broadcast(&json!({"type": "bots_changed"})),
+                        Err(e) => log!("bot {bot}: question not closed: {e}"),
+                    },
+                    Some(e) => log!("bot {bot}: engine refused the decision: {e}"),
                 }
             }
             Waiter::RemoteAnswer {
@@ -20797,6 +20962,7 @@ impl Core {
                 | Waiter::Renew
                 | Waiter::Connectors
                 | Waiter::Decision
+                | Waiter::Covered(_)
                 | Waiter::RemoteAnswer { .. }
                 | Waiter::Quiet
                 | Waiter::Later { .. }
