@@ -571,6 +571,11 @@ impl App {
                 self.read_draft();
             }
         }
+        // It could not be read: what is written is saved all the same.
+        if self.unread && self.editing.is_none() && self.connected() && !self.state.opening() {
+            self.unread = false;
+            self.save_soon();
+        }
         // Mark the open conversation seen on focus/load and whenever new entries arrive while open.
         if self.screen == Screen::Chat && self.state.loaded && !self.state.running {
             self.maybe_mark_seen();
@@ -977,6 +982,11 @@ impl App {
         if requests.is_empty() {
             return;
         }
+        // Asked again before the first is made: the box is that one's already.
+        if self.anew {
+            self.send_all(requests);
+            return;
+        }
         // The draft goes first: it is that of the conversation which is the current one until then.
         self.leave_box();
         self.send_all(requests);
@@ -1124,25 +1134,45 @@ impl App {
     fn read_draft(&mut self) {
         let draft = self.state.draft_here().to_owned();
         let here = self.open_conversation_id().map(str::to_owned);
-        // Another device made another conversation the current one: the box had that of the old one.
-        let elsewhere = self.saved_in.is_some() && self.saved_in != here;
-        self.saved_in = here;
-        let untouched = self.text == self.saved;
+        let was_in = std::mem::replace(&mut self.saved_in, here);
         let first = std::mem::take(&mut self.unread);
-        self.dropped = untouched && !elsewhere && draft.is_empty() && !self.text.is_empty();
+        if was_in.is_some() && was_in != self.saved_in && !self.saved.is_empty() {
+            // Another device made another conversation the current one: the box had the draft of the
+            // old one, which keeps it with what was added.
+            if self.text != self.saved
+                && let Some(bot) = self.state.open.as_ref().map(|open| open.bot.clone())
+            {
+                let requests = self.state.set_draft(&bot, was_in.as_deref(), &self.text);
+                self.send_all(requests);
+            }
+            self.text.clone_from(&draft);
+            self.saved = draft;
+            self.dropped = false;
+            return;
+        }
+        let untouched = self.text == self.saved;
+        self.dropped = untouched && draft.is_empty() && !self.text.is_empty() && !self.was_sent();
         if self.dropped {
             return;
         }
-        let unknown = std::mem::replace(&mut self.saved, draft).is_empty();
+        let unseen = std::mem::replace(&mut self.saved, draft).is_empty();
         if untouched {
             self.text.clone_from(&self.saved);
         } else if first {
             // Written before there was a draft to see: it goes after it.
-            if unknown {
+            if unseen {
                 self.text = one_after_other(&self.saved, &self.text);
             }
             self.save_soon();
         }
+    }
+
+    /// What the box holds is a message of the open conversation: another window sent it.
+    fn was_sent(&self) -> bool {
+        let words = self.text.trim();
+        (self.state.items.iter().rev()).any(
+            |item| matches!(item, chat::Item::User(said) if chat::attached(&said.text).0.trim() == words),
+        )
     }
 
     fn open_conversation_id(&self) -> Option<&str> {
@@ -1160,6 +1190,9 @@ impl App {
         self.unread = false;
         if self.editing.is_some() {
             self.end_edit();
+        }
+        if self.dropped && self.text == self.saved && self.was_sent() {
+            self.dropped = false;
         }
         self.flush_draft();
     }
@@ -1281,8 +1314,10 @@ impl App {
         self.editing = None;
         self.rewind_keep_lesson = false;
         self.text = std::mem::take(&mut self.aside);
-        // Another window may have changed it meanwhile.
-        self.read_draft();
+        // Another window may have changed it meanwhile. One that is still to be read comes later.
+        if !(self.unread && self.state.opening()) {
+            self.read_draft();
+        }
     }
 
     /// Fork on a message of the person's: a new conversation from before it, with its words in the

@@ -1413,6 +1413,8 @@ impl State {
             return Vec::new();
         };
         self.made = false;
+        // Of two that are asked for, the last is the one that is opened.
+        (self.asked).retain(|_, asked| !matches!(asked, Asked::NewConversation { .. }));
         let mut fields = json!({"bot": open.bot});
         if ephemeral {
             fields["ephemeral"] = json!(true);
@@ -1422,6 +1424,11 @@ impl State {
             conversation: open.conversation,
         };
         vec![self.request(asked, "new_conversation", fields)]
+    }
+
+    /// The open conversation is asked for and not read yet.
+    pub fn opening(&self) -> bool {
+        self.opening
     }
 
     /// The service has yet to answer `new_conversation`.
@@ -2582,6 +2589,18 @@ impl State {
         self.draft_came(&conversation, draft);
         self.loaded = true;
         if let Some(open) = &mut self.open {
+            // Another device made it the current one: what was asked for here goes on here.
+            for asked in self.asked.values_mut() {
+                if let Asked::NewConversation {
+                    bot,
+                    conversation: at,
+                } = asked
+                    && *bot == open.bot
+                    && *at == open.conversation
+                {
+                    *at = Some(conversation.clone());
+                }
+            }
             open.conversation = Some(conversation);
         }
     }
@@ -3894,6 +3913,14 @@ mod tests {
             state.open.as_ref().unwrap().conversation.as_deref(),
             Some("c2")
         );
+
+        // Asked while the service has yet to say which conversation is the current one.
+        let open = find(&state.open("b1", Some("c1")), "open_bot");
+        let sent = state.new_conversation();
+        state.line(&ok(&open, history("c5", Vec::new())));
+        let made = ok(&request(&sent[0]), json!({"conversation": "c6"}));
+        assert_eq!(find(&state.line(&made), "open_bot")["conversation"], "c6");
+        assert!(state.made);
     }
 
     #[test]

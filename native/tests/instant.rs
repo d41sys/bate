@@ -373,10 +373,11 @@ fn from_elsewhere(w: &mut World, draft: &str) {
     w.service.change(|d| {
         d.drafts.insert("c-b1".to_owned(), draft.to_owned());
     });
+    let read = w.rt.state().state.draft_synced;
     w.service
         .send(json!({"type": "draft_changed", "bot": "b1", "conversation": "c-b1"}));
     settle(&mut w.rt, |a| {
-        a.state.draft.as_deref().unwrap_or_default() == draft
+        a.state.draft_synced != read && a.state.draft.as_deref().unwrap_or_default() == draft
     });
 }
 
@@ -541,23 +542,129 @@ fn words_typed_before_a_draft_is_seen_go_after_it() {
 
 #[test]
 fn the_draft_of_a_conversation_does_not_go_to_the_one_that_is_current_now() {
-    let mut w = opened("b2");
+    for added in ["", " and more"] {
+        let mut w = opened("b2");
+        drafted(&mut w, "A thought");
+        press(&mut w, "bot-b1");
+        settle(&mut w.rt, |a| a.state.loaded && a.state.idle());
+        // Another device started a new conversation: that one is what opens.
+        w.service.answer(
+            "open_bot",
+            json!({"conversation": "c-b2-new", "history": [], "draft": "Of the new one"}),
+        );
+        w.service.hold("open_bot");
+        press(&mut w, "bot-b2");
+        assert_eq!(w.rt.state().text, "A thought");
+        w.rt.update(|app, _| app.type_composer(&format!("A thought{added}")));
+        w.service.release("open_bot");
+        settle(&mut w.rt, |a| a.state.loaded && a.state.idle());
+        let open = w.rt.state().state.open.clone().expect("a conversation");
+        assert_eq!(open.conversation.as_deref(), Some("c-b2-new"));
+        assert_eq!(w.rt.state().text, "Of the new one");
+        let mut drafts = Default::default();
+        w.service.change(|d| drafts = d.drafts.clone());
+        assert_eq!(drafts["c-b2"], format!("A thought{added}"));
+        assert_eq!(drafts.get("c-b2-new"), None, "it was not written over");
+    }
+}
+
+#[test]
+fn a_draft_that_another_window_sent_is_no_draft_here() {
+    let sent = json!({"type": "prompt", "nonce": "other-1", "text": "A thought"});
+    let is_in = |a: &App| {
+        (a.state.items.iter())
+            .any(|i| matches!(i, native::chat::Item::User(said) if said.nonce == "other-1"))
+    };
+    // It is open here: the draft goes before the message is there, and the box is left as it is.
+    let mut w = opened("b1");
     drafted(&mut w, "A thought");
-    press(&mut w, "bot-b1");
-    settle(&mut w.rt, |a| a.state.loaded && a.state.idle());
-    // Another device started a new conversation: that one is what opens.
-    w.service.answer(
-        "open_bot",
-        json!({"conversation": "c-b2-new", "history": []}),
-    );
-    w.service.hold("open_bot");
-    press(&mut w, "bot-b2");
+    from_elsewhere(&mut w, "");
     assert_eq!(w.rt.state().text, "A thought");
-    w.service.release("open_bot");
-    settle(&mut w.rt, |a| a.state.loaded && a.state.idle());
-    let open = w.rt.state().state.open.clone().expect("a conversation");
-    assert_eq!(open.conversation.as_deref(), Some("c-b2-new"));
+    w.service.say("b1", sent.clone());
+    settle(&mut w.rt, is_in);
+    away_and_back(&mut w, "b1");
     assert_eq!(w.rt.state().text, "");
+    assert_eq!(requests_of(&w.service, "set_draft").len(), 1);
+
+    // Another conversation is open here.
+    let mut w = opened("b1");
+    drafted(&mut w, "A thought");
+    press(&mut w, "bot-b2");
+    settle(&mut w.rt, |a| a.state.loaded && a.state.idle());
+    w.service.change(|d| drop(d.drafts.remove("c-b1")));
+    w.service.say("b1", sent);
+    w.rt.update(|app, _| {
+        app.open_conversation("b1", "c-b1");
+        assert_eq!(app.text, "A thought", "as far as is known");
+    });
+    settle(&mut w.rt, |a| a.state.idle() && is_in(a));
+    assert_eq!(w.rt.state().text, "");
+}
+
+#[test]
+fn of_two_new_conversations_asked_for_the_last_is_opened_with_what_was_typed() {
+    let mut w = opened("b1");
+    drafted(&mut w, "A thought");
+    w.service.hold("new_conversation");
+    w.rt.update(|app, _| {
+        app.new_conversation();
+        app.type_composer("Something else");
+        app.new_ephemeral_conversation();
+        assert_eq!(app.text, "Something else");
+    });
+    w.service.release("new_conversation");
+    settle(&mut w.rt, |a| {
+        !a.state.making() && a.state.loaded && a.state.idle()
+    });
+    let open = w.rt.state().state.open.clone().expect("a conversation");
+    assert_eq!(open.conversation.as_deref(), Some("c-b1-ephemeral"));
+    assert_eq!(w.rt.state().text, "Something else");
+    assert_eq!(last_saved(&w).as_deref(), Some("A thought"));
+}
+
+#[test]
+fn words_typed_where_nothing_could_be_read_are_saved() {
+    let mut w = opened("b2");
+    w.service.refuse("open_bot", "busy", "not now");
+    w.rt.update(|app, _| {
+        app.open("b1");
+        app.type_composer("Something else");
+    });
+    settle(&mut w.rt, |a| a.state.error.is_some());
+    // The pause after typing ends.
+    w.rt.update(|app, _| app.flush_draft());
+    settle(&mut w.rt, |a| a.state.idle());
+    let saved = requests_of(&w.service, "set_draft");
+    assert!(saved.iter().any(|r| r["text"] == "Something else"));
+}
+
+#[test]
+fn an_edit_begun_before_the_draft_is_read_keeps_both() {
+    for read_in_the_edit in [false, true] {
+        let mut w = opened("b1");
+        press(&mut w, "bot-b2");
+        settle(&mut w.rt, |a| a.state.loaded && a.state.idle());
+        w.service
+            .change(|d| drop(d.drafts.insert("c-b1".to_owned(), "A thought".to_owned())));
+        w.service.hold("open_bot");
+        w.rt.update(move |app, act| {
+            app.open_conversation("b1", "c-b1");
+            app.type_composer("Something else");
+            app.edit("n2", "An older message", act);
+            assert_eq!(app.editing.as_deref(), Some("n2"));
+            if !read_in_the_edit {
+                app.cancel_edit();
+                assert_eq!(app.text, "Something else");
+            }
+        });
+        w.service.release("open_bot");
+        settle(&mut w.rt, |a| a.state.idle());
+        if read_in_the_edit {
+            w.rt.update(|app, _| app.cancel_edit());
+        }
+        let both = "A thought\n\nSomething else";
+        assert_eq!(w.rt.state().text, both, "{read_in_the_edit}");
+    }
 }
 
 #[test]
