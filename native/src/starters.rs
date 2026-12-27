@@ -142,7 +142,7 @@ fn prompts(k: &Tokens) -> V {
                 .focus_ring(k.accent)
                 .align(Align::Center)
                 .on_press_with(move |app: &mut App, act| {
-                    app.text = (*said).to_owned();
+                    app.type_composer(said);
                     act.focus(COMPOSER);
                     // The box takes the words as typed: the caret is after them.
                     act.set_caret(COMPOSER, said.len());

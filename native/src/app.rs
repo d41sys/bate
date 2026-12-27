@@ -193,8 +193,9 @@ pub struct App {
     pub rewind_keep_lesson: bool,
     /// Options chosen in the Export popover (`format`, `includeTools`, `includeThinking`).
     pub export_options: ExportOptions,
-    /// Unsent composer text changed locally since the last `set_draft` flush.
-    draft_dirty: bool,
+    /// What the service has as the draft of the open conversation, as far as the box knows. Whatever
+    /// else is in the box, however it came there, is unsaved: no draft that is read replaces it.
+    saved: String,
     /// Monotonic counter used to coalesce debounced `set_draft` saves.
     draft_gen: u64,
     /// Last `state.draft_synced` generation applied to `self.text`.
@@ -338,7 +339,7 @@ impl App {
             plan_mode: false,
             rewind_keep_lesson: false,
             export_options: ExportOptions::default(),
-            draft_dirty: false,
+            saved: String::new(),
             draft_gen: 0,
             draft_seen_sync: 0,
             aside: String::new(),
@@ -532,11 +533,12 @@ impl App {
         // without clobbering active local edits or an edit-rewind in progress.
         if self.state.draft_synced != self.draft_seen_sync {
             self.draft_seen_sync = self.state.draft_synced;
-            if self.editing.is_none() && !self.draft_dirty {
+            if self.editing.is_none() {
                 let incoming = self.state.draft.as_deref().unwrap_or_default();
-                if self.text.is_empty() || !incoming.is_empty() {
-                    self.text = incoming.to_owned();
+                if self.text == self.saved && (self.text.is_empty() || !incoming.is_empty()) {
+                    incoming.clone_into(&mut self.text);
                 }
+                incoming.clone_into(&mut self.saved);
             }
         }
         // Mark the open conversation seen on focus/load and whenever new entries arrive while open.
@@ -549,8 +551,8 @@ impl App {
         }
         self.was_loaded = self.state.loaded;
         if let Some(words) = self.state.compose.take() {
-            self.text = words;
             self.editing = None;
+            self.type_composer(&words);
             act.focus(COMPOSER);
         }
         if let Some((bot, conversation)) = self.state.forked.take() {
@@ -734,16 +736,13 @@ impl App {
         }
         // A job's terms are about the bot they were opened in.
         crate::jobs::close(self);
-        self.flush_draft();
+        self.leave_box();
         // What was read aloud, and what was typed for a card, is for the bot it was in.
         self.stop_reading();
         self.cancel_voice_ptt();
         let requests = self.state.open(bot, None);
         self.send_all(requests);
         self.forget_view();
-        self.text.clear();
-        self.draft_dirty = false;
-        self.seen_sent = None;
         self.refold();
         self.was_loaded = false;
     }
@@ -768,15 +767,12 @@ impl App {
 
     /// The open bot is gone (deleted): no bot is open, and the sheet says so.
     pub fn close_bot(&mut self) {
-        self.flush_draft();
+        self.leave_box();
         self.go(Screen::Chat);
         self.stop_reading();
         self.cancel_voice_ptt();
         self.state.close();
         self.forget_view();
-        self.text.clear();
-        self.draft_dirty = false;
-        self.seen_sent = None;
         self.refold();
         self.was_loaded = false;
     }
@@ -805,15 +801,12 @@ impl App {
 
     /// Puts `conversation` of `bot` in the place of the open one, whatever page is in front.
     fn switch(&mut self, bot: &str, conversation: &str) {
-        self.flush_draft();
+        self.leave_box();
         self.stop_reading();
         self.cancel_voice_ptt();
         let requests = self.state.open(bot, Some(conversation));
         self.send_all(requests);
         self.forget_view();
-        self.text.clear();
-        self.draft_dirty = false;
-        self.seen_sent = None;
         self.refold();
         self.was_loaded = false;
     }
@@ -924,6 +917,9 @@ impl App {
         self.whole.clear();
         self.unfolded.clear();
         self.editing = None;
+        self.text.clear();
+        self.saved.clear();
+        self.seen_sent = None;
         self.rewind_keep_lesson = false;
         self.plan_mode = false;
         self.secrets.clear();
@@ -939,28 +935,22 @@ impl App {
 
     /// The person starts a new conversation with the open bot.
     pub fn new_conversation(&mut self) {
-        self.flush_draft();
+        self.leave_box();
         self.leave_screen();
         self.stop_reading();
         self.cancel_voice_ptt();
         let requests = self.state.new_conversation();
         self.send_all(requests);
         self.forget_view();
-        self.text.clear();
-        self.draft_dirty = false;
-        self.seen_sent = None;
     }
 
     /// Starts a new temporary (ephemeral) off-the-record conversation with the open bot.
     pub fn new_ephemeral_conversation(&mut self) {
-        self.flush_draft();
+        self.leave_box();
         self.leave_screen();
         let requests = self.state.new_ephemeral_conversation();
         self.send_all(requests);
         self.forget_view();
-        self.text.clear();
-        self.draft_dirty = false;
-        self.seen_sent = None;
     }
 
     /// Metadata of the open conversation from `list_conversations`, if known.
@@ -1029,8 +1019,8 @@ impl App {
         }
     }
 
-    /// Updates composer text and schedules a debounced `set_draft` sync (skipped while editing an
-    /// earlier message so the saved conversation draft is not overwritten).
+    /// Puts `new` in the box, whoever wrote it (typed, dictated, chosen), and saves it as the draft
+    /// when nothing follows for a moment; not while a message is edited, which is no draft.
     pub fn type_composer(&mut self, new: &str) {
         if self.text == new {
             return;
@@ -1039,14 +1029,13 @@ impl App {
         if self.editing.is_some() || self.state.open.is_none() {
             return;
         }
-        self.draft_dirty = true;
         self.draft_gen = self.draft_gen.wrapping_add(1);
         let gen_id = self.draft_gen;
         if let Some(proxy) = self.proxy.get().cloned() {
             std::thread::spawn(move || {
                 std::thread::sleep(std::time::Duration::from_millis(450));
                 proxy.send(move |app: &mut App, _| {
-                    if app.draft_gen == gen_id && app.draft_dirty {
+                    if app.draft_gen == gen_id {
                         app.flush_draft();
                     }
                 });
@@ -1054,30 +1043,32 @@ impl App {
         }
     }
 
-    /// Immediately persists any unsaved composer draft for the open conversation via `set_draft`.
+    /// Saves what is in the box as the draft of the open conversation, if the service has it not.
     pub fn flush_draft(&mut self) {
-        if self.editing.is_some() {
-            return;
-        }
-        // Words that are in the box although the service has them no longer: a message from another
-        // window took them out of there.
-        let kept = self.state.loaded && !self.text.is_empty();
-        if !(self.draft_dirty || kept) || self.text == self.state.draft_here() {
-            self.draft_dirty = false;
-            return;
-        }
         // Too long to be saved: it stays what the box has.
-        if self.text.len() > crate::state::MAX_DRAFT_BYTES {
+        if self.editing.is_some()
+            || self.text == self.saved
+            || self.text.len() > crate::state::MAX_DRAFT_BYTES
+        {
             return;
         }
-        self.draft_dirty = false;
         let Some(open) = self.state.open.clone() else {
             return;
         };
         let requests = self
             .state
             .set_draft(&open.bot, open.conversation.as_deref(), &self.text);
+        self.saved.clone_from(&self.text);
         self.send_all(requests);
+    }
+
+    /// The conversation is about to be left: what its box holds is saved, and of an edit what it
+    /// held before.
+    fn leave_box(&mut self) {
+        if self.editing.is_some() {
+            self.end_edit();
+        }
+        self.flush_draft();
     }
 
     /// What the next message says: the box's words, with the files that went to the service
@@ -1198,9 +1189,9 @@ impl App {
         self.rewind_keep_lesson = false;
         self.text = std::mem::take(&mut self.aside);
         // Another window may have changed it meanwhile.
-        let draft = self.state.draft_here();
-        if !draft.is_empty() && self.text.len() <= crate::state::MAX_DRAFT_BYTES {
-            self.text = draft.to_owned();
+        self.state.draft_here().clone_into(&mut self.saved);
+        if !self.saved.is_empty() && self.text.len() <= crate::state::MAX_DRAFT_BYTES {
+            self.text.clone_from(&self.saved);
         }
     }
 
@@ -1617,7 +1608,8 @@ impl App {
         if let Some(transcript) = self.voice_ptt.on_event(generation, event)
             && !transcript.is_empty()
         {
-            self.text = crate::voice::append_transcript(&self.text, &transcript);
+            let words = crate::voice::append_transcript(&self.text, &transcript);
+            self.type_composer(&words);
             act.focus(COMPOSER);
         }
     }
@@ -1737,9 +1729,8 @@ impl App {
         self.cancel_voice_ptt();
         self.send_all(requests);
         self.text.clear();
-        self.draft_dirty = false;
-        let cleared = self.state.draft_sent(steered);
-        self.send_all(cleared.into_iter().collect());
+        self.saved.clear();
+        self.state.draft_sent();
         self.state.files.clear();
         self.state.compacted = false;
         self.refold();

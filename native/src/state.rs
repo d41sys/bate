@@ -1507,21 +1507,24 @@ impl State {
             .map_or("", |draft| &draft.text)
     }
 
-    /// The box of the open conversation was emptied by sending what was in it. The service drops
-    /// the draft with a prompt it takes, but not with one `steered` into the turn that runs.
-    pub fn draft_sent(&mut self, steered: bool) -> Option<String> {
-        let open = self.open.clone()?;
+    /// The box of the open conversation was emptied by sending what was in it.
+    pub fn draft_sent(&mut self) {
+        let Some(open) = self.open.clone() else {
+            return;
+        };
         let place = (open.bot, open.conversation);
+        self.unsaved.remove(&place);
         let had = self.drafts.remove(&place).unwrap_or_default();
         let sent = Some(had.text).filter(|text| !text.is_empty()).or(had.sent);
-        let clear = steered && sent.is_some();
         let text = String::new();
-        self.drafts.insert(place.clone(), Draft { text, sent });
-        if clear {
-            return self.save_draft(place);
-        }
-        self.unsaved.remove(&place);
-        None
+        self.drafts.insert(place, Draft { text, sent });
+    }
+
+    /// The service took a message into the turn that runs. That leaves the draft it was written as
+    /// (a prompt does not), which goes now, unless another was saved since.
+    fn steer_taken(&mut self, place: Place) -> Option<String> {
+        self.drafts.get(&place)?.sent.as_ref()?;
+        self.save_draft(place)
     }
 
     /// The service says `draft` is that of `conversation`, the open one: which is so unless the
@@ -2339,7 +2342,18 @@ impl State {
                 lines.extend(self.draft_again(&bot, conversation.as_deref()));
                 lines
             }
-            Asked::Send(Unsent { nonce, text, .. }) | Asked::Prompt(Unsent { nonce, text, .. }) => {
+            Asked::Send(message) | Asked::Prompt(message) => {
+                let Unsent {
+                    bot,
+                    conversation,
+                    nonce,
+                    text,
+                    ..
+                } = message;
+                let taken = match nonce {
+                    None => self.steer_taken((bot, conversation)),
+                    Some(_) => None,
+                };
                 let queued =
                     serde_json::from_str::<Value>(data).is_ok_and(|reply| reply["queued"] == true);
                 let shown = self.sending.iter().any(|s| s.id == id);
@@ -2358,7 +2372,7 @@ impl State {
                     // The turn it was put into is over: the service queued it, or it is in.
                     self.keep_sending(|s| s.id != id);
                 }
-                Vec::new()
+                taken.into_iter().collect()
             }
             Asked::Fork {
                 bot,
@@ -3533,7 +3547,7 @@ mod tests {
             let save = find(&state.set_draft("b1", Some("c1"), "do"), "set_draft");
             state.line(&ok(&save, json!({})));
             let prompt = find(&state.send("do it", "n1"), "prompt");
-            assert_eq!(state.draft_sent(false), None);
+            state.draft_sent();
             let mut read = history("c1", Vec::new());
             read["draft"] = json!(had);
             let open = if lost {
@@ -3546,6 +3560,39 @@ mod tests {
             state.line(&ok(&open, read));
             assert_eq!(state.draft.as_deref(), draft, "lost: {lost}");
             assert_eq!(given_back(&mut state), ["do it"]);
+        }
+    }
+
+    #[test]
+    fn a_steer_takes_its_draft_away_once_it_is_in_and_none_written_since() {
+        for (taken, since, clears) in [
+            (true, None, true),
+            (true, Some("and then"), false),
+            (false, None, false),
+        ] {
+            let mut state = opened();
+            state.line(&row("c1", 2, json!({"type": "turn_start", "nonce": "n0"})));
+            let save = find(&state.set_draft("b1", Some("c1"), "go left"), "set_draft");
+            state.line(&ok(&save, json!({})));
+            let lines = state.steer("go left");
+            state.draft_sent();
+            assert_eq!(
+                commands(&lines),
+                ["steer"],
+                "the draft is there till it is in"
+            );
+            if let Some(words) = since {
+                state.set_draft("b1", Some("c1"), words);
+            }
+            let steer = find(&lines, "steer");
+            let lines = state.line(&match taken {
+                true => ok(&steer, json!({})),
+                false => refused(&steer, "no"),
+            });
+            assert_eq!(commands(&lines).len(), usize::from(clears), "{since:?}");
+            if clears {
+                assert_eq!(find(&lines, "set_draft")["text"], "");
+            }
         }
     }
 

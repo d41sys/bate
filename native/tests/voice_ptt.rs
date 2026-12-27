@@ -151,6 +151,34 @@ fn completed_mock_transcription_populates_composer_visibly_and_resets_to_idle() 
 }
 
 #[test]
+fn dictated_words_are_saved_with_the_draft_they_were_added_to() {
+    let mut w = opened("b6");
+    let mock = MockVoiceBackend::default();
+    w.rt.update(|app, _| {
+        app.set_voice_backend(Arc::new(mock.clone()));
+        app.type_composer("Fix the");
+        app.flush_draft();
+    });
+    settle(&mut w.rt, |a| a.state.idle());
+    mock.set_on_finish(Some(VoiceEvent::Transcript("tests".to_owned())));
+    press(&mut w, shell::DICTATE);
+    press(&mut w, shell::DICTATE);
+    settle(&mut w.rt, |a| *a.voice_state() == VoiceState::Idle);
+    assert_eq!(w.rt.state().text, "Fix the tests");
+    press(&mut w, "continue-turn");
+    settle(&mut w.rt, |a| a.state.idle());
+    assert_eq!(w.rt.state().text, "Fix the tests");
+    // And when the service is there again after it was away.
+    let hellos = requests_of(&w.service, "hello").len();
+    w.service
+        .send(serde_json::json!({"type": "hello", "app": "appd", "protocols": [1]}));
+    let service = &w.service;
+    settle(&mut w.rt, |_| requests_of(service, "hello").len() > hellos);
+    settle(&mut w.rt, |a| a.connected() && a.state.idle());
+    assert_eq!(w.rt.state().text, "Fix the tests");
+}
+
+#[test]
 fn backend_error_surfaces_inline_dismissible_banner_and_recovers_to_idle() {
     let mut w = opened("b1");
     let mock = MockVoiceBackend::default();

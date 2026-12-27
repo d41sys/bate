@@ -312,14 +312,60 @@ fn a_steered_message_is_no_draft_afterwards_and_words_typed_since_are() {
         }
         w.rt.update(|app, _| assert!(app.submit(true)));
         assert_eq!(w.rt.state().text, "");
-        w.rt.update(|app, _| app.type_composer(since));
         settle(&mut w.rt, |a| a.state.idle());
-        // Nor for another window, or this one started again.
-        w.service.change(|d| assert_eq!(d.drafts.get("c-b2"), None));
+        // Taken: the draft goes, after it. Refused: the service keeps it.
+        let requests = w.service.requests();
+        let steer = (requests.iter())
+            .position(|r| r["type"] == "steer")
+            .expect("the steer");
+        let saved: Vec<&Value> = (requests[steer..].iter())
+            .filter(|r| r["type"] == "set_draft")
+            .map(|r| &r["text"])
+            .collect();
+        assert_eq!(saved, vec![""; usize::from(!refused)]);
+        w.rt.update(|app, _| {
+            let words = format!("{}\n\n{since}", app.text);
+            app.type_composer(words.trim());
+        });
         away_and_back(&mut w, "b2");
         assert_eq!(w.rt.state().text, back, "refused: {refused}");
         assert_eq!(requests_of(&w.service, "steer").len(), 1);
     }
+}
+
+#[test]
+fn words_put_in_the_box_in_any_way_outlast_the_draft_that_is_saved() {
+    // `true`: the service comes back, and what is open is read again.
+    for again in [false, true] {
+        let mut w = opened("b6");
+        drafted(&mut w, "Fix the");
+        w.rt.update(|app, _| app.text = "Fix the tests".to_owned());
+        if again {
+            service_again(&mut w);
+        } else {
+            press(&mut w, "continue-turn");
+        }
+        settle(&mut w.rt, |a| a.state.idle());
+        assert_eq!(w.rt.state().text, "Fix the tests", "again: {again}");
+        away_and_back(&mut w, "b6");
+        assert_eq!(w.rt.state().text, "Fix the tests", "again: {again}");
+    }
+}
+
+#[test]
+fn a_conversation_left_in_an_edit_keeps_what_was_in_the_box_before_it() {
+    let mut w = opened("b1");
+    drafted(&mut w, "A thought");
+    let edit = keys_of(&mut w, "edit-").pop().expect("Edit");
+    press(&mut w, &edit);
+    // A message from another device takes the draft away.
+    w.service.change(|d| drop(d.drafts.remove("c-b1")));
+    w.service
+        .send(json!({"type": "draft_changed", "bot": "b1", "conversation": "c-b1"}));
+    settle(&mut w.rt, |a| a.state.draft.is_none() && a.state.idle());
+    away_and_back(&mut w, "b1");
+    assert_eq!(w.rt.state().text, "A thought");
+    assert_eq!(w.rt.state().editing, None);
 }
 
 #[test]
