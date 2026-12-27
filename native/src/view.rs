@@ -2236,7 +2236,12 @@ fn line(cx: &Cx, app: &App, item: &Item, latest: bool, k: &Tokens) -> V {
                 );
             if let Some(bot) = app.state.open.as_ref().map(|o| o.bot.as_str()) {
                 for act in actions {
-                    card = card.child(brief::action(cx, app, k, "brief", bot, brief_id, act, true));
+                    let on = brief::On {
+                        place: "brief",
+                        bot,
+                        card: brief_id,
+                    };
+                    card = card.child(brief::action(cx, app, k, on, act, true));
                 }
             }
             card
