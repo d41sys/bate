@@ -25,8 +25,10 @@ use weft_platform::Scene;
 
 /// The window's size when it opens, in logical px.
 const SIZE: (f32, f32) = (1180.0, 760.0);
-/// How high one of the window's own buttons is.
-const TRAFFIC_LIGHT: f32 = 14.0;
+/// What weft is asked for so that the window's own buttons are in the middle of the sidebar's first
+/// bar. weft makes the system's bar this and a button high, and AppKit keeps a button 9 px over
+/// that bar's foot, so this is not the distance from the top: that is 9 px less.
+const BUTTONS_Y: f32 = tokens::TITLEBAR_H / 2.0 + 2.0;
 /// How long a picture or a test waits for the service to say what it waits for.
 const SETTLE_LIMIT: Duration = Duration::from_secs(30);
 
@@ -45,7 +47,7 @@ pub fn prepare(rt: &mut Runtime<App>) {
     rt.set_window_options(
         options
             .full_size_content()
-            .traffic_lights(tokens::SPACE_4, (tokens::TITLEBAR_H - TRAFFIC_LIGHT) / 2.0),
+            .traffic_lights(tokens::SPACE_4, BUTTONS_Y),
     );
     rt.set_menu_bar(crate::menus::bar);
     rt.set_tray(crate::menus::tray);
