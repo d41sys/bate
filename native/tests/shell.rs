@@ -2069,7 +2069,7 @@ fn a_card_taller_than_its_window_keeps_the_main_button_in_view_and_says_that_it_
     let mut s = shell_from(Setup {
         signed_in: false,
         bots: false,
-        size: (640.0, 560.0),
+        size: (640.0, 640.0),
         ..Setup::new()
     });
     assert!(!has_key(&mut s.w.rt, "first-run-more"), "it all fits");
@@ -2081,7 +2081,7 @@ fn a_card_taller_than_its_window_keeps_the_main_button_in_view_and_says_that_it_
         s.w.rt.advance(1.0 / 60.0);
     }
     let button = by_key(&mut s.w.rt, "claude-use");
-    assert!(button.y >= 0.0 && button.y + button.h <= 560.0);
+    assert!(button.y >= 0.0 && button.y + button.h <= 640.0);
     assert!(has_key(&mut s.w.rt, "first-run-more"));
 }
 

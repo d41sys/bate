@@ -16,7 +16,7 @@ use proto::risk::RiskCategory;
 use serde::Deserialize;
 use serde_json::json;
 use weft::motion::Motion;
-use weft::{Align, Cursor, Cx, El, Role, col, row, text};
+use weft::{Align, Cursor, Cx, Edges, El, Role, col, row, text};
 
 type V = El<App>;
 
@@ -92,15 +92,14 @@ pub fn after_lines(app: &mut App) {
 /// Trailing header buttons switching between Live Activity and Briefs History.
 pub fn header_tabs(app: &App, k: &Tokens) -> Vec<V> {
     let live = app.activity.tab == Tab::Live;
-    vec![crate::controls::kit_cx_small(k.scheme, |cx| {
+    vec![crate::controls::segments(
+        k,
         weft_kit::Segmented::new("activity-tab", "Activity view", ["Live", "Briefs"])
             .selected(Some(usize::from(!live)))
-            .size(weft_kit::ButtonSize::Small)
             .on_select(|app: &mut App, _, at| {
                 show(app, if at == 0 { Tab::Live } else { Tab::Briefs })
-            })
-            .build(cx)
-    })]
+            }),
+    )]
 }
 
 /// Collects and sorts all loaded briefs across bots, newest first.
@@ -294,7 +293,7 @@ fn card(cx: &Cx, app: &App, item: &AttentionItem, section: Section, k: &Tokens) 
         .label(format!("{}, {}", bot.name, item.title))
         .pad_xy(SPACE_2, SPACE_2)
         .gap(SPACE_2)
-        .radius(RADIUS_M)
+        .radius(RADIUS_S)
         .hover_fill(if needs {
             k.fg.with_alpha(0.08)
         } else {
@@ -321,25 +320,24 @@ fn card(cx: &Cx, app: &App, item: &AttentionItem, section: Section, k: &Tokens) 
     let mut card = col()
         .key(format!("card-{}", item.conversation))
         .shrink(0.0)
-        .pad_edges(weft::Edges {
-            top: SPACE_1,
+        .pad_edges(Edges {
+            top: SPACE_2,
             right: SPACE_2,
-            bottom: SPACE_2,
+            // Under the answers there is as much room as beside them.
+            bottom: if item.questions.is_empty() {
+                SPACE_2
+            } else {
+                SPACE_4
+            },
             left: SPACE_2,
         })
         .radius(RADIUS_L)
-        .fill(k.bg_raised)
-        // One card look; what needs the person has an edge of what is at stake.
-        .border(
-            1.0,
-            match (needs, risk) {
-                (true, Some(RiskCategory::Payment | RiskCategory::Delete)) => {
-                    k.danger.with_alpha(0.45)
-                }
-                (true, _) => k.warn.with_alpha(0.45),
-                (false, _) => k.border,
-            },
-        )
+        // One card look; what needs the person has the wash of what is at stake.
+        .fill(match (needs, risk) {
+            (true, Some(RiskCategory::Payment | RiskCategory::Delete)) => k.diff_del,
+            (true, _) => k.warn_soft,
+            (false, _) => k.bg_card,
+        })
         .child(open);
     for q in &item.questions {
         card = card.child(ask::card(

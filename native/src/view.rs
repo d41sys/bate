@@ -34,8 +34,8 @@ use crate::tokens::*;
 use crate::voice::{self, VoiceState};
 use weft::motion::Motion;
 use weft::{
-    Align, Color, ColorExt, Cursor, Cx, Edges, El, Justify, Reorder, Role, Shadow, col, el, list,
-    row, text, text_area, wrap_row,
+    Align, Color, ColorExt, Cursor, Cx, Edges, El, Justify, Reorder, Role, col, el, list, row,
+    text, text_area, wrap_row,
 };
 use weft_kit::Tone as KitTone;
 use weft_md::{CodeHeader, MdStyle, Quote, TableRules};
@@ -61,30 +61,17 @@ pub(crate) fn side_taken(cx: &Cx) -> f32 {
     if narrow(cx) { 0.0 } else { SIDE_W }
 }
 
-/// The ground of the window, which its cards sit on.
-fn ground(k: &Tokens) -> Color {
-    if k.scheme.is_dark() { k.bg } else { k.bg_side }
-}
-
 /// What a bubble of the person's is a share of: the room the conversation's column has (the
 /// column is `w_full().max_w(THREAD_W)`, so it is the room up to `THREAD_W`).
 fn column_room(app: &App, cx: &Cx) -> f32 {
     let (w, _) = cx.size();
-    (w - side_taken(cx)
-        - SPACE_2
-        - changes::taken(app, cx)
-        - crate::pane::taken(app, cx)
-        - 2.0 * SPACE_5)
+    (w - side_taken(cx) - changes::taken(app, cx) - crate::pane::taken(app, cx) - 2.0 * SPACE_5)
         .clamp(0.0, THREAD_W)
 }
 
 pub fn view(app: &App, cx: &Cx) -> V {
     let k = Tokens::of(cx.scheme());
-    let mut main = row()
-        .grow(1.0)
-        .w(0.0)
-        .pad_xy(0.0, SPACE_2)
-        .child(sheet(app, cx, &k));
+    let mut main = row().grow(1.0).w(0.0).child(sheet(app, cx, &k));
     if let Some(pane) = changes::pane(app, cx, &k) {
         main = main.child(pane);
     }
@@ -92,30 +79,11 @@ pub fn view(app: &App, cx: &Cx) -> V {
         main = main.child(pane);
     }
     // A day turns over without the service saying anything: every window looks each minute.
-    let mut window = row().on_interval(60.0, App::tick).fill(ground(&k));
+    let mut window = row().on_interval(60.0, App::tick).fill(k.bg);
     if !narrow(cx) {
-        window = window.child(
-            col()
-                .w(SIDE_W)
-                .shrink(0.0)
-                .pad_edges(Edges {
-                    top: SPACE_2,
-                    right: 0.0,
-                    bottom: SPACE_2,
-                    left: SPACE_2,
-                })
-                .child(
-                    sidebar(app, cx, &k)
-                        .grow(1.0)
-                        .h(0.0)
-                        .fill(k.bg_raised)
-                        .border(1.0, k.border)
-                        .radius(RADIUS_L)
-                        .clip(),
-                ),
-        );
+        window = window.child(sidebar(app, cx, &k).w(SIDE_W).shrink(0.0).fill(k.bg_side));
     }
-    let mut window = window.child(main.child(el().w(SPACE_2).shrink(0.0)));
+    let mut window = window.child(main);
     if narrow(cx) && app.drawer {
         let width = (cx.size().0 - 4.0 * SPACE_6).min(SIDE_W);
         let sheet = weft_kit::Sheet::new("nav-drawer", "Bate", weft_kit::Edge::Left)
@@ -250,7 +218,18 @@ fn bot_row(app: &App, cx: &Cx, k: &Tokens, bot: &Bot, order: &Reorder<App>, inde
     let current = app.screen.of_bot() && app.state.open.as_ref().is_some_and(|o| o.bot == bot.id);
     let id = bot.id.clone();
     let row_key = format!("bot-{}", bot.id);
-    let mut r = side_row(app, k, row_key.clone(), &bot.name, current)
+    // With its conversations listed under it, the one that is open has the fill: one row of the
+    // sidebar has it at a time.
+    let listed = app.screen == Screen::Chat
+        && !narrow(cx)
+        && (app.state.open.as_ref())
+            .and_then(|o| o.conversation.as_deref())
+            .is_some_and(|open| {
+                conversations::recent(&app.state.conversations, 8)
+                    .iter()
+                    .any(|c| c.id == open)
+            });
+    let mut r = side_row(app, k, row_key.clone(), &bot.name, current && !listed)
         .tip("Alt+↑ and Alt+↓ move it")
         .on_press_with(move |app: &mut App, act| {
             app.open_keeping_page(&id);
@@ -280,13 +259,13 @@ fn bot_row(app: &App, cx: &Cx, k: &Tokens, bot: &Bot, order: &Reorder<App>, inde
                         .size(8.0, 8.0)
                         .shrink(0.0)
                         .radius(4.0)
-                        .fill(k.ink),
+                        .fill(k.lit),
                     0,
                 ));
         }
-        RowState::Waiting => r = r.child(controls::tag(k, "Needs you", KitTone::Warning)),
-        RowState::Paused => r = r.child(controls::tag(k, "Paused", KitTone::Neutral)),
-        RowState::Unread => r = r.child(controls::tag(k, "New reply", KitTone::Neutral)),
+        RowState::Waiting => r = r.child(controls::stands(k, "Needs you", true)),
+        RowState::Paused => r = r.child(controls::stands(k, "Paused", false)),
+        RowState::Unread => r = r.child(controls::stands(k, "New reply", false)),
         RowState::Idle => {}
     }
     let line = col()
@@ -438,11 +417,7 @@ fn activity_row(app: &App, k: &Tokens) -> V {
         .child(name_text("Activity", active, k));
     if needs > 0 {
         let verb = if needs == 1 { "needs" } else { "need" };
-        r = r.child(controls::tag(
-            k,
-            &format!("{needs} {verb} you"),
-            KitTone::Warning,
-        ));
+        r = r.child(controls::stands(k, &format!("{needs} {verb} you"), true));
     }
     r
 }
@@ -488,54 +463,53 @@ fn talks(app: &App, k: &Tokens) -> Option<V> {
             ),
         );
     }
-    // A line down the side ties them to the bot they are under.
+    // Their words start under the bot's name: the step in is what ties them to it.
     Some(
-        row()
+        col()
             .shrink(0.0)
-            .gap(SPACE_2)
+            .gap(SPACE_0)
             .pad_edges(Edges {
-                top: SPACE_0,
+                top: SPACE_1,
                 right: 0.0,
                 bottom: SPACE_2,
-                left: SPACE_4,
+                left: AVATAR + SPACE_2,
             })
-            .child(el().w(1.0).shrink(0.0).fill(k.border_strong))
-            .child(
-                col()
-                    .w(0.0)
-                    .grow(1.0)
-                    .gap(SPACE_0)
-                    .child(heading("Conversations", Some(live), None, k))
-                    .child(list),
-            ),
+            .child(heading("Conversations", Some(live), None, k))
+            .child(list),
     )
 }
 
 /// The first thing in the sidebar: what opens the command palette, shaped as the field it is.
-fn search_field(cx: &Cx, k: &Tokens) -> V {
-    controls::kit_cx_window(k.scheme, cx.size(), |cx| {
-        weft_kit::InputShell::new()
-            .key("search")
-            .role(Role::Button)
-            .label("Search and commands")
-            .size(weft_kit::InputSize::Small)
-            .leading_icon(weft::Builtin::Search)
-            .child(
-                text("Search")
-                    .font_size(SIZE_UI)
-                    .line_height(LEADING)
-                    .color(k.fg_muted)
-                    .w(0.0)
-                    .grow(1.0),
-            )
-            .trailing(weft_kit::Kbd::new(["⌘", "K"]).build(cx))
-            .build(cx)
-    })
-    .shrink(0.0)
-    .cursor(Cursor::Pointer)
-    .focusable()
-    .focus_ring(k.accent)
-    .on_press(|app: &mut App| crate::palette::open(app))
+fn search_field(k: &Tokens) -> V {
+    row()
+        .key("search")
+        .role(Role::Button)
+        .label("Search and commands")
+        .h(FIELD_H)
+        .shrink(0.0)
+        .pad_xy(SPACE_2, 0.0)
+        .gap(SPACE_2)
+        .radius(RADIUS_M)
+        .fill(k.bg_soft_2)
+        .hover_fill(k.bg_soft_3)
+        .animate(Motion::ease(FAST))
+        .align(Align::Center)
+        .child(
+            weft::icon(weft::Builtin::Search)
+                .size(ICON)
+                .color(k.fg_muted)
+                .el(),
+        )
+        .child(
+            controls::words("Search", SIZE_UI, LEADING, k.fg_muted)
+                .w(0.0)
+                .grow(1.0),
+        )
+        .child(controls::words("⌘K", SIZE_SMALL, LEADING, k.fg_muted))
+        .cursor(Cursor::Pointer)
+        .focusable()
+        .focus_ring(k.accent)
+        .on_press(|app: &mut App| crate::palette::open(app))
 }
 
 fn sidebar(app: &App, cx: &Cx, k: &Tokens) -> V {
@@ -605,48 +579,42 @@ fn sidebar(app: &App, cx: &Cx, k: &Tokens) -> V {
             .enumerate()
             .map(|(i, &b)| bot_row(app, cx, k, &state.bots[b], &order, i)),
     );
-    let mut foot = col().gap(SPACE_0).shrink(0.0);
-    if state.open.is_some() {
-        foot = foot.child(
-            side_row(
-                app,
-                k,
-                "new-conversation".to_owned(),
-                "New conversation",
-                false,
-            )
-            .on_press_with(|app: &mut App, act| {
-                app.new_conversation();
-                act.focus(COMPOSER);
-            })
-            .child(sign_icon(Glyph::NewConversation, k.fg_muted))
-            .child(name_text("New conversation", false, k)),
-        );
-    }
-    foot = foot.child(
-        col()
-            .gap(SPACE_0)
-            .child(foot_row(
-                app,
-                k,
-                "addons",
-                "Add-ons",
-                Glyph::Blocks,
-                Screen::Addons,
-            ))
-            .child(foot_row(
-                app,
-                k,
-                "settings",
-                "Settings",
-                Glyph::Gear,
-                Screen::Settings,
-            )),
-    );
-    // `.app`'s padding is round the sidebar as it is round the sheet, and the sidebar's own is
-    // inside it. What is above the foot is a column with the sidebar's gap; the foot is under it,
-    // past the line that ends what scrolls.
-    let mut above = col().shrink(0.0).gap(SPACE_3).child(
+    // Beside the window's own buttons, where the bar has room: it starts something new in the bot
+    // that is open.
+    let start = state.open.is_some().then(|| {
+        controls::icon(
+            k,
+            "new-conversation",
+            "New conversation",
+            Glyph::NewConversation,
+            false,
+            false,
+        )
+        .on_press_with(|app: &mut App, act| {
+            app.new_conversation();
+            act.focus(COMPOSER);
+        })
+    });
+    let foot = col()
+        .gap(SPACE_0)
+        .shrink(0.0)
+        .child(foot_row(
+            app,
+            k,
+            "addons",
+            "Add-ons",
+            Glyph::Blocks,
+            Screen::Addons,
+        ))
+        .child(foot_row(
+            app,
+            k,
+            "settings",
+            "Settings",
+            Glyph::Gear,
+            Screen::Settings,
+        ));
+    let mut above = col().shrink(0.0).gap(SPACE_4).child(
         col()
             .gap(SPACE_0)
             .child(foot_row(
@@ -730,6 +698,8 @@ fn sidebar(app: &App, cx: &Cx, k: &Tokens) -> V {
             left: SPACE_2,
         })
         .child(above);
+    // The drawer is a sheet over the page, and has the tone of what floats.
+    let ground = if narrow(cx) { k.bg_raised } else { k.bg_side };
     // A row that is only half in sight fades out: there is more to scroll. At the end the
     // padding under the last row is what the fade lies on.
     let rows = col().grow(1.0).h(0.0).child(rows).child(
@@ -738,28 +708,39 @@ fn sidebar(app: &App, cx: &Cx, k: &Tokens) -> V {
             .right(0.0)
             .bottom(0.0)
             .h(SPACE_5)
-            .linear_gradient(
-                180.0,
-                [(0.0, k.bg_raised.with_alpha(0.0)), (1.0, k.bg_raised)],
-            ),
+            .linear_gradient(180.0, [(0.0, ground.with_alpha(0.0)), (1.0, ground)]),
     );
     let panel = col()
+        // The window's own buttons are on this bar, which moves the window.
+        .child(
+            row()
+                .key("side-bar")
+                .titlebar()
+                .h(TITLEBAR_H)
+                .shrink(0.0)
+                .pad_xy(SPACE_2, 0.0)
+                .align(Align::Center)
+                .justify(Justify::End)
+                .children(start),
+        )
         .child(
             col()
                 .shrink(0.0)
-                .pad_edges(Edges {
-                    top: SPACE_2,
-                    right: SPACE_2,
-                    bottom: 0.0,
-                    left: SPACE_2,
-                })
-                .child(search_field(cx, k)),
+                .pad_xy(SPACE_2, 0.0)
+                .child(search_field(k)),
         )
         .child(rows)
-        // The pages and what starts anew stay in sight: only the bots and projects scroll, and
-        // the line says there may be more of them.
-        .child(el().h(1.0).shrink(0.0).fill(k.border))
-        .child(foot.pad_xy(SPACE_2, SPACE_1))
+        // The pages stay in sight: only the bots and projects scroll, and fade out over them.
+        .child(foot.pad_edges(Edges {
+            top: 0.0,
+            right: SPACE_2,
+            bottom: if state.bots.is_empty() {
+                SPACE_2
+            } else {
+                SPACE_0
+            },
+            left: SPACE_2,
+        }))
         .children((!state.bots.is_empty()).then(|| pause_all(app, k)));
     pointed::list(app, panel)
 }
@@ -819,7 +800,12 @@ fn pause_all(app: &App, k: &Tokens) -> V {
         .key("pause-bar")
         .shrink(0.0)
         .gap(SPACE_0)
-        .pad_xy(SPACE_2, SPACE_2)
+        .pad_edges(Edges {
+            top: 0.0,
+            right: SPACE_2,
+            bottom: SPACE_2,
+            left: SPACE_2,
+        })
         .children(resume)
         .child(main)
         .children(today::pause_report(app).into_iter().map(|says| {
@@ -834,14 +820,11 @@ fn pause_all(app: &App, k: &Tokens) -> V {
 // ---- The sheet: the header, the conversation, the message box ----
 
 fn sheet(app: &App, cx: &Cx, k: &Tokens) -> V {
-    let mut s = col()
-        .key("sheet")
-        .grow(1.0)
-        .w(0.0)
-        .fill(k.bg)
-        .radius(RADIUS_L)
-        .shadows(shadow_0(k.scheme))
-        .clip();
+    let mut s = col().key("sheet").grow(1.0).w(0.0).fill(k.bg).clip();
+    // With no sidebar beside it the sheet has the window's own buttons on it.
+    if narrow(cx) && cx.titlebar_inset().height > 0.0 {
+        s = s.child(el().key("sheet-bar").titlebar().h(TITLEBAR_H).shrink(0.0));
+    }
     if !app.connected() {
         s = s.child(note("Connecting to the service…", k));
         if let Some(why) = &app.shell.service_note {
@@ -1162,7 +1145,7 @@ fn plain_header(app: &App, cx: &Cx, k: &Tokens, title: &str, line: &str, trailin
         app,
         cx,
         k,
-        pages::title(k, title, None),
+        pages::page_title(k, title),
         Some(pages::line(k, line)),
         trailing,
         None,
@@ -1384,11 +1367,7 @@ fn message(app: &App, cx: &Cx, i: usize) -> V {
         Shown::Item(Item::User(_)) if from_bot.is_some() => inner = inner.children(from_bot),
         Shown::Item(Item::User(said)) => {
             person = true;
-            inner = inner
-                .role(Role::Group)
-                .label("You")
-                .pad_xy(0.0, SPACE_2)
-                .align(Align::End);
+            inner = inner.role(Role::Group).label("You").pad_xy(0.0, SPACE_2);
             for c in user_message(app, cx, said, &k) {
                 inner = inner.child(c);
             }
@@ -1414,8 +1393,7 @@ fn message(app: &App, cx: &Cx, i: usize) -> V {
                     .absolute()
                     .bottom(0.0)
                     .right(0.0)
-                    .fill(k.bg_raised)
-                    .shadows(shadow_1(k.scheme))
+                    .fill(k.bg_soft)
                     .show_on_hover()
                     .animate(Motion::ease(FAST))
             });
@@ -1479,7 +1457,6 @@ fn turn_took(app: &App, i: usize) -> Option<String> {
 }
 
 fn user_message(app: &App, cx: &Cx, said: &Said, k: &Tokens) -> Vec<V> {
-    let colw = column_room(app, cx);
     let (typed, files) = chat::attached(&said.text);
     let long = chat::is_long(typed);
     let whole = app.whole.get(&said.id).copied().unwrap_or(false);
@@ -1490,65 +1467,48 @@ fn user_message(app: &App, cx: &Cx, said: &Said, k: &Tokens) -> Vec<V> {
     if said.past {
         body = body.opacity(0.5);
     }
-    let mut bubble = col()
-        .pad_xy(SPACE_4, SPACE_2)
-        .radius(RADIUS_BUBBLE)
-        .fill(k.bubble_user)
-        .clip()
-        .child(body);
-    // At most three quarters of the column; one that is short is as wide as its words.
-    let lines = typed.split('\n').count();
-    if lines > 1 || typed.chars().count() as f32 * 7.2 > colw * 0.75 - 2.0 * SPACE_4 {
-        bubble = bubble.w(colw * 0.75);
-    }
+    // What the person asked is the head of the turn: a band as wide as the column, which the
+    // answer stands under.
+    let mut words_box = col().clip().child(body);
     if long && !whole {
-        bubble = bubble.h(BUBBLE_FOLDED_H);
+        words_box = words_box.h(BUBBLE_FOLDED_H);
     }
     let mut out = Vec::new();
     if !files.is_empty() {
         out.push(
-            wrap_row()
-                .gap(SPACE_1)
-                .line_gap(SPACE_1)
-                .justify(Justify::End)
-                .children(
-                    files
-                        .iter()
-                        .enumerate()
-                        .map(|(n, path)| file_chip(cx, format!("file-{}-{n}", said.id), path, k)),
-                ),
+            wrap_row().gap(SPACE_1).line_gap(SPACE_1).children(
+                files
+                    .iter()
+                    .enumerate()
+                    .map(|(n, path)| file_chip(cx, format!("file-{}-{n}", said.id), path, k)),
+            ),
         );
     }
-    // The bubble is put beside its actions further down, so that they take no height.
-    let mut bubble = (!typed.is_empty()).then_some(bubble);
-    if long {
-        out.extend(bubble.take());
+    let more = long.then(|| {
         let id = said.id;
-        out.push(
-            row()
-                .key(format!("whole-{id}"))
-                .role(Role::Button)
-                .label(if whole { "Show less" } else { "Show all" })
-                .h(CONTROL_H_SMALL)
-                .pad_xy(SPACE_2, 0.0)
-                .radius(RADIUS_M)
-                .hover_fill(k.bg_hover)
-                .cursor(Cursor::Pointer)
-                .focusable()
-                .focus_ring(k.accent)
-                .align(Align::Center)
-                .on_press(move |app: &mut App| {
-                    let now = app.whole.get(&id).copied().unwrap_or(false);
-                    app.whole.insert(id, !now);
-                })
-                .child(
-                    text(if whole { "Show less" } else { "Show all" })
-                        .font_size(SIZE_SMALL)
-                        .weight(500)
-                        .color(k.fg_muted),
-                ),
-        );
-    }
+        row()
+            .key(format!("whole-{id}"))
+            .role(Role::Button)
+            .label(if whole { "Show less" } else { "Show all" })
+            .h(CONTROL_H_SMALL)
+            .pad_xy(SPACE_2, 0.0)
+            .radius(RADIUS_M)
+            .hover_fill(k.bg_hover)
+            .cursor(Cursor::Pointer)
+            .focusable()
+            .focus_ring(k.accent)
+            .align(Align::Center)
+            .on_press(move |app: &mut App| {
+                let now = app.whole.get(&id).copied().unwrap_or(false);
+                app.whole.insert(id, !now);
+            })
+            .child(
+                text(if whole { "Show less" } else { "Show all" })
+                    .font_size(SIZE_SMALL)
+                    .weight(500)
+                    .color(k.fg_muted),
+            )
+    });
     // `.item .meta`: what can be done with it, and when it was said, while it is pointed at.
     // One that is still on its way can only be copied.
     let busy = !app.free();
@@ -1617,13 +1577,29 @@ fn user_message(app: &App, cx: &Cx, said: &Said, k: &Tokens) -> Vec<V> {
                 .color(k.fg_muted),
         );
     }
+    if typed.is_empty() {
+        out.push(meta);
+        return out;
+    }
+    // They lie over the end of the band's first line, as far from its top as from its side.
+    let inset = (LEADING_BUBBLE + 2.0 * SPACE_3 - CONTROL_H_SMALL) / 2.0;
     out.push(
-        row()
-            .gap(SPACE_2)
-            .align(Align::End)
-            .child(meta)
-            .children(bubble.map(|b| b.min_w(0.0).shrink(1.0))),
+        col()
+            .key(format!("said-{}", said.id))
+            .w_full()
+            .pad_xy(SPACE_4, SPACE_3)
+            .radius(RADIUS_L)
+            .fill(k.bubble_user)
+            .child(words_box)
+            .child(
+                meta.absolute()
+                    .top(inset)
+                    .right(inset)
+                    .radius(RADIUS_M)
+                    .fill(k.bubble_user),
+            ),
     );
+    out.extend(more);
     out
 }
 
@@ -1915,7 +1891,7 @@ fn run(
     // A tick only when everything came back well.
     let clean = described.failed + described.waiting + described.unfinished == 0;
     head = head.children(if described.running {
-        Some(dot(k.accent))
+        Some(dot(k.lit))
     } else {
         clean.then(|| sign(Glyph::CircleCheck, 12.0, k.fg_muted))
     });
@@ -2042,7 +2018,7 @@ pub(crate) fn call_row(
     let mark = match state {
         call_words::State::Failed => Some(sign(Glyph::CircleAlert, 14.0, k.danger)),
         call_words::State::Waiting => Some(sign(Glyph::CircleAlert, 14.0, k.warn)),
-        call_words::State::Going => Some(dot(k.accent)),
+        call_words::State::Going => Some(dot(k.lit)),
         _ => None,
     };
     let head = fold_head(None, &name, open, k)
@@ -2060,8 +2036,7 @@ pub(crate) fn call_row(
         // One frame for both, with a line between them.
         let block = col()
             .radius(RADIUS_M)
-            .border(1.0, k.border)
-            .fill(k.bg_raised)
+            .fill(k.bg_soft)
             .clip()
             .children(given)
             .children(line)
@@ -2219,9 +2194,9 @@ fn line(cx: &Cx, app: &App, item: &Item, latest: bool, k: &Tokens) -> V {
         } => {
             let mut card = col()
                 .gap(SPACE_2)
-                .pad_xy(SPACE_3, SPACE_2)
+                .pad_xy(SPACE_4, SPACE_3)
                 .radius(RADIUS_L)
-                .fill(k.bg_raised)
+                .fill(k.bg_card)
                 .child(
                     text(title.clone())
                         .font_size(SIZE_UI)
@@ -2295,7 +2270,7 @@ fn composer(app: &App, cx: &Cx, k: &Tokens, bot: &Bot) -> V {
         .submit_on_enter(true)
         .min_rows(if starters::fresh(app) { 2 } else { 1 })
         .max_rows(8)
-        .pad_xy(SPACE_1, SPACE_2)
+        .pad_xy(SPACE_2, SPACE_1)
         .font_size(SIZE_HEAD)
         .line_height(LEADING_CHAT_HEAD)
         .color(k.fg)
@@ -2328,11 +2303,20 @@ fn composer(app: &App, cx: &Cx, k: &Tokens, bot: &Bot) -> V {
                     }
                 })
         });
-        // With words typed the send is the main one, and the stop steps back.
-        let kind = if ready { Kind::Fill } else { Kind::Primary };
-        let stop = controls::icon_of(k, STOP, "Stop the bot", Glyph::Stop, kind, false, false)
-            .tip(tip)
-            .on_press(|app: &mut App| app.stop());
+        // The stop is never the lit one: it is there for when the person wants it.
+        let stop = controls::icon_of(
+            k,
+            STOP,
+            "Stop the bot",
+            Glyph::Stop,
+            Kind::Fill,
+            false,
+            false,
+        )
+        .fill(k.tile_fill())
+        .hover_fill(k.tile_fill_hover())
+        .tip(tip)
+        .on_press(|app: &mut App| app.stop());
         (queue_send, stop)
     } else {
         let send = controls::icon_of(
@@ -2394,7 +2378,7 @@ fn composer(app: &App, cx: &Cx, k: &Tokens, bot: &Bot) -> V {
     });
     let plan_toggle = (!agent).then(|| {
         let on = app.plan_mode;
-        let b = controls::button(
+        controls::button(
             k,
             "plan-mode-toggle".to_owned(),
             if on {
@@ -2428,12 +2412,7 @@ fn composer(app: &App, cx: &Cx, k: &Tokens, bot: &Bot) -> V {
                 .line_height(LEADING_SMALL)
                 .weight(if on { WEIGHT_STRONG } else { 500 })
                 .color(if on { k.fg } else { k.fg_muted }),
-        );
-        if on {
-            b.shadow(Shadow::inset(0.0, 0.0, 0.0, 1.0, k.accent))
-        } else {
-            b
-        }
+        )
     });
     let voice_status = voice_status_badge(app, cx, k);
     // What is heard while the person speaks, dimmed: it is not the message until it is text.
@@ -2445,7 +2424,7 @@ fn composer(app: &App, cx: &Cx, k: &Tokens, bot: &Bot) -> V {
             k.fg_muted,
         )
         .key(voice::VOICE_PARTIAL)
-        .pad_xy(SPACE_1, 0.0)
+        .pad_xy(SPACE_2, 0.0)
     });
     // With no way to reach a model there is the sign-in instead of the model.
     let model = (!crate::first_run::signs_in(app, bot))
@@ -2461,14 +2440,14 @@ fn composer(app: &App, cx: &Cx, k: &Tokens, bot: &Bot) -> V {
             col()
                 .key(BOX)
                 .gap(SPACE_1)
-                .pad_xy(SPACE_3, SPACE_2)
-                .fill(k.bg_raised)
-                .radius(RADIUS_L)
-                // While the words are being written the ring is stronger.
+                // One inset all round, and the corner of a button with that room round it.
+                .pad(SPACE_2)
+                .fill(k.bg_soft)
+                .radius(RADIUS_BUBBLE)
                 .shadows(if app.dropping {
                     shadow_dropping(k.accent)
                 } else {
-                    shadow_box(k.scheme, cx.focus_within(BOX))
+                    Vec::new()
                 })
                 .child(words)
                 .children(heard)

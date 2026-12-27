@@ -478,10 +478,13 @@ pub(crate) fn sign_in_offer(app: &App, k: &Tokens) -> Option<V> {
     })
 }
 
+/// How large Bate's mark stands over the welcome.
+const WELCOME_MARK: f32 = 64.0;
+
 /// What a choice of the card says of itself: its name, one line, and the sign at its end.
 fn choice_head(k: &Tokens, head: V, title: &str, hint: &str, mark: Glyph) -> V {
     head.gap(SPACE_2)
-        .pad_xy(SPACE_3, SPACE_2)
+        .pad_xy(SPACE_4, SPACE_3)
         .hover_fill(k.bg_soft_2)
         .child(
             col()
@@ -495,7 +498,7 @@ fn choice_head(k: &Tokens, head: V, title: &str, hint: &str, mark: Glyph) -> V {
 
 /// The tile of a choice.
 fn tile(k: &Tokens, content: V) -> V {
-    col().radius(RADIUS_M).fill(k.bg_soft).child(content)
+    col().radius(RADIUS_L).fill(k.bg_soft).child(content)
 }
 
 /// A choice with fields: its tile opens under its name, and closes the other.
@@ -607,7 +610,7 @@ fn card(cx: &Cx, app: &App, k: &Tokens) -> V {
                 k,
                 choice_head(
                     k,
-                    chatgpt.radius(RADIUS_M),
+                    chatgpt.radius(RADIUS_L),
                     "Sign in with ChatGPT",
                     "Your plan. Opens the browser.",
                     Glyph::External,
@@ -643,13 +646,15 @@ fn card(cx: &Cx, app: &App, k: &Tokens) -> V {
         .role(Role::Group)
         .label("First run")
         .w_full()
-        .max_w(THREAD_W / 2.0)
+        .max_w(THREAD_W * 0.6)
         .shrink(0.0)
         .pad(SPACE_5)
         .gap(SPACE_3)
-        .radius(RADIUS_L)
-        .fill(k.bg_raised)
-        .shadows(shadow_1(k.scheme))
+        .child(
+            row()
+                .justify(Justify::Center)
+                .child(crate::icons::mark(WELCOME_MARK)),
+        )
         .child(
             text("Welcome to Bate")
                 .role(Role::Heading)

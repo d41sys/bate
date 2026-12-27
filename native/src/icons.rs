@@ -2,7 +2,7 @@
 //! beside them (`solar_icons_data`, generated from `@iconify-json/solar`).
 
 use std::sync::LazyLock;
-use weft::{Color, El, Icon, icon};
+use weft::{Color, ColorExt, El, Icon, el, icon};
 
 use crate::solar_icons_data::{SOLAR_GLYPHS, SOLAR_STROKE};
 use crate::tokens::ICON;
@@ -168,6 +168,52 @@ pub fn sign<S>(glyph: Glyph, size: f32, color: Color) -> El<S> {
 /// The sign at the size of every icon (`--icon`).
 pub fn sign_icon<S>(glyph: Glyph, color: Color) -> El<S> {
     sign(glyph, ICON, color)
+}
+
+/// Bate's mark, a lowercase b with a lit doorway, `size` px square: the shape and the colours of
+/// `window/icons/make.sh`, which are the same in light and in dark.
+pub fn mark<S>(size: f32) -> El<S> {
+    /// The two shapes, each in the middle of the square at 0.88 of it.
+    static SHAPES: LazyLock<[Icon; 2]> = LazyLock::new(|| {
+        let of = |name: &str, d: &str| {
+            let svg = format!(
+                "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 1024 1024\"><g \
+                 transform=\"translate(512 512) scale(0.88) translate(-514.5 -510)\"><path \
+                 d=\"{d}\" fill=\"currentColor\"/></g></svg>"
+            );
+            Icon::from_svg(name, &svg).expect("the mark is a valid SVG")
+        };
+        [
+            of(
+                "bate-letter",
+                "M232 226A90 90 0 0 1 412 226V384C448 364 489 354 532 354C680 354 797 471 797 \
+                 619S680 884 532 884H322A90 90 0 0 1 232 794Z",
+            ),
+            of(
+                "bate-door",
+                "M426 742V606A106 106 0 0 1 638 606V742A28 28 0 0 1 610 770H454A28 28 0 0 1 426 \
+                 742Z",
+            ),
+        ]
+    });
+    let layer = |shape: &Icon, color| {
+        icon(shape.clone())
+            .size(size)
+            .color(color)
+            .el()
+            .absolute()
+            .left(0.0)
+            .top(0.0)
+    };
+    el().size(size, size)
+        .shrink(0.0)
+        .radius(size * 230.0 / 1024.0)
+        .linear_gradient(
+            180.0,
+            [(0.0, Color::hex(0x2B_3742)), (1.0, Color::hex(0x13_1A21))],
+        )
+        .child(layer(&SHAPES[0], Color::hex(0xF7_F1E6)))
+        .child(layer(&SHAPES[1], Color::hex(0xFB_AE3C)))
 }
 
 #[cfg(test)]

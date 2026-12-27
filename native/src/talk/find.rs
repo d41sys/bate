@@ -318,7 +318,7 @@ pub fn bar(app: &App, k: &Tokens) -> Option<V> {
         .font_size(SIZE_UI)
         .line_height(LEADING)
         .color(k.fg)
-        .focus_ring(k.accent);
+        .focus_ring(weft::Color::TRANSPARENT);
     let newer = controls::icon(k, "find-newer", "Newer", Glyph::ArrowDown, false, none)
         .on_press_with(|app: &mut App, act| step(app, act, -1));
     let older = controls::icon(k, "find-older", "Older", Glyph::ArrowUp, false, none)

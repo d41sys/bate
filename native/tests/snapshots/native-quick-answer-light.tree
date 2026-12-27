@@ -9,9 +9,9 @@ group #quick @0,0,560,340 lb="Quick Ask"
    text @465.81,17.5,74.19,15 t="Open in Bate"
  text @12,46,536,18 t="Which plums keep their shape in the pan?"
  generic #quick-answer @12,72,536,214 sc=0,0,0,0 end
-  generic @12,72,402,72
-   generic #m0 @28,80,370,56
-    text #m0/b1 @28,80,370,56 t="Use the late blue plums: they hold their shape in the pan."
+  generic @12,72,402,64
+   generic #m0 @28,80,370,48
+    text #m0/b1 @28,80,370,48 t="Use the late blue plums: they hold their shape in the pan."
  generic @12,294,536,0
  generic @12,302,536,26
   text @12,307,59.78,16 t="Esc closes"

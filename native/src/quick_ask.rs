@@ -1220,7 +1220,7 @@ fn asking(app: &App, cx: &Cx, k: &Tokens, panel: &Panel, root: V) -> V {
         .font_size(SIZE_CHAT)
         .line_height(LEADING_CHAT)
         .color(k.fg)
-        .focus_ring(k.accent);
+        .focus_ring(weft::Color::TRANSPARENT);
     let mut body = root.child(head).child(writing);
     let found = context(app);
     let mut pills = weft::wrap_row().gap(SPACE_1).line_gap(SPACE_1).shrink(0.0);

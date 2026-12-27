@@ -11,8 +11,8 @@ use crate::controls::{self, kit_cx, mono, words};
 use crate::tokens::*;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
-use weft::{Act, Align, Color, Cx, El, Role, Shadow, col, row, text_area, text_field, wrap_row};
-use weft_kit::{Card, InputShell, InputSize, Select, Switch, SwitchSize};
+use weft::{Act, Align, Color, Cx, El, Role, col, row, text_area, text_field, wrap_row};
+use weft_kit::{InputShell, InputSize, Select, Switch, SwitchSize};
 
 type V = El<App>;
 
@@ -76,15 +76,13 @@ pub fn heading(k: &Tokens, title: &str) -> V {
         .role(Role::Heading)
 }
 
-/// A group of settings: its heading, then its rows on a [`weft_kit::Card`], as the kit's
-/// settings cards are. Groups follow each other a `--space-5` apart (`stack`).
+/// A group of settings: its heading, then its rows on one card. Groups follow each other a `--space-5` apart (`stack`).
 pub fn group(k: &Tokens, id: &str, title: &str, rows: Vec<V>) -> V {
-    let card = kit_cx(k.scheme, |cx| {
-        Card::new()
-            .pad(0.0)
-            .child(col().pad_xy(SPACE_4, SPACE_2).children(rows))
-            .build(cx)
-    });
+    let card = col()
+        .pad_xy(SPACE_4, SPACE_2)
+        .radius(RADIUS_L)
+        .fill(k.bg_card)
+        .children(rows);
     section(k, id, title, card)
 }
 
@@ -111,7 +109,7 @@ pub fn counted_section(k: &Tokens, id: &str, title: &str, count: usize, content:
 fn under(id: &str, head: V, content: V) -> V {
     col()
         .key(format!("group-{id}"))
-        .gap(SPACE_1)
+        .gap(SPACE_2)
         .child(head)
         .child(content)
 }
@@ -325,29 +323,31 @@ impl Field {
         self
     }
 
-    /// The field in its frame, as wide as what holds it.
+    /// The field in its frame, as wide as what holds it: a fill, and a line only while it is
+    /// written in.
     pub fn build(self, cx: &Cx) -> V {
         let frame = format!("{}:box", self.key);
-        let shell = InputShell::new()
-            .key(frame.clone())
-            .size(InputSize::Small)
-            .multiline(self.area)
-            .focused(cx.focus_within(&frame));
-        // `input` and `textarea` of the page: a control high, and 8 above and below the words of
-        // an area, the line's one px in it.
-        if self.area {
-            shell
-                .pad_y(SPACE_2 - 1.0)
-                .child(self.field)
-                .build(cx)
-                .w_full()
+        let k = Tokens::of(cx.scheme());
+        let line = if cx.focus_within(&frame) {
+            k.border_field
         } else {
-            shell
-                .child(self.field.h_full())
-                .build(cx)
-                .h(FIELD_H)
-                .w_full()
-        }
+            Color::TRANSPARENT
+        };
+        let shell = InputShell::new()
+            .key(frame)
+            .size(InputSize::Small)
+            .multiline(self.area);
+        // The window's own line is put on below, so the kit is not told of the focus: its line is
+        // wider then, and takes that from the padding.
+        let shell = kit_cx(cx.scheme(), |kit| {
+            // 8 above and below the words of an area, the line's one px in it.
+            if self.area {
+                shell.pad_y(SPACE_2 - 1.0).child(self.field).build(kit)
+            } else {
+                shell.child(self.field.h_full()).build(kit).h(FIELD_H)
+            }
+        });
+        shell.w_full().fill(k.bg_field).border(1.0, line)
     }
 }
 
@@ -549,12 +549,11 @@ fn dropdown(
     let trigger = controls::kit_cx_sized(ui.scheme(), SIZE_UI + 1.0, LEADING, |cx| sel.build(cx))
         .h(FIELD_H)
         .radius(RADIUS_M)
-        .border(0.0, Color::TRANSPARENT)
-        .shadow(Shadow::inset(0.0, 0.0, 0.0, 1.0, k.border));
+        .border(0.0, Color::TRANSPARENT);
     if field || open {
         trigger.fill(k.bg_field)
     } else {
-        trigger.fill(k.bg_raised).hover_fill(k.bg_field)
+        trigger.fill(k.bg_field).hover_fill(k.tile_fill())
     }
 }
 
@@ -613,16 +612,14 @@ pub fn list_row(k: &Tokens, what: &str, hint: Option<&str>, buttons: Vec<V>) -> 
         .child(actions(buttons))
 }
 
-/// `.rows li`: a tile of its own, a step up from the page, framed by a hairline Zinc border.
+/// `.rows li`: a tile of its own, another tone than the page, with no line round it.
 pub fn tile(k: &Tokens, content: Vec<V>) -> V {
     col()
         .min_h(ROW_H_L)
-        // The card's line takes its px from the padding, so what is inside stays where it was.
-        .pad_xy(SPACE_4 - 1.0, SPACE_2 - 1.0)
+        .pad_xy(SPACE_4, SPACE_3)
         .gap(SPACE_1)
         .radius(RADIUS_L)
-        .fill(k.bg_raised)
-        .border(1.0, k.border)
+        .fill(k.bg_card)
         .children(content)
 }
 

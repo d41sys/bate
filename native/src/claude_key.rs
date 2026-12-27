@@ -311,7 +311,6 @@ fn models(app: &App, k: &Tokens, list: &Listed) -> V {
         .pad(SPACE_1)
         .radius(RADIUS_M)
         .fill(k.bg_field)
-        .shadow(weft::Shadow::inset(0.0, 0.0, 0.0, 1.0, k.border))
         .children(rows)
 }
 

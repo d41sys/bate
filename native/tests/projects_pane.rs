@@ -399,7 +399,7 @@ fn a_row_is_chosen_by_a_click_and_opened_by_a_double_click_as_the_pages_is() {
 }
 
 #[test]
-fn the_chosen_row_has_a_bar_of_3px_ink_at_its_start_and_the_chosen_fill_after_it() {
+fn the_chosen_row_has_the_chosen_fill_from_its_start() {
     use native::tokens::Tokens;
     use weft::Scheme;
     let mut w = surfaces_page();
@@ -412,18 +412,14 @@ fn the_chosen_row_has_a_bar_of_3px_ink_at_its_start_and_the_chosen_fill_after_it
         let cell = by_key(&mut w.rt, "surface-row-1");
         let y = (cell.y + cell.h / 2.0) as usize;
         let x = cell.x as usize;
-        let (Some(bar), Some(past), Some(fill)) = (
-            pixel(&mut w.rt, x + 1, y),
-            pixel(&mut w.rt, x + 4, y),
-            pixel(&mut w.rt, x + 12, y),
-        ) else {
+        let (Some(start), Some(fill)) = (pixel(&mut w.rt, x + 1, y), pixel(&mut w.rt, x + 12, y))
+        else {
             return;
         };
         let near = |a: [u8; 3], b: [u8; 3]| a.iter().zip(b).all(|(p, q)| p.abs_diff(q) <= 2);
-        assert!(near(bar, rgb(k.ink)), "{scheme:?}: the bar is {bar:?}");
         assert!(
-            near(past, rgb(k.bg_current)),
-            "{scheme:?}: after the bar is {past:?}"
+            near(start, rgb(k.bg_current)),
+            "{scheme:?}: its start is {start:?}"
         );
         assert!(
             near(fill, rgb(k.bg_current)),

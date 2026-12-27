@@ -14,10 +14,7 @@ use crate::state::Project;
 use crate::tokens::*;
 use serde_json::{Value, json};
 use std::collections::HashSet;
-use weft::{
-    Align, Color, Cx, El, Justify, Role, Shadow, Span, Track, col, el, rich, row, span, text,
-    wrap_row,
-};
+use weft::{Align, Cx, El, Justify, Role, Span, Track, col, el, rich, row, span, text, wrap_row};
 use weft_kit::Tone as KitTone;
 
 type V = El<App>;
@@ -835,9 +832,6 @@ fn pickable(k: &Tokens, id: &str, on: bool, key: String, cell: V, first: bool) -
                 }
                 _ => false,
             });
-        if on {
-            c = c.shadow(Shadow::inset(3.0, 0.0, 0.0, 0.0, k.ink));
-        }
     }
     c
 }
@@ -1011,12 +1005,12 @@ fn code(app: &App, k: &Tokens, lines: &[String], p: &Part) -> V {
     c
 }
 
-fn severity_style(severity: &str, k: &Tokens) -> (&'static str, KitTone, Color) {
+fn severity_style(severity: &str) -> (&'static str, KitTone) {
     match severity.to_ascii_lowercase().as_str() {
-        "error" | "danger" | "critical" => ("Error", KitTone::Danger, k.danger),
-        "warn" | "warning" => ("Warning", KitTone::Warning, k.warn),
-        "success" | "ok" => ("Done", KitTone::Success, k.ink),
-        _ => ("Notice", KitTone::Neutral, k.ink),
+        "error" | "danger" | "critical" => ("Error", KitTone::Danger),
+        "warn" | "warning" => ("Warning", KitTone::Warning),
+        "success" | "ok" => ("Done", KitTone::Success),
+        _ => ("Notice", KitTone::Neutral),
     }
 }
 
@@ -1036,7 +1030,7 @@ fn notice_card(
     body: &str,
     metrics: &[(String, String)],
 ) -> V {
-    let (sev_label, tone, bar_ink) = severity_style(severity, k);
+    let (sev_label, tone) = severity_style(severity);
     let pill = crate::controls::tag(k, sev_label, tone).key("surface-notice-severity");
     let mut head = row()
         .key("surface-notice-head")
@@ -1052,15 +1046,12 @@ fn notice_card(
                 .grow(1.0),
         );
     }
-    let mut card_shadows = shadow_1(k.scheme);
-    card_shadows.push(Shadow::inset(3.0, 0.0, 0.0, 0.0, bar_ink));
     let mut card = col()
         .key("surface-notice-card")
         .gap(SPACE_3)
         .pad(SPACE_4)
         .radius(RADIUS_L)
-        .fill(k.bg_raised)
-        .shadows(card_shadows)
+        .fill(k.bg_card)
         .child(head);
     if !body.is_empty() {
         card = card.child(words(body, SIZE_UI, LEADING, k.fg).key("surface-notice-body"));
@@ -1173,8 +1164,7 @@ fn frame_section_view(k: &Tokens, index: usize, section: &FrameSection) -> V {
         .gap(SPACE_2)
         .pad(SPACE_3)
         .radius(RADIUS_M)
-        .fill(k.bg_raised)
-        .shadows(shadow_0(k.scheme));
+        .fill(k.bg_card);
     match section {
         FrameSection::KeyValue { heading, entries } => {
             if let Some(h) = heading {

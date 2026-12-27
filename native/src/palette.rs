@@ -21,7 +21,7 @@ use crate::view::avatar;
 use serde_json::json;
 use std::path::PathBuf;
 use std::time::Duration;
-use weft::{Act, Align, Cx, El, Placement, Role, Shadow, Window, col, el, overlay, text_field};
+use weft::{Act, Align, Cx, El, Placement, Role, Window, col, el, overlay, text_field};
 use weft_kit::{OptionHeading, OptionRow};
 
 type V = El<App>;
@@ -482,11 +482,11 @@ pub fn view(app: &App, cx: &Cx, k: &Tokens) -> Vec<V> {
         .max_w(THREAD_W)
         .max_h(room)
         .fill(k.bg_raised)
-        .radius(RADIUS_L)
-        .shadows(shadow_2(k.scheme))
+        .radius(RADIUS_BUBBLE)
+        .shadows(edge(k.scheme))
         .clip()
         .on_press(|_: &mut App| {})
-        .child(search_box(app, cx, k, n));
+        .child(search_box(app, k, n));
     if let Some(why) = &page.failed {
         panel = panel.child(
             words(format!("Search failed: {why}"), SIZE_UI, LEADING, k.danger)
@@ -558,7 +558,7 @@ pub fn view(app: &App, cx: &Cx, k: &Tokens) -> Vec<V> {
 
 /// `.palette input`: the words, in the title's size with `--space-4` over and under and
 /// `--space-5` at the sides, no fill; focused, a line of the accent under it.
-fn search_box(app: &App, cx: &Cx, k: &Tokens, shown: usize) -> V {
+fn search_box(app: &App, k: &Tokens, shown: usize) -> V {
     let field = text_field(INPUT)
         .role(Role::ComboBox)
         .label("Search commands, bots and conversations")
@@ -586,14 +586,13 @@ fn search_box(app: &App, cx: &Cx, k: &Tokens, shown: usize) -> V {
         .font_size(SIZE_TITLE)
         .line_height(LEADING)
         .color(k.fg)
-        // `outline: none`: the box's own mark is the line under it.
         .focus_ring(weft::Color::TRANSPARENT);
-    let mut wrap = col().key("palette-box").shrink(0.0).child(field);
-    if cx.is_focused(INPUT) {
-        // `inset 0 -2px 0 accent`: the hole moves up by the line's width.
-        wrap = wrap.shadow(Shadow::inset(0.0, -2.0, 0.0, 0.0, k.accent));
-    }
-    wrap
+    // One thin line under it parts it from what it finds.
+    col()
+        .key("palette-box")
+        .shrink(0.0)
+        .child(field)
+        .child(el().h(1.0).shrink(0.0).fill(k.border))
 }
 
 /// A group's name, as the kit's lists write one: where the words of its lines start.

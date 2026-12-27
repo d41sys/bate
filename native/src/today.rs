@@ -171,7 +171,7 @@ pub fn view(app: &App, cx: &Cx, k: &Tokens) -> V {
         app,
         cx,
         k,
-        crate::pages::title(k, "Today", None),
+        crate::pages::page_title(k, "Today"),
         Some(crate::pages::line(
             k,
             "What needs you, and what your bots did.",
@@ -367,7 +367,7 @@ fn needs_you(cx: &Cx, app: &App, k: &Tokens, listed: &Listed) -> Vec<V> {
             forms::tile(k, content)
                 .pad_xy(SPACE_4, SPACE_3)
                 .gap(SPACE_2)
-                .radius(RADIUS_L)
+                .fill(k.warn_soft)
                 .key(format!("today-ask-{}", item.conversation)),
         );
     }

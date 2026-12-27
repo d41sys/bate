@@ -581,7 +581,8 @@ pub fn screen(app: &App, cx: &Cx, k: &Tokens) -> V {
             .grow(1.0)
             .scroll_y()
             .pad_edges(Edges {
-                top: SPACE_2,
+                // The heading's words are on the line of the list's first row.
+                top: (CONTROL_H - LEADING) / 2.0,
                 right: SPACE_2,
                 bottom: SPACE_5,
                 left: 0.0,
@@ -651,7 +652,13 @@ fn nav(app: &App, k: &Tokens, narrow: bool) -> V {
         })
         .on_press_with(move |app: &mut App, act| show(app, act, section))
         .children(current.then(|| controls::chosen(k, "settings-nav", section.id())))
-        .child(words(section.title(), SIZE_UI, LEADING, k.fg).weight(400));
+        .child(
+            words(section.title(), SIZE_UI, LEADING, k.fg).weight(if current {
+                WEIGHT_STRONG
+            } else {
+                400
+            }),
+        );
         list = list.child(if narrow { button } else { button.w_full() });
     }
     list
@@ -1135,15 +1142,7 @@ fn provider_profiles_panel(cx: &Cx, app: &App, k: &Tokens, profiles: &[ProviderP
             .grow(1.0)
             .child(words(&profile.name, SIZE_UI, LEADING, k.fg).weight(WEIGHT_STRONG));
         if profile.has_key {
-            title_row = title_row.child(
-                controls::kit_cx(k.scheme, |cx| {
-                    weft_kit::Tag::new("Key saved")
-                        .tone(weft_kit::Tone::Neutral)
-                        .build(cx)
-                })
-                .pad_xy(SPACE_2, 0.0)
-                .radius(RADIUS_S),
-            );
+            title_row = title_row.child(controls::tag(k, "Key saved", weft_kit::Tone::Neutral));
         }
         let edit_profile = profile.clone();
         let delete_id = profile.id.clone();
@@ -1361,15 +1360,7 @@ pub fn provider_profiles_section(k: &Tokens, profiles: &[ProviderProfile]) -> Op
                 .align(Align::Center)
                 .child(words(&profile.name, SIZE_UI, LEADING, k.fg).weight(WEIGHT_STRONG));
             if profile.has_key {
-                header = header.child(
-                    controls::kit_cx(k.scheme, |cx| {
-                        weft_kit::Tag::new("Key saved")
-                            .tone(weft_kit::Tone::Neutral)
-                            .build(cx)
-                    })
-                    .pad_xy(SPACE_2, 0.0)
-                    .radius(RADIUS_S),
-                );
+                header = header.child(controls::tag(k, "Key saved", weft_kit::Tone::Neutral));
             }
             let subtitle = match (&profile.default_model, profile.url.is_empty()) {
                 (Some(model), false) => format!("{} · {model}", profile.url),

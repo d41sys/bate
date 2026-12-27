@@ -738,24 +738,15 @@ fn aside(app: &App, k: &Tokens, width: f32, overlay: bool) -> V {
         .label("Changes")
         .w(width)
         .shrink(0.0)
+        // The page's own tone, which the fills in it are made for.
         .fill(k.bg)
-        // `.pane.overlay`: against the window's edge, its start corners round and its end ones square.
-        .radius_corners(if overlay {
-            [RADIUS_L, 0.0, 0.0, RADIUS_L]
-        } else {
-            [RADIUS_L; 4]
-        })
-        .shadows(if overlay {
-            shadow_2(k.scheme)
-        } else {
-            shadow_0(k.scheme)
-        })
         .pad_edges(Edges {
             top: 0.0,
             right: SPACE_3,
             bottom: SPACE_3,
             left: SPACE_3,
         })
+        .children((!overlay).then(|| crate::pane::edge(k)))
         .child(head)
         .child(changes(app, k))
 }

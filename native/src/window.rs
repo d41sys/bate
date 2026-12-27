@@ -25,6 +25,8 @@ use weft_platform::Scene;
 
 /// The window's size when it opens, in logical px.
 const SIZE: (f32, f32) = (1180.0, 760.0);
+/// How high one of the window's own buttons is.
+const TRAFFIC_LIGHT: f32 = 14.0;
 /// How long a picture or a test waits for the service to say what it waits for.
 const SETTLE_LIMIT: Duration = Duration::from_secs(30);
 
@@ -37,6 +39,14 @@ const SETTLE_LIMIT: Duration = Duration::from_secs(30);
 /// runtime is asked for those.
 pub fn prepare(rt: &mut Runtime<App>) {
     rt.set_themes(tokens::theme(Scheme::Light), tokens::theme(Scheme::Dark));
+    // The content runs under the window's own buttons, which stand on the sidebar's first bar, in
+    // the middle of its height.
+    let options = rt.window_options().clone();
+    rt.set_window_options(
+        options
+            .full_size_content()
+            .traffic_lights(tokens::SPACE_4, (tokens::TITLEBAR_H - TRAFFIC_LIGHT) / 2.0),
+    );
     rt.set_menu_bar(crate::menus::bar);
     rt.set_tray(crate::menus::tray);
     rt.set_keep_running(true);

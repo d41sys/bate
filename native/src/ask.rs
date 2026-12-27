@@ -11,9 +11,7 @@ use crate::state::Queued;
 use crate::tokens::*;
 use proto::risk::{RiskCategory, RiskSummary};
 use weft::motion::Motion;
-use weft::{
-    Align, Color, ColorExt, Cursor, Cx, Edges, El, Role, Span, col, rich, row, span, text, wrap_row,
-};
+use weft::{Align, Color, Cursor, Cx, Edges, El, Role, Span, col, rich, row, span, text, wrap_row};
 
 type V = El<App>;
 
@@ -85,8 +83,7 @@ fn tip(q: &Question, choice: &str, keys: bool) -> Option<String> {
     }
 }
 
-/// One button of a card: weft's button, primary for Allow once, a ghost of danger for Deny,
-/// outlined for the rest.
+/// One button of a card: weft's button. Allow once alone has a fill, so that one thing leads.
 fn choice_button(
     q: &Question,
     choice: &str,
@@ -109,11 +106,12 @@ fn choice_button(
     };
     let (variant, danger) = match choice {
         "Approve" if main => (weft_kit::ButtonVariant::Primary, false),
-        "Deny" => (weft_kit::ButtonVariant::Outline, true),
-        _ => (weft_kit::ButtonVariant::Secondary, false),
+        "Approve" => (weft_kit::ButtonVariant::Secondary, false),
+        "Deny" => (weft_kit::ButtonVariant::Ghost, true),
+        _ => (weft_kit::ButtonVariant::Ghost, false),
     };
     let (id, picked) = (q.question.clone(), choice.to_owned());
-    let mut b = controls::kit_cx(k.scheme, |cx| {
+    let mut b = controls::kit_cx_lit(k, SIZE_UI, LEADING, |cx| {
         weft_kit::Button::new(format!("answer-{}-{choice}", q.question), label)
             .variant(variant)
             .danger(danger)
@@ -137,12 +135,8 @@ fn choice_button(
 /// The ink of a high-risk category and the fill of its card.
 fn risk_palette(category: RiskCategory, k: &Tokens) -> (Color, Color) {
     match category {
-        RiskCategory::Payment | RiskCategory::Delete => {
-            (k.danger, k.bg_raised.mix(k.diff_del, 0.45))
-        }
-        RiskCategory::ExternalSend | RiskCategory::SensitiveSubmit => {
-            (k.warn, k.bg_raised.mix(k.warn_soft, 0.45))
-        }
+        RiskCategory::Payment | RiskCategory::Delete => (k.danger, k.diff_del),
+        RiskCategory::ExternalSend | RiskCategory::SensitiveSubmit => (k.warn, k.warn_soft),
     }
 }
 
@@ -161,6 +155,7 @@ fn risk_badge(q: &Question, risk: &RiskSummary, k: &Tokens) -> V {
     .key(format!("risk-badge-{}", q.question))
     .role(Role::Group)
     .label(risk.category.label())
+    .border(0.0, Color::TRANSPARENT)
     .shrink(0.0);
     row()
         .gap(SPACE_2)
@@ -282,16 +277,12 @@ pub fn card(
         .shrink(0.0)
         .gap(SPACE_2);
     if framed {
-        // weft's card: a raised surface with a line round it, tinted by what is at stake.
-        let ring = match &q.risk {
-            Some(risk) => risk_palette(risk.category, k).0,
-            None => k.warn,
+        // A wash of what is at stake, and no line: it is the one lit thing on the page.
+        let wash = match &q.risk {
+            Some(risk) => risk_palette(risk.category, k).1,
+            None => k.warn_soft,
         };
-        c = c
-            .pad(SPACE_4)
-            .radius(RADIUS_L)
-            .fill(k.bg_raised)
-            .border(1.0, ring.with_alpha(0.45));
+        c = c.pad(SPACE_4).radius(RADIUS_L).fill(wash);
     } else {
         c = c.pad_edges(Edges {
             top: SPACE_1,

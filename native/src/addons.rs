@@ -365,9 +365,9 @@ pub fn error_line(k: &Tokens, s: &str) -> V {
     words(s, SIZE_UI, LEADING, k.danger).role(Role::Alert)
 }
 
-/// `.rows`: the tiles of a list, `--space-1` apart.
+/// `.rows`: the tiles of a list, `--space-2` apart.
 pub fn rows(items: Vec<V>) -> V {
-    col().gap(SPACE_1).children(items)
+    col().gap(SPACE_2).children(items)
 }
 
 /// `.rows li`: a tile of its own. `line` is its first line (what it is, its buttons); what
@@ -376,11 +376,10 @@ pub fn tile(k: &Tokens, key: String, line: V, more: Vec<V>) -> V {
     col()
         .key(key)
         .min_h(ROW_H_L)
-        .pad_xy(SPACE_4 - 1.0, SPACE_2 - 1.0)
+        .pad_xy(SPACE_4, SPACE_3)
         .gap(SPACE_3)
         .radius(RADIUS_L)
-        .fill(k.bg_raised)
-        .border(1.0, k.border)
+        .fill(k.bg_card)
         .justify(weft::Justify::Center)
         .child(line)
         .children(more)

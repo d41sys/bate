@@ -186,7 +186,7 @@ pub fn browser_banner(app: &App, k: &Tokens, bot: &Bot) -> Option<V> {
     Some(out.pad_xy(0.0, SPACE_1))
 }
 
-/// Compact Zinc banner shown while the open conversation is temporary (ephemeral), with a
+/// Compact banner shown while the open conversation is temporary (ephemeral), with a
 /// "Keep conversation" action calling `promote_conversation`.
 pub fn ephemeral_banner(app: &App, k: &Tokens) -> Option<V> {
     let conv = app.open_conversation_meta()?;

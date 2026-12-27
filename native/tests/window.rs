@@ -432,7 +432,7 @@ fn the_system_switching_between_light_and_dark_keeps_bates_colours() {
         };
         let close = |a: [u8; 3], b: [u8; 3]| a.iter().zip(b).all(|(x, y)| x.abs_diff(y) <= 1);
         assert!(
-            close(side, rgb(if dark { k.bg } else { k.bg_side })),
+            close(side, rgb(k.bg_side)),
             "{scheme:?}: the sidebar is {side:?}"
         );
         assert!(
@@ -441,50 +441,6 @@ fn the_system_switching_between_light_and_dark_keeps_bates_colours() {
             rgb(bar.colors.line_strong)
         );
     }
-}
-
-// ---- The message box's ring follows the focus ----
-
-/// The colours of the shadows under the box the message box is in.
-fn box_shadows(rt: &mut Runtime<App>) -> Vec<weft::Color> {
-    let boxed = rt.rect_of(native::app::BOX).expect("the box is there");
-    rt.frame()
-        .cmds
-        .iter()
-        .filter_map(|c| match c {
-            Cmd::Shadow { rect, color, .. }
-                if (rect.x - boxed.x).abs() < 0.5 && (rect.y - boxed.y).abs() < 0.5 =>
-            {
-                Some(*color)
-            }
-            _ => None,
-        })
-        .collect()
-}
-
-#[test]
-fn the_message_boxs_ring_is_stronger_while_the_focus_is_in_it() {
-    let mut w = opened("b1");
-    // `opened` focuses the box by pressing a row; start from the box not focused.
-    w.rt.update(|_, act| act.focus("bot-b2"));
-    let resting = box_shadows(&mut w.rt);
-    assert_eq!(resting.len(), 1, "a ring and no fall: {resting:?}");
-    w.rt.update(|_, act| act.focus(COMPOSER));
-    let writing = box_shadows(&mut w.rt);
-    assert_eq!(writing.len(), 1);
-    assert!(
-        writing[0].a > resting[0].a,
-        "the ring: {} then {}",
-        resting[0].a,
-        writing[0].a
-    );
-    assert_eq!(
-        writing,
-        native::tokens::shadow_box(Scheme::Light, true)
-            .iter()
-            .map(|s| s.color)
-            .collect::<Vec<_>>()
-    );
 }
 
 // ---- A working mark breathes, and holds still when motion is reduced ----
@@ -2412,13 +2368,15 @@ fn the_drawer_keeps_its_pages_in_sight_and_uses_a_window_800_high() {
         last.y + last.h <= rows.y + rows.h + 0.5,
         "the last bot: {last:?} in {rows:?}"
     );
-    for key in ["new-conversation", "addons", "settings"] {
+    for key in ["addons", "settings"] {
         let row = by_key(&mut w.rt, key);
         assert!(
             row.y >= rows.y + rows.h && row.y + row.h <= 800.0,
             "{key}: {row:?} {rows:?}"
         );
     }
+    let new = by_key(&mut w.rt, "new-conversation");
+    assert!(new.y + new.h <= rows.y, "{new:?} is over {rows:?}");
     assert!(rows.h > 470.0, "the list has the height: {rows:?}");
     let foot = by_key(&mut w.rt, "pause-bar");
     assert!(

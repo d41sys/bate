@@ -86,11 +86,6 @@ fn the_column_is_centred_and_as_wide_as_the_chat_width_at_most() {
     let main_pad = px(&words(&rule("main", "padding"))[1]);
     let chat_w = px("var(--thread-w)");
     let side_w = px(&words(&rule(".app", "grid-template-columns"))[0]);
-    let app_pad = words(&rule(".app", "padding"))
-        .iter()
-        .map(|p| px(p))
-        .collect::<Vec<_>>();
-    let (right, left) = (app_pad[1], app_pad[3]);
     for width in [1568.0, 1200.0, 900.0, 700.0] {
         let mut w = page_sized((width, 917.0));
         let side_w = if width < native::tokens::DRAWER_W {
@@ -98,8 +93,9 @@ fn the_column_is_centred_and_as_wide_as_the_chat_width_at_most() {
         } else {
             side_w
         };
-        let main_x = side_w + left;
-        let main_w = width - side_w - left - right;
+        // The page meets the sidebar and the window's edge.
+        let main_x = side_w;
+        let main_w = width - side_w;
         let room = main_w - 2.0 * main_pad;
         let column = by_key(&mut w.rt, "box");
         close(
@@ -112,16 +108,15 @@ fn the_column_is_centred_and_as_wide_as_the_chat_width_at_most() {
             main_x + main_w / 2.0,
             &format!("column centre at {width}"),
         );
-        // A message of the person's ends at the column's end, inside its bubble's padding.
+        // The person's message is a band as wide as the column, its words inside its padding.
         let said = by_text(
             &mut w.rt,
             "Yes, please. Start with the plums and keep it short.",
         );
-        let bubble_pad = px(&words(&rule(".bubble", "padding"))[1]);
         close(
-            said.x + said.w + bubble_pad,
-            column.x + column.w,
-            &format!("a message's end at {width}"),
+            said.x,
+            column.x + native::tokens::SPACE_4,
+            &format!("a message's words at {width}"),
         );
     }
 }
@@ -159,14 +154,24 @@ fn the_message_box_has_the_padding_the_text_and_the_height_of_the_stylesheet() {
     let mut w = page_sized(PAGE);
     let area = by_key(&mut w.rt, COMPOSER);
     let boxed = by_key(&mut w.rt, "box");
-    let pad = words(&rule(".composer", "padding"));
-    close(area.x - boxed.x, px(&pad[1]), "the box's side padding");
-    close(area.y - boxed.y, px(&pad[0]), "the box's top padding");
-    let field_pad = words(&rule(".composer textarea", "padding"));
+    let pad = native::tokens::SPACE_2;
+    close(area.x - boxed.x, pad, "the box's side padding");
+    close(area.y - boxed.y, pad, "the box's top padding");
+    let send = by_key(&mut w.rt, "send");
+    close(
+        boxed.x + boxed.w - (send.x + send.w),
+        pad,
+        "the padding beside Send",
+    );
+    close(
+        boxed.y + boxed.h - (send.y + send.h),
+        pad,
+        "the padding under Send",
+    );
     let line = px(&rule(".composer textarea", "line-height"));
     close(
         area.h,
-        line + 2.0 * px(&field_pad[0]),
+        line + 2.0 * native::tokens::SPACE_1,
         "a one-line message box",
     );
     // The placeholder is drawn somewhere inside the field.
@@ -348,9 +353,8 @@ fn a_question_is_as_big_as_the_stylesheets_card_and_its_buttons() {
     let (font, line) = body_font();
     // The title is the first thing in the card, at its padding, in the body's size and line.
     let title = by_text(&mut w.rt, "Run a command");
-    // Inside the card's line, which is one px.
-    close(title.x - card.x, pad + 1.0, "the card's side padding");
-    close(title.y - card.y, pad + 1.0, "the card's top padding");
+    close(title.x - card.x, pad, "the card's side padding");
+    close(title.y - card.y, pad, "the card's top padding");
     text_matches(
         &mut w.rt,
         "Run a command",
@@ -380,15 +384,11 @@ fn a_question_is_as_big_as_the_stylesheets_card_and_its_buttons() {
         weft_kit::ButtonSize::Small.height(),
         "a button's height is the kit's",
     );
-    close(
-        allow.x - card.x,
-        pad + 1.0,
-        "the first button is at the padding",
-    );
+    close(allow.x - card.x, pad, "the first button is at the padding");
     let deny = by_key(&mut w.rt, "answer-q-bram-Deny");
     close(
         deny.x + deny.w,
-        card.x + card.w - pad - 1.0,
+        card.x + card.w - pad,
         "Deny is at the end of the card's room",
     );
     close(

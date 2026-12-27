@@ -1,7 +1,7 @@
 //! Read-only context window inspector popover (`context_report`).
 //!
 //! Shows aggregate token usage across system instructions, memory, skills, connectors, history,
-//! and tool outputs, plus the input budget and compaction threshold, styled strictly with Zinc
+//! and tool outputs, plus the input budget and compaction threshold, styled strictly with Bate's
 //! tokens.
 
 use crate::app::App;
@@ -111,8 +111,8 @@ pub fn popover(app: &App, k: &Tokens) -> V {
         .gap(SPACE_2)
         .pad(SPACE_3)
         .fill(k.bg_raised)
-        .radius(RADIUS_L)
-        .shadows(shadow_2(k.scheme));
+        .radius(RADIUS_BUBBLE)
+        .shadows(edge(k.scheme));
 
     let head = row()
         .align(Align::Center)

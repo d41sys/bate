@@ -194,8 +194,7 @@ pub fn card(
         .pad_xy(SPACE_4, SPACE_3)
         .gap(SPACE_2)
         .radius(RADIUS_L)
-        .fill(k.bg_raised)
-        .border(1.0, k.border)
+        .fill(k.bg_card)
         .child(header)
         .child(
             text(&card.title)
@@ -260,12 +259,7 @@ pub fn action(
         }
         ActionStatus::Dismissed => weft_kit::Tone::Neutral,
     };
-    let pill = |words: &str, tone| {
-        controls::kit_cx_small(k.scheme, |cx| {
-            weft_kit::Tag::new(words).tone(tone).build(cx)
-        })
-        .shrink(0.0)
-    };
+    let pill = |words: &str, tone| controls::tag(k, words, tone);
     let mut head = wrap_row().gap(SPACE_2).align(Align::Center).child(
         text(&act.label)
             .font_size(SIZE_UI)

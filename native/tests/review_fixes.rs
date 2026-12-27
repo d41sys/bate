@@ -472,7 +472,7 @@ fn a_failed_turn_reads_as_a_failure() {
 }
 
 #[test]
-fn an_opened_run_has_one_border_round_a_thing_and_cuts_no_line() {
+fn an_opened_run_has_no_border_and_cuts_no_line() {
     let long: String = (1..30).map(|i| format!("row {i:02}\n")).collect();
     let data = transcript(
         "b6",
@@ -508,7 +508,7 @@ fn an_opened_run_has_one_border_round_a_thing_and_cuts_no_line() {
                     && rect.x + rect.w >= output.x + output.w - 0.5)
         })
         .count();
-    assert_eq!(around, 1, "boxes round the output");
+    assert_eq!(around, 0, "boxes round the output");
     let body = find(&rt.tree(), &|n| {
         n["key"]
             .as_str()
@@ -1011,12 +1011,18 @@ fn before_the_context_is_known_its_control_shows_an_empty_ring() {
     assert!(ring);
 }
 
-/// Whether a line is drawn round `area`.
-fn outlined(rt: &mut Runtime<App>, area: Bounds) -> bool {
-    rt.frame().cmds.iter().any(|c| {
-        matches!(c, Cmd::Border { rect, .. }
-            if (rect.x - area.x).abs() < 1.0 && (rect.w - area.w).abs() < 1.0
-                && (rect.y - area.y).abs() < 1.0)
+/// The colour of the words in `area`.
+fn words_color(rt: &mut Runtime<App>, area: Bounds) -> Option<weft::Color> {
+    rt.frame().cmds.iter().find_map(|c| match c {
+        Cmd::Text { origin, colors, .. }
+            if origin.x >= area.x
+                && origin.x <= area.x + area.w
+                && origin.y >= area.y
+                && origin.y <= area.y + area.h =>
+        {
+            colors.first().copied()
+        }
+        _ => None,
     })
 }
 
@@ -1026,8 +1032,9 @@ fn a_button_that_cannot_be_pressed_yet_is_told_apart_from_one_that_can() {
     press_key(&mut rt, "new-project");
     let add = by_key(&mut rt, "dialog-add-name");
     let cancel = by_key(&mut rt, native::projects::CANCEL);
-    assert!(outlined(&mut rt, add), "the one that waits is an outline");
-    assert!(!outlined(&mut rt, cancel), "the one that can is filled");
+    let k = native::tokens::Tokens::of(weft::Scheme::Light);
+    assert_eq!(words_color(&mut rt, add), Some(k.fg_muted), "it waits");
+    assert_eq!(words_color(&mut rt, cancel), Some(k.fg), "it can");
 }
 
 #[test]

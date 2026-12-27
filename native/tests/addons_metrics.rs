@@ -51,7 +51,7 @@ fn a_row_is_a_tile_with_the_padding_the_gap_and_the_height_of_the_stylesheet() {
     let tracker = by_key(&mut w.rt, "connector-tracker");
     close(
         tracker.y - (docs.y + docs.h),
-        px(&rule(".rows", "gap")),
+        native::tokens::SPACE_2,
         "the gap between two rows",
     );
     let pad = words(&rule(".rows li", "padding"));

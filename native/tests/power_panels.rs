@@ -1508,19 +1508,6 @@ fn start_study_shows_what_is_handed_over_and_starts_once_with_what_was_shown() {
 }
 
 #[test]
-fn the_panel_of_a_study_has_an_edge() {
-    let (mut w, _) = study_today(study_preview(json!({})));
-    press(&mut w, "today-study-b1-k1");
-    idle(&mut w);
-    let panel = by_key(&mut w.rt, "today-study-panel");
-    let edged = w.rt.frame().cmds.iter().any(|c| {
-        matches!(c, weft_gfx::Cmd::Border { rect, .. }
-            if (rect.w - panel.w).abs() < 0.5 && (rect.h - panel.h).abs() < 0.5)
-    });
-    assert!(edged, "{panel:?}");
-}
-
-#[test]
 fn the_cards_summary_is_shown_whole_and_goes_only_when_it_is_switched_on() {
     let summary = "Frost is due on Friday night.\nCover the young pears.";
     for switched_on in [false, true] {

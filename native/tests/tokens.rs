@@ -103,8 +103,8 @@ fn the_theme_is_made_of_the_tokens() {
         assert_eq!(theme.colors.page, k.bg);
         assert_eq!(theme.colors.line, k.border);
         assert_eq!(theme.colors.accent, k.accent);
-        assert_eq!(theme.text.md.size, 16.0);
-        assert_eq!(theme.text.md.line, 28.0);
+        assert_eq!(theme.text.md.size, native::tokens::SIZE_CHAT);
+        assert_eq!(theme.text.md.line, native::tokens::LEADING_CHAT);
     }
     assert_ne!(
         tokens::theme(Scheme::Light).colors.page,
@@ -112,29 +112,19 @@ fn the_theme_is_made_of_the_tokens() {
     );
 }
 
-/// Nothing on the page casts a shadow: a sheet, a card and the message box have one faint line
-/// round them, and only what floats over other content has one small soft shadow besides.
+/// Nothing casts a shadow, not even what floats: that has one thin line round it.
 #[test]
-fn only_what_floats_casts_a_shadow() {
+fn nothing_casts_a_shadow() {
     for scheme in [Scheme::Light, Scheme::Dark] {
-        for flat in [
-            tokens::shadow_0(scheme),
-            tokens::shadow_1(scheme),
-            tokens::shadow_box(scheme, false),
-            tokens::shadow_box(scheme, true),
-        ] {
-            assert_eq!(flat.len(), 1, "{scheme:?}: {flat:?}");
-            let line = flat[0];
+        let edge = tokens::edge(scheme);
+        assert!(!edge.is_empty(), "{scheme:?}");
+        for line in edge {
             assert_eq!(
                 (line.offset.x, line.offset.y, line.blur, line.spread),
                 (0.0, 0.0, 0.0, 1.0),
                 "{scheme:?}: a line, not a shadow"
             );
         }
-        let floating = tokens::shadow_2(scheme);
-        let soft: Vec<_> = floating.iter().filter(|s| s.blur > 0.0).collect();
-        assert_eq!(soft.len(), 1, "{scheme:?}: {floating:?}");
-        assert!(soft[0].blur <= 24.0, "{scheme:?}: {floating:?}");
     }
 }
 

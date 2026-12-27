@@ -48,6 +48,8 @@ pub fn header(
     });
     let line = row()
         .gap(SPACE_2)
+        // As high with a button at its end as without, so that the tabs stay where they are.
+        .min_h(FIELD_H)
         .align(Align::Center)
         .child(words)
         .children(trailing);
@@ -75,10 +77,12 @@ pub fn header(
     }
     col()
         .key("header")
+        .titlebar()
         .shrink(0.0)
         .align(Align::Center)
         .pad_edges(Edges {
-            top: SPACE_2,
+            // Over tabs the name is on the line of the sidebar's first bar.
+            top: if tabs.is_some() { SPACE_1 } else { SPACE_4 },
             right: SPACE_5,
             // Tabs end the head with their line; without them the head ends in air, so that the
             // line under the title is read with the title and not with the first row.
@@ -98,6 +102,21 @@ pub fn header(
 /// How far the words of a tab stand from the start of the strip (the kit's tab: its label's
 /// padding).
 const TAB_INSET: f32 = SPACE_3;
+
+/// The name of a page with no tabs: large, as it alone says where the person is.
+pub fn page_title(k: &Tokens, name: &str) -> V {
+    row().key(TITLE).min_w(0.0).child(
+        text(name)
+            .role(Role::Heading)
+            .max_lines(1)
+            .font_size(SIZE_DISPLAY)
+            .letter_spacing(SIZE_DISPLAY * TRACKING_HEAD)
+            .line_height(LEADING_DISPLAY)
+            .weight(WEIGHT_STRONG)
+            .color(k.fg)
+            .shrink(1.0),
+    )
+}
 
 /// The page's name, a heading, with its face before it (a bot's).
 pub fn title(k: &Tokens, name: &str, face: Option<V>) -> V {

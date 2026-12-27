@@ -13,9 +13,9 @@ use bot_settings_world::*;
 use common::{px, rule, words};
 use support::*;
 
-/// A group's rows are on the kit's card: its 1px line, then the padding.
-const CARD_SIDE: f32 = 17.0;
-const CARD_TOP: f32 = 9.0;
+/// A group's rows are on a card with no line: its padding, at the sides and at the top.
+const CARD_SIDE: f32 = 16.0;
+const CARD_TOP: f32 = 8.0;
 
 /// `font: var(--size-ui)/var(--leading) ...` of `body`: size and line height.
 fn body_font() -> (f32, f32) {
@@ -37,7 +37,7 @@ fn a_group_has_its_margin_above_it_and_its_heading_is_the_h2_of_the_stylesheet()
     let above = px(&words(&margin)[0]);
     let heading = rule("h2", "font-size");
     let (size, line) = (px(&heading), px(&rule("h2", "line-height")));
-    let below = px(&words(&rule(".group > h2", "margin"))[2]);
+    let below = native::tokens::SPACE_2;
     // One group ends where the next one's margin begins.
     let (a, b) = (
         by_key(&mut w.rt, "group-pause"),
@@ -96,7 +96,7 @@ fn a_setting_has_the_height_the_padding_and_the_lines_of_the_stylesheet() {
     let heading = by_text_under(&mut w.rt, "group-may", "What the bot may do");
     close(
         row_top,
-        heading.y + heading.h + px(&words(&rule(".group > h2", "margin"))[2]) + CARD_TOP,
+        heading.y + heading.h + native::tokens::SPACE_2 + CARD_TOP,
         "the first row begins under the heading",
     );
     // A hint is the small line under the title, with nothing between.
