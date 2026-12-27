@@ -561,13 +561,13 @@ impl App {
             self.to_end = true;
         }
         self.was_loaded = self.state.loaded;
-        if let Some(composed) = self.state.compose.take() {
-            let words = !composed.text.is_empty();
-            self.text = composed.text;
-            self.editing = composed.editing;
-            if words {
-                act.focus(COMPOSER);
-            }
+        if let Some(words) = self.state.compose.take() {
+            self.text = words;
+            self.editing = None;
+            act.focus(COMPOSER);
+        }
+        if let Some((bot, conversation)) = self.state.forked.take() {
+            self.switch(&bot, &conversation);
         }
         if self.panel.is_some() {
             self.state.forget_returned();
@@ -589,12 +589,20 @@ impl App {
         if self.editing.is_some() {
             return false;
         }
-        let returned = self.state.take_returned();
+        let mut returned = self.state.take_returned();
+        let any = !returned.is_empty();
+        // An edit whose message is there still is gone on with, if it has the box to itself.
+        if self.text.is_empty()
+            && self.state.files.is_empty()
+            && let [one] = returned.as_mut_slice()
+        {
+            self.editing = one.instead.take();
+        }
         // Each goes before what is there, so the last one first.
         for message in returned.iter().rev() {
-            self.take_back(message);
+            self.take_back(&message.text);
         }
-        !returned.is_empty()
+        any
     }
 
     /// A message that did not go is in the box again, before what was typed since, and its files
@@ -806,6 +814,11 @@ impl App {
         if self.state.open.as_ref().is_none_or(|o| o.bot != bot) {
             crate::jobs::close(self);
         }
+        self.switch(bot, conversation);
+    }
+
+    /// Puts `conversation` of `bot` in the place of the open one, whatever page is in front.
+    fn switch(&mut self, bot: &str, conversation: &str) {
         self.flush_draft();
         self.stop_reading();
         self.cancel_voice_ptt();
@@ -1069,6 +1082,10 @@ impl App {
         };
         let conv = open.conversation.clone();
         let text = self.text.clone();
+        // Too long to be saved: it stays what the box has.
+        if text.len() > crate::state::MAX_DRAFT_BYTES {
+            return;
+        }
         let key = (
             open.bot.clone(),
             conv.clone().unwrap_or_default(),
@@ -1079,10 +1096,8 @@ impl App {
             return;
         }
         let requests = self.state.set_draft(&open.bot, conv.as_deref(), &text);
-        if !requests.is_empty() {
-            self.draft_last_sent = Some(key);
-            self.send_all(requests);
-        }
+        self.draft_last_sent = Some(key);
+        self.send_all(requests);
     }
 
     /// What the next message says: the box's words, with the files that went to the service
@@ -1165,7 +1180,10 @@ impl App {
             return;
         }
         let nonce = self.nonce();
-        let requests = self.state.send("Continue.", &nonce);
+        let mut requests = self.state.send("Continue.", &nonce);
+        if !requests.is_empty() {
+            requests.extend(self.state.draft_again());
+        }
         self.send_all(requests);
         self.refold();
         self.to_end = true;
@@ -1177,6 +1195,7 @@ impl App {
         if !self.free() || !self.can_go_back() {
             return;
         }
+        self.flush_draft();
         self.editing = Some(entry.to_owned());
         self.text = text.to_owned();
         act.focus(COMPOSER);
@@ -1184,10 +1203,15 @@ impl App {
 
     /// Cancel, on the line that says a message is being edited.
     pub fn cancel_edit(&mut self) {
+        self.end_edit();
+        self.take_returned();
+    }
+
+    /// The box holds again what it held before a message was edited in it.
+    fn end_edit(&mut self) {
         self.editing = None;
         self.rewind_keep_lesson = false;
-        self.text.clear();
-        self.take_returned();
+        self.text = self.state.draft_here().to_owned();
     }
 
     /// Fork on a message of the person's: a new conversation from before it, with its words in the
@@ -1199,8 +1223,10 @@ impl App {
         let keep = self.rewind_keep_lesson;
         let requests = self.state.fork_with_lesson(entry, text, keep);
         self.send_all(requests);
-        self.editing = None;
         self.rewind_keep_lesson = false;
+        if self.editing.is_some() {
+            self.end_edit();
+        }
     }
 
     /// The bot goes on from a summary of the older messages: offered while it can take one.
@@ -1652,8 +1678,8 @@ impl App {
     /// The person sends what is in the message box. While the bot works the service queues the
     /// message, or, with `steer`, it goes into the turn that runs (not for an installed agent,
     /// which cannot take it). A message while a question waits denies the question: "not this,
-    /// do that", and the bot reads it as a steer. A message that replaces another (Edit) stays in
-    /// the box until the service has it. True when it went.
+    /// do that", and the bot reads it as a steer. After a message that replaces another (Edit) the
+    /// box holds again what it held before. True when it went.
     pub fn submit(&mut self, steer: bool) -> bool {
         let message = self.message();
         let Some(bot) = self.bot() else {
@@ -1702,7 +1728,10 @@ impl App {
             self.stop_reading();
             self.cancel_voice_ptt();
             self.send_all(requests);
-            self.rewind_keep_lesson = false;
+            self.end_edit();
+            self.state.files.clear();
+            self.state.compacted = false;
+            self.refold();
             self.to_end = true;
             return true;
         }
@@ -1719,6 +1748,7 @@ impl App {
         self.send_all(requests);
         self.text.clear();
         self.draft_dirty = false;
+        self.state.draft_sent();
         if let Some(open) = &self.state.open {
             self.draft_last_sent = Some((
                 open.bot.clone(),

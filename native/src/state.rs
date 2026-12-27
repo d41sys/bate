@@ -15,7 +15,7 @@ use serde::Deserialize;
 use serde::de::{DeserializeOwned, Deserializer, SeqAccess, Visitor};
 use serde_json::value::RawValue;
 use serde_json::{Map, Value, json};
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::fmt;
 
 /// The protocol the window speaks.
@@ -261,9 +261,15 @@ pub struct State {
     pub links: Vec<String>,
     /// The open conversation was compacted just now, and nothing has been sent since.
     pub compacted: bool,
-    /// Words for the message box that a reply to a request asks for: a message that could not be
-    /// sent again, or the one a fork was made from. The window takes them once.
-    pub compose: Option<Composed>,
+    /// Words the message box starts with, in a conversation just opened. The window takes them once.
+    pub compose: Option<String>,
+    /// The bot and conversation a fork made, to be opened. The window takes it once.
+    pub forked: Option<(String, String)>,
+    /// What the message box of each conversation was last known to hold, as a draft: read from the
+    /// service, saved by the window, or empty when it was sent.
+    drafts: HashMap<Place, String>,
+    /// The drafts the service may not have: they go to it as soon as it is there again.
+    unsaved: BTreeSet<Place>,
     /// The messages the service refused, or that a lost connection took with it: each goes back into
     /// the message box of its conversation once that is open (`take_returned`).
     returned: Vec<Unsent>,
@@ -347,16 +353,13 @@ enum Asked {
     Rewind {
         follow: Follow,
     },
-    /// A message sent after a rewind. `edit`: the words are still in the message box, and are
-    /// emptied from it once the service has them; otherwise (Retry) they went with the rewind, and
-    /// go back into the box if the service refuses them.
-    Prompt {
-        message: Unsent,
-        edit: bool,
-    },
-    /// `rewind` with `fork`: the conversation made is opened, with `text` in the box.
+    /// The message sent after a rewind.
+    Prompt(Unsent),
+    /// `rewind` with `fork`, of a message of `conversation`: the one it makes is opened, with `text`
+    /// in the box.
     Fork {
         bot: String,
+        conversation: Option<String>,
         text: String,
     },
     Compact,
@@ -385,8 +388,9 @@ enum Asked {
     Send(Unsent),
     /// `abort` and the like: nothing to do with the reply but keep a refusal.
     Other,
-    /// Background sync commands (`mark_seen`, `set_draft`): ignore refusals so they never replace
-    /// the window's error banner.
+    /// `set_draft`, for the text in `drafts`.
+    SaveDraft(Place),
+    /// `mark_seen`: like `SaveDraft`, a refusal says nothing in the window's banner.
     Quiet,
 }
 
@@ -422,7 +426,7 @@ impl Asked {
             | Asked::ResumeQueue { .. }
             | Asked::Answer { .. }
             | Asked::Rewind { .. }
-            | Asked::Prompt { .. }
+            | Asked::Prompt(_)
             | Asked::Fork { .. }
             | Asked::Compact
             | Asked::Export { .. }
@@ -431,6 +435,7 @@ impl Asked {
             | Asked::Run { .. }
             | Asked::Send(_)
             | Asked::Other
+            | Asked::SaveDraft(_)
             | Asked::Quiet => None,
         }
     }
@@ -442,7 +447,7 @@ impl Asked {
     fn changes(&self) -> bool {
         matches!(
             self,
-            Asked::Rewind { .. } | Asked::Prompt { .. } | Asked::Fork { .. } | Asked::Compact
+            Asked::Rewind { .. } | Asked::Prompt(_) | Asked::Fork { .. } | Asked::Compact
         )
     }
 }
@@ -478,6 +483,17 @@ impl Sending {
     }
 }
 
+/// A bot and one of its conversations, or with `None` its current one.
+type Place = (String, Option<String>);
+
+/// A message that goes back into the message box.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Returned {
+    pub text: String,
+    /// The nonce of the message it was to replace, which is there still.
+    pub instead: Option<String>,
+}
+
 /// A message as it can be given back to the person.
 #[derive(Debug, Clone)]
 struct Unsent {
@@ -488,8 +504,13 @@ struct Unsent {
     /// `None` for a steer.
     nonce: Option<String>,
     text: String,
-    /// The number of the conversation's last item when it was sent.
+    /// The number of the conversation's last item when it was sent, or that of the message it is to
+    /// replace.
     after: i64,
+    /// While the conversation has yet to go back: the nonce of the message it is to replace.
+    instead: Option<String>,
+    /// The person wrote it (Edit); otherwise the message is only sent again (Retry).
+    edit: bool,
 }
 
 impl Unsent {
@@ -541,17 +562,6 @@ struct Follow {
     command: &'static str,
     fields: Value,
     message: Unsent,
-    /// The nonce of the message it takes the place of.
-    entry: String,
-    edit: bool,
-}
-
-/// What goes back into the message box.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Composed {
-    pub text: String,
-    /// The nonce of the message being edited: sending replaces it and what followed.
-    pub editing: Option<String>,
 }
 
 /// A file the person attached: it is sent to the service, which says where it put it.
@@ -877,6 +887,9 @@ impl State {
             links: Vec::new(),
             compacted: false,
             compose: None,
+            forked: None,
+            drafts: HashMap::new(),
+            unsaved: BTreeSet::new(),
             returned: Vec::new(),
             lost: Vec::new(),
             sending: Vec::new(),
@@ -1202,6 +1215,8 @@ impl State {
             self.kept.retain(|k| k.bot != open.bot);
             self.returned.retain(|m| m.bot != open.bot);
             self.lost.retain(|m| m.bot != open.bot);
+            self.drafts.retain(|place, _| place.0 != open.bot);
+            self.unsaved.retain(|place| place.0 != open.bot);
             self.listed_of.remove(&open.bot);
         }
         self.conversations.clear();
@@ -1278,6 +1293,8 @@ impl State {
             nonce: nonce.map(str::to_owned),
             text: text.to_owned(),
             after: self.items.last().map_or(0, Item::id),
+            instead: None,
+            edit: false,
         });
         self.request(asked, command, fields)
     }
@@ -1303,14 +1320,17 @@ impl State {
 
     /// The messages that go back into the box of the open conversation, the first sent first, once
     /// the service has said what is in it (its draft is in the box then).
-    pub fn take_returned(&mut self) -> Vec<String> {
+    pub fn take_returned(&mut self) -> Vec<Returned> {
         let Some(open) = self.open.as_ref().filter(|_| self.loaded && !self.opening) else {
             return Vec::new();
         };
         let conversation = open.conversation.as_deref().unwrap_or_default();
         (self.returned)
             .extract_if(.., |m| m.is_for(&open.bot, conversation))
-            .map(|m| m.text)
+            .map(|m| Returned {
+                text: m.text,
+                instead: m.instead,
+            })
             .collect()
     }
 
@@ -1420,16 +1440,79 @@ impl State {
         self.ask_draft().into_iter().collect()
     }
 
-    /// Persists or clears the unsent composer draft for `(bot, conversation)` (`set_draft`).
+    /// Saves `text` as the draft of a conversation. Without a connection it is kept, and goes to the
+    /// service when that is there again.
     pub fn set_draft(&mut self, bot: &str, conversation: Option<&str>, text: &str) -> Vec<String> {
-        if self.connection != Connection::Connected || text.len() > MAX_DRAFT_BYTES {
+        if text.len() > MAX_DRAFT_BYTES {
             return Vec::new();
         }
-        let mut fields = json!({"bot": bot, "text": text});
-        if let Some(conversation) = conversation {
+        let place = (bot.to_owned(), conversation.map(str::to_owned));
+        self.drafts.insert(place.clone(), text.to_owned());
+        if self.connection != Connection::Connected {
+            self.unsaved.insert(place);
+            return Vec::new();
+        }
+        self.save_draft(place).into_iter().collect()
+    }
+
+    /// `set_draft` with what `drafts` has for `place`.
+    fn save_draft(&mut self, place: Place) -> Option<String> {
+        let mut fields = json!({"bot": place.0, "text": self.drafts.get(&place)?});
+        if let Some(conversation) = &place.1 {
             fields["conversation"] = json!(conversation);
         }
-        vec![self.request(Asked::Quiet, "set_draft", fields)]
+        Some(self.request(Asked::SaveDraft(place), "set_draft", fields))
+    }
+
+    /// The draft of the open conversation is saved again: the service drops it with any message it
+    /// takes, also one that did not come from the box.
+    pub fn draft_again(&mut self) -> Option<String> {
+        let open = self.open.clone()?;
+        self.draft_again_in((open.bot, open.conversation))
+    }
+
+    fn draft_again_in(&mut self, place: Place) -> Option<String> {
+        self.drafts.get(&place).filter(|text| !text.is_empty())?;
+        self.save_draft(place)
+    }
+
+    /// What was in the box of the open conversation before a message was edited in it.
+    pub fn draft_here(&self) -> &str {
+        (self.open.clone())
+            .and_then(|open| self.drafts.get(&(open.bot, open.conversation)))
+            .map_or("", String::as_str)
+    }
+
+    /// The box of the open conversation was emptied by sending what was in it.
+    pub fn draft_sent(&mut self) {
+        if let Some(open) = self.open.clone() {
+            let place = (open.bot, open.conversation);
+            self.unsaved.remove(&place);
+            self.drafts.insert(place, String::new());
+        }
+    }
+
+    /// The service says `draft` is that of `conversation`, the open one: which is so unless the
+    /// window's own is on its way, or the draft is what a message was made of that now goes back.
+    fn draft_came(&mut self, conversation: &str, draft: Option<String>) {
+        let Some(bot) = self.open.as_ref().map(|open| open.bot.clone()) else {
+            return;
+        };
+        // One saved before the service had said which conversation is open.
+        let early = self.drafts.remove(&(bot.clone(), None));
+        let place = (bot, Some(conversation.to_owned()));
+        let is_here = |of: &Place| of.0 == place.0 && (of.1.is_none() || of.1 == place.1);
+        let saving =
+            (self.asked.values()).any(|asked| matches!(asked, Asked::SaveDraft(of) if is_here(of)));
+        let own = early.or_else(|| self.drafts.get(&place).cloned());
+        let goes_back = (self.returned.iter()).any(|m| m.is_for(&place.0, conversation));
+        let text = match own {
+            Some(own) if saving || own.is_empty() && goes_back => own,
+            _ => draft.unwrap_or_default(),
+        };
+        self.draft = (!text.is_empty()).then(|| text.clone());
+        self.draft_synced = self.draft_synced.wrapping_add(1);
+        self.drafts.insert(place, text);
     }
 
     /// The person answers `question` of the open conversation with `choice`, one of its options.
@@ -1565,7 +1648,8 @@ impl State {
 
     /// The person sends `text` in the place of the message `entry` (Edit): the conversation goes
     /// back to just before it, then the words go in as a new message under `nonce` or, with
-    /// `steer`, into the turn that runs. They stay in the message box until the service has them.
+    /// `steer`, into the turn that runs. They are shown there at once, and go back to the person if
+    /// either is refused or lost.
     pub fn replace(&mut self, entry: &str, text: &str, nonce: &str, steer: bool) -> Vec<String> {
         self.replace_with_options(entry, text, nonce, steer, false, false)
     }
@@ -1619,14 +1703,21 @@ impl State {
                 conversation: open.and_then(|o| o.conversation),
                 nonce: fields["nonce"].as_str().map(str::to_owned),
                 text: text.to_owned(),
-                after: 0,
+                after: (self.items.iter())
+                    .find(|item| matches!(item, Item::User(said) if said.nonce == entry))
+                    .map_or(0, Item::id),
+                instead: Some(entry.to_owned()),
+                edit,
             },
             command,
             fields,
-            entry: entry.to_owned(),
-            edit,
         };
-        vec![self.request(Asked::Rewind { follow }, "rewind", rewind)]
+        let nonce = follow.message.nonce.clone();
+        let line = self.request(Asked::Rewind { follow }, "rewind", rewind);
+        if edit {
+            self.show_sending(nonce.as_deref(), text);
+        }
+        vec![line]
     }
 
     /// The person forks the conversation from before the message `entry`: the one the service
@@ -1649,6 +1740,7 @@ impl State {
         }
         let asked = Asked::Fork {
             bot: open.bot,
+            conversation: fields["conversation"].as_str().map(str::to_owned),
             text: text.to_owned(),
         };
         vec![self.request(asked, "rewind", fields)]
@@ -2006,17 +2098,12 @@ impl State {
         let from = self.lost.len();
         self.lost
             .extend(self.asked.drain().filter_map(|(_, asked)| match asked {
-                Asked::Send(message)
-                | Asked::Prompt {
-                    message,
-                    edit: false,
-                } => Some(message),
-                // Whether it went back is told by the message it was to replace: that one is there
-                // still, or its words are nowhere.
-                Asked::Rewind { follow } if !follow.edit => Some(Unsent {
-                    nonce: Some(follow.entry),
-                    ..follow.message
-                }),
+                Asked::Send(message) | Asked::Prompt(message) => Some(message),
+                Asked::Rewind { follow } => Some(follow.message),
+                Asked::SaveDraft(place) => {
+                    self.unsaved.insert(place);
+                    None
+                }
                 _ => None,
             }));
         self.lost[from..].sort_by_key(|m| m.id);
@@ -2110,14 +2197,17 @@ impl State {
                     }
                     return Vec::new();
                 }
-                Asked::Draft { .. } | Asked::Quiet => {
+                Asked::Draft { .. } | Asked::SaveDraft(_) | Asked::Quiet => {
                     return Vec::new();
                 }
-                // A message sent again that the service refuses is not lost.
-                Asked::Prompt { message, edit } if !edit => {
-                    self.returned.push(message.clone());
+                // The message to replace is there still: only what the person wrote is given back.
+                Asked::Rewind { follow } => {
+                    self.keep_sending(|s| s.id != id);
+                    if follow.message.edit {
+                        self.returned.push(follow.message.clone());
+                    }
                 }
-                Asked::Send(message) => {
+                Asked::Send(message) | Asked::Prompt(message) => {
                     self.keep_sending(|s| s.id != id);
                     if message.nonce.is_some() {
                         self.queue
@@ -2135,7 +2225,12 @@ impl State {
             Asked::Hello => {
                 self.connection = Connection::Connected;
                 (self.listed, self.bots_came, self.projects_came) = (false, false, false);
-                let mut lines = vec![self.ask_bots(), self.ask_projects(), self.ask_attention()];
+                // The drafts first: what is read after them has them.
+                let mut lines: Vec<String> = std::mem::take(&mut self.unsaved)
+                    .into_iter()
+                    .filter_map(|place| self.save_draft(place))
+                    .collect();
+                lines.extend([self.ask_bots(), self.ask_projects(), self.ask_attention()]);
                 if let Some(open) = self.open.clone() {
                     lines.push(self.ask_open(open.conversation));
                     lines.push(self.ask_conversations(&open.bot));
@@ -2200,25 +2295,18 @@ impl State {
                     command,
                     fields,
                     mut message,
-                    edit,
-                    ..
                 } = follow;
                 message.id = self.next_id + 1;
-                vec![self.request(Asked::Prompt { message, edit }, command, fields)]
-            }
-            Asked::Prompt { edit, .. } => {
-                if edit {
-                    // The words are in; the box and the files are empty again.
-                    self.compose = Some(Composed {
-                        text: String::new(),
-                        editing: None,
-                    });
-                    self.files.clear();
-                    self.compacted = false;
+                message.instead = None;
+                for sent in self.sending.iter_mut().filter(|s| s.id == id) {
+                    sent.id = message.id;
                 }
-                Vec::new()
+                let place = (message.bot.clone(), message.conversation.clone());
+                let mut lines = vec![self.request(Asked::Prompt(message), command, fields)];
+                lines.extend(self.draft_again_in(place));
+                lines
             }
-            Asked::Send(Unsent { nonce, text, .. }) => {
+            Asked::Send(Unsent { nonce, text, .. }) | Asked::Prompt(Unsent { nonce, text, .. }) => {
                 let queued =
                     serde_json::from_str::<Value>(data).is_ok_and(|reply| reply["queued"] == true);
                 let shown = self.sending.iter().any(|s| s.id == id);
@@ -2239,19 +2327,32 @@ impl State {
                 }
                 Vec::new()
             }
-            Asked::Fork { bot, text } => {
-                if !self.is_open(&bot) {
-                    return Vec::new();
-                }
+            Asked::Fork {
+                bot,
+                conversation,
+                text,
+            } => {
                 let Some(made) = self.read::<Made>("rewind", data) else {
                     return Vec::new();
                 };
-                let lines = self.open(&bot, Some(&made.conversation));
-                self.compose = Some(Composed {
+                self.returned.push(Unsent {
+                    id,
+                    bot: bot.clone(),
+                    conversation: Some(made.conversation.clone()),
+                    nonce: None,
                     text,
-                    editing: None,
+                    after: 0,
+                    instead: None,
+                    edit: false,
                 });
-                lines
+                // The person may have gone elsewhere: then it is in the list, and nothing moves.
+                let here = self.open.as_ref().is_some_and(|open| {
+                    open.bot == bot && (conversation.is_none() || open.conversation == conversation)
+                });
+                if here {
+                    self.forked = Some((bot, made.conversation));
+                }
+                Vec::new()
             }
             Asked::Compact => {
                 self.compacted = true;
@@ -2330,8 +2431,8 @@ impl State {
                             .is_none_or(|c| open.conversation.as_deref() == Some(c))
                 });
                 if here && let Some(reply) = self.read::<DraftReply>("get_draft", data) {
-                    self.draft = (!reply.draft.is_empty()).then_some(reply.draft);
-                    self.draft_synced = self.draft_synced.wrapping_add(1);
+                    let conversation = self.open.as_ref().and_then(|o| o.conversation.clone());
+                    self.draft_came(&conversation.unwrap_or_default(), Some(reply.draft));
                 }
                 Vec::new()
             }
@@ -2367,7 +2468,7 @@ impl State {
                 self.pages.saves.done(&key, value);
                 then.iter().filter_map(|key| self.refetch(key)).collect()
             }
-            Asked::Other | Asked::Quiet => Vec::new(),
+            Asked::Other | Asked::SaveDraft(_) | Asked::Quiet => Vec::new(),
         }
     }
 
@@ -2400,7 +2501,7 @@ impl State {
             }
         }
         self.items = history.items;
-        self.settle_sending(&conversation, &queue, history.running);
+        self.settle_sending(&conversation, &queue, history.running, history.first);
         self.revision += 1;
         self.context = history.context;
         self.running = history.running;
@@ -2413,8 +2514,7 @@ impl State {
             .retain(|asked, _| self.questions.iter().any(|q| q.question == *asked));
         self.queue = queue;
         self.queue_paused = queue_paused;
-        self.draft = draft.filter(|d| !d.is_empty());
-        self.draft_synced = self.draft_synced.wrapping_add(1);
+        self.draft_came(&conversation, draft);
         self.loaded = true;
         if let Some(open) = &mut self.open {
             open.conversation = Some(conversation);
@@ -2424,19 +2524,43 @@ impl State {
     /// `conversation` has been read, and its queue. What a lost connection took and is in neither goes
     /// back to the person. Of `sending` there stays what is still to be answered, and a steer the
     /// running turn has yet to take.
-    fn settle_sending(&mut self, conversation: &str, queue: &[Queued], running: bool) {
+    fn settle_sending(
+        &mut self,
+        conversation: &str,
+        queue: &[Queued],
+        running: bool,
+        first: Option<i64>,
+    ) {
         let bot = self.open.as_ref().map_or("", |open| open.bot.as_str());
         let mut gone = Vec::new();
-        for message in (self.lost).extract_if(.., |m| m.is_for(bot, conversation)) {
+        for mut message in (self.lost).extract_if(.., |m| m.is_for(bot, conversation)) {
             gone.push(message.id);
-            if !message.is_in(&self.items, queue) {
-                self.returned.push(message);
+            if let Some(entry) = &message.instead {
+                // Going back takes away the message and all after it: with only newer ones read, it
+                // did not.
+                let there = first.is_some_and(|first| first > message.after)
+                    || (self.items.iter())
+                        .any(|item| matches!(item, Item::User(said) if said.nonce == *entry));
+                if !there {
+                    message.instead = None;
+                } else if !message.edit {
+                    continue;
+                }
+            } else if message.is_in(&self.items, queue) {
+                continue;
             }
+            self.returned.push(message);
         }
         for sent in std::mem::take(&mut self.sending) {
             self.sending_revision += 1;
             let stays = match self.asked.get(&sent.id) {
-                Some(Asked::Send(m)) => m.is_for(bot, conversation) && !m.is_in(&self.items, queue),
+                Some(
+                    Asked::Send(m)
+                    | Asked::Prompt(m)
+                    | Asked::Rewind {
+                        follow: Follow { message: m, .. },
+                    },
+                ) => m.is_for(bot, conversation) && !m.is_in(&self.items, queue),
                 _ => sent.nonce.is_none() && running && !gone.contains(&sent.id),
             };
             if stays {
@@ -2633,6 +2757,13 @@ mod tests {
 
     fn history(conversation: &str, entries: Vec<Value>) -> Value {
         json!({"bot": {"id": "b1"}, "conversation": conversation, "history": entries, "more": false, "questions": [], "queue": []})
+    }
+
+    /// What goes back into the message box.
+    fn given_back(state: &mut State) -> Vec<String> {
+        (state.take_returned().into_iter())
+            .map(|m| m.text)
+            .collect()
     }
 
     /// Connected, with bot `b1` open at conversation `c1` holding the prompt `hi`.
@@ -3101,7 +3232,7 @@ mod tests {
         ));
         assert!(on_their_way(&state).is_empty());
         assert_eq!(texts(&state), ["user: hi", "user: do it"]);
-        assert!(state.take_returned().is_empty());
+        assert!(given_back(&mut state).is_empty());
     }
 
     #[test]
@@ -3110,7 +3241,7 @@ mod tests {
         let prompt = find(&state.send("do it", "n1"), "prompt");
         state.line(&refused(&prompt, "the bot is paused"));
         assert!(on_their_way(&state).is_empty());
-        assert_eq!(state.take_returned(), ["do it"]);
+        assert_eq!(given_back(&mut state), ["do it"]);
         assert_eq!(state.error.as_deref(), Some("the bot is paused"));
 
         // The person went elsewhere meanwhile: the words wait for them to come back, and are no
@@ -3122,15 +3253,15 @@ mod tests {
         assert!(state.line(&refused(&first, "no")).is_empty());
         assert!(state.line(&refused(&second, "no")).is_empty());
         state.line(&ok(&other, history("c9", Vec::new())));
-        assert!(state.take_returned().is_empty());
+        assert!(given_back(&mut state).is_empty());
         let back = find(&state.open("b1", Some("c1")), "open_bot");
         assert!(
-            state.take_returned().is_empty(),
+            given_back(&mut state).is_empty(),
             "its draft is not here yet"
         );
         state.line(&ok(&back, history("c1", Vec::new())));
-        assert_eq!(state.take_returned(), ["one", "two"]);
-        assert!(state.take_returned().is_empty());
+        assert_eq!(given_back(&mut state), ["one", "two"]);
+        assert!(given_back(&mut state).is_empty());
     }
 
     #[test]
@@ -3142,7 +3273,7 @@ mod tests {
         assert_eq!(waiting(&state), ["next"]);
         state.line(&refused(&prompt, "20 prompts are already waiting"));
         assert!(waiting(&state).is_empty());
-        assert_eq!(state.take_returned(), ["next"]);
+        assert_eq!(given_back(&mut state), ["next"]);
 
         // Its turn came before the list of the queue did.
         state.send("next", "n2");
@@ -3196,7 +3327,7 @@ mod tests {
                 state.line(&ok(&open, history("c1", entries)));
                 assert!(on_their_way(&state).is_empty());
                 assert!(waiting(&state).is_empty());
-                assert_eq!(state.take_returned(), back, "at work: {at_work}");
+                assert_eq!(given_back(&mut state), back, "at work: {at_work}");
             }
         }
     }
@@ -3219,7 +3350,7 @@ mod tests {
             }
             let open = connected_again(&mut state);
             state.line(&ok(&open, history("c1", entries)));
-            assert_eq!(state.take_returned(), back, "rewound: {rewound}");
+            assert_eq!(given_back(&mut state), back, "rewound: {rewound}");
             assert!(!state.changing());
         }
     }
@@ -3232,10 +3363,187 @@ mod tests {
         let prompt = find(&state.line(&ok(&rewind, json!({}))), "prompt");
         state.line(&ok(&other, history("c9", Vec::new())));
         state.line(&refused(&prompt, "no"));
-        assert!(state.take_returned().is_empty());
+        assert!(given_back(&mut state).is_empty());
         let back = find(&state.open("b1", Some("c1")), "open_bot");
         state.line(&ok(&back, history("c1", Vec::new())));
-        assert_eq!(state.take_returned(), ["hi"]);
+        assert_eq!(given_back(&mut state), ["hi"]);
+    }
+
+    #[test]
+    fn a_retry_of_a_message_older_than_what_is_read_again_gives_nothing_back() {
+        let mut state = opened();
+        state.retry("n0", "hi", "n1");
+        let open = connected_again(&mut state);
+        let newest = entry(9, json!({"type": "text", "delta": "Long after."}));
+        let mut page = history("c1", vec![newest.clone()]);
+        page["more"] = json!(true);
+        state.line(&ok(&open, page.clone()));
+        assert!(given_back(&mut state).is_empty(), "it is there still");
+
+        // An edit of it did not go either, and what it says is nowhere else.
+        let mut state = opened();
+        state.replace("n0", "hi there", "n1", false);
+        let open = connected_again(&mut state);
+        state.line(&ok(&open, page));
+        assert_eq!(given_back(&mut state), ["hi there"]);
+    }
+
+    #[test]
+    fn an_edit_that_did_not_go_comes_back_in_its_own_conversation() {
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        enum End {
+            RewindRefused,
+            PromptRefused,
+            RewindLost,
+            PromptLost,
+        }
+        let old = || entry(1, json!({"type": "prompt", "nonce": "n0", "text": "hi"}));
+        let new = || {
+            entry(
+                3,
+                json!({"type": "prompt", "nonce": "n1", "text": "hi there"}),
+            )
+        };
+        let words = |instead: Option<&str>| {
+            vec![Returned {
+                text: "hi there".to_owned(),
+                instead: instead.map(str::to_owned),
+            }]
+        };
+        for (end, there, back) in [
+            (End::RewindRefused, vec![old()], words(Some("n0"))),
+            (End::PromptRefused, vec![], words(None)),
+            (End::RewindLost, vec![old()], words(Some("n0"))),
+            (End::RewindLost, vec![], words(None)),
+            (End::PromptLost, vec![], words(None)),
+            (End::PromptLost, vec![new()], vec![]),
+        ] {
+            for left in [false, true] {
+                let mut state = opened();
+                let rewind = find(&state.replace("n0", "hi there", "n1", false), "rewind");
+                assert_eq!(on_their_way(&state), ["hi there"]);
+                if left {
+                    let other = find(&state.open("b2", None), "open_bot");
+                    state.line(&ok(&other, history("c9", Vec::new())));
+                }
+                if end == End::RewindRefused {
+                    state.line(&refused(&rewind, "no"));
+                } else if end != End::RewindLost {
+                    let prompt = find(&state.line(&ok(&rewind, json!({}))), "prompt");
+                    if end == End::PromptRefused {
+                        state.line(&refused(&prompt, "no"));
+                    }
+                }
+                if matches!(end, End::RewindLost | End::PromptLost) {
+                    let open = connected_again(&mut state);
+                    let here = if left { "c9" } else { "c1" };
+                    let read = if left { vec![] } else { there.clone() };
+                    state.line(&ok(&open, history(here, read)));
+                }
+                if left {
+                    assert!(state.take_returned().is_empty(), "{end:?}: elsewhere");
+                    let open = find(&state.open("b1", Some("c1")), "open_bot");
+                    state.line(&ok(&open, history("c1", there.clone())));
+                }
+                assert_eq!(state.take_returned(), back, "{end:?}, left: {left}");
+                assert!(on_their_way(&state).is_empty());
+                assert!(!state.changing());
+            }
+        }
+    }
+
+    #[test]
+    fn a_draft_the_service_did_not_get_goes_to_it_before_the_conversation_is_read_again() {
+        let mut state = opened();
+        // One it never answered, and one of another conversation written while it was away.
+        state.set_draft("b1", Some("c1"), "half");
+        state.set_draft("b1", Some("c1"), "half a thought");
+        let hello = find(
+            &state.line(r#"{"type":"hello","app":"appd","protocols":[1]}"#),
+            "hello",
+        );
+        assert!(state.set_draft("b2", Some("c9"), "elsewhere").is_empty());
+        let lines = state.line(&ok(&hello, json!({"protocol": 1})));
+        let saved: Vec<Value> = (lines.iter().map(|l| request(l)))
+            .filter(|r| r["type"] == "set_draft")
+            .collect();
+        assert_eq!(commands(&lines)[..2], ["set_draft", "set_draft"]);
+        assert_eq!(
+            (&saved[0]["conversation"], &saved[0]["text"]),
+            (&json!("c1"), &json!("half a thought"))
+        );
+        assert_eq!(
+            (&saved[1]["conversation"], &saved[1]["text"]),
+            (&json!("c9"), &json!("elsewhere"))
+        );
+        // Whatever the service had, what was written last is the draft.
+        let mut read = history("c1", Vec::new());
+        read["draft"] = json!("half");
+        state.line(&ok(&find(&lines, "open_bot"), read));
+        assert_eq!(state.draft.as_deref(), Some("half a thought"));
+        // Each is saved once.
+        for save in &saved {
+            state.line(&ok(save, json!({})));
+        }
+        let hello = find(
+            &state.line(r#"{"type":"hello","app":"appd","protocols":[1]}"#),
+            "hello",
+        );
+        let lines = state.line(&ok(&hello, json!({"protocol": 1})));
+        assert!(!commands(&lines).contains(&"set_draft".to_owned()));
+    }
+
+    #[test]
+    fn a_draft_that_was_sent_is_no_draft_again_when_the_message_comes_back() {
+        for lost in [false, true] {
+            let mut state = opened();
+            state.set_draft("b1", Some("c1"), "do");
+            let prompt = find(&state.send("do it", "n1"), "prompt");
+            state.draft_sent();
+            let mut read = history("c1", Vec::new());
+            read["draft"] = json!("do");
+            let open = if lost {
+                connected_again(&mut state)
+            } else {
+                state.open("b2", None);
+                state.line(&refused(&prompt, "no"));
+                find(&state.open("b1", Some("c1")), "open_bot")
+            };
+            state.line(&ok(&open, read));
+            assert_eq!(state.draft, None, "lost: {lost}");
+            assert_eq!(given_back(&mut state), ["do it"]);
+        }
+    }
+
+    #[test]
+    fn a_message_that_is_not_from_the_box_leaves_the_draft_that_is_in_it() {
+        let mut state = opened();
+        let save = find(&state.set_draft("b1", Some("c1"), "a thought"), "set_draft");
+        state.line(&ok(&save, json!({})));
+        let rewind = find(&state.retry("n0", "hi", "n1"), "rewind");
+        let lines = state.line(&ok(&rewind, json!({})));
+        // The service drops the draft with the message, so it is saved after it.
+        assert_eq!(commands(&lines), ["prompt", "set_draft"]);
+        assert_eq!(request(&lines[1])["text"], "a thought");
+    }
+
+    #[test]
+    fn a_fork_is_opened_only_where_it_was_asked_for_and_keeps_its_words() {
+        for left in [false, true] {
+            let mut state = opened();
+            let fork = find(&state.fork("n0", "hi"), "rewind");
+            if left {
+                let open = find(&state.open("b1", Some("c2")), "open_bot");
+                state.line(&ok(&open, history("c2", Vec::new())));
+            }
+            state.line(&ok(&fork, json!({"conversation": "c3"})));
+            let made = ("b1".to_owned(), "c3".to_owned());
+            assert_eq!(state.forked.take(), (!left).then_some(made));
+            assert!(state.take_returned().is_empty(), "it is not open yet");
+            let open = find(&state.open("b1", Some("c3")), "open_bot");
+            state.line(&ok(&open, history("c3", Vec::new())));
+            assert_eq!(given_back(&mut state), ["hi"]);
+        }
     }
 
     #[test]
@@ -3245,10 +3553,10 @@ mod tests {
         state.open("b2", None);
         let open = connected_again(&mut state);
         state.line(&ok(&open, history("c9", Vec::new())));
-        assert!(state.take_returned().is_empty());
+        assert!(given_back(&mut state).is_empty());
         let open = find(&state.open("b1", Some("c1")), "open_bot");
         state.line(&ok(&open, history("c1", Vec::new())));
-        assert_eq!(state.take_returned(), ["do it"]);
+        assert_eq!(given_back(&mut state), ["do it"]);
     }
 
     #[test]
@@ -3277,7 +3585,7 @@ mod tests {
             let open = connected_again(&mut state);
             state.line(&ok(&open, history("c1", entries)));
             assert!(on_their_way(&state).is_empty());
-            assert_eq!(state.take_returned(), back);
+            assert_eq!(given_back(&mut state), back);
         }
     }
 
@@ -3292,7 +3600,7 @@ mod tests {
         state.line(&ok(&open, history("c2", Vec::new())));
         assert!(on_their_way(&state).is_empty());
         state.line(&ok(&prompt, json!({})));
-        assert!(state.take_returned().is_empty());
+        assert!(given_back(&mut state).is_empty());
     }
 
     #[test]
@@ -3925,6 +4233,7 @@ mod tests {
         assert_eq!(save["bot"], "b1");
         assert_eq!(save["conversation"], "c1");
         assert_eq!(save["text"], "unsent note");
+        state.line(&ok(&save, json!({})));
 
         let refetch = state
             .line(&json!({"type": "draft_changed", "bot": "b1", "conversation": "c1"}).to_string());

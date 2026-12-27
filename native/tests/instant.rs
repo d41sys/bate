@@ -6,8 +6,9 @@
 
 mod support;
 
-use native::app::COMPOSER;
+use native::app::{App, COMPOSER};
 use native::window::{rest, settle};
+use serde_json::{Value, json};
 use support::*;
 
 /// Types `words` into the message box and sends them.
@@ -78,6 +79,156 @@ fn a_refused_message_waits_while_another_is_edited_and_is_in_the_box_after_cance
     assert_eq!(w.rt.state().text, "An older message");
     w.rt.update(|app, _| app.cancel_edit());
     assert_eq!(w.rt.state().text, "Which pears keep best?");
+}
+
+/// The newest message of `b1`'s conversation is edited to `words`, which are sent.
+fn send_edit(w: &mut World, words: &str) {
+    let edit = (keys_of(w, "edit-").into_iter())
+        .rfind(|k| k["edit-".len()..].parse::<i64>().is_ok())
+        .expect("a message has Edit");
+    press(w, &edit);
+    assert_eq!(w.rt.state().editing.as_deref(), Some("n2"));
+    w.rt.update(|app, _| app.type_composer(words));
+    press(w, "send");
+}
+
+/// The keys in the window that begin with `prefix`, from the top.
+fn keys_of(w: &mut World, prefix: &str) -> Vec<String> {
+    fn walk(node: &Value, prefix: &str, keys: &mut Vec<String>) {
+        keys.extend((node["key"].as_str().filter(|k| k.starts_with(prefix))).map(str::to_owned));
+        for child in node["children"].as_array().into_iter().flatten() {
+            walk(child, prefix, keys);
+        }
+    }
+    let mut keys = Vec::new();
+    walk(&w.rt.tree(), prefix, &mut keys);
+    keys
+}
+
+/// The service is there again, as after a restart: what it had not answered it never will.
+fn service_again(w: &mut World) {
+    let hellos = requests_of(&w.service, "hello").len();
+    w.service
+        .send(json!({"type": "hello", "app": "appd", "protocols": [1]}));
+    let service = &w.service;
+    settle(&mut w.rt, |_| requests_of(service, "hello").len() > hellos);
+    settle(&mut w.rt, |a| a.connected() && a.state.loaded);
+}
+
+#[test]
+fn an_edit_that_ends_leaves_what_was_typed_since_wherever_it_was_typed() {
+    for elsewhere in [false, true] {
+        let mut w = opened("b1");
+        w.service.hold("prompt");
+        send_edit(&mut w, "Start with the pears.");
+        assert_eq!(w.rt.state().text, "", "the box is free at once");
+        assert_eq!(w.rt.state().editing, None);
+        assert!(shows(&mut w.rt, "Start with the pears."), "shown at once");
+        if elsewhere {
+            press(&mut w, "bot-b2");
+            settle(&mut w.rt, |a| a.state.loaded);
+        }
+        type_into(&mut w, COMPOSER, "Something else");
+        w.service.wait_request(|r| r["type"] == "prompt");
+        w.service.release("prompt");
+        settle(&mut w.rt, |a| !a.state.changing() && a.state.idle());
+        rest(&mut w.rt);
+        assert_eq!(
+            w.rt.state().text,
+            "Something else",
+            "elsewhere: {elsewhere}"
+        );
+        assert_eq!(requests_of(&w.service, "prompt").len(), 1);
+    }
+}
+
+#[test]
+fn an_edit_borrows_the_box_from_the_draft_that_is_in_it() {
+    let mut w = opened("b1");
+    type_into(&mut w, COMPOSER, "A thought for later");
+    let edit = keys_of(&mut w, "edit-").pop().expect("Edit");
+    press(&mut w, &edit);
+    press(&mut w, "editing-cancel");
+    assert_eq!(w.rt.state().text, "A thought for later");
+
+    send_edit(&mut w, "Start with the pears.");
+    assert_eq!(w.rt.state().text, "A thought for later");
+    settle(&mut w.rt, |a| !a.state.changing() && a.state.idle());
+    rest(&mut w.rt);
+    assert_eq!(w.rt.state().text, "A thought for later");
+    // The service still has it, although it drops the draft with a message it takes.
+    press(&mut w, "bot-b2");
+    settle(&mut w.rt, |a| a.state.loaded && a.state.idle());
+    assert_eq!(w.rt.state().text, "");
+    press(&mut w, "bot-b1");
+    settle(&mut w.rt, |a| a.state.loaded && a.state.idle());
+    assert_eq!(w.rt.state().text, "A thought for later");
+}
+
+#[test]
+fn an_edit_that_is_refused_is_gone_on_with_only_while_its_message_is_there() {
+    for (command, editing) in [("rewind", Some("n2")), ("prompt", None)] {
+        let mut w = opened("b1");
+        w.service.refuse(command, "busy", "the bot is paused");
+        send_edit(&mut w, "Start with the pears.");
+        settle(&mut w.rt, |a| a.state.error.is_some() && a.state.idle());
+        rest(&mut w.rt);
+        assert_eq!(w.rt.state().text, "Start with the pears.", "{command}");
+        assert_eq!(w.rt.state().editing.as_deref(), editing, "{command}");
+    }
+}
+
+#[test]
+fn a_fork_leaves_what_was_typed_since_in_the_conversation_it_was_typed_in() {
+    let mut w = opened("b1");
+    let fork = keys_of(&mut w, "fork-").pop().expect("Fork");
+    w.service.hold("rewind");
+    press(&mut w, &fork);
+    type_into(&mut w, COMPOSER, "Something else");
+    w.service.release("rewind");
+    let is_open = |a: &App, conversation: &str| {
+        let open = a
+            .state
+            .open
+            .as_ref()
+            .and_then(|o| o.conversation.as_deref());
+        a.state.loaded && a.state.idle() && open == Some(conversation)
+    };
+    settle(&mut w.rt, |a| is_open(a, "c-b1-fork"));
+    rest(&mut w.rt);
+    assert!(w.rt.state().text.starts_with("Yes, please."));
+    assert!(!w.rt.state().text.contains("Something else"));
+    w.rt.update(|app, _| app.open_conversation("b1", "c-b1"));
+    settle(&mut w.rt, |a| is_open(a, "c-b1"));
+    assert_eq!(w.rt.state().text, "Something else");
+}
+
+#[test]
+fn words_typed_while_the_service_is_away_outlast_the_draft_it_had() {
+    let mut w = opened("b1");
+    w.service
+        .change(|d| drop(d.drafts.insert("c-b1".to_owned(), "Half".to_owned())));
+    service_again(&mut w);
+    settle(&mut w.rt, |a| a.text == "Half" && a.state.idle());
+    w.rt.update(|app, _| app.type_composer("Half a thought"));
+    // It goes away with the draft on its way: it never had it.
+    w.service.hold("set_draft");
+    w.rt.update(|app, _| app.flush_draft());
+    w.service
+        .wait_request(|r| r["type"] == "set_draft" && r["text"] == "Half a thought");
+    w.service
+        .change(|d| drop(d.drafts.insert("c-b1".to_owned(), "Half".to_owned())));
+    service_again(&mut w);
+    w.service.release("set_draft");
+    settle(&mut w.rt, |a| a.state.idle());
+    rest(&mut w.rt);
+    assert_eq!(w.rt.state().text, "Half a thought");
+    // And a switch right after does not lose it.
+    press(&mut w, "bot-b2");
+    settle(&mut w.rt, |a| a.state.loaded && a.state.idle());
+    press(&mut w, "bot-b1");
+    settle(&mut w.rt, |a| a.state.loaded && a.state.idle());
+    assert_eq!(w.rt.state().text, "Half a thought");
 }
 
 #[test]

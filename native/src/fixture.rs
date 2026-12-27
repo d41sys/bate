@@ -1204,6 +1204,12 @@ fn answer(shared: &Shared, request: &Value) -> (String, Vec<Value>) {
             json!({})
         }
         "prompt" => {
+            // The service drops the draft with any message it takes.
+            let here = conversation_of(bot_id);
+            let conv = request["conversation"].as_str().unwrap_or(&here);
+            if inner.data.drafts.remove(conv).is_some() {
+                frames.push(json!({"type": "draft_changed", "bot": bot_id, "conversation": conv}));
+            }
             // A turn that runs, or messages that wait, make the message wait too.
             let waits = running(&inner, bot_id)
                 || inner.data.queue.get(bot_id).is_some_and(|q| !q.is_empty());
