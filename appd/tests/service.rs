@@ -21892,6 +21892,7 @@ const ANSWERS_LATER: &[&str] = &[
     "mcp_call",
     "preview_plugin",
     "install_plugin",
+    "remove_plugin",
     "call_plugin_tool",
     "search_memory",
     "install_skill",
@@ -51249,4 +51250,266 @@ fn a_refusal_of_an_earlier_pick_leaves_the_later_one() {
         bot_row(&mut w, &bot)["agentModels"]["model"] == "m0"
     });
     assert_eq!(bot_row(&mut w, &bot)["model"], "m2");
+}
+
+// ---- Plugins: the network limit, removal and the switch ----
+
+/// A plugin `net` that may reach `hosts`. `fetch` goes by the proxy it is given, `direct` goes
+/// round it, `slow` writes `started` in its folder and does not answer in time.
+fn net_plugin(home: &Path, hosts: &[String]) -> PathBuf {
+    let dir = home.join("net-plugin");
+    fs::create_dir_all(&dir).unwrap();
+    let manifest = json!({
+        "id": "net", "name": "Net", "version": "1.0.0", "description": "Reaches hosts",
+        "scope": "bot", "server": {"command": "python3", "args": ["server.py"]},
+        "needs": {"hosts": hosts, "folders": [], "commands": ["python3"], "secrets": []}
+    });
+    fs::write(dir.join("manifest.json"), manifest.to_string()).unwrap();
+    let script = r#"import json, socket, sys, time, urllib.parse, urllib.request
+for line in sys.stdin:
+    message = json.loads(line)
+    if "id" not in message:
+        continue
+    result = {}
+    if message["method"] == "initialize":
+        result = {"protocolVersion": "2025-06-18", "capabilities": {"tools": {}},
+                  "serverInfo": {"name": "net", "version": "1"}}
+    elif message["method"] == "tools/list":
+        result = {"tools": [{"name": n, "description": n,
+                             "inputSchema": {"type": "object", "properties": {"url": {"type": "string"}}}}
+                            for n in ("fetch", "direct", "slow")]}
+    elif message["method"] == "tools/call":
+        name = message["params"]["name"]
+        url = message["params"]["arguments"].get("url", "")
+        if name == "slow":
+            open("started", "w").close()
+            time.sleep(60)
+        try:
+            if name == "fetch":
+                urllib.request.urlopen(url, timeout=5).read()
+            else:
+                at = urllib.parse.urlparse(url)
+                socket.create_connection((at.hostname, at.port), timeout=5).close()
+            said = "reached"
+        except OSError:
+            said = "blocked"
+        result = {"content": [{"type": "text", "text": "%s %s" % (name, said)}]}
+    print(json.dumps({"jsonrpc": "2.0", "id": message["id"], "result": result}), flush=True)
+"#;
+    fs::write(dir.join("server.py"), script).unwrap();
+    dir
+}
+
+fn install_net(w: &mut Window, home: &Path, hosts: &[String]) {
+    let dir = net_plugin(home, hosts);
+    w.ok("install_plugin", json!({"path": dir.to_str().unwrap()}));
+}
+
+/// A recipe that attaches `net` and reads nothing.
+const NET_RECIPE: &str = "---\nid: net-recipe\nname: Net\ndescription: d\nschedule:\n  frequency: daily\n  time: \"07:30\"\nplugins:\n  - net\n---\nFetch.\n";
+
+fn net_call(tool: &str, url: &str) -> Value {
+    json!({"plugin": "net", "tool": tool, "arguments": {"url": url}, "approved": true})
+}
+
+fn net_said(w: &mut Window, tool: &str, url: &str) -> String {
+    let result = w.ok("call_plugin_tool", net_call(tool, url));
+    result["content"][0]["text"].as_str().unwrap().to_owned()
+}
+
+#[test]
+fn a_plugin_reaches_only_the_hosts_of_its_manifest_by_both_ways_it_runs() {
+    build_engine();
+    let home = home("plugin-hosts");
+    let ((a, a_hits), (b, b_hits)) = (web(), web());
+    let (url_a, url_b) = (
+        format!("http://127.0.0.1:{a}/"),
+        format!("http://127.0.0.1:{b}/"),
+    );
+    let fetch = |id: &str, url: &str| tool_call_chunk(id, "net__fetch", json!({"url": url}));
+    let direct = tool_call_chunk("c3", "net__direct", json!({"url": url_b}));
+    let (url, requests) = scripted_model(vec![
+        fetch("c1", &url_a),
+        fetch("c2", &url_b),
+        direct,
+        done_chunk("Done."),
+        fetch("c4", &url_a),
+        done_chunk("Done."),
+    ]);
+    let _service = Service::start_with(&home, |c| {
+        c.env_remove("APPD_ENGINE")
+            .env_remove("BATE_MODEL_API_KEY")
+            .env("BATE_MODEL_BASE_URL", &url);
+    });
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    w.ok("set_model", json!({"bot": bot, "model": "m1"}));
+    install_net(&mut w, &home, &[format!("127.0.0.1:{a}")]);
+    let hits = |n: &std::sync::atomic::AtomicUsize| n.load(std::sync::atomic::Ordering::SeqCst);
+
+    // The service's own worker.
+    assert_eq!(net_said(&mut w, "fetch", &url_a), "fetch reached");
+    assert_eq!(net_said(&mut w, "fetch", &url_b), "fetch blocked");
+    // Going round the proxy is refused by the system, for the allowed host too.
+    assert_eq!(net_said(&mut w, "direct", &url_a), "direct blocked");
+    assert_eq!(net_said(&mut w, "direct", &url_b), "direct blocked");
+    assert_eq!((hits(&a_hits), hits(&b_hits)), (1, 0));
+
+    // Attached to a bot by a recipe: its engine, whose own network is open, is held the same.
+    w.ok(
+        "install_recipe",
+        json!({"bot": bot, "markdown": NET_RECIPE}),
+    );
+    w.ok(
+        "set_permission",
+        json!({"bot": bot, "kind": "connector", "level": "always"}),
+    );
+    say(&mut w, &bot, "n1", "go");
+    let asked: Vec<Value> = requests.try_iter().collect();
+    let last = asked[3].to_string();
+    for said in ["fetch reached", "fetch blocked", "direct blocked"] {
+        assert!(last.contains(said), "{said}: {last}");
+    }
+    assert_eq!((hits(&a_hits), hits(&b_hits)), (2, 0));
+
+    // A limit of the bot's own holds the plugin too: what only the plugin lists is not reached.
+    w.ok(
+        "set_network",
+        json!({"bot": bot, "hosts": [format!("127.0.0.1:{b}")]}),
+    );
+    wait_for_stop(&mut w);
+    say(&mut w, &bot, "n2", "again");
+    let asked: Vec<Value> = requests.try_iter().collect();
+    let last = &asked[1];
+    let answered = last["messages"].as_array().unwrap();
+    let answered = answered.iter().rfind(|m| m["role"] == "tool").unwrap();
+    assert!(answered.to_string().contains("fetch blocked"), "{answered}");
+    assert_eq!((hits(&a_hits), hits(&b_hits)), (2, 0));
+}
+
+#[test]
+fn removing_a_plugin_ends_its_running_call_and_leaves_a_persons_connector_of_its_name() {
+    let home = home("plugin-remove");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let (attached, own) = (w.create_bot(), w.create_bot());
+    install_net(&mut w, &home, &[]);
+    w.ok(
+        "install_recipe",
+        json!({"bot": attached, "markdown": NET_RECIPE}),
+    );
+    let theirs = json!({"name": "net", "enabled": true,
+        "transport": {"type": "stdio", "command": "/bin/cat", "args": []}});
+    w.ok("set_connector", json!({"bot": own, "connector": theirs}));
+    let listed = w.ok("list_plugins", json!({}))["plugins"][0].clone();
+    assert_eq!(listed["usedBy"], json!([attached]), "{listed}");
+
+    let mut caller = Window::connect(&home);
+    let call = caller.send("call_plugin_tool", net_call("slow", ""));
+    eventually("the call to reach the plugin", || {
+        home.join("plugin-data/net/started").exists()
+    });
+    let removed = w.ok("remove_plugin", json!({"plugin": "net"}));
+    assert_eq!(removed["detachedFrom"], json!([attached]), "{removed}");
+    let ended = caller.wait_for(|f| f["type"] == "response" && f["id"] == call.as_str());
+    assert_eq!(ended["success"], false, "{ended}");
+    assert!(
+        ended["error"]
+            .as_str()
+            .unwrap()
+            .contains("removed or switched off"),
+        "{ended}"
+    );
+
+    assert!(!home.join("plugins/net").exists());
+    let after = w.ok("list_plugins", json!({}));
+    assert_eq!(after["plugins"], json!([]), "{after}");
+    assert_eq!(after["runningCount"], 0, "{after}");
+    let connectors = |w: &mut Window, bot: &str| {
+        w.ok("list_connectors", json!({"bot": bot}))["connectors"].clone()
+    };
+    assert_eq!(connectors(&mut w, &attached), json!([]));
+    assert_eq!(
+        connectors(&mut w, &own)[0]["transport"]["command"],
+        "/bin/cat"
+    );
+    // Again, and for a plugin there never was: an error that says so, and nothing changed.
+    for plugin in ["net", "never-there"] {
+        let again = w.err("remove_plugin", json!({"plugin": plugin}));
+        assert_eq!(again["code"], "no_such_plugin", "{again}");
+    }
+    assert_eq!(
+        connectors(&mut w, &own)[0]["transport"]["command"],
+        "/bin/cat"
+    );
+
+    // A removal that was cut short after the folder was moved aside is finished by the next.
+    let left = home.join("plugins/.removed-net.0011");
+    fs::create_dir_all(&left).unwrap();
+    w.ok("remove_plugin", json!({"plugin": "net"}));
+    assert!(!left.exists());
+}
+
+#[test]
+fn a_switched_off_plugin_is_refused_and_stays_off_after_a_restart() {
+    let home = home("plugin-off");
+    let service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    install_net(&mut w, &home, &[]);
+    w.ok(
+        "install_recipe",
+        json!({"bot": bot, "markdown": NET_RECIPE}),
+    );
+    // The change is told to an open window, ahead of the answer.
+    w.send(
+        "set_plugin_enabled",
+        json!({"plugin": "net", "enabled": false}),
+    );
+    w.wait_for(|f| f["type"] == "plugins_changed");
+    drop((w, service));
+
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let row = w.ok("list_plugins", json!({}))["plugins"][0].clone();
+    assert_eq!(row["enabled"], false, "{row}");
+    assert_eq!(row["usedBy"], json!([bot]), "{row}");
+    let connector = w.ok("list_connectors", json!({"bot": bot}))["connectors"][0].clone();
+    assert_eq!(connector["error"], "its add-on is switched off");
+    let refused = w.err("call_plugin_tool", net_call("fetch", "http://127.0.0.1:1/"));
+    assert_eq!(refused["code"], "plugin_disabled", "{refused}");
+    let refused = w.err(
+        "install_recipe",
+        json!({"bot": bot, "markdown": NET_RECIPE}),
+    );
+    assert_eq!(refused["code"], "plugin_disabled", "{refused}");
+    // Installing it again does not switch it on.
+    install_net(&mut w, &home, &[]);
+    assert_eq!(
+        w.ok("list_plugins", json!({}))["plugins"][0]["enabled"],
+        false
+    );
+
+    w.ok(
+        "set_plugin_enabled",
+        json!({"plugin": "net", "enabled": true}),
+    );
+    assert_eq!(
+        net_said(&mut w, "fetch", "http://127.0.0.1:1/"),
+        "fetch blocked"
+    );
+}
+
+#[test]
+fn a_brief_action_of_a_switched_off_plugin_is_refused_and_stays_to_approve() {
+    let home = home("plugin-off-brief");
+    let (_service, mut w, bot) = briefing(&home, &[json!([send_action("s")])]);
+    let card = next_brief(&mut w, &bot, "n1");
+    w.ok(
+        "set_plugin_enabled",
+        json!({"plugin": "probe", "enabled": false}),
+    );
+    let refused = w.err("act_brief", decide(&bot, &card, "s", "approve", 1));
+    assert_eq!(refused["code"], "plugin_disabled", "{refused}");
+    assert_eq!(action_of(&mut w, &bot, &card, "s")["status"], "pending");
 }

@@ -400,7 +400,7 @@ fn daemon_lazy_boot_mcpb_hibernation_recipes_spend_cap_forget_and_mcp_sidecar() 
         json!({"path": bundle_path.to_str().unwrap(), "sha256": sha}),
     );
     assert_eq!(prev["isUpdate"], false);
-    assert_eq!(prev["addedHosts"], json!(["html.duckduckgo.com"]));
+    assert_eq!(prev["addedHosts"], json!(["*"]));
 
     // Install verified .mcpb -> still 0 running (strictly lazy)!
     c.ok(

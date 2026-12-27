@@ -1681,6 +1681,8 @@ mod tests {
         "mcp_call",
         "preview_plugin",
         "install_plugin",
+        "remove_plugin",
+        "set_plugin_enabled",
         "call_plugin_tool",
         "install_recipe",
         "test_routine",

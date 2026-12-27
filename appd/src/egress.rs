@@ -35,8 +35,12 @@ const IDLE: Duration = Duration::from_secs(600);
 /// not one that is limited now.
 pub struct Ask {
     pub key: String,
-    pub answer: Sender<Option<Vec<String>>>,
+    pub answer: Sender<Option<Allowed>>,
 }
+
+/// The lists of hosts a key is held to: a host is reached only where every one of them lets it
+/// through. A plugin's worker for a limited bot has two, its manifest's and the bot's.
+pub type Allowed = Vec<Vec<String>>;
 
 /// One allowed host: `host`, or `*.domain` (its subdomains, not the domain itself), with a
 /// port; with none, 80 and 443.
@@ -54,6 +58,14 @@ fn parse_port(text: &str) -> Option<u16> {
 }
 
 fn parse(text: &str) -> Result<Rule, String> {
+    // Any public host: only a plugin's manifest may say it (`check` refuses it).
+    if text == "*" {
+        return Ok(Rule {
+            host: String::new(),
+            wild: true,
+            port: None,
+        });
+    }
     let bad = || {
         format!(
             "`{text}` is not a host: write `host`, `*.domain`, or `[ipv6]`, with `:port` if one port only"
@@ -101,6 +113,9 @@ fn parse(text: &str) -> Result<Rule, String> {
 
 /// Whether `text` is a valid host rule.
 pub fn check(text: &str) -> Result<(), String> {
+    if text == "*" {
+        return Err("`*` is not a host: name the hosts, or lift the limit".into());
+    }
     parse(text).map(drop)
 }
 
@@ -126,6 +141,7 @@ fn permit<'a>(rules: &'a [Rule], host: &str, port: u16) -> Option<&'a Rule> {
         let port_ok = r.port.map_or(port == 80 || port == 443, |p| p == port);
         let host_ok = match r.wild {
             true if is_ipv6 => false,
+            true if r.host.is_empty() => true,
             true => host.strip_suffix(&r.host).is_some_and(|rest| {
                 rest.len() > 1
                     && rest.ends_with('.')
@@ -136,6 +152,19 @@ fn permit<'a>(rules: &'a [Rule], host: &str, port: u16) -> Option<&'a Rule> {
         };
         port_ok && host_ok
     })
+}
+
+/// The rule to dial `host:port` under, when every one of `lists` lets it through: a public-only
+/// rule of any of them holds.
+fn permit_all<'a>(lists: &'a [Vec<Rule>], host: &str, port: u16) -> Option<&'a Rule> {
+    let mut chosen: Option<&Rule> = None;
+    for rules in lists {
+        let rule = permit(rules, host, port)?;
+        if chosen.is_none_or(|c| !c.wild) {
+            chosen = Some(rule);
+        }
+    }
+    chosen
 }
 
 /// Strips the trailing `\n` (and optional preceding `\r`), returning `None` if a bare `\r` remains.
@@ -382,10 +411,13 @@ fn serve(stream: &TcpStream, tx: &Sender<Msg>, fixed: Option<&str>) -> Result<()
         let hosts = hosts.ok_or((407, "the proxy does not know this key".to_owned()))?;
         (hosts, place)
     };
-    let rules: Vec<Rule> = rules.iter().filter_map(|r| parse(r).ok()).collect();
+    let lists: Vec<Vec<Rule>> = rules
+        .iter()
+        .map(|list| list.iter().filter_map(|r| parse(r).ok()).collect())
+        .collect();
     let connect = method.eq_ignore_ascii_case("CONNECT");
     let Target { host, port, path } = parse_target(connect, &target)?;
-    let Some(rule) = permit(&rules, &host, port) else {
+    let Some(rule) = permit_all(&lists, &host, port) else {
         let display = format_host_port(&host, port);
         return Err((
             403,
@@ -599,9 +631,9 @@ mod tests {
         thread::spawn(move || {
             for msg in rx {
                 if let Msg::Egress(ask) = msg {
-                    let _ = ask
-                        .answer
-                        .send((ask.key == "k").then(|| vec![format!("127.0.0.1:{web_port}")]));
+                    let _ = ask.answer.send(
+                        (ask.key == "k").then(|| vec![vec![format!("127.0.0.1:{web_port}")]]),
+                    );
                 }
             }
         });
@@ -644,9 +676,9 @@ mod tests {
         thread::spawn(move || {
             for msg in rx {
                 if let Msg::Egress(ask) = msg {
-                    let _ = ask
-                        .answer
-                        .send((ask.key == "fixed").then(|| vec![format!("127.0.0.1:{port}")]));
+                    let _ = ask.answer.send(
+                        (ask.key == "fixed").then(|| vec![vec![format!("127.0.0.1:{port}")]]),
+                    );
                 }
             }
         });
@@ -847,9 +879,9 @@ mod tests {
         thread::spawn(move || {
             for msg in rx {
                 if let Msg::Egress(ask) = msg {
-                    let _ = ask
-                        .answer
-                        .send((ask.key == "k").then(|| vec![format!("127.0.0.1:{web_port}")]));
+                    let _ = ask.answer.send(
+                        (ask.key == "k").then(|| vec![vec![format!("127.0.0.1:{web_port}")]]),
+                    );
                 }
             }
         });
