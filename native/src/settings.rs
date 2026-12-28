@@ -13,6 +13,7 @@ use crate::first_run;
 use crate::forms::{self, Kind};
 use crate::icons::Glyph;
 use crate::notify::{self, Policy as NotificationPolicy};
+use crate::palettes;
 use crate::resource::{Failure, Resource};
 use crate::settings_devices as devices;
 use crate::settings_helper as helper;
@@ -26,9 +27,11 @@ use crate::tokens::*;
 use crate::zone::Zone;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
-use weft::{Act, Align, Color, Cx, Edges, El, Role, SchemeChoice, col, el, rich, row, span};
+use weft::{
+    Act, Align, Color, Cx, Edges, El, KeyEvent, Role, SchemeChoice, col, el, rich, row, span,
+};
 
 type V = El<App>;
 
@@ -73,6 +76,7 @@ const REMOVE_CLAUDE: &str = "settings:run:claude-remove";
 /// Open while a saved Claude key is being replaced.
 pub(crate) const REPLACE_KEY: &str = "settings:claude:replace";
 const LOOK: &str = "settings:run:look";
+const SETS: &str = "settings:run:colours";
 const SIGN: &str = "settings:run:chatgpt";
 const NOTIFY_LEVEL: &str = "settings:run:notify-level";
 const NOTIFY_QUIET: &str = "settings:run:notify-quiet";
@@ -390,9 +394,9 @@ impl Page {
             .and_then(|name| Look::of(name.trim()))
             .unwrap_or_default();
         let set = file.with_file_name("colours");
-        let id = std::fs::read_to_string(&set).unwrap_or_default();
-        if !crate::palettes::choose(id.trim()) {
-            crate::palettes::choose("zinc");
+        // A file that is not there or says nothing known leaves the set the program has.
+        if let Ok(id) = std::fs::read_to_string(&set) {
+            palettes::choose(id.trim());
         }
         self.set_store = Some(set);
         self.store = Some(file);
@@ -400,13 +404,32 @@ impl Page {
 
     fn choose(&mut self, look: Look) -> std::io::Result<()> {
         self.look = look;
-        let Some(file) = &self.store else {
-            return Ok(());
-        };
-        if let Some(dir) = file.parent() {
-            std::fs::create_dir_all(dir)?;
-        }
-        std::fs::write(file, look.name())
+        keep(self.store.as_deref(), look.name())
+    }
+}
+
+/// Writes what was chosen for the next time; a window with no `file` keeps nothing.
+fn keep(file: Option<&Path>, says: &str) -> std::io::Result<()> {
+    let Some(file) = file else {
+        return Ok(());
+    };
+    if let Some(dir) = file.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    std::fs::write(file, says)
+}
+
+/// Says by the row of `key` that the choice is kept, or why it holds for now only.
+fn say_kept(app: &mut App, key: &'static str, kept: std::io::Result<()>) {
+    match kept {
+        Ok(()) => app.state.pages.saves.done(key, json!({})),
+        Err(e) => app.state.pages.saves.failed(
+            key,
+            Failure {
+                message: format!("It could not be kept for the next time: {e}"),
+                ..Failure::default()
+            },
+        ),
     }
 }
 
@@ -745,33 +768,29 @@ fn claude_plan(app: &App, k: &Tokens) -> V {
 fn appearance(app: &App, k: &Tokens) -> V {
     let choose = controls::segments(
         k,
-        weft_kit::Segmented::new("settings-look", "Colours", Look::ALL.map(|(_, says)| says))
-            .selected((Look::ALL.iter()).position(|&(name, _)| name == app.settings.look.name()))
-            .on_select(|app: &mut App, act, at| {
-                let Some(look) = Look::of(Look::ALL[at].0) else {
-                    return;
-                };
-                if app.settings.look == look {
-                    return;
-                }
-                act.set_scheme(look.choice());
-                // Nothing is asked of the service: the colours are the window's own.
-                match app.settings.choose(look) {
-                    Ok(()) => app.state.pages.saves.done(LOOK, json!({})),
-                    Err(e) => app.state.pages.saves.failed(
-                        LOOK,
-                        Failure {
-                            message: format!("It could not be kept for the next time: {e}"),
-                            ..Failure::default()
-                        },
-                    ),
-                }
-            }),
+        weft_kit::Segmented::new(
+            "settings-look",
+            "Light or dark",
+            Look::ALL.map(|(_, says)| says),
+        )
+        .selected((Look::ALL.iter()).position(|&(name, _)| name == app.settings.look.name()))
+        .on_select(|app: &mut App, act, at| {
+            let Some(look) = Look::of(Look::ALL[at].0) else {
+                return;
+            };
+            if app.settings.look == look {
+                return;
+            }
+            // Nothing is asked of the service: the colours are the window's own.
+            let kept = app.settings.choose(look);
+            crate::window::repaint(app, act);
+            say_kept(app, LOOK, kept);
+        }),
     );
     let row = forms::setting(
         k,
-        "Colours",
-        Some("Windows opened from now on have them too."),
+        "Light or dark",
+        Some("Every Bate window changes at once."),
         controls_of(app, k, LOOK, vec![choose]),
     );
     forms::group(
@@ -785,81 +804,104 @@ fn appearance(app: &App, k: &Tokens) -> V {
 /// How wide a set of colours stands: five on the page's card.
 const SET_W: f32 = (THREAD_W - 2.0 * SPACE_4 - 4.0 * SPACE_2) / 5.0;
 
-/// The sets of colours, each drawn small: the sidebar and the page, a message of the person's, and
-/// the main button. A press draws the whole window in it at once.
+fn choose_set(app: &mut App, act: &mut Act, at: usize) {
+    if at == palettes::chosen() {
+        return;
+    }
+    let id = palettes::ALL[at].id;
+    palettes::choose(id);
+    crate::window::repaint(app, act);
+    let kept = keep(app.settings.set_store.as_deref(), id);
+    say_kept(app, SETS, kept);
+}
+
+/// The sets of colours, one of them chosen; the arrows choose too, as in any such row.
 fn sets(app: &App, k: &Tokens) -> V {
-    let chosen = crate::palettes::chosen();
-    let cells = crate::palettes::ALL.iter().enumerate().map(|(at, set)| {
-        let of = Tokens::painted(k.scheme, set);
-        let bar = |w: f32, ink| el().size(w, SPACE_1).radius(SPACE_0).fill(ink);
-        let small = row()
-            .h(ROW_H_L + SPACE_5)
-            .radius(RADIUS_S)
-            .clip()
-            .fill(of.bg)
-            .child(
-                col()
-                    .w(ROW_H)
-                    .pad(SPACE_2)
-                    .gap(SPACE_1)
-                    .fill(of.bg_side)
-                    .child(bar(SPACE_4, of.fg_muted))
-                    .child(bar(SPACE_5 - SPACE_1, of.fg))
-                    .child(bar(SPACE_3, of.fg_muted)),
-            )
-            .child(
-                col()
-                    .grow(1.0)
-                    .pad(SPACE_2)
-                    .gap(SPACE_1)
-                    .child(
-                        row().justify(weft::Justify::End).child(
-                            el().size(SPACE_6, SPACE_3)
-                                .radius(RADIUS_S)
-                                .fill(of.bubble_user),
-                        ),
-                    )
-                    .child(bar(SPACE_6, of.fg))
-                    .child(el().grow(1.0))
-                    .child(el().size(SPACE_5, SPACE_3).radius(RADIUS_S).fill(of.lit)),
-            );
-        controls::button(k, format!("settings-set:{}", set.id), set.name, false)
-            .checked(at == chosen)
+    let chosen = palettes::chosen();
+    let count = palettes::ALL.len();
+    let cells = palettes::ALL.iter().enumerate().map(|(at, set)| {
+        let on = at == chosen;
+        controls::button(k, format!("settings-set:{at}"), set.name, false)
+            .role(Role::Radio)
+            .checked(on)
+            .a11y_position(at, count)
             .w(SET_W)
             .pad(SPACE_2)
             .radius(RADIUS_M)
-            .fill(if at == chosen {
-                k.bg_current
-            } else {
-                Color::TRANSPARENT
-            })
-            .hover_fill(if at == chosen {
-                k.bg_current
-            } else {
-                k.bg_hover
-            })
-            .on_press_with(move |app: &mut App, act: &mut Act| {
-                crate::palettes::choose(set.id);
-                act.set_themes(theme(weft::Scheme::Light), theme(weft::Scheme::Dark));
-                if let Some(file) = &app.settings.set_store {
-                    // The choice still holds in this window when it cannot be kept.
-                    let _ = std::fs::write(file, set.id);
-                }
-            })
-            .child(col().w_full().gap(SPACE_1).child(small).child(words(
-                set.name,
-                SIZE_SMALL,
-                LEADING_SMALL,
-                k.fg,
-            )))
+            .fill(if on { k.bg_current } else { Color::TRANSPARENT })
+            .hover_fill(if on { k.bg_current } else { k.bg_hover })
+            .on_press_with(move |app: &mut App, act: &mut Act| choose_set(app, act, at))
+            .child(
+                col()
+                    .w_full()
+                    .gap(SPACE_1)
+                    .child(sample(&Tokens::painted(k.scheme, set)))
+                    .child(words(set.name, SIZE_SMALL, LEADING_SMALL, k.fg)),
+            )
     });
-    let _ = app;
-    weft::wrap_row()
-        .key("settings-sets")
+    let group = weft::wrap_row()
+        .key("settings-set")
+        .role(Role::RadioGroup)
+        .label("Colours")
         .gap(SPACE_2)
         .line_gap(SPACE_2)
-        .pad_xy(0.0, SPACE_2)
         .children(cells)
+        .on_key_with(move |app: &mut App, act: &mut Act, ev: &KeyEvent| {
+            if ev.mods.cmd || ev.mods.ctrl || ev.mods.alt {
+                return false;
+            }
+            let to = match ev.key.as_str() {
+                "ArrowLeft" | "ArrowUp" => (chosen + count - 1) % count,
+                "ArrowRight" | "ArrowDown" => (chosen + 1) % count,
+                "Home" => 0,
+                "End" => count - 1,
+                _ => return false,
+            };
+            choose_set(app, act, to);
+            act.focus(format!("settings-set:{to}"));
+            true
+        });
+    let name = forms::setting(
+        k,
+        "Colours",
+        Some("The window, your messages and the main button."),
+        controls_of(app, k, SETS, Vec::new()),
+    );
+    with_error(app, k, col().gap(SPACE_1).child(name).child(group), SETS)
+}
+
+/// A window drawn small in the colours `of`: the sidebar and the page, a message of the person's
+/// and the main button.
+fn sample(of: &Tokens) -> V {
+    let bar = |w: f32, ink| el().size(w, SPACE_1).radius(SPACE_0).fill(ink);
+    let side = col()
+        .w(ROW_H)
+        .pad(SPACE_2)
+        .gap(SPACE_1)
+        .fill(of.bg_side)
+        .child(bar(SPACE_4, of.fg_muted))
+        .child(bar(SPACE_5 - SPACE_1, of.fg))
+        .child(bar(SPACE_3, of.fg_muted));
+    let message = el()
+        .size(SPACE_6, SPACE_3)
+        .radius(RADIUS_S)
+        .fill(of.bubble_user);
+    let button = el().size(SPACE_5, SPACE_3).radius(RADIUS_S).fill(of.lit);
+    let page = col()
+        .grow(1.0)
+        .pad(SPACE_2)
+        .gap(SPACE_1)
+        .child(row().justify(weft::Justify::End).child(message))
+        .child(bar(SPACE_6, of.fg))
+        .child(el().grow(1.0))
+        .child(button);
+    row()
+        .h(ROW_H_L + SPACE_5)
+        .radius(RADIUS_S)
+        .clip()
+        .fill(of.bg)
+        .child(side)
+        .child(page)
 }
 
 // ---- ChatGPT ----

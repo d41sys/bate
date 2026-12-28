@@ -57,6 +57,7 @@ pub fn prepare(rt: &mut Runtime<App>) {
     rt.set_keep_running(true);
     let proxy = rt.proxy();
     rt.state().set_proxy(proxy.clone());
+    rt.state().join_windows(proxy.clone());
     rt.state().bridge().on_lines(move || {
         proxy.send(|app: &mut App, act| app.take_in(act));
     });
@@ -80,6 +81,20 @@ pub(crate) fn chosen_look(rt: &mut Runtime<App>) {
     if look != crate::settings::Look::System {
         rt.set_scheme(look.choice());
     }
+}
+
+/// Draws every window of the program in the colours chosen now, this one at once.
+pub(crate) fn repaint(app: &App, act: &mut Act) {
+    let paint = |app: &App, act: &mut Act| {
+        act.set_scheme(app.settings.look.choice());
+        act.set_themes(tokens::theme(Scheme::Light), tokens::theme(Scheme::Dark));
+    };
+    paint(app, act);
+    let look = app.settings.look;
+    app.tell_windows(move |app, act| {
+        app.settings.look = look;
+        paint(app, act);
+    });
 }
 
 /// The chords of the window (`nav.ts`, the page's `shortcut`): ⌘1 to ⌘9 and ⌘[ and ⌘] (or ⌃Tab
@@ -345,6 +360,12 @@ fn ask(args: impl IntoIterator<Item = String>) -> Result<Asked, String> {
                         .map_err(|_| format!("--messages wants a number, got `{n}`"))?,
                 );
             }
+            "--colours" => {
+                let set = args.next().ok_or("--colours needs a name")?;
+                if !crate::palettes::choose(&set) {
+                    return Err(format!("--colours knows no `{set}`"));
+                }
+            }
             _ => asked.rest.push(arg),
         }
     }
@@ -375,13 +396,10 @@ fn default_snapshots(script: &Path) -> PathBuf {
 /// - `--changes`: in the made-up world Maple wrote files that can be undone.
 /// - `--today`: the made-up service has a Brief, runs and spend for Today, and no bot is asked for,
 ///   so the window is on its first screen.
-/// - `--projects`: a project's room, bots, settings and surfaces are answered, and change.
+/// - `--projects`: a project's room, bots, settings and surfaces are answered, and change;
+/// - `--colours zinc`: a set of colours of `palettes`, until one is read or chosen in Settings.
 pub fn main(args: impl IntoIterator<Item = String>) -> Result<(), String> {
     let asked = ask(args)?;
-    // A picture in one of the sets of colours.
-    if let Ok(set) = std::env::var("BATE_COLOURS") {
-        crate::palettes::choose(&set);
-    }
     let args = Args::parse(asked.rest.clone())?;
     let size = args.size.unwrap_or(SIZE);
     let made_up = asked.fixture

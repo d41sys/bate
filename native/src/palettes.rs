@@ -259,7 +259,7 @@ pub const ALL: [Set; 9] = [
             Shades {
                 bg: t(98.6, 0.006, 72.0),
                 bg_side: t(94.2, 0.0102, 72.0),
-                bg_raised: t(99.4, 0.006, 72.0),
+                bg_raised: t(99.4, 0.003, 72.0),
                 bg_card: t(96.2, 0.0068, 72.0),
                 bg_soft: t(94.6, 0.0085, 72.0),
                 bg_soft_2: t(91.6, 0.0119, 72.0),
@@ -429,7 +429,7 @@ pub const ALL: [Set; 9] = [
                 border_field: t(56.0, 0.0154, 15.0),
                 ink: t(21.0, 0.014, 10.0),
                 on_ink: t(99.0, 0.0, 0.0),
-                lit: t(56.0, 0.19, 14.0),
+                lit: t(48.0, 0.14, 345.0),
                 on_lit: t(99.0, 0.0, 0.0),
                 bubble_user: t(93.0, 0.025, 12.0),
                 on_bubble_user: t(24.0, 0.04, 10.0),
@@ -452,7 +452,7 @@ pub const ALL: [Set; 9] = [
                 border_field: t(63.0, 0.0168, 12.0),
                 ink: t(95.5, 0.009, 25.0),
                 on_ink: t(20.0, 0.014, 12.0),
-                lit: t(74.0, 0.13, 12.0),
+                lit: t(77.0, 0.11, 345.0),
                 on_lit: t(17.0, 0.03, 10.0),
                 bubble_user: t(36.0, 0.045, 10.0),
                 on_bubble_user: t(96.0, 0.01, 20.0),
@@ -462,12 +462,13 @@ pub const ALL: [Set; 9] = [
     },
     Set {
         id: "slate",
-        name: "Slate (before)",
+        name: "Slate",
         shades: None,
     },
 ];
 
-static CHOSEN: AtomicUsize = AtomicUsize::new(ALL.len() - 1);
+/// The first of [`ALL`] until the person chooses another.
+static CHOSEN: AtomicUsize = AtomicUsize::new(0);
 
 /// The place in [`ALL`] of the set every window of the program is drawn in.
 pub fn chosen() -> usize {
@@ -544,10 +545,40 @@ mod tests {
                     (k.on_bubble_user, k.bubble_user),
                     (k.danger, k.bg_soft),
                     (k.danger, k.bg_raised),
+                    (k.danger, k.bg_card),
+                    (k.on_danger, k.danger),
+                    (k.warn, k.bg_side),
+                    (k.warn, k.bg_current),
+                    (k.warn, k.bg_card),
+                    (k.warn, k.warn_soft),
+                    (k.fg, k.diff_add),
+                    (k.fg, k.diff_del),
                 ] {
                     let got = over.contrast(under);
                     assert!(got >= 4.5, "{} {scheme:?}: {got}", set.id);
                 }
+                // A checkbox is told from what it is on by its edge alone.
+                for under in [k.bg, k.bg_side, k.bg_card, k.bg_raised] {
+                    let got = k.border_field.contrast(under);
+                    assert!(got >= 3.0, "{} {scheme:?}, an edge: {got}", set.id);
+                }
+            }
+        }
+    }
+
+    /// Red is what cannot be undone: the main button of a set keeps away from it.
+    #[test]
+    fn no_main_button_is_red() {
+        for set in &ALL {
+            let Some((light, dark)) = set.shades else {
+                continue;
+            };
+            for (lit, danger) in [
+                (light.lit, crate::tokens::DANGER.light),
+                (dark.lit, crate::tokens::DANGER.dark),
+            ] {
+                let apart = ((lit.h - danger.h + 540.0).rem_euclid(360.0) - 180.0).abs();
+                assert!(lit.c < 0.05 || apart > 12.0, "{}: {apart}", set.id);
             }
         }
     }

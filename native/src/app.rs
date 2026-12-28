@@ -21,6 +21,7 @@ use crate::zone::Zone;
 use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex, PoisonError};
 use weft::{Act, DropEvent, DropPhase, FileChoice, KeyEvent, OpenOptions, Proxy, WindowId};
 use weft_md::Markdown;
 
@@ -312,6 +313,8 @@ pub struct App {
     /// When the talk key went down, on the clock of its events, while it is held.
     talk_down: Option<u64>,
     proxy: OnceCell<Proxy<App>>,
+    /// The way in to every window like this one, itself too.
+    windows: Arc<Mutex<Vec<Proxy<App>>>>,
 }
 
 /// The rule of `App::maybe_mark_seen`: `mark_seen` goes once per `(bot, conversation, revision)`,
@@ -439,6 +442,7 @@ impl App {
             voice_ptt: crate::voice::VoiceController::default(),
             talk_down: None,
             proxy: OnceCell::new(),
+            windows: Arc::default(),
         };
         if let Some(bot) = want {
             app.open(bot);
@@ -463,6 +467,7 @@ impl App {
             app.voice_ptt.set_backend(backend);
         }
         app.settings.look = self.settings.look;
+        app.windows = self.windows.clone();
         app
     }
 
@@ -495,6 +500,22 @@ impl App {
     /// through it. Set once, when the window is made ready.
     pub fn set_proxy(&self, proxy: Proxy<App>) {
         let _ = self.proxy.set(proxy);
+    }
+
+    /// This window hears from now on what [`App::tell_windows`] says.
+    pub fn join_windows(&self, proxy: Proxy<App>) {
+        self.windows
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(proxy);
+    }
+
+    /// Does `what` in every window that joined, each on its own turn.
+    pub fn tell_windows(&self, what: impl Fn(&mut App, &mut Act) + Clone + Send + 'static) {
+        let windows = self.windows.lock().unwrap_or_else(PoisonError::into_inner);
+        for window in windows.iter() {
+            window.send(what.clone());
+        }
     }
 
     /// The way in for other threads, once the window is made ready.

@@ -138,14 +138,14 @@ fn a_group_has_the_heading_the_space_and_the_rows_of_the_stylesheet() {
         "a group's heading",
     );
     // `h2` has `--space-2` under it, and the row has its padding.
-    let title = under(&mut w, "group-appearance", "Colours");
+    let title = under(&mut w, "group-appearance", "Light or dark");
     let row_pad = px(&words(&rule(".setting", "padding"))[0]);
     close(
         title.y - (heading.y + heading.h),
         native::tokens::SPACE_2 + row_pad + CARD_TOP,
         "the room between a heading and its first row",
     );
-    is_text(&mut w, title, "Colours", size, line, "a row's name");
+    is_text(&mut w, title, "Light or dark", size, line, "a row's name");
     // The two groups of Other devices are `--space-5` apart.
     let space = px(&words(&rule(".group", "margin-block"))[0]);
     category(&mut w, "devices");
