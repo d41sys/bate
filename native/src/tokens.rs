@@ -357,6 +357,17 @@ pub struct Tokens {
 
 impl Tokens {
     pub fn of(scheme: Scheme) -> Tokens {
+        Tokens::painted(scheme, &crate::palettes::ALL[crate::palettes::chosen()])
+    }
+
+    /// The colours of `scheme` in `set`.
+    pub fn painted(scheme: Scheme, set: &crate::palettes::Set) -> Tokens {
+        let mut k = Tokens::plain(scheme);
+        set.paint(&mut k);
+        k
+    }
+
+    fn plain(scheme: Scheme) -> Tokens {
         Tokens {
             scheme,
             bg: BG.of(scheme),
