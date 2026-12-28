@@ -218,6 +218,18 @@ pub fn by_line(author: &str) -> String {
     format!("By {author} (not checked)")
 }
 
+/// What an add-on's file says it needs, one line per kind that has any.
+pub fn needs(kinds: &[(&str, &[String])]) -> Vec<String> {
+    let lines: Vec<String> = (kinds.iter())
+        .filter(|(_, items)| !items.is_empty())
+        .map(|(what, items)| format!("{what}: {}", items.join(", ")))
+        .collect();
+    if lines.is_empty() {
+        return vec!["Nothing beyond its own folder.".to_owned()];
+    }
+    lines
+}
+
 /// One add-on and the bots that have it, each with its own copy's data.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Placed<T> {
@@ -501,13 +513,17 @@ pub fn row_menu(
     let mut out = row().align(Align::Center).child(trigger);
     if open {
         let shut = more.clone();
-        out = out.child(weft::menu(
-            cx,
-            format!("{key}-menu"),
-            more,
-            items,
-            move |app: &mut App| app.forms.set_open(&shut, false),
-        ));
+        out = out.child(
+            weft::menu(
+                cx,
+                format!("{key}-menu"),
+                more,
+                items,
+                move |app: &mut App| app.forms.set_open(&shut, false),
+            )
+            // The button is at the row's end: the menu opens back over the row, not past the page.
+            .placement(weft::Placement::default().cross(weft::Cross::End)),
+        );
     }
     out
 }
@@ -550,6 +566,16 @@ pub fn details(
 /// The text of a summary: small, quiet.
 pub fn summary_text(k: &Tokens, s: &str) -> V {
     inline(k, s)
+}
+
+/// Lines of facts under a summary that is open, apart from it.
+pub fn facts(lines: Vec<V>) -> V {
+    col()
+        .pad_edges(weft::Edges {
+            top: SPACE_1,
+            ..Default::default()
+        })
+        .children(lines)
 }
 
 /// `<small>` outside `.what`: small, and the line height of the page, not `leading-small`.

@@ -211,9 +211,9 @@ generic @0,0,1000,760
         generic @288,399,680,8
   generic @264,752,728,8
  generic @992,0,8,760
- menu #connector-docs-menu @832,188,160,66 ovl side="bottom"
-  generic @832,188,160,66
-   menuitem #connector-docs-menu:0 @837,193,150,28 lb="Add to bots…" foc tab
-    text @847,199,130,16 t="Add to bots…"
-   menuitem #connector-docs-menu:1 @837,221,150,28 lb="Remove…" tab
-    text @847,227,130,16 t="Remove…"
+ menu #connector-docs-menu @792,188,160,66 ovl side="bottom"
+  generic @792,188,160,66
+   menuitem #connector-docs-menu:0 @797,193,150,28 lb="Add to bots…" foc tab
+    text @807,199,130,16 t="Add to bots…"
+   menuitem #connector-docs-menu:1 @797,221,150,28 lb="Remove…" tab
+    text @807,227,130,16 t="Remove…"
