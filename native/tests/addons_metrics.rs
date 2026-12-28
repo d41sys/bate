@@ -202,6 +202,28 @@ fn the_sheet_is_a_raised_card_of_the_width_and_the_padding_of_the_stylesheet() {
 }
 
 #[test]
+fn a_connectors_buttons_stay_in_its_tile_with_a_long_name_and_a_narrow_window() {
+    let mut w = page_sized((480.0, 700.0));
+    press(&mut w, "nav-toggle");
+    press(&mut w, "addons");
+    quiet(&mut w);
+    w.rt.update(|app, _| {
+        let bot = app.state.bots.iter_mut().find(|b| b.id == "b2");
+        bot.expect("the bot").name = "Quill the keeper of every list ".repeat(2);
+    });
+    press(&mut w, "addons:connectors:open:docs/summary");
+    quiet(&mut w);
+    let tile = by_key(&mut w.rt, "connector-docs");
+    for key in ["connector-docs-b2-on", "connector-docs-b2-signin"] {
+        let at = by_key(&mut w.rt, key);
+        assert!(
+            at.x >= tile.x + SPACE_4 - 0.01 && at.x + at.w <= tile.x + tile.w - SPACE_4 + 0.01,
+            "{key} {at:?} in {tile:?}"
+        );
+    }
+}
+
+#[test]
 fn a_narrow_window_keeps_the_card_inside_the_scrim_with_its_padding() {
     let mut w = page_sized((740.0, 700.0));
     press(&mut w, "nav-toggle");

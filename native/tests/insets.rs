@@ -1,5 +1,5 @@
 //! What the stylesheet draws with `box-shadow: inset …` is drawn with an inset shadow of the
-//! engine, not with a border or a bar laid in: the checked icon, a chosen starter, a turn that
+//! engine, not with a border or a bar laid in: the checked icon, a turn that
 //! failed, the palette's box in focus. Each is read from the picture's commands and compared with
 //! the rule of `window/ui/src/style.css`.
 
@@ -45,6 +45,18 @@ fn assert_inset(w: &mut World, at: Bounds, declaration: &str, color: Color, what
     );
 }
 
+/// Whether a box as big as `at` is drawn there in this colour.
+fn filled(w: &mut World, at: Bounds, color: Color) -> bool {
+    w.rt.frame().cmds.iter().any(|c| {
+        matches!(c, weft_gfx::Cmd::Rect { rect, paint: weft_gfx::Paint::Solid(p), .. }
+            if near(*p, color)
+                && (rect.x - at.x).abs() < 0.01
+                && (rect.y - at.y).abs() < 0.01
+                && (rect.w - at.w).abs() < 0.01
+                && (rect.h - at.h).abs() < 0.01)
+    })
+}
+
 fn light() -> Tokens {
     Tokens::of(Scheme::Light)
 }
@@ -88,18 +100,11 @@ fn the_icon_chosen_for_a_new_bot_is_ringed_and_the_chosen_card_is_filled() {
         "the chosen starter has no ring"
     );
     let other = by_key(&mut w.rt, "newbot-card-writer");
-    let mut fill = |b: Bounds| {
-        pixel(
-            &mut w.rt,
-            (b.x + b.w - 6.0) as usize,
-            (b.y + b.h / 2.0) as usize,
-        )
-    };
-    let (chosen, plain) = (fill(card), fill(other));
-    if chosen.is_some() {
-        assert_eq!(chosen, Some(rgb(light().bg_current)), "the chosen starter");
-        assert_ne!(chosen, plain, "one that is not chosen");
-    }
+    assert!(filled(&mut w, card, light().bg_current), "the chosen one");
+    assert!(
+        !filled(&mut w, other, light().bg_current),
+        "one that is not chosen"
+    );
     let icon = by_key(&mut w.rt, "newbot-icon-search");
     press(&mut w, "newbot-icon-search");
     assert_inset(

@@ -867,17 +867,17 @@ fn table(app: &App, k: &Tokens, columns: &[String], rows: &[(String, Vec<String>
                 .font_size(SIZE_UI)
                 .line_height(LEADING)
                 .color(k.fg);
-            // Long words wrap in the room there is, and never in less than a control's width.
-            t = if long {
-                t.w(CONTROL_W).shrink(0.0).grow(1.0)
-            } else {
-                t.max_lines(1)
-            };
-            let cell = row()
+            if !long {
+                t = t.max_lines(1);
+            }
+            let mut cell = row()
                 .align(Align::Center)
                 .min_h(CONTROL_H)
-                .pad_xy(SPACE_3, 0.0)
-                .child(t);
+                .pad_xy(SPACE_3, 0.0);
+            if long {
+                cell = cell.min_w(CONTROL_W);
+            }
+            let cell = cell.child(t);
             grid = grid.child(if can {
                 pickable(
                     k,
@@ -892,8 +892,8 @@ fn table(app: &App, k: &Tokens, columns: &[String], rows: &[(String, Vec<String>
             });
         }
     }
-    // As wide as its columns, and at least as wide as the pane.
-    grid.key("surface-table").shrink(0.0).grow(1.0)
+    // Its columns may be wider than the pane: then they are moved sideways under the head.
+    grid.key("surface-table").scroll_x()
 }
 
 fn tree(app: &App, k: &Tokens, nodes: &[Node], p: &Part) -> V {
@@ -1405,18 +1405,12 @@ pub fn view(cx: &Cx, app: &App, k: &Tokens) -> V {
             } => frame_surface(k, title, subtitle.as_deref(), status.as_deref(), sections),
         }
     };
-    // A table is as wide as its columns, which may be wider than the pane.
-    let wide = matches!(p.items, Items::Table { .. });
-    let frame = if wide {
-        row().align(Align::Start).scroll()
-    } else {
-        col().scroll_y()
-    };
     c.child(
-        frame
+        col()
             .key("surface-body")
             .grow(1.0)
             .h(0.0)
+            .scroll_y()
             .radius(RADIUS_M)
             .fill(k.bg_soft)
             .child(body),

@@ -838,7 +838,8 @@ fn side_foot(app: &App, k: &Tokens) -> V {
 // ---- The sheet: the header, the conversation, the message box ----
 
 fn sheet(app: &App, cx: &Cx, k: &Tokens) -> V {
-    let mut s = col().key("sheet").grow(1.0).w(0.0).fill(k.bg).clip();
+    // Not clipped: the header's line goes on over the grip of a pane, and the frame clips the rest.
+    let mut s = col().key("sheet").grow(1.0).w(0.0).fill(k.bg);
     // With no sidebar beside it the sheet has the window's own buttons on it.
     if narrow(cx) && cx.titlebar_inset().height > 0.0 {
         s = s.child(el().key("sheet-bar").titlebar().h(WINDOW_BAR_H).shrink(0.0));

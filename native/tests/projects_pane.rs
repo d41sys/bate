@@ -456,21 +456,42 @@ fn the_head_of_a_table_stays_at_the_top_of_its_scroller_while_the_rows_pass() {
 }
 
 #[test]
-fn a_table_wider_than_its_pane_is_moved_sideways() {
+fn a_table_wider_than_its_pane_is_moved_sideways_and_one_that_fits_is_not() {
     let mut w = surfaces_page();
     open_surface(&mut w, TREES);
+    let at = w.rt.scroll_state("surface-table").expect("a scroller");
+    assert!(at.content.w <= at.viewport.w + 0.01, "it fits: {at:?}");
     assert!(w.rt.focus("pane-grip"));
     for _ in 0..30 {
         key(&mut w, "ArrowRight");
     }
-    let at = w.rt.scroll_state("surface-body").expect("a scroller");
+    let at = w.rt.scroll_state("surface-table").expect("a scroller");
     assert!(at.content.w > at.viewport.w, "it is wider: {at:?}");
-    w.rt.scroll_by("surface-body", 1000.0, 0.0);
-    let moved = w.rt.scroll_state("surface-body").expect("a scroller");
+    w.rt.scroll_by("surface-table", 1000.0, 0.0);
+    native::window::rest(&mut w.rt);
+    let moved = w.rt.scroll_state("surface-table").expect("a scroller");
     assert!(
         moved.offset.x > 0.0,
         "the last column can be reached: {moved:?}"
     );
+}
+
+#[test]
+fn a_row_of_a_table_is_as_high_as_its_longest_words() {
+    let mut w = surfaces_page();
+    open_surface(&mut w, TREES);
+    let words = by_text_under(
+        &mut w.rt,
+        "surface-table",
+        "Grafted from the old tree by the gate, so it needs more care in a dry spring",
+    );
+    let row = by_key(&mut w.rt, "surface-row-0");
+    let next = by_key(&mut w.rt, "surface-row-1");
+    assert!(
+        words.y >= row.y - 0.01 && words.y + words.h <= row.y + row.h + 0.01,
+        "{words:?} in {row:?}"
+    );
+    assert!(next.y >= row.y + row.h - 0.01, "{next:?} under {row:?}");
 }
 
 #[test]
@@ -722,7 +743,7 @@ fn the_scrim_of_an_overlay_pane_closes_it_and_the_window_is_too_narrow_for_it_be
     open_surface(&mut w, TREES);
     assert!(
         has_key(&mut w.rt, "pane-scrim"),
-        "under 852 px the pane floats"
+        "too narrow for both, so the pane floats"
     );
     let pane = by_key(&mut w.rt, "pane");
     assert!(

@@ -12,7 +12,7 @@ use crate::sheet::{self, Content, Item, Step, Who};
 use crate::state::Bot;
 use crate::tokens::*;
 use serde_json::{Value, json};
-use weft::{Align, Cx, El, MenuItem, col, rich, row, span};
+use weft::{Align, Cx, El, MenuItem, col, rich, row, span, wrap_row};
 use weft_kit::{Check, Checkbox};
 
 type V = El<App>;
@@ -1068,9 +1068,11 @@ fn for_bot(app: &App, k: &Tokens, rid: &str, bot: &str, c: &Connector) -> V {
         });
     }
     let mut parts = vec![
-        row()
+        // With a long name or a narrow window the buttons go under it.
+        wrap_row()
             .w_full()
             .gap(SPACE_3)
+            .line_gap(SPACE_2)
             .align(Align::Center)
             .child(
                 addons::bot_switch(
@@ -1090,9 +1092,10 @@ fn for_bot(app: &App, k: &Tokens, rid: &str, bot: &str, c: &Connector) -> V {
                     addons::inline(k, &said)
                 }
                 .w(0.0)
+                .min_w(CONTROL_W_SHORT)
                 .grow(1.0),
             )
-            .children(ends),
+            .children((!ends.is_empty()).then(|| row().gap(SPACE_2).shrink(0.0).children(ends))),
     ];
     if !c.to_confirm.is_empty() {
         let skip = c.name.chars().count() + 2;

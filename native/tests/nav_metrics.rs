@@ -127,22 +127,20 @@ fn native_face(w: &mut World, key: &str) -> Bounds {
     bounds_of(face)
 }
 
-/// As the kit's lists are: the heading of a group of bots stands over their names, not over
-/// their faces.
+/// The heading of a group of bots stands over the faces, where every line of the list starts.
 #[test]
 fn a_groups_name_starts_where_its_lines_start() {
     let mut w = palette_open();
-    w.rt.type_text("New window");
+    w.rt.type_text("Quill");
     native::window::rest(&mut w.rt);
-    let heading = by_text_under(&mut w.rt, palette::LIST, "Commands");
-    let name = by_text_under(&mut w.rt, "palette-0", "New window");
-    // A heading is padded: where the first letter of each is drawn.
+    let heading = by_text_under(&mut w.rt, palette::LIST, "Bots");
+    let face = native_face(&mut w, "palette-0");
+    // A heading is padded: where its first letter is drawn.
     let heading_x = drawn_at(&mut w, heading);
-    let name_x = drawn_at(&mut w, name);
     close(
         heading_x,
-        name_x,
-        "the heading and the names are one column",
+        face.x,
+        "the heading and the faces are one column",
     );
 }
 

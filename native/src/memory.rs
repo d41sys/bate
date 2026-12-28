@@ -1012,6 +1012,7 @@ fn search_section(flow: &mut Flow, app: &App, cx: &Cx, k: &Tokens, default_which
         .align(Align::Center)
         .child(
             forms::field(app, k, SEARCH_INPUT, "Search memory", "")
+                .search()
                 .placeholder("Search notes by keyword…")
                 .max_len(200)
                 .on_submit(move |app: &mut App, _| run_search(app, &w_submit))

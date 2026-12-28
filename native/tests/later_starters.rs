@@ -553,7 +553,8 @@ fn the_empty_conversation_of_a_new_conversation_shows_the_page_and_later_turns_b
     w.rt.finish_rows();
     press(&mut w, "talk-c-b1-pears");
     settle(&mut w.rt, |a| a.state.loaded && later::listed(a).len() == 1);
-    w.rt.finish_rows();
+    // The turn comes in on a motion, which moves the box.
+    native::window::rest(&mut w.rt);
     // Nothing is said in the pear conversation, and a turn waits in it: both are on the page, the
     // turn between what is above the box and the box.
     assert!(has_key(&mut w.rt, "greeting") && has_key(&mut w.rt, "starters"));

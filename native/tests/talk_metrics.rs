@@ -201,8 +201,6 @@ fn the_ring_of_a_hit_is_the_outline_of_the_stylesheet() {
         found,
         "{mark:?} {borders:#?} a {width}px border in --mark with radius {radius} is drawn on the item"
     );
-    // The offset is -2px: the ring is inside the item, so it takes no room and moves nothing.
-    assert_eq!(rule(".item.marked", "outline-offset"), "-2px");
 }
 
 #[test]

@@ -27,6 +27,18 @@ pub fn one_bar(app: &App, cx: &Cx) -> bool {
 /// The least room of a page whose header is one bar.
 const BAR_W: f32 = 800.0;
 
+/// The line under a header with tabs, from side to side of the sheet. With a pane beside the page
+/// it goes on over the grip, to the pane's own line.
+fn rule(app: &App, cx: &Cx, k: &Tokens) -> V {
+    let beside = crate::changes::taken(app, cx) + crate::pane::taken(app, cx) > 0.0;
+    el().absolute()
+        .left(0.0)
+        .right(if beside { -SPACE_2 } else { 0.0 })
+        .bottom(0.0)
+        .h(1.0)
+        .fill(k.border)
+}
+
 /// The page's header: the title, the line under it and the tabs on one left edge of the
 /// content's column, and what is done from there at the end of the title's row. In a narrow
 /// window the button that opens the sidebar's drawer ends the title's row, so that the title
@@ -52,15 +64,8 @@ pub fn header(
             .gap(SPACE_3)
             .pad_xy(SPACE_4, 0.0)
             .align(Align::Center)
-            // One line from side to side, which the open tab's lies on.
-            .child(
-                el().absolute()
-                    .left(0.0)
-                    .right(0.0)
-                    .bottom(0.0)
-                    .h(1.0)
-                    .fill(k.border),
-            )
+            // The open tab's line lies on it.
+            .child(rule(app, cx, k))
             .child(
                 row()
                     .gap(SPACE_2)
@@ -137,14 +142,7 @@ pub fn header(
             bottom: ends,
             left: SPACE_5 - inset,
         })
-        .children(ruled.then(|| {
-            el().absolute()
-                .left(0.0)
-                .right(0.0)
-                .bottom(0.0)
-                .h(1.0)
-                .fill(k.border)
-        }))
+        .children(ruled.then(|| rule(app, cx, k)))
         // The tabs and their line run under the drawer's button too.
         .child(
             col()
