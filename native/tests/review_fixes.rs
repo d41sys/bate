@@ -406,7 +406,7 @@ fn the_context_ring_is_wefts_and_says_its_share_to_the_keyboard() {
 }
 
 #[test]
-fn title_tabs_and_messages_start_on_one_edge() {
+fn title_tabs_and_messages_start_on_one_edge_where_they_are_over_one_another() {
     let data = transcript(
         "b6",
         vec![
@@ -416,7 +416,7 @@ fn title_tabs_and_messages_start_on_one_edge() {
             end("done"),
         ],
     );
-    let (_service, mut rt) = open_at(data, "b6", (1280.0, 800.0));
+    let (_service, mut rt) = open_at(data, "b6", (1000.0, 800.0));
     let title = by_key(&mut rt, native::pages::TITLE);
     let tab = by_text(&mut rt, "Chat");
     let reply = by_text(&mut rt, "Here it is.");
@@ -612,7 +612,30 @@ fn the_question_before_a_delete_shuts_both_ways() {
 #[test]
 fn the_project_dialog_shuts_both_ways() {
     let (_service, mut rt) = open(Data::sample(), "b1");
-    shuts_both_ways(&mut rt, "new-project", "project-dialog");
+    rt.update(|app, _| app.go(native::app::Screen::Projects));
+    rest(&mut rt);
+    shuts_both_ways(&mut rt, native::projects::NEW, "project-dialog");
+}
+
+#[test]
+fn what_the_plus_of_the_sidebar_opens_gives_the_keyboard_back_to_it() {
+    let (_service, mut rt) = open(Data::sample(), "b1");
+    for item in ["new-menu:1", "new-menu:2"] {
+        assert!(rt.focus("new"));
+        assert!(rt.key_down(&KeyEvent::new("Enter")));
+        rest(&mut rt);
+        press_key(&mut rt, item);
+        rest(&mut rt);
+        assert_ne!(rt.focused().as_ref().map(|k| k.as_str()), Some("new"));
+        assert!(rt.key_down(&KeyEvent::new("Escape")));
+        rest(&mut rt);
+        rt.advance(1.0);
+        assert_eq!(
+            rt.focused().as_ref().map(|k| k.as_str()),
+            Some("new"),
+            "{item}"
+        );
+    }
 }
 
 #[test]
@@ -993,7 +1016,8 @@ fn a_button_that_cannot_be_pressed_yet_is_not_faded() {
     let (_service, mut rt) = open(Data::sample(), "b1");
     let send = by_key(&mut rt, "send");
     assert!(!faded(&mut rt, send), "Send");
-    press_key(&mut rt, "new-project");
+    press_key(&mut rt, "new");
+    press_key(&mut rt, "new-menu:1");
     let add = by_key(&mut rt, "dialog-add-name");
     assert!(!faded(&mut rt, add), "Add");
 }
@@ -1033,7 +1057,8 @@ fn words_color(rt: &mut Runtime<App>, area: Bounds) -> Option<weft::Color> {
 #[test]
 fn a_button_that_cannot_be_pressed_yet_is_told_apart_from_one_that_can() {
     let (_service, mut rt) = open(Data::sample(), "b1");
-    press_key(&mut rt, "new-project");
+    press_key(&mut rt, "new");
+    press_key(&mut rt, "new-menu:1");
     let add = by_key(&mut rt, "dialog-add-name");
     let cancel = by_key(&mut rt, native::projects::CANCEL);
     let k = native::tokens::Tokens::of(weft::Scheme::Light);

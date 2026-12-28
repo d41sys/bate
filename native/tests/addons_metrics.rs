@@ -203,7 +203,8 @@ fn the_sheet_is_a_raised_card_of_the_width_and_the_padding_of_the_stylesheet() {
 
 #[test]
 fn a_narrow_window_keeps_the_card_inside_the_scrim_with_its_padding() {
-    let mut w = page_sized((760.0, 700.0));
+    let mut w = page_sized((740.0, 700.0));
+    press(&mut w, "nav-toggle");
     press(&mut w, "addons");
     quiet(&mut w);
     press(&mut w, "connectors-new");

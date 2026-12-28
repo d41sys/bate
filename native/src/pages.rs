@@ -5,7 +5,7 @@ use crate::addons::{self, Tab};
 use crate::app::{App, Screen};
 use crate::controls;
 use crate::tokens::*;
-use weft::{Align, Cx, Edges, El, Role, col, row, text};
+use weft::{Align, Cx, Edges, El, Role, col, el, row, text};
 
 type V = El<App>;
 
@@ -13,6 +13,19 @@ type V = El<App>;
 pub const TITLE: &str = "page-menu";
 /// The key of the menu.
 pub const LIST: &str = "page-menu-list";
+
+/// The page is wide enough for its name, its tabs and what ends them to stand in one bar.
+pub fn one_bar(app: &App, cx: &Cx) -> bool {
+    // A browser profile's name stands in the bar too, and the bot's own keeps its room.
+    let profile = app.screen.of_bot()
+        && (app.bot())
+            .is_some_and(|b| crate::nav::profile_badge(b.browser_profile.as_deref()).is_some());
+    let least = BAR_W + if profile { CONTROL_W_SHORT } else { 0.0 };
+    !crate::view::narrow(cx) && crate::view::page_room(app, cx) >= least
+}
+
+/// The least room of a page whose header is one bar.
+const BAR_W: f32 = 800.0;
 
 /// The page's header: the title, the line under it and the tabs on one left edge of the
 /// content's column, and what is done from there at the end of the title's row. In a narrow
@@ -27,6 +40,39 @@ pub fn header(
     trailing: Vec<V>,
     tabs: Option<V>,
 ) -> V {
+    if one_bar(app, cx)
+        && let Some(tabs) = tabs
+    {
+        return row()
+            .key("header")
+            .titlebar()
+            // As high as the bar of the window's buttons: all stand on one line.
+            .h(TITLEBAR_H)
+            .shrink(0.0)
+            .gap(SPACE_3)
+            .pad_xy(SPACE_4, 0.0)
+            .align(Align::Center)
+            // One line from side to side, which the open tab's lies on.
+            .child(
+                el().absolute()
+                    .left(0.0)
+                    .right(0.0)
+                    .bottom(0.0)
+                    .h(1.0)
+                    .fill(k.border),
+            )
+            .child(
+                row()
+                    .gap(SPACE_2)
+                    .min_w(0.0)
+                    .align(Align::Center)
+                    .child(title)
+                    .children(sub.map(|s| s.shrink(100.0).min_w(0.0))),
+            )
+            .child(tabs.shrink(0.0).align_self(Align::End))
+            .child(el().grow(1.0))
+            .children(trailing);
+    }
     // The words of the first tab stand this far into the strip, so the words above it do too.
     let inset = if tabs.is_some() { TAB_INSET } else { 0.0 };
     // Over tabs the line stands beside the name, so that the header is two lines and not three.

@@ -558,7 +558,7 @@ fn the_empty_conversation_of_a_new_conversation_shows_the_page_and_later_turns_b
     // turn between what is above the box and the box.
     assert!(has_key(&mut w.rt, "greeting") && has_key(&mut w.rt, "starters"));
     let (chips, boxed) = (by_key(&mut w.rt, "later"), by_key(&mut w.rt, "box"));
-    assert!(chips.y + chips.h <= boxed.y + 0.5);
+    assert!(chips.y + chips.h <= boxed.y + 0.5, "{chips:?} {boxed:?}");
     let starters = by_key(&mut w.rt, "starters");
     assert!(boxed.y + boxed.h <= starters.y);
 }

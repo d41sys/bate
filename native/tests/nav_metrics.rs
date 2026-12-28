@@ -98,14 +98,14 @@ fn a_lines_keys_end_it_on_its_middle() {
 }
 
 #[test]
-fn the_plus_beside_a_heading_is_a_small_square_control() {
+fn the_buttons_over_the_sidebar_and_at_its_foot_end_with_its_rows() {
     let mut w = world();
-    let plus = by_key(&mut w.rt, "new-bot");
-    let control = native::tokens::CONTROL_H_SMALL;
-    close(plus.w, control, "the width of the plus");
-    close(plus.h, control, "a small control high");
-    let new_project = by_key(&mut w.rt, "new-project");
-    close(new_project.w, control, "both are round controls");
+    let row = by_key(&mut w.rt, "today");
+    for key in ["new", "pause-all"] {
+        let button = by_key(&mut w.rt, key);
+        close(button.h, native::tokens::FIELD_H, "as high as a row");
+        close(button.x + button.w, row.x + row.w, key);
+    }
 }
 
 #[test]

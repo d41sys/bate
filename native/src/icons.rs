@@ -160,6 +160,12 @@ impl Glyph {
     }
 }
 
+impl From<Glyph> for Icon {
+    fn from(glyph: Glyph) -> Icon {
+        glyph.drawn()
+    }
+}
+
 /// The sign as an element of `size` px, tinted `color`.
 pub fn sign<S>(glyph: Glyph, size: f32, color: Color) -> El<S> {
     icon(glyph.drawn()).size(size).color(color).el()

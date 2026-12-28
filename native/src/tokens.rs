@@ -91,30 +91,36 @@ const fn t(l: f32, c: f32, h: f32) -> Tone {
 }
 
 pub const BG: Pair = Pair::new(t(100.0, 0.0, 0.0), t(21.5, 0.016, 245.0));
-pub const BG_SIDE: Pair = Pair::new(t(95.8, 0.006, 240.0), t(17.5, 0.015, 245.0));
+pub const BG_SIDE: Pair = Pair::new(t(96.2, 0.005, 245.0), t(17.5, 0.015, 245.0));
 pub const BG_RAISED: Pair = Pair::new(t(100.0, 0.0, 0.0), t(26.5, 0.018, 245.0));
 /// A card on a sheet: a tone, with no line round it.
-pub const BG_CARD: Pair = Pair::new(t(97.2, 0.004, 240.0), t(25.0, 0.017, 245.0));
-pub const BG_SOFT: Pair = Pair::new(t(95.2, 0.006, 240.0), t(27.0, 0.018, 245.0));
-pub const BG_SOFT_2: Pair = Pair::new(t(92.4, 0.008, 240.0), t(31.0, 0.02, 245.0));
-pub const BG_SOFT_3: Pair = Pair::new(t(89.4, 0.01, 240.0), t(35.5, 0.022, 245.0));
-pub const BG_FIELD: Pair = Pair::new(t(94.0, 0.006, 240.0), t(29.0, 0.019, 245.0));
+pub const BG_CARD: Pair = Pair::new(t(97.6, 0.004, 245.0), t(25.0, 0.017, 245.0));
+pub const BG_SOFT: Pair = Pair::new(t(96.0, 0.005, 245.0), t(27.0, 0.018, 245.0));
+pub const BG_SOFT_2: Pair = Pair::new(t(93.0, 0.007, 245.0), t(31.0, 0.02, 245.0));
+pub const BG_SOFT_3: Pair = Pair::new(t(90.0, 0.009, 245.0), t(35.5, 0.022, 245.0));
+pub const BG_FIELD: Pair = Pair::new(t(95.2, 0.005, 245.0), t(29.0, 0.019, 245.0));
 pub const BG_HOVER: Pair = Pair::new(
     t(22.0, 0.018, 245.0).alpha(0.05),
     t(97.0, 0.01, 85.0).alpha(0.06),
 );
-pub const BG_CURRENT: Pair = Pair::new(t(90.8, 0.01, 240.0), t(31.0, 0.02, 245.0));
+pub const BG_CURRENT: Pair = Pair::new(t(90.6, 0.009, 245.0), t(31.0, 0.02, 245.0));
 pub const FG: Pair = Pair::new(t(22.0, 0.018, 245.0), t(95.0, 0.01, 85.0));
 pub const FG_MUTED: Pair = Pair::new(t(46.0, 0.02, 240.0), t(75.0, 0.014, 235.0));
-pub const BORDER: Pair = Pair::new(t(91.0, 0.006, 240.0), t(31.0, 0.018, 245.0));
-pub const BORDER_STRONG: Pair = Pair::new(t(83.0, 0.012, 240.0), t(41.0, 0.02, 245.0));
+pub const BORDER: Pair = Pair::new(t(91.0, 0.007, 245.0), t(31.0, 0.018, 245.0));
+pub const BORDER_STRONG: Pair = Pair::new(t(83.0, 0.011, 245.0), t(41.0, 0.02, 245.0));
 pub const BORDER_FIELD: Pair = Pair::new(t(55.0, 0.02, 240.0), t(63.0, 0.02, 240.0));
 pub const INK: Pair = Pair::new(t(26.0, 0.022, 245.0), t(95.0, 0.012, 85.0));
 pub const ON_INK: Pair = Pair::new(t(98.0, 0.008, 85.0), t(21.0, 0.016, 245.0));
 /// The lit door of Bate's mark: the fill of the one thing on a screen that is the person's move.
 pub const LIT: Pair = Pair::new(t(82.0, 0.155, 76.0), t(80.5, 0.15, 74.0));
 pub const ON_LIT: Pair = Pair::new(t(22.0, 0.018, 245.0), t(20.0, 0.016, 245.0));
-pub const BUBBLE_USER: Pair = Pair::new(t(95.2, 0.006, 240.0), t(27.0, 0.018, 245.0));
+pub const BUBBLE_USER: Pair = Pair::new(t(28.0, 0.03, 245.0), t(34.0, 0.032, 245.0));
+pub const ON_BUBBLE_USER: Pair = Pair::new(t(97.0, 0.01, 85.0), t(95.0, 0.01, 85.0));
+/// What is selected in a text: a middle tone, to be seen on the page and on the person's bubble.
+pub const SELECTION: Pair = Pair::new(
+    t(62.0, 0.09, 240.0).alpha(0.4),
+    t(66.0, 0.09, 240.0).alpha(0.42),
+);
 pub const ACCENT: Pair = Pair::new(t(26.0, 0.022, 245.0), t(95.0, 0.012, 85.0));
 pub const DANGER: Pair = Pair::new(t(51.0, 0.19, 27.0), t(74.0, 0.15, 22.0));
 pub const ON_DANGER: Pair = Pair::new(t(100.0, 0.0, 0.0), t(17.5, 0.015, 245.0));
@@ -152,6 +158,7 @@ pub const COLOR_TOKENS: &[(&str, Pair)] = &[
     ("lit", LIT),
     ("on-lit", ON_LIT),
     ("bubble-user", BUBBLE_USER),
+    ("on-bubble-user", ON_BUBBLE_USER),
     ("accent", ACCENT),
     ("danger", DANGER),
     ("on-danger", ON_DANGER),
@@ -199,6 +206,9 @@ pub const ROW_H: f32 = 36.0;
 pub const ROW_H_L: f32 = 40.0;
 pub const HEAD_H: f32 = 52.0;
 pub const TITLEBAR_H: f32 = 40.0;
+/// The window's first bar, with its own buttons: the head of the page is `SPACE_2` in from the
+/// window's edge, and both have one middle.
+pub const WINDOW_BAR_H: f32 = TITLEBAR_H + 2.0 * SPACE_2;
 pub const AVATAR: f32 = 20.0;
 pub const AVATAR_CHAT: f32 = 24.0;
 pub const ICON: f32 = 16.0;
@@ -333,6 +343,7 @@ pub struct Tokens {
     pub lit: Color,
     pub on_lit: Color,
     pub bubble_user: Color,
+    pub on_bubble_user: Color,
     pub accent: Color,
     pub danger: Color,
     pub on_danger: Color,
@@ -369,6 +380,7 @@ impl Tokens {
             lit: LIT.of(scheme),
             on_lit: ON_LIT.of(scheme),
             bubble_user: BUBBLE_USER.of(scheme),
+            on_bubble_user: ON_BUBBLE_USER.of(scheme),
             accent: ACCENT.of(scheme),
             danger: DANGER.of(scheme),
             on_danger: ON_DANGER.of(scheme),
@@ -445,9 +457,7 @@ pub fn theme(scheme: Scheme) -> Theme {
     c.warning = k.warn;
     // Keep weft's native emerald green success token (Zinc light #059669 / dark #34D399).
     c.focus_ring = k.accent;
-    c.selection = k
-        .accent
-        .with_alpha(if scheme.is_dark() { 0.18 } else { 0.12 });
+    c.selection = SELECTION.of(scheme);
 
     t.spacing.s1 = SPACE_1;
     t.spacing.s2 = SPACE_2;

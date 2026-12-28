@@ -14,7 +14,7 @@ use crate::routines::disclosure;
 use crate::state::{Bot, Project};
 use crate::times::Calendar;
 use crate::tokens::*;
-use crate::view::{MARKDOWN, avatar, column, column_in};
+use crate::view::{MARKDOWN, avatar, column, column_in, column_room, foot, said_bubble};
 use serde_json::json;
 use std::cell::RefCell;
 use weft::{
@@ -302,23 +302,13 @@ fn from_line(app: &App, k: &Tokens, l: &Line) -> V {
     r.child(words(app.zone.clock(l.at_ms), SIZE_UI, LEADING, k.fg_muted))
 }
 
-/// One line of the room: a bot's is Markdown, the person's a band as wide as the column.
+/// One line of the room: a bot's is Markdown, the person's a bubble at the column's end.
 fn line(app: &App, cx: &Cx, k: &Tokens, l: &Line) -> V {
     let mut inner = col().gap(SPACE_1).pad_xy(0.0, SPACE_2);
     if l.from.is_empty() {
-        inner = inner.child(from_line(app, k, l)).child(
-            col()
-                .w_full()
-                .pad_xy(SPACE_4, SPACE_3)
-                .radius(RADIUS_L)
-                .fill(k.bubble_user)
-                .child(
-                    text(l.text.clone())
-                        .font_size(SIZE_BUBBLE)
-                        .line_height(LEADING_BUBBLE)
-                        .color(k.fg),
-                ),
-        );
+        inner = inner
+            .child(from_line(app, k, l).align_self(Align::End))
+            .child(said_bubble(&l.text, column_room(app, cx), false, false, k));
         return col()
             .key(format!("room-line-{}", l.seq))
             .child(el().h(SPACE_5 - SPACE_2).shrink(0.0))
@@ -526,7 +516,7 @@ fn composer(app: &App, k: &Tokens, project: &Project, members: &[&Bot]) -> V {
     if let Some((start, matches)) = mention(app, members) {
         place = place.child(mentions(app, k, start, &matches));
     }
-    column_in(THREAD_W, place.child(boxed))
+    place.child(boxed)
 }
 
 const BUSY: &str = "A bot that is busy gets it when it is free.";
@@ -572,10 +562,7 @@ fn hints(app: &App, k: &Tokens, lead: Option<&Bot>, count: usize, room: bool) ->
         ..weft::Edges::default()
     };
     if !room {
-        return column_in(
-            THREAD_W,
-            r.key("room-hints").pad_xy(SPACE_3, 0.0).pad_edges(edges),
-        );
+        return column_in(THREAD_W, r.key("room-hints").pad_edges(edges));
     }
     // A room of chosen bots has more to say than fits under the composer: two lines there, the
     // rest a press away.
@@ -600,7 +587,6 @@ fn hints(app: &App, k: &Tokens, lead: Option<&Bot>, count: usize, room: bool) ->
             .key("room-hints")
             .child(r)
             .child(more)
-            .pad_xy(SPACE_3, 0.0)
             .pad_edges(edges),
     )
 }
@@ -662,16 +648,17 @@ pub fn body(app: &App, cx: &Cx, k: &Tokens, project: &Project) -> V {
     for b in members.iter().filter(|b| b.busy) {
         c = c.child(column_in(THREAD_W, working(k, b).w_full()).pad_xy(SPACE_5, SPACE_1));
     }
-    c.child(el().h(SPACE_2).shrink(0.0))
-        .child(composer(app, k, project, &members))
-        .child(hints(
-            app,
-            k,
-            lead,
-            members.len(),
-            crate::rooms::is_room(&project.id),
-        ))
-        .child(el().h(SPACE_5).shrink(0.0))
+    c.child(el().h(SPACE_3).shrink(0.0)).child(
+        foot(composer(app, k, project, &members), false)
+            .child(hints(
+                app,
+                k,
+                lead,
+                members.len(),
+                crate::rooms::is_room(&project.id),
+            ))
+            .child(el().h(SPACE_2).shrink(0.0)),
+    )
 }
 
 #[cfg(test)]
