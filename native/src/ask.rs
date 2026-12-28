@@ -147,12 +147,13 @@ fn risk_ink(category: RiskCategory, k: &Tokens) -> Color {
     }
 }
 
-/// The wash of a card that asks: red where money or data can be lost, else amber. The chat, Today
+/// The fill of a card that asks: red where money or data can be lost, else a tile's, where its lit
+/// button is the one thing of colour. The chat, Today
 /// and Activity all take it from here.
 pub(crate) fn wash(risk: Option<RiskCategory>, k: &Tokens) -> Color {
     match risk {
         Some(RiskCategory::Payment | RiskCategory::Delete) => k.diff_del,
-        _ => k.warn_soft,
+        _ => k.bg_soft,
     }
 }
 
@@ -291,7 +292,7 @@ pub fn card(
         .shrink(0.0)
         .gap(SPACE_2);
     if framed {
-        // A wash of what is at stake, and no line: it is the one lit thing on the page.
+        // Its button is the one lit thing on the page.
         let risk = q.risk.as_ref().map(|r| r.category);
         c = c.pad(SPACE_4).radius(RADIUS_L).fill(wash(risk, k));
     } else {

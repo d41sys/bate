@@ -612,7 +612,9 @@ fn the_question_before_a_delete_shuts_both_ways() {
 #[test]
 fn the_project_dialog_shuts_both_ways() {
     let (_service, mut rt) = open(Data::sample(), "b1");
-    shuts_both_ways(&mut rt, "new-project", "project-dialog");
+    rt.update(|app, _| app.go(native::app::Screen::Projects));
+    rest(&mut rt);
+    shuts_both_ways(&mut rt, native::projects::NEW, "project-dialog");
 }
 
 #[test]
@@ -993,7 +995,8 @@ fn a_button_that_cannot_be_pressed_yet_is_not_faded() {
     let (_service, mut rt) = open(Data::sample(), "b1");
     let send = by_key(&mut rt, "send");
     assert!(!faded(&mut rt, send), "Send");
-    press_key(&mut rt, "new-project");
+    press_key(&mut rt, "new");
+    press_key(&mut rt, "new-menu:1");
     let add = by_key(&mut rt, "dialog-add-name");
     assert!(!faded(&mut rt, add), "Add");
 }
@@ -1033,7 +1036,8 @@ fn words_color(rt: &mut Runtime<App>, area: Bounds) -> Option<weft::Color> {
 #[test]
 fn a_button_that_cannot_be_pressed_yet_is_told_apart_from_one_that_can() {
     let (_service, mut rt) = open(Data::sample(), "b1");
-    press_key(&mut rt, "new-project");
+    press_key(&mut rt, "new");
+    press_key(&mut rt, "new-menu:1");
     let add = by_key(&mut rt, "dialog-add-name");
     let cancel = by_key(&mut rt, native::projects::CANCEL);
     let k = native::tokens::Tokens::of(weft::Scheme::Light);

@@ -8,20 +8,20 @@
   /* Colour, from Bate's mark: a slate night, the cream of its letter and the amber of its lit door.
      Surfaces are slate, words and the ink slate or cream, and amber is the person's move. */
   --bg: oklch(100% 0 0);
-  --bg-side: oklch(96.6% 0.01 85);
+  --bg-side: oklch(96.2% 0.005 245);
   --bg-raised: oklch(100% 0 0);
-  --bg-card: oklch(97.8% 0.007 85);
-  --bg-soft: oklch(95.6% 0.01 85);
-  --bg-soft-2: oklch(92.8% 0.013 85);
-  --bg-soft-3: oklch(89.8% 0.015 85);
-  --bg-field: oklch(94.6% 0.011 85);
+  --bg-card: oklch(97.6% 0.004 245);
+  --bg-soft: oklch(96% 0.005 245);
+  --bg-soft-2: oklch(93% 0.007 245);
+  --bg-soft-3: oklch(90% 0.009 245);
+  --bg-field: oklch(95.2% 0.005 245);
   --bg-hover: oklch(22% 0.018 245 / .05);
-  --bg-current: oklch(90.8% 0.017 85);
+  --bg-current: oklch(90.6% 0.009 245);
   --fg: oklch(22% 0.018 245);
   --fg-muted: oklch(46% 0.02 240);
   /* The few lines left: under the head of a table. */
-  --border: oklch(91% 0.011 85);
-  --border-strong: oklch(83% 0.016 85);
+  --border: oklch(91% 0.007 245);
+  --border-strong: oklch(83% 0.011 245);
   /* A switch that is off: its track has 3:1 against what is around it. */
   --border-field: oklch(55% 0.02 240);
   --ink: oklch(26% 0.022 245);
@@ -29,8 +29,8 @@
   /* The lit door of Bate's mark: the one thing on a screen that is the person's move. */
   --lit: oklch(82% 0.155 76);
   --on-lit: oklch(22% 0.018 245);
-  --bubble-user: oklch(95.6% 0.01 85);
-  --on-bubble-user: var(--fg);
+  --bubble-user: oklch(28% 0.03 245);
+  --on-bubble-user: oklch(97% 0.01 85);
   --accent: oklch(26% 0.022 245);
   --danger: oklch(51% 0.19 27);
   --on-danger: oklch(100% 0 0);
@@ -153,7 +153,8 @@
     --on-ink: oklch(21% 0.016 245);
     --lit: oklch(80.5% 0.15 74);
     --on-lit: oklch(20% 0.016 245);
-    --bubble-user: oklch(27% 0.018 245);
+    --bubble-user: oklch(34% 0.032 245);
+    --on-bubble-user: oklch(95% 0.01 85);
     --accent: oklch(95% 0.012 85);
     --danger: oklch(74% 0.15 22);
     --on-danger: oklch(17.5% 0.015 245);

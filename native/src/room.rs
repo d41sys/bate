@@ -14,7 +14,7 @@ use crate::routines::disclosure;
 use crate::state::{Bot, Project};
 use crate::times::Calendar;
 use crate::tokens::*;
-use crate::view::{MARKDOWN, asked, avatar, column, column_in, foot, turn_rule};
+use crate::view::{MARKDOWN, avatar, column, column_in, foot, said_bubble};
 use serde_json::json;
 use std::cell::RefCell;
 use weft::{
@@ -302,15 +302,16 @@ fn from_line(app: &App, k: &Tokens, l: &Line) -> V {
     r.child(words(app.zone.clock(l.at_ms), SIZE_UI, LEADING, k.fg_muted))
 }
 
-/// One line of the room: a bot's is Markdown, the person's the title of what is said to it.
-fn line(app: &App, cx: &Cx, k: &Tokens, l: &Line, first: bool) -> V {
+/// One line of the room: a bot's is Markdown, the person's a bubble at the column's end.
+fn line(app: &App, cx: &Cx, k: &Tokens, l: &Line) -> V {
     let mut inner = col().gap(SPACE_1).pad_xy(0.0, SPACE_2);
     if l.from.is_empty() {
-        inner = inner.child(from_line(app, k, l)).child(asked(&l.text, k).0);
+        inner = inner
+            .child(from_line(app, k, l).align_self(Align::End))
+            .child(said_bubble(&l.text, THREAD_W, false, false, k));
         return col()
             .key(format!("room-line-{}", l.seq))
             .child(el().h(SPACE_5 - SPACE_2).shrink(0.0))
-            .children((!first).then(|| turn_rule(k)))
             .child(column(inner));
     }
     let mut all = app.projects.room.md.borrow_mut();
@@ -505,7 +506,12 @@ fn composer(app: &App, k: &Tokens, project: &Project, members: &[&Bot]) -> V {
         line = line.child(chip(k, bot));
     }
     line = line.child(area).child(send_button);
-    let boxed = col().key(BOX).pad(SPACE_2).child(line);
+    let boxed = col()
+        .key(BOX)
+        .pad(SPACE_2)
+        .fill(k.bg_soft)
+        .radius(RADIUS_BUBBLE)
+        .child(line);
     let mut place = col();
     if let Some((start, matches)) = mention(app, members) {
         place = place.child(mentions(app, k, start, &matches));
@@ -594,8 +600,8 @@ pub fn body(app: &App, cx: &Cx, k: &Tokens, project: &Project) -> V {
         .key("room-log")
         .role(Role::List)
         .label("What the bots and you said here");
-    for (i, l) in said.iter().enumerate() {
-        log = log.child(line(app, cx, k, l, i == 0));
+    for l in &said {
+        log = log.child(line(app, cx, k, l));
     }
     if said.is_empty() {
         log = log.child(
@@ -643,7 +649,7 @@ pub fn body(app: &App, cx: &Cx, k: &Tokens, project: &Project) -> V {
         c = c.child(column_in(THREAD_W, working(k, b).w_full()).pad_xy(SPACE_5, SPACE_1));
     }
     c.child(el().h(SPACE_3).shrink(0.0)).child(
-        foot(k, true, composer(app, k, project, &members))
+        foot(composer(app, k, project, &members), false)
             .child(hints(
                 app,
                 k,

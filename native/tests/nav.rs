@@ -897,21 +897,16 @@ fn shift_command_n_opens_another_window_with_its_own_connection() {
 // ---- The sidebar ----
 
 #[test]
-fn the_plus_beside_bots_opens_the_page_for_a_new_bot() {
+fn the_plus_over_the_sidebar_makes_a_bot_a_project_or_a_room() {
     let mut w = world();
-    let node = node_of(&mut w.rt, "new-bot").expect("the button");
-    assert_eq!(node["label"], "New bot");
-    press(&mut w, "new-bot");
+    let node = node_of(&mut w.rt, "new").expect("the button");
+    assert_eq!(node["label"], "New bot, project or room");
+    press(&mut w, "new");
+    press(&mut w, "new-menu:0");
     assert_eq!(screen(&w), Screen::NewBot);
     assert_eq!(focused_key(&mut w).as_deref(), Some(newbot::NAME));
-}
-
-#[test]
-fn the_plus_beside_projects_asks_for_a_new_project() {
-    let mut w = world();
-    let node = node_of(&mut w.rt, "new-project").expect("the button");
-    assert_eq!(node["label"], "New project");
-    press(&mut w, "new-project");
+    press(&mut w, "new");
+    press(&mut w, "new-menu:1");
     assert_eq!(screen(&w), Screen::Projects);
     assert!(
         has_key(&mut w.rt, native::projects::DIALOG),

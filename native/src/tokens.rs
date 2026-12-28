@@ -91,33 +91,31 @@ const fn t(l: f32, c: f32, h: f32) -> Tone {
 }
 
 pub const BG: Pair = Pair::new(t(100.0, 0.0, 0.0), t(21.5, 0.016, 245.0));
-pub const BG_SIDE: Pair = Pair::new(t(96.6, 0.01, 85.0), t(17.5, 0.015, 245.0));
-/// The rail of pages at the window's start: the night of Bate's mark, in both schemes. What is on
-/// it takes the dark scheme's words (`Tokens::night`).
-pub const RAIL: Pair = Pair::new(t(24.0, 0.022, 245.0), t(13.5, 0.013, 245.0));
+pub const BG_SIDE: Pair = Pair::new(t(96.2, 0.005, 245.0), t(17.5, 0.015, 245.0));
 pub const BG_RAISED: Pair = Pair::new(t(100.0, 0.0, 0.0), t(26.5, 0.018, 245.0));
 /// A card on a sheet: a tone, with no line round it.
-pub const BG_CARD: Pair = Pair::new(t(97.8, 0.007, 85.0), t(25.0, 0.017, 245.0));
-pub const BG_SOFT: Pair = Pair::new(t(95.6, 0.01, 85.0), t(27.0, 0.018, 245.0));
-pub const BG_SOFT_2: Pair = Pair::new(t(92.8, 0.013, 85.0), t(31.0, 0.02, 245.0));
-pub const BG_SOFT_3: Pair = Pair::new(t(89.8, 0.015, 85.0), t(35.5, 0.022, 245.0));
-pub const BG_FIELD: Pair = Pair::new(t(94.6, 0.011, 85.0), t(29.0, 0.019, 245.0));
+pub const BG_CARD: Pair = Pair::new(t(97.6, 0.004, 245.0), t(25.0, 0.017, 245.0));
+pub const BG_SOFT: Pair = Pair::new(t(96.0, 0.005, 245.0), t(27.0, 0.018, 245.0));
+pub const BG_SOFT_2: Pair = Pair::new(t(93.0, 0.007, 245.0), t(31.0, 0.02, 245.0));
+pub const BG_SOFT_3: Pair = Pair::new(t(90.0, 0.009, 245.0), t(35.5, 0.022, 245.0));
+pub const BG_FIELD: Pair = Pair::new(t(95.2, 0.005, 245.0), t(29.0, 0.019, 245.0));
 pub const BG_HOVER: Pair = Pair::new(
     t(22.0, 0.018, 245.0).alpha(0.05),
     t(97.0, 0.01, 85.0).alpha(0.06),
 );
-pub const BG_CURRENT: Pair = Pair::new(t(90.8, 0.017, 85.0), t(31.0, 0.02, 245.0));
+pub const BG_CURRENT: Pair = Pair::new(t(90.6, 0.009, 245.0), t(31.0, 0.02, 245.0));
 pub const FG: Pair = Pair::new(t(22.0, 0.018, 245.0), t(95.0, 0.01, 85.0));
 pub const FG_MUTED: Pair = Pair::new(t(46.0, 0.02, 240.0), t(75.0, 0.014, 235.0));
-pub const BORDER: Pair = Pair::new(t(91.0, 0.011, 85.0), t(31.0, 0.018, 245.0));
-pub const BORDER_STRONG: Pair = Pair::new(t(83.0, 0.016, 85.0), t(41.0, 0.02, 245.0));
+pub const BORDER: Pair = Pair::new(t(91.0, 0.007, 245.0), t(31.0, 0.018, 245.0));
+pub const BORDER_STRONG: Pair = Pair::new(t(83.0, 0.011, 245.0), t(41.0, 0.02, 245.0));
 pub const BORDER_FIELD: Pair = Pair::new(t(55.0, 0.02, 240.0), t(63.0, 0.02, 240.0));
 pub const INK: Pair = Pair::new(t(26.0, 0.022, 245.0), t(95.0, 0.012, 85.0));
 pub const ON_INK: Pair = Pair::new(t(98.0, 0.008, 85.0), t(21.0, 0.016, 245.0));
 /// The lit door of Bate's mark: the fill of the one thing on a screen that is the person's move.
 pub const LIT: Pair = Pair::new(t(82.0, 0.155, 76.0), t(80.5, 0.15, 74.0));
 pub const ON_LIT: Pair = Pair::new(t(22.0, 0.018, 245.0), t(20.0, 0.016, 245.0));
-pub const BUBBLE_USER: Pair = Pair::new(t(95.6, 0.01, 85.0), t(27.0, 0.018, 245.0));
+pub const BUBBLE_USER: Pair = Pair::new(t(28.0, 0.03, 245.0), t(34.0, 0.032, 245.0));
+pub const ON_BUBBLE_USER: Pair = Pair::new(t(97.0, 0.01, 85.0), t(95.0, 0.01, 85.0));
 pub const ACCENT: Pair = Pair::new(t(26.0, 0.022, 245.0), t(95.0, 0.012, 85.0));
 pub const DANGER: Pair = Pair::new(t(51.0, 0.19, 27.0), t(74.0, 0.15, 22.0));
 pub const ON_DANGER: Pair = Pair::new(t(100.0, 0.0, 0.0), t(17.5, 0.015, 245.0));
@@ -155,6 +153,7 @@ pub const COLOR_TOKENS: &[(&str, Pair)] = &[
     ("lit", LIT),
     ("on-lit", ON_LIT),
     ("bubble-user", BUBBLE_USER),
+    ("on-bubble-user", ON_BUBBLE_USER),
     ("accent", ACCENT),
     ("danger", DANGER),
     ("on-danger", ON_DANGER),
@@ -202,18 +201,15 @@ pub const ROW_H: f32 = 36.0;
 pub const ROW_H_L: f32 = 40.0;
 pub const HEAD_H: f32 = 52.0;
 pub const TITLEBAR_H: f32 = 40.0;
+/// The window's first bar, with its own buttons: the head of the page is `SPACE_2` in from the
+/// window's edge, and both have one middle.
+pub const WINDOW_BAR_H: f32 = TITLEBAR_H + 2.0 * SPACE_2;
 pub const AVATAR: f32 = 20.0;
 pub const AVATAR_CHAT: f32 = 24.0;
 pub const ICON: f32 = 16.0;
 pub const SIDE_W: f32 = 264.0;
-/// The rail before the sidebar's list: the window's three buttons with the same room on both sides.
-pub const RAIL_W: f32 = 84.0;
-/// A page of the rail: a square.
-pub const RAIL_TILE: f32 = 60.0;
-/// The face of a bot in the sidebar's list.
-pub const AVATAR_LIST: f32 = 32.0;
 /// Below this window width the sidebar is a drawer, opened from the page's header.
-pub const DRAWER_W: f32 = 860.0;
+pub const DRAWER_W: f32 = 760.0;
 /// The least the name of a row is given before the row's control or buttons go under it.
 pub const NAME_MIN_W: f32 = 180.0;
 /// Below this a window has no room for a list beside a page.
@@ -342,6 +338,7 @@ pub struct Tokens {
     pub lit: Color,
     pub on_lit: Color,
     pub bubble_user: Color,
+    pub on_bubble_user: Color,
     pub accent: Color,
     pub danger: Color,
     pub on_danger: Color,
@@ -378,6 +375,7 @@ impl Tokens {
             lit: LIT.of(scheme),
             on_lit: ON_LIT.of(scheme),
             bubble_user: BUBBLE_USER.of(scheme),
+            on_bubble_user: ON_BUBBLE_USER.of(scheme),
             accent: ACCENT.of(scheme),
             danger: DANGER.of(scheme),
             on_danger: ON_DANGER.of(scheme),

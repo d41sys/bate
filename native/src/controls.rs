@@ -338,7 +338,7 @@ pub fn icon(
     k: &Tokens,
     key: impl Into<String>,
     label: &str,
-    glyph: Glyph,
+    glyph: impl Into<weft::Icon>,
     small: bool,
     disabled: bool,
 ) -> V {
@@ -350,7 +350,7 @@ pub fn icon_of(
     k: &Tokens,
     key: impl Into<String>,
     label: &str,
-    glyph: Glyph,
+    glyph: impl Into<weft::Icon>,
     kind: Kind,
     small: bool,
     disabled: bool,
@@ -366,7 +366,7 @@ pub fn icon_of(
     };
     let side = if small { CONTROL_H_SMALL } else { FIELD_H };
     let build = |cx: &Cx| {
-        IconButton::new(key.into(), label, glyph.drawn())
+        IconButton::new(key.into(), label, glyph.into())
             .size(ButtonSize::Compact)
             .variant(variant)
             .tone(tone)

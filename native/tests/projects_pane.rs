@@ -698,17 +698,17 @@ fn escape_closes_the_pane_before_it_stops_a_bot() {
 
 #[test]
 fn the_scrim_of_an_overlay_pane_closes_it_and_the_window_is_too_narrow_for_it_beside() {
-    let mut w = start_sized(Data::sample(), (900.0, 700.0));
+    let mut w = start_sized(Data::sample(), (840.0, 700.0));
     open_project(&mut w, "p1");
     on(&mut w, Screen::Surfaces);
     open_surface(&mut w, TREES);
     assert!(
         has_key(&mut w.rt, "pane-scrim"),
-        "under 928 px the pane floats"
+        "under 852 px the pane floats"
     );
     let pane = by_key(&mut w.rt, "pane");
     assert!(
-        (pane.x + pane.w - 900.0).abs() < 1.0,
+        (pane.x + pane.w - 840.0).abs() < 1.0,
         "against the window's right edge"
     );
     press(&mut w, "pane-scrim");

@@ -1,242 +1,205 @@
 generic @0,0,900,720
- generic @0,0,348,720
-  generic #rail @0,0,84,720
-   generic #side-bar @0,0,84,40
-   generic @22,40,40,64
-    generic @22,52,40,40
-     image @22,52,40,40 deco
-     image @22,52,40,40 deco
-   generic @12,104,60,124
-    button #today @12,104,60,60 lb="Today" tab
-     generic @24.67,114,34.65,40
-      image @32,114,20,20 deco
-      text @24.67,138,34.65,16 t="Today"
-    button #activity @12,168,60,60 lb="Activity, 1 needs you" tab
-     generic @20.1,178,43.8,40
-      image @32,178,20,20 deco
-      text @20.1,202,43.8,16 t="Activity"
-     generic #needs-badge @52,172,16,16
-      text @57.03,172,5.93,16 t="1"
-   generic @42,228,0,356
-   generic @12,584,60,124
-    button #addons @12,584,60,60 lb="Add-ons" tab
-     generic @17.17,594,49.66,40
-      image @32,594,20,20 deco
-      text @17.17,618,49.66,16 t="Add-ons"
-    button #settings @12,648,60,60 lb="Settings" tab
-     generic @17.88,658,48.25,40
-      image @32,658,20,20 deco
-      text @17.88,682,48.25,16 t="Settings"
-   generic @42,708,0,12
-  generic @84,0,264,720
-   generic #list-bar @84,0,264,40
-    heading @100,10,31.99,20 t="Bate"
-    button #new-conversation @308,4,32,32 lb="New conversation" tab tip="New conversation"
-     image @317,13,14,14 deco
-   generic @84,40,264,32
-    button #search @92,40,248,32 lb="Search and commands" tab
-     image @100,48,16,16 deco
-     text @124,47,181.07,18 t="Search"
-     text @313.07,47,18.93,18 t="⌘K"
-   generic @84,72,264,578
-    generic #sidebar @84,72,264,578 sc=0,0,0,0 end
-     generic @92,80,248,532
-      generic @92,80,248,338
-       generic @92,80,248,30
-        heading @100,86,47.66,18 t="Projects"
-        button #new-project @314,82,26,26 lb="New project" tab tip="New project"
-         image @320,88,14,14 deco
-       generic @92,112,248,306
-        generic @92,112,248,180
-         button #project-p1 @92,112,248,30 lb="Orchard" tab
-          image @100,119,16,16 deco
-          text @124,118,208,18 t="Orchard"
-         generic @92,144,248,148
-          generic #li-b1 @92,144,248,48
-           generic @92,144,248,48
-            button #bot-b1 @92,144,248,48 lb="Maple" tab tip="Alt+↑ and Alt+↓ move it"
-             generic @100,152,32,32
-              text @109.41,159,13.18,18 t="M"
-             generic @140,152,192,32
-              text @140,152,192,16 t="Maple"
-              text @140,168,192,16 t="Ready"
-            generic @310,144,26,48
-             button #bot-more-b1 @310,155,26,26 lb="More actions: Maple" tab tip="More actions"
-              image @316,161,14,14 deco
-          generic #li-b2 @92,194,248,48
-           generic @92,194,248,48
-            button #bot-b2 @92,194,248,48 lb="Quill" tab tip="Alt+↑ and Alt+↓ move it"
-             generic @100,202,32,32
-              text @110.26,209,11.48,18 t="Q"
-             generic @140,202,176,32
-              text @140,202,176,16 t="Quill"
-              text @140,218,176,16 t="Working…"
-             generic #pulse-b2 @324,214,8,8
-            generic @310,194,26,48
-             button #bot-more-b2 @310,205,26,26 lb="More actions: Quill" tab tip="More actions"
-              image @316,211,14,14 deco
-          generic #li-b3 @92,244,248,48
-           generic @92,244,248,48
-            button #bot-b3 @92,244,248,48 lb="Bram" tab tip="Alt+↑ and Alt+↓ move it"
-             generic @100,252,32,32
-              text @111.02,259,9.97,18 t="B"
-             generic @140,252,192,32
-              text @140,252,192,16 t="Bram"
-              text @140,268,192,16 t="Needs you"
-            generic @310,244,26,48
-             button #bot-more-b3 @310,255,26,26 lb="More actions: Bram" tab tip="More actions"
-              image @316,261,14,14 deco
-        generic @92,294,248,124
-         button #project-p2 @92,294,248,30 lb="Harbor" tab
-          image @100,301,16,16 deco
-          text @124,300,208,18 t="Harbor"
-         generic @92,326,248,92
-          generic #li-b4 @92,326,248,92
-           generic @92,326,248,48
-            button #bot-b4 @92,326,248,48 lb="Moss" tab tip="Alt+↑ and Alt+↓ move it"
-             generic @100,334,32,32
-              text @109.41,341,13.18,18 t="M"
-             generic @140,334,192,32
-              text @140,334,192,16 t="Moss"
-              text @140,350,192,16 t="Paused"
-            generic @310,326,26,48
-             button #bot-more-b4 @310,337,26,26 lb="More actions: Moss" tab tip="More actions"
-              image @316,343,14,14 deco
-           generic @92,376,248,42
-            generic @132,380,208,30
-             button #talk-c-b4 @132,380,208,30 lb="Notes about the orchard" tab tip="Notes about the orchard"
-              text @140,386,136.36,18 t="Notes about the orchard"
-              text @284.36,386,47.64,18 t="12 h ago"
-      generic @92,434,248,130
-       generic @92,434,248,30
-        heading @100,440,26.21,18 t="Bots"
-        button #new-bot @314,436,26,26 lb="New bot" tab tip="New bot (⌘N)"
-         image @320,442,14,14 deco
-       generic @92,466,248,98
-        generic #li-b5 @92,466,248,48
-         generic @92,466,248,48
-          button #bot-b5 @92,466,248,48 lb="Wren" tab tip="Alt+↑ and Alt+↓ move it"
-           generic @100,474,32,32
-            text @108.66,481,14.68,18 t="W"
-           generic @140,474,192,32
-            text @140,474,192,16 t="Wren"
-            text @140,490,192,16 t="Ready"
-          generic @310,466,26,48
-           button #bot-more-b5 @310,477,26,26 lb="More actions: Wren" tab tip="More actions"
-            image @316,483,14,14 deco
-        generic #li-b6 @92,516,248,48
-         generic @92,516,248,48
-          button #bot-b6 @92,516,248,48 lb="Sedge" tab tip="Alt+↑ and Alt+↓ move it"
-           generic @100,524,32,32
-            text @111.16,531,9.68,18 t="S"
-           generic @140,524,192,32
-            text @140,524,192,16 t="Sedge"
-            text @140,540,192,16 t="Ready"
-          generic @310,516,26,48
-           button #bot-more-b6 @310,527,26,26 lb="More actions: Sedge" tab tip="More actions"
-            image @316,533,14,14 deco
-      generic @92,580,248,32
-       generic @92,580,248,30
-        heading @100,586,39.45,18 t="Rooms"
-        button #new-room @314,582,26,26 lb="New room" tab tip="New room of chosen bots"
-         image @320,588,14,14 deco
-       generic @92,612,248,0
-    generic @84,626,264,24
-   generic #pause-bar @84,650,264,70
-    button #resume-all @92,650,248,30 lb="Resume all" tab
-     image @100,657,16,16 deco
-     text @124,656,208,18 t="Resume all"
-    button #pause-all @92,682,248,30 lb="Pause all" tab
-     image @100,689,16,16 deco
-     text @124,688,208,18 t="Pause all"
- generic @348,0,552,720
-  generic #sheet @348,0,552,720
-   generic #header @348,0,552,73
-    generic @360,4,516,67
-     generic @360,4,516,32
-      generic @360,4,516,32
-       generic @360,10,334.95,20
-        generic @372,10,65.39,20
-         generic #page-menu @372,10,65.39,20
-          generic @372,10,20,20
-           text @376.63,12.5,10.74,15 t="M"
-          heading @400,10,37.39,20 t="Moss"
-        text @449.39,12,41.52,16 t="Paused"
-       button #conversation-chip @702.95,7,173.05,26 lb="Conversation: Notes about the orchard. Choose another" tab tip="Notes about the orchard"
-        text @710.95,12,141.05,16 t="Notes about the orchard"
-        image @856,14,12,12 deco
-     generic @360,36,516,35
-      tablist #page-menu-list @360,36,516,34 lb="Pages of Moss"
-       tab #page-menu-list:0 @360,36,53.83,34 lb="Chat" tab
-        generic @360,40,53.83,24
-         text @360,40,53.83,24 t="Chat"
-        generic #page-menu-list:0:bar @360,68,53.83,2
-       tab #page-menu-list:1 @417.83,36,78.22,34 lb="Routines"
-        generic @417.83,40,78.22,24
-         text @417.83,40,78.22,24 t="Routines"
-        generic @417.83,68,78.22,2
-       tab #page-menu-list:2 @500.05,36,74.67,34 lb="Memory"
-        generic @500.05,40,74.67,24
-         text @500.05,40,74.67,24 t="Memory"
-        generic @500.05,68,74.67,2
-       tab #page-menu-list:3 @578.72,36,81.68,34 lb="Channels"
-        generic @578.72,40,81.68,24
-         text @578.72,40,81.68,24 t="Channels"
-        generic @578.72,68,81.68,2
-       tab #page-menu-list:4 @664.4,36,75.66,34 lb="Settings"
-        generic @664.4,40,75.66,24
-         text @664.4,40,75.66,24 t="Settings"
-        generic @664.4,68,75.66,2
-      generic @360,70,516,1
-   generic #log @348,73,552,194.5
-    generic #greeting @348,199.5,552,68
-     generic @498.48,203.5,36,36
-      text @508.67,211,15.63,21 t="M"
-     text @550.48,199.5,223.04,44 t="Good evening."
-   generic #asks @348,267.5,552,66
-    generic #asks-rows-b4-c-b4 @348,267.5,552,66
-     generic #paused-box @348,267.5,552,66
-      generic @348,275.5,552,50
-       status #paused @372,275.5,504,50 lb="Moss is paused."
-        text @388,291.5,401.82,18 t="Moss is paused."
-        button #resume @797.82,287.5,62.18,26 lb="Resume" tab
-         text @805.82,293,46.18,15 t="Resume"
-   generic @348,333.5,552,116
-    generic @348,333.5,552,8
-    generic @348,341.5,552,108
-     generic @348,341.5,552,0
-     generic @348,341.5,552,108
-      generic #box @372,341.5,504,108
-       textbox #composer @380,349.5,488,56 v="" ph="Resume the bot to send a message" multi foc tab sc=0,0,0,0 end
-       generic @380,409.5,488,32
-        button #attach @380,409.5,32,32 lb="Attach files or teach a task" tab tip="Attach text, code, PDF, Office files or pictures, up to 25 MiB each, or teach a task"
-         image @389,418.5,14,14 deco
-        button #dictate @416,409.5,32,32 lb="Dictate" tab tip="Dictate with the system's Dictation (on this Mac)"
-         image @425,418.5,14,14 deco
-        checkbox #plan-mode-toggle @452,409.5,56.99,32 lb="Plan mode off" ck=false tab tip="Plan mode: read-only planning turn without mutating tools"
-         image @460,419.5,12,12 deco
-         text @476,417.5,24.99,16 t="Plan"
-        generic @512.99,425.5,192.22,0
-        button #context-button @709.22,410.5,24,30 lb="Inspect context window" tab tip="Inspect context window"
-         generic @713.22,417.5,16,16
-        button #model-chip @737.22,409.5,94.78,32 lb="Model: model-one. This bot" tab tip="This bot uses model-one. Other bots keep their own."
-         text @745.22,417.5,62.78,16 t="model-one"
-         image @812,419.5,12,12 deco
-        button #send @836,409.5,32,32 lb="Send" dis tip="Send (Enter)"
-         image @845,418.5,14,14 deco dis
-     generic @348,449.5,552,0
-   generic #starters-foot @348,449.5,552,270.5 sc=0,0,0,0 end
-    generic @348,449.5,552,80
-     generic #starters @372,449.5,504,80
-      button #starter-brief-me @409.83,465.5,99.38,30 lb="Brief me" tab
-       image @421.83,472.5,16,16 deco
-       text @441.83,471.5,55.38,18 t="Brief me"
-      button #starter-set-up-a-routine @521.2,465.5,148.47,30 lb="Set up a routine" tab
-       image @533.2,472.5,16,16 deco
-       text @553.2,471.5,104.47,18 t="Set up a routine"
-      button #starter-read-a-web-page @681.67,465.5,156.5,30 lb="Read a web page" tab
-       image @693.67,472.5,16,16 deco
-       text @713.67,471.5,112.5,18 t="Read a web page"
-      button #starter-explain-a-file @560.55,499.5,126.89,30 lb="Explain a file" tab
-       image @572.55,506.5,16,16 deco
-       text @592.55,505.5,82.89,18 t="Explain a file"
+ generic @0,0,264,720
+  generic #side-bar @0,0,264,56
+   generic @192,12,32,32
+    button #new @192,12,32,32 lb="New bot, project or room" tab tip="New bot, project or room"
+     image @201,21,14,14 deco
+   button #new-conversation @224,12,32,32 lb="New conversation" tab tip="New conversation"
+    image @233,21,14,14 deco
+  generic @0,56,264,624
+   generic #sidebar @0,56,264,624 sc=0,0,0,0 end
+    generic @8,56,248,486
+     generic @8,56,248,128
+      button #search @8,56,248,32 lb="Search and commands" tab
+       image @16,64,16,16 deco
+       text @40,63,181.07,18 t="Search"
+       text @229.07,63,18.93,18 t="⌘K"
+      button #today @8,88,248,32 lb="Today" tab
+       image @16,96,16,16 deco
+       text @40,95,208,18 t="Today"
+      button #activity @8,120,248,32 lb="Activity, 1 needs you" tab
+       image @16,128,16,16 deco
+       text @40,127,182,18 t="Activity"
+       generic #needs-badge @230,127,18,18
+        text @236.03,128,5.93,16 t="1"
+      button #addons @8,152,248,32 lb="Add-ons" tab
+       image @16,160,16,16 deco
+       text @40,159,208,18 t="Add-ons"
+     generic @8,196,248,128
+      button #project-p1 @8,196,248,32 lb="Orchard" tab tip="Open the project"
+       text @16,203,232,18 t="Orchard"
+      generic #li-b1 @8,228,248,32
+       generic @8,228,248,32
+        button #bot-b1 @8,228,248,32 lb="Maple" tab tip="Alt+↑ and Alt+↓ move it"
+         generic @16,234,20,20
+          text @20.63,236.5,10.74,15 t="M"
+         text @44,235,204,18 t="Maple"
+        generic @226,228,26,32
+         button #bot-more-b1 @226,231,26,26 lb="More actions: Maple" tab tip="More actions"
+          image @232,237,14,14 deco
+      generic #li-b2 @8,260,248,32
+       generic @8,260,248,32
+        button #bot-b2 @8,260,248,32 lb="Quill" tab tip="Alt+↑ and Alt+↓ move it"
+         generic @16,266,20,20
+          text @21.31,268.5,9.37,15 t="Q"
+         text @44,267,123.86,18 t="Quill"
+         text @175.86,267,56.14,18 t="Working…"
+         generic #pulse-b2 @240,272,8,8
+        generic @226,260,26,32
+         button #bot-more-b2 @226,263,26,26 lb="More actions: Quill" tab tip="More actions"
+          image @232,269,14,14 deco
+      generic #li-b3 @8,292,248,32
+       generic @8,292,248,32
+        button #bot-b3 @8,292,248,32 lb="Bram" tab tip="Alt+↑ and Alt+↓ move it"
+         generic @16,298,20,20
+          text @21.92,300.5,8.16,15 t="B"
+         text @44,299,133.96,18 t="Bram"
+         text @185.96,299,62.04,18 t="Needs you"
+        generic @226,292,26,32
+         button #bot-more-b3 @226,295,26,26 lb="More actions: Bram" tab tip="More actions"
+          image @232,301,14,14 deco
+     generic @8,336,248,98
+      button #project-p2 @8,336,248,32 lb="Harbor" tab tip="Open the project"
+       text @16,343,232,18 t="Harbor"
+      generic #li-b4 @8,368,248,66
+       generic @8,368,248,32
+        button #bot-b4 @8,368,248,32 lb="Moss" tab tip="Alt+↑ and Alt+↓ move it"
+         generic @16,374,20,20
+          text @20.63,376.5,10.74,15 t="M"
+         text @44,375,154.48,18 t="Moss"
+         text @206.48,375,41.52,18 t="Paused"
+        generic @226,368,26,32
+         button #bot-more-b4 @226,371,26,26 lb="More actions: Moss" tab tip="More actions"
+          image @232,377,14,14 deco
+       generic @8,402,248,32
+        button #talk-c-b4 @8,402,248,32 lb="Notes about the orchard" tab tip="Notes about the orchard"
+         text @44,409,204,18 t="Notes about the orchard"
+     generic @8,446,248,96
+      generic @8,446,248,32
+       heading @16,453,26.21,18 t="Bots"
+      generic #li-b5 @8,478,248,32
+       generic @8,478,248,32
+        button #bot-b5 @8,478,248,32 lb="Wren" tab tip="Alt+↑ and Alt+↓ move it"
+         generic @16,484,20,20
+          text @20.04,486.5,11.93,15 t="W"
+         text @44,485,204,18 t="Wren"
+        generic @226,478,26,32
+         button #bot-more-b5 @226,481,26,26 lb="More actions: Wren" tab tip="More actions"
+          image @232,487,14,14 deco
+      generic #li-b6 @8,510,248,32
+       generic @8,510,248,32
+        button #bot-b6 @8,510,248,32 lb="Sedge" tab tip="Alt+↑ and Alt+↓ move it"
+         generic @16,516,20,20
+          text @22.03,518.5,7.93,15 t="S"
+         text @44,517,204,18 t="Sedge"
+        generic @226,510,26,32
+         button #bot-more-b6 @226,513,26,26 lb="More actions: Sedge" tab tip="More actions"
+          image @232,519,14,14 deco
+   generic @0,656,264,24
+  generic #side-foot @0,680,264,40
+   generic @8,680,248,32
+    button #settings @8,680,184,32 lb="Settings" tab
+     image @16,688,16,16 deco
+     text @40,687,144,18 t="Settings"
+    button #resume-all @192,680,32,32 lb="Resume all" tab tip="Resume all"
+     image @201,689,14,14 deco
+    button #pause-all @224,680,32,32 lb="Pause all" tab tip="Pause all"
+     image @233,689,14,14 deco
+ generic @264,0,628,720
+  generic @264,0,628,8
+  generic @264,8,628,704
+   generic #sheet @264,8,628,704
+    generic #header @264,8,628,73
+     generic @276,12,592,67
+      generic @276,12,592,32
+       generic @276,12,592,32
+        generic @276,13,410.95,30
+         generic @288,13,127.66,30
+          generic @288,13,62.27,30
+           button #crumb @288,13,41.93,30 lb="Harbor" tab
+            text @288,19,41.93,18 t="Harbor"
+           text @337.93,18,4.34,20 t="/"
+          generic #page-menu @350.27,18,65.39,20
+           generic @350.27,18,20,20
+            text @354.9,20.5,10.74,15 t="M"
+           heading @378.27,18,37.39,20 t="Moss"
+         text @427.66,20,41.52,16 t="Paused"
+        button #conversation-chip @694.95,15,173.05,26 lb="Conversation: Notes about the orchard. Choose another" tab tip="Notes about the orchard"
+         text @702.95,20,141.05,16 t="Notes about the orchard"
+         image @848,22,12,12 deco
+      generic @276,44,592,35
+       tablist #page-menu-list @276,44,592,34 lb="Pages of Moss"
+        tab #page-menu-list:0 @276,44,53.83,34 lb="Chat" tab
+         generic @276,48,53.83,24
+          text @276,48,53.83,24 t="Chat"
+         generic #page-menu-list:0:bar @276,76,53.83,2
+        tab #page-menu-list:1 @333.83,44,78.22,34 lb="Routines"
+         generic @333.83,48,78.22,24
+          text @333.83,48,78.22,24 t="Routines"
+         generic @333.83,76,78.22,2
+        tab #page-menu-list:2 @416.05,44,74.67,34 lb="Memory"
+         generic @416.05,48,74.67,24
+          text @416.05,48,74.67,24 t="Memory"
+         generic @416.05,76,74.67,2
+        tab #page-menu-list:3 @494.72,44,81.68,34 lb="Channels"
+         generic @494.72,48,81.68,24
+          text @494.72,48,81.68,24 t="Channels"
+         generic @494.72,76,81.68,2
+        tab #page-menu-list:4 @580.4,44,75.66,34 lb="Settings"
+         generic @580.4,48,75.66,24
+          text @580.4,48,75.66,24 t="Settings"
+         generic @580.4,76,75.66,2
+       generic @276,78,592,1
+    generic #log @264,81,628,203.5
+     generic #greeting @264,216.5,628,68
+      generic @452.48,220.5,36,36
+       text @462.67,228,15.63,21 t="M"
+      text @504.48,216.5,223.04,44 t="Good evening."
+    generic #asks @264,284.5,628,66
+     generic #asks-rows-b4-c-b4 @264,284.5,628,66
+      generic #paused-box @264,284.5,628,66
+       generic @264,292.5,628,50
+        status #paused @288,292.5,580,50 lb="Moss is paused."
+         text @304,308.5,477.82,18 t="Moss is paused."
+         button #resume @789.82,304.5,62.18,26 lb="Resume" tab
+          text @797.82,310,46.18,15 t="Resume"
+    generic @264,350.5,628,116
+     generic @264,350.5,628,8
+     generic @264,358.5,628,108
+      generic @264,358.5,628,108
+       generic #box @288,358.5,580,108
+        textbox #composer @296,366.5,564,56 v="" ph="Resume the bot to send a message" multi foc tab sc=0,0,0,0 end
+        generic @296,426.5,564,32
+         button #attach @296,426.5,32,32 lb="Attach files or teach a task" tab tip="Attach text, code, PDF, Office files or pictures, up to 25 MiB each, or teach a task"
+          image @305,435.5,14,14 deco
+         button #dictate @332,426.5,32,32 lb="Dictate" tab tip="Dictate with the system's Dictation (on this Mac)"
+          image @341,435.5,14,14 deco
+         checkbox #plan-mode-toggle @368,426.5,56.99,32 lb="Plan mode off" ck=false tab tip="Plan mode: read-only planning turn without mutating tools"
+          image @376,436.5,12,12 deco
+          text @392,434.5,24.99,16 t="Plan"
+         generic @428.99,442.5,268.22,0
+         button #context-button @701.22,427.5,24,30 lb="Inspect context window" tab tip="Inspect context window"
+          generic @705.22,434.5,16,16
+         button #model-chip @729.22,426.5,94.78,32 lb="Model: model-one. This bot" tab tip="This bot uses model-one. Other bots keep their own."
+          text @737.22,434.5,62.78,16 t="model-one"
+          image @804,436.5,12,12 deco
+         button #send @828,426.5,32,32 lb="Send" dis tip="Send (Enter)"
+          image @837,435.5,14,14 deco dis
+      generic @264,466.5,628,0
+    generic #starters-foot @264,466.5,628,245.5 sc=0,0,0,0 end
+     generic @264,466.5,628,46
+      generic #starters @288,466.5,580,46
+       button #starter-brief-me @294.38,482.5,99.38,30 lb="Brief me" tab
+        image @306.38,489.5,16,16 deco
+        text @326.38,488.5,55.38,18 t="Brief me"
+       button #starter-set-up-a-routine @405.76,482.5,148.47,30 lb="Set up a routine" tab
+        image @417.76,489.5,16,16 deco
+        text @437.76,488.5,104.47,18 t="Set up a routine"
+       button #starter-read-a-web-page @566.23,482.5,156.5,30 lb="Read a web page" tab
+        image @578.23,489.5,16,16 deco
+        text @598.23,488.5,112.5,18 t="Read a web page"
+       button #starter-explain-a-file @734.73,482.5,126.89,30 lb="Explain a file" tab
+        image @746.73,489.5,16,16 deco
+        text @766.73,488.5,82.89,18 t="Explain a file"
+  generic @264,712,628,8
+ generic @892,0,8,720

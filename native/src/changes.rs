@@ -34,8 +34,8 @@ pub const PANE_W: f32 = 480.0;
 /// sidebar together the pane floats over the conversation (`pane.ts`).
 pub const MIN_PANE: f32 = 240.0;
 pub const MIN_CHAT: f32 = 340.0;
-/// What the rail and the sidebar's list take.
-pub const SIDEBAR: f32 = RAIL_W + SIDE_W;
+/// What the sidebar takes, with the ground at the sheet's other side.
+pub const SIDEBAR: f32 = SIDE_W + SPACE_2;
 /// A floating pane is at most this share of the window.
 pub const OVERLAY_SHARE: f32 = 0.9;
 /// How far the arrow keys move the pane's edge, in px.
@@ -2022,17 +2022,17 @@ mod tests {
 
     #[test]
     fn the_pane_sits_beside_the_conversation_until_it_would_leave_it_too_little() {
-        // 1180 - 348 - 340 = 492 of room: the wanted width fits.
+        // 1180 - 272 - 340 = 568 of room: the wanted width fits.
         assert_eq!(placed(480.0, 1180.0), (480.0, false));
         // Wanted wider than the room leaves the conversation its least.
-        assert_eq!(placed(900.0, 1180.0), (492.0, false));
+        assert_eq!(placed(900.0, 1180.0), (568.0, false));
         // Wanted narrower than the least is the least.
         assert_eq!(placed(10.0, 1180.0), (MIN_PANE, false));
-        // 927 leaves 239 of room: a sheet over the conversation, at most 90% of the window.
-        assert_eq!(placed(480.0, 927.0), (480.0, true));
+        // 851 leaves 239 of room: a sheet over the conversation, at most 90% of the window.
+        assert_eq!(placed(480.0, 851.0), (480.0, true));
         assert_eq!(placed(2000.0, 700.0), (630.0, true));
-        // 928 is the first width with room for it.
-        assert_eq!(placed(480.0, 928.0), (240.0, false));
+        // 852 is the first width with room for it.
+        assert_eq!(placed(480.0, 852.0), (240.0, false));
     }
 
     #[test]

@@ -101,12 +101,12 @@ fn the_list_of_later_turns_has_the_margin_the_gap_and_the_size_of_the_stylesheet
     // The chips of a line are a gap apart.
     close(first.y, second.y, "both chips are on one line");
     close(second.x - right(first), gap, ".queue gap");
-    // Nothing else is above the foot's line but the chips.
+    // Nothing else is between them and the box but the chips.
     let boxed = node_bounds(&mut w, "box");
     close(
         boxed.y - bottom(list),
-        native::tokens::SPACE_3 + 1.0,
-        "the room over the foot and its line",
+        native::tokens::SPACE_2,
+        "the room over the box",
     );
     // `.queue` is `display: flex; flex-wrap: wrap`.
     assert_eq!(rule(".attached, .queue", "display"), "flex");
@@ -248,7 +248,7 @@ fn the_column_of_an_empty_conversation_is_as_wide_as_a_page() {
     // A conversation with something said is in the same column.
     let mut said = page_sized(PAGE);
     close(
-        node_bounds(&mut said, "box").w - native::tokens::SPACE_4 - native::tokens::SPACE_2,
+        node_bounds(&mut said, "box").w,
         px("var(--thread-w)"),
         "the conversation's column",
     );

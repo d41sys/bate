@@ -24,26 +24,46 @@ fn body_font() -> (f32, f32) {
 }
 
 #[test]
-fn the_pages_of_the_rail_are_squares_with_one_room_round_them() {
-    use native::tokens::{AVATAR_LIST, RAIL_TILE, RAIL_W, SPACE_0, SPACE_1, SPACE_2};
+fn the_rows_of_the_sidebar_are_of_one_height_width_and_edge() {
+    use native::tokens::{FIELD_H, SIDE_W, SPACE_2};
     let mut w = page_sized(PAGE);
-    let rows: Vec<_> = ["today", "activity", "addons", "settings"]
-        .iter()
-        .map(|key| by_key(&mut w.rt, key))
-        .collect();
-    for row in &rows {
-        close(row.h, RAIL_TILE, "a page's height");
-        close(row.w, RAIL_TILE, "a page's width");
-        close(row.x, RAIL_W - (row.x + row.w), "the room at its sides");
+    let talk = keys_with(&mut w.rt, "talk-").remove(0);
+    for key in [
+        "search",
+        "today",
+        "activity",
+        "addons",
+        "project-p1",
+        "bot-b1",
+        &talk,
+        "bot-b5",
+    ] {
+        let row = by_key(&mut w.rt, key);
+        close(row.h, FIELD_H, &format!("the height of {key}"));
+        close(row.x, SPACE_2, &format!("the start of {key}"));
+        close(
+            row.w,
+            SIDE_W - 2.0 * SPACE_2,
+            &format!("the width of {key}"),
+        );
     }
-    for (a, b) in [(0, 1), (2, 3)] {
-        close(rows[b].y - (rows[a].y + rows[a].h), SPACE_1, "between two");
+    // Every name stands on one edge, a conversation's too.
+    let names = [
+        by_text_under(&mut w.rt, "today", "Today"),
+        by_text_under(&mut w.rt, "bot-b5", "Wren"),
+    ];
+    let of_talk = by_text(&mut w.rt, "Pruning the pear trees");
+    close(of_talk.x, names[1].x, "a conversation's name");
+    // The sheet stands the same way in from the window's three edges.
+    let sheet = by_key(&mut w.rt, "sheet");
+    close(sheet.x, SIDE_W, "the sheet's start");
+    for (gap, of) in [
+        (sheet.y, "top"),
+        (PAGE.0 - sheet.x - sheet.w, "end"),
+        (PAGE.1 - sheet.y - sheet.h, "bottom"),
+    ] {
+        close(gap, SPACE_2, of);
     }
-    // A bot's row: the same room round its face on three sides, and the rows a hair apart.
-    let row = by_key(&mut w.rt, "bot-b5");
-    close(row.h, AVATAR_LIST + 2.0 * SPACE_2, "a bot's row");
-    let next = by_key(&mut w.rt, "bot-b6");
-    close(next.y - (row.y + row.h), SPACE_0, "between two bots");
 }
 
 #[test]
@@ -54,12 +74,12 @@ fn the_text_of_the_sidebar_has_the_sizes_of_the_stylesheet() {
         &mut w.rt,
         "Wren",
         size,
-        native::tokens::LEADING_SMALL,
+        native::tokens::LEADING,
         "a bot's name (the body's size)",
     );
     text_matches(
         &mut w.rt,
-        "Projects",
+        "Bots",
         px(&rule(".sidebar h2", "font-size")),
         px(&rule(".sidebar h2", "line-height")),
         "a heading",
@@ -93,20 +113,19 @@ fn the_column_is_centred_and_as_wide_as_the_chat_width_at_most() {
         let side_w = if width < native::tokens::DRAWER_W {
             0.0
         } else {
-            native::tokens::RAIL_W + side_w
+            side_w
         };
-        // The page meets the sidebar and the window's edge.
         let main_x = side_w;
-        let main_w = width - side_w;
+        // Beside the sidebar the sheet is in from the window's end.
+        let main_w = width
+            - side_w
+            - if side_w > 0.0 {
+                native::tokens::SPACE_2
+            } else {
+                0.0
+            };
         let room = main_w - 2.0 * main_pad;
-        // The box of the foot goes past the column by what it keeps round its words.
-        let boxed = by_key(&mut w.rt, "box");
-        let (before, after) = (native::tokens::SPACE_4, native::tokens::SPACE_2);
-        let column = Bounds {
-            x: boxed.x + before,
-            w: boxed.w - before - after,
-            ..boxed
-        };
+        let column = by_key(&mut w.rt, "box");
         close(
             column.w,
             room.min(chat_w),
@@ -117,17 +136,22 @@ fn the_column_is_centred_and_as_wide_as_the_chat_width_at_most() {
             main_x + main_w / 2.0,
             &format!("column centre at {width}"),
         );
+        // Send is as far from the box's end as from its foot.
         let send = by_key(&mut w.rt, "send");
-        close(send.x + send.w, column.x + column.w, "Send ends the column");
-        // The person's message starts where the column does.
-        let said = by_text(
-            &mut w.rt,
-            "Yes, please. Start with the plums and keep it short.",
+        close(
+            column.x + column.w - (send.x + send.w),
+            column.y + column.h - (send.y + send.h),
+            "the room round Send",
         );
-        close(said.x, column.x, &format!("a message's words at {width}"));
+        // The person's words end where the column does, and take three quarters of it at most.
         let asked = keys_with(&mut w.rt, "said-");
-        let head = by_key(&mut w.rt, &asked[0]);
-        close(head.w, column.w, &format!("a message at {width}"));
+        let said = by_key(&mut w.rt, &asked[0]);
+        close(
+            said.x + said.w,
+            column.x + column.w,
+            &format!("a message's end at {width}"),
+        );
+        assert!(said.w <= 0.75 * column.w + 0.5, "{width}: {said:?}");
     }
 }
 
@@ -137,9 +161,9 @@ fn what_the_person_and_the_bot_say_has_the_sizes_of_the_stylesheet() {
     text_matches(
         &mut w.rt,
         "Yes, please. Start with the plums and keep it short.",
-        native::tokens::SIZE_CHAT_HEAD,
-        native::tokens::LEADING_CHAT_HEAD,
-        "the person's message, the title of the turn",
+        native::tokens::SIZE_BUBBLE,
+        native::tokens::LEADING_BUBBLE,
+        "the person's message",
     );
     text_matches(
         &mut w.rt,
@@ -212,11 +236,10 @@ fn the_message_box_has_the_padding_the_text_and_the_height_of_the_stylesheet() {
         native::tokens::FIELD_H,
         "a button",
     );
-    // The box ends the sheet: its own room and the foot's.
     let sheet = by_key(&mut w.rt, "sheet");
     close(
         sheet.y + sheet.h - (boxed.y + boxed.h),
-        native::tokens::SPACE_1,
+        native::tokens::SPACE_4,
         "the room under the message box",
     );
 }

@@ -155,7 +155,7 @@ fn the_find_bar_sits_above_the_log_and_the_log_keeps_the_rest() {
     assert!(bar.y + bar.h <= log.y + 0.01, "the bar is above the log");
     close(log.h, before.h - bar.h, "the log gave up the bar's height");
     close(
-        by_key(&mut w.rt, "box").x + native::tokens::SPACE_4,
+        by_key(&mut w.rt, "box").x,
         bar.x,
         "the same column as the box",
     );

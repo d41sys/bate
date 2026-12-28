@@ -21,7 +21,7 @@ fn the_bots_are_listed_by_project_with_the_state_of_each() {
     let mut w = world();
     let all = texts(&mut w.rt);
     for words in [
-        "Projects", "Orchard", "Harbor", "Bots", "Maple", "Quill", "Bram", "Moss", "Wren", "Sedge",
+        "Orchard", "Harbor", "Bots", "Maple", "Quill", "Bram", "Moss", "Wren", "Sedge",
     ] {
         assert!(
             all.iter().any(|t| t == words),
@@ -871,7 +871,6 @@ fn the_sidebar_lists_the_open_bots_conversations_and_one_is_opened_by_a_press() 
         all.iter().any(|t| t == "Working…"),
         "a conversation that works says so"
     );
-    assert!(all.iter().any(|t| t == "3 days ago"));
     // A press opens it: the service is asked for that conversation, and its history is shown.
     assert!(w.rt.press_key("talk-c-b1-plums"));
     let asked = w
@@ -897,7 +896,7 @@ fn the_sidebar_lists_the_open_bots_conversations_and_one_is_opened_by_a_press() 
 fn activity_says_how_many_need_the_person_and_opens_to_the_cards() {
     let mut w = world();
     assert!(shows(&mut w.rt, "Activity"));
-    let tile = node_of(&mut w.rt, "activity").expect("the page of the rail");
+    let tile = node_of(&mut w.rt, "activity").expect("the row");
     assert_eq!(tile["label"], "Activity, 1 needs you");
     assert!(w.rt.press_key("activity"));
     native::window::rest(&mut w.rt);
@@ -2431,17 +2430,12 @@ fn the_drawer_keeps_its_pages_in_sight_and_uses_a_window_800_high() {
         last.y + last.h <= rows.y + rows.h + 0.5,
         "the last bot: {last:?} in {rows:?}"
     );
-    for key in ["addons", "settings"] {
-        let row = by_key(&mut w.rt, key);
-        assert!(
-            row.x + row.w <= rows.x && row.y + row.h <= 800.0,
-            "{key}: {row:?} {rows:?}"
-        );
-    }
+    let settings = by_key(&mut w.rt, "settings");
+    assert!(settings.y >= rows.y + rows.h && settings.y + settings.h <= 800.0);
     let new = by_key(&mut w.rt, "new-conversation");
     assert!(new.y + new.h <= rows.y, "{new:?} is over {rows:?}");
     assert!(rows.h > 470.0, "the list has the height: {rows:?}");
-    let foot = by_key(&mut w.rt, "pause-bar");
+    let foot = by_key(&mut w.rt, "side-foot");
     assert!(
         foot.y + foot.h > 800.0 - 24.0,
         "no room is left unused: {foot:?}"
@@ -2480,26 +2474,6 @@ fn the_header_of_a_bot_is_low_and_starts_on_one_left_edge() {
 }
 
 #[test]
-fn a_pointer_on_the_rail_leaves_the_lists_chosen_row_its_fill() {
-    use native::tokens::Tokens;
-    let mut w = opened("b1");
-    let chosen = by_key(&mut w.rt, "talk-c-b1");
-    let at = ((chosen.x + 3.0) as usize, (chosen.y + 15.0) as usize);
-    let current = rgb(Tokens::of(Scheme::Light).bg_current);
-    let tile = by_key(&mut w.rt, "addons");
-    let other = by_key(&mut w.rt, "bot-b5");
-    for (over, filled) in [(tile, true), (other, false)] {
-        w.rt.pointer_move(over.x + 30.0, over.y + 20.0);
-        rest(&mut w.rt);
-        let Some(seen) = pixel(&mut w.rt, at.0, at.1) else {
-            return;
-        };
-        let same = seen.iter().zip(current).all(|(a, b)| a.abs_diff(b) <= 2);
-        assert_eq!(same, filled, "{seen:?} {current:?}");
-    }
-}
-
-#[test]
 fn the_actions_of_a_message_cover_none_of_its_words() {
     let mut w = opened("b1");
     for width in [1000.0, 1180.0] {
@@ -2516,7 +2490,7 @@ fn the_actions_of_a_message_cover_none_of_its_words() {
             "Yes, please. Start with the plums and keep it short.",
         );
         assert!(
-            words.x + words.w <= first.x,
+            words.y + words.h <= first.y,
             "{width}: {words:?} under {first:?}"
         );
     }

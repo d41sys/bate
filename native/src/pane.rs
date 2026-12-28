@@ -502,7 +502,7 @@ fn aside(app: &App, cx: &Cx, k: &Tokens, width: f32, overlay: bool) -> V {
 pub(crate) fn under_buttons(cx: &Cx, width: f32) -> Option<V> {
     let inset = cx.titlebar_inset();
     (inset.height > 0.0 && cx.size().0 - width < inset.leading)
-        .then(|| el().key("pane-bar").titlebar().h(TITLEBAR_H).shrink(0.0))
+        .then(|| el().key("pane-bar").titlebar().h(WINDOW_BAR_H).shrink(0.0))
 }
 
 /// The line between the page and what stands beside it.

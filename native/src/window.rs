@@ -28,7 +28,7 @@ const SIZE: (f32, f32) = (1180.0, 760.0);
 /// What weft is asked for so that the window's own buttons are in the middle of the sidebar's first
 /// bar. weft makes the system's bar this and a button high, and AppKit keeps a button 9 px over
 /// that bar's foot, so this is not the distance from the top: that is 9 px less.
-const BUTTONS_Y: f32 = tokens::TITLEBAR_H / 2.0 + 2.0;
+const BUTTONS_Y: f32 = tokens::WINDOW_BAR_H / 2.0 + 2.0;
 /// How long a picture or a test waits for the service to say what it waits for.
 const SETTLE_LIMIT: Duration = Duration::from_secs(30);
 
@@ -49,7 +49,7 @@ pub fn prepare(rt: &mut Runtime<App>) {
             .full_size_content()
             // The rail's pages are in sight however low the window is.
             .min_size(480.0, 480.0)
-            .traffic_lights(tokens::SPACE_3, BUTTONS_Y),
+            .traffic_lights(tokens::SPACE_4 + tokens::SPACE_1, BUTTONS_Y),
     );
     rt.set_menu_bar(crate::menus::bar);
     rt.set_tray(crate::menus::tray);
