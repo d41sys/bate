@@ -8782,6 +8782,135 @@ fn scripted_model(script: Vec<Value>) -> (String, std::sync::mpsc::Receiver<Valu
     (url, requests)
 }
 
+/// A service with Bate's own engine, whose model gives `script`, and one bot of it.
+fn own_engine(
+    home: &Path,
+    script: Vec<Value>,
+) -> (Service, Window, String, std::sync::mpsc::Receiver<Value>) {
+    build_engine();
+    let (url, requests) = scripted_model(script);
+    let service = Service::start_with(home, |c| {
+        c.env_remove("APPD_ENGINE")
+            .env_remove("BATE_MODEL_API_KEY")
+            .env("BATE_MODEL_BASE_URL", &url);
+    });
+    let mut w = Window::connect(home);
+    let bot = w.create_bot();
+    w.ok("set_model", json!({"bot": bot, "model": "m1"}));
+    (service, w, bot, requests)
+}
+
+#[test]
+fn a_sub_agent_is_shown_at_work_and_the_person_stops_it_alone() {
+    let home = home("stop-agent");
+    let (_service, mut w, bot, _requests) = own_engine(
+        &home,
+        vec![
+            tool_call_chunk("c1", "agent", json!({"task": "Make the file x."})),
+            tool_call_chunk("s1", "run", json!({"command": "touch x"})),
+            json!({"choices": [{"index": 0, "delta": {"content": "Went on."}}]}),
+        ],
+    );
+    let idle = w.err("stop_agent", json!({"bot": bot, "agent": "agent1"}));
+    assert_eq!(idle["code"], "no_such_agent", "{idle}");
+    w.ok("prompt", json!({"bot": bot, "nonce": "n1", "text": "go"}));
+    let asked = w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "question");
+    let items = attention(&mut w);
+    let at_work = &items[0]["agents"][0];
+    let agent = at_work["agent"].clone();
+    assert_eq!(asked["entry"]["agent"], agent, "{asked}");
+    assert_eq!(
+        (&at_work["task"], &at_work["parent"]),
+        (&json!("Make the file x."), &Value::Null)
+    );
+    let step = json!({"tool": "run", "args": {"command": "touch x"}});
+    assert_eq!((&at_work["step"], &items[0]["step"]), (&step, &step));
+
+    w.ok("stop_agent", json!({"bot": bot, "agent": agent}));
+    let end = w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "turn_end");
+    assert_eq!(end["entry"]["reason"], "done", "{end}");
+    let open = w.ok("open_bot", json!({"bot": bot}));
+    assert_eq!(open["questions"], json!([]), "its question went with it");
+    let entries = open["history"].as_array().unwrap();
+    let over = (entries.iter().map(|e| &e["entry"])).find(|e| e["type"] == "agent_end");
+    let over = over.expect("its end is in the transcript");
+    assert_eq!(
+        (&over["agent"], &over["state"]),
+        (&agent, &json!("stopped"))
+    );
+    eventually("the turn to be over", || {
+        attention(&mut w)[0]["busy"] == false
+    });
+    let items = attention(&mut w);
+    assert_eq!(
+        (&items[0]["agents"], &items[0]["step"]),
+        (&json!([]), &Value::Null)
+    );
+    let late = w.err("stop_agent", json!({"bot": bot, "agent": agent}));
+    assert_eq!(late["code"], "no_such_agent", "{late}");
+}
+
+#[test]
+fn an_always_answer_covers_what_sub_agents_already_asked_and_nothing_else() {
+    let home = home("covered");
+    let read = |path: &str| tool_call_chunk("r", "read", json!({"path": path}));
+    let say = |text: &str| json!({"choices": [{"index": 0, "delta": {"content": text}}]});
+    let (_service, mut w, bot, _requests) = own_engine(
+        &home,
+        vec![
+            tool_call_chunk("f1", "fan_out", json!({"tasks": ["one", "two", "three"]})),
+            read("a.txt"),
+            read("a.txt"),
+            read("b.txt"),
+            say("Noted."),
+            say("Noted."),
+            say("Noted."),
+            say("All back."),
+        ],
+    );
+    w.ok(
+        "set_permission",
+        json!({"bot": bot, "kind": "read", "level": "ask"}),
+    );
+    w.ok("prompt", json!({"bot": bot, "nonce": "n1", "text": "go"}));
+    let mut asked = Vec::new();
+    while asked.len() < 3 {
+        let f = w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "question");
+        asked.push(f["entry"].clone());
+    }
+    let of = |file: &str| -> Vec<Value> {
+        (asked.iter().filter(|q| q["target"] == file))
+            .map(|q| q["question"].clone())
+            .collect()
+    };
+    let (a, b) = (of("a.txt"), of("b.txt"));
+    assert_eq!((a.len(), b.len()), (2, 1), "{asked:?}");
+    w.ok(
+        "answer",
+        json!({"bot": bot, "question": a[0], "choice": "Always"}),
+    );
+    let mut open = Vec::new();
+    eventually("the other question about a.txt to be closed", || {
+        open = w.ok("open_bot", json!({"bot": bot}))["questions"]
+            .as_array()
+            .unwrap()
+            .clone();
+        open.len() == 1
+    });
+    assert_eq!(open[0]["question"], b[0], "the grant is for a.txt alone");
+    let refused = w.err(
+        "answer",
+        json!({"bot": bot, "question": a[1], "choice": "Deny"}),
+    );
+    assert_eq!(refused["code"], "no_such_question", "{refused}");
+    w.ok(
+        "answer",
+        json!({"bot": bot, "question": b[0], "choice": "Deny"}),
+    );
+    let end = w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "turn_end");
+    assert_eq!(end["entry"]["reason"], "done", "{end}");
+}
+
 #[test]
 fn the_real_engine_asks_for_a_secret_and_the_service_types_it_only_on_its_site_with_the_model_never_seeing_it()
  {
@@ -21858,6 +21987,7 @@ const ANSWERS_LATER: &[&str] = &[
     "answer_secret",
     "steer",
     "abort",
+    "stop_agent",
     "delete_bot",
     "export_report",
     "set_model",

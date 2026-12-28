@@ -17546,7 +17546,6 @@ impl Core {
         });
     }
 
-    /// The local port's threads ask for what only this thread may read or keep.
     /// The worker behind the connector `name` of `bot`, when that is an attached plugin that
     /// is on. A project's connector of the same name takes its place.
     fn plugin_upstream(&mut self, bot: &str, name: &str) -> Option<Upstream> {
@@ -17642,6 +17641,7 @@ impl Core {
         Ok(true)
     }
 
+    /// The local port's threads ask for what only this thread may read or keep.
     fn on_proxy(&mut self, ask: proxy::Ask) {
         match ask {
             proxy::Ask::Upstream(key, answer) => {
