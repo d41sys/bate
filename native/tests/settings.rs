@@ -285,6 +285,7 @@ fn a_select_is_chosen_from_the_keyboard() {
     assert!(w.rt.key_down(&KeyEvent::new("ArrowDown")));
     assert!(w.rt.key_down(&KeyEvent::new("Enter")));
     rest(&mut w.rt);
+    w.service.wait_request(|r| r["type"] == "set_notifications");
     assert_eq!(
         only(&w, "set_notifications")["level"],
         "briefs_and_approvals"
