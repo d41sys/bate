@@ -785,6 +785,7 @@ fn side_foot(app: &App, k: &Tokens) -> V {
     // Each keeps the focus when its press turns it off.
     let quiet = |key: &str, label: &str, words: &str, on: bool, pause: bool| {
         controls::ghost(k, key.to_owned(), label, words, !on)
+            .h(FIELD_H)
             .focus_when_disabled()
             .on_press(move |app: &mut App| crate::palette::pause(app, None, pause))
     };

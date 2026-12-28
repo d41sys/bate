@@ -113,9 +113,9 @@ generic @0,0,1000,900
      generic @16,868,20,16
       image @18,868,16,16 deco
      text @44,867,57.82,18 t="Settings"
-    button #resume-all @109.82,863,78.68,26 lb="Resume all" tab
+    button #resume-all @109.82,860,78.68,32 lb="Resume all" tab
      text @117.82,868.5,62.68,15 t="Resume all"
-    button #pause-all @188.51,863,67.49,26 lb="Pause all" tab
+    button #pause-all @188.51,860,67.49,32 lb="Pause all" tab
      text @196.51,868.5,51.49,15 t="Pause all"
  generic @264,0,728,900
   generic @264,0,728,8
