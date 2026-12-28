@@ -8,7 +8,6 @@ use crate::app::{
     ATTACH, App, BOX, COMPOSER, LOG, Popover, SEND, SHOWN_CHARS, STOP, Screen, open_link,
 };
 use crate::ask;
-use crate::bot_settings;
 use crate::brief;
 use crate::call_words;
 use crate::changes;
@@ -42,12 +41,13 @@ use weft_md::{CodeHeader, MdStyle, Quote, TableRules};
 type V = El<App>;
 
 /// How a reply's Markdown is set, as weft draws it: a quote with a bar at its start, code in a
-/// bordered block under a strip with its language and its Copy, a table ruled by its rows.
+/// block of its own tone under a strip with its language and its Copy, a table with one line, under
+/// its head.
 pub const MARKDOWN: MdStyle = MdStyle {
     quote: Quote::Bar,
-    code_border: true,
+    code_border: false,
     code_header: CodeHeader::Always,
-    table_rules: TableRules::Grid,
+    table_rules: TableRules::HeadLine,
 };
 
 /// The window is too narrow for the sidebar beside the page.
@@ -57,12 +57,16 @@ pub(crate) fn narrow(cx: &Cx) -> bool {
 
 /// The width the sidebar takes beside the page.
 pub(crate) fn side_taken(cx: &Cx) -> f32 {
-    if narrow(cx) { 0.0 } else { SIDE_W + SPACE_2 }
+    if narrow(cx) { 0.0 } else { SIDE_W }
 }
 
-/// The room a page has beside the sidebar and the panes.
+/// The room a page has beside the sidebar and what stands at its right.
 pub(crate) fn page_room(app: &App, cx: &Cx) -> f32 {
-    cx.size().0 - side_taken(cx) - changes::taken(app, cx) - crate::pane::taken(app, cx)
+    cx.size().0
+        - side_taken(cx)
+        - changes::taken(app, cx)
+        - crate::pane::taken(app, cx)
+        - crate::panel::taken(app, cx)
 }
 
 /// The room the conversation's column has (the
@@ -73,51 +77,26 @@ pub(crate) fn column_room(app: &App, cx: &Cx) -> f32 {
 
 pub fn view(app: &App, cx: &Cx) -> V {
     let k = Tokens::of(cx.scheme());
-    let wide = !narrow(cx);
-    let mut main = row().grow(1.0).w(0.0).child(sheet(app, cx, &k));
-    if let Some(pane) = changes::pane(app, cx, &k) {
-        main = main.child(pane);
-    }
-    if let Some(pane) = crate::pane::pane(app, cx, &k) {
-        main = main.child(pane);
-    }
-    // A day turns over without the service saying anything: every window looks each minute.
-    let mut window = row()
-        .on_interval(60.0, App::tick)
-        .fill(if wide { k.bg_side } else { k.bg });
-    if wide {
+    // The sidebar, the page and what stands beside it go from the window's top to its bottom: their
+    // tones part them, with no gap and no line. A day turns over without the service saying
+    // anything: every window looks each minute.
+    let mut window = row().on_interval(60.0, App::tick).fill(k.bg);
+    if !narrow(cx) {
         window = window.child(sidebar(app, cx, &k).w(SIDE_W).shrink(0.0));
-        // The page and the pane beside it are one sheet on the window's ground, the same way in
-        // from the three sides it does not share with the sidebar. The ground over it moves the
-        // window.
-        main = col()
-            .grow(1.0)
-            .w(0.0)
-            .child(el().titlebar().h(SPACE_2).shrink(0.0))
-            .child(
-                main.w_full()
-                    .h(0.0)
-                    .fill(k.bg)
-                    .radius(RADIUS_L)
-                    .clip()
-                    .shadows(edge(k.scheme)),
-            )
-            .child(el().h(SPACE_2).shrink(0.0));
     }
-    let mut window = window.child(main);
-    if wide {
-        window = window.child(el().w(SPACE_2).shrink(0.0));
-    }
+    window = window
+        .child(sheet(app, cx, &k))
+        .children(changes::pane(app, cx, &k))
+        .children(crate::pane::pane(app, cx, &k))
+        .children(crate::panel::panel(app, cx, &k));
     if narrow(cx) && app.drawer {
         window = window.children(drawer(app, cx, &k));
     }
-    // A pane too wide for the row floats over all of it, with the scrim that closes it.
-    for over in changes::overlay(app, cx, &k) {
-        window = window.child(over);
-    }
-    for over in crate::pane::overlay(app, cx, &k) {
-        window = window.child(over);
-    }
+    // What is too wide for the row floats over all of it, with the scrim that closes it.
+    window = window
+        .children(changes::overlay(app, cx, &k))
+        .children(crate::pane::overlay(app, cx, &k))
+        .children(crate::panel::overlay(app, cx, &k));
     // The list or menu a chip or a title opened: weft draws it over the rest.
     // The palette is a sheet over all of it.
     window
@@ -152,7 +131,11 @@ fn drawer(app: &App, cx: &Cx, k: &Tokens) -> [V; 2] {
         .exit(crate::controls::arrive())
         .anchor_rect(Rect::new(0.0, 0.0, 0.0, window_h))
         .placement(Placement::default().side(Side::Right).gap(0.0).margin(0.0))
-        .initial_focus("search")
+        .initial_focus(if app.screen == Screen::Settings {
+            settings::BACK
+        } else {
+            "search"
+        })
         .on_dismiss(|app: &mut App| app.drawer = false)
         .on_key(|app: &mut App, ev| ev.key == "Escape" && std::mem::take(&mut app.drawer))
         .h(window_h)
@@ -285,7 +268,7 @@ fn bot_row(app: &App, cx: &Cx, k: &Tokens, bot: &Bot, order: &Reorder<App>, inde
     let row_key = format!("bot-{}", bot.id);
     // With its conversations listed under it, the one that is open has the fill: one row of the
     // sidebar has it at a time.
-    let listed = app.screen == Screen::Chat
+    let listed = app.screen.of_bot()
         && !narrow(cx)
         && (app.state.open.as_ref())
             .and_then(|o| o.conversation.as_deref())
@@ -305,7 +288,7 @@ fn bot_row(app: &App, cx: &Cx, k: &Tokens, bot: &Bot, order: &Reorder<App>, inde
     let mut r = side_row(app, k, row_key.clone(), &says, current && !listed)
         .on_press_with(move |app: &mut App, act| {
             app.open_keeping_page(&id);
-            if app.screen == Screen::Chat {
+            if app.screen.of_bot() {
                 act.focus(COMPOSER);
             }
         })
@@ -510,8 +493,7 @@ fn talks(app: &App, k: &Tokens) -> Option<V> {
     }
     let mut list = col().shrink(0.0);
     for c in conversations::recent(&state.conversations, LISTED) {
-        let current =
-            app.screen == Screen::Chat && open.conversation.as_deref() == Some(c.id.as_str());
+        let current = app.screen.of_bot() && open.conversation.as_deref() == Some(c.id.as_str());
         let (bot, id) = (open.bot.clone(), c.id.clone());
         list = list.child(
             side_row(
@@ -548,7 +530,7 @@ fn talks(app: &App, k: &Tokens) -> Option<V> {
             side_row(app, k, "talks-all".to_owned(), &says, false)
                 .pad_edges(under_name())
                 .on_press(|app: &mut App| {
-                    if app.screen != Screen::Chat {
+                    if !app.screen.of_bot() {
                         app.go(Screen::Chat);
                     }
                     app.toggle(Popover::Conversations);
@@ -621,6 +603,10 @@ fn new_menu(app: &App, cx: &Cx, k: &Tokens) -> V {
 }
 
 fn sidebar(app: &App, cx: &Cx, k: &Tokens) -> V {
+    // Settings has the sidebar to itself: its pages, and the way back.
+    if app.screen == Screen::Settings {
+        return settings_side(app, k);
+    }
     let state = &app.state;
     let lists = nav::sidebar(&state.bots, &state.projects);
     let mut parts = col().shrink(0.0).gap(SPACE_3);
@@ -773,6 +759,57 @@ fn sidebar(app: &App, cx: &Cx, k: &Tokens) -> V {
     pointed::list(app, list)
 }
 
+/// The sidebar while Settings is shown: back to where the person came from, and the pages of
+/// Settings, each a row like those of the app's pages.
+fn settings_side(app: &App, k: &Tokens) -> V {
+    let back = side_row(app, k, settings::BACK.to_owned(), "Back", false)
+        .on_press(settings::back)
+        .child(side_sign(sign_icon(Glyph::ChevronLeft, k.fg_muted)))
+        .child(name_text("Back", false, k));
+    let shown = app.settings.current.topic();
+    let mut rows = col()
+        .key("settings-nav")
+        .role(Role::Group)
+        .label("Settings pages")
+        .shrink(0.0)
+        .child(heading("Settings", k));
+    for topic in settings::Topic::ALL {
+        let current = topic == shown;
+        rows = rows.child(
+            side_row(
+                app,
+                k,
+                format!("settings-nav-{}", topic.id()),
+                topic.title(),
+                current,
+            )
+            .checked(current)
+            .on_press_with(move |app: &mut App, act| settings::show(app, act, topic.first()))
+            .child(side_sign(sign_icon(
+                topic.glyph(),
+                if current { k.fg } else { k.fg_muted },
+            )))
+            .child(name_text(topic.title(), current, k)),
+        );
+    }
+    let list = col()
+        .fill(k.bg_side)
+        .child(row().key("side-bar").titlebar().h(WINDOW_BAR_H).shrink(0.0))
+        .child(
+            col()
+                .key("sidebar")
+                .grow(1.0)
+                .h(0.0)
+                .scroll_y()
+                .on_scroll(|app: &mut App, at| app.pointed.scrolled(at.offset.y))
+                .pad_xy(SPACE_2, 0.0)
+                .gap(SPACE_3)
+                .child(back)
+                .child(rows),
+        );
+    pointed::list(app, list)
+}
+
 /// The foot of the sidebar, in sight however long the list: Settings, and at its end the controls
 /// for all bots with what their last press did over them. Each is one command: Resume all stands
 /// beside the other while a bot is paused, and Pause all, once no bot is left to pause, says so and
@@ -838,10 +875,12 @@ fn side_foot(app: &App, k: &Tokens) -> V {
 // ---- The sheet: the header, the conversation, the message box ----
 
 fn sheet(app: &App, cx: &Cx, k: &Tokens) -> V {
-    // Not clipped: the header's line goes on over the grip of a pane, and the frame clips the rest.
     let mut s = col().key("sheet").grow(1.0).w(0.0).fill(k.bg);
-    // With no sidebar beside it the sheet has the window's own buttons on it.
-    if narrow(cx) && cx.titlebar_inset().height > 0.0 {
+    // The bar of a chat is the window's first bar, so what the window says goes under it.
+    if let Some(head) = chat_bar(app, cx, k) {
+        s = s.child(head);
+    } else if narrow(cx) && cx.titlebar_inset().height > 0.0 {
+        // With no sidebar beside it the sheet has the window's own buttons on it.
         s = s.child(el().key("sheet-bar").titlebar().h(WINDOW_BAR_H).shrink(0.0));
     }
     if !app.connected() {
@@ -875,26 +914,19 @@ fn sheet(app: &App, cx: &Cx, k: &Tokens) -> V {
                 .child(activity::body(cx, app, k));
         }
         Screen::Settings => {
+            let topic = app.settings.current.topic();
             return s
                 .child(plain_header(
                     app,
                     cx,
                     k,
-                    "Settings",
-                    "How Bate works on this Mac.",
+                    topic.title(),
+                    topic.line(),
                     Vec::new(),
                 ))
                 .child(settings::screen(app, cx, k));
         }
         Screen::Addons => return s.child(addons::screen(app, cx, k)),
-        Screen::BotSettings => {
-            let Some(bot) = app.bot() else {
-                return s.child(note("Loading…", k));
-            };
-            return s
-                .child(header(app, cx, bot, k))
-                .child(bot_settings::screen(app, cx, k, bot));
-        }
         Screen::NewBot => {
             return s
                 .child(plain_header(
@@ -919,40 +951,14 @@ fn sheet(app: &App, cx: &Cx, k: &Tokens) -> V {
                 ))
                 .child(crate::projects::body(app, cx, k));
         }
-        Screen::Routines | Screen::Memory | Screen::Channels => {
-            let Some(bot) = app.bot() else {
-                return s.child(note("Loading…", k));
+        screen if screen.of_project() => {
+            return match app.project() {
+                Some(project) => s.child(crate::room::body(app, cx, k, project)),
+                None => s.child(note("Loading…", k)),
             };
-            let body = match app.screen {
-                Screen::Routines => crate::routines::body(app, cx, k, bot),
-                Screen::Memory => crate::memory::body(app, cx, k, bot),
-                _ => crate::channels::body(app, cx, k, bot),
-            };
-            return s.child(header(app, cx, bot, k)).child(body);
         }
-        Screen::Room
-        | Screen::ProjectBots
-        | Screen::Surfaces
-        | Screen::ProjectMemory
-        | Screen::ProjectSettings => {
-            let Some(project) = app.project() else {
-                return s.child(note("Loading…", k));
-            };
-            let body = match app.screen {
-                Screen::Room => crate::room::body(app, cx, k, project),
-                Screen::ProjectBots => crate::project_bots::body(app, cx, k, project),
-                Screen::Surfaces => crate::surfaces::body(app, cx, k, project),
-                Screen::ProjectMemory => crate::memory::project_body(app, cx, k, project),
-                _ => crate::project_settings::body(app, cx, k, project),
-            };
-            let head = if crate::rooms::is_room(&project.id) {
-                crate::rooms::header(app, cx, k, project)
-            } else {
-                pages::project_header(app, cx, k, project)
-            };
-            return s.child(head).child(body);
-        }
-        Screen::Chat => {}
+        // The chat, whatever page of the bot is in the panel beside it.
+        _ => {}
     }
     let Some(bot) = app.bot() else {
         if app.state.open.is_some() {
@@ -960,13 +966,14 @@ fn sheet(app: &App, cx: &Cx, k: &Tokens) -> V {
         }
         return s.child(crate::first_run::body(cx, app, k));
     };
-    let mut head = header(app, cx, bot, k);
-    if let Some(find) = talk::find_bar(app, k) {
-        // Group the find bar with the header so opening or closing it does not shift the
-        // composer's sibling position in the sheet and drop its focus on reconcile.
-        head = col().shrink(0.0).child(head).child(find);
-    }
-    let mut s = s.child(head);
+    // The find bar's place is there without it, so that opening or closing it does not shift the
+    // composer's sibling position in the sheet and drop its focus on reconcile.
+    let mut s = s.child(
+        col()
+            .key("find-place")
+            .shrink(0.0)
+            .children(talk::find_bar(app, k)),
+    );
     s = s.children(crate::mail::banner(app, k, &bot.id));
     if let Some(path) = &app.state.saved {
         s = s.child(
@@ -1031,7 +1038,10 @@ fn sheet(app: &App, cx: &Cx, k: &Tokens) -> V {
                 .child(column_in(lane, turn_undo)),
         );
     }
-    if let Some(strip_panel) = crate::filmstrip::panel(app, cx, k) {
+    // The page of the routines shows the one that was opened there.
+    if app.screen != Screen::Routines
+        && let Some(strip_panel) = crate::filmstrip::panel(app, cx, k)
+    {
         waiting = waiting.child(
             col()
                 .shrink(0.0)
@@ -1050,9 +1060,6 @@ fn sheet(app: &App, cx: &Cx, k: &Tokens) -> V {
                 .color(k.fg_muted)
                 .pad_xy(0.0, SPACE_1),
         ));
-    }
-    if let Some(attached) = lists::attached(app, k) {
-        waiting = waiting.child(column_in(lane, attached));
     }
     if app.state.compacted {
         waiting = waiting.child(column_in(
@@ -1149,14 +1156,27 @@ fn version_banner(notice: &str, dismiss_key: String, k: &Tokens) -> V {
     )
 }
 
-/// The header of a page with no tabs and no face.
+/// The bar of the chat or the Room that is shown; none on another screen, or before it is known.
+fn chat_bar(app: &App, cx: &Cx, k: &Tokens) -> Option<V> {
+    if app.screen.of_bot() {
+        return app.bot().map(|bot| header(app, cx, bot, k));
+    }
+    let project = app.project().filter(|_| app.screen.of_project())?;
+    Some(if crate::rooms::is_room(&project.id) {
+        crate::rooms::header(app, cx, k, project)
+    } else {
+        pages::project_header(app, cx, k, project)
+    })
+}
+
+/// The header of a page that is no chat.
 fn plain_header(app: &App, cx: &Cx, k: &Tokens, title: &str, line: &str, trailing: Vec<V>) -> V {
     pages::header(
         app,
         cx,
         k,
         pages::page_title(k, title),
-        Some(pages::line(k, line)),
+        pages::line(k, line),
         trailing,
         None,
     )
@@ -1167,21 +1187,20 @@ const CRUMB_ROOM: f32 = 560.0;
 /// The least room of a page whose header says how the bot stands.
 const STATE_ROOM: f32 = 480.0;
 
-/// The header of a bot's pages: the project's name before the bot's face and name, how the bot
-/// stands beside them, the conversation's chip at the end of the chat, and the pages as tabs.
+/// The bar of a bot's chat: the project's name before the bot's face and name, how the bot stands
+/// beside them, and at its end the conversation's chip.
 pub(crate) fn header(app: &App, cx: &Cx, bot: &Bot, k: &Tokens) -> V {
     let mut who = row().align(Align::Center).min_w(0.0);
-    // In one bar the list beside it already says whose project the bot is in.
-    let bar = pages::one_bar(app, cx);
+    // The list beside it already says whose project the bot is in.
     // Beside a pane the page can be too short for more than the bot's name and the list's chip.
     let room = page_room(app, cx);
-    if let Some(project) = (bot.project.as_ref()).filter(|_| !bar && room >= CRUMB_ROOM) {
+    if let Some(project) = (bot.project.as_ref()).filter(|_| narrow(cx) && room >= CRUMB_ROOM) {
         who = who.child(crate::projects::crumb(k, project));
     }
     who = who.child(pages::title(
         k,
         &bot.name,
-        Some(avatar(bot, if bar { AVATAR_CHAT } else { AVATAR }, k)),
+        Some(avatar(bot, AVATAR_CHAT, k)),
     ));
     let stands = match nav::row_state(bot, app.state.unread.contains(&bot.id)) {
         RowState::Working => "Working…",
@@ -1190,9 +1209,6 @@ pub(crate) fn header(app: &App, cx: &Cx, bot: &Bot, k: &Tokens) -> V {
         RowState::Unread | RowState::Idle => "Ready",
     };
     let mut trailing = Vec::new();
-    if app.screen == Screen::Routines {
-        trailing.extend(crate::routines::head_actions(app, k, bot));
-    }
     if let Some(profile) = nav::profile_badge(bot.browser_profile.as_deref()) {
         trailing.push(
             profile_pill_button("header-browser-profile".to_owned(), &short(&profile), k)
@@ -1202,22 +1218,16 @@ pub(crate) fn header(app: &App, cx: &Cx, bot: &Bot, k: &Tokens) -> V {
                 }),
         );
     }
-    if app.screen == Screen::Chat
-        && let Some(chip) = lists::conversation_chip(app, k)
-    {
+    if let Some(chip) = lists::conversation_chip(app, k) {
         trailing.push(chip.on_press(|app: &mut App| app.toggle(Popover::Conversations)));
     }
-    if app.screen == Screen::BotSettings {
-        trailing.push(crate::bot_settings::parts_chip(k));
-    }
-    pages::header(
+    pages::bar(
         app,
         cx,
         k,
         who,
         (room >= STATE_ROOM).then(|| pages::line(k, stands)),
         trailing,
-        pages::tabs(app, cx, k),
     )
 }
 
@@ -2086,15 +2096,12 @@ pub(crate) fn call_row(
         // What the row's own words say is not said again over its output.
         let given = (output.is_none() || given.trim() != name)
             .then(|| detail(app, format!("call-{id}:given"), "Arguments", &given, k));
-        let line =
-            (given.is_some() && output.is_some()).then(|| el().h(1.0).shrink(0.0).fill(k.border));
-        // One frame for both, with a line between them.
+        // One frame for both: each has its own name over it.
         let block = col()
             .radius(RADIUS_M)
             .fill(k.bg_soft)
             .clip()
             .children(given)
-            .children(line)
             .children(output.map(|o| detail(app, format!("call-{id}:output"), "Output", o, k)));
         col()
             .gap(SPACE_1)
@@ -2289,8 +2296,63 @@ const ATTACH_TIP: &str =
 const ADD_MENU: &str = "composer:add";
 const ATTACH_KINDS: &str = "Attach files, up to 25 MiB each. Bots read text and code, PDF, .docx, .xlsx, .pptx, and PNG, JPEG, GIF or WebP pictures up to 5 MiB.";
 
-/// `.composer`: a box that stands out from the sheet at the log's foot, with the words in the
-/// first row and the one round button under them, at the end.
+/// The box a message is written in, in a chat, a Room and Quick Ask: a fill with a round corner,
+/// what goes with the message (`top`), the words, and one row of round buttons under them. The
+/// words, the pills and the first button's sign start on one edge.
+pub(crate) fn message_box(k: &Tokens, top: Option<V>, words: V, tools: Vec<V>) -> V {
+    col()
+        // One inset all round, and the corner of a round button with that room round it.
+        .pad(SPACE_2)
+        .fill(k.bg_soft)
+        .radius(RADIUS_BOX)
+        // Its place is there with nothing in it, so that the words keep theirs, and the focus.
+        .child(
+            col()
+                .key("box-top")
+                .shrink(0.0)
+                .ease_height(controls::unfold())
+                .children(top),
+        )
+        .child(words)
+        .child(
+            row()
+                .shrink(0.0)
+                .gap(SPACE_1)
+                .align(Align::Center)
+                .children(tools),
+        )
+}
+
+/// The room round the words of a message box: with the box's own inset they start where the sign
+/// in the first button does.
+pub(crate) const BOX_WORDS: (f32, f32) = ((FIELD_H - ICON) / 2.0, SPACE_2);
+
+/// The mode the next message is sent in, said while it is on: pressed, it is off again.
+fn plan_chip(app: &App, k: &Tokens) -> Option<V> {
+    app.plan_mode.then(|| {
+        controls::button(
+            k,
+            "plan-mode-toggle".to_owned(),
+            "Plan mode on: read-only planning turn",
+            false,
+        )
+        .role(Role::Checkbox)
+        .checked(true)
+        .h(FIELD_H)
+        .pad_xy(SPACE_2, 0.0)
+        .gap(SPACE_1)
+        .radius(RADIUS_PILL)
+        .fill(k.tile_fill())
+        .hover_fill(k.tile_fill_hover())
+        .tip("Plan mode on: read-only planning turn. Click to return to normal mode.")
+        .on_press(|app: &mut App| app.toggle_plan_mode())
+        .child(sign(Glyph::ListChecks, ICON, k.fg))
+        .child(controls::words("Plan", SIZE_SMALL, LEADING_SMALL, k.fg).weight(500))
+        .child(sign(Glyph::X, SIZE_SMALL, k.fg_muted))
+    })
+}
+
+/// `.composer`: the message box at the log's foot.
 fn composer(app: &App, cx: &Cx, k: &Tokens, bot: &Bot) -> V {
     let working = app.working();
     let agent = bot.agent.as_ref().is_some_and(|a| !a.is_empty());
@@ -2325,7 +2387,7 @@ fn composer(app: &App, cx: &Cx, k: &Tokens, bot: &Bot) -> V {
         .submit_on_enter(true)
         .min_rows(if starters::fresh(app) { 2 } else { 1 })
         .max_rows(8)
-        .pad_xy(SPACE_2, SPACE_1)
+        .pad_xy(BOX_WORDS.0, BOX_WORDS.1)
         .font_size(SIZE_HEAD)
         .line_height(LEADING_CHAT_HEAD)
         .color(k.fg)
@@ -2351,6 +2413,7 @@ fn composer(app: &App, cx: &Cx, k: &Tokens, bot: &Bot) -> V {
                 ("Queue message", "Queue message (Enter)")
             };
             controls::icon_of(k, SEND, label, Glyph::ArrowUp, Kind::Primary, false, false)
+                .radius(RADIUS_PILL)
                 .tip(tip)
                 .on_press_with(|app: &mut App, act| {
                     if app.submit(false) {
@@ -2368,6 +2431,7 @@ fn composer(app: &App, cx: &Cx, k: &Tokens, bot: &Bot) -> V {
             false,
             false,
         )
+        .radius(RADIUS_PILL)
         .fill(k.tile_fill())
         .hover_fill(k.tile_fill_hover())
         .tip(tip)
@@ -2383,6 +2447,7 @@ fn composer(app: &App, cx: &Cx, k: &Tokens, bot: &Bot) -> V {
             false,
             !ready,
         )
+        .radius(RADIUS_PILL)
         .tip("Send (Enter)")
         .on_press_with(|app: &mut App, act| {
             if app.submit(false) {
@@ -2427,47 +2492,10 @@ fn composer(app: &App, cx: &Cx, k: &Tokens, bot: &Bot) -> V {
         false,
         false,
     )
+    .radius(RADIUS_PILL)
     .tip(dictate_tip)
     .on_press_with(|app: &mut App, act| {
         app.toggle_voice_ptt(act);
-    });
-    let plan_toggle = (!agent).then(|| {
-        let on = app.plan_mode;
-        controls::button(
-            k,
-            "plan-mode-toggle".to_owned(),
-            if on {
-                "Plan mode on: read-only planning turn"
-            } else {
-                "Plan mode off"
-            },
-            false,
-        )
-        .role(Role::Checkbox)
-        .checked(on)
-        .h(FIELD_H)
-        .pad_xy(SPACE_2, 0.0)
-        .gap(SPACE_1)
-        .fill(if on { k.bg_current } else { Color::TRANSPARENT })
-        .hover_fill(if on { k.bg_current } else { k.bg_hover })
-        .tip(if on {
-            "Plan mode on: read-only planning turn. Click to return to normal mode."
-        } else {
-            "Plan mode: read-only planning turn without mutating tools"
-        })
-        .on_press(|app: &mut App| app.toggle_plan_mode())
-        .child(sign(
-            Glyph::ListChecks,
-            SIZE_SMALL,
-            if on { k.accent } else { k.fg_muted },
-        ))
-        .child(
-            text(if on { "Plan on" } else { "Plan" })
-                .font_size(SIZE_SMALL)
-                .line_height(LEADING_SMALL)
-                .weight(if on { WEIGHT_STRONG } else { 500 })
-                .color(if on { k.fg } else { k.fg_muted }),
-        )
     });
     let voice_status = voice_status_badge(app, cx, k);
     // What is heard while the person speaks, dimmed: it is not the message until it is text.
@@ -2479,60 +2507,50 @@ fn composer(app: &App, cx: &Cx, k: &Tokens, bot: &Bot) -> V {
             k.fg_muted,
         )
         .key(voice::VOICE_PARTIAL)
-        .pad_xy(SPACE_2, 0.0)
+        // Under what is typed, whose caret has a room of its own before it.
+        .pad_xy(BOX_WORDS.0 + settings::CARET_ROOM, 0.0)
     });
     // With no way to reach a model there is the sign-in instead of the model.
     let model = (!crate::first_run::signs_in(app, bot))
-        .then(|| lists::model_chip(app, k).on_press(|app: &mut App| app.toggle(Popover::Model)));
+        .then(|| lists::model_chip(app, k).on_press(|app: &mut App| app.toggle(Popover::Model)))
+        .map(|chip| chip.radius(RADIUS_PILL));
     let context_ctl = talk::meter(app, cx, k).or_else(|| talk::context_button(app, k));
-    // Drawn as weft's input shell draws a field. Not built from it: the shell lays its children in
-    // a row, which measured the growing text area at one line.
-    let boxed = col()
+    let mut tools = vec![attach];
+    tools.extend(add_list);
+    tools.extend(plan_chip(app, k).filter(|_| !agent));
+    tools.push(
+        row()
+            .grow(1.0)
+            .justify(weft::Justify::Center)
+            .children(talk::jump_button(app, k)),
+    );
+    tools.extend(voice_status);
+    tools.extend(context_ctl);
+    tools.extend(model);
+    tools.push(dictate);
+    tools.extend(queue_send);
+    tools.push(button);
+    let words = col().child(words).children(heard);
+    let boxed = message_box(k, lists::attached(app, k), words, tools)
         .key(BOX)
-        .gap(SPACE_1)
-        // One inset all round, and the corner of a button with that room round it.
-        .pad(SPACE_2)
-        .fill(k.bg_soft)
-        .radius(RADIUS_BUBBLE)
         .shadows(if app.dropping {
             shadow_dropping(k.accent)
         } else {
             Vec::new()
-        })
-        .child(words)
-        .children(heard)
-        .child(
-            row()
-                .gap(SPACE_1)
-                .align(Align::Center)
-                .child(attach)
-                .children(add_list)
-                .child(dictate)
-                .children(plan_toggle)
-                .children(voice_status)
-                .child(
-                    row()
-                        .grow(1.0)
-                        .justify(weft::Justify::Center)
-                        .children(talk::jump_button(app, k)),
-                )
-                .children(context_ctl)
-                .children(model)
-                .children(queue_send)
-                .child(button),
-        );
+        });
     col()
         .shrink(0.0)
         .child(el().h(SPACE_2).shrink(0.0))
         .child(foot(boxed, !starters::fresh(app)))
 }
 
-/// The `+` of the message box: attach files, or teach the bot a task in its browser.
+/// The `+` of the message box: attach files, teach the bot a task in its browser, or plan first.
 /// The button, and the list it opens.
 fn add_menu(app: &App, cx: &Cx, k: &Tokens, bot: &Bot) -> (V, Option<V>) {
     let shown = app.forms.is_open(ADD_MENU);
-    let label = "Attach files or teach a task";
+    let label = "Attach files, teach a task or plan first";
     let mut button = controls::icon(k, ATTACH, label, Glyph::Plus, false, false)
+        .radius(RADIUS_PILL)
         .tip(ATTACH_TIP)
         .on_press(|app: &mut App| app.forms.toggle(ADD_MENU));
     if shown {
@@ -2549,13 +2567,21 @@ fn add_menu(app: &App, cx: &Cx, k: &Tokens, bot: &Bot) -> (V, Option<V>) {
         } else {
             (teach, false)
         };
-        let items = vec![
+        let mut items = vec![
             weft::MenuItem::new("Attach files…")
                 .on_press_with(|app: &mut App, act| app.choose_files(act)),
             weft::MenuItem::new(teach)
                 .disabled(off)
                 .on_press(move |app: &mut App| crate::skills::teach(app, &id)),
         ];
+        // An agent run by itself has its own way to plan.
+        if bot.agent.as_ref().is_none_or(Vec::is_empty) {
+            items.push(
+                weft::MenuItem::new("Plan first, change nothing")
+                    .checked(app.plan_mode)
+                    .on_press(|app: &mut App| app.toggle_plan_mode()),
+            );
+        }
         weft::menu(cx, "add-menu", ATTACH, items, |app: &mut App| {
             app.forms.set_open(ADD_MENU, false)
         })

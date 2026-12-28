@@ -126,7 +126,7 @@ pub fn page_sized_with(size: (f32, f32), bot: &str) -> World {
     World { rt, service }
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Bounds {
     pub x: f32,
     pub y: f32,
@@ -219,22 +219,29 @@ pub fn press(w: &mut World, key: &str) {
     rest(&mut w.rt);
 }
 
-/// The pages of a bot, in the menu its title opens.
+/// The chat with the panel shut, and the pages the panel has, counted from 1.
 pub const CHAT_PAGE: usize = 0;
 pub const SETTINGS_PAGE: usize = 4;
 
-/// A page of the menu the title opens (`pages`): the title is pressed, then the item.
+/// The page `item` of the bot or the project in the panel, which is opened for it; with
+/// [`CHAT_PAGE`] the panel is shut.
 pub fn go_page(w: &mut World, item: usize) {
-    press(w, &format!("page-menu-list:{item}"));
+    let open = has_key(&mut w.rt, native::panel::PANEL);
+    if open == (item == CHAT_PAGE) {
+        press(w, native::panel::TOGGLE);
+    }
+    if item != CHAT_PAGE {
+        press(w, &format!("{}:{}", native::panel::LIST, item - 1));
+    }
 }
 
-/// A page of Add-ons, by name, from its tab.
+/// A page of Add-ons, by name.
 pub fn go_addons_page(w: &mut World, name: &str) {
     let item = ["Connectors", "Skills", "Workplaces", "Bundles & Recipes"]
         .iter()
         .position(|p| *p == name)
         .expect("a page of Add-ons");
-    go_page(w, item);
+    press(w, &format!("{}:{item}", native::addons::PAGES));
 }
 
 /// The element with `key`, as data: role, name, state and bounds.
@@ -391,9 +398,13 @@ pub fn insets_in(rt: &mut Runtime<App>, at: Bounds) -> Vec<Inset> {
         .collect()
 }
 
-/// The category `id` of Settings, the one group the page shows.
+/// The page of Settings that has the section `id`, from that section.
 pub fn category(w: &mut World, id: &str) {
-    press(w, &format!("settings-nav-{id}"));
+    let section = (native::settings::Section::ALL.into_iter())
+        .find(|s| s.id() == id)
+        .expect("a section of Settings");
+    (w.rt).update(|app, act| native::settings::open_at(app, act, section));
+    rest(&mut w.rt);
     w.rt.finish_rows();
 }
 

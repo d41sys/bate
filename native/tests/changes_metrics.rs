@@ -145,7 +145,7 @@ fn radii_of(w: &mut World, at: Bounds) -> Vec<[f32; 4]> {
 }
 
 fn light() -> Tokens {
-    Tokens::of(Scheme::Light)
+    Tokens::of(Scheme::Light).on_ground()
 }
 
 fn has_fill(w: &mut World, at: Bounds, color: weft::Color) -> bool {
@@ -173,7 +173,8 @@ fn the_pane_has_the_margin_the_padding_and_the_grip_of_the_stylesheet() {
     let pad = words(&rule(".pane", "padding"));
     let (top, side, bottom) = (px(&pad[0]), px(&pad[1]), px(&pad[2]));
     let head = by_key(&mut w.rt, "pane-head");
-    close(head.x - pane.x, side, "the pane's side padding");
+    let grip = by_key(&mut w.rt, "pane-grip");
+    close(head.x - grip.x, side, "the pane's side padding");
     close(pane.x + pane.w - (head.x + head.w), side, "on both sides");
     close(head.y - pane.y, top, "the pane's top padding");
     let changes = by_key(&mut w.rt, "changes");
@@ -186,7 +187,7 @@ fn the_pane_has_the_margin_the_padding_and_the_grip_of_the_stylesheet() {
     assert!(drawn.contains(&[0.0; 4]), "no corners: {drawn:?}");
     assert!(
         has_fill(&mut w, pane, light().bg),
-        "the pane has the tone of the page"
+        "the pane has the tone of the window's ground"
     );
     // The grip is a strip along the pane's left edge, between the room above and below it.
     let grip = by_key(&mut w.rt, "pane-grip");
@@ -242,11 +243,10 @@ fn the_head_of_the_pane_has_the_padding_the_title_and_the_close_button_of_the_st
     let mut w = pane_at((1280.0, 760.0));
     let head = by_key(&mut w.rt, "pane-head");
     let close_button = by_key(&mut w.rt, "pane-close");
-    let pad = words(&rule(".pane-head", "padding"));
     close(
         head.h,
-        2.0 * px(&pad[0]) + native::tokens::FIELD_H,
-        "the head is its padding and a button tall",
+        native::tokens::WINDOW_BAR_H,
+        "the head is on the line of the chat's",
     );
     close(
         close_button.w,
@@ -264,9 +264,9 @@ fn the_head_of_the_pane_has_the_padding_the_title_and_the_close_button_of_the_st
         "the close button is at the end of the head",
     );
     close(
-        close_button.y - head.y,
-        px(&pad[0]),
-        "the button is under the head's padding",
+        close_button.y + close_button.h / 2.0,
+        head.y + head.h / 2.0,
+        "the button is in the middle of the head",
     );
     let title = by_text(&mut w.rt, "Changes: Maple");
     close(title.x, head.x, "the title starts the head");
@@ -543,7 +543,7 @@ fn the_lines_of_a_diff_have_the_font_the_height_the_padding_and_the_colours_of_t
     let row = Bounds {
         x: plums_1.x,
         y: plums_1.y,
-        w: 456.0,
+        w: 464.0,
         h: line,
     };
     assert!(
@@ -554,7 +554,7 @@ fn the_lines_of_a_diff_have_the_font_the_height_the_padding_and_the_colours_of_t
     let row = Bounds {
         x: removed.x,
         y: removed.y,
-        w: 456.0,
+        w: 464.0,
         h: line,
     };
     assert!(
@@ -565,7 +565,7 @@ fn the_lines_of_a_diff_have_the_font_the_height_the_padding_and_the_colours_of_t
     let row = Bounds {
         x: kept.x,
         y: kept.y,
-        w: 456.0,
+        w: 464.0,
         h: line,
     };
     assert!(
@@ -599,7 +599,7 @@ fn the_line_picked_is_the_colour_of_a_chosen_row_and_the_line_with_a_comment_has
     let row = Bounds {
         x: picked.x,
         y: picked.y,
-        w: 456.0,
+        w: 464.0,
         h: picked.h,
     };
     assert!(

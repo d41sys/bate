@@ -1002,8 +1002,8 @@ fn a_key_that_was_taken_at_the_start_is_asked_for_again_when_settings_opens() {
     ));
     // The other app lets go; the next visit gets the key.
     keys.allow(SPACE);
-    press(&mut s.w, "bot-b1");
-    settle(&mut s.w.rt, |a| a.state.loaded && a.state.idle());
+    press(&mut s.w, native::settings::BACK);
+    settle(&mut s.w.rt, |a| a.state.idle());
     open_settings(&mut s);
     settle(&mut s.w.rt, |a| a.state.idle());
     assert_eq!(keys.held(), [SPACE]);
@@ -1211,7 +1211,7 @@ fn notification_banners_obey_silent_quiet_hours_and_snooze_while_dock_badge_coun
     let initial_badge = s.w.rt.state().shell.notices.badge().unwrap_or(0);
     // Visiting and leaving Settings must never drop the shell-scoped notification policy.
     open_settings(&mut s);
-    press(&mut s.w, "activity");
+    press(&mut s.w, native::settings::BACK);
     idle(&mut s.w);
     assert!(
         s.w.rt
@@ -1958,7 +1958,9 @@ fn saved_claude(s: &mut Shell) {
 fn a_check_left_in_settings_saves_nothing_and_the_key_is_forgotten() {
     type Way = fn(&mut Shell);
     let ways: [(&str, Way); 3] = [
-        ("leaving Settings", |s| press(&mut s.w, "bot-b1")),
+        ("leaving Settings", |s| {
+            press(&mut s.w, native::settings::BACK)
+        }),
         ("ChatGPT", |s| {
             category(&mut s.w, "chatgpt");
             press(&mut s.w, "settings-sign-in");

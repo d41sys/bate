@@ -8,7 +8,7 @@
   /* Colour, from Bate's mark: a slate night, the cream of its letter and the amber of its lit door.
      Surfaces are slate, words and the ink slate or cream, and amber is the person's move. */
   --bg: oklch(100% 0 0);
-  --bg-side: oklch(96.2% 0.005 245);
+  --bg-side: oklch(95.4% 0.006 245);
   --bg-raised: oklch(100% 0 0);
   --bg-card: oklch(97.6% 0.004 245);
   --bg-soft: oklch(96% 0.005 245);
@@ -95,7 +95,7 @@
   --radius-m: 8px;
   --radius-l: 12px;
   --radius-bubble: 16px;
-  --radius-box: 20px;
+  --radius-box: 24px;
   --radius-pill: 999px;
   --control-h: 30px;
   --control-h-small: 26px;

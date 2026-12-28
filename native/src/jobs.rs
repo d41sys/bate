@@ -42,7 +42,7 @@ pub fn resource() -> Resource {
 /// Called as the window takes in what the service said: where jobs are offered, they are read,
 /// and an install that went is said.
 pub fn sync(app: &mut App) {
-    if app.screen == Screen::Chat
+    if app.screen.of_bot()
         && app.state.open.is_some()
         && crate::starters::fresh(app)
         && !app.state.pages.is_watched(LISTED)

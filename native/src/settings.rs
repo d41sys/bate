@@ -1,6 +1,5 @@
-//! The app's Settings: Appearance, ChatGPT, Model server, Other devices, Bate Helper, Quick Ask,
-//! Updates and Bug report (`AppSettings.tsx`), every section in one scroll beside a list of them
-//! that jumps to each. The window is the shell, so the sections that only the shell has are here.
+//! The app's Settings: a few pages, each with the sections that belong together on it. While it is
+//! shown the window's sidebar has the list of the pages and the way back (`view`).
 //!
 //! Each read is a [`Resource`] under a key that starts `settings:`, asked when the screen is shown
 //! and again when the service says it changed; each change is a `run` under `settings:run:<what>`
@@ -12,6 +11,7 @@ use crate::claude_key;
 use crate::controls::{self, words};
 use crate::first_run;
 use crate::forms::{self, Kind};
+use crate::icons::Glyph;
 use crate::notify::{self, Policy as NotificationPolicy};
 use crate::resource::Resource;
 use crate::settings_devices as devices;
@@ -27,9 +27,7 @@ use crate::zone::Zone;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::time::Duration;
-use weft::{
-    Act, Align, Cx, Edges, El, Justify, Role, SchemeChoice, col, rich, row, span, wrap_row,
-};
+use weft::{Act, Align, Cx, Edges, El, Role, SchemeChoice, col, rich, row, span};
 
 type V = El<App>;
 
@@ -78,7 +76,7 @@ const NOTIFY_QUIET: &str = "settings:run:notify-quiet";
 const NOTIFY_SNOOZE: &str = "settings:run:notify-snooze";
 const REPORT: &str = "settings:run:report";
 
-/// A section of Settings, in the order they are shown.
+/// A section of a page of Settings.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Section {
     Appearance,
@@ -98,19 +96,115 @@ pub enum Section {
     Report,
 }
 
+/// A page of Settings: a row of the sidebar while Settings is shown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Topic {
+    General,
+    Models,
+    Notifications,
+    Quick,
+    Apps,
+    Devices,
+    Help,
+}
+
+impl Topic {
+    pub const ALL: [Topic; 7] = [
+        Topic::General,
+        Topic::Models,
+        Topic::Notifications,
+        Topic::Quick,
+        Topic::Apps,
+        Topic::Devices,
+        Topic::Help,
+    ];
+
+    /// What its row is keyed by (`settings-nav-<id>`).
+    pub fn id(self) -> &'static str {
+        match self {
+            Topic::General => "general",
+            Topic::Models => "models",
+            Topic::Notifications => "notifications",
+            Topic::Quick => "quick",
+            Topic::Apps => "apps",
+            Topic::Devices => "devices",
+            Topic::Help => "help",
+        }
+    }
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Topic::General => "General",
+            Topic::Models => "Models",
+            Topic::Notifications => "Notifications",
+            Topic::Quick => "Quick Ask and voice",
+            Topic::Apps => "Other apps",
+            Topic::Devices => "Devices",
+            Topic::Help => "Updates and help",
+        }
+    }
+
+    /// The line under the title.
+    pub fn line(self) -> &'static str {
+        match self {
+            Topic::General => "How Bate looks, and when it keeps this Mac awake.",
+            Topic::Models => "What your bots think with. One of these is enough.",
+            Topic::Notifications => "When Bate may interrupt you.",
+            Topic::Quick => "Ask a bot from any app, and speak instead of typing.",
+            Topic::Apps => "What bots may use of the apps on this Mac.",
+            Topic::Devices => "Bate from a phone or a tablet, and on this Mac.",
+            Topic::Help => "The version you have, and what to send when something breaks.",
+        }
+    }
+
+    pub fn glyph(self) -> Glyph {
+        match self {
+            Topic::General => Glyph::Gear,
+            Topic::Models => Glyph::Cpu,
+            Topic::Notifications => Glyph::Bell,
+            Topic::Quick => Glyph::Bolt,
+            Topic::Apps => Glyph::Command,
+            Topic::Devices => Glyph::Devices,
+            Topic::Help => Glyph::Info,
+        }
+    }
+
+    /// Its sections, in the order they are shown.
+    pub fn sections(self) -> &'static [Section] {
+        match self {
+            Topic::General => &[Section::Appearance, Section::General],
+            Topic::Models => &[
+                Section::ChatGpt,
+                Section::ClaudePlan,
+                Section::Claude,
+                Section::Model,
+            ],
+            Topic::Notifications => &[Section::Notifications],
+            Topic::Quick => &[Section::Quick, Section::Voice],
+            Topic::Apps => &[Section::Shortcuts, Section::Vault],
+            Topic::Devices => &[Section::Devices, Section::Helper],
+            Topic::Help => &[Section::Updates, Section::Report],
+        }
+    }
+
+    pub fn first(self) -> Section {
+        self.sections()[0]
+    }
+}
+
 impl Section {
-    /// Every category, those of one [`Section::part`] together.
+    /// Every section, as the pages list them.
     pub const ALL: [Section; 15] = [
         Section::Appearance,
         Section::General,
+        Section::ChatGpt,
+        Section::ClaudePlan,
+        Section::Claude,
+        Section::Model,
         Section::Notifications,
-        Section::Shortcuts,
         Section::Quick,
         Section::Voice,
-        Section::ChatGpt,
-        Section::Claude,
-        Section::ClaudePlan,
-        Section::Model,
+        Section::Shortcuts,
         Section::Vault,
         Section::Devices,
         Section::Helper,
@@ -118,18 +212,18 @@ impl Section {
         Section::Report,
     ];
 
-    /// The part of the list the category stands under.
-    pub fn part(self) -> &'static str {
+    /// The page the section is on.
+    pub fn topic(self) -> Topic {
         match self {
-            Section::Appearance
-            | Section::General
-            | Section::Notifications
-            | Section::Shortcuts
-            | Section::Quick
-            | Section::Voice => "App",
-            Section::ChatGpt | Section::Claude | Section::ClaudePlan | Section::Model => "Models",
-            Section::Vault | Section::Devices | Section::Helper => "Data and devices",
-            Section::Updates | Section::Report => "Help",
+            Section::Appearance | Section::General => Topic::General,
+            Section::ChatGpt | Section::ClaudePlan | Section::Claude | Section::Model => {
+                Topic::Models
+            }
+            Section::Notifications => Topic::Notifications,
+            Section::Quick | Section::Voice => Topic::Quick,
+            Section::Shortcuts | Section::Vault => Topic::Apps,
+            Section::Devices | Section::Helper => Topic::Devices,
+            Section::Updates | Section::Report => Topic::Help,
         }
     }
 
@@ -157,7 +251,7 @@ impl Section {
     pub fn title(self) -> &'static str {
         match self {
             Section::Appearance => "Appearance",
-            Section::General => "General",
+            Section::General => "Sleep",
             Section::ChatGpt => "ChatGPT",
             Section::Claude => "Claude API key",
             Section::ClaudePlan => "Claude plan",
@@ -166,7 +260,7 @@ impl Section {
             Section::Helper => "Bate Helper",
             Section::Quick => "Quick Ask",
             Section::Voice => "Voice",
-            Section::Shortcuts => "Shortcuts",
+            Section::Shortcuts => "Shortcuts app",
             Section::Vault => "Notes vault",
             Section::Updates => "Updates",
             Section::Notifications => "Notifications",
@@ -229,8 +323,10 @@ pub struct ProfileForm {
 /// What this screen holds besides what `App::forms` and `State::pages` keep.
 #[derive(Debug)]
 pub struct Page {
-    /// The section the list marks.
+    /// The section that was opened: its page is shown.
     pub current: Section,
+    /// The screen Settings was opened from: Back goes there.
+    from: Screen,
     /// The colours the person chose. The window keeps no settings of its own yet, so the choice
     /// lasts until the window is closed.
     pub look: Look,
@@ -255,6 +351,7 @@ impl Default for Page {
     fn default() -> Page {
         Page {
             current: Section::Appearance,
+            from: Screen::Today,
             look: Look::System,
             recording: false,
             recording_talk: false,
@@ -323,9 +420,6 @@ pub fn enter(app: &mut App) -> Vec<String> {
     );
     watch(app, vault::VAULT, "get_vault", &["vault_changed"]);
     watch(app, UPDATE, "get_update", &["update_changed"]);
-    if app.settings.current == Section::ClaudePlan {
-        crate::claude_plan::look(app);
-    }
     watch(
         app,
         NOTIFICATIONS,
@@ -336,22 +430,44 @@ pub fn enter(app: &mut App) -> Vec<String> {
     Vec::new()
 }
 
-/// Settings is opened at `section`, from the palette or a link: that category is the one shown.
+/// Settings is opened from `shown`, which is still the screen.
+pub fn opened_from(app: &mut App, shown: Screen) {
+    app.settings.from = shown;
+}
+
+/// The key of the row that leads back.
+pub const BACK: &str = "settings-back";
+
+/// The person is done with Settings: the screen it was opened from is shown again.
+pub fn back(app: &mut App) {
+    let to = app.settings.from;
+    // A bot that is gone since leaves the chat with nothing in it.
+    app.go(if to.of_bot() && app.state.open.is_none() {
+        Screen::Today
+    } else {
+        to
+    });
+}
+
+/// Settings is opened at `section`, from the palette or a link: its page is shown, from there.
 pub fn open_at(app: &mut App, act: &mut Act, section: Section) {
     app.go(Screen::Settings);
     show(app, act, section);
 }
 
-/// Where the top of the page is, for `show`.
-const TOP: &str = "settings-top";
-
-/// Shows the category `section`, from its top.
-fn show(app: &mut App, act: &mut Act, section: Section) {
-    app.settings.current = section;
-    if section == Section::ClaudePlan {
+/// Shows the page that has `section`, with the section at its top.
+pub(crate) fn show(app: &mut App, act: &mut Act, section: Section) {
+    let topic = section.topic();
+    if topic == Topic::Models && app.settings.current.topic() != topic {
         crate::claude_plan::look(app);
     }
-    act.scroll_into_view(TOP);
+    app.settings.current = section;
+    app.drawer = false;
+    if section != topic.first() {
+        // From the end, so that the section comes to the top and not to the bottom.
+        act.scroll_to_end(PAGE);
+        act.scroll_into_view(format!("group-{}", section.id()));
+    }
 }
 
 /// The other devices are asked for again (they pair from their side). It does nothing unless
@@ -523,11 +639,22 @@ pub fn small(k: &Tokens, key: &str, label: &str, kind: Kind, enabled: bool) -> V
 
 // ---- The screen ----
 
-/// What is under the header ("Settings", drawn by the sheet): the list of categories, which stays
-/// in sight, and the one that is shown.
+/// What is under the header (drawn by the sheet): the sections of the page that is shown. Each
+/// page has a scroller of its own, which starts at its top.
 pub fn screen(app: &App, cx: &Cx, k: &Tokens) -> V {
-    let section = match app.settings.current {
-        Section::Appearance => appearance(app, cx, k),
+    let topic = app.settings.current.topic();
+    let sections = topic.sections().iter().map(|s| section(app, cx, k, *s));
+    let page = forms::page(PAGE, THREAD_W, forms::stack(sections.collect()));
+    col()
+        .key(format!("settings-{}", topic.id()))
+        .grow(1.0)
+        .h(0.0)
+        .child(page)
+}
+
+fn section(app: &App, cx: &Cx, k: &Tokens, section: Section) -> V {
+    match section {
+        Section::Appearance => appearance(app, k),
         Section::General => crate::settings_general::group(app, k),
         Section::ChatGpt => chatgpt(app, k),
         Section::Claude => claude(cx, app, k),
@@ -536,8 +663,7 @@ pub fn screen(app: &App, cx: &Cx, k: &Tokens) -> V {
             Section::ClaudePlan.id(),
             Section::ClaudePlan.title(),
             vec![
-                crate::controls::words(crate::claude_plan::CHOICE, SIZE_UI, LEADING, k.fg)
-                    .pad_xy(0.0, SPACE_2),
+                words(crate::claude_plan::CHOICE, SIZE_UI, LEADING, k.fg).pad_xy(0.0, SPACE_2),
                 crate::claude_plan::steps(app, k, None).pad_xy(0.0, SPACE_2),
             ],
         ),
@@ -552,148 +678,33 @@ pub fn screen(app: &App, cx: &Cx, k: &Tokens) -> V {
         Section::Updates => updates::group(app, k),
         Section::Notifications => notifications(app, cx, k),
         Section::Report => report(app, k),
-    };
-    // The list starts `--space-2` left of the content, so that the words of its rows start at its
-    // edge; the content starts `--space-2` lower, which is the page's own offset.
-    // Too narrow for the list beside the settings, its buttons go in lines above them.
-    let narrow = cx.size().0 < NARROW_W;
-    let shell = if narrow { col() } else { row() };
-    // The list and the category are together the column every page has, so that the list's words
-    // start at the title's edge.
-    let shell = shell
-        .key("settings")
-        .enter(crate::controls::arrive())
-        .grow(1.0)
-        .h(0.0)
-        .w_full()
-        .max_w(THREAD_W + 2.0 * SPACE_5)
-        .pad_xy(SPACE_5 - SPACE_2, 0.0)
-        .gap(SPACE_5)
-        .child(nav(app, k, narrow))
-        .child(
-            // In a column it takes the height left, beside the list the width left.
-            if narrow {
-                col().h(0.0).w_full()
-            } else {
-                col().w(0.0).h_full()
-            }
-            .key(PAGE)
-            .grow(1.0)
-            .scroll_y()
-            .pad_edges(Edges {
-                // The heading's words are on the line of the list's first row.
-                top: (CONTROL_H - LEADING) / 2.0,
-                right: SPACE_2,
-                bottom: SPACE_5,
-                left: 0.0,
-            })
-            .child(
-                col()
-                    .w_full()
-                    .max_w(THREAD_W)
-                    .child(weft::el().key(TOP).h(0.0).shrink(0.0))
-                    .child(forms::stack(vec![section])),
-            ),
-        );
-    col().grow(1.0).h(0.0).align(Align::Center).child(shell)
-}
-
-/// `.settings nav`: a button for each section, the one shown marked.
-fn nav(app: &App, k: &Tokens, narrow: bool) -> V {
-    let list = if narrow {
-        wrap_row().line_gap(SPACE_0)
-    } else {
-        // A short window scrolls the list, so that its end stays reachable by the pointer.
-        col().w(NAV_W + SPACE_2).h_full().scroll_y()
-    };
-    let mut list = list
-        .key("settings-nav")
-        .role(Role::Group)
-        .label("Settings sections")
-        .shrink(0.0)
-        .gap(SPACE_0);
-    let mut part = "";
-    for section in Section::ALL {
-        // The first part needs no name: it is what Settings opens on, level with its heading. A
-        // narrow window wraps the list into lines, where a heading would read as a category.
-        if section.part() != part {
-            if !narrow && !part.is_empty() {
-                list = list.child(
-                    words(section.part(), SIZE_SMALL, LEADING_SMALL, k.fg_muted)
-                        .weight(WEIGHT_STRONG)
-                        .role(Role::Heading)
-                        .pad_edges(Edges {
-                            top: SPACE_3,
-                            right: SPACE_2,
-                            bottom: SPACE_1,
-                            left: SPACE_2,
-                        }),
-                );
-            }
-            part = section.part();
-        }
-        let current = section == app.settings.current;
-        let button = controls::button(
-            k,
-            format!("settings-nav-{}", section.id()),
-            section.title(),
-            false,
-        )
-        .checked(current)
-        .min_h(CONTROL_H)
-        .pad_xy(SPACE_2, 0.0)
-        .gap(SPACE_2)
-        .justify(Justify::Start)
-        .fill(weft::Color::TRANSPARENT)
-        .hover_fill(if current {
-            weft::Color::TRANSPARENT
-        } else {
-            k.bg_hover
-        })
-        .on_press_with(move |app: &mut App, act| show(app, act, section))
-        .children(current.then(|| controls::chosen(k, "settings-nav", section.id())))
-        .child(
-            words(section.title(), SIZE_UI, LEADING, k.fg).weight(if current {
-                WEIGHT_STRONG
-            } else {
-                400
-            }),
-        );
-        list = list.child(if narrow { button } else { button.w_full() });
     }
-    list
 }
 
 // ---- Appearance ----
 
-fn appearance(app: &App, cx: &Cx, k: &Tokens) -> V {
-    let choose = forms::row_select(
-        app,
-        cx,
-        "settings-look",
-        "Colours",
-        &Look::ALL,
-        app.settings.look.name(),
-        |app, name| {
-            let Some(look) = Look::of(name) else {
-                return;
-            };
-            if app.settings.look == look {
-                return;
-            }
-            app.settings.look = look;
-            // The colours are the window's, set at its next turn (the select's choice has no
-            // `Act` of its own).
-            app.later(move |_, act| act.set_scheme(look.choice()));
-            // Nothing is asked of the service: the colours are the window's own.
-            app.state.pages.saves.done(LOOK, json!({}));
-        },
-    )
-    .min_w(CONTROL_W);
+fn appearance(app: &App, k: &Tokens) -> V {
+    let choose = controls::segments(
+        k,
+        weft_kit::Segmented::new("settings-look", "Colours", Look::ALL.map(|(_, says)| says))
+            .selected((Look::ALL.iter()).position(|&(name, _)| name == app.settings.look.name()))
+            .on_select(|app: &mut App, act, at| {
+                let Some(look) = Look::of(Look::ALL[at].0) else {
+                    return;
+                };
+                if app.settings.look == look {
+                    return;
+                }
+                app.settings.look = look;
+                act.set_scheme(look.choice());
+                // Nothing is asked of the service: the colours are the window's own.
+                app.state.pages.saves.done(LOOK, json!({}));
+            }),
+    );
     let row = forms::setting(
         k,
         "Colours",
-        Some("Light or dark, or the same as macOS. Every Bate window changes at once."),
+        Some("Every Bate window changes at once."),
         controls_of(app, k, LOOK, vec![choose]),
     );
     forms::group(
@@ -1642,7 +1653,8 @@ fn notifications(app: &App, cx: &Cx, k: &Tokens) -> V {
                 "Save",
                 Kind::Primary,
                 false,
-                true,
+                app.forms.value(QUIET_START, &policy.quiet_start).trim() != policy.quiet_start
+                    || app.forms.value(QUIET_END, &policy.quiet_end).trim() != policy.quiet_end,
             )
             .on_press(|app: &mut App| save_quiet(app)),
         ];
@@ -1745,12 +1757,8 @@ fn notifications(app: &App, cx: &Cx, k: &Tokens) -> V {
             NOTIFY_SNOOZE,
         ));
     }
-    forms::group(
-        k,
-        Section::Notifications.id(),
-        Section::Notifications.title(),
-        rows,
-    )
+    // The page's title is the name of its one section.
+    forms::card(k, Section::Notifications.id(), rows)
 }
 
 // ---- Bug report ----

@@ -395,7 +395,7 @@ fn conversations_list(app: &App, k: &Tokens, tall: f32) -> V {
     }
     // Lines part what starts a conversation, what is done with the one shown, and what it holds.
     let mut foot = col()
-        .child(rule(k))
+        .child(el().h(SPACE_1).shrink(0.0))
         .child(foot_row(k, "foot-new", "New conversation", false, |app| {
             app.new_conversation()
         }))
@@ -409,7 +409,7 @@ fn conversations_list(app: &App, k: &Tokens, tall: f32) -> V {
             )
             .tip("Off the record: expires after 24 h unless you keep it"),
         )
-        .child(rule(k))
+        .child(el().h(SPACE_1).shrink(0.0))
         .child(foot_row_with(
             k,
             "foot-find",
@@ -451,7 +451,7 @@ fn conversations_list(app: &App, k: &Tokens, tall: f32) -> V {
         .is_some_and(|b| b.agent.as_ref().is_none_or(Vec::is_empty))
     {
         foot = foot
-            .child(rule(k))
+            .child(el().h(SPACE_1).shrink(0.0))
             .child(
                 controls::button(k, "foot-context".to_owned(), "Context breakdown", false)
                     .w_full()
@@ -479,14 +479,6 @@ fn conversations_list(app: &App, k: &Tokens, tall: f32) -> V {
             );
     }
     list.child(foot)
-}
-
-/// A faint line between the parts of a list of commands.
-fn rule(k: &Tokens) -> V {
-    el().h(1.0)
-        .shrink(0.0)
-        .margin_xy(SPACE_2, SPACE_1)
-        .fill(k.border)
 }
 
 /// Popover for choosing `export_chat` options (`format`, `includeTools`, `includeThinking`).
@@ -854,8 +846,9 @@ pub fn attached(app: &App, k: &Tokens) -> Option<V> {
                 bottom: SPACE_0,
                 left: SPACE_3,
             })
-            .radius(RADIUS_M)
-            .fill(k.fill())
+            // The corner of the message box, less its inset.
+            .radius(RADIUS_BOX - SPACE_2)
+            .fill(k.tile_fill())
     };
     let mut list = wrap_row()
         .key("attached")
@@ -863,8 +856,7 @@ pub fn attached(app: &App, k: &Tokens) -> Option<V> {
         .label("Attached to the message")
         .shrink(0.0)
         .gap(SPACE_1)
-        .line_gap(SPACE_1)
-        .pad_xy(0.0, SPACE_1);
+        .line_gap(SPACE_1);
     if app.editing.is_some() {
         let keep = app.rewind_keep_lesson;
         list = list.child(

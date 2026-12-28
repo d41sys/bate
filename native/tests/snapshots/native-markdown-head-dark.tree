@@ -117,216 +117,185 @@ generic @0,0,900,720 hov
      text @117.82,688.5,62.68,15 t="Resume all"
     button #pause-all @188.51,680,67.49,32 lb="Pause all" tab
      text @196.51,688.5,51.49,15 t="Pause all"
- generic @264,0,628,720 hov
-  generic @264,0,628,8
-  generic @264,8,628,704 hov
-   generic #sheet @264,8,628,704 hov
-    generic #header @264,8,628,71
-     generic @264,78,628,1
-     generic @276,12,592,67
-      generic @276,12,592,32
-       generic @276,12,592,32
-        generic @276,13,410.95,30
-         generic @288,13,140.11,30
-          generic @288,13,69.44,30
-           button #crumb @288,13,49.1,30 lb="Orchard" tab
-            text @288,19,49.1,18 t="Orchard"
-           text @345.1,18,4.34,20 t="/"
-          generic #page-menu @357.44,18,70.68,20
-           generic @357.44,18,20,20
-            text @362.07,20.5,10.74,15 t="M"
-           heading @385.44,18,42.68,20 t="Maple"
-         text @440.11,20,35.03,16 t="Ready"
-        button #conversation-chip @694.95,15,173.05,26 lb="Conversation: Notes about the orchard. Choose another" tab tip="Notes about the orchard"
-         text @702.95,20,141.05,16 t="Notes about the orchard"
-         image @848,22,12,12 deco
-      generic @276,44,592,35
-       tablist #page-menu-list @276,44,592,34 lb="Pages of Maple"
-        tab #page-menu-list:0 @276,44,53.83,34 lb="Chat" tab
-         generic @276,48,53.83,24
-          text @276,48,53.83,24 t="Chat"
-         generic #page-menu-list:0:bar @276,76,53.83,2
-        tab #page-menu-list:1 @333.83,44,78.22,34 lb="Routines"
-         generic @333.83,48,78.22,24
-          text @333.83,48,78.22,24 t="Routines"
-         generic @333.83,76,78.22,2
-        tab #page-menu-list:2 @416.05,44,74.67,34 lb="Memory"
-         generic @416.05,48,74.67,24
-          text @416.05,48,74.67,24 t="Memory"
-         generic @416.05,76,74.67,2
-        tab #page-menu-list:3 @494.72,44,81.68,34 lb="Channels"
-         generic @494.72,48,81.68,24
-          text @494.72,48,81.68,24 t="Channels"
-         generic @494.72,76,81.68,2
-        tab #page-menu-list:4 @580.4,44,75.66,34 lb="Settings"
-         generic @580.4,48,75.66,24
-          text @580.4,48,75.66,24 t="Settings"
-         generic @580.4,76,75.66,2
-       generic @276,78,592,1
-    generic #log-rows-b1-c-b1 @264,79,628,525 hov
-     generic #log @264,79,628,525 hov sc=0,95,0,625
-      list #rows-b1-c-b1 @264,-16,628,1150 hov ls=8,0,3
-       generic #1 @264,-16,628,114 i=0
-        generic @264,-16,628,16
-        generic @264,0,628,98
-         group @288,0,580,98 lb="You"
-          generic #said-1 @449.84,8,418.16,60
-           generic @461.84,16,394.16,44
-            text @461.84,16,394.16,44 t="Can you tidy up the notes about the orchard and tell me what you changed?"
-          generic @689.04,72,178.96,26
-           generic @689.04,72,104,26
-            button #copy-1 @689.04,72,26,26 lb="Copy the message" tab tip="Copy the message"
-             image @695.04,78,14,14 deco
-            button #retry-1 @715.04,72,26,26 lb="Retry" tab tip="Retry: send it again"
-             image @721.04,78,14,14 deco
-            button #edit-1 @741.04,72,26,26 lb="Edit" tab tip="Edit"
-             image @747.04,78,14,14 deco
-            button #fork-1 @767.04,72,26,26 lb="Fork" tab tip="Fork: a new conversation from before this message; this one stays as it is"
-             image @773.04,78,14,14 deco
-           text @797.04,77,70.96,16 t="Today 09:30"
-       generic #3 @264,98,628,46 i=1
-        group @288,98,580,46 lb="Maple"
-         generic @288,106,580,30
-          disclosure #run-3 @279.5,106,588.5,30
-           summary #run-3/summary @279.5,106,302.87,30 lb="1 failed, read 2 files, ran 1 command" tab
-            image @283.5,115,12,12 deco
-            image @303.5,114,14,14 deco
-            text @325.5,112,222.01,18 t="1 failed, read 2 files, ran 1 command"
-            text @555.51,113,22.86,16 t="19 s"
-       generic #12 @264,144,628,142 i=2 hov
-        generic @288,144,580,142 hov
-         generic #plan-12 @288,152,580,126 hov
-          button #plan-12:toggle @292,156,572,34 lb="Plan" hov tab
-           image #plan-12:toggle:chevron @304,166,14,14 deco
-           image @326,166,14,14 deco
-           text @348,165,504,16 t="Plan"
-          generic #plan-12:wrap @292,190,572,84
-           generic #plan-12:body @292,190,572,84
-            generic @348,194,504,72
-             generic #plan-12:step:0 @348,194,504,28
-              generic @348,194,16,28
-               generic #plan-12:step:0:done @348,194,16,16
-                image @351,197,10,10 deco
-               generic #plan-12:step:0:line @355.25,210,1.5,12
-              generic @372,194,480,28
-               generic @372,194,480,16
-                text #plan-12:step:0:label @372,194,480,16 t="Read the notes"
-             generic #plan-12:step:1 @348,222,504,28
-              generic @348,222,16,28
-               generic #plan-12:step:1:pending @348,222,16,16
-                generic @352,226,8,8
-               generic #plan-12:step:1:line @355.25,238,1.5,12
-              generic @372,222,480,28
-               generic @372,222,480,16
-                text #plan-12:step:1:label @372,222,449.75,16 t="Group the notes by tree"
-                text @829.75,222.5,22.25,15 t="Now"
-             generic #plan-12:step:2 @348,250,504,16
-              generic @348,250,16,16
-               generic #plan-12:step:2:pending @348,250,16,16
-                generic @352,254,8,8
-              generic @372,250,480,16
-               generic @372,250,480,16
-                text #plan-12:step:2:label @372,250,480,16 t="Write the index"
-       generic #14 @264,286,628,594 i=3
-        generic @288,286,580,594
-         generic #m14 @288,294,580,578
-          text #m14/b1 @288,294,580,24 t="I grouped the notes by tree and wrote an index. Here is what changed:"
-          heading #m14/b2 @288,326,580,32 t="Changes"
-          list #m14/b3 @288,366,580,82
-           generic @288,366,8,82
-           generic #m14/b3/items @296,366,572,82
-            listitem #m14/b3/i0 @296,366,572,24
-             generic @296,366,22,24
-              text #m14/b3/i0/m @296,366,22,24 t="•"
-             generic #m14/b3/i0/body @326,366,542,24
-              text #m14/b3/i0/0 @326,366,542,24 t="Moved pears and apples into their own folders"
-            listitem #m14/b3/i1 @296,394,572,25
-             generic @296,394,22,25
-              text #m14/b3/i1/m @296,394,22,24 t="•"
-             generic #m14/b3/i1/body @326,394,542,25
-              text #m14/b3/i1/0 @326,394,542,25 t="Added notes/index.md that links to each"
-            listitem #m14/b3/i2 @296,423,572,25
-             generic @296,423,22,25
-              text #m14/b3/i2/m @296,423,22,24 t="•"
-             generic #m14/b3/i2/body @326,423,542,25
-              text #m14/b3/i2/0 @326,423,542,25 t="Left plums alone, because there is no note for it yet"
-          generic #m14/b4 @288,456,580,17
-           generic #m14/b4/line @288,464,580,1
-          text #m14/b5 @288,481,580,24 t="The index is small:"
-          generic #m14/b6 @288,513,580,154
-           generic #m14/b6/strip @289,514,578,32
-            text #m14/b6/label @305,522.5,23,15 t="rust"
-            button #m14/b6/copy @788.09,518,62.91,24 lb="Copy code" tab
-             image @796.09,523.5,13,13 deco
-             text @813.09,522.5,29.91,15 t="Copy"
-           generic #m14/b6/body @289,546,578,120 sc=0,0,0,0 end
-            text #m14/b6/code @305,558,341.23,96 t="fn ripe(kind: &str) -> bool {\n    // Two of the three kinds are ready.\n    matches!(kind, \"pear\" | \"apple\")\n}"
-          generic #m14/b7 @288,675,580,133 sc=0,0,0,0 end
-           generic @288,675,580,133
-            generic #m14/b7/box @288,675,247.73,133
-             generic #m14/b7/grid @289,676,245.73,131
-              generic #m14/b7/r0c0 @289,676,67.61,32
-               text #m14/b7/r0c0/t @301,680,39.61,24 t="Tree"
-              generic #m14/b7/r0c1 @357.61,676,72.49,32
-               text #m14/b7/r0c1/t @369.61,680,44.49,24 t="Ready"
-              generic #m14/b7/r0c2 @431.1,676,103.63,32
-               text #m14/b7/r0c2/t @443.1,680,75.63,24 t="Pick"
-              generic #m14/b7/r1c0 @289,709,67.61,32
-               text #m14/b7/r1c0/t @301,713,39.61,24 t="Pear"
-              generic #m14/b7/r1c1 @357.61,709,72.49,32
-               text #m14/b7/r1c1/t @369.61,713,44.49,24 t="yes"
-              generic #m14/b7/r1c2 @431.1,709,103.63,32
-               text #m14/b7/r1c2/t @443.1,713,75.63,24 t="September"
-              generic #m14/b7/r2c0 @289,742,67.61,32
-               text #m14/b7/r2c0/t @301,746,39.61,24 t="Apple"
-              generic #m14/b7/r2c1 @357.61,742,72.49,32
-               text #m14/b7/r2c1/t @369.61,746,44.49,24 t="yes"
-              generic #m14/b7/r2c2 @431.1,742,103.63,32
-               text #m14/b7/r2c2/t @443.1,746,75.63,24 t="October"
-              generic #m14/b7/r3c0 @289,775,67.61,32
-               text #m14/b7/r3c0/t @301,779,39.61,24 t="Plum"
-              generic #m14/b7/r3c1 @357.61,775,72.49,32
-               text #m14/b7/r3c1/t @369.61,779,44.49,24 t="no"
-              generic #m14/b7/r3c2 @431.1,775,103.63,32
-               text #m14/b7/r3c2/t @443.1,779,75.63,24 t="later"
-          generic #m14/b8 @288,816,580,24
-           generic #m14/b8/bar @288,816,3,24
-           generic #m14/b8/body @303,816,565,24
-            text #m14/b8/0 @303,816,565,24 t="Nothing was deleted; every note is still where it was, one folder down."
-          text #m14/b9 @288,848,580,24 t="Tell me if you want the plums written up too."
-         generic @812,850,56,30
-          button #copy-reply-14 @814,852,26,26 lb="Copy the reply" tab tip="Copy the reply"
-           image @820,858,14,14 deco
-          button #read-14 @840,852,26,26 lb="Read aloud" tab tip="Read aloud"
-           image @846,858,14,14 deco
-    generic #asks @264,604,628,0
-     generic #asks-rows-b1-c-b1 @264,604,628,0
-    generic @264,604,628,108
-     generic @264,604,628,8
-     generic @264,612,628,100
-      generic @264,612,628,84
-       generic #box @288,612,580,84
-        textbox #composer @296,620,564,32 v="" ph="Message Maple" multi tab sc=0,0,0,0 end
-        generic @296,656,564,32
-         button #attach @296,656,32,32 lb="Attach files or teach a task" tab tip="Attach text, code, PDF, Office files or pictures, up to 25 MiB each, or teach a task"
-          image @305,665,14,14 deco
-         button #dictate @332,656,32,32 lb="Dictate" tab tip="Dictate with the system's Dictation (on this Mac)"
-          image @341,665,14,14 deco
-         checkbox #plan-mode-toggle @368,656,56.99,32 lb="Plan mode off" ck=false tab tip="Plan mode: read-only planning turn without mutating tools"
-          image @376,666,12,12 deco
-          text @392,664,24.99,16 t="Plan"
-         generic @428.99,656,268.22,32
-          button #jump @547.11,656,32,32 lb="Go to the latest message" tab tip="Go to the latest message"
-           image @556.11,665,14,14 deco
-         image #meter @701.22,657,24,30 lb="Context 40% full: 109k of 272k tokens. Past 80% the bot summarises the older messages." tab tip="Context 40% full: 109k of 272k tokens. Past 80% the bot summarises the older messages."
-          progressbar #meter-ring @705.22,664,16,16 lb="Context used"
-           image @705.22,664,16,16 deco trim_end=1 trim_start=0
-           image #meter-ring:arc @705.22,664,16,16 deco trim_end=0.4 trim_start=0
-         button #model-chip @729.22,656,94.78,32 lb="Model: model-one. This bot" tab tip="This bot uses model-one. Other bots keep their own."
-          text @737.22,664,62.78,16 t="model-one"
-          image @804,666,12,12 deco
-         button #send @828,656,32,32 lb="Send" dis tip="Send (Enter)"
-          image @837,665,14,14 deco dis
-      generic @264,696,628,16
-  generic @264,712,628,8
- generic @892,0,8,720
+ generic #sheet @264,0,636,720 hov
+  generic #header @264,0,636,56
+   generic @288,16,378.95,24
+    generic @288,16,74.68,24
+     generic #page-menu @288,16,74.68,24
+      generic @288,16,24,24
+       text @294.28,20.5,11.44,15 t="M"
+      heading @320,18,42.68,20 t="Maple"
+    text @370.68,20,35.03,16 t="Ready"
+   button #conversation-chip @674.95,15,173.05,26 lb="Conversation: Notes about the orchard. Choose another" tab tip="Notes about the orchard"
+    text @682.95,20,141.05,16 t="Notes about the orchard"
+    image @828,22,12,12 deco
+   button #panel-toggle @856,12,32,32 lb="Open the panel: routines, memory, channels, settings" tab tip="Open the panel: routines, memory, channels, settings"
+    image @865,21,14,14 deco
+  generic #find-place @264,56,636,0
+  generic #log-rows-b1-c-b1 @264,56,636,552 hov
+   generic #log @264,56,636,552 hov sc=0,61,0,591
+    list #rows-b1-c-b1 @264,-5,636,1143 hov ls=8,0,3
+     generic #1 @264,-5,636,114 i=0
+      generic @264,-5,636,16
+      generic @264,11,636,98
+       group @288,11,588,98 lb="You"
+        generic #said-1 @457.84,19,418.16,60
+         generic @469.84,27,394.16,44
+          text @469.84,27,394.16,44 t="Can you tidy up the notes about the orchard and tell me what you changed?"
+        generic @697.04,83,178.96,26
+         generic @697.04,83,104,26
+          button #copy-1 @697.04,83,26,26 lb="Copy the message" tab tip="Copy the message"
+           image @703.04,89,14,14 deco
+          button #retry-1 @723.04,83,26,26 lb="Retry" tab tip="Retry: send it again"
+           image @729.04,89,14,14 deco
+          button #edit-1 @749.04,83,26,26 lb="Edit" tab tip="Edit"
+           image @755.04,89,14,14 deco
+          button #fork-1 @775.04,83,26,26 lb="Fork" tab tip="Fork: a new conversation from before this message; this one stays as it is"
+           image @781.04,89,14,14 deco
+         text @805.04,88,70.96,16 t="Today 09:30"
+     generic #3 @264,109,636,46 i=1
+      group @288,109,588,46 lb="Maple"
+       generic @288,117,588,30
+        disclosure #run-3 @279.5,117,596.5,30
+         summary #run-3/summary @279.5,117,302.87,30 lb="1 failed, read 2 files, ran 1 command" tab
+          image @283.5,126,12,12 deco
+          image @303.5,125,14,14 deco
+          text @325.5,123,222.01,18 t="1 failed, read 2 files, ran 1 command"
+          text @555.51,124,22.86,16 t="19 s"
+     generic #12 @264,155,636,142 i=2 hov
+      generic @288,155,588,142 hov
+       generic #plan-12 @288,163,588,126
+        button #plan-12:toggle @292,167,580,34 lb="Plan" tab
+         image #plan-12:toggle:chevron @304,177,14,14 deco
+         image @326,177,14,14 deco
+         text @348,176,512,16 t="Plan"
+        generic #plan-12:wrap @292,201,580,84
+         generic #plan-12:body @292,201,580,84
+          generic @348,205,512,72
+           generic #plan-12:step:0 @348,205,512,28
+            generic @348,205,16,28
+             generic #plan-12:step:0:done @348,205,16,16
+              image @351,208,10,10 deco
+             generic #plan-12:step:0:line @355.25,221,1.5,12
+            generic @372,205,488,28
+             generic @372,205,488,16
+              text #plan-12:step:0:label @372,205,488,16 t="Read the notes"
+           generic #plan-12:step:1 @348,233,512,28
+            generic @348,233,16,28
+             generic #plan-12:step:1:pending @348,233,16,16
+              generic @352,237,8,8
+             generic #plan-12:step:1:line @355.25,249,1.5,12
+            generic @372,233,488,28
+             generic @372,233,488,16
+              text #plan-12:step:1:label @372,233,457.75,16 t="Group the notes by tree"
+              text @837.75,233.5,22.25,15 t="Now"
+           generic #plan-12:step:2 @348,261,512,16
+            generic @348,261,16,16
+             generic #plan-12:step:2:pending @348,261,16,16
+              generic @352,265,8,8
+            generic @372,261,488,16
+             generic @372,261,488,16
+              text #plan-12:step:2:label @372,261,488,16 t="Write the index"
+     generic #14 @264,297,636,587 i=3
+      generic @288,297,588,587
+       generic #m14 @288,305,588,571
+        text #m14/b1 @288,305,588,24 t="I grouped the notes by tree and wrote an index. Here is what changed:"
+        heading #m14/b2 @288,337,588,32 t="Changes"
+        list #m14/b3 @288,377,588,82
+         generic @288,377,8,82
+         generic #m14/b3/items @296,377,580,82
+          listitem #m14/b3/i0 @296,377,580,24
+           generic @296,377,22,24
+            text #m14/b3/i0/m @296,377,22,24 t="•"
+           generic #m14/b3/i0/body @326,377,550,24
+            text #m14/b3/i0/0 @326,377,550,24 t="Moved pears and apples into their own folders"
+          listitem #m14/b3/i1 @296,405,580,25
+           generic @296,405,22,25
+            text #m14/b3/i1/m @296,405,22,24 t="•"
+           generic #m14/b3/i1/body @326,405,550,25
+            text #m14/b3/i1/0 @326,405,550,25 t="Added notes/index.md that links to each"
+          listitem #m14/b3/i2 @296,434,580,25
+           generic @296,434,22,25
+            text #m14/b3/i2/m @296,434,22,24 t="•"
+           generic #m14/b3/i2/body @326,434,550,25
+            text #m14/b3/i2/0 @326,434,550,25 t="Left plums alone, because there is no note for it yet"
+        generic #m14/b4 @288,467,588,17
+         generic #m14/b4/line @288,475,588,1
+        text #m14/b5 @288,492,588,24 t="The index is small:"
+        generic #m14/b6 @288,524,588,152
+         generic #m14/b6/strip @288,524,588,32
+          text #m14/b6/label @304,532.5,23,15 t="rust"
+          button #m14/b6/copy @797.09,528,62.91,24 lb="Copy code" tab
+           image @805.09,533.5,13,13 deco
+           text @822.09,532.5,29.91,15 t="Copy"
+         generic #m14/b6/body @288,556,588,120 sc=0,0,0,0 end
+          text #m14/b6/code @304,568,341.23,96 t="fn ripe(kind: &str) -> bool {\n    // Two of the three kinds are ready.\n    matches!(kind, \"pear\" | \"apple\")\n}"
+        generic #m14/b7 @288,684,588,128 sc=0,0,0,0 end
+         generic @288,684,588,128
+          generic #m14/b7/box @288,684,231.73,128
+           generic #m14/b7/grid @288,684,231.73,128
+            generic #m14/b7/r0c0 @288,684,63.61,32
+             generic #m14/b7/r0c0/rule @288,715,63.61,1
+             text #m14/b7/r0c0/t @288,688,39.61,24 t="Tree"
+            generic #m14/b7/r0c1 @351.61,684,68.49,32
+             generic #m14/b7/r0c1/rule @351.61,715,68.49,1
+             text #m14/b7/r0c1/t @351.61,688,44.49,24 t="Ready"
+            generic #m14/b7/r0c2 @420.1,684,99.63,32
+             generic #m14/b7/r0c2/rule @420.1,715,99.63,1
+             text #m14/b7/r0c2/t @420.1,688,75.63,24 t="Pick"
+            generic #m14/b7/r1c0 @288,716,63.61,32
+             text #m14/b7/r1c0/t @288,720,39.61,24 t="Pear"
+            generic #m14/b7/r1c1 @351.61,716,68.49,32
+             text #m14/b7/r1c1/t @351.61,720,44.49,24 t="yes"
+            generic #m14/b7/r1c2 @420.1,716,99.63,32
+             text #m14/b7/r1c2/t @420.1,720,75.63,24 t="September"
+            generic #m14/b7/r2c0 @288,748,63.61,32
+             text #m14/b7/r2c0/t @288,752,39.61,24 t="Apple"
+            generic #m14/b7/r2c1 @351.61,748,68.49,32
+             text #m14/b7/r2c1/t @351.61,752,44.49,24 t="yes"
+            generic #m14/b7/r2c2 @420.1,748,99.63,32
+             text #m14/b7/r2c2/t @420.1,752,75.63,24 t="October"
+            generic #m14/b7/r3c0 @288,780,63.61,32
+             text #m14/b7/r3c0/t @288,784,39.61,24 t="Plum"
+            generic #m14/b7/r3c1 @351.61,780,68.49,32
+             text #m14/b7/r3c1/t @351.61,784,44.49,24 t="no"
+            generic #m14/b7/r3c2 @420.1,780,99.63,32
+             text #m14/b7/r3c2/t @420.1,784,75.63,24 t="later"
+        generic #m14/b8 @288,820,588,24
+         generic #m14/b8/bar @288,820,3,24
+         generic #m14/b8/body @303,820,573,24
+          text #m14/b8/0 @303,820,573,24 t="Nothing was deleted; every note is still where it was, one folder down."
+        text #m14/b9 @288,852,588,24 t="Tell me if you want the plums written up too."
+       generic @820,854,56,30
+        button #copy-reply-14 @822,856,26,26 lb="Copy the reply" tab tip="Copy the reply"
+         image @828,862,14,14 deco
+        button #read-14 @848,856,26,26 lb="Read aloud" tab tip="Read aloud"
+         image @854,862,14,14 deco
+  generic #asks @264,608,636,0
+   generic #asks-rows-b1-c-b1 @264,608,636,0
+  generic @264,608,636,112
+   generic @264,608,636,8
+   generic @264,616,636,104
+    generic @264,616,636,88
+     generic #box @288,616,588,88
+      generic #box-top @296,624,572,0
+      generic @296,624,572,40
+       textbox #composer @296,624,572,40 v="" ph="Message Maple" multi tab sc=0,0,0,0 end
+      generic @296,664,572,32
+       button #attach @296,664,32,32 lb="Attach files, teach a task or plan first" tab tip="Attach text, code, PDF, Office files or pictures, up to 25 MiB each, or teach a task"
+        image @305,673,14,14 deco
+       generic @332,664,329.22,32
+        button #jump @480.61,664,32,32 lb="Go to the latest message" tab tip="Go to the latest message"
+         image @489.61,673,14,14 deco
+       image #meter @665.22,664,32,32 lb="Context 40% full: 109k of 272k tokens. Past 80% the bot summarises the older messages." tab tip="Context 40% full: 109k of 272k tokens. Past 80% the bot summarises the older messages."
+        progressbar #meter-ring @673.22,672,16,16 lb="Context used"
+         image @673.22,672,16,16 deco trim_end=1 trim_start=0
+         image #meter-ring:arc @673.22,672,16,16 deco trim_end=0.4 trim_start=0
+       button #model-chip @701.22,664,94.78,32 lb="Model: model-one. This bot" tab tip="This bot uses model-one. Other bots keep their own."
+        text @709.22,672,62.78,16 t="model-one"
+        image @776,674,12,12 deco
+       button #dictate @800,664,32,32 lb="Dictate" tab tip="Dictate with the system's Dictation (on this Mac)"
+        image @809,673,14,14 deco
+       button #send @836,664,32,32 lb="Send" dis tip="Send (Enter)"
+        image @845,673,14,14 deco dis
+    generic @264,704,636,16

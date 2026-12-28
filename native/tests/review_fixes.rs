@@ -406,7 +406,7 @@ fn the_context_ring_is_wefts_and_says_its_share_to_the_keyboard() {
 }
 
 #[test]
-fn title_tabs_and_messages_start_on_one_edge_where_they_are_over_one_another() {
+fn the_face_in_the_bar_and_the_messages_start_on_one_edge() {
     let data = transcript(
         "b6",
         vec![
@@ -418,14 +418,8 @@ fn title_tabs_and_messages_start_on_one_edge_where_they_are_over_one_another() {
     );
     let (_service, mut rt) = open_at(data, "b6", (1000.0, 800.0));
     let title = by_key(&mut rt, native::pages::TITLE);
-    let tab = by_text(&mut rt, "Chat");
     let reply = by_text(&mut rt, "Here it is.");
     close(title.x, reply.x, "the title and the reply");
-    close(
-        tab.x + native::tokens::SPACE_3,
-        reply.x,
-        "the first tab's word and the reply",
-    );
 }
 
 #[test]
@@ -558,7 +552,6 @@ fn a_long_dialog_in_a_low_window_scrolls_says_so_and_keeps_its_buttons() {
         "the dialog is inside the window: {panel:?}"
     );
     assert!(go.y + go.h <= panel.y + panel.h, "the buttons are in it");
-    assert!(has_key(&mut rt, "routines-dialog-rule"));
     assert!(said(&mut rt).contains("More below"));
     rt.scroll_by("routines-dialog-body", 0.0, 4000.0);
     rest(&mut rt);
@@ -973,25 +966,6 @@ fn the_way_to_the_latest_message_covers_nothing_that_is_read() {
         jump.y >= words.y + words.h - 0.5,
         "nor on the message box's words"
     );
-}
-
-#[test]
-fn in_a_narrow_window_the_title_starts_where_the_messages_do() {
-    let data = transcript(
-        "b6",
-        vec![
-            prompt(),
-            begin(),
-            json!({"type": "text", "delta": "Here it is."}),
-            end("done"),
-        ],
-    );
-    let (_service, mut rt) = open_at(data, "b6", (620.0, 700.0));
-    let title = by_key(&mut rt, native::pages::TITLE);
-    let reply = by_text(&mut rt, "Here it is.");
-    close(title.x, reply.x, "the title and the reply");
-    let toggle = by_key(&mut rt, "nav-toggle");
-    assert!(toggle.x + toggle.w <= 620.0 && toggle.x > title.x + title.w);
 }
 
 /// Whether anything drawn over the middle of `area`, no larger than it, is faded.

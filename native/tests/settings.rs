@@ -8,7 +8,7 @@ mod support;
 
 use native::app::Screen;
 use native::fixture::Reply;
-use native::settings::{self, Look, Section};
+use native::settings::{self, Look, Section, Topic};
 use native::settings_quick::{Pressed, chord, display, pressed};
 use native::window::rest;
 use native::window::settle;
@@ -97,27 +97,29 @@ fn fields_of(request: &Value) -> Value {
 // ---- The screen ----
 
 #[test]
-fn settings_shows_one_category_at_a_time_and_asks_for_what_each_shows() {
+fn settings_shows_one_page_at_a_time_and_asks_for_what_each_shows() {
     let mut w = shown();
-    for section in Section::ALL {
-        category(&mut w, section.id());
-        assert_eq!(w.rt.state().settings.current, section);
-        for other in Section::ALL {
+    for topic in Topic::ALL {
+        press(&mut w, &format!("settings-nav-{}", topic.id()));
+        w.rt.finish_rows();
+        for section in Section::ALL {
             assert_eq!(
-                has_key(&mut w.rt, &format!("group-{}", other.id())),
-                other == section,
-                "{} while {} is chosen",
-                other.title(),
-                section.title()
+                has_key(&mut w.rt, &format!("group-{}", section.id())),
+                topic.sections().contains(&section),
+                "{} on {}",
+                section.title(),
+                topic.title()
             );
+        }
+        for other in Topic::ALL {
             assert_eq!(
                 node(&mut w, &format!("settings-nav-{}", other.id()))["checked"],
-                other == section
+                other == topic
             );
         }
         assert_eq!(
             has_key(&mut w.rt, "group-paired"),
-            section == Section::Devices,
+            topic == Topic::Devices,
             "the paired devices go with the other devices"
         );
     }
@@ -137,7 +139,7 @@ fn settings_shows_one_category_at_a_time_and_asks_for_what_each_shows() {
     }
     assert_eq!(error_banner(&w), None);
     // Leaving forgets what the screen read and was told.
-    press(&mut w, "activity");
+    press(&mut w, settings::BACK);
     assert!(w.rt.state().state.pages.get(settings::UPDATE).is_none());
     assert!(w.rt.state().forms.typed("settings:url").is_none());
 }
@@ -152,23 +154,35 @@ fn another_part_of_the_window_opens_settings_at_a_section() {
     assert_eq!(node(&mut w, "settings-nav-devices")["checked"], true);
 }
 
+#[test]
+fn every_section_is_on_the_page_it_says() {
+    for section in Section::ALL {
+        assert!(section.topic().sections().contains(&section), "{section:?}");
+    }
+    let listed: usize = Topic::ALL.iter().map(|t| t.sections().len()).sum();
+    assert_eq!(listed, Section::ALL.len(), "and on no other");
+}
+
 // ---- Appearance ----
 
 #[test]
 fn the_colours_are_the_windows_own_and_are_kept_while_it_is_open() {
     let mut w = shown();
     assert_eq!(w.rt.scheme_choice(), SchemeChoice::System);
-    assert_eq!(chosen(&mut w.rt, "settings-look"), "Same as macOS");
-    for (words, look, choice) in [
-        ("Dark", Look::Dark, SchemeChoice::Dark),
-        ("Light", Look::Light, SchemeChoice::Light),
-        ("Same as macOS", Look::System, SchemeChoice::System),
+    let checked = |w: &mut World, at: usize| {
+        (0..3).all(|i| node(w, &format!("settings-look:{i}"))["checked"] == (i == at))
+    };
+    assert!(checked(&mut w, 0));
+    for (at, look, choice) in [
+        (2, Look::Dark, SchemeChoice::Dark),
+        (1, Look::Light, SchemeChoice::Light),
+        (0, Look::System, SchemeChoice::System),
     ] {
         let before = w.service.requests().len();
-        choose(&mut w, "settings-look", words);
+        press(&mut w, &format!("settings-look:{at}"));
         assert_eq!(w.rt.scheme_choice(), choice);
         assert_eq!(w.rt.state().settings.look, look);
-        assert_eq!(chosen(&mut w.rt, "settings-look"), words);
+        assert!(checked(&mut w, at));
         assert!(shows(&mut w.rt, "✓ Saved"));
         assert_eq!(
             w.service.requests().len(),
@@ -176,53 +190,64 @@ fn the_colours_are_the_windows_own_and_are_kept_while_it_is_open() {
             "the service is not asked"
         );
     }
-    choose(&mut w, "settings-look", "Dark");
-    press(&mut w, "activity");
+    press(&mut w, "settings-look:2");
+    press(&mut w, settings::BACK);
     press(&mut w, "settings");
-    assert_eq!(
-        chosen(&mut w.rt, "settings-look"),
-        "Dark",
-        "the choice lasts"
-    );
+    assert!(checked(&mut w, 2), "the choice lasts");
 }
 
+/// Settings at its notifications, of a service that has the level Approvals only.
+fn notified() -> World {
+    let mut w = world();
+    let policy =
+        json!({"level": "approvals_only", "quietStart": "", "quietEnd": "", "snoozeUntilMs": 0});
+    w.service.answer("get_notifications", policy.clone());
+    w.service.answer("set_notifications", policy);
+    open(&mut w);
+    category(&mut w, "notifications");
+    w
+}
+
+const LEVEL: &str = "settings-notify-level";
+
 #[test]
-fn the_colours_select_opens_with_its_three_and_shuts_on_escape_and_on_a_press_outside() {
-    let mut w = shown();
-    assert!(options_of(&mut w.rt, "settings-look").is_empty());
-    press(&mut w, "settings-look");
+fn a_select_opens_with_its_choices_and_shuts_on_escape_and_on_a_press_outside() {
+    let mut w = notified();
+    assert!(options_of(&mut w.rt, LEVEL).is_empty());
+    press(&mut w, LEVEL);
     assert_eq!(
-        options_of(&mut w.rt, "settings-look"),
-        ["Same as macOS", "Light", "Dark"]
+        options_of(&mut w.rt, LEVEL),
+        ["Approvals only", "Briefs and approvals", "Silent"]
     );
     assert!(w.rt.key_down(&KeyEvent::new("Escape")));
     rest(&mut w.rt);
-    assert!(options_of(&mut w.rt, "settings-look").is_empty());
-    press(&mut w, "settings-look");
+    assert!(options_of(&mut w.rt, LEVEL).is_empty());
+    press(&mut w, LEVEL);
     w.rt.press_at(2.0, 2.0);
     rest(&mut w.rt);
-    assert!(options_of(&mut w.rt, "settings-look").is_empty());
-    assert_eq!(
-        w.rt.state().settings.look,
-        Look::System,
+    assert!(options_of(&mut w.rt, LEVEL).is_empty());
+    assert!(
+        requests_of(&w.service, "set_notifications").is_empty(),
         "shutting it chooses nothing"
     );
 }
 
 #[test]
-fn the_colours_select_is_chosen_from_the_keyboard() {
-    let mut w = shown();
-    assert!(w.rt.focus("settings-look"));
+fn a_select_is_chosen_from_the_keyboard() {
+    let mut w = notified();
+    assert!(w.rt.focus(LEVEL));
     assert!(w.rt.key_down(&KeyEvent::new("ArrowDown")));
     rest(&mut w.rt);
-    assert_eq!(options_of(&mut w.rt, "settings-look").len(), 3);
+    assert_eq!(options_of(&mut w.rt, LEVEL).len(), 3);
     // The list opens on the chosen one; the arrow moves to the next, Enter presses it.
     assert!(w.rt.key_down(&KeyEvent::new("ArrowDown")));
     assert!(w.rt.key_down(&KeyEvent::new("Enter")));
     rest(&mut w.rt);
-    assert_eq!(chosen(&mut w.rt, "settings-look"), "Light");
-    assert_eq!(w.rt.scheme_choice(), SchemeChoice::Light);
-    assert!(options_of(&mut w.rt, "settings-look").is_empty());
+    assert_eq!(
+        only(&w, "set_notifications")["level"],
+        "briefs_and_approvals"
+    );
+    assert!(options_of(&mut w.rt, LEVEL).is_empty());
 }
 
 // ---- ChatGPT ----
@@ -781,7 +806,7 @@ fn the_devices_are_looked_for_again_only_while_settings_is_shown() {
     w.rt.update(|app, _| settings::poll(app));
     idle(&mut w);
     assert_eq!(requests_of(&w.service, "lan_status").len(), 2);
-    press(&mut w, "activity");
+    press(&mut w, settings::BACK);
     w.rt.update(|app, _| settings::poll(app));
     idle(&mut w);
     assert_eq!(
@@ -800,7 +825,7 @@ fn the_ticker_asks_through_the_proxy_while_settings_is_shown() {
     settle(&mut w.rt, |_| {
         requests_of(&w.service, "lan_status").len() >= 3
     });
-    press(&mut w, "activity");
+    press(&mut w, settings::BACK);
 }
 
 // ---- Bate Helper ----
@@ -1155,7 +1180,7 @@ fn without_the_helper_a_switch_that_is_off_cannot_be_turned_on() {
     category(&mut w, "quick");
     assert!(shows(
         &mut w.rt,
-        "Needs Bate Helper: see “Bate Helper” above. The screen, or a window you pick, goes with your question as a picture. macOS asks for Screen Recording the first time."
+        "Needs Bate Helper, on the Devices page. The screen, or a window you pick, goes with your question as a picture. macOS asks for Screen Recording the first time."
     ));
     assert!(
         !w.rt.press_key("settings-screenshot"),
@@ -1451,6 +1476,7 @@ fn a_refused_notifications_change_shows_by_its_row() {
         "bad_request",
         "`99:00` is outside 00:00..23:59",
     );
+    type_into(&mut w, "settings:quiet-start", "99:00");
     press(&mut w, "settings-notify-quiet-save");
     idle(&mut w);
     assert!(shows(&mut w.rt, "`99:00` is outside 00:00..23:59"));
@@ -1505,7 +1531,7 @@ fn the_shortcut_that_waits_for_the_keys_looks_as_it_did() {
 }
 
 #[test]
-fn the_colours_select_looks_as_it_did() {
+fn a_select_looks_as_it_did() {
     run_script("settings/select", &SNAPSHOTS);
 }
 

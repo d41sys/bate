@@ -117,71 +117,147 @@ generic @0,0,1000,760
      text @117.82,728.5,62.68,15 t="Resume all"
     button #pause-all @188.51,720,67.49,32 lb="Pause all" tab
      text @196.51,728.5,51.49,15 t="Pause all"
- generic @264,0,728,760
-  generic @264,0,728,8
-  generic @264,8,728,744
-   generic #sheet @264,8,728,744
-    generic #header @264,8,728,71
-     generic @264,78,728,1
-     generic @276,12,692,67
-      generic @276,12,692,32
-       generic @276,12,692,32
-        generic @276,18,692,20
-         generic #page-menu @288,18,57.19,20
-          heading @288,18,57.19,20 t="Orchard"
-         text @357.19,20,43.65,16 t="orchard"
-      generic @276,44,692,35
-       tablist #page-menu-list @276,44,692,34 lb="Pages of Orchard"
-        tab #page-menu-list:0 @276,44,59.43,34 lb="Room"
-         generic @276,48,59.43,24
-          text @276,48,59.43,24 t="Room"
-         generic @276,76,59.43,2
-        tab #page-menu-list:1 @339.43,44,52.65,34 lb="Bots" tab
-         generic @339.43,48,52.65,24
-          text @339.43,48,52.65,24 t="Bots"
-         generic #page-menu-list:1:bar @339.43,76,52.65,2
-        tab #page-menu-list:2 @396.08,44,79.26,34 lb="Surfaces"
-         generic @396.08,48,79.26,24
-          text @396.08,48,79.26,24 t="Surfaces"
-         generic @396.08,76,79.26,2
-        tab #page-menu-list:3 @479.34,44,74.67,34 lb="Memory"
-         generic @479.34,48,74.67,24
-          text @479.34,48,74.67,24 t="Memory"
-         generic @479.34,76,74.67,2
-        tab #page-menu-list:4 @558.01,44,75.66,34 lb="Settings"
-         generic @558.01,48,75.66,24
-          text @558.01,48,75.66,24 t="Settings"
-         generic @558.01,76,75.66,2
-       generic @276,78,692,1
-    generic #pbots-page @264,79,728,673 sc=0,0,0,0 end
-     generic @288,79,680,222
-      generic @288,79,680,222
-       generic @288,79,680,8
-       text @288,87,680,18 t="A bot kept in its folder can read and change everything in the project's folder."
-       generic @288,105,680,8
-       generic @288,113,680,148
-        generic #pbots-row-b1 @288,113,680,44
-         generic @304,125,648,20
-          generic @304,125,20,20
-           text @308.63,127.5,10.74,15 t="M"
-          text @336,126,36.8,18 t="Maple"
-        generic #pbots-row-b2 @288,165,680,44
-         generic @304,177,648,20
-          generic @304,177,20,20
-           text @309.31,179.5,9.37,15 t="Q"
-          text @336,178,27.02,18 t="Quill"
-        generic #pbots-row-b3 @288,217,680,44
-         generic @304,229,648,20
-          generic @304,229,20,20
-           text @309.92,231.5,8.16,15 t="B"
-          text @336,230,31.67,18 t="Bram"
-       generic @288,261,680,8
-       generic @288,269,680,32
-        button #pbots-edit @288,269,156.51,32 lb="Add or remove bots…" tab
-         text @300,277,132.51,16 t="Add or remove bots…"
-       generic @288,301,680,0
-  generic @264,752,728,8
- generic @992,0,8,760
+ generic #sheet @264,0,736,760
+  generic #header @264,0,736,56
+   generic @288,18,660,20
+    generic #page-menu @288,18,57.19,20
+     heading @288,18,57.19,20 t="Orchard"
+    text @353.19,20,43.65,16 t="orchard"
+   button #panel-toggle @956,12,32,32 lb="Close the panel" tab tip="Close the panel"
+    image @965,21,14,14 deco
+  group #room @264,56,736,704 lb="Room of Orchard"
+   generic #room-items @264,56,736,540 sc=0,0,0,0 end
+    list #room-log @264,56,736,453 lb="What the bots and you said here"
+     generic #room-line-1 @264,56,736,98
+      generic @264,56,736,16
+      generic @264,72,736,82
+       generic @288,72,688,82
+        generic @850.36,80,125.64,24
+         text @850.36,83,23.41,18 t="You"
+         text @881.77,83,52.54,18 t="to Maple"
+         text @942.31,83,33.69,18 t="21:03"
+        generic @674.64,108,301.36,38
+         generic @686.64,116,277.36,22
+          text @686.64,116,277.36,22 t="Which trees need pruning before the frost?"
+     generic #room-line-2 @264,154,736,189
+      generic @288,154,688,189
+       generic @288,162,688,24
+        generic @288,162,24,24
+         text @294.28,166.5,11.44,15 t="M"
+        text @320,165,38.27,18 t="Maple"
+        text @366.27,165,33.91,18 t="21:04"
+       generic #room-m2 @288,190,688,145
+        text #room-m2/b1 @288,190,688,24 t="Three do:"
+        list #room-m2/b2 @288,222,688,80
+         generic @288,222,8,80
+         generic #room-m2/b2/items @296,222,680,80
+          listitem #room-m2/b2/i0 @296,222,680,24
+           generic @296,222,22,24
+            text #room-m2/b2/i0/m @296,222,22,24 t="•"
+           generic #room-m2/b2/i0/body @326,222,650,24
+            text #room-m2/b2/i0/0 @326,222,650,24 t="Row 2, the plums"
+          listitem #room-m2/b2/i1 @296,250,680,24
+           generic @296,250,22,24
+            text #room-m2/b2/i1/m @296,250,22,24 t="•"
+           generic #room-m2/b2/i1/body @326,250,650,24
+            text #room-m2/b2/i1/0 @326,250,650,24 t="Row 5, the old pear"
+          listitem #room-m2/b2/i2 @296,278,680,24
+           generic @296,278,22,24
+            text #room-m2/b2/i2/m @296,278,22,24 t="•"
+           generic #room-m2/b2/i2/body @326,278,650,24
+            text #room-m2/b2/i2/0 @326,278,650,24 t="The quince by the gate"
+        text #room-m2/b3 @288,310,688,25 t="I will write the list into notes/pruning.md."
+     generic #room-line-3 @264,343,736,98
+      generic @264,343,736,16
+      generic @264,359,736,82
+       generic @288,359,688,82
+        generic @860.24,367,115.76,24
+         text @860.24,370,23.41,18 t="You"
+         text @891.65,370,42.76,18 t="to Quill"
+         text @942.41,370,33.59,18 t="21:33"
+        generic @711.01,395,264.99,38
+         generic @723.01,403,240.99,22
+          text @723.01,403,240.99,22 t="Can you check the frost dates for us?"
+     generic #room-line-4 @264,441,736,68
+      generic @288,441,688,68
+       generic @288,449,688,24
+        generic @288,449,24,24
+         text @295.01,453.5,9.98,15 t="Q"
+        text @320,452,28.53,18 t="Quill"
+        text @356.53,452,33.81,18 t="21:34"
+       generic #room-m4 @288,477,688,24
+        text #room-m4/b1 @288,477,688,24 t="The last frost here is usually in April, so prune in the next two weeks."
+   generic @264,596,736,34
+    status #room-working-b2 @288,600,688,26
+     generic @288,601,24,24
+      text @295.01,605.5,9.98,15 t="Q"
+     text @320,604,102.12,18 t="Quill is working…"
+     button #room-stop-b2 @430.12,600,43.02,26 lb="Stop Quill" tab
+      text @438.12,605.5,27.02,15 t="Stop"
+   generic @264,630,736,12
+   generic @264,642,736,118
+    generic @264,642,736,88
+     generic @288,642,688,88
+      generic #room-box @288,642,688,88
+       generic #box-top @296,650,672,0
+       textbox #room-text @296,650,672,40 lb="Message" v="" ph="Message the project's bots" multi tab sc=0,0,0,0 end
+       generic @296,690,672,32
+        generic @296,706,636,0
+        button #room-send @936,690,32,32 lb="Send" dis tip="Send (Enter)"
+         image @945,699,14,14 deco dis
+    generic @264,730,736,0
+    generic @264,730,736,22
+     generic #room-hints @288,730,688,22
+      text @288,734,260.35,18 t="A message with no @ goes to Maple, the lead."
+      text @560.35,734,152.88,18 t="Type @ to write to one bot."
+      text @725.23,734,224.1,18 t="A bot that is busy gets it when it is free."
+    generic @264,752,736,8
+ button #panel-scrim @0,0,1000,760 lb="Close the panel"
+ generic #panel-place @512,0,488,760 ovl side="left"
+  generic @512,0,488,760
+   generic @512,0,8,760
+    generic #panel-grip @512,16,8,728 lb="Resize the panel" tab
+   group #panel @520,0,480,760 lb="Panel"
+    generic #panel-head @520,0,480,56
+     radiogroup #page-menu-list @528,12,353.4,32 lb="Pages of the project"
+      radio #page-menu-list:0 @532,16,85.6,24 lb="Bots" ck tab
+       generic #page-menu-list:pill:0 @532,16,85.6,24
+       text @561.43,20.5,26.73,15 t="Bots"
+      radio #page-menu-list:1 @618.6,16,85.6,24 lb="Surfaces" ck=false tab
+       text @635.61,20.5,51.57,15 t="Surfaces"
+      radio #page-menu-list:2 @705.2,16,85.6,24 lb="Memory" ck=false tab
+       text @724.4,20.5,47.19,15 t="Memory"
+      radio #page-menu-list:3 @791.8,16,85.6,24 lb="Settings" ck=false tab
+       text @810.48,20.5,48.25,15 t="Settings"
+     generic @889.4,28,58.6,0
+     button #panel-close @956,12,32,32 lb="Close the panel" tab tip="Close (Esc)"
+      image @965,21,14,14 deco
+    generic #pbots-page @520,56,480,704 sc=0,0,0,0 end
+     generic @528,56,456,232
+      generic @528,56,456,0
+      text @528,56,456,36 t="A bot kept in its folder can read and change everything in the project's folder."
+      generic @528,92,456,8
+      generic @528,100,456,148
+       generic #pbots-row-b1 @528,100,456,44
+        generic @544,112,424,20
+         generic @544,112,20,20
+          text @548.63,114.5,10.74,15 t="M"
+         text @576,113,36.8,18 t="Maple"
+       generic #pbots-row-b2 @528,152,456,44
+        generic @544,164,424,20
+         generic @544,164,20,20
+          text @549.31,166.5,9.37,15 t="Q"
+         text @576,165,27.02,18 t="Quill"
+       generic #pbots-row-b3 @528,204,456,44
+        generic @544,216,424,20
+         generic @544,216,20,20
+          text @549.92,218.5,8.16,15 t="B"
+         text @576,217,31.67,18 t="Bram"
+      generic @528,248,456,8
+      generic @528,256,456,32
+       button #pbots-edit @528,256,156.51,32 lb="Add or remove bots…" tab
+        text @540,264,132.51,16 t="Add or remove bots…"
+      generic @528,288,456,0
  generic #project-dialog:scrim @0,0,1000,760 ovl
  dialog #project-dialog @140,23.5,720,713 lb="Bots in Orchard" ovl
   generic @165,48.5,670,663
@@ -189,7 +265,7 @@ generic @0,0,1000,760
     generic @165,48.5,670,17
      heading #project-dialog:title @165,48.5,670,17 t="Bots in Orchard"
    generic @165,81.5,670,582
-    generic #project-dialog-body @165,81.5,670,581 sc=0,0,0,15
+    generic #project-dialog-body @165,81.5,670,582 sc=0,0,0,14
      generic @165,81.5,670,596
       generic @165,81.5,670,12
       group @165,93.5,670,330 lb="Bots in it: 3 of 20"
@@ -274,7 +350,6 @@ generic @0,0,1000,760
            text @754.06,617.5,68.94,16 t="Add a Lead"
          text @165,649.5,670,16 t="Lead hands work to the other bots with a command that checks it, and tells you what the check showed."
       generic @165,665.5,670,12
-    generic #project-dialog-rule @165,662.5,670,1
    generic @165,679.5,670,32
     text @165,687.5,533.63,16 t="More below ↓"
     generic #dialog-actions @706.63,679.5,128.37,32

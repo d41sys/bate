@@ -2,7 +2,7 @@
 # from the list, add to bots, remove). Each picture in light, then dark. Run it with `--scale 1`.
 size 1000 760
 press addons
-press page-menu-list:1
+press addons-pages:1
 wait
 settle
 snapshot native-addons-skills-light

@@ -23,14 +23,16 @@ fn the_foot_of_the_sidebar_opens_settings_and_add_ons_and_a_bot_goes_back_to_its
     let mut w = opened("b1");
     press(&mut w, "settings");
     assert_eq!(w.rt.state().screen, Screen::Settings);
-    assert!(header_says(&mut w, "Settings"));
+    assert!(header_says(&mut w, "General"));
+    // The sidebar has the pages of Settings, and the way back.
+    assert!(!has_key(&mut w.rt, "addons") && !has_key(&mut w.rt, "bot-b1"));
+    press(&mut w, native::settings::BACK);
     press(&mut w, "addons");
     assert_eq!(w.rt.state().screen, Screen::Addons);
     assert!(header_says(&mut w, "Add-ons"));
-    // Its pages are a row of buttons; the page shown is named after the title.
+    // Its pages are a choice under its title.
     go_addons_page(&mut w, "Skills");
     assert_eq!(w.rt.state().addons.tab, native::addons::Tab::Skills);
-    assert!(header_says(&mut w, "Skills"));
     press(&mut w, "bot-b1");
     assert_eq!(w.rt.state().screen, Screen::Chat);
     assert!(
@@ -40,19 +42,25 @@ fn the_foot_of_the_sidebar_opens_settings_and_add_ons_and_a_bot_goes_back_to_its
 }
 
 #[test]
-fn a_bots_pages_are_tabs_under_its_title_and_the_one_shown_is_selected() {
+fn a_bots_pages_are_in_the_panel_beside_its_chat() {
     let mut w = opened("b1");
-    assert!(!has_key(&mut w.rt, "bot-settings") && !has_key(&mut w.rt, "back-to-chat"));
-    let names = ["Chat", "Routines", "Memory", "Channels", "Settings"];
+    assert!(!has_key(&mut w.rt, "page-menu-list") && !has_key(&mut w.rt, "bot-settings"));
+    press(&mut w, "panel-toggle");
+    let names = ["Routines", "Memory", "Channels", "Settings"];
     for (at, name) in names.iter().enumerate() {
-        let tab = node_of(&mut w.rt, &format!("page-menu-list:{at}")).expect("a tab");
+        let tab = node_of(&mut w.rt, &format!("page-menu-list:{at}")).expect("a page");
         assert_eq!(tab["label"], *name);
     }
     go_page(&mut w, SETTINGS_PAGE);
     assert_eq!(w.rt.state().screen, Screen::BotSettings);
-    assert!(header_says(&mut w, "Maple") && header_says(&mut w, "Settings"));
+    assert!(header_says(&mut w, "Maple"));
+    assert!(
+        has_key(&mut w.rt, "composer"),
+        "the chat stays in sight beside it"
+    );
     go_page(&mut w, 0);
     assert_eq!(w.rt.state().screen, Screen::Chat);
+    assert!(!has_key(&mut w.rt, "bot-settings"));
     // With no bot open there is nothing to open settings of.
     let mut none = world();
     none.rt.update(|app, _| app.go(Screen::BotSettings));
@@ -60,14 +68,14 @@ fn a_bots_pages_are_tabs_under_its_title_and_the_one_shown_is_selected() {
 }
 
 #[test]
-fn the_pages_of_add_ons_are_tabs_under_its_title() {
+fn the_pages_of_add_ons_are_a_choice_under_its_title() {
     let mut w = opened("b1");
     press(&mut w, "addons");
     for (i, name) in ["Connectors", "Skills", "Workplaces"].iter().enumerate() {
-        let tab = node_of(&mut w.rt, &format!("page-menu-list:{i}")).expect("a tab");
+        let tab = node_of(&mut w.rt, &format!("addons-pages:{i}")).expect("a page");
         assert_eq!(tab["label"], *name);
     }
-    press(&mut w, "page-menu-list:2");
+    press(&mut w, "addons-pages:2");
     assert_eq!(w.rt.state().addons.tab, native::addons::Tab::Workplaces);
 }
 

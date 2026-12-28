@@ -117,46 +117,41 @@ generic @0,0,1000,900
      text @117.82,868.5,62.68,15 t="Resume all"
     button #pause-all @188.51,860,67.49,32 lb="Pause all" tab
      text @196.51,868.5,51.49,15 t="Pause all"
- generic @264,0,728,900
-  generic @264,0,728,8
-  generic @264,8,728,884
-   generic #sheet @264,8,728,884
-    generic #header @264,8,728,78
-     generic @288,24,680,50
-      generic @288,24,680,50
-       generic @288,24,680,50
-        generic @288,24,562.1,50
-         generic #page-menu @288,24,562.1,32
-          heading @288,24,87.25,32 t="Projects"
-         text @288,58,562.1,16 t="Folders that bots work on together."
-        button #projects-new @858.1,33,109.9,32 lb="New project…" tab
-         text @870.1,41,85.9,16 t="New project…"
-    generic #projects-page @264,86,728,806 sc=0,0,0,0 end
-     generic @288,86,680,172
-      generic @288,86,680,172
-       generic @288,86,680,8
-       generic @288,94,680,156
-        generic #project-row-p1 @288,94,680,74
-         generic @304,106,648,50
-          generic @304,106,589.01,50
-           heading @304,106,589.01,18 t="Orchard"
-           text @304,124,589.01,16 t="orchard"
-           text @304,140,589.01,16 t="Bots: Maple, Quill, Bram"
-          generic @905.01,118,46.99,26
-           button #project-open-p1 @905.01,118,46.99,26 lb="Open Orchard" tab
-            text @913.01,123.5,30.99,15 t="Open"
-        generic #project-row-p2 @288,176,680,74
-         generic @304,188,648,50
-          generic @304,188,589.01,50
-           heading @304,188,589.01,18 t="Harbor"
-           text @304,206,589.01,16 t="harbor"
-           text @304,222,589.01,16 t="Bots: Moss"
-          generic @905.01,200,46.99,26
-           button #project-open-p2 @905.01,200,46.99,26 lb="Open Harbor" tab
-            text @913.01,205.5,30.99,15 t="Open"
-       generic @288,250,680,8
-  generic @264,892,728,8
- generic @992,0,8,900
+ generic #sheet @264,0,736,900
+  generic #header @264,0,736,86
+   generic @288,24,688,50
+    generic @288,24,688,50
+     generic @288,24,688,50
+      generic @288,24,570.1,50
+       generic #page-menu @288,24,570.1,32
+        heading @288,24,87.25,32 t="Projects"
+       text @288,58,570.1,16 t="Folders that bots work on together."
+      button #projects-new @866.1,33,109.9,32 lb="New project…" tab
+       text @878.1,41,85.9,16 t="New project…"
+  generic #projects-page @264,86,736,814 sc=0,0,0,0 end
+   generic @288,86,688,172
+    generic @288,86,688,172
+     generic @288,86,688,8
+     generic @288,94,688,156
+      generic #project-row-p1 @288,94,688,74
+       generic @304,106,656,50
+        generic @304,106,597.01,50
+         heading @304,106,597.01,18 t="Orchard"
+         text @304,124,597.01,16 t="orchard"
+         text @304,140,597.01,16 t="Bots: Maple, Quill, Bram"
+        generic @913.01,118,46.99,26
+         button #project-open-p1 @913.01,118,46.99,26 lb="Open Orchard" tab
+          text @921.01,123.5,30.99,15 t="Open"
+      generic #project-row-p2 @288,176,688,74
+       generic @304,188,656,50
+        generic @304,188,597.01,50
+         heading @304,188,597.01,18 t="Harbor"
+         text @304,206,597.01,16 t="harbor"
+         text @304,222,597.01,16 t="Bots: Moss"
+        generic @913.01,200,46.99,26
+         button #project-open-p2 @913.01,200,46.99,26 lb="Open Harbor" tab
+          text @921.01,205.5,30.99,15 t="Open"
+     generic @288,250,688,8
  generic #project-dialog:scrim @0,0,1000,900 ovl
  dialog #project-dialog @140,23.5,720,853 lb="New project" ovl
   generic @165,48.5,670,803
@@ -164,7 +159,7 @@ generic @0,0,1000,900
     generic @165,48.5,670,17
      heading #project-dialog:title @165,48.5,670,17 t="New project"
    generic @165,81.5,670,722
-    generic #project-dialog-body @165,81.5,670,721 sc=0,0,0,187
+    generic #project-dialog-body @165,81.5,670,722 sc=0,0,0,186
      generic @165,81.5,670,908
       generic @165,81.5,670,12
       generic @165,93.5,670,82
@@ -283,7 +278,6 @@ generic @0,0,1000,900
           generic @167,955.5,16,16
          text @193,953.5,642,18 t="Let them do without asking: Lead: run. Left unchecked, these stay on ask."
       generic @165,977.5,670,12
-    generic #project-dialog-rule @165,802.5,670,1
    generic @165,819.5,670,32
     text @165,827.5,482.98,16 t="More below ↓"
     generic #dialog-actions @655.98,819.5,179.02,32

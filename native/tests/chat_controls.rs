@@ -11,7 +11,7 @@ use native::fixture::{Data, Fixture};
 use native::window::{picture_ready, runtime, settle};
 use native::zone::Zone;
 use serde_json::{Value, json};
-use support::{World, opened, shows};
+use support::{World, has_key, opened, press, shows};
 use weft::KeyEvent;
 
 fn world_with(data: Data, bot: &str) -> World {
@@ -45,9 +45,11 @@ fn focusing_a_conversation_sends_mark_seen() {
 #[test]
 fn plan_mode_toggle_sends_mode_plan_on_prompt_and_clears_when_toggled_off() {
     let mut w = opened("b1");
-    assert!(!w.rt.state().plan_mode);
-    assert!(w.rt.press_key("plan-mode-toggle"));
-    assert!(w.rt.state().plan_mode);
+    assert!(!w.rt.state().plan_mode && !has_key(&mut w.rt, "plan-mode-toggle"));
+    // It is one of the choices of the `+`, and a chip in the box while it is on.
+    press(&mut w, "attach");
+    press(&mut w, "add-menu:2");
+    assert!(w.rt.state().plan_mode && has_key(&mut w.rt, "plan-mode-toggle"));
     native::window::rest(&mut w.rt);
 
     assert!(w.rt.focus(COMPOSER));

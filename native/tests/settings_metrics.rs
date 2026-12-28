@@ -88,87 +88,38 @@ fn first_text_in(w: &mut World, at: Bounds) -> (f32, f32, f32) {
     panic!("no text inside {at:?}");
 }
 
-// ---- `.settings` and its list ----
+// ---- The pages of Settings, in the sidebar ----
 
 #[test]
-fn the_list_of_sections_has_the_width_the_rows_and_the_gap_of_the_stylesheet() {
+fn the_pages_of_settings_are_rows_of_the_sidebar_and_the_page_is_a_column() {
     let mut w = shown();
-    let (size, line) = body_font();
-    let nav = by_key(&mut w.rt, "settings-nav");
     let sheet = by_key(&mut w.rt, "sheet");
-    let columns = words(&rule(".settings", "grid-template-columns"));
-    let nav_w = px(&columns[0]);
-    let margin = words(&rule(".settings nav", "margin"));
-    let margin_left = px(&margin[3]);
-    // The list begins at the margin of `nav`, and is its column and that margin wide.
-    // The list and the category are together the column every page has, in the middle of the
-    // sheet.
-    let column_left = sheet.x + (sheet.w - px("var(--thread-w)")) / 2.0;
-    close(nav.x - column_left, margin_left, "the list's left edge");
-    close(nav.w, nav_w - margin_left, "the list's width");
-    let row_pad = px(&words(&rule(".row", "padding"))[1]);
-    let first = by_key(&mut w.rt, "settings-nav-appearance");
-    close(
-        first.h,
-        px(&rule(".row.plain", "min-height")),
-        "a row of the list",
-    );
-    close(first.w, nav.w, "a row is as wide as the list");
-    // The words of a row start at the page's edge.
-    let words_at = under(&mut w, "settings-nav-appearance", "Appearance");
-    close(
-        words_at.x,
-        column_left,
-        "the words of a row start at the title's edge",
-    );
-    close(words_at.x - first.x, row_pad, "a row's padding");
-    is_text(
-        &mut w,
-        words_at,
-        "Appearance",
-        size,
-        line,
-        "a row of the list",
-    );
-    // The rows are `--space-0` apart.
-    let second = by_key(&mut w.rt, "settings-nav-general");
-    close(
-        second.y - (first.y + first.h),
-        px(&rule(".settings nav ul", "gap")),
-        "the gap between two rows",
-    );
-    // The content is a gap from the list, and as wide as a column.
+    let back = by_key(&mut w.rt, "settings-back");
+    let first = by_key(&mut w.rt, "settings-nav-general");
+    let second = by_key(&mut w.rt, "settings-nav-models");
+    for row in [back, first, second] {
+        close(row.h, native::tokens::FIELD_H, "a row of the sidebar");
+        close(
+            sheet.x - (row.x + row.w),
+            row.x,
+            "a row is as far from the page as from the window's side",
+        );
+    }
+    close(second.y - (first.y + first.h), 0.0, "rows touch");
+    // Every sign, and every name, starts on one line.
+    let words = [
+        under(&mut w, "settings-back", "Back").x,
+        under(&mut w, "settings-nav-general", "General").x,
+        under(&mut w, "settings-nav-models", "Models").x,
+    ];
+    assert!(words.iter().all(|x| (x - words[0]).abs() < 0.5));
     let group = by_key(&mut w.rt, "group-appearance");
     close(
-        group.x - (nav.x + nav.w),
-        px(&rule(".settings", "gap")),
-        "the gap between the list and the sections",
+        group.x - sheet.x,
+        sheet.x + sheet.w - (group.x + group.w),
+        "the page is in the middle of the sheet",
     );
-    close(
-        group.x + group.w - column_left,
-        px("var(--thread-w)"),
-        "the category ends where the column does",
-    );
-}
-
-#[test]
-fn the_first_row_of_the_list_is_centred_on_the_first_heading_and_the_list_stays_in_sight() {
-    let mut w = shown();
-    let heading = under(&mut w, "group-appearance", "Appearance");
-    let first = by_key(&mut w.rt, "settings-nav-appearance");
-    close(
-        (first.y + first.h / 2.0) - (heading.y + heading.h / 2.0),
-        0.0,
-        "the first row against the first heading",
-    );
-    press(&mut w, "settings-nav-report");
-    w.rt.finish_rows();
-    let after = by_key(&mut w.rt, "settings-nav-appearance");
-    close(
-        after.y,
-        first.y,
-        "the list stays in sight when the page scrolls",
-    );
+    assert!(group.w <= px("var(--thread-w)") + 0.5);
 }
 
 // ---- `.group` ----
@@ -224,9 +175,9 @@ fn a_row_of_settings_has_the_height_the_lines_and_the_control_at_its_end_of_the_
     let small_line = px(&rule(".what > small", "line-height"));
     let small_size = px(&rule("small", "font-size"));
     let pad = px(&words(&rule(".setting", "padding"))[0]);
-    // Beside its two buttons, the hint of "Signed in" takes two lines: its row is the name, those
-    // lines and the padding, if that is more than the row's minimum height.
-    let hint_h = 2.0 * small_line;
+    // Beside its two buttons, the hint of "Signed in" takes one line: its row is the name, that
+    // line and the padding, if that is more than the row's minimum height.
+    let hint_h = small_line;
     let name = under(&mut w, "group-chatgpt", "Signed in");
     is_text(&mut w, name, "Signed in", size, line, "a row's name");
     let hint = under(
@@ -451,7 +402,7 @@ fn a_code_has_the_padding_the_words_and_the_copy_button_of_the_stylesheet() {
 #[test]
 fn saved_is_small_and_sits_before_the_control_it_saved() {
     let mut w = shown();
-    choose(&mut w, "settings-look", "Dark");
+    press(&mut w, "settings-look:2");
     w.rt.finish_rows();
     let saved = by_text(&mut w.rt, "✓ Saved");
     let (_, line) = body_font();
@@ -597,16 +548,16 @@ fn the_path_of_a_report_is_a_line_of_the_groups_own_with_its_path_as_code() {
 }
 
 #[test]
-fn a_short_window_scrolls_the_categories_so_that_the_last_can_be_pressed() {
+fn a_short_window_scrolls_the_pages_so_that_the_last_can_be_pressed() {
     let mut w = shown();
-    w.rt.resize((900.0, 520.0), 1.0);
+    w.rt.resize((900.0, 300.0), 1.0);
     w.rt.finish_rows();
     assert!(
-        by_key(&mut w.rt, "settings-nav-report").y > 520.0,
+        by_key(&mut w.rt, "settings-nav-help").y > 300.0,
         "the window is too short for the whole list"
     );
-    assert!(w.rt.scroll_by("settings-nav", 0.0, 1000.0));
+    assert!(w.rt.scroll_by("sidebar", 0.0, 1000.0));
     w.rt.finish_rows();
-    let last = by_key(&mut w.rt, "settings-nav-report");
-    assert!(last.y + last.h <= 520.0, "{last:?}");
+    let last = by_key(&mut w.rt, "settings-nav-help");
+    assert!(last.y + last.h <= 300.0, "{last:?}");
 }

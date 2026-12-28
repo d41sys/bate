@@ -799,12 +799,14 @@ fn the_grip_resizes_the_pane_by_the_arrow_keys_and_by_a_drag() {
 }
 
 #[test]
-fn the_pane_stays_when_the_screen_changes_and_one_surface_replaces_another() {
+fn the_pane_stays_when_the_screen_changes_and_shut_it_leaves_the_list_of_surfaces() {
     let mut w = surfaces_page();
     open_surface(&mut w, TREES);
     on(&mut w, Screen::Room);
     assert!(has_key(&mut w.rt, "pane"), "the pane belongs to the window");
+    // Shut, it leaves the list it was opened from.
     on(&mut w, Screen::Surfaces);
+    press(&mut w, "pane-close");
     open_surface(&mut w, PRUNE);
     assert_eq!(node(&mut w, "pane")["label"], "Surface");
     assert!(has_key(&mut w.rt, "surface-code"));
@@ -920,8 +922,8 @@ fn a_link_to_a_file_in_a_reply_opens_it_in_the_pane() {
 
 #[test]
 fn the_project_crumb_in_a_bots_header_opens_the_projects_room() {
-    // Where the name, the tabs and the list do not fit in one bar.
-    let mut w = page_sized((1000.0, 760.0));
+    // Where the sidebar does not say it.
+    let mut w = page_sized((740.0, 760.0));
     let crumb = node(&mut w, "crumb");
     assert_eq!(crumb["role"], "button");
     assert_eq!(crumb["label"], "Orchard");

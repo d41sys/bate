@@ -44,13 +44,9 @@ fn a_group_has_its_margin_above_it_and_its_heading_is_the_h2_of_the_stylesheet()
         by_key(&mut w.rt, "group-bot"),
     );
     close(b.y - (a.y + a.h), above, "the margin above a group");
-    // The first group is below the header by the same margin (`main` has no other padding above).
+    // The first is at the page's top: the line over the page has the room between them.
     let scroller = by_key(&mut w.rt, "bot-settings");
-    close(
-        a.y - scroller.y,
-        above,
-        "the first group's margin below the header",
-    );
+    close(a.y, scroller.y, "the first group");
     // The heading is the first line of its group, and the first row is under it.
     let title = by_text_under(&mut w.rt, "group-tokens", "Tokens");
     let group = by_key(&mut w.rt, "group-tokens");
@@ -190,11 +186,7 @@ fn a_select_is_a_box_of_the_controls_width_and_height_at_the_end_of_its_row() {
         "width",
     ));
     let group = by_key(&mut w.rt, "group-check");
-    for (name, shown) in [
-        ("check", "Bot Quill"),
-        ("perm-connector", "Read-only tools without asking"),
-        ("limit-stops", "Unattended work"),
-    ] {
+    for (name, shown) in [("fallback", "None"), ("perm-read", "Always")] {
         let key = k("b1", name);
         let select = by_key(&mut w.rt, &key);
         let column = by_key(
@@ -309,7 +301,7 @@ fn the_icon_picker_is_a_wrapping_row_of_square_cells_with_the_stylesheets_gap() 
         left = left.min(cell.x);
         right = right.max(cell.x + cell.w);
     }
-    assert_eq!(lines.len(), 2, "26 cells wrap in two lines");
+    assert_eq!(lines.len(), 3, "26 cells wrap in three lines");
     assert!(right <= picker.x + picker.w + 0.01 && left >= picker.x - 0.01);
     let ys: Vec<f32> = lines.iter().map(|y| *y as f32 / 100.0).collect();
     close(ys[1] - ys[0], side + gap, "the line gap is the gap");
@@ -399,13 +391,13 @@ fn the_page_is_the_thread_wide_column_and_scrolls_under_its_header() {
     let max = px("var(--thread-w)");
     assert!(group.w <= max + 0.01, "the column is at most {max} wide");
     let tree = w.rt.tree();
-    let header = find(&tree, &|n| n["key"] == "header")
+    let tools = find(&tree, &|n| n["key"] == "panel-tools")
         .map(bounds_of)
-        .expect("the header");
+        .expect("the line over the page");
     close(
         scroller.y,
-        header.y + header.h,
-        "nothing is between the header and the page",
+        tools.y + tools.h,
+        "nothing is between that line and the page",
     );
 }
 

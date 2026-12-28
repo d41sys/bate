@@ -19,7 +19,7 @@ use crate::state::{Bot, ExtraFolder};
 use crate::tokens::*;
 use crate::{controls, forms, lists};
 use serde_json::json;
-use weft::{Cx, El, Role, Side, col, el};
+use weft::{Cx, El, Role, Side, col};
 
 type V = El<App>;
 
@@ -228,28 +228,28 @@ pub fn screen(app: &App, ui: &Cx, k: &Tokens, bot: &Bot) -> V {
     groups.extend(engine::engine(cx).map(|group| led("engine", group)));
     groups.push(led("export", export::export(cx)));
     groups.push(led("delete", export::delete(cx)));
-    // `.group` has a margin above it, the first too: the page's own padding is part of it.
-    forms::page(
-        PAGE,
-        THREAD_W,
-        col()
-            .child(el().h(SPACE_5 - SPACE_2).shrink(0.0))
-            .child(forms::stack(groups))
-            .child(el().h(SPACE_5 - SPACE_2).shrink(0.0)),
-    )
-    .on_scroll(|app: &mut App, at| {
+    let page = crate::panel::page(PAGE, forms::stack(groups)).on_scroll(|app: &mut App, at| {
         let y = at.offset.y;
         app.bot_settings.part = match app.bot_settings.part {
             Some((part, None)) => Some((part, Some(y))),
             Some((_, Some(got))) if (got - y).abs() > 4.0 => None,
             kept => kept,
         };
-    })
+    });
+    col()
+        .grow(1.0)
+        .h(0.0)
+        .child(crate::panel::tools(
+            k,
+            "What it is, and what it may do",
+            vec![parts_chip(k)],
+        ))
+        .child(page)
 }
 
 const PAGE: &str = "bot-settings";
 
-/// The page is long: its main groups, each a choice of the header's list.
+/// The page is long: its main groups, each a choice of the list at its top.
 const PARTS: [(&str, &str); 8] = [
     ("bot", "The bot"),
     ("tokens", "Tokens"),
@@ -263,9 +263,8 @@ const PARTS: [(&str, &str); 8] = [
 
 const PARTS_CHIP: &str = "bot-settings-parts";
 
-/// The chip at the end of the header, where a chat has its conversations: pressed, the list of
-/// the page's parts.
-pub fn parts_chip(k: &Tokens) -> V {
+/// The chip over the page, at its end: pressed, the list of the page's parts.
+fn parts_chip(k: &Tokens) -> V {
     let label = "Go to a part of the settings".to_owned();
     lists::chip(k, PARTS_CHIP, label, "Go to", CONTROL_H_SMALL, true)
         .on_press(|app: &mut App| app.toggle(Popover::Parts))

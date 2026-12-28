@@ -14,6 +14,7 @@
 use crate::app::App;
 use crate::changes::{CLOSE, GRIP, PANE, PANE_W, SCRIM, cut_middle, placed};
 use crate::controls::{self, Tip, mono, words};
+use crate::panel;
 use crate::resource::Resource;
 use crate::surfaces;
 use crate::tokens::*;
@@ -21,15 +22,10 @@ use serde_json::{Value, json};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use weft::{
-    Align, Cursor, Cx, DragPhase, Edges, El, Placement, Rect, Role, Scheme, Side, col, el, list,
-    row,
-};
+use weft::{Align, Cx, Edges, El, Role, Scheme, col, list, row};
 
 type V = El<App>;
 
-/// How far the arrow keys move the pane's edge, in px.
-const GRIP_STEP: f32 = 24.0;
 /// The characters of a title that stay when it is cut (`cutMiddle`).
 const TITLE_END: usize = 14;
 /// A file is served up to this size.
@@ -78,6 +74,10 @@ pub struct Page {
 }
 
 impl Page {
+    pub fn is_open(&self) -> bool {
+        self.open.is_some()
+    }
+
     /// Where the bots' folders are, as a window on another home has it.
     pub fn keep_home(&mut self, home: PathBuf) {
         self.home = Some(home);
@@ -320,7 +320,7 @@ pub fn after(app: &mut App) {
 
 // ---- The look ----
 
-/// What the pane beside the sheet takes of the row: its width and the gap before it; nothing when
+/// What the pane beside the sheet takes of the row: its width and the grip before it; nothing when
 /// it floats or is shut. The conversation's column has that much less.
 pub fn taken(app: &App, cx: &Cx) -> f32 {
     let page = &app.projects.pane;
@@ -340,106 +340,46 @@ fn frame(app: &App, cx: &Cx) -> Option<(f32, bool)> {
 /// The pane beside the sheet, when it is open and the window is wide enough for it.
 pub fn pane(app: &App, cx: &Cx, k: &Tokens) -> Option<V> {
     let (width, overlay) = frame(app, cx)?;
-    if overlay {
-        return None;
-    }
-    Some(
-        row()
-            .key("pane-place")
-            .enter(crate::controls::slide())
-            .exit(crate::controls::arrive())
-            .shrink(0.0)
-            .child(grip(k, width))
-            .child(aside(app, cx, k, width, false)),
-    )
+    let k = &k.on_ground();
+    (!overlay).then(|| panel::beside(k, "pane-place", grip(k, width), aside(app, cx, k, width)))
 }
 
-/// The pane over the conversation, in a window too narrow to have it beside: an overlay against
-/// the window's right edge, over the scrim that dims the rest.
+/// The pane over the conversation, in a window too narrow to have it beside.
 pub fn overlay(app: &App, cx: &Cx, k: &Tokens) -> Vec<V> {
     let Some((width, true)) = frame(app, cx) else {
         return Vec::new();
     };
-    let (window_w, window_h) = cx.size();
-    let scrim = el()
-        .key(SCRIM)
-        .role(Role::Button)
-        .label("Close the pane")
-        .absolute()
-        .left(0.0)
-        .top(0.0)
-        .right(0.0)
-        .bottom(0.0)
-        .fill(k.scrim)
-        .enter(crate::controls::arrive())
-        .exit(crate::controls::arrive())
-        .on_press(|app: &mut App| close(app));
-    let sheet = weft::overlay()
-        .key("pane-place")
-        .modal()
-        .enter(crate::controls::slide())
-        .exit(crate::controls::arrive())
-        .anchor_rect(Rect::new(window_w, 0.0, 0.0, window_h))
-        .placement(Placement::default().side(Side::Left).gap(0.0).margin(0.0))
-        .initial_focus(CLOSE)
-        .on_dismiss(|app: &mut App| close(app))
-        .on_key(|app: &mut App, ev| ev.key == "Escape" && escape(app))
-        .h(window_h)
-        .child(
-            row()
-                .h_full()
-                .child(grip(k, width))
-                .child(aside(app, cx, k, width, true)),
-        );
-    vec![scrim, sheet]
+    let over = panel::Over {
+        place: "pane-place",
+        scrim: SCRIM,
+        says: "Close the pane",
+        close: CLOSE,
+        shut: close,
+        escape,
+    };
+    let ground = &k.on_ground();
+    panel::float(
+        cx,
+        k,
+        over,
+        grip(ground, width),
+        aside(app, cx, ground, width),
+    )
 }
 
-/// `.pane .grip`: the strip before the pane, which resizes the pane when dragged (and by the
-/// arrow keys).
 fn grip(k: &Tokens, width: f32) -> V {
-    let handle = el()
-        .key(GRIP)
-        .role(Role::Generic)
-        .label("Resize the pane")
-        .w_full()
-        .h_full()
-        .radius(RADIUS_S)
-        .hover_fill(k.bg_current)
-        .cursor(Cursor::ResizeX)
-        .focusable()
-        .focus_ring(k.accent)
-        .on_drag(move |app: &mut App, ev| {
-            let page = &mut app.projects.pane;
-            match ev.phase {
-                DragPhase::Start => page.grip = Some(width),
-                DragPhase::Move => {
-                    if let Some(start) = page.grip {
-                        page.want = Some(start - ev.dx);
-                    }
-                }
-                DragPhase::End => page.grip = None,
-            }
-        })
-        .on_key(move |app: &mut App, ev| match ev.key.as_str() {
-            "ArrowLeft" => {
-                app.projects.pane.want = Some(width + GRIP_STEP);
-                true
-            }
-            "ArrowRight" => {
-                app.projects.pane.want = Some(width - GRIP_STEP);
-                true
-            }
-            _ => false,
-        });
-    col()
-        .w(SPACE_2)
-        .shrink(0.0)
-        .pad_xy(0.0, SPACE_4)
-        .child(handle)
+    panel::grip(
+        k,
+        GRIP,
+        "Resize the pane",
+        width,
+        |app| &mut app.projects.pane.want,
+        |app| &mut app.projects.pane.grip,
+    )
 }
 
-/// `aside.pane`: a sheet with its head, and what is shown under it.
-fn aside(app: &App, cx: &Cx, k: &Tokens, width: f32, overlay: bool) -> V {
+/// `aside.pane`: its head, on the line of the chat's header, and what is shown under it.
+fn aside(app: &App, cx: &Cx, k: &Tokens, width: f32) -> V {
     let (label, title) = match &app.projects.pane.open {
         Some(Shown::File { path, .. }) => ("Shown file", path.clone()),
         Some(Shown::Surface { name, .. }) => ("Surface", name.clone()),
@@ -463,8 +403,9 @@ fn aside(app: &App, cx: &Cx, k: &Tokens, width: f32, overlay: bool) -> V {
     );
     let head = row()
         .key("pane-head")
+        .titlebar()
+        .h(WINDOW_BAR_H)
         .shrink(0.0)
-        .pad_xy(0.0, SPACE_2)
         .gap(SPACE_2)
         .align(Align::Center)
         .child(name.role(Role::Heading).label(title.clone()).tip(title))
@@ -483,36 +424,18 @@ fn aside(app: &App, cx: &Cx, k: &Tokens, width: f32, overlay: bool) -> V {
         .label(label)
         .w(width)
         .shrink(0.0)
-        // The page's own tone, which the fills in it are made for.
+        .h_full()
         .fill(k.bg)
         .pad_edges(Edges {
             top: 0.0,
             right: SPACE_3,
             bottom: SPACE_3,
-            left: SPACE_3,
+            // With the grip before it, the same way in as at its other side.
+            left: SPACE_3 - SPACE_2,
         })
-        // Beside the page one line parts the two; over it the dim does.
-        .children((!overlay).then(|| edge(k)))
-        .children(under_buttons(cx, width))
+        .children(panel::under_buttons(cx, width))
         .child(head)
         .child(inner)
-}
-
-/// Room for the window's own buttons over a pane so wide that it reaches under them.
-pub(crate) fn under_buttons(cx: &Cx, width: f32) -> Option<V> {
-    let inset = cx.titlebar_inset();
-    (inset.height > 0.0 && cx.size().0 - width < inset.leading)
-        .then(|| el().key("pane-bar").titlebar().h(WINDOW_BAR_H).shrink(0.0))
-}
-
-/// The line between the page and what stands beside it.
-pub(crate) fn edge(k: &Tokens) -> V {
-    el().absolute()
-        .left(0.0)
-        .top(0.0)
-        .bottom(0.0)
-        .w(1.0)
-        .fill(k.border)
 }
 
 /// A file is a page of its own: white under it, whatever the window's colours.

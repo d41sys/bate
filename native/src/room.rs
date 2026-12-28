@@ -14,7 +14,9 @@ use crate::routines::disclosure;
 use crate::state::{Bot, Project};
 use crate::times::Calendar;
 use crate::tokens::*;
-use crate::view::{MARKDOWN, avatar, column, column_in, column_room, foot, said_bubble};
+use crate::view::{
+    BOX_WORDS, MARKDOWN, avatar, column, column_in, column_room, foot, message_box, said_bubble,
+};
 use serde_json::json;
 use std::cell::RefCell;
 use weft::{
@@ -368,7 +370,8 @@ fn chip(k: &Tokens, bot: &Bot) -> V {
             bottom: SPACE_0,
             left: SPACE_3,
         })
-        .radius(RADIUS_M)
+        .h(FIELD_H)
+        .radius(RADIUS_PILL)
         .fill(k.tile_fill())
         .child(avatar(bot, AVATAR, k))
         .child(words(format!("@{}", bot.name), SIZE_UI, LEADING, k.fg))
@@ -483,9 +486,7 @@ fn composer(app: &App, k: &Tokens, project: &Project, members: &[&Bot]) -> V {
         .submit_on_enter(true)
         .min_rows(1)
         .max_rows(8)
-        .grow(1.0)
-        .w(0.0)
-        .pad_xy(SPACE_2, SPACE_1)
+        .pad_xy(BOX_WORDS.0, BOX_WORDS.1)
         .font_size(SIZE_HEAD)
         .line_height(LEADING_CHAT_HEAD)
         .color(k.fg)
@@ -499,19 +500,13 @@ fn composer(app: &App, k: &Tokens, project: &Project, members: &[&Bot]) -> V {
         false,
         !ready,
     )
+    .radius(RADIUS_PILL)
     .tip("Send (Enter)")
     .on_press(|app: &mut App| send(app));
-    let mut line = row().gap(SPACE_1).align(Align::End);
-    if let Some(bot) = chosen {
-        line = line.child(chip(k, bot));
-    }
-    line = line.child(area).child(send_button);
-    let boxed = col()
-        .key(BOX)
-        .pad(SPACE_2)
-        .fill(k.bg_soft)
-        .radius(RADIUS_BUBBLE)
-        .child(line);
+    let mut tools: Vec<V> = chosen.map(|bot| chip(k, bot)).into_iter().collect();
+    tools.push(el().grow(1.0));
+    tools.push(send_button);
+    let boxed = message_box(k, None, area, tools).key(BOX);
     let mut place = col();
     if let Some((start, matches)) = mention(app, members) {
         place = place.child(mentions(app, k, start, &matches));

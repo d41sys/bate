@@ -117,126 +117,98 @@ generic @0,0,1000,760
      text @117.82,728.5,62.68,15 t="Resume all"
     button #pause-all @188.51,720,67.49,32 lb="Pause all" tab
      text @196.51,728.5,51.49,15 t="Pause all"
- generic @264,0,728,760
-  generic @264,0,728,8
-  generic @264,8,728,744
-   generic #sheet @264,8,728,744
-    generic #header @264,8,728,71
-     generic @264,78,728,1
-     generic @276,12,692,67
-      generic @276,12,692,32
-       generic @276,12,692,32
-        generic @276,18,692,20
-         generic #page-menu @288,18,57.19,20
-          heading @288,18,57.19,20 t="Orchard"
-         text @357.19,20,43.65,16 t="orchard"
-      generic @276,44,692,35
-       tablist #page-menu-list @276,44,692,34 lb="Pages of Orchard"
-        tab #page-menu-list:0 @276,44,59.97,34 lb="Room" tab
-         generic @276,48,59.97,24
-          text @276,48,59.97,24 t="Room"
-         generic #page-menu-list:0:bar @276,76,59.97,2
-        tab #page-menu-list:1 @339.97,44,52.09,34 lb="Bots"
-         generic @339.97,48,52.09,24
-          text @339.97,48,52.09,24 t="Bots"
-         generic @339.97,76,52.09,2
-        tab #page-menu-list:2 @396.07,44,79.26,34 lb="Surfaces"
-         generic @396.07,48,79.26,24
-          text @396.07,48,79.26,24 t="Surfaces"
-         generic @396.07,76,79.26,2
-        tab #page-menu-list:3 @479.33,44,74.67,34 lb="Memory"
-         generic @479.33,48,74.67,24
-          text @479.33,48,74.67,24 t="Memory"
-         generic @479.33,76,74.67,2
-        tab #page-menu-list:4 @558,44,75.66,34 lb="Settings"
-         generic @558,48,75.66,24
-          text @558,48,75.66,24 t="Settings"
-         generic @558,76,75.66,2
-       generic @276,78,692,1
-    group #room @264,79,728,673 lb="Room of Orchard"
-     generic #room-items @264,79,728,549 sc=0,0,0,0 end
-      list #room-log @264,79,728,453 lb="What the bots and you said here"
-       generic #room-line-1 @264,79,728,98
-        generic @264,79,728,16
-        generic @264,95,728,82
-         generic @288,95,680,82
-          generic @842.36,103,125.64,24
-           text @842.36,106,23.41,18 t="You"
-           text @873.77,106,52.54,18 t="to Maple"
-           text @934.31,106,33.69,18 t="21:03"
-          generic @666.64,131,301.36,38
-           generic @678.64,139,277.36,22
-            text @678.64,139,277.36,22 t="Which trees need pruning before the frost?"
-       generic #room-line-2 @264,177,728,189
-        generic @288,177,680,189
-         generic @288,185,680,24
-          generic @288,185,24,24
-           text @294.28,189.5,11.44,15 t="M"
-          text @320,188,38.27,18 t="Maple"
-          text @366.27,188,33.91,18 t="21:04"
-         generic #room-m2 @288,213,680,145
-          text #room-m2/b1 @288,213,680,24 t="Three do:"
-          list #room-m2/b2 @288,245,680,80
-           generic @288,245,8,80
-           generic #room-m2/b2/items @296,245,672,80
-            listitem #room-m2/b2/i0 @296,245,672,24
-             generic @296,245,22,24
-              text #room-m2/b2/i0/m @296,245,22,24 t="•"
-             generic #room-m2/b2/i0/body @326,245,642,24
-              text #room-m2/b2/i0/0 @326,245,642,24 t="Row 2, the plums"
-            listitem #room-m2/b2/i1 @296,273,672,24
-             generic @296,273,22,24
-              text #room-m2/b2/i1/m @296,273,22,24 t="•"
-             generic #room-m2/b2/i1/body @326,273,642,24
-              text #room-m2/b2/i1/0 @326,273,642,24 t="Row 5, the old pear"
-            listitem #room-m2/b2/i2 @296,301,672,24
-             generic @296,301,22,24
-              text #room-m2/b2/i2/m @296,301,22,24 t="•"
-             generic #room-m2/b2/i2/body @326,301,642,24
-              text #room-m2/b2/i2/0 @326,301,642,24 t="The quince by the gate"
-          text #room-m2/b3 @288,333,680,25 t="I will write the list into notes/pruning.md."
-       generic #room-line-3 @264,366,728,98
-        generic @264,366,728,16
-        generic @264,382,728,82
-         generic @288,382,680,82
-          generic @852.24,390,115.76,24
-           text @852.24,393,23.41,18 t="You"
-           text @883.65,393,42.76,18 t="to Quill"
-           text @934.41,393,33.59,18 t="21:33"
-          generic @703.01,418,264.99,38
-           generic @715.01,426,240.99,22
-            text @715.01,426,240.99,22 t="Can you check the frost dates for us?"
-       generic #room-line-4 @264,464,728,68
-        generic @288,464,680,68
-         generic @288,472,680,24
-          generic @288,472,24,24
-           text @295.01,476.5,9.98,15 t="Q"
-          text @320,475,28.53,18 t="Quill"
-          text @356.53,475,33.81,18 t="21:34"
-         generic #room-m4 @288,500,680,24
-          text #room-m4/b1 @288,500,680,24 t="The last frost here is usually in April, so prune in the next two weeks."
-     generic @264,628,728,34
-      status #room-working-b2 @288,632,680,26
-       generic @288,633,24,24
-        text @295.01,637.5,9.98,15 t="Q"
-       text @320,636,102.12,18 t="Quill is working…"
-       button #room-stop-b2 @430.12,632,43.02,26 lb="Stop Quill" tab
-        text @438.12,637.5,27.02,15 t="Stop"
-     generic @264,662,728,12
-     generic @264,674,728,78
-      generic @264,674,728,48
-       generic @288,674,680,48
-        generic #room-box @288,674,680,48
-         generic @296,682,664,32
-          textbox #room-text @296,682,628,32 lb="Message" v="" ph="Message the project's bots" multi tab sc=0,0,0,0 end
-          button #room-send @928,682,32,32 lb="Send" dis tip="Send (Enter)"
-           image @937,691,14,14 deco dis
-      generic @264,722,728,0
-      generic @264,722,728,22
-       generic #room-hints @288,722,680,22
-        text @288,726,260.35,18 t="A message with no @ goes to Maple, the lead."
-        text @560.35,726,152.88,18 t="Type @ to write to one bot."
-        text @725.23,726,224.1,18 t="A bot that is busy gets it when it is free."
-      generic @264,744,728,8
-  generic @264,752,728,8
- generic @992,0,8,760
+ generic #sheet @264,0,736,760
+  generic #header @264,0,736,56
+   generic @288,18,660,20
+    generic #page-menu @288,18,57.19,20
+     heading @288,18,57.19,20 t="Orchard"
+    text @353.19,20,43.65,16 t="orchard"
+   button #panel-toggle @956,12,32,32 lb="Open the panel: bots, surfaces, memory, settings" tab tip="Open the panel: bots, surfaces, memory, settings"
+    image @965,21,14,14 deco
+  group #room @264,56,736,704 lb="Room of Orchard"
+   generic #room-items @264,56,736,540 sc=0,0,0,0 end
+    list #room-log @264,56,736,453 lb="What the bots and you said here"
+     generic #room-line-1 @264,56,736,98
+      generic @264,56,736,16
+      generic @264,72,736,82
+       generic @288,72,688,82
+        generic @850.36,80,125.64,24
+         text @850.36,83,23.41,18 t="You"
+         text @881.77,83,52.54,18 t="to Maple"
+         text @942.31,83,33.69,18 t="21:03"
+        generic @674.64,108,301.36,38
+         generic @686.64,116,277.36,22
+          text @686.64,116,277.36,22 t="Which trees need pruning before the frost?"
+     generic #room-line-2 @264,154,736,189
+      generic @288,154,688,189
+       generic @288,162,688,24
+        generic @288,162,24,24
+         text @294.28,166.5,11.44,15 t="M"
+        text @320,165,38.27,18 t="Maple"
+        text @366.27,165,33.91,18 t="21:04"
+       generic #room-m2 @288,190,688,145
+        text #room-m2/b1 @288,190,688,24 t="Three do:"
+        list #room-m2/b2 @288,222,688,80
+         generic @288,222,8,80
+         generic #room-m2/b2/items @296,222,680,80
+          listitem #room-m2/b2/i0 @296,222,680,24
+           generic @296,222,22,24
+            text #room-m2/b2/i0/m @296,222,22,24 t="•"
+           generic #room-m2/b2/i0/body @326,222,650,24
+            text #room-m2/b2/i0/0 @326,222,650,24 t="Row 2, the plums"
+          listitem #room-m2/b2/i1 @296,250,680,24
+           generic @296,250,22,24
+            text #room-m2/b2/i1/m @296,250,22,24 t="•"
+           generic #room-m2/b2/i1/body @326,250,650,24
+            text #room-m2/b2/i1/0 @326,250,650,24 t="Row 5, the old pear"
+          listitem #room-m2/b2/i2 @296,278,680,24
+           generic @296,278,22,24
+            text #room-m2/b2/i2/m @296,278,22,24 t="•"
+           generic #room-m2/b2/i2/body @326,278,650,24
+            text #room-m2/b2/i2/0 @326,278,650,24 t="The quince by the gate"
+        text #room-m2/b3 @288,310,688,25 t="I will write the list into notes/pruning.md."
+     generic #room-line-3 @264,343,736,98
+      generic @264,343,736,16
+      generic @264,359,736,82
+       generic @288,359,688,82
+        generic @860.24,367,115.76,24
+         text @860.24,370,23.41,18 t="You"
+         text @891.65,370,42.76,18 t="to Quill"
+         text @942.41,370,33.59,18 t="21:33"
+        generic @711.01,395,264.99,38
+         generic @723.01,403,240.99,22
+          text @723.01,403,240.99,22 t="Can you check the frost dates for us?"
+     generic #room-line-4 @264,441,736,68
+      generic @288,441,688,68
+       generic @288,449,688,24
+        generic @288,449,24,24
+         text @295.01,453.5,9.98,15 t="Q"
+        text @320,452,28.53,18 t="Quill"
+        text @356.53,452,33.81,18 t="21:34"
+       generic #room-m4 @288,477,688,24
+        text #room-m4/b1 @288,477,688,24 t="The last frost here is usually in April, so prune in the next two weeks."
+   generic @264,596,736,34
+    status #room-working-b2 @288,600,688,26
+     generic @288,601,24,24
+      text @295.01,605.5,9.98,15 t="Q"
+     text @320,604,102.12,18 t="Quill is working…"
+     button #room-stop-b2 @430.12,600,43.02,26 lb="Stop Quill" tab
+      text @438.12,605.5,27.02,15 t="Stop"
+   generic @264,630,736,12
+   generic @264,642,736,118
+    generic @264,642,736,88
+     generic @288,642,688,88
+      generic #room-box @288,642,688,88
+       generic #box-top @296,650,672,0
+       textbox #room-text @296,650,672,40 lb="Message" v="" ph="Message the project's bots" multi tab sc=0,0,0,0 end
+       generic @296,690,672,32
+        generic @296,706,636,0
+        button #room-send @936,690,32,32 lb="Send" dis tip="Send (Enter)"
+         image @945,699,14,14 deco dis
+    generic @264,730,736,0
+    generic @264,730,736,22
+     generic #room-hints @288,730,688,22
+      text @288,734,260.35,18 t="A message with no @ goes to Maple, the lead."
+      text @560.35,734,152.88,18 t="Type @ to write to one bot."
+      text @725.23,734,224.1,18 t="A bot that is busy gets it when it is free."
+    generic @264,752,736,8

@@ -7,7 +7,7 @@
 //! and nothing is posted: [`Quiet`] does nothing, [`Dock`] is macOS's own (a notification needs
 //! the app to be in a bundle, and with none it posts nothing and says so).
 
-use crate::app::{App, Screen};
+use crate::app::App;
 use crate::attention::needs_count;
 use crate::chat::Question;
 use crate::reveal::has_hidden;
@@ -384,7 +384,7 @@ pub fn observe(app: &mut App, line: &str) {
         return;
     };
     // The chat in front of the person: only while this is the app in front is it read.
-    let front = app.shell.notifier.frontmost() && app.screen == Screen::Chat;
+    let front = app.shell.notifier.frontmost() && app.screen.of_bot();
     let looking = front
         .then(|| app.state.open.as_ref().map(|o| o.bot.as_str()))
         .flatten();

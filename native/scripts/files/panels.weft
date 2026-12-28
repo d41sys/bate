@@ -8,12 +8,12 @@ expect-panel open attach
 panel-cancel
 press addons
 wait
-press page-menu-list:1
+press addons-pages:1
 wait
 press skills-choose
 expect-panel open skills-folder
 panel-cancel
-press page-menu-list:2
+press addons-pages:2
 wait
 press workplaces-choose
 expect-panel open workplaces-folder

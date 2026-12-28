@@ -82,7 +82,9 @@ pub fn open_find(app: &mut App, act: &mut Act) -> bool {
     if app.state.open.is_none() {
         return false;
     }
-    if app.screen != Screen::Chat {
+    if app.screen.of_bot() {
+        crate::panel::make_way(app);
+    } else {
         app.go(Screen::Chat);
     }
     let was_open = app.talk.find.open;
@@ -102,7 +104,7 @@ pub fn close_find(app: &mut App, act: &mut Act) {
     app.talk.find.hits = None;
     app.talk.find.at = 0;
     app.state.unwatch(FIND_KEY);
-    if app.screen == Screen::Chat {
+    if app.screen.of_bot() {
         act.focus(COMPOSER);
     }
 }

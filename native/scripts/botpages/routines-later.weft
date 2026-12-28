@@ -4,7 +4,8 @@ size 900 760
 press bot-b1
 wait
 settle
-press page-menu-list:1
+press panel-toggle
+settle
 wait
 settle
 scroll routines-page 3000

@@ -20,7 +20,7 @@ use proto::brief::{ActionStatus, BriefCard};
 use proto::routines::Miss;
 use serde::Deserialize;
 use serde_json::json;
-use weft::{Align, Cx, Edges, El, Justify, col, el, row};
+use weft::{Align, Cx, Edges, El, Justify, col, row};
 
 type V = El<App>;
 
@@ -173,10 +173,7 @@ pub fn view(app: &App, cx: &Cx, k: &Tokens) -> V {
         cx,
         k,
         crate::pages::page_title(k, "Today"),
-        Some(crate::pages::line(
-            k,
-            "What needs you, and what your bots did.",
-        )),
+        crate::pages::line(k, "What needs you, and what your bots did."),
         Vec::new(),
         None,
     );
@@ -405,8 +402,6 @@ fn runs(app: &App, k: &Tokens, listed: &Listed) -> Vec<V> {
         if now != heading {
             heading = now;
             out.push(words(heading, SIZE_SMALL, LEADING_SMALL, k.fg_muted).pad_xy(0.0, SPACE_1));
-        } else {
-            out.push(el().h(1.0).shrink(0.0).fill(k.border));
         }
         let routine = (ran.bot.as_str(), ran.routine.as_str());
         let newest = seen.insert(routine);

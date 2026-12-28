@@ -9,7 +9,7 @@ use crate::controls::words;
 use crate::forms;
 use crate::state::Bot;
 use crate::tokens::*;
-use weft::{Align, Cx, El, Justify, Role, Span, col, el, rich, row, span, wrap_row};
+use weft::{Align, Cx, El, Justify, Role, Span, col, rich, row, span, wrap_row};
 
 type V = El<App>;
 
@@ -200,6 +200,10 @@ impl Row<'_> {
                 .child(words(&self.what, SIZE_UI, LEADING, k.fg)),
             None => words(&self.what, SIZE_UI, LEADING, k.fg),
         };
+        let least = forms::name_min_w(match &self.hint {
+            Hint::Plain(s) => s.len(),
+            _ => 0,
+        });
         let mut name = col().child(title);
         match self.hint {
             Hint::None => {}
@@ -213,14 +217,7 @@ impl Row<'_> {
                 )
             }
         }
-        let saved = self.saved.map(|on| {
-            if on {
-                saved_line(k)
-            } else {
-                // The empty `.saved` is a flex item too: it takes its gap.
-                el().size(0.0, 0.0)
-            }
-        });
+        let saved = self.saved.filter(|on| *on).map(|_| saved_line(k));
         let error = self.error.map(|message| {
             words(&message, SIZE_SMALL, LEADING_SMALL, k.danger)
                 .role(Role::Alert)
@@ -233,7 +230,7 @@ impl Row<'_> {
                     .gap(SPACE_4)
                     .line_gap(SPACE_2)
                     .align(Align::Center)
-                    .child(name.w(0.0).grow(1.0).min_w(NAME_MIN_W))
+                    .child(name.w(0.0).grow(1.0).min_w(least))
                     .child(
                         row()
                             .gap(SPACE_2)

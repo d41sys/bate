@@ -6,7 +6,7 @@
 //! summary that opens), and the one sheet's state (`sheet`).
 
 use crate::app::App;
-use crate::controls::{Tip, mono, words};
+use crate::controls::{self, Tip, mono, words};
 use crate::forms;
 use crate::icons::Glyph;
 use crate::pages;
@@ -331,6 +331,14 @@ impl Flow {
         self.blocks.is_empty()
     }
 
+    /// The first block starts at the top: what is over it leaves the room.
+    pub fn flush(mut self) -> Flow {
+        if let Some(first) = self.blocks.first_mut() {
+            first.0 = 0.0;
+        }
+        self
+    }
+
     pub fn col(self) -> V {
         let mut out = col();
         let mut before = 0.0_f32;
@@ -613,10 +621,15 @@ pub fn find(cx: &Cx, app: &App, k: &Tokens, key: &str, label: &str, placeholder:
                 .placeholder(placeholder)
                 .search()
                 .build(cx)
+                // On a sheet and on the window's ground alike.
+                .fill(k.bg_soft)
                 .w(0.0)
                 .grow(1.0),
         )
 }
+
+/// The key of the choice of pages: a page's is `{PAGES}:{index}`.
+pub const PAGES: &str = "addons-pages";
 
 pub fn screen(app: &App, cx: &Cx, k: &Tokens) -> V {
     let tab = app.addons.tab;
@@ -633,10 +646,15 @@ pub fn screen(app: &App, cx: &Cx, k: &Tokens) -> V {
             app,
             cx,
             k,
-            pages::title(k, "Add-ons", None),
-            Some(pages::line(k, "What your bots can use.")),
+            pages::page_title(k, "Add-ons"),
+            pages::line(k, "What your bots can use."),
             Vec::new(),
-            pages::tabs(app, cx, k),
+            Some(controls::segments(
+                k,
+                weft_kit::Segmented::new(PAGES, "Pages of Add-ons", Tab::ALL.map(Tab::name))
+                    .selected(Tab::ALL.iter().position(|&t| t == tab))
+                    .on_select(|app: &mut App, _, at| show(app, Tab::ALL[at])),
+            )),
         ))
         .child(page_body("addons-page-body", THREAD_W, body))
         .children(sheet::view(app, cx, k))

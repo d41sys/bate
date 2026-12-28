@@ -32,51 +32,46 @@ generic @0,0,1000,700
      generic @16,668,20,16
       image @18,668,16,16 deco
      text @44,667,204,18 t="Settings"
- generic @264,0,728,700
-  generic @264,0,728,8
-  generic @264,8,728,684
-   generic #sheet @264,8,728,684
-    generic @264,8,728,684
-     generic #empty @264,8,728,668 sc=0,0,0,0 end
-      generic @628,24,0,68
-      group #first-run @412,92,432,516 lb="First run"
-       generic @436,116,384,64
-        generic @596,116,64,64
-         image @596,116,64,64 deco
-         image @596,116,64,64 deco
-       heading @436,192,384,32 t="Welcome to Bate"
-       text @436,236,384,36 t="Choose how your bots reach a model. Bate then makes your first bot to talk to."
-       generic @436,284,384,256
-        generic @436,284,384,58
-         button #first-run-chatgpt @436,284,384,58 lb="Sign in with ChatGPT" tab
-          generic @452,296,328,34
-           text @452,296,328,18 t="Sign in with ChatGPT"
-           text @452,314,328,16 t="Your plan. Opens the browser."
-          image @788,305,16,16 deco
-        generic @436,350,384,58
-         disclosure #first-claude-plan @436,350,384,58
-          summary #first-claude-plan/summary @436,350,384,58 lb="Claude Code on this Mac, with your own Claude plan" tab
-           generic @452,362,328,34
-            text @452,362,328,18 t="Claude Code on this Mac, with your own Claude plan"
-            text @452,380,328,16 t="The Claude Code you have, on your subscription."
-           image @788,371,16,16 deco
-        generic @436,416,384,58
-         disclosure #first-claude @436,416,384,58
-          summary #first-claude/summary @436,416,384,58 lb="Claude API key" tab
-           generic @452,428,328,34
-            text @452,428,328,18 t="Claude API key"
-            text @452,446,328,16 t="Claude models, billed by Anthropic."
-           image @788,437,16,16 deco
-        generic @436,482,384,58
-         disclosure #first-server @436,482,384,58
-          summary #first-server/summary @436,482,384,58 lb="Another model server" tab
-           generic @452,494,328,34
-            text @452,494,328,18 t="Another model server"
-            text @452,512,328,16 t="A local or hosted server, by its address."
-           image @788,503,16,16 deco
-       button #first-run-later @436,552,384,32 lb="Set up later" tab
-        text @592.22,560,71.57,16 t="Set up later"
-      generic @628,608,0,68
-     generic @264,676,728,16
-  generic @264,692,728,8
- generic @992,0,8,700
+ generic #sheet @264,0,736,700
+  generic @264,0,736,700
+   generic #empty @264,0,736,684 sc=0,0,0,0 end
+    generic @632,16,0,76
+    group #first-run @416,92,432,516 lb="First run"
+     generic @440,116,384,64
+      generic @600,116,64,64
+       image @600,116,64,64 deco
+       image @600,116,64,64 deco
+     heading @440,192,384,32 t="Welcome to Bate"
+     text @440,236,384,36 t="Choose how your bots reach a model. Bate then makes your first bot to talk to."
+     generic @440,284,384,256
+      generic @440,284,384,58
+       button #first-run-chatgpt @440,284,384,58 lb="Sign in with ChatGPT" tab
+        generic @456,296,328,34
+         text @456,296,328,18 t="Sign in with ChatGPT"
+         text @456,314,328,16 t="Your plan. Opens the browser."
+        image @792,305,16,16 deco
+      generic @440,350,384,58
+       disclosure #first-claude-plan @440,350,384,58
+        summary #first-claude-plan/summary @440,350,384,58 lb="Claude Code on this Mac, with your own Claude plan" tab
+         generic @456,362,328,34
+          text @456,362,328,18 t="Claude Code on this Mac, with your own Claude plan"
+          text @456,380,328,16 t="The Claude Code you have, on your subscription."
+         image @792,371,16,16 deco
+      generic @440,416,384,58
+       disclosure #first-claude @440,416,384,58
+        summary #first-claude/summary @440,416,384,58 lb="Claude API key" tab
+         generic @456,428,328,34
+          text @456,428,328,18 t="Claude API key"
+          text @456,446,328,16 t="Claude models, billed by Anthropic."
+         image @792,437,16,16 deco
+      generic @440,482,384,58
+       disclosure #first-server @440,482,384,58
+        summary #first-server/summary @440,482,384,58 lb="Another model server" tab
+         generic @456,494,328,34
+          text @456,494,328,18 t="Another model server"
+          text @456,512,328,16 t="A local or hosted server, by its address."
+         image @792,503,16,16 deco
+     button #first-run-later @440,552,384,32 lb="Set up later" tab
+      text @596.22,560,71.57,16 t="Set up later"
+    generic @632,608,0,76
+   generic @264,684,736,16

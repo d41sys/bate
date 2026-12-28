@@ -11,8 +11,8 @@ use crate::app::App;
 use crate::brand_icons::{BrandNamespace, brand_glyph};
 use crate::controls::words;
 use crate::forms::{self, Kind};
+use crate::panel::page;
 use crate::resource::Resource;
-use crate::routines::page;
 use crate::state::Bot;
 use crate::tokens::*;
 use serde::Deserialize;
@@ -225,7 +225,7 @@ pub fn body(app: &App, cx: &Cx, k: &Tokens, bot: &Bot) -> V {
     for c in channels.iter().flatten() {
         flow.push(SPACE_4, 0.0, one(cx, app, k, bot, c));
     }
-    page("channels-page", flow.col())
+    page("channels-page", flow.flush().col())
 }
 
 /// One chat app: its name over a card with the token, what can be done with it, the code of a

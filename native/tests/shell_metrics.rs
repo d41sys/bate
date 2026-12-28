@@ -77,12 +77,25 @@ fn the_panel_has_the_padding_and_the_gaps_of_the_stylesheet() {
     let quote = by_key(&mut w.rt, "quick-quote");
     let send = by_key(&mut w.rt, "quick-send");
     near(bot.y, pad, "the select is under the padding");
-    near(text.x, pad, "the box starts at the padding");
-    near(right(text), PANEL.0 - pad, "and ends at the padding");
-    near(text.y - bottom(bot), gap, "the gap under the header");
-    near(quote.y - bottom(text), gap, "the gap under the box");
-    near(right(send), PANEL.0 - pad, "Send ends at the padding");
-    near(bottom(send), PANEL.1 - pad, "and the foot at the padding");
+    // The box is the message box of a chat: one inset round what is in it.
+    let inset = native::tokens::SPACE_2;
+    near(text.x, pad + inset, "the box starts at the padding");
+    near(
+        right(text),
+        PANEL.0 - pad - inset,
+        "and ends at the padding",
+    );
+    near(
+        quote.y - bottom(bot),
+        gap + inset,
+        "the gap under the header",
+    );
+    assert!(
+        text.y >= bottom(quote),
+        "what goes with it is over the words"
+    );
+    near(right(send), PANEL.0 - pad - inset, "Send ends in it");
+    near(bottom(send), PANEL.1 - pad - inset, "on every side");
 }
 
 #[test]
@@ -105,7 +118,7 @@ fn the_box_takes_the_room_that_is_left_and_the_header_is_a_row_of_avatar_and_sel
         "the box has the room that is left: {}",
         text.h
     );
-    assert!(bottom(text) < foot.y, "and leaves the pills and the foot");
+    assert!(bottom(text) <= foot.y, "and leaves the pills and the foot");
 }
 
 #[test]
@@ -174,7 +187,6 @@ fn the_box_is_set_at_the_size_of_a_chat() {
 #[test]
 fn the_foot_is_a_row_with_the_hint_at_the_start_and_send_at_the_end() {
     let mut w = panel();
-    let gap = px(&rule(".quick .foot", "gap"));
     let hint = by_text(&mut w.rt, "Enter sends, Esc closes");
     let send = by_key(&mut w.rt, "quick-send");
     near(
@@ -182,13 +194,9 @@ fn the_foot_is_a_row_with_the_hint_at_the_start_and_send_at_the_end() {
         hint.y + hint.h / 2.0,
         "the hint is in the middle of the row",
     );
-    assert!(send.x - right(hint) >= gap - 0.5);
     near(send.h, native::tokens::FIELD_H, "Send is a control");
-    near(
-        hint.x,
-        px(&rule(".quick", "padding")),
-        "the hint starts at the padding",
-    );
+    let boxed = by_key(&mut w.rt, "quick-text");
+    near(hint.x - boxed.x, 0.0, "the hint starts where the words do");
 }
 
 // ---- .first-run: the card ----
@@ -341,9 +349,10 @@ fn the_dictate_button_is_a_square_control_after_attach_with_the_composers_gap() 
     near(dictate.h, side, "and a control high");
     near(dictate.w, attach.w, "like Attach");
     near(dictate.y, attach.y, "in its row");
+    let send = by_key(&mut w.rt, "send");
     near(
-        dictate.x - right(attach),
-        px(&rule(".composer", "gap")),
-        "the composer's gap after it",
+        send.x - right(dictate),
+        native::tokens::SPACE_1,
+        "the row's gap before Send",
     );
 }

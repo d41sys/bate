@@ -394,6 +394,7 @@ fn settings_and_a_bots_engine_offer_the_same_choice() {
         ],
     );
 
+    press(&mut w, native::settings::BACK);
     press(&mut w, "bot-b1");
     go_page(&mut w, SETTINGS_PAGE);
     done(&mut w);

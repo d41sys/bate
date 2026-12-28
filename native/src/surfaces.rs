@@ -654,7 +654,6 @@ pub fn body(app: &App, _cx: &Cx, k: &Tokens, project: &Project) -> V {
                 .role(Role::List)
                 .label("Surfaces of the project")
                 .gap(SPACE_2)
-                .pad_xy(0.0, SPACE_4)
                 .children(surfaces.iter().map(|s| {
                     let uri = s["uri"].as_str().unwrap_or_default().to_owned();
                     let name = s["name"].as_str().unwrap_or_default().to_owned();
@@ -687,7 +686,7 @@ pub fn body(app: &App, _cx: &Cx, k: &Tokens, project: &Project) -> V {
     } else {
         note(k, "Loading…").key("surfaces-loading")
     };
-    forms::page("surfaces-page", THREAD_W, inner)
+    crate::panel::page("surfaces-page", inner)
 }
 
 // ---- The surface in the pane ----

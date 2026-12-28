@@ -117,192 +117,342 @@ generic @0,0,900,760
      text @117.82,728.5,62.68,15 t="Resume all"
     button #pause-all @188.51,720,67.49,32 lb="Pause all" tab
      text @196.51,728.5,51.49,15 t="Pause all"
- generic @264,0,628,760
-  generic @264,0,628,8
-  generic @264,8,628,744
-   generic #sheet @264,8,628,744
-    generic #header @264,8,628,71
-     generic @264,78,628,1
-     generic @276,12,592,67
-      generic @276,12,592,32
-       generic @276,12,592,32
-        generic @276,13,474.12,30
-         generic @288,13,140.11,30
-          generic @288,13,69.44,30
-           button #crumb @288,13,49.1,30 lb="Orchard" tab
-            text @288,19,49.1,18 t="Orchard"
-           text @345.1,18,4.34,20 t="/"
-          generic #page-menu @357.44,18,70.68,20
-           generic @357.44,18,20,20
-            text @362.07,20.5,10.74,15 t="M"
-           heading @385.44,18,42.68,20 t="Maple"
-         text @440.11,20,35.03,16 t="Ready"
-        button #routines-new @758.12,12,109.88,32 lb="New routine…" tab
-         text @770.12,20,85.88,16 t="New routine…"
-      generic @276,44,592,35
-       tablist #page-menu-list @276,44,592,34 lb="Pages of Maple"
-        tab #page-menu-list:0 @276,44,53.29,34 lb="Chat"
-         generic @276,48,53.29,24
-          text @276,48,53.29,24 t="Chat"
-         generic @276,76,53.29,2
-        tab #page-menu-list:1 @333.29,44,79.32,34 lb="Routines" tab
-         generic @333.29,48,79.32,24
-          text @333.29,48,79.32,24 t="Routines"
-         generic #page-menu-list:1:bar @333.29,76,79.32,2
-        tab #page-menu-list:2 @416.61,44,74.67,34 lb="Memory"
-         generic @416.61,48,74.67,24
-          text @416.61,48,74.67,24 t="Memory"
-         generic @416.61,76,74.67,2
-        tab #page-menu-list:3 @495.27,44,81.68,34 lb="Channels"
-         generic @495.27,48,81.68,24
-          text @495.27,48,81.68,24 t="Channels"
-         generic @495.27,76,81.68,2
-        tab #page-menu-list:4 @580.95,44,75.66,34 lb="Settings"
-         generic @580.95,48,75.66,24
-          text @580.95,48,75.66,24 t="Settings"
-         generic @580.95,76,75.66,2
-       generic @276,78,592,1
-    generic #routines-page @264,79,628,673 sc=0,0,0,37
-     generic @288,79,580,686
-      generic @288,79,580,686
-       generic @288,79,580,686
-        generic @288,79,580,12
-        generic @288,91,580,400
-         generic #routine-r1 @288,91,580,152
-          generic @304,103,548,34
-           generic @304,103,365.54,34
-            generic @304,103,365.54,18
-             heading @304,103,93.35,18 t="Morning digest"
-             generic @397.35,112,4,0
-            text @304,121,365.54,16 t="Every day at 08:00, this Mac's time"
-           generic @681.54,103,170.46,32
-            button #routine-r1-test @681.54,106,65.46,26 lb="Run now" tab
-             text @689.54,111.5,49.46,15 t="Run now"
-            switch #routine-r1-on @755,110,57,18 lb="Morning digest" ck tab
-             generic @755,111,28,16
-              generic #routine-r1-on:pre @758,119,12,0
-              generic #routine-r1-on:knob @770,114,10,10
-              generic #routine-r1-on:post @780,119,0,0
-             text @791,111,17.74,16 t="On"
-            generic @820,103,32,32
-             button #routine-r1-more @820,103,32,32 lb="More actions: Morning digest" tab tip="More actions"
-              image @829,112,14,14 deco
-          generic @304,149,548,52
-           text @304,149,548,16 t="Next run: Tomorrow 11:45. Last run: Today 11:45, done"
-           text @304,167,548,16 t="Used 18,840 tokens"
-           text @304,185,548,16 t="From a paired chat: write /run Morning digest"
-          generic @304,213,548,18
-           generic @304,213,548,18
-            disclosure #routines:b1:runs-open:r1 @304,213,68.82,18
-             summary #routines:b1:runs-open:r1/summary @304,213,68.82,18 lb="Past runs" tab
-              image @304,216,12,12 deco
-              generic @320,213,52.82,18
-               text @320,213,52.82,18 t="Past runs"
-            disclosure #routines:b1:notepad-open:r1 @388.82,213,64.44,18
-             summary #routines:b1:notepad-open:r1/summary @388.82,213,64.44,18 lb="Notepad" tab
-              image @388.82,216,12,12 deco
-              generic @404.82,213,48.44,18
-               text @404.82,213,48.44,18 t="Notepad"
-         generic #routine-r2 @288,251,580,116
-          generic @304,263,548,34
-           generic @304,263,365.54,34
-            generic @304,263,365.54,18
-             heading @304,263,115.21,18 t="Check Quill's work"
-             generic @419.21,272,4,0
-            text @304,281,365.54,16 t="After Quill finishes a turn"
-           generic @681.54,263,170.46,32
-            button #routine-r2-test @681.54,266,65.46,26 lb="Run now" tab
-             text @689.54,271.5,49.46,15 t="Run now"
-            switch #routine-r2-on @755,270,57,18 lb="Check Quill's work" ck tab
-             generic @755,271,28,16
-              generic #routine-r2-on:pre @758,279,12,0
-              generic #routine-r2-on:knob @770,274,10,10
-              generic #routine-r2-on:post @780,279,0,0
-             text @791,271,17.74,16 t="On"
-            generic @820,263,32,32
-             button #routine-r2-more @820,263,32,32 lb="More actions: Check Quill's work" tab tip="More actions"
-              image @829,272,14,14 deco
-          generic @304,309,548,16
-           text @304,309,548,16 t="Last run: Today 18:45 (after another bot), done"
-          generic @304,337,548,18
-           generic @304,337,548,18
-            disclosure #routines:b1:runs-open:r2 @304,337,68.82,18
-             summary #routines:b1:runs-open:r2/summary @304,337,68.82,18 lb="Past runs" tab
-              image @304,340,12,12 deco
-              generic @320,337,52.82,18
-               text @320,337,52.82,18 t="Past runs"
-            disclosure #routines:b1:notepad-open:r2 @388.82,337,64.44,18
-             summary #routines:b1:notepad-open:r2/summary @388.82,337,64.44,18 lb="Notepad" tab
-              image @388.82,340,12,12 deco
-              generic @404.82,337,48.44,18
-               text @404.82,337,48.44,18 t="Notepad"
-         generic #routine-r3 @288,375,580,116
-          generic @304,387,548,34
-           generic @304,387,365.54,34
-            generic @304,387,365.54,18
-             heading @304,387,70.16,18 t="New issues"
-             generic @374.16,396,4,0
-            text @304,405,365.54,16 t="Watches tracker: list_issues, every 15 minutes"
-           generic @681.54,387,170.46,32
-            button #routine-r3-test @681.54,390,65.46,26 lb="Run now" tab
-             text @689.54,395.5,49.46,15 t="Run now"
-            switch #routine-r3-on @755,394,57,18 lb="New issues" ck=false tab
-             generic @755,395,28,16
-              generic #routine-r3-on:pre @758,403,0,0
-              generic #routine-r3-on:knob @758,398,10,10
-              generic #routine-r3-on:post @768,403,12,0
-             text @791,395,19.74,16 t="Off"
-            generic @820,387,32,32
-             button #routine-r3-more @820,387,32,32 lb="More actions: New issues" tab tip="More actions"
-              image @829,396,14,14 deco
-          generic @304,433,548,16
-           text @304,433,548,16 t="Last check Today 21:25: no change"
-          generic @304,461,548,18
-           generic @304,461,548,18
-            disclosure #routines:b1:runs-open:r3 @304,461,68.82,18
-             summary #routines:b1:runs-open:r3/summary @304,461,68.82,18 lb="Past runs" tab
-              image @304,464,12,12 deco
-              generic @320,461,52.82,18
-               text @320,461,52.82,18 t="Past runs"
-            disclosure #routines:b1:notepad-open:r3 @388.82,461,64.44,18
-             summary #routines:b1:notepad-open:r3/summary @388.82,461,64.44,18 lb="Notepad" tab
-              image @388.82,464,12,12 deco
-              generic @404.82,461,48.44,18
-               text @404.82,461,48.44,18 t="Notepad"
-        generic @288,491,580,24
-        generic @288,515,580,18
-         heading @288,515,580,18 t="Later turns"
-        generic @288,533,580,8
-        text @288,541,580,18 t="Turns the bot set for itself. Each runs once, when it is due, or when the bot is free after that."
-        generic @288,559,580,8
-        generic @288,567,580,190
-         generic #later-1 @288,567,580,58
-          generic @304,579,548,34
-           generic @304,579,480.27,34
-            heading @304,579,480.27,18 t="Tomorrow 08:00"
-            text @304,597,480.27,16 t="Ask whether the jam has set."
-           generic @796.27,583,55.73,26
-            button #later-1-cancel @796.27,583,55.73,26 lb="Cancel the later turn: Ask whether the jam has set." tab
-             text @804.27,588.5,39.73,15 t="Cancel"
-         generic #later-2 @288,633,580,58
-          generic @304,645,548,34
-           generic @304,645,480.27,34
-            heading @304,645,480.27,18 t="Thu 17:30"
-            text @304,663,480.27,16 t="Ask what to do with the leftover plums."
-           generic @796.27,649,55.73,26
-            button #later-2-cancel @796.27,649,55.73,26 lb="Cancel the later turn: Ask what to do with the leftover plums." tab
-             text @804.27,654.5,39.73,15 t="Cancel"
-         generic #later-3 @288,699,580,58
-          generic @304,711,548,34
-           generic @304,711,480.27,34
-            heading @304,711,480.27,18 t="Wed 09:00"
-            text @304,729,480.27,16 t="Look at the pear trees again."
-           generic @796.27,715,55.73,26
-            button #later-3-cancel @796.27,715,55.73,26 lb="Cancel the later turn: Look at the pear trees again." tab
-             text @804.27,720.5,39.73,15 t="Cancel"
-        generic @288,757,580,8
-  generic @264,752,628,8
- generic @892,0,8,760
+ generic #sheet @264,0,636,760
+  generic #header @264,0,636,56
+   generic @288,16,378.95,24
+    generic @288,16,74.68,24
+     generic #page-menu @288,16,74.68,24
+      generic @288,16,24,24
+       text @294.28,20.5,11.44,15 t="M"
+      heading @320,18,42.68,20 t="Maple"
+    text @370.68,20,35.03,16 t="Ready"
+   button #conversation-chip @674.95,15,173.05,26 lb="Conversation: Notes about the orchard. Choose another" tab tip="Notes about the orchard"
+    text @682.95,20,141.05,16 t="Notes about the orchard"
+    image @828,22,12,12 deco
+   button #panel-toggle @856,12,32,32 lb="Close the panel" tab tip="Close the panel"
+    image @865,21,14,14 deco
+  generic #find-place @264,56,636,0
+  generic #mail-lane @264,56,636,50
+   generic @264,56,636,42
+    generic #mail @288,56,588,42
+     disclosure #mail-open @304,68,556,18
+      summary #mail-open/summary @304,68,556,18 lb="Messages with other bots, 2 open" tab
+       image @304,71,12,12 deco
+       generic @320,68,212.99,18
+        text @320,68,212.99,18 t="Messages with other bots, 2 open"
+  generic #log-rows-b1-c-b1 @264,106,636,542
+   generic #log @264,106,636,542 sc=0,579,0,579 end
+    list #rows-b1-c-b1 @264,-473,636,1121 ls=8,3,7
+     generic #14 @264,-193,636,587 i=3
+      generic @288,-193,588,587
+       generic #m14 @288,-185,588,571
+        text #m14/b1 @288,-185,588,24 t="I grouped the notes by tree and wrote an index. Here is what changed:"
+        heading #m14/b2 @288,-153,588,32 t="Changes"
+        list #m14/b3 @288,-113,588,82
+         generic @288,-113,8,82
+         generic #m14/b3/items @296,-113,580,82
+          listitem #m14/b3/i0 @296,-113,580,24
+           generic @296,-113,22,24
+            text #m14/b3/i0/m @296,-113,22,24 t="•"
+           generic #m14/b3/i0/body @326,-113,550,24
+            text #m14/b3/i0/0 @326,-113,550,24 t="Moved pears and apples into their own folders"
+          listitem #m14/b3/i1 @296,-85,580,25
+           generic @296,-85,22,25
+            text #m14/b3/i1/m @296,-85,22,24 t="•"
+           generic #m14/b3/i1/body @326,-85,550,25
+            text #m14/b3/i1/0 @326,-85,550,25 t="Added notes/index.md that links to each"
+          listitem #m14/b3/i2 @296,-56,580,25
+           generic @296,-56,22,25
+            text #m14/b3/i2/m @296,-56,22,24 t="•"
+           generic #m14/b3/i2/body @326,-56,550,25
+            text #m14/b3/i2/0 @326,-56,550,25 t="Left plums alone, because there is no note for it yet"
+        generic #m14/b4 @288,-23,588,17
+         generic #m14/b4/line @288,-15,588,1
+        text #m14/b5 @288,2,588,24 t="The index is small:"
+        generic #m14/b6 @288,34,588,152
+         generic #m14/b6/strip @288,34,588,32
+          text #m14/b6/label @304,42.5,23,15 t="rust"
+          button #m14/b6/copy @797.09,38,62.91,24 lb="Copy code" tab
+           image @805.09,43.5,13,13 deco
+           text @822.09,42.5,29.91,15 t="Copy"
+         generic #m14/b6/body @288,66,588,120 sc=0,0,0,0 end
+          text #m14/b6/code @304,78,341.23,96 t="fn ripe(kind: &str) -> bool {\n    // Two of the three kinds are ready.\n    matches!(kind, \"pear\" | \"apple\")\n}"
+        generic #m14/b7 @288,194,588,128 sc=0,0,0,0 end
+         generic @288,194,588,128
+          generic #m14/b7/box @288,194,231.73,128
+           generic #m14/b7/grid @288,194,231.73,128
+            generic #m14/b7/r0c0 @288,194,63.61,32
+             generic #m14/b7/r0c0/rule @288,225,63.61,1
+             text #m14/b7/r0c0/t @288,198,39.61,24 t="Tree"
+            generic #m14/b7/r0c1 @351.61,194,68.49,32
+             generic #m14/b7/r0c1/rule @351.61,225,68.49,1
+             text #m14/b7/r0c1/t @351.61,198,44.49,24 t="Ready"
+            generic #m14/b7/r0c2 @420.1,194,99.63,32
+             generic #m14/b7/r0c2/rule @420.1,225,99.63,1
+             text #m14/b7/r0c2/t @420.1,198,75.63,24 t="Pick"
+            generic #m14/b7/r1c0 @288,226,63.61,32
+             text #m14/b7/r1c0/t @288,230,39.61,24 t="Pear"
+            generic #m14/b7/r1c1 @351.61,226,68.49,32
+             text #m14/b7/r1c1/t @351.61,230,44.49,24 t="yes"
+            generic #m14/b7/r1c2 @420.1,226,99.63,32
+             text #m14/b7/r1c2/t @420.1,230,75.63,24 t="September"
+            generic #m14/b7/r2c0 @288,258,63.61,32
+             text #m14/b7/r2c0/t @288,262,39.61,24 t="Apple"
+            generic #m14/b7/r2c1 @351.61,258,68.49,32
+             text #m14/b7/r2c1/t @351.61,262,44.49,24 t="yes"
+            generic #m14/b7/r2c2 @420.1,258,99.63,32
+             text #m14/b7/r2c2/t @420.1,262,75.63,24 t="October"
+            generic #m14/b7/r3c0 @288,290,63.61,32
+             text #m14/b7/r3c0/t @288,294,39.61,24 t="Plum"
+            generic #m14/b7/r3c1 @351.61,290,68.49,32
+             text #m14/b7/r3c1/t @351.61,294,44.49,24 t="no"
+            generic #m14/b7/r3c2 @420.1,290,99.63,32
+             text #m14/b7/r3c2/t @420.1,294,75.63,24 t="later"
+        generic #m14/b8 @288,330,588,24
+         generic #m14/b8/bar @288,330,3,24
+         generic #m14/b8/body @303,330,573,24
+          text #m14/b8/0 @303,330,573,24 t="Nothing was deleted; every note is still where it was, one folder down."
+        text #m14/b9 @288,362,588,24 t="Tell me if you want the plums written up too."
+       generic @820,364,56,30
+        button #copy-reply-14 @822,366,26,26 lb="Copy the reply" tab tip="Copy the reply"
+         image @828,372,14,14 deco
+        button #read-14 @848,366,26,26 lb="Read aloud" tab tip="Read aloud"
+         image @854,372,14,14 deco
+     generic #17 @264,394,636,92 i=4
+      generic @264,394,636,16
+      generic @264,410,636,76
+       group @288,410,588,76 lb="You"
+        generic #said-17 @525.21,418,350.79,38
+         generic @537.21,426,326.79,22
+          text @537.21,426,326.79,22 t="Yes, please. Start with the plums and keep it short."
+        generic @736.21,460,139.79,26
+         generic @736.21,460,104,26
+          button #copy-17 @736.21,460,26,26 lb="Copy the message" tab tip="Copy the message"
+           image @742.21,466,14,14 deco
+          button #retry-17 @762.21,460,26,26 lb="Retry" tab tip="Retry: send it again"
+           image @768.21,466,14,14 deco
+          button #edit-17 @788.21,460,26,26 lb="Edit" tab tip="Edit"
+           image @794.21,466,14,14 deco
+          button #fork-17 @814.21,460,26,26 lb="Fork" tab tip="Fork: a new conversation from before this message; this one stays as it is"
+           image @820.21,466,14,14 deco
+         text @844.21,465,31.79,16 t="09:31"
+     generic #19 @264,486,636,46 i=5
+      group @288,486,588,46 lb="Maple"
+       generic @288,494,588,30
+        disclosure #run-19 @279.5,494,235.23,30
+         summary #run-19/summary @279.5,494,235.23,30 lb="Wrote notes/plums.md" tab
+          image @283.5,503,12,12 deco
+          image @303.5,502,14,14 deco
+          text @325.5,500,140.74,18 t="Wrote notes/plums.md"
+          text @474.24,501,16.49,16 t="7 s"
+          image @498.73,503,12,12 deco
+        generic @522.73,496,90.05,26
+         button #see-changes-19 @522.73,496,90.05,26 lb="See changes" tab
+          text @530.73,501.5,74.05,15 t="See changes"
+     generic #21 @264,532,636,74 i=6
+      generic @288,532,588,74
+       generic #m21 @288,540,588,24
+        text #m21/b1 @288,540,588,24 t="Started the plum note; it needs a few more facts, so I stopped here."
+       generic @281,568,56,30
+        button #copy-reply-21 @283,570,26,26 lb="Copy the reply" tab tip="Copy the reply"
+         image @289,576,14,14 deco
+        button #read-21 @309,570,26,26 lb="Read aloud" tab tip="Read aloud"
+         image @315,576,14,14 deco
+     generic #22 @264,606,636,42 i=7
+      generic @288,606,588,42
+       generic @288,614,588,26
+        image @288,620,14,14 deco
+        text @310,618,55.12,18 t="Stopped."
+        button #retry-turn @373.12,614,47.04,26 lb="Retry" tab
+         text @381.12,619.5,31.04,15 t="Retry"
+  generic #asks @264,648,636,0
+   generic #asks-rows-b1-c-b1 @264,648,636,0
+  generic @264,648,636,112
+   generic @264,648,636,8
+   generic @264,656,636,104
+    generic @264,656,636,88
+     generic #box @288,656,588,88
+      generic #box-top @296,664,572,0
+      generic @296,664,572,40
+       textbox #composer @296,664,572,40 v="" ph="Message Maple" multi tab sc=0,0,0,0 end
+      generic @296,704,572,32
+       button #attach @296,704,32,32 lb="Attach files, teach a task or plan first" tab tip="Attach text, code, PDF, Office files or pictures, up to 25 MiB each, or teach a task"
+        image @305,713,14,14 deco
+       generic @332,720,329.22,0
+       image #meter @665.22,704,32,32 lb="Context 40% full: 109k of 272k tokens. Past 80% the bot summarises the older messages." tab tip="Context 40% full: 109k of 272k tokens. Past 80% the bot summarises the older messages."
+        progressbar #meter-ring @673.22,712,16,16 lb="Context used"
+         image @673.22,712,16,16 deco trim_end=1 trim_start=0
+         image #meter-ring:arc @673.22,712,16,16 deco trim_end=0.4 trim_start=0
+       button #model-chip @701.22,704,94.78,32 lb="Model: model-one. This bot" tab tip="This bot uses model-one. Other bots keep their own."
+        text @709.22,712,62.78,16 t="model-one"
+        image @776,714,12,12 deco
+       button #dictate @800,704,32,32 lb="Dictate" tab tip="Dictate with the system's Dictation (on this Mac)"
+        image @809,713,14,14 deco
+       button #send @836,704,32,32 lb="Send" dis tip="Send (Enter)"
+        image @845,713,14,14 deco dis
+    generic @264,744,636,16
+ button #panel-scrim @0,0,900,760 lb="Close the panel"
+ generic #panel-place @412,0,488,760 ovl side="left"
+  generic @412,0,488,760
+   generic @412,0,8,760
+    generic #panel-grip @412,16,8,728 lb="Resize the panel" tab
+   group #panel @420,0,480,760 lb="Panel"
+    generic #panel-head @420,0,480,56
+     radiogroup #page-menu-list @428,12,353.4,32 lb="Pages of the bot"
+      radio #page-menu-list:0 @432,16,85.6,24 lb="Routines" ck tab
+       generic #page-menu-list:pill:0 @432,16,85.6,24
+       text @448.99,20.5,51.63,15 t="Routines"
+      radio #page-menu-list:1 @518.6,16,85.6,24 lb="Memory" ck=false tab
+       text @537.8,20.5,47.19,15 t="Memory"
+      radio #page-menu-list:2 @605.2,16,85.6,24 lb="Channels" ck=false tab
+       text @621.1,20.5,53.81,15 t="Channels"
+      radio #page-menu-list:3 @691.8,16,85.6,24 lb="Settings" ck=false tab
+       text @710.48,20.5,48.25,15 t="Settings"
+     generic @789.4,28,58.6,0
+     button #panel-close @856,12,32,32 lb="Close the panel" tab tip="Close (Esc)"
+      image @865,21,14,14 deco
+    generic @420,56,480,704
+     generic #panel-tools @420,56,480,44
+      text @428,63,338.12,18 t="What it does by itself"
+      button #routines-new @774.12,56,109.88,32 lb="New routine…" tab
+       text @786.12,64,85.88,16 t="New routine…"
+     generic #routines-page @420,100,480,660 sc=0,0,0,64
+      generic @428,100,456,708
+       generic @428,100,456,0
+       generic @428,100,456,416
+        generic #routine-r1 @428,100,456,152
+         generic @444,112,424,34
+          generic @444,112,241.54,34
+           generic @444,112,241.54,18
+            heading @444,112,93.35,18 t="Morning digest"
+            generic @537.35,121,4,0
+           text @444,130,241.54,16 t="Every day at 08:00, this Mac's time"
+          generic @697.54,112,170.46,32
+           button #routine-r1-test @697.54,115,65.46,26 lb="Run now" tab
+            text @705.54,120.5,49.46,15 t="Run now"
+           switch #routine-r1-on @771,119,57,18 lb="Morning digest" ck tab
+            generic @771,120,28,16
+             generic #routine-r1-on:pre @774,128,12,0
+             generic #routine-r1-on:knob @786,123,10,10
+             generic #routine-r1-on:post @796,128,0,0
+            text @807,120,17.74,16 t="On"
+           generic @836,112,32,32
+            button #routine-r1-more @836,112,32,32 lb="More actions: Morning digest" tab tip="More actions"
+             image @845,121,14,14 deco
+         generic @444,158,424,52
+          text @444,158,424,16 t="Next run: Tomorrow 11:45. Last run: Today 11:45, done"
+          text @444,176,424,16 t="Used 18,840 tokens"
+          text @444,194,424,16 t="From a paired chat: write /run Morning digest"
+         generic @444,222,424,18
+          generic @444,222,424,18
+           disclosure #routines:b1:runs-open:r1 @444,222,68.82,18
+            summary #routines:b1:runs-open:r1/summary @444,222,68.82,18 lb="Past runs" tab
+             image @444,225,12,12 deco
+             generic @460,222,52.82,18
+              text @460,222,52.82,18 t="Past runs"
+           disclosure #routines:b1:notepad-open:r1 @528.82,222,64.44,18
+            summary #routines:b1:notepad-open:r1/summary @528.82,222,64.44,18 lb="Notepad" tab
+             image @528.82,225,12,12 deco
+             generic @544.82,222,48.44,18
+              text @544.82,222,48.44,18 t="Notepad"
+        generic #routine-r2 @428,260,456,116
+         generic @444,272,424,34
+          generic @444,272,241.54,34
+           generic @444,272,241.54,18
+            heading @444,272,115.21,18 t="Check Quill's work"
+            generic @559.21,281,4,0
+           text @444,290,241.54,16 t="After Quill finishes a turn"
+          generic @697.54,272,170.46,32
+           button #routine-r2-test @697.54,275,65.46,26 lb="Run now" tab
+            text @705.54,280.5,49.46,15 t="Run now"
+           switch #routine-r2-on @771,279,57,18 lb="Check Quill's work" ck tab
+            generic @771,280,28,16
+             generic #routine-r2-on:pre @774,288,12,0
+             generic #routine-r2-on:knob @786,283,10,10
+             generic #routine-r2-on:post @796,288,0,0
+            text @807,280,17.74,16 t="On"
+           generic @836,272,32,32
+            button #routine-r2-more @836,272,32,32 lb="More actions: Check Quill's work" tab tip="More actions"
+             image @845,281,14,14 deco
+         generic @444,318,424,16
+          text @444,318,424,16 t="Last run: Today 18:45 (after another bot), done"
+         generic @444,346,424,18
+          generic @444,346,424,18
+           disclosure #routines:b1:runs-open:r2 @444,346,68.82,18
+            summary #routines:b1:runs-open:r2/summary @444,346,68.82,18 lb="Past runs" tab
+             image @444,349,12,12 deco
+             generic @460,346,52.82,18
+              text @460,346,52.82,18 t="Past runs"
+           disclosure #routines:b1:notepad-open:r2 @528.82,346,64.44,18
+            summary #routines:b1:notepad-open:r2/summary @528.82,346,64.44,18 lb="Notepad" tab
+             image @528.82,349,12,12 deco
+             generic @544.82,346,48.44,18
+              text @544.82,346,48.44,18 t="Notepad"
+        generic #routine-r3 @428,384,456,132
+         generic @444,396,424,50
+          generic @444,396,241.54,50
+           generic @444,396,241.54,18
+            heading @444,396,70.16,18 t="New issues"
+            generic @514.16,405,4,0
+           text @444,414,241.54,32 t="Watches tracker: list_issues, every 15 minutes"
+          generic @697.54,396,170.46,32
+           button #routine-r3-test @697.54,399,65.46,26 lb="Run now" tab
+            text @705.54,404.5,49.46,15 t="Run now"
+           switch #routine-r3-on @771,403,57,18 lb="New issues" ck=false tab
+            generic @771,404,28,16
+             generic #routine-r3-on:pre @774,412,0,0
+             generic #routine-r3-on:knob @774,407,10,10
+             generic #routine-r3-on:post @784,412,12,0
+            text @807,404,19.74,16 t="Off"
+           generic @836,396,32,32
+            button #routine-r3-more @836,396,32,32 lb="More actions: New issues" tab tip="More actions"
+             image @845,405,14,14 deco
+         generic @444,458,424,16
+          text @444,458,424,16 t="Last check Today 21:25: no change"
+         generic @444,486,424,18
+          generic @444,486,424,18
+           disclosure #routines:b1:runs-open:r3 @444,486,68.82,18
+            summary #routines:b1:runs-open:r3/summary @444,486,68.82,18 lb="Past runs" tab
+             image @444,489,12,12 deco
+             generic @460,486,52.82,18
+              text @460,486,52.82,18 t="Past runs"
+           disclosure #routines:b1:notepad-open:r3 @528.82,486,64.44,18
+            summary #routines:b1:notepad-open:r3/summary @528.82,486,64.44,18 lb="Notepad" tab
+             image @528.82,489,12,12 deco
+             generic @544.82,486,48.44,18
+              text @544.82,486,48.44,18 t="Notepad"
+       generic @428,516,456,24
+       generic @428,540,456,18
+        heading @428,540,456,18 t="Later turns"
+       generic @428,558,456,8
+       text @428,566,456,36 t="Turns the bot set for itself. Each runs once, when it is due, or when the bot is free after that."
+       generic @428,602,456,8
+       generic @428,610,456,190
+        generic #later-1 @428,610,456,58
+         generic @444,622,424,34
+          generic @444,622,356.27,34
+           heading @444,622,356.27,18 t="Tomorrow 08:00"
+           text @444,640,356.27,16 t="Ask whether the jam has set."
+          generic @812.27,626,55.73,26
+           button #later-1-cancel @812.27,626,55.73,26 lb="Cancel the later turn: Ask whether the jam has set." tab
+            text @820.27,631.5,39.73,15 t="Cancel"
+        generic #later-2 @428,676,456,58
+         generic @444,688,424,34
+          generic @444,688,356.27,34
+           heading @444,688,356.27,18 t="Thu 17:30"
+           text @444,706,356.27,16 t="Ask what to do with the leftover plums."
+          generic @812.27,692,55.73,26
+           button #later-2-cancel @812.27,692,55.73,26 lb="Cancel the later turn: Ask what to do with the leftover plums." tab
+            text @820.27,697.5,39.73,15 t="Cancel"
+        generic #later-3 @428,742,456,58
+         generic @444,754,424,34
+          generic @444,754,356.27,34
+           heading @444,754,356.27,18 t="Wed 09:00"
+           text @444,772,356.27,16 t="Look at the pear trees again."
+          generic @812.27,758,55.73,26
+           button #later-3-cancel @812.27,758,55.73,26 lb="Cancel the later turn: Look at the pear trees again." tab
+            text @820.27,763.5,39.73,15 t="Cancel"
+       generic @428,800,456,8
  generic #routines-dialog:scrim @0,0,900,760 ovl
  dialog #routines-dialog @90,23.5,720,713 lb="Edit routine" ovl
   generic @115,48.5,670,663
@@ -310,7 +460,7 @@ generic @0,0,900,760
     generic @115,48.5,670,17
      heading #routines-dialog:title @115,48.5,670,17 t="Edit routine"
    generic @115,81.5,670,582
-    generic #routines-dialog-body @115,81.5,670,581 sc=0,0,0,95
+    generic #routines-dialog-body @115,81.5,670,582 sc=0,0,0,94
      generic @115,81.5,670,676
       generic @115,81.5,670,12
       generic @115,93.5,670,54
@@ -382,7 +532,6 @@ generic @0,0,900,760
          text @131,735.5,82.84,18 t="More options"
          text @213.84,736.5,297,16 t=" — a check first, output format, where the reply goes"
       generic @115,757.5,670,0
-    generic #routines-dialog-rule @115,662.5,670,1
    generic @115,679.5,670,32
     text @115,687.5,533.63,16 t="More below ↓"
     generic @656.63,679.5,128.37,32

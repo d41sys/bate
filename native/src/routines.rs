@@ -711,7 +711,7 @@ pub fn from_message(app: &mut App, message: &str) {
     }
 }
 
-/// The dialog, where it was opened from the conversation.
+/// The dialog, where it was opened from the conversation or from the page beside it.
 pub fn over_chat(app: &App, cx: &Cx, k: &Tokens, bot: &Bot) -> Option<[V; 2]> {
     let d = app.routines.ask.as_ref()?;
     Some(dialog(app, cx, k, bot, d))
@@ -1203,12 +1203,6 @@ const MORE_OPTIONS: &str = "routines:dialog:more";
 const SET_EXACTLY: &str = "routines:dialog:exact";
 
 // ---- Parts the pages of notes, mail and channels share ----
-
-/// The page under a header: a column that scrolls, `--space-5` in from the sheet's edges, its
-/// content no wider than a thread.
-pub fn page(key: &str, content: V) -> V {
-    addons::page_body(key, THREAD_W, content)
-}
 
 /// A button of a form that sends it (`form button`: the ink's fill); grey and without a press
 /// until `enabled`.
@@ -2190,11 +2184,15 @@ pub fn body(app: &App, cx: &Cx, k: &Tokens, bot: &Bot) -> V {
         ));
         flow.push(SPACE_2, SPACE_2, later_rows(app, k, &bot.id, &later));
     }
-    let mut out = col().child(flow.col());
-    if let Some(d) = &app.routines.ask {
-        out = out.children(dialog(app, cx, k, bot, d));
-    }
-    page("routines-page", out)
+    col()
+        .grow(1.0)
+        .h(0.0)
+        .child(crate::panel::tools(
+            k,
+            "What it does by itself",
+            head_actions(app, k, bot),
+        ))
+        .child(crate::panel::page("routines-page", flow.flush().col()))
 }
 
 // ---- The dialog (`Sheet.tsx` with fields as its children) ----

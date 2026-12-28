@@ -62,10 +62,10 @@ pub(crate) fn empty(k: &Tokens) -> V {
 
 fn pressed_ring(k: &Tokens, ring: V) -> V {
     row()
-        .h(CONTROL_H)
+        .h(FIELD_H)
         .shrink(0.0)
-        .pad_xy(SPACE_1, 0.0)
-        .radius(RADIUS_M)
+        .pad_xy(SPACE_2, 0.0)
+        .radius(RADIUS_PILL)
         .hover_fill(k.bg_hover)
         .cursor(Cursor::Pointer)
         .align(Align::Center)

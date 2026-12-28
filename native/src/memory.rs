@@ -11,8 +11,9 @@ use crate::addons::{self, Flow};
 use crate::app::{App, Screen};
 use crate::controls::{self, words};
 use crate::forms::{self, Kind};
+use crate::panel::page;
 use crate::resource::Resource;
-use crate::routines::{disclosure, go_button, page, plain_button};
+use crate::routines::{disclosure, go_button, plain_button};
 use crate::state::{Bot, Project};
 use crate::times;
 use crate::tokens::*;
@@ -887,7 +888,7 @@ pub fn body(app: &App, cx: &Cx, k: &Tokens, bot: &Bot) -> V {
         );
     }
     search_section(&mut flow, app, cx, k, Which::Bot(bot.id.clone()));
-    page("memory-page", flow.col())
+    page("memory-page", flow.flush().col())
 }
 
 /// The notes of a project, as its own page's body.
@@ -901,7 +902,7 @@ pub fn project_body(app: &App, cx: &Cx, k: &Tokens, project: &Project) -> V {
         "Every bot in this project reads them, and can add to them.",
     );
     search_section(&mut flow, app, cx, k, Which::Project(project.id.clone()));
-    page("memory-page", flow.col())
+    page("memory-page", flow.flush().col())
 }
 
 fn run_search(app: &mut App, default_which: &Which) {
@@ -982,6 +983,7 @@ fn search_section(flow: &mut Flow, app: &App, cx: &Cx, k: &Tokens, default_which
             }
         },
     )
+    .fill(k.bg_soft)
     .w(CONTROL_W_SHORT + SPACE_5);
 
     flow.push(
@@ -1017,6 +1019,7 @@ fn search_section(flow: &mut Flow, app: &App, cx: &Cx, k: &Tokens, default_which
                 .max_len(200)
                 .on_submit(move |app: &mut App, _| run_search(app, &w_submit))
                 .build(cx)
+                .fill(k.bg_soft)
                 .w(0.0)
                 .grow(1.0),
         )

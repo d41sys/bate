@@ -1,227 +1,129 @@
 generic @0,0,1000,700
  generic @0,0,264,700
   generic #side-bar @0,0,264,56
-   generic @192,12,32,32
-    button #new @192,12,32,32 lb="New bot, project or room" tab tip="New bot, project or room"
-     image @201,21,14,14 deco
-   button #new-conversation @224,12,32,32 lb="New conversation" tab tip="New conversation"
-    image @233,21,14,14 deco
-  generic @0,56,264,604
-   generic #sidebar @0,56,264,604 sc=0,0,0,0 end
-    generic @8,56,248,580
-     generic @8,56,248,128
-      button #search @8,56,248,32 lb="Search and commands" tab
-       generic @16,64,20,16
-        image @18,64,16,16 deco
-       text @44,63,177.07,18 t="Search"
-       text @229.07,63,18.93,18 t="⌘K"
-      button #today @8,88,248,32 lb="Today" tab
-       generic @16,96,20,16
-        image @18,96,16,16 deco
-       text @44,95,204,18 t="Today"
-      button #activity @8,120,248,32 lb="Activity, 1 needs you" tab
-       generic @16,128,20,16
-        image @18,128,16,16 deco
-       text @44,127,178,18 t="Activity"
-       generic #needs-badge @230,127,18,18
-        text @236.03,128,5.93,16 t="1"
-      button #addons @8,152,248,32 lb="Add-ons" tab
-       generic @16,160,20,16
-        image @18,160,16,16 deco
-       text @44,159,204,18 t="Add-ons"
-     generic @8,196,248,256
-      button #project-p1 @8,196,248,32 lb="Orchard" tab tip="Open the project"
-       text @16,203,232,18 t="Orchard"
-      generic #li-b1 @8,228,248,160
-       generic @8,228,248,32
-        button #bot-b1 @8,228,248,32 lb="Maple" tab
-         generic @16,234,20,20
-          text @20.63,236.5,10.74,15 t="M"
-         text @44,235,204,18 t="Maple"
-        generic @226,228,26,32
-         button #bot-more-b1 @226,231,26,26 lb="More actions: Maple" tab tip="More actions"
-          image @232,237,14,14 deco
-       generic @8,260,248,128
-        button #talk-c-b1-pears @8,260,248,32 lb="Pruning the pear trees" tab tip="Pruning the pear trees"
-         text @44,267,204,18 t="Pruning the pear trees"
-        button #talk-c-b1-frost @8,292,248,32 lb="Frost on the apple blossoms, working" tab tip="Frost on the apple blossoms"
-         text @44,299,139.86,18 t="Frost on the apple blossoms"
-         text @191.86,299,56.14,18 t="Working…"
-        button #talk-c-b1 @8,324,248,32 lb="Notes about the orchard" tab tip="Notes about the orchard"
-         text @44,331,204,18 t="Notes about the orchard"
-        button #talk-c-b1-plums @8,356,248,32 lb="Plum jam, three ways" tab tip="Plum jam, three ways"
-         text @44,363,204,18 t="Plum jam, three ways"
-      generic #li-b2 @8,388,248,32
-       generic @8,388,248,32
-        button #bot-b2 @8,388,248,32 lb="Quill, working" tab
-         generic @16,394,20,20
-          text @21.31,396.5,9.37,15 t="Q"
-         text @44,395,123.86,18 t="Quill"
-         text @175.86,395,56.14,18 t="Working…"
-         generic #pulse-b2 @240,400,8,8
-        generic @226,388,26,32
-         button #bot-more-b2 @226,391,26,26 lb="More actions: Quill" tab tip="More actions"
-          image @232,397,14,14 deco
-      generic #li-b3 @8,420,248,32
-       generic @8,420,248,32
-        button #bot-b3 @8,420,248,32 lb="Bram, needs you" tab
-         generic @16,426,20,20
-          text @21.92,428.5,8.16,15 t="B"
-         text @44,427,133.96,18 t="Bram"
-         text @185.96,427,62.04,18 t="Needs you"
-        generic @226,420,26,32
-         button #bot-more-b3 @226,423,26,26 lb="More actions: Bram" tab tip="More actions"
-          image @232,429,14,14 deco
-     generic @8,464,248,64
-      button #project-p2 @8,464,248,32 lb="Harbor" tab tip="Open the project"
-       text @16,471,232,18 t="Harbor"
-      generic #li-b4 @8,496,248,32
-       generic @8,496,248,32
-        button #bot-b4 @8,496,248,32 lb="Moss, paused" tab
-         generic @16,502,20,20
-          text @20.63,504.5,10.74,15 t="M"
-         text @44,503,154.48,18 t="Moss"
-         text @206.48,503,41.52,18 t="Paused"
-        generic @226,496,26,32
-         button #bot-more-b4 @226,499,26,26 lb="More actions: Moss" tab tip="More actions"
-          image @232,505,14,14 deco
-     generic @8,540,248,96
-      generic @8,540,248,32
-       heading @16,547,26.21,18 t="Bots"
-      generic #li-b5 @8,572,248,32
-       generic @8,572,248,32
-        button #bot-b5 @8,572,248,32 lb="Wren" tab
-         generic @16,578,20,20
-          text @20.04,580.5,11.93,15 t="W"
-         text @44,579,204,18 t="Wren"
-        generic @226,572,26,32
-         button #bot-more-b5 @226,575,26,26 lb="More actions: Wren" tab tip="More actions"
-          image @232,581,14,14 deco
-      generic #li-b6 @8,604,248,32
-       generic @8,604,248,32
-        button #bot-b6 @8,604,248,32 lb="Sedge" tab
-         generic @16,610,20,20
-          text @22.03,612.5,7.93,15 t="S"
-         text @44,611,204,18 t="Sedge"
-        generic @226,604,26,32
-         button #bot-more-b6 @226,607,26,26 lb="More actions: Sedge" tab tip="More actions"
-          image @232,613,14,14 deco
-   generic @0,636,264,24
-  generic #side-foot @0,660,264,40
-   generic @8,660,248,32
-    button #settings @8,660,101.82,32 lb="Settings" tab
-     generic @16,668,20,16
-      image @18,668,16,16 deco
-     text @44,667,57.82,18 t="Settings"
-    button #resume-all @109.82,660,78.68,32 lb="Resume all" tab
-     text @117.82,668.5,62.68,15 t="Resume all"
-    button #pause-all @188.51,660,67.49,32 lb="Pause all" tab
-     text @196.51,668.5,51.49,15 t="Pause all"
- generic @264,0,728,700
-  generic @264,0,728,8
-  generic @264,8,728,684
-   generic #sheet @264,8,728,684
-    generic #header @264,8,728,78
-     generic @288,24,680,50
-      generic @288,24,680,50
-       generic @288,24,680,50
-        generic @288,24,680,50
-         generic #page-menu @288,24,680,32
-          heading @288,24,88.97,32 t="Settings"
-         text @288,58,680,16 t="How Bate works on this Mac."
-    generic @264,86,728,606
-     generic #settings @264,86,728,606
-      group #settings-nav @280,86,176,606 lb="Settings sections" sc=0,0,0,0 end
-       button #settings-nav-appearance @280,86,176,30 lb="Appearance" ck=false tab
-        text @288,92,72.88,18 t="Appearance"
-       button #settings-nav-general @280,118,176,30 lb="General" ck=false tab
-        text @288,124,47.02,18 t="General"
-       button #settings-nav-notifications @280,150,176,30 lb="Notifications" ck=false tab
-        text @288,156,76.64,18 t="Notifications"
-       button #settings-nav-shortcuts @280,182,176,30 lb="Shortcuts" ck=false tab
-        text @288,188,58.89,18 t="Shortcuts"
-       button #settings-nav-quick @280,214,176,30 lb="Quick Ask" ck=false tab
-        text @288,220,60.63,18 t="Quick Ask"
-       button #settings-nav-voice @280,246,176,30 lb="Voice" ck=false tab
-        text @288,252,33.34,18 t="Voice"
-       heading @280,278,176,32 t="Models"
-       button #settings-nav-chatgpt @280,312,176,30 lb="ChatGPT" ck=false tab
-        text @288,318,54.52,18 t="ChatGPT"
-       button #settings-nav-claude @280,344,176,30 lb="Claude API key" ck=false tab
-        text @288,350,90.61,18 t="Claude API key"
-       button #settings-nav-claude-plan @280,376,176,30 lb="Claude plan" ck=false tab
-        text @288,382,71.56,18 t="Claude plan"
-       button #settings-nav-model @280,408,176,30 lb="Model server" ck=false tab
-        text @288,414,78.9,18 t="Model server"
-       heading @280,440,176,32 t="Data and devices"
-       button #settings-nav-vault @280,474,176,30 lb="Notes vault" ck=false tab
-        text @288,480,68.57,18 t="Notes vault"
-       button #settings-nav-devices @280,506,176,30 lb="Other devices" ck tab
-        generic #settings-nav:devices:chosen @280,506,176,30
-        text @288,512,87.88,18 t="Other devices"
-       button #settings-nav-helper @280,538,176,30 lb="Bate Helper" ck=false tab
-        text @288,544,71.27,18 t="Bate Helper"
-       heading @280,570,176,32 t="Help"
-       button #settings-nav-updates @280,604,176,30 lb="Updates" ck=false tab
-        text @288,610,51,18 t="Updates"
-       button #settings-nav-report @280,636,176,30 lb="Bug report" ck=false tab
-        text @288,642,64.55,18 t="Bug report"
-      generic #settings-page @480,86,496,606 sc=0,0,0,0 end
-       generic @480,92,488,516
-        generic #settings-top @480,92,488,0
-        generic @480,92,488,516
-         generic @480,92,488,516
-          generic #group-devices @480,92,488,408
-           heading @480,92,488,18 t="Other devices"
-           generic @480,118,488,382
-            generic @496,126,456,36
-             generic @496,130,412,18
-              text @496,130,412,18 t="Let devices on this network open Bate"
-             generic @924,131,28,16
-              generic @924,131,28,16
-               generic @924,131,28,16
-                switch #settings-lan @924,131,28,16 lb="Let devices on this network open Bate" ck tab
-                 generic @924,131,28,16
-                  generic #settings-lan:pre @927,139,12,0
-                  generic #settings-lan:knob @939,134,10,10
-                  generic #settings-lan:post @949,139,0,0
-            generic @496,162,456,42
-             generic @496,166,440,34
-              text @496,166,440,18 t="Open on the other device"
-              text @496,184,440,16 t="https://192.168.1.20:8443 "
-             generic @952,183,0,0
-              generic @952,183,0,0
-            generic @496,204,456,90
-             generic @496,208,456,34
-              text @496,208,456,18 t="Certificate fingerprint (SHA-256)"
-              text @496,226,456,16 t="The browser warns about the certificate. Go on only if it shows this."
-             generic @496,250,456,40
-              generic @496,254,391.9,32
-               text @508,261,367.9,18 t="AB:12:CD:34:EF:56:AB:12:CD:34:EF:56:AB:12:CD:34"
-              button #copy-fingerprint @895.9,254,56.1,32 lb="Copy" tab
-               text @907.9,262,32.1,16 t="Copy"
-            generic @496,294,456,198
-             generic @496,298,456,34
-              text @496,298,456,18 t="Enter this code on the other device (5:00 left)"
-              text @496,316,456,16 t="Or scan the QR code with your phone to open Bate and fill in the code."
-             generic @496,340,456,148
-              generic @496,340,296,40
-               generic @496,340,296,40
-                generic @496,344,231.9,32
-                 text @508,351,207.9,18 t="739204"
-                button #copy-pair-code @735.9,344,56.1,32 lb="Copy" tab
-                 text @747.9,352,32.1,16 t="Copy"
-              generic #pair-qr @804,340,148,148
-               image @805,341,146,146 deco
-          generic #group-paired @480,524,488,84
-           heading @480,524,488,18 t="Paired devices"
-           generic @480,550,488,58
-            generic @496,558,456,42
-             generic @496,562,378.07,34
-              text @496,562,378.07,18 t="Sam's phone"
-              text @496,580,378.07,16 t="Last seen Today 21:33"
-             generic @890.07,566,61.93,26
-              button #settings-remove-device-dev1 @890.07,566,61.93,26 lb="Remove Sam's phone" tab
-               text @898.07,571.5,45.93,15 t="Remove"
-  generic @264,692,728,8
- generic @992,0,8,700
+  generic #sidebar @0,56,264,644 sc=0,0,0,0 end
+   button #settings-back @8,56,248,32 lb="Back" tab
+    generic @16,64,20,16
+     image @18,64,16,16 deco
+    text @44,63,204,18 t="Back"
+   group #settings-nav @8,100,248,256 lb="Settings pages"
+    generic @8,100,248,32
+     heading @16,107,48.25,18 t="Settings"
+    button #settings-nav-general @8,132,248,32 lb="General" ck=false tab
+     generic @16,140,20,16
+      image @18,140,16,16 deco
+     text @44,139,204,18 t="General"
+    button #settings-nav-models @8,164,248,32 lb="Models" ck=false tab
+     generic @16,172,20,16
+      image @18,172,16,16 deco
+     text @44,171,204,18 t="Models"
+    button #settings-nav-notifications @8,196,248,32 lb="Notifications" ck=false tab
+     generic @16,204,20,16
+      image @18,204,16,16 deco
+     text @44,203,204,18 t="Notifications"
+    button #settings-nav-quick @8,228,248,32 lb="Quick Ask and voice" ck=false tab
+     generic @16,236,20,16
+      image @18,236,16,16 deco
+     text @44,235,204,18 t="Quick Ask and voice"
+    button #settings-nav-apps @8,260,248,32 lb="Other apps" ck=false tab
+     generic @16,268,20,16
+      image @18,268,16,16 deco
+     text @44,267,204,18 t="Other apps"
+    button #settings-nav-devices @8,292,248,32 lb="Devices" ck tab
+     generic @16,300,20,16
+      image @18,300,16,16 deco
+     text @44,299,204,18 t="Devices"
+    button #settings-nav-help @8,324,248,32 lb="Updates and help" ck=false tab
+     generic @16,332,20,16
+      image @18,332,16,16 deco
+     text @44,331,204,18 t="Updates and help"
+ generic #sheet @264,0,736,700
+  generic #header @264,0,736,86
+   generic @288,24,688,50
+    generic @288,24,688,50
+     generic @288,24,688,50
+      generic @288,24,688,50
+       generic #page-menu @288,24,688,32
+        heading @288,24,84.76,32 t="Devices"
+       text @288,58,688,16 t="Bate from a phone or a tablet, and on this Mac."
+  generic #settings-devices @264,86,736,614
+   generic #settings-page @264,86,736,614 sc=0,0,0,110
+    generic @288,94,688,708
+     generic @288,94,688,708
+      generic @288,94,688,516
+       generic #group-devices @288,94,688,408
+        heading @288,94,688,18 t="Other devices"
+        generic @288,120,688,382
+         generic @304,128,656,36
+          generic @304,132,612,18
+           text @304,132,612,18 t="Let devices on this network open Bate"
+          generic @932,133,28,16
+           generic @932,133,28,16
+            generic @932,133,28,16
+             switch #settings-lan @932,133,28,16 lb="Let devices on this network open Bate" ck tab
+              generic @932,133,28,16
+               generic #settings-lan:pre @935,141,12,0
+               generic #settings-lan:knob @947,136,10,10
+               generic #settings-lan:post @957,141,0,0
+         generic @304,164,656,42
+          generic @304,168,640,34
+           text @304,168,640,18 t="Open on the other device"
+           text @304,186,640,16 t="https://192.168.1.20:8443 "
+          generic @960,185,0,0
+           generic @960,185,0,0
+         generic @304,206,656,90
+          generic @304,210,656,34
+           text @304,210,656,18 t="Certificate fingerprint (SHA-256)"
+           text @304,228,656,16 t="The browser warns about the certificate. Go on only if it shows this."
+          generic @304,252,656,40
+           generic @304,256,591.9,32
+            text @316,263,567.9,18 t="AB:12:CD:34:EF:56:AB:12:CD:34:EF:56:AB:12:CD:34"
+           button #copy-fingerprint @903.9,256,56.1,32 lb="Copy" tab
+            text @915.9,264,32.1,16 t="Copy"
+         generic @304,296,656,198
+          generic @304,300,656,34
+           text @304,300,656,18 t="Enter this code on the other device (5:00 left)"
+           text @304,318,656,16 t="Or scan the QR code with your phone to open Bate and fill in the code."
+          generic @304,342,656,148
+           generic @304,342,496,40
+            generic @304,342,496,40
+             generic @304,346,431.9,32
+              text @316,353,407.9,18 t="739204"
+             button #copy-pair-code @743.9,346,56.1,32 lb="Copy" tab
+              text @755.9,354,32.1,16 t="Copy"
+           generic #pair-qr @812,342,148,148
+            image @812,342,146,146 deco
+       generic #group-paired @288,526,688,84
+        heading @288,526,688,18 t="Paired devices"
+        generic @288,552,688,58
+         generic @304,560,656,42
+          generic @304,564,578.07,34
+           text @304,564,578.07,18 t="Sam's phone"
+           text @304,582,578.07,16 t="Last seen Today 21:33"
+          generic @898.07,568,61.93,26
+           button #settings-remove-device-dev1 @898.07,568,61.93,26 lb="Remove Sam's phone" tab
+            text @906.07,573.5,45.93,15 t="Remove"
+      generic #group-helper @288,634,688,168
+       heading @288,634,688,18 t="Bate Helper"
+       generic @288,660,688,142
+        generic @304,668,656,42
+         generic @304,672,495.2,34
+          text @304,672,495.2,18 t="Accessibility"
+          text @304,690,495.2,16 t="Read and control other apps: Allowed"
+         generic @815.2,676,144.8,26
+          button #settings-open-accessibility @815.2,676,144.8,26 lb="Open System Settings: Accessibility" tab
+           text @823.2,681.5,128.8,15 t="Open System Settings"
+        generic @304,710,656,42
+         generic @304,714,495.2,34
+          text @304,714,495.2,18 t="Screen Recording"
+          text @304,732,495.2,16 t="Pictures of windows: Not allowed"
+         generic @815.2,718,144.8,26
+          button #settings-open-screen_recording @815.2,718,144.8,26 lb="Open System Settings: Screen Recording" tab
+           text @823.2,723.5,128.8,15 t="Open System Settings"
+        generic @304,752,656,42
+         generic @304,756,495.2,34
+          text @304,756,495.2,18 t="Full Disk Access"
+          text @304,774,495.2,16 t="Read your Messages history: Not known yet"
+         generic @815.2,760,144.8,26
+          button #settings-open-full_disk_access @815.2,760,144.8,26 lb="Open System Settings: Full Disk Access" tab
+           text @823.2,765.5,128.8,15 t="Open System Settings"

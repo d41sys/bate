@@ -100,15 +100,14 @@ fn the_groups_come_in_the_pages_order_with_its_words() {
     ] {
         assert!(shows(&mut w.rt, words), "the screen says `{words}`");
     }
-    // The header names the bot and the page; the title is the menu that goes back to the chat.
-    let header = find(&tree, &|n| n["key"] == "header").expect("the header");
-    for words in ["Maple", "Settings"] {
+    // The chat's header names the bot, and the panel's the page.
+    for (at, words) in [("header", "Maple"), ("panel-head", "Settings")] {
+        let head = find(&tree, &|n| n["key"] == at).expect("a header");
         assert!(
-            find(header, &|n| n["text"] == words || n["label"] == words).is_some(),
-            "the header says `{words}`"
+            find(head, &|n| n["text"] == words || n["label"] == words).is_some(),
+            "{at} says `{words}`"
         );
     }
-    assert!(find(header, &|n| n["key"] == "page-menu").is_some());
 }
 
 #[test]
@@ -1178,8 +1177,14 @@ fn a_list_opens_on_the_side_that_has_the_room() {
     let key = k("b1", "check");
     let list_key = format!("{key}:list");
     let (_, window_h) = w.rt.size();
+    let to = |w: &mut World, y: f32| {
+        let at = by_key(&mut w.rt, &key).y;
+        assert!(w.rt.scroll_by("bot-settings", 0.0, at - y));
+        native::window::rest(&mut w.rt);
+        by_key(&mut w.rt, &key)
+    };
     // The check is low in the window: there is no room under it, so its list is above it.
-    let check = by_key(&mut w.rt, &key);
+    let check = to(&mut w, window_h - 60.0);
     press(&mut w, &key);
     let list = by_key(&mut w.rt, &list_key);
     assert!(list.y + list.h <= check.y + 0.01, "above the select");
@@ -1187,9 +1192,7 @@ fn a_list_opens_on_the_side_that_has_the_room() {
     assert!(w.rt.key_down(&KeyEvent::new("Escape")));
     native::window::rest(&mut w.rt);
     // Scrolled up the window, it has the room: the list is under it.
-    assert!(w.rt.wheel(700.0, 300.0, 0.0, -400.0));
-    native::window::rest(&mut w.rt);
-    let check = by_key(&mut w.rt, &key);
+    let check = to(&mut w, 200.0);
     assert!(
         check.y + check.h + 208.0 < window_h,
         "room under it: {check:?}"

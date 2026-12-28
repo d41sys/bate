@@ -11,7 +11,7 @@ use crate::tokens::*;
 use crate::view::avatar;
 use proto::brief::{ActionStatus, BriefAction, BriefCard, Risk};
 use serde_json::{Map, Value, json};
-use weft::{Align, Cx, El, Role, col, el, row, text, wrap_row};
+use weft::{Align, Cx, El, Role, col, row, text, wrap_row};
 
 type V = El<App>;
 
@@ -279,7 +279,10 @@ pub fn action(
         .label(&act.label)
         .shrink(0.0)
         .gap(SPACE_1)
-        .child(el().h(1.0).shrink(0.0).fill(k.border))
+        .pad_edges(weft::Edges {
+            top: SPACE_2,
+            ..weft::Edges::default()
+        })
         .child(head);
     // Whole, however long: the page it is on scrolls, and nothing of it is cut off.
     if !act.preview.trim().is_empty() {

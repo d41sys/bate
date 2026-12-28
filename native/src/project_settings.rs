@@ -506,7 +506,7 @@ pub fn body(app: &App, cx: &Cx, k: &Tokens, project: &Project) -> V {
         flow.p(forms::error(k, &error).key("psettings-error"));
     }
     flow.push(SPACE_5, 0.0, delete(app, k, project));
-    forms::page("psettings-page", THREAD_W, flow.col().pad_xy(0.0, SPACE_2))
+    crate::panel::page("psettings-page", flow.flush().col())
 }
 
 // ---- Deleting ----

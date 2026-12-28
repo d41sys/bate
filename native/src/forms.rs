@@ -78,12 +78,20 @@ pub fn heading(k: &Tokens, title: &str) -> V {
 
 /// A group of settings: its heading, then its rows on one card. Groups follow each other a `--space-5` apart (`stack`).
 pub fn group(k: &Tokens, id: &str, title: &str, rows: Vec<V>) -> V {
-    let card = col()
+    section(k, id, title, plain_card(k, rows))
+}
+
+/// [`group`] with no heading, where the page's title says what it is.
+pub fn card(k: &Tokens, id: &str, rows: Vec<V>) -> V {
+    plain_card(k, rows).key(format!("group-{id}"))
+}
+
+fn plain_card(k: &Tokens, rows: Vec<V>) -> V {
+    col()
         .pad_xy(SPACE_4, SPACE_2)
         .radius(RADIUS_L)
         .fill(k.bg_card)
-        .children(rows);
-    section(k, id, title, card)
+        .children(rows)
 }
 
 /// [`group`] for what already stands apart, such as tiles: the heading and no card round them.
@@ -131,13 +139,23 @@ pub fn head(k: &Tokens, title: &str, action: Option<V>) -> V {
     r
 }
 
+/// The least width of a row's name with `hint` bytes of small words under it. A paragraph keeps the
+/// measure of one: a wide control goes under it before it is a column of a few words a line.
+pub(crate) fn name_min_w(hint: usize) -> f32 {
+    if hint > 120 {
+        NAME_MIN_W + SPACE_5 * 4.0
+    } else {
+        NAME_MIN_W
+    }
+}
+
 /// `.setting`: its name and one small line at the start, its control at the end. A control wide
 /// as a text field has the rest of the row (`wide`: under the name).
 pub fn setting(k: &Tokens, what: &str, hint: Option<&str>, control: V) -> V {
     let mut name = col()
         .w(0.0)
         .grow(1.0)
-        .min_w(NAME_MIN_W)
+        .min_w(name_min_w(hint.map_or(0, str::len)))
         .child(words(what, SIZE_UI, LEADING, k.fg));
     if let Some(hint) = hint {
         name = name.child(words(hint, SIZE_SMALL, LEADING_SMALL, k.fg_muted));
@@ -331,31 +349,30 @@ impl Field {
         self
     }
 
-    /// The field in its frame, as wide as what holds it: a fill, and a line only while it is
+    /// The field in its frame, as wide as what holds it: a fill, one step stronger while it is
     /// written in.
     pub fn build(self, cx: &Cx) -> V {
         let frame = format!("{}:box", self.key);
         let k = Tokens::of(cx.scheme());
-        let line = if !self.search && cx.focus_within(&frame) {
-            k.border_field
+        let fill = if !self.search && cx.focus_within(&frame) {
+            k.bg_soft_2
         } else {
-            Color::TRANSPARENT
+            k.bg_field
         };
         let shell = InputShell::new()
             .key(frame)
             .size(InputSize::Small)
             .multiline(self.area);
-        // The window's own line is put on below, so the kit is not told of the focus: its line is
-        // wider then, and takes that from the padding.
+        // The kit is not told of the focus: it would put a line round the field.
         let shell = kit_cx(cx.scheme(), |kit| {
-            // 8 above and below the words of an area, the line's one px in it.
+            // 8 above and below the words of an area, the kit's one px of line in it.
             if self.area {
                 shell.pad_y(SPACE_2 - 1.0).child(self.field).build(kit)
             } else {
                 shell.child(self.field.h_full()).build(kit).h(FIELD_H)
             }
         });
-        shell.w_full().fill(k.bg_field).border(1.0, line)
+        shell.w_full().fill(fill).border(1.0, Color::TRANSPARENT)
     }
 }
 

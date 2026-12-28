@@ -561,7 +561,7 @@ pub fn view(app: &App, cx: &Cx, k: &Tokens) -> Vec<V> {
 /// the list's own room and the kit's room in a row.
 const EDGE: f32 = SPACE_2 + SPACE_2 + SPACE_0;
 
-/// `.palette input`: the words, in the title's size, no fill, and one line under it.
+/// `.palette input`: the words, in the title's size, with no fill and no line of its own.
 fn search_box(app: &App, k: &Tokens, shown: usize) -> V {
     let field = text_field(INPUT)
         .role(Role::ComboBox)
@@ -591,12 +591,7 @@ fn search_box(app: &App, k: &Tokens, shown: usize) -> V {
         .line_height(LEADING)
         .color(k.fg)
         .focus_ring(weft::Color::TRANSPARENT);
-    // One thin line under it parts it from what it finds.
-    col()
-        .key("palette-box")
-        .shrink(0.0)
-        .child(field)
-        .child(el().h(1.0).shrink(0.0).fill(k.border))
+    col().key("palette-box").shrink(0.0).child(field)
 }
 
 /// A group's name, as the kit's lists write one: where its lines start.

@@ -64,6 +64,7 @@ pub fn prepare(rt: &mut Runtime<App>) {
         if window.size.w >= crate::tokens::DRAWER_W {
             app.drawer = false;
         }
+        app.side.fit(window.size.w);
     });
     rt.on_file_choice(|app: &mut App, _, choice| app.file_chosen(choice));
     rt.set_shortcuts(shortcuts());
@@ -80,7 +81,7 @@ fn shortcuts() -> Shortcuts<App> {
             return;
         }
         to(app);
-        if app.screen == Screen::Chat {
+        if app.screen.of_bot() {
             act.focus(COMPOSER);
         }
     };
