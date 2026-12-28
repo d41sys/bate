@@ -1539,3 +1539,19 @@ fn a_select_looks_as_it_did() {
 fn the_code_for_pairing_a_device_looks_as_it_did() {
     run_script("settings/pairing", &SNAPSHOTS);
 }
+
+#[test]
+fn a_page_of_settings_chosen_again_is_shown_from_its_top() {
+    let mut w = shown();
+    w.rt.resize((900.0, 420.0), 1.0);
+    category(&mut w, "model");
+    assert!(w.rt.scroll_to_end(settings::PAGE));
+    native::window::rest(&mut w.rt);
+    let offset = |w: &mut World| w.rt.scroll_offset(settings::PAGE).expect("it scrolls").1;
+    let low = offset(&mut w);
+    assert!(low > 40.0, "{low}");
+    press(&mut w, "settings-nav-models");
+    native::window::rest(&mut w.rt);
+    let top = offset(&mut w);
+    assert!(top < 40.0 && top < low, "{top}");
+}

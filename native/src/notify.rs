@@ -384,7 +384,7 @@ pub fn observe(app: &mut App, line: &str) {
         return;
     };
     // The chat in front of the person: only while this is the app in front is it read.
-    let front = app.shell.notifier.frontmost() && app.screen.of_bot();
+    let front = app.shell.notifier.frontmost() && app.chat_in_sight();
     let looking = front
         .then(|| app.state.open.as_ref().map(|o| o.bot.as_str()))
         .flatten();

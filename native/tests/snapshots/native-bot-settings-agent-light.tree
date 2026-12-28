@@ -161,14 +161,14 @@ generic @0,0,900,760
          text @320,532,524,18 t="ls -la notes"
        text @304,570,556,18 t="In orchard"
        generic @304,596,556,32
-        button #answer-q-bram-Approve @304,596,91.35,32 lb="Allow once" tab tip="Allow once (⌘Enter)"
+        button #answer-q-bram-Approve @304,596,91.35,32 lb="Allow once" tab
          text @316,604,67.35,16 t="Allow once"
         button #answer-q-bram-Conversation @403.35,596,181.8,32 lb="Allow in this conversation" tab tip="Bate stops asking for this exact command in this conversation only. Another conversation, a fork and a routine's run still ask. Remove it in Settings."
          text @415.35,604,157.8,16 t="Allow in this conversation"
         button #answer-q-bram-Always @593.15,596,175.18,32 lb="Always allow ls -la notes" tab tip="Bate stops asking for this exact command. The bot still asks again for anything else. Remove it in Settings."
          text @605.15,604,151.18,16 t="Always allow ls -la notes"
         generic @776.33,596,83.67,32
-         button #answer-q-bram-Deny @804.31,596,55.69,32 lb="Deny" tab tip="Deny (Esc)"
+         button #answer-q-bram-Deny @804.31,596,55.69,32 lb="Deny" tab
           text @816.31,604,31.69,16 t="Deny"
   generic @264,648,636,112
    generic @264,648,636,8

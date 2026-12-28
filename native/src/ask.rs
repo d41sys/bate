@@ -286,8 +286,11 @@ pub fn card(
     let fill = well(risk, k);
     let answer = app.state.answered(&q.question);
     let given = answer.is_some();
-    // Esc and ⌘Enter answer the first card of the chat.
+    // Esc and ⌘Enter answer the first card of the chat, while nothing is open beside it that they
+    // would go to first.
     let keys = place.is_none()
+        && !crate::panel::is_open(app)
+        && !crate::panel::covered(app)
         && app
             .state
             .questions

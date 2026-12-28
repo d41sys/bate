@@ -1,6 +1,6 @@
 //! What a page asks in a dialog: weft's [`weft_kit::Dialog`] with a body that scrolls when it is
 //! long, and its buttons, always in sight at the end of the bottom line, the main one last. A body
-//! that scrolls has a line under it and, until its end was seen, says that there is more.
+//! that scrolls says that there is more until its end was seen.
 
 use crate::app::App;
 use crate::controls::{kit_cx_window, words};

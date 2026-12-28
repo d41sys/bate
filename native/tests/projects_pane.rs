@@ -799,14 +799,14 @@ fn the_grip_resizes_the_pane_by_the_arrow_keys_and_by_a_drag() {
 }
 
 #[test]
-fn the_pane_stays_when_the_screen_changes_and_shut_it_leaves_the_list_of_surfaces() {
+fn the_pane_stays_beside_the_room_and_gives_way_to_the_list_of_surfaces() {
     let mut w = surfaces_page();
     open_surface(&mut w, TREES);
     on(&mut w, Screen::Room);
     assert!(has_key(&mut w.rt, "pane"), "the pane belongs to the window");
-    // Shut, it leaves the list it was opened from.
+    // The list that is asked for comes out from under it.
     on(&mut w, Screen::Surfaces);
-    press(&mut w, "pane-close");
+    assert!(!has_key(&mut w.rt, "pane"));
     open_surface(&mut w, PRUNE);
     assert_eq!(node(&mut w, "pane")["label"], "Surface");
     assert!(has_key(&mut w.rt, "surface-code"));

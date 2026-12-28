@@ -1096,6 +1096,41 @@ fn a_question_is_posted_when_another_screen_is_in_front_of_the_chat() {
 }
 
 #[test]
+fn a_chat_under_the_panel_is_not_in_sight_and_one_beside_it_is() {
+    let mut s = shell_from(Setup {
+        open: Some("b1"),
+        ..Setup::new()
+    });
+    s.notes.set_frontmost(true);
+    barrier(&mut s.w);
+    s.w.rt.update(|app, _| {
+        app.side.fit(1280.0);
+        app.go(native::app::Screen::Routines);
+    });
+    say(&mut s.w, "b1", question("q1", "run", "ls -l"));
+    barrier(&mut s.w);
+    assert!(s.notes.posts().is_empty(), "the card is in the chat");
+    let seen = requests_of(&s.w.service, "mark_seen").len();
+    s.w.rt.update(|app, _| app.side.fit(900.0));
+    say(&mut s.w, "b1", question("q2", "run", "ls -a"));
+    posted(&mut s, 1);
+    assert_eq!(s.notes.posts()[0].question, "q2");
+    say(
+        &mut s.w,
+        "b1",
+        json!({"type": "turn_end", "reason": "done"}),
+    );
+    barrier(&mut s.w);
+    assert_eq!(requests_of(&s.w.service, "mark_seen").len(), seen);
+    // The panel is shut: now it is read.
+    s.w.rt.update(|app, _| {
+        native::panel::close(app);
+    });
+    barrier(&mut s.w);
+    assert_eq!(requests_of(&s.w.service, "mark_seen").len(), seen + 1);
+}
+
+#[test]
 fn a_secret_and_a_question_that_is_asked_every_time_have_no_buttons() {
     let mut s = shell();
     say(

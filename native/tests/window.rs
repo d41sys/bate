@@ -2641,7 +2641,97 @@ fn the_panel_opens_at_the_page_it_was_left_at_and_leaves_the_chat_as_it_is() {
     idle(&mut w);
     assert_eq!(w.rt.state().screen, Screen::Chat);
     assert_eq!(focused_key(&mut w).as_deref(), Some("panel-toggle"));
-    assert!(requests_of(&w.service, "cancel").is_empty());
+    assert!(requests_of(&w.service, "abort").is_empty());
+}
+
+#[test]
+fn what_is_typed_in_a_bots_settings_and_not_saved_is_there_when_the_panel_opens_again() {
+    let mut w = opened("b1");
+    go_page(&mut w, SETTINGS_PAGE);
+    idle(&mut w);
+    let has = |w: &mut World| {
+        let typed = w.rt.state().forms.typed("bot:b1:instructions");
+        typed.is_some_and(|t| t.contains("Water the plums first."))
+    };
+    type_into(&mut w, "bot:b1:instructions", "Water the plums first.");
+    w.rt.key_down(&KeyEvent::new("Escape"));
+    idle(&mut w);
+    assert_eq!(w.rt.state().screen, Screen::Chat);
+    press(&mut w, "panel-toggle");
+    idle(&mut w);
+    assert!(has(&mut w));
+    // Another page of the panel keeps it too; another bot does not.
+    press(&mut w, "page-menu-list:0");
+    press(&mut w, "page-menu-list:3");
+    idle(&mut w);
+    assert!(has(&mut w));
+    press(&mut w, "bot-b2");
+    idle(&mut w);
+    assert!(!has(&mut w));
+}
+
+#[test]
+fn what_was_typed_in_a_shut_panel_gives_way_to_a_change_made_elsewhere_since() {
+    let mut w = opened("b1");
+    go_page(&mut w, SETTINGS_PAGE);
+    idle(&mut w);
+    type_into(&mut w, "bot:b1:instructions", "Water the plums first.");
+    press(&mut w, "panel-toggle");
+    w.rt.update(|app, _| {
+        let bot = app.state.bots.iter_mut().find(|b| b.id == "b1");
+        bot.expect("the bot").instructions = "Prune in March.".to_owned();
+    });
+    press(&mut w, "panel-toggle");
+    idle(&mut w);
+    assert_eq!(w.rt.state().forms.typed("bot:b1:instructions"), None);
+}
+
+#[test]
+fn cmd_enter_allows_a_question_only_while_the_chat_is_in_sight_and_written_in() {
+    let mut w = opened("b1");
+    go_page(&mut w, SETTINGS_PAGE);
+    idle(&mut w);
+    w.service.say(
+        "b1",
+        json!({"type": "question", "question": "q-live", "title": "Run a command",
+            "options": ["Approve", "Deny"], "kind": "run", "target": "date"}),
+    );
+    settle(&mut w.rt, |a| !a.state.questions.is_empty());
+    let chord = KeyEvent::new("Enter").cmd();
+    // Beside the chat the chord is meant for what is written in the panel.
+    assert!(w.rt.focus("bot:b1:instructions"));
+    w.rt.key_down(&chord);
+    idle(&mut w);
+    assert!(answers(&w.service).is_empty(), "from a field of the panel");
+    // Over the chat the question is not in sight.
+    resize_to(&mut w, 900.0);
+    rest(&mut w.rt);
+    w.rt.update(|app, _| assert!(!app.approve(), "under the panel"));
+    resize_to(&mut w, 1280.0);
+    rest(&mut w.rt);
+    assert!(w.rt.focus(COMPOSER));
+    assert!(w.rt.key_down(&chord));
+    w.service.wait_request(|r| r["type"] == "answer");
+}
+
+#[test]
+fn a_page_that_is_asked_for_comes_out_from_under_the_changes() {
+    let mut w = opened("b1");
+    go_page(&mut w, 1);
+    press(&mut w, "conversation-chip");
+    press(&mut w, "foot-changes");
+    idle(&mut w);
+    assert!(has_key(&mut w.rt, "pane") && !has_key(&mut w.rt, "panel"));
+    // The same page, and another one.
+    for page in [Screen::Routines, Screen::Memory] {
+        w.rt.update(move |app, _| app.go(page));
+        idle(&mut w);
+        rest(&mut w.rt);
+        assert!(has_key(&mut w.rt, "panel") && !has_key(&mut w.rt, "pane"));
+        press(&mut w, "conversation-chip");
+        press(&mut w, "foot-changes");
+        idle(&mut w);
+    }
 }
 
 #[test]

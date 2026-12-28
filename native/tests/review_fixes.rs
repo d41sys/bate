@@ -561,14 +561,6 @@ fn a_long_dialog_in_a_low_window_scrolls_says_so_and_keeps_its_buttons() {
     );
 }
 
-#[test]
-fn a_short_dialog_has_no_line_over_its_buttons() {
-    let mut w = bot_settings_world::settings("b1");
-    press(&mut w, "bot:b1:delete");
-    assert!(said(&mut w.rt).contains("Delete this bot?"));
-    assert!(!has_key(&mut w.rt, "bot:b1:confirm-rule"));
-}
-
 /// Opens the dialog `panel` with the keyboard on `opener`, and shuts it twice: with Esc and by a
 /// press outside it. Each time the keyboard is back on what opened it.
 fn shuts_both_ways(rt: &mut Runtime<App>, opener: &str, panel: &str) {

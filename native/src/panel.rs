@@ -53,14 +53,16 @@ pub struct Panel {
     /// The width the person dragged it to, and the one it had when the drag began.
     want: Option<f32>,
     grip: Option<f32>,
-    /// The window is too narrow to have the panel beside a chat.
+    /// The window is too narrow to have the panel beside a chat, or the changes or a shown file.
     floats: bool,
+    pane_floats: bool,
 }
 
 impl Panel {
     /// The window is `width` wide.
     pub fn fit(&mut self, width: f32) {
         self.floats = changes::placed_from(MIN_PANEL, PANEL_W, width).1;
+        self.pane_floats = changes::placed(PANEL_W, width).1;
     }
 }
 
@@ -83,8 +85,23 @@ pub fn is_open(app: &App) -> bool {
 }
 
 /// The changes or a shown file are where the panel would be.
-fn covered(app: &App) -> bool {
+pub fn covered(app: &App) -> bool {
     app.changes.is_open() || app.projects.pane.is_open()
+}
+
+/// Something stands over the chat, not beside it: what the chat shows is not in sight.
+pub fn over_chat(app: &App) -> bool {
+    if covered(app) {
+        app.side.pane_floats
+    } else {
+        app.side.floats && is_open(app)
+    }
+}
+
+/// The changes and a shown file are shut: the panel is in sight, if it is open.
+pub fn uncover(app: &mut App) {
+    changes::close(app);
+    crate::pane::close(app);
 }
 
 /// The person went to `to`: the button opens it the next time.
@@ -103,8 +120,7 @@ pub fn remember(app: &mut App, to: Screen) {
 /// under what covers it, or shuts it.
 pub fn toggle(app: &mut App) {
     if covered(app) {
-        changes::close(app);
-        crate::pane::close(app);
+        uncover(app);
         if is_open(app) {
             return;
         }

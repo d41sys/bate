@@ -318,13 +318,13 @@ pub struct App {
 /// only while Bate is in front and the conversation is on screen. `open` is the open
 /// conversation with the state's revision; `last_sent` is what was last sent.
 pub fn should_mark_seen(
-    screen: Screen,
+    in_sight: bool,
     loaded: bool,
     frontmost: bool,
     open: Option<(&str, &str, u64)>,
     last_sent: Option<&(String, String, u64)>,
 ) -> bool {
-    if !screen.of_bot() || !loaded || !frontmost {
+    if !in_sight || !loaded || !frontmost {
         return false;
     }
     let Some((bot, conversation, revision)) = open else {
@@ -774,10 +774,12 @@ impl App {
 
     /// The person opens `bot`.
     pub fn open(&mut self, bot: &str) {
-        let shown = self.leave_screen();
-        if shown.of_bot() && self.state.open.as_ref().is_some_and(|o| o.bot == bot) {
+        if self.screen.of_bot() && self.state.open.as_ref().is_some_and(|o| o.bot == bot) {
+            self.drawer = false;
+            crate::panel::close(self);
             return;
         }
+        self.leave_screen();
         if self.state.open.as_ref().is_some_and(|o| o.bot == bot) {
             // Back from another screen to the conversation that was open: it is still read.
             self.to_end = true;
@@ -817,7 +819,8 @@ impl App {
     /// The open bot is gone (deleted): no bot is open, and the sheet says so.
     pub fn close_bot(&mut self) {
         self.leave_box();
-        self.go(Screen::Chat);
+        self.leave_screen();
+        crate::pane::sync(self);
         self.state.close();
         self.forget_view();
         self.refold();
@@ -891,8 +894,9 @@ impl App {
     }
 
     /// The person goes to another screen of the sheet, or to another page of the panel beside the
-    /// chat. Leaving Settings, a bot's Settings or Add-ons forgets what they asked for and what was
-    /// typed in them; coming to one asks for what it shows. Back to the chat from another screen,
+    /// chat. Leaving a screen forgets what it asked for and what was typed in it, and coming to one
+    /// asks for what it shows; what was typed in a page beside the chat is kept while the chat is
+    /// (`leave_page`). Back to the chat from another screen,
     /// its scroller goes to its end.
     pub fn go(&mut self, to: Screen) {
         self.drawer = false;
@@ -900,6 +904,10 @@ impl App {
             to,
             Screen::BotSettings | Screen::Routines | Screen::Memory | Screen::Channels
         ) && self.state.open.is_none();
+        // A page that is asked for comes out from under the changes or a shown file.
+        if to.in_panel() && !needs_bot {
+            crate::panel::uncover(self);
+        }
         if self.screen == to || needs_bot || (to.of_project() && self.project.is_none()) {
             return;
         }
@@ -955,6 +963,10 @@ impl App {
     fn leave_screen(&mut self) -> Screen {
         self.drawer = false;
         let shown = self.leave_page();
+        // What the panel kept is of the conversation that is left.
+        for page in [Screen::BotSettings, Screen::ProjectSettings] {
+            self.forget_asked(page);
+        }
         if shown.of_project() {
             self.forget_asked(Screen::Room);
         }
@@ -971,7 +983,8 @@ impl App {
     }
 
     /// The page shown is left: in the panel, the conversation beside it is not, so what the Room
-    /// has is kept. Returns the screen that is shown.
+    /// has is kept, and what was typed in a Settings page and not saved, but no secret. Returns the
+    /// screen that is shown.
     fn leave_page(&mut self) -> Screen {
         let shown = self.screen;
         // A routine's dialog over the conversation belongs to the bot that was open.
@@ -982,8 +995,14 @@ impl App {
         } else if shown == Screen::BotSettings {
             crate::forms::wipe_string(&mut self.bot_settings.secret_value);
         }
-        if shown != Screen::Room {
-            self.forget_asked(shown);
+        match shown {
+            Screen::Room => {}
+            Screen::BotSettings => {
+                self.state.unwatch("bot:");
+                crate::bot_settings::shut_dialogs(self);
+            }
+            Screen::ProjectSettings => self.state.unwatch("psettings:"),
+            _ => self.forget_asked(shown),
         }
         shown
     }
@@ -1124,7 +1143,7 @@ impl App {
                 .map(|c| (o.bot.as_str(), c, self.state.revision))
         });
         if !should_mark_seen(
-            self.screen,
+            self.chat_in_sight(),
             self.state.loaded,
             self.shell.notifier.frontmost(),
             open,
@@ -1996,10 +2015,15 @@ impl App {
         working
     }
 
+    /// The open bot's chat is where the person can read it: on the sheet, with nothing over it.
+    pub fn chat_in_sight(&self) -> bool {
+        self.screen.of_bot() && !crate::panel::over_chat(self)
+    }
+
     /// ⌘Enter allows the question that waits once: a chord, so that a stray Enter cannot approve.
-    /// True when there was one to allow.
+    /// It allows only what is in sight. True when there was one to allow.
     pub fn approve(&mut self) -> bool {
-        if !self.screen.of_bot() {
+        if !self.chat_in_sight() || self.routines.ask.is_some() || crate::palette::covered(self) {
             return false;
         }
         let Some(question) = self.state.questions.first() else {
@@ -2161,7 +2185,7 @@ pub fn picture_now() -> i64 {
 
 #[cfg(test)]
 mod tests {
-    use super::{Screen, should_mark_seen};
+    use super::should_mark_seen;
 
     fn sent(bot: &str, conversation: &str, revision: u64) -> Option<(String, String, u64)> {
         Some((bot.to_owned(), conversation.to_owned(), revision))
@@ -2171,35 +2195,23 @@ mod tests {
     fn marks_seen_only_in_front_on_the_chat_once_per_revision() {
         let open = |revision| Some(("b1", "c1", revision));
         // In the background: nothing, whatever else holds.
-        assert!(!should_mark_seen(Screen::Chat, true, false, open(1), None));
+        assert!(!should_mark_seen(true, true, false, open(1), None));
         // Coming to the front: one send.
-        assert!(should_mark_seen(Screen::Chat, true, true, open(1), None));
+        assert!(should_mark_seen(true, true, true, open(1), None));
         // The same revision is not sent again, even after leaving and coming back.
         let last = sent("b1", "c1", 1);
-        assert!(!should_mark_seen(
-            Screen::Chat,
-            true,
-            true,
-            open(1),
-            last.as_ref()
-        ));
+        assert!(!should_mark_seen(true, true, true, open(1), last.as_ref()));
         // A new revision, or another conversation, is sent.
+        assert!(should_mark_seen(true, true, true, open(2), last.as_ref()));
         assert!(should_mark_seen(
-            Screen::Chat,
             true,
-            true,
-            open(2),
-            last.as_ref()
-        ));
-        assert!(should_mark_seen(
-            Screen::Chat,
             true,
             true,
             Some(("b1", "c2", 1)),
             last.as_ref()
         ));
         assert!(should_mark_seen(
-            Screen::Chat,
+            true,
             true,
             true,
             Some(("b2", "c1", 1)),
@@ -2210,8 +2222,8 @@ mod tests {
     #[test]
     fn marks_nothing_when_the_conversation_is_not_on_screen() {
         let open = Some(("b1", "c1", 1));
-        assert!(!should_mark_seen(Screen::Settings, true, true, open, None));
-        assert!(!should_mark_seen(Screen::Chat, false, true, open, None));
-        assert!(!should_mark_seen(Screen::Chat, true, true, None, None));
+        assert!(!should_mark_seen(false, true, true, open, None));
+        assert!(!should_mark_seen(true, false, true, open, None));
+        assert!(!should_mark_seen(true, true, true, None, None));
     }
 }

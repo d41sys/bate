@@ -87,13 +87,24 @@ pub fn chosen_extra_folder(app: &mut App, path: &std::path::Path) {
     app.forms.set(&key(&id, "extra-folder-path"), &path);
 }
 
+/// The page is shut: the question whether to delete the bot is not kept with what was typed.
+pub fn shut_dialogs(app: &mut App) {
+    if let Some(id) = app.state.open.as_ref().map(|o| o.bot.clone()) {
+        app.forms.set_open(&key(&id, "confirm-delete"), false);
+    }
+}
+
 /// The screen is shown: what it needs is asked for (`State::watch`, keys start `bot:`).
 pub fn enter(app: &mut App) -> Vec<String> {
+    // What the bot had when the page was shut stays, so that a text typed then gives way to a change
+    // made elsewhere since.
+    let seen = app.bot_settings.seen.take();
     app.bot_settings = Page::default();
+    app.bot_settings.seen = seen;
     let Some(id) = app.state.open.as_ref().map(|o| o.bot.clone()) else {
         return Vec::new();
     };
-    app.bot_settings.seen = app.bot().map(Seen::of);
+    sync(app);
     let of_bot = |name: &str, command: &'static str, events: &'static [&'static str]| {
         Resource::new(key(&id, name), command, json!({"bot": id}), events)
     };

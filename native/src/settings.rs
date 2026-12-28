@@ -466,8 +466,8 @@ pub(crate) fn show(app: &mut App, act: &mut Act, section: Section) {
     if section != topic.first() {
         // From the end, so that the section comes to the top and not to the bottom.
         act.scroll_to_end(PAGE);
-        act.scroll_into_view(format!("group-{}", section.id()));
     }
+    act.scroll_into_view(format!("group-{}", section.id()));
 }
 
 /// The other devices are asked for again (they pair from their side). It does nothing unless
