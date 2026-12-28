@@ -116,6 +116,11 @@ pub const LIT: Pair = Pair::new(t(82.0, 0.155, 76.0), t(80.5, 0.15, 74.0));
 pub const ON_LIT: Pair = Pair::new(t(22.0, 0.018, 245.0), t(20.0, 0.016, 245.0));
 pub const BUBBLE_USER: Pair = Pair::new(t(28.0, 0.03, 245.0), t(34.0, 0.032, 245.0));
 pub const ON_BUBBLE_USER: Pair = Pair::new(t(97.0, 0.01, 85.0), t(95.0, 0.01, 85.0));
+/// What is selected in a text: a middle tone, to be seen on the page and on the person's bubble.
+pub const SELECTION: Pair = Pair::new(
+    t(62.0, 0.09, 240.0).alpha(0.4),
+    t(66.0, 0.09, 240.0).alpha(0.42),
+);
 pub const ACCENT: Pair = Pair::new(t(26.0, 0.022, 245.0), t(95.0, 0.012, 85.0));
 pub const DANGER: Pair = Pair::new(t(51.0, 0.19, 27.0), t(74.0, 0.15, 22.0));
 pub const ON_DANGER: Pair = Pair::new(t(100.0, 0.0, 0.0), t(17.5, 0.015, 245.0));
@@ -452,9 +457,7 @@ pub fn theme(scheme: Scheme) -> Theme {
     c.warning = k.warn;
     // Keep weft's native emerald green success token (Zinc light #059669 / dark #34D399).
     c.focus_ring = k.accent;
-    c.selection = k
-        .accent
-        .with_alpha(if scheme.is_dark() { 0.18 } else { 0.12 });
+    c.selection = SELECTION.of(scheme);
 
     t.spacing.s1 = SPACE_1;
     t.spacing.s2 = SPACE_2;

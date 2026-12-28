@@ -618,6 +618,27 @@ fn the_project_dialog_shuts_both_ways() {
 }
 
 #[test]
+fn what_the_plus_of_the_sidebar_opens_gives_the_keyboard_back_to_it() {
+    let (_service, mut rt) = open(Data::sample(), "b1");
+    for item in ["new-menu:1", "new-menu:2"] {
+        assert!(rt.focus("new"));
+        assert!(rt.key_down(&KeyEvent::new("Enter")));
+        rest(&mut rt);
+        press_key(&mut rt, item);
+        rest(&mut rt);
+        assert_ne!(rt.focused().as_ref().map(|k| k.as_str()), Some("new"));
+        assert!(rt.key_down(&KeyEvent::new("Escape")));
+        rest(&mut rt);
+        rt.advance(1.0);
+        assert_eq!(
+            rt.focused().as_ref().map(|k| k.as_str()),
+            Some("new"),
+            "{item}"
+        );
+    }
+}
+
+#[test]
 fn the_routine_dialog_shuts_both_ways() {
     let (service, mut rt) = open(Data::sample(), "b1");
     service.answer("list_routines", json!({"routines": []}));

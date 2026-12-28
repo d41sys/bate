@@ -54,6 +54,7 @@ fn the_rows_of_the_sidebar_are_of_one_height_width_and_edge() {
     ];
     let of_talk = by_text(&mut w.rt, "Pruning the pear trees");
     close(of_talk.x, names[1].x, "a conversation's name");
+    close(names[0].x, names[1].x, "a page's name");
     // The sheet stands the same way in from the window's three edges.
     let sheet = by_key(&mut w.rt, "sheet");
     close(sheet.x, SIDE_W, "the sheet's start");

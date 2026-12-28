@@ -47,7 +47,7 @@ pub fn prepare(rt: &mut Runtime<App>) {
     rt.set_window_options(
         options
             .full_size_content()
-            // The rail's pages are in sight however low the window is.
+            // Settings and a few bots are in sight however low the window is.
             .min_size(480.0, 480.0)
             .traffic_lights(tokens::SPACE_4 + tokens::SPACE_1, BUTTONS_Y),
     );

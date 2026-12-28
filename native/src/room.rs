@@ -14,7 +14,7 @@ use crate::routines::disclosure;
 use crate::state::{Bot, Project};
 use crate::times::Calendar;
 use crate::tokens::*;
-use crate::view::{MARKDOWN, avatar, column, column_in, foot, said_bubble};
+use crate::view::{MARKDOWN, avatar, column, column_in, column_room, foot, said_bubble};
 use serde_json::json;
 use std::cell::RefCell;
 use weft::{
@@ -308,7 +308,7 @@ fn line(app: &App, cx: &Cx, k: &Tokens, l: &Line) -> V {
     if l.from.is_empty() {
         inner = inner
             .child(from_line(app, k, l).align_self(Align::End))
-            .child(said_bubble(&l.text, THREAD_W, false, false, k));
+            .child(said_bubble(&l.text, column_room(app, cx), false, false, k));
         return col()
             .key(format!("room-line-{}", l.seq))
             .child(el().h(SPACE_5 - SPACE_2).shrink(0.0))

@@ -103,8 +103,7 @@ fn the_buttons_over_the_sidebar_and_at_its_foot_end_with_its_rows() {
     let row = by_key(&mut w.rt, "today");
     for key in ["new", "pause-all"] {
         let button = by_key(&mut w.rt, key);
-        close(button.w, native::tokens::FIELD_H, "a square");
-        close(button.h, button.w, "a square");
+        close(button.h, native::tokens::FIELD_H, "as high as a row");
         close(button.x + button.w, row.x + row.w, key);
     }
 }

@@ -153,7 +153,7 @@ fn risk_ink(category: RiskCategory, k: &Tokens) -> Color {
 pub(crate) fn wash(risk: Option<RiskCategory>, k: &Tokens) -> Color {
     match risk {
         Some(RiskCategory::Payment | RiskCategory::Delete) => k.diff_del,
-        _ => k.bg_soft,
+        _ => k.bg_card,
     }
 }
 

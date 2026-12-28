@@ -2368,7 +2368,7 @@ fn a_narrow_window_keeps_clear_of_its_own_buttons() {
     for _ in 0..40 {
         w.rt.key_down(&KeyEvent::new("Tab"));
         let at = focused_key(&mut w).expect("something has the focus");
-        assert!(by_key(&mut w.rt, &at).x < 348.0, "{at} is under the drawer");
+        assert!(by_key(&mut w.rt, &at).x < 264.0, "{at} is under the drawer");
     }
     assert!(w.rt.key_down(&KeyEvent::new("Escape")));
     rest(&mut w.rt);
@@ -2470,6 +2470,39 @@ fn the_header_of_a_bot_is_low_and_starts_on_one_left_edge() {
         let header = by_key(&mut w.rt, "header");
         // The name with the state beside it, and the tabs: two lines.
         assert!(header.h <= 76.0, "{width}: {}", header.h);
+    }
+}
+
+#[test]
+fn a_bot_that_is_reached_still_says_how_it_stands() {
+    let mut w = opened("b1");
+    assert_eq!(
+        node_of(&mut w.rt, "bot-b3").expect("Bram")["label"],
+        "Bram, needs you"
+    );
+    assert!(w.rt.focus("bot-b3"));
+    rest(&mut w.rt);
+    let says = by_text_under(&mut w.rt, "bot-b3", "Needs you");
+    let more = by_key(&mut w.rt, "bot-more-b3");
+    assert!(
+        says.w > 50.0 && says.x + says.w <= more.x,
+        "{says:?} {more:?}"
+    );
+}
+
+#[test]
+fn what_is_selected_is_seen_on_the_page_and_on_the_persons_words() {
+    use native::tokens::{BG, BUBBLE_USER, SELECTION};
+    use weft::ColorExt;
+    for scheme in [Scheme::Light, Scheme::Dark] {
+        for under in [BG, BUBBLE_USER] {
+            let (over, under) = (SELECTION.of(scheme), under.of(scheme));
+            let mixed = under.mix(over.with_alpha(1.0), over.a);
+            let apart = (rgb(mixed).iter().zip(rgb(under)))
+                .map(|(a, b)| a.abs_diff(b))
+                .max();
+            assert!(apart >= Some(24), "{scheme:?}: {apart:?}");
+        }
     }
 }
 
