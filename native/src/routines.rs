@@ -2207,7 +2207,7 @@ fn check(
     flip: impl Fn(&mut App) + 'static,
 ) -> V {
     let flip = std::rc::Rc::new(flip);
-    controls::kit_cx(k.scheme, |cx| {
+    controls::kit_cx_check(k, |cx| {
         weft_kit::Checkbox::new(key.to_owned(), label)
             .state(weft_kit::Check::from(on))
             .disabled(!enabled)

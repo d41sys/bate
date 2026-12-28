@@ -355,7 +355,7 @@ impl Field {
         let frame = format!("{}:box", self.key);
         let k = Tokens::of(cx.scheme());
         let fill = if !self.search && cx.focus_within(&frame) {
-            k.bg_soft_2
+            k.field_active()
         } else {
             k.bg_field
         };
@@ -578,7 +578,7 @@ fn dropdown(
     if field || open {
         trigger.fill(k.bg_field)
     } else {
-        trigger.fill(k.bg_field).hover_fill(k.tile_fill())
+        trigger.fill(k.bg_field).hover_fill(k.field_active())
     }
 }
 

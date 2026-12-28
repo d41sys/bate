@@ -6,7 +6,7 @@ use crate::addons::{self, Flow, made_by, summary_text};
 use crate::app::App;
 use crate::brand_icons::{BrandNamespace, brand_mark};
 use crate::catalog::{self, Action};
-use crate::controls::{kit_cx, mono, words};
+use crate::controls::{kit_cx_check, mono, words};
 use crate::forms::{self, Kind};
 use crate::sheet::{self, Content, Item, Step, Who};
 use crate::state::Bot;
@@ -980,7 +980,7 @@ fn fields(cx: &Cx, app: &App, ui: &Cx, k: &Tokens, listed: Option<&Value>) -> Ve
 /// A checkbox that is only part of a form, with its words, powered by [`weft_kit::Checkbox`].
 fn sheet_checkbox(k: &Tokens, key: &str, label: &str, on: bool) -> V {
     let toggle = key.to_owned();
-    kit_cx(k.scheme, |cx| {
+    kit_cx_check(k, |cx| {
         Checkbox::new(key.to_owned(), label)
             .state(if on { Check::On } else { Check::Off })
             .on_change(move |app: &mut App, _, _| app.forms.toggle(&toggle))

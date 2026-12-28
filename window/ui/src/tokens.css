@@ -141,7 +141,7 @@
     --bg-soft: oklch(27% 0.018 245);
     --bg-soft-2: oklch(31% 0.02 245);
     --bg-soft-3: oklch(35.5% 0.022 245);
-    --bg-field: oklch(29% 0.019 245);
+    --bg-field: oklch(32.5% 0.021 245);
     --bg-hover: oklch(97% 0.01 85 / .06);
     --bg-current: oklch(31% 0.02 245);
     --fg: oklch(95% 0.01 85);

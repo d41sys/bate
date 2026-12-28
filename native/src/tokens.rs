@@ -98,7 +98,7 @@ pub const BG_CARD: Pair = Pair::new(t(97.6, 0.004, 245.0), t(25.0, 0.017, 245.0)
 pub const BG_SOFT: Pair = Pair::new(t(96.0, 0.005, 245.0), t(27.0, 0.018, 245.0));
 pub const BG_SOFT_2: Pair = Pair::new(t(93.0, 0.007, 245.0), t(31.0, 0.02, 245.0));
 pub const BG_SOFT_3: Pair = Pair::new(t(90.0, 0.009, 245.0), t(35.5, 0.022, 245.0));
-pub const BG_FIELD: Pair = Pair::new(t(95.2, 0.005, 245.0), t(29.0, 0.019, 245.0));
+pub const BG_FIELD: Pair = Pair::new(t(95.2, 0.005, 245.0), t(32.5, 0.021, 245.0));
 pub const BG_HOVER: Pair = Pair::new(
     t(22.0, 0.018, 245.0).alpha(0.05),
     t(97.0, 0.01, 85.0).alpha(0.06),
@@ -414,6 +414,16 @@ impl Tokens {
 
     pub fn fill_hover(&self) -> Color {
         self.bg_soft_2
+    }
+
+    /// The inside of a field while it is written in or, a select's, pointed at: a step on from
+    /// `bg_field`, which in dark is already past a tile's fill so as to be seen in a dialog.
+    pub fn field_active(&self) -> Color {
+        if self.scheme.is_dark() {
+            self.bg_soft_3.mix(self.fg, 0.04)
+        } else {
+            self.bg_soft_2
+        }
     }
 
     /// `--fill` on a tile, a well or anything raised: one step up from the surface it is on.

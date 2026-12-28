@@ -38,6 +38,14 @@ pub fn kit_cx_lit<R>(k: &Tokens, size: f32, line: f32, f: impl FnOnce(&Cx) -> R)
     kit_cx_of(t, size, line, f)
 }
 
+/// [`kit_cx`] for a checkbox: its edge is the one of the ticks in a list (`sheet::checkbox`), to be
+/// seen while nothing is in it.
+pub fn kit_cx_check<R>(k: &Tokens, f: impl FnOnce(&Cx) -> R) -> R {
+    let mut t = theme(k.scheme);
+    t.colors.line_strong = k.border_field;
+    kit_cx_of(t, SIZE_UI, LEADING, f)
+}
+
 /// [`kit_cx`] for a kit part that stands on `ground` and fills itself with it.
 pub fn kit_cx_on<R>(scheme: Scheme, ground: Color, f: impl FnOnce(&Cx) -> R) -> R {
     let mut t = theme(scheme);
