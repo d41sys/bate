@@ -121,7 +121,8 @@ generic @0,0,900,720
   generic @264,0,628,8
   generic @264,8,628,704
    generic #sheet @264,8,628,704
-    generic #header @264,8,628,73
+    generic #header @264,8,628,71
+     generic @264,78,628,1
      generic @276,12,592,67
       generic @276,12,592,32
        generic @276,12,592,32
@@ -162,37 +163,37 @@ generic @0,0,900,720
           text @580.4,48,75.66,24 t="Settings"
          generic @580.4,76,75.66,2
        generic @276,78,592,1
-    generic #log-rows-b1-c-b1-plums @264,81,628,451
-     generic #log @264,81,628,451 sc=0,0,0,0 end
-      list #rows-b1-c-b1-plums @264,81,628,186 ls=2,0,1
-       generic #1 @264,81,628,92 i=0
-        generic @264,81,628,16
-        generic @264,97,628,76
-         group @288,97,580,76 lb="You"
-          generic #said-1 @631.78,105,236.22,38
-           generic @643.78,113,212.22,22
-            text @643.78,113,212.22,22 t="Which plums make the best jam?"
-          generic @667.38,147,200.62,26
-           generic @667.38,147,104,26
-            button #copy-1 @667.38,147,26,26 lb="Copy the message" tab tip="Copy the message"
-             image @673.38,153,14,14 deco
-            button #retry-1 @693.38,147,26,26 lb="Retry" tab tip="Retry: send it again"
-             image @699.38,153,14,14 deco
-            button #edit-1 @719.38,147,26,26 lb="Edit" tab tip="Edit"
-             image @725.38,153,14,14 deco
-            button #fork-1 @745.38,147,26,26 lb="Fork" tab tip="Fork: a new conversation from before this message; this one stays as it is"
-             image @751.38,153,14,14 deco
-           text @775.38,152,92.62,16 t="Yesterday 20:45"
-       generic #3 @264,173,628,94 i=1
-        group @288,173,580,94 lb="Maple"
-         text @288,181,580,16 t="Took 8 s"
-         generic #m3 @288,201,580,24
-          text #m3/b1 @288,201,580,24 t="The late blue plums: they hold their shape."
-         generic @288,229,56,30
-          button #copy-reply-3 @290,231,26,26 lb="Copy the reply" tab tip="Copy the reply"
-           image @296,237,14,14 deco
-          button #read-3 @316,231,26,26 lb="Read aloud" tab tip="Read aloud"
-           image @322,237,14,14 deco
+    generic #log-rows-b1-c-b1-plums @264,79,628,453
+     generic #log @264,79,628,453 sc=0,0,0,0 end
+      list #rows-b1-c-b1-plums @264,79,628,186 ls=2,0,1
+       generic #1 @264,79,628,92 i=0
+        generic @264,79,628,16
+        generic @264,95,628,76
+         group @288,95,580,76 lb="You"
+          generic #said-1 @631.78,103,236.22,38
+           generic @643.78,111,212.22,22
+            text @643.78,111,212.22,22 t="Which plums make the best jam?"
+          generic @667.38,145,200.62,26
+           generic @667.38,145,104,26
+            button #copy-1 @667.38,145,26,26 lb="Copy the message" tab tip="Copy the message"
+             image @673.38,151,14,14 deco
+            button #retry-1 @693.38,145,26,26 lb="Retry" tab tip="Retry: send it again"
+             image @699.38,151,14,14 deco
+            button #edit-1 @719.38,145,26,26 lb="Edit" tab tip="Edit"
+             image @725.38,151,14,14 deco
+            button #fork-1 @745.38,145,26,26 lb="Fork" tab tip="Fork: a new conversation from before this message; this one stays as it is"
+             image @751.38,151,14,14 deco
+           text @775.38,150,92.62,16 t="Yesterday 20:45"
+       generic #3 @264,171,628,94 i=1
+        group @288,171,580,94 lb="Maple"
+         text @288,179,580,16 t="Took 8 s"
+         generic #m3 @288,199,580,24
+          text #m3/b1 @288,199,580,24 t="The late blue plums: they hold their shape."
+         generic @281,227,56,30
+          button #copy-reply-3 @283,229,26,26 lb="Copy the reply" tab tip="Copy the reply"
+           image @289,235,14,14 deco
+          button #read-3 @309,229,26,26 lb="Read aloud" tab tip="Read aloud"
+           image @315,235,14,14 deco
     generic #asks @264,532,628,72
      generic #asks-rows-b1-c-b1-plums @264,532,628,72
       generic @264,532,628,72

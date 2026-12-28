@@ -498,7 +498,7 @@ fn choice_head(k: &Tokens, head: V, title: &str, hint: &str, mark: Glyph) -> V {
 
 /// The tile of a choice.
 fn tile(k: &Tokens, content: V) -> V {
-    col().radius(RADIUS_L).fill(k.bg_soft).child(content)
+    col().radius(RADIUS_L).fill(k.bg_card).child(content)
 }
 
 /// A choice with fields: its tile opens under its name, and closes the other.

@@ -1988,7 +1988,8 @@ fn past_runs(app: &App, k: &Tokens, bot: &str, id: &str) -> V {
                     ));
                     let (f_bot, f_id) = (bot.to_owned(), id.to_owned());
                     out.push(
-                        row().pad_xy(0.0, SPACE_1).child(
+                        // Its words start where the lines of the runs do.
+                        row().pad_xy(0.0, SPACE_1).margin_start(-SPACE_2).child(
                             controls::ghost(
                                 k,
                                 format!("routine-filmstrip-{id}"),

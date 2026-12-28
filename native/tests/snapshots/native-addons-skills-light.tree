@@ -122,7 +122,8 @@ generic @0,0,1000,760
   generic @264,8,728,744
    generic #sheet @264,8,728,744
     generic @264,8,728,744
-     generic #header @264,8,728,73
+     generic #header @264,8,728,71
+      generic @264,78,728,1
       generic @276,12,692,67
        generic @276,12,692,32
         generic @276,12,692,32
@@ -149,71 +150,71 @@ generic @0,0,1000,760
            text @538.21,48,139.28,24 t="Bundles & Recipes"
           generic @538.21,76,139.28,2
         generic @276,78,692,1
-     generic #addons-page-body @264,81,728,671 sc=0,0,0,0 end
-      generic @288,81,680,454
-       generic @288,81,680,454
-        generic @288,81,680,24
-        generic @288,105,680,26
-         heading @288,109,454.68,18 t="Installed"
-         generic @754.68,105,213.32,26
-          button #skills-record @754.68,105,98.69,26 lb="Teach a task…" tab
-           text @762.68,110.5,82.69,15 t="Teach a task…"
-          button #skills-choose @861.37,105,106.63,26 lb="Choose folder…" tab
-           text @869.37,110.5,90.63,15 t="Choose folder…"
-        generic @288,131,680,8
-        generic @288,139,680,312
-         generic #skill-harvest-log @288,139,680,104
-          generic @304,151,648,50
-           generic @304,151,604,50
-            heading @304,151,604,18 t="harvest-log"
-            text @304,169,604,16 t="Keeps a dated log of each harvest."
-            text @304,185,604,16 t="By Orchard Society (not checked)"
-           generic @920,160,32,32
-            generic @920,160,32,32
-             button #skill-harvest-log-more @920,160,32,32 lb="More actions: harvest-log" tab tip="More actions"
-              image @929,169,14,14 deco
-          disclosure #addons:skills:open:harvest-log @304,213,648,18
-           summary #addons:skills:open:harvest-log/summary @304,213,648,18 lb="On for none of your bots" tab
-            image @304,216,12,12 deco
-            generic @320,213,138.18,18
-             text @320,213,138.18,18 t="On for none of your bots"
-         generic #skill-jam-recipes @288,251,680,88
-          generic @304,263,648,34
-           generic @304,263,604,34
-            heading @304,263,604,18 t="jam-recipes"
-            text @304,281,604,16 t="Three ways to cook each fruit, with the times."
-           generic @920,264,32,32
-            generic @920,264,32,32
-             button #skill-jam-recipes-more @920,264,32,32 lb="More actions: jam-recipes" tab tip="More actions"
-              image @929,273,14,14 deco
-          disclosure #addons:skills:open:jam-recipes @304,309,648,18
-           summary #addons:skills:open:jam-recipes/summary @304,309,648,18 lb="On for Bram" tab
-            image @304,312,12,12 deco
-            generic @320,309,68.27,18
-             text @320,309,68.27,18 t="On for Bram"
-         generic #skill-pruning-guide @288,347,680,104
-          generic @304,359,648,50
-           generic @304,359,604,50
-            heading @304,359,604,18 t="pruning-guide"
-            text @304,377,604,16 t="Explains when and how to prune each kind of tree."
-            text @304,393,604,16 t="By Orchard Society (not checked)"
-           generic @920,368,32,32
-            generic @920,368,32,32
-             button #skill-pruning-guide-more @920,368,32,32 lb="More actions: pruning-guide" tab tip="More actions"
-              image @929,377,14,14 deco
-          disclosure #addons:skills:open:pruning-guide @304,421,648,18
-           summary #addons:skills:open:pruning-guide/summary @304,421,648,18 lb="On for 2 of 6 bots" tab
-            image @304,424,12,12 deco
-            generic @320,421,100.17,18
-             text @320,421,100.17,18 t="On for 2 of 6 bots"
-        generic @288,451,680,24
-        generic @288,475,680,26
-         heading @288,479,552.1,18 t="Catalog"
-         generic @852.1,475,115.9,26
-          button #catalog-skills-load @852.1,475,115.9,26 lb="Show the catalog" tab
-           text @860.1,480.5,99.9,15 t="Show the catalog"
-        generic @288,501,680,8
-        text @288,509,680,18 t="A list in Bate's repository on GitHub. Reading it contacts GitHub, so it waits until you ask."
-        generic @288,527,680,8
+     generic #addons-page-body @264,79,728,673 sc=0,0,0,0 end
+      generic @288,79,680,454
+       generic @288,79,680,454
+        generic @288,79,680,24
+        generic @288,103,680,26
+         heading @288,107,454.68,18 t="Installed"
+         generic @754.68,103,213.32,26
+          button #skills-record @754.68,103,98.69,26 lb="Teach a task…" tab
+           text @762.68,108.5,82.69,15 t="Teach a task…"
+          button #skills-choose @861.37,103,106.63,26 lb="Choose folder…" tab
+           text @869.37,108.5,90.63,15 t="Choose folder…"
+        generic @288,129,680,8
+        generic @288,137,680,312
+         generic #skill-harvest-log @288,137,680,104
+          generic @304,149,648,50
+           generic @304,149,604,50
+            heading @304,149,604,18 t="harvest-log"
+            text @304,167,604,16 t="Keeps a dated log of each harvest."
+            text @304,183,604,16 t="By Orchard Society (not checked)"
+           generic @920,158,32,32
+            generic @920,158,32,32
+             button #skill-harvest-log-more @920,158,32,32 lb="More actions: harvest-log" tab tip="More actions"
+              image @929,167,14,14 deco
+          disclosure #addons:skills:open:harvest-log @304,211,648,18
+           summary #addons:skills:open:harvest-log/summary @304,211,648,18 lb="On for none of your bots" tab
+            image @304,214,12,12 deco
+            generic @320,211,138.18,18
+             text @320,211,138.18,18 t="On for none of your bots"
+         generic #skill-jam-recipes @288,249,680,88
+          generic @304,261,648,34
+           generic @304,261,604,34
+            heading @304,261,604,18 t="jam-recipes"
+            text @304,279,604,16 t="Three ways to cook each fruit, with the times."
+           generic @920,262,32,32
+            generic @920,262,32,32
+             button #skill-jam-recipes-more @920,262,32,32 lb="More actions: jam-recipes" tab tip="More actions"
+              image @929,271,14,14 deco
+          disclosure #addons:skills:open:jam-recipes @304,307,648,18
+           summary #addons:skills:open:jam-recipes/summary @304,307,648,18 lb="On for Bram" tab
+            image @304,310,12,12 deco
+            generic @320,307,68.27,18
+             text @320,307,68.27,18 t="On for Bram"
+         generic #skill-pruning-guide @288,345,680,104
+          generic @304,357,648,50
+           generic @304,357,604,50
+            heading @304,357,604,18 t="pruning-guide"
+            text @304,375,604,16 t="Explains when and how to prune each kind of tree."
+            text @304,391,604,16 t="By Orchard Society (not checked)"
+           generic @920,366,32,32
+            generic @920,366,32,32
+             button #skill-pruning-guide-more @920,366,32,32 lb="More actions: pruning-guide" tab tip="More actions"
+              image @929,375,14,14 deco
+          disclosure #addons:skills:open:pruning-guide @304,419,648,18
+           summary #addons:skills:open:pruning-guide/summary @304,419,648,18 lb="On for 2 of 6 bots" tab
+            image @304,422,12,12 deco
+            generic @320,419,100.17,18
+             text @320,419,100.17,18 t="On for 2 of 6 bots"
+        generic @288,449,680,24
+        generic @288,473,680,26
+         heading @288,477,552.1,18 t="Catalog"
+         generic @852.1,473,115.9,26
+          button #catalog-skills-load @852.1,473,115.9,26 lb="Show the catalog" tab
+           text @860.1,478.5,99.9,15 t="Show the catalog"
+        generic @288,499,680,8
+        text @288,507,680,18 t="A list in Bate's repository on GitHub. Reading it contacts GitHub, so it waits until you ask."
+        generic @288,525,680,8
   generic @264,752,728,8
  generic @992,0,8,760

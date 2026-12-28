@@ -167,13 +167,13 @@ generic @0,0,1000,700
        button #settings-nav-report @280,636,176,30 lb="Bug report" ck=false tab
         text @288,642,64.55,18 t="Bug report"
       generic #settings-page @480,86,496,606 sc=0,0,0,0 end
-       generic @480,92,488,534
+       generic @480,92,488,516
         generic #settings-top @480,92,488,0
-        generic @480,92,488,534
-         generic @480,92,488,534
-          generic #group-devices @480,92,488,426
+        generic @480,92,488,516
+         generic @480,92,488,516
+          generic #group-devices @480,92,488,408
            heading @480,92,488,18 t="Other devices"
-           generic @480,118,488,400
+           generic @480,118,488,382
             generic @496,126,456,36
              generic @496,130,412,18
               text @496,130,412,18 t="Let devices on this network open Bate"
@@ -191,37 +191,37 @@ generic @0,0,1000,700
               text @496,184,440,16 t="https://192.168.1.20:8443 "
              generic @952,183,0,0
               generic @952,183,0,0
-            generic @496,204,456,108
+            generic @496,204,456,90
              generic @496,208,456,34
               text @496,208,456,18 t="Certificate fingerprint (SHA-256)"
               text @496,226,456,16 t="The browser warns about the certificate. Go on only if it shows this."
-             generic @496,250,456,58
-              generic @496,258,402.09,42
-               text @512,270,370.09,18 t="AB:12:CD:34:EF:56:AB:12:CD:34:EF:56:AB:12:CD:34"
-              button #copy-fingerprint @906.09,266,45.91,26 lb="Copy" tab
-               text @914.09,271.5,29.91,15 t="Copy"
-            generic @496,312,456,198
-             generic @496,316,456,34
-              text @496,316,456,18 t="Enter this code on the other device (5:00 left)"
-              text @496,334,456,16 t="Or scan the QR code with your phone to open Bate and fill in the code."
-             generic @496,358,456,148
-              generic @496,358,296,58
-               generic @496,358,296,58
-                generic @496,366,242.09,42
-                 text @512,378,210.09,18 t="739204"
-                button #copy-pair-code @746.09,374,45.91,26 lb="Copy" tab
-                 text @754.09,379.5,29.91,15 t="Copy"
-              generic #pair-qr @804,358,148,148
-               image @805,359,146,146 deco
-          generic #group-paired @480,542,488,84
-           heading @480,542,488,18 t="Paired devices"
-           generic @480,568,488,58
-            generic @496,576,456,42
-             generic @496,580,378.07,34
-              text @496,580,378.07,18 t="Sam's phone"
-              text @496,598,378.07,16 t="Last seen Today 21:33"
-             generic @890.07,584,61.93,26
-              button #settings-remove-device-dev1 @890.07,584,61.93,26 lb="Remove Sam's phone" tab
-               text @898.07,589.5,45.93,15 t="Remove"
+             generic @496,250,456,40
+              generic @496,254,391.9,32
+               text @508,261,367.9,18 t="AB:12:CD:34:EF:56:AB:12:CD:34:EF:56:AB:12:CD:34"
+              button #copy-fingerprint @895.9,254,56.1,32 lb="Copy" tab
+               text @907.9,262,32.1,16 t="Copy"
+            generic @496,294,456,198
+             generic @496,298,456,34
+              text @496,298,456,18 t="Enter this code on the other device (5:00 left)"
+              text @496,316,456,16 t="Or scan the QR code with your phone to open Bate and fill in the code."
+             generic @496,340,456,148
+              generic @496,340,296,40
+               generic @496,340,296,40
+                generic @496,344,231.9,32
+                 text @508,351,207.9,18 t="739204"
+                button #copy-pair-code @735.9,344,56.1,32 lb="Copy" tab
+                 text @747.9,352,32.1,16 t="Copy"
+              generic #pair-qr @804,340,148,148
+               image @805,341,146,146 deco
+          generic #group-paired @480,524,488,84
+           heading @480,524,488,18 t="Paired devices"
+           generic @480,550,488,58
+            generic @496,558,456,42
+             generic @496,562,378.07,34
+              text @496,562,378.07,18 t="Sam's phone"
+              text @496,580,378.07,16 t="Last seen Today 21:33"
+             generic @890.07,566,61.93,26
+              button #settings-remove-device-dev1 @890.07,566,61.93,26 lb="Remove Sam's phone" tab
+               text @898.07,571.5,45.93,15 t="Remove"
   generic @264,692,728,8
  generic @992,0,8,700

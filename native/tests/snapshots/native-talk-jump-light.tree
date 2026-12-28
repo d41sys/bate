@@ -121,7 +121,8 @@ generic @0,0,900,720 hov
   generic @264,0,628,8
   generic @264,8,628,704 hov
    generic #sheet @264,8,628,704 hov
-    generic #header @264,8,628,73
+    generic #header @264,8,628,71
+     generic @264,78,628,1
      generic @276,12,592,67
       generic @276,12,592,32
        generic @276,12,592,32
@@ -162,9 +163,9 @@ generic @0,0,900,720 hov
           text @580.4,48,75.66,24 t="Settings"
          generic @580.4,76,75.66,2
        generic @276,78,592,1
-    generic #log-rows-b1-c-b1 @264,81,628,523 hov
-     generic #log @264,81,628,523 hov sc=0,6905,0,8549
-      list #rows-b1-c-b1 @264,-6824,628,9072 hov ls=68,51,58
+    generic #log-rows-b1-c-b1 @264,79,628,525 hov
+     generic #log @264,79,628,525 hov sc=0,6894,0,8538
+      list #rows-b1-c-b1 @264,-6815,628,9063 hov ls=68,51,58
        generic #110 @264,-151,628,181 i=51
         group @288,-151,580,181 lb="Maple"
          text @288,-143,580,16 t="Took 8 s"

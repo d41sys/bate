@@ -103,7 +103,7 @@ fn a_surface_in_the_list_is_padded_and_has_its_name_over_its_kind() {
     let mut w = page_of("p1", Screen::Surfaces);
     settle(&mut w.rt, |a| a.state.pages.get("surfaces:list").is_some());
     quiet(&mut w);
-    let padding = px(&rule(".surfaces .row", "padding-block"));
+    let padding = token("space-3");
     let row = by_key(&mut w.rt, &format!("surface-{TREES}"));
     close(
         row.h,

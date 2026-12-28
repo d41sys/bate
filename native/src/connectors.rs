@@ -1025,37 +1025,75 @@ fn for_bot(app: &App, k: &Tokens, rid: &str, bot: &str, c: &Connector) -> V {
     let name = addons::bot_name(app, bot);
     let (said, problem) = state(c, agent);
     let key = format!("connector-{rid}-{bot}");
-    let mut parts = vec![
-        addons::bot_switch(
-            k,
-            format!("{key}-on"),
-            &name,
-            c.enabled,
-            true,
-            toggle_enabled(c, bot),
-        ),
-        if problem {
-            addons::inline_error(k, &said)
-        } else {
-            addons::inline(k, &said)
-        },
-    ];
+    let small = |key: String, label: &str, shown: &str| addons::button(k, key, label, shown);
+    // What can be done for the bot is at the end of its row.
+    let mut ends = Vec::new();
     if needs_retry(c) {
         let (retry_bot, retry_name) = (bot.to_owned(), c.name.clone());
         let label = format!("Retry {} for {name}", c.name);
-        parts.push(
-            addons::button(k, format!("{key}-retry"), &label, "Retry").on_press(
+        ends.push(
+            small(format!("{key}-retry"), &label, "Retry").on_press(move |app: &mut App| {
+                act(
+                    app,
+                    "retry_connector",
+                    json!({"bot": retry_bot, "name": retry_name}),
+                    &retry_bot,
+                )
+            }),
+        );
+    }
+    let sign_key = format!("addons:connectors:signin:{bot}:{}", c.name);
+    if c.oauth {
+        let (bot, cname) = (bot.to_owned(), c.name.clone());
+        ends.push(if c.signed_in {
+            small(format!("{key}-signout"), "Sign out", "Sign out").on_press(
                 move |app: &mut App| {
                     act(
                         app,
-                        "retry_connector",
-                        json!({"bot": retry_bot, "name": retry_name}),
-                        &retry_bot,
+                        "sign_out_connector",
+                        json!({"bot": bot, "name": cname}),
+                        &bot,
                     )
                 },
-            ),
-        );
+            )
+        } else {
+            let sign_key = sign_key.clone();
+            small(format!("{key}-signin"), "Sign in", "Sign in").on_press(move |app: &mut App| {
+                app.sign_in(
+                    &sign_key,
+                    "sign_in_connector",
+                    json!({"bot": bot, "name": cname}),
+                )
+            })
+        });
     }
+    let mut parts = vec![
+        row()
+            .w_full()
+            .gap(SPACE_3)
+            .align(Align::Center)
+            .child(
+                addons::bot_switch(
+                    k,
+                    format!("{key}-on"),
+                    &name,
+                    c.enabled,
+                    true,
+                    toggle_enabled(c, bot),
+                )
+                .shrink(0.0),
+            )
+            .child(
+                if problem {
+                    addons::inline_error(k, &said)
+                } else {
+                    addons::inline(k, &said)
+                }
+                .w(0.0)
+                .grow(1.0),
+            )
+            .children(ends),
+    ];
     if !c.to_confirm.is_empty() {
         let skip = c.name.chars().count() + 2;
         let names: Vec<String> = c
@@ -1063,13 +1101,6 @@ fn for_bot(app: &App, k: &Tokens, rid: &str, bot: &str, c: &Connector) -> V {
             .iter()
             .map(|t| t.chars().skip(skip).collect())
             .collect();
-        parts.push(addons::inline(
-            k,
-            &format!(
-                "Marked read-only by the connector, its own claim. They ask until you confirm: {}",
-                names.join(", ")
-            ),
-        ));
         let n = c.to_confirm.len();
         let label = format!(
             "Confirm {n} read-only {} of {} for {name}",
@@ -1078,48 +1109,32 @@ fn for_bot(app: &App, k: &Tokens, rid: &str, bot: &str, c: &Connector) -> V {
         );
         let (tools, bot) = (c.to_confirm.clone(), bot.to_owned());
         parts.push(
-            addons::button(k, format!("{key}-confirm"), &label, "Confirm").on_press(
-                move |app: &mut App| {
-                    act(
-                        app,
-                        "confirm_read_tools",
-                        json!({"bot": bot, "tools": tools}),
-                        &bot,
+            row()
+                .w_full()
+                .gap(SPACE_3)
+                .align(Align::Center)
+                .child(
+                    addons::inline(
+                        k,
+                        &format!(
+                            "Marked read-only by the connector, its own claim. They ask until you confirm: {}",
+                            names.join(", ")
+                        ),
                     )
-                },
-            ),
-        );
-    }
-    let sign_key = format!("addons:connectors:signin:{bot}:{}", c.name);
-    if c.oauth {
-        let (bot, cname) = (bot.to_owned(), c.name.clone());
-        if c.signed_in {
-            parts.push(
-                addons::button(k, format!("{key}-signout"), "Sign out", "Sign out").on_press(
+                    .w(0.0)
+                    .grow(1.0),
+                )
+                .child(small(format!("{key}-confirm"), &label, "Confirm").on_press(
                     move |app: &mut App| {
                         act(
                             app,
-                            "sign_out_connector",
-                            json!({"bot": bot, "name": cname}),
+                            "confirm_read_tools",
+                            json!({"bot": bot, "tools": tools}),
                             &bot,
                         )
                     },
-                ),
-            );
-        } else {
-            let sign_key = sign_key.clone();
-            parts.push(
-                addons::button(k, format!("{key}-signin"), "Sign in", "Sign in").on_press(
-                    move |app: &mut App| {
-                        app.sign_in(
-                            &sign_key,
-                            "sign_in_connector",
-                            json!({"bot": bot, "name": cname}),
-                        )
-                    },
-                ),
-            );
-        }
+                )),
+        );
     }
     if let Some(failure) = forms::failure(app, k, &sign_key) {
         parts.push(col().w_full().child(failure));

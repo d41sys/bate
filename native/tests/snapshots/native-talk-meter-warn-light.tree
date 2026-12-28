@@ -114,7 +114,8 @@ generic @0,0,900,720
   generic @264,0,628,8
   generic @264,8,628,704
    generic #sheet @264,8,628,704
-    generic #header @264,8,628,73
+    generic #header @264,8,628,71
+     generic @264,78,628,1
      generic @276,12,592,67
       generic @276,12,592,32
        generic @276,12,592,32
@@ -151,43 +152,43 @@ generic @0,0,900,720
           text @580.4,48,75.66,24 t="Settings"
          generic @580.4,76,75.66,2
        generic @276,78,592,1
-    generic #log-rows-b6-c-b6 @264,81,628,523
-     generic #log @264,81,628,523 sc=0,0,0,0 end
-      list #rows-b6-c-b6 @264,81,628,228 ls=3,0,2
-       generic #1 @264,81,628,92 i=0
-        generic @264,81,628,16
-        generic @264,97,628,76
-         group @288,97,580,76 lb="You"
-          generic #said-1 @689.6,105,178.4,38
-           generic @701.6,113,154.4,22
-            text @701.6,113,154.4,22 t="Write the weekly report."
-          generic @689.04,147,178.96,26
-           generic @689.04,147,104,26
-            button #copy-1 @689.04,147,26,26 lb="Copy the message" tab tip="Copy the message"
-             image @695.04,153,14,14 deco
-            button #retry-1 @715.04,147,26,26 lb="Retry" tab tip="Retry: send it again"
-             image @721.04,153,14,14 deco
-            button #edit-1 @741.04,147,26,26 lb="Edit" tab tip="Edit"
-             image @747.04,153,14,14 deco
-            button #fork-1 @767.04,147,26,26 lb="Fork" tab tip="Fork: a new conversation from before this message; this one stays as it is"
-             image @773.04,153,14,14 deco
-           text @797.04,152,70.96,16 t="Today 09:30"
-       generic #3 @264,173,628,94 i=1
-        group @288,173,580,94 lb="Sedge"
-         text @288,181,580,16 t="Took 8 s"
-         generic #m3 @288,201,580,24
-          text #m3/b1 @288,201,580,24 t="I have the first two sections done."
-         generic @288,229,56,30
-          button #copy-reply-3 @290,231,26,26 lb="Copy the reply" tab tip="Copy the reply"
-           image @296,237,14,14 deco
-          button #read-3 @316,231,26,26 lb="Read aloud" tab tip="Read aloud"
-           image @322,237,14,14 deco
-       generic #4 @264,267,628,42 i=2
-        generic @288,267,580,42
-         generic @288,275,580,26
-          text @288,279,253.3,18 t="The turn stopped: it reached its step limit."
-          button #continue-turn @549.3,275,68.2,26 lb="Continue" tab
-           text @557.3,280.5,52.2,15 t="Continue"
+    generic #log-rows-b6-c-b6 @264,79,628,525
+     generic #log @264,79,628,525 sc=0,0,0,0 end
+      list #rows-b6-c-b6 @264,79,628,228 ls=3,0,2
+       generic #1 @264,79,628,92 i=0
+        generic @264,79,628,16
+        generic @264,95,628,76
+         group @288,95,580,76 lb="You"
+          generic #said-1 @689.6,103,178.4,38
+           generic @701.6,111,154.4,22
+            text @701.6,111,154.4,22 t="Write the weekly report."
+          generic @689.04,145,178.96,26
+           generic @689.04,145,104,26
+            button #copy-1 @689.04,145,26,26 lb="Copy the message" tab tip="Copy the message"
+             image @695.04,151,14,14 deco
+            button #retry-1 @715.04,145,26,26 lb="Retry" tab tip="Retry: send it again"
+             image @721.04,151,14,14 deco
+            button #edit-1 @741.04,145,26,26 lb="Edit" tab tip="Edit"
+             image @747.04,151,14,14 deco
+            button #fork-1 @767.04,145,26,26 lb="Fork" tab tip="Fork: a new conversation from before this message; this one stays as it is"
+             image @773.04,151,14,14 deco
+           text @797.04,150,70.96,16 t="Today 09:30"
+       generic #3 @264,171,628,94 i=1
+        group @288,171,580,94 lb="Sedge"
+         text @288,179,580,16 t="Took 8 s"
+         generic #m3 @288,199,580,24
+          text #m3/b1 @288,199,580,24 t="I have the first two sections done."
+         generic @281,227,56,30
+          button #copy-reply-3 @283,229,26,26 lb="Copy the reply" tab tip="Copy the reply"
+           image @289,235,14,14 deco
+          button #read-3 @309,229,26,26 lb="Read aloud" tab tip="Read aloud"
+           image @315,235,14,14 deco
+       generic #4 @264,265,628,42 i=2
+        generic @288,265,580,42
+         generic @288,273,580,26
+          text @288,277,253.3,18 t="The turn stopped: it reached its step limit."
+          button #continue-turn @549.3,273,68.2,26 lb="Continue" tab
+           text @557.3,278.5,52.2,15 t="Continue"
     generic #asks @264,604,628,0
      generic #asks-rows-b6-c-b6 @264,604,628,0
     generic @264,604,628,108

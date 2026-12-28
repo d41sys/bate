@@ -817,6 +817,7 @@ pub fn dialog(app: &App, cx: &Cx, k: &Tokens) -> Vec<V> {
             "Find a bot",
             &key,
             forms::field(app, k, &key, "Find a bot", "")
+                .search()
                 .build(cx)
                 .w_full(),
             None,

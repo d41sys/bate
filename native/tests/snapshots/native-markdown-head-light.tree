@@ -121,7 +121,8 @@ generic @0,0,900,720 hov
   generic @264,0,628,8
   generic @264,8,628,704 hov
    generic #sheet @264,8,628,704 hov
-    generic #header @264,8,628,73
+    generic #header @264,8,628,71
+     generic @264,78,628,1
      generic @276,12,592,67
       generic @276,12,592,32
        generic @276,12,592,32
@@ -162,72 +163,70 @@ generic @0,0,900,720 hov
           text @580.4,48,75.66,24 t="Settings"
          generic @580.4,76,75.66,2
        generic @276,78,592,1
-    generic #log-rows-b1-c-b1 @264,81,628,523 hov
-     generic #log @264,81,628,523 hov sc=0,106,0,636
-      list #rows-b1-c-b1 @264,-25,628,1159 hov ls=8,0,3
-       generic #1 @264,-25,628,114 i=0
-        generic @264,-25,628,16
-        generic @264,-9,628,98
-         group @288,-9,580,98 lb="You"
-          generic #said-1 @449.84,-1,418.16,60
-           generic @461.84,7,394.16,44
-            text @461.84,7,394.16,44 t="Can you tidy up the notes about the orchard and tell me what you changed?"
-          generic @689.04,63,178.96,26
-           generic @689.04,63,104,26
-            button #copy-1 @689.04,63,26,26 lb="Copy the message" tab tip="Copy the message"
-             image @695.04,69,14,14 deco
-            button #retry-1 @715.04,63,26,26 lb="Retry" tab tip="Retry: send it again"
-             image @721.04,69,14,14 deco
-            button #edit-1 @741.04,63,26,26 lb="Edit" tab tip="Edit"
-             image @747.04,69,14,14 deco
-            button #fork-1 @767.04,63,26,26 lb="Fork" tab tip="Fork: a new conversation from before this message; this one stays as it is"
-             image @773.04,69,14,14 deco
-           text @797.04,68,70.96,16 t="Today 09:30"
-       generic #3 @264,89,628,46 i=1
-        group @288,89,580,46 lb="Maple"
-         generic @288,97,580,30
-          disclosure #run-3 @288,97,580,30
-           summary #run-3/summary @288,97,302.87,30 lb="1 failed, read 2 files, ran 1 command" tab
-            image @292,106,12,12 deco
-            image @312,105,14,14 deco
-            text @334,103,222.01,18 t="1 failed, read 2 files, ran 1 command"
-            text @564.01,104,22.86,16 t="19 s"
-       generic #12 @264,135,628,151 i=2 hov
-        generic @288,135,580,151 hov
-         generic #plan-12 @288,143,580,135 hov
-          button #plan-12:toggle @289,144,578,36 lb="Plan" hov tab
-           image #plan-12:toggle:chevron @301,155,14,14 deco
-           image @323,155,14,14 deco
-           text @345,154,510,16 t="Plan" hov
-          generic #plan-12:wrap @289,180,578,97
-           generic #plan-12:body @289,180,578,97
-            generic @289,180,578,1
-            generic @289,181,578,96
-             generic @301,193,554,72
-              generic #plan-12:step:0 @301,193,554,28
-               generic @301,193,16,28
-                generic #plan-12:step:0:done @301,193,16,16
-                 image @304,196,10,10 deco
-                generic #plan-12:step:0:line @308.25,209,1.5,12
-               generic @325,193,530,28
-                generic @325,193,530,16
-                 text #plan-12:step:0:label @325,193,530,16 t="Read the notes"
-              generic #plan-12:step:1 @301,221,554,28
-               generic @301,221,16,28
-                generic #plan-12:step:1:pending @301,221,16,16
-                 generic @305,225,8,8
-                generic #plan-12:step:1:line @308.25,237,1.5,12
-               generic @325,221,530,28
-                generic @325,221,530,16
-                 text #plan-12:step:1:label @325,221,499.75,16 t="Group the notes by tree"
-                 text @832.75,221.5,22.25,15 t="Now"
-              generic #plan-12:step:2 @301,249,554,16
-               generic @301,249,16,16
-                generic #plan-12:step:2:pending @301,249,16,16
-                 generic @305,253,8,8
-               generic @325,249,530,16
-                generic @325,249,530,16
-                 text #plan-12:step:2:label @325,249,530,16 t="Write the index"
+    generic #log-rows-b1-c-b1 @264,79,628,525 hov
+     generic #log @264,79,628,525 hov sc=0,95,0,625
+      list #rows-b1-c-b1 @264,-16,628,1150 hov ls=8,0,3
+       generic #1 @264,-16,628,114 i=0
+        generic @264,-16,628,16
+        generic @264,0,628,98
+         group @288,0,580,98 lb="You"
+          generic #said-1 @449.84,8,418.16,60
+           generic @461.84,16,394.16,44
+            text @461.84,16,394.16,44 t="Can you tidy up the notes about the orchard and tell me what you changed?"
+          generic @689.04,72,178.96,26
+           generic @689.04,72,104,26
+            button #copy-1 @689.04,72,26,26 lb="Copy the message" tab tip="Copy the message"
+             image @695.04,78,14,14 deco
+            button #retry-1 @715.04,72,26,26 lb="Retry" tab tip="Retry: send it again"
+             image @721.04,78,14,14 deco
+            button #edit-1 @741.04,72,26,26 lb="Edit" tab tip="Edit"
+             image @747.04,78,14,14 deco
+            button #fork-1 @767.04,72,26,26 lb="Fork" tab tip="Fork: a new conversation from before this message; this one stays as it is"
+             image @773.04,78,14,14 deco
+           text @797.04,77,70.96,16 t="Today 09:30"
+       generic #3 @264,98,628,46 i=1
+        group @288,98,580,46 lb="Maple"
+         generic @288,106,580,30
+          disclosure #run-3 @279.5,106,588.5,30
+           summary #run-3/summary @279.5,106,302.87,30 lb="1 failed, read 2 files, ran 1 command" tab
+            image @283.5,115,12,12 deco
+            image @303.5,114,14,14 deco
+            text @325.5,112,222.01,18 t="1 failed, read 2 files, ran 1 command"
+            text @555.51,113,22.86,16 t="19 s"
+       generic #12 @264,144,628,142 i=2 hov
+        generic @288,144,580,142 hov
+         generic #plan-12 @288,152,580,126 hov
+          button #plan-12:toggle @292,156,572,34 lb="Plan" hov tab
+           image #plan-12:toggle:chevron @304,166,14,14 deco
+           image @326,166,14,14 deco
+           text @348,165,504,16 t="Plan"
+          generic #plan-12:wrap @292,190,572,84
+           generic #plan-12:body @292,190,572,84
+            generic @348,194,504,72
+             generic #plan-12:step:0 @348,194,504,28
+              generic @348,194,16,28
+               generic #plan-12:step:0:done @348,194,16,16
+                image @351,197,10,10 deco
+               generic #plan-12:step:0:line @355.25,210,1.5,12
+              generic @372,194,480,28
+               generic @372,194,480,16
+                text #plan-12:step:0:label @372,194,480,16 t="Read the notes"
+             generic #plan-12:step:1 @348,222,504,28
+              generic @348,222,16,28
+               generic #plan-12:step:1:pending @348,222,16,16
+                generic @352,226,8,8
+               generic #plan-12:step:1:line @355.25,238,1.5,12
+              generic @372,222,480,28
+               generic @372,222,480,16
+                text #plan-12:step:1:label @372,222,449.75,16 t="Group the notes by tree"
+                text @829.75,222.5,22.25,15 t="Now"
+             generic #plan-12:step:2 @348,250,504,16
+              generic @348,250,16,16
+               generic #plan-12:step:2:pending @348,250,16,16
+                generic @352,254,8,8
+              generic @372,250,480,16
+               generic @372,250,480,16
+                text #plan-12:step:2:label @372,250,480,16 t="Write the index"
        generic #14 @264,286,628,594 i=3
         generic @288,286,580,594
          generic #m14 @288,294,580,578

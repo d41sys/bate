@@ -490,6 +490,7 @@ fn run_row(app: &App, k: &Tokens, i: usize, ran: &Ran, again: bool) -> V {
         .child(
             row()
                 .w(RUN_AGAIN_W)
+                .min_h(CONTROL_H_SMALL)
                 .shrink(0.0)
                 .justify(Justify::End)
                 .children(button),
@@ -497,7 +498,7 @@ fn run_row(app: &App, k: &Tokens, i: usize, ran: &Ran, again: bool) -> V {
 }
 
 /// The columns of a run's line: the bot's name, and the place of "Run again", kept on every line
-/// so that the columns before it stand under one another.
+/// so that the columns before it stand under one another and the lines are equally high.
 const RUN_BOT_W: f32 = AVATAR * 4.0;
 const RUN_AGAIN_W: f32 = CONTROL_W_SHORT;
 

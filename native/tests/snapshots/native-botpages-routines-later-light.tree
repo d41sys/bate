@@ -121,7 +121,8 @@ generic @0,0,900,760
   generic @264,0,628,8
   generic @264,8,628,744
    generic #sheet @264,8,628,744
-    generic #header @264,8,628,73
+    generic #header @264,8,628,71
+     generic @264,78,628,1
      generic @276,12,592,67
       generic @276,12,592,32
        generic @276,12,592,32
@@ -161,7 +162,7 @@ generic @0,0,900,760
           text @580.95,48,75.66,24 t="Settings"
          generic @580.95,76,75.66,2
        generic @276,78,592,1
-    generic #routines-page @264,81,628,671 sc=0,39,0,39 end
+    generic #routines-page @264,79,628,673 sc=0,37,0,37 end
      generic @288,42,580,686
       generic @288,42,580,686
        generic @288,42,580,686

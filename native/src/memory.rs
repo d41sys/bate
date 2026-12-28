@@ -1529,12 +1529,7 @@ fn versions(part: &Part, name: &str) -> V {
     let (app, k, id) = (part.app, part.k, &part.id);
     let key = format!("{}{name}", versions_prefix(id));
     let pages = &app.state.pages;
-    let mut inner = col().pad_edges(weft::Edges {
-        top: 0.0,
-        right: 0.0,
-        bottom: SPACE_1,
-        left: SPACE_5,
-    });
+    let mut inner = col();
     inner = if let Some(why) = pages.error(&key) {
         inner.child(addons::error_line(k, why).pad_xy(0.0, SPACE_2))
     } else if let Some(v) = pages.get(&key) {
@@ -1550,41 +1545,39 @@ fn versions(part: &Part, name: &str) -> V {
                 .map(|v| {
                     let day = times::day_time(&app.zone, v.at_ms, app.now);
                     let (w, n, version) = (part.which.clone(), name.to_owned(), v.id.clone());
-                    addons::tile(
-                        k,
-                        format!("{id}-{name}-v-{}", v.id),
-                        addons::tile_line(
-                            addons::what_of(vec![
-                                words(day.clone(), SIZE_UI, LEADING, k.fg),
-                                addons::small(
-                                    k,
-                                    &format!("{}, changed by {}", size(v.bytes), who(&v.by)),
-                                ),
-                            ]),
-                            vec![
-                                forms::action(
-                                    k,
-                                    format!("{id}-{name}-restore-{}", v.id),
-                                    "Restore",
-                                    Kind::Fill,
-                                    true,
-                                    !part.dirty,
+                    // A line of the note's own tile, with its button under the note's.
+                    addons::tile_line(
+                        addons::what_of(vec![
+                            words(day.clone(), SIZE_UI, LEADING, k.fg),
+                            addons::small(
+                                k,
+                                &format!("{}, changed by {}", size(v.bytes), who(&v.by)),
+                            ),
+                        ]),
+                        vec![
+                            forms::action(
+                                k,
+                                format!("{id}-{name}-restore-{}", v.id),
+                                "Restore",
+                                Kind::Fill,
+                                true,
+                                !part.dirty,
+                            )
+                            .label(format!("Restore the version of {name} from {day}"))
+                            .on_press(move |app: &mut App| {
+                                run(
+                                    app,
+                                    &w,
+                                    &n,
+                                    "restore_memory_version",
+                                    w.about(&n, &[("version", &version)]),
+                                    Then::Restore,
                                 )
-                                .label(format!("Restore the version of {name} from {day}"))
-                                .on_press(move |app: &mut App| {
-                                    run(
-                                        app,
-                                        &w,
-                                        &n,
-                                        "restore_memory_version",
-                                        w.about(&n, &[("version", &version)]),
-                                        Then::Restore,
-                                    )
-                                }),
-                            ],
-                        ),
-                        Vec::new(),
+                            }),
+                        ],
                     )
+                    .key(format!("{id}-{name}-v-{}", v.id))
+                    .min_h(ROW_H_L)
                 })
                 .collect();
             inner

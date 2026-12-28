@@ -121,7 +121,8 @@ generic @0,0,900,760
   generic @264,0,628,8
   generic @264,8,628,744
    generic #sheet @264,8,628,744
-    generic #header @264,8,628,73
+    generic #header @264,8,628,71
+     generic @264,78,628,1
      generic @276,12,592,67
       generic @276,12,592,32
        generic @276,12,592,32
@@ -159,55 +160,57 @@ generic @0,0,900,760
           text @580.93,48,75.66,24 t="Settings"
          generic @580.93,76,75.66,2
        generic @276,78,592,1
-    generic #channels-page @264,81,628,671 sc=0,0,0,0 end
-     generic @288,81,580,478
-      generic @288,81,580,478
-       generic @288,81,580,24
-       heading @288,105,580,18 t="Channels"
-       generic @288,123,580,8
-       text @288,131,580,36 t="Write to this bot from a chat app. It answers when its turn ends; what it asks you is still answered here."
-       generic @288,167,580,12
-       generic @288,179,580,76
-        generic @288,179,580,18
-         image @288,180,16,16 deco
-         text @312,179,116.86,18 t="Telegram bot token"
-        generic #channels:b1:token-telegram:box @288,201,580,32
-         password #channels:b1:token-telegram @298,202,560,30 lb="Telegram bot token" mask len=0 ph="saved" tab sc=0,0,0,0 end
-        text @288,237,580,18 t="A saved token is never shown again; enter a new one to change it."
-       generic @288,255,580,12
-       generic @288,267,580,32
-        button #channels-telegram-save @288,267,53.79,32 lb="Save" dis
-         text @300,275,29.79,16 t="Save" dis
-        button #channels-telegram-remove @349.79,267,73.3,32 lb="Remove the Telegram token" tab
-         text @361.79,275,49.3,16 t="Remove"
-       generic @288,299,580,8
-       text @288,307,580,18 t="Send this code to the bot in Telegram (5:00 left):"
-       generic @288,325,580,8
-       generic @288,333,580,58
-        generic @288,341,526.09,42
-         text @304,353,494.09,18 t="482913"
-        button #copy-channels-telegram-code @822.09,349,45.91,26 lb="Copy" tab
-         text @830.09,354.5,29.91,15 t="Copy"
-       generic @288,391,580,8
-       generic @288,399,580,50
-        generic #channels-telegram-chat-1001 @288,399,580,50
-         generic @304,411,548,26
-          generic @304,415,474.07,18
-           heading @304,415,474.07,18 t="Sam's phone"
-          generic @790.07,411,61.93,26
-           button #channels-telegram-chat-1001-remove @790.07,411,61.93,26 lb="Remove Sam's phone" tab
-            text @798.07,416.5,45.93,15 t="Remove"
-       generic @288,449,580,12
-       generic @288,461,580,54
-        generic @288,461,580,18
-         image @288,462,16,16 deco
-         text @312,461,107.63,18 t="Discord bot token"
-        generic #channels:b1:token-discord:box @288,483,580,32
-         password #channels:b1:token-discord @298,484,560,30 lb="Discord bot token" mask len=0 ph="" tab sc=0,0,0,0 end
-       generic @288,515,580,12
-       generic @288,527,580,32
-        button #channels-discord-save @288,527,53.79,32 lb="Save" dis
-         text @300,535,29.79,16 t="Save" dis
-       generic @288,559,580,0
+    generic #channels-page @264,79,628,673 sc=0,0,0,0 end
+     generic @288,79,580,506
+      generic @288,79,580,506
+       generic @288,79,580,16
+       text @288,95,580,36 t="Write to this bot from a chat app. It answers when its turn ends; what it asks you is still answered here."
+       generic @288,131,580,16
+       generic @288,147,580,310
+        generic @288,147,580,18
+         image @288,148,16,16 deco
+         heading @312,147,58.43,18 t="Telegram"
+        generic #channels-telegram @288,173,580,284
+         generic @304,189,548,74
+          text @304,189,548,18 t="Bot token"
+          generic @304,211,548,32
+           generic #channels:b1:token-telegram:box @304,211,486.21,32
+            password #channels:b1:token-telegram @314,212,466.21,30 lb="Telegram bot token" mask len=0 ph="saved" tab sc=0,0,0,0 end
+           button #channels-telegram-save @798.21,211,53.79,32 lb="Save" dis
+            text @810.21,219,29.79,16 t="Save" dis
+          text @304,247,548,16 t="A saved token is never shown again; enter a new one to change it."
+         generic @304,275,548,58
+          text @304,275,548,18 t="Send this code to the bot in Telegram (5:00 left):"
+          generic @304,293,548,40
+           generic @304,297,483.9,32
+            text @316,304,459.9,18 t="482913"
+           button #copy-channels-telegram-code @795.9,297,56.1,32 lb="Copy" tab
+            text @807.9,305,32.1,16 t="Copy"
+         generic @304,345,548,52
+          text @304,345,548,16 t="Chats that may write"
+          generic #channels-telegram-chat-1001 @304,361,548,36
+           generic @304,365,474.07,18
+            text @304,365,474.07,18 t="Sam's phone"
+           generic @790.07,361,61.93,26
+            button #channels-telegram-chat-1001-remove @790.07,361,61.93,26 lb="Remove Sam's phone" tab
+             text @798.07,366.5,45.93,15 t="Remove"
+         generic @304,409,548,32
+          generic @304,425,428.57,0
+          button #channels-telegram-remove @740.57,409,111.43,32 lb="Remove the Telegram token" tab
+           text @752.57,417,87.43,16 t="Remove token"
+       generic @288,457,580,16
+       generic @288,473,580,112
+        generic @288,473,580,18
+         image @288,474,16,16 deco
+         heading @312,473,48.72,18 t="Discord"
+        generic #channels-discord @288,499,580,86
+         generic @304,515,548,54
+          text @304,515,548,18 t="Bot token"
+          generic @304,537,548,32
+           generic #channels:b1:token-discord:box @304,537,486.21,32
+            password #channels:b1:token-discord @314,538,466.21,30 lb="Discord bot token" mask len=0 ph="" tab sc=0,0,0,0 end
+           button #channels-discord-save @798.21,537,53.79,32 lb="Save" dis
+            text @810.21,545,29.79,16 t="Save" dis
+       generic @288,585,580,0
   generic @264,752,628,8
  generic @892,0,8,760

@@ -574,9 +574,13 @@ pub fn inner_line(parts: Vec<V>) -> V {
         .children(parts)
 }
 
-/// `.rows` inside a tile (under a summary that is open): `--space-2` over and under it.
+/// `.rows` inside a tile (under a summary that is open): `--space-2` over it; the tile's own room
+/// is all there is under.
 pub fn inner_rows(items: Vec<V>) -> V {
-    rows(items).pad_xy(0.0, SPACE_2)
+    rows(items).pad_edges(weft::Edges {
+        top: SPACE_2,
+        ..weft::Edges::default()
+    })
 }
 
 /// `main > section` under the page's header: the page's own padding is `0 --space-5 --space-5`, so
@@ -607,6 +611,7 @@ pub fn find(cx: &Cx, app: &App, k: &Tokens, key: &str, label: &str, placeholder:
         .child(
             forms::field(app, k, key, label, "")
                 .placeholder(placeholder)
+                .search()
                 .build(cx)
                 .w(0.0)
                 .grow(1.0),

@@ -653,8 +653,8 @@ pub fn body(app: &App, _cx: &Cx, k: &Tokens, project: &Project) -> V {
                 .key("surfaces")
                 .role(Role::List)
                 .label("Surfaces of the project")
-                .gap(SPACE_0)
-                .pad_xy(0.0, SPACE_2)
+                .gap(SPACE_2)
+                .pad_xy(0.0, SPACE_4)
                 .children(surfaces.iter().map(|s| {
                     let uri = s["uri"].as_str().unwrap_or_default().to_owned();
                     let name = s["name"].as_str().unwrap_or_default().to_owned();
@@ -667,15 +667,11 @@ pub fn body(app: &App, _cx: &Cx, k: &Tokens, project: &Project) -> V {
                     let (project, shown_uri, shown_name) = (id.clone(), uri.clone(), name.clone());
                     controls::button(k, format!("surface-{uri}"), &name, false)
                         .w_full()
-                        .pad_xy(SPACE_2, SPACE_2)
+                        .pad_xy(SPACE_4, SPACE_3)
+                        .radius(RADIUS_L)
                         .justify(weft::Justify::Start)
-                        .fill(weft::Color::TRANSPARENT)
-                        .hover_fill(if on {
-                            weft::Color::TRANSPARENT
-                        } else {
-                            k.bg_hover
-                        })
-                        .children(on.then(|| controls::chosen(k, "surfaces", &uri)))
+                        .fill(if on { k.bg_current } else { k.bg_card })
+                        .hover_fill(if on { k.bg_current } else { k.bg_soft_2 })
                         .child(
                             col()
                                 .w(0.0)
@@ -717,6 +713,7 @@ fn tools(cx: &Cx, app: &App, k: &Tokens, p: &Part) -> V {
             let submit2 = submit.clone();
             r = r.child(
                 row()
+                    .grow(1.0)
                     .gap(SPACE_2)
                     .align(Align::Center)
                     .child(
@@ -725,7 +722,9 @@ fn tools(cx: &Cx, app: &App, k: &Tokens, p: &Part) -> V {
                             .max_len(2000)
                             .on_submit(move |app: &mut App, _| submit2(app))
                             .build(cx)
-                            .min_w(CONTROL_W),
+                            .w(0.0)
+                            .grow(1.0)
+                            .min_w(CONTROL_W_SHORT),
                     )
                     .child(
                         forms::action(
@@ -868,17 +867,17 @@ fn table(app: &App, k: &Tokens, columns: &[String], rows: &[(String, Vec<String>
                 .font_size(SIZE_UI)
                 .line_height(LEADING)
                 .color(k.fg);
-            if !long {
-                t = t.max_lines(1);
-            }
-            let mut cell = row()
+            // Long words wrap in the room there is, and never in less than a control's width.
+            t = if long {
+                t.w(CONTROL_W).shrink(0.0).grow(1.0)
+            } else {
+                t.max_lines(1)
+            };
+            let cell = row()
                 .align(Align::Center)
                 .min_h(CONTROL_H)
-                .pad_xy(SPACE_3, 0.0);
-            if long {
-                cell = cell.min_w(CONTROL_W);
-            }
-            let cell = cell.child(t);
+                .pad_xy(SPACE_3, 0.0)
+                .child(t);
             grid = grid.child(if can {
                 pickable(
                     k,
@@ -893,7 +892,8 @@ fn table(app: &App, k: &Tokens, columns: &[String], rows: &[(String, Vec<String>
             });
         }
     }
-    grid.key("surface-table")
+    // As wide as its columns, and at least as wide as the pane.
+    grid.key("surface-table").shrink(0.0).grow(1.0)
 }
 
 fn tree(app: &App, k: &Tokens, nodes: &[Node], p: &Part) -> V {
@@ -1093,7 +1093,7 @@ fn notice_card(
         .child(card)
 }
 
-fn inline_code_spans(line: &str) -> Vec<Span> {
+pub(crate) fn inline_code_spans(line: &str) -> Vec<Span> {
     let mut spans = Vec::new();
     let mut in_code = false;
     for part in line.split('`') {
@@ -1405,12 +1405,18 @@ pub fn view(cx: &Cx, app: &App, k: &Tokens) -> V {
             } => frame_surface(k, title, subtitle.as_deref(), status.as_deref(), sections),
         }
     };
+    // A table is as wide as its columns, which may be wider than the pane.
+    let wide = matches!(p.items, Items::Table { .. });
+    let frame = if wide {
+        row().align(Align::Start).scroll()
+    } else {
+        col().scroll_y()
+    };
     c.child(
-        col()
+        frame
             .key("surface-body")
             .grow(1.0)
             .h(0.0)
-            .scroll_y()
             .radius(RADIUS_M)
             .fill(k.bg_soft)
             .child(body),

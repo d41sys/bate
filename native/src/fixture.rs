@@ -113,6 +113,14 @@ pub struct Data {
 }
 
 impl Data {
+    /// What a person has who has just started: nothing.
+    pub fn nobody() -> Data {
+        Data {
+            models: vec!["model-one".into(), "model-two".into(), "model-three".into()],
+            ..Data::default()
+        }
+    }
+
     /// The bots and projects of the pictures: a project of three bots in the states a row can
     /// show, one more in another project, and two in none. `b1` has a conversation to read.
     pub fn sample() -> Data {

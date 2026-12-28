@@ -121,7 +121,8 @@ generic @0,0,1000,760
   generic @264,0,728,8
   generic @264,8,728,744
    generic #sheet @264,8,728,744
-    generic #header @264,8,728,73
+    generic #header @264,8,728,71
+     generic @264,78,728,1
      generic @276,12,692,67
       generic @276,12,692,32
        generic @276,12,692,32
@@ -152,33 +153,33 @@ generic @0,0,1000,760
           text @558.01,48,75.66,24 t="Settings"
          generic @558.01,76,75.66,2
        generic @276,78,692,1
-    generic #pbots-page @264,81,728,671 sc=0,0,0,0 end
-     generic @288,81,680,222
-      generic @288,81,680,222
-       generic @288,81,680,8
-       text @288,89,680,18 t="A bot kept in its folder can read and change everything in the project's folder."
-       generic @288,107,680,8
-       generic @288,115,680,148
-        generic #pbots-row-b1 @288,115,680,44
-         generic @304,127,648,20
-          generic @304,127,20,20
-           text @308.63,129.5,10.74,15 t="M"
-          text @336,128,36.8,18 t="Maple"
-        generic #pbots-row-b2 @288,167,680,44
-         generic @304,179,648,20
-          generic @304,179,20,20
-           text @309.31,181.5,9.37,15 t="Q"
-          text @336,180,27.02,18 t="Quill"
-        generic #pbots-row-b3 @288,219,680,44
-         generic @304,231,648,20
-          generic @304,231,20,20
-           text @309.92,233.5,8.16,15 t="B"
-          text @336,232,31.67,18 t="Bram"
-       generic @288,263,680,8
-       generic @288,271,680,32
-        button #pbots-edit @288,271,156.51,32 lb="Add or remove bots…" tab
-         text @300,279,132.51,16 t="Add or remove bots…"
-       generic @288,303,680,0
+    generic #pbots-page @264,79,728,673 sc=0,0,0,0 end
+     generic @288,79,680,222
+      generic @288,79,680,222
+       generic @288,79,680,8
+       text @288,87,680,18 t="A bot kept in its folder can read and change everything in the project's folder."
+       generic @288,105,680,8
+       generic @288,113,680,148
+        generic #pbots-row-b1 @288,113,680,44
+         generic @304,125,648,20
+          generic @304,125,20,20
+           text @308.63,127.5,10.74,15 t="M"
+          text @336,126,36.8,18 t="Maple"
+        generic #pbots-row-b2 @288,165,680,44
+         generic @304,177,648,20
+          generic @304,177,20,20
+           text @309.31,179.5,9.37,15 t="Q"
+          text @336,178,27.02,18 t="Quill"
+        generic #pbots-row-b3 @288,217,680,44
+         generic @304,229,648,20
+          generic @304,229,20,20
+           text @309.92,231.5,8.16,15 t="B"
+          text @336,230,31.67,18 t="Bram"
+       generic @288,261,680,8
+       generic @288,269,680,32
+        button #pbots-edit @288,269,156.51,32 lb="Add or remove bots…" tab
+         text @300,277,132.51,16 t="Add or remove bots…"
+       generic @288,301,680,0
   generic @264,752,728,8
  generic @992,0,8,760
  generic #project-dialog:scrim @0,0,1000,760 ovl

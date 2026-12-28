@@ -121,7 +121,8 @@ generic @0,0,900,720
   generic @264,0,628,8
   generic @264,8,628,704
    generic #sheet @264,8,628,704
-    generic #header @264,8,628,73
+    generic #header @264,8,628,71
+     generic @264,78,628,1
      generic @276,12,592,67
       generic @276,12,592,32
        generic @276,12,592,32
@@ -162,9 +163,9 @@ generic @0,0,900,720
           text @580.4,48,75.66,24 t="Settings"
          generic @580.4,76,75.66,2
        generic @276,78,592,1
-    generic #log-rows-b1-c-b1 @264,81,628,523
-     generic #log @264,81,628,523 sc=0,784,0,784 end
-      list #rows-b1-c-b1 @264,-703,628,1307 ls=11,3,10
+    generic #log-rows-b1-c-b1 @264,79,628,525
+     generic #log @264,79,628,525 sc=0,773,0,773 end
+      list #rows-b1-c-b1 @264,-694,628,1298 ls=11,3,10
        generic #14 @264,-414,628,594 i=3
         generic @288,-414,580,594
          generic #m14 @288,-406,580,578
@@ -258,18 +259,18 @@ generic @0,0,900,720
        generic #19 @264,272,628,46 i=5
         group @288,272,580,46 lb="Maple"
          generic @288,280,580,30
-          disclosure #run-19 @288,280,235.23,30
-           summary #run-19/summary @288,280,235.23,30 lb="Wrote notes/plums.md" tab
-            image @292,289,12,12 deco
-            image @312,288,14,14 deco
-            text @334,286,140.74,18 t="Wrote notes/plums.md"
-            text @482.74,287,16.49,16 t="7 s"
-            image @507.23,289,12,12 deco
-          generic @531.23,282,168.09,26
-           button #see-changes-19 @531.23,282,90.05,26 lb="See changes" tab
-            text @539.23,287.5,74.05,15 t="See changes"
-           button #turn-undo-19 @625.28,282,74.04,26 lb="Undo turn" tab tip="Preview and undo all file edits from this turn"
-            text @633.28,287.5,58.04,15 t="Undo turn"
+          disclosure #run-19 @279.5,280,235.23,30
+           summary #run-19/summary @279.5,280,235.23,30 lb="Wrote notes/plums.md" tab
+            image @283.5,289,12,12 deco
+            image @303.5,288,14,14 deco
+            text @325.5,286,140.74,18 t="Wrote notes/plums.md"
+            text @474.24,287,16.49,16 t="7 s"
+            image @498.73,289,12,12 deco
+          generic @522.73,282,168.09,26
+           button #see-changes-19 @522.73,282,90.05,26 lb="See changes" tab
+            text @530.73,287.5,74.05,15 t="See changes"
+           button #turn-undo-19 @616.78,282,74.04,26 lb="Undo turn" tab tip="Preview and undo all file edits from this turn"
+            text @624.78,287.5,58.04,15 t="Undo turn"
        generic #21 @264,318,628,40 i=6
         generic @288,318,580,40
          generic #m21 @288,326,580,24
@@ -305,27 +306,27 @@ generic @0,0,900,720
        generic #26 @264,484,628,46 i=9
         group @288,484,580,46 lb="Maple"
          generic @288,492,580,30
-          disclosure #run-26 @288,492,234.07,30
-           summary #run-26/summary @288,492,234.07,30 lb="Edited notes/index.md" tab
-            image @292,501,12,12 deco
-            image @312,500,14,14 deco
-            text @334,498,138.78,18 t="Edited notes/index.md"
-            text @480.78,499,17.3,16 t="6 s"
-            image @506.07,501,12,12 deco
-          generic @530.07,494,168.09,26
-           button #see-changes-26 @530.07,494,90.05,26 lb="See changes" tab
-            text @538.07,499.5,74.05,15 t="See changes"
-           button #turn-undo-26 @624.13,494,74.04,26 lb="Undo turn" tab tip="Preview and undo all file edits from this turn"
-            text @632.13,499.5,58.04,15 t="Undo turn"
+          disclosure #run-26 @279.5,492,234.07,30
+           summary #run-26/summary @279.5,492,234.07,30 lb="Edited notes/index.md" tab
+            image @283.5,501,12,12 deco
+            image @303.5,500,14,14 deco
+            text @325.5,498,138.78,18 t="Edited notes/index.md"
+            text @472.28,499,17.3,16 t="6 s"
+            image @497.57,501,12,12 deco
+          generic @521.57,494,168.09,26
+           button #see-changes-26 @521.57,494,90.05,26 lb="See changes" tab
+            text @529.57,499.5,74.05,15 t="See changes"
+           button #turn-undo-26 @615.63,494,74.04,26 lb="Undo turn" tab tip="Preview and undo all file edits from this turn"
+            text @623.63,499.5,58.04,15 t="Undo turn"
        generic #28 @264,530,628,74 i=10
         generic @288,530,580,74
          generic #m28 @288,538,580,24
           text #m28/b1 @288,538,580,24 t="The index links the plum note now."
-         generic @288,566,56,30
-          button #copy-reply-28 @290,568,26,26 lb="Copy the reply" tab tip="Copy the reply"
-           image @296,574,14,14 deco
-          button #read-28 @316,568,26,26 lb="Read aloud" tab tip="Read aloud"
-           image @322,574,14,14 deco
+         generic @281,566,56,30
+          button #copy-reply-28 @283,568,26,26 lb="Copy the reply" tab tip="Copy the reply"
+           image @289,574,14,14 deco
+          button #read-28 @309,568,26,26 lb="Read aloud" tab tip="Read aloud"
+           image @315,574,14,14 deco
     generic #asks @264,604,628,0
      generic #asks-rows-b1-c-b1 @264,604,628,0
     generic @264,604,628,108

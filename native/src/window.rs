@@ -249,8 +249,8 @@ pub fn picture_ready(app: &App) -> bool {
         return crate::quick_ask::ready(app);
     }
     (app.state.loaded || app.state.open.is_none())
-        && !app.state.bots.is_empty()
-        && !app.state.projects.is_empty()
+        // A person who has just started has no bot and no project.
+        && app.state.listed
         && app.state.idle()
         // Typed words that have not paused are not yet searched for.
         && !app.palette.waiting()
@@ -281,7 +281,7 @@ struct Asked {
     voice: bool,
     /// The same, with no way to reach a model: a chat says so.
     signed_out: bool,
-    /// The same, with no way to reach a model and nothing open: the first run.
+    /// A person's first run: no bot, no project, and no way to reach a model.
     first_run: bool,
     /// The picture is Quick Ask's panel.
     quick: bool,
@@ -378,6 +378,9 @@ pub fn main(args: impl IntoIterator<Item = String>) -> Result<(), String> {
         } else {
             asked.messages.map_or_else(Data::sample, Data::long)
         };
+        if asked.first_run {
+            data = Data::nobody();
+        }
         if asked.queue_paused {
             data.queue_paused.insert("b2".into(), true);
         }

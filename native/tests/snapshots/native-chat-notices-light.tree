@@ -121,7 +121,8 @@ generic @0,0,1000,700
   generic @264,0,728,8
   generic @264,8,728,684
    generic #sheet @264,8,728,684
-    generic #header @264,8,728,73
+    generic #header @264,8,728,71
+     generic @264,78,728,1
      generic @276,12,692,67
       generic @276,12,692,32
        generic @276,12,692,32
@@ -162,9 +163,9 @@ generic @0,0,1000,700
           text @580.4,48,75.66,24 t="Settings"
          generic @580.4,76,75.66,2
        generic @276,78,692,1
-    generic #log-rows-b1-c-b1 @264,81,728,389
-     generic #log @264,81,728,389 sc=0,748,0,748 end
-      list #rows-b1-c-b1 @264,-667,728,1137 ls=8,3,7
+    generic #log-rows-b1-c-b1 @264,79,728,391
+     generic #log @264,79,728,391 sc=0,737,0,737 end
+      list #rows-b1-c-b1 @264,-658,728,1128 ls=8,3,7
        generic #14 @264,-378,728,594 i=3
         generic @288,-378,680,594
          generic #m14 @288,-370,680,578
@@ -258,25 +259,25 @@ generic @0,0,1000,700
        generic #19 @264,308,728,46 i=5
         group @288,308,680,46 lb="Maple"
          generic @288,316,680,30
-          disclosure #run-19 @288,316,235.23,30
-           summary #run-19/summary @288,316,235.23,30 lb="Wrote notes/plums.md" tab
-            image @292,325,12,12 deco
-            image @312,324,14,14 deco
-            text @334,322,140.74,18 t="Wrote notes/plums.md"
-            text @482.74,323,16.49,16 t="7 s"
-            image @507.23,325,12,12 deco
-          generic @531.23,318,90.05,26
-           button #see-changes-19 @531.23,318,90.05,26 lb="See changes" tab
-            text @539.23,323.5,74.05,15 t="See changes"
+          disclosure #run-19 @279.5,316,235.23,30
+           summary #run-19/summary @279.5,316,235.23,30 lb="Wrote notes/plums.md" tab
+            image @283.5,325,12,12 deco
+            image @303.5,324,14,14 deco
+            text @325.5,322,140.74,18 t="Wrote notes/plums.md"
+            text @474.24,323,16.49,16 t="7 s"
+            image @498.73,325,12,12 deco
+          generic @522.73,318,90.05,26
+           button #see-changes-19 @522.73,318,90.05,26 lb="See changes" tab
+            text @530.73,323.5,74.05,15 t="See changes"
        generic #21 @264,354,728,74 i=6
         generic @288,354,680,74
          generic #m21 @288,362,680,24
           text #m21/b1 @288,362,680,24 t="Started the plum note; it needs a few more facts, so I stopped here."
-         generic @288,390,56,30
-          button #copy-reply-21 @290,392,26,26 lb="Copy the reply" tab tip="Copy the reply"
-           image @296,398,14,14 deco
-          button #read-21 @316,392,26,26 lb="Read aloud" tab tip="Read aloud"
-           image @322,398,14,14 deco
+         generic @281,390,56,30
+          button #copy-reply-21 @283,392,26,26 lb="Copy the reply" tab tip="Copy the reply"
+           image @289,398,14,14 deco
+          button #read-21 @309,392,26,26 lb="Read aloud" tab tip="Read aloud"
+           image @315,398,14,14 deco
        generic #22 @264,428,728,42 i=7
         generic @288,428,680,42
          generic @288,436,680,26

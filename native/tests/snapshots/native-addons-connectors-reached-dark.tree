@@ -122,7 +122,8 @@ generic @0,0,1000,760
   generic @264,8,728,744
    generic #sheet @264,8,728,744
     generic @264,8,728,744
-     generic #header @264,8,728,73
+     generic #header @264,8,728,71
+      generic @264,78,728,1
       generic @276,12,692,67
        generic @276,12,692,32
         generic @276,12,692,32
@@ -149,66 +150,66 @@ generic @0,0,1000,760
            text @538.58,48,139.28,24 t="Bundles & Recipes"
           generic @538.58,76,139.28,2
         generic @276,78,692,1
-     generic #addons-page-body @264,81,728,671 sc=0,0,0,0 end
-      generic @288,81,680,326
-       generic @288,81,680,326
-        generic @288,81,680,24
-        generic @288,105,680,26
-         heading @288,109,554.81,18 t="Installed"
-         generic @854.81,105,113.19,26
-          button #connectors-new @854.81,105,113.19,26 lb="New connector…" tab
-           text @862.81,110.5,97.19,15 t="New connector…"
-        generic @288,131,680,8
-        generic @288,139,680,184
-         generic #connector-docs @288,139,680,88
-          generic @304,151,648,34
-           generic @304,151,604,34
-            generic @304,151,24,24
-             text @306.88,155,18.25,16 t="DO"
-            generic @340,151,568,34
-             heading @340,151,568,18 t="docs"
-             generic @340,169,568,16
-              generic @340,169,215.7,16
-               text @344,169,207.7,16 t="https://docs.example.net/mcp"
-           generic @920,152,32,32
-            generic @920,152,32,32
-             button #connector-docs-more @920,152,32,32 lb="More actions: docs" tab tip="More actions"
-              image @929,161,14,14 deco
-          disclosure #addons:connectors:open:docs @304,197,648,18
-           summary #addons:connectors:open:docs/summary @304,197,648,18 lb="On for 2 of 6 bots, 1 to look at" tab
-            image @304,200,12,12 deco
-            generic @320,197,168.87,18
-             text @320,197,100.17,18 t="On for 2 of 6 bots"
-             alert @420.17,197,68.7,18 t=", 1 to look at"
-         generic #connector-tracker @288,235,680,88
-          generic @304,247,648,34
-           generic @304,247,604,34
-            generic @304,247,24,24
-             text @308.02,251,15.96,16 t="TR"
-            generic @340,247,568,34
-             heading @340,247,568,18 t="tracker"
-             generic @340,265,568,16
-              generic @340,265,148.94,16
-               text @344,265,140.94,16 t="tracker-mcp --stdio"
-           generic @920,248,32,32
-            generic @920,248,32,32
-             button #connector-tracker-more @920,248,32,32 lb="More actions: tracker" tab tip="More actions"
-              image @929,257,14,14 deco
-          disclosure #addons:connectors:open:tracker @304,293,648,18
-           summary #addons:connectors:open:tracker/summary @304,293,648,18 lb="On for 2 of 6 bots, 1 to look at" tab
-            image @304,296,12,12 deco
-            generic @320,293,168.87,18
-             text @320,293,100.17,18 t="On for 2 of 6 bots"
-             alert @420.17,293,68.7,18 t=", 1 to look at"
-        generic @288,323,680,24
-        generic @288,347,680,26
-         heading @288,351,552.1,18 t="Catalog"
-         generic @852.1,347,115.9,26
-          button #catalog-connectors-load @852.1,347,115.9,26 lb="Show the catalog" tab
-           text @860.1,352.5,99.9,15 t="Show the catalog"
-        generic @288,373,680,8
-        text @288,381,680,18 t="A list in Bate's repository on GitHub. Reading it contacts GitHub, so it waits until you ask."
-        generic @288,399,680,8
+     generic #addons-page-body @264,79,728,673 sc=0,0,0,0 end
+      generic @288,79,680,326
+       generic @288,79,680,326
+        generic @288,79,680,24
+        generic @288,103,680,26
+         heading @288,107,554.81,18 t="Installed"
+         generic @854.81,103,113.19,26
+          button #connectors-new @854.81,103,113.19,26 lb="New connector…" tab
+           text @862.81,108.5,97.19,15 t="New connector…"
+        generic @288,129,680,8
+        generic @288,137,680,184
+         generic #connector-docs @288,137,680,88
+          generic @304,149,648,34
+           generic @304,149,604,34
+            generic @304,149,24,24
+             text @306.88,153,18.25,16 t="DO"
+            generic @340,149,568,34
+             heading @340,149,568,18 t="docs"
+             generic @340,167,568,16
+              generic @340,167,215.7,16
+               text @344,167,207.7,16 t="https://docs.example.net/mcp"
+           generic @920,150,32,32
+            generic @920,150,32,32
+             button #connector-docs-more @920,150,32,32 lb="More actions: docs" tab tip="More actions"
+              image @929,159,14,14 deco
+          disclosure #addons:connectors:open:docs @304,195,648,18
+           summary #addons:connectors:open:docs/summary @304,195,648,18 lb="On for 2 of 6 bots, 1 to look at" tab
+            image @304,198,12,12 deco
+            generic @320,195,168.87,18
+             text @320,195,100.17,18 t="On for 2 of 6 bots"
+             alert @420.17,195,68.7,18 t=", 1 to look at"
+         generic #connector-tracker @288,233,680,88
+          generic @304,245,648,34
+           generic @304,245,604,34
+            generic @304,245,24,24
+             text @308.02,249,15.96,16 t="TR"
+            generic @340,245,568,34
+             heading @340,245,568,18 t="tracker"
+             generic @340,263,568,16
+              generic @340,263,148.94,16
+               text @344,263,140.94,16 t="tracker-mcp --stdio"
+           generic @920,246,32,32
+            generic @920,246,32,32
+             button #connector-tracker-more @920,246,32,32 lb="More actions: tracker" tab tip="More actions"
+              image @929,255,14,14 deco
+          disclosure #addons:connectors:open:tracker @304,291,648,18
+           summary #addons:connectors:open:tracker/summary @304,291,648,18 lb="On for 2 of 6 bots, 1 to look at" tab
+            image @304,294,12,12 deco
+            generic @320,291,168.87,18
+             text @320,291,100.17,18 t="On for 2 of 6 bots"
+             alert @420.17,291,68.7,18 t=", 1 to look at"
+        generic @288,321,680,24
+        generic @288,345,680,26
+         heading @288,349,552.1,18 t="Catalog"
+         generic @852.1,345,115.9,26
+          button #catalog-connectors-load @852.1,345,115.9,26 lb="Show the catalog" tab
+           text @860.1,350.5,99.9,15 t="Show the catalog"
+        generic @288,371,680,8
+        text @288,379,680,18 t="A list in Bate's repository on GitHub. Reading it contacts GitHub, so it waits until you ask."
+        generic @288,397,680,8
   generic @264,752,728,8
  generic @992,0,8,760
  generic #sheet-panel:scrim @0,0,1000,760 ovl

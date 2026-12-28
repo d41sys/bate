@@ -1411,12 +1411,9 @@ fn answering(app: &App, cx: &Cx, k: &Tokens, panel: &Panel, root: V) -> V {
         .scroll_y();
     if !reply.text.is_empty() {
         answer = answer.child(
+            // On the panel itself, as the chat has it.
             col()
-                .pad_xy(SPACE_4, SPACE_2)
-                .radius(RADIUS_BUBBLE)
-                .fill(k.bg_soft)
                 .shrink(0.0)
-                .max_w(0.75 * (WIDTH - 2.0 * SPACE_3))
                 .child(crate::view::reply(app, cx, 0, &reply.text)),
         );
     }

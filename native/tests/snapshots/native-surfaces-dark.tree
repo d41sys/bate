@@ -152,19 +152,19 @@ generic @0,0,1280,760
       generic @400.83,47,358.18,1
      generic @771.02,28,484.98,0
     generic #surfaces-page @264,48,1008,704 sc=0,0,0,0 end
-     generic @408,56,720,170
-      list #surfaces @408,56,720,170 lb="Surfaces of the project"
-       button #surface-surface://orchard/trees @408,64,720,50 lb="Trees" tab
-        generic @416,72,704,34
-         text @416,72,704,18 t="Trees"
-         text @416,90,704,16 t="Table: What grows where"
-       button #surface-surface://orchard/plots @408,116,720,50 lb="Plots" tab
-        generic @416,124,704,34
-         text @416,124,704,18 t="Plots"
-         text @416,142,704,16 t="Tree"
-       button #surface-surface://orchard/prune.py @408,168,720,50 lb="Pruning script" tab
-        generic @416,176,704,34
-         text @416,176,704,18 t="Pruning script"
-         text @416,194,704,16 t="Code: Sorts the trees by age"
+     generic @408,56,720,222
+      list #surfaces @408,56,720,222 lb="Surfaces of the project"
+       button #surface-surface://orchard/trees @408,72,720,58 lb="Trees" tab
+        generic @424,84,688,34
+         text @424,84,688,18 t="Trees"
+         text @424,102,688,16 t="Table: What grows where"
+       button #surface-surface://orchard/plots @408,138,720,58 lb="Plots" tab
+        generic @424,150,688,34
+         text @424,150,688,18 t="Plots"
+         text @424,168,688,16 t="Tree"
+       button #surface-surface://orchard/prune.py @408,204,720,58 lb="Pruning script" tab
+        generic @424,216,688,34
+         text @424,216,688,18 t="Pruning script"
+         text @424,234,688,16 t="Code: Sorts the trees by age"
   generic @264,752,1008,8
  generic @1272,0,8,760

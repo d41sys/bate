@@ -269,6 +269,7 @@ pub struct Field {
     key: String,
     field: V,
     area: bool,
+    search: bool,
 }
 
 impl Field {
@@ -284,11 +285,18 @@ impl Field {
                 .color(k.fg)
                 .focus_ring(Color::TRANSPARENT),
             area,
+            search: false,
         }
     }
 
     pub fn placeholder(mut self, words: &str) -> Field {
         self.field = self.field.placeholder(words);
+        self
+    }
+
+    /// It looks for something in a list: it has no line while it is written in.
+    pub fn search(mut self) -> Field {
+        self.search = true;
         self
     }
 
@@ -328,7 +336,7 @@ impl Field {
     pub fn build(self, cx: &Cx) -> V {
         let frame = format!("{}:box", self.key);
         let k = Tokens::of(cx.scheme());
-        let line = if cx.focus_within(&frame) {
+        let line = if !self.search && cx.focus_within(&frame) {
             k.border_field
         } else {
             Color::TRANSPARENT
@@ -563,13 +571,14 @@ pub fn code(k: &Tokens, key: &str, shown: &str) -> V {
     let copied = shown.to_owned();
     row()
         .gap(SPACE_2)
-        .align(Align::Center)
-        .pad_xy(0.0, SPACE_2)
+        .align(Align::Start)
+        .pad_xy(0.0, SPACE_1)
         .child(
             row()
                 .w(0.0)
                 .grow(1.0)
-                .pad_xy(SPACE_4, SPACE_3)
+                // One line of it is as high as the button beside it.
+                .pad_xy(SPACE_3, (FIELD_H - LEADING) / 2.0)
                 .radius(RADIUS_M)
                 .fill(k.tile_fill())
                 .child(
@@ -580,7 +589,7 @@ pub fn code(k: &Tokens, key: &str, shown: &str) -> V {
                 ),
         )
         .child(
-            action(k, format!("copy-{key}"), "Copy", Kind::Fill, true, true)
+            action(k, format!("copy-{key}"), "Copy", Kind::Fill, false, true)
                 .on_press_with(move |_, act| act.copy(copied.clone())),
         )
 }

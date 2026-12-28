@@ -85,7 +85,7 @@ pub fn header(
     } else {
         col().gap(SPACE_0).child(title).children(sub)
     };
-    let ends = if tabs.is_some() { SPACE_0 } else { SPACE_3 };
+    let ends = if tabs.is_some() { 0.0 } else { SPACE_3 };
     let words = words.w(0.0).grow(1.0).pad_edges(Edges {
         left: inset,
         top: 0.0,
@@ -121,6 +121,8 @@ pub fn header(
             })
             .child(toggle.absolute().right(0.0).top(0.0));
     }
+    // Tabs end the head with a line from side to side of the sheet, as in one bar.
+    let ruled = tabs.is_some();
     col()
         .key("header")
         .titlebar()
@@ -128,13 +130,21 @@ pub fn header(
         .align(Align::Center)
         .pad_edges(Edges {
             // Over tabs the name is on the line of the sidebar's first bar.
-            top: if tabs.is_some() { SPACE_1 } else { SPACE_4 },
+            top: if ruled { SPACE_1 } else { SPACE_4 },
             right: SPACE_5,
-            // Tabs end the head with their line; without them the head ends in air, so that the
-            // line under the title is read with the title and not with the first row.
+            // Without tabs the head ends in air, so that the line under the title is read with
+            // the title and not with the first row.
             bottom: ends,
             left: SPACE_5 - inset,
         })
+        .children(ruled.then(|| {
+            el().absolute()
+                .left(0.0)
+                .right(0.0)
+                .bottom(0.0)
+                .h(1.0)
+                .fill(k.border)
+        }))
         // The tabs and their line run under the drawer's button too.
         .child(
             col()

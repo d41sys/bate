@@ -38,6 +38,13 @@ pub fn kit_cx_lit<R>(k: &Tokens, size: f32, line: f32, f: impl FnOnce(&Cx) -> R)
     kit_cx_of(t, size, line, f)
 }
 
+/// [`kit_cx`] for a kit part that stands on `ground` and fills itself with it.
+pub fn kit_cx_on<R>(scheme: Scheme, ground: Color, f: impl FnOnce(&Cx) -> R) -> R {
+    let mut t = theme(scheme);
+    t.colors.raised = ground;
+    kit_cx_of(t, SIZE_UI, LEADING, f)
+}
+
 fn kit_cx_of<R>(mut t: weft::Theme, size: f32, line: f32, f: impl FnOnce(&Cx) -> R) -> R {
     let ui_text = TextSize { size, line };
     t.text.sm = ui_text;

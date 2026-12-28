@@ -32,8 +32,8 @@ type V = El<App>;
 pub const PANE_W: f32 = 480.0;
 /// The least the pane is, and the least the conversation keeps beside it; below the two and the
 /// sidebar together the pane floats over the conversation (`pane.ts`).
-pub const MIN_PANE: f32 = 240.0;
-pub const MIN_CHAT: f32 = 340.0;
+pub const MIN_PANE: f32 = 300.0;
+pub const MIN_CHAT: f32 = 420.0;
 /// What the sidebar takes, with the ground at the sheet's other side.
 pub const SIDEBAR: f32 = SIDE_W + SPACE_2;
 /// A floating pane is at most this share of the window.
@@ -1051,10 +1051,10 @@ fn row_key(plan: &[Span], i: usize) -> String {
     format!("x:{i}")
 }
 
-/// What follows the body of an open file: the margin under it, which the next file's own top
-/// margin takes part of (`margin: var(--space-2) 0` against `li + li`, which collapse).
+/// What follows the body of an open file: with the next file's own margin over it, `--space-3`, so
+/// that a file's name is read with its own lines and not with those above.
 fn room_after(last: bool) -> f32 {
-    if last { SPACE_2 } else { SPACE_2 - SPACE_1 }
+    if last { SPACE_2 } else { SPACE_3 - SPACE_1 }
 }
 
 /// What a row of the list is.
@@ -1130,7 +1130,8 @@ fn slot(app: &App, cx: &Cx, i: usize) -> V {
         Slot::Line(rows, n) => line(app, &k, &path, &rows, n),
         // A list keeps its own key on the root of a row, so the box sits inside one.
         Slot::Compose(rows, range) => col().w_full().child(compose(app, &k, &path, &rows, range)),
-        Slot::End(last) => el().h(room_after(last)),
+        // As the box above: the height of the root itself is the list's to say.
+        Slot::End(last) => col().w_full().child(el().h(room_after(last)).shrink(0.0)),
     }
 }
 
@@ -1703,6 +1704,7 @@ pub fn changed(
     turn_id: Option<&str>,
     parts: &[chat::Part],
     chips: bool,
+    under: bool,
     k: &Tokens,
 ) -> Option<V> {
     if app.working() {
@@ -1725,7 +1727,12 @@ pub fn changed(
         .is_some_and(|c| c.tool == "write" || c.tool == "edit")
         && calls.next().is_none()
         && files == 1;
-    if !named && !chips {
+    if named || chips {
+        // On a line of its own the first button's words start where the answer's do.
+        if under {
+            r = r.margin_start(-SPACE_2);
+        }
+    } else {
         r = r.child(controls::words(
             format!(
                 "Changed {files} {}",
@@ -2022,17 +2029,17 @@ mod tests {
 
     #[test]
     fn the_pane_sits_beside_the_conversation_until_it_would_leave_it_too_little() {
-        // 1180 - 272 - 340 = 568 of room: the wanted width fits.
+        // 1180 - 272 - 420 = 488 of room: the wanted width fits.
         assert_eq!(placed(480.0, 1180.0), (480.0, false));
         // Wanted wider than the room leaves the conversation its least.
-        assert_eq!(placed(900.0, 1180.0), (568.0, false));
+        assert_eq!(placed(900.0, 1180.0), (488.0, false));
         // Wanted narrower than the least is the least.
         assert_eq!(placed(10.0, 1180.0), (MIN_PANE, false));
-        // 851 leaves 239 of room: a sheet over the conversation, at most 90% of the window.
-        assert_eq!(placed(480.0, 851.0), (480.0, true));
+        // 991 leaves 299 of room: a sheet over the conversation, at most 90% of the window.
+        assert_eq!(placed(480.0, 991.0), (480.0, true));
         assert_eq!(placed(2000.0, 700.0), (630.0, true));
-        // 852 is the first width with room for it.
-        assert_eq!(placed(480.0, 852.0), (240.0, false));
+        // 992 is the first width with room for it.
+        assert_eq!(placed(480.0, 992.0), (300.0, false));
     }
 
     #[test]

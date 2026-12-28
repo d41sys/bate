@@ -121,7 +121,8 @@ generic @0,0,900,720
   generic @264,0,628,8
   generic @264,8,628,704
    generic #sheet @264,8,628,704
-    generic #header @264,8,628,73
+    generic #header @264,8,628,71
+     generic @264,78,628,1
      generic @276,12,592,67
       generic @276,12,592,32
        generic @276,12,592,32
@@ -162,9 +163,9 @@ generic @0,0,900,720
           text @580.4,48,75.66,24 t="Settings"
          generic @580.4,76,75.66,2
        generic @276,78,592,1
-    generic #log-rows-b1-c-b1 @264,81,628,523
-     generic #log @264,81,628,523 sc=0,1101,0,1101 end
-      list #rows-b1-c-b1 @264,-1020,628,1624 ls=11,3,10
+    generic #log-rows-b1-c-b1 @264,79,628,525
+     generic #log @264,79,628,525 sc=0,1090,0,1090 end
+      list #rows-b1-c-b1 @264,-1011,628,1615 ls=11,3,10
        generic #14 @264,-731,628,594 i=3
         generic @288,-731,580,594
          generic #m14 @288,-723,580,578
@@ -258,15 +259,15 @@ generic @0,0,900,720
        generic #19 @264,-45,628,146 i=5
         group @288,-45,580,146 lb="Maple"
          generic @288,-37,580,130
-          disclosure #run-19 @288,-37,580,104
-           summary #run-19/summary @288,-37,235.23,30 lb="Wrote notes/plums.md" tab
-            image @292,-28,12,12 deco
-            image @312,-29,14,14 deco
-            text @334,-31,140.74,18 t="Wrote notes/plums.md"
-            text @482.74,-30,16.49,16 t="7 s"
-            image @507.23,-28,12,12 deco
-           generic #run-19/body @288,-7,580,74
-            generic @288,-7,580,74
+          disclosure #run-19 @279.5,-37,588.5,104
+           summary #run-19/summary @279.5,-37,235.23,30 lb="Wrote notes/plums.md" tab
+            image @283.5,-28,12,12 deco
+            image @303.5,-29,14,14 deco
+            text @325.5,-31,140.74,18 t="Wrote notes/plums.md"
+            text @474.24,-30,16.49,16 t="7 s"
+            image @498.73,-28,12,12 deco
+           generic #run-19/body @279.5,-7,588.5,74
+            generic @279.5,-7,588.5,74
              generic @304,-7,564,74
               disclosure #call-19 @304,-7,509.11,74
                summary #call-19/summary @304,-7,509.11,30 lb="notes/plums.md" tab
@@ -284,11 +285,11 @@ generic @0,0,900,720
               generic @821.11,-7,46.89,26
                button #undo-19 @821.11,-7,46.89,26 lb="Undo" tab
                 text @829.11,-1.5,30.89,15 t="Undo"
-          generic @288,67,580,26
-           button #see-changes-19 @288,67,90.05,26 lb="See changes" tab
-            text @296,72.5,74.05,15 t="See changes"
-           button #turn-undo-19 @382.05,67,74.04,26 lb="Undo turn" tab tip="Preview and undo all file edits from this turn"
-            text @390.05,72.5,58.04,15 t="Undo turn"
+          generic @280,67,588,26
+           button #see-changes-19 @280,67,90.05,26 lb="See changes" tab
+            text @288,72.5,74.05,15 t="See changes"
+           button #turn-undo-19 @374.05,67,74.04,26 lb="Undo turn" tab tip="Preview and undo all file edits from this turn"
+            text @382.05,72.5,58.04,15 t="Undo turn"
        generic #21 @264,101,628,40 i=6
         generic @288,101,580,40
          generic #m21 @288,109,580,24
@@ -324,15 +325,15 @@ generic @0,0,900,720
        generic #26 @264,267,628,263 i=9
         group @288,267,580,263 lb="Maple"
          generic @288,275,580,247
-          disclosure #run-26 @288,275,580,221
-           summary #run-26/summary @288,275,234.07,30 lb="Edited notes/index.md" tab
-            image @292,284,12,12 deco
-            image @312,283,14,14 deco
-            text @334,281,138.78,18 t="Edited notes/index.md"
-            text @480.78,282,17.3,16 t="6 s"
-            image @506.07,284,12,12 deco
-           generic #run-26/body @288,305,580,191
-            generic @288,305,580,191
+          disclosure #run-26 @279.5,275,588.5,221
+           summary #run-26/summary @279.5,275,234.07,30 lb="Edited notes/index.md" tab
+            image @283.5,284,12,12 deco
+            image @303.5,283,14,14 deco
+            text @325.5,281,138.78,18 t="Edited notes/index.md"
+            text @472.28,282,17.3,16 t="6 s"
+            image @497.57,284,12,12 deco
+           generic #run-26/body @279.5,305,588.5,191
+            generic @279.5,305,588.5,191
              generic @304,305,564,191
               disclosure #call-26 @304,305,509.11,191
                summary #call-26/summary @304,305,509.11,30 lb="notes/index.md" tab
@@ -365,20 +366,20 @@ generic @0,0,900,720
               generic @821.11,305,46.89,26
                button #undo-26 @821.11,305,46.89,26 lb="Undo" tab
                 text @829.11,310.5,30.89,15 t="Undo"
-          generic @288,496,580,26
-           button #see-changes-26 @288,496,90.05,26 lb="See changes" tab
-            text @296,501.5,74.05,15 t="See changes"
-           button #turn-undo-26 @382.05,496,74.04,26 lb="Undo turn" tab tip="Preview and undo all file edits from this turn"
-            text @390.05,501.5,58.04,15 t="Undo turn"
+          generic @280,496,588,26
+           button #see-changes-26 @280,496,90.05,26 lb="See changes" tab
+            text @288,501.5,74.05,15 t="See changes"
+           button #turn-undo-26 @374.05,496,74.04,26 lb="Undo turn" tab tip="Preview and undo all file edits from this turn"
+            text @382.05,501.5,58.04,15 t="Undo turn"
        generic #28 @264,530,628,74 i=10
         generic @288,530,580,74
          generic #m28 @288,538,580,24
           text #m28/b1 @288,538,580,24 t="The index links the plum note now."
-         generic @288,566,56,30
-          button #copy-reply-28 @290,568,26,26 lb="Copy the reply" tab tip="Copy the reply"
-           image @296,574,14,14 deco
-          button #read-28 @316,568,26,26 lb="Read aloud" tab tip="Read aloud"
-           image @322,574,14,14 deco
+         generic @281,566,56,30
+          button #copy-reply-28 @283,568,26,26 lb="Copy the reply" tab tip="Copy the reply"
+           image @289,574,14,14 deco
+          button #read-28 @309,568,26,26 lb="Read aloud" tab tip="Read aloud"
+           image @315,574,14,14 deco
     generic #asks @264,604,628,0
      generic #asks-rows-b1-c-b1 @264,604,628,0
     generic @264,604,628,108

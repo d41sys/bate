@@ -126,9 +126,7 @@ fn choice_button(
     .min_w(0.0);
     // What allows more than once is a button too, quieter than the one that leads.
     if !matches!(choice, "Approve" | "Deny") {
-        b = b
-            .fill(k.fg.with_alpha(0.08))
-            .hover_fill(k.fg.with_alpha(0.14));
+        b = b.fill(k.tile_fill()).hover_fill(k.tile_fill_hover());
     }
     b = b
         // The press that turns it off leaves the focus on it, for when the answer is refused.
@@ -154,6 +152,15 @@ pub(crate) fn wash(risk: Option<RiskCategory>, k: &Tokens) -> Color {
     match risk {
         Some(RiskCategory::Payment | RiskCategory::Delete) => k.diff_del,
         _ => k.bg_card,
+    }
+}
+
+/// The fill of a command and of a name in such a card: a tile's, and on the red a veil of the ink,
+/// which keeps it red.
+fn well(risk: Option<RiskCategory>, k: &Tokens) -> Color {
+    match risk {
+        Some(RiskCategory::Payment | RiskCategory::Delete) => k.fg.with_alpha(0.08),
+        _ => k.tile_fill(),
     }
 }
 
@@ -275,7 +282,8 @@ pub fn card(
     main: bool,
     k: &Tokens,
 ) -> V {
-    let fill = k.fg.with_alpha(0.08);
+    let risk = q.risk.as_ref().map(|r| r.category);
+    let fill = well(risk, k);
     let answer = app.state.answered(&q.question);
     let given = answer.is_some();
     // Esc and ⌘Enter answer the first card of the chat.
@@ -293,7 +301,6 @@ pub fn card(
         .gap(SPACE_2);
     if framed {
         // Its button is the one lit thing on the page.
-        let risk = q.risk.as_ref().map(|r| r.category);
         c = c.pad(SPACE_4).radius(RADIUS_L).fill(wash(risk, k));
     } else {
         c = c.pad_edges(Edges {

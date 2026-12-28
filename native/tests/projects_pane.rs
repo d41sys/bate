@@ -456,6 +456,24 @@ fn the_head_of_a_table_stays_at_the_top_of_its_scroller_while_the_rows_pass() {
 }
 
 #[test]
+fn a_table_wider_than_its_pane_is_moved_sideways() {
+    let mut w = surfaces_page();
+    open_surface(&mut w, TREES);
+    assert!(w.rt.focus("pane-grip"));
+    for _ in 0..30 {
+        key(&mut w, "ArrowRight");
+    }
+    let at = w.rt.scroll_state("surface-body").expect("a scroller");
+    assert!(at.content.w > at.viewport.w, "it is wider: {at:?}");
+    w.rt.scroll_by("surface-body", 1000.0, 0.0);
+    let moved = w.rt.scroll_state("surface-body").expect("a scroller");
+    assert!(
+        moved.offset.x > 0.0,
+        "the last column can be reached: {moved:?}"
+    );
+}
+
+#[test]
 fn enter_on_a_row_opens_it_and_space_chooses_it() {
     let mut w = surfaces_page();
     open_surface(&mut w, TREES);
@@ -749,12 +767,12 @@ fn the_grip_resizes_the_pane_by_the_arrow_keys_and_by_a_drag() {
     let grip = by_key(&mut w.rt, "pane-grip");
     let (x, y) = (grip.x + grip.w / 2.0, grip.y + grip.h / 2.0);
     w.rt.pointer_down(x, y);
-    w.rt.pointer_move(x - 60.0, y);
-    w.rt.pointer_up(x - 60.0, y);
+    w.rt.pointer_move(x - 40.0, y);
+    w.rt.pointer_up(x - 40.0, y);
     native::window::rest(&mut w.rt);
     let dragged = by_key(&mut w.rt, "pane").w;
     assert!(
-        (dragged - narrower - 60.0).abs() < 2.0,
+        (dragged - narrower - 40.0).abs() < 2.0,
         "{narrower} -> {dragged}"
     );
 }

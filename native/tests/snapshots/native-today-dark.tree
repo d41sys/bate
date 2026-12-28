@@ -119,8 +119,8 @@ generic @0,0,1180,1800
            heading @358,24,64.19,32 t="Today"
           text @358,58,720,16 t="What needs you, and what your bots did."
      generic #today-page @264,86,908,1706 sc=0,0,0,0 end
-      generic @358,94,720,1309
-       generic @358,94,720,1309
+      generic @358,94,720,1315
+       generic @358,94,720,1315
         generic #group-today-needs @358,102,720,689
          generic @358,102,720,18
           heading @358,102,66.52,18 t="Needs you"
@@ -212,116 +212,116 @@ generic @0,0,1180,1800
               text @454.35,758.5,22.52,15 t="Edit"
              button #today-brief-old-a1-dismiss @492.87,753,61.1,26 lb="Dismiss" tab
               text @500.87,758.5,45.1,15 t="Dismiss"
-        generic #group-today-runs @358,815,720,424
+        generic #group-today-runs @358,815,720,430
          heading @358,815,720,18 t="Overnight and scheduled runs"
-         generic @358,841,720,398
-          generic @358,841,720,398
-           generic @374,853,688,374
+         generic @358,841,720,404
+          generic @358,841,720,404
+           generic @374,853,688,380
             text @374,853,688,24 t="Today"
-            generic #today-run-0 @374,879,688,36
-             generic @374,887,564,20
-              generic @374,887,564,20
-               generic @374,887,20,20
-                text @378.63,889.5,10.74,15 t="M"
-               text @402,888,80,18 t="Maple"
-               text @490,888,208,18 t="Now"
-               text @706,889,112,16 t="Today 21:40"
-               generic @826,889,112,16
-                text @826,889,46.13,16 t="Running"
-             generic @950,897,112,0
-            generic @374,917,688,1
-            generic #today-run-1 @374,920,688,48
-             generic @374,934,564,20
-              generic @374,934,564,20
-               generic @374,934,20,20
-                text @378.63,936.5,10.74,15 t="M"
-               text @402,935,80,18 t="Maple"
-               text @490,935,208,18 t="Morning digest"
-               text @706,936,112,16 t="Today 07:00"
-               generic @826,936,112,16
-                text @826,936,29.67,16 t="Done"
-             generic @950,928,112,32
-              button #today-again-b1-r2 @976.87,928,85.13,32 lb="Run again" tab
-               text @988.87,936,61.13,16 t="Run again"
-            generic @374,970,688,1
-            generic #today-run-2 @374,973,688,54
-             generic @374,981,564,38
-              generic @374,981,564,20
-               generic @374,981,20,20
-                text @378.63,983.5,10.74,15 t="M"
-               text @402,982,80,18 t="Maple"
-               text @490,982,208,18 t="Watch"
-               text @706,983,112,16 t="Today 06:30"
-               generic @826,983,112,16
-                text @826,983,97.52,16 t="Nothing to report"
-              text @374,1003,564,16 t="Nothing new since yesterday."
-             generic @950,984,112,32
-              button #today-again-b1-r3 @976.87,984,85.13,32 lb="Run again" tab
-               text @988.87,992,61.13,16 t="Run again"
-            text @374,1029,688,24 t="Overnight"
-            generic #today-run-3 @374,1055,688,54
-             generic @374,1063,564,38
-              generic @374,1063,564,20
-               generic @374,1063,20,20
-                text @378.63,1065.5,10.74,15 t="M"
-               text @402,1064,80,18 t="Maple"
-               text @490,1064,208,18 t="Mail"
-               text @706,1065,112,16 t="Yesterday 23:30"
-               generic @826,1064,112,18
-                generic @826,1064,50.28,18
-                 text @834,1065.5,34.28,15 t="Failed"
-              alert @374,1085,564,16 t="The model server refused the request."
-             generic @950,1066,112,32
-              button #today-again-b1-r4 @976.87,1066,85.13,32 lb="Run again" tab
-               text @988.87,1074,61.13,16 t="Run again"
-            generic @374,1111,688,1
-            generic #today-run-4 @374,1114,688,54
-             generic @374,1122,564,38
-              generic @374,1122,564,20
-               generic @374,1122,20,20
-                text @378.63,1124.5,10.74,15 t="M"
-               text @402,1123,80,18 t="Maple"
-               text @490,1123,208,18 t="Backup"
-               text @706,1124,112,16 t="Yesterday 23:00"
-               generic @826,1123,112,18
-                generic @826,1123,63.22,18
-                 text @834,1124.5,47.22,15 t="Skipped"
-              text @374,1144,564,16 t="The bot was busy."
-             generic @950,1125,112,32
-              button #today-again-b1-r5 @976.87,1125,85.13,32 lb="Run again" tab
-               text @988.87,1133,61.13,16 t="Run again"
-            generic @374,1170,688,1
-            generic #today-run-5 @374,1173,688,54
-             generic @374,1181,564,38
-              generic @374,1181,564,20
-               generic @374,1181,20,20
-                text @378.63,1183.5,10.74,15 t="M"
-               text @402,1182,80,18 t="Maple"
-               text @490,1182,208,18 t="Harvest notes"
-               text @706,1183,112,16 t="Yesterday 19:00"
-               generic @826,1182,112,18
-                generic @826,1182,57.12,18
-                 text @834,1183.5,41.12,15 t="Missed"
-              text @374,1203,564,16 t="3 slots were missed, the first Yesterday 17:00."
-             generic @950,1184,112,32
-              button #today-again-b1-r6 @976.87,1184,85.13,32 lb="Run again" tab
-               text @988.87,1192,61.13,16 t="Run again"
-        generic #group-today-spend @358,1263,720,132
-         heading @358,1263,720,18 t="Today's spend"
-         generic @358,1289,720,106
-          generic @358,1289,720,106
-           generic @374,1301,688,18
-            text @374,1301,36.8,18 t="Maple"
-            text @422.8,1301,584.63,18 t="188,400 tokens"
-            text @1019.43,1301,42.57,18 t="≈ $1.12"
-           generic @374,1323,688,18
-            text @374,1323,27.02,18 t="Quill"
-            text @413.02,1323,592.23,18 t="1,240 tokens"
-            text @1017.25,1323,44.75,18 t="≈ $0.01"
-           generic @374,1345,688,18
-            text @374,1345,45.45,18 t="All bots"
-            text @431.45,1345,575.68,18 t=""
-            text @1019.13,1345,42.87,18 t="≈ $1.13"
-           text @374,1367,688,16 t="An estimate from each model request."
+            generic #today-run-0 @374,879,688,42
+             generic @374,890,564,20
+              generic @374,890,564,20
+               generic @374,890,20,20
+                text @378.63,892.5,10.74,15 t="M"
+               text @402,891,80,18 t="Maple"
+               text @490,891,208,18 t="Now"
+               text @706,892,112,16 t="Today 21:40"
+               generic @826,892,112,16
+                text @826,892,46.13,16 t="Running"
+             generic @950,887,112,26
+            generic @374,923,688,1
+            generic #today-run-1 @374,926,688,48
+             generic @374,940,564,20
+              generic @374,940,564,20
+               generic @374,940,20,20
+                text @378.63,942.5,10.74,15 t="M"
+               text @402,941,80,18 t="Maple"
+               text @490,941,208,18 t="Morning digest"
+               text @706,942,112,16 t="Today 07:00"
+               generic @826,942,112,16
+                text @826,942,29.67,16 t="Done"
+             generic @950,934,112,32
+              button #today-again-b1-r2 @976.87,934,85.13,32 lb="Run again" tab
+               text @988.87,942,61.13,16 t="Run again"
+            generic @374,976,688,1
+            generic #today-run-2 @374,979,688,54
+             generic @374,987,564,38
+              generic @374,987,564,20
+               generic @374,987,20,20
+                text @378.63,989.5,10.74,15 t="M"
+               text @402,988,80,18 t="Maple"
+               text @490,988,208,18 t="Watch"
+               text @706,989,112,16 t="Today 06:30"
+               generic @826,989,112,16
+                text @826,989,97.52,16 t="Nothing to report"
+              text @374,1009,564,16 t="Nothing new since yesterday."
+             generic @950,990,112,32
+              button #today-again-b1-r3 @976.87,990,85.13,32 lb="Run again" tab
+               text @988.87,998,61.13,16 t="Run again"
+            text @374,1035,688,24 t="Overnight"
+            generic #today-run-3 @374,1061,688,54
+             generic @374,1069,564,38
+              generic @374,1069,564,20
+               generic @374,1069,20,20
+                text @378.63,1071.5,10.74,15 t="M"
+               text @402,1070,80,18 t="Maple"
+               text @490,1070,208,18 t="Mail"
+               text @706,1071,112,16 t="Yesterday 23:30"
+               generic @826,1070,112,18
+                generic @826,1070,50.28,18
+                 text @834,1071.5,34.28,15 t="Failed"
+              alert @374,1091,564,16 t="The model server refused the request."
+             generic @950,1072,112,32
+              button #today-again-b1-r4 @976.87,1072,85.13,32 lb="Run again" tab
+               text @988.87,1080,61.13,16 t="Run again"
+            generic @374,1117,688,1
+            generic #today-run-4 @374,1120,688,54
+             generic @374,1128,564,38
+              generic @374,1128,564,20
+               generic @374,1128,20,20
+                text @378.63,1130.5,10.74,15 t="M"
+               text @402,1129,80,18 t="Maple"
+               text @490,1129,208,18 t="Backup"
+               text @706,1130,112,16 t="Yesterday 23:00"
+               generic @826,1129,112,18
+                generic @826,1129,63.22,18
+                 text @834,1130.5,47.22,15 t="Skipped"
+              text @374,1150,564,16 t="The bot was busy."
+             generic @950,1131,112,32
+              button #today-again-b1-r5 @976.87,1131,85.13,32 lb="Run again" tab
+               text @988.87,1139,61.13,16 t="Run again"
+            generic @374,1176,688,1
+            generic #today-run-5 @374,1179,688,54
+             generic @374,1187,564,38
+              generic @374,1187,564,20
+               generic @374,1187,20,20
+                text @378.63,1189.5,10.74,15 t="M"
+               text @402,1188,80,18 t="Maple"
+               text @490,1188,208,18 t="Harvest notes"
+               text @706,1189,112,16 t="Yesterday 19:00"
+               generic @826,1188,112,18
+                generic @826,1188,57.12,18
+                 text @834,1189.5,41.12,15 t="Missed"
+              text @374,1209,564,16 t="3 slots were missed, the first Yesterday 17:00."
+             generic @950,1190,112,32
+              button #today-again-b1-r6 @976.87,1190,85.13,32 lb="Run again" tab
+               text @988.87,1198,61.13,16 t="Run again"
+        generic #group-today-spend @358,1269,720,132
+         heading @358,1269,720,18 t="Today's spend"
+         generic @358,1295,720,106
+          generic @358,1295,720,106
+           generic @374,1307,688,18
+            text @374,1307,36.8,18 t="Maple"
+            text @422.8,1307,584.63,18 t="188,400 tokens"
+            text @1019.43,1307,42.57,18 t="≈ $1.12"
+           generic @374,1329,688,18
+            text @374,1329,27.02,18 t="Quill"
+            text @413.02,1329,592.23,18 t="1,240 tokens"
+            text @1017.25,1329,44.75,18 t="≈ $0.01"
+           generic @374,1351,688,18
+            text @374,1351,45.45,18 t="All bots"
+            text @431.45,1351,575.68,18 t=""
+            text @1019.13,1351,42.87,18 t="≈ $1.13"
+           text @374,1373,688,16 t="An estimate from each model request."
   generic @264,1792,908,8
  generic @1172,0,8,1800

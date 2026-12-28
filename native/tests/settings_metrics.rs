@@ -400,8 +400,11 @@ fn a_code_has_the_padding_the_words_and_the_copy_button_of_the_stylesheet() {
     let words_at = under(&mut w, "group-devices", print);
     let copy = by_key(&mut w.rt, "copy-fingerprint");
     let group = by_key(&mut w.rt, "group-devices");
-    let pre = words(&rule("pre", "padding"));
-    let (pad_y, pad_x) = (px(&pre[0]), px(&pre[1]));
+    // One line of it is as high as the button beside it.
+    let (pad_y, pad_x) = (
+        (native::tokens::FIELD_H - line) / 2.0,
+        native::tokens::SPACE_3,
+    );
     // `code`'s size: `max(.92em, --size-small)` of 13 is 12.
     let size = (0.92_f32 * body_font().0).max(px(&rule("small", "font-size")));
     is_text(&mut w, words_at, print, size, line, "a code's words");
@@ -416,21 +419,14 @@ fn a_code_has_the_padding_the_words_and_the_copy_button_of_the_stylesheet() {
         "group-devices",
         "The browser warns about the certificate. Go on only if it shows this.",
     );
-    let margin = px(&words(&rule(".codeblock", "margin"))[0]);
+    let margin = native::tokens::SPACE_1;
     close(
         words_at.y - (hint.y + hint.h),
         px(&rule(".setting.wide", "row-gap")) + margin + pad_y,
         "the room above a code's words",
     );
-    // Copy is a small button at the end, `--space-2` after the box.
-    close(
-        copy.h,
-        px(&rule(
-            "button.small, .setting .control:not(:has(> input:not([type=color], [type=checkbox]), > select)) > button",
-            "min-height",
-        )),
-        "Copy",
-    );
+    // Copy is at the end, `--space-2` after the box.
+    close(copy.h, native::tokens::FIELD_H, "Copy");
     close(
         copy.x + copy.w,
         group.x + group.w - CARD_SIDE,

@@ -114,7 +114,8 @@ generic @0,0,900,720
   generic @264,0,628,8
   generic @264,8,628,704
    generic #sheet @264,8,628,704
-    generic #header @264,8,628,73
+    generic #header @264,8,628,71
+     generic @264,78,628,1
      generic @276,12,592,67
       generic @276,12,592,32
        generic @276,12,592,32
@@ -155,44 +156,44 @@ generic @0,0,900,720
           text @580.4,48,75.66,24 t="Settings"
          generic @580.4,76,75.66,2
        generic @276,78,592,1
-    generic #log-rows-b2-c-b2 @264,81,628,485
-     generic #log @264,81,628,485 sc=0,0,0,0 end
-      list #rows-b2-c-b2 @264,81,628,132 ls=2,0,1
-       generic #1 @264,81,628,92 i=0
-        generic @264,81,628,16
-        generic @264,97,628,76
-         group @288,97,580,76 lb="You"
-          generic #said-1 @605.73,105,262.27,38
-           generic @617.73,113,238.27,22
-            text @617.73,113,238.27,22 t="Rename the crates in the barn folder."
-          generic @689.04,147,178.96,26
-           generic @689.04,147,104,26
-            button #copy-1 @689.04,147,26,26 lb="Copy the message" tab tip="Copy the message"
-             image @695.04,153,14,14 deco
-            button #retry-1 @715.04,147,26,26 lb="Retry" dis tip="Retry: send it again"
-             image @721.04,153,14,14 deco dis
-            button #edit-1 @741.04,147,26,26 lb="Edit" dis tip="Edit"
-             image @747.04,153,14,14 deco dis
-            button #fork-1 @767.04,147,26,26 lb="Fork" dis tip="Fork: a new conversation from before this message; this one stays as it is"
-             image @773.04,153,14,14 deco dis
-           text @797.04,152,70.96,16 t="Today 09:30"
-       generic #3 @264,173,628,40 i=1
-        group @288,173,580,40 lb="Quill"
-         generic #m3 @288,181,580,24
-          text #m3/b1 @288,181,580,24 t="I'll list the crates first, then rename each one."
-         generic @812,183,56,30
-          button #copy-reply-3 @814,185,26,26 lb="Copy the reply" tab tip="Copy the reply"
-           image @820,191,14,14 deco
-          button #read-3 @840,185,26,26 lb="Read aloud" dis tip="Read aloud"
-           image @846,191,14,14 deco dis
-      generic @264,213,628,34
-       generic @288,213,580,34
-        status @288,221,580,18 lb="Working…"
-         generic @288,227.5,23,5
-          generic #working-dot-0 @288,227.5,5,5
-          generic #working-dot-1 @297,227.5,5,5
-          generic #working-dot-2 @306,227.5,5,5
-         text @315,221,60.21,18 t="Working…"
+    generic #log-rows-b2-c-b2 @264,79,628,487
+     generic #log @264,79,628,487 sc=0,0,0,0 end
+      list #rows-b2-c-b2 @264,79,628,132 ls=2,0,1
+       generic #1 @264,79,628,92 i=0
+        generic @264,79,628,16
+        generic @264,95,628,76
+         group @288,95,580,76 lb="You"
+          generic #said-1 @605.73,103,262.27,38
+           generic @617.73,111,238.27,22
+            text @617.73,111,238.27,22 t="Rename the crates in the barn folder."
+          generic @689.04,145,178.96,26
+           generic @689.04,145,104,26
+            button #copy-1 @689.04,145,26,26 lb="Copy the message" tab tip="Copy the message"
+             image @695.04,151,14,14 deco
+            button #retry-1 @715.04,145,26,26 lb="Retry" dis tip="Retry: send it again"
+             image @721.04,151,14,14 deco dis
+            button #edit-1 @741.04,145,26,26 lb="Edit" dis tip="Edit"
+             image @747.04,151,14,14 deco dis
+            button #fork-1 @767.04,145,26,26 lb="Fork" dis tip="Fork: a new conversation from before this message; this one stays as it is"
+             image @773.04,151,14,14 deco dis
+           text @797.04,150,70.96,16 t="Today 09:30"
+       generic #3 @264,171,628,40 i=1
+        group @288,171,580,40 lb="Quill"
+         generic #m3 @288,179,580,24
+          text #m3/b1 @288,179,580,24 t="I'll list the crates first, then rename each one."
+         generic @812,181,56,30
+          button #copy-reply-3 @814,183,26,26 lb="Copy the reply" tab tip="Copy the reply"
+           image @820,189,14,14 deco
+          button #read-3 @840,183,26,26 lb="Read aloud" dis tip="Read aloud"
+           image @846,189,14,14 deco dis
+      generic @264,211,628,34
+       generic @288,211,580,34
+        status @288,219,580,18 lb="Working…"
+         generic @288,225.5,23,5
+          generic #working-dot-0 @288,225.5,5,5
+          generic #working-dot-1 @297,225.5,5,5
+          generic #working-dot-2 @306,225.5,5,5
+         text @315,219,60.21,18 t="Working…"
     generic #asks @264,566,628,38
      generic #asks-rows-b2-c-b2 @264,566,628,38
       generic @264,566,628,38

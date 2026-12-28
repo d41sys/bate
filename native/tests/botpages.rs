@@ -1570,8 +1570,9 @@ fn each_kind_has_its_token_its_chats_and_the_words_of_the_page() {
     for words in [
         "Channels",
         "Write to this bot from a chat app. It answers when its turn ends; what it asks you is still answered here.",
-        "Telegram bot token",
-        "Discord bot token",
+        "Telegram",
+        "Discord",
+        "Bot token",
         "A saved token is never shown again; enter a new one to change it.",
         "Sam's phone",
     ] {
@@ -1582,6 +1583,11 @@ fn each_kind_has_its_token_its_chats_and_the_words_of_the_page() {
         "saved"
     );
     assert_eq!(node(&mut w, "channels:b1:token-discord")["placeholder"], "");
+    assert_eq!(
+        node(&mut w, "channels:b1:token-telegram")["label"],
+        "Telegram bot token",
+        "the words over both fields are the same, their spoken names are not"
+    );
     assert_eq!(
         node(&mut w, "channels:b1:token-telegram")["role"],
         "password",
@@ -1827,7 +1833,7 @@ fn the_rows_say_to_whom_or_from_whom_what_and_how_it_stands() {
     for words in [
         "To Quill",
         "From Quill",
-        "Read `updater` and list the functions that touch the manifest.",
+        "Read updater and list the functions that touch the manifest.",
         "Which key signs the manifest, if any?",
         "Trace the updater's network calls.",
         "Answer: Fourteen, in four groups; the list is in notes/functions.md.",
@@ -1837,7 +1843,7 @@ fn the_rows_say_to_whom_or_from_whom_what_and_how_it_stands() {
     ] {
         assert!(said(&mut w, words), "the page says `{words}`");
     }
-    assert!(said_part(&mut w, ", Today, "), "when it was sent");
+    assert!(said_part(&mut w, "Today, "), "when it was sent");
     assert!(
         has_key(&mut w.rt, "mail-3-cancel") && has_key(&mut w.rt, "mail-2-cancel"),
         "what is waiting or under way can be cancelled"

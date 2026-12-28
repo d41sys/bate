@@ -122,7 +122,8 @@ generic @0,0,1000,760
   generic @264,8,728,744
    generic #sheet @264,8,728,744
     generic @264,8,728,744
-     generic #header @264,8,728,73
+     generic #header @264,8,728,71
+      generic @264,78,728,1
       generic @276,12,692,67
        generic @276,12,692,32
         generic @276,12,692,32
@@ -149,53 +150,53 @@ generic @0,0,1000,760
            text @538.65,48,139.28,24 t="Bundles & Recipes"
           generic @538.65,76,139.28,2
         generic @276,78,692,1
-     generic #addons-page-body @264,81,728,671 sc=0,293,0,293 end
-      generic @288,-212,680,940
-       generic @288,-212,680,940
-        generic @288,-212,680,24
-        generic @288,-188,680,18
-         heading @288,-188,680,18 t="Installed"
-        generic @288,-170,680,8
-        generic @288,-162,680,412
-         generic #workplace-field-notes @288,-162,680,268
-          generic @304,-150,648,50
-           generic @304,-150,604,50
-            heading @304,-150,604,18 t="field-notes"
-            text @304,-132,604,16 t="1.2.0, Keeps field notes and answers questions about them."
-            text @304,-116,604,16 t="By Orchard Society (not checked)"
-           generic @920,-141,32,32
-            generic @920,-141,32,32
-             button #workplace-field-notes-more @920,-141,32,32 lb="More actions: field-notes" tab tip="More actions"
-              image @929,-132,14,14 deco
-          disclosure #addons:workplaces:open:field-notes @304,-88,648,182
-           summary #addons:workplaces:open:field-notes/summary @304,-88,648,18 lb="On in 1 of 2 projects" tab
-            image @304,-85,12,12 deco
-            generic @320,-88,113.32,18
-             text @320,-88,113.32,18 t="On in 1 of 2 projects"
-           generic #addons:workplaces:open:field-notes/body @304,-70,648,164
-            generic @304,-70,648,164
-             generic @304,-70,648,80
-              text @304,-70,648,16 t="Program: field-notes-server --stdio"
-              text @304,-54,648,16 t="Needs: Folders: notes; Commands: sort"
-              text @304,-38,648,16 t="Skills: note-taking"
-              text @304,-22,648,16 t="Roles: scribe.md"
-              text @304,-6,648,16 t="From the catalog, pinned to aaaaaaaaaaaa"
-             generic @304,10,648,84
-              generic @304,18,648,30
-               switch #workplace-field-notes-p1 @304,22,86.41,18 lb="Orchard" ck tab
-                generic @304,23,28,16
-                 generic #workplace-field-notes-p1:pre @307,31,12,0
-                 generic #workplace-field-notes-p1:knob @319,26,10,10
-                 generic #workplace-field-notes-p1:post @329,31,0,0
-                text @340,23,50.41,16 t="Orchard"
-              generic @304,56,648,30
-               switch #workplace-field-notes-p2 @304,60,79.14,18 lb="Harbor" ck=false dis
-                generic @304,61,28,16 dis
-                 generic #workplace-field-notes-p2:pre @307,69,0,0 dis
-                 generic #workplace-field-notes-p2:knob @307,64,10,10 dis
-                 generic #workplace-field-notes-p2:post @317,69,12,0 dis
-                text @340,61,43.14,16 t="Harbor" dis
-               text @395.14,60,150.8,18 t="Has a connector of its own"
+     generic #addons-page-body @264,79,728,673 sc=0,283,0,283 end
+      generic @288,-204,680,932
+       generic @288,-204,680,932
+        generic @288,-204,680,24
+        generic @288,-180,680,18
+         heading @288,-180,680,18 t="Installed"
+        generic @288,-162,680,8
+        generic @288,-154,680,404
+         generic #workplace-field-notes @288,-154,680,260
+          generic @304,-142,648,50
+           generic @304,-142,604,50
+            heading @304,-142,604,18 t="field-notes"
+            text @304,-124,604,16 t="1.2.0, Keeps field notes and answers questions about them."
+            text @304,-108,604,16 t="By Orchard Society (not checked)"
+           generic @920,-133,32,32
+            generic @920,-133,32,32
+             button #workplace-field-notes-more @920,-133,32,32 lb="More actions: field-notes" tab tip="More actions"
+              image @929,-124,14,14 deco
+          disclosure #addons:workplaces:open:field-notes @304,-80,648,174
+           summary #addons:workplaces:open:field-notes/summary @304,-80,648,18 lb="On in 1 of 2 projects" tab
+            image @304,-77,12,12 deco
+            generic @320,-80,113.32,18
+             text @320,-80,113.32,18 t="On in 1 of 2 projects"
+           generic #addons:workplaces:open:field-notes/body @304,-62,648,156
+            generic @304,-62,648,156
+             generic @304,-62,648,80
+              text @304,-62,648,16 t="Program: field-notes-server --stdio"
+              text @304,-46,648,16 t="Needs: Folders: notes; Commands: sort"
+              text @304,-30,648,16 t="Skills: note-taking"
+              text @304,-14,648,16 t="Roles: scribe.md"
+              text @304,2,648,16 t="From the catalog, pinned to aaaaaaaaaaaa"
+             generic @304,18,648,76
+              generic @304,26,648,30
+               switch #workplace-field-notes-p1 @304,30,86.41,18 lb="Orchard" ck tab
+                generic @304,31,28,16
+                 generic #workplace-field-notes-p1:pre @307,39,12,0
+                 generic #workplace-field-notes-p1:knob @319,34,10,10
+                 generic #workplace-field-notes-p1:post @329,39,0,0
+                text @340,31,50.41,16 t="Orchard"
+              generic @304,64,648,30
+               switch #workplace-field-notes-p2 @304,68,79.14,18 lb="Harbor" ck=false dis
+                generic @304,69,28,16 dis
+                 generic #workplace-field-notes-p2:pre @307,77,0,0 dis
+                 generic #workplace-field-notes-p2:knob @307,72,10,10 dis
+                 generic #workplace-field-notes-p2:post @317,77,12,0 dis
+                text @340,69,43.14,16 t="Harbor" dis
+               text @395.14,68,150.8,18 t="Has a connector of its own"
          generic #workplace-tide-tables @288,114,680,136
           generic @304,126,648,82
            generic @304,126,415.01,82

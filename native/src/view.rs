@@ -1347,6 +1347,8 @@ fn message(app: &App, cx: &Cx, i: usize) -> V {
         inner = inner.enter(crate::controls::arrive());
     }
     let mut person = false;
+    let marked = app.talk.find.marked == Some(item.id());
+    let mut ringed = false;
     // The first thing the bot did in a turn: who speaks is said there, and how long it took.
     let first_of_turn = matches!(
         i.checked_sub(1).and_then(|before| app.shown.get(before)),
@@ -1395,7 +1397,8 @@ fn message(app: &App, cx: &Cx, i: usize) -> V {
                 bottom: 0.0,
                 left: 0.0,
             });
-            for c in user_message(app, cx, said, &k) {
+            ringed = marked && !chat::attached(&said.text).0.is_empty();
+            for c in user_message(app, cx, said, ringed, &k) {
                 inner = inner.child(c);
             }
         }
@@ -1414,7 +1417,7 @@ fn message(app: &App, cx: &Cx, i: usize) -> V {
             // written the dots under it hold about that room. An older one's lie over its
             // end while it is pointed at, so that reading is not broken by a row of buttons.
             inner = inner.child(if newest && !live {
-                actions.align_self(Align::Start)
+                actions.align_self(Align::Start).margin_start(-TRAY_IN)
             } else {
                 actions
                     .absolute()
@@ -1446,10 +1449,11 @@ fn message(app: &App, cx: &Cx, i: usize) -> V {
     if let Some(files) = crate::turn_files::chips(app, i, &k) {
         inner = inner.child(files);
     }
-    let mut frame = column(inner);
-    if app.talk.find.marked == Some(item.id()) {
-        frame = frame.child(talk::marked(&k));
+    // The person's words have the ring on their bubble.
+    if marked && !ringed {
+        inner = inner.child(talk::marked(&k, SPACE_2, RADIUS_M));
     }
+    let frame = column(inner);
     if person {
         // A message of the person's starts a turn: more room above it.
         return col().child(el().h(SPACE_4).shrink(0.0)).child(frame);
@@ -1512,7 +1516,7 @@ pub(crate) fn foot(boxed: V, last: bool) -> V {
         .child(el().h(if last { SPACE_4 } else { 0.0 }).shrink(0.0))
 }
 
-fn user_message(app: &App, cx: &Cx, said: &Said, k: &Tokens) -> Vec<V> {
+fn user_message(app: &App, cx: &Cx, said: &Said, ringed: bool, k: &Tokens) -> Vec<V> {
     let (typed, files) = chat::attached(&said.text);
     let long = chat::is_long(typed);
     let whole = app.whole.get(&said.id).copied().unwrap_or(false);
@@ -1628,7 +1632,8 @@ fn user_message(app: &App, cx: &Cx, said: &Said, k: &Tokens) -> Vec<V> {
     if !typed.is_empty() {
         out.push(
             said_bubble(typed, column_room(app, cx), said.past, long && !whole, k)
-                .key(format!("said-{}", said.id)),
+                .key(format!("said-{}", said.id))
+                .children(ringed.then(|| talk::marked(k, 0.0, RADIUS_BUBBLE))),
         );
     }
     out.extend(more);
@@ -1678,6 +1683,9 @@ fn copy_button(key: String, label: &str, words: String, k: &Tokens) -> V {
     controls::tool(k, key, label, Glyph::Copy, false)
         .on_press_with(move |_: &mut App, act| act.copy(words.clone()))
 }
+
+/// How far the first sign of a tray is from its start.
+const TRAY_IN: f32 = SPACE_0 + (CONTROL_H_SMALL - ICON) / 2.0;
 
 /// `.item > .actions`: what can be done with a reply, in a row.
 fn tray(buttons: Vec<V>) -> V {
@@ -1773,8 +1781,13 @@ fn plan(id: i64, steps: &[chat::Step], k: &Tokens) -> V {
         weft_kit::ReasoningCard::new(format!("plan-{id}"), "Plan", "")
             .steps(steps)
             .open(true)
+            .bare(true)
             .build(cx)
     })
+    // The card of a question, a brief and a routine: a tone and no line.
+    .pad_xy(SPACE_1, SPACE_1)
+    .radius(RADIUS_L)
+    .fill(k.bg_card)
 }
 
 /// At most `SHOWN_CHARS` of a text, with a mark where it was cut.
@@ -1797,7 +1810,7 @@ fn detail(app: &App, key: String, label: &str, words: &str, k: &Tokens) -> V {
     let words = bounded(words);
     let long = words.lines().count() > HELD_LINES;
     let whole = app.unfolded.contains(&key);
-    controls::kit_cx(k.scheme, |cx| {
+    controls::kit_cx_on(k.scheme, k.bg_soft, |cx| {
         let mut block = weft_kit::CodeBlock::new(key.clone(), "", words).label(label);
         if long {
             block = block
@@ -1826,6 +1839,10 @@ fn detail(app: &App, key: String, label: &str, words: &str, k: &Tokens) -> V {
 fn dot(color: Color) -> V {
     el().size(6.0, 6.0).shrink(0.0).radius(3.0).fill(color)
 }
+
+/// How far the arrow of a fold's head is drawn from the head's start: its padding, and the room in
+/// the arrow's own square.
+const FOLD_IN: f32 = SPACE_1 + SIZE_SMALL * 9.0 / 24.0;
 
 /// The head of a fold, as weft's disclosure row draws one: the chevron, a glyph where it says
 /// something, and the words. [`controls::fold`] makes it the control, with its keys and its states.
@@ -1937,7 +1954,7 @@ fn run(
                 top: 0.0,
                 right: 0.0,
                 bottom: 0.0,
-                left: SPACE_4,
+                left: SPACE_4 + FOLD_IN,
             })
             .children(
                 parts
@@ -1955,8 +1972,11 @@ fn run(
         },
         body,
     );
+    // The arrow stands where the words of an answer start, and the fill under a pointer goes out
+    // past it.
+    let fold = fold.margin_start(-FOLD_IN);
     let chips = crate::turn_files::listed_from(app, at);
-    match changes::changed(app, id, turn_id, parts, chips, k) {
+    match changes::changed(app, id, turn_id, parts, chips, open, k) {
         // Shut, the changes are at the end of the row; open, under the card.
         Some(changed) if !open => wrap_row()
             .gap(SPACE_2)
