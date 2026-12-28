@@ -568,6 +568,9 @@ impl App {
         if self.screen == Screen::BotSettings {
             crate::bot_settings::sync(self);
         }
+        if self.screen == Screen::ProjectSettings {
+            crate::project_settings::sync(self);
+        }
         crate::changes::after(self);
         crate::filmstrip::after_lines(self);
         crate::call_pictures::after_lines(self);
@@ -776,7 +779,11 @@ impl App {
     pub fn open(&mut self, bot: &str) {
         if self.screen.of_bot() && self.state.open.as_ref().is_some_and(|o| o.bot == bot) {
             self.drawer = false;
+            self.routines.ask = None;
             crate::panel::close(self);
+            if crate::panel::over_chat(self) {
+                crate::panel::uncover(self);
+            }
             return;
         }
         self.leave_screen();
@@ -999,7 +1006,7 @@ impl App {
             Screen::Room => {}
             Screen::BotSettings => {
                 self.state.unwatch("bot:");
-                crate::bot_settings::shut_dialogs(self);
+                crate::bot_settings::shut(self);
             }
             Screen::ProjectSettings => self.state.unwatch("psettings:"),
             _ => self.forget_asked(shown),
@@ -2023,7 +2030,8 @@ impl App {
     /// ⌘Enter allows the question that waits once: a chord, so that a stray Enter cannot approve.
     /// It allows only what is in sight. True when there was one to allow.
     pub fn approve(&mut self) -> bool {
-        if !self.chat_in_sight() || self.routines.ask.is_some() || crate::palette::covered(self) {
+        let asked = self.routines.ask.is_some() || self.rooms.dialog.is_some();
+        if !self.chat_in_sight() || asked || crate::palette::covered(self) {
             return false;
         }
         let Some(question) = self.state.questions.first() else {

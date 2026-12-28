@@ -2709,6 +2709,24 @@ fn cmd_enter_allows_a_question_only_while_the_chat_is_in_sight_and_written_in() 
     w.rt.update(|app, _| assert!(!app.approve(), "under the panel"));
     resize_to(&mut w, 1280.0);
     rest(&mut w.rt);
+    // Nor from a comment on the changes, which has no use for the chord.
+    press(&mut w, "conversation-chip");
+    press(&mut w, "foot-changes");
+    idle(&mut w);
+    rest(&mut w.rt);
+    press(&mut w, "line-notes/pears.md-4");
+    assert!(w.rt.focus("changes:compose:notes/pears.md"));
+    w.rt.key_down(&chord);
+    idle(&mut w);
+    assert!(answers(&w.service).is_empty(), "from a comment");
+    // Nor behind the dialog of a room.
+    w.rt.update(|app, _| {
+        native::panel::uncover(app);
+        native::panel::close(app);
+        native::rooms::ask(app, None);
+        assert!(!app.approve(), "behind a dialog");
+        app.rooms.dialog = None;
+    });
     assert!(w.rt.focus(COMPOSER));
     assert!(w.rt.key_down(&chord));
     w.service.wait_request(|r| r["type"] == "answer");

@@ -438,6 +438,29 @@ fn saving_sends_the_project_with_what_was_changed_and_what_was_not() {
 }
 
 #[test]
+fn what_is_typed_stays_while_the_panel_is_shut_but_gives_way_to_a_change_made_since() {
+    let mut w = page_of("p1", Screen::ProjectSettings);
+    replace(&mut w, "psettings:name", "Orchard Two");
+    replace(&mut w, "psettings:hosts", "tide.example.com");
+    press(&mut w, native::panel::TOGGLE);
+    w.rt.update(|app, _| {
+        assert_eq!(app.screen, Screen::Room);
+        let project = app.state.projects.iter_mut().find(|p| p.id == "p1");
+        project.expect("the project").hosts = Some(vec!["frost.example.com".to_owned()]);
+    });
+    press(&mut w, native::panel::TOGGLE);
+    settle(&mut w.rt, |a| a.state.idle());
+    rest(&mut w.rt);
+    assert_eq!(value(&mut w, "psettings:name"), "Orchard Two");
+    assert_eq!(value(&mut w, "psettings:hosts"), "frost.example.com");
+    // Another project's form is its own.
+    w.rt.update(|app, _| app.open_project("p2"));
+    settle(&mut w.rt, |a| a.state.idle());
+    rest(&mut w.rt);
+    assert_eq!(value(&mut w, "psettings:name"), "Harbor");
+}
+
+#[test]
 fn a_folder_picked_in_the_panel_goes_into_the_field() {
     let mut w = page_of("p1", Screen::ProjectSettings);
     pick(

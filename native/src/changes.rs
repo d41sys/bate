@@ -338,6 +338,8 @@ pub fn close(app: &mut App) {
         made: page.made,
         ..Page::default()
     };
+    // The chat that was under it is in sight again.
+    app.maybe_mark_seen();
 }
 
 /// What is left of a conversation when another is shown: the pane, and the outcome of its Undos.

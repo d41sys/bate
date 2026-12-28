@@ -1,8 +1,9 @@
 //! A project's Settings (`ProjectForm` and `DeleteProject` of `Projects.tsx`): one form with a
 //! Save at its end, and below it the deleting, which asks first.
 //!
-//! What is typed is kept in `forms` under `psettings:…`, so that leaving the page forgets it; the
-//! rest (the workplace's confirmation, the deleting that is asked) is `Page`.
+//! What is typed is kept in `forms` under `psettings:…` until the project is left, and gives way to
+//! a change made elsewhere (`sync`); the rest (the workplace's confirmation, the deleting that is
+//! asked) is `Page`.
 
 use crate::addons::Flow;
 use crate::app::App;
@@ -34,6 +35,8 @@ const DELETE: &str = "psettings:delete";
 /// What the page keeps beyond what is typed.
 #[derive(Default)]
 pub struct Page {
+    /// The project as the page last looked at it.
+    seen: Option<Project>,
     /// The person has read what the chosen workplace needs.
     confirmed: bool,
     /// Deleting is asked and not yet answered.
@@ -72,7 +75,11 @@ struct Delete {
 
 /// What the screen asks for when it is shown.
 pub fn enter(app: &mut App) -> Vec<String> {
-    app.projects.settings = Page::default();
+    app.projects.settings = Page {
+        seen: app.projects.settings.seen.take(),
+        ..Page::default()
+    };
+    sync(app);
     app.watch(Resource::new(
         WORKPLACES,
         "list_workplaces",
@@ -80,6 +87,30 @@ pub fn enter(app: &mut App) -> Vec<String> {
         &["workplaces_changed", "projects_changed"],
     ));
     Vec::new()
+}
+
+/// What was typed for what changed since the page last looked gives way to it, as in a bot's
+/// Settings. Called when the page is shown and as the window takes in what the service said.
+pub fn sync(app: &mut App) {
+    let Some(now) = app.project().cloned() else {
+        return;
+    };
+    let Some(before) = app.projects.settings.seen.replace(now.clone()) else {
+        return;
+    };
+    let changed = [
+        ("name", before.name != now.name),
+        ("folder", before.folder != now.folder),
+        ("instructions", before.instructions != now.instructions),
+        ("lead", before.lead != now.lead),
+        ("workplace", before.workplace != now.workplace),
+        ("hosts", before.hosts != now.hosts),
+        ("connector-name", before.connector != now.connector),
+        ("connector-line", before.connector != now.connector),
+    ];
+    for (name, _) in changed.into_iter().filter(|(_, changed)| *changed) {
+        app.forms.forget(&key(name));
+    }
 }
 
 fn workplaces(app: &App) -> Vec<Workplace> {

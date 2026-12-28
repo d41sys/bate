@@ -87,10 +87,15 @@ pub fn chosen_extra_folder(app: &mut App, path: &std::path::Path) {
     app.forms.set(&key(&id, "extra-folder-path"), &path);
 }
 
-/// The page is shut: the question whether to delete the bot is not kept with what was typed.
-pub fn shut_dialogs(app: &mut App) {
-    if let Some(id) = app.state.open.as_ref().map(|o| o.bot.clone()) {
-        app.forms.set_open(&key(&id, "confirm-delete"), false);
+/// The page is shut. The question whether to delete the bot is not kept with what was typed, and
+/// neither are the limits: whether they changed since is not known (`Seen`).
+pub fn shut(app: &mut App) {
+    let Some(id) = app.state.open.as_ref().map(|o| o.bot.clone()) else {
+        return;
+    };
+    app.forms.set_open(&key(&id, "confirm-delete"), false);
+    for name in ["limit-day", "limit-month", "limit-stops", "limit-handover"] {
+        app.forms.forget(&key(&id, name));
     }
 }
 

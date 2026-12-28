@@ -1131,6 +1131,26 @@ fn a_chat_under_the_panel_is_not_in_sight_and_one_beside_it_is() {
 }
 
 #[test]
+fn a_notified_question_is_not_left_under_the_changes_when_its_bot_is_opened() {
+    let mut s = shell_from(Setup {
+        open: Some("b1"),
+        ..Setup::new()
+    });
+    s.notes.set_frontmost(true);
+    barrier(&mut s.w);
+    s.w.rt.update(|app, _| app.side.fit(900.0));
+    press(&mut s.w, "conversation-chip");
+    press(&mut s.w, "foot-changes");
+    barrier(&mut s.w);
+    say(&mut s.w, "b1", question("q1", "run", "ls -l"));
+    posted(&mut s, 1);
+    s.w.rt.update(|app, _| {
+        app.open("b1");
+        assert!(app.chat_in_sight() && !app.changes.is_open());
+    });
+}
+
+#[test]
 fn a_secret_and_a_question_that_is_asked_every_time_have_no_buttons() {
     let mut s = shell();
     say(

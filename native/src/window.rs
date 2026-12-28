@@ -135,8 +135,8 @@ fn shortcuts() -> Shortcuts<App> {
 }
 
 /// Escape denies the question that waits, else stops the turn that runs; ⌘Enter allows the
-/// question once, but not from a page beside the chat, where the chord may be meant for what is
-/// written there. What they do depends on what is open, so they are not in the table of
+/// question once, but not while something is open beside the chat, where the chord may be meant for
+/// what is written there: then only the message box takes it. What they do depends on what is open, so they are not in the table of
 /// `shortcuts`: keys that nothing in the window took come here, with the message box focused or
 /// not.
 fn key(app: &mut App, _: &mut Act, ev: &KeyEvent) -> bool {
@@ -149,6 +149,7 @@ fn key(app: &mut App, _: &mut Act, ev: &KeyEvent) -> bool {
         && !ev.mods.ctrl
         && !ev.mods.shift
         && app.screen == Screen::Chat
+        && !crate::panel::covered(app)
         && app.approve()
 }
 

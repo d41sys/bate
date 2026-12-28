@@ -270,6 +270,8 @@ pub fn close(app: &mut App) {
     page.grip = None;
     page.view = surfaces::View::default();
     sync(app);
+    // The chat that was under it is in sight again.
+    app.maybe_mark_seen();
 }
 
 /// Escape closes the pane before it does anything else. True when it was open.
