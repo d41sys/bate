@@ -167,7 +167,7 @@ impl Recipe {
                 "apple" => said.push("Uses your Apple apps".to_owned()),
                 "browser" => said.push("Opens web pages in Bate's browser".to_owned()),
                 "web-search-fetch" => said.push("Searches and reads the web".to_owned()),
-                other => said.push(format!("Uses the {other} add-on")),
+                other => said.push(format!("Uses the {other} bundle")),
             }
         }
         said
@@ -618,6 +618,9 @@ pub fn body(app: &App, cx: &Cx, k: &Tokens) -> V {
     }
 
     // ---- Bundle Preview & Install ----
+    let inspected = (!app.plugins.preview_path.is_empty())
+        .then(|| app.state.pages.value::<PermissionDiff>(PREVIEW_KEY))
+        .flatten();
     addons::head(&mut flow, k, "Install a bundle", Vec::new());
     let mut install_card = col()
         .key("addons-plugins-install-card")
@@ -666,10 +669,10 @@ pub fn body(app: &App, cx: &Cx, k: &Tokens) -> V {
                 "addons-plugins-preview",
                 "Preview bundle",
                 // Once a bundle is shown, the main button is the one that installs it.
-                if app.plugins.preview_path.is_empty() {
-                    Kind::Primary
-                } else {
+                if inspected.is_some() {
                     Kind::Fill
+                } else {
+                    Kind::Primary
                 },
                 true,
                 !app.forms.value(PATH_FIELD, "").trim().is_empty(),
@@ -687,97 +690,95 @@ pub fn body(app: &App, cx: &Cx, k: &Tokens) -> V {
     }
     flow.push(SPACE_1, SPACE_2, install_card);
 
-    if !app.plugins.preview_path.is_empty() {
-        if let Some(diff) = app.state.pages.value::<PermissionDiff>(PREVIEW_KEY) {
-            let install_path = app.plugins.preview_path.clone();
-            let install_sha = diff.sha256.clone();
-            let verb = if diff.is_update {
-                "Update bundle"
-            } else {
-                "Install bundle"
-            };
-            let title = if diff.manifest.name.trim().is_empty() {
-                diff.manifest.id.clone()
-            } else {
-                diff.manifest.name.clone()
-            };
-            let mut preview_card = col()
-                .key("addons-plugins-preview-card")
-                .pad(SPACE_4)
-                .gap(SPACE_2)
-                .radius(RADIUS_L)
-                .fill(k.bg_card)
-                .child(
-                    words(
-                        format!("{title} v{}", diff.manifest.version),
-                        SIZE_UI,
-                        LEADING,
-                        k.fg,
-                    )
-                    .weight(WEIGHT_STRONG)
-                    .role(Role::Heading),
-                )
-                .child(addons::small(
-                    k,
-                    &format!("ID: {} · SHA-256: {}", diff.manifest.id, diff.sha256),
-                ));
-            if !diff.manifest.description.trim().is_empty() {
-                preview_card = preview_card.child(words(
-                    &diff.manifest.description,
-                    SIZE_SMALL,
-                    LEADING_SMALL,
+    if let Some(diff) = inspected {
+        let install_path = app.plugins.preview_path.clone();
+        let install_sha = diff.sha256.clone();
+        let verb = if diff.is_update {
+            "Update bundle"
+        } else {
+            "Install bundle"
+        };
+        let title = if diff.manifest.name.trim().is_empty() {
+            diff.manifest.id.clone()
+        } else {
+            diff.manifest.name.clone()
+        };
+        let mut preview_card = col()
+            .key("addons-plugins-preview-card")
+            .pad(SPACE_4)
+            .gap(SPACE_2)
+            .radius(RADIUS_L)
+            .fill(k.bg_card)
+            .child(
+                words(
+                    format!("{title} v{}", diff.manifest.version),
+                    SIZE_UI,
+                    LEADING,
                     k.fg,
-                ));
-            }
-            if let Some(author) = diff.manifest.author.as_deref().filter(|s| !s.is_empty()) {
-                preview_card = preview_card.child(addons::small(k, &addons::by_line(author)));
-            }
-            let mut added = Vec::new();
-            if !diff.added_hosts.is_empty() {
-                added.push(format!("Hosts: {}", diff.added_hosts.join(", ")));
-            }
-            if !diff.added_folders.is_empty() {
-                added.push(format!("Folders: {}", diff.added_folders.join(", ")));
-            }
-            if !diff.added_commands.is_empty() {
-                added.push(format!("Commands: {}", diff.added_commands.join(", ")));
-            }
-            if !diff.added_secrets.is_empty() {
-                added.push(format!("Secrets: {}", diff.added_secrets.join(", ")));
-            }
-            if added.is_empty() {
-                preview_card =
-                    preview_card.child(addons::small(k, "No additional permissions requested."));
-            } else {
-                preview_card = preview_card.child(addons::small(
-                    k,
-                    &format!("New permissions: {}", added.join(" · ")),
-                ));
-            }
-            preview_card = preview_card.child(forms::actions(vec![
-                forms::action(
-                    k,
-                    "addons-plugins-install",
-                    verb,
-                    Kind::Primary,
-                    true,
-                    !app.state.pages.saves.busy(INSTALL_PLUGIN_KEY),
                 )
-                .on_press(move |app: &mut App| confirm_install(app, &install_path, &install_sha)),
-                forms::action(
-                    k,
-                    "addons-plugins-preview-dismiss",
-                    "Cancel",
-                    Kind::Fill,
-                    true,
-                    true,
-                )
-                .on_press(|app: &mut App| dismiss_preview(app)),
-            ]));
-            flow.push(SPACE_1, SPACE_2, preview_card);
-        } else if app.state.pages.error(PREVIEW_KEY).is_none() {
-            flow.p(addons::note(k, "Inspecting bundle…"));
+                .weight(WEIGHT_STRONG)
+                .role(Role::Heading),
+            )
+            .child(addons::small(
+                k,
+                &format!("ID: {} · SHA-256: {}", diff.manifest.id, diff.sha256),
+            ));
+        if !diff.manifest.description.trim().is_empty() {
+            preview_card = preview_card.child(words(
+                &diff.manifest.description,
+                SIZE_SMALL,
+                LEADING_SMALL,
+                k.fg,
+            ));
         }
+        if let Some(author) = diff.manifest.author.as_deref().filter(|s| !s.is_empty()) {
+            preview_card = preview_card.child(addons::small(k, &addons::by_line(author)));
+        }
+        let mut added = Vec::new();
+        if !diff.added_hosts.is_empty() {
+            added.push(format!("Hosts: {}", diff.added_hosts.join(", ")));
+        }
+        if !diff.added_folders.is_empty() {
+            added.push(format!("Folders: {}", diff.added_folders.join(", ")));
+        }
+        if !diff.added_commands.is_empty() {
+            added.push(format!("Commands: {}", diff.added_commands.join(", ")));
+        }
+        if !diff.added_secrets.is_empty() {
+            added.push(format!("Secrets: {}", diff.added_secrets.join(", ")));
+        }
+        if added.is_empty() {
+            preview_card =
+                preview_card.child(addons::small(k, "No additional permissions requested."));
+        } else {
+            preview_card = preview_card.child(addons::small(
+                k,
+                &format!("New permissions: {}", added.join(" · ")),
+            ));
+        }
+        preview_card = preview_card.child(forms::actions(vec![
+            forms::action(
+                k,
+                "addons-plugins-preview-dismiss",
+                "Cancel",
+                Kind::Ghost,
+                true,
+                true,
+            )
+            .on_press(|app: &mut App| dismiss_preview(app)),
+            forms::action(
+                k,
+                "addons-plugins-install",
+                verb,
+                Kind::Primary,
+                true,
+                !app.state.pages.saves.busy(INSTALL_PLUGIN_KEY),
+            )
+            .on_press(move |app: &mut App| confirm_install(app, &install_path, &install_sha)),
+        ]));
+        flow.push(SPACE_1, SPACE_2, preview_card);
+    } else if !app.plugins.preview_path.is_empty() && app.state.pages.error(PREVIEW_KEY).is_none() {
+        flow.p(addons::note(k, "Inspecting bundle…"));
     }
 
     // ---- Recipes ----
@@ -836,7 +837,7 @@ pub fn body(app: &App, cx: &Cx, k: &Tokens) -> V {
                         let ids = missing.join(", ");
                         lines.push(addons::small(
                             k,
-                            &format!("Install these add-ons first: {ids}"),
+                            &format!("Install these bundles first: {ids}"),
                         ));
                     }
                     let off: Vec<&str> = (installed.iter())

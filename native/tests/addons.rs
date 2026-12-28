@@ -1201,6 +1201,53 @@ fn a_removal_the_service_refuses_keeps_the_bundle_and_says_why() {
     assert!(has_key(&mut w.rt, "addons-plugin-press-notes"));
 }
 
+/// The colour of the button `key` clear of its words, or `None` where there is no GPU.
+fn button_colour(w: &mut World, key: &str) -> Option<[u8; 3]> {
+    w.rt.pointer_move(1.0, 1.0);
+    native::window::rest(&mut w.rt);
+    let b = by_key(&mut w.rt, key);
+    pixel(&mut w.rt, (b.x + b.w / 2.0) as usize, (b.y + 3.0) as usize)
+}
+
+#[test]
+fn the_form_has_the_main_button_unless_a_bundle_waits_to_be_installed() {
+    let mut w = page_sized_with((1000.0, 1100.0), "b1");
+    w.service.answer(
+        "preview_plugin",
+        json!({"manifest": {"id": "calendar-kit", "name": "Calendar Kit", "version": "0.2.0",
+            "description": "Checks daily events.", "needs": {}}, "sha256": "b".repeat(64),
+            "isUpdate": false, "addedHosts": [], "addedFolders": [], "addedCommands": [],
+            "addedSecrets": []}),
+    );
+    press(&mut w, "addons");
+    go_addons_page(&mut w, BUNDLES);
+    quiet(&mut w);
+    type_into(&mut w, "addons:plugins:path", "/tmp/calendar-kit.mcpb");
+    let lit = button_colour(&mut w, "addons-plugins-preview");
+
+    press(&mut w, "addons-plugins-preview");
+    quiet(&mut w);
+    assert_eq!(button_colour(&mut w, "addons-plugins-install"), lit);
+    if lit.is_some() {
+        assert_ne!(button_colour(&mut w, "addons-plugins-preview"), lit);
+    }
+    let cancel = by_key(&mut w.rt, "addons-plugins-preview-dismiss");
+    let install = by_key(&mut w.rt, "addons-plugins-install");
+    assert!(
+        cancel.x + cancel.w < install.x,
+        "Cancel first, the main one last"
+    );
+
+    // Looked at again and refused: there is nothing to install, so the form has it back.
+    w.service
+        .refuse("preview_plugin", "invalid", "the bundle cannot be read");
+    press(&mut w, "addons-plugins-preview");
+    quiet(&mut w);
+    assert!(shows(&mut w.rt, "the bundle cannot be read"));
+    assert!(!has_key(&mut w.rt, "addons-plugins-install"));
+    assert_eq!(button_colour(&mut w, "addons-plugins-preview"), lit);
+}
+
 #[test]
 fn a_switch_or_a_removal_from_elsewhere_shows_at_once() {
     let mut w = on_page(BUNDLES);
