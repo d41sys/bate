@@ -35281,7 +35281,8 @@ exit 1
     fs::set_permissions(&fake_shortcuts, fs::Permissions::from_mode(0o755)).unwrap();
     let _service = Service::start_with(&home, |c| {
         c.env("APPD_ENGINE", home.join("fake-engine"))
-            .env("BATE_SHORTCUTS", &fake_shortcuts);
+            .env("BATE_SHORTCUTS", &fake_shortcuts)
+            .env("APPD_LAN_PORT", "0");
     });
     let mut w = Window::connect(&home);
     let bot = w.create_bot();
@@ -35695,7 +35696,8 @@ printf 'wrote:%s' "$2" > "$4"
 fn a_device_on_the_network_cannot_approve_a_page_tool_card_but_can_deny_it() {
     let home = home("page-tool-lan-approval");
     let _service = Service::start_with(&home, |c| {
-        c.env("APPD_ENGINE", home.join("fake-engine"));
+        c.env("APPD_ENGINE", home.join("fake-engine"))
+            .env("APPD_LAN_PORT", "0");
     });
     let mut w = Window::connect(&home);
     let bot = w.create_bot();
@@ -51385,7 +51387,7 @@ fn a_refusal_of_an_earlier_pick_leaves_the_later_one() {
 // ---- Plugins: the network limit, removal and the switch ----
 
 /// A plugin `net` that may reach `hosts`. `fetch` goes by the proxy it is given, `direct` goes
-/// round it, `slow` writes `started` in its folder and does not answer in time.
+/// round it, `slow` writes `started` in its folder and never answers.
 fn net_plugin(home: &Path, hosts: &[String]) -> PathBuf {
     let dir = home.join("net-plugin");
     fs::create_dir_all(&dir).unwrap();
@@ -51395,7 +51397,7 @@ fn net_plugin(home: &Path, hosts: &[String]) -> PathBuf {
         "needs": {"hosts": hosts, "folders": [], "commands": ["python3"], "secrets": []}
     });
     fs::write(dir.join("manifest.json"), manifest.to_string()).unwrap();
-    let script = r#"import json, socket, sys, time, urllib.parse, urllib.request
+    let script = r#"import json, socket, sys, urllib.parse, urllib.request
 for line in sys.stdin:
     message = json.loads(line)
     if "id" not in message:
@@ -51413,7 +51415,7 @@ for line in sys.stdin:
         url = message["params"]["arguments"].get("url", "")
         if name == "slow":
             open("started", "w").close()
-            time.sleep(60)
+            continue
         try:
             if name == "fetch":
                 urllib.request.urlopen(url, timeout=5).read()
