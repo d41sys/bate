@@ -2500,6 +2500,102 @@ fn a_pointer_on_the_rail_leaves_the_lists_chosen_row_its_fill() {
 }
 
 #[test]
+fn the_actions_of_a_message_cover_none_of_its_words() {
+    let mut w = opened("b1");
+    for width in [1000.0, 1180.0] {
+        resize_to(&mut w, width);
+        rest(&mut w.rt);
+        let key = keys_with(&mut w.rt, "said-").pop().expect("a message");
+        let said = by_key(&mut w.rt, &key);
+        w.rt.pointer_move(said.x + 20.0, said.y + 10.0);
+        rest(&mut w.rt);
+        let id = key.trim_start_matches("said-");
+        let first = by_key(&mut w.rt, &format!("copy-{id}"));
+        let words = by_text(
+            &mut w.rt,
+            "Yes, please. Start with the plums and keep it short.",
+        );
+        assert!(
+            words.x + words.w <= first.x,
+            "{width}: {words:?} under {first:?}"
+        );
+    }
+}
+
+#[test]
+fn a_long_profile_leaves_a_waiting_bot_its_name_and_its_state() {
+    let mut data = Data::sample();
+    let bot = data
+        .bots
+        .iter_mut()
+        .find(|b| b["id"] == "b3")
+        .expect("Bram");
+    bot["name"] = json!("Bramwell the keeper");
+    bot["browserProfile"] = json!("a-profile-of-thirty-two-letters-x");
+    let mut w = opened_on(data, "b3");
+    for width in [1108.0, 1180.0, 1300.0] {
+        resize_to(&mut w, width);
+        rest(&mut w.rt);
+        for place in ["header", "bot-b3"] {
+            let name = by_text_under(&mut w.rt, place, "Bramwell the keeper");
+            assert!(name.w >= 100.0, "{width} {place}: {name:?}");
+        }
+        let state = by_text_under(&mut w.rt, "bot-b3", "Needs you");
+        assert!(state.w >= 50.0, "{width}: {state:?}");
+        let (chip, page) = (
+            by_key(&mut w.rt, "conversation-chip"),
+            by_key(&mut w.rt, "header"),
+        );
+        assert!(
+            chip.x + chip.w <= page.x + page.w - 8.0,
+            "{width}: {chip:?}"
+        );
+    }
+}
+
+#[test]
+fn more_conversations_than_are_listed_have_a_row_that_opens_them_all() {
+    let mut data = Data::sample();
+    let talks = data.talks.get_mut("b1").expect("Maple's conversations");
+    for n in 0..9 {
+        let mut one = talks[0].clone();
+        one["id"] = json!(format!("c-more-{n}"));
+        one["archived"] = json!(false);
+        talks.push(one);
+    }
+    let mut w = opened_on(data, "b1");
+    let count = keys_with(&mut w.rt, "talk-c-").len();
+    assert_eq!(count, 8);
+    assert!(shows(&mut w.rt, "All 13 conversations…"));
+    press(&mut w, "talks-all");
+    rest(&mut w.rt);
+    assert_eq!(
+        w.rt.state().popover,
+        Some(native::app::Popover::Conversations)
+    );
+}
+
+#[test]
+fn beside_a_pane_the_header_keeps_the_bots_name_clear_of_the_chip() {
+    let mut w = opened("b1");
+    for width in [1180.0, 1000.0, 940.0] {
+        resize_to(&mut w, width);
+        w.rt.update(|app, _| native::changes::show(app));
+        assert!(w.rt.state().changes.is_open());
+        rest(&mut w.rt);
+        let title = by_key(&mut w.rt, "page-menu");
+        let name = by_text_under(&mut w.rt, "page-menu", "Maple");
+        let chip = by_key(&mut w.rt, "conversation-chip");
+        assert!(name.w >= 38.0, "{width}: {name:?}");
+        assert!(title.x + title.w <= chip.x, "{width}: {title:?} {chip:?}");
+        if !keys_with(&mut w.rt, "crumb").is_empty() {
+            let crumb = by_key(&mut w.rt, "crumb");
+            assert!(crumb.x + crumb.w <= title.x, "{width}: {crumb:?} {title:?}");
+        }
+    }
+}
+
+#[test]
 fn a_wide_page_has_its_name_its_tabs_and_its_list_in_one_bar() {
     let mut w = opened("b1");
     let header = by_key(&mut w.rt, "header");

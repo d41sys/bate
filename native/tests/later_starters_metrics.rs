@@ -248,7 +248,7 @@ fn the_column_of_an_empty_conversation_is_as_wide_as_a_page() {
     // A conversation with something said is in the same column.
     let mut said = page_sized(PAGE);
     close(
-        node_bounds(&mut said, "box").w - 2.0 * native::tokens::SPACE_4,
+        node_bounds(&mut said, "box").w - native::tokens::SPACE_4 - native::tokens::SPACE_2,
         px("var(--thread-w)"),
         "the conversation's column",
     );

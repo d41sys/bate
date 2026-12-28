@@ -30,7 +30,7 @@ generic @0,0,900,720
    generic @42,708,0,12
   generic @84,0,264,720
    generic #list-bar @84,0,264,40
-    heading @100,10,41.01,20 t="Chats"
+    heading @100,10,31.99,20 t="Bate"
     button #new-conversation @308,4,32,32 lb="New conversation" tab tip="New conversation"
      image @317,13,14,14 deco
    generic @84,40,264,32
@@ -43,8 +43,7 @@ generic @0,0,900,720
      generic @92,80,248,628
       generic @92,80,248,434
        generic @92,80,248,30
-        generic @100,86,47.66,18
-         heading @100,86,47.66,18 t="Projects"
+        heading @100,86,47.66,18 t="Projects"
         button #new-project @314,82,26,26 lb="New project" tab tip="New project"
          image @320,88,14,14 deco
        generic @92,112,248,402
@@ -95,10 +94,9 @@ generic @0,0,900,720
             button #bot-b3 @92,384,248,48 lb="Bram" tab tip="Alt+↑ and Alt+↓ move it"
              generic @100,392,32,32
               text @111.02,399,9.97,18 t="B"
-             generic @140,392,176,32
-              text @140,392,176,16 t="Bram"
-              text @140,408,176,16 t="Needs you"
-             generic #waits-b3 @324,404,8,8
+             generic @140,392,192,32
+              text @140,392,192,16 t="Bram"
+              text @140,408,192,16 t="Needs you"
             generic @310,384,26,48
              button #bot-more-b3 @310,395,26,26 lb="More actions: Bram" tab tip="More actions"
               image @316,401,14,14 deco
@@ -120,8 +118,7 @@ generic @0,0,900,720
               image @316,483,14,14 deco
       generic @92,530,248,130
        generic @92,530,248,30
-        generic @100,536,26.21,18
-         heading @100,536,26.21,18 t="Bots"
+        heading @100,536,26.21,18 t="Bots"
         button #new-bot @314,532,26,26 lb="New bot" tab tip="New bot (⌘N)"
          image @320,538,14,14 deco
        generic @92,562,248,98
@@ -149,8 +146,7 @@ generic @0,0,900,720
             image @316,629,14,14 deco
       generic @92,676,248,32
        generic @92,676,248,30
-        generic @100,682,39.45,18
-         heading @100,682,39.45,18 t="Rooms"
+        heading @100,682,39.45,18 t="Rooms"
         button #new-room @314,678,26,26 lb="New room" tab tip="New room of chosen bots"
          image @320,684,14,14 deco
        generic @92,708,248,0
@@ -168,17 +164,13 @@ generic @0,0,900,720
     generic @360,4,516,67
      generic @360,4,516,32
       generic @360,4,516,32
-       generic @360,5,353.34,30
-        generic @372,5,140.11,30
-         generic @372,5,69.44,30
-          button #crumb @372,5,49.1,30 lb="Orchard" tab
-           text @372,11,49.1,18 t="Orchard"
-          text @429.1,10,4.34,20 t="/"
-         generic #page-menu @441.44,10,70.68,20
-          generic @441.44,10,20,20
-           text @446.07,12.5,10.74,15 t="M"
-          heading @469.44,10,42.68,20 t="Maple"
-        text @524.11,12,35.03,16 t="Ready"
+       generic @360,10,353.34,20
+        generic @372,10,70.68,20
+         generic #page-menu @372,10,70.68,20
+          generic @372,10,20,20
+           text @376.63,12.5,10.74,15 t="M"
+          heading @400,10,42.68,20 t="Maple"
+        text @454.68,12,35.03,16 t="Ready"
        button #conversation-chip @721.34,7,154.66,26 lb="Conversation: Plum jam, three ways. Choose another" tab tip="Plum jam, three ways"
         text @729.34,12,122.66,16 t="Plum jam, three ways"
         image @856,14,12,12 deco
@@ -207,14 +199,14 @@ generic @0,0,900,720
       generic @360,70,516,1
    generic #log-rows-b1-c-b1-plums @348,73,552,474
     generic #log @348,73,552,474 sc=0,0,0,0 end
-     list #rows-b1-c-b1-plums @348,73,552,150 ls=2,0,1
-      generic #1 @348,73,552,56 i=0
+     list #rows-b1-c-b1-plums @348,73,552,174 ls=2,0,1
+      generic #1 @348,73,552,80 i=0
        generic @348,73,552,16
-       generic @348,89,552,40
-        group @372,89,504,40 lb="You"
-         generic #said-1 @372,97,504,24
-          generic @372,97,504,24
-           text @372,97,504,24 t="Which plums make the best jam?"
+       generic @348,89,552,64
+        group @372,89,504,64 lb="You"
+         generic #said-1 @372,97,504,48
+          generic @372,97,264,48
+           text @372,97,264,48 t="Which plums make the best jam?"
           generic @675.38,96,200.62,26
            generic @675.38,96,104,26
             button #copy-1 @675.38,96,26,26 lb="Copy the message" tab tip="Copy the message"
@@ -226,16 +218,16 @@ generic @0,0,900,720
             button #fork-1 @753.38,96,26,26 lb="Fork" tab tip="Fork: a new conversation from before this message; this one stays as it is"
              image @759.38,102,14,14 deco
            text @783.38,101,92.62,16 t="Yesterday 20:45"
-      generic #3 @348,129,552,94 i=1
-       group @372,129,504,94 lb="Maple"
-        text @372,137,504,16 t="Took 8 s"
-        generic #m3 @372,157,504,24
-         text #m3/b1 @372,157,504,24 t="The late blue plums: they hold their shape."
-        generic @372,185,56,30
-         button #copy-reply-3 @374,187,26,26 lb="Copy the reply" tab tip="Copy the reply"
-          image @380,193,14,14 deco
-         button #read-3 @400,187,26,26 lb="Read aloud" tab tip="Read aloud"
-          image @406,193,14,14 deco
+      generic #3 @348,153,552,94 i=1
+       group @372,153,504,94 lb="Maple"
+        text @372,161,504,16 t="Took 8 s"
+        generic #m3 @372,181,504,24
+         text #m3/b1 @372,181,504,24 t="The late blue plums: they hold their shape."
+        generic @372,209,56,30
+         button #copy-reply-3 @374,211,26,26 lb="Copy the reply" tab tip="Copy the reply"
+          image @380,217,14,14 deco
+         button #read-3 @400,211,26,26 lb="Read aloud" tab tip="Read aloud"
+          image @406,217,14,14 deco
    generic #asks @348,547,552,72
     generic #asks-rows-b1-c-b1-plums @348,547,552,72
      generic @348,547,552,72
@@ -258,9 +250,9 @@ generic @0,0,900,720
     generic @348,631,552,89
      generic @348,631,552,1
      generic @348,632,552,84
-      generic #box @356,632,536,84
-       textbox #composer @364,640,520,32 v="" ph="Message Maple" multi foc tab sc=0,0,0,0 end
-       generic @364,676,520,32
+      generic #box @356,632,528,84
+       textbox #composer @364,640,512,32 v="" ph="Message Maple" multi foc tab sc=0,0,0,0 end
+       generic @364,676,512,32
         button #attach @364,676,32,32 lb="Attach files or teach a task" tab tip="Attach text, code, PDF, Office files or pictures, up to 25 MiB each, or teach a task"
          image @373,685,14,14 deco
         button #dictate @400,676,32,32 lb="Dictate" tab tip="Dictate with the system's Dictation (on this Mac)"
@@ -268,12 +260,12 @@ generic @0,0,900,720
         checkbox #plan-mode-toggle @436,676,56.99,32 lb="Plan mode off" ck=false tab tip="Plan mode: read-only planning turn without mutating tools"
          image @444,686,12,12 deco
          text @460,684,24.99,16 t="Plan"
-        generic @496.99,692,224.22,0
-        button #context-button @725.22,677,24,30 lb="Inspect context window" tab tip="Inspect context window"
-         generic @729.22,684,16,16
-        button #model-chip @753.22,676,94.78,32 lb="Model: model-one. This bot" tab tip="This bot uses model-one. Other bots keep their own."
-         text @761.22,684,62.78,16 t="model-one"
-         image @828,686,12,12 deco
-        button #send @852,676,32,32 lb="Send" dis tip="Send (Enter)"
-         image @861,685,14,14 deco dis
+        generic @496.99,692,216.22,0
+        button #context-button @717.22,677,24,30 lb="Inspect context window" tab tip="Inspect context window"
+         generic @721.22,684,16,16
+        button #model-chip @745.22,676,94.78,32 lb="Model: model-one. This bot" tab tip="This bot uses model-one. Other bots keep their own."
+         text @753.22,684,62.78,16 t="model-one"
+         image @820,686,12,12 deco
+        button #send @844,676,32,32 lb="Send" dis tip="Send (Enter)"
+         image @853,685,14,14 deco dis
      generic @348,716,552,4

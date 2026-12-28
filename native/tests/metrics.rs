@@ -101,10 +101,10 @@ fn the_column_is_centred_and_as_wide_as_the_chat_width_at_most() {
         let room = main_w - 2.0 * main_pad;
         // The box of the foot goes past the column by what it keeps round its words.
         let boxed = by_key(&mut w.rt, "box");
-        let past = native::tokens::SPACE_4;
+        let (before, after) = (native::tokens::SPACE_4, native::tokens::SPACE_2);
         let column = Bounds {
-            x: boxed.x + past,
-            w: boxed.w - 2.0 * past,
+            x: boxed.x + before,
+            w: boxed.w - before - after,
             ..boxed
         };
         close(
@@ -117,6 +117,8 @@ fn the_column_is_centred_and_as_wide_as_the_chat_width_at_most() {
             main_x + main_w / 2.0,
             &format!("column centre at {width}"),
         );
+        let send = by_key(&mut w.rt, "send");
+        close(send.x + send.w, column.x + column.w, "Send ends the column");
         // The person's message starts where the column does.
         let said = by_text(
             &mut w.rt,

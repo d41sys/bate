@@ -16,11 +16,16 @@ pub const LIST: &str = "page-menu-list";
 
 /// The page is wide enough for its name, its tabs and what ends them to stand in one bar.
 pub fn one_bar(app: &App, cx: &Cx) -> bool {
-    !crate::view::narrow(cx) && crate::view::page_room(app, cx) >= BAR_W
+    // A browser profile's name stands in the bar too, and the bot's own keeps its room.
+    let profile = app.screen.of_bot()
+        && (app.bot())
+            .is_some_and(|b| crate::nav::profile_badge(b.browser_profile.as_deref()).is_some());
+    let least = BAR_W + if profile { CONTROL_W_SHORT } else { 0.0 };
+    !crate::view::narrow(cx) && crate::view::page_room(app, cx) >= least
 }
 
 /// The least room of a page whose header is one bar.
-const BAR_W: f32 = 760.0;
+const BAR_W: f32 = 800.0;
 
 /// The page's header: the title, the line under it and the tabs on one left edge of the
 /// content's column, and what is done from there at the end of the title's row. In a narrow
@@ -62,7 +67,7 @@ pub fn header(
                     .min_w(0.0)
                     .align(Align::Center)
                     .child(title)
-                    .children(sub.map(|s| s.shrink(1.0).min_w(0.0))),
+                    .children(sub.map(|s| s.shrink(100.0).min_w(0.0))),
             )
             .child(tabs.shrink(0.0).align_self(Align::End))
             .child(el().grow(1.0))

@@ -220,9 +220,9 @@ generic @0,0,820,700
     generic @0,611,820,89
      generic @0,611,820,1
      generic @0,612,820,84
-      generic #box @34,612,752,84
-       textbox #composer @42,620,736,32 v="" ph="Message Maple" multi tab sc=0,0,0,0 end
-       generic @42,656,736,32
+      generic #box @34,612,744,84
+       textbox #composer @42,620,728,32 v="" ph="Message Maple" multi tab sc=0,0,0,0 end
+       generic @42,656,728,32
         button #attach @42,656,32,32 lb="Attach files or teach a task" tab tip="Attach text, code, PDF, Office files or pictures, up to 25 MiB each, or teach a task"
          image @51,665,14,14 deco
         button #dictate @78,656,32,32 lb="Dictate" tab tip="Dictate with the system's Dictation (on this Mac)"
@@ -230,16 +230,16 @@ generic @0,0,820,700
         checkbox #plan-mode-toggle @114,656,56.99,32 lb="Plan mode off" ck=false tab tip="Plan mode: read-only planning turn without mutating tools"
          image @122,666,12,12 deco
          text @138,664,24.99,16 t="Plan"
-        generic @174.99,672,440.22,0
-        image #meter @619.22,657,24,30 lb="Context 40% full: 109k of 272k tokens. Past 80% the bot summarises the older messages." tab tip="Context 40% full: 109k of 272k tokens. Past 80% the bot summarises the older messages."
-         progressbar #meter-ring @623.22,664,16,16 lb="Context used"
-          image @623.22,664,16,16 deco trim_end=1 trim_start=0
-          image #meter-ring:arc @623.22,664,16,16 deco trim_end=0.4 trim_start=0
-        button #model-chip @647.22,656,94.78,32 lb="Model: model-one. This bot" tab tip="This bot uses model-one. Other bots keep their own."
-         text @655.22,664,62.78,16 t="model-one"
-         image @722,666,12,12 deco
-        button #send @746,656,32,32 lb="Send" dis tip="Send (Enter)"
-         image @755,665,14,14 deco dis
+        generic @174.99,672,432.22,0
+        image #meter @611.22,657,24,30 lb="Context 40% full: 109k of 272k tokens. Past 80% the bot summarises the older messages." tab tip="Context 40% full: 109k of 272k tokens. Past 80% the bot summarises the older messages."
+         progressbar #meter-ring @615.22,664,16,16 lb="Context used"
+          image @615.22,664,16,16 deco trim_end=1 trim_start=0
+          image #meter-ring:arc @615.22,664,16,16 deco trim_end=0.4 trim_start=0
+        button #model-chip @639.22,656,94.78,32 lb="Model: model-one. This bot" tab tip="This bot uses model-one. Other bots keep their own."
+         text @647.22,664,62.78,16 t="model-one"
+         image @714,666,12,12 deco
+        button #send @738,656,32,32 lb="Send" dis tip="Send (Enter)"
+         image @747,665,14,14 deco dis
      generic @0,696,820,4
  button #pane-scrim @0,0,820,700 lb="Close the pane"
  generic #pane-place @332,0,488,700 ovl side="left"

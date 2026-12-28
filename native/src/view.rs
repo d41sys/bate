@@ -234,6 +234,17 @@ fn side_line(app: &App, k: &Tokens, key: String, name: &str, current: bool) -> V
         .align(Align::Center)
 }
 
+/// The name of a browser profile as it stands beside a bot's: a name may be 32 characters long, and
+/// the bot's own comes first.
+fn short(profile: &str) -> String {
+    const FEW: usize = 10;
+    if profile.chars().count() <= FEW {
+        return profile.to_owned();
+    }
+    let start: String = profile.chars().take(FEW - 1).collect();
+    format!("{}…", start.trim_end())
+}
+
 /// The bot's non-default browser profile in the header, as a button that offers the others.
 fn profile_pill_button(key: String, label: &str, k: &Tokens) -> V {
     controls::small(k, key, &format!("Browser profile: {label}"), label, false)
@@ -265,7 +276,7 @@ fn bot_row(app: &App, cx: &Cx, k: &Tokens, bot: &Bot, order: &Reorder<App>, inde
         && (app.state.open.as_ref())
             .and_then(|o| o.conversation.as_deref())
             .is_some_and(|open| {
-                conversations::recent(&app.state.conversations, 8)
+                conversations::recent(&app.state.conversations, LISTED)
                     .iter()
                     .any(|c| c.id == open)
             });
@@ -316,22 +327,20 @@ fn bot_row(app: &App, cx: &Cx, k: &Tokens, bot: &Bot, order: &Reorder<App>, inde
     );
     if let Some(profile) = nav::profile_badge(bot.browser_profile.as_deref()) {
         r = r.child(
-            controls::tag(k, &profile, KitTone::Neutral).key(format!("bot-profile-{}", bot.id)),
+            controls::tag(k, &short(&profile), KitTone::Neutral)
+                .key(format!("bot-profile-{}", bot.id)),
         );
     }
-    let light = |key: String| {
-        el().key(key)
-            .size(SPACE_2, SPACE_2)
-            .shrink(0.0)
-            .radius(SPACE_1)
-            .fill(k.lit)
-    };
-    match state {
-        RowState::Working => {
-            r = r.child(controls::beat(cx, light(format!("pulse-{}", bot.id)), 0));
-        }
-        RowState::Waiting => r = r.child(light(format!("waits-{}", bot.id))),
-        _ => {}
+    if state == RowState::Working {
+        r = r.child(controls::beat(
+            cx,
+            el().key(format!("pulse-{}", bot.id))
+                .size(SPACE_2, SPACE_2)
+                .shrink(0.0)
+                .radius(SPACE_1)
+                .fill(k.lit),
+            0,
+        ));
     }
     let line = col()
         .shrink(0.0)
@@ -416,44 +425,28 @@ fn more(app: &App, cx: &Cx, k: &Tokens, bot: &Bot, row_key: &str) -> V {
     place
 }
 
-/// `.sidebar .heading`: a section's quiet name (`h2`), and how many it holds when it has a count,
-/// and at its end the round `+` that makes one (Projects and Bots). The name is centred in a line
-/// as tall as that button (a control's height); the conversations' heading is the name's line
-/// alone.
-fn heading(name: &str, count: Option<usize>, add: Option<V>, k: &Tokens) -> V {
-    let tall = add.is_some();
-    let mut words = row().gap(SPACE_2).align(Align::Center).child(
-        text(name)
-            .role(Role::Heading)
-            .font_size(SIZE_SMALL)
-            .line_height(LEADING)
-            .weight(500)
-            .color(k.fg_muted),
-    );
-    if let Some(count) = count {
-        words = words.child(
-            text(count.to_string())
-                .font_size(SIZE_SMALL)
-                .line_height(LEADING)
-                .color(k.fg_muted),
-        );
-    }
-    let mut line = row()
-        .h(if tall { CONTROL_H } else { LEADING })
+/// A section's quiet name, and at its end the round `+` that makes one of what it lists.
+fn heading(name: &str, add: V, k: &Tokens) -> V {
+    row()
+        .h(CONTROL_H)
         .pad_edges(Edges {
             top: 0.0,
-            right: if tall { 0.0 } else { SPACE_2 },
+            right: 0.0,
             bottom: 0.0,
             left: SPACE_2,
         })
         .shrink(0.0)
         .align(Align::Center)
         .justify(Justify::SpaceBetween)
-        .child(words);
-    if let Some(add) = add {
-        line = line.child(add);
-    }
-    line
+        .child(
+            text(name)
+                .role(Role::Heading)
+                .font_size(SIZE_SMALL)
+                .line_height(LEADING)
+                .weight(500)
+                .color(k.fg_muted),
+        )
+        .child(add)
 }
 
 /// `button.round.ghost` beside a heading: a `+` that makes what the heading lists.
@@ -587,6 +580,9 @@ fn rail(app: &App, k: &Tokens) -> V {
     pointed::list(app, rail)
 }
 
+/// How many of a bot's conversations the sidebar lists; the header's chip has them all.
+const LISTED: usize = 8;
+
 /// `.talks`: the open bot's conversations, the pinned first and then the newest, a few of them.
 fn talks(app: &App, k: &Tokens) -> Option<V> {
     let state = &app.state;
@@ -595,7 +591,7 @@ fn talks(app: &App, k: &Tokens) -> Option<V> {
         return None;
     }
     let mut list = col().gap(SPACE_0).shrink(0.0);
-    for c in conversations::recent(&state.conversations, 8) {
+    for c in conversations::recent(&state.conversations, LISTED) {
         let current =
             app.screen == Screen::Chat && open.conversation.as_deref() == Some(c.id.as_str());
         let (bot, id) = (open.bot.clone(), c.id.clone());
@@ -625,6 +621,20 @@ fn talks(app: &App, k: &Tokens) -> Option<V> {
                     .color(k.fg_muted)
                     .shrink(0.0),
             ),
+        );
+    }
+    let live = state.conversations.iter().filter(|c| !c.archived).count();
+    if live > LISTED {
+        let says = format!("All {live} conversations…");
+        list = list.child(
+            side_row(app, k, "talks-all".to_owned(), &says, false)
+                .on_press(|app: &mut App| {
+                    if app.screen != Screen::Chat {
+                        app.go(Screen::Chat);
+                    }
+                    app.toggle(Popover::Conversations);
+                })
+                .child(controls::words(&says, SIZE_SMALL, LEADING, k.fg_muted)),
         );
     }
     // Their words start under the bot's name: the step in is what ties them to it.
@@ -757,14 +767,13 @@ fn sidebar(app: &App, cx: &Cx, k: &Tokens) -> V {
     let mut above = col().shrink(0.0).gap(SPACE_4);
     let rooms_heading = heading(
         "Rooms",
-        None,
-        Some(add_button(
+        add_button(
             k,
             "new-room",
             "New room",
             "New room of chosen bots",
             |app: &mut App, _| crate::rooms::ask(app, None),
-        )),
+        ),
         k,
     );
     // With a room to open they stand first, so that the open one stays in sight; with none, the
@@ -781,14 +790,13 @@ fn sidebar(app: &App, cx: &Cx, k: &Tokens) -> V {
                 .gap(SPACE_0)
                 .child(heading(
                     "Projects",
-                    None,
-                    Some(add_button(
+                    add_button(
                         k,
                         "new-project",
                         "New project",
                         "New project",
                         |app: &mut App, _| crate::projects::ask_new(app),
-                    )),
+                    ),
                     k,
                 ))
                 .child(projects),
@@ -798,14 +806,13 @@ fn sidebar(app: &App, cx: &Cx, k: &Tokens) -> V {
                 .gap(SPACE_0)
                 .child(heading(
                     "Bots",
-                    None,
-                    Some(add_button(
+                    add_button(
                         k,
                         "new-bot",
                         "New bot",
                         "New bot (⌘N)",
                         |app: &mut App, act| crate::palette::new_bot(app, act),
-                    )),
+                    ),
                     k,
                 ))
                 .child(loose),
@@ -856,7 +863,7 @@ fn sidebar(app: &App, cx: &Cx, k: &Tokens) -> V {
                 .align(Align::Center)
                 .justify(Justify::SpaceBetween)
                 .child(
-                    text("Chats")
+                    text("Bate")
                         .role(Role::Heading)
                         .font_size(SIZE_HEAD)
                         .letter_spacing(SIZE_HEAD * TRACKING_HEAD)
@@ -1275,13 +1282,20 @@ fn plain_header(app: &App, cx: &Cx, k: &Tokens, title: &str, line: &str, trailin
     )
 }
 
+/// The least room of a page whose header names the bot's project.
+const CRUMB_ROOM: f32 = 560.0;
+/// The least room of a page whose header says how the bot stands.
+const STATE_ROOM: f32 = 480.0;
+
 /// The header of a bot's pages: the project's name before the bot's face and name, how the bot
 /// stands under them, the conversation's chip at the end of the chat, and the pages as tabs.
 pub(crate) fn header(app: &App, cx: &Cx, bot: &Bot, k: &Tokens) -> V {
     let mut who = row().align(Align::Center).min_w(0.0);
     // In one bar the list beside it already says whose project the bot is in.
     let bar = pages::one_bar(app, cx);
-    if let Some(project) = bot.project.as_ref().filter(|_| !bar) {
+    // Beside a pane the page can be too short for more than the bot's name and the list's chip.
+    let room = page_room(app, cx);
+    if let Some(project) = (bot.project.as_ref()).filter(|_| !bar && room >= CRUMB_ROOM) {
         who = who.child(crate::projects::crumb(k, project));
     }
     who = who.child(pages::title(
@@ -1301,7 +1315,7 @@ pub(crate) fn header(app: &App, cx: &Cx, bot: &Bot, k: &Tokens) -> V {
     }
     if let Some(profile) = nav::profile_badge(bot.browser_profile.as_deref()) {
         trailing.push(
-            profile_pill_button("header-browser-profile".to_owned(), &profile, k)
+            profile_pill_button("header-browser-profile".to_owned(), &short(&profile), k)
                 .tip(format!("Browser profile: {profile} — click to switch"))
                 .on_press(|app: &mut App| {
                     crate::palette::open_with_query(app, "Switch browser profile");
@@ -1321,7 +1335,7 @@ pub(crate) fn header(app: &App, cx: &Cx, bot: &Bot, k: &Tokens) -> V {
         cx,
         k,
         who,
-        Some(pages::line(k, stands)),
+        (room >= STATE_ROOM).then(|| pages::line(k, stands)),
         trailing,
         pages::tabs(app, cx, k),
     )
@@ -1632,7 +1646,13 @@ pub(crate) fn foot(k: &Tokens, docked: bool, boxed: V) -> V {
     let lane = if docked {
         // The words, the first sign and the last button stand on the column's edges: the box goes
         // past them by what it keeps round them.
-        column_in(THREAD_W + 2.0 * SPACE_4, boxed).pad_xy(SPACE_5 - SPACE_4, 0.0)
+        // The words are 16 px into the box, the last button 8.
+        column_in(THREAD_W + SPACE_4 + SPACE_2, boxed).pad_edges(Edges {
+            top: 0.0,
+            right: SPACE_5 - SPACE_2,
+            bottom: 0.0,
+            left: SPACE_5 - SPACE_4,
+        })
     } else {
         column(boxed)
     };
@@ -1661,7 +1681,7 @@ fn user_message(app: &App, cx: &Cx, said: &Said, k: &Tokens) -> Vec<V> {
     // it, the words end before them, so that none is covered.
     let room = column_room(app, cx) - ACTIONS_W;
     let mut words_box = col().clip().child(body);
-    if room >= 2.0 * ACTIONS_W {
+    if room >= ACTIONS_W {
         words_box = words_box.max_w(room);
     }
     if long && !whole {

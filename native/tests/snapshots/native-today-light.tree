@@ -30,7 +30,7 @@ generic @0,0,1180,1800
    generic @42,1788,0,12
   generic @84,0,264,1800
    generic #list-bar @84,0,264,40
-    heading @100,10,41.01,20 t="Chats"
+    heading @100,10,31.99,20 t="Bate"
    generic @84,40,264,32
     button #search @92,40,248,32 lb="Search and commands" tab
      image @100,48,16,16 deco
@@ -41,8 +41,7 @@ generic @0,0,1180,1800
      generic @92,80,248,488
       generic @92,80,248,294
        generic @92,80,248,30
-        generic @100,86,47.66,18
-         heading @100,86,47.66,18 t="Projects"
+        heading @100,86,47.66,18 t="Projects"
         button #new-project @314,82,26,26 lb="New project" tab tip="New project"
          image @320,88,14,14 deco
        generic @92,112,248,262
@@ -79,10 +78,9 @@ generic @0,0,1180,1800
             button #bot-b3 @92,244,248,48 lb="Bram" tab tip="Alt+↑ and Alt+↓ move it"
              generic @100,252,32,32
               text @111.02,259,9.97,18 t="B"
-             generic @140,252,176,32
-              text @140,252,176,16 t="Bram"
-              text @140,268,176,16 t="Needs you"
-             generic #waits-b3 @324,264,8,8
+             generic @140,252,192,32
+              text @140,252,192,16 t="Bram"
+              text @140,268,192,16 t="Needs you"
             generic @310,244,26,48
              button #bot-more-b3 @310,255,26,26 lb="More actions: Bram" tab tip="More actions"
               image @316,261,14,14 deco
@@ -104,8 +102,7 @@ generic @0,0,1180,1800
               image @316,343,14,14 deco
       generic @92,390,248,130
        generic @92,390,248,30
-        generic @100,396,26.21,18
-         heading @100,396,26.21,18 t="Bots"
+        heading @100,396,26.21,18 t="Bots"
         button #new-bot @314,392,26,26 lb="New bot" tab tip="New bot (⌘N)"
          image @320,398,14,14 deco
        generic @92,422,248,98
@@ -133,8 +130,7 @@ generic @0,0,1180,1800
             image @316,489,14,14 deco
       generic @92,536,248,32
        generic @92,536,248,30
-        generic @100,542,39.45,18
-         heading @100,542,39.45,18 t="Rooms"
+        heading @100,542,39.45,18 t="Rooms"
         button #new-room @314,538,26,26 lb="New room" tab tip="New room of chosen bots"
          image @320,544,14,14 deco
        generic @92,568,248,0

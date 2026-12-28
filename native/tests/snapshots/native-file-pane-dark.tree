@@ -30,7 +30,7 @@ generic @0,0,1280,760
    generic @42,748,0,12
   generic @84,0,264,760
    generic #list-bar @84,0,264,40
-    heading @100,10,41.01,20 t="Chats"
+    heading @100,10,31.99,20 t="Bate"
     button #new-conversation @308,4,32,32 lb="New conversation" tab tip="New conversation"
      image @317,13,14,14 deco
    generic @84,40,264,32
@@ -43,8 +43,7 @@ generic @0,0,1280,760
      generic @92,80,248,628
       generic @92,80,248,434
        generic @92,80,248,30
-        generic @100,86,47.66,18
-         heading @100,86,47.66,18 t="Projects"
+        heading @100,86,47.66,18 t="Projects"
         button #new-project @314,82,26,26 lb="New project" tab tip="New project"
          image @320,88,14,14 deco
        generic @92,112,248,402
@@ -95,10 +94,9 @@ generic @0,0,1280,760
             button #bot-b3 @92,384,248,48 lb="Bram" tab tip="Alt+↑ and Alt+↓ move it"
              generic @100,392,32,32
               text @111.02,399,9.97,18 t="B"
-             generic @140,392,176,32
-              text @140,392,176,16 t="Bram"
-              text @140,408,176,16 t="Needs you"
-             generic #waits-b3 @324,404,8,8
+             generic @140,392,192,32
+              text @140,392,192,16 t="Bram"
+              text @140,408,192,16 t="Needs you"
             generic @310,384,26,48
              button #bot-more-b3 @310,395,26,26 lb="More actions: Bram" tab tip="More actions"
               image @316,401,14,14 deco
@@ -120,8 +118,7 @@ generic @0,0,1280,760
               image @316,483,14,14 deco
       generic @92,530,248,130
        generic @92,530,248,30
-        generic @100,536,26.21,18
-         heading @100,536,26.21,18 t="Bots"
+        heading @100,536,26.21,18 t="Bots"
         button #new-bot @314,532,26,26 lb="New bot" tab tip="New bot (⌘N)"
          image @320,538,14,14 deco
        generic @92,562,248,98
@@ -149,8 +146,7 @@ generic @0,0,1280,760
             image @316,629,14,14 deco
       generic @92,676,248,32
        generic @92,676,248,30
-        generic @100,682,39.45,18
-         heading @100,682,39.45,18 t="Rooms"
+        heading @100,682,39.45,18 t="Rooms"
         button #new-room @314,678,26,26 lb="New room" tab tip="New room of chosen bots"
          image @320,684,14,14 deco
        generic @92,708,248,0
@@ -168,17 +164,12 @@ generic @0,0,1280,760
     generic @360,4,408,67
      generic @360,4,408,32
       generic @360,4,408,32
-       generic @360,5,226.95,30
-        generic @372,5,140.11,30
-         generic @372,5,69.44,30
-          button #crumb @372,5,49.1,30 lb="Orchard" tab
-           text @372,11,49.1,18 t="Orchard"
-          text @429.1,10,4.34,20 t="/"
-         generic #page-menu @441.44,10,70.68,20
-          generic @441.44,10,20,20
-           text @446.07,12.5,10.74,15 t="M"
-          heading @469.44,10,42.68,20 t="Maple"
-        text @524.11,12,35.03,16 t="Ready"
+       generic @360,10,226.95,20
+        generic @372,10,70.68,20
+         generic #page-menu @372,10,70.68,20
+          generic @372,10,20,20
+           text @376.63,12.5,10.74,15 t="M"
+          heading @400,10,42.68,20 t="Maple"
        button #conversation-chip @594.95,7,173.05,26 lb="Conversation: Notes about the orchard. Choose another" tab tip="Notes about the orchard"
         text @602.95,12,141.05,16 t="Notes about the orchard"
         image @748,14,12,12 deco
@@ -344,9 +335,9 @@ generic @0,0,1280,760
     generic @348,671,444,89
      generic @348,671,444,1
      generic @348,672,444,84
-      generic #box @356,672,428,84
-       textbox #composer @364,680,412,32 v="" ph="Message Maple" multi tab sc=0,0,0,0 end
-       generic @364,716,412,32
+      generic #box @356,672,420,84
+       textbox #composer @364,680,404,32 v="" ph="Message Maple" multi tab sc=0,0,0,0 end
+       generic @364,716,404,32
         button #attach @364,716,32,32 lb="Attach files or teach a task" tab tip="Attach text, code, PDF, Office files or pictures, up to 25 MiB each, or teach a task"
          image @373,725,14,14 deco
         button #dictate @400,716,32,32 lb="Dictate" tab tip="Dictate with the system's Dictation (on this Mac)"
@@ -354,16 +345,16 @@ generic @0,0,1280,760
         checkbox #plan-mode-toggle @436,716,56.99,32 lb="Plan mode off" ck=false tab tip="Plan mode: read-only planning turn without mutating tools"
          image @444,726,12,12 deco
          text @460,724,24.99,16 t="Plan"
-        generic @496.99,732,116.22,0
-        image #meter @617.22,717,24,30 lb="Context 40% full: 109k of 272k tokens. Past 80% the bot summarises the older messages." tab tip="Context 40% full: 109k of 272k tokens. Past 80% the bot summarises the older messages."
-         progressbar #meter-ring @621.22,724,16,16 lb="Context used"
-          image @621.22,724,16,16 deco trim_end=1 trim_start=0
-          image #meter-ring:arc @621.22,724,16,16 deco trim_end=0.4 trim_start=0
-        button #model-chip @645.22,716,94.78,32 lb="Model: model-one. This bot" tab tip="This bot uses model-one. Other bots keep their own."
-         text @653.22,724,62.78,16 t="model-one"
-         image @720,726,12,12 deco
-        button #send @744,716,32,32 lb="Send" dis tip="Send (Enter)"
-         image @753,725,14,14 deco dis
+        generic @496.99,732,108.22,0
+        image #meter @609.22,717,24,30 lb="Context 40% full: 109k of 272k tokens. Past 80% the bot summarises the older messages." tab tip="Context 40% full: 109k of 272k tokens. Past 80% the bot summarises the older messages."
+         progressbar #meter-ring @613.22,724,16,16 lb="Context used"
+          image @613.22,724,16,16 deco trim_end=1 trim_start=0
+          image #meter-ring:arc @613.22,724,16,16 deco trim_end=0.4 trim_start=0
+        button #model-chip @637.22,716,94.78,32 lb="Model: model-one. This bot" tab tip="This bot uses model-one. Other bots keep their own."
+         text @645.22,724,62.78,16 t="model-one"
+         image @712,726,12,12 deco
+        button #send @736,716,32,32 lb="Send" dis tip="Send (Enter)"
+         image @745,725,14,14 deco dis
      generic @348,756,444,4
   generic #pane-place @792,0,488,760
    generic @792,0,8,760

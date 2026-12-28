@@ -30,7 +30,7 @@ generic @0,0,1000,760
    generic @42,748,0,12
   generic @84,0,264,760
    generic #list-bar @84,0,264,40
-    heading @100,10,41.01,20 t="Chats"
+    heading @100,10,31.99,20 t="Bate"
     button #new-conversation @308,4,32,32 lb="New conversation" tab tip="New conversation"
      image @317,13,14,14 deco
    generic @84,40,264,32
@@ -43,8 +43,7 @@ generic @0,0,1000,760
      generic @92,80,248,628
       generic @92,80,248,434
        generic @92,80,248,30
-        generic @100,86,47.66,18
-         heading @100,86,47.66,18 t="Projects"
+        heading @100,86,47.66,18 t="Projects"
         button #new-project @314,82,26,26 lb="New project" tab tip="New project"
          image @320,88,14,14 deco
        generic @92,112,248,402
@@ -95,10 +94,9 @@ generic @0,0,1000,760
             button #bot-b3 @92,384,248,48 lb="Bram" tab tip="Alt+↑ and Alt+↓ move it"
              generic @100,392,32,32
               text @111.02,399,9.97,18 t="B"
-             generic @140,392,176,32
-              text @140,392,176,16 t="Bram"
-              text @140,408,176,16 t="Needs you"
-             generic #waits-b3 @324,404,8,8
+             generic @140,392,192,32
+              text @140,392,192,16 t="Bram"
+              text @140,408,192,16 t="Needs you"
             generic @310,384,26,48
              button #bot-more-b3 @310,395,26,26 lb="More actions: Bram" tab tip="More actions"
               image @316,401,14,14 deco
@@ -120,8 +118,7 @@ generic @0,0,1000,760
               image @316,483,14,14 deco
       generic @92,530,248,130
        generic @92,530,248,30
-        generic @100,536,26.21,18
-         heading @100,536,26.21,18 t="Bots"
+        heading @100,536,26.21,18 t="Bots"
         button #new-bot @314,532,26,26 lb="New bot" tab tip="New bot (⌘N)"
          image @320,538,14,14 deco
        generic @92,562,248,98
@@ -149,8 +146,7 @@ generic @0,0,1000,760
             image @316,629,14,14 deco
       generic @92,676,248,32
        generic @92,676,248,30
-        generic @100,682,39.45,18
-         heading @100,682,39.45,18 t="Rooms"
+        heading @100,682,39.45,18 t="Rooms"
         button #new-room @314,678,26,26 lb="New room" tab tip="New room of chosen bots"
          image @320,684,14,14 deco
        generic @92,708,248,0
@@ -266,12 +262,12 @@ generic @0,0,1000,760
     generic @348,659,652,101
      generic @348,659,652,1
      generic @348,660,652,48
-      generic @356,660,636,48
-       generic #room-box @356,660,636,48
-        generic @364,668,620,32
-         textbox #room-text @364,668,584,32 lb="Message" v="@" ph="Message the project's bots" sel=[1,1] caret=1 multi foc tab sc=0,0,0,0 end
-         button #room-send @952,668,32,32 lb="Send" tab tip="Send (Enter)"
-          image @961,677,14,14 deco
+      generic @356,660,628,48
+       generic #room-box @356,660,628,48
+        generic @364,668,612,32
+         textbox #room-text @364,668,576,32 lb="Message" v="@" ph="Message the project's bots" sel=[1,1] caret=1 multi foc tab sc=0,0,0,0 end
+         button #room-send @944,668,32,32 lb="Send" tab tip="Send (Enter)"
+          image @953,677,14,14 deco
      generic @348,708,652,4
      generic @348,712,652,40
       generic #room-hints @372,712,604,40
