@@ -143,13 +143,14 @@ generic @0,0,900,720
        generic @288,128,580,4
        generic @288,132,580,216
         generic #card-c-b3 @288,132,580,216
-         button #open-c-b3 @296,140,564,54 lb="Bram, Notes about the orchard" tab
-          generic @304,148,20,20
-           text @309.92,150.5,8.16,15 t="B"
-          generic @332,148,464.36,38
-           text @332,148,464.36,18 t="Bram"
-           text @332,168,464.36,18 t="Notes about the orchard"
-          text @804.36,148,47.64,18 t="12 h ago"
+         generic @296,140,564,54
+          button #open-c-b3 @296,140,564,54 lb="Bram, Notes about the orchard" tab
+           generic @304,148,20,20
+            text @309.92,150.5,8.16,15 t="B"
+           generic @332,148,464.36,38
+            text @332,148,464.36,18 t="Bram"
+            text @332,168,464.36,18 t="Notes about the orchard"
+           text @804.36,148,47.64,18 t="12 h ago"
          group #question-q-bram @296,194,564,138 lb="Run a command"
           generic @304,198,548,18 sc=0,0,0,0 end
            text @304,198,548,18 t="Run a command"
@@ -173,41 +174,47 @@ generic @0,0,900,720
        generic @288,392,580,4
        generic @288,396,580,90
         generic #card-c-b2 @288,396,580,90
-         button #open-c-b2 @296,404,564,74 lb="Quill, Notes about the orchard" tab
-          generic @304,412,20,20
-           text @309.31,414.5,9.37,15 t="Q"
-          generic @332,412,464.36,58
-           text @332,412,464.36,18 t="Quill"
-           text @332,432,464.36,18 t="Notes about the orchard"
-           text @332,452,464.36,18 t="Working…"
-          text @804.36,412,47.64,18 t="12 h ago"
+         generic @296,404,564,74
+          button #open-c-b2 @296,404,516.98,74 lb="Quill, Notes about the orchard" tab
+           generic @304,412,20,20
+            text @309.31,414.5,9.37,15 t="Q"
+           generic @332,412,417.34,58
+            text @332,412,417.34,18 t="Quill"
+            text @332,432,417.34,18 t="Notes about the orchard"
+            text @332,452,417.34,18 t="Working…"
+           text @757.34,412,47.64,18 t="12 h ago"
+          generic @816.98,404,43.02,34
+           button #activity-stop-c-b2 @816.98,408,43.02,26 lb="Stop Quill" tab
+            text @824.98,413.5,27.02,15 t="Stop"
       group #"group-Done since you last looked" @288,488,580,136 lb="Done since you last looked"
        generic @288,488,580,24
        heading @288,512,580,18 t="Done since you last looked"
        generic @288,530,580,4
        generic @288,534,580,90
         generic #card-c-b5 @288,534,580,90
-         button #open-c-b5 @296,542,564,74 lb="Wren, Packing list" tab
-          generic @304,550,20,20
-           text @308.04,552.5,11.93,15 t="W"
-          generic @332,550,450.69,58
-           text @332,550,450.69,18 t="Wren"
-           text @332,570,450.69,18 t="Packing list"
-           text @332,590,450.69,18 t="That is everything for the trip."
-          text @790.69,550,61.31,18 t="10 min ago"
+         generic @296,542,564,74
+          button #open-c-b5 @296,542,564,74 lb="Wren, Packing list" tab
+           generic @304,550,20,20
+            text @308.04,552.5,11.93,15 t="W"
+           generic @332,550,450.69,58
+            text @332,550,450.69,18 t="Wren"
+            text @332,570,450.69,18 t="Packing list"
+            text @332,590,450.69,18 t="That is everything for the trip."
+           text @790.69,550,61.31,18 t="10 min ago"
       group #group-Failed @288,626,580,136 lb="Failed"
        generic @288,626,580,24
        heading @288,650,580,18 t="Failed"
        generic @288,668,580,4
        generic @288,672,580,90
         generic #card-c-b6 @288,672,580,90
-         button #open-c-b6 @296,680,564,74 lb="Sedge, Weekly report" tab
-          generic @304,688,20,20
-           text @310.03,690.5,7.93,15 t="S"
-          generic @332,688,469.92,58
-           text @332,688,469.92,18 t="Sedge"
-           text @332,708,469.92,18 t="Weekly report"
-           text @332,728,469.92,18 t="The model could not be reached."
-          text @809.92,688,42.08,18 t="2 h ago"
+         generic @296,680,564,74
+          button #open-c-b6 @296,680,564,74 lb="Sedge, Weekly report" tab
+           generic @304,688,20,20
+            text @310.03,690.5,7.93,15 t="S"
+           generic @332,688,469.92,58
+            text @332,688,469.92,18 t="Sedge"
+            text @332,708,469.92,18 t="Weekly report"
+            text @332,728,469.92,18 t="The model could not be reached."
+           text @809.92,688,42.08,18 t="2 h ago"
   generic @264,712,628,8
  generic @892,0,8,720

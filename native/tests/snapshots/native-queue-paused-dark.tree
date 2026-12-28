@@ -155,8 +155,8 @@ generic @0,0,900,720
           text @580.4,48,75.66,24 t="Settings"
          generic @580.4,76,75.66,2
        generic @276,78,592,1
-    generic #log-rows-b2-c-b2 @264,81,628,427
-     generic #log @264,81,628,427 sc=0,0,0,0 end
+    generic #log-rows-b2-c-b2 @264,81,628,423
+     generic #log @264,81,628,423 sc=0,0,0,0 end
       list #rows-b2-c-b2 @264,81,628,132 ls=2,0,1
        generic #1 @264,81,628,92 i=0
         generic @264,81,628,16
@@ -193,14 +193,14 @@ generic @0,0,900,720
           generic #working-dot-1 @297,227.5,5,5
           generic #working-dot-2 @306,227.5,5,5
          text @315,221,60.21,18 t="Working…"
-    generic #asks @264,508,628,96
-     generic #asks-rows-b2-c-b2 @264,508,628,96
-      generic @264,508,628,58
-       generic @264,512,628,50
-        status #queue-paused-banner @288,512,580,50 lb="Queue paused. Waiting prompts go when you resume."
-         text @304,528,438.71,18 t="Queue paused. Waiting prompts go when you resume."
-         button #resume-queue @750.71,524,101.29,26 lb="Resume queue" tab
-          text @758.71,529.5,85.29,15 t="Resume queue"
+    generic #asks @264,504,628,100
+     generic #asks-rows-b2-c-b2 @264,504,628,100
+      generic @264,504,628,58
+       generic @264,508,628,50
+        status #queue-paused-banner @288,508,580,50 lb="Queue paused. Waiting prompts go when you resume."
+         text @304,524,438.71,18 t="Queue paused. Waiting prompts go when you resume."
+         button #resume-queue @750.71,520,101.29,26 lb="Resume queue" tab
+          text @758.71,525.5,85.29,15 t="Resume queue"
       generic @264,566,628,38
        group #queue @288,566,580,38 lb="Waiting to be sent"
         generic #queued-n-q2 @288,570,217.51,30

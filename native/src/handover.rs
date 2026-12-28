@@ -256,14 +256,7 @@ pub(crate) fn row(app: &App, k: &Tokens, call: &Call, live: bool) -> V {
             k.warn,
         ));
     } else if let Some(step) = &m.step {
-        let (tool, args) =
-            call_words::own_name(&step.tool, &step.args).unwrap_or((&step.tool, &step.args));
-        let doing = Call {
-            tool: tool.to_owned(),
-            args: args.clone(),
-            ..Call::default()
-        };
-        out = out.child(small(k, format!("Now: {}", call_words::doing(&doing))));
+        out = out.child(small(k, format!("Now: {}", call_words::now(step))));
     }
     if let Some(check) = &m.check {
         out = out.child(mail::check_of(app, k, m.seq, check));
@@ -454,7 +447,8 @@ pub(crate) fn prompt(app: &App, k: &Tokens, id: i64, nonce: &str) -> Option<V> {
     Some(out)
 }
 
-/// A turn's helpers as one group, a line each that opens to what it did and said.
+/// A turn's helpers as one group, a line each that opens to what it did and said. What one is
+/// doing now is on the strip over the message box (`crate::helpers`).
 pub(crate) fn helpers(app: &App, k: &Tokens, id: i64, parts: &[Part], live: bool, room: f32) -> V {
     let list = chat::helpers(parts);
     let going = |h: &chat::Helper| h.ok.is_none() && live;
@@ -473,12 +467,10 @@ pub(crate) fn helpers(app: &App, k: &Tokens, id: i64, parts: &[Part], live: bool
     } else {
         ("Done".to_owned(), Tone::Neutral)
     };
-    let mut out = card(k, format!("helpers-{id}"), format!("{title}: {}", state.0)).child(head(
-        k,
-        &title,
-        Some((&state.0, state.1)),
-        None,
-    ));
+    let label = format!("{title}: {}", state.0);
+    let out = card(k, format!("helpers-{id}"), label.clone());
+    let head = head(k, &title, Some((&state.0, state.1)), None);
+    let mut lines = Vec::with_capacity(list.len());
     for (i, h) in list.iter().enumerate() {
         let word = match h.ok {
             Some(true) => "Done",
@@ -487,13 +479,8 @@ pub(crate) fn helpers(app: &App, k: &Tokens, id: i64, parts: &[Part], live: bool
             None => "Not finished",
         };
         let line = format!("{}: {word}", cut(h.task.lines().next().unwrap_or_default()));
-        let newest = h
-            .calls
-            .last()
-            .filter(|_| going(h))
-            .map(|c| format!("Now: {}", call_words::doing(c)));
         let ink = if h.ok == Some(false) { k.danger } else { k.fg };
-        out = out.child(disclosure(
+        lines.push(disclosure(
             app,
             k,
             &format!("helper-{id}-{i}"),
@@ -516,11 +503,22 @@ pub(crate) fn helpers(app: &App, k: &Tokens, id: i64, parts: &[Part], live: bool
             },
             |_| {},
         ));
-        if let Some(newest) = newest {
-            out = out.child(small(k, newest));
-        }
     }
-    out
+    // The strip has a line for each that is at work: here they are one press away, not said twice.
+    if working && app.at_work().is_some_and(|i| !i.agents.is_empty()) {
+        let key = format!("helpers-{id}-all");
+        return out.child(disclosure(
+            app,
+            k,
+            &key,
+            &label,
+            SPACE_0,
+            vec![head],
+            || lines,
+            |_| {},
+        ));
+    }
+    out.child(head).children(lines)
 }
 
 #[cfg(test)]
