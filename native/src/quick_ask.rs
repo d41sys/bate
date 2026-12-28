@@ -447,6 +447,7 @@ pub fn open(app: &mut App, act: &mut Act) {
 /// through its `Proxy`, and Esc.
 fn prepare(rt: &mut Runtime<App>) {
     rt.set_themes(theme(weft::Scheme::Light), theme(weft::Scheme::Dark));
+    crate::window::chosen_look(rt);
     let proxy = rt.proxy();
     rt.state().set_proxy(proxy.clone());
     rt.state().bridge().on_lines(move || {

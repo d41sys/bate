@@ -56,7 +56,7 @@ generic @0,0,1000,700
         generic @304,128,656,42
          generic @304,132,265.2,34
           text @304,132,265.2,18 t="Colours"
-          text @304,150,265.2,16 t="Every Bate window changes at once."
+          text @304,150,265.2,16 t="Windows opened from now on have them too."
          generic @585.2,133,374.8,32
           generic @585.2,133,374.8,32
            generic @585.2,133,374.8,32

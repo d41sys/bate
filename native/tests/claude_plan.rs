@@ -385,6 +385,10 @@ fn settings_and_a_bots_engine_offer_the_same_choice() {
     press(&mut w, "settings");
     done(&mut w);
     category(&mut w, "claude-plan");
+    press(
+        &mut w,
+        &format!("{}/summary", native::settings::CLAUDE_STEPS),
+    );
     done(&mut w);
     says(
         &mut w,

@@ -13,7 +13,7 @@ use crate::first_run;
 use crate::forms::{self, Kind};
 use crate::icons::Glyph;
 use crate::notify::{self, Policy as NotificationPolicy};
-use crate::resource::Resource;
+use crate::resource::{Failure, Resource};
 use crate::settings_devices as devices;
 use crate::settings_helper as helper;
 use crate::settings_quick as quick;
@@ -26,6 +26,7 @@ use crate::tokens::*;
 use crate::zone::Zone;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::path::PathBuf;
 use std::time::Duration;
 use weft::{Act, Align, Cx, Edges, El, Role, SchemeChoice, col, rich, row, span};
 
@@ -38,6 +39,8 @@ pub const POLL: Duration = Duration::from_secs(2);
 pub const PAGE: &str = "settings-page";
 
 pub const CHATGPT: &str = "settings:chatgpt";
+/// The fold of the steps to Claude Code.
+pub const CLAUDE_STEPS: &str = "settings:claude-steps";
 pub const KEYCHAIN: &str = "settings:keychain";
 pub const PROVIDER: &str = "settings:provider";
 pub const PROVIDERS: &str = "settings:providers";
@@ -327,9 +330,10 @@ pub struct Page {
     pub current: Section,
     /// The screen Settings was opened from: Back goes there.
     from: Screen,
-    /// The colours the person chose. The window keeps no settings of its own yet, so the choice
-    /// lasts until the window is closed.
+    /// The colours the person chose.
     pub look: Look,
+    /// Where `look` is kept for the next time; none for a window that is not a person's.
+    store: Option<PathBuf>,
     /// The Shortcut button waits for the next chord.
     pub recording: bool,
     /// The Hold to talk Shortcut button waits for the next chord.
@@ -353,6 +357,7 @@ impl Default for Page {
             current: Section::Appearance,
             from: Screen::Today,
             look: Look::System,
+            store: None,
             recording: false,
             recording_talk: false,
             pairing: 0,
@@ -374,6 +379,25 @@ impl Page {
     /// The other devices are looked for again every `every` while Settings is shown.
     pub fn poll_every(&mut self, every: Duration) {
         self.every = Some(every);
+    }
+
+    /// The colours chosen before are read from `file`, and those chosen from now on are kept there.
+    pub fn keep_in(&mut self, file: PathBuf) {
+        self.look = (std::fs::read_to_string(&file).ok())
+            .and_then(|name| Look::of(name.trim()))
+            .unwrap_or_default();
+        self.store = Some(file);
+    }
+
+    fn choose(&mut self, look: Look) -> std::io::Result<()> {
+        self.look = look;
+        let Some(file) = &self.store else {
+            return Ok(());
+        };
+        if let Some(dir) = file.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        std::fs::write(file, look.name())
     }
 }
 
@@ -658,15 +682,7 @@ fn section(app: &App, cx: &Cx, k: &Tokens, section: Section) -> V {
         Section::General => crate::settings_general::group(app, k),
         Section::ChatGpt => chatgpt(app, k),
         Section::Claude => claude(cx, app, k),
-        Section::ClaudePlan => forms::group(
-            k,
-            Section::ClaudePlan.id(),
-            Section::ClaudePlan.title(),
-            vec![
-                words(crate::claude_plan::CHOICE, SIZE_UI, LEADING, k.fg).pad_xy(0.0, SPACE_2),
-                crate::claude_plan::steps(app, k, None).pad_xy(0.0, SPACE_2),
-            ],
-        ),
+        Section::ClaudePlan => claude_plan(app, k),
         Section::Model => model(cx, app, k),
         // The paired devices follow their group, `--space-5` below it, as any group does.
         Section::Devices => col().gap(SPACE_5).children(devices::groups(app, k)),
@@ -679,6 +695,40 @@ fn section(app: &App, cx: &Cx, k: &Tokens, section: Section) -> V {
         Section::Notifications => notifications(app, cx, k),
         Section::Report => report(app, k),
     }
+}
+
+/// The steps to Claude Code: folded for a person whose bots run on ChatGPT already, as they are
+/// the longest thing on the page.
+fn claude_plan(app: &App, k: &Tokens) -> V {
+    let title = || words(crate::claude_plan::CHOICE, SIZE_UI, LEADING, k.fg);
+    let steps = || crate::claude_plan::steps(app, k, None).pad_xy(0.0, SPACE_2);
+    let signed_in =
+        (app.state.pages.value::<first_run::ChatGpt>(CHATGPT)).is_some_and(|c| c.signed_in);
+    let rows = if signed_in {
+        let open = app.forms.is_open(CLAUDE_STEPS);
+        let head = row()
+            .gap(SPACE_2)
+            .align(Align::Center)
+            .min_h(FIELD_H)
+            .radius(RADIUS_S)
+            .child(controls::chevron(open, k.fg_muted))
+            .child(title());
+        vec![controls::fold(
+            CLAUDE_STEPS,
+            head,
+            open,
+            |app: &mut App, to| app.forms.set_open(CLAUDE_STEPS, to),
+            steps,
+        )]
+    } else {
+        vec![title().pad_xy(0.0, SPACE_2), steps()]
+    };
+    forms::group(
+        k,
+        Section::ClaudePlan.id(),
+        Section::ClaudePlan.title(),
+        rows,
+    )
 }
 
 // ---- Appearance ----
@@ -695,16 +745,24 @@ fn appearance(app: &App, k: &Tokens) -> V {
                 if app.settings.look == look {
                     return;
                 }
-                app.settings.look = look;
                 act.set_scheme(look.choice());
                 // Nothing is asked of the service: the colours are the window's own.
-                app.state.pages.saves.done(LOOK, json!({}));
+                match app.settings.choose(look) {
+                    Ok(()) => app.state.pages.saves.done(LOOK, json!({})),
+                    Err(e) => app.state.pages.saves.failed(
+                        LOOK,
+                        Failure {
+                            message: format!("It could not be kept for the next time: {e}"),
+                            ..Failure::default()
+                        },
+                    ),
+                }
             }),
     );
     let row = forms::setting(
         k,
         "Colours",
-        Some("Every Bate window changes at once."),
+        Some("Windows opened from now on have them too."),
         controls_of(app, k, LOOK, vec![choose]),
     );
     forms::group(

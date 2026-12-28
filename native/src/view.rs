@@ -1306,7 +1306,20 @@ fn conversation(app: &App, cx: &Cx, k: &Tokens) -> V {
         .children(app.show_working().then(|| working_row(cx, k)));
     // Each conversation has a scroll view of its own, which starts at its end: the place the
     // last one was read at is not shown for a frame.
-    col().key(format!("log-{key}")).grow(1.0).h(0.0).child(log)
+    // What is scrolled up dissolves under the header, which has no line of its own: without this
+    // the letters are cut in two in the middle of the sheet.
+    let above = cx.scroll(LOG).is_some_and(|seen| seen.offset.y > 0.5);
+    col()
+        .key(format!("log-{key}"))
+        .grow(1.0)
+        .h(0.0)
+        .child(log)
+        .children(above.then(|| {
+            weft_kit::Fade::new(weft_kit::FadeEdge::Top)
+                .size(SPACE_5)
+                .base(k.bg)
+                .build(cx)
+        }))
 }
 
 /// What a row says as plain text, for a copy that reaches a row that is not built.

@@ -152,7 +152,13 @@ pub fn body(cx: &Cx, app: &App, k: &Tokens) -> V {
         }
         Some(items) => {
             for (section, title, members) in attention::grouped(items) {
-                let mut cards = col().gap(SPACE_2).shrink(0.0);
+                // A question is a card of its own; the rest are lines of one card.
+                let mut cards = col().shrink(0.0);
+                cards = if section == Section::Needs {
+                    cards.gap(SPACE_2)
+                } else {
+                    cards.pad(SPACE_2).radius(RADIUS_L).fill(k.bg_card)
+                };
                 for item in members {
                     cards = cards.child(card(cx, app, item, section, k));
                 }
@@ -245,20 +251,7 @@ fn card(cx: &Cx, app: &App, item: &AttentionItem, section: Section, k: &Tokens) 
                 .key(format!("activity-risk-{}", item.conversation)),
         );
     }
-    let mut label = col()
-        .gap(SPACE_0)
-        .w(0.0)
-        .grow(1.0)
-        .child(if risk.is_some() {
-            title_row
-        } else {
-            text(&bot.name)
-                .max_lines(1)
-                .font_size(SIZE_UI)
-                .line_height(LEADING)
-                .color(k.fg)
-        });
-    label = label.child(
+    title_row = title_row.child(
         text(if item.title.is_empty() {
             "Untitled"
         } else {
@@ -267,8 +260,11 @@ fn card(cx: &Cx, app: &App, item: &AttentionItem, section: Section, k: &Tokens) 
         .max_lines(1)
         .font_size(SIZE_SMALL)
         .line_height(LEADING)
-        .color(k.fg_muted),
+        .color(k.fg_muted)
+        .w(0.0)
+        .grow(1.0),
     );
+    let mut label = col().gap(SPACE_0).w(0.0).grow(1.0).child(title_row);
     if !item.asked_by.is_empty() {
         label = label.child(
             text(format!("Working for {}", item.asked_by.join(", ")))
@@ -317,6 +313,9 @@ fn card(cx: &Cx, app: &App, item: &AttentionItem, section: Section, k: &Tokens) 
                 .color(k.fg_muted)
                 .shrink(0.0),
         );
+    if !needs {
+        return open.shrink(0.0);
+    }
     let mut card = col()
         .key(format!("card-{}", item.conversation))
         .shrink(0.0)
@@ -332,8 +331,8 @@ fn card(cx: &Cx, app: &App, item: &AttentionItem, section: Section, k: &Tokens) 
             left: SPACE_2,
         })
         .radius(RADIUS_L)
-        // One card look; what needs the person has the wash of what is at stake.
-        .fill(if needs { ask::wash(risk, k) } else { k.bg_card })
+        // It has the wash of what is at stake.
+        .fill(ask::wash(risk, k))
         .child(open);
     for q in &item.questions {
         card = card.child(ask::card(

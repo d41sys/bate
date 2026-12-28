@@ -229,15 +229,16 @@ pub fn screen(app: &App, ui: &Cx, k: &Tokens, bot: &Bot) -> V {
     let mut groups = vec![
         look::pause(cx),
         led("bot", look::the_bot(cx)),
-        look::check(cx),
+        // What it may do is what a person comes back to change, so it is not under the rest.
+        led("may", perms::may(cx)),
     ];
-    groups.extend(look::fallback(cx));
-    groups.push(led("tokens", usage::tokens(cx)));
-    groups.push(led("may", perms::may(cx)));
     groups.extend(perms::always(cx));
     groups.extend(perms::in_conversation(cx));
     groups.extend(perms::blocked(cx));
     groups.extend(perms::history(cx));
+    groups.push(look::check(cx));
+    groups.extend(look::fallback(cx));
+    groups.push(led("tokens", usage::tokens(cx)));
     groups.push(led("secrets", perms::secrets(cx)));
     groups.push(led("files", access::files_and_network(cx)));
     groups.extend(access::browser(cx));
@@ -268,8 +269,8 @@ const PAGE: &str = "bot-settings";
 /// The page is long: its main groups, each a choice of the list at its top.
 const PARTS: [(&str, &str); 8] = [
     ("bot", "The bot"),
-    ("tokens", "Tokens"),
     ("may", "What it may do"),
+    ("tokens", "Tokens"),
     ("secrets", "Secrets"),
     ("files", "Files"),
     ("engine", "Engine"),

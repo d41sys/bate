@@ -257,6 +257,7 @@ generic @0,0,1000,700
         text @310,444,55.12,18 t="Stopped."
         button #retry-turn @373.12,440,47.04,26 lb="Retry" tab
          text @381.12,445.5,31.04,15 t="Retry"
+   generic @264,56,736,24
   generic #asks @264,474,736,114
    generic #asks-rows-b1-c-b1 @264,474,736,114
     generic @264,474,736,58

@@ -341,6 +341,7 @@ generic @0,0,900,720 hov
           button #fork-124 @812.11,919,26,26 lb="Fork" tab tip="Fork: a new conversation from before this message; this one stays as it is"
            image @818.11,925,14,14 deco
          text @842.11,924,33.89,16 t="09:38"
+   generic @264,56,636,24
   generic #asks @264,608,636,0
    generic #asks-rows-b1-c-b1 @264,608,636,0
   generic @264,608,636,112

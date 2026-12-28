@@ -299,6 +299,7 @@ generic @0,0,900,720
          image @289,578,14,14 deco
         button #read-28 @309,572,26,26 lb="Read aloud" tab tip="Read aloud"
          image @315,578,14,14 deco
+   generic @264,56,636,24
   generic #asks @264,608,636,0
    generic #asks-rows-b1-c-b1 @264,608,636,0
   generic @264,608,636,112

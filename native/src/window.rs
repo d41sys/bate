@@ -41,6 +41,7 @@ const SETTLE_LIMIT: Duration = Duration::from_secs(30);
 /// runtime is asked for those.
 pub fn prepare(rt: &mut Runtime<App>) {
     rt.set_themes(tokens::theme(Scheme::Light), tokens::theme(Scheme::Dark));
+    chosen_look(rt);
     // The content runs under the window's own buttons, which stand on the sidebar's first bar, in
     // the middle of its height.
     let options = rt.window_options().clone();
@@ -70,6 +71,15 @@ pub fn prepare(rt: &mut Runtime<App>) {
     rt.on_file_choice(|app: &mut App, _, choice| app.file_chosen(choice));
     rt.set_shortcuts(shortcuts());
     rt.on_key_window(key);
+}
+
+/// The colours the person chose, for a runtime that opens: macOS's own need no asking, so a
+/// picture or a test keeps the ones it was made in.
+pub(crate) fn chosen_look(rt: &mut Runtime<App>) {
+    let look = rt.state().settings.look;
+    if look != crate::settings::Look::System {
+        rt.set_scheme(look.choice());
+    }
 }
 
 /// The chords of the window (`nav.ts`, the page's `shortcut`): ⌘1 to ⌘9 and ⌘[ and ⌘] (or ⌃Tab
@@ -159,6 +169,7 @@ fn keep(app: &mut App) {
     let home = proto::paths::home().join("window");
     app.changes.keep_in(home.join("comments"));
     app.palette.keep_in(home.join("palette-recent.json"));
+    app.settings.keep_in(home.join("look"));
     app.palette.home = Some(home);
 }
 

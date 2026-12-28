@@ -462,6 +462,7 @@ impl App {
         } else if let Some(backend) = self.voice_ptt.backend() {
             app.voice_ptt.set_backend(backend);
         }
+        app.settings.look = self.settings.look;
         app
     }
 

@@ -196,6 +196,48 @@ fn the_colours_are_the_windows_own_and_are_kept_while_it_is_open() {
     assert!(checked(&mut w, 2), "the choice lasts");
 }
 
+/// The colours are chosen once: a window that opens later has them, and a file that says nothing
+/// known is macOS's own.
+#[test]
+fn the_colours_are_there_the_next_time() {
+    let dir = std::env::temp_dir().join(format!("native-look-{}", std::process::id()));
+    let file = dir.join("look");
+    let next = |file: &std::path::Path| {
+        let mut page = settings::Page::default();
+        page.keep_in(file.to_path_buf());
+        page.look
+    };
+    let mut w = shown();
+    w.rt.update(|app, _| app.settings.keep_in(file.clone()));
+    press(&mut w, "settings-look:2");
+    assert_eq!(next(&file), Look::Dark);
+    press(&mut w, "settings-look:0");
+    assert_eq!(next(&file), Look::System);
+    std::fs::write(&file, "purple").expect("the file");
+    assert_eq!(next(&file), Look::System);
+
+    // Where nothing can be written the choice holds, and is said not to be kept.
+    w.rt.update(|app, _| app.settings.keep_in(file.join("inside-a-file")));
+    press(&mut w, "settings-look:2");
+    assert_eq!(w.rt.scheme_choice(), SchemeChoice::Dark);
+    assert!(!shows(&mut w.rt, "✓ Saved"));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// The steps to Claude Code are the longest thing on the page of the models: whoever is signed in
+/// to ChatGPT opens them.
+#[test]
+fn the_steps_to_claude_are_folded_for_who_has_chatgpt() {
+    let mut w = shown();
+    press(&mut w, "settings-nav-models");
+    rest(&mut w.rt);
+    let first = format!("{}/summary", settings::CLAUDE_STEPS);
+    assert!(!has_key(&mut w.rt, "claude-plan"));
+    press(&mut w, &first);
+    rest(&mut w.rt);
+    assert!(has_key(&mut w.rt, "claude-plan"));
+}
+
 /// Settings at its notifications, of a service that has the level Approvals only.
 fn notified() -> World {
     let mut w = world();
