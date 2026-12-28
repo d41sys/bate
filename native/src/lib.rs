@@ -162,6 +162,8 @@ pub mod notify;
 #[cfg(feature = "gui")]
 pub mod palette;
 #[cfg(feature = "gui")]
+pub mod palettes;
+#[cfg(feature = "gui")]
 pub mod project_bots;
 #[cfg(feature = "gui")]
 pub mod project_settings;

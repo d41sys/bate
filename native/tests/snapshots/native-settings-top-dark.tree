@@ -47,12 +47,12 @@ generic @0,0,1000,700
         heading @288,24,83.12,32 t="General"
        text @288,58,688,16 t="How Bate looks, and when it keeps this Mac awake."
   generic #settings-general @264,86,736,614
-   generic #settings-page @264,86,736,614 sc=0,0,0,0 end
-    generic @288,94,688,298
-     generic @288,94,688,298
-      generic #group-appearance @288,94,688,84
+   generic #settings-page @264,86,736,614 sc=0,0,0,32
+    generic @288,94,688,630
+     generic @288,94,688,630
+      generic #group-appearance @288,94,688,416
        heading @288,94,688,18 t="Appearance"
-       generic @288,120,688,58
+       generic @288,120,688,390
         generic @304,128,656,42
          generic @304,132,265.2,34
           text @304,132,265.2,18 t="Colours"
@@ -68,31 +68,158 @@ generic @0,0,1000,700
               text @757.91,141.5,29.37,15 t="Light"
              radio #settings-look:2 @834.4,137,121.6,24 lb="Dark" ck=false tab
               text @881.62,141.5,27.16,15 t="Dark"
-      generic #group-general @288,202,688,190
-       heading @288,202,688,18 t="Sleep"
-       generic @288,228,688,164
-        generic @304,236,656,58
-         generic @304,240,612,50
-          text @304,240,612,18 t="Keep this Mac awake"
-          text @304,258,612,32 t="While a bot works, or a routine is due within 30 minutes. A routine or a watch that runs every 30 minutes or less keeps it awake only while a bot works, not in between. The display still sleeps as you have set it."
-         generic @932,257,28,16
-          generic @932,257,28,16
-           generic @932,257,28,16
-            switch #settings-awake @932,257,28,16 lb="Keep this Mac awake" ck=false tab
-             generic @932,257,28,16
-              generic #settings-awake:pre @935,265,0,0
-              generic #settings-awake:knob @935,260,10,10
-              generic #settings-awake:post @945,265,12,0
-        generic @304,294,656,42
-         generic @304,298,612,34
-          text @304,298,612,18 t="Also on battery"
-          text @304,316,612,16 t="Off: on battery the Mac sleeps as it is set to."
-         generic @932,307,28,16
-          generic @932,307,28,16
-           generic @932,307,28,16
-            switch #settings-awake-battery @932,307,28,16 lb="Also on battery" ck=false dis
-             generic @932,307,28,16 dis
-              generic #settings-awake-battery:pre @935,315,0,0 dis
-              generic #settings-awake-battery:knob @935,310,10,10 dis
-              generic #settings-awake-battery:post @945,315,12,0 dis
-        text @304,336,656,48 t="A closed lid, or choosing Sleep, still puts the Mac to sleep, and Bate cannot wake a Mac that sleeps. Your energy settings are not changed."
+        generic #settings-sets @304,170,656,332
+         button #settings-set:zinc @304,178,131.2,100 lb="Zinc" ck=false tab
+          generic @312,186,115.2,84
+           generic @312,186,115.2,64
+            generic @312,186,36,64
+             generic @320,194,16,4
+             generic @320,202,20,4
+             generic @320,210,12,4
+            generic @348,186,79.2,64
+             generic @356,194,63.2,12
+              generic @379.2,194,40,12
+             generic @356,210,40,4
+             generic @356,218,63.2,8
+             generic @356,230,24,12
+           text @312,254,115.2,16 t="Zinc"
+         button #settings-set:zinc-mono @443.2,178,131.2,100 lb="Zinc black" ck=false tab
+          generic @451.2,186,115.2,84
+           generic @451.2,186,115.2,64
+            generic @451.2,186,36,64
+             generic @459.2,194,16,4
+             generic @459.2,202,20,4
+             generic @459.2,210,12,4
+            generic @487.2,186,79.2,64
+             generic @495.2,194,63.2,12
+              generic @518.4,194,40,12
+             generic @495.2,210,40,4
+             generic @495.2,218,63.2,8
+             generic @495.2,230,24,12
+           text @451.2,254,115.2,16 t="Zinc black"
+         button #settings-set:zinc-blue @582.4,178,131.2,100 lb="Zinc blue" ck=false tab
+          generic @590.4,186,115.2,84
+           generic @590.4,186,115.2,64
+            generic @590.4,186,36,64
+             generic @598.4,194,16,4
+             generic @598.4,202,20,4
+             generic @598.4,210,12,4
+            generic @626.4,186,79.2,64
+             generic @634.4,194,63.2,12
+              generic @657.6,194,40,12
+             generic @634.4,210,40,4
+             generic @634.4,218,63.2,8
+             generic @634.4,230,24,12
+           text @590.4,254,115.2,16 t="Zinc blue"
+         button #settings-set:stone @721.6,178,131.2,100 lb="Stone" ck=false tab
+          generic @729.6,186,115.2,84
+           generic @729.6,186,115.2,64
+            generic @729.6,186,36,64
+             generic @737.6,194,16,4
+             generic @737.6,202,20,4
+             generic @737.6,210,12,4
+            generic @765.6,186,79.2,64
+             generic @773.6,194,63.2,12
+              generic @796.8,194,40,12
+             generic @773.6,210,40,4
+             generic @773.6,218,63.2,8
+             generic @773.6,230,24,12
+           text @729.6,254,115.2,16 t="Stone"
+         button #settings-set:paper @304,286,131.2,100 lb="Paper" ck=false tab
+          generic @312,294,115.2,84
+           generic @312,294,115.2,64
+            generic @312,294,36,64
+             generic @320,302,16,4
+             generic @320,310,20,4
+             generic @320,318,12,4
+            generic @348,294,79.2,64
+             generic @356,302,63.2,12
+              generic @379.2,302,40,12
+             generic @356,318,40,4
+             generic @356,326,63.2,8
+             generic @356,338,24,12
+           text @312,362,115.2,16 t="Paper"
+         button #settings-set:pine @443.2,286,131.2,100 lb="Pine" ck=false tab
+          generic @451.2,294,115.2,84
+           generic @451.2,294,115.2,64
+            generic @451.2,294,36,64
+             generic @459.2,302,16,4
+             generic @459.2,310,20,4
+             generic @459.2,318,12,4
+            generic @487.2,294,79.2,64
+             generic @495.2,302,63.2,12
+              generic @518.4,302,40,12
+             generic @495.2,318,40,4
+             generic @495.2,326,63.2,8
+             generic @495.2,338,24,12
+           text @451.2,362,115.2,16 t="Pine"
+         button #settings-set:midnight @582.4,286,131.2,100 lb="Midnight" ck=false tab
+          generic @590.4,294,115.2,84
+           generic @590.4,294,115.2,64
+            generic @590.4,294,36,64
+             generic @598.4,302,16,4
+             generic @598.4,310,20,4
+             generic @598.4,318,12,4
+            generic @626.4,294,79.2,64
+             generic @634.4,302,63.2,12
+              generic @657.6,302,40,12
+             generic @634.4,318,40,4
+             generic @634.4,326,63.2,8
+             generic @634.4,338,24,12
+           text @590.4,362,115.2,16 t="Midnight"
+         button #settings-set:rose @721.6,286,131.2,100 lb="Rosewood" ck=false tab
+          generic @729.6,294,115.2,84
+           generic @729.6,294,115.2,64
+            generic @729.6,294,36,64
+             generic @737.6,302,16,4
+             generic @737.6,310,20,4
+             generic @737.6,318,12,4
+            generic @765.6,294,79.2,64
+             generic @773.6,302,63.2,12
+              generic @796.8,302,40,12
+             generic @773.6,318,40,4
+             generic @773.6,326,63.2,8
+             generic @773.6,338,24,12
+           text @729.6,362,115.2,16 t="Rosewood"
+         button #settings-set:slate @304,394,131.2,100 lb="Slate (before)" ck tab
+          generic @312,402,115.2,84
+           generic @312,402,115.2,64
+            generic @312,402,36,64
+             generic @320,410,16,4
+             generic @320,418,20,4
+             generic @320,426,12,4
+            generic @348,402,79.2,64
+             generic @356,410,63.2,12
+              generic @379.2,410,40,12
+             generic @356,426,40,4
+             generic @356,434,63.2,8
+             generic @356,446,24,12
+           text @312,470,115.2,16 t="Slate (before)"
+      generic #group-general @288,534,688,190
+       heading @288,534,688,18 t="Sleep"
+       generic @288,560,688,164
+        generic @304,568,656,58
+         generic @304,572,612,50
+          text @304,572,612,18 t="Keep this Mac awake"
+          text @304,590,612,32 t="While a bot works, or a routine is due within 30 minutes. A routine or a watch that runs every 30 minutes or less keeps it awake only while a bot works, not in between. The display still sleeps as you have set it."
+         generic @932,589,28,16
+          generic @932,589,28,16
+           generic @932,589,28,16
+            switch #settings-awake @932,589,28,16 lb="Keep this Mac awake" ck=false tab
+             generic @932,589,28,16
+              generic #settings-awake:pre @935,597,0,0
+              generic #settings-awake:knob @935,592,10,10
+              generic #settings-awake:post @945,597,12,0
+        generic @304,626,656,42
+         generic @304,630,612,34
+          text @304,630,612,18 t="Also on battery"
+          text @304,648,612,16 t="Off: on battery the Mac sleeps as it is set to."
+         generic @932,639,28,16
+          generic @932,639,28,16
+           generic @932,639,28,16
+            switch #settings-awake-battery @932,639,28,16 lb="Also on battery" ck=false dis
+             generic @932,639,28,16 dis
+              generic #settings-awake-battery:pre @935,647,0,0 dis
+              generic #settings-awake-battery:knob @935,642,10,10 dis
+              generic #settings-awake-battery:post @945,647,12,0 dis
+        text @304,668,656,48 t="A closed lid, or choosing Sleep, still puts the Mac to sleep, and Bate cannot wake a Mac that sleeps. Your energy settings are not changed."

@@ -421,11 +421,13 @@ pub fn tool(k: &Tokens, key: String, label: &str, glyph: Glyph, disabled: bool) 
 /// a sheet and on the window's ground, with no line round it or round the chosen one.
 pub fn segments(k: &Tokens, of: weft_kit::Segmented<App>) -> V {
     let mut t = theme(k.scheme);
+    // Not `k`, whose fills are other ones on the ground.
+    let of_sheet = Tokens::of(k.scheme);
     if k.scheme.is_dark() {
-        t.colors.sunken = BG_SOFT.of(k.scheme);
-        t.colors.overlay = BG_SOFT_3.of(k.scheme);
+        t.colors.sunken = of_sheet.bg_soft;
+        t.colors.overlay = of_sheet.bg_soft_3;
     } else {
-        t.colors.sunken = BG_SOFT_2.of(k.scheme);
+        t.colors.sunken = of_sheet.bg_soft_2;
     }
     t.colors.line = Color::TRANSPARENT;
     t.colors.line_strong = Color::TRANSPARENT;

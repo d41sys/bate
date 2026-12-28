@@ -378,6 +378,10 @@ fn default_snapshots(script: &Path) -> PathBuf {
 /// - `--projects`: a project's room, bots, settings and surfaces are answered, and change.
 pub fn main(args: impl IntoIterator<Item = String>) -> Result<(), String> {
     let asked = ask(args)?;
+    // A picture in one of the sets of colours.
+    if let Ok(set) = std::env::var("BATE_COLOURS") {
+        crate::palettes::choose(&set);
+    }
     let args = Args::parse(asked.rest.clone())?;
     let size = args.size.unwrap_or(SIZE);
     let made_up = asked.fixture
