@@ -4742,7 +4742,7 @@ impl Core {
                         let agents: Vec<Value> = (running.iter().flat_map(|r| &r.agents))
                             .map(|a| {
                                 json!({
-                                    "agent": a.agent, "parent": a.parent,
+                                    "agent": a.agent, "parent": a.parent, "calls": a.calls,
                                     "task": self.scrub_text(&b.id, &a.task), "step": step(&a.step),
                                 })
                             })

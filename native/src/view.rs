@@ -985,6 +985,8 @@ fn sheet(app: &App, cx: &Cx, k: &Tokens) -> V {
     let mut waiting = col()
         .key(format!("asks-{}", rows_key(app)))
         .shrink(0.0)
+        // Two tiles in it are as far apart as the last is from the message box.
+        .gap(SPACE_1)
         .ease_height(controls::unfold());
     let lane = THREAD_W;
     for q in &app.state.questions {

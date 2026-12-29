@@ -1,7 +1,7 @@
 //! A call said in words: what it did, what it is doing, or what it was to do. Only a call that
 //! came back without an error is said as done.
 
-use crate::chat::{Call, Json, Part, aim, target};
+use crate::chat::{Call, Doing, Json, Part, aim, target};
 
 /// The most of a call's words a shut line holds, in characters.
 const LINE_CHARS: usize = 200;
@@ -185,6 +185,12 @@ fn words(call: &Call) -> Option<Phrase> {
             other => phrase("Used", "Using", "use", &format!("an app: {other}")),
         },
         app if APPS.contains(&app) => apple(call)?,
+        "plan" => phrase("Wrote", "Writing", "write", "its plan"),
+        "agent" => {
+            let task = arg(call, "task").map_or(String::new(), |t| format!(": {t}"));
+            phrase("Asked", "Asking", "ask", &format!("a helper{task}"))
+        }
+        "fan_out" => phrase("Asked", "Asking", "ask", "helpers"),
         "message_bot" => phrase("Messaged", "Messaging", "message", arg(call, "bot")?),
         "memory_list" | "memory_read" => phrase("Read", "Reading", "read", "its memory"),
         "memory_write" => phrase("Wrote to", "Writing to", "write to", "its memory"),
@@ -329,6 +335,16 @@ pub fn doing(call: &Call) -> String {
         Some(said) => shut(&said.present),
         None => format!("Using {}", call.tool),
     }
+}
+
+/// [`doing`] for the newest step the service gives of a bot or a helper.
+pub fn now(step: &Doing) -> String {
+    let (tool, args) = own_name(&step.tool, &step.args).unwrap_or((&step.tool, &step.args));
+    doing(&Call {
+        tool: tool.to_owned(),
+        args: args.clone(),
+        ..Call::default()
+    })
 }
 
 /// The name of an opened run's line for `call`: a command or a path as it is, what the other

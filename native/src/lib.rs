@@ -146,6 +146,8 @@ pub mod first_run;
 #[cfg(feature = "gui")]
 pub mod handover;
 #[cfg(feature = "gui")]
+pub mod helpers;
+#[cfg(feature = "gui")]
 pub mod mail;
 #[cfg(feature = "gui")]
 pub mod memory;
