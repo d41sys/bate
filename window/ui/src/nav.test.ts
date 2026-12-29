@@ -1,11 +1,17 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { clampChoice, endsUnseen, neighbour, rowState, shortcut, shownBots, sidebar, stepBot, stepChoice } from "./nav.ts";
+import { clampChoice, endsUnseen, fold, neighbour, rowState, shortcut, shownBots, sidebar, stepBot, stepChoice } from "./nav.ts";
 import type { Bot, Project } from "./types.ts";
 
 const bot = (id: string, project?: string) => ({ id, project: project ? { id: project, name: project } : undefined }) as Bot;
 const project = (id: string) => ({ id, name: id, folder: "", bots: [] }) as Project;
 const bots = [bot("a", "p"), bot("b"), bot("c", "p"), bot("d")];
+
+test("a name is matched without its marks, composed or not", () => {
+  assert.equal(fold("Đà Nẵng"), "da nang");
+  assert.equal(fold("Ca\u0300 phe\u0302"), fold("cà phê"));
+  assert.equal(fold("cà phê"), "ca phe");
+});
 
 test("a bot is listed under its project, or among the bots in none", () => {
   const lists = sidebar(bots, [project("p"), project("empty")]);

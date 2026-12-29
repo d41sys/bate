@@ -239,7 +239,10 @@ fn the_dialog_and_general_say_plainly_what_is_not_run_or_held() {
 fn each_reason_is_said_as_what_it_was() {
     for (why, words) in [
         ("busy", "The bot was busy."),
-        ("spend_cap", "The bot had reached its daily spend cap."),
+        (
+            "spend_cap",
+            "The bot had reached its spend limit for the day.",
+        ),
         ("signed_out", "A connector needed a sign-in."),
         ("backoff", "It was held back after failed runs."),
         ("precheck", "Its check could not run."),

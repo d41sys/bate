@@ -485,7 +485,7 @@ impl Run {
                     _ => None,
                 };
                 let why = why
-                    .map(|why| format!(" {}", crate::missed::because(why)))
+                    .map(|why| format!(" {}", why.says()))
                     .unwrap_or_default();
                 Some(match self.missed_count {
                     Some(n) if n > 1 => format!("{n} slots were missed{since}.{why}"),
@@ -1319,6 +1319,7 @@ fn by_suffix(by: Option<&str>) -> &'static str {
         Some("user") => " (started by you)",
         Some("after") => " (after another bot)",
         Some("watch") => " (a change)",
+        Some("chat") => " (from a chat)",
         _ => "",
     }
 }
@@ -1963,6 +1964,9 @@ fn past_runs(app: &App, k: &Tokens, bot: &str, id: &str) -> V {
                                     Some("user") => parts.push(addons::small(k, "Started by you")),
                                     Some("after") => {
                                         parts.push(addons::small(k, "Started after another bot"))
+                                    }
+                                    Some("chat") => {
+                                        parts.push(addons::small(k, "Started from a chat"))
                                     }
                                     _ => {}
                                 }

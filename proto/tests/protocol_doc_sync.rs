@@ -485,6 +485,7 @@ impl EventKind {
             },
             Self::Usage => Event::Usage {
                 reported: false,
+                model: None,
                 tokens: Tokens::default(),
             },
             Self::Context => Event::Context { used: 0, size: 0 },

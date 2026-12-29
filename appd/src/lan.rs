@@ -183,6 +183,11 @@ impl Lan {
         self.2.notify(payload);
     }
 
+    /// Whether a paired device takes push notifications.
+    pub fn pushes(&self) -> bool {
+        self.2.any()
+    }
+
     /// Serves if the user left it on and it is not serving: at start, and again when the
     /// Keychain, which held back the certificate's key, has been answered.
     pub fn resume(self: &Arc<Self>) {

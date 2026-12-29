@@ -5,7 +5,7 @@ use crate::addons;
 use crate::app::App;
 use crate::ask;
 use crate::attention;
-use crate::bot_settings_usage::{Tally, token_count};
+use crate::bot_settings_usage::{Tally, cost_text, token_count};
 use crate::controls::words;
 use crate::forms::{self, Kind};
 use crate::notes;
@@ -68,6 +68,9 @@ struct Spend {
     cached: u64,
     output: u64,
     cents: u64,
+    /// How many of its requests have no known price.
+    #[serde(default)]
+    unpriced: u64,
 }
 
 fn day_of(app: &App) -> Page {
@@ -497,18 +500,14 @@ fn run_row(app: &App, k: &Tokens, i: usize, ran: &Ran, again: bool) -> V {
 const RUN_BOT_W: f32 = AVATAR * 4.0;
 const RUN_AGAIN_W: f32 = CONTROL_W_SHORT;
 
-fn dollars(cents: u64) -> String {
-    format!("≈ ${}.{:02}", cents / 100, cents % 100)
-}
-
 fn spend(app: &App, k: &Tokens, listed: &Listed) -> Vec<V> {
-    let line = |name: &str, says: String, cents: u64| {
+    let line = |name: &str, says: String, (cents, unpriced): (u64, u64)| {
         row()
             .gap(SPACE_3)
             .align(Align::Center)
             .child(words(name, SIZE_UI, LEADING, k.fg))
             .child(words(&says, SIZE_UI, LEADING, k.fg_muted).w(0.0).grow(1.0))
-            .child(words(dollars(cents), SIZE_UI, LEADING, k.fg))
+            .child(words(cost_text(cents, unpriced), SIZE_UI, LEADING, k.fg))
     };
     let mut content: Vec<V> = (listed.spend.iter())
         .map(|s| {
@@ -518,13 +517,22 @@ fn spend(app: &App, k: &Tokens, listed: &Listed) -> Vec<V> {
                 output: s.output,
                 unreported: 0,
             });
-            line(bot_name(app, &s.bot), used, s.cents)
+            // A server that says nothing of tokens.
+            let used = match s.input + s.output {
+                0 => "Not counted".to_owned(),
+                _ => used,
+            };
+            line(bot_name(app, &s.bot), used, (s.cents, s.unpriced))
         })
         .collect();
     if listed.spend.len() > 1 {
-        let total = listed.spend.iter().map(|s| s.cents).sum();
-        content.push(line("All bots", String::new(), total));
+        let total = |of: fn(&Spend) -> u64| listed.spend.iter().map(of).sum();
+        let all = (total(|s| s.cents), total(|s| s.unpriced));
+        content.push(line("All bots", String::new(), all));
     }
-    content.push(addons::small(k, "An estimate from each model request."));
+    content.push(addons::small(
+        k,
+        "An estimate from published prices. A plan and a model on this Mac charge nothing per use.",
+    ));
     vec![forms::tile(k, content)]
 }

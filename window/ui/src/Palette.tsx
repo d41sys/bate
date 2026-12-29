@@ -4,7 +4,7 @@ import { Dialog } from "./Dialog.tsx";
 import { request } from "./service.ts";
 import { hitBy } from "./chat.ts";
 import { when } from "./conversations.ts";
-import { clampChoice, stepChoice } from "./nav.ts";
+import { clampChoice, fold, stepChoice } from "./nav.ts";
 import { keyOf, loadRecent, remember, saveRecent } from "./recent.ts";
 import type { Bot } from "./types.ts";
 
@@ -48,7 +48,7 @@ export function Palette({ choices, bots, found, close }: {
     };
   }, [query]);
 
-  const words = query.trim().toLowerCase();
+  const words = fold(query.trim());
   const find = (id: string) => bots.find((b) => b.id === id);
   // Until something is typed: the lines picked before (or, with none, the commands). Then everything that matches.
   const first = recent.flatMap((k) => {
@@ -57,7 +57,7 @@ export function Palette({ choices, bots, found, close }: {
   });
   const shown: Choice[] = words
     ? [
-        ...choices.filter((c) => c.label.toLowerCase().includes(words)),
+        ...choices.filter((c) => fold(c.label).includes(words)),
         ...hits.map((h) => ({
           group: "In conversations",
           label: h.snippet,

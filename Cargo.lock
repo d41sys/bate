@@ -2676,6 +2676,7 @@ dependencies = [
  "security-framework",
  "serde",
  "serde_json",
+ "unicode-normalization",
 ]
 
 [[package]]

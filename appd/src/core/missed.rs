@@ -42,7 +42,7 @@ impl Core {
         });
         // Its own check said no: asking it again and again would not be one run.
         let waiting = r.enabled && r.after_miss == Some(AfterMiss::Run) && why != MissWhy::Precheck;
-        let miss = match old {
+        let mut miss = match old {
             // The same time again, told for another reason.
             Some(old) if old.due_ms >= due => Miss {
                 why,
@@ -55,6 +55,7 @@ impl Core {
                 count: old.count.saturating_add(count),
                 why,
                 waiting,
+                told: old.told,
             },
             None => Miss {
                 first_due_ms: first,
@@ -62,14 +63,16 @@ impl Core {
                 count,
                 why,
                 waiting,
+                told: false,
             },
         };
+        self.tell_of_miss(bot, &id, &mut miss, waiting);
         if let Err(e) = self.store.put_miss(bot, &id, &miss) {
             log!("bot {bot}: routine {id}: missed run not stored: {e}");
             return;
         }
         if waiting {
-            self.waiting.insert((bot.to_owned(), id));
+            self.waiting.insert((bot.to_owned(), id.clone()));
         }
         self.broadcast(&json!({"type": "routines_changed", "bot": bot}));
     }
@@ -153,11 +156,12 @@ impl Core {
         self.waiting.remove(&(bot.to_owned(), id.to_owned()));
         match self.store.miss(bot, id)? {
             Some(miss) if miss.waiting => {
-                let miss = Miss {
+                let mut miss = Miss {
                     why: MissWhy::Ended,
                     waiting: false,
                     ..miss
                 };
+                self.tell_of_miss(bot, id, &mut miss, false);
                 self.store.put_miss(bot, id, &miss)
             }
             _ => Ok(()),
@@ -211,6 +215,7 @@ impl Core {
                 // Held back, by anything a run would be held by: it keeps waiting.
                 Ok((Some(r), Some(miss))) if miss.waiting && r.enabled => {
                     if self.routine_held(&bot, &r, now_ms()) {
+                        self.tell_of_wait(&bot, &r, miss);
                         continue;
                     }
                     (r, miss)

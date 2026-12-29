@@ -2071,6 +2071,7 @@ impl Bridge {
         if !std::mem::replace(&mut self.counted, true) && self.used > 0 {
             out(&Event::Usage {
                 reported: true,
+                model: None,
                 tokens: Tokens {
                     input: self.used,
                     ..Tokens::default()
@@ -2190,6 +2191,7 @@ impl Bridge {
                 self.counted = true;
                 out(&Event::Usage {
                     reported: !zeros && tokens.is_some(),
+                    model: None,
                     tokens: tokens.unwrap_or_default(),
                 });
             }

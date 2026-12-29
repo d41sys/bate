@@ -211,6 +211,8 @@ struct Harness {
     child: Child,
     input: Arc<Mutex<ChildStdin>>,
     events: Receiver<Event>,
+    /// The model each `usage` named.
+    answered: Arc<Mutex<Vec<Option<String>>>>,
     next_id: u32,
 }
 
@@ -241,6 +243,8 @@ impl Harness {
         let input = Arc::new(Mutex::new(child.stdin.take().unwrap()));
         let mut output = BufReader::new(child.stdout.take().unwrap());
         let (tx, events) = mpsc::channel();
+        let answered = Arc::new(Mutex::new(Vec::new()));
+        let loop_answered = answered.clone();
         let loop_input = input.clone();
         let url_owned = primary_url.to_owned();
         thread::spawn(move || {
@@ -270,7 +274,11 @@ impl Harness {
                     let _ = proto::write_frame(&mut *loop_input.lock().unwrap(), &op, MAX_OP_FRAME);
                     continue;
                 }
-                if matches!(event, Event::Usage { .. } | Event::Context { .. }) {
+                if let Event::Usage { model, .. } = &event {
+                    loop_answered.lock().unwrap().push(model.clone());
+                    continue;
+                }
+                if matches!(event, Event::Context { .. }) {
                     continue;
                 }
                 if tx.send(event).is_err() {
@@ -282,6 +290,7 @@ impl Harness {
             child,
             input,
             events,
+            answered,
             next_id: 0,
         };
         assert_eq!(
@@ -462,6 +471,9 @@ fn failover_on_503_and_429_opens_circuit_and_skips_primary_during_cooldown() {
         ),
         "{ev1:?}"
     );
+
+    // Another server answered than the one the service named: what it cost is not known here.
+    assert_eq!(*h.answered.lock().unwrap(), [None]);
 
     // Verify secondary received its own endpoint path, model, and Authorization header.
     assert_eq!(secondary.request_count(), 1);

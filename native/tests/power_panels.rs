@@ -708,7 +708,7 @@ fn today_tells_each_run_as_it_stands_and_runs_one_again_once() {
     let (midnight, evening) = made_up_day();
     let night = evening + 3_600_000;
     let (mut w, _) = today_world(json!({"briefs": [], "spend": [
-        {"bot": "b1", "input": 12_300, "cached": 0, "output": 400, "cents": 12}], "runs": [
+        {"bot": "b1", "input": 12_300, "cached": 0, "output": 400, "cents": 12, "unpriced": 1}], "runs": [
         run_row("r1", "Morning", midnight + 8, "done", json!({"runId": "1"})),
         run_row("r2", "Watch", midnight + 7, "sent", json!({"runId": "2"})),
         run_row("r3", "Older", midnight + 6, "sent", json!({})),
@@ -720,7 +720,7 @@ fn today_tells_each_run_as_it_stands_and_runs_one_again_once() {
         run_row("r9", "Midnight", midnight, "done", json!({"runId": "9"})),
         run_row("r10", "Late", midnight - 1, "done", json!({"runId": "10"})),
     ]}));
-    assert!(shows(&mut w.rt, "Maple") && shows(&mut w.rt, "≈ $0.12"));
+    assert!(shows(&mut w.rt, "Maple") && shows(&mut w.rt, "≈ $0.12 or more"));
     // Newest first under the day each started in: each row says its own outcome and reason.
     let all = texts(&mut w.rt);
     let at = |words: &str| all.iter().position(|t| t == words).expect(words);

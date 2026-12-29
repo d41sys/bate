@@ -1193,6 +1193,41 @@ fn a_click_on_the_notification_shows_the_bot() {
 }
 
 #[test]
+fn what_the_service_tells_is_posted_while_bate_is_not_in_front() {
+    let mut s = shell();
+    let notice = |kind: &str, title: &str| {
+        json!({"type": "notice", "bot": "b2", "kind": kind, "title": title,
+            "message": "Sorrel: the model server refused"})
+    };
+    s.w.service.send(notice("routine_failed", "Digest failed"));
+    s.w.service
+        .send(notice("routine_missed", "Digest\u{202e} did not run"));
+    // A soft warning of the token limit is for the window only.
+    s.w.service.send(
+        json!({"type": "notice", "bot": "b2", "kind": "token_limit_warning",
+            "message": "80%", "used": 8, "limit": 10, "percent": 80}),
+    );
+    barrier(&mut s.w);
+    let posts = s.notes.posts();
+    let said: Vec<_> = (posts.iter())
+        .map(|p| (p.notice.title.as_str(), p.notice.actions))
+        .collect();
+    assert_eq!(said, [("Digest failed", false), ("A bot needs you", false)]);
+    assert_eq!(posts[0].notice.body, "Sorrel: the model server refused");
+    s.notes.click(&posts[0].identifier(), "");
+    s.w.rt.run_proxied();
+    settle(&mut s.w.rt, |a| {
+        a.state.open.as_ref().is_some_and(|o| o.bot == "b2")
+    });
+
+    // In front, the row and the page say it.
+    s.notes.set_frontmost(true);
+    s.w.service.send(notice("several", "2 things to look at"));
+    barrier(&mut s.w);
+    assert_eq!(s.notes.posts().len(), 2);
+}
+
+#[test]
 fn the_buttons_answer_that_question_once_or_deny_it() {
     let mut s = shell();
     say(&mut s.w, "b2", question("q1", "run", "ls -l"));

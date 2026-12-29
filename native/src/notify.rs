@@ -367,6 +367,9 @@ impl Page {
 /// chat is not in front is posted. The service sends a question's card live only; what history
 /// holds is not announced, and a question the window reads is not a line of this kind.
 pub fn observe(app: &mut App, line: &str) {
+    if line.contains("notice") && told(app, line) {
+        return;
+    }
     if !(line.contains("transcript") && line.contains("question")) {
         return;
     }
@@ -410,6 +413,49 @@ pub fn observe(app: &mut App, line: &str) {
     };
     // A refusal (no bundle, no leave) leaves the row's mark and the badge as the notice.
     let _ = app.shell.notifier.post(&post);
+}
+
+/// Posts what the service tells of on its own (a routine that failed or did not run, and what quiet
+/// hours held back) while Bate is not in front. When to tell is the service's to decide. False:
+/// `line` is no such notice.
+fn told(app: &App, line: &str) -> bool {
+    #[derive(Deserialize)]
+    struct Frame {
+        r#type: String,
+        kind: String,
+        bot: String,
+        title: String,
+        message: String,
+    }
+    const KINDS: [&str; 4] = ["routine_failed", "routine_missed", "question", "several"];
+    let Ok(frame) = serde_json::from_str::<Frame>(line) else {
+        return false;
+    };
+    if frame.r#type != "notice" || !KINDS.contains(&frame.kind.as_str()) {
+        return false;
+    }
+    if app.shell.notifier.frontmost() {
+        return true;
+    }
+    let (title, body) = if has_hidden([frame.title.as_str(), frame.message.as_str()]) {
+        let body = "Open Bate to read it: some characters in it cannot be seen.";
+        ("A bot needs you".to_owned(), body.to_owned())
+    } else {
+        (frame.title, frame.message)
+    };
+    // The routine or the question told of again takes the place of its older banner.
+    let question = format!("{}: {title}", frame.kind);
+    let _ = app.shell.notifier.post(&Post {
+        bot: frame.bot,
+        conversation: String::new(),
+        question,
+        notice: Notice {
+            title,
+            body,
+            actions: false,
+        },
+    });
+    true
 }
 
 /// The Dock's badge follows the conversations that need the person (the Activity screen's "Needs

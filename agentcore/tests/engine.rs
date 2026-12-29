@@ -471,6 +471,7 @@ fn each_model_request_reports_what_the_server_said_it_used_and_a_silent_one_is_s
         [
             Event::Usage {
                 reported: true,
+                model: Some("m1".into()),
                 tokens: used
             },
             Event::Context {
@@ -479,6 +480,7 @@ fn each_model_request_reports_what_the_server_said_it_used_and_a_silent_one_is_s
             },
             Event::Usage {
                 reported: false,
+                model: Some("m1".into()),
                 tokens: Tokens::default()
             }
         ]
@@ -5422,6 +5424,7 @@ fn a_chat_400_to_the_usage_option_is_asked_again_without_it_and_the_server_is_no
     // Said so: nothing is counted for this server.
     let unreported = Event::Usage {
         reported: false,
+        model: Some("m1".into()),
         tokens: Tokens::default(),
     };
     assert_eq!(
@@ -7090,6 +7093,7 @@ fn anthropic_usage_reports_cache_write_telemetry() {
         [
             Event::Usage {
                 reported: true,
+                model: Some("m1".into()),
                 tokens: Tokens {
                     input: 175,
                     cached: 30,

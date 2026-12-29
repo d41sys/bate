@@ -12,6 +12,7 @@ struct Held {
     permissions: HashMap<String, Value>,
     secrets: HashMap<String, Vec<Value>>,
     limits: HashMap<String, Value>,
+    spend_caps: HashMap<String, Value>,
     /// The installed agents, and the known ones that are not, as `list_agents` says them.
     agents: Value,
 }
@@ -96,6 +97,7 @@ pub fn install(service: &Fixture) {
         permissions: HashMap::new(),
         secrets: HashMap::new(),
         limits: HashMap::new(),
+        spend_caps: HashMap::new(),
         agents: agents(),
     }));
 
@@ -260,14 +262,19 @@ pub fn install(service: &Fixture) {
             held.limits.get(&id).cloned().unwrap_or_else(
                 || json!({"day": 500_000, "month": 6_000_000, "stops": "unattended"}),
             );
+        let cap = (held.spend_caps.get(&id).cloned()).unwrap_or_else(|| json!(200));
         json!({"today": {"input": 182_000, "cached": 120_000, "output": 6_400, "unreported": 0},
             "month": {"input": 2_900_000, "cached": 1_800_000, "output": 91_000, "unreported": 2},
-            "limit": limit})
+            "limit": limit,
+            "spend": {"todayCents": 112, "unpriced": 0, "dailyCapCents": cap}})
     });
     let h = Arc::clone(&held);
     service.answer_with("set_token_limit", move |_, request| {
         let id = request["bot"].as_str().unwrap_or_default().to_owned();
-        h.lock().expect("lock").limits.insert(
+        let mut held = h.lock().expect("lock");
+        held.spend_caps
+            .insert(id.clone(), request["dailySpendCents"].clone());
+        held.limits.insert(
             id,
             json!({"day": request["day"], "month": request["month"], "stops": request["stops"]}),
         );

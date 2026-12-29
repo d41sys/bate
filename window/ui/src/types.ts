@@ -63,8 +63,11 @@ export type RoutineRun = { atMs: number; outcome: "sent" | "done" | "failed" | "
 /** Tokens used over a period, and how many of its requests the server said nothing of (`get_usage`). */
 export type Tally = Tokens & { unreported: number };
 
-/** What `get_usage` says: a limit that is `null` is not set. `stops`: which work the limit holds. */
-export type Usage = { today: Tally; month: Tally; limit: { day: number | null; month: number | null; stops: "unattended" | "everything" } };
+/** What the requests of today cost by published prices, in cents: `unpriced` of them have no known price. `dailyCapCents`: the limit on it, `null` when there is none. */
+export type Spend = { todayCents: number; unpriced: number; dailyCapCents: number | null };
+
+/** What `get_usage` says: a limit that is `null` is not set. `stops`: which work the limits hold. */
+export type Usage = { today: Tally; month: Tally; limit: { day: number | null; month: number | null; stops: "unattended" | "everything" }; spend: Spend };
 
 /** Output only: a scheduled routine whose last runs failed is held to fewer runs. */
 export type Backoff = { failures: number; nextRunMs?: number };
