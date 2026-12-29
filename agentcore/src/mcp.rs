@@ -1,10 +1,12 @@
 //! MCP connectors: the bot's servers, their tools, and calls to them.
 //! JSON-RPC 2.0, over a child's stdin/stdout (one message per line) or over HTTP.
 
-use crate::tools::{Control, IMAGE_CAP, ImageData, OUTPUT_CAP, kill_group, lock};
+use crate::tools::{Control, IMAGE_CAP, ImageData, OUTPUT_CAP, lock};
 use proto::connectors::{Connector, Transport};
+use proto::deadlines;
+use proto::pipe::{retire, set_nonblocking, write_bounded};
 use serde_json::{Map, Value, json};
-use std::io::{self, BufRead, BufReader, Read, Write};
+use std::io::{self, BufRead, BufReader, Read};
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -15,12 +17,8 @@ const VERSION: &str = "2025-11-25";
 const SUPPORTED_VERSIONS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 /// Longest wait for `initialize` and `tools/list`.
 const SETUP: Duration = Duration::from_secs(30);
-/// Longest wait for one tool call without progress notifications.
-const CALL: Duration = Duration::from_secs(120);
 /// Hard ceiling for a tool call extended by `notifications/progress`.
 const MAX_CALL_DEADLINE: Duration = Duration::from_secs(600);
-/// Short timeout for best-effort HTTP `notifications/cancelled` delivery.
-const CANCEL_TIMEOUT: Duration = Duration::from_secs(2);
 /// Longest wait for best-effort HTTP `DELETE` session cleanup on drop.
 const CLOSE: Duration = Duration::from_secs(1);
 /// Largest HTTP reply read.
@@ -267,8 +265,10 @@ struct Tool {
 
 enum Link {
     Stdio {
-        child: Child,
-        stdin: ChildStdin,
+        /// Taken when the link is dropped.
+        child: Option<Child>,
+        /// `None` once it is closed, to let the server end.
+        stdin: Option<ChildStdin>,
         messages: Receiver<Value>,
     },
     Http {
@@ -285,10 +285,11 @@ enum Link {
 impl Drop for Link {
     fn drop(&mut self) {
         match self {
-            Link::Stdio { child, .. } => {
-                // Its children too. A process id is not given out again while its group has members.
-                kill_group(child.id() as i32);
-                let _ = child.wait();
+            Link::Stdio { child, stdin, .. } => {
+                *stdin = None;
+                if let Some(child) = child.take() {
+                    retire(child);
+                }
             }
             Link::Http {
                 agent,
@@ -665,7 +666,8 @@ impl Servers {
         args: &Map<String, Value>,
         control: &Control,
     ) -> Result<String, String> {
-        self.call_with_deadline(tool, args, control, CALL, Some(MAX_CALL_DEADLINE))
+        let timeout = deadlines::MCP_CALL.get();
+        self.call_with_deadline(tool, args, control, timeout, Some(MAX_CALL_DEADLINE))
     }
 
     /// As `call`, but progress cannot extend `timeout`.
@@ -807,7 +809,12 @@ impl Server {
     fn alive(&mut self) -> bool {
         !self.capabilities_changed
             && match &mut self.link {
-                Link::Stdio { child, .. } => matches!(child.try_wait(), Ok(None)),
+                Link::Stdio { child, stdin, .. } => {
+                    stdin.is_some()
+                        && child
+                            .as_mut()
+                            .is_some_and(|c| matches!(c.try_wait(), Ok(None)))
+                }
                 Link::Http { .. } => true,
             }
     }
@@ -840,6 +847,7 @@ impl Server {
                     .spawn()
                     .map_err(|e| format!("cannot start `{command}`: {e}"))?;
                 let stdin = child.stdin.take().expect("stdin is piped");
+                set_nonblocking(&stdin).map_err(|e| format!("cannot start `{command}`: {e}"))?;
                 let mut stdout = BufReader::new(child.stdout.take().expect("stdout is piped"));
                 // Bounded: a server that floods its output waits for us instead of filling memory.
                 let (tx, messages) = mpsc::sync_channel(256);
@@ -863,8 +871,8 @@ impl Server {
                     }
                 });
                 Link::Stdio {
-                    child,
-                    stdin,
+                    child: Some(child),
+                    stdin: Some(stdin),
                     messages,
                 }
             }
@@ -873,7 +881,7 @@ impl Server {
                     .http_status_as_error(false)
                     // A redirect would carry the session id and the connector's headers elsewhere.
                     .max_redirects(0)
-                    .timeout_global(Some(CALL));
+                    .timeout_global(Some(deadlines::MCP_CALL.get()));
                 // The service's own port is reached direct: a network limit lets the engine
                 // connect to it, and sends every other connection through its proxy.
                 if url.starts_with("http://127.0.0.1:") {
@@ -1091,11 +1099,19 @@ impl Server {
         self.send(
             &json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
             None,
-            Budget::fixed(SETUP),
+            Budget::fixed(control.left(SETUP)),
             control,
         )
         .map_err(|err| err.into_call_error("notifications/initialized", SETUP, SETUP))?;
         Ok(result)
+    }
+
+    /// After a message that was not written whole: part of it may be in the pipe, so nothing
+    /// more can be said to the server.
+    fn close_input(&mut self) {
+        if let Link::Stdio { stdin, .. } = &mut self.link {
+            *stdin = None;
+        }
     }
 
     /// Best-effort MCP `notifications/cancelled` for an aborted or timed-out request.
@@ -1109,13 +1125,17 @@ impl Server {
             }
         });
         match &mut self.link {
-            Link::Stdio { stdin, .. } => {
+            Link::Stdio {
+                stdin: Some(stdin), ..
+            } => {
                 if let Ok(mut line) = serde_json::to_vec(&message) {
                     line.push(b'\n');
-                    let _ = stdin.write_all(&line);
-                    let _ = stdin.flush();
+                    if write_bounded(stdin, &line, deadlines::CANCEL_WRITE.get()).is_err() {
+                        self.close_input();
+                    }
                 }
             }
+            Link::Stdio { stdin: None, .. } => {}
             Link::Http {
                 agent,
                 url,
@@ -1129,7 +1149,7 @@ impl Server {
                     headers: headers.clone(),
                     session: session.clone(),
                     protocol_version: protocol_version.clone(),
-                    timeout: CANCEL_TIMEOUT,
+                    timeout: deadlines::CANCEL_WRITE.get(),
                 };
                 std::thread::spawn(move || {
                     let _ = post.send(&message, None, None);
@@ -1153,9 +1173,16 @@ impl Server {
                 let mut line =
                     serde_json::to_vec(message).map_err(|e| WaitError::Other(e.to_string()))?;
                 line.push(b'\n');
-                stdin
-                    .write_all(&line)
-                    .map_err(|e| WaitError::Other(format!("the server stopped: {e}")))?;
+                let limit = control.left(deadlines::PIPE_WRITE.get());
+                let written = match stdin {
+                    Some(pipe) => write_bounded(pipe, &line, limit),
+                    None => Err(io::ErrorKind::BrokenPipe.into()),
+                };
+                written.map_err(|e| {
+                    // Part of the message may be in the pipe: nothing more can be said to it.
+                    *stdin = None;
+                    WaitError::Other(format!("cannot write to the server: {e}"))
+                })?;
                 Ok(None)
             }
             Link::Http {
@@ -1309,6 +1336,10 @@ impl Server {
         control: &Control,
     ) -> Result<Value, CallError> {
         let mut reinitialized = false;
+        // One absolute end for the request, the second try after a forgotten session included.
+        let total = control.left(max_deadline.map_or(timeout, |cap| cap.max(timeout)));
+        let until = Instant::now() + total;
+        let timeout = timeout.min(total);
         loop {
             self.next_id += 1;
             let id = self.next_id;
@@ -1316,10 +1347,10 @@ impl Server {
             if let (Some(token), Some(obj)) = (&progress_token, params.as_object_mut()) {
                 obj.insert("_meta".into(), json!({"progressToken": token}));
             }
-            let hard_timeout = max_deadline.map_or(timeout, |cap| cap.max(timeout));
+            let left = until.saturating_duration_since(Instant::now());
             let budget = Budget {
-                timeout,
-                hard_timeout,
+                timeout: timeout.min(left),
+                hard_timeout: left,
                 progress_token: progress_token.as_deref(),
             };
             let message = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
@@ -1360,7 +1391,7 @@ impl Server {
                         WaitError::TimedOut { .. } => self.send_cancelled(id, "request timed out"),
                         WaitError::SessionExpired(_) | WaitError::Other(_) => {}
                     }
-                    return Err(err.into_call_error(method, timeout, hard_timeout));
+                    return Err(err.into_call_error(method, timeout, total));
                 }
             };
             if let Some(error) = reply.get("error") {
@@ -2500,6 +2531,7 @@ mod tests {
     use proto::connectors::ToolFilter;
     use std::collections::BTreeMap;
     use std::fs;
+    use std::io::Write;
     use std::net::{TcpListener, TcpStream};
     use std::os::unix::fs::PermissionsExt;
     use std::path::PathBuf;
@@ -5450,5 +5482,49 @@ done
         )
         .unwrap_err();
         assert_eq!(err, "failed");
+    }
+
+    #[test]
+    fn a_cancel_cut_off_half_way_closes_the_pipe_to_the_server() {
+        // A server that reads nothing: its pipe takes the start of a long message and no more.
+        let mut child = Command::new("sleep")
+            .arg("30")
+            .stdin(Stdio::piped())
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let stdin = child.stdin.take().unwrap();
+        set_nonblocking(&stdin).unwrap();
+        let (_tx, messages) = mpsc::sync_channel(1);
+        let mut server = Server {
+            link: Link::Stdio {
+                child: None,
+                stdin: Some(stdin),
+                messages,
+            },
+            next_id: 0,
+            tools: Vec::new(),
+            capabilities: [true, false, false],
+            stale: false,
+            capabilities_changed: false,
+            instructions: None,
+        };
+
+        server.send_cancelled(1, &"x".repeat(4 << 20));
+        // Closed at once: a later message would follow half of this one, should the server read on.
+        assert!(matches!(server.link, Link::Stdio { stdin: None, .. }));
+        let next = server.send(
+            &json!({"jsonrpc": "2.0", "method": "ping"}),
+            None,
+            Budget::fixed(Duration::from_secs(1)),
+            &Control::default(),
+        );
+
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert!(
+            matches!(&next, Err(WaitError::Other(why)) if why.contains("cannot write")),
+            "nothing more is written to that server"
+        );
     }
 }

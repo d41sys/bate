@@ -161,7 +161,7 @@ fn the_palette_opens_on_the_commands_and_closes_on_escape() {
     );
     key(&mut w, "Escape");
     assert!(!has_key(&mut w.rt, palette::PANEL), "Escape closes it");
-    assert_eq!(screen(&w), Screen::Chat);
+    assert_eq!(screen(&w), Screen::Today);
 }
 
 #[test]
@@ -180,9 +180,9 @@ fn nothing_else_runs_behind_the_palette() {
     let mut w = world();
     open_palette(&mut w);
     chord(&mut w, KeyEvent::new("n").cmd());
-    assert_eq!(screen(&w), Screen::Chat, "⌘N waits");
+    assert_eq!(screen(&w), Screen::Today, "⌘N waits");
     chord(&mut w, KeyEvent::new(",").cmd());
-    assert_eq!(screen(&w), Screen::Chat, "⌘, waits");
+    assert_eq!(screen(&w), Screen::Today, "⌘, waits");
     assert!(has_key(&mut w.rt, palette::PANEL));
 }
 
@@ -875,7 +875,7 @@ fn shift_command_n_opens_another_window_with_its_own_connection() {
         });
         rt.finish_rows();
         assert_eq!(rt.state().state.open, None, "nothing is open in it");
-        assert_eq!(rt.state().screen, Screen::Chat);
+        assert_eq!(rt.state().screen, Screen::Today);
         assert!(rt.press_key("bot-b2"), "its sidebar lists the bots");
     }
     settle(&mut second.runtime(), |a| a.state.loaded && a.state.idle());

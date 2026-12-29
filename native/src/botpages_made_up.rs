@@ -74,13 +74,13 @@ fn world() -> Held {
                 "enabled": true, "webhook": false, "chat": true,
                 "schedule": {"frequency": "daily", "interval": 1, "time": "08:00"},
                 "nextRunMs": picture_now() + 14 * 3_600_000,
-                "lastRun": {"atMs": ago(600), "outcome": "sent", "by": "schedule",
+                "lastRun": {"atMs": ago(600), "outcome": "done", "by": "schedule",
                     "tokens": {"input": 18200, "cached": 12000, "output": 640}}}),
             json!({"id": "r2", "name": "Check Quill's work",
                 "prompt": "Read Quill's last answer and say what is missing.",
                 "enabled": true, "webhook": false, "chat": false,
                 "after": {"bot": "b2", "outcome": "done"},
-                "lastRun": {"atMs": ago(180), "outcome": "sent", "by": "after"}}),
+                "lastRun": {"atMs": ago(180), "outcome": "done", "by": "after"}}),
             json!({"id": "r3", "name": "New issues",
                 "prompt": "A tracker issue was opened or changed: say what it needs.",
                 "enabled": false, "webhook": false, "chat": false,
@@ -91,13 +91,13 @@ fn world() -> Held {
     );
     h.routines.insert("b2".into(), Vec::new());
     h.runs = vec![
-        json!({"atMs": ago(600), "outcome": "sent", "by": "schedule",
+        json!({"atMs": ago(600), "outcome": "done", "by": "schedule",
             "tokens": {"input": 18200, "cached": 12000, "output": 640},
             "structuredOutput": {"open": 3, "items": [{"title": "Fix the updater"}, {"title": "Check the manifest"}]},
             "diff": {"changes": [
                 {"path": "open", "before": "2", "after": "3"},
                 {"path": "items[1]", "after": "{\"title\":\"Check the manifest\"}"}]}}),
-        json!({"atMs": ago(2040), "outcome": "sent", "by": "user",
+        json!({"atMs": ago(2040), "outcome": "done", "by": "user",
             "structuredOutput": {"open": 2, "items": [{"title": "Fix the updater"}]}}),
         json!({"atMs": ago(3480), "outcome": "skipped", "reason": "busy"}),
     ];
@@ -260,7 +260,7 @@ fn routines(service: &Fixture, held: &Arc<Mutex<Held>>) {
     service.answer_with("run_routine", move |_, request| {
         let mut h = h.lock().expect("lock");
         let bot = text(request, "bot").to_owned();
-        let run = json!({"atMs": picture_now(), "outcome": "sent", "by": "user"});
+        let run = json!({"atMs": picture_now(), "outcome": "done", "by": "user"});
         if let Some(r) = h
             .routines
             .entry(bot.clone())

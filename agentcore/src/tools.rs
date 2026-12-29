@@ -1,5 +1,6 @@
 //! The engine's tools: `read`, `write`, `edit`, `run`, `search`, `find_files`, `apply_patch`, `web_fetch`.
 
+use crate::files::{self, Binding, Change, Journal};
 use crate::safety::{WorkspaceIgnore, check_shell_hardline, check_workspace_path};
 use proto::permissions::Kind;
 use proto::safety::{check_credential_path, check_credential_search_root};
@@ -55,14 +56,15 @@ const TAIL: usize = OUTPUT_CAP - HEAD;
 #[derive(Default)]
 pub struct Control {
     aborted: AtomicBool,
+    /// When what is running must be over, whatever its own timeout allows.
+    pub until: Mutex<Option<Instant>>,
     /// Process group of the running command.
     group: Mutex<Option<i32>>,
     /// The question the turn waits on, so `answer` can refuse any other.
     pub question: Mutex<Option<String>>,
-    /// Files the last `write`, `edit`, or `apply_patch` changed, with their earlier text; the turn takes them.
-    /// `None` for a file it changed and could not keep: then the call keeps none, so an undo
-    /// never puts back only some of its files.
-    pub kept: Mutex<Vec<Option<Kept>>>,
+    /// The operation of the last `write`, `edit`, or `apply_patch` that changed a file (or may
+    /// have), which the call's `tool_end` names for its undo; the turn takes it.
+    pub undo: Mutex<Option<String>>,
     /// An image loaded by `read` or an MCP tool, for the turn to attach as multimodal content for the model.
     pub image: Mutex<Option<ImageData>>,
     /// Files read or modified by `read`, `write`, `edit`, or `apply_patch` during the current call.
@@ -75,20 +77,19 @@ pub struct ImageData {
     pub data: String,
 }
 
-/// A file as a `write` or `edit` found it, and a hash of what they left (`Event::Kept`).
-pub struct Kept {
-    pub path: String,
-    pub earlier: Option<String>,
-    /// `None`: the change left no file.
-    pub after: Option<String>,
-}
-
 impl Control {
     pub fn abort(&self) {
         self.aborted.store(true, Ordering::SeqCst);
         if let Some(group) = *lock(&self.group) {
             kill_group(group);
         }
+    }
+
+    /// `limit`, or what is left until `until` when that is less.
+    pub fn left(&self, limit: Duration) -> Duration {
+        lock(&self.until).map_or(limit, |until| {
+            limit.min(until.saturating_duration_since(Instant::now()))
+        })
     }
 
     pub fn aborted(&self) -> bool {
@@ -239,6 +240,7 @@ pub fn run(
     dir: &Path,
     bot_dir: &Path,
     control: &Control,
+    authorised: Option<(&Binding, &dyn Journal)>,
 ) -> Result<String, String> {
     let text = |k: &str| {
         args.get(k)
@@ -281,7 +283,7 @@ pub fn run(
                     .unwrap_or_default();
                 *lock(&control.image) = Some(ImageData {
                     mime,
-                    data: base64_encode(&bytes),
+                    data: proto::base64::encode(&bytes),
                 });
                 return Ok(format!(
                     "Image: {} ({mime}{dims}, {} bytes)",
@@ -331,12 +333,11 @@ pub fn run(
             let p = path("path", true)?;
             let content = text("content")?;
             check_memory_write_policy(bot_dir, dir, &p, Some(content))?;
-            let before = earlier(&p);
-            if let Some(parent) = p.parent() {
-                fs::create_dir_all(parent).map_err(at(parent))?;
-            }
-            fs::write(&p, content).map_err(at(&p))?;
-            keep(control, &p, before, Some(content));
+            let (binding, journal) = authorised.ok_or("write runs only once it is allowed")?;
+            binding.check()?;
+            let before = files::current(&binding.path)?;
+            let after = content.as_bytes().to_vec();
+            replace(binding, &p, before, after, control, journal)?;
             Ok(format!("wrote {} bytes to {}", content.len(), p.display()))
         }
         "edit" => {
@@ -370,8 +371,13 @@ pub fn run(
                 };
             // Refuse read-only notes, symlinks, and hardlinks before reading or matching hunks.
             check_memory_write_policy_op(bot_dir, dir, &p, MemoryOp::PreEdit)?;
-            let before = earlier(&p);
-            let mut content = fs::read_to_string(&p).map_err(at(&p))?;
+            let (binding, journal) = authorised.ok_or("edit runs only once it is allowed")?;
+            binding.check()?;
+            let before = files::current(&binding.path)?;
+            let mut content = match before.clone() {
+                Some(bytes) => editable(bytes, &p.display().to_string())?,
+                None => return Err(format!("{}: No such file or directory", p.display())),
+            };
             let crlf = content.contains("\r\n");
             let count = specs.len();
             for (idx, (old, new, all)) in specs.into_iter().enumerate() {
@@ -393,8 +399,7 @@ pub fn run(
                     .map_err(|e| format!("{prefix}{e}"))?;
             }
             check_memory_write_policy(bot_dir, dir, &p, Some(&content))?;
-            fs::write(&p, &content).map_err(at(&p))?;
-            keep(control, &p, before, Some(&content));
+            replace(binding, &p, before, content.into_bytes(), control, journal)?;
             if count > 1 {
                 Ok(format!("edited {} ({count} edits)", p.display()))
             } else {
@@ -500,6 +505,11 @@ pub fn run(
     }
 }
 
+/// Binds the file a `write` or `edit` of `raw` would change, for authorising it.
+pub fn bind_target(dir: &Path, raw: &str) -> Result<Binding, String> {
+    files::bind(&checked_path(dir, raw, true)?)
+}
+
 fn checked_path(dir: &Path, raw: &str, for_write: bool) -> Result<PathBuf, String> {
     if raw == "~" || raw.starts_with("~/") {
         check_credential_path(Path::new(raw))?;
@@ -509,6 +519,34 @@ fn checked_path(dir: &Path, raw: &str, for_write: bool) -> Result<PathBuf, Strin
     check_credential_path(&p)?;
     check_workspace_path(&p, dir, for_write)?;
     Ok(p)
+}
+
+/// The text of the bytes of a file, to change a piece of it.
+fn editable(bytes: Vec<u8>, label: &str) -> Result<String, String> {
+    String::from_utf8(bytes).map_err(|_| {
+        format!("{label}: not UTF-8 text, so it cannot be edited; `write` replaces it whole")
+    })
+}
+
+/// Replaces the bytes of the bound file, which the person knows as `label`.
+fn replace(
+    binding: &Binding,
+    label: &Path,
+    before: Option<Vec<u8>>,
+    after: Vec<u8>,
+    control: &Control,
+    journal: &dyn Journal,
+) -> Result<(), String> {
+    let change = Change {
+        binding: binding.clone(),
+        label: label.display().to_string(),
+        before,
+        after: Some(after),
+        new_mode: None,
+    };
+    let (operation, result) = files::apply(vec![change], journal);
+    *lock(&control.undo) = operation;
+    result
 }
 
 /// Maximum bytes read from an existing memory note when enforcing bot write policy.
@@ -536,7 +574,7 @@ fn clean_lexical(path: &Path) -> PathBuf {
 /// Resolves `path` component-by-component following OS symlink semantics (never collapsing `..`
 /// lexically across a symlink before canonicalizing it). Only non-existent tail components after
 /// the deepest existing prefix are collapsed lexically.
-fn resolve_kernel_path(path: &Path, follow_leaf_symlink: bool) -> Option<PathBuf> {
+pub(crate) fn resolve_kernel_path(path: &Path, follow_leaf_symlink: bool) -> Option<PathBuf> {
     let comps: Vec<Component<'_>> = path.components().collect();
     if comps.is_empty() {
         return None;
@@ -1078,7 +1116,7 @@ pub fn load_image_in(work: &Path, rel: &str) -> Option<ImageData> {
     let mime = detect_image_mime(&bytes)?;
     Some(ImageData {
         mime,
-        data: base64_encode(&bytes),
+        data: proto::base64::encode(&bytes),
     })
 }
 
@@ -1141,31 +1179,6 @@ fn image_dimensions(mime: &str, bytes: &[u8]) -> Option<(u32, u32)> {
         }
         _ => None,
     }
-}
-
-/// Standard RFC 4648 base64 encoder (no external dependency).
-fn base64_encode(input: &[u8]) -> String {
-    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
-    for chunk in input.chunks(3) {
-        let b0 = chunk[0] as u32;
-        let b1 = *chunk.get(1).unwrap_or(&0) as u32;
-        let b2 = *chunk.get(2).unwrap_or(&0) as u32;
-        let triple = (b0 << 16) | (b1 << 8) | b2;
-        out.push(TABLE[((triple >> 18) & 0x3f) as usize] as char);
-        out.push(TABLE[((triple >> 12) & 0x3f) as usize] as char);
-        out.push(if chunk.len() > 1 {
-            TABLE[((triple >> 6) & 0x3f) as usize] as char
-        } else {
-            '='
-        });
-        out.push(if chunk.len() > 2 {
-            TABLE[(triple & 0x3f) as usize] as char
-        } else {
-            '='
-        });
-    }
-    out
 }
 
 /// Custom `ureq` resolver that resolves DNS once and pins only validated public addresses,
@@ -1635,33 +1648,6 @@ fn matches(out: &str) -> String {
     kept
 }
 
-/// The text of the file at `p` before a change, to keep: `Some(None)` when there is no file,
-/// `None` when it is not kept (over `MAX_FILE`, not text, a link, not a plain file).
-fn earlier(p: &Path) -> Option<Option<String>> {
-    match fs::symlink_metadata(p) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Some(None),
-        Ok(m) if m.is_file() && m.len() <= proto::undo::MAX_FILE => {
-            fs::read_to_string(p).ok().map(Some)
-        }
-        _ => None,
-    }
-}
-
-/// Notes what a change to `p` left (`after`, `None` when it removed the file), for the turn to
-/// send with the earlier text, or that the change could not be kept. The path is the file's
-/// real one, so that nothing above it can be a link later.
-fn keep(control: &Control, p: &Path, earlier: Option<Option<String>>, after: Option<&str>) {
-    let kept = earlier.and_then(|earlier| {
-        let path = p.parent()?.canonicalize().ok()?.join(p.file_name()?);
-        Some(Kept {
-            path: path.to_str()?.to_owned(),
-            earlier,
-            after: after.map(|a| proto::undo::digest(a.as_bytes())),
-        })
-    });
-    lock(&control.kept).push(kept);
-}
-
 /// Why a `find_files` walk stopped before looking at everything.
 #[derive(Clone, Copy, PartialEq)]
 enum Stop {
@@ -1881,14 +1867,14 @@ enum StagedOp {
     Write {
         rel: String,
         path: PathBuf,
-        before: Option<Option<String>>,
-        content: String,
+        before: Option<Vec<u8>>,
+        content: Vec<u8>,
         created: bool,
     },
     Delete {
         rel: String,
         path: PathBuf,
-        before: Option<Option<String>>,
+        before: Option<Vec<u8>>,
     },
 }
 
@@ -2546,8 +2532,8 @@ fn stage_op(
     staged: &mut Vec<StagedOp>,
     seen_paths: &mut HashMap<PathBuf, usize>,
     path: PathBuf,
-    disk_before: Option<Option<String>>,
-    make: impl FnOnce(Option<Option<String>>, PathBuf) -> StagedOp,
+    disk_before: Option<Vec<u8>>,
+    make: impl FnOnce(Option<Vec<u8>>, PathBuf) -> StagedOp,
 ) {
     if let Some(&idx) = seen_paths.get(&path) {
         let orig_before = match &staged[idx] {
@@ -2565,7 +2551,7 @@ fn stage_op(
 fn plan_patch(dir: &Path, bot_dir: &Path, patch: &str) -> Result<Vec<StagedOp>, String> {
     let ops = parse_patch(patch)?;
     let mut staged: Vec<StagedOp> = Vec::with_capacity(ops.len());
-    let mut overlay: HashMap<PathBuf, Option<String>> = HashMap::new();
+    let mut overlay: HashMap<PathBuf, Option<Vec<u8>>> = HashMap::new();
     let mut seen_paths: HashMap<PathBuf, usize> = HashMap::new();
 
     for op in ops {
@@ -2580,7 +2566,8 @@ fn plan_patch(dir: &Path, bot_dir: &Path, patch: &str) -> Result<Vec<StagedOp>, 
                 if exists {
                     return Err(format!("cannot add `{rel}`: file already exists"));
                 }
-                let before = earlier(&p);
+                let before = files::current(&p)?;
+                let content = content.into_bytes();
                 overlay.insert(p.clone(), Some(content.clone()));
                 stage_op(&mut staged, &mut seen_paths, p, before, |before, path| {
                     StagedOp::Write {
@@ -2607,7 +2594,7 @@ fn plan_patch(dir: &Path, bot_dir: &Path, patch: &str) -> Result<Vec<StagedOp>, 
                         }
                     }
                 }
-                let before = earlier(&p);
+                let before = files::current(&p)?;
                 overlay.insert(p.clone(), None);
                 stage_op(&mut staged, &mut seen_paths, p, before, |before, path| {
                     StagedOp::Delete { rel, path, before }
@@ -2620,13 +2607,18 @@ fn plan_patch(dir: &Path, bot_dir: &Path, patch: &str) -> Result<Vec<StagedOp>, 
             } => {
                 let src = resolve_patch_path(dir, &rel)?;
                 let current = match overlay.get(&src) {
-                    Some(Some(text)) => text.clone(),
+                    Some(Some(bytes)) => bytes.clone(),
                     Some(None) => {
                         return Err(format!("cannot update `{rel}`: file was deleted"));
                     }
-                    None => fs::read_to_string(&src).map_err(at(&src))?,
+                    None => files::current(&src)?
+                        .ok_or_else(|| format!("cannot update `{rel}`: file does not exist"))?,
                 };
-                let updated = apply_hunks(&current, &hunks, &rel)?;
+                // A move without hunks takes the file as it is, text or not.
+                let updated = match hunks.is_empty() {
+                    true => current,
+                    false => apply_hunks(&editable(current, &rel)?, &hunks, &rel)?.into_bytes(),
+                };
                 if let Some(dest_rel) = move_to {
                     let dest = resolve_patch_path(dir, &dest_rel)?;
                     if dest != src {
@@ -2640,8 +2632,8 @@ fn plan_patch(dir: &Path, bot_dir: &Path, patch: &str) -> Result<Vec<StagedOp>, 
                                 "cannot move `{rel}` to `{dest_rel}`: target is a directory"
                             ));
                         }
-                        let src_before = earlier(&src);
-                        let dest_before = earlier(&dest);
+                        let src_before = files::current(&src)?;
+                        let dest_before = files::current(&dest)?;
                         overlay.insert(src.clone(), None);
                         overlay.insert(dest.clone(), Some(updated.clone()));
                         stage_op(
@@ -2667,7 +2659,7 @@ fn plan_patch(dir: &Path, bot_dir: &Path, patch: &str) -> Result<Vec<StagedOp>, 
                         continue;
                     }
                 }
-                let before = earlier(&src);
+                let before = files::current(&src)?;
                 overlay.insert(src.clone(), Some(updated.clone()));
                 stage_op(&mut staged, &mut seen_paths, src, before, |before, path| {
                     StagedOp::Write {
@@ -2686,7 +2678,8 @@ fn plan_patch(dir: &Path, bot_dir: &Path, patch: &str) -> Result<Vec<StagedOp>, 
     for op in &staged {
         match op {
             StagedOp::Write { path, content, .. } => {
-                check_memory_write_policy(bot_dir, dir, path, Some(content))?;
+                let text = String::from_utf8_lossy(content);
+                check_memory_write_policy(bot_dir, dir, path, Some(&text))?;
             }
             StagedOp::Delete { path, .. } => {
                 check_memory_write_policy(bot_dir, dir, path, None)?;
@@ -2725,67 +2718,70 @@ fn check_collisions(staged: &[StagedOp]) -> Result<(), String> {
     Ok(())
 }
 
-/// The files `apply_patch` would change, each once, in the order the patch names them: full
-/// paths with no link in them, each asked about on its own. The patch is checked whole first,
-/// so one that cannot apply asks nothing.
-pub fn patch_targets(dir: &Path, bot_dir: &Path, patch: &str) -> Result<Vec<String>, String> {
+/// The files `apply_patch` would change, each once, in the order the patch names them, bound:
+/// each is asked about on its own, by its full path with no link in it. The patch is checked
+/// whole first, so one that cannot apply asks nothing.
+pub fn patch_targets(dir: &Path, bot_dir: &Path, patch: &str) -> Result<Vec<Binding>, String> {
     targets(&plan_patch(dir, bot_dir, patch)?)
 }
 
-fn targets(staged: &[StagedOp]) -> Result<Vec<String>, String> {
+fn targets(staged: &[StagedOp]) -> Result<Vec<Binding>, String> {
     staged
         .iter()
         .map(|op| {
             let (StagedOp::Write { path, .. } | StagedOp::Delete { path, .. }) = op;
-            path.to_str()
-                .map(str::to_owned)
-                .ok_or_else(|| format!("{}: not a UTF-8 path", path.display()))
+            files::bind(path)
         })
         .collect()
 }
 
-/// Applies `patch` as `plan_patch` stages it now and keeps `Event::Kept` copies of every file.
+/// Applies `patch` as `plan_patch` stages it now, with every file's earlier content kept first.
 /// Planned again so edits made while the user was asked are picked up, but written only when it
-/// still changes exactly the `approved` files (`patch_targets`): a folder swapped for a link
-/// meanwhile would send a write where nobody allowed it.
+/// still changes exactly the `approved` files (`patch_targets`), each still the one that was
+/// approved: a folder swapped for a link meanwhile would send a write where nobody allowed it.
 pub fn apply_patch(
     dir: &Path,
     bot_dir: &Path,
     patch: &str,
-    approved: &[String],
+    approved: &[Binding],
     control: &Control,
+    journal: &dyn Journal,
 ) -> Result<String, String> {
+    const CHANGED: &str = "The files changed while you were asked; nothing was written.";
     let staged = plan_patch(dir, bot_dir, patch)?;
-    if targets(&staged)? != approved {
-        return Err("The files changed while you were asked; nothing was written.".into());
+    let now = targets(&staged)?;
+    if !now
+        .iter()
+        .map(|b| &b.path)
+        .eq(approved.iter().map(|b| &b.path))
+    {
+        return Err(CHANGED.into());
     }
     let mut summary = Vec::with_capacity(staged.len());
-    for op in staged {
-        match op {
+    let mut changes = Vec::with_capacity(staged.len());
+    for (op, binding) in staged.into_iter().zip(approved) {
+        let (label, before, after, tag) = match op {
             StagedOp::Write {
                 rel,
-                path,
                 before,
                 content,
                 created,
-            } => {
-                if let Some(parent) = path.parent() {
-                    fs::create_dir_all(parent).map_err(at(parent))?;
-                }
-                fs::write(&path, &content).map_err(at(&path))?;
-                keep(control, &path, before, Some(&content));
-                let tag = if created { "A" } else { "M" };
-                summary.push(format!("{tag} {rel}"));
-            }
-            StagedOp::Delete { rel, path, before } => {
-                if before != Some(None) {
-                    fs::remove_file(&path).map_err(at(&path))?;
-                    keep(control, &path, before, None);
-                }
-                summary.push(format!("D {rel}"));
-            }
-        }
+                ..
+            } => (rel, before, Some(content), if created { "A" } else { "M" }),
+            StagedOp::Delete { rel, before, .. } => (rel, before, None, "D"),
+        };
+        summary.push(format!("{tag} {label}"));
+        changes.push(Change {
+            binding: binding.clone(),
+            label,
+            before,
+            after,
+            new_mode: None,
+        });
     }
+    let (operation, result) = files::apply(changes, journal);
+    *lock(&control.undo) = operation;
+    result?;
     Ok(format!(
         "applied patch ({} files):\n{}",
         summary.len(),
@@ -3328,6 +3324,8 @@ fn capture_with_spill_dir(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::files::tests::Ledger;
+    use proto::undo::Copy;
     use serde_json::json;
     use std::fs;
     use std::path::PathBuf;
@@ -3340,18 +3338,52 @@ mod tests {
     }
 
     fn call(name: &str, args: Value, dir: &Path) -> Result<String, String> {
+        run_as_allowed(
+            name,
+            args,
+            dir,
+            dir,
+            &Control::default(),
+            &Ledger::default(),
+        )
+    }
+
+    /// As a turn runs it once allowed: what `write` or `edit` changes is bound first.
+    fn run_as_allowed(
+        name: &str,
+        args: Value,
+        dir: &Path,
+        bot_dir: &Path,
+        control: &Control,
+        ledger: &Ledger,
+    ) -> Result<String, String> {
+        let binding = match name {
+            "write" | "edit" => Some(bind_target(dir, args["path"].as_str().unwrap())?),
+            _ => None,
+        };
+        let authorised = binding.as_ref().map(|b| (b, ledger as &dyn Journal));
         run(
             name,
             args.as_object().unwrap(),
             dir,
-            dir,
-            &Control::default(),
+            bot_dir,
+            control,
+            authorised,
         )
     }
 
-    /// Applies `patch` as if the user approved every file it names.
     fn apply(dir: &Path, patch: &str, control: &Control) -> Result<String, String> {
-        apply_patch(dir, dir, patch, &patch_targets(dir, dir, patch)?, control)
+        apply_kept(dir, patch, control, &Ledger::default())
+    }
+
+    fn apply_kept(
+        dir: &Path,
+        patch: &str,
+        control: &Control,
+        ledger: &Ledger,
+    ) -> Result<String, String> {
+        let approved = patch_targets(dir, dir, patch)?;
+        apply_patch(dir, dir, patch, &approved, control, ledger)
     }
 
     #[test]
@@ -3503,11 +3535,11 @@ mod tests {
         fs::remove_dir_all(&d).unwrap();
     }
 
-    /// Runs `write` or `edit` and gives what the call kept of the file.
-    fn kept(name: &str, args: Value, dir: &Path) -> Option<Kept> {
-        let control = Control::default();
-        run(name, args.as_object().unwrap(), dir, dir, &control).unwrap();
-        lock(&control.kept).pop().flatten()
+    /// Runs `write` or `edit` and gives the copy the service was asked to keep.
+    fn kept(name: &str, args: Value, dir: &Path) -> Result<Copy, String> {
+        let ledger = Ledger::default();
+        run_as_allowed(name, args, dir, dir, &Control::default(), &ledger)?;
+        Ok(lock(&ledger.0).pop().expect("a copy"))
     }
 
     #[test]
@@ -3519,40 +3551,51 @@ mod tests {
         assert_eq!(made.path, d.join("sub/a.txt").to_str().unwrap());
         assert_eq!(made.after, Some(proto::undo::digest(b"one")));
         let over = kept("write", json!({"path": "sub/a.txt", "content": "two"}), &d).unwrap();
-        assert_eq!(over.earlier.as_deref(), Some("one"));
+        assert_eq!(over.earlier.as_deref(), Some(b"one".as_slice()));
         let edit = json!({"path": "sub/a.txt", "old": "two", "new": "three"});
         let edited = kept("edit", edit, &d).unwrap();
-        assert_eq!(edited.earlier.as_deref(), Some("two"));
+        assert_eq!(edited.earlier.as_deref(), Some(b"two".as_slice()));
         assert_eq!(edited.after, Some(proto::undo::digest(b"three")));
         // A failed edit changes nothing and keeps nothing.
         let failed = json!({"path": "sub/a.txt", "old": "nope", "new": "x"});
+        let ledger = Ledger::default();
         let control = Control::default();
-        assert!(run("edit", failed.as_object().unwrap(), &d, &d, &control).is_err());
-        assert!(lock(&control.kept).is_empty());
+        assert!(run_as_allowed("edit", failed, &d, &d, &control, &ledger).is_err());
+        assert!(lock(&ledger.0).is_empty());
         fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]
-    fn a_file_over_the_bound_a_link_and_binary_data_are_changed_without_a_copy() {
+    fn a_file_that_no_undo_could_put_back_is_not_changed() {
         let d = dir("not-kept").canonicalize().unwrap();
         let big = "x".repeat(proto::undo::MAX_FILE as usize + 1);
         fs::write(d.join("big.txt"), &big).unwrap();
         let args = json!({"path": "big.txt", "content": "small"});
-        assert!(kept("write", args, &d).is_none());
-        assert_eq!(fs::read_to_string(d.join("big.txt")).unwrap(), "small");
+        assert!(
+            kept("write", args, &d)
+                .unwrap_err()
+                .contains("too long to keep")
+        );
+        assert_eq!(fs::read_to_string(d.join("big.txt")).unwrap(), big);
         let exactly = "y".repeat(proto::undo::MAX_FILE as usize);
         fs::write(d.join("edge.txt"), &exactly).unwrap();
         let args = json!({"path": "edge.txt", "content": "z"});
-        assert_eq!(kept("write", args, &d).unwrap().earlier, Some(exactly));
-        // A link: the change goes through it, and what it points at is not the link's own text.
+        assert_eq!(
+            kept("write", args, &d).unwrap().earlier,
+            Some(exactly.into_bytes())
+        );
+        // A link: what is changed and kept is the file it leads to.
         fs::write(d.join("target.txt"), "t").unwrap();
         std::os::unix::fs::symlink(d.join("target.txt"), d.join("link.txt")).unwrap();
         let args = json!({"path": "link.txt", "content": "u"});
-        assert!(kept("write", args, &d).is_none());
+        let through = kept("write", args, &d).unwrap();
+        assert_eq!(through.path, d.join("target.txt").to_str().unwrap());
         assert_eq!(fs::read_to_string(d.join("target.txt")).unwrap(), "u");
+        assert!(d.join("link.txt").symlink_metadata().unwrap().is_symlink());
         fs::write(d.join("bin"), [0xff, 0xfe, 0x00]).unwrap();
-        let args = json!({"path": "bin", "content": "text"});
-        assert!(kept("write", args, &d).is_none());
+        let args = json!({"path": "bin", "old": "a", "new": "b"});
+        assert!(kept("edit", args, &d).unwrap_err().contains("not UTF-8"));
+        assert_eq!(fs::read(d.join("bin")).unwrap(), [0xff, 0xfe, 0x00]);
         fs::remove_dir_all(&d).unwrap();
     }
 
@@ -3764,11 +3807,11 @@ mod tests {
 
     #[test]
     fn base64_html_and_ssrf_guards_behave_as_expected() {
-        assert_eq!(base64_encode(b""), "");
-        assert_eq!(base64_encode(b"f"), "Zg==");
-        assert_eq!(base64_encode(b"fo"), "Zm8=");
-        assert_eq!(base64_encode(b"foo"), "Zm9v");
-        assert_eq!(base64_encode(b"foobar"), "Zm9vYmFy");
+        assert_eq!(proto::base64::encode(b""), "");
+        assert_eq!(proto::base64::encode(b"f"), "Zg==");
+        assert_eq!(proto::base64::encode(b"fo"), "Zm8=");
+        assert_eq!(proto::base64::encode(b"foo"), "Zm9v");
+        assert_eq!(proto::base64::encode(b"foobar"), "Zm9vYmFy");
 
         let clean = html_to_text(
             "<html><head><style>.a{}</style><script>x=1</script></head><body><!--c--><h1>Hi</h1><p>A &amp; B</p></body></html>",
@@ -4165,22 +4208,23 @@ mod tests {
         let patch = "*** Add File: sub/a.txt\n+a\n*** Add File: b.txt\n+b\n";
         let planned = patch_targets(&d, &d, patch).unwrap();
         let control = Control::default();
+        let ledger = Ledger::default();
         let reversed = [planned[1].clone(), planned[0].clone()];
         for approved in [&planned[..1], &reversed[..]] {
-            let err = apply_patch(&d, &d, patch, approved, &control).unwrap_err();
+            let err = apply_patch(&d, &d, patch, approved, &control, &ledger).unwrap_err();
             assert_eq!(
                 err,
                 "The files changed while you were asked; nothing was written."
             );
         }
         assert!(!d.join("sub/a.txt").exists() && !d.join("b.txt").exists());
-        assert!(lock(&control.kept).is_empty());
+        assert!(lock(&ledger.0).is_empty());
         let err = call("apply_patch", json!({"patch": patch}), &d).unwrap_err();
         assert_eq!(
             err,
             "apply_patch runs only with the files the user approved"
         );
-        apply_patch(&d, &d, patch, &planned, &control).unwrap();
+        apply_patch(&d, &d, patch, &planned, &control, &ledger).unwrap();
         assert_eq!(fs::read_to_string(d.join("sub/a.txt")).unwrap(), "a\n");
         fs::remove_dir_all(&d).unwrap();
     }
@@ -4212,8 +4256,8 @@ mod tests {
 *** Delete File: remove_me.txt
 *** End Patch
 ";
-        let control = Control::default();
-        let summary = apply(&d, patch, &control).unwrap();
+        let ledger = Ledger::default();
+        let summary = apply_kept(&d, patch, &Control::default(), &ledger).unwrap();
         assert!(summary.contains("M a.txt"), "{summary}");
         assert!(summary.contains("A sub/new_name.txt"), "{summary}");
         assert!(summary.contains("D old_name.txt"), "{summary}");
@@ -4235,15 +4279,12 @@ mod tests {
         );
         assert!(!d.join("remove_me.txt").exists());
 
-        let snapshots: Vec<_> = std::mem::take(&mut *lock(&control.kept))
-            .into_iter()
-            .map(Option::unwrap)
-            .collect();
+        let snapshots = std::mem::take(&mut *lock(&ledger.0));
         assert_eq!(snapshots.len(), 5);
         assert_eq!(snapshots[0].path, d.join("a.txt").to_str().unwrap());
         assert_eq!(
             snapshots[0].earlier.as_deref(),
-            Some("alpha\nbeta\ngamma\n")
+            Some(b"alpha\nbeta\ngamma\n".as_slice())
         );
         assert_eq!(
             snapshots[0].after,
@@ -4251,7 +4292,10 @@ mod tests {
         );
 
         assert_eq!(snapshots[1].path, d.join("old_name.txt").to_str().unwrap());
-        assert_eq!(snapshots[1].earlier.as_deref(), Some("line 1\nline 2\n"));
+        assert_eq!(
+            snapshots[1].earlier.as_deref(),
+            Some(b"line 1\nline 2\n".as_slice())
+        );
         assert_eq!(snapshots[1].after, None);
 
         assert_eq!(
@@ -4275,7 +4319,10 @@ mod tests {
         );
 
         assert_eq!(snapshots[4].path, d.join("remove_me.txt").to_str().unwrap());
-        assert_eq!(snapshots[4].earlier.as_deref(), Some("goodbye\n"));
+        assert_eq!(
+            snapshots[4].earlier.as_deref(),
+            Some(b"goodbye\n".as_slice())
+        );
         assert_eq!(snapshots[4].after, None);
 
         fs::remove_dir_all(&d).unwrap();
@@ -4316,8 +4363,8 @@ deleted file mode 100644
 @@ -1,1 +0,0 @@
 -old
 ";
-        let control = Control::default();
-        apply(&d, patch, &control).unwrap();
+        let ledger = Ledger::default();
+        apply_kept(&d, patch, &Control::default(), &ledger).unwrap();
 
         // Trailing spaces on untouched context line are preserved while the changed line updates.
         assert_eq!(
@@ -4330,20 +4377,17 @@ deleted file mode 100644
         );
         assert!(!d.join("obsolete.txt").exists());
 
-        let snapshots: Vec<_> = std::mem::take(&mut *lock(&control.kept))
-            .into_iter()
-            .map(Option::unwrap)
-            .collect();
+        let snapshots = std::mem::take(&mut *lock(&ledger.0));
         assert_eq!(snapshots.len(), 3);
         assert_eq!(snapshots[0].path, d.join("one.rs").to_str().unwrap());
         assert_eq!(
             snapshots[0].earlier.as_deref(),
-            Some("fn a() {\n    let x = 1;  \n    let y = 2;\n}\n")
+            Some(b"fn a() {\n    let x = 1;  \n    let y = 2;\n}\n".as_slice())
         );
         assert_eq!(snapshots[1].path, d.join("added.txt").to_str().unwrap());
         assert_eq!(snapshots[1].earlier, None);
         assert_eq!(snapshots[2].path, d.join("obsolete.txt").to_str().unwrap());
-        assert_eq!(snapshots[2].earlier.as_deref(), Some("old\n"));
+        assert_eq!(snapshots[2].earlier.as_deref(), Some(b"old\n".as_slice()));
         assert_eq!(snapshots[2].after, None);
 
         fs::remove_dir_all(&d).unwrap();
@@ -4369,13 +4413,13 @@ deleted file mode 100644
 +replacement
 *** End Patch
 ";
-        let control = Control::default();
-        let err = apply(&d, failing_patch, &control).unwrap_err();
+        let ledger = Ledger::default();
+        let err = apply_kept(&d, failing_patch, &Control::default(), &ledger).unwrap_err();
         assert!(err.contains("failed to match"), "{err}");
         // Zero writes on disk and zero undo snapshots recorded.
         assert_eq!(fs::read_to_string(d.join("good.txt")).unwrap(), "before\n");
         assert!(!d.join("never_created.txt").exists());
-        assert!(lock(&control.kept).is_empty());
+        assert!(lock(&ledger.0).is_empty());
 
         // Path traversal, outside absolute paths, empty patches, clobbering adds, missing deletes.
         for bad in [
@@ -4897,14 +4941,13 @@ deleted file mode 100644
         let err = check_memory_write_policy(&bot, &work, &sym_sub.join("../prefs.md"), Some("x"))
             .unwrap_err();
         assert!(err.contains("is read-only"), "{err}");
-        let write_err = run(
+        let write_err = run_as_allowed(
             "write",
-            json!({"path": "s/../prefs.md", "content": "hacked"})
-                .as_object()
-                .unwrap(),
+            json!({"path": "s/../prefs.md", "content": "hacked"}),
             &work,
             &bot,
             &Control::default(),
+            &Ledger::default(),
         )
         .unwrap_err();
         assert!(write_err.contains("is read-only"), "{write_err}");

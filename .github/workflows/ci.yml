@@ -31,9 +31,10 @@ jobs:
           persist-credentials: false
       - run: cargo build -p agentcore --locked
 
-  # A `v*` tag publishes `Bate.app` as a GitHub release, signed ad hoc (a Developer ID signature
-  # and notarisation need an Apple account: see `window/bundle.sh`), and with the
-  # `BATE_UPDATE_KEY` secret set, the update feed for it.
+  # A `v*` tag builds nothing for release. It publishes the draft release of that version,
+  # whose archive was built and accepted on a Mac (`window/release.sh`, docs/releases), after
+  # checking it against the SHA-256 recorded in the tagged commit; with the `BATE_UPDATE_KEY`
+  # secret set, the update feed for that file goes with it.
   release:
     if: startsWith(github.ref, 'refs/tags/v')
     needs: check
@@ -44,29 +45,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
-        with:
-          node-version-file: .nvmrc
-      # The tag is the version the running programs report; if the two differ, an updated
-      # app would be offered the same release again.
-      - run: grep -Fqx -- "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
-      # Builds the page, the programs and the app, and signs it. The public half of the update key
-      # is compiled in (unset: the app does not update itself).
-      - run: window/bundle.sh
-        env:
-          BATE_UPDATE_PUBKEY: ${{ vars.BATE_UPDATE_PUBKEY }}
-      # COPYFILE_DISABLE: no `._` files for extended attributes, which the signature does not cover.
-      - run: tar -czf "bate-$GITHUB_REF_NAME-macos-arm64.tar.gz" -C target/release Bate.app
-        env:
-          COPYFILE_DISABLE: 1
-      # With a signing key, the release also carries the feed that installed apps read.
-      - run: |
-          files=(bate-*.tar.gz)
-          if [ -n "$BATE_UPDATE_KEY" ]; then
-            target/release/appd update sign "${files[0]}" "${GITHUB_REF_NAME#v}" > feed.json
-            files+=(feed.json)
-          fi
-          gh release create "$GITHUB_REF_NAME" "${files[@]}" --verify-tag --generate-notes
+      - run: window/release.sh publish "$GITHUB_REF_NAME"
         env:
           GH_TOKEN: ${{ github.token }}
           BATE_UPDATE_KEY: ${{ secrets.BATE_UPDATE_KEY }}

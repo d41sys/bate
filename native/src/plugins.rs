@@ -98,6 +98,38 @@ pub struct Recipe {
     pub description: String,
     pub prompt: String,
     pub plugins: Vec<String>,
+    /// The Apple apps it reads without asking once installed.
+    pub reads: Vec<String>,
+    pub read_only: bool,
+}
+
+impl Recipe {
+    /// What installing it allows, said before the person does: `None` for one that asks for
+    /// nothing.
+    fn allows(&self) -> Option<String> {
+        if self.reads.is_empty() {
+            return None;
+        }
+        let apps: Vec<String> = self.reads.iter().map(|app| label(app)).collect();
+        let runs = match self.read_only {
+            true => {
+                " When it runs on its own, Bate lets nothing act or reach the web through it. An installed agent's own tool servers, and what it does without asking, are not stopped by Bate."
+            }
+            false => "",
+        };
+        Some(format!(
+            "Installing lets this bot read {} without asking.{runs}",
+            apps.join(" and ")
+        ))
+    }
+}
+
+fn label(app: &str) -> String {
+    let mut name = app.to_owned();
+    if let Some(first) = name.get_mut(..1) {
+        first.make_ascii_uppercase();
+    }
+    name
 }
 
 #[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
@@ -132,7 +164,11 @@ pub fn install_plugin_fields(path: &str, sha256: &str) -> Result<Value, String> 
 }
 
 /// Validates and builds the `install_recipe` request payload.
-pub fn install_recipe_fields(bot: &str, recipe_id: &str) -> Result<Value, String> {
+pub fn install_recipe_fields(
+    bot: &str,
+    recipe_id: &str,
+    grant: &[String],
+) -> Result<Value, String> {
     let bot = bot.trim();
     if bot.is_empty() {
         return Err("Choose a bot to install this recipe for.".to_owned());
@@ -141,7 +177,11 @@ pub fn install_recipe_fields(bot: &str, recipe_id: &str) -> Result<Value, String
     if recipe_id.is_empty() {
         return Err("Recipe ID must not be empty.".to_owned());
     }
-    Ok(json!({"bot": bot, "recipeId": recipe_id}))
+    let mut fields = json!({"bot": bot, "recipeId": recipe_id});
+    if !grant.is_empty() {
+        fields["grant"] = json!(grant);
+    }
+    Ok(fields)
 }
 
 /// Enters the Bundles & Recipes tab: watches `list_plugins` and `list_recipes`.
@@ -195,21 +235,31 @@ pub fn after_lines(app: &mut App) {
         app.forms.forget(SHA256_FIELD);
     }
     if app.state.pages.saves.saved(INSTALL_RECIPE_KEY) {
-        let name = app
+        let notice = app
             .state
             .pages
             .saves
             .output(INSTALL_RECIPE_KEY)
-            .and_then(|v| {
-                v["recipe"]["name"]
-                    .as_str()
-                    .or(v["routine"]["name"].as_str())
-            })
-            .unwrap_or("Recipe")
-            .to_owned();
+            .map(installed_notice);
         app.state.pages.saves.edit(INSTALL_RECIPE_KEY);
-        app.plugins.recipe_notice = Some(format!("Installed {name}."));
+        app.plugins.recipe_notice = notice;
     }
+}
+
+/// What is said once a recipe is installed, with what the install left as the person had it.
+fn installed_notice(answer: &Value) -> String {
+    let name = answer["recipe"]["name"]
+        .as_str()
+        .or(answer["routine"]["name"].as_str())
+        .unwrap_or("Recipe");
+    let mut said = format!("Installed {name}.");
+    if answer["changesKept"] == true {
+        said.push_str(" Your changes to its routine are kept.");
+    }
+    if answer["routine"]["enabled"] == false {
+        said.push_str(" Its routine is still switched off.");
+    }
+    said
 }
 
 fn request_preview(app: &mut App) {
@@ -250,9 +300,9 @@ fn confirm_install(app: &mut App, path: &str, sha256: &str) {
     }
 }
 
-fn install_recipe(app: &mut App, recipe_id: &str) {
+fn install_recipe(app: &mut App, recipe_id: &str, grant: &[String]) {
     let bot = effective_recipe_bot(app);
-    match install_recipe_fields(&bot, recipe_id) {
+    match install_recipe_fields(&bot, recipe_id, grant) {
         Ok(fields) => {
             app.plugins.recipe_notice = None;
             app.state.pages.saves.edit(INSTALL_RECIPE_KEY);
@@ -604,17 +654,25 @@ pub fn body(app: &App, cx: &Cx, k: &Tokens) -> V {
                             .collect();
                         lines.push(addons::small(k, &format!("Uses: {}", deps.join(", "))));
                     }
-                    let rid = r.id.clone();
+                    let allows = r.allows();
+                    let install = match &allows {
+                        Some(said) => {
+                            lines.push(addons::small(k, said));
+                            "Allow and Install"
+                        }
+                        None => "Install",
+                    };
+                    let (rid, grant) = (r.id.clone(), r.reads.clone());
                     let btn = forms::action(
                         k,
                         format!("addons-recipe-install-{}", r.id),
-                        "Install",
+                        install,
                         Kind::Fill,
                         true,
                         can_install && !app.state.pages.saves.busy(INSTALL_RECIPE_KEY),
                     )
-                    .label(format!("Install recipe {}", r.name))
-                    .on_press(move |app: &mut App| install_recipe(app, &rid));
+                    .label(format!("{install} recipe {}", r.name))
+                    .on_press(move |app: &mut App| install_recipe(app, &rid, &grant));
                     addons::tile(
                         k,
                         format!("addons-recipe-{}", r.id),
@@ -644,6 +702,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn an_install_says_what_it_left_as_the_person_had_it() {
+        let said = |kept: bool, enabled: bool| {
+            installed_notice(&json!({"recipe": {"name": "Morning Brief"},
+                "routine": {"enabled": enabled}, "changesKept": kept}))
+        };
+        assert_eq!(said(false, true), "Installed Morning Brief.");
+        assert_eq!(
+            said(true, true),
+            "Installed Morning Brief. Your changes to its routine are kept."
+        );
+        assert_eq!(
+            said(false, false),
+            "Installed Morning Brief. Its routine is still switched off."
+        );
+        assert_eq!(
+            said(true, false),
+            "Installed Morning Brief. Your changes to its routine are kept. Its routine is still switched off."
+        );
+    }
+
+    #[test]
     fn plugin_and_recipe_payload_builders_validate_inputs() {
         let sha = "a".repeat(64);
         assert_eq!(
@@ -657,10 +736,10 @@ mod tests {
         assert!(preview_plugin_fields("   ", "").is_err());
         assert!(preview_plugin_fields("/tmp/demo.mcpb", "not-a-sha").is_err());
         assert_eq!(
-            install_recipe_fields("b1", "daily-brief").unwrap(),
-            json!({"bot": "b1", "recipeId": "daily-brief"})
+            install_recipe_fields("b1", "daily-brief", &["mail".into()]).unwrap(),
+            json!({"bot": "b1", "recipeId": "daily-brief", "grant": ["mail"]})
         );
-        assert!(install_recipe_fields("", "daily-brief").is_err());
-        assert!(install_recipe_fields("b1", "").is_err());
+        assert!(install_recipe_fields("", "daily-brief", &[]).is_err());
+        assert!(install_recipe_fields("b1", "", &[]).is_err());
     }
 }

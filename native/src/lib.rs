@@ -5,17 +5,21 @@
 pub mod attach;
 pub mod attention;
 pub mod bridge;
+pub mod brief;
 pub mod chat;
 pub mod conversations;
 pub mod live_strip;
 pub mod models;
 pub mod nav;
+pub mod notes;
 pub mod resource;
 pub mod reveal;
 pub mod service;
 pub mod state;
+pub mod study;
 pub mod system;
 pub mod times;
+pub mod today;
 pub mod voice;
 pub mod zone;
 
@@ -76,6 +80,7 @@ pub mod settings_sample;
 pub mod settings_shortcuts;
 #[cfg(feature = "gui")]
 pub mod settings_updates;
+pub mod settings_vault;
 #[cfg(feature = "gui")]
 pub mod settings_voice;
 #[cfg(feature = "gui")]

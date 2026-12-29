@@ -8,7 +8,7 @@
 //! what is on view. Nothing here changes a file: the service's `undo_change` does, and the
 //! comments go back to the bot as a message.
 
-mod diff;
+pub(crate) mod diff;
 
 use crate::app::App;
 use crate::chat::{self, Call};
@@ -1198,7 +1198,7 @@ fn summary(app: &App, k: &Tokens, path: &str, first: bool) -> V {
 
 /// The width of the column of line numbers of a file: at least `5ch`, and the digits of the
 /// largest number with the button's padding.
-fn gutter(rows: &[Row]) -> f32 {
+pub(crate) fn gutter(rows: &[Row]) -> f32 {
     let ch = MONO_ADVANCE * SIZE_SMALL;
     let digits = rows
         .iter()

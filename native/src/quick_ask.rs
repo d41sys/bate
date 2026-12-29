@@ -444,6 +444,8 @@ fn panel(of: &App, main: Proxy<App>) -> Rc<Window<App>> {
 /// The panel's runtime for a picture or a script: nothing of the main window is behind it.
 pub fn runtime(mut app: App, size: (f32, f32), scale: f32, dark: bool) -> Runtime<App> {
     app.panel = Some(Panel::new(None, None));
+    // The panel shows no screen of the window's.
+    app.land = false;
     let mut rt = Runtime::new(app, view as fn(&App, &Cx) -> V, size, scale, dark);
     prepare(&mut rt);
     rt

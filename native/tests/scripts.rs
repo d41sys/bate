@@ -55,6 +55,11 @@ fn the_activity_screen_looks_as_it_did() {
 }
 
 #[test]
+fn the_today_screen_looks_as_it_did() {
+    run("today", &["--today"]);
+}
+
+#[test]
 fn what_shows_under_a_message_of_the_person_looks_as_the_tray_does() {
     run("tray", &[]);
 }
@@ -119,6 +124,7 @@ fn every_script_in_the_folder_is_run_by_a_test() {
             "queue",
             "secret",
             "tip",
+            "today",
             "tray",
             "turns"
         ],

@@ -59,13 +59,25 @@ pub fn bar(app: &App) -> MenuBar<App> {
         )
 }
 
-/// The item in the status bar: the icon, "Bate" as its hint, and Open Bate, New Window and Quit.
-pub fn tray(_: &App) -> Tray<App> {
-    Tray::new()
+/// The item in the status bar: the icon, "Bate" as its hint, Open Bate, New Window, Pause All
+/// Bots and Resume All Bots with what the last of the two did, and Quit.
+pub fn tray(app: &App) -> Tray<App> {
+    let mut tray = Tray::new()
         .icon_png(ICON)
         .tooltip(NAME)
         .command(Command::new("Open Bate").action(|_, act| act.show_main_window()))
         .command(Command::new("New Window").action(crate::window::new_window))
         .separator()
-        .standard(Standard::Quit)
+        .command(
+            Command::new("Pause All Bots")
+                .action(|app: &mut App, _| crate::palette::pause(app, None, true)),
+        )
+        .command(
+            Command::new("Resume All Bots")
+                .action(|app: &mut App, _| crate::palette::pause(app, None, false)),
+        );
+    for says in crate::today::pause_report(app) {
+        tray = tray.command(Command::new(says).enabled(false));
+    }
+    tray.separator().standard(Standard::Quit)
 }

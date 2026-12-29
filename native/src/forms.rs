@@ -408,9 +408,23 @@ pub fn number(app: &App, k: &Tokens, key: &str, label: &str, saved: &str) -> V {
 /// them. It has the handle of `resize: vertical` (`textarea` in `style.css`): dragged, it is as
 /// short as a control (`min-height: var(--control-h)`) and as tall as `RESIZE_MAX_H`.
 pub fn area(app: &App, k: &Tokens, key: &str, label: &str, saved: &str, rows: u32) -> V {
+    area_under(app, k, key, key, label, saved, rows)
+}
+
+/// `area`, for words that more than one screen shows: the element is `id`, what is typed is kept
+/// under `key`.
+pub fn area_under(
+    app: &App,
+    k: &Tokens,
+    id: &str,
+    key: &str,
+    label: &str,
+    saved: &str,
+    rows: u32,
+) -> V {
     let typed = key.to_owned();
     fielded(
-        text_area(key.to_owned())
+        text_area(id.to_owned())
             .label(label)
             .value(app.forms.value(key, saved))
             .on_change(move |app: &mut App, _, new| {

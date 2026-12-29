@@ -329,7 +329,7 @@ fn write_wrapper(bin_dir: &Path, name: &str, target: &Path) -> io::Result<()> {
         "#!/bin/sh\nexec node -- {} \"$@\"\n",
         quoted(&target.to_string_lossy())
     );
-    sys::Dir::open(bin_dir)?.put(name, script.as_bytes(), Some(0o700))
+    proto::dir::Dir::open(bin_dir)?.put(name, script.as_bytes(), Some(0o700))
 }
 
 /// Puts the finished copy in place of the one installed (if any), and writes the script that

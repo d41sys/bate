@@ -221,12 +221,12 @@ fn the_buttons_of_a_routine_are_a_gap_apart_and_the_switch_has_its_least_width()
 #[test]
 fn a_badge_has_the_size_and_weight_of_the_stylesheet() {
     let mut w = on(PAGE, "b1", Some(1));
-    let sent = by_text_under(&mut w.rt, "routine-r1", "Sent");
+    let sent = by_text_under(&mut w.rt, "routine-r1", "Done");
     // `weft_kit::Badge` renders compact pill labels at `t.text.xs.size` (12 px) with natural line height.
     check_text(
         &mut w.rt,
         sent,
-        "Sent",
+        "Done",
         token("size-small"),
         sent.h,
         ".badge",

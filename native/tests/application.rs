@@ -175,7 +175,7 @@ fn behind_a_sheet_that_is_open_the_page_items_are_off() {
         assert!(!w.rt.press_menu(&path), "{path:?} does nothing");
     }
     assert_eq!(w.rt.windows().len(), 0);
-    assert_eq!(w.rt.state().screen, Screen::Chat);
+    assert_eq!(w.rt.state().screen, Screen::Today);
 }
 
 #[test]
@@ -240,7 +240,18 @@ fn the_status_item_opens_bate_makes_a_window_and_quits() {
             Entry::Windows => "Windows".to_owned(),
         })
         .collect();
-    assert_eq!(items, ["Open Bate", "New Window", "-", "Quit Bate"]);
+    assert_eq!(
+        items,
+        [
+            "Open Bate",
+            "New Window",
+            "-",
+            "Pause All Bots",
+            "Resume All Bots",
+            "-",
+            "Quit Bate"
+        ]
+    );
 
     assert!(w.rt.press_tray_item(&["Open Bate"]));
     assert_eq!(w.rt.take_app_requests(), [AppRequest::ShowMain]);
@@ -305,7 +316,7 @@ fn an_item_goes_to_a_second_window_that_has_the_keys_and_brings_that_window_forw
         [AppRequest::BringForward(id)]
     );
     // The first window has not moved.
-    assert_eq!(w.rt.state().screen, Screen::Chat);
+    assert_eq!(w.rt.state().screen, Screen::Today);
     assert!(!w.rt.state().palette.open);
     assert!(w.rt.take_app_requests().is_empty());
 }

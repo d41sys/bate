@@ -349,7 +349,7 @@ impl Link {
                 match png {
                     None => Ok((output, None)),
                     Some(png) => {
-                        let png = attach::base64(&png)
+                        let png = proto::base64::decode(&png)
                             .filter(|png| png.len() <= attach::MAX_BYTES)
                             .ok_or("Bate Helper sent a picture that is not usable.")?;
                         Ok((output, Some(png)))

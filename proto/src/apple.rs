@@ -35,12 +35,15 @@ pub const APPS: [App; 7] = [
     },
     App {
         tool: "mail",
-        about: "Mail. `search` lists the newest inbox messages, optionally with `query` in the subject or sender; `read` returns the message `id`; `draft` saves a draft; `send` sends a message. `to` and `cc` are addresses separated by commas.",
+        about: "Mail. `search` lists the newest inbox messages, optionally with `query` in the subject or sender; `read` returns the message `id`; `draft` opens an unsent draft in Mail for the person to look at and send, and sends nothing; `send` sends a message. `to` and `cc` are addresses separated by commas. A reply needs the `id` of the message it answers, and is refused for one too long to be read whole.",
         reads: &["search", "read"],
         changes: &["draft", "send"],
         fields: &[
             ("query", "For `search`"),
-            ("id", "For `read`: a message id from `search`"),
+            (
+                "id",
+                "For `read`: a message id from `search`. For a reply with `draft` or `send`: the id of the message it answers",
+            ),
             ("to", "For `draft` and `send`"),
             ("cc", "For `draft` and `send`"),
             ("subject", "For `draft` and `send`"),

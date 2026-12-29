@@ -1,9 +1,12 @@
 //! `appd gate chatgpt` against a stand-in for OpenAI's sign-in and Responses servers.
 
+#[path = "support/stand_ins.rs"]
+mod stand_ins;
+
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
-use std::process::{Child, ChildStdout, Command, Stdio};
+use std::process::{Child, ChildStdout, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -150,6 +153,7 @@ struct Home(PathBuf);
 
 impl Drop for Home {
     fn drop(&mut self) {
+        stand_ins::assert_unreached(&self.0);
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }
@@ -161,7 +165,7 @@ fn home(name: &str) -> Home {
 }
 
 fn gate(home: &Home, openai: &OpenAi) -> (Child, BufReader<ChildStdout>) {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_appd"))
+    let mut child = stand_ins::appd(&home.0)
         .args(["gate", "chatgpt"])
         .env("APPD_HOME", &home.0)
         .env("BATE_CHATGPT_AUTH", &openai.base)

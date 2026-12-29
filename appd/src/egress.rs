@@ -6,9 +6,9 @@
 //! says which hosts that key may reach, so a change of the person's list takes effect on the
 //! next connection.
 
-use crate::attach::base64;
 use crate::core::Msg;
 use crate::hooks::Until;
+use proto::base64::decode as base64;
 use std::collections::BTreeMap;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{IpAddr, Ipv6Addr, Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs};

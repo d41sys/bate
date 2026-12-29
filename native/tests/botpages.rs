@@ -159,7 +159,7 @@ fn the_routines_come_in_their_words_each_with_what_starts_it_and_how_it_went() {
         said_part(&mut w, "Last check "),
         "the last check of the watch"
     );
-    assert!(said(&mut w, "Sent"), "the outcome of a run");
+    assert!(said(&mut w, "Done"), "the outcome of a run");
     for key in [
         "routine-r1-test",
         "routine-r1-on",

@@ -54,6 +54,7 @@ mod sys;
 mod tokens;
 mod undo;
 mod update;
+mod vault;
 mod workplaces;
 
 use std::fs;

@@ -980,6 +980,7 @@ const ALLOWED_OVER_LAN: &[&str] = &[
     "list_deleted_memory",
     "forget_memory",
     "list_briefs",
+    // Named here so that `Core` answers a device `forbidden`: it may settle no Brief action.
     "act_brief",
     "get_notifications",
     "set_notifications",
@@ -1609,6 +1610,9 @@ mod tests {
         "delete_project",
         "read_roles",
         "add_roles",
+        "preview_study",
+        "start_study",
+        "add_study_bot",
         "preview_skill",
         "install_skill",
         "discover_skills",
@@ -1670,6 +1674,16 @@ mod tests {
         // Paired devices cannot trigger outbound channel deliveries or clear dead-letter records.
         "retry_outbox",
         "dismiss_outbox",
+        // Today is the Mac app's screen: the page reads none of it, so a device gets none of it.
+        "list_today",
+        // The notes vault is chosen, shared and written from a window on this Mac, and what a
+        // proposal shows is the person's own notes.
+        "get_vault",
+        "check_vault",
+        "set_vault",
+        "set_vault_bots",
+        "list_proposals",
+        "act_note",
     ];
 
     /// The commands the service knows: the arms of the `match` in `Core::request`, read from its

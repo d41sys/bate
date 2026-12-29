@@ -2,12 +2,15 @@
 //! daemon with a private home folder, a deterministic test engine, and a fake DevTools Chrome pipe,
 //! and verifies fail-closed enforcement over the real Unix socket.
 
+#[path = "support/stand_ins.rs"]
+mod stand_ins;
+
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -37,6 +40,7 @@ impl Home {
 impl Drop for Home {
     fn drop(&mut self) {
         if !std::thread::panicking() {
+            stand_ins::assert_unreached(&self.0);
             let _ = fs::remove_dir_all(&self.0);
         }
     }
@@ -46,7 +50,7 @@ struct Service(Child);
 
 impl Service {
     fn start(home: &Home, engine: &Path, chrome: &Path) -> Service {
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_appd"));
+        let mut cmd = stand_ins::appd(&home.0);
         cmd.env("APPD_HOME", &home.0)
             .env("APPD_KEYCHAIN", home.join("keychain.json"))
             .env("APPD_ENGINE", engine)

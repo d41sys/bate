@@ -170,11 +170,11 @@ export const answers = (now) => {
     b1: [
       {
         id: "r1", name: "Morning digest", prompt: "Summarise what the project's bots did since yesterday.", enabled: true, webhook: false, chat: true,
-        schedule: { frequency: "daily", interval: 1, time: "08:00" }, nextRunMs: now + 60 * 60_000 * 14, lastRun: { atMs: ago(60 * 10), outcome: "sent", by: "schedule", tokens: { input: 18200, cached: 12000, output: 640 } },
+        schedule: { frequency: "daily", interval: 1, time: "08:00" }, nextRunMs: now + 60 * 60_000 * 14, lastRun: { atMs: ago(60 * 10), outcome: "done", by: "schedule", tokens: { input: 18200, cached: 12000, output: 640 } },
       },
       {
         id: "r2", name: "Check Daisy's work", prompt: "Read Daisy's last answer and say what is missing.", enabled: true, webhook: false, chat: false,
-        after: { bot: "b2", outcome: "done" }, lastRun: { atMs: ago(60 * 3), outcome: "sent", by: "after" },
+        after: { bot: "b2", outcome: "done" }, lastRun: { atMs: ago(60 * 3), outcome: "done", by: "after" },
       },
       {
         id: "r3", name: "New issues", prompt: "A tracker issue was opened or changed: say what it needs.", enabled: false, webhook: false, chat: false,
@@ -185,8 +185,8 @@ export const answers = (now) => {
     b3: [],
   };
   const runs = [
-    { atMs: ago(60 * 10), outcome: "sent", by: "schedule", tokens: { input: 18200, cached: 12000, output: 640 } },
-    { atMs: ago(60 * 34), outcome: "sent", by: "user" },
+    { atMs: ago(60 * 10), outcome: "done", by: "schedule", tokens: { input: 18200, cached: 12000, output: 640 } },
+    { atMs: ago(60 * 34), outcome: "done", by: "user" },
     { atMs: ago(60 * 58), outcome: "skipped", reason: "busy" },
   ];
 

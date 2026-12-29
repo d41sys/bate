@@ -375,6 +375,7 @@ pub fn run_it(app: &mut App, act: &mut Act, run: Do) {
             }
         }
         Do::Activity => app.activity(),
+        Do::Today => app.go(Screen::Today),
         Do::AppSettings => app.go(Screen::Settings),
         Do::Section(id) => {
             if let Some(section) = Section::ALL.iter().copied().find(|s| s.id() == id) {
@@ -398,10 +399,15 @@ pub fn new_bot(app: &mut App, act: &mut Act) {
 
 /// One bot's `set_paused`, or (no `bot`) every bot's.
 pub fn pause(app: &mut App, bot: Option<&str>, paused: bool) {
+    if app.state.pages.saves.busy(PAUSE) {
+        return;
+    }
     let fields = match bot {
         Some(bot) => json!({"bot": bot, "paused": paused}),
         None => json!({"paused": paused}),
     };
+    // What the last press did is not what this one did, should it fail.
+    app.state.pages.saves.forget_output(PAUSE);
     app.run(PAUSE, "set_paused", fields, &[]);
 }
 

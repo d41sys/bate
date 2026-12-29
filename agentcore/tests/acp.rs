@@ -70,6 +70,8 @@ while IFS= read -r line; do
         *'use a tool'*)
           update '{"sessionUpdate":"tool_call","toolCallId":"t1","title":"List files","kind":"execute","status":"pending","rawInput":{"command":"ls -la"}}'
           say '{"jsonrpc":"2.0","id":900,"method":"session/request_permission","params":{"sessionId":"s1","toolCall":{"toolCallId":"t1","title":"List files","kind":"execute","rawInput":{"command":"ls -la"}},"options":[{"optionId":"ever","name":"Always allow","kind":"allow_always"},{"optionId":"yes","name":"Allow","kind":"allow_once"},{"optionId":"no","name":"Reject","kind":"reject_once"}]}}' ;;
+        *'search the web'*)
+          say "{\"jsonrpc\":\"2.0\",\"id\":904,\"method\":\"session/request_permission\",\"params\":{\"sessionId\":\"$session\",\"toolCall\":{\"toolCallId\":\"t4\",\"title\":\"Search the web for inbox\",\"kind\":\"search\"},\"options\":[{\"optionId\":\"yes\",\"name\":\"Allow\",\"kind\":\"allow_once\"},{\"optionId\":\"no\",\"name\":\"Reject\",\"kind\":\"reject_once\"}]}}" ;;
         *'edit two files'*)
           say "{\"jsonrpc\":\"2.0\",\"id\":902,\"method\":\"session/request_permission\",\"params\":{\"sessionId\":\"$session\",\"toolCall\":{\"toolCallId\":\"t2\",\"title\":\"Edit two files\",\"kind\":\"edit\",\"locations\":[{\"path\":\"a.txt\"},{\"path\":\"b.txt\"}]},\"options\":[{\"optionId\":\"ever\",\"name\":\"Always allow\",\"kind\":\"allow_always\"},{\"optionId\":\"no\",\"name\":\"Reject\",\"kind\":\"reject_once\"}]}}" ;;
         *'late ask'*)
@@ -141,7 +143,7 @@ while IFS= read -r line; do
           update '{"sessionUpdate":"tool_call_update","toolCallId":"t1","status":"failed","rawOutput":"not allowed"}' ;;
       esac
       result "$prompt" '{"stopReason":"end_turn"}' ;;
-    '{"id":902,'*)
+    '{"id":902,'*|'{"id":904,'*)
       result "$prompt" '{"stopReason":"end_turn"}' ;;
     '{"id":903,'*)
       result "$prompt" '{"stopReason":"cancelled"}' ;;
@@ -787,7 +789,11 @@ fn abort_escalates_when_agent_ignores_cancellation() {
 
     let started = std::time::Instant::now();
     assert_eq!(bridge.request(Op::Abort), None);
-    assert_eq!(bridge.rest(), [end(TurnEnd::Aborted, None)]);
+    // A forced stop is told apart from an agent that stopped when asked.
+    let forced = "the agent did not stop when asked, so its processes were killed";
+    assert_eq!(bridge.rest(), [end(TurnEnd::Aborted, Some(forced))]);
+    // SAFETY: signal 0 only checks whether the process still exists.
+    assert_eq!(unsafe { libc::kill(agent_pid, 0) }, -1);
     assert_eq!(bridge.engine.output.recv().unwrap(), None);
     let status = bridge.engine.child.wait().unwrap();
     assert!(status.success(), "{status}");
@@ -803,9 +809,6 @@ fn abort_escalates_when_agent_ignores_cancellation() {
         stderr.contains("the agent did not answer cancellation in time"),
         "{stderr}"
     );
-    // The hung agent process was killed and reaped before `agentcore` exited.
-    // SAFETY: signal 0 only checks whether the process still exists.
-    assert_eq!(unsafe { libc::kill(agent_pid, 0) }, -1);
 }
 
 fn log_messages(bridge: &Bridge) -> Vec<Value> {
@@ -1350,7 +1353,7 @@ fn client_fs_write_text_file_is_permission_gated_and_emits_kept_undo() {
     );
     let canon_dir = bridge.dir.canonicalize().unwrap();
 
-    // Denied write must not touch disk or emit Event::Kept.
+    // A denied write does not touch disk and asks for no copy.
     bridge.prompt("write new");
     assert_eq!(
         bridge.next(),
@@ -1375,7 +1378,7 @@ fn client_fs_write_text_file_is_permission_gated_and_emits_kept_undo() {
     assert!(!bridge.dir.join("sub/created.txt").exists());
     assert_eq!(bridge.last_reply(912)["error"]["code"], -32000);
 
-    // Approved new file write creates parent dirs, writes content, and emits Event::Kept (earlier: None).
+    // An approved new file waits for the service to keep it, then is written with its folders.
     bridge.turn("write new");
     assert!(matches!(bridge.next(), Event::Question { question, .. } if question == "q2"));
     assert_eq!(
@@ -1385,32 +1388,16 @@ fn client_fs_write_text_file_is_permission_gated_and_emits_kept_undo() {
         }),
         None
     );
-    let events = bridge.rest();
-    assert_eq!(events.len(), 2, "{events:?}");
-    let Event::Kept {
-        id,
-        path,
-        earlier,
-        after,
-        change,
-        copies,
-    } = &events[0]
-    else {
-        panic!("expected Event::Kept, got {events:?}");
-    };
-    assert!(!id.is_empty());
-    assert_eq!(path, canon_dir.join("sub/created.txt").to_str().unwrap());
-    assert_eq!(earlier, &None);
-    assert_eq!(after, &Some(proto::undo::digest(b"fresh text")));
-    assert_eq!((change, copies), (&None, &None));
-    assert_eq!(events[1], end(TurnEnd::Done, None));
+    let copy = kept_write(&mut bridge, &bridge_path(&canon_dir, "sub/created.txt"));
+    assert_eq!(copy.earlier, None);
+    assert_eq!(copy.after, Some(proto::undo::digest(b"fresh text")));
     assert_eq!(
         fs::read_to_string(bridge.dir.join("sub/created.txt")).unwrap(),
         "fresh text"
     );
     assert_eq!(bridge.last_reply(912)["result"], json!({}));
 
-    // Approved overwrite emits Event::Kept with the previous content as `earlier`.
+    // An overwrite has the previous content kept.
     bridge.turn("write over");
     assert_eq!(
         bridge.next(),
@@ -1431,25 +1418,9 @@ fn client_fs_write_text_file_is_permission_gated_and_emits_kept_undo() {
         }),
         None
     );
-    let events = bridge.rest();
-    assert_eq!(events.len(), 2, "{events:?}");
-    let Event::Kept {
-        id,
-        path,
-        earlier,
-        after,
-        change,
-        copies,
-    } = &events[0]
-    else {
-        panic!("expected Event::Kept, got {events:?}");
-    };
-    assert!(!id.is_empty());
-    assert_eq!(path, canon_dir.join("existing.txt").to_str().unwrap());
-    assert_eq!(earlier.as_deref(), Some("old text"));
-    assert_eq!(after, &Some(proto::undo::digest(b"updated text")));
-    assert_eq!((change, copies), (&None, &None));
-    assert_eq!(events[1], end(TurnEnd::Done, None));
+    let copy = kept_write(&mut bridge, &bridge_path(&canon_dir, "existing.txt"));
+    assert_eq!(copy.earlier.as_deref(), Some(b"old text".as_slice()));
+    assert_eq!(copy.after, Some(proto::undo::digest(b"updated text")));
     assert_eq!(
         fs::read_to_string(bridge.dir.join("existing.txt")).unwrap(),
         "updated text"
@@ -2118,4 +2089,158 @@ done
         "expected redaction notice in terminal/output: {term_out:?}"
     );
     assert_eq!(bridge.request(Op::Stop), None);
+}
+
+#[test]
+fn an_agent_that_stops_reading_ends_the_turn_and_leaves_no_process() {
+    // Opens a conversation and reads nothing more, so what is written to it stays in the pipe.
+    let deaf = AGENT.replace(
+        "result \"$id\" '{\"sessionId\":\"s1\"}'\n      fi ;;",
+        "result \"$id\" '{\"sessionId\":\"s1\"}'\n        exec /bin/sleep 600\n      fi ;;",
+    );
+    assert_ne!(deaf, AGENT);
+    for abort in [false, true] {
+        let mut bridge = Bridge::start_custom("deaf", &deaf, &[], |_| {});
+        // Far over what a pipe holds.
+        bridge.prompt(&"x".repeat(400_000));
+        let agent_pid: libc::pid_t = fs::read_to_string(bridge.dir.join("agent.pid"))
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        if abort {
+            bridge.engine.input.send("a1", &Op::Abort).unwrap();
+        }
+        let ended = loop {
+            match bridge.next() {
+                Event::TurnEnd { reason, .. } => break reason,
+                _ => continue,
+            }
+        };
+        assert_ne!(ended, TurnEnd::Done);
+        // SAFETY: signal 0 only checks whether the process group still exists.
+        assert_eq!(unsafe { libc::killpg(agent_pid, 0) }, -1);
+    }
+}
+
+fn bridge_path(dir: &Path, file: &str) -> String {
+    dir.join(file).to_str().unwrap().to_owned()
+}
+
+/// The `keep` of an approved write to `path`: nothing is written until it is answered, and the
+/// file is then reported changed and the turn ends.
+fn kept_write(bridge: &mut Bridge, path: &str) -> proto::undo::Copy {
+    let before = fs::read_to_string(path).ok();
+    let Event::Keep { operation, copies } = bridge.next() else {
+        panic!("expected a keep");
+    };
+    let [copy] = &copies[..] else {
+        panic!("expected one copy, got {copies:?}");
+    };
+    assert_eq!(copy.path, path);
+    assert_eq!(copy.id, operation);
+    assert_eq!(
+        fs::read_to_string(path).ok(),
+        before,
+        "written before it was kept"
+    );
+    let answer = Op::KeepResult {
+        operation,
+        error: None,
+    };
+    assert_eq!(bridge.request(answer), None);
+    let events = bridge.rest();
+    assert!(
+        matches!(&events[..], [Event::Changed { files, .. }, turn_end]
+            if files[0].state == proto::undo::State::Done && *turn_end == end(TurnEnd::Done, None)),
+        "{events:?}"
+    );
+    copy.clone()
+}
+
+#[test]
+fn a_client_write_whose_copy_the_service_cannot_keep_is_refused() {
+    let mut bridge = Bridge::start_custom(
+        "client-fs-unkept",
+        CLIENT_FS_AGENT,
+        &[("BATE_ACP_CLIENT_FS", "1"), ("BATE_ACK_MS", "300")],
+        |dir| {
+            fs::write(dir.join("existing.txt"), "old text").unwrap();
+        },
+    );
+    // Refused by the service, then never answered.
+    for (question, refusal) in [("q1", Some("no room")), ("q2", None)] {
+        if refusal.is_some() {
+            bridge.prompt("write over");
+        } else {
+            bridge.turn("write over");
+        }
+        assert!(matches!(bridge.next(), Event::Question { question: q, .. } if q == question));
+        assert_eq!(
+            bridge.request(Op::Answer {
+                question: question.into(),
+                choice: "Approve".into(),
+            }),
+            None
+        );
+        let Event::Keep { operation, .. } = bridge.next() else {
+            panic!("expected a keep");
+        };
+        if let Some(why) = refusal {
+            let answer = Op::KeepResult {
+                operation,
+                error: Some(why.into()),
+            };
+            assert_eq!(bridge.request(answer), None);
+        }
+        let events = bridge.rest();
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, Event::Changed { files, .. }
+                if files[0].state == proto::undo::State::NotDone)),
+            "{events:?}"
+        );
+        let said = bridge.last_reply(913)["error"]["message"].to_string();
+        assert!(said.contains("nothing was written"), "{said}");
+        assert_eq!(
+            fs::read_to_string(bridge.dir.join("existing.txt")).unwrap(),
+            "old text"
+        );
+    }
+}
+
+#[test]
+fn in_a_turn_that_only_reads_the_agents_search_is_not_passed_on_as_a_read() {
+    let mut bridge = Bridge::start("acp-reads-only");
+    assert_eq!(bridge.request(Op::Start { bot: "b".into() }), None);
+    assert!(matches!(bridge.next(), Event::Session { .. }));
+    for (mode, expected) in [
+        (proto::TurnMode::Act, Some(proto::permissions::Kind::Read)),
+        (proto::TurnMode::ReadOnly, None),
+    ] {
+        let op = Op::Prompt {
+            nonce: "n".into(),
+            text: "search the web".into(),
+            check: false,
+            check_back: false,
+            mode,
+            ephemeral: false,
+            output_schema: None,
+        };
+        assert_eq!(bridge.request(op), None);
+        assert_eq!(bridge.next(), Event::TurnStart { nonce: "n".into() });
+        let (question, kind) = loop {
+            if let Event::Question { question, kind, .. } = bridge.next() {
+                break (question, kind);
+            }
+        };
+        assert_eq!(kind, expected, "{mode:?}");
+        let answer = Op::Answer {
+            question,
+            choice: "Deny".into(),
+        };
+        assert_eq!(bridge.request(answer), None);
+        bridge.rest();
+    }
 }

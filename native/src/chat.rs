@@ -238,6 +238,10 @@ pub enum Entry {
     Steered {
         text: String,
     },
+    /// Something the service says of the conversation, such as why a waiting prompt was not run.
+    Notice {
+        text: String,
+    },
     /// What the check of the bot's answer said; `note` is the check's own words.
     Checked {
         result: CheckResult,
@@ -325,6 +329,10 @@ pub enum Item {
         id: i64,
         text: String,
     },
+    Notice {
+        id: i64,
+        text: String,
+    },
     Checked {
         id: i64,
         result: CheckResult,
@@ -369,6 +377,7 @@ impl Item {
             | Item::Thinking { id, .. }
             | Item::Ended { id, .. }
             | Item::Steered { id, .. }
+            | Item::Notice { id, .. }
             | Item::Checked { id, .. }
             | Item::Retrying { id, .. }
             | Item::Fallback { id, .. }
@@ -386,6 +395,7 @@ impl Item {
             Item::Tool(_) => "tool",
             Item::Ended { .. } => "ended",
             Item::Steered { .. } => "steered",
+            Item::Notice { .. } => "notice",
             Item::Checked { .. } => "checked",
             Item::Retrying { .. } => "retrying",
             Item::Fallback { .. } => "fallback",
@@ -662,6 +672,10 @@ fn put(items: &mut Vec<Item>, row: &Row) -> bool {
                 });
             }
         }
+        Entry::Notice { text } => items.push(Item::Notice {
+            id,
+            text: text.clone(),
+        }),
         Entry::Fork { .. } => items.push(Item::Forked { id }),
         Entry::RewindLesson { lesson } => items.push(Item::RewindLesson {
             id,

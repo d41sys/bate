@@ -3,6 +3,7 @@
 
 mod acp;
 mod cli;
+mod files;
 mod loop_guard;
 mod mcp;
 mod memory;
@@ -15,6 +16,7 @@ mod skills;
 mod tools;
 mod turn;
 
+use proto::deadlines;
 use proto::{Event, MAX_EVENT_FRAME, MAX_OP_FRAME, Op, Request, TurnMode};
 use session::Session;
 use std::collections::HashSet;
@@ -24,6 +26,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
+use std::time::Instant;
 use tools::{Control, lock};
 
 /// Event output, shared by the operation loop and the turn thread.
@@ -33,7 +36,12 @@ pub struct Out(Arc<Mutex<io::Stdout>>);
 impl Out {
     pub fn send(&self, event: &Event) {
         if let Err(e) = proto::write_frame(&mut *lock(&self.0), event, MAX_EVENT_FRAME) {
-            // The service reads our output; without it there is nothing left to do.
+            // The service stopped reading: our input ends with it, and the engine then ends
+            // its connectors before it exits. Leaving at once would leave them running.
+            if e.kind() == io::ErrorKind::BrokenPipe {
+                return;
+            }
+            // Without our output there is nothing left to do.
             eprintln!("cannot send an event: {e}");
             #[allow(clippy::disallowed_methods)]
             std::process::exit(1);
@@ -54,9 +62,6 @@ impl Out {
 }
 
 const NO_SESSION: &str = "no conversation is open: send start or open first";
-
-/// How long a `call_tool` may take.
-const CALL_TOOL: std::time::Duration = std::time::Duration::from_secs(30);
 
 enum Input {
     Op(Request),
@@ -110,6 +115,8 @@ struct Engine {
     steps: u32,
     /// Whether the provider's web search tool is offered; set by the service.
     web_search: bool,
+    /// Whether the `vault` tool is offered; set by the service.
+    vault: bool,
     /// What each model server refused (its web search tool, the usage option, reasoning
     /// effort): left out of that server's requests until the engine ends.
     refused: Arc<model::Refused>,
@@ -219,6 +226,7 @@ fn main() {
         session_nonce: turn::new_session_nonce(),
         steps: proto::STEP_LIMIT,
         web_search: true,
+        vault: false,
         refused: Arc::default(),
         running: None,
         model: default_model(),
@@ -251,7 +259,11 @@ fn main() {
                 engine.mcp = mcp;
                 events.iter().for_each(|e| engine.out.send(e));
             }
-            Input::Closed => break,
+            Input::Closed => {
+                // A turn under way has the connectors: wait for it, so they are ended below.
+                engine.finish_turn(&rx);
+                break;
+            }
             Input::Called(mut mcp, events) => {
                 engine.running = None;
                 for name in engine.pending_connector_retries.drain() {
@@ -265,6 +277,8 @@ fn main() {
     if let Some(r) = &engine.running {
         r.control.abort();
     }
+    drop(engine);
+    proto::pipe::reap();
 }
 
 impl Engine {
@@ -331,12 +345,13 @@ impl Engine {
 
     fn handle(&mut self, id: String, op: Op) {
         // What a `reply`, a `browser_result`, a `desktop_result`, an `apple_result` or a
-        // `check_back_result` may answer: a message, or a browser, desktop, Apple app or
-        // `check_back` request.
+        // `check_back_result` may answer: a message, or a browser, desktop, Apple app,
+        // `check_back` or `vault` request.
         let prefix = match op {
             Op::BrowserResult { .. } => 'b',
             Op::DesktopResult { .. } => 'd',
             Op::AppleResult { .. } => 'a',
+            Op::VaultResult { .. } => 'v',
             Op::CheckBackResult { .. } => 'c',
             _ => 'm',
         };
@@ -576,7 +591,12 @@ impl Engine {
                 ),
                 Ok(()) => {
                     *lock(&self.context_snapshot) = self.compute_context_report();
+                    // One deadline for loading the servers and the call, with room left to
+                    // cancel within it.
+                    let whole = deadlines::CALL_TOOL.get();
+                    let cleanup = deadlines::CANCEL_WRITE.get().min(whole / 10);
                     let control = Arc::new(Control::default());
+                    *lock(&control.until) = Some(Instant::now() + whole - cleanup);
                     let (answers, _) = mpsc::channel();
                     let (steer, _) = mpsc::channel();
                     self.running = Some(Running {
@@ -602,7 +622,8 @@ impl Engine {
                             out.send(&ev);
                         }
                         let mut events = Vec::new();
-                        let call_result = mcp.call_within(&tool, &args, &control, CALL_TOOL);
+                        let limit = control.left(deadlines::MCP_CALL.get());
+                        let call_result = mcp.call_within(&tool, &args, &control, limit);
                         events.extend(mcp.drain_health_events());
                         let error = match call_result {
                             Ok(output) => {
@@ -632,6 +653,7 @@ impl Engine {
                 }
                 self.respond(id, Ok(()));
             }
+            Op::Renew { .. } => self.respond(id, Err("only an ACP agent is started anew".into())),
             Op::Peers { peers, leads } => {
                 self.peers = (peers, leads);
                 self.respond(id, Ok(()));
@@ -654,6 +676,10 @@ impl Engine {
             }
             Op::WebSearch { on } => {
                 self.web_search = on;
+                self.respond(id, Ok(()));
+            }
+            Op::Vault { on } => {
+                self.vault = on;
                 self.respond(id, Ok(()));
             }
             Op::StepLimit { steps } => match steps {
@@ -718,6 +744,11 @@ impl Engine {
                 error,
             }
             | Op::CheckBackResult {
+                request: message,
+                output: text,
+                error,
+            }
+            | Op::VaultResult {
                 request: message,
                 output: text,
                 error,
@@ -792,8 +823,44 @@ impl Engine {
                     }
                 }
             }
+            Op::KeepResult { operation, error } => {
+                let answer = error.map_or(Ok(String::new()), Err);
+                match self.waiting(&operation, true) {
+                    Some(answers) => {
+                        self.respond(id, Ok(()));
+                        let _ = answers.send((operation, answer));
+                    }
+                    None => self.respond(id, Err(format!("keep {operation} is not open"))),
+                }
+            }
+            Op::Asked { question, error } => {
+                // A stored question stays the open one, for its answer.
+                match self.waiting(&question, error.is_some()) {
+                    Some(answers) if question.starts_with('q') => {
+                        self.respond(id, Ok(()));
+                        let _ = answers.send(match error {
+                            Some(why) => (question, Err(why)),
+                            None => (format!("{}{question}", turn::STORED), Ok(String::new())),
+                        });
+                    }
+                    _ => self.respond(id, Err(format!("question {question} is not open"))),
+                }
+            }
             Op::Stop => unreachable!("handled by the operation loop"),
         }
+    }
+
+    /// Where the running turn's answers go, when it waits on `id`; `close`: it waits no more.
+    fn waiting(&self, id: &str, close: bool) -> Option<Sender<turn::Answer>> {
+        let running = self.running.as_ref()?;
+        let mut open = lock(&running.control.question);
+        if open.as_deref() != Some(id) {
+            return None;
+        }
+        if close {
+            *open = None;
+        }
+        Some(running.answers.clone())
     }
 
     /// Aborts a running turn and waits a bounded time for its `turn_end`.
@@ -860,6 +927,7 @@ impl Engine {
             session_nonce: self.session_nonce.clone(),
             steps: self.steps,
             web_search: self.web_search,
+            vault: self.vault,
             check,
             mode,
             control,

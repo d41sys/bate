@@ -112,3 +112,13 @@ on row(fields)
 	end repeat
 	return out & linefeed
 end row
+
+-- What `mail read` answers. A body that is not given whole says so on the first line, where
+-- nothing in the message can put it; the service drafts no reply to it. 15000 characters of four
+-- bytes, and the clipped headers, fit the 64 KiB the service keeps of an answer.
+on messageText(theSender, theDate, theSubject, theContent)
+	set n to length of theContent
+	set out to my row({"from", my clip(theSender, 300)}) & my row({"date", theDate}) & my row({"subject", my clip(theSubject, 300)}) & linefeed
+	if n ≤ 15000 then return out & theContent
+	return "NOT READ WHOLE: only the first 15000 of " & n & " characters follow. Do not draft a reply: tell the person to open the message in Mail." & linefeed & out & my clip(theContent, 15000)
+end messageText

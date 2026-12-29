@@ -286,7 +286,7 @@ pub fn start(app: &Path) -> io::Result<String> {
         register()?;
         match status() {
             Status::Enabled if started() => {
-                sys::Dir::open(&paths::run_dir())?.put(
+                proto::dir::Dir::open(&paths::run_dir())?.put(
                     "login-item",
                     build.as_bytes(),
                     Some(0o600),
@@ -296,7 +296,7 @@ pub fn start(app: &Path) -> io::Result<String> {
             Status::Enabled => {}
             Status::RequiresApproval => {
                 open_settings();
-                sys::Dir::open(&paths::run_dir())?.put(
+                proto::dir::Dir::open(&paths::run_dir())?.put(
                     "login-item",
                     build.as_bytes(),
                     Some(0o600),

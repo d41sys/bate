@@ -207,6 +207,8 @@ mod tests {
         let run = |o: Option<Value>| RoutineRun {
             at_ms: 1,
             outcome: proto::routines::RunOutcome::Sent,
+            run_id: None,
+            ended_at_ms: None,
             error: None,
             reason: None,
             detail: None,

@@ -3,8 +3,8 @@
 //! registration and sign-in in the browser, renewal, sign-out, and the list of models. The
 //! service uses it for bots (#8); the gate (#1) for its one request.
 
+use crate::oauth;
 use crate::sys::{now_ms, random_hex};
-use crate::{attach, oauth};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::io::{ErrorKind, Read, Write};
@@ -223,7 +223,7 @@ pub fn finish(
     let claims = tokens["id_token"]
         .as_str()
         .and_then(|token| token.split('.').nth(1))
-        .and_then(|part| attach::base64(&part.replace('-', "+").replace('_', "/")))
+        .and_then(|part| proto::base64::decode(&part.replace('-', "+").replace('_', "/")))
         .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
     if claims.as_ref().and_then(|c| c["nonce"].as_str()) != Some(pending.nonce.as_str()) {
         return Err("the ID token is not for this sign-in (another nonce)".into());

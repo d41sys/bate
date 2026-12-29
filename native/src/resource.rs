@@ -95,6 +95,11 @@ impl Saves {
         }
     }
 
+    /// Takes what the last change under `key` answered away: it is no longer what is said.
+    pub fn forget_output(&mut self, key: &str) {
+        self.outputs.remove(key);
+    }
+
     /// Takes the error of `key` away (the person is trying again).
     pub fn clear(&mut self, key: &str) {
         self.errors.remove(key);

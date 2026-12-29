@@ -4,6 +4,7 @@
 //! each call.
 
 use proto::Tokens;
+use proto::deadlines;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -1009,8 +1010,13 @@ fn pause(wait: Duration, abort: &AtomicBool) -> bool {
 
 impl Provider {
     pub fn new(refused: Arc<Refused>) -> Provider {
+        // The thread of a request that got no answer ends by these; `lines` gives up by its
+        // own absolute deadline.
+        let first_byte = Some(deadlines::MODEL_FIRST_BYTE.get() + Duration::from_secs(1));
         let config = ureq::Agent::config_builder()
             .http_status_as_error(false)
+            .timeout_connect(first_byte)
+            .timeout_recv_response(first_byte)
             .build();
         Provider {
             agent: ureq::Agent::new_with_config(config),
@@ -1179,7 +1185,7 @@ impl Provider {
                 let body = serde_json::to_vec(&body).map_err(|e| e.to_string())?;
                 let url = format!("{base}/chat/completions");
                 chat(
-                    &self.lines(url, key, api, body, chat_done),
+                    &self.lines(url, key, api, body, chat_done, abort),
                     abort,
                     self.idle,
                     on,
@@ -1189,7 +1195,7 @@ impl Provider {
                 let body =
                     serde_json::to_vec(&responses_body(ask, search)).map_err(|e| e.to_string())?;
                 let url = format!("{base}/responses");
-                let lines = self.lines(url, key, api, body, responses_done);
+                let lines = self.lines(url, key, api, body, responses_done, abort);
                 responses(&lines, abort, self.idle, on).map_err(|mut fail| {
                     let e = &fail.why;
                     // Comes as a 429 or as `response.failed` mid-stream; it may be the plan's limit
@@ -1220,14 +1226,15 @@ impl Provider {
                 } else {
                     format!("{base}/v1/messages")
                 };
-                let lines = self.lines(url, key, api, body, anthropic_done);
+                let lines = self.lines(url, key, api, body, anthropic_done, abort);
                 anthropic_stream(&lines, abort, self.idle, on)
             }
         }
     }
 
     /// Posts `body` to `url` on a thread of its own and gives the lines of the answer, up to
-    /// and with the one `done` knows as the last.
+    /// and with the one `done` knows as the last. The answer has `MODEL_FIRST_BYTE` from here
+    /// to begin, connecting included.
     fn lines(
         &self,
         url: String,
@@ -1235,14 +1242,19 @@ impl Provider {
         api: Api,
         body: Vec<u8>,
         done: fn(&str) -> bool,
+        abort: &AtomicBool,
     ) -> Lines {
+        let due = Instant::now() + deadlines::MODEL_FIRST_BYTE.get();
         let key = key.map(String::from);
         let agent = self.agent.clone();
         // The request is made and read on its own thread: a server that sends nothing must not
         // hold `abort` up. Bounded, so a fast server waits for us.
         let (tx, lines) = mpsc::sync_channel::<Result<String, Fail>>(64);
+        let failed = tx.clone();
+        // Dropped once the answer has begun, or has failed to.
+        let (answered, begins) = mpsc::channel::<()>();
         std::thread::spawn(move || {
-            let read = || -> Result<(), Fail> {
+            let read = move || -> Result<(), Fail> {
                 let mut request = agent
                     .post(&url)
                     .header("Content-Type", "application/json")
@@ -1255,7 +1267,9 @@ impl Provider {
                 } else if let Some(key) = &key {
                     request = request.header("Authorization", format!("Bearer {key}"));
                 }
-                let response = request.send(&body[..]).map_err(|e| {
+                let sent = request.send(&body[..]);
+                drop(answered);
+                let response = sent.map_err(|e| {
                     let why = format!("cannot reach the model server at {url}: {e}");
                     // An address that cannot be used stays so; anything else is the network.
                     if matches!(e, ureq::Error::BadUri(_)) {
@@ -1313,9 +1327,23 @@ impl Provider {
                 }
             };
             if let Err(e) = read() {
-                let _ = tx.send(Err(e));
+                let _ = failed.send(Err(e));
             }
         });
+        while begins.recv_timeout(POLL) == Err(RecvTimeoutError::Timeout) {
+            if abort.load(Ordering::SeqCst) {
+                break;
+            }
+            if Instant::now() >= due {
+                let (tx, lines) = mpsc::sync_channel(1);
+                let why = format!(
+                    "the model server did not answer within {:?}",
+                    deadlines::MODEL_FIRST_BYTE.get()
+                );
+                let _ = tx.send(Err(transient(why)));
+                return lines;
+            }
+        }
         lines
     }
 }

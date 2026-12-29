@@ -3,7 +3,8 @@
 //! without needing an npm ACP adapter. Speaks the exact same Bate engine protocol (`PROTOCOL.md`)
 //! on stdin/stdout as `agentcore` and `agentcore acp`.
 
-use crate::tools::{OUTPUT_CAP, kill_group};
+use crate::tools::{OUTPUT_CAP, kill_group, lock};
+use proto::agents::{Agent, Cli as Kind, Plan, Resume, cli_rest};
 use proto::connectors::{Connector, Transport};
 use proto::safety::{redact_tool_json, redact_tool_secrets};
 use proto::{
@@ -17,45 +18,13 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Sender};
+use std::sync::{Arc, Mutex};
 use std::thread;
 
 /// Maximum stderr bytes kept in memory for CLI failure diagnostics; remaining bytes are drained.
 const STDERR_CAP: usize = OUTPUT_CAP;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Kind {
-    Claude,
-    Codex,
-    Pi,
-    Omp,
-    OpenCode,
-}
-
-impl Kind {
-    fn parse(s: &str) -> Option<Kind> {
-        match s.to_ascii_lowercase().as_str() {
-            "claude" | "claude-code" => Some(Kind::Claude),
-            "codex" => Some(Kind::Codex),
-            "pi" => Some(Kind::Pi),
-            "omp" | "oh-my-pi" => Some(Kind::Omp),
-            "opencode" => Some(Kind::OpenCode),
-            _ => None,
-        }
-    }
-
-    fn default_bin(self) -> &'static str {
-        match self {
-            Kind::Claude => "claude",
-            Kind::Codex => "codex",
-            Kind::Pi => "pi",
-            Kind::Omp => "omp",
-            Kind::OpenCode => "opencode",
-        }
-    }
-}
 
 struct Spec {
     kind: Kind,
@@ -73,20 +42,10 @@ fn parse_args(args: &[String]) -> Result<Spec, String> {
     let kind = Kind::parse(first).ok_or_else(|| {
         format!("unknown cli kind `{first}` (expected claude, codex, pi, omp, or opencode)")
     })?;
-    let rest = &args[1..];
-    let (program, extra_args) = match rest.first().map(String::as_str) {
-        None => (kind.default_bin().to_owned(), Vec::new()),
-        Some("--") => (kind.default_bin().to_owned(), rest[1..].to_vec()),
-        Some(prog) if prog.starts_with('-') => (kind.default_bin().to_owned(), rest.to_vec()),
-        Some(prog) => {
-            let tail = if rest.get(1).map(String::as_str) == Some("--") {
-                rest[2..].to_vec()
-            } else {
-                rest[1..].to_vec()
-            };
-            (prog.to_owned(), tail)
-        }
-    };
+    let (program, extra_args) = cli_rest(&args[1..]);
+    kind.check_args(extra_args)?;
+    let program = program.unwrap_or(kind.default_bin()).to_owned();
+    let extra_args = extra_args.to_vec();
     Ok(Spec {
         kind,
         program,
@@ -105,7 +64,9 @@ struct TurnOutcome {
     end: Event,
 }
 
-static CHILD_PID: AtomicI32 = AtomicI32::new(0);
+/// The running CLI's process group, or 0. A CLI is started under this lock, so an abort either
+/// comes first, and nothing starts, or finds the group to kill.
+static CHILD_PID: Mutex<i32> = Mutex::new(0);
 
 fn out(event: &Event) {
     let mut stdout = io::stdout().lock();
@@ -118,7 +79,7 @@ fn out(event: &Event) {
 }
 
 fn kill_child() {
-    let pid = CHILD_PID.swap(0, Ordering::SeqCst);
+    let pid = std::mem::take(&mut *lock(&CHILD_PID));
     if pid > 0 {
         kill_group(pid);
     }
@@ -130,7 +91,11 @@ struct ChildGroupGuard(i32);
 
 impl Drop for ChildGroupGuard {
     fn drop(&mut self) {
-        let _ = CHILD_PID.compare_exchange(self.0, 0, Ordering::SeqCst, Ordering::SeqCst);
+        let mut running = lock(&CHILD_PID);
+        if *running == self.0 {
+            *running = 0;
+        }
+        drop(running);
         if self.0 > 0 {
             kill_group(self.0);
         }
@@ -179,27 +144,27 @@ fn cap_text(s: &str) -> String {
     format!("{}…[truncated]", &s[..end])
 }
 
-/// RAII guard for a per-turn private `0o700` directory holding a `0o600` MCP config file.
+/// RAII guard for a per-turn private `0o700` directory holding a `0o600` config file.
 /// Removed automatically when the turn finishes.
-struct TempMcpConfig {
+struct TempConfig {
     dir: PathBuf,
     path: PathBuf,
 }
 
-impl TempMcpConfig {
+impl TempConfig {
     fn path(&self) -> &Path {
         &self.path
     }
 }
 
-impl Drop for TempMcpConfig {
+impl Drop for TempConfig {
     fn drop(&mut self) {
         let _ = fs::remove_file(&self.path);
         let _ = fs::remove_dir(&self.dir);
     }
 }
 
-fn write_private_mcp_file(path: &Path, body: &[u8]) -> io::Result<()> {
+fn write_private_file(path: &Path, body: &[u8]) -> io::Result<()> {
     let mut file = OpenOptions::new()
         .create_new(true)
         .write(true)
@@ -216,7 +181,7 @@ fn write_private_mcp_file(path: &Path, body: &[u8]) -> io::Result<()> {
 fn write_claude_mcp_config_in(
     base_dir: &Path,
     connectors: &[Connector],
-) -> io::Result<Option<TempMcpConfig>> {
+) -> io::Result<Option<TempConfig>> {
     let mut servers = serde_json::Map::new();
     for c in connectors {
         if !c.enabled {
@@ -248,6 +213,13 @@ fn write_claude_mcp_config_in(
         return Ok(None);
     }
 
+    let body = serde_json::to_vec_pretty(&json!({"mcpServers": servers}))
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+    write_private_config_in(base_dir, "mcp.json", &body).map(Some)
+}
+
+/// Write `body` as `name` in a new private directory under `base_dir`.
+fn write_private_config_in(base_dir: &Path, name: &str, body: &[u8]) -> io::Result<TempConfig> {
     static SEQ: AtomicU64 = AtomicU64::new(1);
     let seq = SEQ.fetch_add(1, Ordering::Relaxed);
     let rand = crate::session::new_id().unwrap_or_else(|_| format!("{seq}"));
@@ -258,15 +230,13 @@ fn write_claude_mcp_config_in(
         return Err(e);
     }
 
-    let path = dir.join("mcp.json");
-    let body = serde_json::to_vec_pretty(&json!({"mcpServers": servers}))
-        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-    if let Err(e) = write_private_mcp_file(&path, &body) {
+    let path = dir.join(name);
+    if let Err(e) = write_private_file(&path, body) {
         let _ = fs::remove_file(&path);
         let _ = fs::remove_dir(&dir);
         return Err(e);
     }
-    Ok(Some(TempMcpConfig { dir, path }))
+    Ok(TempConfig { dir, path })
 }
 
 fn format_tool_output(raw: String) -> String {
@@ -781,22 +751,26 @@ fn bridge_on(p: &TurnParams) -> bool {
     p.connectors.iter().any(|c| c.name == "bate" && c.enabled)
 }
 
-fn build_cli_command(p: &TurnParams) -> io::Result<(Command, Option<TempMcpConfig>)> {
+fn build_cli_command(p: &TurnParams) -> io::Result<(Command, Option<TempConfig>)> {
     build_cli_command_in(p, &std::env::temp_dir())
 }
 
 fn build_cli_command_in(
     p: &TurnParams,
     mcp_temp_base: &Path,
-) -> io::Result<(Command, Option<TempMcpConfig>)> {
-    if p.mode == TurnMode::Plan && p.kind == Kind::OpenCode {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
+) -> io::Result<(Command, Option<TempConfig>)> {
+    if p.mode != TurnMode::Act && Agent::Cli(p.kind).capabilities().plan == Plan::Refused {
+        let bin = p.kind.default_bin();
+        let why = if p.mode.is_plan() {
             format!(
-                "plan mode cannot be enforced for {}: it would run with write access; turn plan mode off or use a different agent",
-                p.kind.default_bin()
-            ),
-        ));
+                "plan mode cannot be enforced for {bin}: it would run with write access; turn plan mode off or use a different agent"
+            )
+        } else {
+            format!(
+                "a run nobody started only reads, and {bin} cannot be held to that: it would run with write access; use a different agent for this routine"
+            )
+        };
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, why));
     }
     let mut cmd = Command::new(&p.program);
     proto::safety::apply_child_env(&mut cmd, &proto::safety::PROXY_ENV);
@@ -817,7 +791,8 @@ fn build_cli_command_in(
                 "--include-partial-messages",
             ]);
             // Headless, nobody can answer a permission prompt, so what is not allowed here is
-            // denied. Act: edits are accepted (the engine's sandbox confines them to the folders
+            // denied. A run that only reads has the tools that read and no others, so nothing
+            // is accepted unasked. Act: edits are accepted (the engine's sandbox confines them to the folders
             // the bot may write) and only Bate's own bridged tools are pre-approved, because the
             // service asks the person before it runs them. With the bridge on, the CLI asks the
             // bridge's `approve` tool about every other tool, so the person's permission levels
@@ -828,21 +803,24 @@ fn build_cli_command_in(
                 }
                 TurnMode::Act => {
                     cmd.args(["--permission-mode", "acceptEdits"]);
-                    if bridge_on(p) {
-                        cmd.args(["--allowedTools", "mcp__bate"]);
-                        cmd.args(["--permission-prompt-tool", "mcp__bate__approve"]);
-                        cmd.arg("--strict-mcp-config");
-                    }
+                }
+                TurnMode::ReadOnly => {
+                    cmd.args(["--permission-mode", "default"]);
+                    cmd.args(["--tools", "Read,Glob,Grep"]);
                 }
             }
-            if !p
-                .extra_args
-                .iter()
-                .any(|a| a == "--setting-sources" || a.starts_with("--setting-sources="))
-            {
-                // Avoid blocking headless turns on user-installed interactive SessionStart hooks.
-                cmd.args(["--setting-sources", ""]);
+            if !p.mode.is_plan() && bridge_on(p) {
+                cmd.args(["--allowedTools", "mcp__bate"]);
+                cmd.args(["--permission-prompt-tool", "mcp__bate__approve"]);
             }
+            // No server from the user's or the project's settings may pass for `bate`, and in a
+            // run that only reads none of theirs is there at all.
+            if bridge_on(p) || p.mode == TurnMode::ReadOnly {
+                cmd.arg("--strict-mcp-config");
+            }
+            // No allow rules or hooks from the user's or the project's settings: they would
+            // decide in the person's place, and an interactive hook blocks a headless turn.
+            cmd.args(["--setting-sources", ""]);
             if let Some(m) = &p.model {
                 cmd.args(["--model", m]);
             }
@@ -859,22 +837,26 @@ fn build_cli_command_in(
         }
         Kind::Codex => {
             cmd.arg("exec");
+            let sandbox = match p.mode {
+                TurnMode::Act => "workspace-write",
+                TurnMode::Plan | TurnMode::ReadOnly => "read-only",
+            };
+            // Before `resume`, which takes no `--sandbox` of its own.
+            cmd.args(["--sandbox", sandbox]);
+            if p.mode == TurnMode::ReadOnly {
+                cmd.args(["-c", "web_search=\"disabled\""]);
+            }
             if let Some(sid) = &p.session_id {
                 cmd.args(["resume", sid]);
             }
             cmd.args(["--json", "--skip-git-repo-check"]);
-            let sandbox = match p.mode {
-                TurnMode::Act => "workspace-write",
-                TurnMode::Plan => "read-only",
-            };
-            cmd.args(["--sandbox", sandbox]);
             if let Some(m) = &p.model {
                 cmd.args(["--model", m]);
             }
         }
         Kind::Pi | Kind::Omp => {
             cmd.args(["-p", "--mode", "json"]);
-            if p.mode == TurnMode::Plan {
+            if p.mode != TurnMode::Act {
                 // Read-only tools only. `pi` takes `--tools` as an allowlist. `omp` treats it as
                 // additive unless `--no-tools` makes the named built-in tools the only ones, and
                 // it knows no `ls` and has no `find` without a judge model: it names `glob`.
@@ -883,6 +865,16 @@ fn build_cli_command_in(
                 } else {
                     cmd.args(["--tools", "read,grep,find,ls"]);
                 }
+            }
+            // `omp`'s `read` opens web addresses too, and only a setting of its own stops that.
+            if p.kind == Kind::Omp && p.mode == TurnMode::ReadOnly {
+                let settings = write_private_config_in(
+                    mcp_temp_base,
+                    "omp.yml",
+                    b"fetch:\n  enabled: false\n",
+                )?;
+                cmd.arg("--config").arg(settings.path());
+                mcp_guard = Some(settings);
             }
             if let Some(m) = &p.model {
                 cmd.args(["--model", m]);
@@ -909,29 +901,40 @@ fn build_cli_command_in(
     Ok((cmd, mcp_guard))
 }
 
-fn spawn_cli_turn(p: &TurnParams) -> io::Result<(Child, Option<TempMcpConfig>)> {
+/// `None`: the turn was aborted before the CLI could start, so none did.
+fn spawn_cli_turn(p: &TurnParams) -> io::Result<Option<(Child, Option<TempConfig>)>> {
     let (mut cmd, mcp_guard) = build_cli_command(p)?;
+    let mut running = lock(&CHILD_PID);
+    if p.aborted.load(Ordering::SeqCst) {
+        return Ok(None);
+    }
     let child = cmd.spawn()?;
-    Ok((child, mcp_guard))
+    *running = child.id() as i32;
+    Ok(Some((child, mcp_guard)))
 }
 
 fn run_turn_thread(p: TurnParams, tx: Sender<Input>) {
     let (mut child, _mcp_guard) = match spawn_cli_turn(&p) {
-        Ok(pair) => pair,
-        Err(e) => {
-            let _ = tx.send(Input::TurnDone(TurnOutcome {
-                session_id: p.session_id,
-                end: Event::TurnEnd {
+        Ok(Some(pair)) => pair,
+        ended => {
+            let end = match ended {
+                Err(e) => Event::TurnEnd {
                     reason: TurnEnd::Error,
                     error: Some(format!("cannot start `{}`: {e}", p.program)),
                 },
+                Ok(_) => Event::TurnEnd {
+                    reason: TurnEnd::Aborted,
+                    error: None,
+                },
+            };
+            let _ = tx.send(Input::TurnDone(TurnOutcome {
+                session_id: p.session_id,
+                end,
             }));
             return;
         }
     };
-    let child_pid = child.id() as i32;
-    CHILD_PID.store(child_pid, Ordering::SeqCst);
-    let _child_guard = ChildGroupGuard(child_pid);
+    let _child_guard = ChildGroupGuard(child.id() as i32);
 
     let Some(stdout) = child.stdout.take() else {
         kill_child();
@@ -952,14 +955,28 @@ fn run_turn_thread(p: TurnParams, tx: Sender<Input>) {
 
     let mut st = ParseState {
         session_id: p.session_id.clone(),
-        expect_bridge: p.kind == Kind::Claude && p.mode == TurnMode::Act && bridge_on(&p),
+        expect_bridge: p.kind == Kind::Claude && !p.mode.is_plan() && bridge_on(&p),
         ..ParseState::default()
     };
     let mut reader = BufReader::new(stdout);
     let mut line = String::new();
+    // The id is the service's to keep as soon as the CLI names it: a turn that is cut short
+    // still began that session.
+    let vendor = Agent::Cli(p.kind).capabilities().resume == Resume::VendorId;
+    let mut kept = p.session_id.clone();
     while reader.read_line(&mut line).unwrap_or(0) > 0 {
         handle_line(p.kind, &line, &mut st);
         line.clear();
+        if vendor
+            && st.session_id != kept
+            && let Some(session) = st.session_id.as_deref()
+            && validate_session_id(session)
+        {
+            out(&Event::Session {
+                session: session.to_owned(),
+            });
+            kept.clone_from(&st.session_id);
+        }
     }
 
     let status = child.wait();
@@ -976,8 +993,8 @@ fn run_turn_thread(p: TurnParams, tx: Sender<Input>) {
     for call in unclosed {
         out(&Event::ToolEnd {
             call,
-            output: String::new(),
-            is_error: false,
+            output: "the turn ended before this call did".into(),
+            is_error: true,
             undo: None,
         });
     }
@@ -1021,7 +1038,7 @@ fn run_turn_thread(p: TurnParams, tx: Sender<Input>) {
     };
 
     let _ = tx.send(Input::TurnDone(TurnOutcome {
-        session_id: st.session_id,
+        session_id: st.session_id.filter(|s| validate_session_id(s)),
         end,
     }));
 }
@@ -1063,7 +1080,6 @@ pub fn run(args: &[String]) -> i32 {
     let bot_dir = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let work = work_dir();
     let mut session_id: Option<String> = None;
-    let mut session_counter: u64 = 0;
     let mut pi_session_file: Option<PathBuf> = None;
     let mut model: Option<String> = None;
     let mut instructions = String::new();
@@ -1073,6 +1089,10 @@ pub fn run(args: &[String]) -> i32 {
     for input in rx {
         match input {
             Input::Closed => {
+                // As `stop`: a turn that has not started its CLI yet does not.
+                if let Some(flag) = &running_abort {
+                    flag.store(true, Ordering::SeqCst);
+                }
                 kill_child();
                 break;
             }
@@ -1087,9 +1107,16 @@ pub fn run(args: &[String]) -> i32 {
                         err(id, "a turn is running");
                         continue;
                     }
-                    session_counter += 1;
                     session_id = None;
-                    let local_id = format!("cli-{}-{session_counter}", spec.kind.default_bin());
+                    // Unique over restarts too: the session file is named after it.
+                    let unique = match crate::session::new_id() {
+                        Ok(unique) => unique,
+                        Err(e) => {
+                            err(id, format!("cannot name a conversation: {e}"));
+                            continue;
+                        }
+                    };
+                    let local_id = format!("cli-{}-{unique}", spec.kind.default_bin());
                     pi_session_file = Some(bot_dir.join(format!("{local_id}.jsonl")));
                     ok(id);
                     out(&Event::Session { session: local_id });
@@ -1103,7 +1130,8 @@ pub fn run(args: &[String]) -> i32 {
                         err(id, format!("invalid session id `{session}`"));
                         continue;
                     }
-                    session_id = Some(session.clone());
+                    // `cli-…` is Bate's own name, of a conversation the CLI never named.
+                    session_id = Some(session.clone()).filter(|s| !s.starts_with("cli-"));
                     pi_session_file = Some(bot_dir.join(format!("{session}.jsonl")));
                     ok(id);
                     out(&Event::Session { session });
@@ -1163,6 +1191,7 @@ pub fn run(args: &[String]) -> i32 {
                     ok(id);
                     break;
                 }
+                Op::Renew { .. } => err(id, "only an ACP agent is started anew"),
                 Op::ContextReport => err(
                     id,
                     "context inspection is only supported by Bate's own engine",
@@ -1172,6 +1201,7 @@ pub fn run(args: &[String]) -> i32 {
                 | Op::FallbackModel { .. }
                 | Op::FastModel { .. }
                 | Op::WebSearch { .. }
+                | Op::Vault { .. }
                 | Op::SkillFolders { .. }
                 | Op::SkillsOff { .. }
                 | Op::BlockedTools { .. }
@@ -1205,13 +1235,13 @@ mod tests {
             "codex".into(),
             "/tmp/fake-codex".into(),
             "--".into(),
-            "--profile".into(),
+            "--model".into(),
             "fast".into(),
         ])
         .unwrap();
         assert_eq!(s.kind, Kind::Codex);
         assert_eq!(s.program, "/tmp/fake-codex");
-        assert_eq!(s.extra_args, vec!["--profile", "fast"]);
+        assert_eq!(s.extra_args, vec!["--model", "fast"]);
 
         assert!(parse_args(&[]).is_err());
         assert!(parse_args(&["unknown".into()]).is_err());
@@ -1338,7 +1368,7 @@ mod tests {
             let params = TurnParams {
                 kind,
                 program: kind.default_bin().into(),
-                extra_args: vec!["--profile".into(), "fast".into()],
+                extra_args: vec!["--model".into(), "fast".into()],
                 work: PathBuf::from("."),
                 prompt: "--help".into(),
                 mode: TurnMode::Act,
@@ -1354,7 +1384,7 @@ mod tests {
             let tail = &args[args.len() - 4..];
             assert_eq!(
                 tail,
-                ["--profile", "fast", "--", "--help"].as_slice(),
+                ["--model", "fast", "--", "--help"].as_slice(),
                 "unexpected argv for {kind:?}: {args:?}"
             );
         }
@@ -1477,7 +1507,7 @@ mod tests {
             (tool, args.iter().any(|a| a == "--strict-mcp-config"))
         };
         assert_eq!(has(TurnMode::Act, vec![bridge.clone()]), (true, true));
-        assert_eq!(has(TurnMode::Plan, vec![bridge.clone()]), (false, false));
+        assert_eq!(has(TurnMode::Plan, vec![bridge.clone()]), (false, true));
         assert_eq!(has(TurnMode::Act, Vec::new()), (false, false));
         let mut off = bridge;
         off.enabled = false;
@@ -1552,6 +1582,72 @@ mod tests {
     }
 
     #[test]
+    fn a_run_that_only_reads_starts_each_cli_in_its_most_restricted_mode_or_not_at_all() {
+        let argv = |kind, bridged: bool| {
+            let mut params = sample_turn_params(kind, TurnMode::ReadOnly, Some("sess-1"));
+            if bridged {
+                params.connectors = vec![Connector {
+                    name: "bate".into(),
+                    enabled: true,
+                    transport: Transport::Http {
+                        url: "http://127.0.0.1:1/mcp".into(),
+                        headers: Default::default(),
+                    },
+                    oauth: false,
+                    client_id: None,
+                    signed_in: None,
+                    tool_filter: None,
+                }];
+            }
+            let (cmd, guard) = build_cli_command(&params).unwrap();
+            let args: Vec<String> = cmd
+                .get_args()
+                .map(|a| a.to_str().unwrap().to_owned())
+                .collect();
+            (args, guard)
+        };
+        let pair = |args: &[String], a: &str, b: &str| args.windows(2).any(|w| w == [a, b]);
+
+        for bridged in [false, true] {
+            let (claude, _guard) = argv(Kind::Claude, bridged);
+            assert!(pair(&claude, "--permission-mode", "default"), "{claude:?}");
+            assert!(pair(&claude, "--tools", "Read,Glob,Grep"), "{claude:?}");
+            assert!(claude.contains(&"--strict-mcp-config".into()), "{claude:?}");
+            assert_eq!(pair(&claude, "--allowedTools", "mcp__bate"), bridged);
+        }
+
+        let (codex, _) = argv(Kind::Codex, false);
+        assert!(pair(&codex, "--sandbox", "read-only"), "{codex:?}");
+        assert!(pair(&codex, "-c", "web_search=\"disabled\""), "{codex:?}");
+        // `exec resume` takes no `--sandbox`: it goes before.
+        let at = |a: &str| codex.iter().position(|x| x == a).unwrap();
+        assert!(at("--sandbox") < at("resume"), "{codex:?}");
+
+        let (pi, _) = argv(Kind::Pi, false);
+        assert!(pair(&pi, "--tools", "read,grep,find,ls"), "{pi:?}");
+
+        let (omp, guard) = argv(Kind::Omp, false);
+        assert!(omp.contains(&"--no-tools".into()), "{omp:?}");
+        assert!(pair(&omp, "--tools", "read,grep,glob"), "{omp:?}");
+        // Its `read` also opens web addresses, unless a setting says not to.
+        let overlay = guard.expect("a settings file");
+        assert!(pair(&omp, "--config", overlay.path().to_str().unwrap()));
+        assert_eq!(
+            fs::read_to_string(overlay.path()).unwrap(),
+            "fetch:\n  enabled: false\n"
+        );
+
+        let refused = build_cli_command(&sample_turn_params(
+            Kind::OpenCode,
+            TurnMode::ReadOnly,
+            None,
+        ))
+        .err()
+        .expect("nothing holds opencode to reading");
+        assert!(refused.to_string().contains("only reads"), "{refused}");
+    }
+
+    #[test]
     fn codex_resume_preserves_sandbox_workspace_write_and_plan_uses_read_only() {
         let fresh = sample_turn_params(Kind::Codex, TurnMode::Act, None);
         let (cmd, _) = build_cli_command(&fresh).unwrap();
@@ -1602,7 +1698,7 @@ mod tests {
         let link = base.join("link.json");
         symlink(&target, &link).unwrap();
         assert!(
-            write_private_mcp_file(&link, b"overwritten").is_err(),
+            write_private_file(&link, b"overwritten").is_err(),
             "must reject symlink target"
         );
         assert_eq!(fs::read_to_string(&target).unwrap(), "untouched");
@@ -1610,7 +1706,7 @@ mod tests {
         let dangling = base.join("dangling.json");
         symlink(base.join("nonexistent.txt"), &dangling).unwrap();
         assert!(
-            write_private_mcp_file(&dangling, b"payload").is_err(),
+            write_private_file(&dangling, b"payload").is_err(),
             "must reject dangling symlink"
         );
         assert!(!base.join("nonexistent.txt").exists());

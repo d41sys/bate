@@ -13,6 +13,7 @@ use crate::controls::{self, words};
 use crate::forms::{self, Kind};
 use crate::state::Bot;
 use crate::tokens::*;
+use proto::agents::{Agent as InstalledAgent, Plan, Resume};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use weft::{El, col, span};
@@ -144,26 +145,36 @@ pub fn adapter_facts(p: &Preview) -> Vec<String> {
     ]
 }
 
-/// Plain-English notice for an installed agent engine, or `None` for Bate's own engine.
-pub fn acp_engine_notice(engine_id: &str) -> Option<&'static str> {
-    let normalized = engine_id.trim();
-    if normalized.is_empty()
-        || normalized.eq_ignore_ascii_case("bate")
-        || normalized.eq_ignore_ascii_case("builtin")
-        || normalized.eq_ignore_ascii_case("built-in")
-        || normalized.eq_ignore_ascii_case("default")
-        || normalized.eq_ignore_ascii_case("own")
-    {
-        return None;
+/// What the person has to know about the installed agent a bot runs on: what holds it, from
+/// the same table the service checks. `None` for Bate's own engine.
+pub fn engine_notice(agent: Option<&[String]>, whole_disk: bool) -> Option<String> {
+    let caps = InstalledAgent::of(agent?)?.capabilities();
+    let plan = match caps.plan {
+        Plan::Enforced => "Plan mode is enforced.",
+        Plan::Instructed => "Plan mode is only an instruction to it.",
+        Plan::Refused => "Plan mode cannot be enforced, so Plan turns are refused.",
+    };
+    let undo = if caps.undo {
+        "Its file changes can be undone."
+    } else {
+        "Its file changes have no Undo."
+    };
+    let mut notice = if caps.confinement && !whole_disk {
+        "This installed agent runs inside the Seatbelt folder limit and the bot's network limit. Bate's permissions reach only what it asks Bate for."
+    } else if !whole_disk {
+        "This installed agent has no Seatbelt or network confinement, so it will not start until the bot has the whole disk."
+    } else {
+        "Explicitly trusted engine: no Seatbelt or network confinement. This installed agent runs with your whole disk, and Bate's permissions reach only what it asks Bate for."
     }
-    Some(
-        "This bot uses an installed agent as its engine. Bate still enforces the bot's permissions, sandbox limits, and token limit.",
-    )
-}
-
-/// Renders the installed-agent enforcement notice as a quiet note, or `None` for Bate's own engine.
-pub fn acp_engine_notice_row(k: &Tokens, engine_id: &str) -> Option<V> {
-    acp_engine_notice(engine_id).map(|message| forms::note(k, message))
+    .to_owned();
+    for part in [plan, undo] {
+        notice.push(' ');
+        notice.push_str(part);
+    }
+    if caps.resume == Resume::Load {
+        notice.push_str(" Its model requests are not seen, so no token limit is enforced on it.");
+    }
+    Some(notice)
 }
 
 /// Choice sentinel for entering a custom fast-model name not in the server's list.
@@ -703,6 +714,9 @@ pub fn engine(cx: Ctx<'_>) -> Option<V> {
         row = row.hint(hint);
     }
     let mut rows: Vec<V> = vec![row.control(picker)];
+    if let Some(notice) = engine_notice(bot.agent.as_deref(), bot.whole_disk) {
+        rows.push(forms::note(k, &notice));
+    }
 
     if choice == OTHER {
         let command = forms::field(
@@ -808,46 +822,32 @@ mod tests {
     }
 
     #[test]
-    fn acp_engine_notice_is_none_for_builtin_and_plain_glossary_text_for_installed_agents() {
-        for builtin in [
-            "", "   ", "bate", "Bate", "default", "builtin", "built-in", "own",
-        ] {
-            assert_eq!(acp_engine_notice(builtin), None, "built-in `{builtin}`");
-            assert!(acp_engine_notice_row(&Tokens::of(weft::Scheme::Light), builtin).is_none());
-        }
+    fn the_engine_notice_says_what_holds_each_installed_agent() {
+        let command = |words: &str| words.split(' ').map(str::to_owned).collect::<Vec<_>>();
+        let notice = |words: &str, whole_disk| {
+            engine_notice(Some(command(words).as_slice()), whole_disk).expect("an installed agent")
+        };
+        assert_eq!(engine_notice(None, false), None);
+        let kept = notice("scout acp", false);
+        assert!(
+            kept.contains("will not start until the bot has the whole disk")
+                && !kept.contains("runs with your whole disk"),
+            "{kept}"
+        );
 
-        let notice = acp_engine_notice("scout-agent").expect("external engine notice");
-        assert_eq!(acp_engine_notice(OTHER), Some(notice));
-        assert!(acp_engine_notice_row(&Tokens::of(weft::Scheme::Light), "scout-agent").is_some());
+        let trusted = "no Seatbelt or network confinement";
+        let spoken = notice("scout acp", true);
+        assert!(spoken.contains(trusted), "{spoken}");
+        assert!(spoken.contains("no token limit"), "{spoken}");
+        assert!(spoken.contains("only an instruction"), "{spoken}");
 
-        let lower = notice.to_ascii_lowercase();
-        assert!(lower.contains("installed agent"));
-        assert!(lower.contains("permissions"));
-        assert!(lower.contains("sandbox"));
-        assert!(lower.contains("token limit"));
-        for forbidden in [
-            "claude",
-            "codex",
-            "gemini",
-            "openai",
-            "anthropic",
-            "cursor",
-            "copilot",
-            "opencode",
-            "windsurf",
-            "goose",
-            "aider",
-            "harness",
-            "budget",
-            "quota",
-        ] {
-            assert!(
-                !lower.contains(forbidden),
-                "notice must not contain `{forbidden}`: {notice}"
-            );
-        }
+        let confined = notice("cli codex", false);
+        assert!(!confined.contains(trusted), "{confined}");
+        assert!(confined.contains("folder limit"), "{confined}");
+        assert!(confined.contains("Plan mode is enforced"), "{confined}");
+        assert!(notice("cli codex", true).contains(trusted));
+        assert!(notice("cli opencode", false).contains("Plan turns are refused"));
     }
-
     #[test]
     fn fast_model_and_auto_route_payloads_match_set_bot_contract() {
         assert_eq!(

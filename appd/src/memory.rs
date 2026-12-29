@@ -1,11 +1,11 @@
 //! Memory, for the window's panel: the Markdown files in `memory/` in a bot's folder, or in
 //! `.bate/memory/` in a project's. A bot writes there too and can swap anything for a link at
-//! any moment, so the folder is held open (`sys::Dir`) and only plain files directly in it are
+//! any moment, so the folder is held open (`proto::dir::Dir`) and only plain files directly in it are
 //! listed, read or replaced.
 
 use crate::paths;
 use crate::store::Store;
-use crate::sys::Dir;
+use proto::dir::Dir;
 use proto::memory::{DIR, PROJECT, is_note_name};
 use serde::Serialize;
 use std::fs::File;

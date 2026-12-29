@@ -3,6 +3,9 @@
 //! service binary over both `appd.sock` (JSON-RPC framing, command & path
 //! validation) and its local HTTP hook listener (`APPD_HOOK_PORT=0`).
 
+#[path = "support/stand_ins.rs"]
+mod stand_ins;
+
 use proto::MAX_WINDOW_FRAME;
 use serde_json::{Value, json};
 use std::fs;
@@ -11,7 +14,7 @@ use std::net::{Shutdown, TcpStream};
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::time::{Duration, Instant};
 
 const TIMEOUT: Duration = Duration::from_secs(10);
@@ -80,6 +83,7 @@ impl Home {
 
 impl Drop for Home {
     fn drop(&mut self) {
+        stand_ins::assert_unreached(&self.0);
         let _ = fs::remove_dir_all(&self.0);
     }
 }
@@ -88,7 +92,7 @@ struct Service(Child);
 
 impl Service {
     fn start(home: &Path) -> Self {
-        let child = Command::new(env!("CARGO_BIN_EXE_appd"))
+        let child = stand_ins::appd(home)
             .env("APPD_HOME", home)
             .env("APPD_KEYCHAIN", home.join("keychain"))
             .env("APPD_ENGINE", home.join("fake-engine"))

@@ -21,14 +21,28 @@ pub enum Risk {
     High,
 }
 
+/// Maximum length of the preview the service makes from an action's tool and arguments. An
+/// action with more to show than this cannot be approved: it is never cut.
+pub const MAX_SHOWN: usize = 16 * 1024;
+
 /// Status of an individual proposed action on a Brief card.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ActionStatus {
     #[default]
     Pending,
-    Approved,
+    /// Approved and on record; the call is out.
+    Executing,
+    Completed,
+    /// Refused or failed before anything outside happened.
+    Failed,
+    /// The call may or may not have taken effect. `approved` is how cards were kept before the
+    /// service recorded outcomes: that says no more than this.
+    #[serde(alias = "approved")]
+    Uncertain,
     Dismissed,
+    /// A card from before whose owner cannot be established.
+    Quarantined,
 }
 
 /// One proposed action attached to an Actionable Brief Card.
@@ -48,6 +62,16 @@ pub struct BriefAction {
     pub risk: Risk,
     #[serde(default)]
     pub status: ActionStatus,
+    /// Counts the person's edits: an approval names the revision it was shown.
+    #[serde(default = "first_revision")]
+    pub revision: u32,
+    /// The installation of the plugin the action was proposed for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub install_generation: Option<u64>,
+}
+
+fn first_revision() -> u32 {
+    1
 }
 
 /// Full Actionable Brief Card stored and rendered natively.
@@ -61,6 +85,48 @@ pub struct BriefCard {
     pub summary: String,
     pub actions: Vec<BriefAction>,
     pub at_ms: u64,
+    /// The bots whose work proposed the card, nearest first: what any of them may not do, an
+    /// approval of this card does not do either.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub askers: Vec<String>,
+    /// The message from a bot whose work proposed the card: what an approved action of it sends
+    /// goes on from that message.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mail: Option<i64>,
+}
+
+/// `text` as the person is shown it: nothing in it is hidden or changes the order it reads in.
+pub fn shown_text(text: &str) -> String {
+    // The marks, embeddings, overrides and isolates of the bidirectional algorithm.
+    let reorders = |c| matches!(c, '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
+    text.chars()
+        .flat_map(|c| {
+            let keep = c == '\n' || c == '\t' || !(c.is_control() || reorders(c));
+            keep.then_some(c)
+                .into_iter()
+                .chain((!keep).then(|| c.escape_default()).into_iter().flatten())
+        })
+        // A further line of a value stands under its name, never in the place of one.
+        .collect::<String>()
+        .replace('\n', "\n  ")
+}
+
+/// What the person is shown of a call: the tool and every argument, whole.
+pub fn shown_call(tool: &str, arguments: &Map<String, Value>) -> String {
+    let mut shown = format!("Tool: {}", shown_text(tool));
+    for (name, value) in arguments {
+        let value = match value {
+            Value::String(s) => shown_text(s),
+            other => shown_text(&other.to_string()),
+        };
+        shown.push_str(&format!("\n{}: {value}", name.escape_default()));
+    }
+    shown
+}
+
+/// The label of a `memory_write` action.
+pub fn note_write_label(name: &str) -> String {
+    format!("Write memory note {name}")
 }
 
 /// Validates title, summary, and actions of a Brief card before emitting or storing.
@@ -96,4 +162,22 @@ pub fn validate(title: &str, summary: &str, actions: &[BriefAction]) -> Result<(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_preview_shows_the_characters_that_would_reorder_what_is_read() {
+        let arguments = serde_json::json!({"to": "a\u{202e}moc.live@b", "cc": ["\u{2067}x"]});
+        let shown = shown_call("send\u{200f}", arguments.as_object().unwrap());
+        assert!(
+            !shown.contains(['\u{200f}', '\u{202e}', '\u{2067}']),
+            "{shown:?}"
+        );
+        for escaped in ["\\u{202e}", "\\u{2067}", "\\u{200f}"] {
+            assert!(shown.contains(escaped), "{shown:?}");
+        }
+    }
 }

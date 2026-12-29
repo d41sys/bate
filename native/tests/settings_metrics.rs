@@ -208,7 +208,8 @@ fn a_group_has_the_heading_the_space_and_the_rows_of_the_stylesheet() {
         ("group-helper", "group-quick"),
         ("group-quick", "group-voice"),
         ("group-voice", "group-shortcuts"),
-        ("group-shortcuts", "group-updates"),
+        ("group-shortcuts", "group-vault"),
+        ("group-vault", "group-updates"),
         ("group-updates", "group-notifications"),
         ("group-notifications", "group-report"),
     ] {
