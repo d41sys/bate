@@ -31,7 +31,6 @@ fn the_rows_of_the_sidebar_are_of_one_height_width_and_edge() {
     for key in [
         "search",
         "today",
-        "activity",
         "addons",
         "project-p1",
         "bot-b1",

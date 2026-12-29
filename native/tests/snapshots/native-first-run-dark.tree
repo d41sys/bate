@@ -6,8 +6,8 @@ generic @0,0,1000,700
      image @233,21,14,14 deco
   generic @0,56,264,604
    generic #sidebar @0,56,264,604 sc=0,0,0,0 end
-    generic @8,56,248,128
-     generic @8,56,248,128
+    generic @8,56,248,96
+     generic @8,56,248,96
       button #search @8,56,248,32 lb="Search and commands" tab
        generic @16,64,20,16
         image @18,64,16,16 deco
@@ -17,14 +17,10 @@ generic @0,0,1000,700
        generic @16,96,20,16
         image @18,96,16,16 deco
        text @44,95,204,18 t="Today"
-      button #activity @8,120,248,32 lb="Activity" tab
+      button #addons @8,120,248,32 lb="Add-ons" tab
        generic @16,128,20,16
         image @18,128,16,16 deco
-       text @44,127,204,18 t="Activity"
-      button #addons @8,152,248,32 lb="Add-ons" tab
-       generic @16,160,20,16
-        image @18,160,16,16 deco
-       text @44,159,204,18 t="Add-ons"
+       text @44,127,204,18 t="Add-ons"
    generic @0,636,264,24
   generic #side-foot @0,660,264,40
    generic @8,660,248,32

@@ -121,7 +121,7 @@ fn what_a_screen_asked_for_is_forgotten_when_it_is_left() {
     assert!(w.rt.state().state.pages.get("settings:update").is_none());
     // A change of the service is no longer asked for.
     w.service.send(json!({"type": "update_changed"}));
-    w.rt.update(|app, _| app.go(Screen::Activity));
+    w.rt.update(|app, _| app.go(Screen::Today));
     settle(&mut w.rt, |a| a.state.idle());
     // Once by Settings itself when it was opened, once by the watch above, and not after leaving.
     assert_eq!(requests_of(&w.service, "get_update").len(), 2);

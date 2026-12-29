@@ -207,7 +207,7 @@ fn the_chip_that_opened_a_list_closes_it_and_another_chip_changes_it() {
 fn a_list_is_not_there_in_a_screen_that_has_no_chip() {
     let mut w = opened("b1");
     press(&mut w, "model-chip");
-    w.rt.update(|app, _| app.go(Screen::Activity));
+    w.rt.update(|app, _| app.go(Screen::Today));
     native::window::rest(&mut w.rt);
     assert_eq!(w.rt.state().popover, None);
     assert!(!has_key(&mut w.rt, "model-popover"));

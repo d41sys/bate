@@ -1,5 +1,5 @@
 //! What needs the person: the conversations that are not idle (`list_attention`), in the groups
-//! the Activity screen shows, and the count the sidebar's entry says. The page's rules are
+//! Today shows. The page's rules are
 //! `window/ui/src/attention.ts`.
 
 use crate::call_words;
@@ -140,7 +140,7 @@ pub fn section_of(item: &AttentionItem) -> Option<Section> {
     }
 }
 
-/// How many conversations need the person: the sidebar's count, and the size of "Needs you".
+/// How many conversations need the person: a part of what `today::waiting` counts.
 pub fn needs_count(items: &[AttentionItem]) -> usize {
     items
         .iter()

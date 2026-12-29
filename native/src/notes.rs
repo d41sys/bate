@@ -16,7 +16,7 @@ use weft::{Align, El, Justify, col, row};
 
 type V = El<App>;
 
-const LISTED: &str = "today:notes";
+const LISTED: &str = "day:notes";
 
 #[derive(Debug, Deserialize)]
 struct Listed {
@@ -78,6 +78,22 @@ pub fn resource() -> Resource {
         json!({}),
         &["notes_changed", "vault_changed", "bots_changed"],
     )
+}
+
+/// How many changes wait for the person.
+pub fn count(app: &App) -> usize {
+    let listed = app.state.pages.get(LISTED);
+    (listed
+        .and_then(|l| l["proposals"].as_array())
+        .into_iter()
+        .flatten())
+    .filter(|c| {
+        matches!(
+            c["status"].as_str(),
+            Some("pending" | "stale" | "uncertain")
+        )
+    })
+    .count()
 }
 
 /// What is shown on the day starting at `day`: every open change, and what was written or

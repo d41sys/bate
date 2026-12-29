@@ -90,7 +90,7 @@ fn the_three_pages_are_asked_for_when_shown_and_forgotten_when_left() {
     w.rt.update(|app, _| app.go(Screen::Chat));
     let before = count(&mut w, "list_skills");
     w.service.send(json!({"type": "skills_changed"}));
-    w.rt.update(|app, _| app.go(Screen::Activity));
+    w.rt.update(|app, _| app.go(Screen::Today));
     quiet(&mut w);
     assert_eq!(count(&mut w, "list_skills"), before);
 }

@@ -464,10 +464,10 @@ fn connector_retry_and_briefs_history_wire_exact_rpcs() {
     );
     assert!(!has_key(&mut w.rt, "connector-docs-b1-retry"));
 
-    // 2. Briefs History tab in Activity -> list_briefs + act_brief.
-    press(&mut w, "activity");
+    // 2. Past briefs of Today -> list_briefs + act_brief.
+    press(&mut w, "today");
     idle(&mut w);
-    press(&mut w, "activity-tab:1");
+    press(&mut w, "today-tab:1");
     idle(&mut w);
     let brief_reqs = requests_of(&w.service, "list_briefs");
     assert!(
@@ -477,7 +477,7 @@ fn connector_retry_and_briefs_history_wire_exact_rpcs() {
     assert!(shows(&mut w.rt, "Morning orchard brief"));
     assert!(shows(&mut w.rt, "Send frost alert"));
 
-    press(&mut w, "activity-brief-br-1-act-1-approve");
+    press(&mut w, "past-brief-br-1-act-1-approve");
     idle(&mut w);
     let act_reqs = requests_of(&w.service, "act_brief");
     assert_eq!(act_reqs.len(), 1);
@@ -649,7 +649,7 @@ fn run_row(routine: &str, name: &str, at: i64, outcome: &str, more: Value) -> Va
 /// `world` whose service answers `list_today` with what is in the returned cell.
 fn today_world(listed: Value) -> (World, Arc<Mutex<Value>>) {
     let mut w = world();
-    press(&mut w, "activity");
+    press(&mut w, "addons");
     idle(&mut w);
     let cell = Arc::new(Mutex::new(listed));
     let given = Arc::clone(&cell);
@@ -696,7 +696,7 @@ fn today_is_the_first_screen_when_bots_exist_and_asks_for_the_local_day() {
     );
     assert!(shows(&mut w.rt, "No runs since 6 pm yesterday"));
     assert!(shows(&mut w.rt, "Nothing spent today."));
-    press(&mut w, "activity");
+    press(&mut w, "addons");
     assert!(!shows(&mut w.rt, "Nothing spent today."));
     press(&mut w, "today");
     idle(&mut w);
@@ -914,11 +914,10 @@ fn a_brief_action_stands_the_same_in_chat_history_and_today_and_after_a_new_wind
     idle(&mut w);
     assert!(shows(&mut w.rt, words));
     assert!(!has_key(&mut w.rt, "today-brief-c-a1-approve"));
-    press(&mut w, "activity");
-    press(&mut w, "activity-tab:1");
+    press(&mut w, "today-tab:1");
     idle(&mut w);
     assert!(shows(&mut w.rt, words));
-    assert!(!has_key(&mut w.rt, "activity-brief-c-a1-approve"));
+    assert!(!has_key(&mut w.rt, "past-brief-c-a1-approve"));
 
     // A new window on the same service: the same.
     let bridge = Bridge::start(w.service.socket().to_path_buf());
@@ -941,11 +940,11 @@ fn a_brief_action_stands_the_same_in_chat_history_and_today_and_after_a_new_wind
     again.rt.finish_rows();
     assert!(shows(&mut again.rt, words), "{:?}", texts(&mut again.rt));
     assert!(!has_key(&mut again.rt, "brief-c-a1-approve"));
-    press(&mut again, "activity");
-    press(&mut again, "activity-tab:1");
+    press(&mut again, "today");
+    press(&mut again, "today-tab:1");
     listed_again(&mut again);
     assert!(shows(&mut again.rt, words), "{:?}", texts(&mut again.rt));
-    assert!(!has_key(&mut again.rt, "activity-brief-c-a1-approve"));
+    assert!(!has_key(&mut again.rt, "past-brief-c-a1-approve"));
 }
 
 #[test]
@@ -1134,6 +1133,61 @@ fn what_waits_on_today_is_one_list_and_a_brief_leaves_it_once_it_is_decided() {
 }
 
 #[test]
+fn the_sidebar_counts_what_needs_you_lists_on_every_page() {
+    let (midnight, _) = made_up_day();
+    let (mut w, cell) = today_world(json!({"runs": [], "spend": [], "briefs": [
+        brief_card("new", midnight + 1, vec![brief_action("pending", 1)]),
+        brief_card("done", midnight + 1, vec![brief_action("completed", 1)])],
+        "missed": [{"bot": "b1", "routine": "r7", "name": "Brief",
+            "miss": {"firstDueMs": 1, "dueMs": 1, "count": 1, "why": "asleep"}}]}));
+    let row = |w: &mut World| node_of(&mut w.rt, "today").expect("the row")["label"].clone();
+    // The question of the made-up bot, the brief that is not decided and the run that was missed.
+    assert_eq!(row(&mut w), "Today, 3 need you");
+    let list = by_key(&mut w.rt, "group-today-needs");
+    assert!(by_text_under(&mut w.rt, "group-today-needs", "3").y < list.y + 40.0);
+    // On another page it goes on counting.
+    press(&mut w, "addons");
+    idle(&mut w);
+    *cell.lock().expect("lock") = json!({"runs": [], "spend": [], "briefs": [], "missed": []});
+    w.service
+        .send(json!({"type": "routines_changed", "bot": "b1"}));
+    settle(&mut w.rt, |a| native::today::waiting(a) == 1);
+    native::window::rest(&mut w.rt);
+    assert_eq!(row(&mut w), "Today, 1 needs you");
+}
+
+#[test]
+fn what_the_bots_do_shows_though_the_days_list_failed() {
+    let mut w = world();
+    press(&mut w, "addons");
+    idle(&mut w);
+    w.service
+        .refuse("list_today", "internal", "the disk is full");
+    let whys = |w: &mut World| {
+        let all = texts(&mut w.rt);
+        all.iter()
+            .filter(|t| t.contains("the disk is full"))
+            .count()
+    };
+    // An earlier list stays, with why there is no newer one.
+    press(&mut w, "today");
+    idle(&mut w);
+    assert!(shows(&mut w.rt, "Nothing spent today."));
+    assert_eq!(whys(&mut w), 1, "{:?}", texts(&mut w.rt));
+    assert!(has_key(&mut w.rt, "today-retry"));
+    // With none at all, the bots are still there.
+    press(&mut w, "addons");
+    w.rt.update(|app, _| app.state.unwatch("day:"));
+    press(&mut w, "today");
+    idle(&mut w);
+    assert!(shows(&mut w.rt, "the disk is full"));
+    for words in ["Needs you", "Working", "Done since you last looked"] {
+        assert!(shows(&mut w.rt, words), "{words}: {:?}", texts(&mut w.rt));
+    }
+    assert!(!shows(&mut w.rt, "Nothing spent today."));
+}
+
+#[test]
 fn an_approval_on_today_is_inset_as_the_brief_cards_beside_it() {
     let (midnight, _) = made_up_day();
     let (mut w, _) = today_world(json!({"runs": [], "spend": [], "briefs": [
@@ -1197,7 +1251,7 @@ fn note_change(id: &str, status: &str, revision: u64, more: Value) -> Value {
 /// The window on Today, the service listing `changes` of a vault.
 fn notes_today(changes: Vec<Value>) -> World {
     let mut w = world();
-    press(&mut w, "activity");
+    press(&mut w, "addons");
     idle(&mut w);
     w.service.answer_with("list_proposals", move |_, _| {
         json!({"vault": {"vaultId": "v1", "path": "/Users/made-up/Vault", "bots": ["b1"],
@@ -1638,7 +1692,7 @@ fn today_puts_what_waits_first_and_gives_an_empty_part_no_heading_of_its_own() {
         assert!(shows(&mut w.rt, says), "{says} is still said");
     }
     *listed.lock().expect("lock") = json!({"runs": [], "spend": [], "briefs": []});
-    press(&mut w, "activity");
+    press(&mut w, "addons");
     idle(&mut w);
     press(&mut w, "today");
     idle(&mut w);

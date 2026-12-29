@@ -1610,7 +1610,7 @@ impl State {
         self.answer_to(target, question, choice)
     }
 
-    /// `answer`, for a question of any conversation: a card of Activity names its own.
+    /// `answer`, for a question of any conversation: a card of Today names its own.
     pub fn answer_in(
         &mut self,
         bot: &str,
@@ -1639,7 +1639,7 @@ impl State {
         self.reply_to(target, question, "answer_secret", "value", value)
     }
 
-    /// `answer_secret`, for a card of Activity.
+    /// `answer_secret`, for a card of Today.
     pub fn answer_secret_in(
         &mut self,
         bot: &str,

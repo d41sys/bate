@@ -247,7 +247,6 @@ pub enum Do {
     },
     /// A page of Add-ons, by its name.
     Addons(&'static str),
-    Activity,
     AppSettings,
     /// A section of the app's Settings, by its id.
     Section(&'static str),
@@ -420,7 +419,6 @@ pub fn choices(bots: &[Bot], projects: &[Project], front: Front<'_>) -> Vec<Choi
         ));
     }
     all.push(Choice::new("Pages", "Today", Do::Today));
-    all.push(Choice::new("Pages", "Activity", Do::Activity));
     all.push(Choice::new("Pages", "App settings", Do::AppSettings).keys("⌘,"));
     all.push(Choice::new(
         "Pages",
@@ -432,6 +430,7 @@ pub fn choices(bots: &[Bot], projects: &[Project], front: Front<'_>) -> Vec<Choi
         "Claude API key",
         Do::Section("claude"),
     ));
+    all.push(Choice::new("Pages", "About you", Do::Section("about")));
     all.push(Choice::new("Pages", "Devices", Do::Section("devices")));
     all.push(Choice::new("Pages", "Updates", Do::Section("updates")));
     all

@@ -1258,6 +1258,11 @@ fn the_dock_badge_counts_the_conversations_that_need_the_person() {
     let mut s = shell();
     let now = needs_count(s.w.rt.state().state.attention.as_deref().expect("read"));
     assert_eq!(
+        native::today::waiting(s.w.rt.state()),
+        now,
+        "the sidebar says the same"
+    );
+    assert_eq!(
         s.w.rt.state().shell.notices.badge(),
         Some(now),
         "set once the service has said"
@@ -1293,6 +1298,19 @@ fn the_dock_badge_counts_the_conversations_that_need_the_person() {
         badges.windows(2).all(|pair| pair[0] != pair[1]),
         "{badges:?}"
     );
+    // A run that did not happen is counted too, though Today is not in front.
+    let miss = json!({"firstDueMs": 1, "dueMs": 1, "count": 1, "why": "asleep"});
+    s.w.service.answer(
+        "list_today",
+        json!({"runs": [], "spend": [], "briefs": [],
+            "missed": [{"bot": "b1", "routine": "r7", "name": "Brief", "miss": miss}]}),
+    );
+    s.w.rt.update(|app, _| app.go(native::app::Screen::Chat));
+    s.w.service
+        .send(json!({"type": "routines_changed", "bot": "b1"}));
+    settle(&mut s.w.rt, |a| {
+        a.state.idle() && a.shell.notices.badge() == Some(now + 2)
+    });
 }
 
 #[test]
@@ -1477,7 +1495,7 @@ fn a_model_that_can_be_reached_shows_no_first_run() {
     assert!(!shows(&mut s.w.rt, "Welcome to Bate"));
     assert!(shows(
         &mut s.w.rt,
-        "What needs you, and what your bots did."
+        "What needs you, and what your bots are doing."
     ));
 }
 
@@ -1643,7 +1661,7 @@ fn set_up_later_puts_the_card_away_until_sign_in_is_pressed_and_is_kept() {
     assert!(!shows(&mut s.w.rt, "Welcome to Bate"));
     assert!(shows(
         &mut s.w.rt,
-        "What needs you, and what your bots did."
+        "What needs you, and what your bots are doing."
     ));
     assert!(has_key(&mut s.w.rt, "first-run-sign-in"));
     assert!(shows(&mut s.w.rt, "Set up a model"));

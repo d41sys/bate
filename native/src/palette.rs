@@ -387,7 +387,6 @@ pub fn run_it(app: &mut App, act: &mut Act, run: Do) {
                 crate::addons::show(app, tab);
             }
         }
-        Do::Activity => app.activity(),
         Do::Today => app.go(Screen::Today),
         Do::AppSettings => app.go(Screen::Settings),
         Do::Section(id) => {

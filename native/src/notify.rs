@@ -8,7 +8,6 @@
 //! the app to be in a bundle, and with none it posts nothing and says so).
 
 use crate::app::App;
-use crate::attention::needs_count;
 use crate::chat::Question;
 use crate::reveal::has_hidden;
 use serde::Deserialize;
@@ -458,14 +457,13 @@ fn told(app: &App, line: &str) -> bool {
     true
 }
 
-/// The Dock's badge follows the conversations that need the person (the Activity screen's "Needs
-/// you"): set when the count changes, and once the service has said. It is the application's
+/// The Dock's badge follows what waits for the person (Today's "Needs you"): set when the count changes, and once the service has said. It is the application's
 /// (`Act::set_badge`), so it holds with no window open.
 pub fn after_lines(app: &mut App, act: &mut Act) {
-    let Some(items) = &app.state.attention else {
+    if app.state.attention.is_none() {
         return;
-    };
-    let count = needs_count(items);
+    }
+    let count = crate::today::waiting(app);
     if app.shell.notices.badge != Some(count) {
         app.shell.notices.badge = Some(count);
         act.set_badge(if count == 0 {

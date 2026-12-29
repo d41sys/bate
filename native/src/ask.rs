@@ -147,8 +147,8 @@ fn risk_ink(category: RiskCategory, k: &Tokens) -> Color {
 }
 
 /// The fill of a card that asks: red where money or data can be lost, else a tile's, where its lit
-/// button is the one thing of colour. The chat, Today
-/// and Activity all take it from here.
+/// button is the one thing of colour. The chat and
+/// Today take it from here.
 pub(crate) fn wash(risk: Option<RiskCategory>, k: &Tokens) -> Color {
     match risk {
         Some(RiskCategory::Payment | RiskCategory::Delete) => k.diff_del,
@@ -271,7 +271,7 @@ fn risk_summary(q: &Question, risk: &RiskSummary, k: &Tokens) -> V {
 
 /// The card of a bot's question: what it asks, all of what will run, where, who asked for it, and
 /// the choices the service offered. `place` is the bot and conversation it is of when that is not
-/// the open one, as on a card of Activity; `framed` is false there too, where the card of the
+/// the open one, as on a card of Today; `framed` is false there too, where the card of the
 /// conversation is the box. A secret is typed into the card, hidden, and goes in `answer_secret`.
 /// `main`: Allow once, or Save for a secret, is the main button of the page.
 pub fn card(

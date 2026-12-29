@@ -39,7 +39,7 @@ fn the_bots_are_listed_by_project_with_the_state_of_each() {
         assert!(all.iter().any(|t| t == words), "{words} in {all:?}");
     }
     assert!(
-        all.contains(&"What needs you, and what your bots did.".to_owned()),
+        all.contains(&"What needs you, and what your bots are doing.".to_owned()),
         "{all:?}"
     );
 }
@@ -428,7 +428,7 @@ fn the_system_switching_between_light_and_dark_keeps_bates_colours() {
         let bar = native::tokens::theme(scheme);
         let x = (at.x - bar.prose.quote_pad_x - bar.prose.quote_bar / 2.0) as usize;
         let y = (at.y + at.h / 2.0) as usize;
-        let (Some(side), Some(panel)) = (pixel(&mut w.rt, 88, 300), pixel(&mut w.rt, x, y)) else {
+        let (Some(side), Some(panel)) = (pixel(&mut w.rt, 88, 268), pixel(&mut w.rt, x, y)) else {
             return;
         };
         let close = |a: [u8; 3], b: [u8; 3]| a.iter().zip(b).all(|(x, y)| x.abs_diff(y) <= 1);
@@ -630,7 +630,7 @@ fn the_tray_under_a_reply_shows_while_the_pointer_is_over_it_and_copies_it() {
     );
 }
 
-// ---- Approvals, questions, the queue, conversations and Activity ----
+// ---- Approvals, questions, the queue, conversations and Today ----
 
 /// The requests of `command` the service has had, in order, for what is in them.
 fn answers(service: &Fixture) -> Vec<(String, String, String, String)> {
@@ -894,12 +894,11 @@ fn the_sidebar_lists_the_open_bots_conversations_and_one_is_opened_by_a_press() 
 }
 
 #[test]
-fn activity_says_how_many_need_the_person_and_opens_to_the_cards() {
+fn today_says_how_many_need_the_person_and_what_the_bots_are_doing() {
     let mut w = world();
-    assert!(shows(&mut w.rt, "Activity"));
-    let tile = node_of(&mut w.rt, "activity").expect("the row");
-    assert_eq!(tile["label"], "Activity, 1 needs you");
-    assert!(w.rt.press_key("activity"));
+    let tile = node_of(&mut w.rt, "today").expect("the row");
+    assert_eq!(tile["label"], "Today, 1 needs you");
+    assert!(w.rt.press_key("today"));
     native::window::rest(&mut w.rt);
     for words in [
         "Needs you",
@@ -912,7 +911,7 @@ fn activity_says_how_many_need_the_person_and_opens_to_the_cards() {
         "That is everything for the trip.",
         "The model could not be reached.",
     ] {
-        assert!(shows(&mut w.rt, words), "Activity says `{words}`");
+        assert!(shows(&mut w.rt, words), "Today says `{words}`");
     }
     // The question is answered where it stands, for its own bot and conversation.
     assert!(w.rt.press_key("answer-q-bram-Deny"));
@@ -926,7 +925,7 @@ fn activity_says_how_many_need_the_person_and_opens_to_the_cards() {
         ),
         (Some("b3"), Some("c-b3"), Some("q-bram"), Some("Deny"))
     );
-    settle(&mut w.rt, |a| a.needs() == 0);
+    settle(&mut w.rt, |a| native::today::waiting(a) == 0);
     native::window::rest(&mut w.rt);
     assert!(!shows(&mut w.rt, "1 needs you"));
     // A card opens its conversation: Quill's, which is working.
@@ -2378,7 +2377,7 @@ fn a_narrow_window_keeps_clear_of_its_own_buttons() {
 }
 
 #[test]
-fn a_question_that_can_lose_data_is_red_in_the_chat_on_today_and_on_activity() {
+fn a_question_that_can_lose_data_is_red_in_the_chat_and_on_today() {
     use native::tokens::Tokens;
     let mut data = Data::sample();
     // A message out waits before it: the card of both is as grave as the gravest.
@@ -2412,9 +2411,6 @@ fn a_question_that_can_lose_data_is_red_in_the_chat_on_today_and_on_activity() {
         }
     };
     is_red(&mut w, "question-q-bram");
-    press(&mut w, "activity");
-    idle(&mut w);
-    is_red(&mut w, "card-");
     press(&mut w, "today");
     idle(&mut w);
     is_red(&mut w, "today-ask-");

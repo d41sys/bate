@@ -231,13 +231,13 @@ fn the_arrows_choose_and_stop_at_the_ends() {
 fn a_press_on_a_line_runs_it_and_the_pointer_chooses() {
     let mut w = world();
     open_palette(&mut w);
-    type_into(&mut w, palette::INPUT, "activity");
+    type_into(&mut w, palette::INPUT, "today");
     let at = by_key(&mut w.rt, "palette-0");
     w.rt.pointer_move(at.x + 20.0, at.y + at.h / 2.0);
     native::window::rest(&mut w.rt);
     assert!(lines(&mut w)[0].chosen);
     press(&mut w, "palette-0");
-    assert_eq!(screen(&w), Screen::Activity);
+    assert_eq!(screen(&w), Screen::Today);
     assert!(!has_key(&mut w.rt, palette::PANEL));
 }
 
@@ -505,13 +505,13 @@ fn the_lines_picked_last_come_first_and_are_kept_in_a_file() {
     let mut w = world();
     let at = file.clone();
     w.rt.update(move |app, _| app.palette.keep_in(at));
-    pick(&mut w, "activity", "Activity");
-    assert_eq!(screen(&w), Screen::Activity);
+    pick(&mut w, "today", "Today");
+    assert_eq!(screen(&w), Screen::Today);
     pick(&mut w, "maple", "Maple");
     quiet(&mut w);
     open_palette(&mut w);
     assert_eq!(groups(&mut w), ["Recent"]);
-    assert_eq!(names(&mut w), ["Maple", "Activity"], "the newest first");
+    assert_eq!(names(&mut w), ["Maple", "Today"], "the newest first");
     assert!(file.exists(), "kept for the next time");
     key(&mut w, "Escape");
     // Another window (or the next start) reads them from the file.
@@ -848,7 +848,7 @@ fn a_file_that_cannot_be_read_is_said_by_the_button() {
 fn leaving_the_page_forgets_what_was_typed() {
     let mut w = on_new_bot();
     type_into(&mut w, newbot::NAME, "Pip");
-    press(&mut w, "activity");
+    press(&mut w, "today");
     chord(&mut w, KeyEvent::new("n").cmd());
     assert_eq!(node_of(&mut w.rt, newbot::NAME).expect("box")["value"], "");
 }
@@ -1191,8 +1191,8 @@ fn a_click_on_a_bots_row_keeps_the_page_that_is_in_front() {
 #[test]
 fn a_page_that_is_not_a_bots_is_left_for_the_conversation() {
     let mut w = opened("b1");
-    press(&mut w, "activity");
-    assert_eq!(screen(&w), Screen::Activity);
+    press(&mut w, "today");
+    assert_eq!(screen(&w), Screen::Today);
     press(&mut w, "bot-b2");
     quiet(&mut w);
     assert_eq!(screen(&w), Screen::Chat);

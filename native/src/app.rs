@@ -6,7 +6,6 @@
 //! window that nothing is sent to draws no frame.
 
 use crate::attach::MAX;
-use crate::attention;
 use crate::bridge::Bridge;
 use crate::chat::{self, Item, Shown};
 use crate::conversations::Conversation;
@@ -53,8 +52,6 @@ pub const SHOWN_CHARS: usize = 20_000;
 pub enum Screen {
     /// The open bot's conversation.
     Chat,
-    /// The conversations that are not idle, in groups.
-    Activity,
     /// The app's Settings.
     Settings,
     /// The open bot's Settings.
@@ -92,7 +89,6 @@ impl Screen {
         match self {
             Screen::Chat => None,
             Screen::Today => Some("today:"),
-            Screen::Activity => Some("activity:"),
             Screen::Settings => Some("settings:"),
             Screen::BotSettings => Some("bot:"),
             Screen::Addons => Some("addons:"),
@@ -269,7 +265,6 @@ pub struct App {
     pub reading: Option<i64>,
     /// What is typed into the fields of the screens of settings and add-ons, and what is opened.
     pub forms: Forms,
-    pub activity: crate::activity::Page,
     pub settings: crate::settings::Page,
     pub bot_settings: crate::bot_settings::Page,
     pub addons: crate::addons::Page,
@@ -412,7 +407,6 @@ impl App {
             acting: None,
             reading: None,
             forms: Forms::default(),
-            activity: Default::default(),
             settings: Default::default(),
             bot_settings: Default::default(),
             addons: Default::default(),
@@ -573,10 +567,9 @@ impl App {
             self.send_all(requests);
         }
         crate::shell::after_lines(self, act);
-        crate::activity::after_lines(self);
         crate::brief::after_lines(self);
         crate::study::after_lines(self);
-        crate::today::follow(self);
+        crate::today::after_lines(self);
         self.land();
         crate::settings::after_lines(self);
         crate::addons::after_lines(self);
@@ -866,7 +859,7 @@ impl App {
     }
 
     /// The person opens `conversation` of `bot`: one of the open bot's in the sidebar, or one a
-    /// card of Activity names. The panel beside the bot's chat stays open: its pages are the
+    /// card of Today names. The panel beside the bot's chat stays open: its pages are the
     /// bot's, not the conversation's.
     pub fn open_conversation(&mut self, bot: &str, conversation: &str) {
         let shown = self.screen;
@@ -903,11 +896,6 @@ impl App {
         self.unread = true;
         self.refold();
         self.was_loaded = false;
-    }
-
-    /// The person shows what needs them.
-    pub fn activity(&mut self) {
-        self.go(Screen::Activity);
     }
 
     /// The person opens `project`: the page of a project that is shown, else its Room.
@@ -989,7 +977,6 @@ impl App {
                 self.maybe_mark_seen();
                 Vec::new()
             }
-            Screen::Activity => crate::activity::enter(self),
             Screen::Today => crate::today::enter(self),
         };
         self.send_all(requests);
@@ -1043,14 +1030,6 @@ impl App {
             _ => self.forget_asked(shown),
         }
         shown
-    }
-
-    /// How many conversations wait for the person: the sidebar's count.
-    pub fn needs(&self) -> usize {
-        self.state
-            .attention
-            .as_deref()
-            .map_or(0, attention::needs_count)
     }
 
     /// What the open conversation drew is no longer wanted: another is about to be shown.
@@ -1899,7 +1878,7 @@ impl App {
     }
 
     /// The secret of `question` is given: it goes in `answer_secret`, to the conversation it is of
-    /// (`place`: a card of Activity names its own), and is not kept here after that.
+    /// (`place`: a card of Today names its own), and is not kept here after that.
     pub fn save_secret(&mut self, question: &str, place: Option<(&str, &str)>) {
         let Some(typed) = self
             .secrets
@@ -2007,7 +1986,7 @@ impl App {
         self.send_all(requests);
     }
 
-    /// The person answers a question on a card of Activity, which may be of any conversation.
+    /// The person answers a question on a card of Today, which may be of any conversation.
     pub fn answer_in(&mut self, bot: &str, conversation: &str, question: &str, choice: &str) {
         let requests = self.state.answer_in(bot, conversation, question, choice);
         self.send_all(requests);

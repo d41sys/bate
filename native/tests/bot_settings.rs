@@ -507,7 +507,7 @@ fn what_another_window_changes_shows_instead_of_what_was_typed() {
 fn what_was_typed_is_forgotten_when_the_chat_beside_it_is_left() {
     let mut w = settings("b1");
     replace(&mut w, &k("b1", "name"), "Typed here");
-    press(&mut w, "activity");
+    press(&mut w, "today");
     press(&mut w, "bot-b1");
     go_page(&mut w, SETTINGS_PAGE);
     settle(&mut w.rt, |a| a.state.idle());

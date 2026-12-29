@@ -2,7 +2,6 @@
 //! `docs/design-system.md` (`tokens`). The page it replaces is `window/ui`; each part below says
 //! which of its components it is.
 
-use crate::activity;
 use crate::addons;
 use crate::app::{
     ATTACH, App, BOX, COMPOSER, LOG, Popover, SEND, SHOWN_CHARS, STOP, Screen, open_link,
@@ -455,10 +454,7 @@ fn page_row(
         many => format!("{name}, {many} need you"),
     };
     side_row(app, k, key.to_owned(), &says, active)
-        .on_press(move |app: &mut App| match screen {
-            Screen::Activity => app.activity(),
-            _ => app.go(screen),
-        })
+        .on_press(move |app: &mut App| app.go(screen))
         .child(side_sign(sign_icon(
             glyph,
             if active { k.fg } else { k.fg_muted },
@@ -621,16 +617,7 @@ fn sidebar(app: &App, cx: &Cx, k: &Tokens) -> V {
                 "Today",
                 Glyph::Clock,
                 Screen::Today,
-                0,
-            ))
-            .child(page_row(
-                app,
-                k,
-                "activity",
-                "Activity",
-                Glyph::Inbox,
-                Screen::Activity,
-                app.needs(),
+                today::waiting(app),
             ))
             .child(page_row(
                 app,
@@ -901,18 +888,6 @@ fn sheet(app: &App, cx: &Cx, k: &Tokens) -> V {
             return s.child(crate::first_run::body(cx, app, k));
         }
         Screen::Today => return s.child(today::view(app, cx, k)),
-        Screen::Activity => {
-            return s
-                .child(plain_header(
-                    app,
-                    cx,
-                    k,
-                    "Activity",
-                    "What your bots are doing and what needs you.",
-                    activity::header_tabs(app, k),
-                ))
-                .child(activity::body(cx, app, k));
-        }
         Screen::Settings => {
             let topic = app.settings.current.topic();
             return s
