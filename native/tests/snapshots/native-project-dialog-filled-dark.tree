@@ -125,29 +125,33 @@ generic @0,0,1000,900
       button #projects-new @866.1,33,109.9,32 lb="New project…" tab
        text @878.1,41,85.9,16 t="New project…"
   generic #projects-page @264,86,736,814 sc=0,0,0,0 end
-   generic @288,86,688,172
-    generic @288,86,688,172
+   generic @288,86,688,188
+    generic @288,86,688,188
      generic @288,86,688,8
-     generic @288,94,688,156
-      generic #project-row-p1 @288,94,688,74
-       generic @304,106,656,50
-        generic @304,106,597.01,50
-         heading @304,106,597.01,18 t="Orchard"
-         text @304,124,597.01,16 t="orchard"
-         text @304,140,597.01,16 t="Bots: Maple, Quill, Bram"
-        generic @913.01,118,46.99,26
-         button #project-open-p1 @913.01,118,46.99,26 lb="Open Orchard" tab
-          text @921.01,123.5,30.99,15 t="Open"
-      generic #project-row-p2 @288,176,688,74
-       generic @304,188,656,50
-        generic @304,188,597.01,50
-         heading @304,188,597.01,18 t="Harbor"
-         text @304,206,597.01,16 t="harbor"
-         text @304,222,597.01,16 t="Bots: Moss"
-        generic @913.01,200,46.99,26
-         button #project-open-p2 @913.01,200,46.99,26 lb="Open Harbor" tab
-          text @921.01,205.5,30.99,15 t="Open"
-     generic @288,250,688,8
+     generic @288,94,688,172
+      generic #project-row-p1 @288,94,688,82
+       generic @304,110,656,50
+        generic @304,110,597.01,50
+         generic @304,110,597.01,50
+          heading @304,110,597.01,18 t="Orchard"
+          text @304,128,597.01,16 t="orchard"
+          text @304,144,597.01,16 t="Bots: Maple, Quill, Bram"
+        generic @913.01,110,46.99,50
+         generic @913.01,110,46.99,26
+          button #project-open-p1 @913.01,110,46.99,26 lb="Open Orchard" tab
+           text @921.01,115.5,30.99,15 t="Open"
+      generic #project-row-p2 @288,184,688,82
+       generic @304,200,656,50
+        generic @304,200,597.01,50
+         generic @304,200,597.01,50
+          heading @304,200,597.01,18 t="Harbor"
+          text @304,218,597.01,16 t="harbor"
+          text @304,234,597.01,16 t="Bots: Moss"
+        generic @913.01,200,46.99,50
+         generic @913.01,200,46.99,26
+          button #project-open-p2 @913.01,200,46.99,26 lb="Open Harbor" tab
+           text @921.01,205.5,30.99,15 t="Open"
+     generic @288,266,688,8
  generic #project-dialog:scrim @0,0,1000,900 ovl
  dialog #project-dialog @140,23.5,720,853 lb="New project" ovl
   generic @165,48.5,670,803
@@ -155,8 +159,8 @@ generic @0,0,1000,900
     generic @165,48.5,670,17
      heading #project-dialog:title @165,48.5,670,17 t="New project"
    generic @165,81.5,670,722
-    generic #project-dialog-body @165,81.5,670,722 sc=0,0,0,186
-     generic @165,81.5,670,908
+    generic #project-dialog-body @165,81.5,670,722 sc=0,0,0,202
+     generic @165,81.5,670,924
       generic @165,81.5,670,12
       generic @165,93.5,670,82
        text #projects:dialog:folder-label @165,93.5,670,18 t="Folder"
@@ -228,9 +232,9 @@ generic @0,0,1000,900
           generic @229,548.5,598,18
            text @229,548.5,598,18 t="Sedge"
       generic @165,583.5,670,12
-      group @165,595.5,670,382 lb="New bot in this project"
+      group @165,595.5,670,398 lb="New bot in this project"
        heading @165,595.5,670,24 t="New bot in this project"
-       generic @165,619.5,670,358
+       generic @165,619.5,670,374
         generic @165,619.5,670,62
          text #projects:dialog:botname-label @165,619.5,670,18 t="Name"
          generic @165,641.5,670,40
@@ -254,26 +258,26 @@ generic @0,0,1000,900
           button #dialog-add-lead @742.06,769.5,92.94,32 lb="Add a Lead" dis
            text @754.06,777.5,68.94,16 t="Add a Lead" dis
          text @165,809.5,670,16 t="Lead hands work to the other bots with a command that checks it, and tells you what the check showed."
-        generic @165,825.5,670,124
-         generic #dialog-fresh-0 @165,833.5,670,50
-          generic @181,845.5,638,26
-           text @181,849.5,33.97,18 t="Hazel"
-           text @226.97,850.5,23.15,16 t="new"
-           generic @262.12,858.5,482.95,0
-           button #dialog-fresh-remove-0 @757.07,845.5,61.93,26 lb="Do not make Hazel" tab
-            text @765.07,851,45.93,15 t="Remove"
-         generic #dialog-fresh-1 @165,891.5,670,50
-          generic @181,903.5,638,26
-           text @181,907.5,29.35,18 t="Lead"
-           text @222.35,908.5,93.34,16 t="ready-made role"
-           generic @327.69,916.5,417.39,0
-           button #dialog-fresh-remove-1 @757.07,903.5,61.93,26 lb="Do not make Lead" tab
-            text @765.07,909,45.93,15 t="Remove"
-        checkbox #dialog-raise @165,949.5,670,28 lb="Let them do without asking" ck=false tab
-         generic @165,953.5,20,20
-          generic @167,955.5,16,16
-         text @193,953.5,642,18 t="Let them do without asking: Lead: run. Left unchecked, these stay on ask."
-      generic @165,977.5,670,12
+        generic @165,825.5,670,140
+         generic #dialog-fresh-0 @165,833.5,670,58
+          generic @181,849.5,638,26
+           text @181,853.5,33.97,18 t="Hazel"
+           text @226.97,854.5,23.15,16 t="new"
+           generic @262.12,862.5,482.95,0
+           button #dialog-fresh-remove-0 @757.07,849.5,61.93,26 lb="Do not make Hazel" tab
+            text @765.07,855,45.93,15 t="Remove"
+         generic #dialog-fresh-1 @165,899.5,670,58
+          generic @181,915.5,638,26
+           text @181,919.5,29.35,18 t="Lead"
+           text @222.35,920.5,93.34,16 t="ready-made role"
+           generic @327.69,928.5,417.39,0
+           button #dialog-fresh-remove-1 @757.07,915.5,61.93,26 lb="Do not make Lead" tab
+            text @765.07,921,45.93,15 t="Remove"
+        checkbox #dialog-raise @165,965.5,670,28 lb="Let them do without asking" ck=false tab
+         generic @165,969.5,20,20
+          generic @167,971.5,16,16
+         text @193,969.5,642,18 t="Let them do without asking: Lead: run. Left unchecked, these stay on ask."
+      generic @165,993.5,670,12
    generic @165,819.5,670,32
     text @165,827.5,482.98,16 t="More below ↓"
     generic #dialog-actions @655.98,819.5,179.02,32

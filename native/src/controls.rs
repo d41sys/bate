@@ -483,7 +483,7 @@ pub fn banner(k: &Tokens, words_of: &str, warns: bool) -> V {
     row()
         .gap(SPACE_2)
         .align(Align::Center)
-        .pad_xy(SPACE_4, SPACE_3)
+        .pad(SPACE_3)
         .radius(RADIUS_M)
         .fill(fill)
         .child(words(words_of, SIZE_UI, LEADING, ink).w(0.0).grow(1.0))

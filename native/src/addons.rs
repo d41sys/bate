@@ -396,7 +396,7 @@ pub fn tile(k: &Tokens, key: String, line: V, more: Vec<V>) -> V {
     col()
         .key(key)
         .min_h(ROW_H_L)
-        .pad_xy(SPACE_4, SPACE_3)
+        .pad(SPACE_4)
         .gap(SPACE_3)
         .radius(RADIUS_L)
         .fill(k.bg_card)
@@ -405,23 +405,26 @@ pub fn tile(k: &Tokens, key: String, line: V, more: Vec<V>) -> V {
         .children(more)
 }
 
-/// `.rows li > .what` and `.rows li > .actions`: a line of a tile.
+/// `.rows li > .what` and `.rows li > .actions`: a line of a tile. The buttons are in the tile's
+/// corner, as far from its top as from its side however many lines the words have; words lower
+/// than the buttons are centred beside them.
 pub fn tile_line(what: V, actions: Vec<V>) -> V {
-    let mut line = wrap_row()
-        .gap(SPACE_3)
-        .line_gap(SPACE_2)
+    if actions.is_empty() {
+        return wrap_row().align(Align::Center).child(what);
+    }
+    let what = row()
+        .w(0.0)
+        .grow(1.0)
+        .min_w(NAME_MIN_W)
         .align(Align::Center)
         .child(what);
-    if !actions.is_empty() {
-        line = line.child(
-            row()
-                .gap(SPACE_2)
-                .align(Align::Center)
-                .shrink(0.0)
-                .children(actions),
-        );
-    }
-    line
+    let actions = row().gap(SPACE_2).align(Align::Center).children(actions);
+    wrap_row()
+        .gap(SPACE_3)
+        .line_gap(SPACE_2)
+        .align(Align::Stretch)
+        .child(what)
+        .child(col().shrink(0.0).child(actions))
 }
 
 /// `.what`: a name in bold and a small line for each fact.

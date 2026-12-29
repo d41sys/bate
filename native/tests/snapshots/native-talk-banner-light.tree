@@ -131,9 +131,9 @@ generic @0,0,900,720
     generic #paused-box @264,274,636,66
      generic @264,282,636,50
       status #paused @288,282,588,50 lb="Moss is paused."
-       text @304,298,485.82,18 t="Moss is paused."
-       button #resume @797.82,294,62.18,26 lb="Resume" tab
-        text @805.82,299.5,46.18,15 t="Resume"
+       text @300,298,493.82,18 t="Moss is paused."
+       button #resume @801.82,294,62.18,26 lb="Resume" tab
+        text @809.82,299.5,46.18,15 t="Resume"
   generic @264,340,636,120
    generic @264,340,636,8
    generic @264,348,636,112

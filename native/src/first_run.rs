@@ -603,7 +603,7 @@ fn card(cx: &Cx, app: &App, k: &Tokens) -> V {
                 url,
                 sign.as_ref().is_some_and(|c| c.reusing),
             )
-            .pad_xy(SPACE_4, SPACE_3),
+            .pad(SPACE_4),
         ),
         None => {
             let choice = tile(

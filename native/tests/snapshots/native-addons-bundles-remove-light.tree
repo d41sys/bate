@@ -134,89 +134,93 @@ generic @0,0,1000,760
        radio #addons-pages:3 @746.2,90,150.4,24 lb="Bundles & Recipes" ck tab
         generic #addons-pages:pill:3 @746.2,90,150.4,24
         text @766.79,94.5,109.23,15 t="Bundles & Recipes"
-   generic #addons-page-body @264,130,736,630 sc=0,0,0,46
-    generic @288,130,688,652
-     generic @288,130,688,652
+   generic #addons-page-body @264,130,736,630 sc=0,0,0,62
+    generic @288,130,688,668
+     generic @288,130,688,668
       generic @288,130,688,24
       generic @288,154,688,26
        heading @288,158,620.42,18 t="Installed bundles"
        button #addons-plugins-reload @920.42,154,55.58,26 lb="Reload" tab
         text @928.42,159.5,39.58,15 t="Reload"
       generic @288,180,688,8
-      generic @288,188,688,268
-       generic #addons-plugin-press-notes @288,188,688,104
-        generic @304,200,656,50
-         generic @304,200,576,50
-          heading @304,200,576,18 t="Press Notes"
-          text @304,218,576,16 t="1.0.0, Keeps what the cider press did each day."
-          text @304,234,576,16 t="By Orchard Society (not checked)"
-         generic @892,209,68,32
-          switch #bundle-press-notes-on @892,217,28,16 lb="Press Notes is on" ck=false tab tip="Switch it on for the bots that have it"
-           generic @892,217,28,16
-            generic #bundle-press-notes-on:pre @895,225,0,0
-            generic #bundle-press-notes-on:knob @895,220,10,10
-            generic #bundle-press-notes-on:post @905,225,12,0
-          generic @928,209,32,32
-           button #bundle-press-notes-more @928,209,32,32 lb="More actions: Press Notes" tab tip="More actions"
-            image @937,218,14,14 deco
-        disclosure #addons:plugins:open:press-notes @304,262,656,18
-         summary #addons:plugins:open:press-notes/summary @304,262,656,18 lb="Switched off. No bot uses it yet" tab
-          image @304,265,12,12 deco
-          generic @320,262,177.18,18
-           text @320,262,177.18,18 t="Switched off. No bot uses it yet"
-       generic #addons-plugin-weather-kit @288,300,688,156
-        generic @304,312,656,50
-         generic @304,312,576,50
-          heading @304,312,576,18 t="Weather Kit"
-          text @304,330,576,16 t="1.0.0, Reads the forecast for the orchard."
-          text @304,346,576,16 t="By Orchard Society (not checked)"
-         generic @892,321,68,32
-          switch #bundle-weather-kit-on @892,329,28,16 lb="Weather Kit is on" ck tab tip="Switch it off for every bot"
-           generic @892,329,28,16
-            generic #bundle-weather-kit-on:pre @895,337,12,0
-            generic #bundle-weather-kit-on:knob @907,332,10,10
-            generic #bundle-weather-kit-on:post @917,337,0,0
-          generic @928,321,32,32
-           button #bundle-weather-kit-more @928,321,32,32 lb="More actions: Weather Kit" tab tip="More actions"
-            image @937,330,14,14 deco
-        disclosure #addons:plugins:open:weather-kit @304,374,656,70
-         summary #addons:plugins:open:weather-kit/summary @304,374,656,18 lb="Running. Used by Maple, Quill" tab
-          image @304,377,12,12 deco
-          generic @320,374,169.38,18
-           text @320,374,169.38,18 t="Running. Used by Maple, Quill"
-         generic #addons:plugins:open:weather-kit/body @304,392,656,52
-          generic @304,392,656,52
-           generic @304,392,656,52
-            text @304,396,656,16 t="Needs: Network hosts: weather.example.net"
-            text @304,412,656,16 t="Id: weather-kit"
-            text @304,428,656,16 t="SHA-256: eeeeeeeeeeee"
-      generic @288,456,688,24
-      generic @288,480,688,18
-       heading @288,480,688,18 t="Install a bundle"
-      generic @288,498,688,8
-      generic #addons-plugins-install-card @288,506,688,186
-       generic @304,522,656,52
-        text @304,522,656,16 t="Bundle path (.mcpb)"
-        generic #addons:plugins:path:box @304,542,656,32
-         textbox #addons:plugins:path @314,543,636,30 lb="Bundle path" v="" ph="/path/to/bundle.mcpb" tab sc=0,0,0,0 end
-       generic @304,586,656,52
-        text @304,586,656,16 t="Expected SHA-256 (optional)"
-        generic #addons:plugins:sha256:box @304,606,656,32
-         textbox #addons:plugins:sha256 @314,607,636,30 lb="Expected SHA-256" v="" ph="64-character lowercase hex digest" tab sc=0,0,0,0 end
-       generic @304,650,656,26
-        button #addons-plugins-preview @304,650,104.6,26 lb="Preview bundle" dis
-         text @312,655.5,88.6,15 t="Preview bundle" dis
-      generic @288,692,688,24
-      generic @288,716,688,32
-       heading @288,723,540,18 t="Recipes"
-       combobox #addons:plugins:recipe-bot @840,716,136,32 lb="Maple" tab
-        generic #addons:plugins:recipe-bot:body @853,716,88,32
-         text @853,724,88,16 t="Maple"
-        generic #addons:plugins:recipe-bot:chevron @945,718,28,28
-         image @952,725,14,14 deco
-      generic @288,748,688,8
-      text @288,756,688,18 t="No recipes available."
-      generic @288,774,688,8
+      generic @288,188,688,284
+       generic #addons-plugin-press-notes @288,188,688,112
+        generic @304,204,656,50
+         generic @304,204,576,50
+          generic @304,204,576,50
+           heading @304,204,576,18 t="Press Notes"
+           text @304,222,576,16 t="1.0.0, Keeps what the cider press did each day."
+           text @304,238,576,16 t="By Orchard Society (not checked)"
+         generic @892,204,68,50
+          generic @892,204,68,32
+           switch #bundle-press-notes-on @892,212,28,16 lb="Press Notes is on" ck=false tab tip="Switch it on for the bots that have it"
+            generic @892,212,28,16
+             generic #bundle-press-notes-on:pre @895,220,0,0
+             generic #bundle-press-notes-on:knob @895,215,10,10
+             generic #bundle-press-notes-on:post @905,220,12,0
+           generic @928,204,32,32
+            button #bundle-press-notes-more @928,204,32,32 lb="More actions: Press Notes" tab tip="More actions"
+             image @937,213,14,14 deco
+        disclosure #addons:plugins:open:press-notes @304,266,656,18
+         summary #addons:plugins:open:press-notes/summary @304,266,656,18 lb="Switched off. No bot uses it yet" tab
+          image @304,269,12,12 deco
+          generic @320,266,177.18,18
+           text @320,266,177.18,18 t="Switched off. No bot uses it yet"
+       generic #addons-plugin-weather-kit @288,308,688,164
+        generic @304,324,656,50
+         generic @304,324,576,50
+          generic @304,324,576,50
+           heading @304,324,576,18 t="Weather Kit"
+           text @304,342,576,16 t="1.0.0, Reads the forecast for the orchard."
+           text @304,358,576,16 t="By Orchard Society (not checked)"
+         generic @892,324,68,50
+          generic @892,324,68,32
+           switch #bundle-weather-kit-on @892,332,28,16 lb="Weather Kit is on" ck tab tip="Switch it off for every bot"
+            generic @892,332,28,16
+             generic #bundle-weather-kit-on:pre @895,340,12,0
+             generic #bundle-weather-kit-on:knob @907,335,10,10
+             generic #bundle-weather-kit-on:post @917,340,0,0
+           generic @928,324,32,32
+            button #bundle-weather-kit-more @928,324,32,32 lb="More actions: Weather Kit" tab tip="More actions"
+             image @937,333,14,14 deco
+        disclosure #addons:plugins:open:weather-kit @304,386,656,70
+         summary #addons:plugins:open:weather-kit/summary @304,386,656,18 lb="Running. Used by Maple, Quill" tab
+          image @304,389,12,12 deco
+          generic @320,386,169.38,18
+           text @320,386,169.38,18 t="Running. Used by Maple, Quill"
+         generic #addons:plugins:open:weather-kit/body @304,404,656,52
+          generic @304,404,656,52
+           generic @304,404,656,52
+            text @304,408,656,16 t="Needs: Network hosts: weather.example.net"
+            text @304,424,656,16 t="Id: weather-kit"
+            text @304,440,656,16 t="SHA-256: eeeeeeeeeeee"
+      generic @288,472,688,24
+      generic @288,496,688,18
+       heading @288,496,688,18 t="Install a bundle"
+      generic @288,514,688,8
+      generic #addons-plugins-install-card @288,522,688,186
+       generic @304,538,656,52
+        text @304,538,656,16 t="Bundle path (.mcpb)"
+        generic #addons:plugins:path:box @304,558,656,32
+         textbox #addons:plugins:path @314,559,636,30 lb="Bundle path" v="" ph="/path/to/bundle.mcpb" tab sc=0,0,0,0 end
+       generic @304,602,656,52
+        text @304,602,656,16 t="Expected SHA-256 (optional)"
+        generic #addons:plugins:sha256:box @304,622,656,32
+         textbox #addons:plugins:sha256 @314,623,636,30 lb="Expected SHA-256" v="" ph="64-character lowercase hex digest" tab sc=0,0,0,0 end
+       generic @304,666,656,26
+        button #addons-plugins-preview @304,666,104.6,26 lb="Preview bundle" dis
+         text @312,671.5,88.6,15 t="Preview bundle" dis
+      generic @288,708,688,24
+      generic @288,732,688,32
+       heading @288,739,540,18 t="Recipes"
+       combobox #addons:plugins:recipe-bot @840,732,136,32 lb="Maple" tab
+        generic #addons:plugins:recipe-bot:body @853,732,88,32
+         text @853,740,88,16 t="Maple"
+        generic #addons:plugins:recipe-bot:chevron @945,734,28,28
+         image @952,741,14,14 deco
+      generic @288,764,688,8
+      text @288,772,688,18 t="No recipes available."
+      generic @288,790,688,8
  generic #sheet-panel:scrim @0,0,1000,760 ovl
  dialog #sheet-panel @140,288.5,720,183 lb="Remove Weather Kit" ovl
   generic @165,313.5,670,133

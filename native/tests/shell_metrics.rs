@@ -8,7 +8,7 @@
 mod common;
 mod support;
 
-use common::{px, rule, words};
+use common::{pad2, px, rule, words};
 use native::app::{ATTACH, App, picture_now};
 use native::bridge::Bridge;
 use native::fixture::{Data, Fixture};
@@ -297,8 +297,7 @@ fn the_fold_shows_the_fields_left_aligned_and_a_second_gap_under_its_summary() {
 #[test]
 fn the_sign_in_notice_is_a_banner_with_a_small_button() {
     let mut w = signed_out(Some("b1"));
-    let pad = words(&rule(".banner", "padding"));
-    let (vert, side) = (px(&pad[0]), px(&pad[1]));
+    let (vert, side) = pad2(".banner");
     let banner = by_key(&mut w.rt, "sign-in-notice");
     let button = by_key(&mut w.rt, "sign-in");
     // The page's button in the banner is a plain one: a control high, with a control's padding.

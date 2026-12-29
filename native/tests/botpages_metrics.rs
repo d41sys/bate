@@ -8,7 +8,7 @@
 mod common;
 mod support;
 
-use common::{px, rule, words};
+use common::{pad2, px, rule, words};
 use native::app::{App, picture_now};
 use native::botpages_made_up::install;
 use native::bridge::Bridge;
@@ -78,21 +78,13 @@ fn body_font() -> (f32, f32) {
     (px(size), px(line))
 }
 
-/// The vertical and the horizontal padding of a rule that gives two lengths.
-fn pad2(selector: &str) -> (f32, f32) {
-    let p = words(&rule(selector, "padding"));
-    (px(&p[0]), px(&p[1]))
-}
-
 // ---- Routines ----
 
 #[test]
 fn a_routines_tile_has_the_padding_the_lines_and_the_gap_of_the_stylesheet() {
     let mut w = on(PAGE, "b1", Some(1));
     let tile = by_key(&mut w.rt, "routine-r1");
-    // A tile has more room above and below than the stylesheet's row.
-    let (_, pad_x) = pad2(".rows li");
-    let pad_y = token("space-3");
+    let (pad_y, pad_x) = pad2(".rows li");
     let min = px(&rule(".rows li", "min-height"));
     assert!(tile.h >= min);
     let title = by_text_under(&mut w.rt, "routine-r1", "Morning digest");
@@ -153,9 +145,7 @@ fn a_routines_tile_has_the_padding_the_lines_and_the_gap_of_the_stylesheet() {
 #[test]
 fn a_later_turns_tile_is_as_tall_as_its_two_lines_and_its_padding() {
     let mut w = on(PAGE, "b1", Some(1));
-    // A tile has more room above and below than the stylesheet's row.
-    let (_, pad_x) = pad2(".rows li");
-    let pad_y = token("space-3");
+    let (pad_y, pad_x) = pad2(".rows li");
     let (_, leading) = body_font();
     let (first, second) = (by_key(&mut w.rt, "later-1"), by_key(&mut w.rt, "later-2"));
     close(
@@ -610,10 +600,10 @@ fn a_message_is_a_row_with_no_padding_at_the_sides_and_a_control_high_at_the_lea
     let (_, leading) = body_font();
     let banner = by_key(&mut w.rt, "mail");
     let row = by_key(&mut w.rt, "mail-3");
-    let (pad_y, _) = pad2(".rows li");
+    let (pad_y, side) = pad2(".mail .rows li");
     let (banner_y, banner_x) = pad2(".banner");
-    // `.mail .rows li { padding-inline: 0; min-height: var(--control-h); background: none }`
-    assert_eq!(rule(".mail .rows li", "padding-inline"), "0");
+    // `.mail .rows li { padding: var(--space-2) 0; min-height: var(--control-h); background: none }`
+    close(side, 0.0, ".mail .rows li has no padding at its sides");
     close(
         row.x - banner.x,
         banner_x,

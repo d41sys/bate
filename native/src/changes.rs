@@ -1582,9 +1582,9 @@ fn comment_row(k: &Tokens, c: &Comment) -> V {
         .key(format!("comment-{}", c.id))
         .min_h(ROW_H_L)
         .shrink(0.0)
-        .pad_xy(SPACE_4, SPACE_2)
+        .pad(SPACE_4)
         .gap(SPACE_3)
-        .align(Align::Center)
+        .align(Align::Start)
         .radius(RADIUS_M)
         .fill(k.bg_soft)
         .child(
@@ -1870,7 +1870,12 @@ pub fn turn_undo_panel(app: &App, k: &Tokens) -> Option<V> {
                 .role(Role::Status)
                 .gap(SPACE_2)
                 .align(Align::Center)
-                .pad_xy(SPACE_4, SPACE_2)
+                .pad_edges(Edges {
+                    left: SPACE_4,
+                    top: SPACE_2,
+                    right: SPACE_2,
+                    bottom: SPACE_2,
+                })
                 .radius(RADIUS_M)
                 .fill(k.bg_soft)
                 .child(

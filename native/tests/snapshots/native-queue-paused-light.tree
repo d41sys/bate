@@ -164,9 +164,9 @@ generic @0,0,900,720
     generic @264,508,636,58
      generic @264,512,636,50
       status #queue-paused-banner @288,512,588,50 lb="Queue paused. Waiting prompts go when you resume."
-       text @304,528,446.71,18 t="Queue paused. Waiting prompts go when you resume."
-       button #resume-queue @758.71,524,101.29,26 lb="Resume queue" tab
-        text @766.71,529.5,85.29,15 t="Resume queue"
+       text @300,528,454.71,18 t="Queue paused. Waiting prompts go when you resume."
+       button #resume-queue @762.71,524,101.29,26 lb="Resume queue" tab
+        text @770.71,529.5,85.29,15 t="Resume queue"
     generic @264,570,636,38
      group #queue @288,570,588,38 lb="Waiting to be sent"
       generic #queued-n-q2 @288,574,217.51,30

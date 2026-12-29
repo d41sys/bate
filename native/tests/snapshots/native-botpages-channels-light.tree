@@ -131,11 +131,11 @@ generic @0,0,900,760
   generic #mail-lane @264,56,636,50
    generic @264,56,636,42
     generic #mail @288,56,588,42
-     disclosure #mail-open @304,68,556,18
-      summary #mail-open/summary @304,68,556,18 lb="Messages with other bots, 2 open" tab
-       image @304,71,12,12 deco
-       generic @320,68,212.99,18
-        text @320,68,212.99,18 t="Messages with other bots, 2 open"
+     disclosure #mail-open @300,68,564,18
+      summary #mail-open/summary @300,68,564,18 lb="Messages with other bots, 2 open" tab
+       image @300,71,12,12 deco
+       generic @316,68,212.99,18
+        text @316,68,212.99,18 t="Messages with other bots, 2 open"
   generic #log-rows-b1-c-b1 @264,106,636,542
    generic #log @264,106,636,542 sc=0,579,0,579 end
     list #rows-b1-c-b1 @264,-473,636,1121 ls=8,3,7
@@ -336,11 +336,13 @@ generic @0,0,900,760
         generic @444,306,424,52
          text @444,306,424,16 t="Chats that may write"
          generic #channels-telegram-chat-1001 @444,322,424,36
-          generic @444,326,350.07,18
-           text @444,326,350.07,18 t="Sam's phone"
+          generic @444,322,350.07,26
+           generic @444,326,350.07,18
+            text @444,326,350.07,18 t="Sam's phone"
           generic @806.07,322,61.93,26
-           button #channels-telegram-chat-1001-remove @806.07,322,61.93,26 lb="Remove Sam's phone" tab
-            text @814.07,327.5,45.93,15 t="Remove"
+           generic @806.07,322,61.93,26
+            button #channels-telegram-chat-1001-remove @806.07,322,61.93,26 lb="Remove Sam's phone" tab
+             text @814.07,327.5,45.93,15 t="Remove"
         generic @444,370,424,32
          generic @444,386,304.57,0
          button #channels-telegram-remove @756.57,370,111.43,32 lb="Remove the Telegram token" tab

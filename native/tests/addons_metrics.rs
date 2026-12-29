@@ -7,7 +7,7 @@
 mod common;
 mod support;
 
-use common::{px, rule, words};
+use common::{pad2, px, rule, words};
 use native::tokens::SPACE_4;
 use native::window::settle;
 use support::*;
@@ -54,8 +54,7 @@ fn a_row_is_a_tile_with_the_padding_the_gap_and_the_height_of_the_stylesheet() {
         native::tokens::SPACE_2,
         "the gap between two rows",
     );
-    let pad = words(&rule(".rows li", "padding"));
-    let (pad_y, pad_x) = (px(&pad[0]), px(&pad[1]));
+    let (pad_y, pad_x) = pad2(".rows li");
     let min = px(&rule(".rows li", "min-height"));
     assert!(tracker.h >= min, "a row is at least {min} high");
     let name = by_text_under(&mut w.rt, "connector-tracker", "tracker");
@@ -78,6 +77,11 @@ fn a_row_is_a_tile_with_the_padding_the_gap_and_the_height_of_the_stylesheet() {
         (tracker.x + tracker.w) - (more.x + more.w),
         pad_x,
         "the padding at the end of a row",
+    );
+    close(
+        more.y - tracker.y,
+        pad_y,
+        "the button in a row's corner is as far from the top as from the side",
     );
     close(
         more.w,

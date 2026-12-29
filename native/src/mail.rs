@@ -430,7 +430,7 @@ pub fn banner(app: &App, k: &Tokens, bot: &str) -> Option<V> {
                 lane,
                 col()
                     .key("mail")
-                    .pad_xy(SPACE_4, SPACE_3)
+                    .pad(SPACE_3)
                     .radius(RADIUS_M)
                     .fill(k.bg_soft)
                     .child(line),

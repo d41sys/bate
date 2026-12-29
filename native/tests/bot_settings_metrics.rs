@@ -10,7 +10,7 @@ mod common;
 mod support;
 
 use bot_settings_world::*;
-use common::{px, rule, words};
+use common::{pad2, px, rule, words};
 use support::*;
 
 /// A group's rows are on a card with no line: its padding, at the sides and at the top.
@@ -366,7 +366,7 @@ fn the_rows_of_a_list_have_the_minimum_and_the_padding_of_the_stylesheet_without
     let row = by_key(&mut w.rt, &k("b1", "export-check-0"));
     let group = by_key(&mut w.rt, "group-export");
     let min = px(&rule(".rows li", "min-height"));
-    let pad = px(&words(&rule(".rows li", "padding"))[0]);
+    let (pad, _) = pad2(".group-rows .rows li");
     let (_, line) = body_font();
     close(row.h, min.max(line + 2.0 * pad), ".rows li");
     close(

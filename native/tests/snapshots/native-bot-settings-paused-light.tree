@@ -131,17 +131,17 @@ generic @0,0,900,760
     generic #paused-box @264,263,636,66
      generic @264,271,636,50
       status #paused @288,271,588,50 lb="Moss is paused."
-       text @304,287,485.82,18 t="Moss is paused."
-       button #resume @797.82,283,62.18,26 lb="Resume" tab
-        text @805.82,288.5,46.18,15 t="Resume"
+       text @300,287,493.82,18 t="Moss is paused."
+       button #resume @801.82,283,62.18,26 lb="Resume" tab
+        text @809.82,288.5,46.18,15 t="Resume"
     generic #browser-banner-box @264,333,636,58
      generic @264,337,636,50
       status #browser-banner @288,337,588,50 lb="You have Moss's browser."
-       text @304,353,353.43,18 t="You have Moss's browser."
-       button #show-browser @665.43,349,97.77,26 lb="Show browser" tab
-        text @673.43,354.5,81.77,15 t="Show browser"
-       button #hand-back-browser @771.2,349,88.8,26 lb="Hand it back" tab
-        text @779.2,354.5,72.8,15 t="Hand it back"
+       text @300,353,361.43,18 t="You have Moss's browser."
+       button #show-browser @669.43,349,97.77,26 lb="Show browser" tab
+        text @677.43,354.5,81.77,15 t="Show browser"
+       button #hand-back-browser @775.2,349,88.8,26 lb="Hand it back" tab
+        text @783.2,354.5,72.8,15 t="Hand it back"
   generic @264,391,636,120
    generic @264,391,636,8
    generic @264,399,636,112

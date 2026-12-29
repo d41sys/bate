@@ -229,28 +229,28 @@ generic @0,0,1000,760
      button #panel-close @956,12,32,32 lb="Close the panel" foc tab tip="Close (Esc)"
       image @965,21,14,14 deco
     generic #pbots-page @520,56,480,704 sc=0,0,0,0 end
-     generic @528,56,456,232
+     generic @528,56,456,256
       generic @528,56,456,0
       text @528,56,456,36 t="A bot kept in its folder can read and change everything in the project's folder."
       generic @528,92,456,8
-      generic @528,100,456,148
-       generic #pbots-row-b1 @528,100,456,44
-        generic @544,112,424,20
-         generic @544,112,20,20
-          text @548.63,114.5,10.74,15 t="M"
-         text @576,113,36.8,18 t="Maple"
-       generic #pbots-row-b2 @528,152,456,44
-        generic @544,164,424,20
-         generic @544,164,20,20
-          text @549.31,166.5,9.37,15 t="Q"
-         text @576,165,27.02,18 t="Quill"
-       generic #pbots-row-b3 @528,204,456,44
-        generic @544,216,424,20
-         generic @544,216,20,20
-          text @549.92,218.5,8.16,15 t="B"
-         text @576,217,31.67,18 t="Bram"
-      generic @528,248,456,8
-      generic @528,256,456,32
-       button #pbots-edit @528,256,156.51,32 lb="Add or remove bots…" tab
-        text @540,264,132.51,16 t="Add or remove bots…"
-      generic @528,288,456,0
+      generic @528,100,456,172
+       generic #pbots-row-b1 @528,100,456,52
+        generic @544,116,424,20
+         generic @544,116,20,20
+          text @548.63,118.5,10.74,15 t="M"
+         text @576,117,36.8,18 t="Maple"
+       generic #pbots-row-b2 @528,160,456,52
+        generic @544,176,424,20
+         generic @544,176,20,20
+          text @549.31,178.5,9.37,15 t="Q"
+         text @576,177,27.02,18 t="Quill"
+       generic #pbots-row-b3 @528,220,456,52
+        generic @544,236,424,20
+         generic @544,236,20,20
+          text @549.92,238.5,8.16,15 t="B"
+         text @576,237,31.67,18 t="Bram"
+      generic @528,272,456,8
+      generic @528,280,456,32
+       button #pbots-edit @528,280,156.51,32 lb="Add or remove bots…" tab
+        text @540,288,132.51,16 t="Add or remove bots…"
+      generic @528,312,456,0

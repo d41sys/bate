@@ -336,7 +336,7 @@ generic @0,0,1280,760
      status #changes-status @804,60,400.42,36 t="From Git: what is not committed yet in the bot's folder. Files that Git ignores are not shown."
      button #changes-reload @1212.42,60,55.58,26 lb="Reload" tab
       text @1220.42,65.5,39.58,15 t="Reload"
-    generic #changes-files @804,100,464,490 sc=0,0,0,124
+    generic #changes-files @804,100,464,474 sc=0,0,0,140
      list #changes-rows-0-0 @804,100,464,614 ls=32,0,31
       generic #s:notes/index.md @804,100,464,36 i=0
        summary #file-notes/index.md @804,100,464,36 lb="notes/index.md" tab
@@ -465,20 +465,20 @@ generic @0,0,1280,760
          generic @927.85,653,68.74,18
           text @935.85,653,52.74,18 t="Changed"
       text #b:assets/map.png @804,680,464,34 t="A binary file: not shown." i=31
-    group #changes-comments @804,590,464,158 lb="Comments"
-     disclosure #changes-comments-list @804,598,464,118
-      summary #changes-comments-list/summary @804,598,464,36 lb="1 comment" tab
-       text @816,607,66.31,18 t="1 comment"
-      generic #changes-comments-list/body @804,634,464,82
-       generic @804,634,464,82
-        generic #changes-comment-rows @804,642,464,66 sc=0,0,0,0 end
-         generic #comment-c1796075100000-1 @804,642,464,66
-          generic @820,650,358.07,50
-           text @820,650,358.07,18 t="notes/pears.md"
-           text @820,668,358.07,16 t="line 3"
-           text @820,684,358.07,16 t="Why this month, and not October?"
-          button #comment-remove-c1796075100000-1 @1190.07,662,61.93,26 lb="Remove the comment on notes/pears.md, line 3" tab
-           text @1198.07,667.5,45.93,15 t="Remove"
+    group #changes-comments @804,574,464,174 lb="Comments"
+     disclosure #changes-comments-list @804,582,464,134
+      summary #changes-comments-list/summary @804,582,464,36 lb="1 comment" tab
+       text @816,591,66.31,18 t="1 comment"
+      generic #changes-comments-list/body @804,618,464,98
+       generic @804,618,464,98
+        generic #changes-comment-rows @804,626,464,82 sc=0,0,0,0 end
+         generic #comment-c1796075100000-1 @804,626,464,82
+          generic @820,642,358.07,50
+           text @820,642,358.07,18 t="notes/pears.md"
+           text @820,660,358.07,16 t="line 3"
+           text @820,676,358.07,16 t="Why this month, and not October?"
+          button #comment-remove-c1796075100000-1 @1190.07,642,61.93,26 lb="Remove the comment on notes/pears.md, line 3" tab
+           text @1198.07,647.5,45.93,15 t="Remove"
      generic @804,716,464,32
       button #changes-send @804,716,188.02,32 lb="Send comments to the bot" tab
        text @816,724,164.02,16 t="Send comments to the bot"

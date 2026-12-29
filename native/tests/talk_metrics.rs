@@ -7,7 +7,7 @@
 mod common;
 mod support;
 
-use common::{px, rule, words};
+use common::{pad2, px, rule, words};
 use native::app::{App, LOG, picture_now};
 use native::bridge::Bridge;
 use native::fixture::{Data, Fixture};
@@ -271,8 +271,7 @@ fn the_meter_is_in_the_row_of_the_box_with_the_gap_of_the_stylesheet() {
 #[test]
 fn the_banner_has_the_padding_the_gap_and_the_small_button_of_the_stylesheet() {
     let mut w = page_sized_with(PAGE, "b4");
-    let pad = words(&rule(".banner", "padding"));
-    let (pad_y, pad_x) = (px(&pad[0]), px(&pad[1]));
+    let (pad_y, pad_x) = pad2(".banner");
     let gap = px(&rule(".actions, .tools, .find", "gap"));
     let small = px(&rule(SMALL_BUTTON, "min-height"));
     let banner = by_key(&mut w.rt, "paused");
