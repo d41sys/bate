@@ -2309,6 +2309,12 @@ fn line(cx: &Cx, app: &App, item: &Item, latest: bool, k: &Tokens) -> V {
 const ATTACH_TIP: &str =
     "Attach text, code, PDF, Office files or pictures, up to 25 MiB each, or teach a task";
 const ADD_MENU: &str = "composer:add";
+/// The list of windows a picture can be taken of, and where the service's answer is kept.
+const PICTURE_MENU: &str = "composer:picture";
+const WINDOWS: &str = "composer:windows";
+/// The most windows the list offers, and the most characters it shows of one.
+const MOST_WINDOWS: usize = 12;
+const WINDOW_NAME: usize = 48;
 const ATTACH_KINDS: &str = "Attach files, up to 25 MiB each. Bots read text and code, PDF, .docx, .xlsx, .pptx, and PNG, JPEG, GIF or WebP pictures up to 5 MiB.";
 
 /// The box a message is written in, in a chat, a Room and Quick Ask: a fill with a round corner,
@@ -2559,11 +2565,12 @@ fn composer(app: &App, cx: &Cx, k: &Tokens, bot: &Bot) -> V {
         .child(foot(boxed, !starters::fresh(app)))
 }
 
-/// The `+` of the message box: attach files, teach the bot a task in its browser, or plan first.
+/// The `+` of the message box: attach files or a picture of a window, teach the bot a task in its
+/// browser, or plan first.
 /// The button, and the list it opens.
 fn add_menu(app: &App, cx: &Cx, k: &Tokens, bot: &Bot) -> (V, Option<V>) {
     let shown = app.forms.is_open(ADD_MENU);
-    let label = "Attach files, teach a task or plan first";
+    let label = "Attach files or a picture, teach a task or plan first";
     let mut button = controls::icon(k, ATTACH, label, Glyph::Plus, false, false)
         .radius(RADIUS_PILL)
         .tip(ATTACH_TIP)
@@ -2585,6 +2592,10 @@ fn add_menu(app: &App, cx: &Cx, k: &Tokens, bot: &Bot) -> (V, Option<V>) {
         let mut items = vec![
             weft::MenuItem::new("Attach files…")
                 .on_press_with(|app: &mut App, act| app.choose_files(act)),
+            weft::MenuItem::new("Attach a picture of a window…").on_press(|app: &mut App| {
+                app.forms.set_open(PICTURE_MENU, true);
+                app.read_now(WINDOWS, "list_windows", serde_json::json!({}));
+            }),
             weft::MenuItem::new(teach)
                 .disabled(off)
                 .on_press(move |app: &mut App| crate::skills::teach(app, &id)),
@@ -2601,7 +2612,53 @@ fn add_menu(app: &App, cx: &Cx, k: &Tokens, bot: &Bot) -> (V, Option<V>) {
             app.forms.set_open(ADD_MENU, false)
         })
     });
+    let list = list.or_else(|| (app.forms.is_open(PICTURE_MENU)).then(|| picture_menu(app, cx)));
     (button, list)
+}
+
+/// What a picture can be taken of: the screen, and the windows of other apps as they are now.
+fn picture_menu(app: &App, cx: &Cx) -> V {
+    let take = |label: String, window: Option<i64>| {
+        let name = format!("Picture of {label}");
+        weft::MenuItem::new(match window {
+            Some(_) => label,
+            None => "The whole screen".to_owned(),
+        })
+        .on_press_with(move |app: &mut App, act| {
+            let lines = app.state.take_picture(window, &name);
+            app.send_all(lines);
+            act.focus(COMPOSER);
+        })
+    };
+    let mut items = vec![
+        take("the screen".to_owned(), None),
+        weft::MenuItem::separator(),
+    ];
+    let pages = &app.state.pages;
+    if let Some(found) = pages.get(WINDOWS) {
+        let windows: Vec<crate::quick_ask::Win> =
+            serde_json::from_value(found["windows"].clone()).unwrap_or_default();
+        items.extend(windows.iter().take(MOST_WINDOWS).map(|w| {
+            let said = if w.title.is_empty() {
+                w.app.clone()
+            } else {
+                format!("{}: {}", w.app, w.title)
+            };
+            let cut = said.chars().count() > WINDOW_NAME;
+            let head: String = said.chars().take(WINDOW_NAME).collect();
+            take(format!("{head}{}", if cut { "…" } else { "" }), Some(w.id))
+        }));
+        if windows.is_empty() {
+            items.push(weft::MenuItem::new("No window of another app is open").disabled(true));
+        }
+    } else if pages.error(WINDOWS).is_some() {
+        items.push(weft::MenuItem::new("The windows could not be listed").disabled(true));
+    } else {
+        items.push(weft::MenuItem::new("Looking for windows…").disabled(true));
+    }
+    weft::menu(cx, "picture-menu", ATTACH, items, |app: &mut App| {
+        app.forms.set_open(PICTURE_MENU, false)
+    })
 }
 
 /// Compact inline pill next to the microphone button while click-to-dictate is active.

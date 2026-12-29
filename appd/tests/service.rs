@@ -4232,6 +4232,8 @@ fn another_device_pairs_with_a_code_and_then_works_as_a_window() {
         "set_shortcuts_folder",
         "quick_context",
         "quick_shot",
+        "list_windows",
+        "take_picture",
         // Secrets are typed in the window on this Mac: a device can neither read, set nor remove one.
         "answer_secret",
         "list_secrets",
@@ -15472,6 +15474,53 @@ fn the_connector_list_is_read_when_asked_and_a_picked_entry_saves_nothing() {
     );
 }
 
+#[test]
+fn the_connectors_and_skills_that_come_with_bate_need_no_network() {
+    let home = home("own-lists");
+    // Whoever would be asked is not there.
+    let _service = Service::start_with(&home, |c| {
+        c.env("APPD_ENGINE", home.join("fake-engine"))
+            .env("https_proxy", "http://127.0.0.1:1")
+            .env("HTTPS_PROXY", "http://127.0.0.1:1");
+    });
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    let connectors = w.ok("list_catalog", json!({"kind": "connectors"}))["catalog"].clone();
+    let github = (connectors.as_array().unwrap().iter())
+        .find(|e| e["name"] == "github")
+        .unwrap();
+    assert!(github["token"]["name"].is_string(), "{github}");
+
+    let skills = w.ok("list_catalog", json!({"kind": "skills"}))["catalog"].clone();
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    for e in skills.as_array().unwrap() {
+        let name = e["name"].as_str().unwrap();
+        let archive = packed(&repo.join("skills").join(name), name);
+        assert_eq!(
+            (e["size"].as_u64().unwrap(), e["sha256"].as_str().unwrap()),
+            (archive.len() as u64, sha256_of(&archive).as_str()),
+            "{name}: run workplaces/pack.py skills/{name} catalog/skills/{name}.tar.gz and put its size and hash in catalog/skills.json"
+        );
+        let shown = w.ok("preview_skill_catalog", json!({"name": name}));
+        assert_eq!(shown["skill"]["name"], name, "{shown}");
+        w.ok(
+            "install_skill_catalog",
+            json!({"bot": bot, "name": name, "sha256": e["sha256"]}),
+        );
+        assert_eq!(
+            fs::read(
+                home.join("bots")
+                    .join(&bot)
+                    .join("skills")
+                    .join(name)
+                    .join("SKILL.md")
+            )
+            .unwrap(),
+            fs::read(repo.join("skills").join(name).join("SKILL.md")).unwrap()
+        );
+    }
+}
+
 /// The archive of a skill folder with `SKILL.md` at its top, naming itself `name`.
 fn skill_archive(name: &str, tag: &str) -> Vec<u8> {
     tarball(tag, &[], |dir| {
@@ -15634,21 +15683,21 @@ fn the_lists_of_the_repository_are_read_as_they_are() {
     let mut w = Window::connect(&home);
     let connectors = w.ok("list_catalog", json!({"kind": "connectors"}))["catalog"].clone();
     let list = connectors.as_array().unwrap();
-    assert!(!list.is_empty() && list.len() <= 10, "{list:?}");
+    assert!(!list.is_empty() && list.len() <= 15, "{list:?}");
     for e in list {
         assert!(
             e["author"].is_string() && e["home"].as_str().unwrap().starts_with("https://"),
             "{e}"
         );
     }
-    // Skills in the list come from this repository's own releases, and no one else's.
+    // Skills in the list come from this repository, and no one else's.
     let skills = w.ok("list_catalog", json!({"kind": "skills"}))["catalog"].clone();
     for e in skills.as_array().unwrap() {
         assert!(
             e["url"]
                 .as_str()
                 .unwrap()
-                .starts_with("https://github.com/d41sys/bate/releases/download/"),
+                .starts_with("https://raw.githubusercontent.com/d41sys/bate/main/catalog/skills/"),
             "{e}"
         );
     }
@@ -20404,6 +20453,21 @@ fn a_quick_prompt_with_a_quote_and_a_picture_goes_through_the_helper_and_starts_
         (&Value::Null, &Value::Null)
     );
 
+    // The message box asks for the same two things on a press, whatever Quick Ask's switch says.
+    w.ok("set_quick_ask", json!({"screenshot": false}));
+    assert_eq!(
+        w.ok("list_windows", json!({}))["windows"],
+        context["windows"]
+    );
+    let taken = w.ok("take_picture", json!({"bot": bot, "window": 5}));
+    let taken = taken["path"].as_str().unwrap().to_owned();
+    assert!(taken.starts_with("attachments/"), "{taken}");
+    assert_eq!(
+        refused(&mut w, "quick_shot", json!({"bot": bot, "window": 5})),
+        "bad_request"
+    );
+    w.ok("set_quick_ask", json!({"screenshot": true}));
+
     // Send: a new conversation, the picture of the chosen window saved in the bot's folder, and a
     // prompt that holds the question, the quote and the picture's full path.
     let conversation = w.ok("new_conversation", json!({"bot": bot}))["conversation"].clone();
@@ -20461,6 +20525,9 @@ fn a_quick_prompt_with_a_quote_and_a_picture_goes_through_the_helper_and_starts_
         [
             json!({"action": "selection"}),
             json!({"action": "windows"}),
+            // The message box's two, then Quick Ask's own picture.
+            json!({"action": "windows"}),
+            json!({"action": "screen", "window": 5}),
             json!({"action": "screen", "window": 5}),
         ]
     );
@@ -20484,7 +20551,7 @@ fn a_quick_prompt_with_a_quote_and_a_picture_goes_through_the_helper_and_starts_
         3,
         "{refusals}"
     );
-    assert_eq!(helper.calls.lock().unwrap().len(), 3);
+    assert_eq!(helper.calls.lock().unwrap().len(), 5);
 
     // With the switch off again, no picture is taken.
     w.ok("set_quick_ask", json!({"screenshot": false}));
@@ -22050,6 +22117,8 @@ const ANSWERS_LATER: &[&str] = &[
     "turn_file",
     "quick_context",
     "quick_shot",
+    "list_windows",
+    "take_picture",
     "claude_code",
     "list_agents",
     "preview_agent",

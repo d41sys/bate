@@ -31,10 +31,12 @@ const HEADERS: &str = "addons:sheet:headers";
 const OAUTH: &str = "addons:sheet:oauth";
 const CLIENT_ID: &str = "addons:sheet:client_id";
 const CHOOSE: &str = "addons:sheet:choose";
+const TOKEN: &str = "addons:sheet:token";
 
 #[derive(Debug, Default)]
 pub struct Page {
-    pub catalog: catalog::State,
+    /// The key typed for the connector that is being added. It is wiped when the sheet closes.
+    pub token: String,
 }
 
 /// How a connector is reached.
@@ -458,6 +460,8 @@ pub struct Form {
     pub headers: String,
     pub oauth: bool,
     pub client_id: String,
+    /// The key pasted for a server that takes one (`token` of an entry of Bate's list).
+    pub token: String,
 }
 
 impl Form {
@@ -481,6 +485,7 @@ impl Form {
                 headers: String::new(),
                 oauth: false,
                 client_id: String::new(),
+                token: String::new(),
             },
             Some(Transport::Http { url, headers }) => Form {
                 name,
@@ -492,6 +497,7 @@ impl Form {
                 headers: format_kv_lines(&headers, ": "),
                 oauth: e["oauth"].as_bool().unwrap_or(false),
                 client_id: e["clientId"].as_str().unwrap_or_default().to_owned(),
+                token: String::new(),
             },
             None => Form::blank(),
         }
@@ -508,6 +514,7 @@ impl Form {
             headers: String::new(),
             oauth: false,
             client_id: String::new(),
+            token: String::new(),
         }
     }
 
@@ -528,9 +535,12 @@ impl Form {
             t
         } else {
             let mut t = json!({"type": "http", "url": self.url.trim()});
-            if let Ok(headers) = parse_header_lines(&self.headers)
-                && !headers.is_empty()
-            {
+            let mut headers = parse_header_lines(&self.headers).unwrap_or_default();
+            let token = self.token.trim();
+            if !token.is_empty() {
+                headers.push(("Authorization".to_owned(), format!("Bearer {token}")));
+            }
+            if !headers.is_empty() {
                 t["headers"] = kv_object(&headers);
             }
             t
@@ -588,6 +598,7 @@ fn form(app: &App) -> Form {
         headers: app.forms.value(HEADERS, "").to_owned(),
         oauth: app.forms.is_open(OAUTH),
         client_id: app.forms.value(CLIENT_ID, "").to_owned(),
+        token: app.connectors.token.clone(),
     }
 }
 
@@ -627,6 +638,7 @@ pub fn enter(app: &mut App) -> Vec<String> {
         "list_connectors",
         &["connectors_changed"],
     );
+    catalog::watch(app, "connectors");
     Vec::new()
 }
 
@@ -715,7 +727,11 @@ pub fn sheet(app: &App, ui: &Cx, k: &Tokens, ask: &Ask) -> Option<Content> {
         Ask::New { listed } => {
             let f = form(app);
             let draft = f.connector();
-            let valid = f.valid();
+            // A key is one word: a line pasted with it would be another header.
+            let valid = f.valid()
+                && (token_of(listed.as_ref()).is_none()
+                    || !f.token.trim().is_empty()
+                        && !f.token.trim().contains(|c: char| c.is_whitespace()));
             Content {
                 title: "New connector".to_owned(),
                 about: listed
@@ -826,6 +842,41 @@ fn labelled(k: &Tokens, label: &str, control: V) -> V {
         .child(control)
 }
 
+/// The key an entry of Bate's list needs: what its maker calls it, and the page that makes one.
+fn token_of(listed: Option<&Value>) -> Option<(&str, &str)> {
+    let token = listed?.get("token")?;
+    Some((token["name"].as_str()?, token["url"].as_str()?))
+}
+
+/// The field for the key, with where it goes and where one is made under it.
+fn token_field(cx: &Cx, app: &App, k: &Tokens, name: &str, page: &str, host: &str) -> V {
+    let field = forms::secret_field(
+        k,
+        TOKEN,
+        name,
+        &app.connectors.token,
+        |app: &mut App, _, new| {
+            app.connectors.token.clear();
+            app.connectors.token.push_str(new);
+        },
+    )
+    .on_submit(|app: &mut App, _: &mut weft::Act| sheet::go(app))
+    .build(cx);
+    col().gap(SPACE_1).child(labelled(k, name, field)).child(
+        rich([
+            span(format!(
+                "Kept in the Keychain and sent only to {host}: the bot never sees it. "
+            )),
+            span("Make one").color(k.accent).underline().link(page),
+        ])
+        .key("addons:sheet:token:about")
+        .font_size(SIZE_SMALL)
+        .line_height(LEADING_SMALL)
+        .color(k.fg_muted)
+        .on_link(|_: &mut App, act, url| crate::app::open_link(act, url)),
+    )
+}
+
 /// The fields a new connector has of its own.
 fn fields(cx: &Cx, app: &App, ui: &Cx, k: &Tokens, listed: Option<&Value>) -> Vec<(f32, f32, V)> {
     let f = form(app);
@@ -857,6 +908,14 @@ fn fields(cx: &Cx, app: &App, ui: &Cx, k: &Tokens, listed: Option<&Value>) -> Ve
                 .build(cx),
         ),
     ));
+    // How the server is reached is known, and it wants one thing.
+    if let Some((name, page)) = token_of(listed) {
+        let host = (f.url.split("://").nth(1))
+            .and_then(|rest| rest.split('/').next())
+            .unwrap_or_default();
+        out.push((SPACE_3, SPACE_3, token_field(cx, app, k, name, page, host)));
+        return out;
+    }
     out.push((
         SPACE_3,
         SPACE_3,

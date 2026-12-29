@@ -29,7 +29,6 @@ pub const FOLDER_PANEL: &str = "skills-folder";
 
 #[derive(Debug, Default)]
 pub struct Page {
-    pub catalog: catalog::State,
     /// A preview that was asked for and has not come: the sheet opens when it does.
     looking: Option<Looking>,
     /// A `stop_recording` request in flight: the review sheet opens when it answers.
@@ -169,6 +168,7 @@ impl Discovered {
 /// The page is shown: what it needs is asked for (`State::watch`, keys start `addons:list:`).
 pub fn enter(app: &mut App) -> Vec<String> {
     addons::watch_lists(app, "skills", "list_skills", &["skills_changed"]);
+    catalog::watch(app, "skills");
     app.state
         .watch(Resource::new(DISCOVER, "discover_skills", json!({}), &[]))
 }

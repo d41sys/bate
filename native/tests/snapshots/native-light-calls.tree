@@ -320,7 +320,7 @@ generic @0,0,900,720
       generic @296,624,572,40
        textbox #composer @296,624,572,40 v="" ph="Message Maple" multi tab sc=0,0,0,0 end
       generic @296,664,572,32
-       button #attach @296,664,32,32 lb="Attach files, teach a task or plan first" tab tip="Attach text, code, PDF, Office files or pictures, up to 25 MiB each, or teach a task"
+       button #attach @296,664,32,32 lb="Attach files or a picture, teach a task or plan first" tab tip="Attach text, code, PDF, Office files or pictures, up to 25 MiB each, or teach a task"
         image @305,673,14,14 deco
        generic @332,664,329.22,32
         button #jump @480.61,664,32,32 lb="Go to the latest message" tab tip="Go to the latest message"

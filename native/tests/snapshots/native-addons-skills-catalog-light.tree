@@ -138,88 +138,85 @@ generic @0,0,1000,760
         text @636.12,94.5,67.75,15 t="Workplaces"
        radio #addons-pages:3 @746.2,90,150.4,24 lb="Bundles & Recipes" ck=false tab
         text @767.6,94.5,107.61,15 t="Bundles & Recipes"
-   generic #addons-page-body @264,130,736,630 sc=0,126,0,126 end
-    generic @288,4,688,732
-     generic @288,4,688,732
-      generic @288,4,688,24
-      generic @288,28,688,26
-       heading @288,32,462.68,18 t="Installed"
-       generic @762.68,28,213.32,26
-        button #skills-record @762.68,28,98.69,26 lb="Teach a task…" tab
-         text @770.68,33.5,82.69,15 t="Teach a task…"
-        button #skills-choose @869.37,28,106.63,26 lb="Choose folder…" tab
-         text @877.37,33.5,90.63,15 t="Choose folder…"
-      generic @288,54,688,8
-      generic @288,62,688,388
-       generic #skill-harvest-log @288,62,688,104
-        generic @304,74,656,50
-         generic @304,74,612,50
-          heading @304,74,612,18 t="harvest-log"
-          text @304,92,612,16 t="Keeps a dated log of each harvest."
-          text @304,108,612,16 t="By Orchard Society (not checked)"
-         generic @928,83,32,32
-          generic @928,83,32,32
-           button #skill-harvest-log-more @928,83,32,32 lb="More actions: harvest-log" tab tip="More actions"
-            image @937,92,14,14 deco
-        disclosure #addons:skills:open:harvest-log @304,136,656,18
-         summary #addons:skills:open:harvest-log/summary @304,136,656,18 lb="On for none of your bots" tab
-          image @304,139,12,12 deco
-          generic @320,136,138.18,18
-           text @320,136,138.18,18 t="On for none of your bots"
-       generic #skill-jam-recipes @288,174,688,88
-        generic @304,186,656,34
-         generic @304,186,612,34
-          heading @304,186,612,18 t="jam-recipes"
-          text @304,204,612,16 t="Three ways to cook each fruit, with the times."
-         generic @928,187,32,32
-          generic @928,187,32,32
-           button #skill-jam-recipes-more @928,187,32,32 lb="More actions: jam-recipes" tab tip="More actions"
-            image @937,196,14,14 deco
-        disclosure #addons:skills:open:jam-recipes @304,232,656,18
-         summary #addons:skills:open:jam-recipes/summary @304,232,656,18 lb="On for Bram" tab
-          image @304,235,12,12 deco
-          generic @320,232,68.27,18
-           text @320,232,68.27,18 t="On for Bram"
-       generic #skill-pruning-guide @288,270,688,180
-        generic @304,282,656,50
-         generic @304,282,612,50
-          heading @304,282,612,18 t="pruning-guide"
-          text @304,300,612,16 t="Explains when and how to prune each kind of tree."
-          text @304,316,612,16 t="By Orchard Society (not checked)"
-         generic @928,291,32,32
-          generic @928,291,32,32
-           button #skill-pruning-guide-more @928,291,32,32 lb="More actions: pruning-guide" tab tip="More actions"
-            image @937,300,14,14 deco
-        disclosure #addons:skills:open:pruning-guide @304,344,656,94
-         summary #addons:skills:open:pruning-guide/summary @304,344,656,18 lb="On for 2 of 6 bots" tab
-          image @304,347,12,12 deco
-          generic @320,344,100.17,18
-           text @320,344,100.17,18 t="On for 2 of 6 bots"
-         generic #addons:skills:open:pruning-guide/body @304,362,656,76
-          generic @304,362,656,76
-           generic @304,362,656,76
-            generic @304,370,656,30
-             switch #skill-pruning-guide-b1-on @304,374,73.65,18 lb="Maple" ck tab
-              generic @304,375,28,16
-               generic #skill-pruning-guide-b1-on:pre @307,383,12,0
-               generic #skill-pruning-guide-b1-on:knob @319,378,10,10
-               generic #skill-pruning-guide-b1-on:post @329,383,0,0
-              text @340,375,37.65,16 t="Maple"
-             text @389.65,374,16.26,18 t="On"
-            generic @304,408,656,30
-             switch #skill-pruning-guide-b2-on @304,412,63.89,18 lb="Quill" ck tab
-              generic @304,413,28,16
-               generic #skill-pruning-guide-b2-on:pre @307,421,12,0
-               generic #skill-pruning-guide-b2-on:knob @319,416,10,10
-               generic #skill-pruning-guide-b2-on:post @329,421,0,0
-              text @340,413,27.89,16 t="Quill"
-             text @379.89,412,16.26,18 t="On"
-      generic @288,450,688,24
-      generic @288,474,688,26
-       heading @288,478,552.17,18 t="Catalog"
-       generic @852.17,474,123.83,26
-        button #catalog-skills-load @852.17,474,123.83,26 lb="Reload the catalog" tab
-         text @860.17,479.5,107.83,15 t="Reload the catalog"
+   generic #addons-page-body @264,130,736,630 sc=0,118,0,118 end
+    generic @288,12,688,724
+     generic @288,12,688,724
+      generic @288,12,688,24
+      generic @288,36,688,26
+       heading @288,40,462.68,18 t="Installed"
+       generic @762.68,36,213.32,26
+        button #skills-record @762.68,36,98.69,26 lb="Teach a task…" tab
+         text @770.68,41.5,82.69,15 t="Teach a task…"
+        button #skills-choose @869.37,36,106.63,26 lb="Choose folder…" tab
+         text @877.37,41.5,90.63,15 t="Choose folder…"
+      generic @288,62,688,8
+      generic @288,70,688,388
+       generic #skill-harvest-log @288,70,688,104
+        generic @304,82,656,50
+         generic @304,82,612,50
+          heading @304,82,612,18 t="harvest-log"
+          text @304,100,612,16 t="Keeps a dated log of each harvest."
+          text @304,116,612,16 t="By Orchard Society (not checked)"
+         generic @928,91,32,32
+          generic @928,91,32,32
+           button #skill-harvest-log-more @928,91,32,32 lb="More actions: harvest-log" tab tip="More actions"
+            image @937,100,14,14 deco
+        disclosure #addons:skills:open:harvest-log @304,144,656,18
+         summary #addons:skills:open:harvest-log/summary @304,144,656,18 lb="On for none of your bots" tab
+          image @304,147,12,12 deco
+          generic @320,144,138.18,18
+           text @320,144,138.18,18 t="On for none of your bots"
+       generic #skill-jam-recipes @288,182,688,88
+        generic @304,194,656,34
+         generic @304,194,612,34
+          heading @304,194,612,18 t="jam-recipes"
+          text @304,212,612,16 t="Three ways to cook each fruit, with the times."
+         generic @928,195,32,32
+          generic @928,195,32,32
+           button #skill-jam-recipes-more @928,195,32,32 lb="More actions: jam-recipes" tab tip="More actions"
+            image @937,204,14,14 deco
+        disclosure #addons:skills:open:jam-recipes @304,240,656,18
+         summary #addons:skills:open:jam-recipes/summary @304,240,656,18 lb="On for Bram" tab
+          image @304,243,12,12 deco
+          generic @320,240,68.27,18
+           text @320,240,68.27,18 t="On for Bram"
+       generic #skill-pruning-guide @288,278,688,180
+        generic @304,290,656,50
+         generic @304,290,612,50
+          heading @304,290,612,18 t="pruning-guide"
+          text @304,308,612,16 t="Explains when and how to prune each kind of tree."
+          text @304,324,612,16 t="By Orchard Society (not checked)"
+         generic @928,299,32,32
+          generic @928,299,32,32
+           button #skill-pruning-guide-more @928,299,32,32 lb="More actions: pruning-guide" tab tip="More actions"
+            image @937,308,14,14 deco
+        disclosure #addons:skills:open:pruning-guide @304,352,656,94
+         summary #addons:skills:open:pruning-guide/summary @304,352,656,18 lb="On for 2 of 6 bots" tab
+          image @304,355,12,12 deco
+          generic @320,352,100.17,18
+           text @320,352,100.17,18 t="On for 2 of 6 bots"
+         generic #addons:skills:open:pruning-guide/body @304,370,656,76
+          generic @304,370,656,76
+           generic @304,370,656,76
+            generic @304,378,656,30
+             switch #skill-pruning-guide-b1-on @304,382,73.65,18 lb="Maple" ck tab
+              generic @304,383,28,16
+               generic #skill-pruning-guide-b1-on:pre @307,391,12,0
+               generic #skill-pruning-guide-b1-on:knob @319,386,10,10
+               generic #skill-pruning-guide-b1-on:post @329,391,0,0
+              text @340,383,37.65,16 t="Maple"
+             text @389.65,382,16.26,18 t="On"
+            generic @304,416,656,30
+             switch #skill-pruning-guide-b2-on @304,420,63.89,18 lb="Quill" ck tab
+              generic @304,421,28,16
+               generic #skill-pruning-guide-b2-on:pre @307,429,12,0
+               generic #skill-pruning-guide-b2-on:knob @319,424,10,10
+               generic #skill-pruning-guide-b2-on:post @329,429,0,0
+              text @340,421,27.89,16 t="Quill"
+             text @379.89,420,16.26,18 t="On"
+      generic @288,458,688,24
+      generic @288,482,688,18
+       heading @288,482,688,18 t="Catalog"
       generic @288,500,688,8
       generic @288,508,688,40
        generic #addons:catalog:skills:query:box @288,512,688,32

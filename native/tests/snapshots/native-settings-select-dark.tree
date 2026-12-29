@@ -48,62 +48,62 @@ generic @0,0,1000,700
        text @288,58,688,16 t="When Bate may interrupt you."
   generic #settings-notifications @264,86,736,614
    generic #settings-page @264,86,736,614 sc=0,0,0,0 end
-    generic @288,94,688,232
-     generic @288,94,688,232
-      generic #group-notifications @288,94,688,232
-       generic @304,102,656,42
-        generic @304,106,420,34
+    generic @288,94,688,248
+     generic @288,94,688,248
+      generic #group-notifications @288,94,688,248
+       generic @304,102,656,58
+        generic @304,106,420,50
          text @304,106,420,18 t="Level"
-         text @304,124,420,16 t="When Bate alerts you while the window is not in front."
-        generic @740,107,220,32
-         generic @740,107,220,32
-          generic @740,107,220,32
-           combobox #settings-notify-level @740,107,220,32 lb="Approvals only" tab
-            generic #settings-notify-level:body @753,107,172,32
-             text @753,115,172,16 t="Approvals only"
-            generic #settings-notify-level:chevron @929,109,28,28
-             image @936,116,14,14 deco
-       generic @304,144,656,42
-        generic @304,148,528,34
-         text @304,148,528,18 t="Quiet hours start"
-         text @304,166,528,16 t="Local 24-hour HH:MM (empty turns quiet hours off)."
-        generic @848,149,112,32
-         generic #settings:quiet-start:box @848,149,112,32
-          textbox #settings:quiet-start @858,150,92,30 lb="Quiet hours start" v="22:00" ph="22:00" sel=[5,5] caret=5 tab sc=0,0,0,0 end
-       generic @304,186,656,42
-        generic @304,190,528,34
-         text @304,190,528,18 t="Quiet hours end"
-         text @304,208,528,16 t="Local 24-hour HH:MM."
-        generic @848,191,112,32
-         generic #settings:quiet-end:box @848,191,112,32
-          textbox #settings:quiet-end @858,192,92,30 lb="Quiet hours end" v="08:00" ph="08:00" sel=[5,5] caret=5 tab sc=0,0,0,0 end
-       generic @304,228,656,48
-        button #settings-notify-quiet-save @304,236,53.79,32 lb="Save" dis
-         text @316,244,29.79,16 t="Save" dis
-        button #settings-notify-quiet-clear @365.79,236,56.66,32 lb="Clear" tab
-         text @377.79,244,32.66,16 t="Clear"
-       generic @304,276,656,42
-        generic @304,280,423.84,34
-         text @304,280,423.84,18 t="Snooze"
-         text @304,298,423.84,16 t="Pause all notifications for a while."
-        generic @743.84,284,216.16,26
-         generic @743.84,284,216.16,26
-          generic @743.84,284,216.16,26
-           button #settings-notify-snooze-1h @743.84,284,51.52,26 lb="1 hour" tab
-            text @751.84,289.5,35.52,15 t="1 hour"
-           button #settings-notify-snooze-tomorrow @803.36,284,102.14,26 lb="Until tomorrow" tab
-            text @811.36,289.5,86.14,15 t="Until tomorrow"
-           button #settings-notify-snooze-clear @913.5,284,46.5,26 lb="Clear" dis
-            text @921.5,289.5,30.5,15 t="Clear" dis
- listbox #settings-notify-level:list @740,143,220,92 ovl side="bottom"
-  generic @744,147,212,84
-   option #settings-notify-level:list:0 @744,147,212,28 lb="Approvals only" foc tab
-    generic @754,153,16,16
-     image @755,154,14,14 deco
-    text @778,153,168,16 t="Approvals only"
-   option #settings-notify-level:list:1 @744,175,212,28 lb="Briefs and approvals" tab
-    generic @754,181,16,16
-    text @778,181,168,16 t="Briefs and approvals"
-   option #settings-notify-level:list:2 @744,203,212,28 lb="Silent" tab
-    generic @754,209,16,16
-    text @778,209,168,16 t="Silent"
+         text @304,124,420,32 t="When Bate alerts you while the window is not in front. A problem is a routine that failed or did not run. Everything adds finished work."
+        generic @740,115,220,32
+         generic @740,115,220,32
+          generic @740,115,220,32
+           combobox #settings-notify-level @740,115,220,32 lb="Approvals and problems" tab
+            generic #settings-notify-level:body @753,115,172,32
+             text @753,123,172,16 t="Approvals and problems"
+            generic #settings-notify-level:chevron @929,117,28,28
+             image @936,124,14,14 deco
+       generic @304,160,656,42
+        generic @304,164,528,34
+         text @304,164,528,18 t="Quiet hours start"
+         text @304,182,528,16 t="Local 24-hour HH:MM (empty turns quiet hours off). What still waits is told when they end."
+        generic @848,165,112,32
+         generic #settings:quiet-start:box @848,165,112,32
+          textbox #settings:quiet-start @858,166,92,30 lb="Quiet hours start" v="22:00" ph="22:00" sel=[5,5] caret=5 tab sc=0,0,0,0 end
+       generic @304,202,656,42
+        generic @304,206,528,34
+         text @304,206,528,18 t="Quiet hours end"
+         text @304,224,528,16 t="Local 24-hour HH:MM."
+        generic @848,207,112,32
+         generic #settings:quiet-end:box @848,207,112,32
+          textbox #settings:quiet-end @858,208,92,30 lb="Quiet hours end" v="08:00" ph="08:00" sel=[5,5] caret=5 tab sc=0,0,0,0 end
+       generic @304,244,656,48
+        button #settings-notify-quiet-save @304,252,53.79,32 lb="Save" dis
+         text @316,260,29.79,16 t="Save" dis
+        button #settings-notify-quiet-clear @365.79,252,56.66,32 lb="Clear" tab
+         text @377.79,260,32.66,16 t="Clear"
+       generic @304,292,656,42
+        generic @304,296,423.84,34
+         text @304,296,423.84,18 t="Snooze"
+         text @304,314,423.84,16 t="Hold all notifications for a while. What still waits is told after."
+        generic @743.84,300,216.16,26
+         generic @743.84,300,216.16,26
+          generic @743.84,300,216.16,26
+           button #settings-notify-snooze-1h @743.84,300,51.52,26 lb="1 hour" tab
+            text @751.84,305.5,35.52,15 t="1 hour"
+           button #settings-notify-snooze-tomorrow @803.36,300,102.14,26 lb="Until tomorrow" tab
+            text @811.36,305.5,86.14,15 t="Until tomorrow"
+           button #settings-notify-snooze-clear @913.5,300,46.5,26 lb="Clear" dis
+            text @921.5,305.5,30.5,15 t="Clear" dis
+ listbox #settings-notify-level:list @740,151,220,92 ovl side="bottom"
+  generic @744,155,212,84
+   option #settings-notify-level:list:0 @744,155,212,28 lb="Approvals and problems" foc tab
+    generic @754,161,16,16
+     image @755,162,14,14 deco
+    text @778,161,168,16 t="Approvals and problems"
+   option #settings-notify-level:list:1 @744,183,212,28 lb="Everything" tab
+    generic @754,189,16,16
+    text @778,189,168,16 t="Everything"
+   option #settings-notify-level:list:2 @744,211,212,28 lb="Silent" tab
+    generic @754,217,16,16
+    text @778,217,168,16 t="Silent"

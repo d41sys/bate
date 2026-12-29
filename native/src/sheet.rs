@@ -159,8 +159,9 @@ pub fn open(app: &mut App, ask: Ask) {
     });
 }
 
-/// The sheet is closed (Cancel, Esc, a press on the scrim). True when there was one.
+/// The sheet is closed (Cancel, Esc, a press on the scrim, or it is done). True when there was one.
 pub fn close(app: &mut App) -> bool {
+    crate::forms::wipe_string(&mut app.connectors.token);
     app.addons.sheet.take().is_some()
 }
 
@@ -313,7 +314,7 @@ pub fn advance(app: &mut App) {
 /// Every step was taken: the sheet is done with, or keeps the ids that failed ticked.
 fn finish(app: &mut App, failed: Vec<(String, String)>) {
     if failed.is_empty() {
-        app.addons.sheet = None;
+        close(app);
         return;
     }
     let Some(open) = &app.addons.sheet else {

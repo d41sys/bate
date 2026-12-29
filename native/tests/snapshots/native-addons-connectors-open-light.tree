@@ -138,9 +138,9 @@ generic @0,0,1000,760
         text @636.12,94.5,67.75,15 t="Workplaces"
        radio #addons-pages:3 @746.2,90,150.4,24 lb="Bundles & Recipes" ck=false tab
         text @767.6,94.5,107.61,15 t="Bundles & Recipes"
-   generic #addons-page-body @264,130,736,630 sc=0,0,0,118
-    generic @288,130,688,724
-     generic @288,130,688,724
+   generic #addons-page-body @264,130,736,630 sc=0,0,0,484
+    generic @288,130,688,1090
+     generic @288,130,688,1090
       generic @288,130,688,24
       generic @288,154,688,26
        heading @288,158,562.81,18 t="Installed"
@@ -289,11 +289,64 @@ generic @0,0,1000,760
            text @320,740,100.17,18 t="On for 2 of 6 bots"
            alert @420.17,740,68.7,18 t=", 1 to look at"
       generic @288,770,688,24
-      generic @288,794,688,26
-       heading @288,798,560.1,18 t="Catalog"
-       generic @860.1,794,115.9,26
-        button #catalog-connectors-load @860.1,794,115.9,26 lb="Show the catalog" tab
-         text @868.1,799.5,99.9,15 t="Show the catalog"
-      generic @288,820,688,8
-      text @288,828,688,18 t="A list in Bate's repository on GitHub. Reading it contacts GitHub, so it waits until you ask."
-      generic @288,846,688,8
+      generic @288,794,688,18
+       heading @288,794,688,18 t="Catalog"
+      generic @288,812,688,8
+      generic @288,820,688,40
+       generic #addons:catalog:connectors:query:box @288,824,688,32
+        textbox #addons:catalog:connectors:query @298,825,668,30 lb="Search the catalog" v="" ph="Search the catalog" tab sc=0,0,0,0 end
+      generic @288,860,688,8
+      generic @288,868,688,318
+       generic #catalog-connectors-row-calendar @288,868,688,106
+        generic @304,880,656,82
+         generic @304,880,594.63,82
+          generic @304,880,24,24
+           text @307.47,884,17.06,16 t="CA"
+          generic @340,880,558.63,82
+           heading @340,880,558.63,18 t="calendar"
+           generic @340,898,558.63,16
+            generic @340,898,245.38,16
+             text @344,898,237.38,16 t="https://calendar.example.net/mcp"
+           text #read-from-calendar @340,914,558.63,16 t="Read from https://example.net/calendar"
+            link #read-from-calendar/link-0 @401.53,914,161.68,15 ~401.53,914,161.68,15 lb="https://example.net/calendar" url="https://example.net/calendar" tab
+           text @340,930,558.63,16 t="Reads and adds calendar events."
+           text @340,946,558.63,16 t="By Orchard Society (not checked)"
+         generic @910.63,908,49.37,26
+          button #catalog-connectors-calendar @910.63,908,49.37,26 lb="Add…" tab
+           text @918.63,913.5,33.37,15 t="Add…"
+       generic #catalog-connectors-row-files @288,982,688,90
+        generic @304,994,656,66
+         generic @304,994,594.63,66
+          generic @304,994,24,24
+           text @310.67,998,10.66,16 t="FI"
+          generic @340,994,558.63,66
+           heading @340,994,558.63,18 t="files"
+           generic @340,1012,558.63,16
+            generic @340,1012,156.36,16
+             text @344,1012,148.36,16 t="npx files-mcp --root"
+           text #read-from-files @340,1028,558.63,16 t="Read from https://example.net/files"
+            link #read-from-files/link-0 @401.53,1028,136.37,15 ~401.53,1028,136.37,15 lb="https://example.net/files" url="https://example.net/files" tab
+           text @340,1044,558.63,16 t="Reads the files in a folder it is given."
+         generic @910.63,1014,49.37,26
+          button #catalog-connectors-files @910.63,1014,49.37,26 lb="Add…" tab
+           text @918.63,1019.5,33.37,15 t="Add…"
+       generic #catalog-connectors-row-github @288,1080,688,106
+        generic @304,1092,656,82
+         generic @304,1092,594.63,82
+          generic @304,1092,24,24
+           image @309,1097,14,14 deco
+          generic @340,1092,558.63,82
+           heading @340,1092,558.63,18 t="github"
+           generic @340,1110,558.63,16
+            generic @340,1110,237.96,16
+             text @344,1110,229.96,16 t="https://issues.example.net/mcp/"
+           text #read-from-github @340,1126,558.63,16 t="Read from https://example.net/issues"
+            link #read-from-github/link-0 @401.53,1126,148.44,15 ~401.53,1126,148.44,15 lb="https://example.net/issues" url="https://example.net/issues" tab
+           text @340,1142,558.63,16 t="Reads and writes the issues of a repository."
+           text @340,1158,558.63,16 t="By Orchard Society (not checked)"
+         generic @910.63,1120,49.37,26
+          button #catalog-connectors-github @910.63,1120,49.37,26 lb="Add…" tab
+           text @918.63,1125.5,33.37,15 t="Add…"
+      generic @288,1186,688,8
+      text @288,1194,688,18 t="Product names and logos are trademarks of their respective owners, shown for identification only."
+      generic @288,1212,688,8

@@ -1673,6 +1673,8 @@ mod tests {
         "set_shortcuts_folder",
         "quick_context",
         "quick_shot",
+        "list_windows",
+        "take_picture",
         "get_channels",
         "set_channel",
         "pair_channel",

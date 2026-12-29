@@ -113,22 +113,27 @@ const SHRINK_EDGES: [u32; 4] = [1600, 1280, 960, 640];
 /// by the system's `sips` into a JPEG with a shorter longest edge until it fits. `None` when it
 /// cannot be made to fit. Waits for a process: call it on a thread of its own.
 pub fn fit(bytes: Vec<u8>) -> Option<Vec<u8>> {
-    if bytes.len() <= MAX_FRAME_BYTES {
+    fit_in(bytes, MAX_FRAME_BYTES, &SHRINK_EDGES)
+}
+
+/// As [`fit`], for a picture of at most `most` bytes, with the longest `edges` to try.
+pub fn fit_in(bytes: Vec<u8>, most: usize, edges: &[u32]) -> Option<Vec<u8>> {
+    if bytes.len() <= most {
         return Some(bytes);
     }
     let (_, ext) = detect_image_mime(&bytes)?;
     let work = std::env::temp_dir().join(format!("appd-shrink-{}", sys::random_hex(8)));
     sys::create_private_dir(&work).ok()?;
-    let shrunk = shrink(&work, ext, &bytes);
+    let shrunk = shrink(&work, ext, &bytes, most, edges);
     let _ = fs::remove_dir_all(&work);
     shrunk
 }
 
-/// Runs `sips` in `work` on `bytes` for each of [`SHRINK_EDGES`] until the JPEG fits.
-fn shrink(work: &Path, ext: &str, bytes: &[u8]) -> Option<Vec<u8>> {
+/// Runs `sips` in `work` on `bytes` for each of `edges` until the JPEG has at most `most` bytes.
+fn shrink(work: &Path, ext: &str, bytes: &[u8], most: usize, edges: &[u32]) -> Option<Vec<u8>> {
     let (from, to) = (work.join(format!("in.{ext}")), work.join("out.jpg"));
     fs::write(&from, bytes).ok()?;
-    SHRINK_EDGES.iter().find_map(|edge| {
+    edges.iter().find_map(|edge| {
         let status = {
             let _spawning = sys::SPAWN.lock().unwrap_or_else(|e| e.into_inner());
             std::process::Command::new("/usr/bin/sips")
@@ -144,7 +149,7 @@ fn shrink(work: &Path, ext: &str, bytes: &[u8]) -> Option<Vec<u8>> {
                 .ok()?
         };
         let out = fs::read(&to).ok().filter(|_| status.success())?;
-        (out.len() <= MAX_FRAME_BYTES && detect_image_mime(&out).is_some()).then_some(out)
+        (out.len() <= most && detect_image_mime(&out).is_some()).then_some(out)
     })
 }
 

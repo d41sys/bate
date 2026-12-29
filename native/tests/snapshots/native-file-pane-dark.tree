@@ -277,7 +277,7 @@ generic @0,0,1280,760
       generic @296,664,464,40
        textbox #composer @296,664,464,40 v="" ph="Message Maple" multi tab sc=0,0,0,0 end
       generic @296,704,464,32
-       button #attach @296,704,32,32 lb="Attach files, teach a task or plan first" tab tip="Attach text, code, PDF, Office files or pictures, up to 25 MiB each, or teach a task"
+       button #attach @296,704,32,32 lb="Attach files or a picture, teach a task or plan first" tab tip="Attach text, code, PDF, Office files or pictures, up to 25 MiB each, or teach a task"
         image @305,713,14,14 deco
        generic @332,720,221.22,0
        image #meter @557.22,704,32,32 lb="Context 40% full: 109k of 272k tokens. Past 80% the bot summarises the older messages." tab tip="Context 40% full: 109k of 272k tokens. Past 80% the bot summarises the older messages."

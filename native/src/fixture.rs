@@ -1359,6 +1359,12 @@ fn answer(shared: &Shared, request: &Value) -> (String, Vec<Value>) {
                 }
             }
         }
+        "list_windows" => json!({"windows": [
+            {"id": 41, "app": "Notes", "title": "Plum jam, the slow way"},
+            {"id": 42, "app": "Safari", "title": "Frost dates for the valley and what to cover first in a cold week"},
+            {"id": 43, "app": "Finder", "title": ""},
+        ]}),
+        "take_picture" => json!({"path": "attachments/screenshot-1.png"}),
         "attach" => {
             let id = match request["upload"].as_str() {
                 Some(id) => id.to_owned(),

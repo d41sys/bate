@@ -630,7 +630,7 @@ pub fn refresh_catalog(app: &mut App) {
         })
         .collect::<Vec<_>>()
         .join(",");
-    catalog::refresh(app, "workplaces", stamp);
+    catalog::refresh(app, stamp);
 }
 
 fn switch_off(app: &mut App, p: &str) {

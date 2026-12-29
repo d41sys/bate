@@ -43,12 +43,68 @@ fn focusing_a_conversation_sends_mark_seen() {
 }
 
 #[test]
+fn a_picture_of_a_window_is_picked_in_the_plus_menu_and_goes_with_the_message() {
+    let mut w = opened("b1");
+    press(&mut w, "attach");
+    press(&mut w, "add-menu:1");
+    w.service.wait_request(|r| r["type"] == "list_windows");
+    settle(&mut w.rt, |a| a.state.idle());
+    w.rt.finish_rows();
+    assert!(shows(&mut w.rt, "The whole screen"));
+    // A long title is cut; a window with none is its app.
+    assert!(shows(
+        &mut w.rt,
+        "Safari: Frost dates for the valley and what to c…"
+    ));
+    assert!(shows(&mut w.rt, "Finder"));
+    press(&mut w, "picture-menu:2");
+    let taken = w.service.wait_request(|r| r["type"] == "take_picture");
+    assert_eq!(
+        (&taken["bot"], &taken["window"]),
+        (&json!("b1"), &json!(41))
+    );
+    settle(&mut w.rt, |a| {
+        a.state.idle() && a.state.files.iter().all(|f| f.path.is_some())
+    });
+    w.rt.finish_rows();
+    assert!(shows(&mut w.rt, "Picture of Notes: Plum jam, the slow way"));
+    // The list is shut, and the person goes on writing.
+    native::window::rest(&mut w.rt);
+    assert!(!has_key(&mut w.rt, "picture-menu"));
+    assert!(w.rt.type_text("What is wrong here?"));
+    assert!(w.rt.key_down(&KeyEvent::new("Enter")));
+    let sent = w.service.wait_request(|r| r["type"] == "prompt");
+    let text = sent["text"].as_str().unwrap();
+    assert!(
+        text.contains("What is wrong here?") && text.contains("- attachments/screenshot-1.png")
+    );
+
+    // One that cannot be taken says why, in its place.
+    w.service.refuse(
+        "take_picture",
+        "helper_failed",
+        "Bate Helper is not allowed to record the screen.",
+    );
+    press(&mut w, "attach");
+    press(&mut w, "add-menu:1");
+    settle(&mut w.rt, |a| a.state.idle());
+    w.rt.finish_rows();
+    press(&mut w, "picture-menu:0");
+    settle(&mut w.rt, |a| {
+        a.state.files.iter().any(|f| f.error.is_some())
+    });
+    w.rt.finish_rows();
+    assert!(shows(&mut w.rt, "Picture of the screen"));
+    assert!(shows(&mut w.rt, "not allowed to record the screen"));
+}
+
+#[test]
 fn plan_mode_toggle_sends_mode_plan_on_prompt_and_clears_when_toggled_off() {
     let mut w = opened("b1");
     assert!(!w.rt.state().plan_mode && !has_key(&mut w.rt, "plan-mode-toggle"));
     // It is one of the choices of the `+`, and a chip in the box while it is on.
     press(&mut w, "attach");
-    press(&mut w, "add-menu:2");
+    press(&mut w, "add-menu:3");
     assert!(w.rt.state().plan_mode && has_key(&mut w.rt, "plan-mode-toggle"));
     native::window::rest(&mut w.rt);
 

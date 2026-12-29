@@ -138,32 +138,32 @@ generic @0,0,1000,760
         text @635.5,94.5,69,15 t="Workplaces"
        radio #addons-pages:3 @746.2,90,150.4,24 lb="Bundles & Recipes" ck=false tab
         text @767.6,94.5,107.61,15 t="Bundles & Recipes"
-   generic #addons-page-body @264,130,736,630 sc=0,326,0,326 end
-    generic @288,-196,688,932
-     generic @288,-196,688,932
-      generic @288,-196,688,24
-      generic @288,-172,688,18
-       heading @288,-172,688,18 t="Installed"
-      generic @288,-154,688,8
-      generic @288,-146,688,404
-       generic #workplace-field-notes @288,-146,688,260
-        generic @304,-134,656,50
-         generic @304,-134,612,50
-          heading @304,-134,612,18 t="field-notes"
-          text @304,-116,612,16 t="1.2.0, Keeps field notes and answers questions about them."
-          text @304,-100,612,16 t="By Orchard Society (not checked)"
-         generic @928,-125,32,32
-          generic @928,-125,32,32
-           button #workplace-field-notes-more @928,-125,32,32 lb="More actions: field-notes" tab tip="More actions"
-            image @937,-116,14,14 deco
-        disclosure #addons:workplaces:open:field-notes @304,-72,656,174
-         summary #addons:workplaces:open:field-notes/summary @304,-72,656,18 lb="On in 1 of 2 projects" tab
-          image @304,-69,12,12 deco
-          generic @320,-72,113.32,18
-           text @320,-72,113.32,18 t="On in 1 of 2 projects"
-         generic #addons:workplaces:open:field-notes/body @304,-54,656,156
-          generic @304,-54,656,156
-           generic @304,-54,656,80
+   generic #addons-page-body @264,130,736,630 sc=0,330,0,330 end
+    generic @288,-200,688,936
+     generic @288,-200,688,936
+      generic @288,-200,688,24
+      generic @288,-176,688,18
+       heading @288,-176,688,18 t="Installed"
+      generic @288,-158,688,8
+      generic @288,-150,688,408
+       generic #workplace-field-notes @288,-150,688,264
+        generic @304,-138,656,50
+         generic @304,-138,612,50
+          heading @304,-138,612,18 t="field-notes"
+          text @304,-120,612,16 t="1.2.0, Keeps field notes and answers questions about them."
+          text @304,-104,612,16 t="By Orchard Society (not checked)"
+         generic @928,-129,32,32
+          generic @928,-129,32,32
+           button #workplace-field-notes-more @928,-129,32,32 lb="More actions: field-notes" tab tip="More actions"
+            image @937,-120,14,14 deco
+        disclosure #addons:workplaces:open:field-notes @304,-76,656,178
+         summary #addons:workplaces:open:field-notes/summary @304,-76,656,18 lb="On in 1 of 2 projects" tab
+          image @304,-73,12,12 deco
+          generic @320,-76,113.32,18
+           text @320,-76,113.32,18 t="On in 1 of 2 projects"
+         generic #addons:workplaces:open:field-notes/body @304,-58,656,160
+          generic @304,-58,656,160
+           generic @304,-58,656,84
             text @304,-54,656,16 t="Program: field-notes-server --stdio"
             text @304,-38,656,16 t="Needs: Folders: notes; Commands: sort"
             text @304,-22,656,16 t="Skills: note-taking"

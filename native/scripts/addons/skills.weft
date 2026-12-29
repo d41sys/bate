@@ -17,8 +17,6 @@ dark on
 settle
 snapshot native-addons-skills-open-dark
 dark off
-press catalog-skills-load
-wait
 scroll addons-page-body 2000
 settle
 snapshot native-addons-skills-catalog-light

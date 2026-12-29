@@ -588,6 +588,17 @@ impl Msg {
     }
 }
 
+/// The windows the helper listed, one to a line: its id, its app and its title.
+fn windows_of(lines: &str) -> Vec<Value> {
+    (lines.lines())
+        .filter_map(|line| {
+            let mut p = line.splitn(3, '\t');
+            let id = p.next()?.parse::<u32>().ok()?;
+            Some(json!({"id": id, "app": p.next()?, "title": p.next()?}))
+        })
+        .collect()
+}
+
 /// A part of Quick Ask's context that may not have been asked for (`None`) or may have failed:
 /// what it gave, and why it did not.
 fn split<T>(part: Option<Result<T, String>>) -> (Option<T>, Option<String>) {
@@ -6026,18 +6037,7 @@ impl Core {
                     let part = |on: bool, call| on.then(|| helper.text(call));
                     let quote = part(quick.selection, proto::desktop::Call::Selection);
                     let windows = part(quick.screenshot, proto::desktop::Call::Windows);
-                    let windows = windows.map(|r| {
-                        r.map(|lines| {
-                            lines
-                                .lines()
-                                .filter_map(|line| {
-                                    let mut p = line.splitn(3, '\t');
-                                    let id = p.next()?.parse::<u32>().ok()?;
-                                    Some(json!({"id": id, "app": p.next()?, "title": p.next()?}))
-                                })
-                                .collect::<Vec<_>>()
-                        })
-                    });
+                    let windows = windows.map(|r| r.map(|lines| windows_of(&lines)));
                     let (quote, quote_error) = split(quote.map(|r| r.map(|q| q.trim().to_owned())));
                     let (windows, windows_error) = split(windows);
                     Ok(json!({
@@ -6049,9 +6049,22 @@ impl Core {
                 });
                 Ok(None)
             }
-            "quick_shot" => {
+            // The person asks for the list and for one picture from the message box: the press is
+            // the permission, so Quick Ask's switch is not looked at.
+            "list_windows" => {
+                let helper = self.desktop.clone();
+                self.reply_later(client, id, "list_windows", move || {
+                    let lines = helper
+                        .text(proto::desktop::Call::Windows)
+                        .map_err(|e| ("helper_failed", e))?;
+                    Ok(json!({"windows": windows_of(&lines)}))
+                });
+                Ok(None)
+            }
+            "quick_shot" | "take_picture" => {
                 let bot = self.bot_of(f)?;
-                if !self.store.quick_ask().map_err(internal)?.screenshot {
+                let quick = command == "quick_shot";
+                if quick && !self.store.quick_ask().map_err(internal)?.screenshot {
                     return Err(bad("Attach a screenshot is off in Settings"));
                 }
                 let window = match f.get("window") {
@@ -6063,7 +6076,8 @@ impl Core {
                     ),
                 };
                 let (helper, full_path) = (self.desktop.clone(), self.full_attachment_paths(&bot));
-                self.reply_later(client, id, "quick_shot", move || {
+                let command = if quick { "quick_shot" } else { "take_picture" };
+                self.reply_later(client, id, command, move || {
                     helper
                         .picture(&bot, proto::desktop::Call::Screen { window }, full_path)
                         .map(|path| json!({"path": path}))

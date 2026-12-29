@@ -30,8 +30,6 @@ dark on
 settle
 snapshot native-addons-connectors-open-dark
 dark off
-press catalog-connectors-load
-wait
 scroll addons-page-body 2000
 settle
 snapshot native-addons-connectors-catalog-light

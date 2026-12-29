@@ -138,9 +138,9 @@ generic @0,0,1000,760
         text @636.12,94.5,67.75,15 t="Workplaces"
        radio #addons-pages:3 @746.2,90,150.4,24 lb="Bundles & Recipes" ck=false tab
         text @767.6,94.5,107.61,15 t="Bundles & Recipes"
-   generic #addons-page-body @264,130,736,630 sc=0,0,0,0 end
-    generic @288,130,688,454
-     generic @288,130,688,454
+   generic #addons-page-body @264,130,736,630 sc=0,0,0,42
+    generic @288,130,688,648
+     generic @288,130,688,648
       generic @288,130,688,24
       generic @288,154,688,26
        heading @288,158,462.68,18 t="Installed"
@@ -196,11 +196,31 @@ generic @0,0,1000,760
           generic @320,470,100.17,18
            text @320,470,100.17,18 t="On for 2 of 6 bots"
       generic @288,500,688,24
-      generic @288,524,688,26
-       heading @288,528,560.1,18 t="Catalog"
-       generic @860.1,524,115.9,26
-        button #catalog-skills-load @860.1,524,115.9,26 lb="Show the catalog" tab
-         text @868.1,529.5,99.9,15 t="Show the catalog"
-      generic @288,550,688,8
-      text @288,558,688,18 t="A list in Bate's repository on GitHub. Reading it contacts GitHub, so it waits until you ask."
-      generic @288,576,688,8
+      generic @288,524,688,18
+       heading @288,524,688,18 t="Catalog"
+      generic @288,542,688,8
+      generic @288,550,688,40
+       generic #addons:catalog:skills:query:box @288,554,688,32
+        textbox #addons:catalog:skills:query @298,555,668,30 lb="Search the catalog" v="" ph="Search the catalog" tab sc=0,0,0,0 end
+      generic @288,590,688,8
+      generic @288,598,688,172
+       generic #catalog-skills-row-frost-watch @288,598,688,90
+        generic @304,610,656,66
+         generic @304,610,582.83,66
+          heading @304,610,582.83,18 t="frost-watch"
+          text @304,628,582.83,16 t="2.3 KiB"
+          text @304,644,582.83,16 t="Reads the frost forecast and says which trees to cover."
+          text @304,660,582.83,16 t="By Orchard Society (not checked)"
+         generic @898.83,630,61.17,26
+          button #catalog-skills-frost-watch @898.83,630,61.17,26 lb="Install…" tab
+           text @906.83,635.5,45.17,15 t="Install…"
+       generic #catalog-skills-row-graft-notes @288,696,688,74
+        generic @304,708,656,50
+         generic @304,708,582.83,50
+          heading @304,708,582.83,18 t="graft-notes"
+          text @304,726,582.83,16 t="5.2 KiB"
+          text @304,742,582.83,16 t="Keeps a note for each graft: the stock, the scion and the date."
+         generic @898.83,720,61.17,26
+          button #catalog-skills-graft-notes @898.83,720,61.17,26 lb="Install…" tab
+           text @906.83,725.5,45.17,15 t="Install…"
+      generic @288,770,688,8

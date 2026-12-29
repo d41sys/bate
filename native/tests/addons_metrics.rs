@@ -154,8 +154,6 @@ fn a_head_has_the_margins_of_the_stylesheet_and_its_button_is_in_line_with_its_t
 #[test]
 fn a_search_is_a_field_of_the_height_of_the_stylesheet() {
     let mut w = on_page("Connectors");
-    press(&mut w, "catalog-connectors-load");
-    quiet(&mut w);
     let search = by_key(&mut w.rt, "addons:catalog:connectors:query:box");
     close(search.h, native::tokens::FIELD_H, "the search");
     let rows = by_key(&mut w.rt, "catalog-connectors-row-calendar");

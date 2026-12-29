@@ -125,8 +125,8 @@ generic @0,0,900,720
    button #panel-toggle @856,12,32,32 lb="Open the panel: routines, memory, channels, settings" tab tip="Open the panel: routines, memory, channels, settings"
     image @865,21,14,14 deco
   generic #find-place @264,56,636,0
-  generic #log-rows-b2-c-b2 @264,56,636,456
-   generic #log @264,56,636,456 sc=0,0,0,0 end
+  generic #log-rows-b2-c-b2 @264,56,636,452
+   generic #log @264,56,636,452 sc=0,0,0,0 end
     list #rows-b2-c-b2 @264,56,636,132 ls=2,0,1
      generic #1 @264,56,636,92 i=0
       generic @264,56,636,16
@@ -163,14 +163,14 @@ generic @0,0,900,720
         generic #working-dot-1 @297,202.5,5,5
         generic #working-dot-2 @306,202.5,5,5
        text @315,196,60.21,18 t="Working…"
-  generic #asks @264,512,636,96
-   generic #asks-rows-b2-c-b2 @264,512,636,96
-    generic @264,512,636,58
-     generic @264,516,636,50
-      status #queue-paused-banner @288,516,588,50 lb="Queue paused. Waiting prompts go when you resume."
-       text @304,532,446.71,18 t="Queue paused. Waiting prompts go when you resume."
-       button #resume-queue @758.71,528,101.29,26 lb="Resume queue" tab
-        text @766.71,533.5,85.29,15 t="Resume queue"
+  generic #asks @264,508,636,100
+   generic #asks-rows-b2-c-b2 @264,508,636,100
+    generic @264,508,636,58
+     generic @264,512,636,50
+      status #queue-paused-banner @288,512,588,50 lb="Queue paused. Waiting prompts go when you resume."
+       text @304,528,446.71,18 t="Queue paused. Waiting prompts go when you resume."
+       button #resume-queue @758.71,524,101.29,26 lb="Resume queue" tab
+        text @766.71,529.5,85.29,15 t="Resume queue"
     generic @264,570,636,38
      group #queue @288,570,588,38 lb="Waiting to be sent"
       generic #queued-n-q2 @288,574,217.51,30
@@ -192,7 +192,7 @@ generic @0,0,900,720
       generic @296,624,572,40
        textbox #composer @296,624,572,40 v="" ph="Enter queues, ⌥Enter steers the turn" multi foc tab sc=0,0,0,0 end
       generic @296,664,572,32
-       button #attach @296,664,32,32 lb="Attach files, teach a task or plan first" tab tip="Attach text, code, PDF, Office files or pictures, up to 25 MiB each, or teach a task"
+       button #attach @296,664,32,32 lb="Attach files or a picture, teach a task or plan first" tab tip="Attach text, code, PDF, Office files or pictures, up to 25 MiB each, or teach a task"
         image @305,673,14,14 deco
        generic @332,680,329.22,0
        button #context-button @665.22,664,32,32 lb="Inspect context window" tab tip="Inspect context window"
