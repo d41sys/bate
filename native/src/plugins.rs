@@ -5,13 +5,14 @@
 
 use crate::addons::{self, Flow};
 use crate::app::App;
-use crate::controls::{self, words};
+use crate::controls::{self, Tip, words};
 use crate::forms::{self, Kind};
 use crate::resource::Resource;
+use crate::sheet;
 use crate::tokens::*;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use weft::{Cx, El, Role, col};
+use weft::{Cx, El, MenuItem, Role, col};
 
 type V = El<App>;
 
@@ -70,6 +71,29 @@ pub struct InstalledPlugin {
     pub version: String,
     pub sha256: String,
     pub manifest: PluginManifest,
+    #[serde(default = "yes")]
+    pub enabled: bool,
+    /// The bots that have it attached.
+    pub used_by: Vec<String>,
+}
+
+fn yes() -> bool {
+    true
+}
+
+impl InstalledPlugin {
+    fn title(&self) -> &str {
+        match self.manifest.name.trim() {
+            "" => &self.id,
+            name => name,
+        }
+    }
+}
+
+/// What the sheet over this page asks about an installed bundle.
+#[derive(Debug, Clone)]
+pub enum Ask {
+    Remove { id: String },
 }
 
 #[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
@@ -143,7 +167,7 @@ impl Recipe {
                 "apple" => said.push("Uses your Apple apps".to_owned()),
                 "browser" => said.push("Opens web pages in Bate's browser".to_owned()),
                 "web-search-fetch" => said.push("Searches and reads the web".to_owned()),
-                other => said.push(format!("Uses the {other} add-on")),
+                other => said.push(format!("Uses the {other} bundle")),
             }
         }
         said
@@ -256,7 +280,12 @@ pub fn enter(app: &mut App) -> Vec<String> {
 }
 
 fn watch_all(app: &mut App) {
-    app.watch(Resource::new(PLUGINS_KEY, "list_plugins", json!({}), &[]));
+    app.watch(Resource::new(
+        PLUGINS_KEY,
+        "list_plugins",
+        json!({}),
+        &["plugins_changed"],
+    ));
     app.watch(Resource::new(RECIPES_KEY, "list_recipes", json!({}), &[]));
 }
 
@@ -410,21 +439,137 @@ fn short_hash(sha: &str) -> &str {
     &sha[..n]
 }
 
-fn needs_summary(needs: &PluginNeeds) -> Option<String> {
-    let mut parts = Vec::new();
-    if !needs.hosts.is_empty() {
-        parts.push(format!("Hosts: {}", needs.hosts.join(", ")));
+/// Where the answer to switching the bundle `id` is kept.
+fn switch_key(id: &str) -> String {
+    format!("addons:plugins:switch:{id}")
+}
+
+/// Which bots have the bundle, in one line; how many when there are more than three.
+fn used_by(app: &App, bots: &[String]) -> String {
+    match bots {
+        [] => "No bot uses it yet".to_owned(),
+        few if few.len() <= 3 => format!("Used by {}", addons::bot_names(app, few)),
+        many => format!("Used by {} of {} bots", many.len(), app.state.bots.len()),
     }
-    if !needs.folders.is_empty() {
-        parts.push(format!("Folders: {}", needs.folders.join(", ")));
+}
+
+/// What the sheet of `ask` shows; none when the bundle is gone.
+pub fn sheet(app: &App, ask: &Ask) -> Option<sheet::Content> {
+    let Ask::Remove { id } = ask;
+    let listed = app.state.pages.value::<PluginsListed>(PLUGINS_KEY)?;
+    let bundle = listed.plugins.iter().find(|p| &p.id == id)?;
+    let title = bundle.title();
+    let about = match bundle.used_by.as_slice() {
+        [] => format!("No bot uses {title}. Removing it deletes its files."),
+        bots => format!(
+            "{title} is used by {}. Removing it deletes its files and takes it from {}, with every permission given for it. Routines that need it stay, and run without it.",
+            addons::bot_names(app, bots),
+            if bots.len() == 1 {
+                "that bot"
+            } else {
+                "those bots"
+            },
+        ),
+    };
+    let id = id.clone();
+    Some(crate::workplaces::content(
+        format!("Remove {title}"),
+        Some(about),
+        "Remove",
+        true,
+        Vec::new(),
+        Box::new(move |_, _| {
+            vec![sheet::Step {
+                who: String::new(),
+                command: "remove_plugin",
+                fields: json!({"plugin": id}),
+                then: vec![PLUGINS_KEY.to_owned(), RECIPES_KEY.to_owned()],
+            }]
+        }),
+    ))
+}
+
+/// An installed bundle: its switch and its menu, and, opened, what it may reach and who made it.
+fn tile(app: &App, cx: &Cx, k: &Tokens, p: &InstalledPlugin, running: bool) -> V {
+    let title = p.title();
+    let about = match p.manifest.description.trim() {
+        "" => p.version.clone(),
+        said => format!("{}, {said}", p.version),
+    };
+    let mut lines = vec![addons::small(k, &about)];
+    if let Some(author) = p.manifest.author.as_deref().filter(|a| !a.is_empty()) {
+        lines.push(addons::small(k, &addons::by_line(author)));
     }
-    if !needs.commands.is_empty() {
-        parts.push(format!("Commands: {}", needs.commands.join(", ")));
+    let switching = switch_key(&p.id);
+    if let Some(why) = app.state.pages.saves.error(&switching) {
+        lines.push(addons::small_error(k, why));
     }
-    if !needs.secrets.is_empty() {
-        parts.push(format!("Secrets: {}", needs.secrets.join(", ")));
-    }
-    (!parts.is_empty()).then(|| parts.join(" · "))
+    let (id, to) = (p.id.clone(), !p.enabled);
+    let switch = forms::bare_switch(
+        k,
+        format!("bundle-{}-on", p.id),
+        &format!("{title} is on"),
+        p.enabled,
+        true,
+        move |app: &mut App| {
+            app.run(
+                &switching,
+                "set_plugin_enabled",
+                json!({"plugin": id, "enabled": to}),
+                &[PLUGINS_KEY],
+            );
+        },
+    )
+    .tip(if p.enabled {
+        "Switch it off for every bot"
+    } else {
+        "Switch it on for the bots that have it"
+    });
+    let id = p.id.clone();
+    let menu = addons::row_menu(
+        app,
+        cx,
+        k,
+        &format!("bundle-{}", p.id),
+        title,
+        vec![MenuItem::new("Remove…").on_press(move |app: &mut App| {
+            app.plugins.plugin_notice = None;
+            sheet::open(app, sheet::Ask::Bundle(Ask::Remove { id: id.clone() }));
+        })],
+    );
+    let used = used_by(app, &p.used_by);
+    let summary = match (p.enabled, running) {
+        (false, _) => format!("Switched off. {used}"),
+        (true, true) => format!("Running. {used}"),
+        (true, false) => used,
+    };
+    let inside = addons::details(
+        app,
+        k,
+        &format!("addons:plugins:open:{}", p.id),
+        &summary,
+        vec![addons::summary_text(k, &summary)],
+        || {
+            let n = &p.manifest.needs;
+            let needs = addons::needs(&[
+                ("Folders", &n.folders),
+                ("Network hosts", &n.hosts),
+                ("Commands", &n.commands),
+                ("Secrets", &n.secrets),
+            ]);
+            vec![addons::facts(vec![
+                addons::small(k, &format!("Needs: {}", needs.join("; "))),
+                crate::workplaces::code_line(k, "Id", &p.id),
+                crate::workplaces::code_line(k, "SHA-256", short_hash(&p.sha256)),
+            ])]
+        },
+    );
+    addons::tile(
+        k,
+        format!("addons-plugin-{}", p.id),
+        addons::tile_line(addons::what(k, title, lines), vec![switch, menu]),
+        vec![inside],
+    )
 }
 
 /// Renders the Bundles & Recipes tab body inside Add-ons.
@@ -451,10 +596,7 @@ pub fn body(app: &App, cx: &Cx, k: &Tokens) -> V {
         flow.p(addons::note(k, "Loading bundles…"));
     }
 
-    let installed_ids: Vec<String> = plugins_listed
-        .as_ref()
-        .map(|l| l.plugins.iter().map(|p| p.id.clone()).collect())
-        .unwrap_or_default();
+    let installed: &[InstalledPlugin] = plugins_listed.as_ref().map_or(&[], |l| &l.plugins);
 
     if let Some(listed) = &plugins_listed {
         if listed.plugins.is_empty() {
@@ -463,43 +605,9 @@ pub fn body(app: &App, cx: &Cx, k: &Tokens) -> V {
                 "No bundles installed yet. Preview and install a local .mcpb bundle below.",
             ));
         } else {
-            let tiles: Vec<V> = listed
-                .plugins
-                .iter()
-                .map(|p| {
-                    let running = listed.running.iter().any(|id| id == &p.id);
-                    let title = if p.manifest.name.trim().is_empty() {
-                        p.id.clone()
-                    } else {
-                        p.manifest.name.clone()
-                    };
-                    let mut lines = vec![addons::small(
-                        k,
-                        &format!(
-                            "{} · v{} · sha256 {}",
-                            p.id,
-                            p.version,
-                            short_hash(&p.sha256)
-                        ),
-                    )];
-                    if !p.manifest.description.trim().is_empty() {
-                        lines.push(addons::small(k, &p.manifest.description));
-                    }
-                    if let Some(needs) = needs_summary(&p.manifest.needs) {
-                        lines.push(addons::small(k, &needs));
-                    }
-                    let actions = if running {
-                        vec![controls::tag(k, "Running", weft_kit::Tone::Neutral)]
-                    } else {
-                        Vec::new()
-                    };
-                    addons::tile(
-                        k,
-                        format!("addons-plugin-{}", p.id),
-                        addons::tile_line(addons::what(k, &title, lines), actions),
-                        Vec::new(),
-                    )
-                })
+            let running = |id: &String| listed.running.contains(id);
+            let tiles = (listed.plugins.iter())
+                .map(|p| tile(app, cx, k, p, running(&p.id)))
                 .collect();
             flow.push(SPACE_2, SPACE_2, addons::rows(tiles));
         }
@@ -510,13 +618,16 @@ pub fn body(app: &App, cx: &Cx, k: &Tokens) -> V {
     }
 
     // ---- Bundle Preview & Install ----
-    flow.push(SPACE_4, SPACE_2, forms::head(k, "Install a bundle", None));
+    let inspected = (!app.plugins.preview_path.is_empty())
+        .then(|| app.state.pages.value::<PermissionDiff>(PREVIEW_KEY))
+        .flatten();
+    addons::head(&mut flow, k, "Install a bundle", Vec::new());
     let mut install_card = col()
         .key("addons-plugins-install-card")
-        .pad_xy(SPACE_3, SPACE_3)
-        .gap(SPACE_2)
-        .radius(RADIUS_M)
-        .fill(k.bg_soft)
+        .pad(SPACE_4)
+        .gap(SPACE_3)
+        .radius(RADIUS_L)
+        .fill(k.bg_card)
         .child(
             col()
                 .gap(SPACE_1)
@@ -557,7 +668,12 @@ pub fn body(app: &App, cx: &Cx, k: &Tokens) -> V {
                 k,
                 "addons-plugins-preview",
                 "Preview bundle",
-                Kind::Primary,
+                // Once a bundle is shown, the main button is the one that installs it.
+                if inspected.is_some() {
+                    Kind::Fill
+                } else {
+                    Kind::Primary
+                },
                 true,
                 !app.forms.value(PATH_FIELD, "").trim().is_empty(),
             )
@@ -574,97 +690,95 @@ pub fn body(app: &App, cx: &Cx, k: &Tokens) -> V {
     }
     flow.push(SPACE_1, SPACE_2, install_card);
 
-    if !app.plugins.preview_path.is_empty() {
-        if let Some(diff) = app.state.pages.value::<PermissionDiff>(PREVIEW_KEY) {
-            let install_path = app.plugins.preview_path.clone();
-            let install_sha = diff.sha256.clone();
-            let verb = if diff.is_update {
-                "Update bundle"
-            } else {
-                "Install bundle"
-            };
-            let title = if diff.manifest.name.trim().is_empty() {
-                diff.manifest.id.clone()
-            } else {
-                diff.manifest.name.clone()
-            };
-            let mut preview_card = col()
-                .key("addons-plugins-preview-card")
-                .pad_xy(SPACE_3, SPACE_3)
-                .gap(SPACE_2)
-                .radius(RADIUS_M)
-                .fill(k.bg_soft)
-                .child(
-                    words(
-                        format!("{title} v{}", diff.manifest.version),
-                        SIZE_UI,
-                        LEADING,
-                        k.fg,
-                    )
-                    .weight(WEIGHT_STRONG)
-                    .role(Role::Heading),
-                )
-                .child(addons::small(
-                    k,
-                    &format!("ID: {} · SHA-256: {}", diff.manifest.id, diff.sha256),
-                ));
-            if !diff.manifest.description.trim().is_empty() {
-                preview_card = preview_card.child(words(
-                    &diff.manifest.description,
-                    SIZE_SMALL,
-                    LEADING_SMALL,
+    if let Some(diff) = inspected {
+        let install_path = app.plugins.preview_path.clone();
+        let install_sha = diff.sha256.clone();
+        let verb = if diff.is_update {
+            "Update bundle"
+        } else {
+            "Install bundle"
+        };
+        let title = if diff.manifest.name.trim().is_empty() {
+            diff.manifest.id.clone()
+        } else {
+            diff.manifest.name.clone()
+        };
+        let mut preview_card = col()
+            .key("addons-plugins-preview-card")
+            .pad(SPACE_4)
+            .gap(SPACE_2)
+            .radius(RADIUS_L)
+            .fill(k.bg_card)
+            .child(
+                words(
+                    format!("{title} v{}", diff.manifest.version),
+                    SIZE_UI,
+                    LEADING,
                     k.fg,
-                ));
-            }
-            if let Some(author) = diff.manifest.author.as_deref().filter(|s| !s.is_empty()) {
-                preview_card = preview_card.child(addons::small(k, &addons::by_line(author)));
-            }
-            let mut added = Vec::new();
-            if !diff.added_hosts.is_empty() {
-                added.push(format!("Hosts: {}", diff.added_hosts.join(", ")));
-            }
-            if !diff.added_folders.is_empty() {
-                added.push(format!("Folders: {}", diff.added_folders.join(", ")));
-            }
-            if !diff.added_commands.is_empty() {
-                added.push(format!("Commands: {}", diff.added_commands.join(", ")));
-            }
-            if !diff.added_secrets.is_empty() {
-                added.push(format!("Secrets: {}", diff.added_secrets.join(", ")));
-            }
-            if added.is_empty() {
-                preview_card =
-                    preview_card.child(addons::small(k, "No additional permissions requested."));
-            } else {
-                preview_card = preview_card.child(addons::small(
-                    k,
-                    &format!("New permissions: {}", added.join(" · ")),
-                ));
-            }
-            preview_card = preview_card.child(forms::actions(vec![
-                forms::action(
-                    k,
-                    "addons-plugins-install",
-                    verb,
-                    Kind::Primary,
-                    true,
-                    !app.state.pages.saves.busy(INSTALL_PLUGIN_KEY),
                 )
-                .on_press(move |app: &mut App| confirm_install(app, &install_path, &install_sha)),
-                forms::action(
-                    k,
-                    "addons-plugins-preview-dismiss",
-                    "Cancel",
-                    Kind::Fill,
-                    true,
-                    true,
-                )
-                .on_press(|app: &mut App| dismiss_preview(app)),
-            ]));
-            flow.push(SPACE_1, SPACE_2, preview_card);
-        } else if app.state.pages.error(PREVIEW_KEY).is_none() {
-            flow.p(addons::note(k, "Inspecting bundle…"));
+                .weight(WEIGHT_STRONG)
+                .role(Role::Heading),
+            )
+            .child(addons::small(
+                k,
+                &format!("ID: {} · SHA-256: {}", diff.manifest.id, diff.sha256),
+            ));
+        if !diff.manifest.description.trim().is_empty() {
+            preview_card = preview_card.child(words(
+                &diff.manifest.description,
+                SIZE_SMALL,
+                LEADING_SMALL,
+                k.fg,
+            ));
         }
+        if let Some(author) = diff.manifest.author.as_deref().filter(|s| !s.is_empty()) {
+            preview_card = preview_card.child(addons::small(k, &addons::by_line(author)));
+        }
+        let mut added = Vec::new();
+        if !diff.added_hosts.is_empty() {
+            added.push(format!("Hosts: {}", diff.added_hosts.join(", ")));
+        }
+        if !diff.added_folders.is_empty() {
+            added.push(format!("Folders: {}", diff.added_folders.join(", ")));
+        }
+        if !diff.added_commands.is_empty() {
+            added.push(format!("Commands: {}", diff.added_commands.join(", ")));
+        }
+        if !diff.added_secrets.is_empty() {
+            added.push(format!("Secrets: {}", diff.added_secrets.join(", ")));
+        }
+        if added.is_empty() {
+            preview_card =
+                preview_card.child(addons::small(k, "No additional permissions requested."));
+        } else {
+            preview_card = preview_card.child(addons::small(
+                k,
+                &format!("New permissions: {}", added.join(" · ")),
+            ));
+        }
+        preview_card = preview_card.child(forms::actions(vec![
+            forms::action(
+                k,
+                "addons-plugins-preview-dismiss",
+                "Cancel",
+                Kind::Ghost,
+                true,
+                true,
+            )
+            .on_press(|app: &mut App| dismiss_preview(app)),
+            forms::action(
+                k,
+                "addons-plugins-install",
+                verb,
+                Kind::Primary,
+                true,
+                !app.state.pages.saves.busy(INSTALL_PLUGIN_KEY),
+            )
+            .on_press(move |app: &mut App| confirm_install(app, &install_path, &install_sha)),
+        ]));
+        flow.push(SPACE_1, SPACE_2, preview_card);
+    } else if !app.plugins.preview_path.is_empty() && app.state.pages.error(PREVIEW_KEY).is_none() {
+        flow.p(addons::note(k, "Inspecting bundle…"));
     }
 
     // ---- Recipes ----
@@ -717,13 +831,23 @@ pub fn body(app: &App, cx: &Cx, k: &Tokens) -> V {
                         .plugins
                         .iter()
                         .map(String::as_str)
-                        .filter(|pid| !installed_ids.iter().any(|i| i == pid))
+                        .filter(|pid| !installed.iter().any(|p| &p.id == pid))
                         .collect();
                     if !missing.is_empty() {
                         let ids = missing.join(", ");
                         lines.push(addons::small(
                             k,
-                            &format!("Install these add-ons first: {ids}"),
+                            &format!("Install these bundles first: {ids}"),
+                        ));
+                    }
+                    let off: Vec<&str> = (installed.iter())
+                        .filter(|p| !p.enabled && r.plugins.contains(&p.id))
+                        .map(InstalledPlugin::title)
+                        .collect();
+                    if !off.is_empty() {
+                        lines.push(addons::small(
+                            k,
+                            &format!("Switch on these bundles first: {}", off.join(", ")),
                         ));
                     }
                     let able = !r.unable.contains(&target_bot);
@@ -767,6 +891,7 @@ pub fn body(app: &App, cx: &Cx, k: &Tokens) -> V {
                         can_install
                             && able
                             && filled
+                            && off.is_empty()
                             && !app.state.pages.saves.busy(INSTALL_RECIPE_KEY),
                     )
                     .label(format!("{install} recipe {}", r.name))

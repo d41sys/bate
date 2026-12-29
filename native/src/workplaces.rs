@@ -10,7 +10,7 @@ use crate::sheet::{self, Content, Item, Step, Who};
 use crate::state::Project;
 use crate::tokens::*;
 use serde_json::{Value, json};
-use weft::{Cx, El, MenuItem, col, rich, span};
+use weft::{Cx, El, MenuItem, rich, span};
 
 type V = El<App>;
 
@@ -82,20 +82,11 @@ impl Manifest {
 
     /// What it needs, one line per kind, as the person is shown it before switching it on.
     pub fn needs(&self) -> Vec<String> {
-        let lines: Vec<String> = [
+        addons::needs(&[
             ("Folders", &self.folders),
             ("Network hosts", &self.hosts),
             ("Commands", &self.commands),
-        ]
-        .into_iter()
-        .filter(|(_, items)| !items.is_empty())
-        .map(|(what, items)| format!("{what}: {}", items.join(", ")))
-        .collect();
-        if lines.is_empty() {
-            vec!["Nothing beyond its own folder.".to_owned()]
-        } else {
-            lines
-        }
+        ])
     }
 }
 
@@ -398,7 +389,7 @@ fn installing(app: &App, name: &str, install: (&'static str, Value)) -> sheet::S
 
 /// A sheet with none of the fields the install ones have.
 #[allow(clippy::too_many_arguments)]
-fn content(
+pub(crate) fn content(
     title: String,
     about: Option<String>,
     action: &str,
@@ -651,7 +642,7 @@ fn switch_off(app: &mut App, p: &str) {
 }
 
 /// `<small>Label: <code>…</code></small>`.
-fn code_line(k: &Tokens, label: &str, code: &str) -> V {
+pub(crate) fn code_line(k: &Tokens, label: &str, code: &str) -> V {
     rich([
         span(format!("{label}: ")).color(k.fg_muted),
         span(code.to_owned())
@@ -764,7 +755,7 @@ fn tile(app: &App, cx: &Cx, k: &Tokens, w: &Workplace) -> V {
                     .line_height(LEADING_SMALL),
                 );
             }
-            let mut out = vec![col().children(facts)];
+            let mut out = vec![addons::facts(facts)];
             if !projects.is_empty() {
                 out.push(addons::inner_rows(
                     projects.iter().map(|p| project_line(k, w, p)).collect(),

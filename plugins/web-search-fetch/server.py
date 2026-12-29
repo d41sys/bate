@@ -95,6 +95,10 @@ def check_url(url: str) -> str:
     try:
         infos = socket.getaddrinfo(parsed.hostname, None)
     except socket.gaierror as e:
+        # Held to its hosts by Bate, a plugin looks up no names: the proxy does, and refuses
+        # a private address.
+        if os.environ.get("BATE_PLUGIN_DIR") and os.environ.get("HTTPS_PROXY"):
+            return clean
         raise ValueError(f"cannot resolve host: {e}")
     if not infos:
         raise ValueError(f"cannot resolve host: {parsed.hostname}")

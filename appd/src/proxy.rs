@@ -4,12 +4,13 @@
 //!   bot's folder. The browser's way back from a sign-in ends here too.
 //! - A project's connector: the program listens on a unix socket in a folder only the service
 //!   (and the program) can reach, and this is the one way to it.
+//! - A plugin attached to a bot: the service runs its worker, held to the plugin's hosts.
 
 use crate::core::Msg;
 use crate::hooks::{Answer, Request};
 use crate::oauth::{self, Pending, Tokens};
-use crate::project_server;
 use crate::sys::now_ms;
+use crate::{plugins, project_server};
 use std::io::{self, Read, Write};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
@@ -40,6 +41,8 @@ pub struct Upstream {
     pub url: String,
     /// A project's connector: the socket its program listens on, in place of `url`.
     pub socket: Option<PathBuf>,
+    /// An attached plugin: the service's own worker answers, in place of `url`.
+    pub plugin: Option<Box<plugins::Attached>>,
     /// The connector's own headers.
     pub headers: Vec<(String, String)>,
     pub tokens: Option<Tokens>,
@@ -154,6 +157,9 @@ pub fn forward(
     if let Some(socket) = &up.socket {
         return forward_unix(socket, request, stream);
     }
+    if let Some(plugin) = &up.plugin {
+        return answer_plugin(plugin, request, stream);
+    }
     let signed_out = || (401, "sign in to this connector in Bate first".to_owned());
     let mut tokens = up.tokens.take().ok_or_else(signed_out)?;
     let renewed = |up: &Upstream, old: &Tokens| match oauth::renew(old) {
@@ -242,6 +248,38 @@ fn forward_unix(socket: &Path, request: &Request, stream: &TcpStream) -> Result<
         Ok(0) => Err((502, "the project's connector sent no answer".into())),
         _ => Ok(()),
     }
+}
+
+/// Streamable HTTP with no stream of the server's own and no session to end.
+fn answer_plugin(
+    plugin: &plugins::Attached,
+    request: &Request,
+    stream: &TcpStream,
+) -> Result<(), Answer> {
+    let answer = match request.method.as_str() {
+        "DELETE" => None,
+        "POST" => {
+            let message = serde_json::from_slice(&request.body)
+                .map_err(|e| (400, format!("not a JSON message: {e}")))?;
+            plugin.answer(&message)
+        }
+        _ => return Err((405, "use POST or DELETE".into())),
+    };
+    let (status, body) = match answer {
+        Some(reply) => (200, reply.to_string()),
+        None => (202, String::new()),
+    };
+    let head = format!(
+        "HTTP/1.1 {status} -\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+        body.len()
+    );
+    let mut out: &TcpStream = stream;
+    let _ = out.set_write_timeout(Some(CALL));
+    // The engine went away: nothing more to say to it.
+    let _ = out
+        .write_all(head.as_bytes())
+        .and_then(|()| out.write_all(body.as_bytes()));
+    Ok(())
 }
 
 /// Copies as the bytes come: an event of a stream must not wait for the next one.

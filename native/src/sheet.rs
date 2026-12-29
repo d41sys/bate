@@ -18,7 +18,7 @@ use crate::icons::{Glyph, sign};
 use crate::state::Bot;
 use crate::tokens::*;
 use crate::view::avatar;
-use crate::{connectors, skills, workplaces};
+use crate::{connectors, plugins, skills, workplaces};
 use serde_json::Value;
 use std::collections::VecDeque;
 use weft::{Align, Cx, El, Role, Scheme, col, el, rich, row, span};
@@ -32,6 +32,7 @@ pub enum Ask {
     Connector(connectors::Ask),
     Skill(skills::Ask),
     Workplace(workplaces::Ask),
+    Bundle(plugins::Ask),
 }
 
 /// Who or what an add-on goes to, or is taken from: a bot, or a project.
@@ -127,6 +128,7 @@ fn content(app: &App, ui: &Cx, ask: &Ask, k: &Tokens) -> Option<Content> {
         Ask::Connector(a) => connectors::sheet(app, ui, k, a),
         Ask::Skill(a) => skills::sheet(ui, app, k, a),
         Ask::Workplace(a) => workplaces::sheet(app, k, a),
+        Ask::Bundle(a) => plugins::sheet(app, a),
     }
 }
 

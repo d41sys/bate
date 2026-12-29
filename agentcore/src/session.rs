@@ -17,7 +17,8 @@ use std::path::{Path, PathBuf};
 
 pub const INTERRUPTED: &str = "Interrupted: the engine stopped before this tool finished.";
 /// The summary is the bot's own text, and the model must not read it as what the person said.
-const SUMMARY: &str = "This is your own summary of earlier turns, not the person's words:\n";
+pub(crate) const SUMMARY: &str =
+    "This is your own summary of earlier turns, not the person's words:\n";
 const DEFAULT_BYTES_PER_TOKEN: f64 = 4.0;
 const MIN_BYTES_PER_TOKEN: f64 = 1.5;
 const MAX_BYTES_PER_TOKEN: f64 = 8.0;

@@ -307,14 +307,20 @@ fn confine() -> Result<(), String> {
     Ok(())
 }
 
-fn limit(resource: libc::c_int, most: u64) {
+/// What `setrlimit` calls a resource by: glibc has a type of its own for it.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+type Resource = libc::__rlimit_resource_t;
+#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+type Resource = libc::c_int;
+
+fn limit(resource: Resource, most: u64) {
     let limit = libc::rlimit {
         rlim_cur: most,
         rlim_max: most,
     };
     // SAFETY: the pointer is to a whole `rlimit`; a refusal leaves the limit as it was, and the
     // parent's own limits still hold.
-    unsafe { libc::setrlimit(resource as _, &limit) };
+    unsafe { libc::setrlimit(resource, &limit) };
 }
 
 /// The text of the document, after a line that says what it is of.

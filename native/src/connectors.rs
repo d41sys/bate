@@ -344,10 +344,16 @@ fn address(t: &Transport) -> String {
     }
 }
 
+/// Whether the bundle it belongs to is switched off, which no retry changes.
+fn of_bundle_off(c: &Connector) -> bool {
+    c.health.as_deref() == Some("switched_off")
+}
+
 /// Whether a connector is enabled and currently in a failed, degraded, or open-circuit state
 /// that warrants a manual `retry_connector` action.
 pub fn needs_retry(c: &Connector) -> bool {
     c.enabled
+        && !of_bundle_off(c)
         && (c.error.is_some()
             || matches!(c.health.as_deref(), Some("degraded" | "open" | "failed")))
 }
@@ -358,6 +364,9 @@ pub fn needs_retry(c: &Connector) -> bool {
 pub fn state(c: &Connector, agent: bool) -> (String, bool) {
     if !c.enabled {
         return ("Off".to_owned(), false);
+    }
+    if of_bundle_off(c) {
+        return ("Off: its bundle is switched off".to_owned(), false);
     }
     if let Some(why) = &c.error {
         return (format!("Could not start: {why}"), true);

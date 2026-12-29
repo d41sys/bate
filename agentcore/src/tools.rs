@@ -15,7 +15,7 @@ use std::os::unix::process::CommandExt;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, mpsc};
+use std::sync::{Arc, Mutex, OnceLock, Weak, mpsc};
 use std::time::{Duration, Instant};
 
 /// Most output a `run`, `search`, or `web_fetch` returns; the rest is drained and dropped.
@@ -53,16 +53,18 @@ const SKIP_DIRS: &[&str] = &[
 const HEAD: usize = 48 << 10;
 const TAIL: usize = OUTPUT_CAP - HEAD;
 
-/// Shared by the turn and the operation loop: `abort` stops the turn and kills its command.
+/// Stops a piece of work and holds what its running call leaves behind: a turn, a helper of it,
+/// or one of several calls that run side by side. Shared with the operation loop: `abort` ends
+/// the work with everything within it, and kills its command.
 #[derive(Default)]
 pub struct Control {
     aborted: AtomicBool,
+    /// The pieces under way within this one (see `part`).
+    within: Mutex<Vec<Weak<Control>>>,
     /// When what is running must be over, whatever its own timeout allows.
     pub until: Mutex<Option<Instant>>,
     /// Process group of the running command.
     group: Mutex<Option<i32>>,
-    /// The question the turn waits on, so `answer` can refuse any other.
-    pub question: Mutex<Option<String>>,
     /// The operation of the last `write`, `edit`, or `apply_patch` that changed a file (or may
     /// have), which the call's `tool_end` names for its undo; the turn takes it.
     pub undo: Mutex<Option<String>>,
@@ -84,6 +86,28 @@ impl Control {
         if let Some(group) = *lock(&self.group) {
             kill_group(group);
         }
+        let within = std::mem::take(&mut *lock(&self.within));
+        for part in within.iter().filter_map(Weak::upgrade) {
+            part.abort();
+        }
+    }
+
+    /// The control of a piece of this work, which can be stopped on its own.
+    pub fn part(&self) -> Arc<Control> {
+        let part = Arc::new(Control {
+            until: Mutex::new(*lock(&self.until)),
+            ..Control::default()
+        });
+        {
+            let mut within = lock(&self.within);
+            within.retain(|w| w.strong_count() > 0);
+            within.push(Arc::downgrade(&part));
+        }
+        // An abort that came before it was listed did not reach it.
+        if self.aborted() {
+            part.abort();
+        }
+        part
     }
 
     /// `limit`, or what is left until `until` when that is less.
@@ -320,62 +344,14 @@ pub fn run(
         }
         "edit" => {
             let p = path("path", true)?;
-            let specs: Vec<(&str, &str, bool)> =
-                if let Some(list) = args.get("edits").and_then(Value::as_array) {
-                    if list.is_empty() {
-                        return Err("`edits` must contain at least one edit".into());
-                    }
-                    let mut out = Vec::with_capacity(list.len());
-                    for (idx, item) in list.iter().enumerate() {
-                        let Some(obj) = item.as_object() else {
-                            return Err(format!("`edits[{idx}]` must be an object"));
-                        };
-                        let old = obj
-                            .get("old")
-                            .and_then(Value::as_str)
-                            .ok_or_else(|| format!("`edits[{idx}].old` must be a string"))?;
-                        let new = obj
-                            .get("new")
-                            .and_then(Value::as_str)
-                            .ok_or_else(|| format!("`edits[{idx}].new` must be a string"))?;
-                        let all = obj.get("all").and_then(Value::as_bool) == Some(true);
-                        out.push((old, new, all));
-                    }
-                    out
-                } else {
-                    let (old, new) = (text("old")?, text("new")?);
-                    let all = args.get("all").and_then(Value::as_bool) == Some(true);
-                    vec![(old, new, all)]
-                };
+            let specs = edits(args)?;
             // Refuse read-only notes, symlinks, and hardlinks before reading or matching hunks.
             check_memory_write_policy_op(bot_dir, dir, &p, MemoryOp::PreEdit)?;
             let (binding, journal) = authorised.ok_or("edit runs only once it is allowed")?;
             binding.check()?;
             let before = files::current(&binding.path)?;
-            let mut content = match before.clone() {
-                Some(bytes) => editable(bytes, &p.display().to_string())?,
-                None => return Err(format!("{}: No such file or directory", p.display())),
-            };
-            let crlf = content.contains("\r\n");
             let count = specs.len();
-            for (idx, (old, new, all)) in specs.into_iter().enumerate() {
-                if old.is_empty() {
-                    return Err("`old` is empty".into());
-                }
-                let prefix = if count > 1 {
-                    format!("edit #{}: ", idx + 1)
-                } else {
-                    String::new()
-                };
-                // `read` shows lines without `\r`: in a file with CRLF line ends, `new`'s lines get it back.
-                let new_norm = if crlf {
-                    new.replace("\r\n", "\n").replace('\n', "\r\n")
-                } else {
-                    new.to_owned()
-                };
-                content = apply_one_edit(&content, old, &new_norm, all, &p)
-                    .map_err(|e| format!("{prefix}{e}"))?;
-            }
+            let content = edited(before.clone(), specs, &p)?;
             check_memory_write_policy(bot_dir, dir, &p, Some(&content))?;
             replace(binding, &p, before, content.into_bytes(), control, journal)?;
             if count > 1 {
@@ -504,6 +480,122 @@ fn editable(bytes: Vec<u8>, label: &str) -> Result<String, String> {
     String::from_utf8(bytes).map_err(|_| {
         format!("{label}: not UTF-8 text, so it cannot be edited; `write` replaces it whole")
     })
+}
+
+/// The replacements an `edit` call asks for: `(old, new, all)`.
+fn edits(args: &Map<String, Value>) -> Result<Vec<(&str, &str, bool)>, String> {
+    let text = |k: &str| {
+        args.get(k)
+            .and_then(Value::as_str)
+            .ok_or(format!("`{k}` must be a string"))
+    };
+    let Some(list) = args.get("edits").and_then(Value::as_array) else {
+        let all = args.get("all").and_then(Value::as_bool) == Some(true);
+        return Ok(vec![(text("old")?, text("new")?, all)]);
+    };
+    if list.is_empty() {
+        return Err("`edits` must contain at least one edit".into());
+    }
+    let mut out = Vec::with_capacity(list.len());
+    for (idx, item) in list.iter().enumerate() {
+        let Some(obj) = item.as_object() else {
+            return Err(format!("`edits[{idx}]` must be an object"));
+        };
+        let old = obj
+            .get("old")
+            .and_then(Value::as_str)
+            .ok_or_else(|| format!("`edits[{idx}].old` must be a string"))?;
+        let new = obj
+            .get("new")
+            .and_then(Value::as_str)
+            .ok_or_else(|| format!("`edits[{idx}].new` must be a string"))?;
+        let all = obj.get("all").and_then(Value::as_bool) == Some(true);
+        out.push((old, new, all));
+    }
+    Ok(out)
+}
+
+/// The text the file `p`, now `before`, has once `specs` are made in it.
+fn edited(
+    before: Option<Vec<u8>>,
+    specs: Vec<(&str, &str, bool)>,
+    p: &Path,
+) -> Result<String, String> {
+    let mut content = match before {
+        Some(bytes) => editable(bytes, &p.display().to_string())?,
+        None => return Err(format!("{}: No such file or directory", p.display())),
+    };
+    let crlf = content.contains("\r\n");
+    let count = specs.len();
+    for (idx, (old, new, all)) in specs.into_iter().enumerate() {
+        if old.is_empty() {
+            return Err("`old` is empty".into());
+        }
+        let prefix = if count > 1 {
+            format!("edit #{}: ", idx + 1)
+        } else {
+            String::new()
+        };
+        // `read` shows lines without `\r`: in a file with CRLF line ends, `new`'s lines get it back.
+        let new_norm = if crlf {
+            new.replace("\r\n", "\n").replace('\n', "\r\n")
+        } else {
+            new.to_owned()
+        };
+        content =
+            apply_one_edit(&content, old, &new_norm, all, p).map_err(|e| format!("{prefix}{e}"))?;
+    }
+    Ok(content)
+}
+
+/// Most bytes of a change on the card that asks about it.
+const SHOWN_CHANGE: usize = 16 << 10;
+
+/// The change a `write` or `edit` in `dir` would make to the file it is bound to, for the person
+/// who is asked about it. `None` when it cannot be made: the call says why once it is allowed,
+/// so that a refused model learns nothing of the file.
+pub fn change_shown(
+    tool: &str,
+    args: &Map<String, Value>,
+    dir: &Path,
+    binding: &Binding,
+) -> Option<String> {
+    checked_path(dir, args.get("path")?.as_str()?, true).ok()?;
+    check_credential_path(&binding.path).ok()?;
+    let before = files::current(&binding.path).ok()?;
+    let after = match tool {
+        "write" => args.get("content")?.as_str()?.to_owned(),
+        _ => edited(before.clone(), edits(args).ok()?, &binding.path).ok()?,
+    };
+    let dir = dir.canonicalize().ok()?;
+    let label = (binding.path.strip_prefix(dir)).unwrap_or(&binding.path);
+    Some(shown(
+        &label.to_string_lossy(),
+        before.as_deref(),
+        Some(after.as_bytes()),
+    ))
+}
+
+/// A file's change as a diff with its secrets removed, or its sizes when it is not text.
+fn shown(label: &str, before: Option<&[u8]>, after: Option<&[u8]>) -> String {
+    let text = |bytes: Option<&[u8]>| match bytes {
+        Some(bytes) => std::str::from_utf8(bytes)
+            .ok()
+            .filter(|t| !t.contains('\0'))
+            .map(|t| Some(proto::safety::redact_tool_secrets(t).0)),
+        None => Some(None),
+    };
+    match (text(before), text(after)) {
+        (Some(before), Some(after)) => {
+            crate::diff::render(label, before.as_deref(), after.as_deref(), SHOWN_CHANGE)
+        }
+        _ => {
+            let size = |bytes: Option<&[u8]>| {
+                bytes.map_or("no file".into(), |b| format!("{} bytes", b.len()))
+            };
+            format!("Not text: {} now, {} after.", size(before), size(after))
+        }
+    }
 }
 
 /// Replaces the bytes of the bound file, which the person knows as `label`.
@@ -2737,11 +2829,31 @@ fn check_collisions(staged: &[StagedOp]) -> Result<(), String> {
     Ok(())
 }
 
-/// The files `apply_patch` would change, each once, in the order the patch names them, bound:
-/// each is asked about on its own, by its full path with no link in it. The patch is checked
-/// whole first, so one that cannot apply asks nothing.
-pub fn patch_targets(dir: &Path, bot_dir: &Path, patch: &str) -> Result<Vec<Binding>, String> {
-    targets(&plan_patch(dir, bot_dir, patch)?)
+/// The files `apply_patch` would change, each once, in the order the patch names them, bound,
+/// and with the change to show for each: it is asked about on its own, by its full path with no
+/// link in it. The patch is checked whole first, so one that cannot apply asks nothing.
+pub fn patch_targets(
+    dir: &Path,
+    bot_dir: &Path,
+    patch: &str,
+) -> Result<(Vec<Binding>, Vec<String>), String> {
+    let staged = plan_patch(dir, bot_dir, patch)?;
+    let changes = staged
+        .iter()
+        .map(|op| {
+            let (path, before, after) = match op {
+                StagedOp::Write {
+                    path,
+                    before,
+                    content,
+                    ..
+                } => (path, before, Some(content.as_slice())),
+                StagedOp::Delete { path, before, .. } => (path, before, None),
+            };
+            shown(&path.to_string_lossy(), before.as_deref(), after)
+        })
+        .collect();
+    Ok((targets(&staged)?, changes))
 }
 
 fn targets(staged: &[StagedOp]) -> Result<Vec<Binding>, String> {
@@ -3401,7 +3513,7 @@ mod tests {
         control: &Control,
         ledger: &Ledger,
     ) -> Result<String, String> {
-        let approved = patch_targets(dir, dir, patch)?;
+        let (approved, _) = patch_targets(dir, dir, patch)?;
         apply_patch(dir, dir, patch, &approved, control, ledger)
     }
 
@@ -4225,7 +4337,7 @@ mod tests {
         let d = dir("patch-approved").canonicalize().unwrap();
         fs::create_dir(d.join("sub")).unwrap();
         let patch = "*** Add File: sub/a.txt\n+a\n*** Add File: b.txt\n+b\n";
-        let planned = patch_targets(&d, &d, patch).unwrap();
+        let (planned, _) = patch_targets(&d, &d, patch).unwrap();
         let control = Control::default();
         let ledger = Ledger::default();
         let reversed = [planned[1].clone(), planned[0].clone()];

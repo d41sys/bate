@@ -2564,6 +2564,315 @@ fn a_sub_agent_does_a_task_in_a_conversation_of_its_own_and_its_answer_comes_bac
     assert_eq!(ended[1], ("c1", "It holds: three", false));
 }
 
+/// The names of the sub-agents that began in `events`.
+fn began(events: &[Event]) -> Vec<String> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            Event::AgentStart { agent, .. } => Some(agent.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// How each sub-agent in `events` ended.
+fn agents_ended(events: &[Event]) -> Vec<proto::AgentState> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            Event::AgentEnd { state, .. } => Some(*state),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_sub_agent_the_user_stops_ends_alone_and_the_turn_goes_on() {
+    let dir = workdir("stop-agent");
+    let model = Model::serve(vec![
+        vec![call("c1", "agent", json!({"task": "Make x."}))],
+        vec![call("s1", "run", json!({"command": "touch x"}))],
+        vec![text("I went on without it.")],
+    ]);
+    let mut engine = Engine::start(&dir, &model);
+    engine.open_new();
+    let stop = |agent: &str| Op::StopAgent {
+        agent: agent.into(),
+    };
+    assert!(engine.request(stop("agent1")).is_some(), "no turn runs");
+    engine.prompt("go");
+    let mut events = engine.until(is_question);
+    let agent = began(&events).pop().expect("a sub-agent began");
+    let Some(Event::Question {
+        question,
+        agent: asked_by,
+        ..
+    }) = events.last().cloned()
+    else {
+        unreachable!()
+    };
+    assert_eq!(asked_by.as_ref(), Some(&agent));
+    let unknown = engine.request(stop("agent99")).expect("no such sub-agent");
+    assert!(unknown.contains("agent99"), "{unknown}");
+
+    assert_eq!(engine.request(stop(&agent)), None);
+    events.extend(engine.until(is_turn_end));
+    assert!(
+        matches!(
+            events.last(),
+            Some(Event::TurnEnd {
+                reason: TurnEnd::Done,
+                error: None
+            })
+        ),
+        "{events:?}"
+    );
+    assert_eq!(agents_ended(&events), [proto::AgentState::Stopped]);
+    assert!(!dir.join("x").exists());
+    let result = sent(&model, 2);
+    assert!(
+        result.contains("The user stopped this sub-agent"),
+        "{result}"
+    );
+    // Its question went with it, and so did its name.
+    let late = Op::Answer {
+        question,
+        choice: "Approve".into(),
+    };
+    assert!(engine.request(late).is_some());
+    assert!(engine.request(stop(&agent)).is_some());
+}
+
+#[test]
+fn workers_wait_for_their_answers_side_by_side_and_each_gets_its_own() {
+    let dir = workdir("answers-crossed");
+    fs::write(dir.join("a.txt"), "ALPHA").unwrap();
+    fs::write(dir.join("b.txt"), "BETA").unwrap();
+    let model = Model::replay(
+        [
+            vec![call("f1", "fan_out", json!({"tasks": ["one", "two"]}))],
+            vec![call("w", "read", json!({"path": "a.txt"}))],
+            vec![call("w", "read", json!({"path": "b.txt"}))],
+            vec![text("noted")],
+            vec![text("noted")],
+            vec![text("Both are back.")],
+        ]
+        .into_iter()
+        .map(stream_body)
+        .collect(),
+    );
+    let mut engine = Engine::start(&dir, &model);
+    engine.open_new();
+    engine.prompt("go");
+    // Both are asked before either has its answer.
+    let mut asked = std::collections::HashMap::new();
+    while asked.len() < 2 {
+        let Some(Event::Question {
+            question,
+            target: Some(target),
+            ..
+        }) = engine.until(is_question).pop()
+        else {
+            panic!("a question with a target")
+        };
+        asked.insert(target, question);
+    }
+    let answer = |file: &str, choice: &str| Op::Answer {
+        question: asked[file].clone(),
+        choice: choice.into(),
+    };
+    engine.send(answer("b.txt", "Deny"));
+    engine.send(answer("b.txt", "Approve"));
+    engine.send(answer("a.txt", "Approve"));
+    let events = engine.until(is_turn_end);
+    let refused: Vec<_> = events
+        .iter()
+        .filter_map(|e| match e {
+            Event::Response { error, .. } => Some(error.is_some()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(refused, [false, true, false], "one answer each: {events:?}");
+    let read: Vec<_> = events
+        .iter()
+        .filter_map(|e| match e {
+            Event::ToolEnd {
+                call,
+                output,
+                is_error,
+                ..
+            } if call.ends_with("/w") => Some((output.contains("ALPHA"), *is_error)),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        read.len() == 2 && read.contains(&(true, false)) && read.contains(&(false, true)),
+        "{events:?}"
+    );
+    assert_eq!(agents_ended(&events), [proto::AgentState::Done; 2]);
+}
+
+#[test]
+fn reads_of_one_reply_keep_their_order_and_an_abort_closes_them_all() {
+    let dir = workdir("reads");
+    fs::write(dir.join("a.txt"), "ALPHA").unwrap();
+    fs::write(dir.join("b.txt"), "BETA").unwrap();
+    let both = || {
+        vec![delta(json!({"tool_calls": [
+            {"index": 0, "id": "r1", "type": "function",
+             "function": {"name": "read", "arguments": "{\"path\":\"a.txt\"}"}},
+            {"index": 1, "id": "r2", "type": "function",
+             "function": {"name": "read", "arguments": "{\"path\":\"b.txt\"}"}},
+        ]}))]
+    };
+    let model = Model::serve(vec![
+        both(),
+        vec![text("Read.")],
+        both(),
+        vec![text("Later.")],
+    ]);
+    let mut engine = Engine::start(&dir, &model);
+    engine.open_new();
+    let results = |request: usize| -> Vec<(String, String)> {
+        let messages = model.requests()[request]["messages"].clone();
+        (messages.as_array().unwrap().iter())
+            .filter(|m| m["role"] == "tool")
+            .map(|m| {
+                let part = |key: &str| m[key].as_str().unwrap().to_owned();
+                (part("tool_call_id"), part("content"))
+            })
+            .collect()
+    };
+    engine.prompt("read both");
+    answer(&mut engine, "Deny");
+    answer(&mut engine, "Approve");
+    engine.until(is_turn_end);
+    let got = results(1);
+    assert_eq!((got[0].0.as_str(), got[1].0.as_str()), ("r1", "r2"));
+    assert!(
+        !got[0].1.contains("ALPHA") && got[1].1.contains("BETA"),
+        "{got:?}"
+    );
+
+    engine.prompt_as("n2", "again");
+    engine.until(is_question);
+    assert_eq!(engine.request(Op::Abort), None);
+    let events = engine.until(is_turn_end);
+    let closed = (events.iter()).filter(|e| matches!(e, Event::ToolEnd { is_error: true, .. }));
+    assert_eq!(closed.count(), 2, "{events:?}");
+    engine.exchange("n3", "and now?");
+    assert_eq!(results(3).len(), 4, "every call has its result");
+}
+
+#[test]
+fn a_worker_at_its_limit_answers_with_what_it_has() {
+    let dir = workdir("worker-steps");
+    fs::write(dir.join("a.txt"), "ALPHA").unwrap();
+    let model = Model::serve(vec![
+        vec![call(
+            "f1",
+            "fan_out",
+            json!({"tasks": ["look"], "maxSteps": 1}),
+        )],
+        vec![call("w", "read", json!({"path": "a.txt"}))],
+        vec![text("Found ALPHA so far.")],
+        vec![text("Main.")],
+    ]);
+    let mut engine = Engine::start(&dir, &model);
+    engine.open_new();
+    engine.prompt("go");
+    answer(&mut engine, "Approve");
+    engine.until(is_turn_end);
+    let requests = model.requests();
+    assert!(requests[2].get("tools").is_none(), "{}", requests[2]);
+    assert!(sent(&model, 3).contains("Found ALPHA so far."));
+}
+
+#[test]
+fn a_sub_agent_the_model_cannot_hold_is_summarised_behind_its_task() {
+    let dir = workdir("agent-overflow");
+    let plan = |id: &str| {
+        let steps = json!({"steps": [{"step": format!("old-{id} {}", "x".repeat(300)), "status": "pending"}]});
+        stream_body(vec![call(id, "plan", steps)])
+    };
+    let ok = |t: &str| stream_body(vec![text(t)]);
+    let full = answer_with("400 Bad Request", "maximum context length is 8192 tokens");
+    let model = Model::replay(vec![
+        stream_body(vec![call(
+            "c1",
+            "agent",
+            json!({"task": "Count the pears."}),
+        )]),
+        plan("p1"),
+        plan("p2"),
+        plan("p3"),
+        plan("p4"),
+        full.clone(),
+        full,
+        ok("AGENT-SUMMARY"),
+        ok("Nine pears."),
+        ok("Nine."),
+    ]);
+    let mut engine = Engine::start(&dir, &model);
+    engine.open_new();
+    engine.prompt("go");
+    let events = engine.until(is_turn_end);
+    assert_eq!(
+        agents_ended(&events),
+        [proto::AgentState::Done],
+        "{events:?}"
+    );
+    let after = sent(&model, 8);
+    assert!(
+        after.contains("Count the pears.")
+            && after.contains("AGENT-SUMMARY")
+            && after.contains("old-p4")
+            && !after.contains("old-p1"),
+        "{after}"
+    );
+    assert!(sent(&model, 9).contains("Nine pears."));
+}
+
+#[test]
+fn the_card_of_a_file_change_shows_the_change_without_its_secrets() {
+    let dir = workdir("change-shown");
+    let key = format!("sk-ant-api03-{}", "a1B2".repeat(24));
+    fs::write(dir.join("conf.txt"), format!("key={key}\nport=1\n")).unwrap();
+    let model = Model::serve(vec![
+        vec![call(
+            "e1",
+            "edit",
+            json!({"path": "conf.txt", "old": "port=1", "new": "port=2"}),
+        )],
+        vec![call(
+            "w1",
+            "write",
+            json!({"path": "new.txt", "content": "hello\n"}),
+        )],
+        vec![text("Done.")],
+    ]);
+    let mut engine = Engine::start(&dir, &model);
+    engine.open_new();
+    engine.prompt("go");
+    let mut detail = || {
+        let events = answer(&mut engine, "Approve");
+        match events.last() {
+            Some(Event::Question { detail, .. }) => detail.clone().expect("the change"),
+            other => panic!("{other:?}"),
+        }
+    };
+    let edit = detail();
+    assert!(
+        edit.contains("-port=1\n+port=2") && !edit.contains(&key[..30]),
+        "{edit}"
+    );
+    assert_eq!(
+        detail(),
+        "--- /dev/null\n+++ b/new.txt\n@@ -0,0 +1,1 @@\n+hello"
+    );
+    engine.until(is_turn_end);
+}
+
 #[test]
 fn a_plan_reaches_the_window_without_a_question_and_what_is_not_a_plan_is_refused() {
     let dir = workdir("plan");

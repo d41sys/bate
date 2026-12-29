@@ -938,6 +938,8 @@ const ALLOWED_OVER_LAN: &[&str] = &[
     "set_paused",
     "get_usage",
     "abort",
+    // Less than `abort`: it ends a part of the turn that `abort` ends whole.
+    "stop_agent",
     "set_model",
     "rewind",
     "compact",
@@ -1679,6 +1681,8 @@ mod tests {
         "mcp_call",
         "preview_plugin",
         "install_plugin",
+        "remove_plugin",
+        "set_plugin_enabled",
         "call_plugin_tool",
         "install_recipe",
         "test_routine",
