@@ -498,7 +498,7 @@ pub fn panel(app: &App, cx: &Cx, k: &Tokens) -> Option<El<App>> {
         .role(Role::Group)
         .label("Step filmstrip")
         .gap(SPACE_2)
-        .pad_xy(SPACE_4, SPACE_3)
+        .pad(SPACE_4)
         .radius(RADIUS_L)
         .fill(k.bg_soft)
         .child(head);

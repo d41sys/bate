@@ -642,7 +642,7 @@ pub fn list_row(k: &Tokens, what: &str, hint: Option<&str>, buttons: Vec<V>) -> 
 pub fn tile(k: &Tokens, content: Vec<V>) -> V {
     col()
         .min_h(ROW_H_L)
-        .pad_xy(SPACE_4, SPACE_3)
+        .pad(SPACE_4)
         .gap(SPACE_1)
         .radius(RADIUS_L)
         .fill(k.bg_card)

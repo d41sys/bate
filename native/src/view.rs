@@ -2246,7 +2246,7 @@ fn line(cx: &Cx, app: &App, item: &Item, latest: bool, k: &Tokens) -> V {
         } => {
             let mut card = col()
                 .gap(SPACE_2)
-                .pad_xy(SPACE_4, SPACE_3)
+                .pad(SPACE_4)
                 .radius(RADIUS_L)
                 .fill(k.bg_card)
                 .child(

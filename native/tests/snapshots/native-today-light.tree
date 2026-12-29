@@ -117,255 +117,255 @@ generic @0,0,1180,1800
          text @903.2,41.5,26,15 t="Now"
         radio #today-tab:1 @970.8,37,107.2,24 lb="Past briefs" ck=false tab
          text @993.49,41.5,61.83,15 t="Past briefs"
-   generic #today-page @264,86,916,1714 sc=0,0,0,0 end
-    generic @362,94,720,1670
-     generic @362,94,720,1670
-      generic #group-today-needs @362,102,720,704
+   generic #today-page @264,86,916,1714 sc=0,0,0,12
+    generic @362,94,720,1710
+     generic @362,94,720,1710
+      generic #group-today-needs @362,102,720,728
        generic @362,102,720,18
         heading @362,102,66.52,18 t="Needs you"
         text @436.52,103,7.52,16 t="3"
-       generic @362,128,720,678
-        generic #today-ask-c-b3 @362,128,720,192
-         generic @378,140,688,26
-          generic @378,143,20,20
-           text @383.92,145.5,8.16,15 t="B"
-          text @406,144,32.53,18 t="Bram"
-          text @446.53,144,508.83,18 t="Notes about the orchard"
-          text @963.37,145,47.64,16 t="12 h ago"
-          button #open-c-b3 @1019.01,140,46.99,26 lb="Open" tab
-           text @1027.01,145.5,30.99,15 t="Open"
-         group #question-q-bram @378,174,688,134 lb="Run a command"
-          generic @378,174,688,18 sc=0,0,0,0 end
-           text @378,174,688,18 t="Run a command"
-          generic @378,200,688,42
-           generic @394,212,656,18 sc=0,0,0,0 end
-            text @394,212,656,18 t="ls -la notes"
-          text @378,250,688,18 t="In orchard"
-          generic @378,276,688,32
-           button #answer-q-bram-Approve @378,276,91.35,32 lb="Allow once" tab
-            text @390,284,67.35,16 t="Allow once"
-           button #answer-q-bram-Conversation @477.35,276,181.8,32 lb="Allow in this conversation" tab tip="Bate stops asking for this exact command in this conversation only. Another conversation, a fork and a routine's run still ask. Remove it in Settings."
-            text @489.35,284,157.8,16 t="Allow in this conversation"
-           button #answer-q-bram-Always @667.15,276,175.18,32 lb="Always allow ls -la notes" tab tip="Bate stops asking for this exact command. The bot still asks again for anything else. Remove it in Settings."
-            text @679.15,284,151.18,16 t="Always allow ls -la notes"
-           generic @850.33,276,215.67,32
-            button #answer-q-bram-Deny @1010.31,276,55.69,32 lb="Deny" tab
-             text @1022.31,284,31.69,16 t="Deny"
-        generic #today-brief-b1-new @362,328,720,270
-         generic @378,340,688,26
-          generic @378,343,20,20
-           text @382.63,345.5,10.74,15 t="M"
-          text @406,344,38.27,18 t="Maple"
-          text @452.27,345,468.9,16 t="Today 06:00"
-          button #today-study-b1-new @929.18,340,81.83,26 lb="Start Study" tab
-           text @937.18,345.5,65.83,15 t="Start Study"
-          button #today-brief-open-b1-new @1019.01,340,46.99,26 lb="Open" tab
-           text @1027.01,345.5,30.99,15 t="Open"
-         text @378,374,688,18 t="Morning orchard brief"
-         text @378,400,688,16 t="Frost alert overnight; watering paused."
-         group #today-brief-new-a1 @378,424,688,92 lb="Send frost alert"
-          generic @378,432,688,18
-           text @378,432,501.33,18 t="Send frost alert"
-           generic @887.33,432,103.25,18
-            text @895.33,433.5,87.25,15 t="Waiting for you"
-           generic @998.58,432,67.42,18
-            text @1006.58,433.5,51.42,15 t="High risk"
-          text #today-brief-new-a1-preview @378,454,688,32 t="To: team@orchard\nBody: Frost tonight."
-          generic @378,490,688,26
-           button #today-brief-new-a1-approve @378,490,64.35,26 lb="Approve" tab
-            text @386,495.5,48.35,15 t="Approve"
-           button #today-brief-new-a1-edit @450.35,490,38.52,26 lb="Edit" tab
-            text @458.35,495.5,22.52,15 t="Edit"
-           button #today-brief-new-a1-dismiss @496.87,490,61.1,26 lb="Dismiss" tab
-            text @504.87,495.5,45.1,15 t="Dismiss"
-         group #today-brief-new-a2 @378,524,688,62 lb="Send frost alert"
-          generic @378,532,688,18
-           text @378,532,633.79,18 t="Send frost alert"
-           generic @1019.79,532,46.21,18
-            text @1027.79,533.5,30.21,15 t="Done"
-          text #today-brief-new-a2-preview @378,554,688,32 t="To: ada@orchard\nBody: Done."
-        generic #today-brief-b1-old @362,606,720,200
-         generic @378,618,688,26
-          generic @378,621,20,20
-           text @382.63,623.5,10.74,15 t="M"
-          text @406,622,38.27,18 t="Maple"
-          text @452.27,623,468.9,16 t="Yesterday 23:00"
-          button #today-study-b1-old @929.18,618,81.83,26 lb="Start Study" tab
-           text @937.18,623.5,65.83,15 t="Start Study"
-          button #today-brief-open-b1-old @1019.01,618,46.99,26 lb="Open" tab
-           text @1027.01,623.5,30.99,15 t="Open"
-         text @378,652,688,18 t="Morning orchard brief"
-         text @378,678,688,16 t="Frost alert overnight; watering paused."
-         group #today-brief-old-a1 @378,702,688,92 lb="Send frost alert"
-          generic @378,710,688,18
-           text @378,710,501.33,18 t="Send frost alert"
-           generic @887.33,710,103.25,18
-            text @895.33,711.5,87.25,15 t="Waiting for you"
-           generic @998.58,710,67.42,18
-            text @1006.58,711.5,51.42,15 t="High risk"
-          text #today-brief-old-a1-preview @378,732,688,32 t="To: team@orchard\nBody: An older one."
-          generic @378,768,688,26
-           button #today-brief-old-a1-approve @378,768,64.35,26 lb="Approve" tab
-            text @386,773.5,48.35,15 t="Approve"
-           button #today-brief-old-a1-edit @450.35,768,38.52,26 lb="Edit" tab
-            text @458.35,773.5,22.52,15 t="Edit"
-           button #today-brief-old-a1-dismiss @496.87,768,61.1,26 lb="Dismiss" tab
-            text @504.87,773.5,45.1,15 t="Dismiss"
-      generic #group-today-working @362,830,720,96
-       heading @362,830,720,18 t="Working"
-       generic @362,856,720,70
-        generic #card-c-b2 @370,864,704,54
-         generic @370,864,704,54
-          button #open-c-b2 @370,864,656.98,54 lb="Quill, Notes about the orchard" tab
-           generic @378,872,20,20
-            text @383.31,874.5,9.37,15 t="Q"
-           generic @406,872,557.34,38
-            generic @406,872,557.34,18
-             text @406,872,27.89,18 t="Quill"
-             text @441.89,872,521.45,18 t="Notes about the orchard"
-            text @406,892,557.34,18 t="Working…"
-           text @971.34,872,47.64,18 t="12 h ago"
-          generic @1030.98,864,43.02,34
-           button #today-stop-c-b2 @1030.98,868,43.02,26 lb="Stop Quill" tab
-            text @1038.98,873.5,27.02,15 t="Stop"
-      generic #group-today-done @362,950,720,96
-       heading @362,950,720,18 t="Done since you last looked"
-       generic @362,976,720,70
-        generic #card-c-b5 @370,984,704,54
-         generic @370,984,704,54
-          button #open-c-b5 @370,984,704,54 lb="Wren, Packing list" tab
-           generic @378,992,20,20
-            text @382.04,994.5,11.93,15 t="W"
-           generic @406,992,590.69,38
-            generic @406,992,590.69,18
-             text @406,992,32.46,18 t="Wren"
-             text @446.46,992,550.23,18 t="Packing list"
-            text @406,1012,590.69,18 t="That is everything for the trip."
-           text @1004.69,992,61.31,18 t="10 min ago"
-      generic #group-today-failed @362,1070,720,96
-       heading @362,1070,720,18 t="Failed"
-       generic @362,1096,720,70
-        generic #card-c-b6 @370,1104,704,54
-         generic @370,1104,704,54
-          button #open-c-b6 @370,1104,704,54 lb="Sedge, Weekly report" tab
-           generic @378,1112,20,20
-            text @384.03,1114.5,7.93,15 t="S"
-           generic @406,1112,609.92,38
-            generic @406,1112,609.92,18
-             text @406,1112,39.47,18 t="Sedge"
-             text @453.47,1112,562.45,18 t="Weekly report"
-            text @406,1132,609.92,18 t="The model could not be reached."
-           text @1023.92,1112,42.08,18 t="2 h ago"
-      generic #group-today-runs @362,1190,720,410
-       heading @362,1190,720,18 t="Overnight and scheduled runs"
-       generic @362,1216,720,384
-        generic @362,1216,720,384
-         generic @378,1228,688,360
-          text @378,1228,688,24 t="Today"
-          generic #today-run-0 @378,1254,688,42
-           generic @378,1265,564,20
-            generic @378,1265,564,20
-             generic @378,1265,20,20
-              text @382.63,1267.5,10.74,15 t="M"
-             text @406,1266,80,18 t="Maple"
-             text @494,1266,208,18 t="Now"
-             text @710,1267,112,16 t="Today 21:40"
-             generic @830,1267,112,16
-              text @830,1267,46.13,16 t="Running"
-            generic @378,1285,564,0
-           generic @954,1262,112,26
-          generic #today-run-1 @378,1298,688,48
-           generic @378,1312,564,20
-            generic @378,1312,564,20
-             generic @378,1312,20,20
-              text @382.63,1314.5,10.74,15 t="M"
-             text @406,1313,80,18 t="Maple"
-             text @494,1313,208,18 t="Morning digest"
-             text @710,1314,112,16 t="Today 07:00"
-             generic @830,1314,112,16
-              text @830,1314,29.67,16 t="Done"
-            generic @378,1332,564,0
-           generic @954,1306,112,32
-            button #today-again-b1-r2 @980.87,1306,85.13,32 lb="Run again" tab
-             text @992.87,1314,61.13,16 t="Run again"
-          generic #today-run-2 @378,1348,688,52
-           generic @378,1356,564,36
-            generic @378,1356,564,20
-             generic @378,1356,20,20
-              text @382.63,1358.5,10.74,15 t="M"
-             text @406,1357,80,18 t="Maple"
-             text @494,1357,208,18 t="Watch"
-             text @710,1358,112,16 t="Today 06:30"
-             generic @830,1358,112,16
-              text @830,1358,97.52,16 t="Nothing to report"
-            generic @378,1376,564,16
-             text @406,1376,536,16 t="Nothing new since yesterday."
-           generic @954,1358,112,32
-            button #today-again-b1-r3 @980.87,1358,85.13,32 lb="Run again" tab
-             text @992.87,1366,61.13,16 t="Run again"
-          text @378,1402,688,24 t="Overnight"
-          generic #today-run-3 @378,1428,688,52
-           generic @378,1436,564,36
-            generic @378,1436,564,20
-             generic @378,1436,20,20
-              text @382.63,1438.5,10.74,15 t="M"
-             text @406,1437,80,18 t="Maple"
-             text @494,1437,208,18 t="Mail"
-             text @710,1438,112,16 t="Yesterday 23:30"
-             generic @830,1437,112,18
-              generic @830,1437,50.28,18
-               text @838,1438.5,34.28,15 t="Failed"
-            generic @378,1456,564,16
-             alert @406,1456,536,16 t="The model server refused the request."
-           generic @954,1438,112,32
-            button #today-again-b1-r4 @980.87,1438,85.13,32 lb="Run again" tab
-             text @992.87,1446,61.13,16 t="Run again"
-          generic #today-run-4 @378,1482,688,52
-           generic @378,1490,564,36
-            generic @378,1490,564,20
-             generic @378,1490,20,20
-              text @382.63,1492.5,10.74,15 t="M"
-             text @406,1491,80,18 t="Maple"
-             text @494,1491,208,18 t="Backup"
-             text @710,1492,112,16 t="Yesterday 23:00"
-             generic @830,1491,112,18
-              generic @830,1491,63.22,18
-               text @838,1492.5,47.22,15 t="Skipped"
-            generic @378,1510,564,16
-             text @406,1510,536,16 t="The bot was busy."
-           generic @954,1492,112,32
-            button #today-again-b1-r5 @980.87,1492,85.13,32 lb="Run again" tab
-             text @992.87,1500,61.13,16 t="Run again"
-          generic #today-run-5 @378,1536,688,52
-           generic @378,1544,564,36
-            generic @378,1544,564,20
-             generic @378,1544,20,20
-              text @382.63,1546.5,10.74,15 t="M"
-             text @406,1545,80,18 t="Maple"
-             text @494,1545,208,18 t="Harvest notes"
-             text @710,1546,112,16 t="Yesterday 19:00"
-             generic @830,1545,112,18
-              generic @830,1545,57.12,18
-               text @838,1546.5,41.12,15 t="Missed"
-            generic @378,1564,564,16
-             text @406,1564,536,16 t="3 slots were missed, the first Yesterday 17:00."
-           generic @954,1546,112,32
-            button #today-again-b1-r6 @980.87,1546,85.13,32 lb="Run again" tab
-             text @992.87,1554,61.13,16 t="Run again"
-      generic #group-today-spend @362,1624,720,132
-       heading @362,1624,720,18 t="Today's spend"
-       generic @362,1650,720,106
-        generic @362,1650,720,106
-         generic @378,1662,688,18
-          text @378,1662,36.8,18 t="Maple"
-          text @426.8,1662,584.63,18 t="188,400 tokens"
-          text @1023.43,1662,42.57,18 t="≈ $1.12"
-         generic @378,1684,688,18
-          text @378,1684,27.02,18 t="Quill"
-          text @417.02,1684,592.23,18 t="1,240 tokens"
-          text @1021.25,1684,44.75,18 t="≈ $0.01"
-         generic @378,1706,688,18
-          text @378,1706,45.45,18 t="All bots"
-          text @435.45,1706,575.68,18 t=""
-          text @1023.13,1706,42.87,18 t="≈ $1.13"
-         text @378,1728,688,16 t="An estimate from published prices. A plan and a model on this Mac charge nothing per use."
+       generic @362,128,720,702
+        generic #today-ask-c-b3 @362,128,720,200
+         generic @378,144,688,26
+          generic @378,147,20,20
+           text @383.92,149.5,8.16,15 t="B"
+          text @406,148,32.53,18 t="Bram"
+          text @446.53,148,508.83,18 t="Notes about the orchard"
+          text @963.37,149,47.64,16 t="12 h ago"
+          button #open-c-b3 @1019.01,144,46.99,26 lb="Open" tab
+           text @1027.01,149.5,30.99,15 t="Open"
+         group #question-q-bram @378,178,688,134 lb="Run a command"
+          generic @378,178,688,18 sc=0,0,0,0 end
+           text @378,178,688,18 t="Run a command"
+          generic @378,204,688,42
+           generic @394,216,656,18 sc=0,0,0,0 end
+            text @394,216,656,18 t="ls -la notes"
+          text @378,254,688,18 t="In orchard"
+          generic @378,280,688,32
+           button #answer-q-bram-Approve @378,280,91.35,32 lb="Allow once" tab
+            text @390,288,67.35,16 t="Allow once"
+           button #answer-q-bram-Conversation @477.35,280,181.8,32 lb="Allow in this conversation" tab tip="Bate stops asking for this exact command in this conversation only. Another conversation, a fork and a routine's run still ask. Remove it in Settings."
+            text @489.35,288,157.8,16 t="Allow in this conversation"
+           button #answer-q-bram-Always @667.15,280,175.18,32 lb="Always allow ls -la notes" tab tip="Bate stops asking for this exact command. The bot still asks again for anything else. Remove it in Settings."
+            text @679.15,288,151.18,16 t="Always allow ls -la notes"
+           generic @850.33,280,215.67,32
+            button #answer-q-bram-Deny @1010.31,280,55.69,32 lb="Deny" tab
+             text @1022.31,288,31.69,16 t="Deny"
+        generic #today-brief-b1-new @362,336,720,278
+         generic @378,352,688,26
+          generic @378,355,20,20
+           text @382.63,357.5,10.74,15 t="M"
+          text @406,356,38.27,18 t="Maple"
+          text @452.27,357,468.9,16 t="Today 06:00"
+          button #today-study-b1-new @929.18,352,81.83,26 lb="Start Study" tab
+           text @937.18,357.5,65.83,15 t="Start Study"
+          button #today-brief-open-b1-new @1019.01,352,46.99,26 lb="Open" tab
+           text @1027.01,357.5,30.99,15 t="Open"
+         text @378,386,688,18 t="Morning orchard brief"
+         text @378,412,688,16 t="Frost alert overnight; watering paused."
+         group #today-brief-new-a1 @378,436,688,92 lb="Send frost alert"
+          generic @378,444,688,18
+           text @378,444,501.33,18 t="Send frost alert"
+           generic @887.33,444,103.25,18
+            text @895.33,445.5,87.25,15 t="Waiting for you"
+           generic @998.58,444,67.42,18
+            text @1006.58,445.5,51.42,15 t="High risk"
+          text #today-brief-new-a1-preview @378,466,688,32 t="To: team@orchard\nBody: Frost tonight."
+          generic @378,502,688,26
+           button #today-brief-new-a1-approve @378,502,64.35,26 lb="Approve" tab
+            text @386,507.5,48.35,15 t="Approve"
+           button #today-brief-new-a1-edit @450.35,502,38.52,26 lb="Edit" tab
+            text @458.35,507.5,22.52,15 t="Edit"
+           button #today-brief-new-a1-dismiss @496.87,502,61.1,26 lb="Dismiss" tab
+            text @504.87,507.5,45.1,15 t="Dismiss"
+         group #today-brief-new-a2 @378,536,688,62 lb="Send frost alert"
+          generic @378,544,688,18
+           text @378,544,633.79,18 t="Send frost alert"
+           generic @1019.79,544,46.21,18
+            text @1027.79,545.5,30.21,15 t="Done"
+          text #today-brief-new-a2-preview @378,566,688,32 t="To: ada@orchard\nBody: Done."
+        generic #today-brief-b1-old @362,622,720,208
+         generic @378,638,688,26
+          generic @378,641,20,20
+           text @382.63,643.5,10.74,15 t="M"
+          text @406,642,38.27,18 t="Maple"
+          text @452.27,643,468.9,16 t="Yesterday 23:00"
+          button #today-study-b1-old @929.18,638,81.83,26 lb="Start Study" tab
+           text @937.18,643.5,65.83,15 t="Start Study"
+          button #today-brief-open-b1-old @1019.01,638,46.99,26 lb="Open" tab
+           text @1027.01,643.5,30.99,15 t="Open"
+         text @378,672,688,18 t="Morning orchard brief"
+         text @378,698,688,16 t="Frost alert overnight; watering paused."
+         group #today-brief-old-a1 @378,722,688,92 lb="Send frost alert"
+          generic @378,730,688,18
+           text @378,730,501.33,18 t="Send frost alert"
+           generic @887.33,730,103.25,18
+            text @895.33,731.5,87.25,15 t="Waiting for you"
+           generic @998.58,730,67.42,18
+            text @1006.58,731.5,51.42,15 t="High risk"
+          text #today-brief-old-a1-preview @378,752,688,32 t="To: team@orchard\nBody: An older one."
+          generic @378,788,688,26
+           button #today-brief-old-a1-approve @378,788,64.35,26 lb="Approve" tab
+            text @386,793.5,48.35,15 t="Approve"
+           button #today-brief-old-a1-edit @450.35,788,38.52,26 lb="Edit" tab
+            text @458.35,793.5,22.52,15 t="Edit"
+           button #today-brief-old-a1-dismiss @496.87,788,61.1,26 lb="Dismiss" tab
+            text @504.87,793.5,45.1,15 t="Dismiss"
+      generic #group-today-working @362,854,720,96
+       heading @362,854,720,18 t="Working"
+       generic @362,880,720,70
+        generic #card-c-b2 @370,888,704,54
+         generic @370,888,704,54
+          button #open-c-b2 @370,888,652.98,54 lb="Quill, Notes about the orchard" tab
+           generic @378,896,20,20
+            text @383.31,898.5,9.37,15 t="Q"
+           generic @406,896,553.34,38
+            generic @406,896,553.34,18
+             text @406,896,27.89,18 t="Quill"
+             text @441.89,896,517.45,18 t="Notes about the orchard"
+            text @406,916,553.34,18 t="Working…"
+           text @967.34,896,47.64,18 t="12 h ago"
+          generic @1026.98,888,47.02,34
+           button #today-stop-c-b2 @1026.98,892,43.02,26 lb="Stop Quill" tab
+            text @1034.98,897.5,27.02,15 t="Stop"
+      generic #group-today-done @362,974,720,96
+       heading @362,974,720,18 t="Done since you last looked"
+       generic @362,1000,720,70
+        generic #card-c-b5 @370,1008,704,54
+         generic @370,1008,704,54
+          button #open-c-b5 @370,1008,704,54 lb="Wren, Packing list" tab
+           generic @378,1016,20,20
+            text @382.04,1018.5,11.93,15 t="W"
+           generic @406,1016,590.69,38
+            generic @406,1016,590.69,18
+             text @406,1016,32.46,18 t="Wren"
+             text @446.46,1016,550.23,18 t="Packing list"
+            text @406,1036,590.69,18 t="That is everything for the trip."
+           text @1004.69,1016,61.31,18 t="10 min ago"
+      generic #group-today-failed @362,1094,720,96
+       heading @362,1094,720,18 t="Failed"
+       generic @362,1120,720,70
+        generic #card-c-b6 @370,1128,704,54
+         generic @370,1128,704,54
+          button #open-c-b6 @370,1128,704,54 lb="Sedge, Weekly report" tab
+           generic @378,1136,20,20
+            text @384.03,1138.5,7.93,15 t="S"
+           generic @406,1136,609.92,38
+            generic @406,1136,609.92,18
+             text @406,1136,39.47,18 t="Sedge"
+             text @453.47,1136,562.45,18 t="Weekly report"
+            text @406,1156,609.92,18 t="The model could not be reached."
+           text @1023.92,1136,42.08,18 t="2 h ago"
+      generic #group-today-runs @362,1214,720,418
+       heading @362,1214,720,18 t="Overnight and scheduled runs"
+       generic @362,1240,720,392
+        generic @362,1240,720,392
+         generic @378,1256,688,360
+          text @378,1256,688,24 t="Today"
+          generic #today-run-0 @378,1282,688,42
+           generic @378,1293,564,20
+            generic @378,1293,564,20
+             generic @378,1293,20,20
+              text @382.63,1295.5,10.74,15 t="M"
+             text @406,1294,80,18 t="Maple"
+             text @494,1294,208,18 t="Now"
+             text @710,1295,112,16 t="Today 21:40"
+             generic @830,1295,112,16
+              text @830,1295,46.13,16 t="Running"
+            generic @378,1313,564,0
+           generic @954,1290,112,26
+          generic #today-run-1 @378,1326,688,48
+           generic @378,1340,564,20
+            generic @378,1340,564,20
+             generic @378,1340,20,20
+              text @382.63,1342.5,10.74,15 t="M"
+             text @406,1341,80,18 t="Maple"
+             text @494,1341,208,18 t="Morning digest"
+             text @710,1342,112,16 t="Today 07:00"
+             generic @830,1342,112,16
+              text @830,1342,29.67,16 t="Done"
+            generic @378,1360,564,0
+           generic @954,1334,112,32
+            button #today-again-b1-r2 @980.87,1334,85.13,32 lb="Run again" tab
+             text @992.87,1342,61.13,16 t="Run again"
+          generic #today-run-2 @378,1376,688,52
+           generic @378,1384,564,36
+            generic @378,1384,564,20
+             generic @378,1384,20,20
+              text @382.63,1386.5,10.74,15 t="M"
+             text @406,1385,80,18 t="Maple"
+             text @494,1385,208,18 t="Watch"
+             text @710,1386,112,16 t="Today 06:30"
+             generic @830,1386,112,16
+              text @830,1386,97.52,16 t="Nothing to report"
+            generic @378,1404,564,16
+             text @406,1404,536,16 t="Nothing new since yesterday."
+           generic @954,1386,112,32
+            button #today-again-b1-r3 @980.87,1386,85.13,32 lb="Run again" tab
+             text @992.87,1394,61.13,16 t="Run again"
+          text @378,1430,688,24 t="Overnight"
+          generic #today-run-3 @378,1456,688,52
+           generic @378,1464,564,36
+            generic @378,1464,564,20
+             generic @378,1464,20,20
+              text @382.63,1466.5,10.74,15 t="M"
+             text @406,1465,80,18 t="Maple"
+             text @494,1465,208,18 t="Mail"
+             text @710,1466,112,16 t="Yesterday 23:30"
+             generic @830,1465,112,18
+              generic @830,1465,50.28,18
+               text @838,1466.5,34.28,15 t="Failed"
+            generic @378,1484,564,16
+             alert @406,1484,536,16 t="The model server refused the request."
+           generic @954,1466,112,32
+            button #today-again-b1-r4 @980.87,1466,85.13,32 lb="Run again" tab
+             text @992.87,1474,61.13,16 t="Run again"
+          generic #today-run-4 @378,1510,688,52
+           generic @378,1518,564,36
+            generic @378,1518,564,20
+             generic @378,1518,20,20
+              text @382.63,1520.5,10.74,15 t="M"
+             text @406,1519,80,18 t="Maple"
+             text @494,1519,208,18 t="Backup"
+             text @710,1520,112,16 t="Yesterday 23:00"
+             generic @830,1519,112,18
+              generic @830,1519,63.22,18
+               text @838,1520.5,47.22,15 t="Skipped"
+            generic @378,1538,564,16
+             text @406,1538,536,16 t="The bot was busy."
+           generic @954,1520,112,32
+            button #today-again-b1-r5 @980.87,1520,85.13,32 lb="Run again" tab
+             text @992.87,1528,61.13,16 t="Run again"
+          generic #today-run-5 @378,1564,688,52
+           generic @378,1572,564,36
+            generic @378,1572,564,20
+             generic @378,1572,20,20
+              text @382.63,1574.5,10.74,15 t="M"
+             text @406,1573,80,18 t="Maple"
+             text @494,1573,208,18 t="Harvest notes"
+             text @710,1574,112,16 t="Yesterday 19:00"
+             generic @830,1573,112,18
+              generic @830,1573,57.12,18
+               text @838,1574.5,41.12,15 t="Missed"
+            generic @378,1592,564,16
+             text @406,1592,536,16 t="3 slots were missed, the first Yesterday 17:00."
+           generic @954,1574,112,32
+            button #today-again-b1-r6 @980.87,1574,85.13,32 lb="Run again" tab
+             text @992.87,1582,61.13,16 t="Run again"
+      generic #group-today-spend @362,1656,720,140
+       heading @362,1656,720,18 t="Today's spend"
+       generic @362,1682,720,114
+        generic @362,1682,720,114
+         generic @378,1698,688,18
+          text @378,1698,36.8,18 t="Maple"
+          text @426.8,1698,584.63,18 t="188,400 tokens"
+          text @1023.43,1698,42.57,18 t="≈ $1.12"
+         generic @378,1720,688,18
+          text @378,1720,27.02,18 t="Quill"
+          text @417.02,1720,592.23,18 t="1,240 tokens"
+          text @1021.25,1720,44.75,18 t="≈ $0.01"
+         generic @378,1742,688,18
+          text @378,1742,45.45,18 t="All bots"
+          text @435.45,1742,575.68,18 t=""
+          text @1023.13,1742,42.87,18 t="≈ $1.13"
+         text @378,1764,688,16 t="An estimate from published prices. A plan and a model on this Mac charge nothing per use."

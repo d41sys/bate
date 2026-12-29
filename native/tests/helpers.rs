@@ -271,6 +271,8 @@ fn today_shows_the_same_lines_and_stops_a_helper_or_the_whole_turn() {
         "the stops end on one edge",
     );
     let card = by_key(&mut w.rt, "card-c-b1");
+    let [top, right, ..] = room(card, turn);
+    close(top, right, "Stop: over it as beside it");
     let [_, right, bottom, _] = room(card, last);
     close(right, bottom, "the last stop: under it as beside it");
     press(&mut w, "c-b1-helper-stop-agent2");

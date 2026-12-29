@@ -192,8 +192,14 @@ fn line(cx: &Cx, app: &App, item: &AttentionItem, section: Section, k: &Tokens) 
     let stop_key = format!("today-stop-{}", item.conversation);
     let stop = (section == Section::Working).then(|| {
         let stopping = app.state.pages.saves.busy(&stop_key);
-        // Its words are on the line of the bot's name.
-        col().pad_xy(0.0, SPACE_1).shrink(0.0).child(
+        // Its words are on the line of the bot's name, and it is as far from the card's end.
+        let room = Edges {
+            top: SPACE_1,
+            right: SPACE_1,
+            bottom: SPACE_1,
+            left: 0.0,
+        };
+        col().pad_edges(room).shrink(0.0).child(
             forms::action(
                 k,
                 stop_key.clone(),
@@ -226,8 +232,8 @@ fn line(cx: &Cx, app: &App, item: &AttentionItem, section: Section, k: &Tokens) 
                 // From the edge of the names to the edge of the buttons.
                 .pad_edges(Edges {
                     top: SPACE_0,
-                    right: 0.0,
-                    bottom: 0.0,
+                    right: SPACE_1,
+                    bottom: SPACE_1,
                     left: SPACE_2 + AVATAR + SPACE_2,
                 })
                 .child(helpers::lines(app, cx, item, &item.conversation, k)),

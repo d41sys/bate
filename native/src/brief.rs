@@ -191,7 +191,7 @@ pub fn card(
     let mut out = col()
         .key(format!("{place}-{}-{}", card.bot, card.id))
         .shrink(0.0)
-        .pad_xy(SPACE_4, SPACE_3)
+        .pad(SPACE_4)
         .gap(SPACE_2)
         .radius(RADIUS_L)
         .fill(k.bg_card)

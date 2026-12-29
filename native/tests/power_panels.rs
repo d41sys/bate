@@ -1157,6 +1157,18 @@ fn the_sidebar_counts_what_needs_you_lists_on_every_page() {
 }
 
 #[test]
+fn a_list_the_page_cannot_read_is_not_counted_either() {
+    let (midnight, _) = made_up_day();
+    // The run that was missed says nothing of when it was due.
+    let (mut w, _) = today_world(json!({"runs": [], "spend": [], "briefs": [
+        brief_card("new", midnight + 1, vec![brief_action("pending", 1)])],
+        "missed": [{"bot": "b1", "routine": "r7", "name": "Brief", "miss": {"why": "asleep"}}]}));
+    let row = node_of(&mut w.rt, "today").expect("the row")["label"].clone();
+    assert_eq!(row, "Today, 1 needs you");
+    by_text_under(&mut w.rt, "group-today-needs", "1");
+}
+
+#[test]
 fn what_the_bots_do_shows_though_the_days_list_failed() {
     let mut w = world();
     press(&mut w, "addons");
@@ -1204,6 +1216,16 @@ fn an_approval_on_today_is_inset_as_the_brief_cards_beside_it() {
     let under_action = below(&mut w, brief, "today-brief-old-a1");
     let under_button = below(&mut w, asked, "answer-q-bram-Approve");
     close(under_button, under_action, "bottom");
+    // A button in a corner is as far from one edge as from the other.
+    let open = by_key(&mut w.rt, "open-c-b3");
+    let allow = by_key(&mut w.rt, "answer-q-bram-Approve");
+    let beside = asked.x + asked.w - open.x - open.w;
+    close(open.y - asked.y, beside, "Open: over it as beside it");
+    close(
+        allow.x - asked.x,
+        under_button,
+        "the answer: under it as beside it",
+    );
 }
 
 #[test]

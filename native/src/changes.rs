@@ -1763,7 +1763,7 @@ pub fn turn_undo_panel(app: &App, k: &Tokens) -> Option<V> {
             .role(Role::Group)
             .label("Undo turn changes")
             .gap(SPACE_2)
-            .pad_xy(SPACE_4, SPACE_3)
+            .pad(SPACE_4)
             .radius(RADIUS_L)
             .fill(k.bg_soft)
             .child(words("Undo turn changes", SIZE_UI, LEADING, k.fg).weight(WEIGHT_STRONG));

@@ -80,20 +80,15 @@ pub fn resource() -> Resource {
     )
 }
 
+/// Whether the service has said which changes there are.
+pub fn listed(app: &App) -> bool {
+    app.state.pages.get(LISTED).is_some()
+}
+
 /// How many changes wait for the person.
 pub fn count(app: &App) -> usize {
-    let listed = app.state.pages.get(LISTED);
-    (listed
-        .and_then(|l| l["proposals"].as_array())
-        .into_iter()
-        .flatten())
-    .filter(|c| {
-        matches!(
-            c["status"].as_str(),
-            Some("pending" | "stale" | "uncertain")
-        )
-    })
-    .count()
+    (app.state.pages.value::<Listed>(LISTED))
+        .map_or(0, |l| l.proposals.iter().filter(|c| c.waits()).count())
 }
 
 /// What is shown on the day starting at `day`: every open change, and what was written or

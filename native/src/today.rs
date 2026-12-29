@@ -24,6 +24,7 @@ use proto::risk::RiskCategory;
 use proto::routines::Miss;
 use serde::Deserialize;
 use serde_json::json;
+use std::cell::Cell;
 use weft::{Align, Cx, Edges, El, Justify, col, row};
 
 type V = El<App>;
@@ -45,6 +46,16 @@ pub struct Page {
     day: Day,
     /// The bots whose past briefs were asked for, while `Tab::Briefs` is shown.
     pub briefs_of: Option<Vec<String>>,
+    /// What of the day waits for the person, and the replies it was counted from.
+    waits: Cell<Option<(Read, usize)>>,
+}
+
+/// Which replies there were: a newer one, or one forgotten, makes another.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Read {
+    taken: u64,
+    day: bool,
+    notes: bool,
 }
 
 /// The local day that was last asked about.
@@ -62,6 +73,12 @@ struct Listed {
     spend: Vec<Spend>,
     #[serde(default)]
     missed: Vec<Missed>,
+}
+
+impl Listed {
+    fn waits(&self) -> usize {
+        self.briefs.iter().filter(|c| undecided(c)).count() + self.missed.len()
+    }
 }
 
 /// A routine that did not run and is not yet answered.
@@ -163,24 +180,24 @@ pub fn show(app: &mut App, tab: Tab) {
 }
 
 /// How many things wait for the person, as "Needs you" lists them: the count of the sidebar and
-/// of the Dock.
+/// of the Dock. The day's lists are read as the page reads them, once for each reply.
 pub fn waiting(app: &App) -> usize {
-    let listed = app.state.pages.get(LISTED);
-    let of = |key: &str| {
-        (listed.and_then(|l| l[key].as_array()))
-            .into_iter()
-            .flatten()
+    let pages = &app.state.pages;
+    let read = Read {
+        taken: pages.taken(),
+        day: pages.get(LISTED).is_some(),
+        notes: notes::listed(app),
     };
-    let briefs = of("briefs").filter(|b| {
-        (b["actions"].as_array().into_iter().flatten()).any(|a| a["status"] == "pending")
-    });
-    app.state
-        .attention
-        .as_deref()
-        .map_or(0, attention::needs_count)
-        + briefs.count()
-        + of("missed").count()
-        + notes::count(app)
+    let day = match app.today.waits.get() {
+        Some((of, count)) if of == read => count,
+        _ => {
+            let listed = pages.value::<Listed>(LISTED);
+            let count = listed.map_or(0, |l| l.waits()) + notes::count(app);
+            app.today.waits.set(Some((read, count)));
+            count
+        }
+    };
+    (app.state.attention.as_deref()).map_or(0, attention::needs_count) + day
 }
 
 /// What the last Pause all or Resume all did, a sentence each, as far as it is still so: a bot
@@ -384,7 +401,6 @@ fn missed(app: &App, k: &Tokens, listed: &Listed, main: &mut bool) -> Vec<V> {
             );
             forms::tile(k, vec![whose(app, k, &m.bot, &m.name), answer])
                 .key(format!("{id}-tile"))
-                .pad_xy(SPACE_4, SPACE_3)
                 .gap(SPACE_2)
         })
         .collect()
@@ -519,7 +535,6 @@ fn asked(cx: &Cx, app: &App, k: &Tokens, item: &AttentionItem, main: &mut bool) 
         content.push(helpers::lines(app, cx, item, &item.conversation, k));
     }
     forms::tile(k, content)
-        .pad_xy(SPACE_4, SPACE_3)
         .gap(SPACE_2)
         .fill(ask::wash(risk, k))
         .key(format!("today-ask-{}", item.conversation))
