@@ -8,7 +8,7 @@
 
 use crate::addons;
 use crate::app::App;
-use crate::chat::Json;
+use crate::chat::Doing;
 use crate::chat::{Item, Shown};
 use crate::controls::{self, words};
 use crate::conversations;
@@ -82,13 +82,6 @@ pub struct Mail {
     pub still: Option<String>,
     /// That part waits: nobody works on it now.
     pub still_waits: bool,
-}
-
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(default)]
-pub struct Doing {
-    pub tool: String,
-    pub args: Json,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]

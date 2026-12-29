@@ -8825,6 +8825,10 @@ fn a_sub_agent_is_shown_at_work_and_the_person_stops_it_alone() {
     );
     let step = json!({"tool": "run", "args": {"command": "touch x"}});
     assert_eq!((&at_work["step"], &items[0]["step"]), (&step, &step));
+    let began = |f: &&Value| f["entry"]["type"] == "agent_start";
+    let open = w.ok("open_bot", json!({"bot": bot}));
+    let began = (open["history"].as_array().unwrap().iter()).find(began);
+    assert_eq!(at_work["calls"], began.unwrap()["entry"]["calls"]);
 
     w.ok("stop_agent", json!({"bot": bot, "agent": agent}));
     let end = w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "turn_end");

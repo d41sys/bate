@@ -162,136 +162,136 @@ generic @0,0,1000,700
           text @580.4,48,75.66,24 t="Settings"
          generic @580.4,76,75.66,2
        generic @276,78,692,1
-    generic #log-rows-b1-c-b1 @264,81,728,389
-     generic #log @264,81,728,389 sc=0,748,0,748 end
-      list #rows-b1-c-b1 @264,-667,728,1137 ls=8,3,7
-       generic #14 @264,-378,728,594 i=3
-        generic @288,-378,680,594
-         generic #m14 @288,-370,680,578
-          text #m14/b1 @288,-370,680,24 t="I grouped the notes by tree and wrote an index. Here is what changed:"
-          heading #m14/b2 @288,-338,680,32 t="Changes"
-          list #m14/b3 @288,-298,680,82
-           generic @288,-298,8,82
-           generic #m14/b3/items @296,-298,672,82
-            listitem #m14/b3/i0 @296,-298,672,24
-             generic @296,-298,22,24
-              text #m14/b3/i0/m @296,-298,22,24 t="•"
-             generic #m14/b3/i0/body @326,-298,642,24
-              text #m14/b3/i0/0 @326,-298,642,24 t="Moved pears and apples into their own folders"
-            listitem #m14/b3/i1 @296,-270,672,25
-             generic @296,-270,22,25
-              text #m14/b3/i1/m @296,-270,22,24 t="•"
-             generic #m14/b3/i1/body @326,-270,642,25
-              text #m14/b3/i1/0 @326,-270,642,25 t="Added notes/index.md that links to each"
-            listitem #m14/b3/i2 @296,-241,672,25
-             generic @296,-241,22,25
-              text #m14/b3/i2/m @296,-241,22,24 t="•"
-             generic #m14/b3/i2/body @326,-241,642,25
-              text #m14/b3/i2/0 @326,-241,642,25 t="Left plums alone, because there is no note for it yet"
-          generic #m14/b4 @288,-208,680,17
-           generic #m14/b4/line @288,-200,680,1
-          text #m14/b5 @288,-183,680,24 t="The index is small:"
-          generic #m14/b6 @288,-151,680,154
-           generic #m14/b6/strip @289,-150,678,32
-            text #m14/b6/label @305,-141.5,23,15 t="rust"
-            button #m14/b6/copy @888.09,-146,62.91,24 lb="Copy code" tab
-             image @896.09,-140.5,13,13 deco
-             text @913.09,-141.5,29.91,15 t="Copy"
-           generic #m14/b6/body @289,-118,678,120 sc=0,0,0,0 end
-            text #m14/b6/code @305,-106,341.23,96 t="fn ripe(kind: &str) -> bool {\n    // Two of the three kinds are ready.\n    matches!(kind, \"pear\" | \"apple\")\n}"
-          generic #m14/b7 @288,11,680,133 sc=0,0,0,0 end
-           generic @288,11,680,133
-            generic #m14/b7/box @288,11,247.73,133
-             generic #m14/b7/grid @289,12,245.73,131
-              generic #m14/b7/r0c0 @289,12,67.61,32
-               text #m14/b7/r0c0/t @301,16,39.61,24 t="Tree"
-              generic #m14/b7/r0c1 @357.61,12,72.49,32
-               text #m14/b7/r0c1/t @369.61,16,44.49,24 t="Ready"
-              generic #m14/b7/r0c2 @431.1,12,103.63,32
-               text #m14/b7/r0c2/t @443.1,16,75.63,24 t="Pick"
-              generic #m14/b7/r1c0 @289,45,67.61,32
-               text #m14/b7/r1c0/t @301,49,39.61,24 t="Pear"
-              generic #m14/b7/r1c1 @357.61,45,72.49,32
-               text #m14/b7/r1c1/t @369.61,49,44.49,24 t="yes"
-              generic #m14/b7/r1c2 @431.1,45,103.63,32
-               text #m14/b7/r1c2/t @443.1,49,75.63,24 t="September"
-              generic #m14/b7/r2c0 @289,78,67.61,32
-               text #m14/b7/r2c0/t @301,82,39.61,24 t="Apple"
-              generic #m14/b7/r2c1 @357.61,78,72.49,32
-               text #m14/b7/r2c1/t @369.61,82,44.49,24 t="yes"
-              generic #m14/b7/r2c2 @431.1,78,103.63,32
-               text #m14/b7/r2c2/t @443.1,82,75.63,24 t="October"
-              generic #m14/b7/r3c0 @289,111,67.61,32
-               text #m14/b7/r3c0/t @301,115,39.61,24 t="Plum"
-              generic #m14/b7/r3c1 @357.61,111,72.49,32
-               text #m14/b7/r3c1/t @369.61,115,44.49,24 t="no"
-              generic #m14/b7/r3c2 @431.1,111,103.63,32
-               text #m14/b7/r3c2/t @443.1,115,75.63,24 t="later"
-          generic #m14/b8 @288,152,680,24
-           generic #m14/b8/bar @288,152,3,24
-           generic #m14/b8/body @303,152,665,24
-            text #m14/b8/0 @303,152,665,24 t="Nothing was deleted; every note is still where it was, one folder down."
-          text #m14/b9 @288,184,680,24 t="Tell me if you want the plums written up too."
-         generic @912,186,56,30
-          button #copy-reply-14 @914,188,26,26 lb="Copy the reply" tab tip="Copy the reply"
-           image @920,194,14,14 deco
-          button #read-14 @940,188,26,26 lb="Read aloud" tab tip="Read aloud"
-           image @946,194,14,14 deco
-       generic #17 @264,216,728,92 i=4
-        generic @264,216,728,16
-        generic @264,232,728,76
-         group @288,232,680,76 lb="You"
-          generic #said-17 @617.21,240,350.79,38
-           generic @629.21,248,326.79,22
-            text @629.21,248,326.79,22 t="Yes, please. Start with the plums and keep it short."
-          generic @828.21,282,139.79,26
-           generic @828.21,282,104,26
-            button #copy-17 @828.21,282,26,26 lb="Copy the message" tab tip="Copy the message"
-             image @834.21,288,14,14 deco
-            button #retry-17 @854.21,282,26,26 lb="Retry" tab tip="Retry: send it again"
-             image @860.21,288,14,14 deco
-            button #edit-17 @880.21,282,26,26 lb="Edit" tab tip="Edit"
-             image @886.21,288,14,14 deco
-            button #fork-17 @906.21,282,26,26 lb="Fork" tab tip="Fork: a new conversation from before this message; this one stays as it is"
-             image @912.21,288,14,14 deco
-           text @936.21,287,31.79,16 t="09:31"
-       generic #19 @264,308,728,46 i=5
-        group @288,308,680,46 lb="Maple"
-         generic @288,316,680,30
-          disclosure #run-19 @288,316,235.23,30
-           summary #run-19/summary @288,316,235.23,30 lb="Wrote notes/plums.md" tab
-            image @292,325,12,12 deco
-            image @312,324,14,14 deco
-            text @334,322,140.74,18 t="Wrote notes/plums.md"
-            text @482.74,323,16.49,16 t="7 s"
-            image @507.23,325,12,12 deco
-          generic @531.23,318,90.05,26
-           button #see-changes-19 @531.23,318,90.05,26 lb="See changes" tab
-            text @539.23,323.5,74.05,15 t="See changes"
-       generic #21 @264,354,728,74 i=6
-        generic @288,354,680,74
-         generic #m21 @288,362,680,24
-          text #m21/b1 @288,362,680,24 t="Started the plum note; it needs a few more facts, so I stopped here."
-         generic @288,390,56,30
-          button #copy-reply-21 @290,392,26,26 lb="Copy the reply" tab tip="Copy the reply"
-           image @296,398,14,14 deco
-          button #read-21 @316,392,26,26 lb="Read aloud" tab tip="Read aloud"
-           image @322,398,14,14 deco
-       generic #22 @264,428,728,42 i=7
-        generic @288,428,680,42
-         generic @288,436,680,26
-          image @288,442,14,14 deco
-          text @310,440,55.12,18 t="Stopped."
-          button #retry-turn @373.12,436,47.04,26 lb="Retry" tab
-           text @381.12,441.5,31.04,15 t="Retry"
-    generic #asks @264,470,728,114
-     generic #asks-rows-b1-c-b1 @264,470,728,114
-      generic @264,470,728,58
-       status #keychain-notice @288,470,680,58
-        generic @288,474,680,50
-         text @304,490,567.9,18 t="Bate asks macOS again only when you say so."
-         button #keychain-ask @879.9,486,72.1,26 lb="Ask again" tab
-          text @887.9,491.5,56.1,15 t="Ask again"
+    generic #log-rows-b1-c-b1 @264,81,728,385
+     generic #log @264,81,728,385 sc=0,752,0,752 end
+      list #rows-b1-c-b1 @264,-671,728,1137 ls=8,3,7
+       generic #14 @264,-382,728,594 i=3
+        generic @288,-382,680,594
+         generic #m14 @288,-374,680,578
+          text #m14/b1 @288,-374,680,24 t="I grouped the notes by tree and wrote an index. Here is what changed:"
+          heading #m14/b2 @288,-342,680,32 t="Changes"
+          list #m14/b3 @288,-302,680,82
+           generic @288,-302,8,82
+           generic #m14/b3/items @296,-302,672,82
+            listitem #m14/b3/i0 @296,-302,672,24
+             generic @296,-302,22,24
+              text #m14/b3/i0/m @296,-302,22,24 t="•"
+             generic #m14/b3/i0/body @326,-302,642,24
+              text #m14/b3/i0/0 @326,-302,642,24 t="Moved pears and apples into their own folders"
+            listitem #m14/b3/i1 @296,-274,672,25
+             generic @296,-274,22,25
+              text #m14/b3/i1/m @296,-274,22,24 t="•"
+             generic #m14/b3/i1/body @326,-274,642,25
+              text #m14/b3/i1/0 @326,-274,642,25 t="Added notes/index.md that links to each"
+            listitem #m14/b3/i2 @296,-245,672,25
+             generic @296,-245,22,25
+              text #m14/b3/i2/m @296,-245,22,24 t="•"
+             generic #m14/b3/i2/body @326,-245,642,25
+              text #m14/b3/i2/0 @326,-245,642,25 t="Left plums alone, because there is no note for it yet"
+          generic #m14/b4 @288,-212,680,17
+           generic #m14/b4/line @288,-204,680,1
+          text #m14/b5 @288,-187,680,24 t="The index is small:"
+          generic #m14/b6 @288,-155,680,154
+           generic #m14/b6/strip @289,-154,678,32
+            text #m14/b6/label @305,-145.5,23,15 t="rust"
+            button #m14/b6/copy @888.09,-150,62.91,24 lb="Copy code" tab
+             image @896.09,-144.5,13,13 deco
+             text @913.09,-145.5,29.91,15 t="Copy"
+           generic #m14/b6/body @289,-122,678,120 sc=0,0,0,0 end
+            text #m14/b6/code @305,-110,341.23,96 t="fn ripe(kind: &str) -> bool {\n    // Two of the three kinds are ready.\n    matches!(kind, \"pear\" | \"apple\")\n}"
+          generic #m14/b7 @288,7,680,133 sc=0,0,0,0 end
+           generic @288,7,680,133
+            generic #m14/b7/box @288,7,247.73,133
+             generic #m14/b7/grid @289,8,245.73,131
+              generic #m14/b7/r0c0 @289,8,67.61,32
+               text #m14/b7/r0c0/t @301,12,39.61,24 t="Tree"
+              generic #m14/b7/r0c1 @357.61,8,72.49,32
+               text #m14/b7/r0c1/t @369.61,12,44.49,24 t="Ready"
+              generic #m14/b7/r0c2 @431.1,8,103.63,32
+               text #m14/b7/r0c2/t @443.1,12,75.63,24 t="Pick"
+              generic #m14/b7/r1c0 @289,41,67.61,32
+               text #m14/b7/r1c0/t @301,45,39.61,24 t="Pear"
+              generic #m14/b7/r1c1 @357.61,41,72.49,32
+               text #m14/b7/r1c1/t @369.61,45,44.49,24 t="yes"
+              generic #m14/b7/r1c2 @431.1,41,103.63,32
+               text #m14/b7/r1c2/t @443.1,45,75.63,24 t="September"
+              generic #m14/b7/r2c0 @289,74,67.61,32
+               text #m14/b7/r2c0/t @301,78,39.61,24 t="Apple"
+              generic #m14/b7/r2c1 @357.61,74,72.49,32
+               text #m14/b7/r2c1/t @369.61,78,44.49,24 t="yes"
+              generic #m14/b7/r2c2 @431.1,74,103.63,32
+               text #m14/b7/r2c2/t @443.1,78,75.63,24 t="October"
+              generic #m14/b7/r3c0 @289,107,67.61,32
+               text #m14/b7/r3c0/t @301,111,39.61,24 t="Plum"
+              generic #m14/b7/r3c1 @357.61,107,72.49,32
+               text #m14/b7/r3c1/t @369.61,111,44.49,24 t="no"
+              generic #m14/b7/r3c2 @431.1,107,103.63,32
+               text #m14/b7/r3c2/t @443.1,111,75.63,24 t="later"
+          generic #m14/b8 @288,148,680,24
+           generic #m14/b8/bar @288,148,3,24
+           generic #m14/b8/body @303,148,665,24
+            text #m14/b8/0 @303,148,665,24 t="Nothing was deleted; every note is still where it was, one folder down."
+          text #m14/b9 @288,180,680,24 t="Tell me if you want the plums written up too."
+         generic @912,182,56,30
+          button #copy-reply-14 @914,184,26,26 lb="Copy the reply" tab tip="Copy the reply"
+           image @920,190,14,14 deco
+          button #read-14 @940,184,26,26 lb="Read aloud" tab tip="Read aloud"
+           image @946,190,14,14 deco
+       generic #17 @264,212,728,92 i=4
+        generic @264,212,728,16
+        generic @264,228,728,76
+         group @288,228,680,76 lb="You"
+          generic #said-17 @617.21,236,350.79,38
+           generic @629.21,244,326.79,22
+            text @629.21,244,326.79,22 t="Yes, please. Start with the plums and keep it short."
+          generic @828.21,278,139.79,26
+           generic @828.21,278,104,26
+            button #copy-17 @828.21,278,26,26 lb="Copy the message" tab tip="Copy the message"
+             image @834.21,284,14,14 deco
+            button #retry-17 @854.21,278,26,26 lb="Retry" tab tip="Retry: send it again"
+             image @860.21,284,14,14 deco
+            button #edit-17 @880.21,278,26,26 lb="Edit" tab tip="Edit"
+             image @886.21,284,14,14 deco
+            button #fork-17 @906.21,278,26,26 lb="Fork" tab tip="Fork: a new conversation from before this message; this one stays as it is"
+             image @912.21,284,14,14 deco
+           text @936.21,283,31.79,16 t="09:31"
+       generic #19 @264,304,728,46 i=5
+        group @288,304,680,46 lb="Maple"
+         generic @288,312,680,30
+          disclosure #run-19 @288,312,235.23,30
+           summary #run-19/summary @288,312,235.23,30 lb="Wrote notes/plums.md" tab
+            image @292,321,12,12 deco
+            image @312,320,14,14 deco
+            text @334,318,140.74,18 t="Wrote notes/plums.md"
+            text @482.74,319,16.49,16 t="7 s"
+            image @507.23,321,12,12 deco
+          generic @531.23,314,90.05,26
+           button #see-changes-19 @531.23,314,90.05,26 lb="See changes" tab
+            text @539.23,319.5,74.05,15 t="See changes"
+       generic #21 @264,350,728,74 i=6
+        generic @288,350,680,74
+         generic #m21 @288,358,680,24
+          text #m21/b1 @288,358,680,24 t="Started the plum note; it needs a few more facts, so I stopped here."
+         generic @288,386,56,30
+          button #copy-reply-21 @290,388,26,26 lb="Copy the reply" tab tip="Copy the reply"
+           image @296,394,14,14 deco
+          button #read-21 @316,388,26,26 lb="Read aloud" tab tip="Read aloud"
+           image @322,394,14,14 deco
+       generic #22 @264,424,728,42 i=7
+        generic @288,424,680,42
+         generic @288,432,680,26
+          image @288,438,14,14 deco
+          text @310,436,55.12,18 t="Stopped."
+          button #retry-turn @373.12,432,47.04,26 lb="Retry" tab
+           text @381.12,437.5,31.04,15 t="Retry"
+    generic #asks @264,466,728,118
+     generic #asks-rows-b1-c-b1 @264,466,728,118
+      generic @264,466,728,58
+       status #keychain-notice @288,466,680,58
+        generic @288,470,680,50
+         text @304,486,567.9,18 t="Bate asks macOS again only when you say so."
+         button #keychain-ask @879.9,482,72.1,26 lb="Ask again" tab
+          text @887.9,487.5,56.1,15 t="Ask again"
       generic @264,528,728,56
        status #sign-in-notice @288,528,680,56 lb="Set up a model"
         text @304,547,523.54,18 t="Maple has no model to answer with yet."

@@ -663,6 +663,7 @@ mod tests {
             folder: None,
             detail: None,
             asked_by: None,
+            agent: None,
             risk: None,
         };
         over(&mut q);

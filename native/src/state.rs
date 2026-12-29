@@ -964,6 +964,12 @@ impl State {
                 requests.push(self.fetch(&resource));
             }
         }
+        if frame["type"] == "transcript"
+            && let Some(item) = (self.attention.iter_mut().flatten())
+                .find(|i| frame["bot"] == *i.bot && frame["conversation"] == *i.conversation)
+        {
+            item.take(&frame["entry"]);
+        }
         if changes_attention(&frame) {
             requests.push(self.ask_attention());
         }
@@ -1395,6 +1401,28 @@ impl State {
         };
         let fields = json!({"bot": open.bot});
         vec![self.request(Asked::Other, "abort", fields)]
+    }
+
+    /// What `list_attention` says of `conversation`, kept up to date by its transcript.
+    pub fn at_work(&self, bot: &str, conversation: &str) -> Option<&AttentionItem> {
+        (self.attention.iter().flatten()).find(|i| i.bot == bot && i.conversation == conversation)
+    }
+
+    /// The person stops one helper of a running turn, which goes on; the answer is under `key`.
+    pub fn stop_helper(
+        &mut self,
+        key: &str,
+        bot: &str,
+        conversation: &str,
+        agent: &str,
+    ) -> Vec<String> {
+        let helper = (self.attention.iter_mut().flatten())
+            .find(|i| i.bot == bot && i.conversation == conversation)
+            .and_then(|i| i.agents.iter_mut().find(|h| h.agent == agent));
+        if let Some(helper) = helper {
+            helper.stopping = true;
+        }
+        self.run(key, "stop_agent", json!({"bot": bot, "agent": agent}), &[])
     }
 
     /// The person starts a new conversation with the open bot; the one the service makes is opened
@@ -2514,7 +2542,15 @@ impl State {
                 Vec::new()
             }
             Asked::Attention => {
-                if let Some(listed) = self.read::<Items>("list_attention", data) {
+                if let Some(mut listed) = self.read::<Items>("list_attention", data) {
+                    for item in &mut listed.items {
+                        let was = self.at_work(&item.bot, &item.conversation);
+                        for helper in &mut item.agents {
+                            helper.stopping = was
+                                .and_then(|i| i.helper(&helper.agent))
+                                .is_some_and(|h| h.stopping);
+                        }
+                    }
                     self.attention = Some(listed.items);
                 }
                 Vec::new()

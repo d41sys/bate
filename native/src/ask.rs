@@ -2,6 +2,7 @@
 //! queue of messages that wait for the turn to end (`.queue`).
 
 use crate::app::App;
+use crate::call_words;
 use crate::chat::Question;
 use crate::controls::{self, Tip};
 use crate::forms;
@@ -363,6 +364,20 @@ pub fn card(
     if let Some(folder) = q.folder.as_deref().filter(|f| !f.is_empty()) {
         c = c.child(
             rich([span("In "), span(folder.to_owned()).mono().background(fill)])
+                .font_size(SIZE_SMALL)
+                .line_height(LEADING)
+                .color(k.fg_muted),
+        );
+    }
+    let of = match &place {
+        Some((bot, conversation)) => app.state.at_work(bot, conversation),
+        None => app.at_work(),
+    };
+    if let Some(helper) = (q.agent.as_deref()).and_then(|agent| of?.helper(agent)) {
+        let task = helper.task.lines().next().unwrap_or_default();
+        c = c.child(
+            text(format!("Asked by the helper: {}", call_words::shut(task)))
+                .max_lines(1)
                 .font_size(SIZE_SMALL)
                 .line_height(LEADING)
                 .color(k.fg_muted),
