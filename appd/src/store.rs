@@ -673,6 +673,7 @@ CREATE TABLE IF NOT EXISTS models_provider(id INTEGER PRIMARY KEY CHECK (id = 1)
 CREATE TABLE IF NOT EXISTS provider_profiles(id TEXT PRIMARY KEY, name TEXT NOT NULL, url TEXT NOT NULL, default_model TEXT, has_key INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS bot_providers(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE, provider_id TEXT NOT NULL REFERENCES provider_profiles(id) ON DELETE CASCADE);
 CREATE TABLE IF NOT EXISTS shortcuts_folder(id INTEGER PRIMARY KEY CHECK (id = 1), folder TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS about_you(id INTEGER PRIMARY KEY CHECK (id = 1), text TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS quick_ask(id INTEGER PRIMARY KEY CHECK (id = 1), shortcut TEXT NOT NULL, selection INTEGER NOT NULL, screenshot INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS chatgpt(id INTEGER PRIMARY KEY CHECK (id = 1), host_id TEXT NOT NULL, client_id TEXT NOT NULL, access_token TEXT NOT NULL, refresh_token TEXT NOT NULL, expires_ms INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS chatgpt_suspect(id INTEGER PRIMARY KEY CHECK (id = 1), client_id TEXT NOT NULL);
@@ -4181,6 +4182,23 @@ impl Store {
     }
 
     /// What the person set for Quick Ask; everything off until they do.
+    /// What the person wrote about themselves for every bot; empty until they do.
+    pub fn about_you(&self) -> Result<String> {
+        let row = (self.0)
+            .query_row("SELECT text FROM about_you WHERE id = 1", [], |r| r.get(0))
+            .optional()?;
+        Ok(row.unwrap_or_default())
+    }
+
+    pub fn set_about_you(&self, text: &str) -> Result<()> {
+        self.0
+            .execute(
+                "INSERT INTO about_you (id, text) VALUES (1, ?1) ON CONFLICT(id) DO UPDATE SET text = ?1",
+                [text],
+            )
+            .map(drop)
+    }
+
     pub fn quick_ask(&self) -> Result<proto::quick::Settings> {
         let row = self
             .0

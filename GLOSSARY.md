@@ -127,6 +127,10 @@ A messaging service outside Bate, such as Telegram or Discord, through which peo
 **Device**:
 Another computer or phone, paired with this Mac, that uses Bate through its page.
 
+**About you**:
+The one note a person writes about themselves in Settings, which every bot is told and none can change.
+_Avoid_: profile, memory
+
 **Quick Ask**:
 A small floating window that a global shortcut, or the menu bar item, opens over any app, to ask one bot one question; the answer shows there, and it can go on in the bot's own window.
 _Avoid_: popup, launcher

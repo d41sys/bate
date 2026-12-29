@@ -599,7 +599,7 @@ impl Core {
         ];
         if let Some(study) = &study {
             let role = roles::shipped("study").map_err(|e| ("internal", e))?;
-            if self.instructions_of(study).map_err(internal)? != role.instructions {
+            if self.own_instructions_of(study).map_err(internal)? != role.instructions {
                 notes.push("You changed Study's instructions: they are used as they are.".into());
             }
         }

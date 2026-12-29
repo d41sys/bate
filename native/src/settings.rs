@@ -87,6 +87,7 @@ const REPORT: &str = "settings:run:report";
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Section {
     Appearance,
+    About,
     ChatGpt,
     Claude,
     ClaudePlan,
@@ -154,7 +155,9 @@ impl Topic {
     /// The line under the title.
     pub fn line(self) -> &'static str {
         match self {
-            Topic::General => "How Bate looks, and when it keeps this Mac awake.",
+            Topic::General => {
+                "How Bate looks, what bots know about you, and when this Mac stays awake."
+            }
             Topic::Models => "What your bots think with. One of these is enough.",
             Topic::Notifications => "When Bate may interrupt you.",
             Topic::Quick => "Ask a bot from any app, and speak instead of typing.",
@@ -179,7 +182,7 @@ impl Topic {
     /// Its sections, in the order they are shown.
     pub fn sections(self) -> &'static [Section] {
         match self {
-            Topic::General => &[Section::Appearance, Section::General],
+            Topic::General => &[Section::Appearance, Section::About, Section::General],
             Topic::Models => &[
                 Section::ChatGpt,
                 Section::ClaudePlan,
@@ -201,8 +204,9 @@ impl Topic {
 
 impl Section {
     /// Every section, as the pages list them.
-    pub const ALL: [Section; 15] = [
+    pub const ALL: [Section; 16] = [
         Section::Appearance,
+        Section::About,
         Section::General,
         Section::ChatGpt,
         Section::ClaudePlan,
@@ -222,7 +226,7 @@ impl Section {
     /// The page the section is on.
     pub fn topic(self) -> Topic {
         match self {
-            Section::Appearance | Section::General => Topic::General,
+            Section::Appearance | Section::About | Section::General => Topic::General,
             Section::ChatGpt | Section::ClaudePlan | Section::Claude | Section::Model => {
                 Topic::Models
             }
@@ -238,6 +242,7 @@ impl Section {
     pub fn id(self) -> &'static str {
         match self {
             Section::Appearance => "appearance",
+            Section::About => "about",
             Section::General => "general",
             Section::ChatGpt => "chatgpt",
             Section::Claude => "claude",
@@ -258,6 +263,7 @@ impl Section {
     pub fn title(self) -> &'static str {
         match self {
             Section::Appearance => "Appearance",
+            Section::About => "About you",
             Section::General => "Sleep",
             Section::ChatGpt => "ChatGPT",
             Section::Claude => "Claude API key",
@@ -464,6 +470,12 @@ pub fn enter(app: &mut App) -> Vec<String> {
     watch(app, QUICK, "get_quick_ask", &["quick_ask_changed"]);
     watch(
         app,
+        crate::settings_about::ABOUT,
+        "get_about_you",
+        &["about_you_changed"],
+    );
+    watch(
+        app,
         crate::settings_general::AWAKE,
         "get_awake",
         &["awake_changed"],
@@ -568,6 +580,7 @@ pub fn after_lines(app: &mut App) {
         return;
     }
     shortcuts::forget_when_saved(app);
+    crate::settings_about::forget_when_saved(app);
     vault::forget_when_saved(app);
     let saves = &app.state.pages.saves;
     if saves.saved(SAVE) || saves.saved(REMOVE) {
@@ -711,6 +724,7 @@ pub fn screen(app: &App, cx: &Cx, k: &Tokens) -> V {
 fn section(app: &App, cx: &Cx, k: &Tokens, section: Section) -> V {
     match section {
         Section::Appearance => appearance(app, k),
+        Section::About => crate::settings_about::group(cx, app, k),
         Section::General => crate::settings_general::group(app, k),
         Section::ChatGpt => chatgpt(app, k),
         Section::Claude => claude(cx, app, k),

@@ -84,8 +84,9 @@ pub mod pointed;
 #[cfg(feature = "gui")]
 pub mod settings;
 #[cfg(feature = "gui")]
-pub mod settings_devices;
+pub mod settings_about;
 #[cfg(feature = "gui")]
+pub mod settings_devices;
 pub mod settings_general;
 #[cfg(feature = "gui")]
 pub mod settings_helper;

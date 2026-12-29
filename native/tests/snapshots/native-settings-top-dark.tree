@@ -45,11 +45,11 @@ generic @0,0,1000,700
       generic @288,24,688,50
        generic #page-menu @288,24,688,32
         heading @288,24,83.12,32 t="General"
-       text @288,58,688,16 t="How Bate looks, and when it keeps this Mac awake."
+       text @288,58,688,16 t="How Bate looks, what bots know about you, and when this Mac stays awake."
   generic #settings-general @264,86,736,614
-   generic #settings-page @264,86,736,614 sc=0,0,0,62
-    generic @288,94,688,660
-     generic @288,94,688,660
+   generic #settings-page @264,86,736,614 sc=0,0,0,416
+    generic @288,94,688,1014
+     generic @288,94,688,1014
       generic #group-appearance @288,94,688,446
        heading @288,94,688,18 t="Appearance"
        generic @288,120,688,420
@@ -203,31 +203,44 @@ generic @0,0,1000,700
               generic @356,472,63.2,8
               generic @356,484,24,12
             text @312,508,115.2,16 t="Slate"
-      generic #group-general @288,564,688,190
-       heading @288,564,688,18 t="Sleep"
-       generic @288,590,688,164
-        generic @304,598,656,58
-         generic @304,602,612,50
-          text @304,602,612,18 t="Keep this Mac awake"
-          text @304,620,612,32 t="While a bot works, or a routine is due within 30 minutes. A routine or a watch that runs every 30 minutes or less keeps it awake only while a bot works, not in between. The display still sleeps as you have set it."
-         generic @932,619,28,16
-          generic @932,619,28,16
-           generic @932,619,28,16
-            switch #settings-awake @932,619,28,16 lb="Keep this Mac awake" ck=false tab
-             generic @932,619,28,16
-              generic #settings-awake:pre @935,627,0,0
-              generic #settings-awake:knob @935,622,10,10
-              generic #settings-awake:post @945,627,12,0
-        generic @304,656,656,42
-         generic @304,660,612,34
-          text @304,660,612,18 t="Also on battery"
-          text @304,678,612,16 t="Off: on battery the Mac sleeps as it is set to."
-         generic @932,669,28,16
-          generic @932,669,28,16
-           generic @932,669,28,16
-            switch #settings-awake-battery @932,669,28,16 lb="Also on battery" ck=false dis
-             generic @932,669,28,16 dis
-              generic #settings-awake-battery:pre @935,677,0,0 dis
-              generic #settings-awake-battery:knob @935,672,10,10 dis
-              generic #settings-awake-battery:post @945,677,12,0 dis
-        text @304,698,656,48 t="A closed lid, or choosing Sleep, still puts the Mac to sleep, and Bate cannot wake a Mac that sleeps. Your energy settings are not changed."
+      generic #group-about @288,564,688,330
+       heading @288,564,688,18 t="About you"
+       generic @288,590,688,304
+        text @304,598,656,52 t="What every bot should know about you: what to call you, what you do, how you like answers. Bots read it and cannot change it."
+        generic @304,650,656,236
+         generic #settings:about:text:box @304,658,656,124
+          textbox #settings:about:text @314,666,636,108 lb="About you" v="Call me Sam. I look after an orchard in the valley." ph="Call me Sam. I run a small orchard. Short answers, metric units." sel=[51,51] caret=51 multi tab sc=0,0,0,0 end
+         text @304,790,656,48 t="It goes to whatever model a bot answers with, and a bot that answers others in a channel knows it too: leave out what only you should know. An installed agent, such as Claude Code, has it from its next conversation."
+         generic @304,846,656,32
+          generic @906.21,846,53.79,32
+           generic @906.21,846,53.79,32
+            button #settings-about-save @906.21,846,53.79,32 lb="Save" dis
+             text @918.21,854,29.79,16 t="Save" dis
+      generic #group-general @288,918,688,190
+       heading @288,918,688,18 t="Sleep"
+       generic @288,944,688,164
+        generic @304,952,656,58
+         generic @304,956,612,50
+          text @304,956,612,18 t="Keep this Mac awake"
+          text @304,974,612,32 t="While a bot works, or a routine is due within 30 minutes. A routine or a watch that runs every 30 minutes or less keeps it awake only while a bot works, not in between. The display still sleeps as you have set it."
+         generic @932,973,28,16
+          generic @932,973,28,16
+           generic @932,973,28,16
+            switch #settings-awake @932,973,28,16 lb="Keep this Mac awake" ck=false tab
+             generic @932,973,28,16
+              generic #settings-awake:pre @935,981,0,0
+              generic #settings-awake:knob @935,976,10,10
+              generic #settings-awake:post @945,981,12,0
+        generic @304,1010,656,42
+         generic @304,1014,612,34
+          text @304,1014,612,18 t="Also on battery"
+          text @304,1032,612,16 t="Off: on battery the Mac sleeps as it is set to."
+         generic @932,1023,28,16
+          generic @932,1023,28,16
+           generic @932,1023,28,16
+            switch #settings-awake-battery @932,1023,28,16 lb="Also on battery" ck=false dis
+             generic @932,1023,28,16 dis
+              generic #settings-awake-battery:pre @935,1031,0,0 dis
+              generic #settings-awake-battery:knob @935,1026,10,10 dis
+              generic #settings-awake-battery:post @945,1031,12,0 dis
+        text @304,1052,656,48 t="A closed lid, or choosing Sleep, still puts the Mac to sleep, and Bate cannot wake a Mac that sleeps. Your energy settings are not changed."

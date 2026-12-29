@@ -1093,6 +1093,9 @@ pub fn check_instructions(text: &str) -> Result<(), &'static str> {
     Ok(())
 }
 
+/// The most characters of the note about the person: every bot is sent it with every turn.
+const ABOUT_YOU: usize = 4000;
+
 // shortcut: an avatar is a few characters (an emoji or initials), not a picture; add images when asked.
 pub fn check_avatar(avatar: &str) -> Result<(), &'static str> {
     if avatar.chars().count() > 8 || avatar.chars().any(char::is_control) {
@@ -5985,6 +5988,30 @@ impl Core {
                 self.broadcast(&json!({"type": "shortcuts_folder_changed"}));
                 Ok(Some(json!({"shortcutsFolder": folder})))
             }
+            "get_about_you" => {
+                let text = self.store.about_you().map_err(internal)?;
+                Ok(Some(json!({"text": text})))
+            }
+            "set_about_you" => {
+                let text = f["text"].as_str().ok_or_else(|| bad("`text` is missing"))?;
+                let text = text.trim();
+                if text.chars().count() > ABOUT_YOU {
+                    return Err(bad(format!("`text` may be at most {ABOUT_YOU} characters")));
+                }
+                self.store.set_about_you(text).map_err(internal)?;
+                // Every running bot follows it from its next turn, as it does its own instructions.
+                let running: Vec<String> = self.engines.keys().cloned().collect();
+                for bot in running {
+                    let text = self.instructions_of(&bot).map_err(internal)?;
+                    if let Err((_, e)) =
+                        self.send_op(&bot, Op::Instructions { text }, Waiter::Quiet)
+                    {
+                        log!("bot {bot}: the note about the person not sent: {e}");
+                    }
+                }
+                self.broadcast(&json!({"type": "about_you_changed"}));
+                Ok(Some(json!({"text": text})))
+            }
             "get_quick_ask" => Ok(Some(json!(self.store.quick_ask().map_err(internal)?))),
             "set_quick_ask" => {
                 let mut quick = self.store.quick_ask().map_err(internal)?;
@@ -10073,8 +10100,20 @@ impl Core {
         self.start_server(id, spec, home, folder, failures);
     }
 
-    /// What the engine of `bot` is told to follow: its own instructions, then its project's.
+    /// What the engine of `bot` is told: its instructions, then what the person says of themselves.
     fn instructions_of(&self, bot: &str) -> rusqlite::Result<String> {
+        let told = self.own_instructions_of(bot)?;
+        let about = self.store.about_you()?;
+        Ok(match (told.trim(), about.as_str()) {
+            (_, "") => told,
+            (told, about) => format!(
+                "{told}\n\nAbout the user, in their own words, for all their bots. Use it where it helps, and do not repeat it back or tell it to anyone else:\n{about}"
+            ),
+        })
+    }
+
+    /// What `bot` is to follow: its own instructions, then its project's.
+    fn own_instructions_of(&self, bot: &str) -> rusqlite::Result<String> {
         let own = self.store.profile(bot)?.instructions;
         Ok(match self.project_of(bot)? {
             Some(p) if !p.instructions.trim().is_empty() => format!(

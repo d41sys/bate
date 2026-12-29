@@ -1666,6 +1666,8 @@ mod tests {
         "cancel_chatgpt_sign_in",
         "models_reset_seen",
         "open_helper_settings",
+        "get_about_you",
+        "set_about_you",
         "get_quick_ask",
         "set_quick_ask",
         // The Shortcuts folder limit is set in the window on this Mac, never from the network.

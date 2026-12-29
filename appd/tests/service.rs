@@ -4227,6 +4227,9 @@ fn another_device_pairs_with_a_code_and_then_works_as_a_window() {
         // So are Quick Ask's settings and what it takes from this Mac's screen.
         "get_quick_ask",
         "set_quick_ask",
+        // What the person wrote about themselves is read and changed in the window on this Mac.
+        "get_about_you",
+        "set_about_you",
         // The Shortcuts folder limit is set in the window on this Mac, never from the network.
         "get_shortcuts_folder",
         "set_shortcuts_folder",
@@ -6391,6 +6394,75 @@ fn a_projects_instructions_and_notes_reach_all_its_bots() {
         refused(&mut w, "list_memory", json!({"projectId": "nope"})),
         "no_such_project"
     );
+}
+
+#[test]
+fn what_the_person_says_about_themselves_reaches_every_bot_and_is_kept() {
+    let home = home("about-you");
+    let service = Service::start_with(&home, |c| {
+        c.env("APPD_ENGINE", home.join("fake-engine"));
+    });
+    let mut w = Window::connect(&home);
+    let (a, b) = (w.create_bot(), w.create_bot());
+    let told = |bot: &str| {
+        fs::read_to_string(home.join("bots").join(bot).join("instructions.log")).unwrap_or_default()
+    };
+    let last = |bot: &str| told(bot).lines().last().unwrap_or_default().to_owned();
+    assert_eq!(w.ok("get_about_you", json!({})), json!({"text": ""}));
+    w.ok(
+        "set_bot",
+        json!({"bot": a, "instructions": "Answer in French."}),
+    );
+    let kept = w.ok("set_about_you", json!({"text": "  Call me Sam.\n"}));
+    assert_eq!(kept, json!({"text": "Call me Sam."}));
+
+    // At start: after what the bot is to follow; a bot with no instructions has it too.
+    for bot in [&a, &b] {
+        w.ok("prompt", json!({"bot": bot, "nonce": "n1", "text": "hi"}));
+        w.wait_for(|f| f["bot"] == bot.as_str() && f["entry"]["type"] == "turn_end");
+        assert!(last(bot).contains("Call me Sam."), "{}", last(bot));
+    }
+    let first = last(&a);
+    assert!(first.find("Answer in French.").unwrap() < first.find("Call me Sam.").unwrap());
+
+    // A change reaches both while they run, every window is told, and it is nobody's own
+    // instructions.
+    let id = w.send("set_about_you", json!({"text": "Call me Alex."}));
+    w.wait_for(|f| f["type"] == "about_you_changed");
+    w.wait_for(|f| f["type"] == "response" && f["id"] == id.as_str());
+    for bot in [&a, &b] {
+        eventually("the changed note", || last(bot).contains("Call me Alex."));
+        assert!(!last(bot).contains("Sam"));
+    }
+    let bots = w.ok("list_bots", json!({}))["bots"].to_string();
+    assert!(!bots.contains("Alex"), "{bots}");
+
+    for (text, code) in [
+        (json!("é".repeat(4001)), "bad_request"),
+        (json!(7), "bad_request"),
+        (Value::Null, "bad_request"),
+    ] {
+        let id = w.send("set_about_you", json!({"text": text}));
+        let refused = w.wait_for(|f| f["type"] == "response" && f["id"] == id.as_str());
+        assert_eq!(refused["code"], code);
+    }
+    w.ok("set_about_you", json!({"text": "é".repeat(4000)}));
+    w.ok("set_about_you", json!({"text": "Call me Alex."}));
+
+    // It is there after a restart, and an empty one takes it from the bots.
+    drop(w);
+    drop(service);
+    let _service = Service::start_with(&home, |c| {
+        c.env("APPD_ENGINE", home.join("fake-engine"));
+    });
+    let mut w = Window::connect(&home);
+    assert_eq!(w.ok("get_about_you", json!({}))["text"], "Call me Alex.");
+    w.ok("prompt", json!({"bot": a, "nonce": "n2", "text": "hi"}));
+    w.wait_for(|f| f["bot"] == a.as_str() && f["entry"]["type"] == "turn_end");
+    w.ok("set_about_you", json!({"text": ""}));
+    eventually("the note is taken away", || {
+        last(&a).contains("Answer in French.") && !last(&a).contains("Alex")
+    });
 }
 
 #[test]
@@ -43920,6 +43992,10 @@ fn study_names_the_setting_that_keeps_it_from_starting_and_takes_no_right_itself
     let study_id = study.clone();
     s.give_vault(&[study_id]);
 
+    // What the person says of themselves is no change of Study's own instructions.
+    s.w.ok("set_about_you", json!({"text": "Call me Sam."}));
+    let shown = s.preview(&card)["notes"].to_string();
+    assert!(!shown.contains("instructions"), "{shown}");
     s.w.ok(
         "set_bot",
         json!({"bot": study, "instructions": "Answer in French."}),

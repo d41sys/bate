@@ -17,7 +17,8 @@ use std::sync::{Arc, Mutex};
 use support::*;
 use weft::{KeyEvent, SchemeChoice};
 
-const KEYS: [&str; 10] = [
+const KEYS: [&str; 11] = [
+    native::settings_about::ABOUT,
     native::settings_general::AWAKE,
     settings::CHATGPT,
     settings::KEYCHAIN,
@@ -130,6 +131,7 @@ fn settings_shows_one_page_at_a_time_and_asks_for_what_each_shows() {
         "lan_status",
         "get_helper",
         "get_quick_ask",
+        "get_about_you",
         "get_awake",
         "get_shortcuts_folder",
         "get_update",
@@ -973,6 +975,61 @@ fn the_helper_is_read_again_when_it_says_it_changed() {
     });
     w.rt.finish_rows();
     assert!(shows(&mut w.rt, "Pictures of windows: Allowed"));
+}
+
+// ---- About you ----
+
+#[test]
+fn the_note_about_you_is_typed_saved_and_kept_when_it_is_refused() {
+    let mut w = world();
+    let state = Arc::new(Mutex::new(json!({"text": ""})));
+    keeps(&w, "get_about_you", &state);
+    let kept = Arc::clone(&state);
+    w.service.answer_with("set_about_you", move |_, request| {
+        let mut now = kept.lock().expect("lock");
+        now["text"] = request["text"].clone();
+        now.clone()
+    });
+    open(&mut w);
+    let save = |w: &mut World| node(w, "settings-about-save")["disabled"] == true;
+    assert!(save(&mut w), "nothing was changed");
+    type_into(&mut w, "settings:about:text", "  Call me Sam. ");
+    assert!(!save(&mut w));
+    press(&mut w, "settings-about-save");
+    w.service.wait_request(|r| r["type"] == "set_about_you");
+    idle(&mut w);
+    assert_eq!(
+        fields_of(&requests_of(&w.service, "set_about_you")[0]),
+        json!({"text": "Call me Sam."})
+    );
+    assert!(shows(&mut w.rt, "✓ Saved"));
+    assert!(save(&mut w), "it is as the service has it");
+    assert_eq!(node(&mut w, "settings:about:text")["value"], "Call me Sam.");
+    // Another window changed it: this one, with nothing typed, follows.
+    *state.lock().expect("lock") = json!({"text": "Call me Alex."});
+    w.service.send(json!({"type": "about_you_changed"}));
+    settle(&mut w.rt, |a| {
+        (a.state.pages.get(native::settings_about::ABOUT))
+            .is_some_and(|n| n["text"] == "Call me Alex.")
+    });
+    rest(&mut w.rt);
+    assert_eq!(
+        node(&mut w, "settings:about:text")["value"],
+        "Call me Alex."
+    );
+    // One that is refused stays in the box, with why.
+    w.service
+        .refuse("set_about_you", "internal", "the disk is full");
+    type_into(&mut w, "settings:about:text", " Short answers.");
+    press(&mut w, "settings-about-save");
+    idle(&mut w);
+    assert!(shows(&mut w.rt, "the disk is full"));
+    let typed = node(&mut w, "settings:about:text")["value"].clone();
+    assert!(
+        typed.as_str().is_some_and(|t| t.contains("Short answers.")),
+        "{typed}"
+    );
+    assert!(!save(&mut w));
 }
 
 // ---- Shortcuts ----
