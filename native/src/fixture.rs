@@ -625,7 +625,7 @@ struct Inner {
     refusals: HashMap<String, (String, String)>,
     /// The commands whose replies wait to be let go, and the replies that wait, with the window
     /// each is for.
-    holding: HashMap<String, Vec<(u64, String)>>,
+    holding: HashMap<String, Vec<(u64, String, Vec<Value>)>>,
 }
 
 struct Shared {
@@ -817,8 +817,8 @@ impl Fixture {
             .insert(command.to_owned(), (code.to_owned(), message.to_owned()));
     }
 
-    /// From now on a reply to `command` is made and kept back, until [`Fixture::release`]: an
-    /// answer that comes late.
+    /// From now on a reply to `command` is made and kept back, with the frames that follow it,
+    /// until [`Fixture::release`]: an answer that comes late.
     pub fn hold(&self, command: &str) {
         let mut inner = self.shared.inner.lock().expect("lock");
         inner.holding.entry(command.to_owned()).or_default();
@@ -833,8 +833,11 @@ impl Fixture {
             .expect("lock")
             .holding
             .remove(command);
-        for (window, reply) in held.into_iter().flatten() {
+        for (window, reply, frames) in held.into_iter().flatten() {
             self.shared.write_line_to(window, &reply);
+            for frame in frames {
+                self.shared.write(&frame);
+            }
         }
     }
 
@@ -943,7 +946,10 @@ fn serve(listener: UnixListener, shared: Arc<Shared>) {
                 let (reply, frames) = answer(&shared, &request);
                 let command = request["type"].as_str().unwrap_or_default();
                 match shared.inner.lock().expect("lock").holding.get_mut(command) {
-                    Some(held) => held.push((window, reply)),
+                    Some(held) => {
+                        held.push((window, reply, frames));
+                        continue;
+                    }
                     None => shared.write_line_to(window, &reply),
                 }
                 for frame in frames {
