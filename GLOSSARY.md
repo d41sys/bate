@@ -72,6 +72,10 @@ _Avoid_: pane, panel, view, block
 A tool server that a bot can call.
 _Avoid_: integration, plugin
 
+**Bundle**:
+A tool server installed from one file, with the hosts it may reach. A recipe attaches it to a bot as a connector.
+_Avoid_: plugin, extension, package
+
 **Read-only mark**:
 What a connector says of a tool of its own that only reads. It is the connector's claim, not checked; at the level "read-only tools without asking" a marked tool runs without a question once the person has confirmed it.
 _Avoid_: safe tool, trusted tool

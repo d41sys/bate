@@ -51612,6 +51612,7 @@ fn a_switched_off_plugin_is_refused_and_stays_off_after_a_restart() {
     assert_eq!(row["usedBy"], json!([bot]), "{row}");
     let connector = w.ok("list_connectors", json!({"bot": bot}))["connectors"][0].clone();
     assert_eq!(connector["error"], "its add-on is switched off");
+    assert_eq!(connector["health"], "switched_off", "{connector}");
     let refused = w.err("call_plugin_tool", net_call("fetch", "http://127.0.0.1:1/"));
     assert_eq!(refused["code"], "plugin_disabled", "{refused}");
     let refused = w.err(

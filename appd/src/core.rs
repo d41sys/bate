@@ -7510,6 +7510,7 @@ impl Core {
                         if crate::plugins::attaches(c)
                             && crate::plugins::read_installed(&c.name).is_ok_and(|p| !p.enabled)
                         {
+                            shown["health"] = json!("switched_off");
                             shown["error"] = json!("its add-on is switched off");
                         }
                         let prefix = format!("{}__", c.name);
