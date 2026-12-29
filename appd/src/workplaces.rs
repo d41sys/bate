@@ -7,9 +7,9 @@
 use crate::core::check_connector_name;
 use crate::skills::{self, Limits};
 use crate::store::Workplace;
-use crate::sys::Dir;
 use crate::{download, egress};
 use crate::{paths, sys};
+use proto::dir::Dir;
 use proto::skills::Skill;
 use ring::digest;
 use serde::{Deserialize, Serialize};

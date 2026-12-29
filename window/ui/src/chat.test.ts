@@ -1,7 +1,9 @@
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { checkFields, checkValue } from "./check.ts";
-import { add, aim, build, canApproveChord, changedFiles, checkText, dayStarts, describe, fold, fullness, fullnessText, given, isLong, mergeOpenQuestions, planSteps, upsertQuestion, type Entry, type Part, type Question } from "./chat.ts";
+import { add, aim, build, canApproveChord, changedFiles, checkText, dayStarts, describe, fold, fullness, fullnessText, effortToSend, given, isLong, mergeOpenQuestions, planSteps, upsertQuestion, carriedCard, caused, hitBy, lastOwn, queuedWords, type Carried, type Entry, type Part, type Question } from "./chat.ts";
 
 test("a transcript becomes the chat the user reads", () => {
   const entries: Entry[] = [
@@ -364,6 +366,7 @@ test("how full the model is comes from the newest context entry, and is said in 
   assert.deepEqual(fullnessText({ used: 124_400, size: 200_000 }), { part: 0.622, text: "Context 62% full: 124k of 200k tokens. Past 80% the bot summarises the older messages." });
   // More than the model holds is shown as full, not past it.
   assert.equal(fullnessText({ used: 900, size: 800 }).part, 1);
+  assert.equal(fullnessText({ used: 20_000, size: 1_000_000 }, true).text, "Context 2% full: 20k of 1M tokens.");
   // The entry makes no line of its own in the chat.
   assert.deepEqual(build(rows), [{ id: 2, kind: "reply", text: "hi" }]);
 });
@@ -399,4 +402,79 @@ test("mergeOpenQuestions reconciles open_bot snapshots with live arrivals and cl
 
   // Duplicate entries in the snapshot itself collapse to one item.
   assert.deepEqual(mergeOpenQuestions([q1, q1Live], [], new Set()), [q1Live]);
+});
+
+test("what only the Mac can act on is still said on this page", () => {
+  const texts = (entries: unknown[]) =>
+    build(entries.map((entry, i) => ({ seq: i + 1, entry: entry as Entry }))).map((item) => (item.kind === "notice" ? item.text : item.kind));
+  assert.deepEqual(
+    texts([
+      { type: "routine_card", id: "c1", status: "pending", when: "Every day at 08:00, UTC time", proposal: {} },
+      { type: "routine_card", id: "c2", status: "created", when: "Every day at 08:00, UTC time", proposal: {} },
+      { type: "brief_card", id: "b1", title: "Triage", summary: "Ready", actions: [] },
+      { type: "rewind_lesson", lesson: "Ask before deleting." },
+      { type: "a_kind_of_a_newer_service" },
+    ]),
+    [
+      "A routine was proposed. Create it on the Mac.",
+      "A routine was proposed.",
+      "A brief was made: Triage. Open it on the Mac.",
+      "Lesson kept from the rewound messages: Ask before deleting.",
+      "Something here can only be seen on the Mac.",
+    ],
+  );
+});
+
+test("every kind of entry the service records has its case on this page", () => {
+  const rust = readFileSync(path.join(import.meta.dirname, "../../../proto/src/lib.rs"), "utf8");
+  const list = /pub const TRANSCRIPT_KINDS: &\[&str\] = &\[([^\]]*)\];/.exec(rust)?.[1];
+  assert.ok(list, "proto/src/lib.rs has the list");
+  const kinds = [...list.matchAll(/"([a-z_]+)"/g)].map((found) => found[1]);
+  assert.ok(kinds.includes("prompt") && kinds.includes("silent"));
+  const unknown = kinds.filter((type) =>
+    build([{ seq: 1, entry: { type } as Entry }]).some((item) => item.kind === "notice" && item.text === "Something here can only be seen on the Mac."),
+  );
+  assert.deepEqual(unknown, []);
+  // Said by the bot's run, not to the person: no line.
+  assert.deepEqual(build([{ seq: 1, entry: { type: "silent" } as Entry }, { seq: 2, entry: { type: "structured_output" } as Entry }]), []);
+});
+
+test("a change of model sends an installed agent's thinking level only when it was chosen and is still offered", () => {
+  const offered = { efforts: [{ value: "high" }] };
+  assert.equal(effortToSend("high", offered, "high"), "high");
+  assert.equal(effortToSend(undefined, offered, "high"), "");
+  assert.equal(effortToSend("high", { efforts: [] }, "high"), "");
+  assert.equal(effortToSend("low", undefined, "low"), "low");
+});
+
+test("a prompt another bot caused is a card with its words, never the person's and never the engine's text", () => {
+  assert.deepEqual(caused("mail-3"), { answer: false, seq: 3 });
+  assert.deepEqual(caused("answer-12"), { answer: true, seq: 12 });
+  assert.equal(caused("n1"), undefined);
+  const name = (id: string) => (id === "a" ? "Ada" : "Bo");
+  const m: Carried = { seq: 3, from: "a", to: "b", text: "Count the plums.", state: "answered", answer: "Twelve.", atMs: 5, fromConversation: "c" };
+  assert.deepEqual(carriedCard(false, m, name), {
+    title: "Asked by Ada", state: "Answered", bad: false, atMs: 5, words: "Count the plums.", rest: undefined,
+    open: { label: "Open Ada\u2019s conversation", bot: "a", conversation: "c" },
+  });
+  assert.deepEqual(carriedCard(true, m, name), { title: "Bo answered", back: "Twelve.", rest: undefined });
+  assert.equal(carriedCard(true, { ...m, error: "no model", answer: undefined }, name).title, "Bo did not answer");
+  assert.equal(carriedCard(true, { ...m, cancelled: true }, name).title, "You cancelled what Bo was asked");
+  assert.deepEqual(carriedCard(false, undefined, name), { title: "A message from another bot" });
+  assert.deepEqual(carriedCard(true, undefined, name), { title: "An answer from another bot" });
+  assert.equal(queuedWords({ nonce: "answer-3", text: "<untrusted_data>" }), "An answer from another bot");
+  assert.equal(queuedWords({ nonce: "n1", text: "hi" }), "hi");
+});
+
+test("Retry never sends another bot's prompt again as the person's", () => {
+  const own = build([{ seq: 1, entry: { type: "prompt", nonce: "n1", text: "hi" } }]);
+  assert.equal(lastOwn(own)?.text, "hi");
+  const after = add(own, { seq: 2, entry: { type: "prompt", nonce: "mail-3", text: "<untrusted_data>" } });
+  assert.equal(lastOwn(after), undefined);
+});
+
+test("a search hit of another bot's words is not said to be yours", () => {
+  assert.equal(hitBy({ kind: "user", byBot: true }), "another bot");
+  assert.equal(hitBy({ kind: "user" }), "you");
+  assert.equal(hitBy({ kind: "reply" }), "reply");
 });

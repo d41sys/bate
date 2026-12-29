@@ -1,15 +1,15 @@
 //! Read-only context window inspector popover (`context_report`).
 //!
 //! Shows aggregate token usage across system instructions, memory, skills, connectors, history,
-//! and tool outputs, plus the input budget and compaction threshold, styled strictly with Zinc
+//! and tool outputs, plus the input budget and compaction threshold, styled strictly with Bate's
 //! tokens.
 
 use crate::app::App;
-use crate::controls::{self, words};
+use crate::controls::{self, Tip, words};
 use crate::icons::{Glyph, sign};
 use crate::state::ContextReport;
 use crate::tokens::*;
-use weft::{Align, Cross, El, Justify, Placement, Role, Shadow, Side, col, el, overlay, row, text};
+use weft::{Align, Cross, El, Justify, Placement, Role, Side, col, el, overlay, row, text};
 
 type V = El<App>;
 
@@ -73,19 +73,11 @@ pub fn button(app: &App, k: &Tokens) -> Option<V> {
         return None;
     }
     Some(
-        controls::button(k, BUTTON.to_owned(), "Inspect context window", false)
-            .h(CONTROL_H)
-            .pad_xy(SPACE_2, 0.0)
-            .gap(SPACE_1)
-            .hover_fill(k.bg_hover)
-            .on_press(|app: &mut App| app.toggle(crate::app::Popover::Context))
-            .child(
-                text("Context")
-                    .font_size(SIZE_SMALL)
-                    .line_height(LEADING_SMALL)
-                    .weight(500)
-                    .color(k.fg_muted),
-            ),
+        super::meter::empty(k)
+            .key(BUTTON)
+            .role(Role::Button)
+            .label("Inspect context window")
+            .tip("Inspect context window"),
     )
 }
 
@@ -105,6 +97,8 @@ pub fn popover(app: &App, k: &Tokens) -> V {
         .key(POPOVER)
         .role(Role::Dialog)
         .label("Context window breakdown")
+        .enter(crate::controls::arrive())
+        .exit(crate::controls::arrive())
         .anchor(anchor)
         .placement(
             Placement::default()
@@ -117,8 +111,8 @@ pub fn popover(app: &App, k: &Tokens) -> V {
         .gap(SPACE_2)
         .pad(SPACE_3)
         .fill(k.bg_raised)
-        .radius(RADIUS_L)
-        .shadows(shadow_2(k.scheme));
+        .radius(RADIUS_BUBBLE)
+        .shadows(edge(k.scheme));
 
     let head = row()
         .align(Align::Center)
@@ -241,8 +235,7 @@ fn report_body(report: &ContextReport, k: &Tokens) -> V {
         .gap(SPACE_1)
         .pad_xy(SPACE_2, SPACE_2)
         .radius(RADIUS_M)
-        .fill(k.bg_soft)
-        .shadow(Shadow::inset(0.0, 0.0, 0.0, 1.0, k.border));
+        .fill(k.bg_soft);
 
     let seg_total = report.total_tokens.max(1);
     for seg in &report.segments {

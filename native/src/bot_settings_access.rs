@@ -9,7 +9,7 @@ use crate::forms::{self, Kind};
 use crate::state::ExtraFolder;
 use crate::tokens::*;
 use serde_json::json;
-use weft::{Align, Color, El, OpenOptions, col, row, text};
+use weft::{Align, El, OpenOptions, col, row, text};
 
 type V = El<App>;
 
@@ -88,22 +88,6 @@ fn remove_extra_folder(app: &mut App, index: usize) {
     save_extra_folders(app, &bot.id, &next);
 }
 
-/// Quiet Zinc or amber badge for an extra folder's access level.
-fn access_badge(label: &str, fill: Color, ink: Color) -> V {
-    row()
-        .shrink(0.0)
-        .pad_xy(SPACE_2, 0.0)
-        .radius(RADIUS_S)
-        .fill(fill)
-        .child(
-            text(label)
-                .font_size(SIZE_SMALL)
-                .line_height(LEADING)
-                .weight(WEIGHT_STRONG)
-                .color(ink),
-        )
-}
-
 /// Renders the extra mounted folders list and add-folder controls beside the disk/sandbox setting.
 fn extra_folders_rows(cx: Ctx<'_>) -> Vec<V> {
     let Some(folders) = cx.bot.extra_folders.as_deref() else {
@@ -124,9 +108,9 @@ fn extra_folders_rows(cx: Ctx<'_>) -> Vec<V> {
     let mut content = col().gap(SPACE_2);
     for (idx, folder) in folders.iter().enumerate() {
         let badge = if folder.read_only {
-            access_badge("Read-only", k.bg_soft, k.fg_muted)
+            crate::controls::tag(k, "Read-only", weft_kit::Tone::Neutral)
         } else {
-            access_badge("Read & write", k.warn_soft, k.warn)
+            crate::controls::tag(k, "Read & write", weft_kit::Tone::Warning)
         };
         let remove = forms::action(
             k,
@@ -168,6 +152,7 @@ fn extra_folders_rows(cx: Ctx<'_>) -> Vec<V> {
         "",
     )
     .placeholder("Pick a folder, or type its full path")
+    .build(cx.ui)
     .w(0.0)
     .grow(1.0);
     let pick_btn = forms::action(
@@ -292,7 +277,8 @@ pub fn files_and_network(cx: Ctx<'_>) -> V {
             &bot.network.clone().unwrap_or_default().join("\n"),
             4,
         )
-        .placeholder("example.com");
+        .placeholder("example.com")
+        .build(cx.ui);
         rows.push(
             row_of(cx, "Hosts")
                 .hint(Hint::Plain(format!("{HOSTS_HINT} The hosts of the bot's project are added. A tool that ignores the proxy Bate sets cannot connect. The bot's model is reached as before. Needs the folder limit (not the whole disk).")))

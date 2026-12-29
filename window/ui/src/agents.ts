@@ -46,3 +46,10 @@ export function agentChoice(saved: string[] | null | undefined, agents: Agent[])
   if (!saved?.length) return OWN;
   return agents.find((a) => a.command.length === saved.length && a.command.every((word, i) => word === saved[i]))?.label ?? OTHER;
 }
+
+/** What an installed agent is given of the notes, by how it is run: `cli <name>` is started for each turn and given none, and only `claude` and `codex` have Bate's tools to read them with. */
+export function agentNotes(command: string[]): string {
+  if (command[0] !== "cli") return "An installed agent is given these notes and the project's when a new conversation starts, so a change reaches it in the next one. It also keeps a memory of its own.";
+  if (command[1] === "claude" || command[1] === "codex") return "This agent is not given these notes when it starts. It can read and write the bot's own through Bate's tools, not the project's. It also keeps a memory of its own.";
+  return "This agent is not given these notes or the project's: it keeps a memory of its own.";
+}

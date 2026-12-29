@@ -3,17 +3,16 @@
 size 1000 760
 settle
 press attach
+press add-menu:0
 expect-panel open attach
 panel-cancel
 press addons
 wait
-press page-menu
 press page-menu-list:1
 wait
 press skills-choose
 expect-panel open skills-folder
 panel-cancel
-press page-menu
 press page-menu-list:2
 wait
 press workplaces-choose

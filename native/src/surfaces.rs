@@ -14,10 +14,8 @@ use crate::state::Project;
 use crate::tokens::*;
 use serde_json::{Value, json};
 use std::collections::HashSet;
-use weft::{
-    Align, Color, Cx, El, Justify, Role, Shadow, Span, Track, col, el, rich, row, span, text,
-    wrap_row,
-};
+use weft::{Align, Cx, El, Justify, Role, Span, Track, col, el, rich, row, span, text, wrap_row};
+use weft_kit::Tone as KitTone;
 
 type V = El<App>;
 
@@ -671,12 +669,13 @@ pub fn body(app: &App, _cx: &Cx, k: &Tokens, project: &Project) -> V {
                         .w_full()
                         .pad_xy(SPACE_2, SPACE_2)
                         .justify(weft::Justify::Start)
-                        .fill(if on {
-                            k.bg_current
-                        } else {
+                        .fill(weft::Color::TRANSPARENT)
+                        .hover_fill(if on {
                             weft::Color::TRANSPARENT
+                        } else {
+                            k.bg_hover
                         })
-                        .hover_fill(if on { k.bg_current } else { k.bg_hover })
+                        .children(on.then(|| controls::chosen(k, "surfaces", &uri)))
                         .child(
                             col()
                                 .w(0.0)
@@ -698,7 +697,7 @@ pub fn body(app: &App, _cx: &Cx, k: &Tokens, project: &Project) -> V {
 // ---- The surface in the pane ----
 
 /// A button of the surface's tools: small ghost buttons for the pager, plain ones for the tools.
-fn tools(app: &App, k: &Tokens, p: &Part) -> V {
+fn tools(cx: &Cx, app: &App, k: &Tokens, p: &Part) -> V {
     let selected = app.projects.pane.view.selected.clone();
     let mut r = wrap_row()
         .key("surface-tools")
@@ -724,8 +723,9 @@ fn tools(app: &App, k: &Tokens, p: &Part) -> V {
                         forms::field(app, k, &key, &a.label, "")
                             .placeholder(&a.label)
                             .max_len(2000)
-                            .min_w(CONTROL_W)
-                            .on_submit(move |app: &mut App, _| submit2(app)),
+                            .on_submit(move |app: &mut App, _| submit2(app))
+                            .build(cx)
+                            .min_w(CONTROL_W),
                     )
                     .child(
                         forms::action(
@@ -802,8 +802,8 @@ fn target_of(app: &App, drawn: &Option<String>) -> Option<String> {
         .or_else(|| drawn.clone())
 }
 
-/// `[aria-selected]`: a row, node or line that can be chosen is filled when it is chosen, and
-/// has a bar at its start (`inset 3px 0 0 ink`). A press chooses it, a double click opens it.
+/// `[aria-selected]`: a row, node or line that can be chosen is filled when it is chosen.
+/// A press chooses it, a double click opens it.
 fn pickable(k: &Tokens, id: &str, on: bool, key: String, cell: V, first: bool) -> V {
     let (press_id, key_id, open_id) = (id.to_owned(), id.to_owned(), id.to_owned());
     let mut c = cell
@@ -832,9 +832,6 @@ fn pickable(k: &Tokens, id: &str, on: bool, key: String, cell: V, first: bool) -
                 }
                 _ => false,
             });
-        if on {
-            c = c.shadow(Shadow::inset(3.0, 0.0, 0.0, 0.0, k.ink));
-        }
     }
     c
 }
@@ -1008,21 +1005,21 @@ fn code(app: &App, k: &Tokens, lines: &[String], p: &Part) -> V {
     c
 }
 
-fn severity_style(severity: &str, k: &Tokens) -> (&'static str, Color, Color, Color) {
+fn severity_style(severity: &str) -> (&'static str, KitTone) {
     match severity.to_ascii_lowercase().as_str() {
-        "error" | "danger" | "critical" => ("Error", k.danger.with_alpha(0.14), k.danger, k.danger),
-        "warn" | "warning" => ("Warning", k.warn_soft, k.warn, k.warn),
-        "success" | "ok" => ("Done", k.diff_add, k.fg, k.ink),
-        _ => ("Notice", k.bg_soft_2, k.fg_muted, k.ink),
+        "error" | "danger" | "critical" => ("Error", KitTone::Danger),
+        "warn" | "warning" => ("Warning", KitTone::Warning),
+        "success" | "ok" => ("Done", KitTone::Success),
+        _ => ("Notice", KitTone::Neutral),
     }
 }
 
-fn status_style(status: &str, k: &Tokens) -> (Color, Color) {
+fn status_tone(status: &str) -> KitTone {
     match status.to_ascii_lowercase().as_str() {
-        "error" | "failed" | "danger" => (k.danger.with_alpha(0.14), k.danger),
-        "warn" | "warning" | "waiting" | "paused" => (k.warn_soft, k.warn),
-        "done" | "ok" | "ready" | "running" => (k.diff_add, k.fg),
-        _ => (k.bg_soft_2, k.fg_muted),
+        "error" | "failed" | "danger" => KitTone::Danger,
+        "warn" | "warning" | "waiting" | "paused" => KitTone::Warning,
+        "done" | "ok" | "ready" | "running" => KitTone::Success,
+        _ => KitTone::Neutral,
     }
 }
 
@@ -1033,20 +1030,8 @@ fn notice_card(
     body: &str,
     metrics: &[(String, String)],
 ) -> V {
-    let (sev_label, pill_fill, pill_ink, bar_ink) = severity_style(severity, k);
-    let pill = row()
-        .key("surface-notice-severity")
-        .shrink(0.0)
-        .pad_xy(SPACE_2, SPACE_0)
-        .radius(RADIUS_PILL)
-        .fill(pill_fill)
-        .child(
-            text(sev_label)
-                .font_size(SIZE_SMALL)
-                .line_height(LEADING_SMALL)
-                .weight(WEIGHT_STRONG)
-                .color(pill_ink),
-        );
+    let (sev_label, tone) = severity_style(severity);
+    let pill = crate::controls::tag(k, sev_label, tone).key("surface-notice-severity");
     let mut head = row()
         .key("surface-notice-head")
         .gap(SPACE_2)
@@ -1061,15 +1046,12 @@ fn notice_card(
                 .grow(1.0),
         );
     }
-    let mut card_shadows = shadow_1(k.scheme);
-    card_shadows.push(Shadow::inset(3.0, 0.0, 0.0, 0.0, bar_ink));
     let mut card = col()
         .key("surface-notice-card")
         .gap(SPACE_3)
         .pad(SPACE_4)
         .radius(RADIUS_L)
-        .fill(k.bg_raised)
-        .shadows(card_shadows)
+        .fill(k.bg_card)
         .child(head);
     if !body.is_empty() {
         card = card.child(words(body, SIZE_UI, LEADING, k.fg).key("surface-notice-body"));
@@ -1182,8 +1164,7 @@ fn frame_section_view(k: &Tokens, index: usize, section: &FrameSection) -> V {
         .gap(SPACE_2)
         .pad(SPACE_3)
         .radius(RADIUS_M)
-        .fill(k.bg_raised)
-        .shadows(shadow_0(k.scheme));
+        .fill(k.bg_card);
     match section {
         FrameSection::KeyValue { heading, entries } => {
             if let Some(h) = heading {
@@ -1318,21 +1299,9 @@ fn frame_surface(
                 );
             }
             if let Some(status) = status {
-                let (fill, ink) = status_style(status, k);
                 top = top.child(
-                    row()
-                        .key("surface-frame-status")
-                        .shrink(0.0)
-                        .pad_xy(SPACE_2, SPACE_0)
-                        .radius(RADIUS_PILL)
-                        .fill(fill)
-                        .child(
-                            text(status.to_owned())
-                                .font_size(SIZE_SMALL)
-                                .line_height(LEADING_SMALL)
-                                .weight(WEIGHT_STRONG)
-                                .color(ink),
-                        ),
+                    crate::controls::tag(k, status, status_tone(status))
+                        .key("surface-frame-status"),
                 );
             }
             head_col = head_col.child(top);
@@ -1352,7 +1321,7 @@ fn frame_surface(
 }
 
 /// The surface that is open, drawn as the pane's content.
-pub fn view(app: &App, k: &Tokens) -> V {
+pub fn view(cx: &Cx, app: &App, k: &Tokens) -> V {
     let Some(p) = part(app) else {
         let why = app.state.pages.error(READ);
         return match why {
@@ -1373,7 +1342,7 @@ pub fn view(app: &App, k: &Tokens) -> V {
         .key("surface")
         .grow(1.0)
         .h(0.0)
-        .child(tools(app, k, &p));
+        .child(tools(cx, app, k, &p));
     if let Some(why) = app.state.pages.error(READ) {
         c = c.child(
             forms::error(k, why)

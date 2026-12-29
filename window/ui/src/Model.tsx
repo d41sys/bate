@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { inShell, listen, request } from "./service.ts";
+import { effortToSend } from "./chat.ts";
 import { modelChoices } from "./models.ts";
 import type { Bot } from "./types.ts";
 import { Check, ChevronDown } from "./icons.ts";
@@ -92,18 +93,24 @@ export function Model({ bot, bots }: { bot: Bot; bots: Bot[] }) {
     };
   }, [open]);
 
-  const model = bot.model ?? "";
-  const effort = bot.effort ?? "";
-  const { models, typed } = modelChoices(serverModels, bots.flatMap((b) => (b.model ? [b.model] : [])), model, query);
+  // An installed agent takes the models it lists, by its own names, and no other.
+  const offered = bot.agent ? bot.agentModels : undefined;
+  const model = bot.model ?? offered?.model ?? "";
+  const effort = bot.effort ?? offered?.effort ?? "";
+  const nameOf = (list: { value: string; name: string }[] | undefined, value: string) => list?.find((c) => c.value === value)?.name ?? value;
+  const listed = modelChoices(serverModels, bots.flatMap((b) => (b.model ? [b.model] : [])), model, query);
+  const wanted = query.trim().toLowerCase();
+  const models = offered ? offered.models.filter((m) => m.name.toLowerCase().includes(wanted)).map((m) => m.value) : listed.models;
+  const typed = offered ? undefined : listed.typed;
   // An empty model: back to the engine's default, effort with it.
   const save = (m: string, e: string, done?: () => void) =>
     request("set_model", { bot: bot.id, model: m, ...(m && e && { effort: e }) }).then(
       () => { setError(""); done?.(); },
       (err: Error) => setError(err.message),
     );
-  const pick = (m: string) => save(m, effort, () => setOpen(false));
+  const pick = (m: string) => save(m, effortToSend(bot.effort, offered, effort), () => setOpen(false));
 
-  const row = (m: string, label = m) => (
+  const row = (m: string, label = nameOf(offered?.models, m)) => (
     <li key={m}>
       <button type="button" role="option" aria-selected={m === model} className="row plain" onClick={() => pick(m)}>
         <span className="label"><span>{label}</span></span>
@@ -111,8 +118,10 @@ export function Model({ bot, bots }: { bot: Bot; bots: Bot[] }) {
       </button>
     </li>
   );
+  const shown = nameOf(offered?.models, model);
+  const level = nameOf(offered?.efforts, effort);
   const tip = model
-    ? `This bot uses ${model}${effort ? `, thinking ${effort}` : ""}. Other bots keep their own.`
+    ? `This bot uses ${shown}${level ? `, thinking ${level}` : ""}. Other bots keep their own.`
     : "App default: this bot has no model of its own";
   return (
     <div className="menu" ref={wrap}>
@@ -121,7 +130,7 @@ export function Model({ bot, bots }: { bot: Bot; bots: Bot[] }) {
         type="button"
         className="small chip"
         data-tip={tip}
-        aria-label={`Model: ${model || "app default"}. ${model ? "This bot" : "App default"}`}
+        aria-label={`Model: ${shown || "app default"}. ${model ? "This bot" : "App default"}`}
         aria-haspopup="dialog"
         aria-expanded={open}
         onClick={() => {
@@ -129,7 +138,7 @@ export function Model({ bot, bots }: { bot: Bot; bots: Bot[] }) {
           setOpen(!open);
         }}
       >
-        <span>{model || "App default"}</span> <ChevronDown />
+        <span>{shown || "App default"}</span> <ChevronDown />
       </button>
       {open && (
         <div className="popover" role="dialog" aria-label="Model and thinking for this bot">
@@ -137,7 +146,7 @@ export function Model({ bot, bots }: { bot: Bot; bots: Bot[] }) {
             autoFocus
             type="search"
             aria-label="Search models"
-            placeholder={serverModels.length ? "Search models" : "Search, or type a model's name"}
+            placeholder={offered || serverModels.length ? "Search models" : "Search, or type a model's name"}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={(e) => {
@@ -148,27 +157,35 @@ export function Model({ bot, bots }: { bot: Bot; bots: Bot[] }) {
             }}
           />
           <ul role="listbox" aria-label="Models">
-            {!query.trim() && row("", "App default")}
+            {!offered && !query.trim() && row("", "App default")}
             {models.map((m) => row(m))}
             {typed && row(typed, `Use “${typed}”`)}
           </ul>
           {query.trim() && !models.length && !typed && <p className="note">No model matches.</p>}
-          <label>
-            Thinking{" "}
-            <select value={effort} disabled={!model} aria-describedby={model ? undefined : "effort-why"} onChange={(e) => void save(model, e.target.value)}>
-              <option value="">default</option>
-              {EFFORTS.map((e) => <option key={e}>{e}</option>)}
-            </select>
-          </label>
-          {!model && <small id="effort-why">Choose a model first: the thinking effort is set with it.</small>}
+          {(!offered || offered.efforts.length > 0) && (
+            <label>
+              Thinking{" "}
+              <select value={effort} disabled={!model} aria-describedby={model ? undefined : "effort-why"} onChange={(e) => void save(model, e.target.value)}>
+                {offered ? (
+                  offered.efforts.map((e) => <option key={e.value} value={e.value}>{e.name}</option>)
+                ) : (
+                  <>
+                    <option value="">default</option>
+                    {EFFORTS.map((e) => <option key={e}>{e}</option>)}
+                  </>
+                )}
+              </select>
+            </label>
+          )}
+          {!model && (!offered || offered.efforts.length > 0) && <small id="effort-why">Choose a model first: the thinking effort is set with it.</small>}
           {error && <span className="error" role="alert">{error}</span>}
-          {listError && (
+          {listError && !offered && (
             <span className="error" role="alert">
               The model list could not be read: {listError}{" "}
               <button type="button" onClick={loadModels}>Try again</button>
             </span>
           )}
-          {onPlan && (
+          {onPlan && !offered && (
             <small>
               Using ChatGPT plan. <a href="https://chatgpt.com/settings/usage" target="_blank" rel="noreferrer">Manage usage</a>
             </small>

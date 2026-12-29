@@ -7,7 +7,7 @@
 use native::app::{App, COMPOSER, LOG, picture_now};
 use native::bridge::Bridge;
 use native::fixture::{Data, Fixture};
-use native::window::{runtime, settle};
+use native::window::{rest, runtime, settle};
 use native::zone::Zone;
 use serde_json::Value;
 use weft::Runtime;
@@ -56,7 +56,7 @@ pub fn opened(bot: &str) -> World {
     settle(&mut w.rt, move |a| {
         a.state.loaded && a.state.open.as_ref().is_some_and(|o| o.bot == id) && a.state.idle()
     });
-    w.rt.finish_rows();
+    rest(&mut w.rt);
     w
 }
 
@@ -122,7 +122,7 @@ pub fn page_sized_with(size: (f32, f32), bot: &str) -> World {
     let app = App::new(bridge, Zone::Fixed(0), Some(picture_now()), Some(bot));
     let mut rt = runtime(app, size, 1.0, true);
     settle(&mut rt, native::window::picture_ready);
-    rt.finish_rows();
+    rest(&mut rt);
     World { rt, service }
 }
 
@@ -216,7 +216,7 @@ pub fn check_text(rt: &mut Runtime<App>, at: Bounds, text: &str, font: f32, line
 /// Presses `key`, which must be there, and takes the rows in.
 pub fn press(w: &mut World, key: &str) {
     assert!(w.rt.press_key(key), "{key} is there");
-    w.rt.finish_rows();
+    rest(&mut w.rt);
 }
 
 /// The pages of a bot, in the menu its title opens.
@@ -225,11 +225,10 @@ pub const SETTINGS_PAGE: usize = 4;
 
 /// A page of the menu the title opens (`pages`): the title is pressed, then the item.
 pub fn go_page(w: &mut World, item: usize) {
-    press(w, "page-menu");
     press(w, &format!("page-menu-list:{item}"));
 }
 
-/// A page of Add-ons, by name, from its title's menu.
+/// A page of Add-ons, by name, from its tab.
 pub fn go_addons_page(w: &mut World, name: &str) {
     let item = ["Connectors", "Skills", "Workplaces", "Bundles & Recipes"]
         .iter()
@@ -252,7 +251,7 @@ pub fn has_key(rt: &mut Runtime<App>, key: &str) -> bool {
 pub fn type_into(w: &mut World, key: &str, words: &str) {
     assert!(w.rt.focus(key), "the field {key} is there");
     assert!(w.rt.type_text(words), "{key} takes text");
-    w.rt.finish_rows();
+    rest(&mut w.rt);
 }
 
 /// Waits until the service has had a request that `found` accepts, and gives it; the window's
@@ -313,12 +312,6 @@ pub fn options_of(rt: &mut Runtime<App>, key: &str) -> Vec<String> {
     out
 }
 
-/// Whether the list of the select under `key` is shut, once it has gone from the screen.
-pub fn shut(rt: &mut Runtime<App>, key: &str) -> bool {
-    rt.advance(0.5);
-    options_of(rt, key).is_empty()
-}
-
 /// Opens the select under `key` and presses the option that says `words`.
 pub fn choose(w: &mut World, key: &str, words: &str) {
     press(w, key);
@@ -327,7 +320,10 @@ pub fn choose(w: &mut World, key: &str, words: &str) {
         .position(|o| o == words)
         .unwrap_or_else(|| panic!("`{key}` has no option `{words}`"));
     press(w, &format!("{key}:list:{at}"));
-    assert!(shut(&mut w.rt, key), "the list shuts with the choice");
+    assert!(
+        options_of(&mut w.rt, key).is_empty(),
+        "the list shuts with the choice"
+    );
 }
 
 /// The colour of the pixel at (`x`, `y`) of the window's picture, or `None` where there is no GPU.
@@ -393,4 +389,29 @@ pub fn insets_in(rt: &mut Runtime<App>, at: Bounds) -> Vec<Inset> {
             _ => None,
         })
         .collect()
+}
+
+/// The category `id` of Settings, the one group the page shows.
+pub fn category(w: &mut World, id: &str) {
+    press(w, &format!("settings-nav-{id}"));
+    w.rt.finish_rows();
+}
+
+/// The keys of the elements that start with `prefix`.
+pub fn keys_with(rt: &mut Runtime<App>, prefix: &str) -> Vec<String> {
+    fn walk(node: &Value, prefix: &str, out: &mut Vec<String>) {
+        if let Some(key) = node["key"].as_str().filter(|k| k.starts_with(prefix)) {
+            out.push(key.to_owned());
+        }
+        for child in node["children"].as_array().into_iter().flatten() {
+            walk(child, prefix, out);
+        }
+    }
+    let mut out = Vec::new();
+    walk(&rt.tree(), prefix, &mut out);
+    out
+}
+
+pub fn focused_key(w: &mut World) -> Option<String> {
+    w.rt.focused().map(|k| k.as_str().to_owned())
 }

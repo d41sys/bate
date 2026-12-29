@@ -1,6 +1,9 @@
 //! Live integration tests for `appd mcp serve`, `appd status`, `appd run`, and `appd browser`
 //! talking to a real `appd` daemon over its private temp Unix socket.
 
+#[path = "support/stand_ins.rs"]
+mod stand_ins;
+
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::PermissionsExt;
@@ -87,7 +90,7 @@ impl Home {
     }
 
     fn appd_cmd(&self) -> Command {
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_appd"));
+        let mut cmd = stand_ins::appd(self.path());
         cmd.env("APPD_HOME", self.path())
             .env("APPD_KEYCHAIN", self.path().join("keychain"))
             .env("APPD_ENGINE", self.path().join("fake-engine"))
@@ -99,6 +102,7 @@ impl Home {
 impl Drop for Home {
     fn drop(&mut self) {
         if !std::thread::panicking() {
+            stand_ins::assert_unreached(&self.0);
             let _ = fs::remove_dir_all(&self.0);
             return;
         }

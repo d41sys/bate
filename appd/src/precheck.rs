@@ -25,8 +25,13 @@ pub enum Checked {
     /// Exit 0, with what it printed (standard output and error together).
     Passed(String),
     /// Any other end: how it ended (`exit code 1`, `ended by a signal`, `did not end in 20 s`,
-    /// `cancelled`) and what it printed.
-    Stopped { how: String, output: String },
+    /// `cancelled`) and what it printed. `exited`: it came to its end with a code of its own,
+    /// which is how it says no.
+    Stopped {
+        how: String,
+        output: String,
+        exited: bool,
+    },
 }
 
 /// Runs `command` to its end, or until `cancel` is set or `wait` is over, which kill it. An
@@ -58,6 +63,7 @@ pub fn run(mut command: Command, cancel: &AtomicBool, wait: Duration) -> io::Res
                 return Ok(Checked::Stopped {
                     how: "cancelled".into(),
                     output: String::new(),
+                    exited: false,
                 });
             }
             None if started.elapsed() >= wait => break None,
@@ -76,6 +82,7 @@ pub fn run(mut command: Command, cancel: &AtomicBool, wait: Duration) -> io::Res
     Ok(match status {
         Some(s) if s.success() => Checked::Passed(out),
         Some(s) => Checked::Stopped {
+            exited: s.code().is_some(),
             how: match s.code() {
                 Some(code) => format!("exit code {code}"),
                 None => "ended by a signal".into(),
@@ -85,6 +92,7 @@ pub fn run(mut command: Command, cancel: &AtomicBool, wait: Duration) -> io::Res
         None => Checked::Stopped {
             how: format!("did not end in {} s", wait.as_secs()),
             output: out,
+            exited: false,
         },
     })
 }
@@ -137,7 +145,7 @@ fn killpg(child: &std::process::Child) {
 /// The first line of `out` that says something, cut to 200 characters.
 pub fn first_line(out: &str) -> Option<String> {
     let line = out.lines().map(str::trim).find(|l| !l.is_empty())?;
-    Some(line.chars().take(200).collect())
+    Some(crate::log::redacted_head(line, 200))
 }
 
 #[cfg(test)]

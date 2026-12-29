@@ -43,12 +43,11 @@ pub fn extract(running: bool, items: &[Item]) -> Option<LiveStatus> {
     if tools.is_empty() {
         return None;
     }
-    let current = tools
-        .iter()
-        .rev()
-        .copied()
+    // What a helper does is on its own line.
+    let own = || (tools.iter().rev().copied()).filter(|call| !chat::is_helpers_call(call));
+    let current = own()
         .find(|call| call.output.is_none())
-        .or_else(|| tools.last().copied())?;
+        .or_else(|| own().next())?;
     Some(LiveStatus {
         summary: format_action(current),
         step: tools.len(),
@@ -160,6 +159,7 @@ pub fn format_action(call: &Call) -> String {
                         .map(str::to_owned);
                     ("Fetching".to_owned(), target)
                 }
+                "agent" | "fan_out" => ("Asking helpers".to_owned(), None),
                 "web_search" => {
                     let target = first_str([a.get("query"), raw("query")]).map(str::to_owned);
                     ("Web search".to_owned(), target)
@@ -185,12 +185,13 @@ pub fn format_action(call: &Call) -> String {
 mod ui {
     use super::extract;
     use crate::app::App;
+    use crate::attention;
     use crate::controls::{self, Tip};
     use crate::forms::{self, Kind};
+    use crate::helpers;
     use crate::state::Bot;
     use crate::tokens::*;
-    use weft::motion::{Motion, Repeat, Transition};
-    use weft::{Align, El, Role, Shadow, el, row, text};
+    use weft::{Align, Cursor, Cx, Edges, El, Role, col, row, text};
 
     type V = El<App>;
 
@@ -200,16 +201,11 @@ mod ui {
     pub const STEP: &str = "live-status-step";
     pub const PAUSE: &str = "live-status-pause";
     pub const STOP: &str = "live-status-stop";
+    pub const HELPERS: &str = "live-status-helpers";
 
-    fn breathing() -> Transition {
-        Transition::new(Motion::ease(BEAT / 2.0).repeat(Repeat::Forever, true))
-            .opacity(0.3)
-            .scale(0.7)
-    }
-
-    /// Renders the pinned live-action status strip directly above the composer when the bot is
-    /// actively executing tool steps in the open conversation.
-    pub fn view(app: &App, bot: &Bot, k: &Tokens) -> Option<V> {
+    /// The strip directly above the composer while the bot executes tool steps in the open
+    /// conversation: what it is doing, and, while it has helpers at work, a line for each.
+    pub fn view(app: &App, cx: &Cx, bot: &Bot, k: &Tokens) -> Option<V> {
         if !app.state.loaded
             || !app.working()
             || app.state.open.as_ref().is_none_or(|o| o.bot != bot.id)
@@ -229,75 +225,104 @@ mod ui {
                     .any(|c| c.id == cid && c.busy)
             });
         let status = extract(conv_running, &app.state.items)?;
-        let mut dot = el()
-            .key(DOT)
-            .size(8.0, 8.0)
-            .shrink(0.0)
-            .radius(4.0)
-            .fill(if status.active { k.accent } else { k.fg_muted });
-        if status.active {
-            dot = dot.enter(breathing());
-        }
-        let step_label = format!("Step {}", status.step);
-        let step_badge = row()
-            .key(STEP)
-            .shrink(0.0)
-            .pad_xy(SPACE_2, SPACE_0)
-            .radius(RADIUS_PILL)
-            .fill(k.bg_soft_2)
-            .shadow(Shadow::inset(0.0, 0.0, 0.0, 1.0, k.border_strong))
-            .align(Align::Center)
-            .child(
-                text(&step_label)
-                    .max_lines(1)
-                    .font_size(SIZE_SMALL)
-                    .line_height(LEADING_SMALL)
-                    .weight(WEIGHT_STRONG)
-                    .color(k.fg_muted),
-            );
+        let at_work = app.at_work().filter(|i| !i.agents.is_empty());
+        let says = at_work
+            .and_then(|i| attention::at_work(i.agents.len()))
+            .unwrap_or(status.summary);
+        let step_badge =
+            controls::tag(k, &format!("Step {}", status.step), weft_kit::Tone::Neutral).key(STEP);
         let bot_id = bot.id.clone();
         let pause_btn = controls::small(k, PAUSE.to_owned(), "Pause", "Pause", bot.paused)
-            .shadow(Shadow::inset(0.0, 0.0, 0.0, 1.0, k.border_strong))
             .tip("Pause the bot")
             .on_press(move |app: &mut App| crate::palette::pause(app, Some(&bot_id), true));
         let stop_btn = forms::action(k, STOP, "Stop", Kind::Danger, true, true)
-            .shadow(Shadow::inset(0.0, 0.0, 0.0, 1.0, k.danger.with_alpha(0.35)))
-            .tip("Stop the turn")
+            .tip(match at_work {
+                Some(_) => "Stop the turn and its helpers",
+                None => "Stop the turn",
+            })
             .on_press(|app: &mut App| app.stop());
-
-        Some(
+        let head = row()
+            .label(&says)
+            .gap(SPACE_2)
+            .align(Align::Center)
+            .h(CONTROL_H_SMALL)
+            .pad_xy(SPACE_2, 0.0)
+            .w(0.0)
+            .grow(1.0);
+        let words = [
+            helpers::mark(
+                cx,
+                DOT.to_owned(),
+                k.lit,
+                (status.active || at_work.is_some()).then_some(0),
+            ),
+            text(&says)
+                .key(TEXT)
+                .max_lines(1)
+                .font_size(SIZE_UI)
+                .line_height(LEADING)
+                .weight(500)
+                .color(k.fg)
+                .w(0.0)
+                .grow(1.0),
+        ];
+        let line = |head: V| {
             row()
-                .key(STRIP)
-                .role(Role::Status)
-                .label(&status.summary)
-                .shrink(0.0)
                 .gap(SPACE_2)
-                .pad_xy(SPACE_3, SPACE_2)
-                .radius(RADIUS_L)
-                .fill(k.bg_soft)
-                .shadow(Shadow::inset(0.0, 0.0, 0.0, 1.0, k.border_strong))
                 .align(Align::Center)
-                .child(dot)
-                .child(
-                    text(&status.summary)
-                        .key(TEXT)
-                        .max_lines(1)
-                        .font_size(SIZE_UI)
-                        .line_height(LEADING)
-                        .weight(500)
-                        .color(k.fg)
-                        .w(0.0)
-                        .grow(1.0),
-                )
+                .shrink(0.0)
+                .child(head)
                 .child(step_badge)
                 .child(pause_btn)
-                .child(stop_btn),
+                .child(stop_btn)
+        };
+        let strip = match at_work {
+            Some(item) => {
+                let open = !app.helpers_shut;
+                controls::fold_beside(
+                    STRIP,
+                    head.radius(RADIUS_M)
+                        .hover_fill(k.bg_hover)
+                        .cursor(Cursor::Pointer)
+                        .focus_ring(k.accent)
+                        .child(controls::chevron(open, k.fg_muted))
+                        .children(words),
+                    line,
+                    open,
+                    |app: &mut App, open| app.helpers_shut = !open,
+                    || {
+                        col()
+                            .key(HELPERS)
+                            // Under the mark of the head, past its arrow.
+                            .pad_edges(Edges {
+                                top: SPACE_1,
+                                right: 0.0,
+                                bottom: 0.0,
+                                left: SPACE_2 + SIZE_SMALL + SPACE_2,
+                            })
+                            .child(helpers::lines(app, cx, item, "strip", k))
+                    },
+                )
+            }
+            None => col().key(STRIP).child(line(head.children(words))),
+        };
+        Some(
+            col()
+                .key("live-status")
+                .role(Role::Status)
+                .label(&says)
+                .shrink(0.0)
+                // What is pressed is as far from each edge, and its corner follows the tile's.
+                .pad(SPACE_2)
+                .radius(RADIUS_BUBBLE)
+                .fill(k.bg_soft)
+                .child(strip),
         )
     }
 }
 
 #[cfg(feature = "gui")]
-pub use ui::{DOT, PAUSE, STEP, STOP, STRIP, TEXT, view};
+pub use ui::{DOT, HELPERS, PAUSE, STEP, STOP, STRIP, TEXT, view};
 
 #[cfg(test)]
 mod tests {

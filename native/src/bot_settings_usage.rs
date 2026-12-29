@@ -29,6 +29,8 @@ pub struct Limit {
     pub day: Option<u64>,
     pub month: Option<u64>,
     pub stops: String,
+    /// The most one piece of work handed to another bot may use.
+    pub handover: Option<u64>,
 }
 
 impl Default for Limit {
@@ -37,6 +39,7 @@ impl Default for Limit {
             day: None,
             month: None,
             stops: "unattended".to_owned(),
+            handover: None,
         }
     }
 }
@@ -112,12 +115,18 @@ fn limit_of(typed: &str) -> Option<Value> {
 fn fields(app: &App, id: &str, usage: &Usage) -> Option<Value> {
     let saved_day = usage.limit.day.map(|n| n.to_string()).unwrap_or_default();
     let saved_month = usage.limit.month.map(|n| n.to_string()).unwrap_or_default();
+    let saved_handover = usage
+        .limit
+        .handover
+        .map(|n| n.to_string())
+        .unwrap_or_default();
     let typed = |name: &str, saved: &str| app.forms.value(&key(id, name), saved).to_owned();
     Some(json!({
         "bot": id,
         "day": limit_of(&typed("limit-day", &saved_day))?,
         "month": limit_of(&typed("limit-month", &saved_month))?,
         "stops": typed("limit-stops", &usage.limit.stops),
+        "handover": limit_of(&typed("limit-handover", &saved_handover))?,
     }))
 }
 
@@ -159,9 +168,10 @@ pub fn tokens(cx: Ctx<'_>) -> V {
         let saved_day = usage.limit.day.map(|n| n.to_string()).unwrap_or_default();
         let saved_month = usage.limit.month.map(|n| n.to_string()).unwrap_or_default();
         let day = forms::number(cx.app, k, &cx.key("limit-day"), "Limit per day", &saved_day)
-            .w(CONTROL_W_SHORT)
             .placeholder("No limit")
-            .on_submit(|app: &mut App, _| save(app));
+            .on_submit(|app: &mut App, _| save(app))
+            .build(cx.ui)
+            .w(CONTROL_W_SHORT);
         let month = forms::number(
             cx.app,
             k,
@@ -169,9 +179,10 @@ pub fn tokens(cx: Ctx<'_>) -> V {
             "Limit per month",
             &saved_month,
         )
-        .w(CONTROL_W_SHORT)
         .placeholder("No limit")
-        .on_submit(|app: &mut App, _| save(app));
+        .on_submit(|app: &mut App, _| save(app))
+        .build(cx.ui)
+        .w(CONTROL_W_SHORT);
         let id = cx.bot.id.clone();
         let stops = cx.select(
             "limit-stops",
@@ -201,6 +212,27 @@ pub fn tokens(cx: Ctx<'_>) -> V {
             row_of(cx, "The limit stops")
                 .hint("Unattended work is routines and messages from other bots and from channels. A turn that reaches the limit ends with the reason; a routine is skipped.")
                 .control(stops),
+        );
+        let saved_handover = usage
+            .limit
+            .handover
+            .map(|n| n.to_string())
+            .unwrap_or_default();
+        let handover = forms::number(
+            cx.app,
+            k,
+            &cx.key("limit-handover"),
+            "Limit per handover",
+            &saved_handover,
+        )
+        .placeholder("No limit")
+        .on_submit(|app: &mut App, _| save(app))
+        .build(cx.ui)
+        .w(CONTROL_W_SHORT);
+        rows.push(
+            row_of(cx, "Limit per handover")
+                .hint("Tokens for each piece of work this bot hands to another, with what that bot hands on. It stops bots on Bate\u{2019}s own engine; an installed agent cannot be stopped part way. Empty: no limit.")
+                .control(handover),
         );
         let valid = fields(cx.app, &cx.bot.id, &usage).is_some();
         let mut buttons = vec![

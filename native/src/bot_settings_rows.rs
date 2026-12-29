@@ -9,8 +9,7 @@ use crate::controls::words;
 use crate::forms;
 use crate::state::Bot;
 use crate::tokens::*;
-use std::rc::Rc;
-use weft::{Align, Cx, Edges, El, Justify, Placement, Role, Span, col, el, rich, row, span};
+use weft::{Align, Cx, El, Justify, Role, Span, col, el, rich, row, span, wrap_row};
 
 type V = El<App>;
 
@@ -198,8 +197,8 @@ impl Row<'_> {
                 .gap(SPACE_2)
                 .align(Align::Center)
                 .child(mark)
-                .child(words(&self.what, SIZE_UI, LEADING, k.fg)),
-            None => words(&self.what, SIZE_UI, LEADING, k.fg),
+                .child(words(&self.what, SIZE_UI, LEADING, k.fg).weight(500)),
+            None => words(&self.what, SIZE_UI, LEADING, k.fg).weight(500),
         };
         let mut name = col().child(title);
         match self.hint {
@@ -229,10 +228,12 @@ impl Row<'_> {
         });
         let mut body = match self.place {
             Place::End => {
-                let line = row()
+                // In a narrow window the control goes under the name rather than crush it.
+                let line = wrap_row()
                     .gap(SPACE_4)
+                    .line_gap(SPACE_2)
                     .align(Align::Center)
-                    .child(name.w(0.0).grow(1.0))
+                    .child(name.w(0.0).grow(1.0).min_w(NAME_MIN_W))
                     .child(
                         row()
                             .gap(SPACE_2)
@@ -341,10 +342,7 @@ pub fn thousands(n: u64) -> String {
     out
 }
 
-/// What the page asks in a dialog (`.sheet`): the scrim over the whole window, and in its middle
-/// the raised card with its words, which scroll when they are many, and its buttons under them,
-/// always in sight. Esc, a press on the scrim and the buttons that call `close` shut it; `focus` is
-/// the key of the button that holds the focus when it opens (else the first).
+/// What the page asks in a dialog, over the whole window (see [`crate::dialog::dialog`]).
 pub fn sheet(
     cx: Ctx<'_>,
     key: String,
@@ -353,70 +351,15 @@ pub fn sheet(
     actions: V,
     focus: Option<String>,
     close: impl Fn(&mut App) + 'static,
-) -> V {
-    let k = cx.k;
-    let (window_w, window_h) = cx.ui.size();
-    let room = window_h - 2.0 * SPACE_4;
-    let actions_h = CONTROL_H + SPACE_2 + SPACE_4;
-    let close: Rc<dyn Fn(&mut App)> = Rc::new(close);
-    let (dismiss, press) = (Rc::clone(&close), close);
-    let card = col()
-        .key(key.clone())
-        .role(Role::Dialog)
-        .label(title)
-        .w_full()
-        .max_w(THREAD_W)
-        .max_h(room)
-        .fill(k.bg_raised)
-        .radius(RADIUS_L)
-        .shadows(shadow_2(k.scheme))
-        // A press on the card is not one on the scrim.
-        .on_press(|_: &mut App| {})
-        .child(
-            col()
-                .key(format!("{key}-body"))
-                .scroll_y()
-                .shrink(1.0)
-                .max_h(room - actions_h)
-                .pad_edges(Edges {
-                    top: 0.0,
-                    right: SPACE_5,
-                    bottom: 0.0,
-                    left: SPACE_5,
-                })
-                .child(body.col()),
-        )
-        .child(
-            row()
-                .shrink(0.0)
-                .pad_edges(Edges {
-                    top: SPACE_2,
-                    right: SPACE_5,
-                    bottom: SPACE_4,
-                    left: SPACE_5,
-                })
-                .child(actions),
-        );
-    let mut scrim = weft::overlay()
-        .key(format!("{key}-scrim"))
-        .placement(Placement::default().margin(0.0))
-        .on_dismiss(move |app: &mut App| dismiss(app))
-        .size(window_w, window_h)
-        .pad(SPACE_4)
-        .fill(k.scrim)
-        .center()
-        .on_press(move |app: &mut App| press(app));
-    if let Some(focus) = focus {
-        scrim = scrim.initial_focus(focus);
-    }
-    scrim.child(card)
-}
-
-/// `.sheet > form > h2:first-child`.
-pub fn sheet_title(k: &Tokens, title: &str) -> V {
-    words(title, SIZE_TITLE, LEADING, k.fg)
-        .weight(WEIGHT_STRONG)
-        .role(Role::Heading)
+) -> [V; 2] {
+    let ask = crate::dialog::Ask {
+        key,
+        title: title.to_owned(),
+        body: body.col(),
+        actions,
+        focus,
+    };
+    crate::dialog::dialog(cx.k, cx.ui, ask, close)
 }
 
 /// `.sheet h3`.
@@ -442,17 +385,12 @@ pub fn sheet_list(k: &Tokens, lines: &[String]) -> V {
 
 /// `.sheet button.danger`: what cannot be taken back, on the colour of danger.
 pub fn sheet_danger(k: &Tokens, key: String, label: &str, enabled: bool) -> V {
-    crate::controls::button(k, key, label, !enabled)
-        .h(CONTROL_H)
-        .pad_xy(SPACE_3, 0.0)
-        .fill(k.danger)
-        .justify(Justify::Center)
-        .child(
-            weft::text(label)
-                .max_lines(1)
-                .font_size(SIZE_UI)
-                .line_height(LEADING)
-                .weight(500)
-                .color(k.on_danger),
-        )
+    crate::controls::action(
+        k,
+        key,
+        label,
+        crate::controls::Kind::Destroy,
+        false,
+        enabled,
+    )
 }

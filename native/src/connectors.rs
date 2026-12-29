@@ -344,10 +344,16 @@ fn address(t: &Transport) -> String {
     }
 }
 
+/// Whether the bundle it belongs to is switched off, which no retry changes.
+fn of_bundle_off(c: &Connector) -> bool {
+    c.health.as_deref() == Some("switched_off")
+}
+
 /// Whether a connector is enabled and currently in a failed, degraded, or open-circuit state
 /// that warrants a manual `retry_connector` action.
 pub fn needs_retry(c: &Connector) -> bool {
     c.enabled
+        && !of_bundle_off(c)
         && (c.error.is_some()
             || matches!(c.health.as_deref(), Some("degraded" | "open" | "failed")))
 }
@@ -358,6 +364,9 @@ pub fn needs_retry(c: &Connector) -> bool {
 pub fn state(c: &Connector, agent: bool) -> (String, bool) {
     if !c.enabled {
         return ("Off".to_owned(), false);
+    }
+    if of_bundle_off(c) {
+        return ("Off: its bundle is switched off".to_owned(), false);
     }
     if let Some(why) = &c.error {
         return (format!("Could not start: {why}"), true);
@@ -411,13 +420,9 @@ pub fn tools(c: &Connector) -> Vec<Tool> {
         .collect()
 }
 
-/// The one line of a connector's row, and how many of its copies need a look.
-pub fn summary(copies: &[&Connector], bots: usize) -> (String, usize) {
-    let on = copies.iter().filter(|c| c.enabled).count();
-    (
-        addons::on_for(on, copies.len(), bots),
-        copies.iter().filter(|c| state(c, false).1).count(),
-    )
+/// How many copies of a connector need a look.
+fn to_look_at(copies: &[&Connector]) -> usize {
+    copies.iter().filter(|c| state(c, false).1).count()
 }
 
 /// What a connector may do, one line each, as shown before it is added.
@@ -732,7 +737,7 @@ pub fn sheet(app: &App, ui: &Cx, k: &Tokens, ask: &Ask) -> Option<Content> {
                 facts: Vec::new(),
                 may: may(&draft),
                 agree: None,
-                fields: fields(app, ui, k, listed.as_ref()),
+                fields: fields(ui, app, ui, k, listed.as_ref()),
                 who: Some(who(app, &draft, &[])),
                 action: "Add".to_owned(),
                 danger: false,
@@ -822,7 +827,7 @@ fn labelled(k: &Tokens, label: &str, control: V) -> V {
 }
 
 /// The fields a new connector has of its own.
-fn fields(app: &App, ui: &Cx, k: &Tokens, listed: Option<&Value>) -> Vec<(f32, f32, V)> {
+fn fields(cx: &Cx, app: &App, ui: &Cx, k: &Tokens, listed: Option<&Value>) -> Vec<(f32, f32, V)> {
     let f = form(app);
     let mut out: Vec<(f32, f32, V)> = Vec::new();
     let fill: Vec<String> = listed.map(|e| strings(&e["fill"])).unwrap_or_default();
@@ -848,7 +853,8 @@ fn fields(app: &App, ui: &Cx, k: &Tokens, listed: Option<&Value>) -> Vec<(f32, f
             "Name",
             forms::field(app, k, NAME, "Name", "")
                 .max_len(40)
-                .on_submit(submit),
+                .on_submit(submit)
+                .build(cx),
         ),
     ));
     out.push((
@@ -877,7 +883,8 @@ fn fields(app: &App, ui: &Cx, k: &Tokens, listed: Option<&Value>) -> Vec<(f32, f
                 "Program",
                 forms::field(app, k, COMMAND, "Program", "")
                     .placeholder("npx")
-                    .on_submit(submit),
+                    .on_submit(submit)
+                    .build(cx),
             ),
         ));
         out.push((
@@ -897,7 +904,18 @@ fn fields(app: &App, ui: &Cx, k: &Tokens, listed: Option<&Value>) -> Vec<(f32, f
             labelled(
                 k,
                 "Arguments, one on each line",
-                forms::area(app, k, ARGS, "Arguments, one on each line", "", 3),
+                forms::area(app, k, ARGS, "Arguments, one on each line", "", 3).build(cx),
+            ),
+        ));
+        out.push((
+            SPACE_1,
+            SPACE_2,
+            words(
+                "Do not type a password or key here: other programs on this Mac can read a \
+                 program's arguments. Put it under Environment.",
+                SIZE_SMALL,
+                LEADING_SMALL,
+                k.fg_muted,
             ),
         ));
         out.push((
@@ -906,7 +924,7 @@ fn fields(app: &App, ui: &Cx, k: &Tokens, listed: Option<&Value>) -> Vec<(f32, f
             labelled(
                 k,
                 "Environment, KEY=VALUE on each line",
-                forms::area(app, k, ENV, "Environment, KEY=VALUE on each line", "", 3),
+                forms::area(app, k, ENV, "Environment, KEY=VALUE on each line", "", 3).build(cx),
             ),
         ));
         if let Err(why) = parse_env_lines(&f.env) {
@@ -921,7 +939,8 @@ fn fields(app: &App, ui: &Cx, k: &Tokens, listed: Option<&Value>) -> Vec<(f32, f
                 "Address",
                 forms::field(app, k, URL, "Address", "")
                     .placeholder("https://example.com/mcp")
-                    .on_submit(submit),
+                    .on_submit(submit)
+                    .build(cx),
             ),
         ));
         out.push((
@@ -938,7 +957,8 @@ fn fields(app: &App, ui: &Cx, k: &Tokens, listed: Option<&Value>) -> Vec<(f32, f
                     "Client ID (optional)",
                     forms::field(app, k, CLIENT_ID, "Client ID (optional)", "")
                         .placeholder("app-client-id")
-                        .on_submit(submit),
+                        .on_submit(submit)
+                        .build(cx),
                 ),
             ));
         }
@@ -955,7 +975,8 @@ fn fields(app: &App, ui: &Cx, k: &Tokens, listed: Option<&Value>) -> Vec<(f32, f
                     "Headers, Header: Value on each line",
                     "",
                     3,
-                ),
+                )
+                .build(cx),
             ),
         ));
         if let Err(why) = parse_header_lines(&f.headers) {
@@ -1237,7 +1258,12 @@ pub fn body(app: &App, cx: &Cx, k: &Tokens) -> V {
         let rid = row_id(&rows_of, at);
         let first = &r.users[0].1;
         let copies: Vec<&Connector> = r.users.iter().map(|(_, c)| c).collect();
-        let (text, problems) = summary(&copies, bots);
+        let on: Vec<String> = (r.users.iter())
+            .filter(|(_, c)| c.enabled)
+            .map(|(b, _)| addons::bot_name(app, b))
+            .collect();
+        let on: Vec<&str> = on.iter().map(String::as_str).collect();
+        let (text, problems) = (addons::on_for(&on, bots), to_look_at(&copies));
         let users: Vec<String> = r.users.iter().map(|(b, _)| b.clone()).collect();
         let (copy, from, name) = (first.clone(), r.users[0].0.clone(), r.name.clone());
         let has = users.clone();
@@ -1314,11 +1340,11 @@ pub fn body(app: &App, cx: &Cx, k: &Tokens) -> V {
     }
     flow.push(SPACE_2, SPACE_2, addons::rows(tiles));
     catalog::add(
+        cx,
         &mut flow,
         app,
         k,
-        "connectors",
-        None,
+        ("connectors", None),
         |e| {
             let address = transport_of(&e["transport"]).map(|t| address(&t));
             let mut lines = vec![addons::small_code(k, &address.unwrap_or_default())];

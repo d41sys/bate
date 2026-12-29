@@ -15,7 +15,7 @@ A bot the person stopped until they resume it: its turn is stopped, its routines
 _Avoid_: disabled, muted, stopped
 
 **Token limit**:
-What a bot may use per day and per month, in tokens. It stops unattended work (routines, other bots' messages, channels) or everything.
+What a bot may use per day and per month, in tokens. It stops unattended work (routines, other bots' messages, channels) or everything. A bot may also have a limit per **Handover**.
 _Avoid_: budget, quota, spend cap
 
 **Check**:
@@ -48,8 +48,16 @@ _Avoid_: persona, template
 One piece of work: a folder that a person and the project's bots share, with shared instructions and memory. It is not part of a bot; a bot is in at most one project.
 _Avoid_: workspace, group, team
 
+**Handover**:
+One piece of work a bot gives another bot with `message_bot`: what was asked, how it stands and the answer. The person sees it where it was asked and can cancel it, which also stops all that was handed on from it.
+_Avoid_: delegation, subtask, mail
+
+**Helper**:
+A short-lived worker a bot starts for one task of its own turn (`agent`, `fan_out`). It is not a bot: it has no name, conversation or permissions of its own.
+_Avoid_: subagent, delegate, worker
+
 **Room**:
-A project's one conversation: the person writes to its bots, by `@name` or to its lead, and their replies come back in one timeline.
+One conversation with several bots: a project's, or one of 2 to 6 bots the person chose. The person writes to them by `@name` or to the lead, and their replies come back in one timeline.
 _Avoid_: channel, chat
 
 **Workplace**:
@@ -63,6 +71,10 @@ _Avoid_: pane, panel, view, block
 **Connector**:
 A tool server that a bot can call.
 _Avoid_: integration, plugin
+
+**Bundle**:
+A tool server installed from one file, with the hosts it may reach. A recipe attaches it to a bot as a connector.
+_Avoid_: plugin, extension, package
 
 **Read-only mark**:
 What a connector says of a tool of its own that only reads. It is the connector's claim, not checked; at the level "read-only tools without asking" a marked tool runs without a question once the person has confirmed it.
@@ -82,6 +94,14 @@ _Avoid_: backup, archive, template
 **Routine**:
 A prompt that a bot runs on a schedule or when something triggers it.
 _Avoid_: job, automation, cron
+
+**Missed run**:
+A time at which a routine was to run, did not and will not by itself: the Mac was asleep, Bate was not running, the bot was busy, paused or at a limit, among others. The person is told once for a routine, until they run it or dismiss it; a routine that runs by minutes or hours is also caught up by its next run.
+_Avoid_: skipped job, failed run
+
+**Recipe**:
+A routine to install: its prompt, what starts it, the bundles it needs and which Apple apps it may read without asking.
+_Avoid_: template, workflow
 
 **Later turn**:
 A turn a bot sets for itself with `check_back`, in the conversation it is in, to run once at a time it names, from one minute to 90 days away. It starts with the bot's own note, under the bot's usual permissions.
@@ -104,9 +124,21 @@ A messaging service outside Bate, such as Telegram or Discord, through which peo
 Another computer or phone, paired with this Mac, that uses Bate through its page.
 
 **Quick Ask**:
-A small floating window that a global shortcut opens over any app, to ask one bot one question; the answer shows there, and it can go on in the bot's own window.
+A small floating window that a global shortcut, or the menu bar item, opens over any app, to ask one bot one question; the answer shows there, and it can go on in the bot's own window.
 _Avoid_: popup, launcher
 
 **Secret**:
 A value, such as a password, that a person types into Bate for one site and a bot's browser may type there for it. The model is never shown it.
 _Avoid_: credential, key, token (a token is a channel's or a sign-in's)
+
+**Notes vault**:
+The one folder of a person's Markdown notes that they chose. No bot writes it: bots read it and propose changes through Bate, and only Bate writes a note. A bot given the vault reads it and proposes also in its scheduled routines and channel conversations, since a proposal writes nothing, so an answer in a channel can hold text from notes; a run that only reads gets nothing.
+_Avoid_: notes folder, workspace
+
+**Note proposal**:
+A new text a bot asks to give one note of the notes vault. It is written only after the person has seen the whole difference and approved it; if the note changes first, the proposal is stale and is shown again.
+_Avoid_: draft, pending edit
+
+**Study handoff**:
+What Bate gives the Study bot when the person presses Start Study on a Brief: which bot and card it was, a topic, what the person adds, and the start of the card's summary only if the person switched it on. Never what the card's actions hold. It starts one conversation, which proposes one new note with Bate's own record of this origin.
+_Avoid_: delegation, forwarding

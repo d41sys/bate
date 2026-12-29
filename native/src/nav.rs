@@ -222,6 +222,7 @@ pub fn profile_badge(profile: Option<&str>) -> Option<String> {
 /// What a line of the palette does when it is chosen.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Do {
+    Today,
     Project(String),
     Bot(String),
     BotPage(BotPage),
@@ -230,6 +231,12 @@ pub enum Do {
     NewBot,
     NewProject,
     NewWindow,
+    /// Record a skill in the open bot's browser.
+    Teach(String),
+    /// A conversation of the open bot that expires unless it is kept.
+    Temporary,
+    /// What the open bot changed in its folder.
+    Changes,
     /// Every bot is paused (`true`) or resumed.
     Pause(bool),
     /// Switch the active bot's browser profile (`set_bot` with `browserProfile`).
@@ -355,6 +362,27 @@ pub fn choices(bots: &[Bot], projects: &[Project], front: Front<'_>) -> Vec<Choi
     if front.bot.is_some() {
         all.push(Choice::new(COMMANDS, "Find in chat", Do::Find).keys("⌘F"));
     }
+    if let Some(bot) = front.bot {
+        // What is otherwise only in a conversation's list and the message box's `+`.
+        // A second recording would drop the first, and a turn drives the same browser.
+        if !bot.recording && !bot.busy {
+            all.push(Choice::new(
+                COMMANDS,
+                format!("Teach {} a task…", bot.name),
+                Do::Teach(bot.id.clone()),
+            ));
+        }
+        all.push(Choice::new(
+            COMMANDS,
+            "New temporary conversation",
+            Do::Temporary,
+        ));
+        all.push(Choice::new(
+            COMMANDS,
+            format!("Show what {} changed", bot.name),
+            Do::Changes,
+        ));
+    }
     if let Some(bot) = front.bot
         && let Some(current) = bot.browser_profile.as_deref()
     {
@@ -390,12 +418,18 @@ pub fn choices(bots: &[Bot], projects: &[Project], front: Front<'_>) -> Vec<Choi
             Do::Addons(tab),
         ));
     }
+    all.push(Choice::new("Pages", "Today", Do::Today));
     all.push(Choice::new("Pages", "Activity", Do::Activity));
     all.push(Choice::new("Pages", "App settings", Do::AppSettings).keys("⌘,"));
     all.push(Choice::new(
         "Pages",
         "ChatGPT sign-in",
         Do::Section("chatgpt"),
+    ));
+    all.push(Choice::new(
+        "Pages",
+        "Claude API key",
+        Do::Section("claude"),
     ));
     all.push(Choice::new("Pages", "Devices", Do::Section("devices")));
     all.push(Choice::new("Pages", "Updates", Do::Section("updates")));
@@ -412,6 +446,8 @@ pub struct Hit {
     pub at_ms: i64,
     /// `user` or `reply`.
     pub kind: String,
+    /// Another bot wrote it: a prompt it caused.
+    pub by_bot: bool,
     pub snippet: String,
 }
 
@@ -433,7 +469,11 @@ pub fn search_words(query: &str) -> Option<&str> {
 pub fn hit_choice(hit: &Hit, bots: &[Bot], when: &str) -> Choice {
     let bot = bots.iter().find(|b| b.id == hit.bot);
     let name = bot.map_or(hit.bot.as_str(), |b| b.name.as_str());
-    let who = if hit.kind == "user" { "you" } else { "reply" };
+    let who = match hit.kind.as_str() {
+        _ if hit.by_bot => "another bot",
+        "user" => "you",
+        _ => "reply",
+    };
     let mut c = Choice::new(
         IN_CONVERSATIONS,
         &hit.snippet,
@@ -565,21 +605,20 @@ pub fn facts(p: &Preview) -> Vec<String> {
             }
         })
         .collect();
-    let routines = p
-        .routines
-        .iter()
-        .map(|r| {
-            let schedule = r
-                .schedule
-                .as_ref()
-                .and_then(|s| serde_json::from_value::<crate::times::Schedule>(s.clone()).ok());
-            format!(
-                "{} ({})",
-                r.name,
-                crate::times::when(schedule.as_ref()).to_lowercase()
-            )
-        })
-        .collect();
+    let routines =
+        p.routines
+            .iter()
+            .map(|r| {
+                let schedule = r.schedule.as_ref().and_then(|s| {
+                    serde_json::from_value::<proto::routines::Schedule>(s.clone()).ok()
+                });
+                let when = schedule.map_or_else(
+                    || "not on a schedule".to_owned(),
+                    |s| proto::routines::schedule_words(&s, None, s.timezone.as_deref()),
+                );
+                format!("{} ({when})", r.name)
+            })
+            .collect();
     let connectors = p
         .connectors
         .iter()
@@ -656,6 +695,16 @@ mod tests {
             bot("c", Some("p")),
             bot("d", None),
         ]
+    }
+
+    #[test]
+    fn a_hit_of_another_bots_words_is_not_said_to_be_yours() {
+        let hit: Hit = serde_json::from_str(
+            r#"{"bot": "b1", "kind": "user", "byBot": true, "snippet": "Count the plums."}"#,
+        )
+        .expect("a hit");
+        let said = hit_choice(&hit, &[], "now").hint;
+        assert_eq!(said.as_deref(), Some("b1, now, another bot"));
     }
 
     #[test]
@@ -859,6 +908,7 @@ mod tests {
             seq: 7,
             at_ms: 0,
             kind: "user".into(),
+            by_bot: false,
             snippet: "a maple tree".into(),
         };
         let hits = vec![hit_choice(&hit, &all, "Today, 9:30 AM")];
@@ -1013,7 +1063,7 @@ mod file_tests {
             [
                 "Instructions: 120 characters",
                 "Skills: Tidy, Fetch (runs scripts; by Ada, not checked)",
-                "Routines (off until you turn them on): Morning (every day from 08:00), Loose (not on a schedule)",
+                "Routines (off until you turn them on): Morning (Every day at 08:00, this Mac's time), Loose (not on a schedule)",
                 "Notes: 3",
                 "Connectors (off until you turn them on): Wiki at https://wiki.example",
             ]

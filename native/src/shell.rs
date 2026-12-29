@@ -12,7 +12,7 @@ use crate::resource::Resource;
 use crate::tokens::*;
 use serde::Deserialize;
 use serde_json::json;
-use weft::{Act, Align, El, Role, row, text};
+use weft::{Act, El, Role, col};
 
 type V = El<App>;
 
@@ -106,6 +106,11 @@ pub struct Shell {
     pub talk: crate::settings_voice::Key,
     pub dictation: Box<dyn Dictation>,
     pub first_run: first_run::Page,
+    pub claude: crate::claude_key::Page,
+    pub claude_plan: crate::claude_plan::Page,
+    /// The bots whose chosen model went with the model provider it belonged to, until the person
+    /// puts the line away.
+    pub models_reset: Vec<String>,
     /// The window follows the machine: the service is asked what it needs for it (see [`start`]).
     pub active: bool,
     /// Why Dictation did not start, said over the box until it is asked for again.
@@ -124,6 +129,9 @@ impl Default for Shell {
             talk: crate::settings_voice::Key::default(),
             dictation: Box::new(NoDictation),
             first_run: first_run::Page::default(),
+            claude: crate::claude_key::Page::default(),
+            claude_plan: crate::claude_plan::Page::default(),
+            models_reset: Vec::new(),
             active: false,
             dictation_error: None,
             service_note: None,
@@ -214,6 +222,7 @@ pub fn observe(app: &mut App, line: &str) {
     if app.shell.active && app.panel.is_none() {
         notify::observe(app, line);
         first_run::observe(app, line);
+        observe_reset(app, line);
     }
 }
 
@@ -225,7 +234,51 @@ pub fn after_lines(app: &mut App, act: &mut Act) {
         notify::after_lines(app, act);
         crate::quick_ask::after_lines(app);
         first_run::after_lines(app);
+        crate::claude_plan::after_lines(app);
     }
+    // Set up on the card or in Settings.
+    if app.panel.is_none() {
+        crate::claude_key::after_lines(app, act);
+    }
+}
+
+/// The service says which bots lost the model chosen for them (`models_reset`).
+fn observe_reset(app: &mut App, line: &str) {
+    if !line.contains("models_reset") {
+        return;
+    }
+    let Ok(frame) = serde_json::from_str::<serde_json::Value>(line) else {
+        return;
+    };
+    if frame["type"] != "models_reset" {
+        return;
+    }
+    // Every bot not yet put away, so it takes the place of what was said before.
+    let names = frame["bots"].as_array().into_iter().flatten();
+    app.shell.models_reset = names
+        .filter_map(|n| n.as_str())
+        .map(str::to_owned)
+        .collect();
+}
+
+/// One line, over the box and in Settings: which bots no longer use the model chosen for them.
+pub fn models_notice(app: &App, k: &Tokens) -> Option<V> {
+    let (last, others) = app.shell.models_reset.split_last()?;
+    let who = if others.is_empty() {
+        format!("{last} no longer uses")
+    } else {
+        format!("{} and {last} no longer use", others.join(", "))
+    };
+    let says = format!(
+        "{who} the model chosen before: it belonged to a model provider that is no longer used."
+    );
+    let ok = controls::small(k, "models-reset-ok".to_owned(), "OK", "OK", false).on_press(
+        |app: &mut App| {
+            app.shell.models_reset.clear();
+            app.run("models-reset-seen", "models_reset_seen", json!({}), &[]);
+        },
+    );
+    Some(notice(k, "models-reset", &says, ok))
 }
 
 /// The Dictate button: the box has the focus, and the system's Dictation starts for it. When it
@@ -257,35 +310,30 @@ pub fn keychain_notice(app: &App, k: &Tokens) -> Option<V> {
     if !app.state.pages.value::<Keychain>(KEYCHAIN)?.refused {
         return None;
     }
-    Some(
-        row()
-            .key("keychain-notice")
-            .role(Role::Status)
-            .gap(SPACE_2)
-            .align(Align::Center)
-            .pad_xy(0.0, SPACE_1)
-            .child(words(
-                "Bate asks macOS again only when you say so.",
-                SIZE_UI,
-                LEADING,
-                k.fg_muted,
-            ))
-            .child(
-                controls::button(k, "keychain-ask".to_owned(), "Ask again", false)
-                    .h(CONTROL_H_SMALL)
-                    .pad_xy(SPACE_2, 0.0)
-                    .fill(k.bg_soft_2)
-                    .hover_fill(k.bg_soft_3)
-                    .on_press(|app: &mut App| {
-                        app.run(ASK_KEYCHAIN, "ask_keychain", json!({}), &[KEYCHAIN]);
-                    })
-                    .child(
-                        text("Ask again")
-                            .font_size(SIZE_SMALL)
-                            .line_height(LEADING_SMALL)
-                            .weight(500)
-                            .color(k.fg),
-                    ),
-            ),
+    let ask = controls::small(
+        k,
+        "keychain-ask".to_owned(),
+        "Ask again",
+        "Ask again",
+        false,
     )
+    .on_press(|app: &mut App| {
+        app.run(ASK_KEYCHAIN, "ask_keychain", json!({}), &[KEYCHAIN]);
+    });
+    Some(notice(
+        k,
+        "keychain-notice",
+        "Bate asks macOS again only when you say so.",
+        ask,
+    ))
+}
+
+/// A line over the message box: the look of the chat's other banners.
+fn notice(k: &Tokens, key: &str, says: &str, button: V) -> V {
+    col()
+        .key(key.to_owned())
+        .role(Role::Status)
+        .shrink(0.0)
+        .pad_xy(0.0, SPACE_1)
+        .child(controls::banner(k, says, false).child(button))
 }

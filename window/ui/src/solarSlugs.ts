@@ -43,6 +43,7 @@ export const SOLAR_UI_SLUGS: Readonly<Record<string, { rustName: string; slug: s
   Search: { rustName: "search", slug: "magnifier-linear" },
   PenLine: { rustName: "pen-line", slug: "pen-2-linear" },
   Mic: { rustName: "mic", slug: "microphone-3-linear" },
+  ExternalLink: { rustName: "external-link", slug: "square-arrow-right-up-linear" },
 };
 
 /** Bot avatar icons in picker order (`BOT_ICONS` in `icons.ts` & `native/src/avatars.rs`). */

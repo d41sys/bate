@@ -17,7 +17,7 @@ use crate::state::Bot;
 use crate::tokens::*;
 use serde::Deserialize;
 use serde_json::json;
-use weft::{Align, Cx, El, Role, col, row};
+use weft::{Align, Cx, El, col, row};
 
 type V = El<App>;
 
@@ -201,18 +201,12 @@ fn remove_chat(app: &mut App, bot: &str, kind: &str, chat: &str) {
 }
 
 /// The screen's body, under its header.
-pub fn body(app: &App, _cx: &Cx, k: &Tokens, bot: &Bot) -> V {
+pub fn body(app: &App, cx: &Cx, k: &Tokens, bot: &Bot) -> V {
     let pages = &app.state.pages;
     let list = key(&bot.id, "list");
     let channels = channels_of(app, &bot.id);
     let mut flow = Flow::new();
-    flow.push(
-        SPACE_5,
-        SPACE_1,
-        words("Channels", SIZE_UI, LEADING, k.fg_muted)
-            .weight(500)
-            .role(Role::Heading),
-    );
+    flow.push(SPACE_5, SPACE_1, crate::forms::heading(k, "Channels"));
     flow.p(words(
         "Write to this bot from a chat app. It answers when its turn ends; what it asks you is still answered here.",
         SIZE_UI,
@@ -226,14 +220,14 @@ pub fn body(app: &App, _cx: &Cx, k: &Tokens, bot: &Bot) -> V {
         flow.p(addons::error_line(k, why).key("channels-error"));
     }
     for c in channels.iter().flatten() {
-        one(&mut flow, app, k, bot, c);
+        one(cx, &mut flow, app, k, bot, c);
     }
     page("channels-page", flow.col())
 }
 
 /// One kind's `<form class="fields stack">`: its blocks are the page's, so that their margins
 /// collapse with those of the blocks around them.
-fn one(flow: &mut Flow, app: &App, k: &Tokens, bot: &Bot, c: &Channel) {
+fn one(cx: &Cx, flow: &mut Flow, app: &App, k: &Tokens, bot: &Bot, c: &Channel) {
     let name = name_of(&c.kind);
     let (token, kind, bot_id) = (
         key(&bot.id, &format!("token-{}", c.kind)),
@@ -260,7 +254,8 @@ fn one(flow: &mut Flow, app: &App, k: &Tokens, bot: &Bot, c: &Channel) {
                 if !text.trim().is_empty() {
                     set_token(app, &b, &kd, &text);
                 }
-            }),
+            })
+            .build(cx),
     );
     if c.has_token {
         field_col = field_col.child(addons::inline(

@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use proto::connectors::{Connector, Transport};
 use proto::projects::Project;
-use proto::routines::{Routine, RoutineRun, RunOutcome};
+use proto::routines::{Routine, RoutineRun};
 use proto::{MAX_EVENT_FRAME, MAX_WINDOW_FRAME, WINDOW_PROTOCOL, read_frame, write_frame};
 use rusqlite::{Connection, OpenFlags, params};
 use serde::Serialize;
@@ -1089,7 +1089,7 @@ fn read_skill_state(db: &Path) -> SkillState {
 /// returns `CheckStatus::Fail` (so `healthy` stays true), and reports only declared names.
 fn check_skills(home: &Path, db: &Path, path_env: Option<&OsStr>) -> Check {
     const MAX_SHOWN: usize = 5;
-    let Ok(bots_dir) = sys::Dir::open(&home.join("bots")) else {
+    let Ok(bots_dir) = proto::dir::Dir::open(&home.join("bots")) else {
         return Check {
             name: "skills",
             status: CheckStatus::Ok,
@@ -1549,10 +1549,10 @@ fn consecutive_routine_failures(
         let Ok(run) = serde_json::from_str::<RoutineRun>(&raw) else {
             break;
         };
-        match run.outcome {
-            RunOutcome::Skipped | RunOutcome::Missed => continue,
-            RunOutcome::Failed => failures = failures.saturating_add(1),
-            RunOutcome::Sent | RunOutcome::Limit | RunOutcome::Silent => break,
+        match run.failed() {
+            None => continue,
+            Some(true) => failures = failures.saturating_add(1),
+            Some(false) => break,
         }
     }
     Ok(failures)
@@ -1671,6 +1671,7 @@ fn check_exports_perms(home: &Path) -> Check {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use proto::routines::RunOutcome;
     use std::os::unix::net::UnixListener;
 
     struct TempDir(PathBuf);
@@ -1691,6 +1692,17 @@ mod tests {
     impl Drop for TempDir {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// Leaves a socket file at `sock` with nobody behind it. A child another test is starting
+    /// holds a copy of the listener until it runs its program, and so it answers until then.
+    fn left_socket(sock: &Path) {
+        drop(UnixListener::bind(sock).unwrap());
+        let deadline = std::time::Instant::now() + Duration::from_secs(60);
+        while UnixStream::connect(sock).is_ok() {
+            assert!(std::time::Instant::now() < deadline, "still answered");
+            std::thread::sleep(Duration::from_millis(5));
         }
     }
 
@@ -1733,8 +1745,7 @@ mod tests {
         let sock = dir.path().join("appd.sock");
         assert_eq!(check_socket(&sock).status, CheckStatus::Warn);
 
-        let listener = UnixListener::bind(&sock).unwrap();
-        drop(listener);
+        left_socket(&sock);
 
         fs::set_permissions(&sock, fs::Permissions::from_mode(0o644)).unwrap();
         let bad = check_socket(&sock);
@@ -1794,7 +1805,7 @@ mod tests {
         assert_eq!(off.status, CheckStatus::Ok);
         assert!(off.detail.contains("not running"), "{}", off.detail);
         // A socket file with nobody behind it is a service that is not running.
-        drop(UnixListener::bind(&sock).unwrap());
+        left_socket(&sock);
         assert_eq!(check_core_loop(&sock, &logs).status, CheckStatus::Ok);
 
         let fresh = json!({"uptimeMs": 10, "lastStallMs": 0, "longestStallMs": 0});
@@ -2609,6 +2620,8 @@ mod tests {
         let make_run = |at_ms: u64, outcome: RunOutcome, err: Option<String>| RoutineRun {
             at_ms,
             outcome,
+            run_id: None,
+            ended_at_ms: None,
             error: err,
             reason: None,
             detail: None,
@@ -2618,6 +2631,7 @@ mod tests {
             missed_count: None,
             first_missed_at_ms: None,
             diff: None,
+            due_at_ms: None,
         };
         let insert_routine = |id: &str, name: &str, enabled: bool, prompt: &str| {
             let r = Routine {

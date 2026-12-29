@@ -16,7 +16,7 @@ use ring::signature::{ED25519, Ed25519KeyPair, KeyPair, UnparsedPublicKey};
 use serde::{Deserialize, Serialize};
 
 use crate::download::{self, hex};
-use crate::{attach, oauth, paths};
+use crate::{oauth, paths};
 
 const DEFAULT_FEED: &str = "https://github.com/d41sys/bate/releases/latest/download/feed.json";
 const RELEASES: &str = "https://github.com/d41sys/bate/releases/download";
@@ -65,7 +65,7 @@ pub fn public_key() -> Option<Vec<u8>> {
         .or(compiled.map(str::to_owned));
     #[cfg(not(debug_assertions))]
     let key = compiled.map(str::to_owned);
-    key.and_then(|k| attach::base64(k.trim()))
+    key.and_then(|k| proto::base64::decode(k.trim()))
         .filter(|k| k.len() == 32)
 }
 
@@ -123,7 +123,8 @@ fn judge(feed: &Feed, key: &[u8], running: &str) -> Result<bool, String> {
         return Err("the feed's sha256 is not 64 lowercase hex digits".into());
     }
     download::validate_url(&feed.url).map_err(|e| format!("the feed's url is not valid: {e}"))?;
-    let signature = attach::base64(&feed.signature).ok_or("the feed's signature is not base64")?;
+    let signature =
+        proto::base64::decode(&feed.signature).ok_or("the feed's signature is not base64")?;
     UnparsedPublicKey::new(&ED25519, key)
         .verify(message(&feed.version, &feed.sha256).as_bytes(), &signature)
         .map_err(|_| "the feed's signature does not match: not signed by Bate's key".to_owned())?;
@@ -342,7 +343,7 @@ pub fn sign(
     }
     let key = std::env::var("BATE_UPDATE_KEY")
         .ok()
-        .and_then(|k| attach::base64(k.trim()))
+        .and_then(|k| proto::base64::decode(k.trim()))
         .ok_or_else(|| io::Error::other("BATE_UPDATE_KEY must hold the base64 private key"))?;
     let pair = Ed25519KeyPair::from_pkcs8(&key)
         .map_err(|e| io::Error::other(format!("BATE_UPDATE_KEY is not a private key: {e}")))?;
@@ -387,7 +388,7 @@ mod tests {
     fn base64_round_trips_through_the_decoder() {
         for len in 0..40 {
             let bytes: Vec<u8> = (0..len).map(|i| (i * 37 + 250) as u8).collect();
-            assert_eq!(attach::base64(&base64(&bytes)).unwrap(), bytes);
+            assert_eq!(proto::base64::decode(&base64(&bytes)).unwrap(), bytes);
         }
     }
 

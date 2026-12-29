@@ -1,5 +1,6 @@
 //! A bot's transcript entries (PROTOCOL.md, "Transcript") turned into what the conversation shows.
 
+use crate::call_words::{self, State};
 use crate::times::Calendar;
 use serde::Deserialize;
 use serde::de::{self, Deserializer, MapAccess, SeqAccess, Visitor};
@@ -154,12 +155,16 @@ pub struct Question {
     pub options: Vec<String>,
     pub kind: Option<String>,
     pub target: Option<String>,
+    /// More of what would be done, to read before answering: a note's text.
+    pub detail: Option<String>,
     /// Set when the bot asks the person to type a secret: the name it will use and the site's host (the service made it).
     pub secret: Option<Secret>,
     /// Where a file or a command would act: the bot's folder, or its project's.
     pub folder: Option<String>,
     /// The bots that asked for the work the question is about, nearest first. Absent for the user's own.
     pub asked_by: Option<Vec<String>>,
+    /// The helper that asks, by the name the service gave it; none for the bot itself.
+    pub agent: Option<String>,
     /// Set when the action is classified as high-risk (irreversible): forces one-shot approval.
     #[serde(default)]
     pub risk: Option<Box<proto::risk::RiskSummary>>,
@@ -191,6 +196,8 @@ pub enum Entry {
     Prompt {
         nonce: String,
         text: String,
+        #[serde(default)]
+        own: bool,
     },
     TurnStart {
         nonce: String,
@@ -207,12 +214,20 @@ pub enum Entry {
         #[serde(default)]
         args: Json,
     },
+    /// The filmstrip's frames of the pictures a call's result held.
+    ToolPictures {
+        call: String,
+        frames: Vec<String>,
+    },
     #[serde(rename_all = "camelCase")]
     ToolEnd {
         call: String,
         output: String,
         is_error: bool,
         undo: Option<String>,
+        /// The service refused this `message_bot` call: nothing was sent.
+        #[serde(default)]
+        refused: bool,
     },
     /// The person undid the change the call `undo` names (`undo_change`).
     Undone {
@@ -238,6 +253,10 @@ pub enum Entry {
     Steered {
         text: String,
     },
+    /// Something the service says of the conversation, such as why a waiting prompt was not run.
+    Notice {
+        text: String,
+    },
     /// What the check of the bot's answer said; `note` is the check's own words.
     Checked {
         result: CheckResult,
@@ -251,6 +270,15 @@ pub enum Entry {
         summary: String,
         #[serde(default)]
         actions: Vec<proto::brief::BriefAction>,
+    },
+    /// A routine the bot proposed; `status` and `routineId` are what became of it.
+    #[serde(rename_all = "camelCase")]
+    RoutineCard {
+        id: String,
+        proposal: proto::routines::RoutineProposal,
+        when: String,
+        status: proto::routines::CardStatus,
+        routine_id: Option<String>,
     },
     Fork {
         nonce: String,
@@ -284,6 +312,8 @@ pub struct Said {
     pub text: String,
     pub nonce: String,
     pub past: bool,
+    /// The person wrote it themselves: no routine, bot or chat sent it.
+    pub own: bool,
     pub at: Option<i64>,
     pub began: Option<i64>,
     pub took: Option<i64>,
@@ -298,8 +328,20 @@ pub struct Call {
     pub args: Json,
     pub output: Option<String>,
     pub is_error: Option<bool>,
+    /// The service said the message of this call was refused.
+    pub refused: bool,
+    /// The filmstrip's frames of its result's pictures.
+    pub pictures: Vec<String>,
     pub undo: Option<String>,
     pub undone: bool,
+}
+
+/// The newest call of a bot or of a helper at work, as the service lists it: long values cut.
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+#[serde(default)]
+pub struct Doing {
+    pub tool: String,
+    pub args: Json,
 }
 
 /// What the conversation is made of. `id` is the `seq` of the entry that began the item: it stays when older items come in front.
@@ -322,6 +364,10 @@ pub enum Item {
     },
     /// A message the user put into the running turn; the bot saw it at this point.
     Steered {
+        id: i64,
+        text: String,
+    },
+    Notice {
         id: i64,
         text: String,
     },
@@ -358,6 +404,13 @@ pub enum Item {
         summary: String,
         actions: Vec<proto::brief::BriefAction>,
     },
+    RoutineCard {
+        id: i64,
+        card: String,
+        proposal: Box<proto::routines::RoutineProposal>,
+        when: String,
+        status: proto::routines::CardStatus,
+    },
 }
 
 impl Item {
@@ -369,10 +422,12 @@ impl Item {
             | Item::Thinking { id, .. }
             | Item::Ended { id, .. }
             | Item::Steered { id, .. }
+            | Item::Notice { id, .. }
             | Item::Checked { id, .. }
             | Item::Retrying { id, .. }
             | Item::Fallback { id, .. }
             | Item::BriefCard { id, .. }
+            | Item::RoutineCard { id, .. }
             | Item::RewindLesson { id, .. }
             | Item::Forked { id } => *id,
         }
@@ -386,10 +441,12 @@ impl Item {
             Item::Tool(_) => "tool",
             Item::Ended { .. } => "ended",
             Item::Steered { .. } => "steered",
+            Item::Notice { .. } => "notice",
             Item::Checked { .. } => "checked",
             Item::Retrying { .. } => "retrying",
             Item::Fallback { .. } => "fallback",
             Item::BriefCard { .. } => "brief_card",
+            Item::RoutineCard { .. } => "routine_card",
             Item::RewindLesson { .. } => "rewind_lesson",
             Item::Forked { .. } => "forked",
         }
@@ -429,7 +486,9 @@ pub fn fullness(rows: &[Row]) -> Option<Fullness> {
 }
 
 fn thousands(n: u64) -> String {
-    if n >= 1000 {
+    if n >= 1_000_000 {
+        format!("{}M", (n as f64 / 100_000.0).round() / 10.0)
+    } else if n >= 1000 {
         format!("{}k", (n as f64 / 1000.0).round())
     } else {
         n.to_string()
@@ -443,18 +502,20 @@ pub struct FullnessText {
     pub text: String,
 }
 
-/// The meter's share, 0 to 1, and its words. The engine summarises the older messages past 80%.
-pub fn fullness_text(Fullness { used, size }: Fullness) -> FullnessText {
+/// The meter's share, 0 to 1, and its words. Bate's engine summarises the older messages past
+/// 80%; an installed `agent` makes room its own way, of which nothing is said.
+pub fn fullness_text(Fullness { used, size }: Fullness, agent: bool) -> FullnessText {
     let part = (used as f64 / size as f64).min(1.0);
-    FullnessText {
-        part,
-        text: format!(
-            "Context {}% full: {} of {} tokens. Past 80% the bot summarises the older messages.",
-            (part * 100.0).round(),
-            thousands(used),
-            thousands(size)
-        ),
+    let mut text = format!(
+        "Context {}% full: {} of {} tokens.",
+        (part * 100.0).round(),
+        thousands(used),
+        thousands(size)
+    );
+    if !agent {
+        text.push_str(" Past 80% the bot summarises the older messages.");
     }
+    FullnessText { part, text }
 }
 
 /// The messages of the person's that are the first of their day: they say the day too.
@@ -503,6 +564,7 @@ fn late(items: &mut [Item], row: &Row) -> Option<bool> {
             output,
             is_error,
             undo,
+            refused,
         } => {
             // Its start is near the end.
             let started = items.iter_mut().rev().find_map(|item| match item {
@@ -513,6 +575,7 @@ fn late(items: &mut [Item], row: &Row) -> Option<bool> {
             if let Some(started) = started {
                 started.output = Some(output.clone());
                 started.is_error = Some(*is_error);
+                started.refused = *refused;
                 if let Some(undo) = undo.as_ref().filter(|u| !u.is_empty()) {
                     started.undo = Some(undo.clone());
                 }
@@ -567,7 +630,8 @@ fn put(items: &mut Vec<Item>, row: &Row) -> bool {
     let at = row.at;
     let placed = late(items, row).unwrap_or(true);
     match &row.entry {
-        Entry::Prompt { nonce, text } => items.push(Item::User(Said {
+        Entry::Prompt { nonce, text, own } => items.push(Item::User(Said {
+            own: *own,
             id,
             text: text.clone(),
             nonce: nonce.clone(),
@@ -596,6 +660,19 @@ fn put(items: &mut Vec<Item>, row: &Row) -> bool {
             summary: summary.clone(),
             actions: actions.clone(),
         }),
+        Entry::RoutineCard {
+            id: card,
+            proposal,
+            when,
+            status,
+            routine_id: _,
+        } => items.push(Item::RoutineCard {
+            id,
+            card: card.clone(),
+            proposal: Box::new(proposal.clone()),
+            when: when.clone(),
+            status: *status,
+        }),
         Entry::Text { delta } => match items.last_mut() {
             Some(Item::Reply { text, .. }) => text.push_str(delta),
             _ => items.push(Item::Reply {
@@ -610,7 +687,19 @@ fn put(items: &mut Vec<Item>, row: &Row) -> bool {
                 text: delta.clone(),
             }),
         },
+        Entry::ToolPictures { call, frames } => {
+            let of = items.iter_mut().rev().find_map(|item| match item {
+                Item::Tool(c) if c.call == *call => Some(c),
+                _ => None,
+            });
+            if let Some(c) = of {
+                c.pictures.extend(frames.iter().cloned());
+            }
+        }
         Entry::ToolStart { call, tool, args } => {
+            let Some((tool, args)) = call_words::own_name(tool, args) else {
+                return true;
+            };
             // A newer plan takes the place of the same bot's older one in this turn: one checklist, kept current.
             if tool == "plan" {
                 for i in (0..items.len()).rev() {
@@ -629,7 +718,7 @@ fn put(items: &mut Vec<Item>, row: &Row) -> bool {
             items.push(Item::Tool(Call {
                 id,
                 call: call.clone(),
-                tool: tool.clone(),
+                tool: tool.to_owned(),
                 args: args.clone(),
                 ..Call::default()
             }));
@@ -662,6 +751,10 @@ fn put(items: &mut Vec<Item>, row: &Row) -> bool {
                 });
             }
         }
+        Entry::Notice { text } => items.push(Item::Notice {
+            id,
+            text: text.clone(),
+        }),
         Entry::Fork { .. } => items.push(Item::Forked { id }),
         Entry::RewindLesson { lesson } => items.push(Item::RewindLesson {
             id,
@@ -862,15 +955,34 @@ pub enum Part {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Shown {
     Item(Item),
-    Run { id: i64, parts: Vec<Part> },
-    Plan { id: i64, steps: Vec<Step> },
+    Run {
+        id: i64,
+        parts: Vec<Part>,
+    },
+    Plan {
+        id: i64,
+        steps: Vec<Step>,
+    },
+    /// Work handed to another bot: one `message_bot` call, a row of its own.
+    Handover {
+        id: i64,
+        call: Call,
+    },
+    /// Helpers that follow each other (`agent`, `fan_out`) with the calls they made, as one group.
+    Helpers {
+        id: i64,
+        parts: Vec<Part>,
+    },
 }
 
 impl Shown {
     pub fn id(&self) -> i64 {
         match self {
             Shown::Item(item) => item.id(),
-            Shown::Run { id, .. } | Shown::Plan { id, .. } => *id,
+            Shown::Run { id, .. }
+            | Shown::Plan { id, .. }
+            | Shown::Handover { id, .. }
+            | Shown::Helpers { id, .. } => *id,
         }
     }
 
@@ -879,6 +991,8 @@ impl Shown {
             Shown::Item(item) => item.kind(),
             Shown::Run { .. } => "run",
             Shown::Plan { .. } => "plan",
+            Shown::Handover { .. } => "handover",
+            Shown::Helpers { .. } => "helpers",
         }
     }
 }
@@ -892,6 +1006,101 @@ fn join_run(shown: &mut Vec<Shown>, id: i64, part: Part) {
             parts: vec![part],
         });
     }
+}
+
+fn starts_helpers(call: &Call) -> bool {
+    matches!(call.tool.as_str(), "agent" | "fan_out")
+}
+
+/// A call a helper made: `agent<n>/…` or `fanout<i>/…`.
+pub(crate) fn is_helpers_call(call: &Call) -> bool {
+    let whose = scope(&call.call);
+    whose.starts_with("agent") || whose.starts_with("fanout")
+}
+
+/// Puts a helper, or a call of one, with the group before it; a helper's plan does not part
+/// them. A helper's call whose group is on an older page stays an ordinary call.
+fn join_helpers(shown: &mut Vec<Shown>, call: &Call) {
+    let part = Part::Tool(call.clone());
+    let group = shown
+        .iter_mut()
+        .rev()
+        .find(|s| !matches!(s, Shown::Plan { .. }));
+    match group {
+        Some(Shown::Helpers { parts, .. }) => parts.push(part),
+        _ if starts_helpers(call) => shown.push(Shown::Helpers {
+            id: call.id,
+            parts: vec![part],
+        }),
+        _ => join_run(shown, call.id, part),
+    }
+}
+
+/// One helper of a group: what it was given, how it went and what it did.
+#[derive(Debug, PartialEq)]
+pub struct Helper<'a> {
+    /// The `agent` or `fan_out` call it is of.
+    pub of: &'a Call,
+    pub task: &'a str,
+    /// Whether it came back well; none while it has not come back.
+    pub ok: Option<bool>,
+    pub answer: Option<String>,
+    pub calls: Vec<&'a Call>,
+}
+
+/// The helpers of a group, a line each: an `agent` call is one, a `fan_out` one per task.
+pub fn helpers(parts: &[Part]) -> Vec<Helper<'_>> {
+    let mut list: Vec<Helper> = Vec::new();
+    // Where the newest `agent`'s and `fan_out`'s lines start.
+    let (mut agent, mut fanned) = (None, 0);
+    for part in parts {
+        let Part::Tool(call) = part else { continue };
+        let whose = scope(&call.call);
+        if let Some(n) = whose.strip_prefix("fanout") {
+            let at = n.trim_end_matches('/').parse::<usize>().ok();
+            if let Some(helper) = at.and_then(|i| list.get_mut(fanned + i)) {
+                helper.calls.push(call);
+            }
+        } else if !whose.is_empty() {
+            if let Some(helper) = agent.and_then(|i: usize| list.get_mut(i)) {
+                helper.calls.push(call);
+            }
+        } else if call.tool == "agent" {
+            agent = Some(list.len());
+            list.push(Helper {
+                of: call,
+                task: call.args.get("task").and_then(Json::as_str).unwrap_or(""),
+                ok: (call.output.is_some() || call.is_error == Some(true))
+                    .then(|| call.is_error != Some(true)),
+                answer: call.output.clone(),
+                calls: Vec::new(),
+            });
+        } else {
+            fanned = list.len();
+            let Some(Json::Array(tasks)) = call.args.get("tasks") else {
+                continue;
+            };
+            let results = call
+                .output
+                .as_deref()
+                .and_then(|o| serde_json::from_str::<serde_json::Value>(o).ok());
+            for (i, task) in tasks.iter().enumerate() {
+                let result = results.as_ref().map(|r| &r["results"][i]);
+                let said = result.and_then(|r| r["answer"].as_str().or(r["error"].as_str()));
+                let failed = call.is_error == Some(true);
+                list.push(Helper {
+                    of: call,
+                    task: task.as_str().unwrap_or(""),
+                    ok: result.map(|r| r["ok"] == true).or(failed.then_some(false)),
+                    answer: said
+                        .map(str::to_owned)
+                        .or_else(|| call.output.clone().filter(|_| failed)),
+                    calls: Vec::new(),
+                });
+            }
+        }
+    }
+    list
 }
 
 /// The conversation's items with each run of calls and thinking folded into one.
@@ -910,6 +1119,11 @@ pub fn fold(items: &[Item]) -> Vec<Shown> {
             continue;
         }
         match item {
+            Item::Tool(c) if c.tool == "message_bot" => shown.push(Shown::Handover {
+                id: c.id,
+                call: c.clone(),
+            }),
+            Item::Tool(c) if starts_helpers(c) || is_helpers_call(c) => join_helpers(&mut shown, c),
             Item::Tool(c) => join_run(&mut shown, c.id, Part::Tool(c.clone())),
             Item::Thinking { id, text } => join_run(
                 &mut shown,
@@ -987,51 +1201,63 @@ fn say(tool: &str) -> Key<'_> {
         "edit" => "edit",
         "change" => "change",
         "search" => "search",
-        "fetch" => "fetch",
+        "fetch" | "web_fetch" => "fetch",
         "browser" => "browser",
         "web_search" => "web_search",
         _ => "other",
     })
 }
 
-/// What a run did, in the person's words. `running`: the bot is still at it. `failed`: the calls that failed.
+/// What a run did, in the person's words. `text` counts the calls that came back and those still
+/// going; the rest are counted apart, so that none of them is said as done. `running`: the bot is
+/// still at it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Described {
     pub text: String,
     pub running: bool,
     pub failed: usize,
+    pub waiting: usize,
+    pub unfinished: usize,
 }
 
-/// What a run did, in the person's words: "Ran 3 commands, read 1 file". `live`: the bot is still at it,
-/// so a kind with a call not finished is said as it goes ("Running 2 commands") and `running` is true.
-/// `failed` counts the calls that failed: the line must show it without the run being opened.
-pub fn describe(parts: &[Part], live: bool) -> Described {
+/// What a run did, in the person's words: "Ran 3 commands, read 1 file". `live`: the bot is still at
+/// it, so a kind with a call not finished is said as it goes ("Running 2 commands") and `running`
+/// is true. `asked`: it waits for an answer instead. The calls that failed, wait or never came
+/// back are only counted: the line must show them without the run being opened.
+pub fn describe(parts: &[Part], live: bool, asked: bool) -> Described {
     // Each kind in the order it first appears: how many calls, and whether one is still going.
     let mut kinds: Vec<(Key, usize, bool)> = Vec::new();
-    let mut failed = 0;
+    let (mut failed, mut waiting, mut unfinished, mut calls) = (0, 0, 0, 0);
     for part in parts {
         let Part::Tool(call) = part else { continue };
-        let key = say(&call.tool);
-        let at = match kinds.iter().position(|k| k.0 == key) {
-            Some(at) => at,
-            None => {
-                kinds.push((key, 0, false));
-                kinds.len() - 1
+        calls += 1;
+        let state = call_words::state(call, live, asked);
+        match state {
+            State::Failed => failed += 1,
+            State::Waiting => waiting += 1,
+            State::Unfinished => unfinished += 1,
+            State::Done | State::Going => {
+                let key = say(&call.tool);
+                let at = match kinds.iter().position(|k| k.0 == key) {
+                    Some(at) => at,
+                    None => {
+                        kinds.push((key, 0, false));
+                        kinds.len() - 1
+                    }
+                };
+                kinds[at].1 += 1;
+                kinds[at].2 |= state == State::Going;
             }
-        };
-        let kind = &mut kinds[at];
-        kind.1 += 1;
-        kind.2 |= live && call.output.is_none();
-        if call.is_error == Some(true) {
-            failed += 1;
         }
     }
-    let running = live && (kinds.is_empty() || kinds.iter().any(|k| k.2));
-    if kinds.is_empty() {
+    let running = live && waiting == 0 && (calls == 0 || kinds.iter().any(|k| k.2));
+    if calls == 0 {
         return Described {
             text: if running { "Thinking…" } else { "Thought" }.to_string(),
             running,
             failed,
+            waiting,
+            unfinished,
         };
     }
     let mut text = String::new();
@@ -1057,6 +1283,8 @@ pub fn describe(parts: &[Part], live: bool) -> Described {
         text,
         running,
         failed,
+        waiting,
+        unfinished,
     }
 }
 
@@ -1068,35 +1296,68 @@ fn first<'a>(values: impl IntoIterator<Item = Option<&'a Json>>) -> Option<&'a s
         .find_map(|v| v.as_str().filter(|s| !s.is_empty()))
 }
 
-/// What a call acted on, to name its row: the command, else the path, else what was searched for; the tool's name only when nothing else is known.
-pub fn aim(call: &Call) -> Cow<'_, str> {
+/// What a call acted on: the command or address, else the path or the files, else what was
+/// searched for. `None` when its arguments name none of them.
+pub fn target(call: &Call) -> Option<Cow<'_, str>> {
     let a = &call.args;
     if call.tool == "web_search" {
-        return match first([a.get("query")]) {
+        return Some(match first([a.get("query")]) {
             Some(query) => Cow::Owned(format!("Searched the web: {query}")),
             None => Cow::Borrowed("Searched the web"),
-        };
+        });
     }
     let input = a.get("rawInput");
     let raw = |key: &str| input.and_then(|i| i.get(key));
     if let Some(acted) = first([a.get("command"), raw("command"), a.get("url"), raw("url")]) {
-        return Cow::Borrowed(acted);
+        return Some(Cow::Borrowed(acted));
     }
     let located = match a.get("locations") {
         Some(Json::Array(locations)) => locations.first().and_then(|l| l.get("path")),
         _ => None,
     };
-    let path = first([a.get("path"), raw("path"), raw("file_path"), located]);
+    let path = first([
+        a.get("path"),
+        raw("path"),
+        raw("file_path"),
+        located,
+        a.get("file_path"),
+        a.get("filePath"),
+        raw("filePath"),
+        a.get("notebook_path"),
+    ]);
     if let Some(pattern) = first([a.get("pattern"), raw("pattern"), raw("query")]) {
-        return match path {
+        return Some(match path {
             Some(path) => Cow::Owned(format!("{pattern} in {path}")),
             None => Cow::Borrowed(pattern),
-        };
+        });
     }
-    Cow::Borrowed(
-        path.or_else(|| first([a.get("title"), a.get("action")]))
-            .unwrap_or(&call.tool),
-    )
+    if let Some(path) = path {
+        return Some(Cow::Borrowed(path));
+    }
+    let mut files = changes_of(a);
+    let file = files.next()?;
+    Some(match files.count() {
+        0 => Cow::Borrowed(file),
+        more => Cow::Owned(format!("{file} and {more} more")),
+    })
+}
+
+/// The files of a change that names several (`changes`, as Codex reports them).
+fn changes_of(args: &Json) -> impl Iterator<Item = &str> {
+    let changes = match args.get("changes") {
+        Some(Json::Array(changes)) => changes.as_slice(),
+        _ => &[],
+    };
+    changes.iter().filter_map(|c| first([c.get("path")]))
+}
+
+/// What a call acted on, to name its row: its [`target`], else its title or action; the tool's
+/// name only when nothing else is known.
+pub fn aim(call: &Call) -> Cow<'_, str> {
+    target(call).unwrap_or_else(|| {
+        let a = &call.args;
+        Cow::Borrowed(first([a.get("title"), a.get("action")]).unwrap_or(&call.tool))
+    })
 }
 
 /// What a call was given, to read: the text itself when it was given one text (a command, a path), else all of it as JSON.
@@ -1109,6 +1370,27 @@ pub fn given(args: &Json) -> Cow<'_, str> {
     let mut out = String::new();
     args.pretty(0, &mut out);
     Cow::Owned(out)
+}
+
+/// A message of the person's apart from the files that went with it: the words, and the path of
+/// each line of the `Attached:` list the window wrote under them. A list of any other shape is
+/// words.
+pub fn attached(text: &str) -> (&str, Vec<&str>) {
+    let (words, list) = match text.strip_prefix("Attached:\n") {
+        Some(list) => ("", list),
+        None => match text.rsplit_once("\n\nAttached:\n") {
+            Some(parts) => parts,
+            None => return (text, Vec::new()),
+        },
+    };
+    let files: Option<Vec<&str>> = list
+        .lines()
+        .map(|line| line.strip_prefix("- attachments/").map(|_| &line[2..]))
+        .collect();
+    match files {
+        Some(files) if !files.is_empty() => (words, files),
+        _ => (text, Vec::new()),
+    }
 }
 
 /// Whether a message of the person's is cut until asked for: a pasted log would push the bot's answer out of sight.
@@ -1126,9 +1408,17 @@ pub fn changed_files(parts: &[Part]) -> Vec<String> {
                     && call.output.is_some()
                     && matches!(say(&call.tool), Key::Kind("write" | "edit" | "change")) =>
             {
-                Some(aim(call))
+                Some(call)
             }
             _ => None,
+        })
+        .flat_map(|call| {
+            let listed: Vec<Cow<str>> = changes_of(&call.args).map(Cow::Borrowed).collect();
+            if listed.is_empty() {
+                vec![aim(call)]
+            } else {
+                listed
+            }
         })
         .collect();
     let mut seen = HashSet::new();
@@ -1178,6 +1468,7 @@ mod tests {
     fn user(id: i64, text: &str, nonce: &str) -> Said {
         Said {
             id,
+            own: false,
             text: text.to_string(),
             nonce: nonce.to_string(),
             ..Said::default()
@@ -1222,6 +1513,7 @@ mod tests {
                 output: output.to_string(),
                 is_error,
                 undo: None,
+                refused: false,
             });
         }
         entries
@@ -1387,6 +1679,7 @@ mod tests {
         let prompt = |nonce: &str, text: &str| Entry::Prompt {
             nonce: nonce.to_string(),
             text: text.to_string(),
+            own: false,
         };
         let entries = vec![
             prompt("n1", "fix it"),
@@ -1396,6 +1689,7 @@ mod tests {
                 output: "Plan updated.".to_string(),
                 is_error: false,
                 undo: None,
+                refused: false,
             },
             plan("agent1/s1", "in_progress"),
             plan("c2", "done"),
@@ -1597,6 +1891,7 @@ mod tests {
                     Entry::Prompt {
                         nonce: "n1".to_string(),
                         text: "go".to_string(),
+                        own: false,
                     },
                     Entry::Thinking {
                         delta: "look first".to_string(),
@@ -1626,6 +1921,32 @@ mod tests {
             })
             .collect();
         assert_eq!(of, ["thinking", "tool", "tool", "tool"]);
+    }
+
+    #[test]
+    fn work_handed_over_is_a_row_of_its_own_and_helpers_are_one_group() {
+        let shown = fold(&chat_of(
+            [
+                call(1, "read", r#"{"path":"a"}"#, Some("A"), false),
+                call(
+                    2,
+                    "message_bot",
+                    r#"{"bot":"Bo","text":"x"}"#,
+                    Some("y"),
+                    false,
+                ),
+                call(3, "agent", r#"{"task":"look"}"#, Some("seen"), false),
+                call(4, "fan_out", r#"{"tasks":["one","two"]}"#, None, false),
+                call(5, "run", r#"{"command":"ls"}"#, Some("a"), false),
+            ]
+            .concat(),
+        ));
+        assert_eq!(kinds(&shown), ["run", "handover", "helpers", "run"]);
+        let Shown::Helpers { parts, .. } = &shown[2] else {
+            panic!("not helpers")
+        };
+        let lines: Vec<_> = helpers(parts).iter().map(|h| (h.task, h.ok)).collect();
+        assert_eq!(lines, [("look", Some(true)), ("one", None), ("two", None)]);
     }
 
     #[test]
@@ -1665,11 +1986,13 @@ mod tests {
             .concat(),
         );
         assert_eq!(
-            describe(&done, false),
+            describe(&done, false, false),
             Described {
                 text: "Ran 3 commands, read 1 file".to_string(),
                 running: false,
-                failed: 0
+                failed: 0,
+                waiting: 0,
+                unfinished: 0
             }
         );
         let made = parts(
@@ -1681,7 +2004,7 @@ mod tests {
             .concat(),
         );
         assert_eq!(
-            describe(&made, false).text,
+            describe(&made, false, false).text,
             "Made 1 search, wrote 1 file, edited 1 file"
         );
         // An installed agent's kinds, and a connector's tool, are said too.
@@ -1695,7 +2018,7 @@ mod tests {
             .concat(),
         );
         assert_eq!(
-            describe(&others, false).text,
+            describe(&others, false, false).text,
             "Ran 2 commands, used 1 notes tool, used 1 tool"
         );
     }
@@ -1711,20 +2034,22 @@ mod tests {
             .concat(),
         );
         assert_eq!(
-            describe(&going, true),
+            describe(&going, true, false),
             Described {
                 text: "Running 2 commands, read 1 file".to_string(),
                 running: true,
-                failed: 0
+                failed: 0,
+                waiting: 0,
+                unfinished: 0
             }
         );
         // The same calls in a chat whose bot stopped: no spinner for a call that will never end.
-        assert!(!describe(&going, false).running);
+        assert!(!describe(&going, false, false).running);
         let thinking = parts(vec![Entry::Thinking {
             delta: "hm".to_string(),
         }]);
-        assert_eq!(describe(&thinking, true).text, "Thinking…");
-        assert_eq!(describe(&thinking, false).text, "Thought");
+        assert_eq!(describe(&thinking, true, false).text, "Thinking…");
+        assert_eq!(describe(&thinking, false, false).text, "Thought");
     }
 
     #[test]
@@ -1738,11 +2063,13 @@ mod tests {
             .concat(),
         );
         assert_eq!(
-            describe(&run, false),
+            describe(&run, false, false),
             Described {
-                text: "Ran 3 commands".to_string(),
+                text: "Ran 1 command".to_string(),
                 running: false,
-                failed: 2
+                failed: 2,
+                waiting: 0,
+                unfinished: 0
             }
         );
     }
@@ -1833,7 +2160,7 @@ mod tests {
             .concat(),
         );
         assert_eq!(
-            describe(&mixed, false).text,
+            describe(&mixed, false, false).text,
             "Ran 1 command, made 1 web search"
         );
     }
@@ -1977,18 +2304,31 @@ mod tests {
             None
         );
         assert_eq!(
-            fullness_text(Fullness { used: 124_400, size: 200_000 }),
+            fullness_text(Fullness { used: 124_400, size: 200_000 }, false),
             FullnessText { part: 0.622, text: "Context 62% full: 124k of 200k tokens. Past 80% the bot summarises the older messages.".to_string() }
         );
         // More than the model holds is shown as full, not past it.
         assert_eq!(
-            fullness_text(Fullness {
-                used: 900,
-                size: 800
-            })
+            fullness_text(
+                Fullness {
+                    used: 900,
+                    size: 800
+                },
+                false
+            )
             .part,
             1.0
         );
+        // An installed agent makes room its own way: nothing is promised of it.
+        let text = fullness_text(
+            Fullness {
+                used: 20_000,
+                size: 1_000_000,
+            },
+            true,
+        )
+        .text;
+        assert_eq!(text, "Context 2% full: 20k of 1M tokens.");
         // The entry makes no line of its own in the chat.
         assert_eq!(build(&rows), vec![reply(2, "hi")]);
     }

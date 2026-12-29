@@ -286,7 +286,7 @@ pub fn start(app: &Path) -> io::Result<String> {
         register()?;
         match status() {
             Status::Enabled if started() => {
-                sys::Dir::open(&paths::run_dir())?.put(
+                proto::dir::Dir::open(&paths::run_dir())?.put(
                     "login-item",
                     build.as_bytes(),
                     Some(0o600),
@@ -296,7 +296,7 @@ pub fn start(app: &Path) -> io::Result<String> {
             Status::Enabled => {}
             Status::RequiresApproval => {
                 open_settings();
-                sys::Dir::open(&paths::run_dir())?.put(
+                proto::dir::Dir::open(&paths::run_dir())?.put(
                     "login-item",
                     build.as_bytes(),
                     Some(0o600),
@@ -641,13 +641,18 @@ mod tests {
         ));
         fs::create_dir_all(&dir).unwrap();
         let lock_path = dir.join("test.lock");
+        // A child another test is starting holds a copy of a lock let go here until it runs its
+        // program: free is soon, not at once.
+        let freed = Duration::from_secs(60);
 
         // Already unlocked: succeeds immediately and releases cleanly via `wait_for_lock_free`.
         assert!(wait_for_lock_free(&lock_path, Duration::ZERO, Duration::from_millis(1)).unwrap());
-        assert!(sys::try_lock(&lock_path).unwrap().is_some());
+        assert!(wait_for_lock_free(&lock_path, freed, Duration::from_millis(1)).unwrap());
 
         // Held by another handle: times out cleanly without acquiring.
-        let held = sys::try_lock(&lock_path).unwrap().expect("initial lock");
+        let held = wait_for_lock(&lock_path, freed, Duration::from_millis(1))
+            .unwrap()
+            .expect("initial lock");
         assert!(
             wait_for_lock(&lock_path, Duration::ZERO, Duration::from_millis(1))
                 .unwrap()
@@ -663,23 +668,18 @@ mod tests {
             drop(held);
         });
         let mut notified = false;
-        let acquired = wait_for_lock_with(
-            &lock_path,
-            Duration::from_secs(5),
-            Duration::from_millis(2),
-            || {
-                if !notified {
-                    notified = true;
-                    let _ = release_tx.send(());
-                }
-            },
-        )
+        let acquired = wait_for_lock_with(&lock_path, freed, Duration::from_millis(2), || {
+            if !notified {
+                notified = true;
+                let _ = release_tx.send(());
+            }
+        })
         .unwrap();
         holder.join().unwrap();
         assert!(notified, "lock should have contended before release");
         assert!(acquired.is_some(), "lock should acquire once released");
         drop(acquired);
-        assert!(wait_for_lock_free(&lock_path, Duration::ZERO, Duration::from_millis(1)).unwrap());
+        assert!(wait_for_lock_free(&lock_path, freed, Duration::from_millis(1)).unwrap());
 
         let _ = fs::remove_dir_all(&dir);
     }

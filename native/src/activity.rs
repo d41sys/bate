@@ -5,19 +5,19 @@
 use crate::app::{App, COMPOSER, Screen};
 use crate::ask;
 use crate::attention::{self, AttentionItem, Section};
+use crate::brief;
 use crate::controls;
-use crate::forms::{self, Kind};
-use crate::icons::{Glyph, sign};
+use crate::forms::{self};
+use crate::helpers;
 use crate::resource::Resource;
-use crate::times;
 use crate::tokens::*;
 use crate::view::avatar;
-use proto::brief::{ActionStatus, BriefCard, Risk};
+use proto::brief::BriefCard;
 use proto::risk::RiskCategory;
 use serde::Deserialize;
 use serde_json::json;
 use weft::motion::Motion;
-use weft::{Align, ColorExt, Cursor, El, Role, Shadow, col, row, text};
+use weft::{Align, Cursor, Cx, Edges, El, Role, col, row, text};
 
 type V = El<App>;
 
@@ -93,26 +93,14 @@ pub fn after_lines(app: &mut App) {
 /// Trailing header buttons switching between Live Activity and Briefs History.
 pub fn header_tabs(app: &App, k: &Tokens) -> Vec<V> {
     let live = app.activity.tab == Tab::Live;
-    vec![
-        forms::action(
-            k,
-            "activity-tab-live",
-            "Live",
-            if live { Kind::Primary } else { Kind::Fill },
-            true,
-            true,
-        )
-        .on_press(|app: &mut App| show(app, Tab::Live)),
-        forms::action(
-            k,
-            "activity-tab-briefs",
-            "Briefs",
-            if !live { Kind::Primary } else { Kind::Fill },
-            true,
-            true,
-        )
-        .on_press(|app: &mut App| show(app, Tab::Briefs)),
-    ]
+    vec![crate::controls::segments(
+        k,
+        weft_kit::Segmented::new("activity-tab", "Activity view", ["Live", "Briefs"])
+            .selected(Some(usize::from(!live)))
+            .on_select(|app: &mut App, _, at| {
+                show(app, if at == 0 { Tab::Live } else { Tab::Briefs })
+            }),
+    )]
 }
 
 /// Collects and sorts all loaded briefs across bots, newest first.
@@ -137,21 +125,37 @@ pub fn all_briefs(app: &App) -> (Vec<BriefCard>, bool, Option<String>) {
 }
 
 /// The screen's body, under the header: live activity groups or Briefs History.
-pub fn body(app: &App, k: &Tokens) -> V {
+pub fn body(cx: &Cx, app: &App, k: &Tokens) -> V {
     if app.activity.tab == Tab::Briefs {
-        return briefs_body(app, k);
+        return briefs_body(cx, app, k);
     }
     let mut groups = col().gap(SPACE_0).shrink(0.0).pad_xy(SPACE_5, 0.0);
     match app.state.attention.as_deref() {
         None => return quiet("Loading…", k),
         Some(items) if attention::grouped(items).is_empty() => {
-            return quiet("Nothing needs you, and no bot is working.", k);
+            return controls::empty(
+                k,
+                "activity-empty",
+                weft::Builtin::Check,
+                "Nothing needs you, and no bot is working.",
+            )
+            .child(
+                controls::action(
+                    k,
+                    "activity-to-chat",
+                    "Back to the chat",
+                    controls::Kind::Fill,
+                    false,
+                    true,
+                )
+                .on_press(|app: &mut App| app.go(crate::app::Screen::Chat)),
+            );
         }
         Some(items) => {
             for (section, title, members) in attention::grouped(items) {
                 let mut cards = col().gap(SPACE_2).shrink(0.0);
                 for item in members {
-                    cards = cards.child(card(app, item, section, k));
+                    cards = cards.child(card(cx, app, item, section, k));
                 }
                 groups = groups.child(
                     col()
@@ -160,14 +164,7 @@ pub fn body(app: &App, k: &Tokens) -> V {
                         .label(title)
                         .shrink(0.0)
                         .child(col().h(SPACE_5).shrink(0.0))
-                        .child(
-                            text(title)
-                                .role(Role::Heading)
-                                .font_size(SIZE_UI)
-                                .line_height(LEADING)
-                                .weight(500)
-                                .color(k.fg_muted),
-                        )
+                        .child(crate::forms::heading(k, title))
                         .child(col().h(SPACE_1).shrink(0.0))
                         .child(cards),
                 );
@@ -179,6 +176,7 @@ pub fn body(app: &App, k: &Tokens) -> V {
         .grow(1.0)
         .h(0.0)
         .scroll_y()
+        .enter(crate::controls::arrive())
         .align(Align::Center)
         .child(groups.w_full().max_w(THREAD_W + 2.0 * SPACE_5))
 }
@@ -192,7 +190,7 @@ fn quiet(words: &str, k: &Tokens) -> V {
     )
 }
 
-fn briefs_body(app: &App, k: &Tokens) -> V {
+fn briefs_body(cx: &Cx, app: &App, k: &Tokens) -> V {
     let (cards, loading, error) = all_briefs(app);
     let mut list = col()
         .key("activity-briefs-list")
@@ -211,162 +209,20 @@ fn briefs_body(app: &App, k: &Tokens) -> V {
         return quiet(msg, k);
     }
     for card in cards {
-        list = list.child(brief_history_card(app, &card, k));
+        list = list.child(brief::card(cx, app, k, "activity-brief", &card, None, true));
     }
     col()
         .key("activity-briefs")
         .grow(1.0)
         .h(0.0)
         .scroll_y()
+        .enter(crate::controls::arrive())
         .align(Align::Center)
         .child(list.w_full().max_w(THREAD_W + 2.0 * SPACE_5))
 }
 
-fn brief_history_card(app: &App, card: &BriefCard, k: &Tokens) -> V {
-    let bot = app.state.bots.iter().find(|b| b.id == card.bot);
-    let bot_name = bot.map_or(card.bot.as_str(), |b| b.name.as_str());
-    let when = times::day_time(&app.zone, card.at_ms as i64, app.now);
-    let (open_bot, open_conv) = (card.bot.clone(), card.conversation.clone());
-    let mut header = row().gap(SPACE_2).align(Align::Center);
-    if let Some(bot) = bot {
-        header = header.child(avatar(bot, AVATAR, k));
-    }
-    header = header
-        .child(
-            text(bot_name)
-                .font_size(SIZE_UI)
-                .line_height(LEADING)
-                .weight(WEIGHT_STRONG)
-                .color(k.fg),
-        )
-        .child(
-            text(when)
-                .font_size(SIZE_SMALL)
-                .line_height(LEADING_SMALL)
-                .color(k.fg_muted)
-                .w(0.0)
-                .grow(1.0),
-        );
-    if !card.conversation.is_empty() {
-        header = header.child(
-            forms::action(
-                k,
-                format!("activity-brief-open-{}-{}", card.bot, card.id),
-                "Open",
-                Kind::Fill,
-                true,
-                true,
-            )
-            .on_press_with(move |app: &mut App, act| {
-                app.open_conversation(&open_bot, &open_conv);
-                act.focus(COMPOSER);
-            }),
-        );
-    }
-    let mut box_el = col()
-        .key(format!("activity-brief-{}-{}", card.bot, card.id))
-        .shrink(0.0)
-        .pad_xy(SPACE_4, SPACE_3)
-        .gap(SPACE_2)
-        .radius(RADIUS_L)
-        .fill(k.bg_soft)
-        .shadow(Shadow::inset(0.0, 0.0, 0.0, 1.0, k.border))
-        .child(header)
-        .child(
-            text(&card.title)
-                .font_size(SIZE_UI)
-                .line_height(LEADING)
-                .weight(WEIGHT_STRONG)
-                .color(k.fg),
-        )
-        .child(
-            text(&card.summary)
-                .font_size(SIZE_SMALL)
-                .line_height(LEADING_SMALL)
-                .color(k.fg_muted),
-        );
-    for act in &card.actions {
-        let risk_tone = match act.risk {
-            Risk::Low => weft_kit::Tone::Neutral,
-            Risk::Medium => weft_kit::Tone::Warning,
-            Risk::High => weft_kit::Tone::Danger,
-        };
-        let risk_word = match act.risk {
-            Risk::Low => "Low risk",
-            Risk::Medium => "Medium risk",
-            Risk::High => "High risk",
-        };
-        let mut act_row = col()
-            .key(format!("activity-brief-{}-{}", card.id, act.id))
-            .pad_xy(SPACE_3, SPACE_2)
-            .gap(SPACE_1)
-            .radius(RADIUS_M)
-            .fill(k.bg_raised)
-            .shadow(Shadow::inset(0.0, 0.0, 0.0, 1.0, k.border))
-            .child(
-                row()
-                    .gap(SPACE_2)
-                    .align(Align::Center)
-                    .child(
-                        text(&act.label)
-                            .font_size(SIZE_UI)
-                            .line_height(LEADING)
-                            .weight(WEIGHT_STRONG)
-                            .color(k.fg)
-                            .w(0.0)
-                            .grow(1.0),
-                    )
-                    .child(controls::badge(k.scheme, risk_word, risk_tone, SPACE_2)),
-            );
-        if !act.preview.trim().is_empty() {
-            act_row = act_row.child(
-                text(&act.preview)
-                    .font_size(SIZE_SMALL)
-                    .line_height(LEADING_SMALL)
-                    .color(k.fg_muted),
-            );
-        }
-        let footer = match act.status {
-            ActionStatus::Pending => {
-                let (b1, id1, aid1) = (card.bot.clone(), card.id.clone(), act.id.clone());
-                let (b2, id2, aid2) = (card.bot.clone(), card.id.clone(), act.id.clone());
-                forms::actions(vec![
-                    forms::action(
-                        k,
-                        format!("activity-brief-{}-{}-approve", card.id, act.id),
-                        "Approve",
-                        Kind::Primary,
-                        true,
-                        true,
-                    )
-                    .on_press(move |app: &mut App| app.act_brief_for(&b1, &id1, &aid1, "approve")),
-                    forms::action(
-                        k,
-                        format!("activity-brief-{}-{}-dismiss", card.id, act.id),
-                        "Dismiss",
-                        Kind::Fill,
-                        true,
-                        true,
-                    )
-                    .on_press(move |app: &mut App| app.act_brief_for(&b2, &id2, &aid2, "dismiss")),
-                ])
-            }
-            ActionStatus::Approved => text("Approved")
-                .font_size(SIZE_SMALL)
-                .line_height(LEADING_SMALL)
-                .color(k.fg_muted),
-            ActionStatus::Dismissed => text("Dismissed")
-                .font_size(SIZE_SMALL)
-                .line_height(LEADING_SMALL)
-                .color(k.fg_muted),
-        };
-        box_el = box_el.child(act_row.child(footer));
-    }
-    box_el
-}
-
 /// `.attention > li`: the button that opens the conversation, and the questions it has.
-fn card(app: &App, item: &AttentionItem, section: Section, k: &Tokens) -> V {
+fn card(cx: &Cx, app: &App, item: &AttentionItem, section: Section, k: &Tokens) -> V {
     let Some(bot) = app.state.bots.iter().find(|b| b.id == item.bot) else {
         return col().shrink(0.0);
     };
@@ -381,27 +237,13 @@ fn card(app: &App, item: &AttentionItem, section: Section, k: &Tokens) -> V {
             .color(k.fg),
     );
     if let Some(category) = risk {
-        let (ink, pill_fill) = match category {
-            RiskCategory::Payment | RiskCategory::Delete => (k.danger, k.danger.with_alpha(0.14)),
-            RiskCategory::ExternalSend | RiskCategory::SensitiveSubmit => (k.warn, k.warn_soft),
+        let tone = match category {
+            RiskCategory::Payment | RiskCategory::Delete => weft_kit::Tone::Danger,
+            RiskCategory::ExternalSend | RiskCategory::SensitiveSubmit => weft_kit::Tone::Warning,
         };
         title_row = title_row.child(
-            row()
-                .key(format!("activity-risk-{}", item.conversation))
-                .gap(SPACE_1)
-                .align(Align::Center)
-                .pad_xy(SPACE_2, SPACE_0)
-                .radius(RADIUS_PILL)
-                .fill(pill_fill)
-                .shrink(0.0)
-                .child(sign(Glyph::CircleAlert, SIZE_SMALL, ink).shrink(0.0))
-                .child(
-                    text(category.label())
-                        .font_size(SIZE_SMALL)
-                        .line_height(LEADING_SMALL)
-                        .weight(WEIGHT_STRONG)
-                        .color(ink),
-                ),
+            controls::tag(k, category.label(), tone)
+                .key(format!("activity-risk-{}", item.conversation)),
         );
     }
     let mut label = col()
@@ -428,6 +270,15 @@ fn card(app: &App, item: &AttentionItem, section: Section, k: &Tokens) -> V {
         .line_height(LEADING)
         .color(k.fg_muted),
     );
+    if !item.asked_by.is_empty() {
+        label = label.child(
+            text(format!("Working for {}", item.asked_by.join(", ")))
+                .max_lines(1)
+                .font_size(SIZE_SMALL)
+                .line_height(LEADING)
+                .color(k.fg_muted),
+        );
+    }
     if !needs {
         label = label.child(
             text(attention::said(item))
@@ -443,7 +294,7 @@ fn card(app: &App, item: &AttentionItem, section: Section, k: &Tokens) -> V {
         .label(format!("{}, {}", bot.name, item.title))
         .pad_xy(SPACE_2, SPACE_2)
         .gap(SPACE_2)
-        .radius(RADIUS_M)
+        .radius(RADIUS_S)
         .hover_fill(if needs {
             k.fg.with_alpha(0.08)
         } else {
@@ -467,32 +318,75 @@ fn card(app: &App, item: &AttentionItem, section: Section, k: &Tokens) -> V {
                 .color(k.fg_muted)
                 .shrink(0.0),
         );
+    let bot_id = item.bot.clone();
+    let stop_key = format!("activity-stop-{}", item.conversation);
+    let stop = (section == Section::Working).then(|| {
+        let stopping = app.state.pages.saves.busy(&stop_key);
+        // Its words are on the line of the bot's name.
+        col().pad_xy(0.0, SPACE_1).shrink(0.0).child(
+            forms::action(
+                k,
+                stop_key.clone(),
+                "Stop",
+                forms::Kind::Danger,
+                true,
+                !stopping,
+            )
+            .label(format!("Stop {}", bot.name))
+            .on_press(move |app: &mut App| {
+                app.run(&stop_key, "abort", json!({"bot": bot_id}), &[]);
+            }),
+        )
+    });
+    let open = row()
+        .gap(SPACE_1)
+        .align(Align::Start)
+        .shrink(0.0)
+        .child(open.w(0.0).grow(1.0))
+        .children(stop);
     let mut card = col()
         .key(format!("card-{}", item.conversation))
         .shrink(0.0)
-        .pad_edges(weft::Edges {
-            top: SPACE_1,
+        .pad_edges(Edges {
+            top: SPACE_2,
             right: SPACE_2,
-            bottom: SPACE_2,
+            // Under the answers there is as much room as beside them.
+            bottom: if item.questions.is_empty() || !item.agents.is_empty() {
+                SPACE_2
+            } else {
+                SPACE_4
+            },
             left: SPACE_2,
         })
         .radius(RADIUS_L)
-        .fill(match (needs, risk) {
-            (true, Some(RiskCategory::Payment | RiskCategory::Delete)) => {
-                k.bg_raised.mix(k.diff_del, 0.55)
-            }
-            (true, _) => k.bg_raised.mix(k.warn_soft, 0.55),
-            (false, _) => k.bg_soft,
-        })
+        // One card look; what needs the person has the wash of what is at stake.
+        .fill(if needs { ask::wash(risk, k) } else { k.bg_card })
         .child(open);
     for q in &item.questions {
         card = card.child(ask::card(
+            cx,
             app,
             q,
             Some((item.bot.clone(), item.conversation.clone())),
             false,
+            true,
             k,
         ));
+    }
+    if item.busy && !item.agents.is_empty() {
+        card = card.child(
+            col()
+                .key(format!("helpers-{}", item.conversation))
+                .shrink(0.0)
+                // From the edge of the names to the edge of the buttons.
+                .pad_edges(Edges {
+                    top: if needs { SPACE_3 } else { SPACE_0 },
+                    right: 0.0,
+                    bottom: 0.0,
+                    left: SPACE_2 + AVATAR + SPACE_2,
+                })
+                .child(helpers::lines(app, cx, item, &item.conversation, k)),
+        );
     }
     card
 }

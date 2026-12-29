@@ -73,7 +73,7 @@ fn browser() -> OsString {
 /// The browser's part: registration the first time, then the user's consent; back comes a
 /// code, which is traded for tokens.
 fn sign_in(auth: &str, api: &str, old: Option<&Saved>, file: &Path) -> Result<Saved, String> {
-    let (pending, address) = chatgpt::begin(auth, api, old)?;
+    let (pending, address) = chatgpt::begin(auth, api, old, false, false)?;
     println!("Sign in to ChatGPT in the browser. If none opened, open this address:\n{address}");
     println!(
         "(Should the browser show an error and not come back: Ctrl-C, and note what it shows.)"
@@ -90,7 +90,7 @@ fn sign_in(auth: &str, api: &str, old: Option<&Saved>, file: &Path) -> Result<Sa
     if let Ok(mut child) = child {
         let _ = child.wait();
     }
-    let saved = chatgpt::finish(pending, |saved| save(file, saved))?;
+    let saved = chatgpt::finish(pending, |saved| save(file, saved)).map_err(|r| r.said)?;
     save(file, &saved)?;
     Ok(saved)
 }
@@ -108,7 +108,7 @@ fn save(file: &Path, saved: &Saved) -> Result<(), String> {
         sys::create_private_dir(dir)?;
         let bytes = serde_json::to_vec_pretty(saved)?;
         // Whole or not at all: written to a random temporary file in `dir`, then renamed over.
-        sys::Dir::open(dir)?.put(file_name, &bytes, Some(0o600))
+        proto::dir::Dir::open(dir)?.put(file_name, &bytes, Some(0o600))
     };
     write().map_err(|e| format!("cannot write {}: {e}", file.display()))
 }

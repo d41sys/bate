@@ -9,8 +9,9 @@
 //! all in a repository that defines a filter. Every call is bounded in time and in output, and the
 //! work runs on a thread of its own (`Core::reply_later`).
 
-use crate::sys::{self, Dir};
+use crate::sys;
 use crate::{login_path, project_server};
+use proto::dir::Dir;
 use serde_json::{Value, json};
 use std::fs::File;
 use std::io::{self, Read};
@@ -132,12 +133,18 @@ fn shown(diff: &[u8]) -> Value {
     }
 }
 
+/// The text of a file that can be shown as lines: UTF-8 with no NUL.
+fn shown_as_text(bytes: &[u8]) -> Option<&str> {
+    std::str::from_utf8(bytes)
+        .ok()
+        .filter(|text| !text.contains('\0'))
+}
+
 /// A whole file as one hunk: every line added (`+`) or removed (`-`).
 fn whole(bytes: &[u8], sign: char) -> Value {
-    if bytes.contains(&0) {
+    let Some(body) = shown_as_text(bytes) else {
         return named("binary");
-    }
-    let body = String::from_utf8_lossy(bytes);
+    };
     let n = body.lines().count();
     let (old, new) = if sign == '+' { (0, n) } else { (n, 0) };
     let mut diff = format!(
@@ -195,7 +202,11 @@ fn copy_read(
         (Some(old), _) if old.len() > MAX_SHOWN => named("large"),
         (Some(old), Now::Missing) => whole(&old, '-'),
         (Some(old), Now::Bytes(new)) if old == new => named("none"),
-        (Some(old), Now::Bytes(new)) if old.contains(&0) || new.contains(&0) => named("binary"),
+        (Some(old), Now::Bytes(new))
+            if shown_as_text(&old).is_none() || shown_as_text(&new).is_none() =>
+        {
+            named("binary")
+        }
         (Some(old), Now::Bytes(new)) => {
             let git = git.ok_or((
                 "no_git",
@@ -492,6 +503,8 @@ mod tests {
         );
         assert_eq!(whole(b"one\n", '-')["diff"], "@@ -1,1 +0,0 @@\n-one\n");
         assert_eq!(whole(b"a\0b", '+')["kind"], "binary");
+        // Latin-1 has no NUL, and is not shown with its letters replaced.
+        assert_eq!(whole(b"caf\xe9\n", '-')["kind"], "binary");
     }
 
     struct TempDir(PathBuf);

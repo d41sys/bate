@@ -118,6 +118,7 @@ pub fn notice_for(bot: &str, q: &Question) -> Notice {
         q.title.as_str(),
         target,
         q.folder.as_deref().unwrap_or(""),
+        q.detail.as_deref().unwrap_or(""),
         secret_site,
         secret_name,
     ]
@@ -160,7 +161,9 @@ pub fn notice_for(bot: &str, q: &Question) -> Notice {
             .filter(|line| !line.is_empty())
             .collect::<Vec<_>>()
             .join("\n"),
+        // A button must never allow text the notification does not show.
         actions: whole
+            && q.detail.is_none()
             && q.kind.as_deref().is_some_and(|k| BUTTONS_FOR.contains(&k))
             && plain("Approve")
             && plain("Deny"),
@@ -658,11 +661,22 @@ mod tests {
             target: Some("ls -l".to_owned()),
             secret: None,
             folder: None,
+            detail: None,
             asked_by: None,
+            agent: None,
             risk: None,
         };
         over(&mut q);
         q
+    }
+
+    #[test]
+    fn a_card_with_text_of_its_own_to_read_has_no_buttons_in_a_notification() {
+        let q = ask(|q| {
+            q.kind = Some("write".to_owned());
+            q.detail = Some("Owes Bo 12 EUR.".to_owned());
+        });
+        assert!(!notice_for("A", &q).actions);
     }
 
     #[test]

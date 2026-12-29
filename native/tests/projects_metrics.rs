@@ -51,24 +51,14 @@ fn first_row(w: &mut World) -> String {
 }
 
 #[test]
-fn the_crumb_is_as_high_as_a_control_as_wide_as_two_and_padded_like_a_title() {
-    let mut w = chat("b1");
-    let min = rule("button.crumb", "min-width");
-    assert!(
-        min.contains("var(--control-h) * 2"),
-        "the stylesheet says `{min}`"
-    );
+fn the_crumb_is_as_high_as_a_control_and_as_wide_as_its_name() {
+    let mut w = page_sized((1000.0, 760.0));
     let crumb = by_key(&mut w.rt, "crumb");
     close(crumb.h, token("control-h"), "the crumb's height");
-    let padding = words(&rule("button.title, button.crumb", "padding"));
-    assert_eq!(padding[1], "var(--space-2)");
+    // No padding: the name starts on the header's one left edge.
     let name = by_text_under(&mut w.rt, "crumb", "Orchard");
-    close(
-        crumb.w,
-        (name.w + 2.0 * token("space-2")).max(2.0 * token("control-h")),
-        "the name and its padding, at least two controls",
-    );
-    close(name.x - crumb.x, token("space-2"), "the crumb's padding");
+    close(crumb.w, name.w, "the name alone");
+    close(name.x, crumb.x, "from the crumb's start");
     assert!(
         crumb.w <= px(&rule("button.crumb", "max-width")) + 0.5,
         "the crumb is at most a chip wide"
@@ -78,7 +68,8 @@ fn the_crumb_is_as_high_as_a_control_as_wide_as_two_and_padded_like_a_title() {
 #[test]
 fn the_dialog_is_a_thread_wide_card_padded_by_a_sheets_side_with_a_title_and_buttons() {
     let mut w = made_up();
-    press(&mut w, "new-project");
+    press(&mut w, "new");
+    press(&mut w, "new-menu:1");
     let card = by_key(&mut w.rt, "project-dialog");
     close(card.w, token("thread-w"), "the card's width");
     let form = rule(".sheet > form", "padding");
@@ -86,24 +77,24 @@ fn the_dialog_is_a_thread_wide_card_padded_by_a_sheets_side_with_a_title_and_but
     let title = by_text_under(&mut w.rt, "project-dialog", "New project");
     close(
         title.x - card.x,
-        token("space-5"),
+        // The kit's card: its padding inside its one line.
+        token("space-5") + 1.0,
         "the card's side padding",
     );
-    let font = (
-        px(&rule(".sheet > form > h2:first-child", "font-size")),
-        px(&rule(".sheet > form > h2:first-child", "line-height")),
-    );
-    check_text(
-        &mut w.rt,
-        title,
-        "New project",
-        font.0,
-        font.1,
-        "the dialog's title",
+    // The kit sets the title's line height from its font, so only the size is the stylesheet's.
+    let size = px(&rule(".sheet > form > h2:first-child", "font-size"));
+    let sizes = font_sizes(&mut w.rt, title);
+    assert!(
+        !sizes.is_empty() && sizes.iter().all(|s| (s - size).abs() < 0.01),
+        "the dialog's title: {sizes:?}, the stylesheet {size}"
     );
     for key in ["project-dialog-go", "project-dialog-cancel"] {
         let button = by_key(&mut w.rt, key);
-        close(button.h, token("control-h"), "a dialog button's height");
+        close(
+            button.h,
+            native::tokens::FIELD_H,
+            "a dialog button's height",
+        );
     }
 }
 

@@ -1,0 +1,13 @@
+# The list of the page's parts, open from the header, with the pointer on one of them. Light, then dark. Run it with `--scale 1 --bot-settings`.
+size 900 760
+press page-menu-list:4
+wait
+settle
+press bot-settings-parts
+settle
+hover bot-settings-jump-may
+settle
+snapshot native-bot-settings-parts-light
+dark on
+settle
+snapshot native-bot-settings-parts-dark

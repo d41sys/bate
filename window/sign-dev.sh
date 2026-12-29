@@ -21,10 +21,13 @@ for profile in debug release; do
         # Hardened runtime keeps DYLD_INSERT_LIBRARIES from injecting code that passes peer verification.
         # Debug builds keep get-task-allow so lldb and Instruments can attach during development.
         # The window records speech, so macOS asks for the microphone only if it carries the audio-input entitlement.
+        # The service and the window send Apple events as the bundle does, so they carry that entitlement too.
         entitlements=
         case "$program:$profile" in
             native:debug) entitlements=window/bundle/dev-debug-audio.entitlements ;;
-            native:*) entitlements=window/bundle/audio-input.entitlements ;;
+            native:*) entitlements=window/bundle/app.entitlements ;;
+            appd:debug) entitlements=window/bundle/dev-debug-appd.entitlements ;;
+            appd:*) entitlements=window/bundle/appd.entitlements ;;
             *:debug) entitlements=window/bundle/dev-debug.entitlements ;;
         esac
         codesign --force --options runtime ${entitlements:+--entitlements "$entitlements"} --keychain "$keychain" --sign "$cert" --identifier "com.oursnever.bate.$program" "$file"

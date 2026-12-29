@@ -47,6 +47,8 @@ fn on_page(page: &str) -> World {
 }
 
 fn sheet_is_open(w: &mut World) -> bool {
+    // A sheet that was closed stays in the tree while it leaves.
+    native::window::rest(&mut w.rt);
     has_key(&mut w.rt, "sheet-panel")
 }
 
@@ -129,8 +131,8 @@ fn connectors_are_one_row_each_with_how_many_bots_have_it_on_and_what_needs_a_lo
         "tracker",
         "https://docs.example.net/mcp",
         "tracker-mcp --stdio",
-        "On for 2 of 3 bots that have it",
-        "On for 2 of 2 bots that have it",
+        "On for 2 of 6 bots",
+        "On for 2 of 6 bots",
         "1 to look at",
     ] {
         assert!(shows(&mut w.rt, words), "`{words}` is shown");
@@ -313,6 +315,12 @@ fn a_program_is_one_argument_on_each_line() {
         has_key(&mut w.rt, "addons:sheet:command"),
         "a program has its own fields"
     );
+    // The arguments are no place for a key, and the sheet says why where they are typed.
+    assert!(shows(
+        &mut w.rt,
+        "Do not type a password or key here: other programs on this Mac can read a \
+         program's arguments. Put it under Environment."
+    ));
     type_into(&mut w, "addons:sheet:name", "files");
     type_into(&mut w, "addons:sheet:command", "npx");
     type_into(&mut w, "addons:sheet:args", "files-mcp\n--root\nmy folder");
@@ -527,8 +535,8 @@ fn skills_are_one_row_each_and_a_switch_tells_a_bot_of_it_or_not() {
         "pruning-guide",
         "harvest-log",
         "jam-recipes",
-        "On for 2 of 2 bots that have it",
-        "On for 0 of 1 bot that have it",
+        "On for 2 of 6 bots",
+        "On for none of your bots",
         "By Orchard Society (not checked)",
     ] {
         assert!(shows(&mut w.rt, words), "`{words}` is shown");
@@ -699,7 +707,7 @@ fn record_skill_from_browser_and_review_sheet_saves_skill() {
     let mut w = on_page("Skills");
     assert!(has_key(&mut w.rt, "skills-record"));
     press(&mut w, "skills-record");
-    assert!(shows(&mut w.rt, "Record a skill"));
+    assert!(shows(&mut w.rt, "Teach a bot a task"));
     confirm(&mut w);
     quiet(&mut w);
     let started = requests_of(&w.service, "start_recording").remove(0);
@@ -1023,12 +1031,11 @@ fn a_folder_without_a_manifest_is_refused_by_the_page() {
 #[test]
 fn the_sheet_closes_with_cancel_with_the_scrim_and_with_escape() {
     let mut w = on_page("Connectors");
-    for closer in ["cancel", "scrim", "press at the corner", "escape"] {
+    for closer in ["cancel", "press at the corner", "escape"] {
         press(&mut w, "connectors-new");
         assert!(sheet_is_open(&mut w));
         match closer {
             "cancel" => press(&mut w, "sheet-cancel"),
-            "scrim" => press(&mut w, "sheet-scrim"),
             // A real press on the scrim, far from the card.
             "press at the corner" => {
                 w.rt.press_at(4.0, 4.0);
@@ -1081,7 +1088,7 @@ fn the_actions_of_a_row_are_in_its_menu_which_closes_with_escape_and_with_an_ite
 fn the_sheet_holds_the_whole_window_and_the_focus_is_in_it() {
     let mut w = on_page("Connectors");
     press(&mut w, "connectors-new");
-    let scrim = by_key(&mut w.rt, "sheet-scrim");
+    let scrim = by_key(&mut w.rt, "sheet-panel:scrim");
     close(scrim.w, 1180.0, "the scrim is as wide as the window");
     close(scrim.x, 0.0, "from its edge");
     let focused = w.rt.focused().expect("the focus is in the sheet");
@@ -1103,7 +1110,9 @@ fn the_sheet_holds_the_whole_window_and_the_focus_is_in_it() {
 fn a_press_inside_the_sheet_does_not_close_it() {
     let mut w = on_page("Connectors");
     press(&mut w, "connectors-new");
-    press(&mut w, "sheet-panel");
+    let panel = by_key(&mut w.rt, "sheet-panel");
+    w.rt.press_at(panel.x + 4.0, panel.y + 4.0);
+    w.rt.finish_rows();
     assert!(sheet_is_open(&mut w));
 }
 
@@ -1120,6 +1129,240 @@ fn leaving_add_ons_forgets_the_sheet_and_the_catalog() {
     assert!(!has_key(&mut w.rt, "catalog-connectors-calendar"));
 }
 
+// ---- Bundles & Recipes ------------------------------------------------------------------
+
+const BUNDLES: &str = "Bundles & Recipes";
+
+#[test]
+fn a_bundle_is_switched_off_and_on_and_says_who_goes_without_it() {
+    let mut w = on_page(BUNDLES);
+    assert!(shows(&mut w.rt, "Running. Used by Maple, Quill"));
+    assert!(shows(&mut w.rt, "Switched off. No bot uses it yet"));
+    for (at, on) in [(1, false), (2, true)] {
+        press(&mut w, "bundle-weather-kit-on");
+        quiet(&mut w);
+        let asked = requests_of(&w.service, "set_plugin_enabled");
+        assert_eq!(asked.len(), at);
+        assert_eq!(asked[at - 1]["plugin"], "weather-kit");
+        assert_eq!(asked[at - 1]["enabled"], on);
+        let says = if on { "Running" } else { "Switched off" };
+        assert!(
+            shows(&mut w.rt, &format!("{says}. Used by Maple, Quill")),
+            "{:?}",
+            texts(&mut w.rt)
+        );
+    }
+}
+
+#[test]
+fn a_switch_the_service_refuses_stays_as_it_was_and_says_why() {
+    let mut w = on_page(BUNDLES);
+    w.service
+        .refuse("set_plugin_enabled", "internal", "the disk is full");
+    press(&mut w, "bundle-weather-kit-on");
+    quiet(&mut w);
+    assert!(shows(&mut w.rt, "the disk is full"));
+    assert!(shows(&mut w.rt, "Running. Used by Maple, Quill"));
+}
+
+#[test]
+fn a_bundle_is_removed_after_the_person_saw_which_bots_lose_it() {
+    let mut w = on_page(BUNDLES);
+    press(&mut w, "bundle-weather-kit-more");
+    press(&mut w, "bundle-weather-kit-menu:0");
+    assert!(sheet_is_open(&mut w));
+    assert!(shows(&mut w.rt, "Weather Kit is used by Maple, Quill."));
+    press(&mut w, "sheet-cancel");
+    assert_eq!(count(&mut w, "remove_plugin"), 0);
+    assert!(has_key(&mut w.rt, "addons-plugin-weather-kit"));
+
+    press(&mut w, "bundle-weather-kit-more");
+    press(&mut w, "bundle-weather-kit-menu:0");
+    confirm(&mut w);
+    let asked = requests_of(&w.service, "remove_plugin");
+    assert_eq!(asked.len(), 1);
+    assert_eq!(asked[0]["plugin"], "weather-kit");
+    assert!(!sheet_is_open(&mut w));
+    assert!(!has_key(&mut w.rt, "addons-plugin-weather-kit"));
+    assert!(has_key(&mut w.rt, "addons-plugin-press-notes"));
+}
+
+#[test]
+fn a_removal_the_service_refuses_keeps_the_bundle_and_says_why() {
+    let mut w = on_page(BUNDLES);
+    w.service
+        .refuse("remove_plugin", "internal", "the disk is full");
+    press(&mut w, "bundle-press-notes-more");
+    press(&mut w, "bundle-press-notes-menu:0");
+    assert!(shows(&mut w.rt, "No bot uses Press Notes."));
+    confirm(&mut w);
+    assert!(sheet_is_open(&mut w));
+    assert!(shows(&mut w.rt, "the disk is full"));
+    assert!(has_key(&mut w.rt, "addons-plugin-press-notes"));
+}
+
+/// The colour of the button `key` clear of its words, or `None` where there is no GPU.
+fn button_colour(w: &mut World, key: &str) -> Option<[u8; 3]> {
+    w.rt.pointer_move(1.0, 1.0);
+    native::window::rest(&mut w.rt);
+    let b = by_key(&mut w.rt, key);
+    pixel(&mut w.rt, (b.x + b.w / 2.0) as usize, (b.y + 3.0) as usize)
+}
+
+#[test]
+fn the_form_has_the_main_button_unless_a_bundle_waits_to_be_installed() {
+    let mut w = page_sized_with((1000.0, 1100.0), "b1");
+    w.service.answer(
+        "preview_plugin",
+        json!({"manifest": {"id": "calendar-kit", "name": "Calendar Kit", "version": "0.2.0",
+            "description": "Checks daily events.", "needs": {}}, "sha256": "b".repeat(64),
+            "isUpdate": false, "addedHosts": [], "addedFolders": [], "addedCommands": [],
+            "addedSecrets": []}),
+    );
+    press(&mut w, "addons");
+    go_addons_page(&mut w, BUNDLES);
+    quiet(&mut w);
+    type_into(&mut w, "addons:plugins:path", "/tmp/calendar-kit.mcpb");
+    let lit = button_colour(&mut w, "addons-plugins-preview");
+
+    press(&mut w, "addons-plugins-preview");
+    quiet(&mut w);
+    assert_eq!(button_colour(&mut w, "addons-plugins-install"), lit);
+    if lit.is_some() {
+        assert_ne!(button_colour(&mut w, "addons-plugins-preview"), lit);
+    }
+    let cancel = by_key(&mut w.rt, "addons-plugins-preview-dismiss");
+    let install = by_key(&mut w.rt, "addons-plugins-install");
+    assert!(
+        cancel.x + cancel.w < install.x,
+        "Cancel first, the main one last"
+    );
+
+    // Looked at again and refused: there is nothing to install, so the form has it back.
+    w.service
+        .refuse("preview_plugin", "invalid", "the bundle cannot be read");
+    press(&mut w, "addons-plugins-preview");
+    quiet(&mut w);
+    assert!(shows(&mut w.rt, "the bundle cannot be read"));
+    assert!(!has_key(&mut w.rt, "addons-plugins-install"));
+    assert_eq!(button_colour(&mut w, "addons-plugins-preview"), lit);
+}
+
+#[test]
+fn a_switch_or_a_removal_from_elsewhere_shows_at_once() {
+    let mut w = on_page(BUNDLES);
+    w.service.change(|d| {
+        d.addons.bundles.remove(0);
+        d.addons.bundles[0]["enabled"] = json!(false);
+    });
+    w.service.send(json!({"type": "plugins_changed"}));
+    settle(&mut w.rt, |a| {
+        a.state.idle()
+            && (a.state.pages)
+                .value::<native::plugins::PluginsListed>(native::plugins::PLUGINS_KEY)
+                .is_some_and(|l| l.plugins.len() == 1)
+    });
+    w.rt.finish_rows();
+    assert!(!has_key(&mut w.rt, "addons-plugin-press-notes"));
+    assert!(shows(&mut w.rt, "Switched off. Used by Maple, Quill"));
+}
+
+#[test]
+fn a_recipe_waits_until_the_bundle_it_needs_is_switched_on() {
+    let mut w = on_page("Connectors");
+    w.service.answer(
+        "list_recipes",
+        json!({"recipes": [{"id": "press-day", "name": "Press Day", "prompt": "Write it down.",
+            "description": "Writes down the day at the press.", "plugins": ["press-notes"]}]}),
+    );
+    go_addons_page(&mut w, BUNDLES);
+    quiet(&mut w);
+    assert!(shows(
+        &mut w.rt,
+        "Switch on these bundles first: Press Notes"
+    ));
+    w.rt.press_key("addons-recipe-install-press-day");
+    assert_eq!(count(&mut w, "install_recipe"), 0);
+    press(&mut w, "bundle-press-notes-on");
+    quiet(&mut w);
+    assert!(!shows(&mut w.rt, "Switch on these bundles first"));
+    press(&mut w, "addons-recipe-install-press-day");
+    assert_eq!(count(&mut w, "install_recipe"), 1);
+}
+
+#[test]
+fn a_connector_whose_bundle_is_off_says_so_and_offers_no_retry() {
+    let mut w = world();
+    w.service.change(|d| {
+        let off = json!({"name": "press-notes", "enabled": true, "health": "switched_off",
+            "error": "its add-on is switched off",
+            "transport": {"type": "stdio", "command": "press-notes", "args": []}});
+        d.addons.connectors.insert("b6".into(), vec![off]);
+    });
+    press(&mut w, "addons");
+    quiet(&mut w);
+    let tile = texts(&mut w.rt);
+    assert!(tile.iter().any(|t| t == "press-notes"), "{tile:?}");
+    press(&mut w, "addons:connectors:open:press-notes/summary");
+    assert!(shows(&mut w.rt, "Off: its bundle is switched off"));
+    assert!(!has_key(&mut w.rt, "connector-press-notes-b6-retry"));
+}
+
+#[test]
+fn the_cards_of_bundles_have_one_edge_and_the_same_room_round_what_is_in_them() {
+    for size in [(480.0, 760.0), (760.0, 760.0), (1180.0, 1000.0)] {
+        let mut w = page_sized_with(size, "b1");
+        if size.0 < 760.0 {
+            press(&mut w, "nav-toggle");
+        }
+        press(&mut w, "addons");
+        go_addons_page(&mut w, BUNDLES);
+        quiet(&mut w);
+        let kit = by_key(&mut w.rt, "addons-plugin-weather-kit");
+        let notes = by_key(&mut w.rt, "addons-plugin-press-notes");
+        let install = by_key(&mut w.rt, "addons-plugins-install-card");
+        for card in [notes, install] {
+            close(card.x, kit.x, "every card starts on one edge");
+            close(card.w, kit.w, "and is as wide");
+        }
+        let path = by_key(&mut w.rt, "addons:plugins:path:box");
+        let go = by_key(&mut w.rt, "addons-plugins-preview");
+        let left = path.x - install.x;
+        close(left, 16.0, "a field: from the card's side");
+        close(
+            install.x + install.w - path.x - path.w,
+            left,
+            "a field: right as left",
+        );
+        close(
+            install.y + install.h - go.y - go.h,
+            left,
+            "the button: from the card's foot as from its side",
+        );
+        close(go.x, path.x, "the button starts with the fields");
+        let edges = ["press-notes", "weather-kit"].map(|id| {
+            let switch = by_key(&mut w.rt, &format!("bundle-{id}-on"));
+            let more = by_key(&mut w.rt, &format!("bundle-{id}-more"));
+            close(
+                switch.y + switch.h / 2.0,
+                more.y + more.h / 2.0,
+                "the switch and the menu have one middle",
+            );
+            (switch.x, more.x + more.w)
+        });
+        close(edges[0].0, edges[1].0, "the switches stand on one edge");
+        if size.0 > 760.0 {
+            close(kit.x + kit.w - edges[1].1, left, "the menu: from the side");
+        }
+        press(&mut w, "bundle-weather-kit-more");
+        let menu = by_key(&mut w.rt, "bundle-weather-kit-menu");
+        assert!(
+            menu.x >= kit.x - 0.5 && menu.x + menu.w <= kit.x + kit.w + 0.5,
+            "the menu stays over its card: {menu:?} {kit:?}"
+        );
+    }
+}
+
 // ---- the pictures -----------------------------------------------------------------------
 
 #[test]
@@ -1127,7 +1370,13 @@ fn the_pictures_of_add_ons_are_as_they_were() {
     if std::env::var_os("WEFT_NO_GPU").is_some() {
         return;
     }
-    for page in ["connectors", "connectors-reached", "skills", "workplaces"] {
+    for page in [
+        "bundles",
+        "connectors",
+        "connectors-reached",
+        "skills",
+        "workplaces",
+    ] {
         run_script(
             &format!("addons/{page}"),
             &["--snapshots", "tests/snapshots"],

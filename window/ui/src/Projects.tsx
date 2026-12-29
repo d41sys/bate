@@ -141,13 +141,13 @@ export function ProjectForm({ project, bots }: { project: Project; bots: Bot[] }
 /** The bots of a project, and a dialog to add, remove or make them. A bot is in at most one project. */
 export function ProjectBots({ project, bots }: { project: Project; bots: Bot[] }) {
   const [editing, setEditing] = useState(false);
-  const agents = project.bots.map((id) => bots.find((b) => b.id === id)).filter((b) => b?.agent);
+  const agents = project.bots.map((id) => bots.find((b) => b.id === id)).filter((b) => b?.agent?.[0] === "cli");
 
   return (
     <section>
       <p className="note">A bot kept in its folder can read and change everything in the project's folder.</p>
       {agents.length > 0 && (
-        <p className="note">{agents.map(label).join(", ")}: an installed agent gets neither the project's instructions nor its notes.</p>
+        <p className="note">{agents.map(label).join(", ")}: an agent run this way is not given the project's notes, and may not be given its instructions.</p>
       )}
       {project.bots.length === 0 && <p className="empty">No bots in this project yet.</p>}
       <ul className="rows">

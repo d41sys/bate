@@ -90,7 +90,9 @@ fn pad2(selector: &str) -> (f32, f32) {
 fn a_routines_tile_has_the_padding_the_lines_and_the_gap_of_the_stylesheet() {
     let mut w = on(PAGE, "b1", Some(1));
     let tile = by_key(&mut w.rt, "routine-r1");
-    let (pad_y, pad_x) = pad2(".rows li");
+    // A tile has more room above and below than the stylesheet's row.
+    let (_, pad_x) = pad2(".rows li");
+    let pad_y = token("space-3");
     let min = px(&rule(".rows li", "min-height"));
     assert!(tile.h >= min);
     let title = by_text_under(&mut w.rt, "routine-r1", "Morning digest");
@@ -99,13 +101,17 @@ fn a_routines_tile_has_the_padding_the_lines_and_the_gap_of_the_stylesheet() {
     let (_, leading) = body_font();
     let small = token("size-small");
     let small_line = token("leading-small");
-    for line in ["Every day from 08:00", "Used 18,840 tokens"] {
+    for line in ["Every day at 08:00, this Mac's time", "Used 18,840 tokens"] {
         let at = by_text_under(&mut w.rt, "routine-r1", line);
         check_text(&mut w.rt, at, line, small, small_line, ".what > small");
     }
     // The lines are one under the other with no gap, and the title is the page's strong line.
     let (first, second) = (
-        by_text_under(&mut w.rt, "routine-r1", "Every day from 08:00"),
+        by_text_under(
+            &mut w.rt,
+            "routine-r1",
+            "Every day at 08:00, this Mac's time",
+        ),
         by_text_under(&mut w.rt, "routine-r1", "Used 18,840 tokens"),
     );
     assert!(second.y > first.y);
@@ -140,18 +146,16 @@ fn a_routines_tile_has_the_padding_the_lines_and_the_gap_of_the_stylesheet() {
     );
     // The tiles are a gap apart.
     let next = by_key(&mut w.rt, "routine-r2");
-    close(
-        next.y - bottom(tile),
-        px(&rule(".rows", "gap")),
-        ".rows gap",
-    );
+    close(next.y - bottom(tile), token("space-2"), ".rows gap");
     close(tile.w, next.w, "the tiles are as wide as the list");
 }
 
 #[test]
 fn a_later_turns_tile_is_as_tall_as_its_two_lines_and_its_padding() {
     let mut w = on(PAGE, "b1", Some(1));
-    let (pad_y, pad_x) = pad2(".rows li");
+    // A tile has more room above and below than the stylesheet's row.
+    let (_, pad_x) = pad2(".rows li");
+    let pad_y = token("space-3");
     let (_, leading) = body_font();
     let (first, second) = (by_key(&mut w.rt, "later-1"), by_key(&mut w.rt, "later-2"));
     close(
@@ -159,11 +163,7 @@ fn a_later_turns_tile_is_as_tall_as_its_two_lines_and_its_padding() {
         2.0 * pad_y + leading + token("leading-small"),
         ".rows li height of two lines",
     );
-    close(
-        second.y - bottom(first),
-        px(&rule(".rows", "gap")),
-        ".rows gap",
-    );
+    close(second.y - bottom(first), token("space-2"), ".rows gap");
     let button = by_key(&mut w.rt, "later-1-cancel");
     close(
         button.h,
@@ -202,7 +202,7 @@ fn the_buttons_of_a_routine_are_a_gap_apart_and_the_switch_has_its_least_width()
     close(test.h, token("control-h-small"), "button.small min-height");
     close(
         more.h,
-        token("control-h"),
+        native::tokens::FIELD_H,
         "the menu button is a control high",
     );
     assert!(
@@ -221,12 +221,27 @@ fn the_buttons_of_a_routine_are_a_gap_apart_and_the_switch_has_its_least_width()
 #[test]
 fn a_badge_has_the_size_and_weight_of_the_stylesheet() {
     let mut w = on(PAGE, "b1", Some(1));
-    let sent = by_text_under(&mut w.rt, "routine-r1", "Sent");
+    // Only a run that needs a look has a badge.
+    w.service.answer(
+        "list_routines",
+        serde_json::json!({"routines": [{"id": "r1", "name": "Morning digest", "prompt": "x",
+            "enabled": true, "webhook": false, "chat": false,
+            "lastRun": {"atMs": picture_now(), "outcome": "failed"}}]}),
+    );
+    w.service
+        .send(serde_json::json!({"type": "routines_changed", "bot": "b1"}));
+    settle(&mut w.rt, |a| a.state.idle());
+    let asked = std::time::Instant::now();
+    while !texts(&mut w.rt).iter().any(|t| t == "Failed") {
+        assert!(asked.elapsed().as_secs() < 10, "{:?}", texts(&mut w.rt));
+        native::window::rest(&mut w.rt);
+    }
+    let sent = by_text_under(&mut w.rt, "routine-r1", "Failed");
     // `weft_kit::Badge` renders compact pill labels at `t.text.xs.size` (12 px) with natural line height.
     check_text(
         &mut w.rt,
         sent,
-        "Sent",
+        "Failed",
         token("size-small"),
         sent.h,
         ".badge",
@@ -253,10 +268,15 @@ fn the_dialog_is_a_thread_wide_card_with_the_forms_margins_and_the_prompts_four_
     let card = by_key(&mut w.rt, "routines-dialog");
     close(card.w, token("thread-w"), ".sheet > form width");
     let (_, leading) = body_font();
-    let name = by_key(&mut w.rt, "routines:dialog:name");
-    close(name.h, token("control-h"), "input min-height");
-    close(name.x - card.x, token("space-5"), ".sheet > form padding");
-    let prompt = by_key(&mut w.rt, "routines:dialog:prompt");
+    let name = by_key(&mut w.rt, "routines:dialog:name:box");
+    close(name.h, native::tokens::FIELD_H, "input min-height");
+    // The kit's card: its padding inside its one line.
+    close(
+        name.x - card.x,
+        token("space-5") + 1.0,
+        ".sheet > form padding",
+    );
+    let prompt = by_key(&mut w.rt, "routines:dialog:prompt:box");
     close(
         prompt.h,
         4.0 * leading + 2.0 * token("space-2"),
@@ -366,7 +386,7 @@ fn a_note_that_is_open_has_a_form_with_the_stacked_labels_and_twelve_rows() {
     let (_, leading) = body_font();
     let form = by_key(&mut w.rt, "bot:b1-form");
     let label = by_text_under(&mut w.rt, "bot:b1-form", "Text");
-    let area = by_key(&mut w.rt, "notes:bot:b1:text");
+    let area = by_key(&mut w.rt, "notes:bot:b1:text:box");
     close(
         label.y - form.y,
         token("space-3"),
@@ -394,7 +414,7 @@ fn a_note_that_is_open_has_a_form_with_the_stacked_labels_and_twelve_rows() {
         "small in a label",
     );
     let save = by_key(&mut w.rt, "bot:b1-save");
-    close(save.h, token("control-h"), "button min-height");
+    close(save.h, native::tokens::FIELD_H, "button min-height");
     close(
         save.y - bottom(hint),
         token("space-3"),
@@ -490,7 +510,7 @@ fn the_empty_notes_say_so_in_the_middle_with_a_button_under() {
         "No notes yet. The bot writes its own, or add one.",
     );
     let button = by_key(&mut w.rt, "bot:b1-add");
-    close(button.h, token("control-h"), "button min-height");
+    close(button.h, native::tokens::FIELD_H, "button min-height");
     let page = by_key(&mut w.rt, "memory-page");
     let centre = |b: Bounds| b.x + b.w / 2.0;
     assert!(
@@ -528,8 +548,8 @@ fn the_channels_heading_and_fields_have_the_margins_of_the_stylesheet() {
         px(&words(&rule("p", "margin"))[0]),
         "p margin collapses",
     );
-    let field = by_key(&mut w.rt, "channels:b1:token-telegram");
-    close(field.h, token("control-h"), "input min-height");
+    let field = by_key(&mut w.rt, "channels:b1:token-telegram:box");
+    close(field.h, native::tokens::FIELD_H, "input min-height");
     let label = by_text(&mut w.rt, "Telegram bot token");
     close(
         field.y - bottom(label),
@@ -547,7 +567,7 @@ fn the_channels_heading_and_fields_have_the_margins_of_the_stylesheet() {
     );
     close(hint.y - bottom(field), token("space-1"), "the hint's gap");
     let save = by_key(&mut w.rt, "channels-telegram-save");
-    close(save.h, token("control-h"), "button min-height");
+    close(save.h, native::tokens::FIELD_H, "button min-height");
     close(
         save.y - bottom(hint),
         token("space-3"),

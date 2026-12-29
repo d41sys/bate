@@ -7,7 +7,7 @@ use crate::brand_icons::{BrandNamespace, TRADEMARK_NOTE, brand_mark};
 use crate::forms;
 use crate::tokens::*;
 use serde_json::{Value, json};
-use weft::El;
+use weft::{Cx, El};
 
 type V = El<App>;
 
@@ -89,11 +89,11 @@ pub struct Action {
 /// row for each entry that matches. `lines` are the small lines of a row under its name,
 /// `action` its button.
 pub fn add(
+    cx: &Cx,
     flow: &mut Flow,
     app: &App,
     k: &Tokens,
-    kind: &'static str,
-    empty: Option<&str>,
+    (kind, empty): (&'static str, Option<&str>),
     lines: impl Fn(&Value) -> Vec<V>,
     action: impl Fn(&Value) -> Option<Action>,
 ) {
@@ -131,6 +131,7 @@ pub fn add(
         0.0,
         0.0,
         addons::find(
+            cx,
             app,
             k,
             &query_key,

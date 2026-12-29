@@ -149,6 +149,8 @@ impl BrowserContext {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct DesktopContext {
     pub app: String,
+    /// The window's id, as an action's `window` names it.
+    pub window: u32,
     pub window_title: String,
     pub elements: BTreeMap<u32, String>,
 }
@@ -163,6 +165,7 @@ impl DesktopContext {
         if app.is_empty() {
             return None;
         }
+        let window = rest.split_whitespace().next()?.parse().ok()?;
         let window_title = rest
             .split_once('"')
             .and_then(|(_, tail)| tail.rsplit_once('"').map(|(t, _)| t))
@@ -177,6 +180,7 @@ impl DesktopContext {
         }
         Some(DesktopContext {
             app,
+            window,
             window_title,
             elements,
         })
@@ -1571,6 +1575,7 @@ mod tests {
     fn desktop_ctx(app: &str, title: &str, elements: &[(u32, &str)]) -> DesktopContext {
         DesktopContext {
             app: app.to_owned(),
+            window: 1,
             window_title: title.to_owned(),
             elements: elements
                 .iter()

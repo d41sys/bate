@@ -17,6 +17,10 @@ type V = El<App>;
 const ACT: &str = "addons:skills:act";
 /// Where `discover_skills` results are watched.
 const DISCOVER: &str = "addons:skills:discover";
+/// What a recording writes down and what it does not, said before one starts.
+const RECORDED: &str = "Recorded: the pages you open in that browser tab (only the site and the path of their address), what you click, and which fields you type or choose in, by name. Up to 100 steps are kept.";
+const NOT_RECORDED: &str = "Not recorded: what you type, which option you choose, your screen, your voice, other tabs and other apps. Text is kept only of buttons, links, tabs, menu commands and names of fields: at most 40 characters, and none with four digits in a row or a word over 24 characters.";
+
 /// Form field keys for browser skill recording and review.
 const RECORD_URL: &str = "skills:record:url";
 const REVIEW_MD: &str = "skills:review:markdown";
@@ -29,10 +33,23 @@ pub struct Page {
     /// A preview that was asked for and has not come: the sheet opens when it does.
     looking: Option<Looking>,
     /// A `stop_recording` request in flight: the review sheet opens when it answers.
-    stopping: Option<(String, String)>,
+    pub(crate) stopping: Option<(String, String)>,
     /// Why the last preview or recording stop was refused.
     look_error: Option<String>,
     serial: u64,
+    /// The bot whose Discard was pressed once: the next press throws the recording away.
+    pub(crate) discarding: Option<String>,
+}
+
+impl Page {
+    /// The page as it opens: a stop that is on its way is still waited for.
+    pub(crate) fn fresh(&mut self) {
+        *self = Page {
+            stopping: self.stopping.take(),
+            serial: self.serial,
+            ..Page::default()
+        };
+    }
 }
 
 #[derive(Debug)]
@@ -115,9 +132,15 @@ pub enum Ask {
     Record {
         bot: String,
     },
+    /// "Teach <bot> a task…" of a chat: the same recording, for the chat's bot.
+    Teach {
+        bot: String,
+    },
     Review {
         bot: String,
         steps: u64,
+        /// There were more steps than are kept.
+        cut: bool,
     },
 }
 
@@ -202,6 +225,37 @@ fn look(app: &mut App, source: Source, maker: &str) {
     app.read_now(&key, command, fields);
 }
 
+/// The recording in `bot`'s browser ends; the sheet with what was recorded opens when the
+/// service has said.
+pub fn stop_recording(app: &mut App, bot: &str) {
+    // The steps come once: a second stop would take the place of the first one's reply.
+    if app.skills.stopping.is_some() {
+        return;
+    }
+    if !app.connected() {
+        app.state.error =
+            Some("The recording was not stopped: Bate's service is not connected.".to_owned());
+        return;
+    }
+    app.skills.discarding = None;
+    app.skills.serial += 1;
+    let key = format!("skills:stop:{}", app.skills.serial);
+    app.skills.look_error = None;
+    app.skills.stopping = Some((key.clone(), bot.to_owned()));
+    app.read_now(&key, "stop_recording", json!({"bot": bot}));
+}
+
+/// "Teach <bot> a task…": the sheet that says what a recording writes down, and starts it.
+pub fn teach(app: &mut App, bot: &str) {
+    app.forms.set(RECORD_URL, "");
+    sheet::open(
+        app,
+        sheet::Ask::Skill(Ask::Teach {
+            bot: bot.to_owned(),
+        }),
+    );
+}
+
 /// A folder with a skill in it was chosen in the panel: it is looked at before anything is added.
 pub fn chosen(app: &mut App, folder: &std::path::Path) {
     look(
@@ -213,16 +267,34 @@ pub fn chosen(app: &mut App, folder: &std::path::Path) {
 
 /// A preview or stopped recording that was asked for has come, or was refused.
 pub fn opened(app: &mut App) {
+    // A recording that ended another way takes the armed Discard with it.
+    if let Some(bot) = &app.skills.discarding
+        && !app.state.bots.iter().any(|b| &b.id == bot && b.recording)
+    {
+        app.skills.discarding = None;
+    }
     if let Some((key, bot)) = app.skills.stopping.clone() {
         if let Some(value) = app.state.pages.get(&key).cloned() {
             app.skills.stopping = None;
             let steps = value["steps"].as_u64().unwrap_or(0);
             let markdown = value["markdown"].as_str().unwrap_or_default().to_owned();
             app.forms.set(REVIEW_MD, &markdown);
-            sheet::open(app, sheet::Ask::Skill(Ask::Review { bot, steps }));
+            let cut = value["cut"].as_bool() == Some(true);
+            sheet::open(app, sheet::Ask::Skill(Ask::Review { bot, steps, cut }));
         } else if let Some(why) = app.state.pages.error(&key) {
-            app.skills.look_error = Some(why.to_owned());
+            // In a chat there is no page of skills to say it on.
+            if app.screen == crate::app::Screen::Addons {
+                app.skills.look_error = Some(why.to_owned());
+            } else {
+                app.state.error = Some(why.to_owned());
+            }
             app.skills.stopping = None;
+        } else if !app.state.pages.awaits(&key) {
+            app.skills.stopping = None;
+            app.state.error = Some(
+                "The connection was lost before the recorded steps came. If it still records, press Stop again or Discard."
+                    .to_owned(),
+            );
         }
     }
     let Some(looking) = &app.skills.looking else {
@@ -258,7 +330,7 @@ pub fn opened(app: &mut App) {
 }
 
 /// What the sheet of `ask` shows.
-pub fn sheet(app: &App, k: &Tokens, ask: &Ask) -> Option<Content> {
+pub fn sheet(cx: &Cx, app: &App, k: &Tokens, ask: &Ask) -> Option<Content> {
     Some(match ask {
         Ask::Install {
             preview,
@@ -390,84 +462,56 @@ pub fn sheet(app: &App, k: &Tokens, ask: &Ask) -> Option<Content> {
             }
         }
         Ask::Record { bot } => {
-            let url = app.forms.value(RECORD_URL, "").trim().to_owned();
-            let field = weft::col()
-                .gap(SPACE_1)
-                .child(crate::controls::words(
-                    "Starting address (optional)",
-                    SIZE_SMALL,
-                    LEADING,
-                    k.fg_muted,
-                ))
-                .child(
-                    forms::field(app, k, RECORD_URL, "Starting address (optional)", "")
-                        .placeholder("https://example.com"),
-                );
-            Content {
-                title: "Record a skill".to_owned(),
-                about: Some(
-                    "Perform the workflow in the bot's Chrome window, then press Stop recording to review the drafted SKILL.md. Passwords and saved Secrets are never recorded in plain text."
-                        .to_owned(),
-                ),
-                maker: None,
-                author: None,
-                facts: Vec::new(),
-                may: Vec::new(),
-                agree: None,
-                fields: vec![(SPACE_3, SPACE_3, field)],
-                who: Some(Who {
-                    legend: "Bot browser",
-                    items: app
-                        .state
-                        .bots
-                        .iter()
-                        .map(|b| Item {
-                            id: b.id.clone(),
-                            bot: Some(b.clone()),
-                            label: b.name.clone(),
-                            note: None,
-                            off: false,
-                        })
-                        .collect(),
-                    ticked: vec![bot.clone()],
-                    optional: false,
-                }),
-                action: "Start recording".to_owned(),
-                danger: false,
-                status: None,
-                blocked: None,
-                ready: true,
-                steps: Box::new(move |ids, _| {
-                    let mut out = Vec::new();
-                    if let Some(bot) = ids.first() {
-                        let mut fields = json!({"bot": bot});
-                        if !url.is_empty() {
-                            fields["url"] = json!(url);
-                        }
-                        out.push(Step {
-                            who: bot.clone(),
-                            command: "start_recording",
-                            fields,
-                            then: Vec::new(),
-                        });
-                    }
-                    out
-                }),
-            }
+            let about = format!(
+                "Perform the workflow in the bot's Chrome window, then press Stop recording to review the drafted SKILL.md. {RECORDED} {NOT_RECORDED}"
+            );
+            let mut sheet = recording(app, cx, k, bot);
+            sheet.title = "Teach a bot a task".to_owned();
+            sheet.about = Some(about);
+            sheet.who = Some(Who {
+                legend: "Bot browser",
+                items: bots(app),
+                ticked: vec![bot.clone()],
+                optional: false,
+            });
+            sheet
         }
-        Ask::Review { bot, steps } => {
+        Ask::Teach { bot } => {
+            let name = app
+                .state
+                .bots
+                .iter()
+                .find(|b| b.id == *bot)
+                .map_or_else(|| "the bot".to_owned(), |b| b.name.clone());
+            let about = format!(
+                "Do the task yourself in {name}'s browser, then press Stop in the chat. You check what was written down before anything is saved."
+            );
+            let mut sheet = recording(app, cx, k, bot);
+            sheet.title = format!("Teach {name} a task");
+            sheet.about = Some(about);
+            let says = |words: &str| crate::controls::words(words, SIZE_UI, LEADING, k.fg);
+            sheet.fields.insert(0, (SPACE_2, 0.0, says(RECORDED)));
+            sheet.fields.insert(1, (SPACE_2, 0.0, says(NOT_RECORDED)));
+            sheet
+        }
+        Ask::Review { bot, steps, cut } => {
             let markdown = app.forms.value(REVIEW_MD, "").to_owned();
             let field = weft::col()
                 .gap(SPACE_1)
                 .child(crate::controls::words(
                     "SKILL.md", SIZE_SMALL, LEADING, k.fg_muted,
                 ))
-                .child(forms::area(app, k, REVIEW_MD, "SKILL.md", "", 12));
+                .child(forms::area(app, k, REVIEW_MD, "SKILL.md", "", 12).build(cx));
             let ready = !markdown.trim().is_empty();
+            let left_out = if *cut {
+                format!(" Only the first {steps} steps were kept.")
+            } else {
+                String::new()
+            };
             Content {
                 title: "Review recorded skill".to_owned(),
                 about: Some(format!(
-                    "Captured {steps} {}. Edit the SKILL.md below before saving, or cancel to discard it. Passwords and saved Secrets are redacted as Secret: <name>.",
+                    "Captured {steps} {}.{left_out} Nothing you typed was kept. Write no password here; the bot asks for it or uses a saved secret.",
                     if *steps == 1 { "step" } else { "steps" }
                 )),
                 maker: None,
@@ -478,18 +522,7 @@ pub fn sheet(app: &App, k: &Tokens, ask: &Ask) -> Option<Content> {
                 fields: vec![(SPACE_3, SPACE_3, field)],
                 who: Some(Who {
                     legend: "Save for",
-                    items: app
-                        .state
-                        .bots
-                        .iter()
-                        .map(|b| Item {
-                            id: b.id.clone(),
-                            bot: Some(b.clone()),
-                            label: b.name.clone(),
-                            note: None,
-                            off: false,
-                        })
-                        .collect(),
+                    items: bots(app),
                     ticked: vec![bot.clone()],
                     optional: false,
                 }),
@@ -511,6 +544,70 @@ pub fn sheet(app: &App, k: &Tokens, ask: &Ask) -> Option<Content> {
             }
         }
     })
+}
+
+/// Every bot, as a sheet lists whom something is for.
+fn bots(app: &App) -> Vec<Item> {
+    app.state
+        .bots
+        .iter()
+        .map(|b| Item {
+            id: b.id.clone(),
+            bot: Some(b.clone()),
+            label: b.name.clone(),
+            note: None,
+            off: false,
+        })
+        .collect()
+}
+
+/// The sheet that starts a recording in `bot`'s browser, without its title and words.
+fn recording(app: &App, cx: &Cx, k: &Tokens, bot: &str) -> Content {
+    let url = app.forms.value(RECORD_URL, "").trim().to_owned();
+    let bot = bot.to_owned();
+    let field = weft::col()
+        .gap(SPACE_1)
+        .child(crate::controls::words(
+            "Starting address (optional)",
+            SIZE_SMALL,
+            LEADING,
+            k.fg_muted,
+        ))
+        .child(
+            forms::field(app, k, RECORD_URL, "Starting address (optional)", "")
+                .placeholder("https://example.com")
+                .build(cx),
+        );
+    Content {
+        title: String::new(),
+        about: None,
+        maker: None,
+        author: None,
+        facts: Vec::new(),
+        may: Vec::new(),
+        agree: None,
+        fields: vec![(SPACE_3, SPACE_3, field)],
+        who: None,
+        action: "Start recording".to_owned(),
+        danger: false,
+        status: None,
+        blocked: None,
+        ready: true,
+        // The bot ticked where the sheet lists them, else the one it was opened for.
+        steps: Box::new(move |ids, _| {
+            let who = ids.first().unwrap_or(&bot).clone();
+            let mut fields = json!({"bot": who});
+            if !url.is_empty() {
+                fields["url"] = json!(url);
+            }
+            vec![Step {
+                who,
+                command: "start_recording",
+                fields,
+                then: Vec::new(),
+            }]
+        }),
+    }
 }
 
 fn switch_to(bot: &str, name: &str, enabled: bool) -> impl Fn(&mut App) + 'static {
@@ -537,34 +634,24 @@ pub fn body(app: &App, cx: &Cx, k: &Tokens) -> V {
         head_buttons.push(
             forms::action(k, "skills-stop-record", &label, Kind::Primary, true, true).on_press(
                 move |app: &mut App| {
-                    app.skills.serial += 1;
-                    let key = format!("addons:skills:stop:{}", app.skills.serial);
-                    app.skills.look_error = None;
-                    app.skills.stopping = Some((key.clone(), bot_id.clone()));
-                    app.read_now(&key, "stop_recording", json!({"bot": bot_id}));
+                    stop_recording(app, &bot_id);
                 },
             ),
         );
     } else if let Some(first) = app.state.bots.first() {
         let bot_id = first.id.clone();
         head_buttons.push(
-            forms::action(
-                k,
-                "skills-record",
-                "Record from browser…",
-                Kind::Fill,
-                true,
-                true,
-            )
-            .on_press(move |app: &mut App| {
-                app.forms.set(RECORD_URL, "");
-                sheet::open(
-                    app,
-                    sheet::Ask::Skill(Ask::Record {
-                        bot: bot_id.clone(),
-                    }),
-                );
-            }),
+            forms::action(k, "skills-record", "Teach a task…", Kind::Fill, true, true).on_press(
+                move |app: &mut App| {
+                    app.forms.set(RECORD_URL, "");
+                    sheet::open(
+                        app,
+                        sheet::Ask::Skill(Ask::Record {
+                            bot: bot_id.clone(),
+                        }),
+                    );
+                },
+            ),
         );
     }
     head_buttons.push(
@@ -627,13 +714,17 @@ pub fn body(app: &App, cx: &Cx, k: &Tokens) -> V {
                 }),
             ],
         )];
-        let on = r.users.iter().filter(|(_, s)| s.enabled).count();
+        let on: Vec<String> = (r.users.iter())
+            .filter(|(_, s)| s.enabled)
+            .map(|(b, _)| addons::bot_name(app, b))
+            .collect();
+        let on: Vec<&str> = on.iter().map(String::as_str).collect();
         let inside = addons::details(
             app,
             k,
             &format!("addons:skills:open:{}", r.name),
-            &addons::on_for(on, r.users.len(), bots),
-            vec![summary_text(k, &addons::on_for(on, r.users.len(), bots))],
+            &addons::on_for(&on, bots),
+            vec![summary_text(k, &addons::on_for(&on, bots))],
             || {
                 vec![addons::inner_rows(
                     r.users
@@ -703,11 +794,11 @@ pub fn body(app: &App, cx: &Cx, k: &Tokens) -> V {
         flow.push(SPACE_2, SPACE_2, addons::rows(local_tiles));
     }
     catalog::add(
+        cx,
         &mut flow,
         app,
         k,
-        "skills",
-        Some("No skills are listed yet."),
+        ("skills", Some("No skills are listed yet.")),
         |e| {
             vec![addons::small(
                 k,

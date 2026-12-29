@@ -11,7 +11,7 @@ use crate::memory::{self, MAX_NOTE, Place};
 use crate::store::{BotRow, Profile, Store};
 use crate::{download, paths, skills, sys};
 use proto::connectors::{Connector, Transport};
-use proto::routines::{ActiveHours, Routine, Schedule};
+use proto::routines::{ActiveHours, AfterMiss, Routine, Schedule};
 use proto::skills::{self as skill_rules, DIR, FILE, Skill};
 use ring::aead;
 use ring::digest;
@@ -158,6 +158,13 @@ struct FileRoutine {
     cooldown_secs: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     dedupe_history: Option<u32>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    read_only: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    reads: Vec<String>,
+    /// Absent: what a new routine of its kind does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    after_miss: Option<AfterMiss>,
 }
 
 /// A connector without what signs it in: no headers, no environment, no tokens.
@@ -298,6 +305,7 @@ pub fn export_snapshot(
             // A routine that only a watch starts reads a connector of this Mac: it does not travel.
             .filter(|r| r.schedule.is_some() || r.webhook || r.chat)
             .map(|r| FileRoutine {
+                after_miss: r.after_miss.filter(|&a| Some(a) != r.default_after_miss()),
                 name: r.name,
                 prompt: r.prompt,
                 schedule: r.schedule,
@@ -306,6 +314,8 @@ pub fn export_snapshot(
                 active_hours: r.active_hours,
                 cooldown_secs: r.cooldown_secs,
                 dedupe_history: r.dedupe_history,
+                read_only: r.read_only,
+                reads: r.reads,
             })
             .collect(),
         notes: if notes { notes_of(&bot)? } else { Vec::new() },
@@ -910,7 +920,7 @@ fn skills_of(bot: &str) -> Result<Vec<FileSkill>, String> {
 }
 
 fn collect(
-    dir: &sys::Dir,
+    dir: &proto::dir::Dir,
     prefix: &str,
     depth: usize,
     files: &mut Vec<SkillFile>,
@@ -1057,6 +1067,8 @@ fn check(file: BotFile, now: u64) -> Result<Checked, String> {
         instructions: file.instructions,
         avatar: file.avatar,
         color: file.color,
+        // Written by the person for their own bots; a file from elsewhere brings none.
+        about: String::new(),
     };
 
     let at_most = |what: &str, n: usize, most: usize| {
@@ -1105,11 +1117,19 @@ fn check(file: BotFile, now: u64) -> Result<Checked, String> {
             active_hours: r.active_hours,
             cooldown_secs: r.cooldown_secs,
             dedupe_history: r.dedupe_history,
+            read_only: r.read_only,
+            reads: r.reads,
+            recipe: None,
+            recipe_left: None,
             backoff: None,
             after: None,
             until_ms: None,
             last_check: None,
+            after_miss: r.after_miss,
+            miss: None,
+            sleeps_after_min: None,
         };
+        routine.after_miss = routine.after_miss.or_else(|| routine.default_after_miss());
         let shown = short(&routine.name);
         let wrong = |e: String| format!("the routine `{shown}`: {e}");
         clean_routine(&mut routine).map_err(wrong)?;
@@ -1870,6 +1890,9 @@ pub fn build_manifest(bot_json: &[u8]) -> Result<BotManifest, String> {
             active_hours: routine.active_hours.clone(),
             cooldown_secs: routine.cooldown_secs,
             dedupe_history: routine.dedupe_history,
+            read_only: routine.read_only,
+            reads: routine.reads.clone(),
+            after_miss: routine.after_miss,
         };
         let hash = sha256_hex(&serde_json::to_vec(&canonical).map_err(err)?);
         routine_buckets
@@ -2146,6 +2169,9 @@ mod tests {
                     active_hours: None,
                     cooldown_secs: None,
                     dedupe_history: None,
+                    read_only: false,
+                    reads: Vec::new(),
+                    after_miss: None,
                 },
                 FileRoutine {
                     name: "triage".into(),
@@ -2156,6 +2182,9 @@ mod tests {
                     active_hours: None,
                     cooldown_secs: None,
                     dedupe_history: None,
+                    read_only: false,
+                    reads: Vec::new(),
+                    after_miss: None,
                 },
             ],
             notes: vec![
@@ -2375,6 +2404,9 @@ mod tests {
             active_hours: None,
             cooldown_secs: None,
             dedupe_history: None,
+            read_only: false,
+            reads: Vec::new(),
+            after_miss: None,
         });
 
         // Notes: change `alpha`, remove `beta`, add `gamma`.

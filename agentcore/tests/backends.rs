@@ -54,7 +54,7 @@ fn temp_dir(label: &str) -> TempDir {
 
 struct EngineProc {
     child: Child,
-    stdin: ChildStdin,
+    stdin: Option<ChildStdin>,
     events: Receiver<Event>,
     seq: u64,
 }
@@ -83,7 +83,7 @@ impl EngineProc {
         });
         let mut eng = EngineProc {
             child,
-            stdin,
+            stdin: Some(stdin),
             events: rx,
             seq: 0,
         };
@@ -97,7 +97,13 @@ impl EngineProc {
             id: format!("r{}", self.seq),
             op,
         };
-        proto::write_frame(&mut self.stdin, &req, MAX_OP_FRAME).unwrap();
+        proto::write_frame(self.stdin.as_mut().unwrap(), &req, MAX_OP_FRAME).unwrap();
+    }
+
+    /// Closes the engine's input, as a service that is gone does, and waits for it to exit.
+    fn close(&mut self) {
+        self.stdin = None;
+        self.child.wait().unwrap();
     }
 
     fn next_event(&mut self) -> Event {
@@ -277,6 +283,54 @@ fn write_exec_script(path: &Path, content: &str) {
     fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
 }
 
+/// A stand-in for `codex app-server`: `turn` is what it does once a turn starts. It keeps its
+/// arguments in `args.log` beside it and what it was sent in `in.log`.
+fn codex_script(turn: &str) -> String {
+    r#"#!/bin/sh
+printf '%s\n' "$*" >> "${0%/*}/args.log"
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> "${0%/*}/in.log"
+  case "$line" in
+    *'"method":"initialize"'*) echo '{"id":1,"result":{}}' ;;
+    *'"method":"thread/'*)
+      echo '{"id":2,"result":{"thread":{"id":"thread-77"},"approvalPolicy":"untrusted","activePermissionProfile":{"id":"bate-asks"}}}' ;;
+    *'"method":"turn/start"'*)
+      echo '{"id":3,"result":{"turn":{"id":"turn-1"}}}'
+TURN
+      ;;
+  esac
+done
+"#
+    .replace("TURN", turn)
+}
+
+/// The same for `pi --mode rpc`, with the gate loaded.
+fn pi_script(turn: &str) -> String {
+    r#"#!/bin/sh
+printf '%s\n' "$*" >> "${0%/*}/args.log"
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> "${0%/*}/in.log"
+  case "$line" in
+    *'"type":"get_commands"'*)
+      echo '{"type":"response","id":"gate","success":true,"data":{"commands":[{"name":"bate-gate"}]}}' ;;
+    *'"type":"prompt"'*)
+      echo '{"type":"response","id":"prompt","success":true,"data":{"disposition":"started"}}'
+TURN
+      ;;
+  esac
+done
+"#
+    .replace("TURN", turn)
+}
+
+/// The lines a stand-in was sent that name `what`.
+fn sent_lines(dir: &Path, what: &str) -> Vec<Value> {
+    (fs::read_to_string(dir.join("in.log")).unwrap().lines())
+        .filter(|line| line.contains(what))
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
 #[test]
 fn cli_engine_claude_stream_and_multi_turn_resume() {
     let bot_dir = temp_dir("cli-claude-bot");
@@ -400,24 +454,19 @@ echo '{{"type":"result","is_error":false,"session_id":"sess-test-1","usage":{{"i
 }
 
 #[test]
-fn cli_engine_codex_jsonl_and_multi_turn_resume() {
+fn cli_engine_codex_app_server_and_multi_turn_resume() {
     let bot_dir = temp_dir("cli-codex-bot");
     let work_dir = temp_dir("cli-codex-work");
     let fake = work_dir.join("fake-codex.sh");
-    let args_log = work_dir.join("codex-args.log");
 
     write_exec_script(
         &fake,
-        &format!(
-            r#"#!/bin/sh
-printf '%s\n' "$*" >> "{}"
-echo '{{"type":"thread.started","thread_id":"thread-77"}}'
-echo '{{"type":"item.started","item":{{"id":"cmd_1","type":"command_execution","command":"ls"}}}}'
-echo '{{"type":"item.completed","item":{{"id":"cmd_1","type":"command_execution","command":"ls","aggregated_output":"a.txt\n","exit_code":0}}}}'
-echo '{{"type":"item.completed","item":{{"id":"msg_1","type":"agent_message","text":"Done checking."}}}}'
-echo '{{"type":"turn.completed","usage":{{"input_tokens":300,"cached_input_tokens":50,"output_tokens":20}}}}'
-"#,
-            args_log.display()
+        &codex_script(
+            r#"echo '{"method":"item/started","params":{"item":{"id":"cmd_1","type":"commandExecution","command":"ls"}}}'
+echo '{"method":"item/completed","params":{"item":{"id":"cmd_1","type":"commandExecution","command":"ls","status":"completed","aggregatedOutput":"a.txt","exitCode":0}}}'
+echo '{"method":"item/completed","params":{"item":{"id":"msg_1","type":"agentMessage","text":"Done checking."}}}'
+echo '{"method":"thread/tokenUsage/updated","params":{"threadId":"thread-77","tokenUsage":{"last":{"inputTokens":300,"cachedInputTokens":50,"outputTokens":20}}}}'
+echo '{"method":"turn/completed","params":{"threadId":"thread-77","turn":{"status":"completed"}}}'"#,
         ),
     );
 
@@ -436,7 +485,7 @@ echo '{{"type":"turn.completed","usage":{{"input_tokens":300,"cached_input_token
         output_schema: None,
     });
     let mut text = String::new();
-    let mut tool_ok = false;
+    let (mut tool_ok, mut used) = (false, None);
     loop {
         match eng.next_event() {
             Event::Response { id, error: Some(e) } => panic!("op {id} failed: {e}"),
@@ -445,6 +494,9 @@ echo '{{"type":"turn.completed","usage":{{"input_tokens":300,"cached_input_token
                 assert_eq!(call, "cmd_1");
                 assert!(!is_error);
                 tool_ok = true;
+            }
+            Event::Usage { reported, tokens } => {
+                used = Some((reported, tokens.input, tokens.cached, tokens.output));
             }
             Event::TurnEnd { reason, error } => {
                 assert_eq!(reason, TurnEnd::Done, "error: {error:?}");
@@ -455,6 +507,7 @@ echo '{{"type":"turn.completed","usage":{{"input_tokens":300,"cached_input_token
     }
     assert_eq!(text, "Done checking.");
     assert!(tool_ok);
+    assert_eq!(used, Some((true, 300, 50, 20)));
 
     eng.send(Op::Prompt {
         text: "follow up".into(),
@@ -476,15 +529,18 @@ echo '{{"type":"turn.completed","usage":{{"input_tokens":300,"cached_input_token
         }
     }
 
-    let log = fs::read_to_string(&args_log).unwrap();
-    let lines: Vec<&str> = log.lines().collect();
-    assert_eq!(lines.len(), 2);
-    assert!(lines[0].starts_with("exec --json"));
+    let log = fs::read_to_string(work_dir.join("args.log")).unwrap();
+    assert_eq!(log.lines().count(), 2, "{log}");
     assert!(
-        lines[1].starts_with("exec resume thread-77 --json"),
-        "expected resume, got: {}",
-        lines[1]
+        log.lines().all(|line| line.starts_with("app-server ")),
+        "{log}"
     );
+    let threads = sent_lines(&work_dir, "\"method\":\"thread/");
+    assert_eq!(threads[0]["method"], "thread/start");
+    assert_eq!(threads[1]["method"], "thread/resume");
+    assert_eq!(threads[1]["params"]["threadId"], "thread-77");
+    let turns = sent_lines(&work_dir, "\"method\":\"turn/start\"");
+    assert_eq!(turns[1]["params"]["input"][0]["text"], "follow up");
 }
 
 #[test]
@@ -492,23 +548,18 @@ fn cli_engine_pi_stream_tools_usage_and_session_file() {
     let bot_dir = temp_dir("cli-pi-bot");
     let work_dir = temp_dir("cli-pi-work");
     let fake = work_dir.join("fake-pi.sh");
-    let args_log = work_dir.join("pi-args.log");
 
     write_exec_script(
         &fake,
-        &format!(
-            r#"#!/bin/sh
-printf '%s\n' "$*" >> "{}"
-printf '%s\n' '{{"type":"session","id":"pi-sess-1"}}'
-printf '%s\n' '{{"type":"message_update","assistantMessageEvent":{{"type":"thinking_delta","delta":"Plan first."}}}}'
-printf '%s\n' '{{"type":"message_update","assistantMessageEvent":{{"type":"text_delta","delta":"Checking."}}}}'
-printf '%s\n' '{{"type":"tool_execution_start","toolCallId":"pi_call_1","toolName":"bash","args":{{"command":"echo hi"}}}}'
-printf '%s\n' '{{"type":"tool_execution_end","toolCallId":"pi_call_1","isError":false,"result":{{"content":[{{"type":"text","text":"hi\n"}}]}}}}'
-printf '%s\n' '{{"type":"message_end","message":{{"role":"assistant","usage":{{"input":100,"cacheRead":20,"output":15}}}}}}'
-printf '%s\n' '{{"type":"message_update","assistantMessageEvent":{{"type":"text_delta","delta":" Done."}}}}'
-printf '%s\n' '{{"type":"message_end","message":{{"role":"assistant","usage":{{"input":140,"cacheRead":30,"output":25}}}}}}'
-"#,
-            args_log.display()
+        &pi_script(
+            r#"printf '%s\n' '{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","delta":"Plan first."}}'
+printf '%s\n' '{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"Checking."}}'
+printf '%s\n' '{"type":"tool_execution_start","toolCallId":"pi_call_1","toolName":"bash","args":{"command":"echo hi"}}'
+printf '%s\n' '{"type":"tool_execution_end","toolCallId":"pi_call_1","isError":false,"result":{"content":[{"type":"text","text":"hi\n"}]}}'
+printf '%s\n' '{"type":"message_end","message":{"role":"assistant","usage":{"input":100,"cacheRead":20,"output":15}}}'
+printf '%s\n' '{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":" Done."}}'
+printf '%s\n' '{"type":"message_end","message":{"role":"assistant","usage":{"input":140,"cacheRead":30,"output":25}}}'
+echo '{"type":"agent_settled"}'"#,
         ),
     );
 
@@ -601,12 +652,11 @@ printf '%s\n' '{{"type":"message_end","message":{{"role":"assistant","usage":{{"
         }
     }
 
-    let expected_session = bot_dir.canonicalize().unwrap().join("cli-pi-1.jsonl");
-    let session_flag = format!("--session {}", expected_session.display());
-    let log = fs::read_to_string(&args_log).unwrap();
+    let log = fs::read_to_string(work_dir.join("args.log")).unwrap();
     let lines: Vec<&str> = log.lines().collect();
     assert_eq!(lines.len(), 2);
-    assert!(lines[0].starts_with("-p --mode json"));
+    let session_flag = session_flag_of(lines[0], &bot_dir, "cli-pi-");
+    assert!(lines[0].starts_with("--mode rpc -e "));
     assert!(lines[0].contains("--model pi-model"));
     assert!(lines[0].contains("--append-system-prompt be concise"));
     assert!(
@@ -619,7 +669,8 @@ printf '%s\n' '{{"type":"message_end","message":{{"role":"assistant","usage":{{"
         "turn 2 missing `{session_flag}`: {}",
         lines[1]
     );
-    assert!(lines[1].ends_with("second prompt"));
+    let prompts = sent_lines(&work_dir, "\"type\":\"prompt\"");
+    assert_eq!(prompts[1]["message"], "second prompt");
 }
 
 #[test]
@@ -727,10 +778,6 @@ printf '%s\n' '{{"type":"message_end","message":{{"role":"assistant","usage":{{"
     assert!(saw_reopened);
 
     let canonical_bot = bot_dir.canonicalize().unwrap();
-    let first_session = format!(
-        "--session {}",
-        canonical_bot.join("cli-omp-1.jsonl").display()
-    );
     let opened_session = format!(
         "--session {}",
         canonical_bot.join("saved-omp.jsonl").display()
@@ -739,11 +786,7 @@ printf '%s\n' '{{"type":"message_end","message":{{"role":"assistant","usage":{{"
     let lines: Vec<&str> = log.lines().collect();
     assert_eq!(lines.len(), 2);
     assert!(lines[0].starts_with("-p --mode json"));
-    assert!(
-        lines[0].contains(&first_session),
-        "turn 1 missing `{first_session}`: {}",
-        lines[0]
-    );
+    session_flag_of(lines[0], &bot_dir, "cli-omp-");
     assert!(
         lines[1].contains(&opened_session),
         "turn 2 missing `{opened_session}`: {}",
@@ -976,7 +1019,7 @@ printf '%s\n' '{{"type":"result","is_error":false,"session_id":"sess-hard-1","us
     });
     let mut eng = EngineProc {
         child,
-        stdin,
+        stdin: Some(stdin),
         events: rx,
         seq: 0,
     };
@@ -1079,4 +1122,258 @@ printf '%s\n' '{{"type":"result","is_error":false,"session_id":"sess-hard-1","us
         }
     }
     assert!(eng.child.wait().unwrap().success());
+}
+
+/// The `--session <file>` of `line`: a file of the conversation's own in the bot's folder.
+fn session_flag_of(line: &str, bot_dir: &Path, prefix: &str) -> String {
+    let start = format!(
+        "--session {}/{prefix}",
+        bot_dir.canonicalize().unwrap().display()
+    );
+    let at = line
+        .find(&start)
+        .unwrap_or_else(|| panic!("missing `{start}`: {line}"));
+    let file = line[at + start.len()..].split_once(".jsonl").unwrap().0;
+    format!("{start}{file}.jsonl")
+}
+
+const CLI_KINDS: [&str; 5] = ["claude", "codex", "pi", "omp", "opencode"];
+
+fn prompt_op(text: &str, nonce: &str) -> Op {
+    Op::Prompt {
+        text: text.into(),
+        nonce: nonce.into(),
+        check: false,
+        check_back: false,
+        mode: proto::TurnMode::Act,
+        ephemeral: false,
+        output_schema: None,
+    }
+}
+
+#[test]
+fn cli_engine_refuses_extra_args_that_loosen_it_before_the_cli_starts() {
+    let dir = temp_dir("cli-extra-args");
+    let fake = dir.join("fake.sh");
+    let ran = dir.join("ran");
+    write_exec_script(&fake, &format!("#!/bin/sh\ntouch \"{}\"\n", ran.display()));
+    for (kind, args) in [
+        ("claude", &["--dangerously-skip-permissions"][..]),
+        ("claude", &["--permission-mode", "bypassPermissions"]),
+        ("claude", &["--allowedTools=Bash"]),
+        ("claude", &["--setting-sources", "user"]),
+        ("claude", &["--model", "--dangerously-skip-permissions"]),
+        ("codex", &["--dangerously-bypass-approvals-and-sandbox"]),
+        ("codex", &["--sandbox=danger-full-access"]),
+        ("codex", &["-c", "sandbox_mode=\"danger-full-access\""]),
+        ("codex", &["--profile", "loose"]),
+        ("pi", &["--tools", "bash"]),
+        ("pi", &["--session", "/tmp/other.jsonl"]),
+        ("omp", &["--auto-approve"]),
+        ("omp", &["-e", "/tmp/extension.ts"]),
+        ("opencode", &["--agent", "build"]),
+        ("opencode", &["--dangerously-skip-permissions"]),
+    ] {
+        let status = Command::new(env!("CARGO_BIN_EXE_agentcore"))
+            .args(["cli", kind])
+            .arg(&fake)
+            .arg("--")
+            .args(args)
+            .current_dir(&*dir)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .unwrap();
+        assert!(!status.success(), "{kind} took {args:?}");
+    }
+    assert!(!ran.exists());
+}
+
+#[test]
+fn cli_engine_abort_while_the_cli_starts_leaves_no_process() {
+    for kind in CLI_KINDS {
+        let dir = temp_dir("cli-abort-start");
+        let fake = dir.join("fake.sh");
+        let pid_file = dir.join("cli.pid");
+        write_exec_script(
+            &fake,
+            &format!(
+                "#!/bin/sh\necho $$ > \"{}\"\nexec /bin/sleep 600\n",
+                pid_file.display()
+            ),
+        );
+        let fake = fake.to_string_lossy().into_owned();
+        let mut eng = EngineProc::start(&dir, &dir, &["cli", kind, &fake]);
+        eng.send(Op::Start { bot: "b".into() });
+        eng.send(prompt_op("go", "n1"));
+        eng.send(Op::Abort);
+        loop {
+            if let Event::TurnEnd { reason, .. } = eng.next_event() {
+                assert_eq!(reason, TurnEnd::Aborted, "{kind}");
+                break;
+            }
+        }
+        if let Ok(pid) = fs::read_to_string(&pid_file)
+            && let Ok(pid) = pid.trim().parse()
+        {
+            assert!(process_is_gone(pid), "{kind}: the CLI still runs");
+        }
+    }
+}
+
+#[test]
+fn cli_engine_never_closes_an_unfinished_tool_as_successful() {
+    for (kind, started) in [
+        (
+            "claude",
+            r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Bash","input":{}}]}}"#,
+        ),
+        (
+            "codex",
+            r#"{"method":"item/started","params":{"item":{"id":"t1","type":"commandExecution","command":"ls"}}}"#,
+        ),
+        (
+            "pi",
+            r#"{"type":"tool_execution_start","toolCallId":"t1","toolName":"bash","args":{}}"#,
+        ),
+        (
+            "omp",
+            r#"{"type":"tool_execution_start","toolCallId":"t1","toolName":"bash","args":{}}"#,
+        ),
+        (
+            "opencode",
+            r#"{"type":"tool_use","sessionID":"s1","part":{"callID":"t1","tool":"bash","state":{"status":"running","input":{}}}}"#,
+        ),
+    ] {
+        let dir = temp_dir("cli-unfinished");
+        let fake = dir.join("fake.sh");
+        // It ends there, in the middle of the call.
+        let said = format!("printf '%s\\n' '{started}'\nexit 0\n");
+        let script = match kind {
+            "codex" => codex_script(&said),
+            "pi" => pi_script(&said),
+            _ => format!("#!/bin/sh\n{said}"),
+        };
+        write_exec_script(&fake, &script);
+        let fake = fake.to_string_lossy().into_owned();
+        let mut eng = EngineProc::start(&dir, &dir, &["cli", kind, &fake]);
+        eng.send(Op::Start { bot: "b".into() });
+        eng.send(prompt_op("go", "n1"));
+        let mut ended = None;
+        loop {
+            match eng.next_event() {
+                Event::ToolEnd { is_error, .. } => ended = Some(is_error),
+                Event::TurnEnd { .. } => break,
+                _ => {}
+            }
+        }
+        assert_eq!(ended, Some(true), "{kind}");
+    }
+}
+
+/// The service closing the engine's input races the same start as `Stop`. A connector with very
+/// many variables, which `codex` does not read, makes the engine's own way out take long enough
+/// for a turn that was not told to stop to start its CLI.
+#[test]
+fn cli_engine_whose_input_closes_while_the_cli_starts_leaves_no_process() {
+    let dir = temp_dir("cli-closed-start");
+    let fake = dir.join("fake.sh");
+    // No `exec`: the script's own path stays in the process's command line.
+    write_exec_script(&fake, "#!/bin/sh\n/bin/sleep 20\n:\n");
+    let fake = fake.to_string_lossy().into_owned();
+    let env: serde_json::Map<String, Value> = (0..150_000)
+        .map(|n| (format!("V{n}"), json!("x")))
+        .collect();
+    let slow: proto::connectors::Connector = serde_json::from_value(json!({
+        "name": "slow", "enabled": true,
+        "transport": {"type": "stdio", "command": "true", "env": env},
+    }))
+    .unwrap();
+    for round in 0..5 {
+        let mut eng = EngineProc::start(&dir, &dir, &["cli", "codex", &fake]);
+        eng.send(Op::Connectors {
+            connectors: vec![slow.clone()],
+        });
+        eng.send(Op::Start { bot: "b".into() });
+        eng.send(prompt_op("go", "n1"));
+        eng.close();
+        let left = Command::new("pgrep").args(["-f", &fake]).output().unwrap();
+        if left.status.success() {
+            for pid in String::from_utf8_lossy(&left.stdout).split_whitespace() {
+                // SAFETY: a process group of this test's own script.
+                unsafe { libc::killpg(pid.parse().unwrap(), libc::SIGKILL) };
+            }
+            panic!("round {round}: the CLI outlived its engine");
+        }
+    }
+}
+
+/// A call of Bate's tools makes no row of the engine's own: it is reported to the service once it
+/// is over, or once the turn ends without it.
+#[test]
+fn cli_engine_reports_bates_calls_to_the_service() {
+    for (kind, lines) in [
+        (
+            "claude",
+            [
+                r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"done","name":"mcp__bate__memory_list","input":{}}]}}"#,
+                r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"done","content":"listed","is_error":false}]}}"#,
+                r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"open","name":"mcp__bate__memory_read","input":{"path":"a.md"}}]}}"#,
+            ],
+        ),
+        (
+            "codex",
+            [
+                r#"{"method":"item/started","params":{"item":{"id":"done","type":"mcpToolCall","server":"bate","tool":"memory_list","arguments":{}}}}"#,
+                r#"{"method":"item/completed","params":{"item":{"id":"done","type":"mcpToolCall","server":"bate","tool":"memory_list","arguments":{},"result":{"content":[{"type":"text","text":"listed"}]},"status":"completed"}}}"#,
+                r#"{"method":"item/started","params":{"item":{"id":"open","type":"mcpToolCall","server":"bate","tool":"memory_read","arguments":{"path":"a.md"}}}}"#,
+            ],
+        ),
+    ] {
+        let dir = temp_dir("cli-reports");
+        let fake = dir.join("fake.sh");
+        let said: String = (lines.iter())
+            .map(|line| format!("printf '%s\\n' '{line}'\n"))
+            .collect();
+        let script = match kind {
+            "codex" => codex_script(&format!("{said}exit 0\n")),
+            _ => format!("#!/bin/sh\n{said}"),
+        };
+        write_exec_script(&fake, &script);
+        let fake = fake.to_string_lossy().into_owned();
+        let mut eng = EngineProc::start(&dir, &dir, &["cli", kind, &fake]);
+        eng.send(Op::Start { bot: "b".into() });
+        eng.send(prompt_op("go", "n1"));
+        let mut reports = Vec::new();
+        loop {
+            match eng.next_event() {
+                Event::BridgeReport {
+                    call,
+                    tool,
+                    args,
+                    output,
+                    is_error,
+                } => reports.push((call, tool, Value::Object(args), output, is_error)),
+                Event::ToolStart { tool, .. } => panic!("{kind}: a row of its own for {tool}"),
+                Event::ToolEnd { call, .. } => panic!("{kind}: a row of its own ends {call}"),
+                Event::TurnEnd { .. } => break,
+                _ => {}
+            }
+        }
+        let [done, open] = &reports[..] else {
+            panic!("{kind}: {reports:?}");
+        };
+        assert_eq!(
+            (done.0.as_str(), done.1.as_str(), &done.2, done.4),
+            ("done", "memory_list", &json!({}), false),
+            "{kind}"
+        );
+        assert!(done.3.contains("listed"), "{kind}: {}", done.3);
+        assert_eq!(
+            (open.0.as_str(), open.1.as_str(), &open.2, open.4),
+            ("open", "memory_read", &json!({"path": "a.md"}), true),
+            "{kind}"
+        );
+    }
 }

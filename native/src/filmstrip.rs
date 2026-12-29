@@ -425,7 +425,6 @@ pub fn detail(frame: &StepFrame, cx: &Cx) -> El<App> {
         .gap(SPACE_1)
         .radius(RADIUS_M)
         .fill(k.bg_soft)
-        .shadow(Shadow::inset(0.0, 0.0, 0.0, 1.0, k.border))
         .child(words(title, SIZE_UI, LEADING, k.fg).weight(WEIGHT_STRONG))
         .child(words(
             frame_meta(frame),
@@ -510,8 +509,7 @@ pub fn panel(app: &App, cx: &Cx, k: &Tokens) -> Option<El<App>> {
         .gap(SPACE_2)
         .pad_xy(SPACE_4, SPACE_3)
         .radius(RADIUS_L)
-        .fill(k.bg_raised)
-        .shadow(Shadow::inset(0.0, 0.0, 0.0, 1.0, k.border))
+        .fill(k.bg_soft)
         .child(head);
 
     if let Some(err) = &app.filmstrip.error {

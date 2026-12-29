@@ -99,11 +99,7 @@ fn the_box_takes_the_room_that_is_left_and_the_header_is_a_row_of_avatar_and_sel
         PANEL.0 - px(&rule(".quick", "padding")),
         "and fills the row",
     );
-    near(
-        bot.h,
-        px(&rule("button", "min-height")),
-        "the select is control high",
-    );
+    near(bot.h, native::tokens::FIELD_H, "the select is control high");
     assert!(
         text.h > 100.0,
         "the box has the room that is left: {}",
@@ -187,11 +183,7 @@ fn the_foot_is_a_row_with_the_hint_at_the_start_and_send_at_the_end() {
         "the hint is in the middle of the row",
     );
     assert!(send.x - right(hint) >= gap - 0.5);
-    near(
-        send.h,
-        px(&rule("button", "min-height")),
-        "Send is a control",
-    );
+    near(send.h, native::tokens::FIELD_H, "Send is a control");
     near(
         hint.x,
         px(&rule(".quick", "padding")),
@@ -202,11 +194,10 @@ fn the_foot_is_a_row_with_the_hint_at_the_start_and_send_at_the_end() {
 // ---- .first-run: the card ----
 
 #[test]
-fn the_card_is_in_the_middle_of_the_page_at_half_the_width_of_the_thread() {
+fn the_card_is_in_the_middle_of_the_page_of_its_width() {
     let mut w = signed_out(None);
     let card = by_key(&mut w.rt, "first-run");
-    let width = px(&rule("main > .first-run", "max-width"));
-    near(card.w, width, "the card is half the thread wide");
+    near(card.w, native::tokens::THREAD_W * 0.6, "the card's width");
     let page = by_key(&mut w.rt, "first-run");
     near(
         page.y + page.h / 2.0,
@@ -216,36 +207,32 @@ fn the_card_is_in_the_middle_of_the_page_at_half_the_width_of_the_thread() {
 }
 
 #[test]
-fn the_card_has_the_padding_the_gap_and_the_main_button_of_the_stylesheet() {
+fn the_card_has_the_padding_and_the_gap_of_the_stylesheet_around_its_choices() {
     let mut w = signed_out(None);
     let pad = words(&rule("main > .first-run", "padding"));
-    let (vert, side) = (px(&pad[0]), px(&pad[1]));
+    assert_eq!(pad.len(), 1, "the top margin equals the sides");
+    let (vert, side) = (px(&pad[0]), px(&pad[0]));
     let gap = px(&rule("main > .first-run", "gap"));
     let card = by_key(&mut w.rt, "first-run");
-    let sign_in = by_key(&mut w.rt, "first-run-chatgpt");
     let tree = w.rt.tree();
     let heading = find(&tree, &|n| n["text"] == "Welcome to Bate").expect("the heading");
     let heading = bounds_of(heading);
-    near(heading.y - card.y, vert, "the heading is under the padding");
+    // Bate's mark is first, under the padding.
     near(
-        sign_in.x - card.x,
+        heading.y - card.y,
+        vert + 64.0 + gap,
+        "the heading is under the mark",
+    );
+    let first = by_key(&mut w.rt, "first-run-chatgpt");
+    near(
+        first.x - card.x,
         side,
-        "the button starts at the side padding",
+        "a choice starts at the side padding",
     );
-    near(sign_in.w, card.w - 2.0 * side, "and fills the width");
-    near(
-        sign_in.h,
-        px(&rule(".first-run button.primary", "min-height")),
-        "the main button is a control and a little",
-    );
-    let fold = by_key(&mut w.rt, "first-server/summary");
+    near(first.w, card.w - 2.0 * side, "and fills the width");
+    let last = by_key(&mut w.rt, "first-server/summary");
     let later = by_key(&mut w.rt, "first-run-later");
-    near(
-        fold.y - bottom(sign_in),
-        gap,
-        "the gap under the main button",
-    );
-    near(later.y - bottom(fold), gap, "and under the fold");
+    near(later.y - bottom(last), gap, "the gap under the choices");
     near(
         bottom(card) - bottom(later),
         vert,
@@ -277,17 +264,22 @@ fn the_fold_shows_the_fields_left_aligned_and_a_second_gap_under_its_summary() {
     press(&mut w, "first-server/summary");
     let card = by_key(&mut w.rt, "first-run");
     let fold = by_key(&mut w.rt, "first-server/summary");
-    let url = by_key(&mut w.rt, "first-url");
+    let url = by_key(&mut w.rt, "first-url:box");
     let pad = words(&rule("main > .first-run", "padding"));
-    let side = px(&pad[1]);
-    near(url.x - card.x, side, "the fields start at the side padding");
+    // The fields are inside their choice's tile, which pads them.
+    let side = px(&pad[0]) + native::tokens::SPACE_4;
+    near(
+        url.x - card.x,
+        side,
+        "the fields start at the tile's padding",
+    );
     near(url.w, card.w - 2.0 * side, "and fill the width");
     let gap = px(&rule(".first-run details[open] summary", "margin-bottom"));
     assert!(url.y - bottom(fold) >= gap - 0.5, "room under the summary");
     let use_it = by_key(&mut w.rt, "first-run-server");
     near(
         use_it.h,
-        px(&rule("button", "min-height")),
+        native::tokens::FIELD_H,
         "Use this server is a control",
     );
 }
@@ -302,11 +294,7 @@ fn the_sign_in_notice_is_a_banner_with_a_small_button() {
     let banner = by_key(&mut w.rt, "sign-in-notice");
     let button = by_key(&mut w.rt, "sign-in");
     // The page's button in the banner is a plain one: a control high, with a control's padding.
-    near(
-        button.h,
-        px(&rule("button", "min-height")),
-        "the button is a control",
-    );
+    near(button.h, native::tokens::FIELD_H, "the button is a control");
     near(
         banner.h,
         button.h + 2.0 * vert,
@@ -344,11 +332,11 @@ fn the_keychain_notice_is_a_quiet_line_with_a_small_button_and_no_band() {
 // ---- The Dictate button ----
 
 #[test]
-fn the_dictate_button_is_a_round_control_after_attach_with_the_composers_gap() {
+fn the_dictate_button_is_a_square_control_after_attach_with_the_composers_gap() {
     let mut w = page_sized_with(PAGE, "b1");
     let attach = by_key(&mut w.rt, ATTACH);
     let dictate = by_key(&mut w.rt, shell::DICTATE);
-    let side = px(&rule("button.round", "width"));
+    let side = native::tokens::FIELD_H;
     near(dictate.w, side, "it is a control wide");
     near(dictate.h, side, "and a control high");
     near(dictate.w, attach.w, "like Attach");

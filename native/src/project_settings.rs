@@ -254,7 +254,9 @@ pub fn body(app: &App, cx: &Cx, k: &Tokens, project: &Project) -> V {
             "Name",
             None,
             Place::Field,
-            forms::field(app, k, &key("name"), "Name", &project.name).max_len(80),
+            forms::field(app, k, &key("name"), "Name", &project.name)
+                .max_len(80)
+                .build(cx),
         ),
         setting(
             k,
@@ -263,7 +265,8 @@ pub fn body(app: &App, cx: &Cx, k: &Tokens, project: &Project) -> V {
             Place::Under,
             find(
                 forms::field(app, k, FOLDER, "Folder", &project.folder)
-                    .placeholder("Pick one, or type its whole path"),
+                    .placeholder("Pick one, or type its whole path")
+                    .build(cx),
                 forms::action(
                     k,
                     "psettings-choose-folder",
@@ -293,7 +296,8 @@ pub fn body(app: &App, cx: &Cx, k: &Tokens, project: &Project) -> V {
                 project.instructions.as_deref().unwrap_or_default(),
                 6,
             )
-            .max_len(8000),
+            .max_len(8000)
+            .build(cx),
         ),
     ];
     let leads: Vec<(String, String)> = std::iter::once((String::new(), "The first bot".to_owned()))
@@ -330,7 +334,9 @@ pub fn body(app: &App, cx: &Cx, k: &Tokens, project: &Project) -> V {
         "Hosts its bots with a network limit may also reach",
         Some(hint(k, HOSTS_HINT)),
         Place::Under,
-        forms::area(app, k, &key("hosts"), "Hosts", &form.hosts, 3).placeholder("example.com"),
+        forms::area(app, k, &key("hosts"), "Hosts", &form.hosts, 3)
+            .placeholder("example.com")
+            .build(cx),
     )];
 
     let mut workplace = Vec::new();
@@ -433,7 +439,7 @@ pub fn body(app: &App, cx: &Cx, k: &Tokens, project: &Project) -> V {
             )
             .placeholder("notes")
             .max_len(40)
-            .disabled(own),
+            .disabled(own).build(cx),
         ),
         setting(
             k,
@@ -457,7 +463,7 @@ pub fn body(app: &App, cx: &Cx, k: &Tokens, project: &Project) -> V {
                 &form.line,
             )
             .placeholder("python3 server.py")
-            .disabled(own),
+            .disabled(own).build(cx),
         ),
     ];
 
@@ -492,7 +498,7 @@ pub fn body(app: &App, cx: &Cx, k: &Tokens, project: &Project) -> V {
         SPACE_4,
         0.0,
         forms::actions(vec![
-            forms::action(k, "psettings-save", "Save", Kind::Fill, false, enabled)
+            forms::action(k, "psettings-save", "Save", Kind::Primary, false, enabled)
                 .on_press(move |app: &mut App| save(app, &save_project)),
         ]),
     );
@@ -563,6 +569,17 @@ fn delete(app: &App, k: &Tokens, project: &Project) -> V {
         rows.push(forms::actions(vec![
             forms::action(
                 k,
+                "psettings-delete-cancel",
+                "Cancel",
+                Kind::Ghost,
+                false,
+                page.job.is_none(),
+            )
+            .on_press(|app: &mut App| {
+                app.projects.settings.cancel_delete();
+            }),
+            forms::action(
+                k,
                 "psettings-delete-go",
                 "Delete",
                 Kind::Danger,
@@ -570,17 +587,6 @@ fn delete(app: &App, k: &Tokens, project: &Project) -> V {
                 page.job.is_none(),
             )
             .on_press(move |app: &mut App| remove(app, &id, if with_bots { &ids } else { &[] })),
-            forms::action(
-                k,
-                "psettings-delete-cancel",
-                "Cancel",
-                Kind::Fill,
-                false,
-                page.job.is_none(),
-            )
-            .on_press(|app: &mut App| {
-                app.projects.settings.cancel_delete();
-            }),
         ]));
     } else {
         rows.push(setting(

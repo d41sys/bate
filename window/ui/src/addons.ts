@@ -56,17 +56,16 @@ export function connectorTools(c: Connector): { name: string; own: string; block
   return names.map((name) => ({ name, own: name.slice(c.name.length + 2), blocked: blocked.includes(name), marked: (c.readOnly ?? []).includes(name) }));
 }
 
-/** The one line of a row: on for how many of the bots that have it. */
-export function onFor(copies: { enabled: boolean }[], bots: number): string {
-  const on = copies.filter((c) => c.enabled).length;
-  const plural = copies.length === 1 ? "bot" : "bots";
-  const some = copies.length < bots ? " that have it" : "";
-  return `On for ${on} of ${copies.length} ${plural}${some}`;
+/** The one line of a row: which of the person's `bots` it is on for, `on` by name. */
+export function onFor(on: string[], bots: number): string {
+  if (on.length === 0) return "On for none of your bots";
+  if (on.length === 1) return `On for ${on[0]}`;
+  return on.length >= bots ? "On for all your bots" : `On for ${on.length} of ${bots} bots`;
 }
 
-/** The one line of a connector's row: on for how many of the bots that have it (and how many of those need a look). */
-export function connectorSummary(copies: Connector[], bots: number): { text: string; problems: number } {
-  return { text: onFor(copies, bots), problems: copies.filter((c) => connectorState(c).problem).length };
+/** The one line of a connector's row: [`onFor`], and how many of its copies need a look. */
+export function connectorSummary(copies: Connector[], on: string[], bots: number): { text: string; problems: number } {
+  return { text: onFor(on, bots), problems: copies.filter((c) => connectorState(c).problem).length };
 }
 
 /** What a connector may do, one line each, as shown before it is added. */

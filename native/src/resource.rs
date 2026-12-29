@@ -95,6 +95,11 @@ impl Saves {
         }
     }
 
+    /// Takes what the last change under `key` answered away: it is no longer what is said.
+    pub fn forget_output(&mut self, key: &str) {
+        self.outputs.remove(key);
+    }
+
     /// Takes the error of `key` away (the person is trying again).
     pub fn clear(&mut self, key: &str) {
         self.errors.remove(key);
@@ -187,6 +192,17 @@ impl Pages {
     /// The request `id` for `key` is the newest.
     pub fn asked(&mut self, key: &str, id: u64) {
         self.latest.insert(key.to_owned(), id);
+    }
+
+    /// Whether a request for `key` can still be answered.
+    pub fn awaits(&self, key: &str) -> bool {
+        self.latest.contains_key(key)
+    }
+
+    /// A reply that is still on its way for `key` is older than what the person has just done:
+    /// it is dropped.
+    pub fn outdate(&mut self, key: &str) {
+        self.latest.remove(key);
     }
 
     /// Forgets which requests were the newest: none is answered on a new connection.

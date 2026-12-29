@@ -3,7 +3,8 @@
 //! sign-in may call. The server, the key and which of the two come from the service, for
 //! each call.
 
-use proto::Tokens;
+use proto::deadlines;
+use proto::{ModelLimit, Tokens};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -661,7 +662,17 @@ fn anthropic_body(ask: &Ask) -> Value {
         body["tools"] = json!(tools);
     }
     if let Some(b) = budget {
-        body["thinking"] = json!({"type": "enabled", "budget_tokens": b});
+        if adaptive_thinking(ask.model) {
+            // Claude 4.7 and later send empty thinking text unless asked to summarise it.
+            body["thinking"] = json!({"type": "adaptive", "display": "summarized"});
+            let mut effort = ask.effort.filter(|e| *e != "minimal").unwrap_or("low");
+            if lowers_xhigh(ask.model, ask.effort) {
+                effort = "high";
+            }
+            body["output_config"] = json!({"effort": effort});
+        } else {
+            body["thinking"] = json!({"type": "enabled", "budget_tokens": b});
+        }
     }
     body
 }
@@ -867,6 +878,12 @@ struct Refusals {
     usage: bool,
     /// `reasoning_effort` / `reasoning`, taken without.
     effort: bool,
+    /// Tools: every later request is sent without them.
+    tools: bool,
+    /// Pictures, likewise.
+    images: bool,
+    /// Said that `xhigh` is sent to it as `high`.
+    lowered: bool,
 }
 
 impl Refused {
@@ -913,6 +930,8 @@ pub enum Delta<'a> {
         wait: Duration,
         error: &'a str,
     },
+    /// The server refused something, and the reply was had without it.
+    Limit(ModelLimit),
 }
 
 #[derive(Default)]
@@ -1009,8 +1028,16 @@ fn pause(wait: Duration, abort: &AtomicBool) -> bool {
 
 impl Provider {
     pub fn new(refused: Arc<Refused>) -> Provider {
+        // The thread of a request that got no answer ends by these; `lines` gives up by its
+        // own absolute deadline.
+        let first_byte = Some(deadlines::MODEL_FIRST_BYTE.get() + Duration::from_secs(1));
         let config = ureq::Agent::config_builder()
             .http_status_as_error(false)
+            .timeout_connect(first_byte)
+            .timeout_recv_response(first_byte)
+            // A redirect is not followed: it would take the server's key along.
+            .max_redirects(0)
+            .max_redirects_will_error(false)
             .build();
         Provider {
             agent: ureq::Agent::new_with_config(config),
@@ -1045,23 +1072,49 @@ impl Provider {
         // The same for servers that refuse `reasoning_effort` / `reasoning` (issue #18).
         let mut tried_effort = None;
         let mut use_effort = ask.effort.is_some() && !refused.effort;
+        // Tools and pictures are left out only when the server's words say it takes none.
+        let (mut no_tools, mut no_images) = (refused.tools, refused.images);
+        let (mut tried_tools, mut tried_images) = (false, false);
+        let none = Value::Array(Vec::new());
         let mut last = false;
         loop {
             let mut streamed = false;
-            let effective_ask = if use_effort {
-                Ask { ..*ask }
-            } else {
-                Ask {
-                    effort: None,
-                    ..*ask
-                }
-            };
+            let mut effective_ask = Ask { ..*ask };
+            if !use_effort {
+                effective_ask.effort = None;
+            }
+            let offers_tools = ask.tools.as_array().is_some_and(|t| !t.is_empty());
+            let chat_only;
+            if no_tools && offers_tools {
+                chat_only = format!("{}\n\n{NO_TOOLS}", ask.system);
+                effective_ask.system = &chat_only;
+                effective_ask.tools = &none;
+                effective_ask.web_search = false;
+            }
+            let seen: Vec<Value>;
+            let called = no_tools && ask.messages.iter().chain(ask.last).any(tooled);
+            if called || (no_images && pictured(ask)) {
+                // What the conversation holds that this model would refuse is put in words.
+                let in_words = |message: &Value| {
+                    let mut message = match no_images {
+                        true => unpictured(message),
+                        false => message.clone(),
+                    };
+                    if no_tools {
+                        untooled(&mut message);
+                    }
+                    message
+                };
+                seen = ask.messages.iter().chain(ask.last).map(in_words).collect();
+                effective_ask.messages = &seen;
+                effective_ask.last = None;
+            }
             let once = self
                 .once(
                     base_url,
                     key,
                     api,
-                    (search, usage),
+                    (search && !no_tools, usage),
                     &effective_ask,
                     abort,
                     |d| {
@@ -1095,6 +1148,19 @@ impl Provider {
             {
                 self.refused.mark(base_url, ask.model, |r| r.effort = true);
                 eprintln!("reasoning effort is left out: {first}");
+                if once.is_ok() {
+                    on(Delta::Limit(ModelLimit::Effort));
+                }
+            }
+            if let Err(fail) = &once {
+                if !no_tools && offers_tools && refuses(&fail.why, TOOLS_REFUSED) {
+                    (no_tools, tried_tools) = (true, true);
+                    continue;
+                }
+                if !no_images && pictured(ask) && refuses(&fail.why, IMAGES_REFUSED) {
+                    (no_images, tried_images) = (true, true);
+                    continue;
+                }
             }
             let fail = match once {
                 // Any 400 may be `reasoning_effort`; if the request without it still fails, try next fallback.
@@ -1121,6 +1187,22 @@ impl Provider {
                     return Err(fail);
                 }
                 Ok(mut reply) => {
+                    // Said once, when the request without it has shown that it was the reason.
+                    if tried_tools {
+                        self.refused.mark(base_url, ask.model, |r| r.tools = true);
+                        on(Delta::Limit(ModelLimit::Tools));
+                    }
+                    if tried_images {
+                        self.refused.mark(base_url, ask.model, |r| r.images = true);
+                        on(Delta::Limit(ModelLimit::Images));
+                    }
+                    if api == Api::Anthropic
+                        && !refused.lowered
+                        && lowers_xhigh(ask.model, effective_ask.effort)
+                    {
+                        self.refused.mark(base_url, ask.model, |r| r.lowered = true);
+                        on(Delta::Limit(ModelLimit::EffortHigh));
+                    }
                     reply.model = ask.model.to_owned();
                     return Ok(reply);
                 }
@@ -1179,7 +1261,7 @@ impl Provider {
                 let body = serde_json::to_vec(&body).map_err(|e| e.to_string())?;
                 let url = format!("{base}/chat/completions");
                 chat(
-                    &self.lines(url, key, api, body, chat_done),
+                    &self.lines(url, key, api, body, chat_done, abort),
                     abort,
                     self.idle,
                     on,
@@ -1189,7 +1271,7 @@ impl Provider {
                 let body =
                     serde_json::to_vec(&responses_body(ask, search)).map_err(|e| e.to_string())?;
                 let url = format!("{base}/responses");
-                let lines = self.lines(url, key, api, body, responses_done);
+                let lines = self.lines(url, key, api, body, responses_done, abort);
                 responses(&lines, abort, self.idle, on).map_err(|mut fail| {
                     let e = &fail.why;
                     // Comes as a 429 or as `response.failed` mid-stream; it may be the plan's limit
@@ -1220,14 +1302,15 @@ impl Provider {
                 } else {
                     format!("{base}/v1/messages")
                 };
-                let lines = self.lines(url, key, api, body, anthropic_done);
+                let lines = self.lines(url, key, api, body, anthropic_done, abort);
                 anthropic_stream(&lines, abort, self.idle, on)
             }
         }
     }
 
     /// Posts `body` to `url` on a thread of its own and gives the lines of the answer, up to
-    /// and with the one `done` knows as the last.
+    /// and with the one `done` knows as the last. The answer has `MODEL_FIRST_BYTE` from here
+    /// to begin, connecting included.
     fn lines(
         &self,
         url: String,
@@ -1235,14 +1318,19 @@ impl Provider {
         api: Api,
         body: Vec<u8>,
         done: fn(&str) -> bool,
+        abort: &AtomicBool,
     ) -> Lines {
+        let due = Instant::now() + deadlines::MODEL_FIRST_BYTE.get();
         let key = key.map(String::from);
         let agent = self.agent.clone();
         // The request is made and read on its own thread: a server that sends nothing must not
         // hold `abort` up. Bounded, so a fast server waits for us.
         let (tx, lines) = mpsc::sync_channel::<Result<String, Fail>>(64);
+        let failed = tx.clone();
+        // Dropped once the answer has begun, or has failed to.
+        let (answered, begins) = mpsc::channel::<()>();
         std::thread::spawn(move || {
-            let read = || -> Result<(), Fail> {
+            let read = move || -> Result<(), Fail> {
                 let mut request = agent
                     .post(&url)
                     .header("Content-Type", "application/json")
@@ -1255,7 +1343,9 @@ impl Provider {
                 } else if let Some(key) = &key {
                     request = request.header("Authorization", format!("Bearer {key}"));
                 }
-                let response = request.send(&body[..]).map_err(|e| {
+                let sent = request.send(&body[..]);
+                drop(answered);
+                let response = sent.map_err(|e| {
                     let why = format!("cannot reach the model server at {url}: {e}");
                     // An address that cannot be used stays so; anything else is the network.
                     if matches!(e, ureq::Error::BadUri(_)) {
@@ -1273,6 +1363,21 @@ impl Provider {
                     .and_then(|v| v.trim().parse().ok())
                     .map(Duration::from_secs);
                 let mut reader = BufReader::new(response.into_body().into_reader());
+                if status.is_redirection() {
+                    return Err(Fail {
+                        why: format!(
+                            "the model server answered {status}, a redirect to another address. \
+                             Bate does not follow redirects, so nothing was sent on. Check the \
+                             server's address in Settings."
+                        ),
+                        transient: false,
+                        fallback_eligible: false,
+                        reason: None,
+                        streamed: false,
+                        wait: asked,
+                        once: false,
+                    });
+                }
                 if !status.is_success() {
                     let mut text = String::new();
                     let _ = reader.take(4096).read_to_string(&mut text);
@@ -1313,9 +1418,23 @@ impl Provider {
                 }
             };
             if let Err(e) = read() {
-                let _ = tx.send(Err(e));
+                let _ = failed.send(Err(e));
             }
         });
+        while begins.recv_timeout(POLL) == Err(RecvTimeoutError::Timeout) {
+            if abort.load(Ordering::SeqCst) {
+                break;
+            }
+            if Instant::now() >= due {
+                let (tx, lines) = mpsc::sync_channel(1);
+                let why = format!(
+                    "the model server did not answer within {:?}",
+                    deadlines::MODEL_FIRST_BYTE.get()
+                );
+                let _ = tx.send(Err(transient(why)));
+                return lines;
+            }
+        }
         lines
     }
 }
@@ -1323,6 +1442,147 @@ impl Provider {
 /// Whether `why`, a failed call's reason, is an HTTP 400 (and no other status).
 fn bad_request(why: &str) -> bool {
     why.starts_with("the model server answered 400")
+}
+
+/// What a model that takes no tools is told, under the instructions that speak of them.
+const NO_TOOLS: &str = "You have no tools with this model: none of those named above can be \
+     called. Answer in words, and say so when something needs a tool.";
+
+/// Words a model server uses when it takes no tools.
+const TOOLS_REFUSED: &[&str] = &[
+    "does not support tool",
+    "doesn't support tool",
+    "tools are not supported",
+    "tools is not supported",
+    "tools` is not supported",
+    "tools' is not supported",
+    "tool calling is not supported",
+    "tool use is not supported",
+    "tool use or function calling",
+    "support tool use",
+    "\"auto\" tool choice requires",
+    "does not support function call",
+    "function calling is not supported",
+    "unsupported parameter: 'tools'",
+    "unrecognized request argument supplied: tools",
+];
+
+/// Words a model server uses when it takes no pictures.
+const IMAGES_REFUSED: &[&str] = &[
+    "does not support image",
+    "doesn't support image",
+    "does not support vision",
+    "does not support multimodal",
+    "images are not supported",
+    "image input is not supported",
+    "support image input",
+    "not a multimodal model",
+    "is not multimodal",
+    "image_url is only supported",
+];
+
+/// Whether a refused request (400, or the 404 of a router with no endpoint for it) says one of
+/// `words`. Any other bad request is left as it is.
+fn refuses(why: &str, words: &[&str]) -> bool {
+    if !(bad_request(why) || why.starts_with("the model server answered 404")) {
+        return false;
+    }
+    let why = why.to_lowercase();
+    words.iter().any(|w| why.contains(w))
+}
+
+fn has_images(message: &Value) -> bool {
+    message["images"].as_array().is_some_and(|a| !a.is_empty())
+}
+
+fn pictured(ask: &Ask) -> bool {
+    ask.messages.iter().chain(ask.last).any(has_images)
+}
+
+/// `message` for a model that sees no pictures: without them, and saying one was there.
+fn unpictured(message: &Value) -> Value {
+    let mut message = message.clone();
+    if has_images(&message)
+        && let Some(fields) = message.as_object_mut()
+    {
+        fields.remove("images");
+        let text = fields.get("content").and_then(Value::as_str).unwrap_or("");
+        let text = format!("{text}\n[A picture was here. This model cannot see pictures.]");
+        fields.insert("content".into(), text.into());
+    }
+    message
+}
+
+fn tooled(message: &Value) -> bool {
+    message["role"] == "tool"
+        || message["tool_calls"]
+            .as_array()
+            .is_some_and(|c| !c.is_empty())
+}
+
+/// Puts a call or its result, from before the bot's model was one that takes no tools, into
+/// words any model takes.
+fn untooled(message: &mut Value) {
+    if !tooled(message) {
+        return;
+    }
+    let result = message["role"] == "tool";
+    let Some(fields) = message.as_object_mut() else {
+        return;
+    };
+    let text = fields.get("content").and_then(Value::as_str).unwrap_or("");
+    let text = if result {
+        format!("[A tool answered]\n{text}")
+    } else {
+        let names: Vec<&str> = (fields.get("tool_calls").and_then(Value::as_array))
+            .into_iter()
+            .flatten()
+            .filter_map(|c| c["function"]["name"].as_str())
+            .collect();
+        format!("{text}\n[Called the tools: {}]", names.join(", "))
+    };
+    fields.insert("content".into(), text.into());
+    if result {
+        fields.insert("role".into(), "user".into());
+    }
+    for field in [
+        "tool_calls",
+        "tool_call_id",
+        "name",
+        "reasoning_items",
+        "thinking_blocks",
+    ] {
+        fields.remove(field);
+    }
+}
+
+/// The `<major>[-<minor>]` of a model named `claude-<family>-…`.
+fn claude_version(model: &str) -> Option<(u32, u32)> {
+    let (_, name) = model.split_once("claude-")?;
+    let mut parts = name.split(['-', '.', '@', ':']);
+    if parts.next()?.parse::<u32>().is_ok() {
+        return None;
+    }
+    let major = parts.next()?.parse::<u32>().ok()?;
+    // Eight digits after the major number are a date.
+    let minor = parts
+        .next()
+        .filter(|p| p.len() <= 2)
+        .and_then(|p| p.parse::<u32>().ok())
+        .unwrap_or(0);
+    Some((major, minor))
+}
+
+/// Whether the Claude model `model` takes adaptive thinking: Claude 4.6 and later, of which 4.7
+/// and later refuse a token budget. Named `claude-<family>-<major>[-<minor>]`, however a server
+/// prefixes it; the older `claude-3-…` names and names not of this shape keep the budget.
+fn adaptive_thinking(model: &str) -> bool {
+    claude_version(model).is_some_and(|v| v >= (4, 6))
+}
+
+/// Claude 4.6 takes `low`, `medium`, `high` and `max`: `xhigh` is sent to it as `high`.
+fn lowers_xhigh(model: &str, effort: Option<&str>) -> bool {
+    effort == Some("xhigh") && claude_version(model) == Some((4, 6))
 }
 
 /// What a hosted search looked for: its query, else the first of its queries, else the page.

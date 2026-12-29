@@ -26,6 +26,49 @@ pub fn day_start() -> i64 {
     Fixed(0).ms(2026, 11, 30, 9, 30)
 }
 
+/// What `list_today` says in the pictures of a filled Today: today's Brief with an action that
+/// waits and one that is over, an older card that still waits, runs of today and of last night,
+/// and what two bots spent.
+pub fn filled_today() -> Value {
+    let at = |day: u32, hour: u32, minute: u32| Fixed(0).ms(2026, 11, day, hour, minute);
+    let action = |id: &str, status: &str, preview: &str| {
+        json!({"id": id, "label": "Send frost alert", "preview": preview,
+            "tool": "probe__send_email", "arguments": {"body": "Frost tonight."},
+            "editableFields": ["body"], "risk": "high", "status": status, "revision": 1})
+    };
+    let card = |id: &str, at: i64, actions: Vec<Value>| {
+        json!({"id": id, "bot": "b1", "conversation": "c-b1", "title": "Morning orchard brief",
+            "summary": "Frost alert overnight; watering paused.", "atMs": at, "actions": actions})
+    };
+    let run = |routine: &str, name: &str, run: Value| json!({"bot": "b1", "routine": routine, "name": name, "run": run});
+    json!({
+        "briefs": [
+            card("new", at(30, 6, 0), vec![
+                action("a1", "pending", "To: team@orchard\nBody: Frost tonight."),
+                action("a2", "completed", "To: ada@orchard\nBody: Done."),
+            ]),
+            card("old", at(29, 23, 0), vec![
+                action("a1", "pending", "To: team@orchard\nBody: An older one."),
+            ]),
+        ],
+        "runs": [
+            run("r1", "Now", json!({"atMs": at(30, 21, 40), "outcome": "sent", "runId": "1"})),
+            run("r2", "Morning digest", json!({"atMs": at(30, 7, 0), "outcome": "done", "runId": "2"})),
+            run("r3", "Watch", json!({"atMs": at(30, 6, 30), "outcome": "silent", "runId": "3",
+                "error": "Nothing new since yesterday."})),
+            run("r4", "Mail", json!({"atMs": at(29, 23, 30), "outcome": "failed", "runId": "4",
+                "error": "The model server refused the request."})),
+            run("r5", "Backup", json!({"atMs": at(29, 23, 0), "outcome": "skipped", "reason": "busy"})),
+            run("r6", "Harvest notes", json!({"atMs": at(29, 19, 0), "outcome": "missed",
+                "missedCount": 3, "firstMissedAtMs": at(29, 17, 0)})),
+        ],
+        "spend": [
+            {"bot": "b1", "input": 188_000, "cached": 0, "output": 400, "cents": 112},
+            {"bot": "b2", "input": 1_200, "cached": 0, "output": 40, "cents": 1},
+        ],
+    })
+}
+
 /// A picture of one pixel, base64, for a step frame the data gives no picture for.
 const ONE_PIXEL_PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
 
@@ -580,6 +623,9 @@ struct Inner {
     handlers: HashMap<String, Handler>,
     /// The commands the service refuses, with the code and the words of the refusal.
     refusals: HashMap<String, (String, String)>,
+    /// The commands whose replies wait to be let go, and the replies that wait, with the window
+    /// each is for.
+    holding: HashMap<String, Vec<(u64, String)>>,
 }
 
 struct Shared {
@@ -687,6 +733,7 @@ impl Fixture {
                 uploads: HashMap::new(),
                 handlers: HashMap::new(),
                 refusals: HashMap::new(),
+                holding: HashMap::new(),
             }),
             changed: Condvar::new(),
             streams: Mutex::new(Vec::new()),
@@ -768,6 +815,27 @@ impl Fixture {
         inner
             .refusals
             .insert(command.to_owned(), (code.to_owned(), message.to_owned()));
+    }
+
+    /// From now on a reply to `command` is made and kept back, until [`Fixture::release`]: an
+    /// answer that comes late.
+    pub fn hold(&self, command: &str) {
+        let mut inner = self.shared.inner.lock().expect("lock");
+        inner.holding.entry(command.to_owned()).or_default();
+    }
+
+    /// Sends the replies to `command` that were kept back, and answers it at once again.
+    pub fn release(&self, command: &str) {
+        let held = self
+            .shared
+            .inner
+            .lock()
+            .expect("lock")
+            .holding
+            .remove(command);
+        for (window, reply) in held.into_iter().flatten() {
+            self.shared.write_line_to(window, &reply);
+        }
     }
 
     /// Changes the service's data.
@@ -873,7 +941,11 @@ fn serve(listener: UnixListener, shared: Arc<Shared>) {
                     continue;
                 };
                 let (reply, frames) = answer(&shared, &request);
-                shared.write_line_to(window, &reply);
+                let command = request["type"].as_str().unwrap_or_default();
+                match shared.inner.lock().expect("lock").holding.get_mut(command) {
+                    Some(held) => held.push((window, reply)),
+                    None => shared.write_line_to(window, &reply),
+                }
                 for frame in frames {
                     shared.write(&frame);
                 }
@@ -906,6 +978,7 @@ fn answer(shared: &Shared, request: &Value) -> (String, Vec<Value>) {
         "hello" => json!({"protocol": 1}),
         "list_bots" => json!({"bots": inner.data.bots}),
         "list_projects" => json!({"projects": inner.data.projects}),
+        "list_rooms" => json!({"rooms": []}),
         "list_conversations" => {
             let at = inner.clock;
             let listed = inner.data.talks.get(bot_id).cloned().unwrap_or_else(|| {
@@ -1131,6 +1204,12 @@ fn answer(shared: &Shared, request: &Value) -> (String, Vec<Value>) {
             json!({})
         }
         "prompt" => {
+            // The service drops the draft with any message it takes.
+            let here = conversation_of(bot_id);
+            let conv = request["conversation"].as_str().unwrap_or(&here);
+            if inner.data.drafts.remove(conv).is_some() {
+                frames.push(json!({"type": "draft_changed", "bot": bot_id, "conversation": conv}));
+            }
             // A turn that runs, or messages that wait, make the message wait too.
             let waits = running(&inner, bot_id)
                 || inner.data.queue.get(bot_id).is_some_and(|q| !q.is_empty());
@@ -1326,7 +1405,12 @@ fn answer(shared: &Shared, request: &Value) -> (String, Vec<Value>) {
             items.extend(inner.data.more_attention.iter().cloned());
             json!({"items": items})
         }
+        "list_today" => json!({"briefs": [], "runs": [], "spend": [], "missed": []}),
+        "get_awake" => json!({"enabled": false, "onBattery": false, "holding": false}),
+        "list_proposals" => json!({"vault": null, "proposals": []}),
+        "get_vault" => json!({"vault": null}),
         "list_changes" => sample_changes(),
+        "turn_files" => json!({"files": []}),
         "read_change" => sample_change(request["path"].as_str().unwrap_or_default()),
         "preview_undo_turn" => {
             let turn_id = request["turnId"].as_str().unwrap_or_default();
