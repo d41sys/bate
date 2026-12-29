@@ -1025,6 +1025,9 @@ fn a_button_that_cannot_be_pressed_yet_is_told_apart_from_one_that_can() {
     let (_service, mut rt) = open(Data::sample(), "b1");
     press_key(&mut rt, "new");
     press_key(&mut rt, "new-menu:1");
+    // Only words in sight are drawn.
+    rt.update(|_, act| act.scroll_into_view("dialog-add-name"));
+    native::window::rest(&mut rt);
     let add = by_key(&mut rt, "dialog-add-name");
     let cancel = by_key(&mut rt, native::projects::CANCEL);
     let k = native::tokens::Tokens::of(weft::Scheme::Light);

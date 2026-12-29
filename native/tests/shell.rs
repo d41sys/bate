@@ -2857,10 +2857,7 @@ fn a_question_sent_and_then_closed_does_not_come_back_as_unsent() {
     let p = open_panel(&mut s);
     panel_type(&p, "Which plums?");
     panel_press(&p, "quick-send");
-    let service = &s.w.service;
-    settle(&mut p.runtime(), |_| {
-        !requests_of(service, "prompt").is_empty()
-    });
+    s.w.service.wait_request(|r| r["type"] == "prompt");
     assert!(p.runtime().key_down(&KeyEvent::new("Escape")));
     let q = open_panel(&mut s);
     assert_eq!(

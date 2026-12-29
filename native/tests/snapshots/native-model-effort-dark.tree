@@ -160,9 +160,9 @@ generic @0,0,900,720
         generic #m14/b6 @288,-6,588,152
          generic #m14/b6/strip @288,-6,588,32
           text #m14/b6/label @304,2.5,23,15 t="rust"
-          button #m14/b6/copy @797.09,-2,62.91,24 lb="Copy code" tab
-           image @805.09,3.5,13,13 deco
-           text @822.09,2.5,29.91,15 t="Copy"
+          button #m14/b6/copy @809.09,-2,62.91,24 lb="Copy code" tab
+           image #m14/b6/copy:glyph @817.09,3.5,13,13 deco
+           text @834.09,2.5,29.91,15 t="Copy"
          generic #m14/b6/body @288,26,588,120 sc=0,0,0,0 end
           text #m14/b6/code @304,38,341.23,96 t="fn ripe(kind: &str) -> bool {\n    // Two of the three kinds are ready.\n    matches!(kind, \"pear\" | \"apple\")\n}"
         generic #m14/b7 @288,154,588,128 sc=0,0,0,0 end
@@ -295,26 +295,26 @@ generic @0,0,900,720
      text @516,580,260,18 t="model-three"
   generic @504,616,284,32
    text @516,623,51.85,18 t="Thinking"
-   combobox #effort @685.84,616,90.16,32 lb="default" tab
+   combobox #effort @686.84,616,89.16,32 lb="default" tab
     generic #effort:body @698.84,616,42.16,32
      text @698.84,624,42.16,16 t="default"
     generic #effort:chevron @745,618,28,28
      image @752,625,14,14 deco
- listbox #effort:list @685.84,464,100.38,148 ovl side="top"
-  generic @689.84,468,92.38,140
-   option #effort:list:0 @689.84,468,92.38,28 lb="default" foc tab
-    generic @699.84,474,16,16
-     image @700.84,475,14,14 deco
-    text @723.84,474,48.38,16 t="default"
-   option #effort:list:1 @689.84,496,92.38,28 lb="minimal" tab
-    generic @699.84,502,16,16
-    text @723.84,502,48.38,16 t="minimal"
-   option #effort:list:2 @689.84,524,92.38,28 lb="low" tab
-    generic @699.84,530,16,16
-    text @723.84,530,48.38,16 t="low"
-   option #effort:list:3 @689.84,552,92.38,28 lb="medium" tab
-    generic @699.84,558,16,16
-    text @723.84,558,48.38,16 t="medium"
-   option #effort:list:4 @689.84,580,92.38,28 lb="high" tab
-    generic @699.84,586,16,16
-    text @723.84,586,48.38,16 t="high"
+ listbox #effort:list @686.84,464,100.38,148 ovl side="top"
+  generic @690.84,468,92.38,140
+   option #effort:list:0 @690.84,468,92.38,28 lb="default" foc tab
+    generic @700.84,474,16,16
+     image @701.84,475,14,14 deco
+    text @724.84,474,48.38,16 t="default"
+   option #effort:list:1 @690.84,496,92.38,28 lb="minimal" tab
+    generic @700.84,502,16,16
+    text @724.84,502,48.38,16 t="minimal"
+   option #effort:list:2 @690.84,524,92.38,28 lb="low" tab
+    generic @700.84,530,16,16
+    text @724.84,530,48.38,16 t="low"
+   option #effort:list:3 @690.84,552,92.38,28 lb="medium" tab
+    generic @700.84,558,16,16
+    text @724.84,558,48.38,16 t="medium"
+   option #effort:list:4 @690.84,580,92.38,28 lb="high" tab
+    generic @700.84,586,16,16
+    text @724.84,586,48.38,16 t="high"

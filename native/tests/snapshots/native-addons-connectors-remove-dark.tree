@@ -127,7 +127,7 @@ generic @0,0,1000,760
       radiogroup #addons-pages @288,86,612.6,32 lb="Pages of Add-ons"
        radio #addons-pages:0 @292,90,150.4,24 lb="Connectors" ck tab
         generic #addons-pages:pill:0 @292,90,150.4,24
-        text @333.06,94.5,68.28,15 t="Connectors"
+        text @333.65,94.5,67.1,15 t="Connectors"
        radio #addons-pages:1 @443.4,90,150.4,24 lb="Skills" ck=false tab
         text @503.28,94.5,30.64,15 t="Skills"
        radio #addons-pages:2 @594.8,90,150.4,24 lb="Workplaces" ck=false tab

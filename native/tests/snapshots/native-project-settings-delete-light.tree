@@ -224,7 +224,7 @@ generic @0,0,1000,1500
        text @724.4,20.5,47.19,15 t="Memory"
       radio #page-menu-list:3 @791.8,16,85.6,24 lb="Settings" ck tab
        generic #page-menu-list:pill:3 @791.8,16,85.6,24
-       text @809.94,20.5,49.32,15 t="Settings"
+       text @810.48,20.5,48.25,15 t="Settings"
      generic @889.4,28,58.6,0
      button #panel-close @956,12,32,32 lb="Close the panel" foc tab tip="Close (Esc)"
       image @965,21,14,14 deco
@@ -257,8 +257,8 @@ generic @0,0,1000,1500
           text @544,358,188,36 t="Lead, who gets a room message with no @name"
          generic @748,360,220,32
           combobox #psettings:lead @748,360,220,32 lb="The first bot" tab
-           generic #psettings:lead:body @761,360,172,32
-            text @761,368,172,16 t="The first bot"
+           generic #psettings:lead:body @760,360,173,32
+            text @760,368,173,16 t="The first bot"
            generic #psettings:lead:chevron @937,362,28,28
             image @944,369,14,14 deco
       generic @528,406,456,24
@@ -281,8 +281,8 @@ generic @0,0,1000,1500
           text @544,688,188,32 t="A project has a workplace or a connector of its own, not both."
          generic @748,679,220,32
           combobox #psettings:workplace @748,679,220,32 lb="field-notes 1.2.0" tab
-           generic #psettings:workplace:body @761,679,172,32
-            text @761,687,172,16 t="field-notes 1.2.0"
+           generic #psettings:workplace:body @760,679,173,32
+            text @760,687,173,16 t="field-notes 1.2.0"
            generic #psettings:workplace:chevron @937,681,28,28
             image @944,688,14,14 deco
         text #psettings-needs @544,724,424,64 t="field-notes needs: Folders: notes; Commands: sort. Its program runs as this project's connector and reaches only the network hosts listed above; its skills go to every bot of the project."

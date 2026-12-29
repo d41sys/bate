@@ -202,7 +202,7 @@ generic @0,0,900,760
        text @621.1,20.5,53.81,15 t="Channels"
       radio #page-menu-list:3 @691.8,16,85.6,24 lb="Settings" ck tab
        generic #page-menu-list:pill:3 @691.8,16,85.6,24
-       text @709.94,20.5,49.32,15 t="Settings"
+       text @710.48,20.5,48.25,15 t="Settings"
      generic @789.4,28,58.6,0
      button #panel-close @856,12,32,32 lb="Close the panel" tab tip="Close (Esc)"
       image @865,21,14,14 deco
@@ -337,8 +337,8 @@ generic @0,0,900,760
             text @444,-2065,188,18 t="Read files"
            generic @648,-2072,220,32
             combobox #bot:b3:perm-read @648,-2072,220,32 lb="Always" tab
-             generic #bot:b3:perm-read:body @661,-2072,172,32
-              text @661,-2064,172,16 t="Always"
+             generic #bot:b3:perm-read:body @660,-2072,173,32
+              text @660,-2064,173,16 t="Always"
              generic #bot:b3:perm-read:chevron @837,-2070,28,28
               image @844,-2063,14,14 deco
          generic @444,-2036,424,40
@@ -347,8 +347,8 @@ generic @0,0,900,760
             text @444,-2025,188,18 t="Change files"
            generic @648,-2032,220,32
             combobox #bot:b3:perm-write @648,-2032,220,32 lb="Ask me" tab
-             generic #bot:b3:perm-write:body @661,-2032,172,32
-              text @661,-2024,172,16 t="Ask me"
+             generic #bot:b3:perm-write:body @660,-2032,173,32
+              text @660,-2024,173,16 t="Ask me"
              generic #bot:b3:perm-write:chevron @837,-2030,28,28
               image @844,-2023,14,14 deco
          generic @444,-1996,424,40
@@ -357,8 +357,8 @@ generic @0,0,900,760
             text @444,-1985,188,18 t="Run commands"
            generic @648,-1992,220,32
             combobox #bot:b3:perm-run @648,-1992,220,32 lb="Ask me" tab
-             generic #bot:b3:perm-run:body @661,-1992,172,32
-              text @661,-1984,172,16 t="Ask me"
+             generic #bot:b3:perm-run:body @660,-1992,173,32
+              text @660,-1984,173,16 t="Ask me"
              generic #bot:b3:perm-run:chevron @837,-1990,28,28
               image @844,-1983,14,14 deco
          generic @444,-1956,424,98
@@ -366,20 +366,20 @@ generic @0,0,900,760
            generic @444,-1952,424,50
             text @444,-1952,424,18 t="Use connectors"
             text @444,-1934,424,32 t="An installed agent runs connector tools itself, so read-only tools without asking is not offered."
-           generic @444,-1894,234.79,32
-            combobox #bot:b3:perm-connector @444,-1894,234.79,32 lb="Read-only tools without asking" tab
-             generic #bot:b3:perm-connector:body @457,-1894,186.79,32
-              text @457,-1886,186.79,16 t="Read-only tools without asking"
-             generic #bot:b3:perm-connector:chevron @647.79,-1892,28,28
-              image @654.79,-1885,14,14 deco
+           generic @444,-1894,233.79,32
+            combobox #bot:b3:perm-connector @444,-1894,233.79,32 lb="Read-only tools without asking" tab
+             generic #bot:b3:perm-connector:body @456,-1894,186.79,32
+              text @456,-1886,186.79,16 t="Read-only tools without asking"
+             generic #bot:b3:perm-connector:chevron @646.79,-1892,28,28
+              image @653.79,-1885,14,14 deco
          generic @444,-1858,424,40
           generic @444,-1854,424,32
            generic @444,-1847,188,18
             text @444,-1847,188,18 t="See and control other apps"
            generic @648,-1854,220,32
             combobox #bot:b3:perm-desktop @648,-1854,220,32 lb="Never" tab
-             generic #bot:b3:perm-desktop:body @661,-1854,172,32
-              text @661,-1846,172,16 t="Never"
+             generic #bot:b3:perm-desktop:body @660,-1854,173,32
+              text @660,-1846,173,16 t="Never"
              generic #bot:b3:perm-desktop:chevron @837,-1852,28,28
               image @844,-1845,14,14 deco
          generic @444,-1818,424,40
@@ -388,8 +388,8 @@ generic @0,0,900,760
             text @444,-1807,188,18 t="Open web pages"
            generic @648,-1814,220,32
             combobox #bot:b3:perm-browser_read @648,-1814,220,32 lb="Open web pages" tab
-             generic #bot:b3:perm-browser_read:body @661,-1814,172,32
-              text @661,-1806,172,16 t="Open web pages"
+             generic #bot:b3:perm-browser_read:body @660,-1814,173,32
+              text @660,-1806,173,16 t="Open web pages"
              generic #bot:b3:perm-browser_read:chevron @837,-1812,28,28
               image @844,-1805,14,14 deco
          generic @444,-1778,424,44
@@ -398,8 +398,8 @@ generic @0,0,900,760
             text @444,-1774,188,36 t="Read Messages, Mail, Notes, Reminders, Calendar, Contacts"
            generic @648,-1772,220,32
             combobox #bot:b3:perm-apple_read @648,-1772,220,32 lb="Ask me" tab
-             generic #bot:b3:perm-apple_read:body @661,-1772,172,32
-              text @661,-1764,172,16 t="Ask me"
+             generic #bot:b3:perm-apple_read:body @660,-1772,173,32
+              text @660,-1764,173,16 t="Ask me"
              generic #bot:b3:perm-apple_read:chevron @837,-1770,28,28
               image @844,-1763,14,14 deco
          generic @444,-1734,424,62
@@ -408,8 +408,8 @@ generic @0,0,900,760
             text @444,-1730,188,54 t="Send and change in those apps (always shows what it sends)"
            generic @648,-1719,220,32
             combobox #bot:b3:perm-apple_change @648,-1719,220,32 lb="Ask me" tab
-             generic #bot:b3:perm-apple_change:body @661,-1719,172,32
-              text @661,-1711,172,16 t="Ask me"
+             generic #bot:b3:perm-apple_change:body @660,-1719,173,32
+              text @660,-1711,173,16 t="Ask me"
              generic #bot:b3:perm-apple_change:chevron @837,-1717,28,28
               image @844,-1710,14,14 deco
        generic #group-always @428,-1640,456,126
@@ -538,8 +538,8 @@ generic @0,0,900,760
             text @444,-348,424,48 t="Unattended work is routines and messages from other bots and from channels. A turn that reaches a limit ends with the reason; a routine is skipped."
            generic @444,-292,220,32
             combobox #bot:b3:limit-stops @444,-292,220,32 lb="Unattended work" tab
-             generic #bot:b3:limit-stops:body @457,-292,172,32
-              text @457,-284,172,16 t="Unattended work"
+             generic #bot:b3:limit-stops:body @456,-292,173,32
+              text @456,-284,173,16 t="Unattended work"
              generic #bot:b3:limit-stops:chevron @633,-290,28,28
               image @640,-283,14,14 deco
          generic @444,-256,424,90
@@ -611,8 +611,8 @@ generic @0,0,900,760
             text @444,308,188,32 t="/usr/local/bin/scout-agent"
            generic @648,299,220,32
             combobox #bot:b3:engine @648,299,220,32 lb="Scout agent" tab
-             generic #bot:b3:engine:body @661,299,172,32
-              text @661,307,172,16 t="Scout agent"
+             generic #bot:b3:engine:body @660,299,173,32
+              text @660,307,173,16 t="Scout agent"
              generic #bot:b3:engine:chevron @837,301,28,28
               image @844,308,14,14 deco
          text @444,344,424,48 t="This installed agent has no Seatbelt or network confinement, so it will not start until the bot has the whole disk. Its file changes have no Undo."

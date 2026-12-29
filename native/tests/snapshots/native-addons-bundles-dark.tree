@@ -133,7 +133,7 @@ generic @0,0,1000,760
         text @636.12,94.5,67.75,15 t="Workplaces"
        radio #addons-pages:3 @746.2,90,150.4,24 lb="Bundles & Recipes" ck tab
         generic #addons-pages:pill:3 @746.2,90,150.4,24
-        text @766.79,94.5,109.23,15 t="Bundles & Recipes"
+        text @767.6,94.5,107.61,15 t="Bundles & Recipes"
    generic #addons-page-body @264,130,736,630 sc=0,0,0,46
     generic @288,130,688,652
      generic @288,130,688,652
@@ -210,8 +210,8 @@ generic @0,0,1000,760
       generic @288,716,688,32
        heading @288,723,540,18 t="Recipes"
        combobox #addons:plugins:recipe-bot @840,716,136,32 lb="Maple" tab
-        generic #addons:plugins:recipe-bot:body @853,716,88,32
-         text @853,724,88,16 t="Maple"
+        generic #addons:plugins:recipe-bot:body @852,716,89,32
+         text @852,724,89,16 t="Maple"
         generic #addons:plugins:recipe-bot:chevron @945,718,28,28
          image @952,725,14,14 deco
       generic @288,748,688,8

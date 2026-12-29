@@ -129,7 +129,7 @@ generic @0,0,1000,760
         text @333.65,94.5,67.1,15 t="Connectors"
        radio #addons-pages:1 @443.4,90,150.4,24 lb="Skills" ck tab
         generic #addons-pages:pill:1 @443.4,90,150.4,24
-        text @502.86,94.5,31.48,15 t="Skills"
+        text @503.28,94.5,30.64,15 t="Skills"
        radio #addons-pages:2 @594.8,90,150.4,24 lb="Workplaces" ck=false tab
         text @636.12,94.5,67.75,15 t="Workplaces"
        radio #addons-pages:3 @746.2,90,150.4,24 lb="Bundles & Recipes" ck=false tab

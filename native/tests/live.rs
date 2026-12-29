@@ -26,7 +26,6 @@ fn open_palette(w: &mut World) {
 #[test]
 fn the_line_that_says_the_conversations_are_searched_is_a_status() {
     let mut w = world();
-    w.rt.update(|app, _| app.palette.set_pause(std::time::Duration::from_secs(3600)));
     open_palette(&mut w);
     type_into(&mut w, palette::INPUT, "orchard");
     assert_eq!(role(&mut w, palette::SEARCHING), "status");

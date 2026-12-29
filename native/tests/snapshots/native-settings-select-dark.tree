@@ -59,8 +59,8 @@ generic @0,0,1000,700
          generic @740,115,220,32
           generic @740,115,220,32
            combobox #settings-notify-level @740,115,220,32 lb="Approvals and problems" tab
-            generic #settings-notify-level:body @753,115,172,32
-             text @753,123,172,16 t="Approvals and problems"
+            generic #settings-notify-level:body @752,115,173,32
+             text @752,123,173,16 t="Approvals and problems"
             generic #settings-notify-level:chevron @929,117,28,28
              image @936,124,14,14 deco
        generic @304,160,656,42

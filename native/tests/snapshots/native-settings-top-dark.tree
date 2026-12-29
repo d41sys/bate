@@ -54,20 +54,20 @@ generic @0,0,1000,700
        heading @288,94,688,18 t="Appearance"
        generic @288,120,688,420
         generic @304,128,656,42
-         generic @304,132,265.2,34
-          text @304,132,265.2,18 t="Light or dark"
-          text @304,150,265.2,16 t="Every Bate window changes at once."
-         generic @585.2,133,374.8,32
-          generic @585.2,133,374.8,32
-           generic @585.2,133,374.8,32
-            radiogroup #settings-look @585.2,133,374.8,32 lb="Light or dark"
-             radio #settings-look:0 @589.2,137,121.6,24 lb="Same as macOS" ck tab
-              generic #settings-look:pill:0 @589.2,137,121.6,24
-              text @602.63,141.5,94.74,15 t="Same as macOS"
-             radio #settings-look:1 @711.8,137,121.6,24 lb="Light" ck=false tab
-              text @757.91,141.5,29.37,15 t="Light"
-             radio #settings-look:2 @834.4,137,121.6,24 lb="Dark" ck=false tab
-              text @881.62,141.5,27.16,15 t="Dark"
+         generic @304,132,264,34
+          text @304,132,264,18 t="Light or dark"
+          text @304,150,264,16 t="Every Bate window changes at once."
+         generic @584,133,376,32
+          generic @584,133,376,32
+           generic @584,133,376,32
+            radiogroup #settings-look @584,133,376,32 lb="Light or dark"
+             radio #settings-look:0 @588,137,122,24 lb="Same as macOS" ck tab
+              generic #settings-look:pill:0 @588,137,122,24
+              text @602.23,141.5,93.55,15 t="Same as macOS"
+             radio #settings-look:1 @711,137,122,24 lb="Light" ck=false tab
+              text @757.31,141.5,29.37,15 t="Light"
+             radio #settings-look:2 @834,137,122,24 lb="Dark" ck=false tab
+              text @881.42,141.5,27.16,15 t="Dark"
         generic @304,170,656,362
          generic @304,170,656,42
           generic @304,174,640,34

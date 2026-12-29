@@ -131,7 +131,7 @@ generic @0,0,1000,760
         text @503.28,94.5,30.64,15 t="Skills"
        radio #addons-pages:2 @594.8,90,150.4,24 lb="Workplaces" ck tab
         generic #addons-pages:pill:2 @594.8,90,150.4,24
-        text @635.5,94.5,69,15 t="Workplaces"
+        text @636.12,94.5,67.75,15 t="Workplaces"
        radio #addons-pages:3 @746.2,90,150.4,24 lb="Bundles & Recipes" ck=false tab
         text @767.6,94.5,107.61,15 t="Bundles & Recipes"
    generic #addons-page-body @264,130,736,630 sc=0,0,0,30

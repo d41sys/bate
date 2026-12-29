@@ -359,8 +359,6 @@ pub struct Page {
     /// How often the other devices are asked again while the screen is shown; none for a window
     /// that is not a person's (a picture, a test).
     every: Option<Duration>,
-    /// A wait for the next look is on its way.
-    ticking: bool,
 }
 
 impl Default for Page {
@@ -377,7 +375,6 @@ impl Default for Page {
             profile_form: None,
             profile_api_key: String::new(),
             every: None,
-            ticking: false,
         }
     }
 }
@@ -494,7 +491,6 @@ pub fn enter(app: &mut App) -> Vec<String> {
         "get_notifications",
         &["notifications_changed"],
     );
-    schedule(app);
     Vec::new()
 }
 
@@ -543,33 +539,6 @@ pub(crate) fn show(app: &mut App, act: &mut Act, section: Section) {
 pub fn poll(app: &mut App) {
     if app.screen == Screen::Settings {
         app.watch(lan_resource());
-    }
-}
-
-/// The next look is awaited on a thread that wakes the window through its proxy, and only while
-/// the screen is shown: a window that is somewhere else is not woken.
-fn schedule(app: &mut App) {
-    let Some(every) = app.settings.every else {
-        return;
-    };
-    if app.settings.ticking {
-        return;
-    }
-    let Some(proxy) = app.proxy().cloned() else {
-        return;
-    };
-    app.settings.ticking = true;
-    std::thread::spawn(move || {
-        std::thread::sleep(every);
-        proxy.send(|app: &mut App, _| tick(app));
-    });
-}
-
-fn tick(app: &mut App) {
-    app.settings.ticking = false;
-    if app.screen == Screen::Settings {
-        poll(app);
-        schedule(app);
     }
 }
 
@@ -714,11 +683,15 @@ pub fn screen(app: &App, cx: &Cx, k: &Tokens) -> V {
     let topic = app.settings.current.topic();
     let sections = topic.sections().iter().map(|s| section(app, cx, k, *s));
     let page = forms::page(PAGE, THREAD_W, forms::stack(sections.collect()));
-    col()
+    let shown = col()
         .key(format!("settings-{}", topic.id()))
         .grow(1.0)
         .h(0.0)
-        .child(page)
+        .child(page);
+    match app.settings.every {
+        Some(every) => shown.on_interval(every.as_secs_f32(), poll),
+        None => shown,
+    }
 }
 
 fn section(app: &App, cx: &Cx, k: &Tokens, section: Section) -> V {

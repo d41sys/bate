@@ -190,7 +190,7 @@ generic @0,0,900,760
        text @621.1,20.5,53.81,15 t="Channels"
       radio #page-menu-list:3 @691.8,16,85.6,24 lb="Settings" ck tab
        generic #page-menu-list:pill:3 @691.8,16,85.6,24
-       text @709.94,20.5,49.32,15 t="Settings"
+       text @710.48,20.5,48.25,15 t="Settings"
      generic @789.4,28,58.6,0
      button #panel-close @856,12,32,32 lb="Close the panel" foc tab tip="Close (Esc)"
       image @865,21,14,14 deco
@@ -325,8 +325,8 @@ generic @0,0,900,760
             text @444,-835,188,18 t="Read files"
            generic @648,-842,220,32
             combobox #bot:b5:perm-read @648,-842,220,32 lb="Always" tab
-             generic #bot:b5:perm-read:body @661,-842,172,32
-              text @661,-834,172,16 t="Always"
+             generic #bot:b5:perm-read:body @660,-842,173,32
+              text @660,-834,173,16 t="Always"
              generic #bot:b5:perm-read:chevron @837,-840,28,28
               image @844,-833,14,14 deco
          generic @444,-806,424,40
@@ -335,8 +335,8 @@ generic @0,0,900,760
             text @444,-795,188,18 t="Change files"
            generic @648,-802,220,32
             combobox #bot:b5:perm-write @648,-802,220,32 lb="Ask me" tab
-             generic #bot:b5:perm-write:body @661,-802,172,32
-              text @661,-794,172,16 t="Ask me"
+             generic #bot:b5:perm-write:body @660,-802,173,32
+              text @660,-794,173,16 t="Ask me"
              generic #bot:b5:perm-write:chevron @837,-800,28,28
               image @844,-793,14,14 deco
          generic @444,-766,424,40
@@ -345,8 +345,8 @@ generic @0,0,900,760
             text @444,-755,188,18 t="Run commands"
            generic @648,-762,220,32
             combobox #bot:b5:perm-run @648,-762,220,32 lb="Ask me" tab
-             generic #bot:b5:perm-run:body @661,-762,172,32
-              text @661,-754,172,16 t="Ask me"
+             generic #bot:b5:perm-run:body @660,-762,173,32
+              text @660,-754,173,16 t="Ask me"
              generic #bot:b5:perm-run:chevron @837,-760,28,28
               image @844,-753,14,14 deco
          generic @444,-726,424,98
@@ -354,20 +354,20 @@ generic @0,0,900,760
            generic @444,-722,424,50
             text @444,-722,424,18 t="Use connectors"
             text @444,-704,424,32 t="A tool its connector marks read-only runs without a question once you have confirmed it under Add-ons. Every other tool asks."
-           generic @444,-664,234.79,32
-            combobox #bot:b5:perm-connector @444,-664,234.79,32 lb="Read-only tools without asking" tab
-             generic #bot:b5:perm-connector:body @457,-664,186.79,32
-              text @457,-656,186.79,16 t="Read-only tools without asking"
-             generic #bot:b5:perm-connector:chevron @647.79,-662,28,28
-              image @654.79,-655,14,14 deco
+           generic @444,-664,233.79,32
+            combobox #bot:b5:perm-connector @444,-664,233.79,32 lb="Read-only tools without asking" tab
+             generic #bot:b5:perm-connector:body @456,-664,186.79,32
+              text @456,-656,186.79,16 t="Read-only tools without asking"
+             generic #bot:b5:perm-connector:chevron @646.79,-662,28,28
+              image @653.79,-655,14,14 deco
          generic @444,-628,424,40
           generic @444,-624,424,32
            generic @444,-617,188,18
             text @444,-617,188,18 t="See and control other apps"
            generic @648,-624,220,32
             combobox #bot:b5:perm-desktop @648,-624,220,32 lb="Never" tab
-             generic #bot:b5:perm-desktop:body @661,-624,172,32
-              text @661,-616,172,16 t="Never"
+             generic #bot:b5:perm-desktop:body @660,-624,173,32
+              text @660,-616,173,16 t="Never"
              generic #bot:b5:perm-desktop:chevron @837,-622,28,28
               image @844,-615,14,14 deco
          generic @444,-588,424,44
@@ -376,8 +376,8 @@ generic @0,0,900,760
             text @444,-584,188,36 t="Read Messages, Mail, Notes, Reminders, Calendar, Contacts"
            generic @648,-582,220,32
             combobox #bot:b5:perm-apple_read @648,-582,220,32 lb="Ask me" tab
-             generic #bot:b5:perm-apple_read:body @661,-582,172,32
-              text @661,-574,172,16 t="Ask me"
+             generic #bot:b5:perm-apple_read:body @660,-582,173,32
+              text @660,-574,173,16 t="Ask me"
              generic #bot:b5:perm-apple_read:chevron @837,-580,28,28
               image @844,-573,14,14 deco
          generic @444,-544,424,62
@@ -386,8 +386,8 @@ generic @0,0,900,760
             text @444,-540,188,54 t="Send and change in those apps (always shows what it sends)"
            generic @648,-529,220,32
             combobox #bot:b5:perm-apple_change @648,-529,220,32 lb="Ask me" tab
-             generic #bot:b5:perm-apple_change:body @661,-529,172,32
-              text @661,-521,172,16 t="Ask me"
+             generic #bot:b5:perm-apple_change:body @660,-529,173,32
+              text @660,-521,173,16 t="Ask me"
              generic #bot:b5:perm-apple_change:chevron @837,-527,28,28
               image @844,-520,14,14 deco
        generic #group-always @428,-450,456,126
@@ -465,8 +465,8 @@ generic @0,0,900,760
             text @444,316,424,64 t="After a reply that used tools or is long, a model reads it once more, with no tools. If it finds something wrong, the bot works on it again (checked twice at most). It uses this bot's tokens; routines and other bots' messages are not checked."
            generic @444,388,220,32
             combobox #bot:b5:check @444,388,220,32 lb="Off" tab
-             generic #bot:b5:check:body @457,388,172,32
-              text @457,396,172,16 t="Off"
+             generic #bot:b5:check:body @456,388,173,32
+              text @456,396,173,16 t="Off"
              generic #bot:b5:check:chevron @633,390,28,28
               image @640,397,14,14 deco
        generic #group-fallback @428,456,456,116
@@ -479,8 +479,8 @@ generic @0,0,900,760
             text @444,512,188,48 t="Used for the rest of a turn when the bot's model hits a rate limit, quota, or server error."
            generic @648,511,220,32
             combobox #bot:b5:fallback @648,511,220,32 lb="None" tab
-             generic #bot:b5:fallback:body @661,511,172,32
-              text @661,519,172,16 t="None"
+             generic #bot:b5:fallback:body @660,511,173,32
+              text @660,519,173,16 t="None"
              generic #bot:b5:fallback:chevron @837,513,28,28
               image @844,520,14,14 deco
        generic #group-tokens @428,596,456,610
@@ -538,8 +538,8 @@ generic @0,0,900,760
             text @444,968,424,48 t="Unattended work is routines and messages from other bots and from channels. A turn that reaches a limit ends with the reason; a routine is skipped."
            generic @444,1024,220,32
             combobox #bot:b5:limit-stops @444,1024,220,32 lb="Unattended work" tab
-             generic #bot:b5:limit-stops:body @457,1024,172,32
-              text @457,1032,172,16 t="Unattended work"
+             generic #bot:b5:limit-stops:body @456,1024,173,32
+              text @456,1032,173,16 t="Unattended work"
              generic #bot:b5:limit-stops:chevron @633,1026,28,28
               image @640,1033,14,14 deco
          generic @444,1060,424,90
@@ -621,8 +621,8 @@ generic @0,0,900,760
             text @444,1869,188,18 t="Engine"
            generic @648,1862,220,32
             combobox #bot:b5:engine @648,1862,220,32 lb="Bate's own engine" tab
-             generic #bot:b5:engine:body @661,1862,172,32
-              text @661,1870,172,16 t="Bate's own engine"
+             generic #bot:b5:engine:body @660,1862,173,32
+              text @660,1870,173,16 t="Bate's own engine"
              generic #bot:b5:engine:chevron @837,1864,28,28
               image @844,1871,14,14 deco
          generic @444,1898,424,60
@@ -661,8 +661,8 @@ generic @0,0,900,760
             text @444,2144,188,64 t="Used for compaction, summaries, read-only helper turns, and auto-routed simple turns."
            generic @648,2151,220,32
             combobox #bot:b5:fast-model @648,2151,220,32 lb="None" tab
-             generic #bot:b5:fast-model:body @661,2151,172,32
-              text @661,2159,172,16 t="None"
+             generic #bot:b5:fast-model:body @660,2151,173,32
+              text @660,2159,173,16 t="None"
              generic #bot:b5:fast-model:chevron @837,2153,28,28
               image @844,2160,14,14 deco
          generic @444,2212,424,58
