@@ -161,20 +161,41 @@ pub fn setting(k: &Tokens, what: &str, hint: Option<&str>, control: V) -> V {
         name = name.child(words(hint, SIZE_SMALL, LEADING_SMALL, k.fg_muted));
     }
     // In a narrow window the control goes under the name rather than crush it.
+    beside(name, name_min_w(hint.map_or(0, str::len)), control)
+}
+
+/// `.setting`: a row's name, and its control at the end. The control has room of its own above and
+/// below, which with the row's and the card's is the room at the card's side; its place is the
+/// row's top, and a name lower than it is centred beside it.
+pub(crate) fn beside(name: V, min_w: f32, control: V) -> V {
+    let name = row()
+        .w(0.0)
+        .grow(1.0)
+        .min_w(min_w)
+        .align(Align::Center)
+        .child(name);
     wrap_row()
-        .min_h(ROW_H)
         .pad_xy(0.0, SPACE_1)
         .gap(SPACE_4)
         .line_gap(SPACE_2)
-        .align(Align::Center)
+        .align(Align::Stretch)
         .child(name)
         .child(
-            row()
-                .gap(SPACE_2)
-                .align(Align::Center)
+            col()
+                .pad_xy(0.0, SPACE_1)
                 .shrink(0.0)
-                .child(control),
+                .child(row().gap(SPACE_2).align(Align::Center).child(control)),
         )
+}
+
+/// The room of a row whose control is under its name: the words have the row's above them, and the
+/// control under them has [`beside`]'s.
+pub(crate) fn under_name() -> weft::Edges {
+    weft::Edges {
+        top: SPACE_1,
+        bottom: SPACE_2,
+        ..weft::Edges::default()
+    }
 }
 
 /// `.setting.wide`: the name and its line, and under them the control as wide as the column.
@@ -184,7 +205,7 @@ pub fn setting_wide(k: &Tokens, what: &str, hint: Option<&str>, control: V) -> V
         name = name.child(words(hint, SIZE_SMALL, LEADING_SMALL, k.fg_muted));
     }
     col()
-        .pad_xy(0.0, SPACE_1)
+        .pad_edges(under_name())
         .gap(SPACE_2)
         .child(name)
         .child(control)
@@ -629,13 +650,14 @@ pub fn list_row(k: &Tokens, what: &str, hint: Option<&str>, buttons: Vec<V>) -> 
     if let Some(hint) = hint {
         name = name.child(words(hint, SIZE_SMALL, LEADING_SMALL, k.fg_muted));
     }
-    row()
-        .min_h(ROW_H_L)
-        .pad_xy(0.0, SPACE_2)
-        .gap(SPACE_3)
-        .align(Align::Center)
-        .child(name)
-        .child(actions(buttons))
+    if buttons.is_empty() {
+        return row()
+            .min_h(ROW_H_L)
+            .pad_xy(0.0, SPACE_2)
+            .align(Align::Center)
+            .child(name);
+    }
+    beside(name, NAME_MIN_W, actions(buttons))
 }
 
 /// `.rows li`: a tile of its own, another tone than the page, with no line round it.

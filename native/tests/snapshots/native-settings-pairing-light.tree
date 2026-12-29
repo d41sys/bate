@@ -47,40 +47,44 @@ generic @0,0,1000,700
         heading @288,24,84.76,32 t="Devices"
        text @288,58,688,16 t="Bate from a phone or a tablet, and on this Mac."
   generic #settings-devices @264,86,736,614
-   generic #settings-page @264,86,736,614 sc=0,0,0,110
-    generic @288,94,688,708
-     generic @288,94,688,708
-      generic @288,94,688,516
-       generic #group-devices @288,94,688,408
+   generic #settings-page @264,86,736,614 sc=0,0,0,114
+    generic @288,94,688,712
+     generic @288,94,688,712
+      generic @288,94,688,520
+       generic #group-devices @288,94,688,412
         heading @288,94,688,18 t="Other devices"
-        generic @288,120,688,382
-         generic @304,128,656,36
-          generic @304,132,612,18
-           text @304,132,612,18 t="Let devices on this network open Bate"
-          generic @932,133,28,16
-           generic @932,133,28,16
-            generic @932,133,28,16
-             switch #settings-lan @932,133,28,16 lb="Let devices on this network open Bate" ck tab
-              generic @932,133,28,16
-               generic #settings-lan:pre @935,141,12,0
-               generic #settings-lan:knob @947,136,10,10
-               generic #settings-lan:post @957,141,0,0
-         generic @304,164,656,42
-          generic @304,168,640,34
-           text @304,168,640,18 t="Open on the other device"
-           text @304,186,640,16 t="https://192.168.1.20:8443 "
-          generic @960,185,0,0
-           generic @960,185,0,0
-         generic @304,206,656,90
-          generic @304,210,656,34
-           text @304,210,656,18 t="Certificate fingerprint (SHA-256)"
-           text @304,228,656,16 t="The browser warns about the certificate. Go on only if it shows this."
-          generic @304,252,656,40
-           generic @304,256,591.9,32
-            text @316,263,567.9,18 t="AB:12:CD:34:EF:56:AB:12:CD:34:EF:56:AB:12:CD:34"
-           button #copy-fingerprint @903.9,256,56.1,32 lb="Copy" tab
-            text @915.9,264,32.1,16 t="Copy"
-         generic @304,296,656,198
+        generic @288,120,688,386
+         generic @304,128,656,32
+          generic @304,132,612,24
+           generic @304,135,612,18
+            text @304,135,612,18 t="Let devices on this network open Bate"
+          generic @932,132,28,24
+           generic @932,136,28,16
+            generic @932,136,28,16
+             generic @932,136,28,16
+              switch #settings-lan @932,136,28,16 lb="Let devices on this network open Bate" ck tab
+               generic @932,136,28,16
+                generic #settings-lan:pre @935,144,12,0
+                generic #settings-lan:knob @947,139,10,10
+                generic #settings-lan:post @957,144,0,0
+         generic @304,160,656,42
+          generic @304,164,640,34
+           generic @304,164,640,34
+            text @304,164,640,18 t="Open on the other device"
+            text @304,182,640,16 t="https://192.168.1.20:8443 "
+          generic @960,164,0,34
+           generic @960,168,0,0
+            generic @960,168,0,0
+         generic @304,202,656,94
+          generic @304,206,656,34
+           text @304,206,656,18 t="Certificate fingerprint (SHA-256)"
+           text @304,224,656,16 t="The browser warns about the certificate. Go on only if it shows this."
+          generic @304,248,656,40
+           generic @304,252,591.9,32
+            text @316,259,567.9,18 t="AB:12:CD:34:EF:56:AB:12:CD:34:EF:56:AB:12:CD:34"
+           button #copy-fingerprint @903.9,252,56.1,32 lb="Copy" tab
+            text @915.9,260,32.1,16 t="Copy"
+         generic @304,296,656,202
           generic @304,300,656,34
            text @304,300,656,18 t="Enter this code on the other device (5:00 left)"
            text @304,318,656,16 t="Or scan the QR code with your phone to open Bate and fill in the code."
@@ -93,37 +97,45 @@ generic @0,0,1000,700
               text @755.9,354,32.1,16 t="Copy"
            generic #pair-qr @812,342,148,148
             image @812,342,146,146 deco
-       generic #group-paired @288,526,688,84
-        heading @288,526,688,18 t="Paired devices"
-        generic @288,552,688,58
-         generic @304,560,656,42
-          generic @304,564,578.07,34
-           text @304,564,578.07,18 t="Sam's phone"
-           text @304,582,578.07,16 t="Last seen Today 21:33"
-          generic @898.07,568,61.93,26
-           button #settings-remove-device-dev1 @898.07,568,61.93,26 lb="Remove Sam's phone" tab
-            text @906.07,573.5,45.93,15 t="Remove"
-      generic #group-helper @288,634,688,168
-       heading @288,634,688,18 t="Bate Helper"
-       generic @288,660,688,142
-        generic @304,668,656,42
-         generic @304,672,495.2,34
-          text @304,672,495.2,18 t="Accessibility"
-          text @304,690,495.2,16 t="Read and control other apps: Allowed"
-         generic @815.2,676,144.8,26
-          button #settings-open-accessibility @815.2,676,144.8,26 lb="Open System Settings: Accessibility" tab
-           text @823.2,681.5,128.8,15 t="Open System Settings"
-        generic @304,710,656,42
-         generic @304,714,495.2,34
-          text @304,714,495.2,18 t="Screen Recording"
-          text @304,732,495.2,16 t="Pictures of windows: Not allowed"
-         generic @815.2,718,144.8,26
-          button #settings-open-screen_recording @815.2,718,144.8,26 lb="Open System Settings: Screen Recording" tab
-           text @823.2,723.5,128.8,15 t="Open System Settings"
-        generic @304,752,656,42
-         generic @304,756,495.2,34
-          text @304,756,495.2,18 t="Full Disk Access"
-          text @304,774,495.2,16 t="Read your Messages history: Not known yet"
-         generic @815.2,760,144.8,26
-          button #settings-open-full_disk_access @815.2,760,144.8,26 lb="Open System Settings: Full Disk Access" tab
-           text @823.2,765.5,128.8,15 t="Open System Settings"
+       generic #group-paired @288,530,688,84
+        heading @288,530,688,18 t="Paired devices"
+        generic @288,556,688,58
+         generic @304,564,656,42
+          generic @304,568,578.07,34
+           generic @304,568,578.07,34
+            text @304,568,578.07,18 t="Sam's phone"
+            text @304,586,578.07,16 t="Last seen Today 21:33"
+          generic @898.07,568,61.93,34
+           generic @898.07,572,61.93,26
+            button #settings-remove-device-dev1 @898.07,572,61.93,26 lb="Remove Sam's phone" tab
+             text @906.07,577.5,45.93,15 t="Remove"
+      generic #group-helper @288,638,688,168
+       heading @288,638,688,18 t="Bate Helper"
+       generic @288,664,688,142
+        generic @304,672,656,42
+         generic @304,676,495.2,34
+          generic @304,676,495.2,34
+           text @304,676,495.2,18 t="Accessibility"
+           text @304,694,495.2,16 t="Read and control other apps: Allowed"
+         generic @815.2,676,144.8,34
+          generic @815.2,680,144.8,26
+           button #settings-open-accessibility @815.2,680,144.8,26 lb="Open System Settings: Accessibility" tab
+            text @823.2,685.5,128.8,15 t="Open System Settings"
+        generic @304,714,656,42
+         generic @304,718,495.2,34
+          generic @304,718,495.2,34
+           text @304,718,495.2,18 t="Screen Recording"
+           text @304,736,495.2,16 t="Pictures of windows: Not allowed"
+         generic @815.2,718,144.8,34
+          generic @815.2,722,144.8,26
+           button #settings-open-screen_recording @815.2,722,144.8,26 lb="Open System Settings: Screen Recording" tab
+            text @823.2,727.5,128.8,15 t="Open System Settings"
+        generic @304,756,656,42
+         generic @304,760,495.2,34
+          generic @304,760,495.2,34
+           text @304,760,495.2,18 t="Full Disk Access"
+           text @304,778,495.2,16 t="Read your Messages history: Not known yet"
+         generic @815.2,760,144.8,34
+          generic @815.2,764,144.8,26
+           button #settings-open-full_disk_access @815.2,764,144.8,26 lb="Open System Settings: Full Disk Access" tab
+            text @823.2,769.5,128.8,15 t="Open System Settings"

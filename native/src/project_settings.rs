@@ -18,7 +18,7 @@ use crate::tokens::*;
 use crate::workplaces::Workplace;
 use serde_json::json;
 use std::collections::VecDeque;
-use weft::{Align, Cx, El, Justify, OpenOptions, col, rich, row, span};
+use weft::{Align, Cx, El, OpenOptions, col, rich, row, span};
 use weft_kit::{Check, Checkbox};
 
 type V = El<App>;
@@ -135,26 +135,19 @@ fn setting(k: &Tokens, title: &str, hint: Option<V>, place: Place, control: V) -
         name = name.child(hint);
     }
     match place {
-        Place::End => row()
-            .gap(SPACE_4)
-            .align(Align::Center)
-            .child(name.w(0.0).grow(1.0))
-            .child(
-                row()
-                    .align(Align::Center)
-                    .justify(Justify::End)
-                    .shrink(0.0)
-                    .child(control),
-            ),
+        Place::End => forms::beside(name.w(0.0).grow(1.0), forms::name_min_w(0), control),
         Place::Field => row()
             .gap(SPACE_4)
             .align(Align::Center)
             .child(name.shrink(0.0))
-            .child(control.grow(1.0).w(0.0)),
-        Place::Under => col().gap(SPACE_2).child(name).child(control),
+            .child(control.grow(1.0).w(0.0))
+            .pad_xy(0.0, SPACE_2),
+        Place::Under => col()
+            .gap(SPACE_2)
+            .pad_edges(forms::under_name())
+            .child(name)
+            .child(control),
     }
-    .min_h(ROW_H)
-    .pad_xy(0.0, SPACE_1)
 }
 
 fn hint(k: &Tokens, s: &str) -> V {
@@ -597,28 +590,33 @@ fn delete(app: &App, k: &Tokens, project: &Project) -> V {
         }
         let (id, with_bots) = (project.id.clone(), page.with_bots);
         let ids: Vec<String> = members.iter().map(|b| b.id.clone()).collect();
-        rows.push(forms::actions(vec![
-            forms::action(
-                k,
-                "psettings-delete-cancel",
-                "Cancel",
-                Kind::Ghost,
-                false,
-                page.job.is_none(),
-            )
-            .on_press(|app: &mut App| {
-                app.projects.settings.cancel_delete();
-            }),
-            forms::action(
-                k,
-                "psettings-delete-go",
-                "Delete",
-                Kind::Danger,
-                false,
-                page.job.is_none(),
-            )
-            .on_press(move |app: &mut App| remove(app, &id, if with_bots { &ids } else { &[] })),
-        ]));
+        rows.push(
+            forms::actions(vec![
+                forms::action(
+                    k,
+                    "psettings-delete-cancel",
+                    "Cancel",
+                    Kind::Ghost,
+                    false,
+                    page.job.is_none(),
+                )
+                .on_press(|app: &mut App| {
+                    app.projects.settings.cancel_delete();
+                }),
+                forms::action(
+                    k,
+                    "psettings-delete-go",
+                    "Delete",
+                    Kind::Danger,
+                    false,
+                    page.job.is_none(),
+                )
+                .on_press(move |app: &mut App| {
+                    remove(app, &id, if with_bots { &ids } else { &[] })
+                }),
+            ])
+            .pad_xy(0.0, SPACE_2),
+        );
     } else {
         rows.push(setting(
             k,

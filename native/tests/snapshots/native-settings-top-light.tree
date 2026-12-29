@@ -47,200 +47,208 @@ generic @0,0,1000,700
         heading @288,24,83.12,32 t="General"
        text @288,58,688,16 t="How Bate looks, what bots know about you, and when this Mac stays awake."
   generic #settings-general @264,86,736,614
-   generic #settings-page @264,86,736,614 sc=0,0,0,416
-    generic @288,94,688,1014
-     generic @288,94,688,1014
-      generic #group-appearance @288,94,688,446
+   generic #settings-page @264,86,736,614 sc=0,0,0,434
+    generic @288,94,688,1032
+     generic @288,94,688,1032
+      generic #group-appearance @288,94,688,464
        heading @288,94,688,18 t="Appearance"
-       generic @288,120,688,420
-        generic @304,128,656,42
-         generic @304,132,265.2,34
-          text @304,132,265.2,18 t="Light or dark"
-          text @304,150,265.2,16 t="Every Bate window changes at once."
-         generic @585.2,133,374.8,32
-          generic @585.2,133,374.8,32
-           generic @585.2,133,374.8,32
-            radiogroup #settings-look @585.2,133,374.8,32 lb="Light or dark"
-             radio #settings-look:0 @589.2,137,121.6,24 lb="Same as macOS" ck tab
-              generic #settings-look:pill:0 @589.2,137,121.6,24
-              text @602.63,141.5,94.74,15 t="Same as macOS"
-             radio #settings-look:1 @711.8,137,121.6,24 lb="Light" ck=false tab
-              text @757.91,141.5,29.37,15 t="Light"
-             radio #settings-look:2 @834.4,137,121.6,24 lb="Dark" ck=false tab
-              text @881.62,141.5,27.16,15 t="Dark"
-        generic @304,170,656,362
-         generic @304,170,656,42
-          generic @304,174,640,34
-           text @304,174,640,18 t="Colours"
-           text @304,192,640,16 t="The window, your messages and the main button."
-          generic @960,191,0,0
-           generic @960,191,0,0
-            generic @960,191,0,0
-         radiogroup #settings-set @304,216,656,316 lb="Colours"
-          radio #settings-set:0 @304,216,131.2,100 lb="Zinc" ck tab
-           generic @312,224,115.2,84
-            generic @312,224,115.2,64
-             generic @312,224,36,64
-              generic @320,232,16,4
-              generic @320,240,20,4
-              generic @320,248,12,4
-             generic @348,224,79.2,64
-              generic @356,232,63.2,12
-               generic @379.2,232,40,12
-              generic @356,248,40,4
-              generic @356,256,63.2,8
-              generic @356,268,24,12
-            text @312,292,115.2,16 t="Zinc"
-          radio #settings-set:1 @443.2,216,131.2,100 lb="Zinc black" ck=false tab
-           generic @451.2,224,115.2,84
-            generic @451.2,224,115.2,64
-             generic @451.2,224,36,64
-              generic @459.2,232,16,4
-              generic @459.2,240,20,4
-              generic @459.2,248,12,4
-             generic @487.2,224,79.2,64
-              generic @495.2,232,63.2,12
-               generic @518.4,232,40,12
-              generic @495.2,248,40,4
-              generic @495.2,256,63.2,8
-              generic @495.2,268,24,12
-            text @451.2,292,115.2,16 t="Zinc black"
-          radio #settings-set:2 @582.4,216,131.2,100 lb="Zinc blue" ck=false tab
-           generic @590.4,224,115.2,84
-            generic @590.4,224,115.2,64
-             generic @590.4,224,36,64
-              generic @598.4,232,16,4
-              generic @598.4,240,20,4
-              generic @598.4,248,12,4
-             generic @626.4,224,79.2,64
-              generic @634.4,232,63.2,12
-               generic @657.6,232,40,12
-              generic @634.4,248,40,4
-              generic @634.4,256,63.2,8
-              generic @634.4,268,24,12
-            text @590.4,292,115.2,16 t="Zinc blue"
-          radio #settings-set:3 @721.6,216,131.2,100 lb="Stone" ck=false tab
-           generic @729.6,224,115.2,84
-            generic @729.6,224,115.2,64
-             generic @729.6,224,36,64
-              generic @737.6,232,16,4
-              generic @737.6,240,20,4
-              generic @737.6,248,12,4
-             generic @765.6,224,79.2,64
-              generic @773.6,232,63.2,12
-               generic @796.8,232,40,12
-              generic @773.6,248,40,4
-              generic @773.6,256,63.2,8
-              generic @773.6,268,24,12
-            text @729.6,292,115.2,16 t="Stone"
-          radio #settings-set:4 @304,324,131.2,100 lb="Paper" ck=false tab
-           generic @312,332,115.2,84
-            generic @312,332,115.2,64
-             generic @312,332,36,64
-              generic @320,340,16,4
-              generic @320,348,20,4
-              generic @320,356,12,4
-             generic @348,332,79.2,64
-              generic @356,340,63.2,12
-               generic @379.2,340,40,12
-              generic @356,356,40,4
-              generic @356,364,63.2,8
-              generic @356,376,24,12
-            text @312,400,115.2,16 t="Paper"
-          radio #settings-set:5 @443.2,324,131.2,100 lb="Pine" ck=false tab
-           generic @451.2,332,115.2,84
-            generic @451.2,332,115.2,64
-             generic @451.2,332,36,64
-              generic @459.2,340,16,4
-              generic @459.2,348,20,4
-              generic @459.2,356,12,4
-             generic @487.2,332,79.2,64
-              generic @495.2,340,63.2,12
-               generic @518.4,340,40,12
-              generic @495.2,356,40,4
-              generic @495.2,364,63.2,8
-              generic @495.2,376,24,12
-            text @451.2,400,115.2,16 t="Pine"
-          radio #settings-set:6 @582.4,324,131.2,100 lb="Midnight" ck=false tab
-           generic @590.4,332,115.2,84
-            generic @590.4,332,115.2,64
-             generic @590.4,332,36,64
-              generic @598.4,340,16,4
-              generic @598.4,348,20,4
-              generic @598.4,356,12,4
-             generic @626.4,332,79.2,64
-              generic @634.4,340,63.2,12
-               generic @657.6,340,40,12
-              generic @634.4,356,40,4
-              generic @634.4,364,63.2,8
-              generic @634.4,376,24,12
-            text @590.4,400,115.2,16 t="Midnight"
-          radio #settings-set:7 @721.6,324,131.2,100 lb="Rosewood" ck=false tab
-           generic @729.6,332,115.2,84
-            generic @729.6,332,115.2,64
-             generic @729.6,332,36,64
-              generic @737.6,340,16,4
-              generic @737.6,348,20,4
-              generic @737.6,356,12,4
-             generic @765.6,332,79.2,64
-              generic @773.6,340,63.2,12
-               generic @796.8,340,40,12
-              generic @773.6,356,40,4
-              generic @773.6,364,63.2,8
-              generic @773.6,376,24,12
-            text @729.6,400,115.2,16 t="Rosewood"
-          radio #settings-set:8 @304,432,131.2,100 lb="Slate" ck=false tab
-           generic @312,440,115.2,84
-            generic @312,440,115.2,64
-             generic @312,440,36,64
-              generic @320,448,16,4
-              generic @320,456,20,4
-              generic @320,464,12,4
-             generic @348,440,79.2,64
-              generic @356,448,63.2,12
-               generic @379.2,448,40,12
-              generic @356,464,40,4
-              generic @356,472,63.2,8
-              generic @356,484,24,12
-            text @312,508,115.2,16 t="Slate"
-      generic #group-about @288,564,688,330
-       heading @288,564,688,18 t="About you"
-       generic @288,590,688,304
-        text @304,598,656,52 t="What every bot should know about you: what to call you, what you do, how you like answers. Bots read it and cannot change it."
-        generic @304,650,656,236
-         generic #settings:about:text:box @304,658,656,124
-          textbox #settings:about:text @314,666,636,108 lb="About you" v="Call me Sam. I look after an orchard in the valley." ph="Call me Sam. I run a small orchard. Short answers, metric units." sel=[51,51] caret=51 multi tab sc=0,0,0,0 end
-         text @304,790,656,48 t="It goes to whatever model a bot answers with, and a bot that answers others in a channel knows it too: leave out what only you should know. An installed agent, such as Claude Code, has it from its next conversation."
-         generic @304,846,656,32
-          generic @906.21,846,53.79,32
-           generic @906.21,846,53.79,32
-            button #settings-about-save @906.21,846,53.79,32 lb="Save" dis
-             text @918.21,854,29.79,16 t="Save" dis
-      generic #group-general @288,918,688,190
-       heading @288,918,688,18 t="Sleep"
-       generic @288,944,688,164
-        generic @304,952,656,58
-         generic @304,956,612,50
-          text @304,956,612,18 t="Keep this Mac awake"
-          text @304,974,612,32 t="While a bot works, or a routine is due within 30 minutes. A routine or a watch that runs every 30 minutes or less keeps it awake only while a bot works, not in between. The display still sleeps as you have set it."
-         generic @932,973,28,16
-          generic @932,973,28,16
-           generic @932,973,28,16
-            switch #settings-awake @932,973,28,16 lb="Keep this Mac awake" ck=false tab
-             generic @932,973,28,16
-              generic #settings-awake:pre @935,981,0,0
-              generic #settings-awake:knob @935,976,10,10
-              generic #settings-awake:post @945,981,12,0
-        generic @304,1010,656,42
-         generic @304,1014,612,34
-          text @304,1014,612,18 t="Also on battery"
-          text @304,1032,612,16 t="Off: on battery the Mac sleeps as it is set to."
-         generic @932,1023,28,16
-          generic @932,1023,28,16
-           generic @932,1023,28,16
-            switch #settings-awake-battery @932,1023,28,16 lb="Also on battery" ck=false dis
-             generic @932,1023,28,16 dis
-              generic #settings-awake-battery:pre @935,1031,0,0 dis
-              generic #settings-awake-battery:knob @935,1026,10,10 dis
-              generic #settings-awake-battery:post @945,1031,12,0 dis
-        text @304,1052,656,48 t="A closed lid, or choosing Sleep, still puts the Mac to sleep, and Bate cannot wake a Mac that sleeps. Your energy settings are not changed."
+       generic @288,120,688,438
+        generic @304,128,656,48
+         generic @304,132,265.2,40
+          generic @304,135,265.2,34
+           text @304,135,265.2,18 t="Light or dark"
+           text @304,153,265.2,16 t="Every Bate window changes at once."
+         generic @585.2,132,374.8,40
+          generic @585.2,136,374.8,32
+           generic @585.2,136,374.8,32
+            generic @585.2,136,374.8,32
+             radiogroup #settings-look @585.2,136,374.8,32 lb="Light or dark"
+              radio #settings-look:0 @589.2,140,121.6,24 lb="Same as macOS" ck tab
+               generic #settings-look:pill:0 @589.2,140,121.6,24
+               text @602.63,144.5,94.74,15 t="Same as macOS"
+              radio #settings-look:1 @711.8,140,121.6,24 lb="Light" ck=false tab
+               text @757.91,144.5,29.37,15 t="Light"
+              radio #settings-look:2 @834.4,140,121.6,24 lb="Dark" ck=false tab
+               text @881.62,144.5,27.16,15 t="Dark"
+        generic @304,176,656,374
+         generic @304,176,656,42
+          generic @304,180,640,34
+           generic @304,180,640,34
+            text @304,180,640,18 t="Colours"
+            text @304,198,640,16 t="The window, your messages and the main button."
+          generic @960,180,0,34
+           generic @960,184,0,0
+            generic @960,184,0,0
+             generic @960,184,0,0
+         radiogroup #settings-set @304,222,656,328 lb="Colours"
+          radio #settings-set:0 @304,226,131.2,100 lb="Zinc" ck tab
+           generic @312,234,115.2,84
+            generic @312,234,115.2,64
+             generic @312,234,36,64
+              generic @320,242,16,4
+              generic @320,250,20,4
+              generic @320,258,12,4
+             generic @348,234,79.2,64
+              generic @356,242,63.2,12
+               generic @379.2,242,40,12
+              generic @356,258,40,4
+              generic @356,266,63.2,8
+              generic @356,278,24,12
+            text @312,302,115.2,16 t="Zinc"
+          radio #settings-set:1 @443.2,226,131.2,100 lb="Zinc black" ck=false tab
+           generic @451.2,234,115.2,84
+            generic @451.2,234,115.2,64
+             generic @451.2,234,36,64
+              generic @459.2,242,16,4
+              generic @459.2,250,20,4
+              generic @459.2,258,12,4
+             generic @487.2,234,79.2,64
+              generic @495.2,242,63.2,12
+               generic @518.4,242,40,12
+              generic @495.2,258,40,4
+              generic @495.2,266,63.2,8
+              generic @495.2,278,24,12
+            text @451.2,302,115.2,16 t="Zinc black"
+          radio #settings-set:2 @582.4,226,131.2,100 lb="Zinc blue" ck=false tab
+           generic @590.4,234,115.2,84
+            generic @590.4,234,115.2,64
+             generic @590.4,234,36,64
+              generic @598.4,242,16,4
+              generic @598.4,250,20,4
+              generic @598.4,258,12,4
+             generic @626.4,234,79.2,64
+              generic @634.4,242,63.2,12
+               generic @657.6,242,40,12
+              generic @634.4,258,40,4
+              generic @634.4,266,63.2,8
+              generic @634.4,278,24,12
+            text @590.4,302,115.2,16 t="Zinc blue"
+          radio #settings-set:3 @721.6,226,131.2,100 lb="Stone" ck=false tab
+           generic @729.6,234,115.2,84
+            generic @729.6,234,115.2,64
+             generic @729.6,234,36,64
+              generic @737.6,242,16,4
+              generic @737.6,250,20,4
+              generic @737.6,258,12,4
+             generic @765.6,234,79.2,64
+              generic @773.6,242,63.2,12
+               generic @796.8,242,40,12
+              generic @773.6,258,40,4
+              generic @773.6,266,63.2,8
+              generic @773.6,278,24,12
+            text @729.6,302,115.2,16 t="Stone"
+          radio #settings-set:4 @304,334,131.2,100 lb="Paper" ck=false tab
+           generic @312,342,115.2,84
+            generic @312,342,115.2,64
+             generic @312,342,36,64
+              generic @320,350,16,4
+              generic @320,358,20,4
+              generic @320,366,12,4
+             generic @348,342,79.2,64
+              generic @356,350,63.2,12
+               generic @379.2,350,40,12
+              generic @356,366,40,4
+              generic @356,374,63.2,8
+              generic @356,386,24,12
+            text @312,410,115.2,16 t="Paper"
+          radio #settings-set:5 @443.2,334,131.2,100 lb="Pine" ck=false tab
+           generic @451.2,342,115.2,84
+            generic @451.2,342,115.2,64
+             generic @451.2,342,36,64
+              generic @459.2,350,16,4
+              generic @459.2,358,20,4
+              generic @459.2,366,12,4
+             generic @487.2,342,79.2,64
+              generic @495.2,350,63.2,12
+               generic @518.4,350,40,12
+              generic @495.2,366,40,4
+              generic @495.2,374,63.2,8
+              generic @495.2,386,24,12
+            text @451.2,410,115.2,16 t="Pine"
+          radio #settings-set:6 @582.4,334,131.2,100 lb="Midnight" ck=false tab
+           generic @590.4,342,115.2,84
+            generic @590.4,342,115.2,64
+             generic @590.4,342,36,64
+              generic @598.4,350,16,4
+              generic @598.4,358,20,4
+              generic @598.4,366,12,4
+             generic @626.4,342,79.2,64
+              generic @634.4,350,63.2,12
+               generic @657.6,350,40,12
+              generic @634.4,366,40,4
+              generic @634.4,374,63.2,8
+              generic @634.4,386,24,12
+            text @590.4,410,115.2,16 t="Midnight"
+          radio #settings-set:7 @721.6,334,131.2,100 lb="Rosewood" ck=false tab
+           generic @729.6,342,115.2,84
+            generic @729.6,342,115.2,64
+             generic @729.6,342,36,64
+              generic @737.6,350,16,4
+              generic @737.6,358,20,4
+              generic @737.6,366,12,4
+             generic @765.6,342,79.2,64
+              generic @773.6,350,63.2,12
+               generic @796.8,350,40,12
+              generic @773.6,366,40,4
+              generic @773.6,374,63.2,8
+              generic @773.6,386,24,12
+            text @729.6,410,115.2,16 t="Rosewood"
+          radio #settings-set:8 @304,442,131.2,100 lb="Slate" ck=false tab
+           generic @312,450,115.2,84
+            generic @312,450,115.2,64
+             generic @312,450,36,64
+              generic @320,458,16,4
+              generic @320,466,20,4
+              generic @320,474,12,4
+             generic @348,450,79.2,64
+              generic @356,458,63.2,12
+               generic @379.2,458,40,12
+              generic @356,474,40,4
+              generic @356,482,63.2,8
+              generic @356,494,24,12
+            text @312,518,115.2,16 t="Slate"
+      generic #group-about @288,582,688,330
+       heading @288,582,688,18 t="About you"
+       generic @288,608,688,304
+        text @304,616,656,52 t="What every bot should know about you: what to call you, what you do, how you like answers. Bots read it and cannot change it."
+        generic @304,668,656,236
+         generic #settings:about:text:box @304,676,656,124
+          textbox #settings:about:text @314,684,636,108 lb="About you" v="Call me Sam. I look after an orchard in the valley." ph="Call me Sam. I run a small orchard. Short answers, metric units." sel=[51,51] caret=51 multi tab sc=0,0,0,0 end
+         text @304,808,656,48 t="It goes to whatever model a bot answers with, and a bot that answers others in a channel knows it too: leave out what only you should know. An installed agent, such as Claude Code, has it from its next conversation."
+         generic @304,864,656,32
+          generic @906.21,864,53.79,32
+           generic @906.21,864,53.79,32
+            button #settings-about-save @906.21,864,53.79,32 lb="Save" dis
+             text @918.21,872,29.79,16 t="Save" dis
+      generic #group-general @288,936,688,190
+       heading @288,936,688,18 t="Sleep"
+       generic @288,962,688,164
+        generic @304,970,656,58
+         generic @304,974,612,50
+          generic @304,974,612,50
+           text @304,974,612,18 t="Keep this Mac awake"
+           text @304,992,612,32 t="While a bot works, or a routine is due within 30 minutes. A routine or a watch that runs every 30 minutes or less keeps it awake only while a bot works, not in between. The display still sleeps as you have set it."
+         generic @932,974,28,50
+          generic @932,978,28,16
+           generic @932,978,28,16
+            generic @932,978,28,16
+             switch #settings-awake @932,978,28,16 lb="Keep this Mac awake" ck=false tab
+              generic @932,978,28,16
+               generic #settings-awake:pre @935,986,0,0
+               generic #settings-awake:knob @935,981,10,10
+               generic #settings-awake:post @945,986,12,0
+        generic @304,1028,656,42
+         generic @304,1032,612,34
+          generic @304,1032,612,34
+           text @304,1032,612,18 t="Also on battery"
+           text @304,1050,612,16 t="Off: on battery the Mac sleeps as it is set to."
+         generic @932,1032,28,34
+          generic @932,1036,28,16
+           generic @932,1036,28,16
+            generic @932,1036,28,16
+             switch #settings-awake-battery @932,1036,28,16 lb="Also on battery" ck=false dis
+              generic @932,1036,28,16 dis
+               generic #settings-awake-battery:pre @935,1044,0,0 dis
+               generic #settings-awake-battery:knob @935,1039,10,10 dis
+               generic #settings-awake-battery:post @945,1044,12,0 dis
+        text @304,1070,656,48 t="A closed lid, or choosing Sleep, still puts the Mac to sleep, and Bate cannot wake a Mac that sleeps. Your energy settings are not changed."

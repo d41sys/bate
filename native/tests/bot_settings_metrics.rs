@@ -65,13 +65,12 @@ fn a_group_has_its_margin_above_it_and_its_heading_is_the_h2_of_the_stylesheet()
 #[test]
 fn a_setting_has_the_height_the_padding_and_the_lines_of_the_stylesheet() {
     let mut w = maple();
-    let min = px(&rule(".setting", "min-height"));
     let pad = px(&words(&rule(".setting", "padding"))[0]);
     let (body, leading) = body_font();
-    // Rows with no hint are as tall as the minimum, or as their control with the padding: these
-    // have a select, which is `--control-h` high (`.setting` has `box-sizing: border-box`).
-    // Bate's fields are the kit's height, two px over the stylesheet's.
-    let tall = min.max(native::tokens::FIELD_H + 2.0 * pad);
+    // Rows with no hint are as tall as their control with `--space-2` above and below, which with
+    // the card's own is the room at the card's side.
+    let around = 2.0 * native::tokens::SPACE_2;
+    let tall = native::tokens::FIELD_H + around;
     let (read, change, run) = (
         by_text(&mut w.rt, "Read files"),
         by_text(&mut w.rt, "Change files"),
@@ -330,7 +329,7 @@ fn a_switch_is_as_big_as_the_stylesheets_and_ends_its_row() {
         group.x + group.w - CARD_SIDE,
         "a switch is at the end of its row",
     );
-    // Its row is as tall as the minimum when it has no hint.
+    // Its row is as tall as the switch with the same room round it.
     let hosts = by_text(
         &mut w.rt,
         "Commands reach only these hosts (otherwise any host)",
@@ -338,7 +337,7 @@ fn a_switch_is_as_big_as_the_stylesheets_and_ends_its_row() {
     let disk = by_text(&mut w.rt, "Whole disk (otherwise only the bot's folder)");
     close(
         hosts.y - disk.y,
-        px(&rule(".setting", "min-height")),
+        off.h + 2.0 * native::tokens::SPACE_2,
         "a switch row",
     );
 }

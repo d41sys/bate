@@ -584,7 +584,7 @@ pub fn secrets(cx: Ctx<'_>) -> V {
             )
             .on_press(move |app: &mut App| submit_secret_form(app, &b4)),
         ]));
-        rows.push(card);
+        rows.push(col().pad_xy(0.0, SPACE_2).child(card));
     } else {
         let id = cx.bot.id.clone();
         rows.push(
@@ -599,7 +599,7 @@ pub fn secrets(cx: Ctx<'_>) -> V {
                 )
                 .on_press(move |app: &mut App| open_secret_form(app, &id)),
             ])
-            .pad_xy(0.0, SPACE_1),
+            .pad_xy(0.0, SPACE_2),
         );
     }
     let why = cx.failure("secrets").or_else(|| {

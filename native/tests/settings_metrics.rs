@@ -137,12 +137,15 @@ fn a_group_has_the_heading_the_space_and_the_rows_of_the_stylesheet() {
         px(&rule("h2", "line-height")),
         "a group's heading",
     );
-    // `h2` has `--space-2` under it, and the row has its padding.
+    // `h2` has `--space-2` under it, and the row has its padding. The name and its line are lower
+    // than the control with its room, and centred beside it.
     let title = under(&mut w, "group-appearance", "Light or dark");
+    let name = line + px(&rule(".what > small", "line-height"));
+    let beside = (native::tokens::FIELD_H + 2.0 * native::tokens::SPACE_1 - name) / 2.0;
     let row_pad = px(&words(&rule(".setting", "padding"))[0]);
     close(
         title.y - (heading.y + heading.h),
-        native::tokens::SPACE_2 + row_pad + CARD_TOP,
+        native::tokens::SPACE_2 + row_pad + CARD_TOP + beside,
         "the room between a heading and its first row",
     );
     is_text(&mut w, title, "Light or dark", size, line, "a row's name");
@@ -198,21 +201,22 @@ fn a_row_of_settings_has_the_height_the_lines_and_the_control_at_its_end_of_the_
         0.0,
         "the small line follows the name",
     );
-    let row_h = (line + hint_h + 2.0 * pad).max(px(&rule(".setting", "min-height")));
+    let row_h = line + hint_h + 2.0 * pad;
     let button = by_key(&mut w.rt, "settings-sign-out");
     let last = by_key(&mut w.rt, "settings-another");
     let group = by_key(&mut w.rt, "group-chatgpt");
-    // The controls are at the row's end, and centred on it.
+    // The controls are at the row's end, as far from the card's top as from its side.
     close(
         last.x + last.w,
         group.x + group.w - CARD_SIDE,
         "the last control is at the row's end",
     );
     let row_top = name.y - pad - ((row_h - (line + hint_h + 2.0 * pad)) / 2.0);
+    close(button.y - (row_top - CARD_TOP), CARD_SIDE, "the room above");
     close(
-        button.y + button.h / 2.0,
-        row_top + row_h / 2.0,
-        "the control is centred on its row",
+        group.y + group.h - (button.y + button.h),
+        CARD_SIDE,
+        "the room under the control",
     );
     // The group's card ends where its row does.
     close(
@@ -226,6 +230,33 @@ fn a_row_of_settings_has_the_height_the_lines_and_the_control_at_its_end_of_the_
         button.x - (hint.x + hint.w) >= gap - 0.01,
         "the name and the control are {gap} apart at least"
     );
+}
+
+#[test]
+fn a_control_in_a_cards_corner_is_as_far_from_the_top_as_from_the_side() {
+    let mut w = shown();
+    // A switch, a select and a small button, each on the first row of its card.
+    for (page, control) in [
+        ("devices", "settings-lan"),
+        ("notifications", "settings-notify-level"),
+        ("report", "settings-report"),
+    ] {
+        category(&mut w, page);
+        let at = by_key(&mut w.rt, control);
+        let group = by_key(&mut w.rt, &format!("group-{page}"));
+        // Notifications has no heading over its card.
+        let heading = if page == "notifications" {
+            0.0
+        } else {
+            body_font().1 + native::tokens::SPACE_2
+        };
+        close(at.y - group.y - heading, CARD_SIDE, "the room above");
+        close(
+            group.x + group.w - at.x - at.w,
+            CARD_SIDE,
+            "the room beside",
+        );
+    }
 }
 
 #[test]
@@ -294,10 +325,9 @@ fn the_buttons_of_a_form_and_of_a_row_have_the_sizes_of_the_stylesheet() {
     close(font, size, "a button's font size");
     // `.actions` has `--space-2` above and below the buttons, under the last field.
     let key = by_key(&mut w.rt, "settings:key:box");
-    let setting_pad = px(&words(&rule(".setting", "padding"))[0]);
     close(
         save.y - (key.y + key.h),
-        setting_pad + px(&words(&rule(".group-rows .actions", "padding"))[0]),
+        native::tokens::SPACE_2 + px(&words(&rule(".group-rows .actions", "padding"))[0]),
         "the room above the buttons",
     );
 }

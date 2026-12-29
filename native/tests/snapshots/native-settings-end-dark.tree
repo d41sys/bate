@@ -55,21 +55,25 @@ generic @0,0,1000,700
        generic @288,120,688,58
         generic @304,128,656,42
          generic @304,132,428.46,34
-          text @304,132,428.46,18 t="Bate 0.9.0"
-          text @304,150,428.46,16 t="Version 0.9.1 is ready. Installs when no reply is running."
-         generic @748.46,136,211.54,26
+          generic @304,132,428.46,34
+           text @304,132,428.46,18 t="Bate 0.9.0"
+           text @304,150,428.46,16 t="Version 0.9.1 is ready. Installs when no reply is running."
+         generic @748.46,132,211.54,34
           generic @748.46,136,211.54,26
-           button #settings-check-update @748.46,136,122.38,26 lb="Check for updates" tab
-            text @756.46,141.5,106.38,15 t="Check for updates"
-           button #settings-install-update @878.84,136,81.16,26 lb="Install 0.9.1" tab
-            text @886.84,141.5,65.16,15 t="Install 0.9.1"
+           generic @748.46,136,211.54,26
+            button #settings-check-update @748.46,136,122.38,26 lb="Check for updates" tab
+             text @756.46,141.5,106.38,15 t="Check for updates"
+            button #settings-install-update @878.84,136,81.16,26 lb="Install 0.9.1" tab
+             text @886.84,141.5,65.16,15 t="Install 0.9.1"
       generic #group-report @288,202,688,84
        heading @288,202,688,18 t="Bug report"
        generic @288,228,688,58
         generic @304,236,656,42
          generic @304,240,511.33,34
-          text @304,240,511.33,18 t="Logs and a summary of the settings"
-          text @304,258,511.33,16 t="Conversations are not included."
-         generic @831.33,244,128.67,26
-          button #settings-report @831.33,244,128.67,26 lb="Export a bug report" tab
-           text @839.33,249.5,112.67,15 t="Export a bug report"
+          generic @304,240,511.33,34
+           text @304,240,511.33,18 t="Logs and a summary of the settings"
+           text @304,258,511.33,16 t="Conversations are not included."
+         generic @831.33,240,128.67,34
+          generic @831.33,244,128.67,26
+           button #settings-report @831.33,244,128.67,26 lb="Export a bug report" tab
+            text @839.33,249.5,112.67,15 t="Export a bug report"

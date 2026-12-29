@@ -675,25 +675,12 @@ pub fn spans(k: &Tokens, parts: &[(bool, &str)], size: f32, line: f32, ink: weft
 
 /// `.setting` whose hint has `<code>` in it: the name, the small lines under it, the controls.
 pub fn rich_setting(k: &Tokens, what: &str, hint: V, control: V) -> V {
-    row()
-        .min_h(ROW_H)
-        .pad_xy(0.0, SPACE_1)
-        .gap(SPACE_4)
-        .align(Align::Center)
-        .child(
-            col()
-                .w(0.0)
-                .grow(1.0)
-                .child(words(what, SIZE_UI, LEADING, k.fg))
-                .child(hint),
-        )
-        .child(
-            row()
-                .gap(SPACE_2)
-                .align(Align::Center)
-                .shrink(0.0)
-                .child(control),
-        )
+    let name = col()
+        .w(0.0)
+        .grow(1.0)
+        .child(words(what, SIZE_UI, LEADING, k.fg))
+        .child(hint);
+    forms::beside(name, forms::name_min_w(0), control)
 }
 
 /// A setting's small line with `<code>` in it.
@@ -881,7 +868,15 @@ fn sets(app: &App, k: &Tokens) -> V {
         Some("The window, your messages and the main button."),
         controls_of(app, k, SETS, Vec::new()),
     );
-    with_error(app, k, col().gap(SPACE_1).child(name).child(group), SETS)
+    with_error(
+        app,
+        k,
+        col()
+            .gap(SPACE_1)
+            .child(name)
+            .child(group.pad_edges(forms::under_name())),
+        SETS,
+    )
 }
 
 /// A window drawn small in the colours `of`: the sidebar and the page, a message of the person's
@@ -1023,9 +1018,8 @@ fn chatgpt(app: &App, k: &Tokens) -> V {
     }
     if let Some(url) = waiting {
         let reusing = sign.as_ref().is_some_and(|c| c.reusing);
-        rows.push(first_run::chatgpt_waiting(
-            k, None, "settings", SIGN, url, reusing,
-        ));
+        let tile = first_run::chatgpt_waiting(k, None, "settings", SIGN, url, reusing);
+        rows.push(col().pad_xy(0.0, SPACE_2).child(tile));
     }
     rows.extend(run_problem(app, k, &run_key("keychain")));
     rows.extend(run_problem(app, k, SIGN));
@@ -1097,20 +1091,23 @@ fn claude(cx: &Cx, app: &App, k: &Tokens) -> V {
             rows.extend(hint.map(|hint| forms::note(k, hint).pad_xy(0.0, SPACE_1)));
             rows.push(claude_key::form(cx, app, k).pad_xy(0.0, SPACE_2));
             if saved {
-                rows.push(forms::actions(vec![
-                    forms::action(
-                        k,
-                        "settings-claude-cancel",
-                        "Cancel",
-                        Kind::Fill,
-                        false,
-                        true,
-                    )
-                    .on_press(|app: &mut App| {
-                        claude_key::end(app);
-                        app.forms.set_open(REPLACE_KEY, false);
-                    }),
-                ]));
+                rows.push(
+                    forms::actions(vec![
+                        forms::action(
+                            k,
+                            "settings-claude-cancel",
+                            "Cancel",
+                            Kind::Fill,
+                            false,
+                            true,
+                        )
+                        .on_press(|app: &mut App| {
+                            claude_key::end(app);
+                            app.forms.set_open(REPLACE_KEY, false);
+                        }),
+                    ])
+                    .pad_xy(0.0, SPACE_2),
+                );
             }
         }
     }

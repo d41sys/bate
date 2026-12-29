@@ -9,7 +9,7 @@ use crate::controls::words;
 use crate::forms;
 use crate::state::Bot;
 use crate::tokens::*;
-use weft::{Align, Cx, El, Justify, Role, Span, col, rich, row, span, wrap_row};
+use weft::{Align, Cx, El, Role, Span, col, rich, row, span};
 
 type V = El<App>;
 
@@ -221,26 +221,17 @@ impl Row<'_> {
         let error = self.error.map(|message| {
             words(&message, SIZE_SMALL, LEADING_SMALL, k.danger)
                 .role(Role::Alert)
-                .pad_edges(edges_below(SPACE_1))
+                .pad_edges(edges_below(SPACE_2))
         });
         let mut body = match self.place {
             Place::End => {
                 // In a narrow window the control goes under the name rather than crush it.
-                let line = wrap_row()
-                    .gap(SPACE_4)
-                    .line_gap(SPACE_2)
+                let control = row()
+                    .gap(SPACE_2)
                     .align(Align::Center)
-                    .child(name.w(0.0).grow(1.0).min_w(least))
-                    .child(
-                        row()
-                            .gap(SPACE_2)
-                            .align(Align::Center)
-                            .justify(Justify::End)
-                            .shrink(0.0)
-                            .children(saved)
-                            .child(control),
-                    );
-                col().gap(0.0).child(line)
+                    .children(saved)
+                    .child(control);
+                col().child(forms::beside(name.w(0.0).grow(1.0), least, control))
             }
             Place::Field => {
                 let line = row()
@@ -256,22 +247,26 @@ impl Row<'_> {
                             .children(saved)
                             .child(control.grow(1.0).w(0.0)),
                     );
-                col().child(line)
+                col().child(line.pad_xy(0.0, SPACE_2))
             }
-            Place::Under => col().gap(SPACE_2).child(name).child(
-                row()
+            Place::Under => col().child(
+                col()
                     .gap(SPACE_2)
-                    .align(Align::Center)
-                    .child(control.grow(1.0).w(0.0))
-                    .children(saved),
+                    .pad_edges(forms::under_name())
+                    .child(name)
+                    .child(
+                        row()
+                            .gap(SPACE_2)
+                            .align(Align::Center)
+                            .child(control.grow(1.0).w(0.0))
+                            .children(saved),
+                    ),
             ),
         };
         if let Some(error) = error {
             body = body.child(error);
         }
-        body.min_h(ROW_H)
-            .pad_xy(0.0, SPACE_1)
-            .justify(Justify::Center)
+        body
     }
 }
 
