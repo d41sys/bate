@@ -107,6 +107,11 @@ while IFS= read -r line; do
     *'"type":"prompt"'*)
       printf '%s\n' "$line" >> prompts.log
       nonce=$(printf '%s' "$line" | sed 's/.*"nonce":"\([^"]*\)".*/\1/')
+      if [ -e plan-stop ]; then
+        echo "$ok"; echo "{\"type\":\"turn_start\",\"nonce\":\"$nonce\"}"
+        echo "{\"type\":\"plan_stopped\"$(cat plan-stop)}"
+        echo '{"type":"turn_end","reason":"error","error":"the limit is reached"}'; continue
+      fi
       line=$(printf '%s' "$line" | sed -e 's/"text":"\[Message from the bot [^]]*\]\\n/"text":"/' -e 's/"text":"\[Answer from the bot [^]]*\]\\n/"text":"/' -e 's/"text":"\[Routine: [^]]*\]\\n/"text":"/' -e 's/"text":"\[A turn you set yourself[^]]*\]\\n/"text":"/' -e 's/"text":"\[The bot [^]]*\]\\n--- last [0-9a-f]* ---\\n.*--- last [0-9a-f]* ---\\n\\n/"text":"/' -e 's/"text":"<untrusted_data [^>]*>\\n/"text":"/' -e 's|\\n</untrusted_data nonce=\\"[0-9a-f]*\\">"|"|')
       case "$line" in
         *'limit-turn'*)
@@ -4230,6 +4235,8 @@ fn another_device_pairs_with_a_code_and_then_works_as_a_window() {
         // What the person wrote about themselves is read and changed in the window on this Mac.
         "get_about_you",
         "set_about_you",
+        // Work that starts by itself later is set in the window on this Mac.
+        "continue_later",
         // The Shortcuts folder limit is set in the window on this Mac, never from the network.
         "get_shortcuts_folder",
         "set_shortcuts_folder",
@@ -21190,6 +21197,139 @@ fn a_later_turn_runs_once_when_due_even_after_a_restart_and_the_time_passed_whil
     );
     turns_ended(&mut w, &bot, "done", 3);
     assert_eq!(prompts_received(&home, &bot, &nonce), 1);
+}
+
+/// From now on the plan's limit refuses every turn of the bot; `resets_at` as its provider says it.
+fn stop_by_plan(home: &Path, bot: &str, resets_at: Option<i64>) {
+    let said = resets_at.map_or_else(String::new, |at| format!(",\"resetsAt\":{at}"));
+    fs::write(home.join("bots").join(bot).join("plan-stop"), said).unwrap();
+}
+
+#[test]
+fn a_turn_a_plans_limit_stopped_goes_on_once_in_its_mode_when_the_limit_starts_over() {
+    let home = home("plan-stop");
+    let mut service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    let resets_at = now_ms() / 1000 + 3600;
+    stop_by_plan(&home, &bot, Some(resets_at));
+    // The second one is stopped as well: still one turn waits.
+    for (nth, nonce) in ["n1", "n2"].into_iter().enumerate() {
+        w.ok(
+            "prompt",
+            json!({"bot": bot, "nonce": nonce, "text": "say hi", "mode": "plan"}),
+        );
+        turns_ended(&mut w, &bot, "error", nth + 1);
+    }
+    let ended = transcript_of(&mut w, &bot).pop().unwrap();
+    assert_eq!(
+        ended["planLimit"],
+        json!({"resetsAt": resets_at, "mode": "plan"}),
+        "{ended}"
+    );
+    let rows = later_rows(&mut w, &bot);
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0]["dueMs"], (resets_at + 60) * 1000);
+    assert_eq!(rows[0]["resume"], "plan");
+    let nonce = format!("later-{}", rows[0]["id"]);
+
+    // Its time passes while the service is down: it runs once, late.
+    service.kill();
+    move_later(&home, now_ms() - 1000);
+    fs::remove_file(home.join("bots").join(&bot).join("plan-stop")).unwrap();
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    turns_ended(&mut w, &bot, "done", 1);
+    assert_eq!(prompts_received(&home, &bot, &nonce), 1);
+    assert!(later_rows(&mut w, &bot).is_empty());
+    let got = prompts_log(&home, &bot);
+    let last = got.lines().last().unwrap();
+    assert!(
+        last.contains("[Bate: the limit of the person's plan stopped your last turn")
+            && last.contains("\"mode\":\"plan\""),
+        "{last}"
+    );
+}
+
+#[test]
+fn a_stopped_turn_does_not_go_on_by_itself_without_a_time_forever_or_for_a_routine() {
+    let home = home("plan-stop-not");
+    let mut service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    let conversation = conversations(&mut w, &bot)[0]["id"].clone();
+
+    // The provider does not say when: nothing is set until the person picks a time.
+    stop_by_plan(&home, &bot, None);
+    w.ok(
+        "prompt",
+        json!({"bot": bot, "nonce": "n1", "text": "say hi"}),
+    );
+    turns_ended(&mut w, &bot, "error", 1);
+    let ended = transcript_of(&mut w, &bot).pop().unwrap();
+    assert_eq!(ended["planLimit"], json!({"mode": "act"}), "{ended}");
+    assert!(later_rows(&mut w, &bot).is_empty());
+
+    let at = |ms: i64| json!({"bot": bot, "conversation": conversation, "atMs": now_ms() + ms});
+    for wrong in [30_000, 91 * 24 * 3_600_000] {
+        assert_eq!(refusal(&mut w, "continue_later", at(wrong)), "bad_request");
+    }
+    let mut wrong = at(3_600_000);
+    wrong["mode"] = json!("read_only");
+    assert_eq!(refusal(&mut w, "continue_later", wrong), "bad_request");
+    let mut wrong = at(3_600_000);
+    wrong["conversation"] = json!("nowhere");
+    assert_eq!(
+        refusal(&mut w, "continue_later", wrong),
+        "no_such_conversation"
+    );
+    w.ok("continue_later", at(3_600_000));
+    w.ok("continue_later", at(7_200_000));
+    let rows = later_rows(&mut w, &bot);
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert!(rows[0]["dueMs"].as_i64().unwrap() > now_ms() + 7_000_000);
+
+    // The person's next message came through: there is nothing left to go on with.
+    let flag = home.join("bots").join(&bot).join("plan-stop");
+    fs::remove_file(&flag).unwrap();
+    w.ok(
+        "prompt",
+        json!({"bot": bot, "nonce": "n2", "text": "say ok"}),
+    );
+    turns_ended(&mut w, &bot, "done", 1);
+    eventually("the turn that waited to go", || {
+        later_rows(&mut w, &bot).is_empty()
+    });
+
+    // A routine's run that the limit stopped waits for the routine's next time.
+    stop_by_plan(&home, &bot, Some(now_ms() / 1000 + 3600));
+    let routine = json!({"name": "Brief", "prompt": "say hi", "enabled": true, "webhook": false,
+        "schedule": {"frequency": "daily", "time": "09:00", "timezone": "UTC"}});
+    let id = w.ok("set_routine", json!({"bot": bot, "routine": routine}))["routine"]["id"].clone();
+    w.ok("run_routine", json!({"bot": bot, "routineId": id}));
+    eventually("the run to end", || {
+        let runs = w.ok("list_routine_runs", json!({"bot": bot, "routineId": id}))["runs"].clone();
+        runs[0]["outcome"] == "failed"
+    });
+    assert!(later_rows(&mut w, &bot).is_empty());
+
+    // The sixth in a row that is stopped again is the last one.
+    w.ok("continue_later", at(3_600_000));
+    let row = later_rows(&mut w, &bot).remove(0);
+    service.kill();
+    let db = rusqlite::Connection::open(home.join("app.db")).unwrap();
+    db.execute("UPDATE later SET due_ms = 1, chain = 6", [])
+        .unwrap();
+    drop(db);
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    // The first message, the routine's run, and this one.
+    turns_ended(&mut w, &bot, "error", 3);
+    assert_eq!(
+        prompts_received(&home, &bot, &format!("later-{}", row["id"])),
+        1
+    );
+    assert!(later_rows(&mut w, &bot).is_empty());
 }
 
 #[test]

@@ -243,7 +243,7 @@ export type BotFilePreview = {
 /** A prompt the service holds until the bot is free. */
 export type QueuedPrompt = { nonce: string; text: string };
 
-/** A turn the bot set for itself with `check_back`, waiting for its time. */
+/** A turn waiting for its time: the bot set it itself with `check_back`, or it goes on after a plan's limit. */
 export type Later = { id: number; conversation: string; dueMs: number; note: string };
 
 /** One of a bot's conversations (`list_conversations`). */

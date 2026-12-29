@@ -349,7 +349,8 @@ pub struct Queued {
 }
 
 /// A later turn a bot set itself with `check_back`: one more turn in `conversation` that starts
-/// with `note`, from `due_ms` on. `chain` counts the later turns in a row it follows from.
+/// with `note`, from `due_ms` on. `chain` counts the later turns in a row it follows from. With
+/// `resume` Bate set it: it goes on, in that mode, with a turn that a plan's limit stopped.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Later {
@@ -359,6 +360,8 @@ pub struct Later {
     pub note: String,
     #[serde(skip)]
     pub chain: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resume: Option<String>,
 }
 
 fn later_row(r: &rusqlite::Row) -> Result<Later> {
@@ -368,6 +371,7 @@ fn later_row(r: &rusqlite::Row) -> Result<Later> {
         due_ms: r.get(2)?,
         note: r.get(3)?,
         chain: r.get(4)?,
+        resume: r.get(5)?,
     })
 }
 
@@ -619,7 +623,7 @@ CREATE TABLE IF NOT EXISTS transcript(seq INTEGER PRIMARY KEY AUTOINCREMENT, con
 CREATE INDEX IF NOT EXISTS transcript_conversation ON transcript(conversation, seq);
 CREATE TABLE IF NOT EXISTS ledger(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, nonce TEXT NOT NULL, state TEXT NOT NULL, at INTEGER NOT NULL, text_hash TEXT, PRIMARY KEY(bot, nonce));
 CREATE TABLE IF NOT EXISTS queue(seq INTEGER PRIMARY KEY, conversation TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE, nonce TEXT NOT NULL, text TEXT NOT NULL, mode TEXT NOT NULL DEFAULT 'act', own INTEGER NOT NULL DEFAULT 0, UNIQUE(conversation, nonce));
-CREATE TABLE IF NOT EXISTS later(id INTEGER PRIMARY KEY AUTOINCREMENT, bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, conversation TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE, due_ms INTEGER NOT NULL, note TEXT NOT NULL, chain INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS later(id INTEGER PRIMARY KEY AUTOINCREMENT, bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, conversation TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE, due_ms INTEGER NOT NULL, note TEXT NOT NULL, chain INTEGER NOT NULL, resume TEXT);
 CREATE INDEX IF NOT EXISTS later_due ON later(due_ms);
 CREATE TABLE IF NOT EXISTS questions(conversation TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE, question TEXT NOT NULL, entry TEXT NOT NULL, PRIMARY KEY(conversation, question));
 CREATE TABLE IF NOT EXISTS access(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE, whole_disk INTEGER NOT NULL);
@@ -1474,6 +1478,10 @@ fn migrate(conn: &Connection) -> Result<()> {
             "ALTER TABLE chats ADD COLUMN sender TEXT NOT NULL DEFAULT ''",
             [],
         )?;
+    }
+    // A later turn that goes on after a plan's limit has the mode of the turn it goes on with.
+    if !has_column(&tx, "later", "resume")? {
+        tx.execute("ALTER TABLE later ADD COLUMN resume TEXT", [])?;
     }
     // Copies of one call that changed several files point at its first (`change`), and the
     // first says how many there are (`copies`; 1 for each copy kept before).
@@ -5688,10 +5696,44 @@ impl Store {
         Ok(self.0.last_insert_rowid())
     }
 
+    /// Stores the later turn that goes on, in `mode`, with what a plan's limit stopped in
+    /// `conversation`, in place of the one that waited there.
+    pub fn set_resume(
+        &self,
+        bot: &str,
+        conversation: &str,
+        due_ms: u64,
+        note: &str,
+        chain: u32,
+        mode: &str,
+    ) -> Result<()> {
+        let tx = self.0.unchecked_transaction()?;
+        tx.execute(
+            "DELETE FROM later WHERE conversation = ?1 AND resume IS NOT NULL",
+            [conversation],
+        )?;
+        tx.execute(
+            "INSERT INTO later(bot, conversation, due_ms, note, chain, resume) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![bot, conversation, due_ms, note, chain, mode],
+        )?;
+        tx.commit()
+    }
+
+    /// Removes the later turn that would go on with what a plan's limit stopped in
+    /// `conversation`; whether there was one.
+    pub fn drop_resume(&self, conversation: &str) -> Result<bool> {
+        self.0
+            .execute(
+                "DELETE FROM later WHERE conversation = ?1 AND resume IS NOT NULL",
+                [conversation],
+            )
+            .map(|n| n > 0)
+    }
+
     /// The bot's waiting later turns, soonest first; those of one conversation if it is given.
     pub fn later(&self, bot: &str, conversation: Option<&str>) -> Result<Vec<Later>> {
         let mut stmt = self.0.prepare_cached(
-            "SELECT id, conversation, due_ms, note, chain FROM later \
+            "SELECT id, conversation, due_ms, note, chain, resume FROM later \
              WHERE bot = ?1 AND (?2 IS NULL OR conversation = ?2) ORDER BY due_ms, id",
         )?;
         stmt.query_map(params![bot, conversation], later_row)?
@@ -5701,10 +5743,10 @@ impl Store {
     /// Every bot's later turns that are due at `now`, with their bot, soonest first.
     pub fn due_later(&self, now: u64, bot: Option<&str>) -> Result<Vec<(String, Later)>> {
         let mut stmt = self.0.prepare_cached(
-            "SELECT id, conversation, due_ms, note, chain, bot FROM later \
+            "SELECT id, conversation, due_ms, note, chain, resume, bot FROM later \
              WHERE due_ms <= ?1 AND (?2 IS NULL OR bot = ?2) ORDER BY due_ms, id",
         )?;
-        stmt.query_map(params![now, bot], |r| Ok((r.get(5)?, later_row(r)?)))?
+        stmt.query_map(params![now, bot], |r| Ok((r.get(6)?, later_row(r)?)))?
             .collect()
     }
 
@@ -9284,6 +9326,35 @@ mod tests {
         );
         assert!(db.execute("INSERT INTO mail(from_bot, to_bot, text, state, at) VALUES ('a', 'ghost', '', 'waiting', 1)", []).is_err());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_later_turn_of_an_older_database_is_kept_as_one_the_bot_set() {
+        let dir = std::env::temp_dir().join(format!("appd-store-resume-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("app.db");
+        let store = Store::open(&path).unwrap();
+        store.create_bot("a", "a", 1).unwrap();
+        let c = store.current_conversation("a").unwrap();
+        store.add_later("a", &c, 5, "note", 1).unwrap();
+        store
+            .0
+            .execute("ALTER TABLE later DROP COLUMN resume", [])
+            .unwrap();
+        drop(store);
+        let store = Store::open(&path).unwrap();
+        // One that goes on after a limit is one for a conversation, beside the bot's own.
+        store.set_resume("a", &c, 7, "on", 1, "plan").unwrap();
+        store.set_resume("a", &c, 6, "on", 2, "act").unwrap();
+        let rows = store.later("a", None).unwrap();
+        let rows: Vec<_> = (rows.iter())
+            .map(|l| (l.due_ms, l.chain, l.resume.as_deref()))
+            .collect();
+        assert_eq!(rows, [(5, 1, None), (6, 2, Some("act"))]);
+        assert!(store.drop_resume(&c).unwrap());
+        assert!(!store.drop_resume(&c).unwrap());
+        assert_eq!(store.later("a", None).unwrap().len(), 1);
     }
 
     #[test]

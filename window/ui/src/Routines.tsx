@@ -189,7 +189,7 @@ export function Routines({ bot }: { bot: string }) {
       {later.length > 0 && (
         <>
           <h3>Later turns</h3>
-          <p className="note">Turns the bot set for itself. Each runs once, when it is due, or when the bot is free after that.</p>
+          <p className="note">Turns that start by themselves. Each runs once, when it is due, or when the bot is free after that.</p>
           <ul className="rows">
             {later.map((l) => (
               <li key={l.id}>

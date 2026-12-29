@@ -1,5 +1,6 @@
 //! The later turns of the open conversation (`useLater.ts`, `ol.queue` with the label "Later
-//! turns"): the turns the bot set itself, soonest first, each with the time it is set for, its
+//! turns"): the turns the bot set itself, and the one that goes on after a plan's limit (see
+//! [`go_on`]), soonest first, each with the time it is set for, its
 //! note and a button that takes it back.
 //!
 //! The list is a watched resource under [`KEY`]: the window asks `list_later` for the open
@@ -7,15 +8,18 @@
 //! conversation that is open and [`leave`] drops it when another is shown.
 
 use crate::app::App;
+use crate::chat::PlanLimit;
+use crate::controls;
 use crate::forms;
 use crate::icons::{Glyph, sign, sign_icon};
 use crate::resource::Resource;
 use crate::times;
 use crate::tokens::*;
+use crate::zone::Zone;
 use serde::Deserialize;
 use serde_json::json;
 use weft::motion::Motion;
-use weft::{Align, Cursor, Edges, El, Role, col, row, text, wrap_row};
+use weft::{Align, Cursor, Cx, Edges, El, MenuItem, Role, col, row, text, wrap_row};
 
 type V = El<App>;
 
@@ -23,6 +27,10 @@ type V = El<App>;
 pub const KEY: &str = "chat:later";
 /// Where the outcome of taking one back is kept: a refusal shows under the list.
 pub const CANCEL: &str = "chat:later:cancel";
+/// Where the outcome of setting one is kept: a refusal shows there too.
+pub const GO_ON: &str = "chat:later:go-on";
+/// The button that sets one, and the menu of its times.
+pub const GO_ON_BUTTON: &str = "continue-later";
 
 /// What the window holds of the later turns besides what the service said.
 #[derive(Debug, Default)]
@@ -38,6 +46,8 @@ pub struct Later {
     pub id: i64,
     pub due_ms: i64,
     pub note: String,
+    /// The mode of the turn it goes on with; none for a turn the bot set itself.
+    pub resume: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -88,11 +98,79 @@ pub fn cancel(app: &mut App, id: i64) {
     app.run(CANCEL, "cancel_later", fields, &[KEY]);
 }
 
+/// When a turn that a plan's limit stopped may go on: each time with the words for it, soonest
+/// first. The end of the limit is offered only when the provider said it, and a minute late, as
+/// the service does it: the clocks differ.
+pub fn times_to_go_on(zone: &Zone, now: i64, limit: &PlanLimit) -> Vec<(String, i64)> {
+    const HOUR: i64 = 3_600_000;
+    let mut out = Vec::new();
+    if let Some(end) = limit.resets_at.map(|s| s.saturating_mul(1000))
+        && end > now
+    {
+        let words = format!("When the limit ends: {}", times::day_time(zone, end, now));
+        out.push((words, end + 60_000));
+    }
+    for (hours, words) in [(1, "In 1 hour"), (3, "In 3 hours"), (5, "In 5 hours")] {
+        out.push((words.to_owned(), now + hours * HOUR));
+    }
+    // A day of 23 or 25 hours is still over a day and a half after it began.
+    let tomorrow = times::midnight(zone, now) + 36 * HOUR;
+    if let Some((year, month, day)) = times::parse_date(&zone.iso_date(tomorrow)) {
+        let nine = zone.local_ms(year, month, day, 9, 0);
+        out.push((times::day_time(zone, nine, now), nine));
+    }
+    out
+}
+
+/// The button by the end of a turn that a plan's limit stopped, and the menu of the times at which
+/// it goes on by itself. None while such a turn waits: its chip over the composer says when.
+pub fn go_on(app: &App, cx: &Cx, k: &Tokens, limit: &PlanLimit, busy: bool) -> Option<V> {
+    if listed(app).iter().any(|l| l.resume.is_some()) {
+        return None;
+    }
+    let open = !busy && app.forms.is_open(GO_ON_BUTTON);
+    let label = "Continue later";
+    let trigger = controls::small(k, GO_ON_BUTTON.to_owned(), label, label, busy)
+        .expanded(open)
+        .on_press(|app: &mut App| app.forms.toggle(GO_ON_BUTTON));
+    let mut out = row().shrink(0.0).align(Align::Center).child(trigger);
+    if open {
+        let items = times_to_go_on(&app.zone, app.now, limit)
+            .into_iter()
+            .map(|(words, at)| {
+                let mode = limit.mode.clone();
+                MenuItem::new(words).on_press(move |app: &mut App| set(app, at, &mode))
+            })
+            .collect();
+        out = out.child(
+            weft::menu(
+                cx,
+                format!("{GO_ON_BUTTON}-menu"),
+                GO_ON_BUTTON.to_owned(),
+                items,
+                |app: &mut App| app.forms.set_open(GO_ON_BUTTON, false),
+            )
+            .placement(weft::Placement::default().cross(weft::Cross::End)),
+        );
+    }
+    Some(out)
+}
+
+/// The stopped turn of the open conversation goes on at `at`, in the mode it had.
+fn set(app: &mut App, at: i64, mode: &str) {
+    let Some(open) = app.state.open.as_ref() else {
+        return;
+    };
+    let fields = json!({"bot": open.bot, "conversation": open.conversation, "atMs": at,
+        "mode": mode});
+    app.run(GO_ON, "continue_later", fields, &[KEY]);
+}
+
 /// `ol.queue` of the later turns, and why one could not be taken back; none when nothing waits.
 /// `lane` is the width of the conversation's column.
 pub fn chips(app: &App, k: &Tokens, lane: f32) -> Option<V> {
     let later = listed(app);
-    let failure = forms::failure(app, k, CANCEL);
+    let failure = forms::failure(app, k, CANCEL).or_else(|| forms::failure(app, k, GO_ON));
     if later.is_empty() && failure.is_none() {
         return None;
     }

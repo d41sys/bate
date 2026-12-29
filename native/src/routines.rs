@@ -2184,7 +2184,7 @@ pub fn body(app: &App, cx: &Cx, k: &Tokens, bot: &Bot) -> V {
         addons::head(&mut flow, k, "Later turns", Vec::new());
         flow.p(addons::note(
             k,
-            "Turns the bot set for itself. Each runs once, when it is due, or when the bot is free after that.",
+            "Turns that start by themselves. Each runs once, when it is due, or when the bot is free after that.",
         ));
         flow.push(SPACE_2, SPACE_2, later_rows(app, k, &bot.id, &later));
     }

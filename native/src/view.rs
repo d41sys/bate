@@ -2137,7 +2137,12 @@ fn line(cx: &Cx, app: &App, item: &Item, latest: bool, k: &Tokens) -> V {
         })
     };
     match item {
-        Item::Ended { reason, error, .. } => match reason.as_str() {
+        Item::Ended {
+            reason,
+            error,
+            plan_limit,
+            ..
+        } => match reason.as_str() {
             "limit" => {
                 let mut r = row().gap(SPACE_2).align(Align::Center).child(quiet(format!(
                     "The turn stopped: {}.",
@@ -2174,6 +2179,9 @@ fn line(cx: &Cx, app: &App, item: &Item, latest: bool, k: &Tokens) -> V {
                     );
                 if let Some(b) = retry() {
                     r = r.child(b);
+                }
+                if latest && let Some(limit) = plan_limit {
+                    r = r.children(later::go_on(app, cx, k, limit, busy));
                 }
                 r
             }

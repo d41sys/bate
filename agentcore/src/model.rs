@@ -310,6 +310,16 @@ pub struct Fail {
     once: bool,
 }
 
+/// How the reason of a call that the limit of the person's ChatGPT plan refused begins.
+const PLAN_LIMIT: &str = "the ChatGPT plan's usage limit is reached";
+
+impl Fail {
+    /// Whether the limit of the person's own plan refused the call.
+    pub fn plan_limit(&self) -> bool {
+        self.why.starts_with(PLAN_LIMIT)
+    }
+}
+
 impl From<String> for Fail {
     /// Anything else (a bad key, a refused request, bad data) will not go away by asking again.
     fn from(why: String) -> Fail {
@@ -1278,7 +1288,7 @@ impl Provider {
                     // or one ChatGPT sets for Bate, and says nothing of when it ends.
                     if e.contains("subscription_sharing_usage_limit_exceeded") {
                         fail.why = format!(
-                            "the ChatGPT plan's usage limit is reached (for the plan, or for \
+                            "{PLAN_LIMIT} (for the plan, or for \
                              Bate): see https://chatgpt.com/settings/usage ({e})"
                         );
                     } else if e

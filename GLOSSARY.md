@@ -111,6 +111,10 @@ _Avoid_: template, workflow
 A turn a bot sets for itself with `check_back`, in the conversation it is in, to run once at a time it names, from one minute to 90 days away. It starts with the bot's own note, under the bot's usual permissions.
 _Avoid_: reminder, timer, scheduled message
 
+**Continuation**:
+A later turn that finishes what the limit of the person's plan stopped, once that limit starts over. Bate sets it when the provider says when that is; otherwise the person picks the time.
+_Avoid_: resume, auto-retry
+
 **Precheck**:
 A command a routine runs before the bot, with no model, under the bot's own limits. If it ends well, the bot runs with its output; if not, the run is skipped. Saving the routine is the person's approval of that exact command.
 _Avoid_: hook, guard

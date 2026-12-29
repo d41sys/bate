@@ -419,7 +419,7 @@ fn the_later_turns_of_the_bot_are_under_the_list_and_cancel_takes_one_back() {
     assert!(said(&mut w, "Later turns"));
     assert!(said(
         &mut w,
-        "Turns the bot set for itself. Each runs once, when it is due, or when the bot is free after that."
+        "Turns that start by themselves. Each runs once, when it is due, or when the bot is free after that."
     ));
     assert!(said(&mut w, "Ask whether the jam has set."));
     assert!(said(&mut w, "Look at the pear trees again."));

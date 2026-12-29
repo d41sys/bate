@@ -1666,6 +1666,8 @@ mod tests {
         "cancel_chatgpt_sign_in",
         "models_reset_seen",
         "open_helper_settings",
+        // A device takes such a turn back, and sends a prompt itself; it leaves none to start.
+        "continue_later",
         "get_about_you",
         "set_about_you",
         "get_quick_ask",

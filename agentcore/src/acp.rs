@@ -282,6 +282,9 @@ struct Bridge {
     config_said: Option<Event>,
     context_said: (u64, u64),
     limits_said: HashMap<String, (u8, Option<u64>)>,
+    /// The answer being read says the limit of the person's plan refused the prompt, and when
+    /// that limit starts over if the agent knows.
+    plan_stopped: Option<Option<u64>>,
     /// The turn only reads: of what the agent asks, only its reads are called that.
     reads_only: bool,
     /// The agent replays an old conversation: its updates are history, not a turn.
@@ -1268,6 +1271,18 @@ const UNCONFIRMED: &str = "Nothing was sent: the agent did not confirm a change 
 const LEFT_ASKING: &str = "The agent began to act without asking and did not switch back, so Bate \
     stopped it.";
 
+/// Whether the `data` of the error that failed a prompt says that the limit of the person's plan
+/// refused it, and when that limit starts over if it says so: claude-agent-acp gives the limit
+/// itself (one that is not `rejected` is the server's own, which passes by itself), codex-acp
+/// gives Codex's name for it and no time.
+fn plan_stopped(data: &Value) -> Option<Option<u64>> {
+    let limit = &data["rateLimit"];
+    if data["errorKind"] == "rate_limit" && limit["status"] == "rejected" {
+        return Some(limit["resetsAt"].as_u64());
+    }
+    (data["codexErrorInfo"] == "usageLimitExceeded").then_some(None)
+}
+
 /// An agent whose modes Bate knows, from the source of the versions it was read from:
 /// claude-agent-acp 0.109.1, codex-acp 2.9.0, Gemini CLI 0.74.1, opencode 1.18.19 and omp 19.8.14.
 #[derive(Clone, Copy)]
@@ -2146,6 +2161,7 @@ impl Bridge {
                 let result = match message.get("error").filter(|e| !e.is_null()) {
                     Some(error) => {
                         let why = error["message"].as_str().unwrap_or("it failed");
+                        self.plan_stopped = plan_stopped(&error["data"]);
                         // ACP's `auth_required`: the person signs in themselves, never here.
                         let signed_out = error["code"] == AUTH_REQUIRED
                             && why.to_ascii_lowercase().contains("authentication");
@@ -2310,7 +2326,12 @@ impl Bridge {
                     let why = format!("the agent stopped: {}", other.replace('_', " "));
                     self.end_turn(TurnEnd::Error, Some(why));
                 }
-                Err(e) => self.end_turn(TurnEnd::Error, Some(e)),
+                Err(e) => {
+                    if let Some(resets_at) = self.plan_stopped.take() {
+                        out(&Event::PlanStopped { resets_at });
+                    }
+                    self.end_turn(TurnEnd::Error, Some(e));
+                }
             },
             Asked::Config(model, value) => {
                 let mut refused = None;
@@ -3580,6 +3601,7 @@ fn start(program: &str, args: &[String]) -> io::Result<(Child, Bridge, mpsc::Rec
         config_said: None,
         context_said: (0, 0),
         limits_said: HashMap::new(),
+        plan_stopped: None,
         used: 0,
         counted: true,
         in_progress_output: HashMap::new(),

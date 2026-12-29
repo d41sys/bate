@@ -645,6 +645,12 @@ const LATER_MAX_MS: u64 = 90 * 24 * 3600 * 1000;
 const LATER_PER_CONVERSATION: usize = 10;
 const LATER_PER_BOT: usize = 50;
 const LATER_CHAIN: u32 = 3;
+/// A turn that a plan's limit stopped goes on by itself at most this often in a row, without the
+/// person writing in between; this long after the limit starts over, since clocks differ.
+const RESUME_CHAIN: u32 = 6;
+const RESUME_AFTER_MS: u64 = 60_000;
+/// What the windows show of the turn that goes on.
+const RESUME_NOTE: &str = "Goes on by itself after the plan's limit.";
 /// A routine started by another bot's turn can start no further such routine beyond this
 /// depth, and starts at most this often in an hour.
 const AFTER_DEPTH: u32 = 3;
@@ -1661,6 +1667,13 @@ struct RunRef {
     run: String,
 }
 
+/// What the end of a turn says of the limit of the person's plan that stopped it.
+struct PlanStop {
+    /// Unix seconds, if the provider said when the limit starts over.
+    resets_at: Option<u64>,
+    mode: TurnMode,
+}
+
 struct Running {
     generation: u64,
     child: Child,
@@ -1712,6 +1725,9 @@ struct Running {
     /// Set when the engine's model request was refused for the bot's token limit, with the
     /// reason: the turn then ends as `limit`, not as an error.
     limited: Option<String>,
+    /// The engine said that the limit of the person's own plan refused the running turn, and
+    /// when that limit starts over (Unix seconds) if it is known.
+    plan_stopped: Option<Option<u64>>,
     /// Set when the bot explicitly exited a proactive run via `nothing_to_report`.
     silent: Option<String>,
     /// Secret-scrubbed structured output emitted via `final_output` during the running turn.
@@ -4636,6 +4652,25 @@ impl Core {
                 let conversation = f.get("conversation").and_then(Value::as_str);
                 let later = self.store.later(&bot, conversation).map_err(internal)?;
                 Ok(Some(json!({"later": later})))
+            }
+            "continue_later" => {
+                let bot = self.bot_of(f)?;
+                str_field(f, "conversation")?;
+                let conversation = self.conversation_of(f, &bot)?;
+                let mode = match f.get("mode") {
+                    None | Some(Value::Null) => TurnMode::Act,
+                    Some(mode) => (mode.as_str().and_then(TurnMode::parse))
+                        .ok_or_else(|| bad("`mode` must be `act` or `plan`"))?,
+                };
+                self.refuse_plan(&bot, mode)?;
+                let now = now_ms();
+                let due = (f.get("atMs").and_then(Value::as_u64))
+                    .ok_or_else(|| bad("`atMs` must be a time in milliseconds"))?;
+                if due < now + LATER_MIN_MS || due > now + LATER_MAX_MS {
+                    return Err(bad("`atMs` must be from 1 minute to 90 days from now"));
+                }
+                self.resume_at(&bot, &conversation, due, mode, 1)?;
+                Ok(Some(json!({})))
             }
             "cancel_later" => {
                 let bot = self.bot_of(f)?;
@@ -9342,6 +9377,7 @@ impl Core {
                 routine_webhook: false,
                 cut_read: Arc::default(),
                 limited: None,
+                plan_stopped: None,
                 silent: None,
                 structured_output: None,
                 checking: None,
@@ -18627,6 +18663,12 @@ impl Core {
         {
             return self.on_plan_limit(bot, window, *percent, *resets_at);
         }
+        if let Event::PlanStopped { resets_at } = &ev {
+            if let Some(r) = self.engines.get_mut(bot) {
+                r.plan_stopped = Some(*resets_at);
+            }
+            return;
+        }
         if let Event::Token { request, .. } = &ev
             && let Some(why) = self
                 .token_stop(bot, self.unattended(bot))
@@ -19097,6 +19139,16 @@ impl Core {
         {
             *reason = proto::TurnEnd::Limit;
         }
+        // Read before the turn's end forgets them.
+        let (stop, own) = match (&ev, self.engines.get_mut(bot)) {
+            (Event::TurnEnd { reason, .. }, Some(r)) => {
+                let mode = r.mode;
+                let stop = r.plan_stopped.take();
+                let stop = stop.filter(|_| *reason == proto::TurnEnd::Error);
+                (stop.map(|resets_at| PlanStop { resets_at, mode }), r.later)
+            }
+            _ => (None, None),
+        };
         // Before anything else of the turn's end: nothing it left open acts after it.
         if matches!(ev, Event::TurnEnd { .. }) {
             self.revoke_turn(bot, "the turn ended");
@@ -19265,6 +19317,7 @@ impl Core {
                 if r.busy {
                     r.untrusted_turn = std::mem::take(&mut r.pending_untrusted_turn);
                     r.limited = None;
+                    r.plan_stopped = None;
                     r.silent = None;
                     r.structured_output = None;
                     r.used = None;
@@ -19772,7 +19825,15 @@ impl Core {
         let Some(conversation) = self.engines.get(bot).map(|r| r.conversation.clone()) else {
             return;
         };
-        self.record(bot, &conversation, with_context(&ev));
+        let mut entry = with_context(&ev);
+        // A routine's run, and work for another bot, are not gone on with from the chat.
+        if let Some(stop) = stop.as_ref().filter(|_| own.is_some()) {
+            entry["planLimit"] = json!({"mode": stop.mode});
+            if let Some(at) = stop.resets_at {
+                entry["planLimit"]["resetsAt"] = json!(at);
+            }
+        }
+        self.record(bot, &conversation, entry);
         if let Event::Question {
             question,
             title,
@@ -19818,6 +19879,9 @@ impl Core {
             if let Some(r) = self.engines.get_mut(bot) {
                 let steered = std::mem::take(&mut r.steered);
                 self.requeue(bot, &conversation, steered);
+            }
+            if let Some(chain) = own {
+                self.settle_resume(bot, &conversation, *reason, stop, chain);
             }
             if matches!(reason, proto::TurnEnd::Aborted)
                 && !cancel
@@ -23381,6 +23445,59 @@ impl Core {
         Ok(true)
     }
 
+    /// A turn in the bot's own chat ended, `chain` turns after the person wrote. One that a
+    /// plan's limit stopped goes on by itself once that limit starts over, if it is known when;
+    /// one that came through leaves nothing to go on with.
+    fn settle_resume(
+        &mut self,
+        bot: &str,
+        conversation: &str,
+        reason: proto::TurnEnd,
+        stop: Option<PlanStop>,
+        chain: u32,
+    ) {
+        if matches!(reason, proto::TurnEnd::Done | proto::TurnEnd::Aborted) {
+            match self.store.drop_resume(conversation) {
+                Ok(true) => self.broadcast(
+                    &json!({"type": "later_changed", "bot": bot, "conversation": conversation}),
+                ),
+                Ok(false) => {}
+                Err(e) => log!("bot {bot}: the turn that would go on not removed: {e}"),
+            }
+        }
+        let Some((PlanStop { resets_at, mode }, true)) = stop.map(|s| (s, chain < RESUME_CHAIN))
+        else {
+            return;
+        };
+        let Some(resets_at) = resets_at else { return };
+        let now = now_ms();
+        let due = (resets_at.saturating_mul(1000).max(now)).saturating_add(RESUME_AFTER_MS);
+        if due > now + LATER_MAX_MS {
+            return;
+        }
+        if let Err((_, e)) = self.resume_at(bot, conversation, due, mode, chain + 1) {
+            log!("bot {bot}: the stopped turn does not go on by itself: {e}");
+        }
+    }
+
+    /// What a plan's limit stopped in `conversation` goes on at `due`, and no earlier or later
+    /// than that: it takes the place of the turn that waited there for the same.
+    fn resume_at(
+        &mut self,
+        bot: &str,
+        conversation: &str,
+        due: u64,
+        mode: TurnMode,
+        chain: u32,
+    ) -> Result<(), Refusal> {
+        self.store
+            .set_resume(bot, conversation, due, RESUME_NOTE, chain, mode.as_str())
+            .map_err(internal)?;
+        self.later_due = self.later_due.min(due);
+        self.broadcast(&json!({"type": "later_changed", "bot": bot, "conversation": conversation}));
+        Ok(())
+    }
+
     /// The engine called `check_back`: answers it, with the later turn stored or why not.
     fn on_check_back(&mut self, bot: &str, request: String, args: &serde_json::Map<String, Value>) {
         let later = match self.read_only_turn(bot).filter(|_| self.reads_only(bot)) {
@@ -23614,8 +23731,13 @@ impl Core {
         let (id, chain) = (row.id, row.chain);
         let prompt = Outgoing {
             nonce,
-            text: later_text(&row.note),
-            mode: TurnMode::Act,
+            text: match row.resume {
+                Some(_) => RESUME_TEXT.to_owned(),
+                None => later_text(&row.note),
+            },
+            mode: (row.resume.as_deref())
+                .and_then(TurnMode::parse)
+                .unwrap_or_default(),
         };
         let sent = self.send_prompt_to(bot, Some(&row.conversation), prompt, |prompt| {
             Waiter::Later { id, chain, prompt }
@@ -24313,6 +24435,10 @@ fn retry_text(sender: &str, command: &str, how: &str, output: &str) -> String {
         output.trim()
     )
 }
+
+/// The prompt of a turn that goes on after a plan's limit. What came before it is in the
+/// conversation, the messages the limit kept from being answered too.
+const RESUME_TEXT: &str = "[Bate: the limit of the person's plan stopped your last turn in this conversation before it was over, and it has started over since. The person did not write this message.]\nLook first at what you have already done here, and do not do it a second time. Then finish what the person asked for and did not get.";
 
 /// A later turn's prompt: the note, marked as the bot's own.
 fn later_text(note: &str) -> String {

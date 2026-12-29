@@ -1585,6 +1585,7 @@ mod tests {
                 id: 3,
                 reason: "done".to_owned(),
                 error: None,
+                plan_limit: None,
             },
             user(4),
             reply(5, "new"),
@@ -1592,6 +1593,7 @@ mod tests {
                 id: 6,
                 reason: "error".to_owned(),
                 error: Some("no model".to_owned()),
+                plan_limit: None,
             },
         ];
         assert_eq!(

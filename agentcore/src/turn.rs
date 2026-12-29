@@ -125,6 +125,8 @@ pub struct Turn {
     pub auto_route_fast: bool,
     /// Latched once this turn switches to `fallback_model` so later rounds do not re-hit a dead primary.
     pub used_fallback: AtomicBool,
+    /// Whether the turn's last model call was refused by the limit of the person's own plan.
+    pub plan_stopped: AtomicBool,
     /// Optional cross-provider failover policy and shared cooldown circuit breaker.
     pub fallback: Option<(FallbackPolicy, Arc<Mutex<CircuitBreaker>>)>,
     /// Sub-agents started so far in this turn (shared across nested sub-agents).
@@ -1752,6 +1754,9 @@ impl Run<'_> {
             Ok((reason, error)) => (reason, error),
             Err(e) => (TurnEnd::Error, Some(e)),
         };
+        if reason == TurnEnd::Error && self.plan_stopped.load(Ordering::Relaxed) {
+            self.out.send(&Event::PlanStopped { resets_at: None });
+        }
         Event::TurnEnd { reason, error }
     }
 
@@ -2762,7 +2767,8 @@ impl Run<'_> {
                                  ep_api: Api,
                                  ep_ask: &Ask|
          -> Result<Reply, Fail> {
-            self.provider
+            let answer = self
+                .provider
                 .stream(ep_url, ep_key, ep_api, ep_ask, abort, |d| match d {
                     Delta::Retry { .. } => self.out.send(&event(d)),
                     Delta::Limit(limit) => self.out.send(&Event::ModelLimit {
@@ -2786,7 +2792,10 @@ impl Run<'_> {
                         });
                     }
                     d => on(d),
-                })
+                });
+            let refused = answer.as_ref().is_err_and(Fail::plan_limit);
+            self.plan_stopped.store(refused, Ordering::Relaxed);
+            answer
         };
         // What answered: the model of the last call at `url`, or none when another server did.
         let mut answered = Some(ask.model.to_owned());

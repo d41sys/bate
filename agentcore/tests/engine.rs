@@ -4445,14 +4445,14 @@ fn a_responses_stream_that_fails_or_just_ends_is_an_error_with_its_reason() {
     ]);
     let mut engine = Engine::start_manual_token(&dir, &model, &[]);
     engine.open_new();
-    for (nonce, why) in [
+    for (nonce, why, plan) in [
         // OpenAI's usage limit says where to look: a turn can't tell the plan's from Bate's own.
-        ("n1", "https://chatgpt.com/settings/usage"),
-        ("n2", "the model's reply was cut off"),
+        ("n1", "https://chatgpt.com/settings/usage", true),
+        ("n2", "the model's reply was cut off", false),
         // The same limit as the answer's status, before any stream.
-        ("n3", "https://chatgpt.com/settings/usage"),
+        ("n3", "https://chatgpt.com/settings/usage", true),
         // A workspace's own limit is its admin's to raise.
-        ("n4", "ask its admin"),
+        ("n4", "ask its admin", false),
     ] {
         engine.prompt_as(nonce, "Hi");
         give_responses_token(&mut engine, &model);
@@ -4466,6 +4466,9 @@ fn a_responses_stream_that_fails_or_just_ends_is_an_error_with_its_reason() {
             }
             other => panic!("expected an error, got {other:?}"),
         }
+        // Only the plan's own limit is one to go on after, and OpenAI does not say when.
+        let stopped = |e: &Event| matches!(e, Event::PlanStopped { resets_at: None });
+        assert_eq!(events.iter().any(stopped), plan, "{nonce}");
     }
 }
 

@@ -654,6 +654,13 @@ pub enum Event {
         #[serde(rename = "resetsAt", default, skip_serializing_if = "Option::is_none")]
         resets_at: Option<u64>,
     },
+    /// The turn that ends next with an error was refused by the limit of the person's own plan;
+    /// `resets_at` (Unix seconds) when the provider says when that limit starts over. Not part of
+    /// the transcript: the service puts it on the turn's end.
+    PlanStopped {
+        #[serde(rename = "resetsAt", default, skip_serializing_if = "Option::is_none")]
+        resets_at: Option<u64>,
+    },
     /// Context window breakdown for the open `context_report` request (`request` is the op's `id`).
     /// Sent before that request's response. Not part of the transcript.
     ContextReport {
