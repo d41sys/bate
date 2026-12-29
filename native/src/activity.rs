@@ -8,6 +8,7 @@ use crate::attention::{self, AttentionItem, Section};
 use crate::brief;
 use crate::controls;
 use crate::forms::{self};
+use crate::helpers;
 use crate::resource::Resource;
 use crate::tokens::*;
 use crate::view::avatar;
@@ -313,27 +314,54 @@ fn card(cx: &Cx, app: &App, item: &AttentionItem, section: Section, k: &Tokens) 
                 .color(k.fg_muted)
                 .shrink(0.0),
         );
-    if !needs {
-        return open.shrink(0.0);
-    }
+    let bot_id = item.bot.clone();
+    let stop_key = format!("activity-stop-{}", item.conversation);
+    let stop = (section == Section::Working).then(|| {
+        let stopping = app.state.pages.saves.busy(&stop_key);
+        // Its words are on the line of the bot's name.
+        col().pad_xy(0.0, SPACE_1).shrink(0.0).child(
+            forms::action(
+                k,
+                stop_key.clone(),
+                "Stop",
+                forms::Kind::Danger,
+                true,
+                !stopping,
+            )
+            .label(format!("Stop {}", bot.name))
+            .on_press(move |app: &mut App| {
+                app.run(&stop_key, "abort", json!({"bot": bot_id}), &[]);
+            }),
+        )
+    });
+    let open = row()
+        .gap(SPACE_1)
+        .align(Align::Start)
+        .shrink(0.0)
+        .child(open.w(0.0).grow(1.0))
+        .children(stop);
     let mut card = col()
         .key(format!("card-{}", item.conversation))
-        .shrink(0.0)
-        .pad_edges(Edges {
-            top: SPACE_2,
-            right: SPACE_2,
-            // Under the answers there is as much room as beside them.
-            bottom: if item.questions.is_empty() {
-                SPACE_2
-            } else {
-                SPACE_4
-            },
-            left: SPACE_2,
-        })
-        .radius(RADIUS_L)
-        // It has the wash of what is at stake.
-        .fill(ask::wash(risk, k))
-        .child(open);
+        .shrink(0.0);
+    // What waits for the person is a tile; the rest are rows of the page.
+    if needs {
+        card = card
+            .pad_edges(Edges {
+                top: SPACE_2,
+                right: SPACE_2,
+                // Under the answers there is as much room as beside them.
+                bottom: if item.questions.is_empty() || !item.agents.is_empty() {
+                    SPACE_2
+                } else {
+                    SPACE_4
+                },
+                left: SPACE_2,
+            })
+            .radius(RADIUS_L)
+            // It has the wash of what is at stake.
+            .fill(ask::wash(risk, k));
+    }
+    card = card.child(open);
     for q in &item.questions {
         card = card.child(ask::card(
             cx,
@@ -344,6 +372,21 @@ fn card(cx: &Cx, app: &App, item: &AttentionItem, section: Section, k: &Tokens) 
             true,
             k,
         ));
+    }
+    if item.busy && !item.agents.is_empty() {
+        card = card.child(
+            col()
+                .key(format!("helpers-{}", item.conversation))
+                .shrink(0.0)
+                // From the edge of the names to the edge of the buttons.
+                .pad_edges(Edges {
+                    top: if needs { SPACE_3 } else { SPACE_0 },
+                    right: 0.0,
+                    bottom: 0.0,
+                    left: SPACE_2 + AVATAR + SPACE_2,
+                })
+                .child(helpers::lines(app, cx, item, &item.conversation, k)),
+        );
     }
     card
 }

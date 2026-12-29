@@ -2362,6 +2362,7 @@ fn a_quiet_notifier_says_nothing_and_a_window_not_made_ready_is_not_followed() {
                         secret: None,
                         folder: None,
                         asked_by: None,
+                        agent: None,
                         risk: None,
                     }
                 ),

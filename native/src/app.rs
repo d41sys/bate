@@ -200,6 +200,8 @@ pub struct App {
     pub whole: HashMap<i64, bool>,
     /// The details of calls, by their blocks' keys, that are shown whole.
     pub unfolded: HashSet<String>,
+    /// The person shut the list of helpers at work over the message box.
+    pub helpers_shut: bool,
     /// The narrow window's sidebar drawer is open. Only its button opens it; going anywhere,
     /// pressing what is shown already and widening the window shut it.
     pub drawer: bool,
@@ -376,6 +378,7 @@ impl App {
             calls: HashMap::new(),
             whole: HashMap::new(),
             unfolded: HashSet::new(),
+            helpers_shut: false,
             drawer: false,
             text: String::new(),
             plan_mode: false,
@@ -795,6 +798,12 @@ impl App {
     /// The bot works: a turn runs in the conversation shown, or the service says it is busy.
     pub fn working(&self) -> bool {
         self.state.running || self.bot().is_some_and(|b| b.busy)
+    }
+
+    /// What runs in the open conversation: its newest call and its helpers.
+    pub fn at_work(&self) -> Option<&crate::attention::AttentionItem> {
+        let open = self.state.open.as_ref()?;
+        self.state.at_work(&open.bot, open.conversation.as_deref()?)
     }
 
     /// The person opens `bot`.
@@ -2095,6 +2104,13 @@ impl App {
             let requests = self.state.stop();
             self.send_all(requests);
         }
+    }
+
+    /// The person stops one helper of `bot`'s running turn; the turn goes on.
+    pub fn stop_helper(&mut self, bot: &str, conversation: &str, agent: &str) {
+        let key = crate::helpers::stop_key(bot, agent);
+        let requests = self.state.stop_helper(&key, bot, conversation, agent);
+        self.send_all(requests);
     }
 
     /// The bot `by` places from the open one in the sidebar's order, as ⌘[ and ⌘] go.

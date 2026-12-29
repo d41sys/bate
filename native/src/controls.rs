@@ -113,6 +113,19 @@ pub fn fold(
     toggle: impl Fn(&mut App, bool) + 'static,
     body: impl FnOnce() -> V,
 ) -> V {
+    fold_beside(key, head, |head| head, open, toggle, body)
+}
+
+/// [`fold`] whose control is one part of its line: `line` puts `head` among what has a press of
+/// its own.
+pub fn fold_beside(
+    key: impl Into<String>,
+    head: V,
+    line: impl FnOnce(V) -> V,
+    open: bool,
+    toggle: impl Fn(&mut App, bool) + 'static,
+    body: impl FnOnce() -> V,
+) -> V {
     let key = key.into();
     let head = head
         .key(format!("{key}/summary"))
@@ -131,7 +144,7 @@ pub fn fold(
         .key(key)
         .role(Role::Disclosure)
         .ease_height(unfold())
-        .child(head)
+        .child(line(head))
         .children(body)
 }
 
