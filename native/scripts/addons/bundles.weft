@@ -2,7 +2,7 @@
 # Each picture in light, then dark. Run it with `--scale 1`.
 size 1000 760
 press addons
-press page-menu-list:3
+press addons-pages:3
 wait
 settle
 press addons:plugins:open:weather-kit/summary

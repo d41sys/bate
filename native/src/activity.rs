@@ -340,9 +340,7 @@ fn card(cx: &Cx, app: &App, item: &AttentionItem, section: Section, k: &Tokens) 
         .shrink(0.0)
         .child(open.w(0.0).grow(1.0))
         .children(stop);
-    let mut card = col()
-        .key(format!("card-{}", item.conversation))
-        .shrink(0.0);
+    let mut card = col().key(format!("card-{}", item.conversation)).shrink(0.0);
     // What waits for the person is a tile; the rest are rows of the page.
     if needs {
         card = card

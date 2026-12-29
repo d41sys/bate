@@ -259,7 +259,7 @@ fn a_select_opens_with_its_choices_and_shuts_on_escape_and_on_a_press_outside() 
     press(&mut w, LEVEL);
     assert_eq!(
         options_of(&mut w.rt, LEVEL),
-        ["Approvals only", "Briefs and approvals", "Silent"]
+        ["Approvals and problems", "Everything", "Silent"]
     );
     assert!(w.rt.key_down(&KeyEvent::new("Escape")));
     rest(&mut w.rt);
