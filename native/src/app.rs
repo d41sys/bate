@@ -19,7 +19,7 @@ use crate::system::{SystemVoice, Voice, readable};
 use crate::times::{Calendar, Fixed};
 use crate::zone::Zone;
 use std::cell::{OnceCell, RefCell};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 use weft::{Act, DropEvent, DropPhase, FileChoice, KeyEvent, OpenOptions, Proxy, WindowId};
 use weft_md::Markdown;
@@ -140,11 +140,12 @@ pub enum Popover {
     /// The open bot's model and thinking effort.
     Model,
     /// The pages of the screen shown, from its title.
-    Pages,
     /// Read-only context window breakdown (`context_report`).
     Context,
     /// Export options (`format`, `includeTools`, `includeThinking`).
     Export,
+    /// The parts of a bot's settings, to go to one.
+    Parts,
 }
 
 /// A secret as it is typed into a card, and whether the card shows it.
@@ -153,6 +154,9 @@ pub struct Typed {
     pub value: String,
     pub shown: bool,
 }
+
+/// What is shown: the screen, and whose.
+pub type Place = (Screen, Option<String>, Option<String>, Option<String>);
 
 /// What one window holds.
 pub struct App {
@@ -168,7 +172,7 @@ pub struct App {
     pub shown: Vec<Shown>,
     /// The messages that are the first of their day: they say the day too.
     pub days: BTreeSet<i64>,
-    made_from: u64,
+    made_from: (u64, u64),
     /// The Markdown of the replies that were drawn lately: one that streams adds to what is there.
     pub markdown: RefCell<Replies>,
     /// Runs and calls the person opened or folded, by the id of their first entry.
@@ -176,6 +180,11 @@ pub struct App {
     pub calls: HashMap<i64, bool>,
     /// Long messages the person opened.
     pub whole: HashMap<i64, bool>,
+    /// The details of calls, by their blocks' keys, that are shown whole.
+    pub unfolded: HashSet<String>,
+    /// The narrow window's sidebar drawer is open. Only its button opens it; going anywhere,
+    /// pressing what is shown already and widening the window shut it.
+    pub drawer: bool,
     /// What is typed in the message box.
     pub text: String,
     /// When true, the next prompt is sent with `"mode": "plan"` (read-only planning turn).
@@ -184,14 +193,25 @@ pub struct App {
     pub rewind_keep_lesson: bool,
     /// Options chosen in the Export popover (`format`, `includeTools`, `includeThinking`).
     pub export_options: ExportOptions,
-    /// Unsent composer text changed locally since the last `set_draft` flush.
-    draft_dirty: bool,
+    /// What the service has as the draft of the open conversation, as far as the box knows. Whatever
+    /// else is in the box, however it came there, is unsaved: no draft that is read replaces it.
+    saved: String,
+    /// The service dropped the draft `saved` with a message it took, and the box holds it still: it
+    /// is saved again when the conversation is left, but a newer draft replaces it.
+    dropped: bool,
+    /// The conversation `saved` is the draft of, once that is known.
+    saved_in: Option<String>,
+    /// The conversation was opened and its draft is not read yet: nothing is saved over it.
+    unread: bool,
+    /// A new conversation is asked for and not made yet: what is in the box is for that one, and
+    /// not for the one that is still open.
+    anew: bool,
     /// Monotonic counter used to coalesce debounced `set_draft` saves.
     draft_gen: u64,
     /// Last `state.draft_synced` generation applied to `self.text`.
     draft_seen_sync: u64,
-    /// Last `(bot, conversation, text)` saved via `set_draft` to avoid echoing our own writes.
-    draft_last_sent: Option<(String, String, String)>,
+    /// What the box held before the message in `editing` was put in it.
+    aside: String,
     /// Last `(bot, conversation, revision)` for which `mark_seen` was sent.
     seen_sent: Option<(String, String, u64)>,
     nonce_prefix: String,
@@ -215,6 +235,8 @@ pub struct App {
     pub secrets: HashMap<String, Typed>,
     /// The list that is open, if one is.
     pub popover: Option<Popover>,
+    /// The sidebar's row the pointer is on.
+    pub pointed: crate::pointed::Pointed,
     /// What is typed in the model list's search box.
     pub model_query: String,
     /// The conversations list shows the archived ones too.
@@ -236,11 +258,16 @@ pub struct App {
     pub workplaces: crate::workplaces::Page,
     pub plugins: crate::plugins::Page,
     pub changes: crate::changes::Page,
+    pub turn_files: crate::turn_files::Page,
     pub filmstrip: crate::filmstrip::Page,
+    pub call_pictures: crate::call_pictures::Pictures,
     pub projects: crate::projects::Page,
+    /// The rooms of chosen bots, and the dialog that makes one.
+    pub rooms: crate::rooms::Page,
     pub talk: crate::talk::Page,
     pub later: crate::later::Page,
     pub routines: crate::routines::Page,
+    pub jobs: crate::jobs::Page,
     pub memory: crate::memory::Page,
     pub channels: crate::channels::Page,
     pub mail: crate::mail::Page,
@@ -287,7 +314,28 @@ pub fn should_mark_seen(
     !last_sent.is_some_and(|(b, c, r)| b == bot && c == conversation && *r == revision)
 }
 
+/// The words of two messages in one box.
+fn one_after_other(first: &str, then: &str) -> String {
+    let between = if first.is_empty() || then.is_empty() {
+        ""
+    } else {
+        "\n\n"
+    };
+    format!("{first}{between}{then}")
+}
+
 impl App {
+    /// What is shown now.
+    pub fn place(&self) -> Place {
+        let open = self.state.open.as_ref();
+        (
+            self.screen,
+            open.map(|o| o.bot.clone()),
+            open.and_then(|o| o.conversation.clone()),
+            self.project.clone(),
+        )
+    }
+
     /// `want` is a bot to open as soon as the service answers; `now` is the moment the times are
     /// said against, or `None` to follow the system's clock.
     pub fn new(bridge: Bridge, zone: Zone, now: Option<i64>, want: Option<&str>) -> App {
@@ -300,19 +348,25 @@ impl App {
             follow_clock: now.is_none(),
             shown: Vec::new(),
             days: BTreeSet::new(),
-            made_from: u64::MAX,
+            made_from: (u64::MAX, u64::MAX),
             markdown: RefCell::new(Replies::default()),
             runs: HashMap::new(),
             calls: HashMap::new(),
             whole: HashMap::new(),
+            unfolded: HashSet::new(),
+            drawer: false,
             text: String::new(),
             plan_mode: false,
             rewind_keep_lesson: false,
             export_options: ExportOptions::default(),
-            draft_dirty: false,
+            saved: String::new(),
+            dropped: false,
+            saved_in: None,
+            unread: false,
+            anew: false,
             draft_gen: 0,
             draft_seen_sync: 0,
-            draft_last_sent: None,
+            aside: String::new(),
             seen_sent: None,
             nonce_prefix: format!("w{}-{started:x}", std::process::id()),
             sent: 0,
@@ -326,6 +380,7 @@ impl App {
             editing: None,
             secrets: HashMap::new(),
             popover: None,
+            pointed: Default::default(),
             model_query: String::new(),
             archived: false,
             renaming: None,
@@ -341,11 +396,15 @@ impl App {
             workplaces: Default::default(),
             plugins: Default::default(),
             changes: Default::default(),
+            turn_files: Default::default(),
             filmstrip: Default::default(),
+            call_pictures: Default::default(),
             projects: Default::default(),
+            rooms: Default::default(),
             talk: Default::default(),
             later: Default::default(),
             routines: Default::default(),
+            jobs: Default::default(),
             memory: Default::default(),
             channels: Default::default(),
             mail: Default::default(),
@@ -478,41 +537,44 @@ impl App {
         crate::addons::after_lines(self);
         crate::projects::after_lines(self);
         crate::later::follow(self);
-        crate::mail::follow(self);
         crate::routines::sync(self);
+        crate::jobs::sync(self);
         crate::memory::sync(self);
         crate::channels::sync(self);
         self.refold();
+        // The rows it asks for are those of the conversation as it now stands.
+        crate::mail::follow(self);
+        crate::turn_files::follow(self);
         if self.screen == Screen::BotSettings {
             crate::bot_settings::sync(self);
         }
         crate::changes::after(self);
         crate::filmstrip::after_lines(self);
+        crate::call_pictures::after_lines(self);
         crate::palette::after_lines(self);
         crate::newbot::after(self);
+        if self.anew && !self.state.making() {
+            if std::mem::take(&mut self.state.made) {
+                self.anew = false;
+                if !self.text.is_empty() {
+                    self.save_soon();
+                }
+            } else {
+                self.end_anew();
+            }
+        }
         // Hydrate composer draft when the service delivers one (`open_bot` or `draft_changed`),
         // without clobbering active local edits or an edit-rewind in progress.
         if self.state.draft_synced != self.draft_seen_sync {
             self.draft_seen_sync = self.state.draft_synced;
-            if self.editing.is_none() && !self.draft_dirty {
-                let incoming = self.state.draft.as_deref().unwrap_or_default();
-                let open_ids = self
-                    .state
-                    .open
-                    .as_ref()
-                    .and_then(|o| o.conversation.as_ref().map(|c| (o.bot.clone(), c.clone())));
-                let echoed = open_ids.as_ref().is_some_and(|(b, c)| {
-                    self.draft_last_sent
-                        .as_ref()
-                        .is_some_and(|(sb, sc, st)| sb == b && sc == c && st == incoming)
-                });
-                if !echoed && (self.text.is_empty() || !incoming.is_empty()) {
-                    self.text = incoming.to_owned();
-                    if let Some((b, c)) = open_ids {
-                        self.draft_last_sent = Some((b, c, incoming.to_owned()));
-                    }
-                }
+            if self.editing.is_none() && !self.anew {
+                self.read_draft();
             }
+        }
+        // It could not be read: what is written is saved all the same.
+        if self.unread && self.editing.is_none() && self.connected() && !self.state.opening() {
+            self.unread = false;
+            self.save_soon();
         }
         // Mark the open conversation seen on focus/load and whenever new entries arrive while open.
         if self.screen == Screen::Chat && self.state.loaded && !self.state.running {
@@ -523,13 +585,18 @@ impl App {
             self.to_end = true;
         }
         self.was_loaded = self.state.loaded;
-        if let Some(composed) = self.state.compose.take() {
-            let words = !composed.text.is_empty();
-            self.text = composed.text;
-            self.editing = composed.editing;
-            if words {
-                act.focus(COMPOSER);
-            }
+        if let Some(words) = self.state.compose.take() {
+            self.editing = None;
+            self.type_composer(&words);
+            act.focus(COMPOSER);
+        }
+        if let Some((bot, conversation)) = self.state.forked.take() {
+            self.switch(&bot, &conversation);
+        }
+        if self.panel.is_some() {
+            self.state.forget_returned();
+        } else if self.take_returned() {
+            act.focus(COMPOSER);
         }
         if std::mem::take(&mut self.to_end) {
             crate::talk::to_end(self, act);
@@ -538,6 +605,39 @@ impl App {
             act.open_url(url);
         }
         crate::talk::took_in(self, act);
+    }
+
+    /// The messages that did not go are in the box again, if there are any. While one is edited the
+    /// box holds that one, and the others wait until it is over.
+    fn take_returned(&mut self) -> bool {
+        if self.editing.is_some() || self.anew {
+            return false;
+        }
+        let mut returned = self.state.take_returned();
+        let any = !returned.is_empty();
+        // An edit whose message is there still is gone on with, if it has the box to itself.
+        if self.text.is_empty()
+            && self.state.files.is_empty()
+            && let [one] = returned.as_mut_slice()
+        {
+            self.editing = one.instead.take();
+            self.aside.clear();
+        }
+        // Each goes before what is there, so the last one first.
+        for message in returned.iter().rev() {
+            self.take_back(&message.text);
+        }
+        any
+    }
+
+    /// A message that did not go is in the box again, before what was typed since, and its files
+    /// are attached again.
+    fn take_back(&mut self, message: &str) {
+        let (typed, files) = chat::attached(message);
+        for path in files {
+            self.state.attach_again(path);
+        }
+        self.type_composer(&one_after_other(typed, &self.text));
     }
 
     /// `job` runs on the app at the window's next turn, after the view that asks for it has been
@@ -612,12 +712,21 @@ impl App {
 
     /// Makes `shown` and `days` again if the conversation's items changed.
     fn refold(&mut self) {
-        if self.made_from == self.state.revision {
+        let from = (self.state.revision, self.state.sending_revision);
+        if self.made_from == from {
             return;
         }
-        self.made_from = self.state.revision;
+        self.made_from = from;
         self.shown = chat::fold(&self.state.items);
+        self.shown
+            .extend(self.state.sending.iter().map(|s| Shown::Item(s.item())));
         self.days = chat::day_starts(&self.state.items, &self.zone);
+    }
+
+    /// The message with `nonce` was sent from this window: it was on the screen already when the
+    /// service made its entry.
+    pub fn sent_here(&self, nonce: &str) -> bool {
+        nonce.starts_with(&self.nonce_prefix)
     }
 
     /// The bot the person has open.
@@ -629,7 +738,13 @@ impl App {
     /// The mark that the bot works shows under the last message, unless that is a run of calls,
     /// which says so itself.
     pub fn show_working(&self) -> bool {
-        self.working() && !matches!(self.shown.last(), Some(Shown::Run { .. }))
+        // A bot that waits for the person says so in its header, once, and is not at work.
+        self.working()
+            && self.state.questions.is_empty()
+            && !matches!(
+                self.shown.last(),
+                Some(Shown::Run { .. } | Shown::Handover { .. } | Shown::Helpers { .. })
+            )
     }
 
     /// The bot works: a turn runs in the conversation shown, or the service says it is busy.
@@ -649,17 +764,14 @@ impl App {
             self.maybe_mark_seen();
             return;
         }
-        self.flush_draft();
-        // What was read aloud, and what was typed for a card, is for the bot it was in.
-        self.stop_reading();
-        self.cancel_voice_ptt();
+        // A job's terms are about the bot they were opened in.
+        crate::jobs::close(self);
+        self.leave_box();
         let requests = self.state.open(bot, None);
         self.send_all(requests);
         self.forget_view();
-        self.text.clear();
-        self.draft_dirty = false;
-        self.draft_last_sent = None;
-        self.seen_sent = None;
+        self.fill_box();
+        self.unread = true;
         self.refold();
         self.was_loaded = false;
     }
@@ -667,6 +779,7 @@ impl App {
     /// The person opens `bot` from its row or by a key: the page of a bot that is in front
     /// (Routines, Memory, Channels, Settings) stays in front, as `goBot` of the page does.
     pub fn open_keeping_page(&mut self, bot: &str) {
+        self.drawer = false;
         let page = if self.screen.of_bot() {
             self.screen
         } else {
@@ -683,16 +796,10 @@ impl App {
 
     /// The open bot is gone (deleted): no bot is open, and the sheet says so.
     pub fn close_bot(&mut self) {
-        self.flush_draft();
+        self.leave_box();
         self.go(Screen::Chat);
-        self.stop_reading();
-        self.cancel_voice_ptt();
         self.state.close();
         self.forget_view();
-        self.text.clear();
-        self.draft_dirty = false;
-        self.draft_last_sent = None;
-        self.seen_sent = None;
         self.refold();
         self.was_loaded = false;
     }
@@ -713,16 +820,20 @@ impl App {
             }
             return;
         }
-        self.flush_draft();
-        self.stop_reading();
-        self.cancel_voice_ptt();
+        if self.state.open.as_ref().is_none_or(|o| o.bot != bot) {
+            crate::jobs::close(self);
+        }
+        self.switch(bot, conversation);
+    }
+
+    /// Puts `conversation` of `bot` in the place of the open one, whatever page is in front.
+    fn switch(&mut self, bot: &str, conversation: &str) {
+        self.leave_box();
         let requests = self.state.open(bot, Some(conversation));
         self.send_all(requests);
         self.forget_view();
-        self.text.clear();
-        self.draft_dirty = false;
-        self.draft_last_sent = None;
-        self.seen_sent = None;
+        self.fill_box();
+        self.unread = true;
         self.refold();
         self.was_loaded = false;
     }
@@ -734,6 +845,7 @@ impl App {
 
     /// The person opens `project`: the page of a project that is shown, else its Room.
     pub fn open_project(&mut self, project: &str) {
+        self.drawer = false;
         let to = if self.screen.of_project() {
             self.screen
         } else {
@@ -746,16 +858,17 @@ impl App {
         self.go(to);
     }
 
-    /// The project whose pages are shown, as the service lists it.
+    /// The project whose pages are shown, as the service lists it, or the room of chosen bots.
     pub fn project(&self) -> Option<&crate::state::Project> {
         let id = self.project.as_deref()?;
-        self.state.projects.iter().find(|p| p.id == id)
+        (self.state.projects.iter().chain(&self.rooms.list)).find(|p| p.id == id)
     }
 
     /// The person goes to another screen of the sheet. Leaving Settings, a bot's Settings or
     /// Add-ons forgets what they asked for and what was typed in them; coming to one asks for what
     /// it shows. Back to the chat, its scroller goes to its end.
     pub fn go(&mut self, to: Screen) {
+        self.drawer = false;
         let needs_bot = matches!(
             to,
             Screen::BotSettings | Screen::Routines | Screen::Memory | Screen::Channels
@@ -798,8 +911,12 @@ impl App {
     /// The sheet shows the chat again, and what the screen it leaves asked for is forgotten.
     /// Returns the screen that was shown.
     fn leave_screen(&mut self) -> Screen {
+        self.drawer = false;
         let shown = std::mem::replace(&mut self.screen, Screen::Chat);
+        // A routine's dialog over the conversation belongs to the bot that was open.
+        self.routines.ask = None;
         if shown == Screen::Settings {
+            crate::claude_key::end(self);
             crate::forms::wipe_string(&mut self.settings.profile_api_key);
         } else if shown == Screen::BotSettings {
             crate::forms::wipe_string(&mut self.bot_settings.secret_value);
@@ -825,13 +942,21 @@ impl App {
         self.runs.clear();
         self.calls.clear();
         self.whole.clear();
+        self.unfolded.clear();
         self.editing = None;
+        self.text.clear();
+        self.saved.clear();
+        self.dropped = false;
+        self.saved_in = None;
+        self.unread = false;
+        self.seen_sent = None;
         self.rewind_keep_lesson = false;
         self.plan_mode = false;
         self.secrets.clear();
         self.close_popover();
         crate::talk::forget(self);
         crate::changes::forget(self);
+        crate::turn_files::leave(self);
         crate::filmstrip::forget(self);
         crate::later::leave(self);
         crate::later::follow(self);
@@ -840,30 +965,42 @@ impl App {
 
     /// The person starts a new conversation with the open bot.
     pub fn new_conversation(&mut self) {
-        self.flush_draft();
         self.leave_screen();
-        self.stop_reading();
-        self.cancel_voice_ptt();
         let requests = self.state.new_conversation();
-        self.send_all(requests);
-        self.forget_view();
-        self.text.clear();
-        self.draft_dirty = false;
-        self.draft_last_sent = None;
-        self.seen_sent = None;
+        self.start_anew(requests);
     }
 
     /// Starts a new temporary (ephemeral) off-the-record conversation with the open bot.
     pub fn new_ephemeral_conversation(&mut self) {
-        self.flush_draft();
         self.leave_screen();
         let requests = self.state.new_ephemeral_conversation();
+        self.start_anew(requests);
+    }
+
+    /// `requests` ask for a new conversation. With none there is no connection: the open one stays.
+    fn start_anew(&mut self, requests: Vec<String>) {
+        if requests.is_empty() {
+            return;
+        }
+        // Asked again before the first is made: the box is that one's already.
+        if self.anew {
+            self.send_all(requests);
+            return;
+        }
+        // The draft goes first: it is that of the conversation which is the current one until then.
+        self.leave_box();
         self.send_all(requests);
         self.forget_view();
-        self.text.clear();
-        self.draft_dirty = false;
-        self.draft_last_sent = None;
-        self.seen_sent = None;
+        self.anew = true;
+    }
+
+    /// No new conversation is made, or the person does not wait for it: the box is that of the open
+    /// one again, with what was typed meanwhile after its draft.
+    fn end_anew(&mut self) {
+        self.anew = false;
+        let typed = std::mem::take(&mut self.text);
+        self.fill_box();
+        self.type_composer(&one_after_other(&self.text, &typed));
     }
 
     /// Metadata of the open conversation from `list_conversations`, if known.
@@ -932,8 +1069,8 @@ impl App {
         }
     }
 
-    /// Updates composer text and schedules a debounced `set_draft` sync (skipped while editing an
-    /// earlier message so the saved conversation draft is not overwritten).
+    /// Puts `new` in the box, whoever wrote it (typed, dictated, chosen), and saves it as the draft
+    /// when nothing follows for a moment; not while a message is edited, which is no draft.
     pub fn type_composer(&mut self, new: &str) {
         if self.text == new {
             return;
@@ -942,14 +1079,19 @@ impl App {
         if self.editing.is_some() || self.state.open.is_none() {
             return;
         }
-        self.draft_dirty = true;
+        self.save_soon();
+    }
+
+    /// The draft is saved when nothing is typed for a moment.
+    fn save_soon(&mut self) {
         self.draft_gen = self.draft_gen.wrapping_add(1);
         let gen_id = self.draft_gen;
         if let Some(proxy) = self.proxy.get().cloned() {
             std::thread::spawn(move || {
                 std::thread::sleep(std::time::Duration::from_millis(450));
                 proxy.send(move |app: &mut App, _| {
-                    if app.draft_gen == gen_id && app.draft_dirty {
+                    // What the service dropped is saved when it is left, not by a pause begun before.
+                    if app.draft_gen == gen_id && app.text != app.saved {
                         app.flush_draft();
                     }
                 });
@@ -957,31 +1099,110 @@ impl App {
         }
     }
 
-    /// Immediately persists any unsaved composer draft for the open conversation via `set_draft`.
+    /// Saves what is in the box as the draft of the open conversation, if the service has it not.
     pub fn flush_draft(&mut self) {
-        if !self.draft_dirty || self.editing.is_some() {
+        if self.dropped && self.text == self.saved && self.was_sent() {
+            self.dropped = false;
+        }
+        // Too long to be saved: it stays what the box has.
+        if self.editing.is_some()
+            || self.anew
+            || self.unread
+            || (self.text == self.saved && !self.dropped)
+            || self.text.len() > crate::state::MAX_DRAFT_BYTES
+        {
             return;
         }
         let Some(open) = self.state.open.clone() else {
-            self.draft_dirty = false;
             return;
         };
-        let conv = open.conversation.clone();
-        let text = self.text.clone();
-        let key = (
-            open.bot.clone(),
-            conv.clone().unwrap_or_default(),
-            text.clone(),
-        );
-        self.draft_dirty = false;
-        if self.draft_last_sent.as_ref() == Some(&key) {
+        let requests = self
+            .state
+            .set_draft(&open.bot, open.conversation.as_deref(), &self.text);
+        self.saved.clone_from(&self.text);
+        self.dropped = false;
+        self.send_all(requests);
+    }
+
+    /// The box of the conversation just opened has the draft it was last known to have, until the
+    /// service says what it is.
+    fn fill_box(&mut self) {
+        self.state.draft_here().clone_into(&mut self.saved);
+        self.text.clone_from(&self.saved);
+        self.dropped = false;
+        self.saved_in = self.open_conversation_id().map(str::to_owned);
+    }
+
+    /// The draft of the open conversation was read. It replaces what the box holds only if nothing
+    /// was written there since that was saved.
+    fn read_draft(&mut self) {
+        let draft = self.state.draft_here().to_owned();
+        let here = self.open_conversation_id().map(str::to_owned);
+        let was_in = std::mem::replace(&mut self.saved_in, here);
+        let first = std::mem::take(&mut self.unread);
+        // Too long to be saved there, it stays in the box.
+        if was_in.is_some()
+            && was_in != self.saved_in
+            && !self.saved.is_empty()
+            && self.text.len() <= crate::state::MAX_DRAFT_BYTES
+        {
+            // Another device made another conversation the current one: the box had the draft of the
+            // old one, which keeps it with what was added.
+            if self.text != self.saved
+                && let Some(bot) = self.state.open.as_ref().map(|open| open.bot.clone())
+            {
+                let requests = self.state.set_draft(&bot, was_in.as_deref(), &self.text);
+                self.send_all(requests);
+            }
+            self.text.clone_from(&draft);
+            self.saved = draft;
+            self.dropped = false;
             return;
         }
-        let requests = self.state.set_draft(&open.bot, conv.as_deref(), &text);
-        if !requests.is_empty() {
-            self.draft_last_sent = Some(key);
-            self.send_all(requests);
+        let untouched = self.text == self.saved;
+        self.dropped = untouched && draft.is_empty() && !self.text.is_empty() && !self.was_sent();
+        if self.dropped {
+            return;
         }
+        let unseen = std::mem::replace(&mut self.saved, draft).is_empty();
+        if untouched {
+            self.text.clone_from(&self.saved);
+        } else if first {
+            // Written before there was a draft to see: it goes after it.
+            if unseen {
+                self.text = one_after_other(&self.saved, &self.text);
+            }
+            self.save_soon();
+        }
+    }
+
+    /// What the box holds is a message of the open conversation, or waits in its queue: another
+    /// window sent it.
+    fn was_sent(&self) -> bool {
+        let words = self.text.trim();
+        let is = |message: &str| chat::attached(message).0.trim() == words;
+        self.state.queue.iter().any(|queued| is(&queued.text))
+            || (self.state.items.iter().rev())
+                .any(|item| matches!(item, chat::Item::User(said) if is(&said.text)))
+    }
+
+    fn open_conversation_id(&self) -> Option<&str> {
+        self.state.open.as_ref()?.conversation.as_deref()
+    }
+
+    /// The conversation is about to be left: what its box holds is saved, and of an edit what it
+    /// held before. What is read aloud and what is dictated are for the conversation they began in.
+    fn leave_box(&mut self) {
+        self.stop_reading();
+        self.cancel_voice_ptt();
+        if self.anew {
+            self.end_anew();
+        }
+        self.unread = false;
+        if self.editing.is_some() {
+            self.end_edit();
+        }
+        self.flush_draft();
     }
 
     /// What the next message says: the box's words, with the files that went to the service
@@ -1014,7 +1235,7 @@ impl App {
 
     /// A change to the conversation can be made now: the bot is not at work and none is half done.
     pub fn free(&self) -> bool {
-        !self.working() && !self.state.changing()
+        !self.working() && !self.state.changing() && !self.anew
     }
 
     pub(crate) fn nonce(&mut self) -> String {
@@ -1044,13 +1265,16 @@ impl App {
     }
 
     /// The newest message of the person's that the bot still has: its `nonce` and words. None
-    /// when there is none, or the bot cannot go back.
+    /// when there is none, another bot caused the newest prompt, or the bot cannot go back.
     pub fn last_prompt(&self) -> Option<(String, String)> {
         if !self.can_go_back() {
             return None;
         }
         self.state.items.iter().rev().find_map(|item| match item {
-            Item::User(said) => Some((!said.past).then(|| (said.nonce.clone(), said.text.clone()))),
+            Item::User(said) => Some(
+                (!said.past && crate::handover::carried(&said.nonce).is_none())
+                    .then(|| (said.nonce.clone(), said.text.clone())),
+            ),
             _ => None,
         })?
     }
@@ -1061,8 +1285,15 @@ impl App {
             return;
         }
         let nonce = self.nonce();
-        let requests = self.state.send("Continue.", &nonce);
+        let mut requests = self.state.send("Continue.", &nonce);
+        if let (false, Some(open)) = (requests.is_empty(), self.state.open.clone()) {
+            requests.extend(
+                self.state
+                    .draft_again(&open.bot, open.conversation.as_deref()),
+            );
+        }
         self.send_all(requests);
+        self.refold();
         self.to_end = true;
     }
 
@@ -1072,16 +1303,29 @@ impl App {
         if !self.free() || !self.can_go_back() {
             return;
         }
-        self.editing = Some(entry.to_owned());
-        self.text = text.to_owned();
+        self.flush_draft();
+        let was = std::mem::replace(&mut self.text, text.to_owned());
+        if self.editing.replace(entry.to_owned()).is_none() {
+            self.aside = was;
+        }
         act.focus(COMPOSER);
     }
 
     /// Cancel, on the line that says a message is being edited.
     pub fn cancel_edit(&mut self) {
+        self.end_edit();
+        self.take_returned();
+    }
+
+    /// The box holds again what it held before a message was edited in it.
+    fn end_edit(&mut self) {
         self.editing = None;
         self.rewind_keep_lesson = false;
-        self.text.clear();
+        self.text = std::mem::take(&mut self.aside);
+        // Another window may have changed it meanwhile. One that is still to be read comes later.
+        if !(self.unread && self.state.opening()) {
+            self.read_draft();
+        }
     }
 
     /// Fork on a message of the person's: a new conversation from before it, with its words in the
@@ -1093,8 +1337,10 @@ impl App {
         let keep = self.rewind_keep_lesson;
         let requests = self.state.fork_with_lesson(entry, text, keep);
         self.send_all(requests);
-        self.editing = None;
         self.rewind_keep_lesson = false;
+        if self.editing.is_some() {
+            self.end_edit();
+        }
     }
 
     /// The bot goes on from a summary of the older messages: offered while it can take one.
@@ -1140,6 +1386,18 @@ impl App {
 
     /// The rows of the model list for what is typed in its search box.
     pub fn model_choices(&self) -> models::Choices {
+        // An installed agent takes the names it listed, and no other.
+        if let Some(offered) = self.bot().and_then(crate::state::Bot::offered) {
+            let query = self.model_query.trim().to_lowercase();
+            let models = (offered.models.iter())
+                .filter(|m| m.name.to_lowercase().contains(&query))
+                .map(|m| m.value.clone())
+                .collect();
+            return models::Choices {
+                models,
+                typed: None,
+            };
+        }
         let seen: Vec<String> = self
             .state
             .bots
@@ -1155,10 +1413,15 @@ impl App {
 
     /// The open bot uses `model` from its next model call (empty: the app's default).
     pub fn pick_model(&mut self, model: &str) {
-        let effort = self
+        let mut effort = self
             .bot()
             .and_then(|b| b.effort.clone())
             .unwrap_or_default();
+        if let Some(offered) = self.bot().and_then(crate::state::Bot::offered)
+            && !offered.efforts.iter().any(|e| e.value == effort)
+        {
+            effort.clear();
+        }
         let requests = self.state.set_model(model, &effort);
         self.send_all(requests);
         self.close_popover();
@@ -1166,8 +1429,15 @@ impl App {
 
     /// The thinking effort of the model the open bot has (`""`: the default one).
     pub fn pick_effort(&mut self, effort: &str) {
-        let model = self.bot().and_then(|b| b.model.clone()).unwrap_or_default();
-        if model.is_empty() || !EFFORTS.contains(&effort) && !effort.is_empty() {
+        let Some(bot) = self.bot() else {
+            return;
+        };
+        let model = bot.chosen_model().to_owned();
+        let known = match bot.offered() {
+            Some(offered) => offered.efforts.iter().any(|e| e.value == effort),
+            None => effort.is_empty() || EFFORTS.contains(&effort),
+        };
+        if model.is_empty() || !known {
             return;
         }
         let requests = self.state.set_model(&model, effort);
@@ -1471,7 +1741,8 @@ impl App {
         if let Some(transcript) = self.voice_ptt.on_event(generation, event)
             && !transcript.is_empty()
         {
-            self.text = crate::voice::append_transcript(&self.text, &transcript);
+            let words = crate::voice::append_transcript(&self.text, &transcript);
+            self.type_composer(&words);
             act.focus(COMPOSER);
         }
     }
@@ -1522,8 +1793,8 @@ impl App {
     /// The person sends what is in the message box. While the bot works the service queues the
     /// message, or, with `steer`, it goes into the turn that runs (not for an installed agent,
     /// which cannot take it). A message while a question waits denies the question: "not this,
-    /// do that", and the bot reads it as a steer. A message that replaces another (Edit) stays in
-    /// the box until the service has it. True when it went.
+    /// do that", and the bot reads it as a steer. After a message that replaces another (Edit) the
+    /// box holds again what it held before. True when it went.
     pub fn submit(&mut self, steer: bool) -> bool {
         let message = self.message();
         let Some(bot) = self.bot() else {
@@ -1534,6 +1805,7 @@ impl App {
             || self.state.open.is_none()
             || self.state.uploading()
             || self.state.changing()
+            || self.anew
             || crate::first_run::signs_in(self, bot)
         {
             return false;
@@ -1572,7 +1844,10 @@ impl App {
             self.stop_reading();
             self.cancel_voice_ptt();
             self.send_all(requests);
-            self.rewind_keep_lesson = false;
+            self.end_edit();
+            self.state.files.clear();
+            self.state.compacted = false;
+            self.refold();
             self.to_end = true;
             return true;
         }
@@ -1588,16 +1863,12 @@ impl App {
         self.cancel_voice_ptt();
         self.send_all(requests);
         self.text.clear();
-        self.draft_dirty = false;
-        if let Some(open) = &self.state.open {
-            self.draft_last_sent = Some((
-                open.bot.clone(),
-                open.conversation.clone().unwrap_or_default(),
-                String::new(),
-            ));
-        }
+        self.saved.clear();
+        self.dropped = false;
+        self.state.draft_sent();
         self.state.files.clear();
         self.state.compacted = false;
+        self.refold();
         self.to_end = true;
         true
     }

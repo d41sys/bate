@@ -5,7 +5,7 @@
 //! (what was asked of an adapter) and what it asks of the service when it is shown: the keys of
 //! all of it start `bot:<id>:` and are forgotten when the screen is left.
 
-use crate::app::App;
+use crate::app::{App, Popover};
 use crate::bot_settings_access as access;
 use crate::bot_settings_engine::{self as engine, Ask};
 use crate::bot_settings_export as export;
@@ -13,12 +13,13 @@ use crate::bot_settings_look as look;
 use crate::bot_settings_perms as perms;
 use crate::bot_settings_rows::{Ctx, key};
 use crate::bot_settings_usage as usage;
-use crate::forms;
+use crate::icons::{Glyph, sign};
 use crate::resource::Resource;
 use crate::state::{Bot, ExtraFolder};
 use crate::tokens::*;
+use crate::{controls, forms, lists};
 use serde_json::json;
-use weft::{Cx, El, col, el};
+use weft::{Cx, El, Role, Side, col, el};
 
 type V = El<App>;
 
@@ -37,6 +38,9 @@ pub struct Page {
     pub secret_error: Option<String>,
     /// Whether the "Add folder" control creates a read-write mount (defaults to read-only).
     pub extra_folder_writable: bool,
+    /// The part last chosen in the list of them, and where the page stood once it
+    /// got there: scrolled on from there, no part is marked.
+    part: Option<(&'static str, Option<f32>)>,
 }
 
 impl Drop for Page {
@@ -48,7 +52,7 @@ impl Drop for Page {
 /// What of a bot a typed text stands for until it is saved.
 #[derive(Debug, Clone, PartialEq)]
 struct Seen {
-    look: (String, String, String, String, u32),
+    look: (String, String, String, String, String, u32),
     hosts: Vec<String>,
     agent: Vec<String>,
     fast_model: Option<String>,
@@ -61,6 +65,7 @@ impl Seen {
             look: (
                 bot.name.clone(),
                 bot.instructions.clone(),
+                bot.about.clone(),
                 bot.avatar.clone(),
                 bot.color.clone(),
                 bot.step_limit,
@@ -113,6 +118,10 @@ pub fn enter(app: &mut App) -> Vec<String> {
             &["bots_changed"],
         ));
     }
+    let on_claude = app.bot().and_then(|b| b.agent.as_deref());
+    if on_claude.is_some_and(crate::claude_plan::is_claude) {
+        crate::claude_plan::look(app);
+    }
     app.watch(Resource::new(
         key(&id, "agents"),
         "list_agents",
@@ -163,7 +172,7 @@ pub fn sync(app: &mut App) {
         return;
     };
     if before.look != now.look {
-        for name in ["name", "instructions", "avatar", "color", "rounds"] {
+        for name in ["name", "instructions", "about", "avatar", "color", "rounds"] {
             app.forms.forget(&key(&bot.id, name));
         }
     }
@@ -195,27 +204,106 @@ pub fn sync(app: &mut App) {
 /// What is under the header of the open bot (`bot`).
 pub fn screen(app: &App, ui: &Cx, k: &Tokens, bot: &Bot) -> V {
     let cx = Ctx { app, ui, k, bot };
-    let mut groups = vec![look::pause(cx), look::the_bot(cx), look::check(cx)];
+    // The part the list led to takes the focus, so that Tab goes on inside it.
+    let current = app.bot_settings.part.map(|(part, _)| part);
+    let led = |id: &str, group: V| match current == Some(id) {
+        true => group.focusable().focus_ring(k.accent),
+        false => group,
+    };
+    let mut groups = vec![
+        look::pause(cx),
+        led("bot", look::the_bot(cx)),
+        look::check(cx),
+    ];
     groups.extend(look::fallback(cx));
-    groups.push(usage::tokens(cx));
-    groups.push(perms::may(cx));
+    groups.push(led("tokens", usage::tokens(cx)));
+    groups.push(led("may", perms::may(cx)));
     groups.extend(perms::always(cx));
     groups.extend(perms::in_conversation(cx));
     groups.extend(perms::blocked(cx));
     groups.extend(perms::history(cx));
-    groups.push(perms::secrets(cx));
-    groups.push(access::files_and_network(cx));
+    groups.push(led("secrets", perms::secrets(cx)));
+    groups.push(led("files", access::files_and_network(cx)));
     groups.extend(access::browser(cx));
-    groups.extend(engine::engine(cx));
-    groups.push(export::export(cx));
-    groups.push(export::delete(cx));
+    groups.extend(engine::engine(cx).map(|group| led("engine", group)));
+    groups.push(led("export", export::export(cx)));
+    groups.push(led("delete", export::delete(cx)));
     // `.group` has a margin above it, the first too: the page's own padding is part of it.
     forms::page(
-        "bot-settings",
+        PAGE,
         THREAD_W,
         col()
             .child(el().h(SPACE_5 - SPACE_2).shrink(0.0))
             .child(forms::stack(groups))
             .child(el().h(SPACE_5 - SPACE_2).shrink(0.0)),
+    )
+    .on_scroll(|app: &mut App, at| {
+        let y = at.offset.y;
+        app.bot_settings.part = match app.bot_settings.part {
+            Some((part, None)) => Some((part, Some(y))),
+            Some((_, Some(got))) if (got - y).abs() > 4.0 => None,
+            kept => kept,
+        };
+    })
+}
+
+const PAGE: &str = "bot-settings";
+
+/// The page is long: its main groups, each a choice of the header's list.
+const PARTS: [(&str, &str); 8] = [
+    ("bot", "The bot"),
+    ("tokens", "Tokens"),
+    ("may", "What it may do"),
+    ("secrets", "Secrets"),
+    ("files", "Files"),
+    ("engine", "Engine"),
+    ("export", "Export"),
+    ("delete", "Delete"),
+];
+
+const PARTS_CHIP: &str = "bot-settings-parts";
+
+/// The chip at the end of the header, where a chat has its conversations: pressed, the list of
+/// the page's parts.
+pub fn parts_chip(k: &Tokens) -> V {
+    let label = "Go to a part of the settings".to_owned();
+    lists::chip(k, PARTS_CHIP, label, "Go to", CONTROL_H_SMALL, true)
+        .on_press(|app: &mut App| app.toggle(Popover::Parts))
+}
+
+/// The list the chip opens: a press brings the part to the top of the page.
+pub fn parts_list(app: &App, ui: &Cx, k: &Tokens) -> Option<V> {
+    let bot = app.bot()?;
+    let has_engine = engine::there(Ctx { app, ui, k, bot });
+    let current = app.bot_settings.part.map(|(part, _)| part);
+    let rows = PARTS
+        .into_iter()
+        .filter(|(id, _)| has_engine || *id != "engine")
+        .map(|(id, label)| {
+            lists::pick_row(k, format!("bot-settings-jump-{id}"), label)
+                .on_press_with(move |app: &mut App, act| {
+                    app.close_popover();
+                    app.bot_settings.part = Some((id, None));
+                    // From the end, so that the group comes to the top and not to the bottom.
+                    act.scroll_to_end(PAGE);
+                    act.scroll_into_view(format!("group-{id}"));
+                    act.focus(format!("group-{id}"));
+                })
+                .child(controls::words(label, SIZE_UI, LEADING, k.fg))
+                .children(
+                    (current == Some(id)).then(|| sign(Glyph::Check, ICON, k.fg_muted).shrink(0.0)),
+                )
+        });
+    Some(
+        lists::popover(
+            k,
+            "bot-settings-parts-list",
+            "Parts of the settings",
+            PARTS_CHIP,
+            Side::Bottom,
+            SPACE_1,
+        )
+        .w(CHIP_W)
+        .child(col().role(Role::List).label("Parts").children(rows)),
     )
 }

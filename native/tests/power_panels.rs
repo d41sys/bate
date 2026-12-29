@@ -93,6 +93,7 @@ fn provider_profile_crud_sends_set_and_delete_and_wipes_key_buffer() {
         });
 
     press(&mut w, "settings");
+    category(&mut w, "model");
     idle(&mut w);
 
     // 1. Create profile with masked API key.
@@ -296,7 +297,8 @@ fn routine_dry_run_notepad_and_output_schema_wire_exact_rpcs() {
     idle(&mut w);
 
     // 1. Dry-run ("Test run") -> calls test_routine and shows preview.
-    press(&mut w, "routine-r1-dry-run");
+    press(&mut w, "routine-r1-more");
+    press(&mut w, "routine-r1-menu:1");
     idle(&mut w);
     let test_reqs = requests_of(&w.service, "test_routine");
     assert_eq!(test_reqs.len(), 1);
@@ -333,6 +335,7 @@ fn routine_dry_run_notepad_and_output_schema_wire_exact_rpcs() {
 
     // 3. Routine dialog with optional structured outputSchema.
     press(&mut w, "routines-new");
+    press(&mut w, "routines:dialog:more/summary");
     type_into(&mut w, "routines:dialog:name", "Structured check");
     type_into(&mut w, "routines:dialog:prompt", "Check orchard moisture.");
     type_into(
@@ -464,7 +467,7 @@ fn connector_retry_and_briefs_history_wire_exact_rpcs() {
     // 2. Briefs History tab in Activity -> list_briefs + act_brief.
     press(&mut w, "activity");
     idle(&mut w);
-    press(&mut w, "activity-tab-briefs");
+    press(&mut w, "activity-tab:1");
     idle(&mut w);
     let brief_reqs = requests_of(&w.service, "list_briefs");
     assert!(
@@ -577,7 +580,7 @@ fn plugins_and_recipes_panel_lists_previews_and_installs_bundles_and_recipes() {
     assert!(shows(&mut w.rt, "Weather Kit"));
     assert!(shows(&mut w.rt, "Running"));
     assert!(shows(&mut w.rt, "Morning Brief"));
-    assert!(shows(&mut w.rt, "weather-kit (installed)"));
+    assert!(shows(&mut w.rt, "Uses the weather-kit add-on"));
 
     // Preview local .mcpb plugin bundle.
     type_into(&mut w, "addons:plugins:path", "/tmp/calendar-kit.mcpb");
@@ -912,7 +915,7 @@ fn a_brief_action_stands_the_same_in_chat_history_and_today_and_after_a_new_wind
     assert!(shows(&mut w.rt, words));
     assert!(!has_key(&mut w.rt, "today-brief-c-a1-approve"));
     press(&mut w, "activity");
-    press(&mut w, "activity-tab-briefs");
+    press(&mut w, "activity-tab:1");
     idle(&mut w);
     assert!(shows(&mut w.rt, words));
     assert!(!has_key(&mut w.rt, "activity-brief-c-a1-approve"));
@@ -939,7 +942,7 @@ fn a_brief_action_stands_the_same_in_chat_history_and_today_and_after_a_new_wind
     assert!(shows(&mut again.rt, words), "{:?}", texts(&mut again.rt));
     assert!(!has_key(&mut again.rt, "brief-c-a1-approve"));
     press(&mut again, "activity");
-    press(&mut again, "activity-tab-briefs");
+    press(&mut again, "activity-tab:1");
     listed_again(&mut again);
     assert!(shows(&mut again.rt, words), "{:?}", texts(&mut again.rt));
     assert!(!has_key(&mut again.rt, "activity-brief-c-a1-approve"));
@@ -1110,15 +1113,24 @@ fn a_bot_opened_before_the_bots_are_listed_is_not_replaced_by_today() {
 }
 
 #[test]
-fn the_pending_decisions_say_which_of_them_activity_counts() {
+fn what_waits_on_today_is_one_list_and_a_brief_leaves_it_once_it_is_decided() {
     let (midnight, _) = made_up_day();
     let (mut w, _) = today_world(json!({"runs": [], "spend": [], "briefs": [
         brief_card("new", midnight + 1, vec![brief_action("pending", 1)]),
+        brief_card("done", midnight + 1, vec![brief_action("completed", 1)]),
         brief_card("old", midnight - 90_000_000, vec![brief_action("pending", 1)])]}));
-    assert!(shows(&mut w.rt, "1 needs you"));
-    let says = "3 decisions wait for you: 1 approval, which Activity counts, \
-                and 2 Brief actions (1 in today's brief above).";
-    assert!(shows(&mut w.rt, says), "{:?}", texts(&mut w.rt));
+    let list = by_key(&mut w.rt, "group-today-needs");
+    let read = by_key(&mut w.rt, "group-today-brief");
+    let of = |w: &mut World, key: &str| by_key(&mut w.rt, key);
+    for waits in ["today-ask-c-b3", "today-brief-b1-new", "today-brief-b1-old"] {
+        let at = of(&mut w, waits);
+        assert!(
+            at.y >= list.y && at.y + at.h <= list.y + list.h + 0.5,
+            "{waits} is in the list"
+        );
+    }
+    assert!(of(&mut w, "today-brief-b1-done").y > read.y);
+    assert!(read.y > list.y + list.h);
 }
 
 #[test]
@@ -1135,7 +1147,7 @@ fn an_approval_on_today_is_inset_as_the_brief_cards_beside_it() {
         let last = by_key(&mut w.rt, key);
         of.y + of.h - (last.y + last.h)
     };
-    let under_action = below(&mut w, brief, "today-study-b1-old");
+    let under_action = below(&mut w, brief, "today-brief-old-a1");
     let under_button = below(&mut w, asked, "answer-q-bram-Approve");
     close(under_button, under_action, "bottom");
 }
@@ -1204,7 +1216,7 @@ fn last_of(w: &World, command: &str) -> Value {
 fn today_shows_the_whole_diff_of_a_note_change_and_approves_the_revision_shown() {
     let mut w = notes_today(vec![note_change("n1", "pending", 3, json!({}))]);
     for words in [
-        "Note changes",
+        "Needs you",
         "Projects/plan 2.md",
         "old line",
         "new line",
@@ -1212,7 +1224,6 @@ fn today_shows_the_whole_diff_of_a_note_change_and_approves_the_revision_shown()
     ] {
         assert!(shows(&mut w.rt, words), "{words}: {:?}", texts(&mut w.rt));
     }
-    assert!(shows(&mut w.rt, "1 note change waits for you below."));
     press(&mut w, "today-note-n1-approve");
     idle(&mut w);
     assert_eq!(
@@ -1357,6 +1368,7 @@ fn choosing_a_vault_shows_what_it_takes_away_and_who_reads_it_before_it_is_used(
             "warnings": ["A program you run yourself can still change it."], "accept": "abc"}),
     );
     press(&mut w, "settings");
+    category(&mut w, "vault");
     idle(&mut w);
     choose_vault_folder(&mut w, "/Users/made-up/Vault");
     assert_eq!(
@@ -1387,6 +1399,7 @@ fn a_folder_that_cannot_be_a_vault_says_which_bot_and_setting_and_is_not_offered
             "losses": [], "warnings": [], "accept": "abc"}),
     );
     press(&mut w, "settings");
+    category(&mut w, "vault");
     idle(&mut w);
     choose_vault_folder(&mut w, "/Users/made-up/Vault");
     assert!(shows(&mut w.rt, what), "{:?}", texts(&mut w.rt));
@@ -1402,6 +1415,7 @@ fn a_chosen_vault_is_shared_or_left_from_settings() {
             "blocked": "Bram has the whole disk, so turn it off first."}}),
     );
     press(&mut w, "settings");
+    category(&mut w, "vault");
     idle(&mut w);
     for words in ["/Users/made-up/Vault", "Bram has the whole disk"] {
         assert!(shows(&mut w.rt, words), "{words}: {:?}", texts(&mut w.rt));
@@ -1603,4 +1617,31 @@ fn a_line_of_a_note_change_that_wraps_is_shown_to_its_end() {
     )]);
     let short = by_key(&mut w.rt, "note-line-n1-1").h;
     assert_eq!(by_key(&mut w.rt, "note-line-n1-2").h, 2.0 * short);
+}
+
+#[test]
+fn today_puts_what_waits_first_and_gives_an_empty_part_no_heading_of_its_own() {
+    let (midnight, _) = made_up_day();
+    let (mut w, listed) = today_world(json!({"runs": [], "spend": [], "briefs": [
+        brief_card("new", midnight + 1, vec![brief_action("completed", 1)])]}));
+    assert!(
+        by_key(&mut w.rt, "group-today-needs").y < by_key(&mut w.rt, "group-today-brief").y,
+        "what waits for the person comes before what there is to read"
+    );
+    for empty in ["group-today-runs", "group-today-spend"] {
+        assert!(
+            !has_key(&mut w.rt, empty),
+            "{empty} has nothing: no heading"
+        );
+    }
+    for says in ["No runs since 6 pm yesterday.", "Nothing spent today."] {
+        assert!(shows(&mut w.rt, says), "{says} is still said");
+    }
+    *listed.lock().expect("lock") = json!({"runs": [], "spend": [], "briefs": []});
+    press(&mut w, "activity");
+    idle(&mut w);
+    press(&mut w, "today");
+    idle(&mut w);
+    assert!(has_key(&mut w.rt, "today-quiet"));
+    assert!(shows(&mut w.rt, "No brief yet today."));
 }

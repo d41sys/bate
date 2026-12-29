@@ -4,8 +4,8 @@
 use crate::addons;
 use crate::app::App;
 use crate::ask;
+use crate::attention;
 use crate::bot_settings_usage::{Tally, token_count};
-use crate::brief;
 use crate::controls::words;
 use crate::forms::{self, Kind};
 use crate::notes;
@@ -17,9 +17,10 @@ use crate::times::Calendar;
 use crate::tokens::*;
 use crate::view::avatar;
 use proto::brief::{ActionStatus, BriefCard};
+use proto::routines::Miss;
 use serde::Deserialize;
 use serde_json::json;
-use weft::{Align, Edges, El, col, row};
+use weft::{Align, Cx, Edges, El, Justify, col, el, row};
 
 type V = El<App>;
 
@@ -38,6 +39,17 @@ struct Listed {
     briefs: Vec<BriefCard>,
     runs: Vec<Ran>,
     spend: Vec<Spend>,
+    #[serde(default)]
+    missed: Vec<Missed>,
+}
+
+/// A routine that did not run and is not yet answered.
+#[derive(Debug, Deserialize)]
+struct Missed {
+    bot: String,
+    routine: String,
+    name: String,
+    miss: Miss,
 }
 
 #[derive(Debug, Deserialize)]
@@ -87,6 +99,7 @@ pub fn enter(app: &mut App) -> Vec<String> {
     app.today = day_of(app);
     let mut lines = app.state.watch(resource(app.today));
     lines.extend(app.state.watch(notes::resource()));
+    lines.extend(app.state.watch(crate::jobs::resource()));
     lines.extend(study::enter(app));
     lines
 }
@@ -154,10 +167,21 @@ pub fn pause_report(app: &App) -> Vec<String> {
     says
 }
 
-pub fn view(app: &App, k: &Tokens) -> V {
-    let header = forms::page_header(k, "Today", None, Vec::new());
+pub fn view(app: &App, cx: &Cx, k: &Tokens) -> V {
+    let header = crate::pages::header(
+        app,
+        cx,
+        k,
+        crate::pages::page_title(k, "Today"),
+        Some(crate::pages::line(
+            k,
+            "What needs you, and what your bots did.",
+        )),
+        Vec::new(),
+        None,
+    );
     let content = match app.state.pages.value::<Listed>(LISTED) {
-        Some(listed) => sections(app, k, &listed),
+        Some(listed) => sections(cx, app, k, &listed),
         None => col()
             .gap(SPACE_2)
             .child(forms::loading(app, k, LISTED).unwrap_or_else(|| forms::note(k, "Loading…"))),
@@ -182,7 +206,7 @@ pub fn view(app: &App, k: &Tokens) -> V {
         .child(forms::page("today-page", THREAD_W, content))
 }
 
-fn sections(app: &App, k: &Tokens, listed: &Listed) -> V {
+fn sections(cx: &Cx, app: &App, k: &Tokens, listed: &Listed) -> V {
     if app.state.bots.is_empty() {
         return forms::note(k, "No bots yet. Make one with ⌘N.");
     }
@@ -194,44 +218,106 @@ fn sections(app: &App, k: &Tokens, listed: &Listed) -> V {
     }
     // A group's rows touch; the cards and tiles of this page are apart.
     let group = |id: &str, title: &str, rows: Vec<V>| {
-        forms::group(k, id, title, vec![col().gap(SPACE_2).children(rows)])
+        forms::section(k, id, title, col().gap(SPACE_2).children(rows))
     };
     let day = app.today.day_start;
-    let changes = notes::tiles(app, k, day);
-    let mut page = page
-        .child(group(
-            "today-brief",
-            "Today's brief",
-            todays(app, k, listed),
-        ))
-        .child(group(
-            "today-pending",
-            "Pending decisions",
-            pending(app, k, listed),
+    // What waits for the person comes first, in one list, then what there is to read. A part
+    // with nothing in it has no heading: what it would say is a line at the end.
+    let mut nothing = Vec::new();
+    let waiting = needs_you(cx, app, k, listed);
+    if waiting.is_empty() {
+        nothing.push(quiet(k, "Nothing is waiting for you."));
+    } else {
+        page = page.child(forms::counted_section(
+            k,
+            "today-needs",
+            "Needs you",
+            waiting.len(),
+            col().gap(SPACE_2).children(waiting),
         ));
+    }
+    let read = briefs(cx, app, k, listed);
+    if !read.is_empty() {
+        page = page.child(group("today-brief", "Briefs", read));
+    }
+    nothing.extend(no_brief(listed, day).map(|says| quiet(k, &says)));
+    // No bot has done anything yet: what one could is offered, under what waits for the person.
+    if listed.briefs.is_empty() && listed.runs.is_empty() {
+        page = page.children(crate::jobs::view(app, cx, k, None));
+    }
+    let changes = notes::done(app, k, day);
     if !changes.is_empty() {
         page = page.child(group("today-notes", "Note changes", changes));
     }
-    page.child(group(
-        "today-runs",
-        "Overnight and scheduled runs",
-        runs(app, k, listed),
-    ))
-    .child(group("today-spend", "Today's spend", spend(app, k, listed)))
+    if listed.runs.is_empty() {
+        nothing.push(quiet(k, "No runs since 6 pm yesterday."));
+    } else {
+        page = page.child(group(
+            "today-runs",
+            "Overnight and scheduled runs",
+            runs(app, k, listed),
+        ));
+    }
+    if listed.spend.is_empty() {
+        nothing.push(quiet(k, "Nothing spent today."));
+    } else {
+        page = page.child(group("today-spend", "Today's spend", spend(app, k, listed)));
+    }
+    if !nothing.is_empty() {
+        page = page.child(col().key("today-quiet").gap(SPACE_1).children(nothing));
+    }
+    page
+}
+
+fn missed(app: &App, k: &Tokens, listed: &Listed, main: &mut bool) -> Vec<V> {
+    (listed.missed.iter())
+        .map(|m| {
+            let ran_since = listed.runs.iter().any(|r| {
+                (r.bot == m.bot && r.routine == m.routine)
+                    && r.run.at_ms as u64 > m.miss.due_ms
+                    && matches!(r.run.outcome.as_str(), "done" | "sent" | "silent")
+            });
+            let id = format!("today-missed-{}-{}", m.bot, m.routine);
+            let answer = crate::missed::block(
+                app,
+                k,
+                &id,
+                (&m.bot, &m.routine),
+                &m.miss,
+                ran_since,
+                !ran_since && std::mem::take(main),
+                "today:missed",
+                LISTED,
+            );
+            forms::tile(k, vec![whose(app, k, &m.bot, &m.name), answer])
+                .key(format!("{id}-tile"))
+                .pad_xy(SPACE_4, SPACE_3)
+                .gap(SPACE_2)
+        })
+        .collect()
 }
 
 fn quiet(k: &Tokens, says: &str) -> V {
     words(says, SIZE_UI, LEADING, k.fg_muted)
 }
 
-fn todays(app: &App, k: &Tokens, listed: &Listed) -> Vec<V> {
-    let day = app.today.day_start;
-    let cards: Vec<V> = (listed.briefs.iter())
-        .filter(|c| c.at_ms as i64 >= day)
-        .map(|c| study::offer(app, k, brief::card(app, k, "today-brief", c), c))
-        .collect();
-    if !cards.is_empty() {
-        return cards;
+/// Whether something on the card is still to be decided.
+fn undecided(card: &BriefCard) -> bool {
+    (card.actions.iter()).any(|a| a.status == ActionStatus::Pending)
+}
+
+/// The cards with nothing left to decide: today's, and the older ones that were decided today.
+fn briefs(cx: &Cx, app: &App, k: &Tokens, listed: &Listed) -> Vec<V> {
+    (listed.briefs.iter())
+        .filter(|c| !undecided(c))
+        .map(|c| study::offer(cx, app, k, c, false))
+        .collect()
+}
+
+/// What there is to say when today brought no brief.
+fn no_brief(listed: &Listed, day: i64) -> Option<String> {
+    if listed.briefs.iter().any(|c| c.at_ms as i64 >= day) {
+        return None;
     }
     let mut silent: Vec<&str> = (listed.runs.iter())
         .filter(|r| r.run.at_ms >= day && r.run.outcome == "silent")
@@ -239,13 +325,10 @@ fn todays(app: &App, k: &Tokens, listed: &Listed) -> Vec<V> {
         .collect();
     silent.sort_unstable();
     silent.dedup();
-    vec![quiet(
-        k,
-        &match silent.is_empty() {
-            true => "No brief yet today.".to_owned(),
-            false => format!("{} ran and found nothing to report.", silent.join(", ")),
-        },
-    )]
+    Some(match silent.is_empty() {
+        true => "No brief yet today.".to_owned(),
+        false => format!("{} ran and found nothing to report.", silent.join(", ")),
+    })
 }
 
 fn bot_name<'a>(app: &'a App, id: &'a str) -> &'a str {
@@ -260,92 +343,49 @@ fn whose(app: &App, k: &Tokens, id: &str, says: &str) -> V {
     if let Some(bot) = app.state.bots.iter().find(|b| b.id == id) {
         line = line.child(avatar(bot, AVATAR, k));
     }
-    line.child(words(bot_name(app, id), SIZE_UI, LEADING, k.fg).weight(WEIGHT_STRONG))
+    line.child(words(bot_name(app, id), SIZE_UI, LEADING, k.fg).weight(500))
         .child(words(says, SIZE_UI, LEADING, k.fg_muted).w(0.0).grow(1.0))
 }
 
-/// How many decisions wait, then the approvals turns wait for, then the older cards that still
-/// have a decision to make or made one today. Today's own cards are decided above.
-fn pending(app: &App, k: &Tokens, listed: &Listed) -> Vec<V> {
+/// What waits for the person, in one list: the approvals turns wait for, the cards with a decision
+/// to make, the changes of notes, and the runs that did not happen. Only the first thing to decide
+/// has the main button, so that the page says what is next.
+fn needs_you(cx: &Cx, app: &App, k: &Tokens, listed: &Listed) -> Vec<V> {
     let mut out = Vec::new();
-    let (mut approvals, mut conversations) = (0, 0);
+    let mut main = true;
     for item in app.state.attention.iter().flatten() {
         if item.questions.is_empty() {
             continue;
         }
-        approvals += item.questions.len();
-        conversations += 1;
         let at = Some((item.bot.clone(), item.conversation.clone()));
         let mut content = vec![whose(app, k, &item.bot, &item.title)];
         // The tile is the card's box, shaped as a Brief card: the question adds no inset.
-        content.extend(
-            (item.questions.iter())
-                .map(|q| ask::card(app, q, at.clone(), false, k).pad_edges(Edges::all(0.0))),
-        );
+        content.extend((item.questions.iter()).map(|q| {
+            ask::card(cx, app, q, at.clone(), false, std::mem::take(&mut main), k)
+                .pad_edges(Edges::all(0.0))
+        }));
         out.push(
             forms::tile(k, content)
                 .pad_xy(SPACE_4, SPACE_3)
                 .gap(SPACE_2)
-                .radius(RADIUS_L)
+                .fill(ask::wash(attention::risk_category(item), k))
                 .key(format!("today-ask-{}", item.conversation)),
         );
     }
-    let day = app.today.day_start;
-    let waiting = |today_only: bool| {
-        (listed.briefs.iter())
-            .filter(|c| !today_only || c.at_ms as i64 >= day)
-            .flat_map(|c| &c.actions)
-            .filter(|a| a.status == ActionStatus::Pending)
-            .count()
-    };
-    let actions = waiting(false);
-    if actions > 0 {
-        // Activity's "needs you" counts the conversations that ask, not the Brief actions.
-        let asked = if approvals == 0 {
-            String::new()
-        } else {
-            let of = if approvals == conversations {
-                String::new()
-            } else {
-                format!(
-                    " as {}",
-                    addons::counted(conversations, "conversation", "conversations")
-                )
-            };
-            let approvals = addons::counted(approvals, "approval", "approvals");
-            format!("{approvals}, which Activity counts{of}, and ")
-        };
-        let above = match waiting(true) {
-            0 => String::new(),
-            n => format!(" ({n} in today's brief above)"),
-        };
-        let says = format!(
-            "{} for you: {asked}{}{above}.",
-            addons::counted(approvals + actions, "decision waits", "decisions wait"),
-            addons::counted(actions, "Brief action", "Brief actions"),
-        );
-        out.insert(0, quiet(k, &says));
-    }
     out.extend(
         (listed.briefs.iter())
-            .filter(|c| (c.at_ms as i64) < day)
-            .map(|c| study::offer(app, k, brief::card(app, k, "today-brief", c), c)),
+            .filter(|c| undecided(c))
+            .map(|c| study::offer(cx, app, k, c, std::mem::take(&mut main))),
     );
-    if let Some(says) = notes::waiting(app, day) {
-        out.push(quiet(k, &says));
-    }
-    if out.is_empty() {
-        out.push(quiet(k, "Nothing is waiting for you."));
-    }
+    out.extend(notes::waiting(app, k, app.today.day_start, &mut main));
+    out.extend(missed(app, k, listed, &mut main));
     out
 }
 
+/// Every run of the night and the day in one card, a line or two each.
 fn runs(app: &App, k: &Tokens, listed: &Listed) -> Vec<V> {
     let mut rows: Vec<&Ran> = listed.runs.iter().collect();
     rows.sort_by_key(|r| std::cmp::Reverse(r.run.at_ms));
-    if rows.is_empty() {
-        return vec![quiet(k, "No runs since 6 pm yesterday.")];
-    }
     let day = app.today.day_start;
     let mut seen = std::collections::HashSet::new();
     let mut running = std::collections::HashSet::new();
@@ -356,7 +396,7 @@ fn runs(app: &App, k: &Tokens, listed: &Listed) -> Vec<V> {
     }
     let mut out = Vec::new();
     let mut heading = "";
-    for ran in rows {
+    for (i, ran) in rows.into_iter().enumerate() {
         let now = if ran.run.at_ms < day {
             "Overnight"
         } else {
@@ -364,33 +404,52 @@ fn runs(app: &App, k: &Tokens, listed: &Listed) -> Vec<V> {
         };
         if now != heading {
             heading = now;
-            out.push(words(heading, SIZE_SMALL, LEADING_SMALL, k.fg_muted));
+            out.push(words(heading, SIZE_SMALL, LEADING_SMALL, k.fg_muted).pad_xy(0.0, SPACE_1));
+        } else {
+            out.push(el().h(1.0).shrink(0.0).fill(k.border));
         }
         let routine = (ran.bot.as_str(), ran.routine.as_str());
         let newest = seen.insert(routine);
         let again = newest && ran.name.is_some() && !running.contains(&routine);
-        out.push(run_tile(app, k, ran, again));
+        out.push(run_row(app, k, i, ran, again));
     }
-    out
+    vec![forms::tile(k, vec![col().gap(SPACE_0).children(out)])]
 }
 
-fn run_tile(app: &App, k: &Tokens, ran: &Ran, again: bool) -> V {
+fn run_row(app: &App, k: &Tokens, i: usize, ran: &Ran, again: bool) -> V {
     let run = &ran.run;
     let name = ran.name.as_deref().unwrap_or("A removed routine");
     let when = crate::times::day_time(&app.zone, run.at_ms, app.now);
-    let title = row()
-        .gap(SPACE_2)
-        .align(Align::Center)
-        .child(words(name, SIZE_UI, LEADING, k.fg).w(0.0).grow(1.0))
-        .child(routines::outcome_badge(k, run));
-    let mut content = vec![whose(app, k, &ran.bot, &when), title];
-    content.extend(routines::reason_line(k, run));
-    content.extend(
+    // What needs a look has a badge; a run that went as it should says so in quiet words.
+    let well = routines::went_well(run) || run.in_flight();
+    let state = if well {
+        words(run.word(), SIZE_SMALL, LEADING_SMALL, k.fg_muted)
+    } else {
+        routines::outcome_badge(k, run)
+    };
+    let mut title = row().gap(SPACE_2).align(Align::Center);
+    if let Some(bot) = app.state.bots.iter().find(|b| b.id == ran.bot) {
+        title = title.child(avatar(bot, AVATAR, k));
+    }
+    let title = title
+        .child(
+            words(bot_name(app, &ran.bot), SIZE_UI, LEADING, k.fg)
+                .weight(500)
+                .max_lines(1)
+                .w(RUN_BOT_W),
+        )
+        .child(words(name, SIZE_UI, LEADING, k.fg_muted).w(0.0).grow(1.0))
+        .child(words(&when, SIZE_SMALL, LEADING_SMALL, k.fg_muted).w(CONTROL_W_SHORT))
+        .child(row().w(CONTROL_W_SHORT).child(state));
+    let mut what = col().w(0.0).grow(1.0).gap(SPACE_0).child(title);
+    what = what.children(routines::reason_line(k, run));
+    what = what.children(
         [run.why_skipped(), run.note(&app.zone, app.now)]
             .into_iter()
             .flatten()
             .map(|says| addons::small(k, &says)),
     );
+    let mut button = None;
     if again {
         let (bot, routine) = (ran.bot.clone(), ran.routine.clone());
         let key = format!("today:again:{bot}:{routine}");
@@ -400,34 +459,53 @@ fn run_tile(app: &App, k: &Tokens, ran: &Ran, again: bool) -> V {
             .output(&key)
             .and_then(|out| out["skipped"].as_str())
             .and_then(|why| routines::skip_why(Some(why), None));
+        // What the press came to keeps the button in sight.
+        let answered = skipped.is_some() || saves.error(&key).is_some() || saves.busy(&key);
         if let Some(why) = skipped {
-            content.push(addons::small(k, &format!("Not run: {why}")));
+            what = what.child(addons::small(k, &format!("Not run: {why}")));
         }
         if let Some(why) = saves.error(&key) {
-            content.push(forms::error(k, why));
+            what = what.child(forms::error(k, why));
         }
-        content.push(row().child(
-            forms::action(k, id, "Run again", Kind::Fill, true, !saves.busy(&key)).on_press(
-                move |app: &mut App| {
-                    if !app.state.pages.saves.busy(&key) {
-                        let fields = json!({"bot": bot, "routineId": routine});
-                        app.run(&key, "run_routine", fields, &[LISTED]);
-                    }
-                },
-            ),
-        ));
+        let press = forms::action(k, id, "Run again", Kind::Fill, false, !saves.busy(&key))
+            .on_press(move |app: &mut App| {
+                if !app.state.pages.saves.busy(&key) {
+                    let fields = json!({"bot": bot, "routineId": routine});
+                    app.run(&key, "run_routine", fields, &[LISTED]);
+                }
+            });
+        // For a run that went well it shows when its row is reached, by pointer or by keyboard.
+        button = Some(if well && !answered {
+            press.show_on_hover()
+        } else {
+            press
+        });
     }
-    forms::tile(k, content)
+    row()
+        .key(format!("today-run-{i}"))
+        .align(Align::Center)
+        .gap(SPACE_3)
+        .pad_xy(0.0, SPACE_2)
+        .child(what)
+        .child(
+            row()
+                .w(RUN_AGAIN_W)
+                .shrink(0.0)
+                .justify(Justify::End)
+                .children(button),
+        )
 }
+
+/// The columns of a run's line: the bot's name, and the place of "Run again", kept on every line
+/// so that the columns before it stand under one another.
+const RUN_BOT_W: f32 = AVATAR * 4.0;
+const RUN_AGAIN_W: f32 = CONTROL_W_SHORT;
 
 fn dollars(cents: u64) -> String {
     format!("≈ ${}.{:02}", cents / 100, cents % 100)
 }
 
 fn spend(app: &App, k: &Tokens, listed: &Listed) -> Vec<V> {
-    if listed.spend.is_empty() {
-        return vec![quiet(k, "Nothing spent today.")];
-    }
     let line = |name: &str, says: String, cents: u64| {
         row()
             .gap(SPACE_3)

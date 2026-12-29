@@ -8,7 +8,7 @@ use native::app::{App, Screen, picture_now};
 use native::bridge::Bridge;
 use native::fixture::{Data, Fixture};
 use native::projects_made_up::install;
-use native::window::{runtime, settle};
+use native::window::{rest, runtime, settle};
 use native::zone::Zone;
 use serde_json::Value;
 
@@ -37,14 +37,14 @@ pub fn start_sized(data: Data, size: (f32, f32)) -> World {
             && a.state.attention.is_some()
             && a.state.idle()
     });
-    rt.finish_rows();
+    rest(&mut rt);
     World { rt, service }
 }
 
 /// Waits for every request to be answered, then takes the rows in.
 pub fn quiet(w: &mut World) {
     settle(&mut w.rt, |a| a.state.idle());
-    w.rt.finish_rows();
+    rest(&mut w.rt);
 }
 
 /// The made-up world as the pictures have it.
@@ -169,12 +169,12 @@ pub fn pick(w: &mut World, button: &str, tag: &str, folders: bool, path: &str) {
     assert_eq!(options.directories, folders);
     assert!(!options.multiple, "one file or folder");
     assert!(w.rt.answer_panel(vec![path.into()]));
-    w.rt.finish_rows();
+    rest(&mut w.rt);
 }
 
 pub fn key(w: &mut World, name: &str) -> bool {
     let done = w.rt.key_down(&weft::KeyEvent::new(name));
-    w.rt.finish_rows();
+    rest(&mut w.rt);
     done
 }
 
@@ -187,7 +187,7 @@ pub fn replace(w: &mut World, key: &str, words: &str) {
     } else {
         assert!(w.rt.type_text(words));
     }
-    w.rt.finish_rows();
+    rest(&mut w.rt);
 }
 
 /// The window on the made-up projects world, with `bot`'s conversation open.
@@ -198,6 +198,6 @@ pub fn chat(bot: &str) -> World {
     settle(&mut w.rt, move |a| {
         a.state.loaded && a.state.open.as_ref().is_some_and(|o| o.bot == id) && a.state.idle()
     });
-    w.rt.finish_rows();
+    rest(&mut w.rt);
     w
 }

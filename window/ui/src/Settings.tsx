@@ -9,6 +9,7 @@ import { Revealed } from "./Reveal.tsx";
 import { inShell, listen, request } from "./service.ts";
 import { hostLines, hostsHint } from "./network.ts";
 import { usedText } from "./usage.ts";
+import { named } from "./Question.tsx";
 import { KINDS, type Bot, type Kind, type Level, type Permissions, type Usage } from "./types.ts";
 import { IconPicker } from "./Avatar.tsx";
 
@@ -18,6 +19,7 @@ const ACTIONS: Record<Kind, string> = {
   run: "Run commands",
   connector: "Use connectors",
   desktop: "See and control other apps",
+  browser_read: "Open web pages",
   apple_read: "Read Messages, Mail, Notes, Reminders, Calendar, Contacts",
   apple_change: "Send and change in those apps (always shows what it sends)",
 };
@@ -234,13 +236,13 @@ export function Settings({ bot, onDeleted }: { bot: Bot; onDeleted: () => void }
         {!permissions && !error("load") && <p className="note">Loading…</p>}
         <Problem text={error("load")} />
         {permissions &&
-          KINDS.map((kind) => (
+          KINDS.filter((kind) => kind !== "browser_read" || bot.agent).map((kind) => (
             <Setting key={kind} id={`perm-${kind}`} title={ACTIONS[kind]} hint={kind !== "connector" ? undefined : bot.agent ? "An installed agent runs connector tools itself, so read-only tools without asking is not offered." : permissions.levels[kind] === "read_only" ? "A tool its connector marks read-only runs without a question once you have confirmed it under Add-ons. Every other tool asks." : undefined} saved={saved(`perm-${kind}`)} error={error(`perm-${kind}`)}>
               <select value={permissions.levels[kind]} onChange={(e) => { edit(`perm-${kind}`); run(`perm-${kind}`, request("set_permission", { bot: bot.id, kind, level: e.target.value as Level })); }}>
-                {kind !== "apple_change" && <option value="always">always</option>}
-                {kind === "connector" && (!bot.agent || permissions.levels[kind] === "read_only") && <option value="read_only">read-only tools without asking</option>}
-                <option value="ask">ask me</option>
-                <option value="never">never</option>
+                {kind !== "apple_change" && <option value="always">Always</option>}
+                {kind === "connector" && (!bot.agent || permissions.levels[kind] === "read_only") && <option value="read_only">Read-only tools without asking</option>}
+                <option value="ask">Ask me</option>
+                <option value="never">Never</option>
               </select>
             </Setting>
           ))}
@@ -249,8 +251,8 @@ export function Settings({ bot, onDeleted }: { bot: Bot; onDeleted: () => void }
         <Group title="Always allowed">
           {permissions.grants.length === 0 && <p className="note">Nothing yet. Choose Always on a question and it shows here.</p>}
           {permissions.grants.map((g) => (
-            <Setting key={`${g.kind} ${g.target}`} title={ACTIONS[g.kind]} hint={<code><Revealed text={g.target} /></code>}>
-              <button type="button" className="small" aria-label={`Remove: ${ACTIONS[g.kind]}, ${g.target}`} onClick={() => run("grants", request("delete_grant", { bot: bot.id, kind: g.kind, target: g.target }))}>Remove</button>
+            <Setting key={`${g.kind} ${named(g.target)}`} title={ACTIONS[g.kind]} hint={<code><Revealed text={named(g.target)} /></code>}>
+              <button type="button" className="small" aria-label={`Remove: ${ACTIONS[g.kind]}, ${named(g.target)}`} onClick={() => run("grants", request("delete_grant", { bot: bot.id, kind: g.kind, target: g.target }))}>Remove</button>
             </Setting>
           ))}
           <Problem text={error("grants")} />
@@ -259,8 +261,8 @@ export function Settings({ bot, onDeleted }: { bot: Bot; onDeleted: () => void }
       {permissions && permissions.conversationGrants.length > 0 && (
         <Group title="Allowed in one conversation">
           {permissions.conversationGrants.map((g) => (
-            <Setting key={`${g.conversation} ${g.kind} ${g.target}`} title={ACTIONS[g.kind]} hint={<><code><Revealed text={g.target} /></code> in {g.title ? `“${g.title}”` : "a conversation with no title yet"}. It ends with that conversation.</>}>
-              <button type="button" className="small" aria-label={`Remove: ${ACTIONS[g.kind]}, ${g.target}, in one conversation`} onClick={() => run("grants", request("delete_grant", { bot: bot.id, kind: g.kind, target: g.target, conversation: g.conversation }))}>Remove</button>
+            <Setting key={`${g.conversation} ${g.kind} ${named(g.target)}`} title={ACTIONS[g.kind]} hint={<><code><Revealed text={named(g.target)} /></code> in {g.title ? `“${g.title}”` : "a conversation with no title yet"}. It ends with that conversation.</>}>
+              <button type="button" className="small" aria-label={`Remove: ${ACTIONS[g.kind]}, ${named(g.target)}, in one conversation`} onClick={() => run("grants", request("delete_grant", { bot: bot.id, kind: g.kind, target: g.target, conversation: g.conversation }))}>Remove</button>
             </Setting>
           ))}
         </Group>

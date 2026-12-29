@@ -8,6 +8,7 @@
 use proto::apple::App;
 use proto::permissions::Kind;
 use serde_json::{Map, Value};
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::fs::{self, OpenOptions};
@@ -218,15 +219,15 @@ pub struct ShortcutsList {
     pub total: usize,
 }
 
-fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> (&str, bool) {
+/// At most `max_bytes` of `s`, and whether it was cut. What is cut has its secrets taken out
+/// first: a secret cut in two would not be found afterwards.
+fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> (Cow<'_, str>, bool) {
     if s.len() <= max_bytes {
-        return (s, false);
+        return (Cow::Borrowed(s), false);
     }
-    let mut end = max_bytes;
-    while end > 0 && !s.is_char_boundary(end) {
-        end -= 1;
-    }
-    (&s[..end], true)
+    let mut s = crate::log::redact(s);
+    s.truncate(s.floor_char_boundary(max_bytes));
+    (Cow::Owned(s), true)
 }
 
 fn clean_shortcut_line(raw: &str) -> String {
@@ -329,7 +330,7 @@ pub fn format_shortcut_output(name: &str, raw: &str) -> String {
     if bounded.is_empty() {
         out.push_str("(no output)");
     } else {
-        out.push_str(bounded);
+        out.push_str(&bounded);
         if was_cut {
             out.push_str("\n[output truncated]");
         }

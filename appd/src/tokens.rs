@@ -151,6 +151,7 @@ mod tests {
             month: Some(1000),
             everything: false,
             daily_spend_cents: Some(DEFAULT_DAILY_SPEND_CENTS),
+            handover: None,
         };
         assert_eq!(reached(&limit, 99, 999), None);
         assert!(reached(&limit, 100, 100).unwrap().contains("for today"));
@@ -188,6 +189,7 @@ mod tests {
         // Clearing the spend cap disables the hard-stop.
         let cleared = TokenLimit {
             daily_spend_cents: None,
+            handover: None,
             ..default_limit
         };
         assert_eq!(spend_reached(&cleared, over), None);

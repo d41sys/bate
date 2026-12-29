@@ -6,8 +6,8 @@ use crate::app::{App, COMPOSER, Screen};
 use crate::ask;
 use crate::attention::{self, AttentionItem, Section};
 use crate::brief;
-use crate::forms::{self, Kind};
-use crate::icons::{Glyph, sign};
+use crate::controls;
+use crate::forms::{self};
 use crate::resource::Resource;
 use crate::tokens::*;
 use crate::view::avatar;
@@ -16,7 +16,7 @@ use proto::risk::RiskCategory;
 use serde::Deserialize;
 use serde_json::json;
 use weft::motion::Motion;
-use weft::{Align, ColorExt, Cursor, El, Role, col, row, text};
+use weft::{Align, Cursor, Cx, Edges, El, Role, col, row, text};
 
 type V = El<App>;
 
@@ -92,26 +92,14 @@ pub fn after_lines(app: &mut App) {
 /// Trailing header buttons switching between Live Activity and Briefs History.
 pub fn header_tabs(app: &App, k: &Tokens) -> Vec<V> {
     let live = app.activity.tab == Tab::Live;
-    vec![
-        forms::action(
-            k,
-            "activity-tab-live",
-            "Live",
-            if live { Kind::Primary } else { Kind::Fill },
-            true,
-            true,
-        )
-        .on_press(|app: &mut App| show(app, Tab::Live)),
-        forms::action(
-            k,
-            "activity-tab-briefs",
-            "Briefs",
-            if !live { Kind::Primary } else { Kind::Fill },
-            true,
-            true,
-        )
-        .on_press(|app: &mut App| show(app, Tab::Briefs)),
-    ]
+    vec![crate::controls::segments(
+        k,
+        weft_kit::Segmented::new("activity-tab", "Activity view", ["Live", "Briefs"])
+            .selected(Some(usize::from(!live)))
+            .on_select(|app: &mut App, _, at| {
+                show(app, if at == 0 { Tab::Live } else { Tab::Briefs })
+            }),
+    )]
 }
 
 /// Collects and sorts all loaded briefs across bots, newest first.
@@ -136,21 +124,37 @@ pub fn all_briefs(app: &App) -> (Vec<BriefCard>, bool, Option<String>) {
 }
 
 /// The screen's body, under the header: live activity groups or Briefs History.
-pub fn body(app: &App, k: &Tokens) -> V {
+pub fn body(cx: &Cx, app: &App, k: &Tokens) -> V {
     if app.activity.tab == Tab::Briefs {
-        return briefs_body(app, k);
+        return briefs_body(cx, app, k);
     }
     let mut groups = col().gap(SPACE_0).shrink(0.0).pad_xy(SPACE_5, 0.0);
     match app.state.attention.as_deref() {
         None => return quiet("Loading…", k),
         Some(items) if attention::grouped(items).is_empty() => {
-            return quiet("Nothing needs you, and no bot is working.", k);
+            return controls::empty(
+                k,
+                "activity-empty",
+                weft::Builtin::Check,
+                "Nothing needs you, and no bot is working.",
+            )
+            .child(
+                controls::action(
+                    k,
+                    "activity-to-chat",
+                    "Back to the chat",
+                    controls::Kind::Fill,
+                    false,
+                    true,
+                )
+                .on_press(|app: &mut App| app.go(crate::app::Screen::Chat)),
+            );
         }
         Some(items) => {
             for (section, title, members) in attention::grouped(items) {
                 let mut cards = col().gap(SPACE_2).shrink(0.0);
                 for item in members {
-                    cards = cards.child(card(app, item, section, k));
+                    cards = cards.child(card(cx, app, item, section, k));
                 }
                 groups = groups.child(
                     col()
@@ -159,14 +163,7 @@ pub fn body(app: &App, k: &Tokens) -> V {
                         .label(title)
                         .shrink(0.0)
                         .child(col().h(SPACE_5).shrink(0.0))
-                        .child(
-                            text(title)
-                                .role(Role::Heading)
-                                .font_size(SIZE_UI)
-                                .line_height(LEADING)
-                                .weight(500)
-                                .color(k.fg_muted),
-                        )
+                        .child(crate::forms::heading(k, title))
                         .child(col().h(SPACE_1).shrink(0.0))
                         .child(cards),
                 );
@@ -178,6 +175,7 @@ pub fn body(app: &App, k: &Tokens) -> V {
         .grow(1.0)
         .h(0.0)
         .scroll_y()
+        .enter(crate::controls::arrive())
         .align(Align::Center)
         .child(groups.w_full().max_w(THREAD_W + 2.0 * SPACE_5))
 }
@@ -191,7 +189,7 @@ fn quiet(words: &str, k: &Tokens) -> V {
     )
 }
 
-fn briefs_body(app: &App, k: &Tokens) -> V {
+fn briefs_body(cx: &Cx, app: &App, k: &Tokens) -> V {
     let (cards, loading, error) = all_briefs(app);
     let mut list = col()
         .key("activity-briefs-list")
@@ -210,19 +208,20 @@ fn briefs_body(app: &App, k: &Tokens) -> V {
         return quiet(msg, k);
     }
     for card in cards {
-        list = list.child(brief::card(app, k, "activity-brief", &card));
+        list = list.child(brief::card(cx, app, k, "activity-brief", &card, None, true));
     }
     col()
         .key("activity-briefs")
         .grow(1.0)
         .h(0.0)
         .scroll_y()
+        .enter(crate::controls::arrive())
         .align(Align::Center)
         .child(list.w_full().max_w(THREAD_W + 2.0 * SPACE_5))
 }
 
 /// `.attention > li`: the button that opens the conversation, and the questions it has.
-fn card(app: &App, item: &AttentionItem, section: Section, k: &Tokens) -> V {
+fn card(cx: &Cx, app: &App, item: &AttentionItem, section: Section, k: &Tokens) -> V {
     let Some(bot) = app.state.bots.iter().find(|b| b.id == item.bot) else {
         return col().shrink(0.0);
     };
@@ -237,27 +236,13 @@ fn card(app: &App, item: &AttentionItem, section: Section, k: &Tokens) -> V {
             .color(k.fg),
     );
     if let Some(category) = risk {
-        let (ink, pill_fill) = match category {
-            RiskCategory::Payment | RiskCategory::Delete => (k.danger, k.danger.with_alpha(0.14)),
-            RiskCategory::ExternalSend | RiskCategory::SensitiveSubmit => (k.warn, k.warn_soft),
+        let tone = match category {
+            RiskCategory::Payment | RiskCategory::Delete => weft_kit::Tone::Danger,
+            RiskCategory::ExternalSend | RiskCategory::SensitiveSubmit => weft_kit::Tone::Warning,
         };
         title_row = title_row.child(
-            row()
-                .key(format!("activity-risk-{}", item.conversation))
-                .gap(SPACE_1)
-                .align(Align::Center)
-                .pad_xy(SPACE_2, SPACE_0)
-                .radius(RADIUS_PILL)
-                .fill(pill_fill)
-                .shrink(0.0)
-                .child(sign(Glyph::CircleAlert, SIZE_SMALL, ink).shrink(0.0))
-                .child(
-                    text(category.label())
-                        .font_size(SIZE_SMALL)
-                        .line_height(LEADING_SMALL)
-                        .weight(WEIGHT_STRONG)
-                        .color(ink),
-                ),
+            controls::tag(k, category.label(), tone)
+                .key(format!("activity-risk-{}", item.conversation)),
         );
     }
     let mut label = col()
@@ -284,6 +269,15 @@ fn card(app: &App, item: &AttentionItem, section: Section, k: &Tokens) -> V {
         .line_height(LEADING)
         .color(k.fg_muted),
     );
+    if !item.asked_by.is_empty() {
+        label = label.child(
+            text(format!("Working for {}", item.asked_by.join(", ")))
+                .max_lines(1)
+                .font_size(SIZE_SMALL)
+                .line_height(LEADING)
+                .color(k.fg_muted),
+        );
+    }
     if !needs {
         label = label.child(
             text(attention::said(item))
@@ -299,7 +293,7 @@ fn card(app: &App, item: &AttentionItem, section: Section, k: &Tokens) -> V {
         .label(format!("{}, {}", bot.name, item.title))
         .pad_xy(SPACE_2, SPACE_2)
         .gap(SPACE_2)
-        .radius(RADIUS_M)
+        .radius(RADIUS_S)
         .hover_fill(if needs {
             k.fg.with_alpha(0.08)
         } else {
@@ -326,27 +320,29 @@ fn card(app: &App, item: &AttentionItem, section: Section, k: &Tokens) -> V {
     let mut card = col()
         .key(format!("card-{}", item.conversation))
         .shrink(0.0)
-        .pad_edges(weft::Edges {
-            top: SPACE_1,
+        .pad_edges(Edges {
+            top: SPACE_2,
             right: SPACE_2,
-            bottom: SPACE_2,
+            // Under the answers there is as much room as beside them.
+            bottom: if item.questions.is_empty() {
+                SPACE_2
+            } else {
+                SPACE_4
+            },
             left: SPACE_2,
         })
         .radius(RADIUS_L)
-        .fill(match (needs, risk) {
-            (true, Some(RiskCategory::Payment | RiskCategory::Delete)) => {
-                k.bg_raised.mix(k.diff_del, 0.55)
-            }
-            (true, _) => k.bg_raised.mix(k.warn_soft, 0.55),
-            (false, _) => k.bg_soft,
-        })
+        // One card look; what needs the person has the wash of what is at stake.
+        .fill(if needs { ask::wash(risk, k) } else { k.bg_card })
         .child(open);
     for q in &item.questions {
         card = card.child(ask::card(
+            cx,
             app,
             q,
             Some((item.bot.clone(), item.conversation.clone())),
             false,
+            true,
             k,
         ));
     }

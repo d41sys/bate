@@ -14,6 +14,7 @@ pub mod apple;
 pub mod base64;
 pub mod brief;
 pub mod browser;
+pub mod claude;
 pub mod connectors;
 pub mod deadlines;
 pub mod desktop;
@@ -37,6 +38,7 @@ pub mod secrets;
 pub mod signer;
 pub mod skills;
 pub mod surfaces;
+pub mod tooldefs;
 pub mod undo;
 pub mod vault;
 
@@ -148,6 +150,8 @@ pub enum Op {
     Steer { text: String },
     /// End the running turn now.
     Abort,
+    /// End one sub-agent of the running turn now, with whatever it started; the turn goes on.
+    StopAgent { agent: String },
     /// Answer an open `question` with one of its `options`.
     Answer { question: String, choice: String },
     SetModel {
@@ -261,6 +265,15 @@ pub enum Op {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         error: Option<String>,
     },
+    /// What came of the open `propose_routine` request: what the model is told, or why the
+    /// proposal is refused.
+    ProposeRoutineResult {
+        request: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        output: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
     /// What came of the open `apple` request: what the app returned, or why not.
     AppleResult {
         request: String,
@@ -315,6 +328,60 @@ pub enum Op {
     Stop,
 }
 
+/// See [`Event::ModelLimit`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ModelLimit {
+    /// The server refused tools: the model can only chat.
+    Tools,
+    /// The server refused pictures: the model gets the text alone.
+    Images,
+    /// The server refused the thinking level.
+    Effort,
+    /// The model has no `xhigh` thinking level: it was asked with `high`.
+    EffortHigh,
+    /// The model wrote a tool call as text: nothing of it was run.
+    WrittenCall,
+}
+
+/// Every `type` an entry of a bot's transcript can have. The service records no other
+/// (`Store::append` checks this in a debug build), and the phone page's test reads this list, so
+/// that a new kind cannot miss the page.
+pub const TRANSCRIPT_KINDS: &[&str] = &[
+    "prompt",
+    "session",
+    "turn_start",
+    "steered",
+    "text",
+    "thinking",
+    "tool_start",
+    "tool_end",
+    "tool_pictures",
+    "agent_start",
+    "agent_end",
+    "undone",
+    "question",
+    "context",
+    "retry",
+    "fallback",
+    "notice",
+    "checked",
+    "fork",
+    "brief_card",
+    "routine_card",
+    "rewind_lesson",
+    "silent",
+    "structured_output",
+    "turn_end",
+];
+
+/// One thing an installed agent offers to choose: the value it is told, and its name.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Choice {
+    pub value: String,
+    pub name: String,
+}
+
 /// Every event an engine sends. Closed: an unknown `type` does not parse.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(
@@ -364,6 +431,46 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         undo: Option<String>,
     },
+    /// A sub-agent began: one of the `agent` tool, or one worker of a `fan_out`. `stop_agent`
+    /// ends it by its name.
+    AgentStart {
+        agent: String,
+        /// The sub-agent that started it; none when the turn itself did.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        parent: Option<String>,
+        /// The tool call that started it.
+        call: String,
+        /// What the ids of its own tool calls begin with.
+        calls: String,
+        task: String,
+        /// The model it asks, when that is known before its first request.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
+        /// It only has tools that read.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        read_only: bool,
+    },
+    /// A sub-agent is over. The turn's end is the end of one that has none.
+    AgentEnd {
+        agent: String,
+        state: AgentState,
+        /// Tokens of its own requests (not of sub-agents it started), in and out.
+        tokens: u64,
+        /// Replies of its model that called tools.
+        rounds: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
+    /// An installed agent's own report of a call that it names as one of the tools of Bate's
+    /// bridge, once the call is over. The service shows it only when it has no row of its own
+    /// for that call. Not part of the transcript.
+    BridgeReport {
+        call: String,
+        tool: String,
+        args: Map<String, Value>,
+        output: String,
+        is_error: bool,
+    },
     /// Files that a `write`, `edit` or `apply_patch` (or a note after compacting) is about to
     /// change, as they are now. The engine waits until the service sends `keep_result` for
     /// `operation` and changes nothing unless every copy is on disk. `operation` is the first
@@ -390,6 +497,10 @@ pub enum Event {
         /// With `kind`: the exact action (the command, the path, the connector tool).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         target: Option<String>,
+        /// What the card shows under the target: the change a file edit would make, or the input
+        /// of a tool. Secrets are already removed.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        detail: Option<String>,
         /// Set when the question asks the person for a secret: the options are `Deny` only,
         /// and the service answers `Approve` once the person has typed it and it is in the Keychain (see `secrets`).
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -398,6 +509,9 @@ pub enum Event {
         /// approval regardless of permission level or grants.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         risk: Option<risk::RiskSummary>,
+        /// The sub-agent whose action it is about; none for the turn's own.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent: Option<String>,
     },
     /// A message for the bot `to`. The engine waits until the service sends `reply` for
     /// `message`. `check`: the acceptance command the service runs when `to` has done the work.
@@ -437,6 +551,13 @@ pub enum Event {
     /// which the service stores. The engine waits until the service sends `check_back_result`
     /// for `request`. Not part of the transcript.
     CheckBack {
+        request: String,
+        args: Map<String, Value>,
+    },
+    /// The model proposed a routine (`propose_routine`), which the service checks and shows the
+    /// person as a card; only they create it. The engine waits until the service sends
+    /// `propose_routine_result` for `request`. Not part of the transcript.
+    ProposeRoutine {
         request: String,
         args: Map<String, Value>,
     },
@@ -490,6 +611,44 @@ pub enum Event {
         used: u64,
         size: u64,
     },
+    /// What an installed agent lets the person choose, as it reports it: its models and how
+    /// hard they think, which of each is chosen, and the model that ran last. Sent when one of
+    /// them changes. Not part of the transcript.
+    AgentConfig {
+        #[serde(default)]
+        models: Vec<Choice>,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        model: String,
+        #[serde(default)]
+        efforts: Vec<Choice>,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        effort: String,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        running: String,
+        /// The model, or the level, that was chosen and that the agent did not take; the
+        /// fields above are what it is on.
+        #[serde(
+            rename = "refusedModel",
+            default,
+            skip_serializing_if = "String::is_empty"
+        )]
+        refused_model: String,
+        #[serde(
+            rename = "refusedEffort",
+            default,
+            skip_serializing_if = "String::is_empty"
+        )]
+        refused_effort: String,
+    },
+    /// How much of a limit of the person's own plan an installed agent says is used: `window`
+    /// is the agent's name for it, `resets_at` Unix seconds. Sent when it changes. Not part of
+    /// the transcript.
+    PlanLimit {
+        window: String,
+        percent: u8,
+        #[serde(rename = "resetsAt", default, skip_serializing_if = "Option::is_none")]
+        resets_at: Option<u64>,
+    },
     /// Context window breakdown for the open `context_report` request (`request` is the op's `id`).
     /// Sent before that request's response. Not part of the transcript.
     ContextReport {
@@ -518,6 +677,12 @@ pub enum Event {
         from: String,
         to: String,
         error: String,
+    },
+    /// Something `model` does not take, or did that was not acted on. The service says it in a
+    /// plain sentence; the engine asked without it, so the turn went on.
+    ModelLimit {
+        model: String,
+        limit: ModelLimit,
     },
     /// What the check of the bot's answer said, with the check's own words in `note`, and the
     /// `by` that made it: a model's name, or a bot's (empty when none was reached). Part of the transcript, between the
@@ -677,6 +842,19 @@ impl std::ops::AddAssign for Tokens {
     }
 }
 
+/// How a sub-agent ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentState {
+    /// It answered.
+    Done,
+    /// It ended without an answer; `error` says why.
+    Failed,
+    /// It was stopped, alone or with the turn.
+    Stopped,
+}
+
+/// How a turn ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TurnEnd {

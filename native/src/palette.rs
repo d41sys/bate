@@ -11,7 +11,7 @@
 
 use crate::addons::Tab;
 use crate::app::{App, COMPOSER, Screen};
-use crate::controls::{mono, words};
+use crate::controls::{self, words};
 use crate::conversations;
 use crate::forms::{self, Kind};
 use crate::nav::{self, BotPage, Choice, Do, Front, Hit, Hits, ProjectPage};
@@ -21,10 +21,8 @@ use crate::view::avatar;
 use serde_json::json;
 use std::path::PathBuf;
 use std::time::Duration;
-use weft::{
-    Act, Align, Cursor, Cx, El, Placement, Role, Shadow, Window, col, el, overlay, row, text,
-    text_field,
-};
+use weft::{Act, Align, Cx, El, Placement, Role, Window, col, el, overlay, text_field};
+use weft_kit::{OptionHeading, OptionRow};
 
 type V = El<App>;
 
@@ -159,6 +157,7 @@ pub fn covered(app: &App) -> bool {
 
 /// ⌘K: the palette opens, with nothing typed.
 pub fn open(app: &mut App) {
+    app.drawer = false;
     open_with_query(app, "");
 }
 
@@ -366,6 +365,20 @@ pub fn run_it(app: &mut App, act: &mut Act, run: Do) {
         Do::NewBot => new_bot(app, act),
         Do::NewProject => crate::projects::ask_new(app),
         Do::NewWindow => crate::window::new_window(app, act),
+        Do::Teach(bot) => {
+            app.open(&bot);
+            app.go(Screen::Chat);
+            crate::skills::teach(app, &bot);
+        }
+        Do::Temporary => {
+            app.go(Screen::Chat);
+            app.new_ephemeral_conversation();
+        }
+        Do::Changes => {
+            app.go(Screen::Chat);
+            crate::pane::close(app);
+            crate::changes::show(app);
+        }
         Do::Pause(paused) => pause(app, None, paused),
         Do::BrowserProfile { bot, profile } => set_browser_profile(app, &bot, &profile),
         Do::Addons(name) => {
@@ -464,16 +477,17 @@ pub fn view(app: &App, cx: &Cx, k: &Tokens) -> Vec<V> {
     let mut panel = col()
         .key(PANEL)
         .role(Role::Dialog)
+        .modal()
         .label("Command palette")
         .w_full()
         .max_w(THREAD_W)
         .max_h(room)
         .fill(k.bg_raised)
-        .radius(RADIUS_L)
-        .shadows(shadow_2(k.scheme))
+        .radius(RADIUS_BUBBLE)
+        .shadows(edge(k.scheme))
         .clip()
         .on_press(|_: &mut App| {})
-        .child(search_box(app, cx, k, n));
+        .child(search_box(app, k, n));
     if let Some(why) = &page.failed {
         panel = panel.child(
             words(format!("Search failed: {why}"), SIZE_UI, LEADING, k.danger)
@@ -489,6 +503,7 @@ pub fn view(app: &App, cx: &Cx, k: &Tokens) -> Vec<V> {
             .role(Role::ListBox)
             .label("Results")
             .scroll_y()
+            .hover_group()
             .shrink(1.0)
             .min_h(0.0)
             .pad_edges(weft::Edges {
@@ -497,14 +512,16 @@ pub fn view(app: &App, cx: &Cx, k: &Tokens) -> Vec<V> {
                 bottom: SPACE_2,
                 left: SPACE_2,
             });
+        // One column for faces, so that the words of all lines start on one line.
+        let lead = lines.iter().any(|c| c.bot.is_some());
         for (name, at_lines) in nav::groups(&lines) {
             let mut group = col()
                 .role(Role::Group)
                 .label(name)
                 .shrink(0.0)
-                .child(group_name(name, k));
+                .child(group_name(name, lead, k));
             for i in at_lines {
-                group = group.child(option(&lines[i], i, Some(i) == at, k));
+                group = group.child(option(&lines[i], i, Some(i) == at, lead, k));
             }
             list = list.child(group);
         }
@@ -525,6 +542,8 @@ pub fn view(app: &App, cx: &Cx, k: &Tokens) -> Vec<V> {
 
     let scrim = overlay()
         .key(SCRIM)
+        .enter(crate::controls::arrive())
+        .exit(crate::controls::arrive())
         .placement(Placement::default().margin(0.0))
         .on_dismiss(|app: &mut App| close(app))
         .initial_focus(INPUT)
@@ -534,13 +553,13 @@ pub fn view(app: &App, cx: &Cx, k: &Tokens) -> Vec<V> {
         .align(Align::Center)
         .on_press(|app: &mut App| close(app))
         .child(el().h(above).shrink(0.0))
-        .child(panel);
+        .child(panel.enter(crate::controls::rise()));
     vec![scrim]
 }
 
 /// `.palette input`: the words, in the title's size with `--space-4` over and under and
-/// `--space-5` at the sides, no fill; focused, a line of the accent under it.
-fn search_box(app: &App, cx: &Cx, k: &Tokens, shown: usize) -> V {
+/// `--space-5` at the sides, no fill, and one line under it.
+fn search_box(app: &App, k: &Tokens, shown: usize) -> V {
     let field = text_field(INPUT)
         .role(Role::ComboBox)
         .label("Search commands, bots and conversations")
@@ -568,89 +587,47 @@ fn search_box(app: &App, cx: &Cx, k: &Tokens, shown: usize) -> V {
         .font_size(SIZE_TITLE)
         .line_height(LEADING)
         .color(k.fg)
-        // `outline: none`: the box's own mark is the line under it.
         .focus_ring(weft::Color::TRANSPARENT);
-    let mut wrap = col().key("palette-box").shrink(0.0).child(field);
-    if cx.is_focused(INPUT) {
-        // `inset 0 -2px 0 accent`: the hole moves up by the line's width.
-        wrap = wrap.shadow(Shadow::inset(0.0, -2.0, 0.0, 0.0, k.accent));
-    }
-    wrap
-}
-
-/// `[role=group] > small`: a group's name.
-fn group_name(name: &str, k: &Tokens) -> V {
-    words(name, SIZE_SMALL, LEADING, k.fg_muted)
-        .weight(WEIGHT_STRONG)
-        .pad_edges(weft::Edges {
-            top: SPACE_2,
-            right: SPACE_2,
-            bottom: SPACE_1,
-            left: SPACE_2,
-        })
-}
-
-/// `.palette .row`: a line, with the bot's face, the name (and what is under it) and the key that
-/// does the same at its end. The chosen one has the current fill.
-fn option(c: &Choice, i: usize, chosen: bool, k: &Tokens) -> V {
-    let tall = c.hint.is_some() || c.bot.is_some();
-    let mut label = col().shrink(1.0).min_w(0.0).child(
-        text(&c.label)
-            .max_lines(1)
-            .font_size(SIZE_UI)
-            .line_height(LEADING)
-            .color(k.fg),
-    );
-    if let Some(hint) = &c.hint {
-        label = label.child(
-            text(hint)
-                .max_lines(1)
-                .font_size(SIZE_SMALL)
-                .line_height(LEADING)
-                .color(k.fg_muted),
-        );
-    }
-    let mut r = row()
-        .key(option_key(i))
-        .role(Role::Option)
-        .selected(chosen)
-        .label(&c.label)
-        .w_full()
-        .min_h(if tall { ROW_H } else { CONTROL_H })
+    // One thin line under it parts it from what it finds.
+    col()
+        .key("palette-box")
         .shrink(0.0)
-        .pad_xy(SPACE_2, SPACE_1)
-        .gap(SPACE_2)
-        .radius(RADIUS_M)
-        .fill(if chosen {
-            k.bg_current
-        } else {
-            weft::Color::TRANSPARENT
-        })
-        .hover_fill(if chosen { k.bg_current } else { k.bg_hover })
-        .cursor(Cursor::Pointer)
-        .align(Align::Center)
-        .on_hover(move |app: &mut App, over| {
+        .child(field)
+        .child(el().h(1.0).shrink(0.0).fill(k.border))
+}
+
+/// A group's name, as the kit's lists write one: where the words of its lines start.
+fn group_name(name: &str, lead: bool, k: &Tokens) -> V {
+    controls::kit_cx(k.scheme, |cx| {
+        OptionHeading::new(name).lead_slot(lead).build(cx)
+    })
+}
+
+/// A line, as the kit's lists draw one: the bot's face, the name (and what is under it) and the
+/// keys that do the same at its end. The chosen one is lit.
+fn option(c: &Choice, i: usize, chosen: bool, lead: bool, k: &Tokens) -> V {
+    let mut line = OptionRow::new(option_key(i), c.label.clone())
+        .in_menu(true)
+        .lead_slot(lead)
+        .highlighted(chosen)
+        .selected(chosen)
+        .on_hover(move |app: &mut App, _, over| {
             if over {
                 app.palette.at = i;
             }
         })
-        .on_press_with(move |app: &mut App, act| pick(app, act, i));
+        .on_press(move |app: &mut App, act| pick(app, act, i));
     if let Some(bot) = &c.bot {
-        r = r.child(avatar(bot, AVATAR, k));
+        // As wide as the kit's column before the words, so a heading stands over them.
+        line = line.lead(avatar(bot, SPACE_4, k));
     }
-    r = r.child(label);
+    if let Some(hint) = &c.hint {
+        line = line.description(hint.clone());
+    }
     if let Some(keys) = c.keys {
-        r = r.child(el().grow(1.0)).child(
-            row()
-                .key(format!("palette-{i}-keys"))
-                .shrink(0.0)
-                .pad_xy(SPACE_1, 0.0)
-                .radius(RADIUS_S)
-                .fill(k.bg_hover)
-                .child(mono(keys, SIZE_SMALL, LEADING, k.fg_muted)),
-        );
+        line = line.shortcut([keys]);
     }
-    r
+    controls::kit_cx(k.scheme, |cx| line.build(cx))
 }
 
 /// `.empty`: nothing matches, and a button that empties the box.

@@ -11,7 +11,10 @@ mod find;
 mod jump;
 mod meter;
 
-pub use banner::{HAND_BACK, PROMOTE, banner, browser_banner, ephemeral_banner, hand_back, resume};
+pub use banner::{
+    HAND_BACK, PROMOTE, SHOW_BROWSER, STOP_RECORDING, TAKE_OVER, banner, browser_banner,
+    ephemeral_banner, resume,
+};
 pub use context::{
     BUTTON as CONTEXT_BUTTON, POPOVER as CONTEXT_POPOVER, REFRESH as CONTEXT_REFRESH,
     button as context_button, popover as context_popover,
@@ -21,9 +24,7 @@ pub use find::{
     open_find, reach, step, typed,
 };
 pub use jump::{JUMP, Jump, button as jump_button, scrolled, to_end};
-pub use meter::{
-    BOX as RING_BOX, LINE as RING_LINE, METER, NEAR as RING_NEAR, RADIUS as RING_RADIUS, meter,
-};
+pub use meter::{METER, NEAR as RING_NEAR, meter};
 
 use crate::app::App;
 use weft::Act;

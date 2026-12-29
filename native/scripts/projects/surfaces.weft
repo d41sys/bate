@@ -3,7 +3,6 @@
 size 1280 760
 press project-p1
 wait
-press page-menu
 press page-menu-list:2
 wait
 settle

@@ -6,9 +6,19 @@ edition.workspace = true
 [dependencies]
 libc = "0.2"
 proto = { path = "../proto" }
+quick-xml = "0.41"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 ureq = "3"
+# An Office file is a zip; only stored and deflated parts are read.
+zip = { version = "9.10", default-features = false, features = ["deflate-flate2"] }
+flate2 = "1"
+
+# A PDF's text comes from the system's PDFKit.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSData", "NSString"] }
+objc2-pdf-kit = { version = "0.3", default-features = false, features = ["std", "PDFDocument", "PDFPage"] }
 
 [lints]
 workspace = true

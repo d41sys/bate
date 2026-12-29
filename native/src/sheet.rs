@@ -21,7 +21,7 @@ use crate::view::avatar;
 use crate::{connectors, skills, workplaces};
 use serde_json::Value;
 use std::collections::VecDeque;
-use weft::{Align, Cx, El, Placement, Role, Scheme, Shadow, col, el, rich, row, span};
+use weft::{Align, Cx, El, Role, Scheme, col, el, rich, row, span};
 
 type V = El<App>;
 
@@ -125,7 +125,7 @@ struct StepAsk {
 fn content(app: &App, ui: &Cx, ask: &Ask, k: &Tokens) -> Option<Content> {
     match ask {
         Ask::Connector(a) => connectors::sheet(app, ui, k, a),
-        Ask::Skill(a) => skills::sheet(app, k, a),
+        Ask::Skill(a) => skills::sheet(ui, app, k, a),
         Ask::Workplace(a) => workplaces::sheet(app, k, a),
     }
 }
@@ -378,26 +378,16 @@ fn bullets(k: &Tokens, lines: &[String]) -> V {
 /// A checkbox: a square with a tick in it, on the main colour while it is ticked, with the margins
 /// of a browser's own (`3px 3px 3px 4px`).
 pub(crate) fn checkbox(k: &Tokens, on: bool) -> V {
-    let b = el()
-        .size(SIZE_UI, SIZE_UI)
-        .shrink(0.0)
-        .radius(RADIUS_S)
-        .center();
+    // The mark of [`weft_kit::Checkbox`]; the row around it is what is pressed.
+    let c = theme(k.scheme).colors;
+    let b = el().size(16.0, 16.0).shrink(0.0).radius(4.0).center();
     let b = if on {
-        b.fill(k.ink)
-            .child(sign(Glyph::Check, SIZE_UI - 2.0, k.on_ink))
+        b.fill(c.accent)
+            .child(sign(Glyph::Check, 12.0, c.on_accent))
     } else {
-        b.border(1.0, k.border_field)
+        b.fill(c.raised).border(1.0, k.border_field)
     };
-    row()
-        .shrink(0.0)
-        .pad_edges(weft::Edges {
-            top: 3.0,
-            right: 3.0,
-            bottom: 3.0,
-            left: 4.0,
-        })
-        .child(b)
+    row().shrink(0.0).pad(SPACE_0).child(b)
 }
 
 /// `label.row`: a checkbox, the bot's avatar and its name; one that cannot be ticked is dimmed and
@@ -434,33 +424,14 @@ fn who_row(k: &Tokens, item: &Item, on: bool) -> V {
     }
 }
 
-/// `.sheet > form button`: the one action a form is for, powered by [`weft_kit::Button`]
-/// (`ButtonVariant::Primary`, with `.danger(c.danger)` for removals). When disabled, uses legible
-/// muted ink on a neutral surface with a hairline border (never faded white-on-grey).
+/// `.sheet > form button`: the one action a form is for.
 fn action_button(k: &Tokens, c: &Content, enabled: bool) -> V {
-    if !enabled {
-        return crate::controls::button(k, "sheet-go".to_owned(), &c.action, true)
-            .opacity(1.0)
-            .cursor(weft::Cursor::NotAllowed)
-            .h(CONTROL_H)
-            .pad_xy(SPACE_3, 0.0)
-            .radius(RADIUS_M)
-            .fill(k.tile_fill())
-            .shadow(Shadow::inset(0.0, 0.0, 0.0, 1.0, k.border))
-            .justify(weft::Justify::Center)
-            .child(words(&c.action, SIZE_UI, LEADING, k.fg_muted).weight(500));
-    }
-    crate::controls::kit_cx(k.scheme, |cx| {
-        weft_kit::Button::new("sheet-go", &c.action)
-            .variant(weft_kit::ButtonVariant::Primary)
-            .size(weft_kit::ButtonSize::Medium)
-            .danger(c.danger)
-            .build(cx)
-    })
-    .h(CONTROL_H)
-    .pad_xy(SPACE_3, 0.0)
-    .radius(RADIUS_M)
-    .on_press(go)
+    let kind = if c.danger {
+        crate::forms::Kind::Destroy
+    } else {
+        crate::forms::Kind::Primary
+    };
+    crate::forms::action(k, "sheet-go", &c.action, kind, false, enabled).on_press(go)
 }
 
 fn small_button(k: &Tokens, key: &str, label: &str, on_press: impl Fn(&mut App) + 'static) -> V {
@@ -475,22 +446,10 @@ pub fn view(app: &App, cx: &Cx, k: &Tokens) -> Vec<V> {
     let Some(mut c) = content(app, cx, &open.ask, k) else {
         return Vec::new();
     };
-    let (window_w, window_h) = cx.size();
-    // The scrim is the whole window, with `padding` round the card.
-    let room = window_h - 2.0 * SPACE_4;
-    let actions_h = CONTROL_H + SPACE_2 + SPACE_4;
     let running = open.job.is_some();
     let ticked = &open.ticked;
 
     let mut flow = Flow::new();
-    flow.push(
-        SPACE_5,
-        SPACE_2,
-        words(&c.title, SIZE_TITLE, LEADING, k.fg)
-            .weight(WEIGHT_STRONG)
-            .role(Role::Heading)
-            .key("sheet-title"),
-    );
     if let Some(about) = &c.about {
         flow.p(paragraph(k, about));
     }
@@ -524,7 +483,8 @@ pub fn view(app: &App, cx: &Cx, k: &Tokens) -> Vec<V> {
     if let Some(who) = &c.who {
         let mut set = col()
             .child(words(who.legend, SIZE_SMALL, LEADING_SMALL, k.fg_muted).role(Role::Heading));
-        let mut list = col().gap(SPACE_1).pad_xy(0.0, SPACE_2);
+        // The sides are for the ring of a focused row, which the scrolling body would cut.
+        let mut list = col().gap(SPACE_1).pad_xy(SPACE_0, SPACE_2);
         if who.items.is_empty() {
             list = list.child(addons::note(k, "None yet."));
         }
@@ -564,72 +524,44 @@ pub fn view(app: &App, cx: &Cx, k: &Tokens) -> Vec<V> {
     }
 
     let enabled = !running && can_go(&c, ticked);
-    let panel = col()
-        .key("sheet-panel")
-        .role(Role::Dialog)
-        .label(c.title.clone())
-        .w_full()
-        .max_w(THREAD_W)
-        .max_h(room)
-        .fill(k.bg_raised)
-        .radius(RADIUS_L)
-        .shadows(shadow_2(k.scheme))
-        .on_press(|_: &mut App| {})
+    let actions = row()
+        .key("sheet-actions")
+        .shrink(0.0)
+        .gap(SPACE_2)
+        .align(Align::Center)
         .child(
-            col()
-                .key("sheet-body")
-                .scroll_y()
-                .shrink(1.0)
-                .max_h(room - actions_h - 1.0)
-                .pad_edges(weft::Edges {
-                    top: 0.0,
-                    right: SPACE_5,
-                    bottom: SPACE_3,
-                    left: SPACE_5,
-                })
-                .child(flow.col()),
+            crate::forms::action(
+                k,
+                "sheet-cancel",
+                "Cancel",
+                crate::forms::Kind::Ghost,
+                false,
+                true,
+            )
+            .on_press(|app: &mut App| {
+                close(app);
+            }),
         )
-        .child(el().h(1.0).w_full().shrink(0.0).fill(k.border))
-        .child(
-            row()
-                .key("sheet-actions")
-                .shrink(0.0)
-                .gap(SPACE_2)
-                .align(Align::Center)
-                .pad_edges(weft::Edges {
-                    left: SPACE_5,
-                    right: SPACE_5,
-                    top: SPACE_2,
-                    bottom: SPACE_4,
-                })
-                .child(action_button(k, &c, enabled))
-                .child(
-                    crate::controls::button(k, "sheet-cancel".to_owned(), "Cancel", false)
-                        .h(CONTROL_H)
-                        .pad_xy(SPACE_3, 0.0)
-                        .fill(k.tile_fill())
-                        .hover_fill(k.tile_fill_hover())
-                        .on_press(|app: &mut App| {
-                            close(app);
-                        })
-                        .child(words("Cancel", SIZE_UI, LEADING, k.fg).weight(500)),
-                ),
-        );
-    let overlay = weft::overlay()
-        .key("sheet-scrim")
-        .placement(Placement::default().margin(0.0))
-        .on_dismiss(|app: &mut App| {
+        .child(action_button(k, &c, enabled));
+    let ask = crate::dialog::Ask {
+        key: "sheet-panel".to_owned(),
+        title: c.title.clone(),
+        body: flow.col(),
+        actions,
+        focus: None,
+    };
+    crate::dialog::dialog(k, cx, ask, |app| {
+        // A recorded draft cannot be had again: only Cancel throws it away.
+        let recorded = app
+            .addons
+            .sheet
+            .as_ref()
+            .is_some_and(|o| matches!(o.ask, Ask::Skill(skills::Ask::Review { .. })));
+        if !recorded {
             close(app);
-        })
-        .size(window_w, window_h)
-        .pad(SPACE_4)
-        .fill(k.scrim)
-        .center()
-        .on_press(|app: &mut App| {
-            close(app);
-        })
-        .child(panel);
-    vec![overlay]
+        }
+    })
+    .into()
 }
 
 #[cfg(test)]

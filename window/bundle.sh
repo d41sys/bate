@@ -122,11 +122,15 @@ window/voice-helper/build.sh "$app/Contents/MacOS/bate-voice"
 sed -e "s/__VERSION__/$version/g" -e "s/__BUILD__/$build/g" window/bundle/Info.plist > "$app/Contents/Info.plist"
 plutil -lint "$app/Contents/Info.plist"
 cp window/bundle/com.oursnever.bate.appd.plist "$app/Contents/Library/LaunchAgents/"
-# The page's icon is 64 px: the smallest size an app icon may have is made from it.
+# Every size an app icon has, from the one drawing (window/icons/make.sh).
 tmp_icon=$(mktemp -d)
 iconset="$tmp_icon/Bate.iconset"
 mkdir "$iconset"
-sips -z 128 128 window/icons/icon.png --out "$iconset/icon_128x128.png" > /dev/null
+for size in 16 32 128 256 512; do
+    double=$((size * 2))
+    sips -z "$size" "$size" window/icons/app.png --out "$iconset/icon_${size}x${size}.png" > /dev/null
+    sips -z "$double" "$double" window/icons/app.png --out "$iconset/icon_${size}x${size}@2x.png" > /dev/null
+done
 iconutil -c icns "$iconset" -o "$app/Contents/Resources/Bate.icns"
 [ "$identity" != "Bate Dev" ] || [ ! -f "$dev_keychain" ] || keychain=$(window/dev-identity.sh)
 SIGN_IDENTITY=$identity SIGN_KEYCHAIN=$keychain helper/bundle.sh "$app/Contents/Helpers" > /dev/null

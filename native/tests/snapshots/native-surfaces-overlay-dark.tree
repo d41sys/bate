@@ -1,994 +1,1008 @@
-generic @0,0,760,700
+generic @0,0,900,700
  generic @0,0,264,700
-  generic #sidebar @0,0,264,658 sc=0,0,0,72
-   generic @8,12,248,586
-    generic @8,12,248,62
-     button #today @8,12,248,30 lb="Today" tab
-      image @16,19,16,16 deco
-      text @40,18,208,18 t="Today"
-     button #activity @8,44,248,30 lb="Activity" tab
-      image @16,51,16,16 deco
-      text @40,50,114.6,18 t="Activity"
-      generic @162.6,50,85.4,18
-       text @170.6,50,69.4,18 t="1 needs you"
-    generic @8,86,248,30
-     generic @16,92,47.66,18
-      heading @16,92,47.66,18 t="Projects"
-     button #new-project @226,86,30,30 lb="New project" tab tip="New project"
-      image @233,93,16,16 deco
-    generic @8,128,248,186
-     generic @8,128,248,124
-      button #project-p1 @8,128,248,30 lb="Orchard" tab
-       image @16,135,16,16 deco
-       text @40,134,208,18 t="Orchard"
-      generic @8,158,248,94
-       generic #member-b1 @8,158,248,30
-        generic @8,158,12,30
-        generic #li-b1 @20,158,236,30
-         button #bot-b1 @20,158,236,30 lb="Maple" tab tip="Alt+↑ and Alt+↓ move it"
-          generic @28,163,20,20
-           text @32.63,165.5,10.74,15 t="M"
-          text @56,164,192,18 t="Maple"
-         generic @222,158,30,30
-          button #bot-more-b1 @222,158,30,30 lb="More actions: Maple" tab tip="More actions"
-           image @229,165,16,16 deco
-       generic #member-b2 @8,190,248,30
-        generic @8,190,12,30
-        generic #li-b2 @20,190,236,30
-         button #bot-b2 @20,190,236,30 lb="Quill" tab tip="Alt+↑ and Alt+↓ move it"
-          generic @28,195,20,20
-           text @33.31,197.5,9.37,15 t="Q"
-          text @56,196,111.86,18 t="Quill"
-          text @175.86,197.5,56.14,15 t="Working…"
-          generic #pulse-b2 @240,201,8,8
-         generic @222,190,30,30
-          button #bot-more-b2 @222,190,30,30 lb="More actions: Quill" tab tip="More actions"
-           image @229,197,16,16 deco
-       generic #member-b3 @8,222,248,30
-        generic @8,222,12,30
-        generic #li-b3 @20,222,236,30
-         button #bot-b3 @20,222,236,30 lb="Bram" tab tip="Alt+↑ and Alt+↓ move it"
-          generic @28,227,20,20
-           text @33.92,229.5,8.16,15 t="B"
-          text @56,228,105.96,18 t="Bram"
-          generic @169.96,228,78.04,18
-           text @177.96,228,62.04,18 t="Needs you"
-         generic @222,222,30,30
-          button #bot-more-b3 @222,222,30,30 lb="More actions: Bram" tab tip="More actions"
-           image @229,229,16,16 deco
-     generic @8,254,248,60
-      button #project-p2 @8,254,248,30 lb="Harbor" tab
-       image @16,261,16,16 deco
-       text @40,260,208,18 t="Harbor"
-      generic @8,284,248,30
-       generic #member-b4 @8,284,248,30
-        generic @8,284,12,30
-        generic #li-b4 @20,284,236,30
-         button #bot-b4 @20,284,236,30 lb="Moss" tab tip="Alt+↑ and Alt+↓ move it"
-          generic @28,289,20,20
-           text @32.63,291.5,10.74,15 t="M"
-          text @56,290,124.74,18 t="Moss"
-          generic @188.74,290,59.26,18
-           text @196.74,290,43.26,18 t="Paused"
-         generic @222,284,30,30
-          button #bot-more-b4 @222,284,30,30 lb="More actions: Moss" tab tip="More actions"
-           image @229,291,16,16 deco
-    generic @8,326,248,30
-     generic @16,332,26.21,18
-      heading @16,332,26.21,18 t="Bots"
-     button #new-bot @226,326,30,30 lb="New bot" tab tip="New bot (⌘N)"
-      image @233,333,16,16 deco
-    generic @8,368,248,62
-     generic #li-b5 @8,368,248,30
-      button #bot-b5 @8,368,248,30 lb="Wren" tab tip="Alt+↑ and Alt+↓ move it"
-       generic @16,373,20,20
-        text @20.04,375.5,11.93,15 t="W"
-       text @44,374,204,18 t="Wren"
-      generic @222,368,30,30
-       button #bot-more-b5 @222,368,30,30 lb="More actions: Wren" tab tip="More actions"
-        image @229,375,16,16 deco
-     generic #li-b6 @8,400,248,30
-      button #bot-b6 @8,400,248,30 lb="Sedge" tab tip="Alt+↑ and Alt+↓ move it"
-       generic @16,405,20,20
-        text @22.03,407.5,7.93,15 t="S"
-       text @44,406,204,18 t="Sedge"
-      generic @222,400,30,30
-       button #bot-more-b6 @222,400,30,30 lb="More actions: Sedge" tab tip="More actions"
-        image @229,407,16,16 deco
-    generic @8,442,248,156
-     generic @8,442,248,18
-      generic @16,442,98.58,18
-       heading @16,442,82.86,18 t="Conversations"
-       text @106.86,442,7.72,18 t="4"
-     generic @8,472,248,126
-      button #talk-c-b1-pears @8,472,248,30 lb="Pruning the pear trees" tab
-       text @16,478,162.32,18 t="Pruning the pear trees"
-       text @186.32,478,61.68,18 t="3 days ago"
-      button #talk-c-b1-frost @8,504,248,30 lb="Frost on the apple blossoms" tab
-       text @16,510,167.86,18 t="Frost on the apple blossoms"
-       text @191.86,510,56.14,18 t="Working…"
-      button #talk-c-b1 @8,536,248,30 lb="Notes about the orchard" tab
-       text @16,542,176.36,18 t="Notes about the orchard"
-       text @200.36,542,47.64,18 t="12 h ago"
-      button #talk-c-b1-plums @8,568,248,30 lb="Plum jam, three ways" tab
-       text @16,574,170.39,18 t="Plum jam, three ways"
-       text @194.39,574,53.61,18 t="1 day ago"
-   generic @8,598,248,12
-   generic @8,610,248,108
-    generic @8,610,248,44
-     button #new-conversation @8,610,248,36 lb="New conversation" tab
-      image @64.62,620,16,16 deco
-      text @88.62,619,110.77,18 t="New conversation"
-    generic @8,656,248,62
-     button #addons @8,656,248,30 lb="Add-ons" tab
-      image @16,663,16,16 deco
-      text @40,662,208,18 t="Add-ons"
-     button #settings @8,688,248,30 lb="Settings" tab
-      image @16,695,16,16 deco
-      text @40,694,208,18 t="Settings"
-  generic #pause-bar @0,658,264,42
-   generic @8,666,248,26
-    button #pause-all @8,666,114.41,26 lb="Pause all" tab
-     text @39.46,671.5,51.49,15 t="Pause all"
-    button #resume-all @130.41,666,125.59,26 lb="Resume all" tab
-     text @161.86,671.5,62.68,15 t="Resume all"
- generic @264,0,496,700
-  generic #sheet @264,8,488,684
-   generic #header @264,8,488,52
-    generic @280,19,448,30
-     button #page-menu @280,19,160.87,30 lb="Orchard Surfaces" tab
-      text @288,24,57.19,20 t="Orchard"
-      text @353.19,24,59.69,20 t="Surfaces"
-      image @420.87,28,12,12 deco
-   generic #surfaces-page @264,60,488,632 sc=0,0,0,0 end
-    generic @288,68,440,170
-     list #surfaces @288,68,440,170 lb="Surfaces of the project"
-      button #surface-surface://orchard/trees @288,76,440,50 lb="Trees" tab
-       generic @296,84,424,34
-        text @296,84,424,18 t="Trees"
-        text @296,102,424,16 t="Table: What grows where"
-      button #surface-surface://orchard/plots @288,128,440,50 lb="Plots" tab
-       generic @296,136,424,34
-        text @296,136,424,18 t="Plots"
-        text @296,154,424,16 t="Tree"
-      button #surface-surface://orchard/prune.py @288,180,440,50 lb="Pruning script" tab
-       generic @296,188,424,34
-        text @296,188,424,18 t="Pruning script"
-        text @296,206,424,16 t="Code: Sorts the trees by age"
-  generic @752,8,8,684
- generic #pane-scrim @0,0,760,700
- generic #pane-place @272,0,488,700 ovl side="left"
-  generic @272,0,488,700
-   generic @272,0,8,700
-    generic #pane-grip @272,16,8,668 lb="Resize the pane" tab
-   group #pane @280,0,480,700 lb="Surface"
-    generic #pane-head @292,0,456,46
-     heading @292,14,418,18 lb="Trees" tip="Trees"
-      text @292,14,34.99,18 t="Trees"
-     button #pane-close @718,8,30,30 lb="Close" foc tab tip="Close (Esc)"
-      image @725,15,16,16 deco
-    generic #surface @292,46,456,642
-     generic #surface-tools @292,46,456,72
-      button #surface-act-water @292,50,60.72,30 lb="Water" tab
-       text @304,57,36.72,16 t="Water"
-      generic @360.72,50,318.72,30
-       textbox #pane:input:note @360.72,50,220,30 lb="Add a note" v="" ph="Add a note" tab sc=0,0,0,0 end
-       button #surface-act-note @588.72,50,90.72,30 lb="Add a note" tab
-        text @600.72,57,66.72,16 t="Add a note"
-      generic @687.44,65,60.56,0
-      generic @292,88,201.63,26
-       text #surface-range @292,93,84.76,16 t="1 to 100 of 250"
-       button #surface-previous @380.76,88,65.99,26 lb="Previous" dis
-        text @388.76,93.5,49.99,15 t="Previous" dis
-       button #surface-next @450.75,88,42.88,26 lb="Next" tab
-        text @458.75,93.5,26.88,15 t="Next"
-     generic #surface-body @292,118,456,570 sc=0,0,0,2820
-      generic #surface-table @292,118,456,3390
-       generic @292,118,76.36,30
-        text @304,125,26.04,16 t="Tree"
-       generic @368.36,118,67.21,30
-        text @380.36,125,24.86,16 t="Row"
-       generic @435.57,118,68.92,30
-        text @447.57,125,44.92,16 t="Planted"
-       generic @504.49,118,243.51,30
-        text @516.49,125,34.77,16 t="Notes"
-       generic #surface-row-0 @292,148,76.36,54 tab
-        text @304,166,36.13,18 t="Tree 1"
-       generic @368.36,148,67.21,54
-        text @380.36,166,35.1,18 t="Row 1"
-       generic @435.57,148,68.92,54
-        text @447.57,166,30.47,18 t="1990"
-       generic @504.49,148,243.51,54
-        text @516.49,148,219.51,54 t="Grafted from the old tree by the gate, so it needs more care in a dry spring"
-       generic #surface-row-1 @292,202,76.36,30 tab
-        text @304,208,37.95,18 t="Tree 2"
-       generic @368.36,202,67.21,30
-        text @380.36,208,35.1,18 t="Row 1"
-       generic @435.57,202,68.92,30
-        text @447.57,208,28.31,18 t="1991"
-       generic @504.49,202,243.51,30
-        text @516.49,208,25.36,18 t="Fine"
-       generic #surface-row-2 @292,232,76.36,30 tab
-        text @304,238,38.25,18 t="Tree 3"
-       generic @368.36,232,67.21,30
-        text @380.36,238,35.1,18 t="Row 1"
-       generic @435.57,232,68.92,30
-        text @447.57,238,30.13,18 t="1992"
-       generic @504.49,232,243.51,30
-        text @516.49,238,25.36,18 t="Fine"
-       generic #surface-row-3 @292,262,76.36,30 tab
-        text @304,268,38.47,18 t="Tree 4"
-       generic @368.36,262,67.21,30
-        text @380.36,268,35.1,18 t="Row 1"
-       generic @435.57,262,68.92,30
-        text @447.57,268,30.43,18 t="1993"
-       generic @504.49,262,243.51,30
-        text @516.49,268,25.36,18 t="Fine"
-       generic #surface-row-4 @292,292,76.36,30 tab
-        text @304,298,38.14,18 t="Tree 5"
-       generic @368.36,292,67.21,30
-        text @380.36,298,35.1,18 t="Row 1"
-       generic @435.57,292,68.92,30
-        text @447.57,298,30.65,18 t="1994"
-       generic @504.49,292,243.51,30
-        text @516.49,298,25.36,18 t="Fine"
-       generic #surface-row-5 @292,322,76.36,30 tab
-        text @304,328,38.38,18 t="Tree 6"
-       generic @368.36,322,67.21,30
-        text @380.36,328,35.1,18 t="Row 1"
-       generic @435.57,322,68.92,30
-        text @447.57,328,30.32,18 t="1995"
-       generic @504.49,322,243.51,30
-        text @516.49,328,25.36,18 t="Fine"
-       generic #surface-row-6 @292,352,76.36,30 tab
-        text @304,358,37.5,18 t="Tree 7"
-       generic @368.36,352,67.21,30
-        text @380.36,358,35.1,18 t="Row 1"
-       generic @435.57,352,68.92,30
-        text @447.57,358,30.56,18 t="1996"
-       generic @504.49,352,243.51,30
-        text @516.49,358,25.36,18 t="Fine"
-       generic #surface-row-7 @292,382,76.36,54 tab
-        text @304,400,38.4,18 t="Tree 8"
-       generic @368.36,382,67.21,54
-        text @380.36,400,35.1,18 t="Row 1"
-       generic @435.57,382,68.92,54
-        text @447.57,400,29.43,18 t="1997"
-       generic @504.49,382,243.51,54
-        text @516.49,382,219.51,54 t="Grafted from the old tree by the gate, so it needs more care in a dry spring"
-       generic #surface-row-8 @292,436,76.36,30 tab
-        text @304,442,38.38,18 t="Tree 9"
-       generic @368.36,436,67.21,30
-        text @380.36,442,35.1,18 t="Row 1"
-       generic @435.57,436,68.92,30
-        text @447.57,442,30.58,18 t="1998"
-       generic @504.49,436,243.51,30
-        text @516.49,442,25.36,18 t="Fine"
-       generic #surface-row-9 @292,466,76.36,30 tab
-        text @304,472,44.24,18 t="Tree 10"
-       generic @368.36,466,67.21,30
-        text @380.36,472,35.1,18 t="Row 1"
-       generic @435.57,466,68.92,30
-        text @447.57,472,30.56,18 t="1999"
-       generic @504.49,466,243.51,30
-        text @516.49,472,25.36,18 t="Fine"
-       generic #surface-row-10 @292,496,76.36,30 tab
-        text @304,502,42.08,18 t="Tree 11"
-       generic @368.36,496,67.21,30
-        text @380.36,502,36.92,18 t="Row 2"
-       generic @435.57,496,68.92,30
-        text @447.57,502,32.11,18 t="2000"
-       generic @504.49,496,243.51,30
-        text @516.49,502,25.36,18 t="Fine"
-       generic #surface-row-11 @292,526,76.36,30 tab
-        text @304,532,43.9,18 t="Tree 12"
-       generic @368.36,526,67.21,30
-        text @380.36,532,36.92,18 t="Row 2"
-       generic @435.57,526,68.92,30
-        text @447.57,532,29.95,18 t="2001"
-       generic @504.49,526,243.51,30
-        text @516.49,532,25.36,18 t="Fine"
-       generic #surface-row-12 @292,556,76.36,30 tab
-        text @304,562,44.21,18 t="Tree 13"
-       generic @368.36,556,67.21,30
-        text @380.36,562,36.92,18 t="Row 2"
-       generic @435.57,556,68.92,30
-        text @447.57,562,31.76,18 t="2002"
-       generic @504.49,556,243.51,30
-        text @516.49,562,25.36,18 t="Fine"
-       generic #surface-row-13 @292,586,76.36,30 tab
-        text @304,592,44.42,18 t="Tree 14"
-       generic @368.36,586,67.21,30
-        text @380.36,592,36.92,18 t="Row 2"
-       generic @435.57,586,68.92,30
-        text @447.57,592,32.07,18 t="2003"
-       generic @504.49,586,243.51,30
-        text @516.49,592,25.36,18 t="Fine"
-       generic #surface-row-14 @292,616,76.36,54 tab
-        text @304,634,44.09,18 t="Tree 15"
-       generic @368.36,616,67.21,54
-        text @380.36,634,36.92,18 t="Row 2"
-       generic @435.57,616,68.92,54
-        text @447.57,634,32.28,18 t="2004"
-       generic @504.49,616,243.51,54
-        text @516.49,616,219.51,54 t="Grafted from the old tree by the gate, so it needs more care in a dry spring"
-       generic #surface-row-15 @292,670,76.36,30 tab
-        text @304,676,44.33,18 t="Tree 16"
-       generic @368.36,670,67.21,30
-        text @380.36,676,36.92,18 t="Row 2"
-       generic @435.57,670,68.92,30
-        text @447.57,676,31.95,18 t="2005"
-       generic @504.49,670,243.51,30
-        text @516.49,676,25.36,18 t="Fine"
-       generic #surface-row-16 @292,700,76.36,30 tab
-        text @304,706,43.46,18 t="Tree 17"
-       generic @368.36,700,67.21,30
-        text @380.36,706,36.92,18 t="Row 2"
-       generic @435.57,700,68.92,30
-        text @447.57,706,32.2,18 t="2006"
-       generic @504.49,700,243.51,30
-        text @516.49,706,25.36,18 t="Fine"
-       generic #surface-row-17 @292,730,76.36,30 tab
-        text @304,736,44.36,18 t="Tree 18"
-       generic @368.36,730,67.21,30
-        text @380.36,736,36.92,18 t="Row 2"
-       generic @435.57,730,68.92,30
-        text @447.57,736,31.07,18 t="2007"
-       generic @504.49,730,243.51,30
-        text @516.49,736,25.36,18 t="Fine"
-       generic #surface-row-18 @292,760,76.36,30 tab
-        text @304,766,44.33,18 t="Tree 19"
-       generic @368.36,760,67.21,30
-        text @380.36,766,36.92,18 t="Row 2"
-       generic @435.57,760,68.92,30
-        text @447.57,766,32.22,18 t="2008"
-       generic @504.49,760,243.51,30
-        text @516.49,766,25.36,18 t="Fine"
-       generic #surface-row-19 @292,790,76.36,30 tab
-        text @304,796,46.06,18 t="Tree 20"
-       generic @368.36,790,67.21,30
-        text @380.36,796,36.92,18 t="Row 2"
-       generic @435.57,790,68.92,30
-        text @447.57,796,32.2,18 t="2009"
-       generic @504.49,790,243.51,30
-        text @516.49,796,25.36,18 t="Fine"
-       generic #surface-row-20 @292,820,76.36,30 tab
-        text @304,826,43.9,18 t="Tree 21"
-       generic @368.36,820,67.21,30
-        text @380.36,826,37.22,18 t="Row 3"
-       generic @435.57,820,68.92,30
-        text @447.57,826,29.95,18 t="2010"
-       generic @504.49,820,243.51,30
-        text @516.49,826,25.36,18 t="Fine"
-       generic #surface-row-21 @292,850,76.36,54 tab
-        text @304,868,45.72,18 t="Tree 22"
-       generic @368.36,850,67.21,54
-        text @380.36,868,37.22,18 t="Row 3"
-       generic @435.57,850,68.92,54
-        text @447.57,868,27.79,18 t="2011"
-       generic @504.49,850,243.51,54
-        text @516.49,850,219.51,54 t="Grafted from the old tree by the gate, so it needs more care in a dry spring"
-       generic #surface-row-22 @292,904,76.36,30 tab
-        text @304,910,46.02,18 t="Tree 23"
-       generic @368.36,904,67.21,30
-        text @380.36,910,37.22,18 t="Row 3"
-       generic @435.57,904,68.92,30
-        text @447.57,910,29.61,18 t="2012"
-       generic @504.49,904,243.51,30
-        text @516.49,910,25.36,18 t="Fine"
-       generic #surface-row-23 @292,934,76.36,30 tab
-        text @304,940,46.05,18 t="Tree 24"
-       generic @368.36,934,67.21,30
-        text @380.36,940,37.22,18 t="Row 3"
-       generic @435.57,934,68.92,30
-        text @447.57,940,29.91,18 t="2013"
-       generic @504.49,934,243.51,30
-        text @516.49,940,25.36,18 t="Fine"
-       generic #surface-row-24 @292,964,76.36,30 tab
-        text @304,970,45.91,18 t="Tree 25"
-       generic @368.36,964,67.21,30
-        text @380.36,970,37.22,18 t="Row 3"
-       generic @435.57,964,68.92,30
-        text @447.57,970,30.13,18 t="2014"
-       generic @504.49,964,243.51,30
-        text @516.49,970,25.36,18 t="Fine"
-       generic #surface-row-25 @292,994,76.36,30 tab
-        text @304,1000,46.15,18 t="Tree 26"
-       generic @368.36,994,67.21,30
-        text @380.36,1000,37.22,18 t="Row 3"
-       generic @435.57,994,68.92,30
-        text @447.57,1000,29.8,18 t="2015"
-       generic @504.49,994,243.51,30
-        text @516.49,1000,25.36,18 t="Fine"
-       generic #surface-row-26 @292,1024,76.36,30 tab
-        text @304,1030,45.27,18 t="Tree 27"
-       generic @368.36,1024,67.21,30
-        text @380.36,1030,37.22,18 t="Row 3"
-       generic @435.57,1024,68.92,30
-        text @447.57,1030,30.04,18 t="2016"
-       generic @504.49,1024,243.51,30
-        text @516.49,1030,25.36,18 t="Fine"
-       generic #surface-row-27 @292,1054,76.36,30 tab
-        text @304,1060,46.17,18 t="Tree 28"
-       generic @368.36,1054,67.21,30
-        text @380.36,1060,37.22,18 t="Row 3"
-       generic @435.57,1054,68.92,30
-        text @447.57,1060,29.16,18 t="2017"
-       generic @504.49,1054,243.51,30
-        text @516.49,1060,25.36,18 t="Fine"
-       generic #surface-row-28 @292,1084,76.36,54 tab
-        text @304,1102,46.15,18 t="Tree 29"
-       generic @368.36,1084,67.21,54
-        text @380.36,1102,37.22,18 t="Row 3"
-       generic @435.57,1084,68.92,54
-        text @447.57,1102,30.06,18 t="2018"
-       generic @504.49,1084,243.51,54
-        text @516.49,1084,219.51,54 t="Grafted from the old tree by the gate, so it needs more care in a dry spring"
-       generic #surface-row-29 @292,1138,76.36,30 tab
-        text @304,1144,46.36,18 t="Tree 30"
-       generic @368.36,1138,67.21,30
-        text @380.36,1144,37.22,18 t="Row 3"
-       generic @435.57,1138,68.92,30
-        text @447.57,1144,30.04,18 t="2019"
-       generic @504.49,1138,243.51,30
-        text @516.49,1144,25.36,18 t="Fine"
-       generic #surface-row-30 @292,1168,76.36,30 tab
-        text @304,1174,44.21,18 t="Tree 31"
-       generic @368.36,1168,67.21,30
-        text @380.36,1174,37.44,18 t="Row 4"
-       generic @435.57,1168,68.92,30
-        text @447.57,1174,30.47,18 t="1990"
-       generic @504.49,1168,243.51,30
-        text @516.49,1174,25.36,18 t="Fine"
-       generic #surface-row-31 @292,1198,76.36,30 tab
-        text @304,1204,46.02,18 t="Tree 32"
-       generic @368.36,1198,67.21,30
-        text @380.36,1204,37.44,18 t="Row 4"
-       generic @435.57,1198,68.92,30
-        text @447.57,1204,28.31,18 t="1991"
-       generic @504.49,1198,243.51,30
-        text @516.49,1204,25.36,18 t="Fine"
-       generic #surface-row-32 @292,1228,76.36,30 tab
-        text @304,1234,46.33,18 t="Tree 33"
-       generic @368.36,1228,67.21,30
-        text @380.36,1234,37.44,18 t="Row 4"
-       generic @435.57,1228,68.92,30
-        text @447.57,1234,30.13,18 t="1992"
-       generic @504.49,1228,243.51,30
-        text @516.49,1234,25.36,18 t="Fine"
-       generic #surface-row-33 @292,1258,76.36,30 tab
-        text @304,1264,46.54,18 t="Tree 34"
-       generic @368.36,1258,67.21,30
-        text @380.36,1264,37.44,18 t="Row 4"
-       generic @435.57,1258,68.92,30
-        text @447.57,1264,30.43,18 t="1993"
-       generic @504.49,1258,243.51,30
-        text @516.49,1264,25.36,18 t="Fine"
-       generic #surface-row-34 @292,1288,76.36,30 tab
-        text @304,1294,46.21,18 t="Tree 35"
-       generic @368.36,1288,67.21,30
-        text @380.36,1294,37.44,18 t="Row 4"
-       generic @435.57,1288,68.92,30
-        text @447.57,1294,30.65,18 t="1994"
-       generic @504.49,1288,243.51,30
-        text @516.49,1294,25.36,18 t="Fine"
-       generic #surface-row-35 @292,1318,76.36,54 tab
-        text @304,1336,46.45,18 t="Tree 36"
-       generic @368.36,1318,67.21,54
-        text @380.36,1336,37.44,18 t="Row 4"
-       generic @435.57,1318,68.92,54
-        text @447.57,1336,30.32,18 t="1995"
-       generic @504.49,1318,243.51,54
-        text @516.49,1318,219.51,54 t="Grafted from the old tree by the gate, so it needs more care in a dry spring"
-       generic #surface-row-36 @292,1372,76.36,30 tab
-        text @304,1378,45.58,18 t="Tree 37"
-       generic @368.36,1372,67.21,30
-        text @380.36,1378,37.44,18 t="Row 4"
-       generic @435.57,1372,68.92,30
-        text @447.57,1378,30.56,18 t="1996"
-       generic @504.49,1372,243.51,30
-        text @516.49,1378,25.36,18 t="Fine"
-       generic #surface-row-37 @292,1402,76.36,30 tab
-        text @304,1408,46.48,18 t="Tree 38"
-       generic @368.36,1402,67.21,30
-        text @380.36,1408,37.44,18 t="Row 4"
-       generic @435.57,1402,68.92,30
-        text @447.57,1408,29.43,18 t="1997"
-       generic @504.49,1402,243.51,30
-        text @516.49,1408,25.36,18 t="Fine"
-       generic #surface-row-38 @292,1432,76.36,30 tab
-        text @304,1438,46.45,18 t="Tree 39"
-       generic @368.36,1432,67.21,30
-        text @380.36,1438,37.44,18 t="Row 4"
-       generic @435.57,1432,68.92,30
-        text @447.57,1438,30.58,18 t="1998"
-       generic @504.49,1432,243.51,30
-        text @516.49,1438,25.36,18 t="Fine"
-       generic #surface-row-39 @292,1462,76.36,30 tab
-        text @304,1468,46.58,18 t="Tree 40"
-       generic @368.36,1462,67.21,30
-        text @380.36,1468,37.44,18 t="Row 4"
-       generic @435.57,1462,68.92,30
-        text @447.57,1468,30.56,18 t="1999"
-       generic @504.49,1462,243.51,30
-        text @516.49,1468,25.36,18 t="Fine"
-       generic #surface-row-40 @292,1492,76.36,30 tab
-        text @304,1498,44.29,18 t="Tree 41"
-       generic @368.36,1492,67.21,30
-        text @380.36,1498,37.11,18 t="Row 5"
-       generic @435.57,1492,68.92,30
-        text @447.57,1498,32.11,18 t="2000"
-       generic @504.49,1492,243.51,30
-        text @516.49,1498,25.36,18 t="Fine"
-       generic #surface-row-41 @292,1522,76.36,30 tab
-        text @304,1528,46.24,18 t="Tree 42"
-       generic @368.36,1522,67.21,30
-        text @380.36,1528,37.11,18 t="Row 5"
-       generic @435.57,1522,68.92,30
-        text @447.57,1528,29.95,18 t="2001"
-       generic @504.49,1522,243.51,30
-        text @516.49,1528,25.36,18 t="Fine"
-       generic #surface-row-42 @292,1552,76.36,54 tab
-        text @304,1570,46.54,18 t="Tree 43"
-       generic @368.36,1552,67.21,54
-        text @380.36,1570,37.11,18 t="Row 5"
-       generic @435.57,1552,68.92,54
-        text @447.57,1570,31.76,18 t="2002"
-       generic @504.49,1552,243.51,54
-        text @516.49,1552,219.51,54 t="Grafted from the old tree by the gate, so it needs more care in a dry spring"
-       generic #surface-row-43 @292,1606,76.36,30 tab
-        text @304,1612,46.76,18 t="Tree 44"
-       generic @368.36,1606,67.21,30
-        text @380.36,1612,37.11,18 t="Row 5"
-       generic @435.57,1606,68.92,30
-        text @447.57,1612,32.07,18 t="2003"
-       generic @504.49,1606,243.51,30
-        text @516.49,1612,25.36,18 t="Fine"
-       generic #surface-row-44 @292,1636,76.36,30 tab
-        text @304,1642,46.43,18 t="Tree 45"
-       generic @368.36,1636,67.21,30
-        text @380.36,1642,37.11,18 t="Row 5"
-       generic @435.57,1636,68.92,30
-        text @447.57,1642,32.28,18 t="2004"
-       generic @504.49,1636,243.51,30
-        text @516.49,1642,25.36,18 t="Fine"
-       generic #surface-row-45 @292,1666,76.36,30 tab
-        text @304,1672,46.67,18 t="Tree 46"
-       generic @368.36,1666,67.21,30
-        text @380.36,1672,37.11,18 t="Row 5"
-       generic @435.57,1666,68.92,30
-        text @447.57,1672,31.95,18 t="2005"
-       generic @504.49,1666,243.51,30
-        text @516.49,1672,25.36,18 t="Fine"
-       generic #surface-row-46 @292,1696,76.36,30 tab
-        text @304,1702,45.79,18 t="Tree 47"
-       generic @368.36,1696,67.21,30
-        text @380.36,1702,37.11,18 t="Row 5"
-       generic @435.57,1696,68.92,30
-        text @447.57,1702,32.2,18 t="2006"
-       generic @504.49,1696,243.51,30
-        text @516.49,1702,25.36,18 t="Fine"
-       generic #surface-row-47 @292,1726,76.36,30 tab
-        text @304,1732,46.69,18 t="Tree 48"
-       generic @368.36,1726,67.21,30
-        text @380.36,1732,37.11,18 t="Row 5"
-       generic @435.57,1726,68.92,30
-        text @447.57,1732,31.07,18 t="2007"
-       generic @504.49,1726,243.51,30
-        text @516.49,1732,25.36,18 t="Fine"
-       generic #surface-row-48 @292,1756,76.36,30 tab
-        text @304,1762,46.67,18 t="Tree 49"
-       generic @368.36,1756,67.21,30
-        text @380.36,1762,37.11,18 t="Row 5"
-       generic @435.57,1756,68.92,30
-        text @447.57,1762,32.22,18 t="2008"
-       generic @504.49,1756,243.51,30
-        text @516.49,1762,25.36,18 t="Fine"
-       generic #surface-row-49 @292,1786,76.36,54 tab
-        text @304,1804,46.25,18 t="Tree 50"
-       generic @368.36,1786,67.21,54
-        text @380.36,1804,37.11,18 t="Row 5"
-       generic @435.57,1786,68.92,54
-        text @447.57,1804,32.2,18 t="2009"
-       generic @504.49,1786,243.51,54
-        text @516.49,1786,219.51,54 t="Grafted from the old tree by the gate, so it needs more care in a dry spring"
-       generic #surface-row-50 @292,1840,76.36,30 tab
-        text @304,1846,44.09,18 t="Tree 51"
-       generic @368.36,1840,67.21,30
-        text @380.36,1846,37.35,18 t="Row 6"
-       generic @435.57,1840,68.92,30
-        text @447.57,1846,29.95,18 t="2010"
-       generic @504.49,1840,243.51,30
-        text @516.49,1846,25.36,18 t="Fine"
-       generic #surface-row-51 @292,1870,76.36,30 tab
-        text @304,1876,45.91,18 t="Tree 52"
-       generic @368.36,1870,67.21,30
-        text @380.36,1876,37.35,18 t="Row 6"
-       generic @435.57,1870,68.92,30
-        text @447.57,1876,27.79,18 t="2011"
-       generic @504.49,1870,243.51,30
-        text @516.49,1876,25.36,18 t="Fine"
-       generic #surface-row-52 @292,1900,76.36,30 tab
-        text @304,1906,46.21,18 t="Tree 53"
-       generic @368.36,1900,67.21,30
-        text @380.36,1906,37.35,18 t="Row 6"
-       generic @435.57,1900,68.92,30
-        text @447.57,1906,29.61,18 t="2012"
-       generic @504.49,1900,243.51,30
-        text @516.49,1906,25.36,18 t="Fine"
-       generic #surface-row-53 @292,1930,76.36,30 tab
-        text @304,1936,46.43,18 t="Tree 54"
-       generic @368.36,1930,67.21,30
-        text @380.36,1936,37.35,18 t="Row 6"
-       generic @435.57,1930,68.92,30
-        text @447.57,1936,29.91,18 t="2013"
-       generic @504.49,1930,243.51,30
-        text @516.49,1936,25.36,18 t="Fine"
-       generic #surface-row-54 @292,1960,76.36,30 tab
-        text @304,1966,46.1,18 t="Tree 55"
-       generic @368.36,1960,67.21,30
-        text @380.36,1966,37.35,18 t="Row 6"
-       generic @435.57,1960,68.92,30
-        text @447.57,1966,30.13,18 t="2014"
-       generic @504.49,1960,243.51,30
-        text @516.49,1966,25.36,18 t="Fine"
-       generic #surface-row-55 @292,1990,76.36,30 tab
-        text @304,1996,46.34,18 t="Tree 56"
-       generic @368.36,1990,67.21,30
-        text @380.36,1996,37.35,18 t="Row 6"
-       generic @435.57,1990,68.92,30
-        text @447.57,1996,29.8,18 t="2015"
-       generic @504.49,1990,243.51,30
-        text @516.49,1996,25.36,18 t="Fine"
-       generic #surface-row-56 @292,2020,76.36,54 tab
-        text @304,2038,45.46,18 t="Tree 57"
-       generic @368.36,2020,67.21,54
-        text @380.36,2038,37.35,18 t="Row 6"
-       generic @435.57,2020,68.92,54
-        text @447.57,2038,30.04,18 t="2016"
-       generic @504.49,2020,243.51,54
-        text @516.49,2020,219.51,54 t="Grafted from the old tree by the gate, so it needs more care in a dry spring"
-       generic #surface-row-57 @292,2074,76.36,30 tab
-        text @304,2080,46.36,18 t="Tree 58"
-       generic @368.36,2074,67.21,30
-        text @380.36,2080,37.35,18 t="Row 6"
-       generic @435.57,2074,68.92,30
-        text @447.57,2080,29.16,18 t="2017"
-       generic @504.49,2074,243.51,30
-        text @516.49,2080,25.36,18 t="Fine"
-       generic #surface-row-58 @292,2104,76.36,30 tab
-        text @304,2110,46.34,18 t="Tree 59"
-       generic @368.36,2104,67.21,30
-        text @380.36,2110,37.35,18 t="Row 6"
-       generic @435.57,2104,68.92,30
-        text @447.57,2110,30.06,18 t="2018"
-       generic @504.49,2104,243.51,30
-        text @516.49,2110,25.36,18 t="Fine"
-       generic #surface-row-59 @292,2134,76.36,30 tab
-        text @304,2140,46.49,18 t="Tree 60"
-       generic @368.36,2134,67.21,30
-        text @380.36,2140,37.35,18 t="Row 6"
-       generic @435.57,2134,68.92,30
-        text @447.57,2140,30.04,18 t="2019"
-       generic @504.49,2134,243.51,30
-        text @516.49,2140,25.36,18 t="Fine"
-       generic #surface-row-60 @292,2164,76.36,30 tab
-        text @304,2170,44.33,18 t="Tree 61"
-       generic @368.36,2164,67.21,30
-        text @380.36,2170,36.47,18 t="Row 7"
-       generic @435.57,2164,68.92,30
-        text @447.57,2170,30.47,18 t="1990"
-       generic @504.49,2164,243.51,30
-        text @516.49,2170,25.36,18 t="Fine"
-       generic #surface-row-61 @292,2194,76.36,30 tab
-        text @304,2200,46.15,18 t="Tree 62"
-       generic @368.36,2194,67.21,30
-        text @380.36,2200,36.47,18 t="Row 7"
-       generic @435.57,2194,68.92,30
-        text @447.57,2200,28.31,18 t="1991"
-       generic @504.49,2194,243.51,30
-        text @516.49,2200,25.36,18 t="Fine"
-       generic #surface-row-62 @292,2224,76.36,30 tab
-        text @304,2230,46.45,18 t="Tree 63"
-       generic @368.36,2224,67.21,30
-        text @380.36,2230,36.47,18 t="Row 7"
-       generic @435.57,2224,68.92,30
-        text @447.57,2230,30.13,18 t="1992"
-       generic @504.49,2224,243.51,30
-        text @516.49,2230,25.36,18 t="Fine"
-       generic #surface-row-63 @292,2254,76.36,54 tab
-        text @304,2272,46.67,18 t="Tree 64"
-       generic @368.36,2254,67.21,54
-        text @380.36,2272,36.47,18 t="Row 7"
-       generic @435.57,2254,68.92,54
-        text @447.57,2272,30.43,18 t="1993"
-       generic @504.49,2254,243.51,54
-        text @516.49,2254,219.51,54 t="Grafted from the old tree by the gate, so it needs more care in a dry spring"
-       generic #surface-row-64 @292,2308,76.36,30 tab
-        text @304,2314,46.34,18 t="Tree 65"
-       generic @368.36,2308,67.21,30
-        text @380.36,2314,36.47,18 t="Row 7"
-       generic @435.57,2308,68.92,30
-        text @447.57,2314,30.65,18 t="1994"
-       generic @504.49,2308,243.51,30
-        text @516.49,2314,25.36,18 t="Fine"
-       generic #surface-row-65 @292,2338,76.36,30 tab
-        text @304,2344,46.58,18 t="Tree 66"
-       generic @368.36,2338,67.21,30
-        text @380.36,2344,36.47,18 t="Row 7"
-       generic @435.57,2338,68.92,30
-        text @447.57,2344,30.32,18 t="1995"
-       generic @504.49,2338,243.51,30
-        text @516.49,2344,25.36,18 t="Fine"
-       generic #surface-row-66 @292,2368,76.36,30 tab
-        text @304,2374,45.7,18 t="Tree 67"
-       generic @368.36,2368,67.21,30
-        text @380.36,2374,36.47,18 t="Row 7"
-       generic @435.57,2368,68.92,30
-        text @447.57,2374,30.56,18 t="1996"
-       generic @504.49,2368,243.51,30
-        text @516.49,2374,25.36,18 t="Fine"
-       generic #surface-row-67 @292,2398,76.36,30 tab
-        text @304,2404,46.6,18 t="Tree 68"
-       generic @368.36,2398,67.21,30
-        text @380.36,2404,36.47,18 t="Row 7"
-       generic @435.57,2398,68.92,30
-        text @447.57,2404,29.43,18 t="1997"
-       generic @504.49,2398,243.51,30
-        text @516.49,2404,25.36,18 t="Fine"
-       generic #surface-row-68 @292,2428,76.36,30 tab
-        text @304,2434,46.58,18 t="Tree 69"
-       generic @368.36,2428,67.21,30
-        text @380.36,2434,36.47,18 t="Row 7"
-       generic @435.57,2428,68.92,30
-        text @447.57,2434,30.58,18 t="1998"
-       generic @504.49,2428,243.51,30
-        text @516.49,2434,25.36,18 t="Fine"
-       generic #surface-row-69 @292,2458,76.36,30 tab
-        text @304,2464,45.42,18 t="Tree 70"
-       generic @368.36,2458,67.21,30
-        text @380.36,2464,36.47,18 t="Row 7"
-       generic @435.57,2458,68.92,30
-        text @447.57,2464,30.56,18 t="1999"
-       generic @504.49,2458,243.51,30
-        text @516.49,2464,25.36,18 t="Fine"
-       generic #surface-row-70 @292,2488,76.36,54 tab
-        text @304,2506,43.46,18 t="Tree 71"
-       generic @368.36,2488,67.21,54
-        text @380.36,2506,37.38,18 t="Row 8"
-       generic @435.57,2488,68.92,54
-        text @447.57,2506,32.11,18 t="2000"
-       generic @504.49,2488,243.51,54
-        text @516.49,2488,219.51,54 t="Grafted from the old tree by the gate, so it needs more care in a dry spring"
-       generic #surface-row-71 @292,2542,76.36,30 tab
-        text @304,2548,45.27,18 t="Tree 72"
-       generic @368.36,2542,67.21,30
-        text @380.36,2548,37.38,18 t="Row 8"
-       generic @435.57,2542,68.92,30
-        text @447.57,2548,29.95,18 t="2001"
-       generic @504.49,2542,243.51,30
-        text @516.49,2548,25.36,18 t="Fine"
-       generic #surface-row-72 @292,2572,76.36,30 tab
-        text @304,2578,45.39,18 t="Tree 73"
-       generic @368.36,2572,67.21,30
-        text @380.36,2578,37.38,18 t="Row 8"
-       generic @435.57,2572,68.92,30
-        text @447.57,2578,31.76,18 t="2002"
-       generic @504.49,2572,243.51,30
-        text @516.49,2578,25.36,18 t="Fine"
-       generic #surface-row-73 @292,2602,76.36,30 tab
-        text @304,2608,45.03,18 t="Tree 74"
-       generic @368.36,2602,67.21,30
-        text @380.36,2608,37.38,18 t="Row 8"
-       generic @435.57,2602,68.92,30
-        text @447.57,2608,32.07,18 t="2003"
-       generic @504.49,2602,243.51,30
-        text @516.49,2608,25.36,18 t="Fine"
-       generic #surface-row-74 @292,2632,76.36,30 tab
-        text @304,2638,45.33,18 t="Tree 75"
-       generic @368.36,2632,67.21,30
-        text @380.36,2638,37.38,18 t="Row 8"
-       generic @435.57,2632,68.92,30
-        text @447.57,2638,32.28,18 t="2004"
-       generic @504.49,2632,243.51,30
-        text @516.49,2638,25.36,18 t="Fine"
-       generic #surface-row-75 @292,2662,76.36,30 tab
-        text @304,2668,45.51,18 t="Tree 76"
-       generic @368.36,2662,67.21,30
-        text @380.36,2668,37.38,18 t="Row 8"
-       generic @435.57,2662,68.92,30
-        text @447.57,2668,31.95,18 t="2005"
-       generic @504.49,2662,243.51,30
-        text @516.49,2668,25.36,18 t="Fine"
-       generic #surface-row-76 @292,2692,76.36,30 tab
-        text @304,2698,45.08,18 t="Tree 77"
-       generic @368.36,2692,67.21,30
-        text @380.36,2698,37.38,18 t="Row 8"
-       generic @435.57,2692,68.92,30
-        text @447.57,2698,32.2,18 t="2006"
-       generic @504.49,2692,243.51,30
-        text @516.49,2698,25.36,18 t="Fine"
-       generic #surface-row-77 @292,2722,76.36,54 tab
-        text @304,2740,45.54,18 t="Tree 78"
-       generic @368.36,2722,67.21,54
-        text @380.36,2740,37.38,18 t="Row 8"
-       generic @435.57,2722,68.92,54
-        text @447.57,2740,31.07,18 t="2007"
-       generic @504.49,2722,243.51,54
-        text @516.49,2722,219.51,54 t="Grafted from the old tree by the gate, so it needs more care in a dry spring"
-       generic #surface-row-78 @292,2776,76.36,30 tab
-        text @304,2782,45.58,18 t="Tree 79"
-       generic @368.36,2776,67.21,30
-        text @380.36,2782,37.38,18 t="Row 8"
-       generic @435.57,2776,68.92,30
-        text @447.57,2782,32.22,18 t="2008"
-       generic @504.49,2776,243.51,30
-        text @516.49,2782,25.36,18 t="Fine"
-       generic #surface-row-79 @292,2806,76.36,30 tab
-        text @304,2812,46.52,18 t="Tree 80"
-       generic @368.36,2806,67.21,30
-        text @380.36,2812,37.38,18 t="Row 8"
-       generic @435.57,2806,68.92,30
-        text @447.57,2812,32.2,18 t="2009"
-       generic @504.49,2806,243.51,30
-        text @516.49,2812,25.36,18 t="Fine"
-       generic #surface-row-80 @292,2836,76.36,30 tab
-        text @304,2842,44.36,18 t="Tree 81"
-       generic @368.36,2836,67.21,30
-        text @380.36,2842,37.35,18 t="Row 9"
-       generic @435.57,2836,68.92,30
-        text @447.57,2842,29.95,18 t="2010"
-       generic @504.49,2836,243.51,30
-        text @516.49,2842,25.36,18 t="Fine"
-       generic #surface-row-81 @292,2866,76.36,30 tab
-        text @304,2872,46.17,18 t="Tree 82"
-       generic @368.36,2866,67.21,30
-        text @380.36,2872,37.35,18 t="Row 9"
-       generic @435.57,2866,68.92,30
-        text @447.57,2872,27.79,18 t="2011"
-       generic @504.49,2866,243.51,30
-        text @516.49,2872,25.36,18 t="Fine"
-       generic #surface-row-82 @292,2896,76.36,30 tab
-        text @304,2902,46.48,18 t="Tree 83"
-       generic @368.36,2896,67.21,30
-        text @380.36,2902,37.35,18 t="Row 9"
-       generic @435.57,2896,68.92,30
-        text @447.57,2902,29.61,18 t="2012"
-       generic @504.49,2896,243.51,30
-        text @516.49,2902,25.36,18 t="Fine"
-       generic #surface-row-83 @292,2926,76.36,30 tab
-        text @304,2932,46.69,18 t="Tree 84"
-       generic @368.36,2926,67.21,30
-        text @380.36,2932,37.35,18 t="Row 9"
-       generic @435.57,2926,68.92,30
-        text @447.57,2932,29.91,18 t="2013"
-       generic @504.49,2926,243.51,30
-        text @516.49,2932,25.36,18 t="Fine"
-       generic #surface-row-84 @292,2956,76.36,54 tab
-        text @304,2974,46.36,18 t="Tree 85"
-       generic @368.36,2956,67.21,54
-        text @380.36,2974,37.35,18 t="Row 9"
-       generic @435.57,2956,68.92,54
-        text @447.57,2974,30.13,18 t="2014"
-       generic @504.49,2956,243.51,54
-        text @516.49,2956,219.51,54 t="Grafted from the old tree by the gate, so it needs more care in a dry spring"
-       generic #surface-row-85 @292,3010,76.36,30 tab
-        text @304,3016,46.6,18 t="Tree 86"
-       generic @368.36,3010,67.21,30
-        text @380.36,3016,37.35,18 t="Row 9"
-       generic @435.57,3010,68.92,30
-        text @447.57,3016,29.8,18 t="2015"
-       generic @504.49,3010,243.51,30
-        text @516.49,3016,25.36,18 t="Fine"
-       generic #surface-row-86 @292,3040,76.36,30 tab
-        text @304,3046,45.73,18 t="Tree 87"
-       generic @368.36,3040,67.21,30
-        text @380.36,3046,37.35,18 t="Row 9"
-       generic @435.57,3040,68.92,30
-        text @447.57,3046,30.04,18 t="2016"
-       generic @504.49,3040,243.51,30
-        text @516.49,3046,25.36,18 t="Fine"
-       generic #surface-row-87 @292,3070,76.36,30 tab
-        text @304,3076,46.63,18 t="Tree 88"
-       generic @368.36,3070,67.21,30
-        text @380.36,3076,37.35,18 t="Row 9"
-       generic @435.57,3070,68.92,30
-        text @447.57,3076,29.16,18 t="2017"
-       generic @504.49,3070,243.51,30
-        text @516.49,3076,25.36,18 t="Fine"
-       generic #surface-row-88 @292,3100,76.36,30 tab
-        text @304,3106,46.6,18 t="Tree 89"
-       generic @368.36,3100,67.21,30
-        text @380.36,3106,37.35,18 t="Row 9"
-       generic @435.57,3100,68.92,30
-        text @447.57,3106,30.06,18 t="2018"
-       generic @504.49,3100,243.51,30
-        text @516.49,3106,25.36,18 t="Fine"
-       generic #surface-row-89 @292,3130,76.36,30 tab
-        text @304,3136,46.49,18 t="Tree 90"
-       generic @368.36,3130,67.21,30
-        text @380.36,3136,37.35,18 t="Row 9"
-       generic @435.57,3130,68.92,30
-        text @447.57,3136,30.04,18 t="2019"
-       generic @504.49,3130,243.51,30
-        text @516.49,3136,25.36,18 t="Fine"
-       generic #surface-row-90 @292,3160,76.36,30 tab
-        text @304,3166,44.33,18 t="Tree 91"
-       generic @368.36,3160,67.21,30
-        text @380.36,3166,43.21,18 t="Row 10"
-       generic @435.57,3160,68.92,30
-        text @447.57,3166,30.47,18 t="1990"
-       generic @504.49,3160,243.51,30
-        text @516.49,3166,25.36,18 t="Fine"
-       generic #surface-row-91 @292,3190,76.36,54 tab
-        text @304,3208,46.15,18 t="Tree 92"
-       generic @368.36,3190,67.21,54
-        text @380.36,3208,43.21,18 t="Row 10"
-       generic @435.57,3190,68.92,54
-        text @447.57,3208,28.31,18 t="1991"
-       generic @504.49,3190,243.51,54
-        text @516.49,3190,219.51,54 t="Grafted from the old tree by the gate, so it needs more care in a dry spring"
-       generic #surface-row-92 @292,3244,76.36,30 tab
-        text @304,3250,46.45,18 t="Tree 93"
-       generic @368.36,3244,67.21,30
-        text @380.36,3250,43.21,18 t="Row 10"
-       generic @435.57,3244,68.92,30
-        text @447.57,3250,30.13,18 t="1992"
-       generic @504.49,3244,243.51,30
-        text @516.49,3250,25.36,18 t="Fine"
-       generic #surface-row-93 @292,3274,76.36,30 tab
-        text @304,3280,46.67,18 t="Tree 94"
-       generic @368.36,3274,67.21,30
-        text @380.36,3280,43.21,18 t="Row 10"
-       generic @435.57,3274,68.92,30
-        text @447.57,3280,30.43,18 t="1993"
-       generic @504.49,3274,243.51,30
-        text @516.49,3280,25.36,18 t="Fine"
-       generic #surface-row-94 @292,3304,76.36,30 tab
-        text @304,3310,46.34,18 t="Tree 95"
-       generic @368.36,3304,67.21,30
-        text @380.36,3310,43.21,18 t="Row 10"
-       generic @435.57,3304,68.92,30
-        text @447.57,3310,30.65,18 t="1994"
-       generic @504.49,3304,243.51,30
-        text @516.49,3310,25.36,18 t="Fine"
-       generic #surface-row-95 @292,3334,76.36,30 tab
-        text @304,3340,46.58,18 t="Tree 96"
-       generic @368.36,3334,67.21,30
-        text @380.36,3340,43.21,18 t="Row 10"
-       generic @435.57,3334,68.92,30
-        text @447.57,3340,30.32,18 t="1995"
-       generic @504.49,3334,243.51,30
-        text @516.49,3340,25.36,18 t="Fine"
-       generic #surface-row-96 @292,3364,76.36,30 tab
-        text @304,3370,45.45,18 t="Tree 97"
-       generic @368.36,3364,67.21,30
-        text @380.36,3370,43.21,18 t="Row 10"
-       generic @435.57,3364,68.92,30
-        text @447.57,3370,30.56,18 t="1996"
-       generic @504.49,3364,243.51,30
-        text @516.49,3370,25.36,18 t="Fine"
-       generic #surface-row-97 @292,3394,76.36,30 tab
-        text @304,3400,46.6,18 t="Tree 98"
-       generic @368.36,3394,67.21,30
-        text @380.36,3400,43.21,18 t="Row 10"
-       generic @435.57,3394,68.92,30
-        text @447.57,3400,29.43,18 t="1997"
-       generic @504.49,3394,243.51,30
-        text @516.49,3400,25.36,18 t="Fine"
-       generic #surface-row-98 @292,3424,76.36,54 tab
-        text @304,3442,46.58,18 t="Tree 99"
-       generic @368.36,3424,67.21,54
-        text @380.36,3442,43.21,18 t="Row 10"
-       generic @435.57,3424,68.92,54
-        text @447.57,3442,30.58,18 t="1998"
-       generic @504.49,3424,243.51,54
-        text @516.49,3424,219.51,54 t="Grafted from the old tree by the gate, so it needs more care in a dry spring"
-       generic #surface-row-99 @292,3478,76.36,30 tab
-        text @304,3484,52.36,18 t="Tree 100"
-       generic @368.36,3478,67.21,30
-        text @380.36,3484,43.21,18 t="Row 10"
-       generic @435.57,3478,68.92,30
-        text @447.57,3484,30.56,18 t="1999"
-       generic @504.49,3478,243.51,30
-        text @516.49,3484,25.36,18 t="Fine"
+  generic #side-bar @0,0,264,56
+   generic @192,12,32,32
+    button #new @192,12,32,32 lb="New bot, project or room" tab tip="New bot, project or room"
+     image @201,21,14,14 deco
+   button #new-conversation @224,12,32,32 lb="New conversation" tab tip="New conversation"
+    image @233,21,14,14 deco
+  generic @0,56,264,604
+   generic #sidebar @0,56,264,604 sc=0,0,0,0 end
+    generic @8,56,248,580
+     generic @8,56,248,128
+      button #search @8,56,248,32 lb="Search and commands" tab
+       generic @16,64,20,16
+        image @18,64,16,16 deco
+       text @44,63,177.07,18 t="Search"
+       text @229.07,63,18.93,18 t="⌘K"
+      button #today @8,88,248,32 lb="Today" tab
+       generic @16,96,20,16
+        image @18,96,16,16 deco
+       text @44,95,204,18 t="Today"
+      button #activity @8,120,248,32 lb="Activity, 1 needs you" tab
+       generic @16,128,20,16
+        image @18,128,16,16 deco
+       text @44,127,178,18 t="Activity"
+       generic #needs-badge @230,127,18,18
+        text @236.03,128,5.93,16 t="1"
+      button #addons @8,152,248,32 lb="Add-ons" tab
+       generic @16,160,20,16
+        image @18,160,16,16 deco
+       text @44,159,204,18 t="Add-ons"
+     generic @8,196,248,256
+      button #project-p1 @8,196,248,32 lb="Orchard" tab tip="Open the project"
+       text @16,203,232,18 t="Orchard"
+      generic #li-b1 @8,228,248,160
+       generic @8,228,248,32
+        button #bot-b1 @8,228,248,32 lb="Maple" tab
+         generic @16,234,20,20
+          text @20.63,236.5,10.74,15 t="M"
+         text @44,235,204,18 t="Maple"
+        generic @226,228,26,32
+         button #bot-more-b1 @226,231,26,26 lb="More actions: Maple" tab tip="More actions"
+          image @232,237,14,14 deco
+       generic @8,260,248,128
+        button #talk-c-b1-pears @8,260,248,32 lb="Pruning the pear trees" tab tip="Pruning the pear trees"
+         text @44,267,204,18 t="Pruning the pear trees"
+        button #talk-c-b1-frost @8,292,248,32 lb="Frost on the apple blossoms, working" tab tip="Frost on the apple blossoms"
+         text @44,299,139.86,18 t="Frost on the apple blossoms"
+         text @191.86,299,56.14,18 t="Working…"
+        button #talk-c-b1 @8,324,248,32 lb="Notes about the orchard" tab tip="Notes about the orchard"
+         text @44,331,204,18 t="Notes about the orchard"
+        button #talk-c-b1-plums @8,356,248,32 lb="Plum jam, three ways" tab tip="Plum jam, three ways"
+         text @44,363,204,18 t="Plum jam, three ways"
+      generic #li-b2 @8,388,248,32
+       generic @8,388,248,32
+        button #bot-b2 @8,388,248,32 lb="Quill, working" tab
+         generic @16,394,20,20
+          text @21.31,396.5,9.37,15 t="Q"
+         text @44,395,123.86,18 t="Quill"
+         text @175.86,395,56.14,18 t="Working…"
+         generic #pulse-b2 @240,400,8,8
+        generic @226,388,26,32
+         button #bot-more-b2 @226,391,26,26 lb="More actions: Quill" tab tip="More actions"
+          image @232,397,14,14 deco
+      generic #li-b3 @8,420,248,32
+       generic @8,420,248,32
+        button #bot-b3 @8,420,248,32 lb="Bram, needs you" tab
+         generic @16,426,20,20
+          text @21.92,428.5,8.16,15 t="B"
+         text @44,427,133.96,18 t="Bram"
+         text @185.96,427,62.04,18 t="Needs you"
+        generic @226,420,26,32
+         button #bot-more-b3 @226,423,26,26 lb="More actions: Bram" tab tip="More actions"
+          image @232,429,14,14 deco
+     generic @8,464,248,64
+      button #project-p2 @8,464,248,32 lb="Harbor" tab tip="Open the project"
+       text @16,471,232,18 t="Harbor"
+      generic #li-b4 @8,496,248,32
+       generic @8,496,248,32
+        button #bot-b4 @8,496,248,32 lb="Moss, paused" tab
+         generic @16,502,20,20
+          text @20.63,504.5,10.74,15 t="M"
+         text @44,503,154.48,18 t="Moss"
+         text @206.48,503,41.52,18 t="Paused"
+        generic @226,496,26,32
+         button #bot-more-b4 @226,499,26,26 lb="More actions: Moss" tab tip="More actions"
+          image @232,505,14,14 deco
+     generic @8,540,248,96
+      generic @8,540,248,32
+       heading @16,547,26.21,18 t="Bots"
+      generic #li-b5 @8,572,248,32
+       generic @8,572,248,32
+        button #bot-b5 @8,572,248,32 lb="Wren" tab
+         generic @16,578,20,20
+          text @20.04,580.5,11.93,15 t="W"
+         text @44,579,204,18 t="Wren"
+        generic @226,572,26,32
+         button #bot-more-b5 @226,575,26,26 lb="More actions: Wren" tab tip="More actions"
+          image @232,581,14,14 deco
+      generic #li-b6 @8,604,248,32
+       generic @8,604,248,32
+        button #bot-b6 @8,604,248,32 lb="Sedge" tab
+         generic @16,610,20,20
+          text @22.03,612.5,7.93,15 t="S"
+         text @44,611,204,18 t="Sedge"
+        generic @226,604,26,32
+         button #bot-more-b6 @226,607,26,26 lb="More actions: Sedge" tab tip="More actions"
+          image @232,613,14,14 deco
+   generic @0,636,264,24
+  generic #side-foot @0,660,264,40
+   generic @8,660,248,32
+    button #settings @8,660,101.82,32 lb="Settings" tab
+     generic @16,668,20,16
+      image @18,668,16,16 deco
+     text @44,667,57.82,18 t="Settings"
+    button #resume-all @109.82,660,78.68,32 lb="Resume all" tab
+     text @117.82,668.5,62.68,15 t="Resume all"
+    button #pause-all @188.51,660,67.49,32 lb="Pause all" tab
+     text @196.51,668.5,51.49,15 t="Pause all"
+ generic @264,0,628,700
+  generic @264,0,628,8
+  generic @264,8,628,684
+   generic #sheet @264,8,332,684
+    generic #header @264,8,332,73
+     generic @276,12,296,67
+      generic @276,12,296,32
+       generic @276,12,296,32
+        generic @276,18,296,20
+         generic #page-menu @288,18,57.19,20
+          heading @288,18,57.19,20 t="Orchard"
+         text @357.19,20,43.65,16 t="orchard"
+      generic @276,44,296,35
+       tablist #page-menu-list @276,44,296,34 lb="Pages of Orchard"
+        tab #page-menu-list:0 @276,44,59.43,34 lb="Room"
+         generic @276,48,59.43,24
+          text @276,48,59.43,24 t="Room"
+         generic @276,76,59.43,2
+        tab #page-menu-list:1 @339.43,44,52.09,34 lb="Bots"
+         generic @339.43,48,52.09,24
+          text @339.43,48,52.09,24 t="Bots"
+         generic @339.43,76,52.09,2
+        tab #page-menu-list:2 @395.52,44,80.34,34 lb="Surfaces" tab
+         generic @395.52,48,80.34,24
+          text @395.52,48,80.34,24 t="Surfaces"
+         generic #page-menu-list:2:bar @395.52,76,80.34,2
+        tab #page-menu-list:3 @479.86,44,74.67,34 lb="Memory"
+         generic @479.86,48,74.67,24
+          text @479.86,48,74.67,24 t="Memory"
+         generic @479.86,76,74.67,2
+        tab #page-menu-list:4 @558.52,44,75.66,34 lb="Settings"
+         generic @558.52,48,75.66,24
+          text @558.52,48,75.66,24 t="Settings"
+         generic @558.52,76,75.66,2
+       generic @276,78,296,1
+    generic #surfaces-page @264,81,332,611 sc=0,0,0,0 end
+     generic @288,89,284,170
+      list #surfaces @288,89,284,170 lb="Surfaces of the project"
+       button #surface-surface://orchard/trees @288,97,284,50 lb="Trees" tab
+        generic #surfaces:surface://orchard/trees:chosen @288,97,284,50
+        generic @296,105,268,34
+         text @296,105,268,18 t="Trees"
+         text @296,123,268,16 t="Table: What grows where"
+       button #surface-surface://orchard/plots @288,149,284,50 lb="Plots" tab
+        generic @296,157,268,34
+         text @296,157,268,18 t="Plots"
+         text @296,175,268,16 t="Tree"
+       button #surface-surface://orchard/prune.py @288,201,284,50 lb="Pruning script" tab
+        generic @296,209,268,34
+         text @296,209,268,18 t="Pruning script"
+         text @296,227,268,16 t="Code: Sorts the trees by age"
+   generic #pane-place @596,8,296,684
+    generic @596,8,8,684
+     generic #pane-grip @596,24,8,652 lb="Resize the pane" tab
+    group #pane @604,8,288,684 lb="Surface"
+     generic @604,8,1,684
+     generic #pane-head @616,8,264,48
+      heading @616,23,224,18 lb="Trees" tip="Trees"
+       text @616,23,34.99,18 t="Trees"
+      button #pane-close @848,16,32,32 lb="Close" tab tip="Close (Esc)"
+       image @857,25,14,14 deco
+     generic #surface @616,56,264,624
+      generic #surface-tools @616,56,264,114
+       button #surface-act-water @616,60,60.72,32 lb="Water" tab
+        text @628,68,36.72,16 t="Water"
+       generic @616,100,279.75,32
+        generic #pane:input:note:box @616,100,220,32
+         textbox #pane:input:note @626,101,200,30 lb="Add a note" v="" ph="Add a note" tab sc=0,0,0,0 end
+        button #surface-act-note @844,100,90.72,32 lb="Add a note" tab
+         text @856,108,66.72,16 t="Add a note"
+       generic @616,153,54.37,0
+       generic @678.37,140,201.63,26
+        text #surface-range @678.37,145,84.76,16 t="1 to 100 of 250"
+        button #surface-previous @767.14,140,65.99,26 lb="Previous" dis
+         text @775.14,145.5,49.99,15 t="Previous" dis
+        button #surface-next @837.12,140,42.88,26 lb="Next" tab
+         text @845.12,145.5,26.88,15 t="Next"
+      generic #surface-body @616,170,264,510 sc=0,0,0,2880
+       generic #surface-table @616,170,264,3390
+        generic @616,170,76.36,30
+         text @628,177,26.04,16 t="Tree"
+        generic @692.36,170,67.21,30
+         text @704.36,177,24.86,16 t="Row"
+        generic @759.57,170,68.92,30
+         text @771.57,177,44.92,16 t="Planted"
+        generic @828.49,170,220,30
+         text @840.49,177,34.77,16 t="Notes"
+        generic #surface-row-0 @616,200,76.36,54 tab
+         text @628,218,36.13,18 t="Tree 1"
+        generic @692.36,200,67.21,54
+         text @704.36,218,35.1,18 t="Row 1"
+        generic @759.57,200,68.92,54
+         text @771.57,218,30.47,18 t="1990"
+        generic @828.49,200,220,54
+         text @840.49,200,196,54 t="Grafted from the old tree by the gate, so it needs more care in a dry spring"
+        generic #surface-row-1 @616,254,76.36,30 tab
+         text @628,260,37.95,18 t="Tree 2"
+        generic @692.36,254,67.21,30
+         text @704.36,260,35.1,18 t="Row 1"
+        generic @759.57,254,68.92,30
+         text @771.57,260,28.31,18 t="1991"
+        generic @828.49,254,220,30
+         text @840.49,260,25.36,18 t="Fine"
+        generic #surface-row-2 @616,284,76.36,30 tab
+         text @628,290,38.25,18 t="Tree 3"
+        generic @692.36,284,67.21,30
+         text @704.36,290,35.1,18 t="Row 1"
+        generic @759.57,284,68.92,30
+         text @771.57,290,30.13,18 t="1992"
+        generic @828.49,284,220,30
+         text @840.49,290,25.36,18 t="Fine"
+        generic #surface-row-3 @616,314,76.36,30 tab
+         text @628,320,38.47,18 t="Tree 4"
+        generic @692.36,314,67.21,30
+         text @704.36,320,35.1,18 t="Row 1"
+        generic @759.57,314,68.92,30
+         text @771.57,320,30.43,18 t="1993"
+        generic @828.49,314,220,30
+         text @840.49,320,25.36,18 t="Fine"
+        generic #surface-row-4 @616,344,76.36,30 tab
+         text @628,350,38.14,18 t="Tree 5"
+        generic @692.36,344,67.21,30
+         text @704.36,350,35.1,18 t="Row 1"
+        generic @759.57,344,68.92,30
+         text @771.57,350,30.65,18 t="1994"
+        generic @828.49,344,220,30
+         text @840.49,350,25.36,18 t="Fine"
+        generic #surface-row-5 @616,374,76.36,30 tab
+         text @628,380,38.38,18 t="Tree 6"
+        generic @692.36,374,67.21,30
+         text @704.36,380,35.1,18 t="Row 1"
+        generic @759.57,374,68.92,30
+         text @771.57,380,30.32,18 t="1995"
+        generic @828.49,374,220,30
+         text @840.49,380,25.36,18 t="Fine"
+        generic #surface-row-6 @616,404,76.36,30 tab
+         text @628,410,37.5,18 t="Tree 7"
+        generic @692.36,404,67.21,30
+         text @704.36,410,35.1,18 t="Row 1"
+        generic @759.57,404,68.92,30
+         text @771.57,410,30.56,18 t="1996"
+        generic @828.49,404,220,30
+         text @840.49,410,25.36,18 t="Fine"
+        generic #surface-row-7 @616,434,76.36,54 tab
+         text @628,452,38.4,18 t="Tree 8"
+        generic @692.36,434,67.21,54
+         text @704.36,452,35.1,18 t="Row 1"
+        generic @759.57,434,68.92,54
+         text @771.57,452,29.43,18 t="1997"
+        generic @828.49,434,220,54
+         text @840.49,434,196,54 t="Grafted from the old tree by the gate, so it needs more care in a dry spring"
+        generic #surface-row-8 @616,488,76.36,30 tab
+         text @628,494,38.38,18 t="Tree 9"
+        generic @692.36,488,67.21,30
+         text @704.36,494,35.1,18 t="Row 1"
+        generic @759.57,488,68.92,30
+         text @771.57,494,30.58,18 t="1998"
+        generic @828.49,488,220,30
+         text @840.49,494,25.36,18 t="Fine"
+        generic #surface-row-9 @616,518,76.36,30 tab
+         text @628,524,44.24,18 t="Tree 10"
+        generic @692.36,518,67.21,30
+         text @704.36,524,35.1,18 t="Row 1"
+        generic @759.57,518,68.92,30
+         text @771.57,524,30.56,18 t="1999"
+        generic @828.49,518,220,30
+         text @840.49,524,25.36,18 t="Fine"
+        generic #surface-row-10 @616,548,76.36,30 tab
+         text @628,554,42.08,18 t="Tree 11"
+        generic @692.36,548,67.21,30
+         text @704.36,554,36.92,18 t="Row 2"
+        generic @759.57,548,68.92,30
+         text @771.57,554,32.11,18 t="2000"
+        generic @828.49,548,220,30
+         text @840.49,554,25.36,18 t="Fine"
+        generic #surface-row-11 @616,578,76.36,30 tab
+         text @628,584,43.9,18 t="Tree 12"
+        generic @692.36,578,67.21,30
+         text @704.36,584,36.92,18 t="Row 2"
+        generic @759.57,578,68.92,30
+         text @771.57,584,29.95,18 t="2001"
+        generic @828.49,578,220,30
+         text @840.49,584,25.36,18 t="Fine"
+        generic #surface-row-12 @616,608,76.36,30 tab
+         text @628,614,44.21,18 t="Tree 13"
+        generic @692.36,608,67.21,30
+         text @704.36,614,36.92,18 t="Row 2"
+        generic @759.57,608,68.92,30
+         text @771.57,614,31.76,18 t="2002"
+        generic @828.49,608,220,30
+         text @840.49,614,25.36,18 t="Fine"
+        generic #surface-row-13 @616,638,76.36,30 tab
+         text @628,644,44.42,18 t="Tree 14"
+        generic @692.36,638,67.21,30
+         text @704.36,644,36.92,18 t="Row 2"
+        generic @759.57,638,68.92,30
+         text @771.57,644,32.07,18 t="2003"
+        generic @828.49,638,220,30
+         text @840.49,644,25.36,18 t="Fine"
+        generic #surface-row-14 @616,668,76.36,54 tab
+         text @628,686,44.09,18 t="Tree 15"
+        generic @692.36,668,67.21,54
+         text @704.36,686,36.92,18 t="Row 2"
+        generic @759.57,668,68.92,54
+         text @771.57,686,32.28,18 t="2004"
+        generic @828.49,668,220,54
+         text @840.49,668,196,54 t="Grafted from the old tree by the gate, so it needs more care in a dry spring"
+        generic #surface-row-15 @616,722,76.36,30 tab
+         text @628,728,44.33,18 t="Tree 16"
+        generic @692.36,722,67.21,30
+         text @704.36,728,36.92,18 t="Row 2"
+        generic @759.57,722,68.92,30
+         text @771.57,728,31.95,18 t="2005"
+        generic @828.49,722,220,30
+         text @840.49,728,25.36,18 t="Fine"
+        generic #surface-row-16 @616,752,76.36,30 tab
+         text @628,758,43.46,18 t="Tree 17"
+        generic @692.36,752,67.21,30
+         text @704.36,758,36.92,18 t="Row 2"
+        generic @759.57,752,68.92,30
+         text @771.57,758,32.2,18 t="2006"
+        generic @828.49,752,220,30
+         text @840.49,758,25.36,18 t="Fine"
+        generic #surface-row-17 @616,782,76.36,30 tab
+         text @628,788,44.36,18 t="Tree 18"
+        generic @692.36,782,67.21,30
+         text @704.36,788,36.92,18 t="Row 2"
+        generic @759.57,782,68.92,30
+         text @771.57,788,31.07,18 t="2007"
+        generic @828.49,782,220,30
+         text @840.49,788,25.36,18 t="Fine"
+        generic #surface-row-18 @616,812,76.36,30 tab
+         text @628,818,44.33,18 t="Tree 19"
+        generic @692.36,812,67.21,30
+         text @704.36,818,36.92,18 t="Row 2"
+        generic @759.57,812,68.92,30
+         text @771.57,818,32.22,18 t="2008"
+        generic @828.49,812,220,30
+         text @840.49,818,25.36,18 t="Fine"
+        generic #surface-row-19 @616,842,76.36,30 tab
+         text @628,848,46.06,18 t="Tree 20"
+        generic @692.36,842,67.21,30
+         text @704.36,848,36.92,18 t="Row 2"
+        generic @759.57,842,68.92,30
+         text @771.57,848,32.2,18 t="2009"
+        generic @828.49,842,220,30
+         text @840.49,848,25.36,18 t="Fine"
+        generic #surface-row-20 @616,872,76.36,30 tab
+         text @628,878,43.9,18 t="Tree 21"
+        generic @692.36,872,67.21,30
+         text @704.36,878,37.22,18 t="Row 3"
+        generic @759.57,872,68.92,30
+         text @771.57,878,29.95,18 t="2010"
+        generic @828.49,872,220,30
+         text @840.49,878,25.36,18 t="Fine"
+        generic #surface-row-21 @616,902,76.36,54 tab
+         text @628,920,45.72,18 t="Tree 22"
+        generic @692.36,902,67.21,54
+         text @704.36,920,37.22,18 t="Row 3"
+        generic @759.57,902,68.92,54
+         text @771.57,920,27.79,18 t="2011"
+        generic @828.49,902,220,54
+         text @840.49,902,196,54 t="Grafted from the old tree by the gate, so it needs more care in a dry spring"
+        generic #surface-row-22 @616,956,76.36,30 tab
+         text @628,962,46.02,18 t="Tree 23"
+        generic @692.36,956,67.21,30
+         text @704.36,962,37.22,18 t="Row 3"
+        generic @759.57,956,68.92,30
+         text @771.57,962,29.61,18 t="2012"
+        generic @828.49,956,220,30
+         text @840.49,962,25.36,18 t="Fine"
+        generic #surface-row-23 @616,986,76.36,30 tab
+         text @628,992,46.05,18 t="Tree 24"
+        generic @692.36,986,67.21,30
+         text @704.36,992,37.22,18 t="Row 3"
+        generic @759.57,986,68.92,30
+         text @771.57,992,29.91,18 t="2013"
+        generic @828.49,986,220,30
+         text @840.49,992,25.36,18 t="Fine"
+        generic #surface-row-24 @616,1016,76.36,30 tab
+         text @628,1022,45.91,18 t="Tree 25"
+        generic @692.36,1016,67.21,30
+         text @704.36,1022,37.22,18 t="Row 3"
+        generic @759.57,1016,68.92,30
+         text @771.57,1022,30.13,18 t="2014"
+        generic @828.49,1016,220,30
+         text @840.49,1022,25.36,18 t="Fine"
+        generic #surface-row-25 @616,1046,76.36,30 tab
+         text @628,1052,46.15,18 t="Tree 26"
+        generic @692.36,1046,67.21,30
+         text @704.36,1052,37.22,18 t="Row 3"
+        generic @759.57,1046,68.92,30
+         text @771.57,1052,29.8,18 t="2015"
+        generic @828.49,1046,220,30
+         text @840.49,1052,25.36,18 t="Fine"
+        generic #surface-row-26 @616,1076,76.36,30 tab
+         text @628,1082,45.27,18 t="Tree 27"
+        generic @692.36,1076,67.21,30
+         text @704.36,1082,37.22,18 t="Row 3"
+        generic @759.57,1076,68.92,30
+         text @771.57,1082,30.04,18 t="2016"
+        generic @828.49,1076,220,30
+         text @840.49,1082,25.36,18 t="Fine"
+        generic #surface-row-27 @616,1106,76.36,30 tab
+         text @628,1112,46.17,18 t="Tree 28"
+        generic @692.36,1106,67.21,30
+         text @704.36,1112,37.22,18 t="Row 3"
+        generic @759.57,1106,68.92,30
+         text @771.57,1112,29.16,18 t="2017"
+        generic @828.49,1106,220,30
+         text @840.49,1112,25.36,18 t="Fine"
+        generic #surface-row-28 @616,1136,76.36,54 tab
+         text @628,1154,46.15,18 t="Tree 29"
+        generic @692.36,1136,67.21,54
+         text @704.36,1154,37.22,18 t="Row 3"
+        generic @759.57,1136,68.92,54
+         text @771.57,1154,30.06,18 t="2018"
+        generic @828.49,1136,220,54
+         text @840.49,1136,196,54 t="Grafted from the old tree by the gate, so it needs more care in a dry spring"
+        generic #surface-row-29 @616,1190,76.36,30 tab
+         text @628,1196,46.36,18 t="Tree 30"
+        generic @692.36,1190,67.21,30
+         text @704.36,1196,37.22,18 t="Row 3"
+        generic @759.57,1190,68.92,30
+         text @771.57,1196,30.04,18 t="2019"
+        generic @828.49,1190,220,30
+         text @840.49,1196,25.36,18 t="Fine"
+        generic #surface-row-30 @616,1220,76.36,30 tab
+         text @628,1226,44.21,18 t="Tree 31"
+        generic @692.36,1220,67.21,30
+         text @704.36,1226,37.44,18 t="Row 4"
+        generic @759.57,1220,68.92,30
+         text @771.57,1226,30.47,18 t="1990"
+        generic @828.49,1220,220,30
+         text @840.49,1226,25.36,18 t="Fine"
+        generic #surface-row-31 @616,1250,76.36,30 tab
+         text @628,1256,46.02,18 t="Tree 32"
+        generic @692.36,1250,67.21,30
+         text @704.36,1256,37.44,18 t="Row 4"
+        generic @759.57,1250,68.92,30
+         text @771.57,1256,28.31,18 t="1991"
+        generic @828.49,1250,220,30
+         text @840.49,1256,25.36,18 t="Fine"
+        generic #surface-row-32 @616,1280,76.36,30 tab
+         text @628,1286,46.33,18 t="Tree 33"
+        generic @692.36,1280,67.21,30
+         text @704.36,1286,37.44,18 t="Row 4"
+        generic @759.57,1280,68.92,30
+         text @771.57,1286,30.13,18 t="1992"
+        generic @828.49,1280,220,30
+         text @840.49,1286,25.36,18 t="Fine"
+        generic #surface-row-33 @616,1310,76.36,30 tab
+         text @628,1316,46.54,18 t="Tree 34"
+        generic @692.36,1310,67.21,30
+         text @704.36,1316,37.44,18 t="Row 4"
+        generic @759.57,1310,68.92,30
+         text @771.57,1316,30.43,18 t="1993"
+        generic @828.49,1310,220,30
+         text @840.49,1316,25.36,18 t="Fine"
+        generic #surface-row-34 @616,1340,76.36,30 tab
+         text @628,1346,46.21,18 t="Tree 35"
+        generic @692.36,1340,67.21,30
+         text @704.36,1346,37.44,18 t="Row 4"
+        generic @759.57,1340,68.92,30
+         text @771.57,1346,30.65,18 t="1994"
+        generic @828.49,1340,220,30
+         text @840.49,1346,25.36,18 t="Fine"
+        generic #surface-row-35 @616,1370,76.36,54 tab
+         text @628,1388,46.45,18 t="Tree 36"
+        generic @692.36,1370,67.21,54
+         text @704.36,1388,37.44,18 t="Row 4"
+        generic @759.57,1370,68.92,54
+         text @771.57,1388,30.32,18 t="1995"
+        generic @828.49,1370,220,54
+         text @840.49,1370,196,54 t="Grafted from the old tree by the gate, so it needs more care in a dry spring"
+        generic #surface-row-36 @616,1424,76.36,30 tab
+         text @628,1430,45.58,18 t="Tree 37"
+        generic @692.36,1424,67.21,30
+         text @704.36,1430,37.44,18 t="Row 4"
+        generic @759.57,1424,68.92,30
+         text @771.57,1430,30.56,18 t="1996"
+        generic @828.49,1424,220,30
+         text @840.49,1430,25.36,18 t="Fine"
+        generic #surface-row-37 @616,1454,76.36,30 tab
+         text @628,1460,46.48,18 t="Tree 38"
+        generic @692.36,1454,67.21,30
+         text @704.36,1460,37.44,18 t="Row 4"
+        generic @759.57,1454,68.92,30
+         text @771.57,1460,29.43,18 t="1997"
+        generic @828.49,1454,220,30
+         text @840.49,1460,25.36,18 t="Fine"
+        generic #surface-row-38 @616,1484,76.36,30 tab
+         text @628,1490,46.45,18 t="Tree 39"
+        generic @692.36,1484,67.21,30
+         text @704.36,1490,37.44,18 t="Row 4"
+        generic @759.57,1484,68.92,30
+         text @771.57,1490,30.58,18 t="1998"
+        generic @828.49,1484,220,30
+         text @840.49,1490,25.36,18 t="Fine"
+        generic #surface-row-39 @616,1514,76.36,30 tab
+         text @628,1520,46.58,18 t="Tree 40"
+        generic @692.36,1514,67.21,30
+         text @704.36,1520,37.44,18 t="Row 4"
+        generic @759.57,1514,68.92,30
+         text @771.57,1520,30.56,18 t="1999"
+        generic @828.49,1514,220,30
+         text @840.49,1520,25.36,18 t="Fine"
+        generic #surface-row-40 @616,1544,76.36,30 tab
+         text @628,1550,44.29,18 t="Tree 41"
+        generic @692.36,1544,67.21,30
+         text @704.36,1550,37.11,18 t="Row 5"
+        generic @759.57,1544,68.92,30
+         text @771.57,1550,32.11,18 t="2000"
+        generic @828.49,1544,220,30
+         text @840.49,1550,25.36,18 t="Fine"
+        generic #surface-row-41 @616,1574,76.36,30 tab
+         text @628,1580,46.24,18 t="Tree 42"
+        generic @692.36,1574,67.21,30
+         text @704.36,1580,37.11,18 t="Row 5"
+        generic @759.57,1574,68.92,30
+         text @771.57,1580,29.95,18 t="2001"
+        generic @828.49,1574,220,30
+         text @840.49,1580,25.36,18 t="Fine"
+        generic #surface-row-42 @616,1604,76.36,54 tab
+         text @628,1622,46.54,18 t="Tree 43"
+        generic @692.36,1604,67.21,54
+         text @704.36,1622,37.11,18 t="Row 5"
+        generic @759.57,1604,68.92,54
+         text @771.57,1622,31.76,18 t="2002"
+        generic @828.49,1604,220,54
+         text @840.49,1604,196,54 t="Grafted from the old tree by the gate, so it needs more care in a dry spring"
+        generic #surface-row-43 @616,1658,76.36,30 tab
+         text @628,1664,46.76,18 t="Tree 44"
+        generic @692.36,1658,67.21,30
+         text @704.36,1664,37.11,18 t="Row 5"
+        generic @759.57,1658,68.92,30
+         text @771.57,1664,32.07,18 t="2003"
+        generic @828.49,1658,220,30
+         text @840.49,1664,25.36,18 t="Fine"
+        generic #surface-row-44 @616,1688,76.36,30 tab
+         text @628,1694,46.43,18 t="Tree 45"
+        generic @692.36,1688,67.21,30
+         text @704.36,1694,37.11,18 t="Row 5"
+        generic @759.57,1688,68.92,30
+         text @771.57,1694,32.28,18 t="2004"
+        generic @828.49,1688,220,30
+         text @840.49,1694,25.36,18 t="Fine"
+        generic #surface-row-45 @616,1718,76.36,30 tab
+         text @628,1724,46.67,18 t="Tree 46"
+        generic @692.36,1718,67.21,30
+         text @704.36,1724,37.11,18 t="Row 5"
+        generic @759.57,1718,68.92,30
+         text @771.57,1724,31.95,18 t="2005"
+        generic @828.49,1718,220,30
+         text @840.49,1724,25.36,18 t="Fine"
+        generic #surface-row-46 @616,1748,76.36,30 tab
+         text @628,1754,45.79,18 t="Tree 47"
+        generic @692.36,1748,67.21,30
+         text @704.36,1754,37.11,18 t="Row 5"
+        generic @759.57,1748,68.92,30
+         text @771.57,1754,32.2,18 t="2006"
+        generic @828.49,1748,220,30
+         text @840.49,1754,25.36,18 t="Fine"
+        generic #surface-row-47 @616,1778,76.36,30 tab
+         text @628,1784,46.69,18 t="Tree 48"
+        generic @692.36,1778,67.21,30
+         text @704.36,1784,37.11,18 t="Row 5"
+        generic @759.57,1778,68.92,30
+         text @771.57,1784,31.07,18 t="2007"
+        generic @828.49,1778,220,30
+         text @840.49,1784,25.36,18 t="Fine"
+        generic #surface-row-48 @616,1808,76.36,30 tab
+         text @628,1814,46.67,18 t="Tree 49"
+        generic @692.36,1808,67.21,30
+         text @704.36,1814,37.11,18 t="Row 5"
+        generic @759.57,1808,68.92,30
+         text @771.57,1814,32.22,18 t="2008"
+        generic @828.49,1808,220,30
+         text @840.49,1814,25.36,18 t="Fine"
+        generic #surface-row-49 @616,1838,76.36,54 tab
+         text @628,1856,46.25,18 t="Tree 50"
+        generic @692.36,1838,67.21,54
+         text @704.36,1856,37.11,18 t="Row 5"
+        generic @759.57,1838,68.92,54
+         text @771.57,1856,32.2,18 t="2009"
+        generic @828.49,1838,220,54
+         text @840.49,1838,196,54 t="Grafted from the old tree by the gate, so it needs more care in a dry spring"
+        generic #surface-row-50 @616,1892,76.36,30 tab
+         text @628,1898,44.09,18 t="Tree 51"
+        generic @692.36,1892,67.21,30
+         text @704.36,1898,37.35,18 t="Row 6"
+        generic @759.57,1892,68.92,30
+         text @771.57,1898,29.95,18 t="2010"
+        generic @828.49,1892,220,30
+         text @840.49,1898,25.36,18 t="Fine"
+        generic #surface-row-51 @616,1922,76.36,30 tab
+         text @628,1928,45.91,18 t="Tree 52"
+        generic @692.36,1922,67.21,30
+         text @704.36,1928,37.35,18 t="Row 6"
+        generic @759.57,1922,68.92,30
+         text @771.57,1928,27.79,18 t="2011"
+        generic @828.49,1922,220,30
+         text @840.49,1928,25.36,18 t="Fine"
+        generic #surface-row-52 @616,1952,76.36,30 tab
+         text @628,1958,46.21,18 t="Tree 53"
+        generic @692.36,1952,67.21,30
+         text @704.36,1958,37.35,18 t="Row 6"
+        generic @759.57,1952,68.92,30
+         text @771.57,1958,29.61,18 t="2012"
+        generic @828.49,1952,220,30
+         text @840.49,1958,25.36,18 t="Fine"
+        generic #surface-row-53 @616,1982,76.36,30 tab
+         text @628,1988,46.43,18 t="Tree 54"
+        generic @692.36,1982,67.21,30
+         text @704.36,1988,37.35,18 t="Row 6"
+        generic @759.57,1982,68.92,30
+         text @771.57,1988,29.91,18 t="2013"
+        generic @828.49,1982,220,30
+         text @840.49,1988,25.36,18 t="Fine"
+        generic #surface-row-54 @616,2012,76.36,30 tab
+         text @628,2018,46.1,18 t="Tree 55"
+        generic @692.36,2012,67.21,30
+         text @704.36,2018,37.35,18 t="Row 6"
+        generic @759.57,2012,68.92,30
+         text @771.57,2018,30.13,18 t="2014"
+        generic @828.49,2012,220,30
+         text @840.49,2018,25.36,18 t="Fine"
+        generic #surface-row-55 @616,2042,76.36,30 tab
+         text @628,2048,46.34,18 t="Tree 56"
+        generic @692.36,2042,67.21,30
+         text @704.36,2048,37.35,18 t="Row 6"
+        generic @759.57,2042,68.92,30
+         text @771.57,2048,29.8,18 t="2015"
+        generic @828.49,2042,220,30
+         text @840.49,2048,25.36,18 t="Fine"
+        generic #surface-row-56 @616,2072,76.36,54 tab
+         text @628,2090,45.46,18 t="Tree 57"
+        generic @692.36,2072,67.21,54
+         text @704.36,2090,37.35,18 t="Row 6"
+        generic @759.57,2072,68.92,54
+         text @771.57,2090,30.04,18 t="2016"
+        generic @828.49,2072,220,54
+         text @840.49,2072,196,54 t="Grafted from the old tree by the gate, so it needs more care in a dry spring"
+        generic #surface-row-57 @616,2126,76.36,30 tab
+         text @628,2132,46.36,18 t="Tree 58"
+        generic @692.36,2126,67.21,30
+         text @704.36,2132,37.35,18 t="Row 6"
+        generic @759.57,2126,68.92,30
+         text @771.57,2132,29.16,18 t="2017"
+        generic @828.49,2126,220,30
+         text @840.49,2132,25.36,18 t="Fine"
+        generic #surface-row-58 @616,2156,76.36,30 tab
+         text @628,2162,46.34,18 t="Tree 59"
+        generic @692.36,2156,67.21,30
+         text @704.36,2162,37.35,18 t="Row 6"
+        generic @759.57,2156,68.92,30
+         text @771.57,2162,30.06,18 t="2018"
+        generic @828.49,2156,220,30
+         text @840.49,2162,25.36,18 t="Fine"
+        generic #surface-row-59 @616,2186,76.36,30 tab
+         text @628,2192,46.49,18 t="Tree 60"
+        generic @692.36,2186,67.21,30
+         text @704.36,2192,37.35,18 t="Row 6"
+        generic @759.57,2186,68.92,30
+         text @771.57,2192,30.04,18 t="2019"
+        generic @828.49,2186,220,30
+         text @840.49,2192,25.36,18 t="Fine"
+        generic #surface-row-60 @616,2216,76.36,30 tab
+         text @628,2222,44.33,18 t="Tree 61"
+        generic @692.36,2216,67.21,30
+         text @704.36,2222,36.47,18 t="Row 7"
+        generic @759.57,2216,68.92,30
+         text @771.57,2222,30.47,18 t="1990"
+        generic @828.49,2216,220,30
+         text @840.49,2222,25.36,18 t="Fine"
+        generic #surface-row-61 @616,2246,76.36,30 tab
+         text @628,2252,46.15,18 t="Tree 62"
+        generic @692.36,2246,67.21,30
+         text @704.36,2252,36.47,18 t="Row 7"
+        generic @759.57,2246,68.92,30
+         text @771.57,2252,28.31,18 t="1991"
+        generic @828.49,2246,220,30
+         text @840.49,2252,25.36,18 t="Fine"
+        generic #surface-row-62 @616,2276,76.36,30 tab
+         text @628,2282,46.45,18 t="Tree 63"
+        generic @692.36,2276,67.21,30
+         text @704.36,2282,36.47,18 t="Row 7"
+        generic @759.57,2276,68.92,30
+         text @771.57,2282,30.13,18 t="1992"
+        generic @828.49,2276,220,30
+         text @840.49,2282,25.36,18 t="Fine"
+        generic #surface-row-63 @616,2306,76.36,54 tab
+         text @628,2324,46.67,18 t="Tree 64"
+        generic @692.36,2306,67.21,54
+         text @704.36,2324,36.47,18 t="Row 7"
+        generic @759.57,2306,68.92,54
+         text @771.57,2324,30.43,18 t="1993"
+        generic @828.49,2306,220,54
+         text @840.49,2306,196,54 t="Grafted from the old tree by the gate, so it needs more care in a dry spring"
+        generic #surface-row-64 @616,2360,76.36,30 tab
+         text @628,2366,46.34,18 t="Tree 65"
+        generic @692.36,2360,67.21,30
+         text @704.36,2366,36.47,18 t="Row 7"
+        generic @759.57,2360,68.92,30
+         text @771.57,2366,30.65,18 t="1994"
+        generic @828.49,2360,220,30
+         text @840.49,2366,25.36,18 t="Fine"
+        generic #surface-row-65 @616,2390,76.36,30 tab
+         text @628,2396,46.58,18 t="Tree 66"
+        generic @692.36,2390,67.21,30
+         text @704.36,2396,36.47,18 t="Row 7"
+        generic @759.57,2390,68.92,30
+         text @771.57,2396,30.32,18 t="1995"
+        generic @828.49,2390,220,30
+         text @840.49,2396,25.36,18 t="Fine"
+        generic #surface-row-66 @616,2420,76.36,30 tab
+         text @628,2426,45.7,18 t="Tree 67"
+        generic @692.36,2420,67.21,30
+         text @704.36,2426,36.47,18 t="Row 7"
+        generic @759.57,2420,68.92,30
+         text @771.57,2426,30.56,18 t="1996"
+        generic @828.49,2420,220,30
+         text @840.49,2426,25.36,18 t="Fine"
+        generic #surface-row-67 @616,2450,76.36,30 tab
+         text @628,2456,46.6,18 t="Tree 68"
+        generic @692.36,2450,67.21,30
+         text @704.36,2456,36.47,18 t="Row 7"
+        generic @759.57,2450,68.92,30
+         text @771.57,2456,29.43,18 t="1997"
+        generic @828.49,2450,220,30
+         text @840.49,2456,25.36,18 t="Fine"
+        generic #surface-row-68 @616,2480,76.36,30 tab
+         text @628,2486,46.58,18 t="Tree 69"
+        generic @692.36,2480,67.21,30
+         text @704.36,2486,36.47,18 t="Row 7"
+        generic @759.57,2480,68.92,30
+         text @771.57,2486,30.58,18 t="1998"
+        generic @828.49,2480,220,30
+         text @840.49,2486,25.36,18 t="Fine"
+        generic #surface-row-69 @616,2510,76.36,30 tab
+         text @628,2516,45.42,18 t="Tree 70"
+        generic @692.36,2510,67.21,30
+         text @704.36,2516,36.47,18 t="Row 7"
+        generic @759.57,2510,68.92,30
+         text @771.57,2516,30.56,18 t="1999"
+        generic @828.49,2510,220,30
+         text @840.49,2516,25.36,18 t="Fine"
+        generic #surface-row-70 @616,2540,76.36,54 tab
+         text @628,2558,43.46,18 t="Tree 71"
+        generic @692.36,2540,67.21,54
+         text @704.36,2558,37.38,18 t="Row 8"
+        generic @759.57,2540,68.92,54
+         text @771.57,2558,32.11,18 t="2000"
+        generic @828.49,2540,220,54
+         text @840.49,2540,196,54 t="Grafted from the old tree by the gate, so it needs more care in a dry spring"
+        generic #surface-row-71 @616,2594,76.36,30 tab
+         text @628,2600,45.27,18 t="Tree 72"
+        generic @692.36,2594,67.21,30
+         text @704.36,2600,37.38,18 t="Row 8"
+        generic @759.57,2594,68.92,30
+         text @771.57,2600,29.95,18 t="2001"
+        generic @828.49,2594,220,30
+         text @840.49,2600,25.36,18 t="Fine"
+        generic #surface-row-72 @616,2624,76.36,30 tab
+         text @628,2630,45.39,18 t="Tree 73"
+        generic @692.36,2624,67.21,30
+         text @704.36,2630,37.38,18 t="Row 8"
+        generic @759.57,2624,68.92,30
+         text @771.57,2630,31.76,18 t="2002"
+        generic @828.49,2624,220,30
+         text @840.49,2630,25.36,18 t="Fine"
+        generic #surface-row-73 @616,2654,76.36,30 tab
+         text @628,2660,45.03,18 t="Tree 74"
+        generic @692.36,2654,67.21,30
+         text @704.36,2660,37.38,18 t="Row 8"
+        generic @759.57,2654,68.92,30
+         text @771.57,2660,32.07,18 t="2003"
+        generic @828.49,2654,220,30
+         text @840.49,2660,25.36,18 t="Fine"
+        generic #surface-row-74 @616,2684,76.36,30 tab
+         text @628,2690,45.33,18 t="Tree 75"
+        generic @692.36,2684,67.21,30
+         text @704.36,2690,37.38,18 t="Row 8"
+        generic @759.57,2684,68.92,30
+         text @771.57,2690,32.28,18 t="2004"
+        generic @828.49,2684,220,30
+         text @840.49,2690,25.36,18 t="Fine"
+        generic #surface-row-75 @616,2714,76.36,30 tab
+         text @628,2720,45.51,18 t="Tree 76"
+        generic @692.36,2714,67.21,30
+         text @704.36,2720,37.38,18 t="Row 8"
+        generic @759.57,2714,68.92,30
+         text @771.57,2720,31.95,18 t="2005"
+        generic @828.49,2714,220,30
+         text @840.49,2720,25.36,18 t="Fine"
+        generic #surface-row-76 @616,2744,76.36,30 tab
+         text @628,2750,45.08,18 t="Tree 77"
+        generic @692.36,2744,67.21,30
+         text @704.36,2750,37.38,18 t="Row 8"
+        generic @759.57,2744,68.92,30
+         text @771.57,2750,32.2,18 t="2006"
+        generic @828.49,2744,220,30
+         text @840.49,2750,25.36,18 t="Fine"
+        generic #surface-row-77 @616,2774,76.36,54 tab
+         text @628,2792,45.54,18 t="Tree 78"
+        generic @692.36,2774,67.21,54
+         text @704.36,2792,37.38,18 t="Row 8"
+        generic @759.57,2774,68.92,54
+         text @771.57,2792,31.07,18 t="2007"
+        generic @828.49,2774,220,54
+         text @840.49,2774,196,54 t="Grafted from the old tree by the gate, so it needs more care in a dry spring"
+        generic #surface-row-78 @616,2828,76.36,30 tab
+         text @628,2834,45.58,18 t="Tree 79"
+        generic @692.36,2828,67.21,30
+         text @704.36,2834,37.38,18 t="Row 8"
+        generic @759.57,2828,68.92,30
+         text @771.57,2834,32.22,18 t="2008"
+        generic @828.49,2828,220,30
+         text @840.49,2834,25.36,18 t="Fine"
+        generic #surface-row-79 @616,2858,76.36,30 tab
+         text @628,2864,46.52,18 t="Tree 80"
+        generic @692.36,2858,67.21,30
+         text @704.36,2864,37.38,18 t="Row 8"
+        generic @759.57,2858,68.92,30
+         text @771.57,2864,32.2,18 t="2009"
+        generic @828.49,2858,220,30
+         text @840.49,2864,25.36,18 t="Fine"
+        generic #surface-row-80 @616,2888,76.36,30 tab
+         text @628,2894,44.36,18 t="Tree 81"
+        generic @692.36,2888,67.21,30
+         text @704.36,2894,37.35,18 t="Row 9"
+        generic @759.57,2888,68.92,30
+         text @771.57,2894,29.95,18 t="2010"
+        generic @828.49,2888,220,30
+         text @840.49,2894,25.36,18 t="Fine"
+        generic #surface-row-81 @616,2918,76.36,30 tab
+         text @628,2924,46.17,18 t="Tree 82"
+        generic @692.36,2918,67.21,30
+         text @704.36,2924,37.35,18 t="Row 9"
+        generic @759.57,2918,68.92,30
+         text @771.57,2924,27.79,18 t="2011"
+        generic @828.49,2918,220,30
+         text @840.49,2924,25.36,18 t="Fine"
+        generic #surface-row-82 @616,2948,76.36,30 tab
+         text @628,2954,46.48,18 t="Tree 83"
+        generic @692.36,2948,67.21,30
+         text @704.36,2954,37.35,18 t="Row 9"
+        generic @759.57,2948,68.92,30
+         text @771.57,2954,29.61,18 t="2012"
+        generic @828.49,2948,220,30
+         text @840.49,2954,25.36,18 t="Fine"
+        generic #surface-row-83 @616,2978,76.36,30 tab
+         text @628,2984,46.69,18 t="Tree 84"
+        generic @692.36,2978,67.21,30
+         text @704.36,2984,37.35,18 t="Row 9"
+        generic @759.57,2978,68.92,30
+         text @771.57,2984,29.91,18 t="2013"
+        generic @828.49,2978,220,30
+         text @840.49,2984,25.36,18 t="Fine"
+        generic #surface-row-84 @616,3008,76.36,54 tab
+         text @628,3026,46.36,18 t="Tree 85"
+        generic @692.36,3008,67.21,54
+         text @704.36,3026,37.35,18 t="Row 9"
+        generic @759.57,3008,68.92,54
+         text @771.57,3026,30.13,18 t="2014"
+        generic @828.49,3008,220,54
+         text @840.49,3008,196,54 t="Grafted from the old tree by the gate, so it needs more care in a dry spring"
+        generic #surface-row-85 @616,3062,76.36,30 tab
+         text @628,3068,46.6,18 t="Tree 86"
+        generic @692.36,3062,67.21,30
+         text @704.36,3068,37.35,18 t="Row 9"
+        generic @759.57,3062,68.92,30
+         text @771.57,3068,29.8,18 t="2015"
+        generic @828.49,3062,220,30
+         text @840.49,3068,25.36,18 t="Fine"
+        generic #surface-row-86 @616,3092,76.36,30 tab
+         text @628,3098,45.73,18 t="Tree 87"
+        generic @692.36,3092,67.21,30
+         text @704.36,3098,37.35,18 t="Row 9"
+        generic @759.57,3092,68.92,30
+         text @771.57,3098,30.04,18 t="2016"
+        generic @828.49,3092,220,30
+         text @840.49,3098,25.36,18 t="Fine"
+        generic #surface-row-87 @616,3122,76.36,30 tab
+         text @628,3128,46.63,18 t="Tree 88"
+        generic @692.36,3122,67.21,30
+         text @704.36,3128,37.35,18 t="Row 9"
+        generic @759.57,3122,68.92,30
+         text @771.57,3128,29.16,18 t="2017"
+        generic @828.49,3122,220,30
+         text @840.49,3128,25.36,18 t="Fine"
+        generic #surface-row-88 @616,3152,76.36,30 tab
+         text @628,3158,46.6,18 t="Tree 89"
+        generic @692.36,3152,67.21,30
+         text @704.36,3158,37.35,18 t="Row 9"
+        generic @759.57,3152,68.92,30
+         text @771.57,3158,30.06,18 t="2018"
+        generic @828.49,3152,220,30
+         text @840.49,3158,25.36,18 t="Fine"
+        generic #surface-row-89 @616,3182,76.36,30 tab
+         text @628,3188,46.49,18 t="Tree 90"
+        generic @692.36,3182,67.21,30
+         text @704.36,3188,37.35,18 t="Row 9"
+        generic @759.57,3182,68.92,30
+         text @771.57,3188,30.04,18 t="2019"
+        generic @828.49,3182,220,30
+         text @840.49,3188,25.36,18 t="Fine"
+        generic #surface-row-90 @616,3212,76.36,30 tab
+         text @628,3218,44.33,18 t="Tree 91"
+        generic @692.36,3212,67.21,30
+         text @704.36,3218,43.21,18 t="Row 10"
+        generic @759.57,3212,68.92,30
+         text @771.57,3218,30.47,18 t="1990"
+        generic @828.49,3212,220,30
+         text @840.49,3218,25.36,18 t="Fine"
+        generic #surface-row-91 @616,3242,76.36,54 tab
+         text @628,3260,46.15,18 t="Tree 92"
+        generic @692.36,3242,67.21,54
+         text @704.36,3260,43.21,18 t="Row 10"
+        generic @759.57,3242,68.92,54
+         text @771.57,3260,28.31,18 t="1991"
+        generic @828.49,3242,220,54
+         text @840.49,3242,196,54 t="Grafted from the old tree by the gate, so it needs more care in a dry spring"
+        generic #surface-row-92 @616,3296,76.36,30 tab
+         text @628,3302,46.45,18 t="Tree 93"
+        generic @692.36,3296,67.21,30
+         text @704.36,3302,43.21,18 t="Row 10"
+        generic @759.57,3296,68.92,30
+         text @771.57,3302,30.13,18 t="1992"
+        generic @828.49,3296,220,30
+         text @840.49,3302,25.36,18 t="Fine"
+        generic #surface-row-93 @616,3326,76.36,30 tab
+         text @628,3332,46.67,18 t="Tree 94"
+        generic @692.36,3326,67.21,30
+         text @704.36,3332,43.21,18 t="Row 10"
+        generic @759.57,3326,68.92,30
+         text @771.57,3332,30.43,18 t="1993"
+        generic @828.49,3326,220,30
+         text @840.49,3332,25.36,18 t="Fine"
+        generic #surface-row-94 @616,3356,76.36,30 tab
+         text @628,3362,46.34,18 t="Tree 95"
+        generic @692.36,3356,67.21,30
+         text @704.36,3362,43.21,18 t="Row 10"
+        generic @759.57,3356,68.92,30
+         text @771.57,3362,30.65,18 t="1994"
+        generic @828.49,3356,220,30
+         text @840.49,3362,25.36,18 t="Fine"
+        generic #surface-row-95 @616,3386,76.36,30 tab
+         text @628,3392,46.58,18 t="Tree 96"
+        generic @692.36,3386,67.21,30
+         text @704.36,3392,43.21,18 t="Row 10"
+        generic @759.57,3386,68.92,30
+         text @771.57,3392,30.32,18 t="1995"
+        generic @828.49,3386,220,30
+         text @840.49,3392,25.36,18 t="Fine"
+        generic #surface-row-96 @616,3416,76.36,30 tab
+         text @628,3422,45.45,18 t="Tree 97"
+        generic @692.36,3416,67.21,30
+         text @704.36,3422,43.21,18 t="Row 10"
+        generic @759.57,3416,68.92,30
+         text @771.57,3422,30.56,18 t="1996"
+        generic @828.49,3416,220,30
+         text @840.49,3422,25.36,18 t="Fine"
+        generic #surface-row-97 @616,3446,76.36,30 tab
+         text @628,3452,46.6,18 t="Tree 98"
+        generic @692.36,3446,67.21,30
+         text @704.36,3452,43.21,18 t="Row 10"
+        generic @759.57,3446,68.92,30
+         text @771.57,3452,29.43,18 t="1997"
+        generic @828.49,3446,220,30
+         text @840.49,3452,25.36,18 t="Fine"
+        generic #surface-row-98 @616,3476,76.36,54 tab
+         text @628,3494,46.58,18 t="Tree 99"
+        generic @692.36,3476,67.21,54
+         text @704.36,3494,43.21,18 t="Row 10"
+        generic @759.57,3476,68.92,54
+         text @771.57,3494,30.58,18 t="1998"
+        generic @828.49,3476,220,54
+         text @840.49,3476,196,54 t="Grafted from the old tree by the gate, so it needs more care in a dry spring"
+        generic #surface-row-99 @616,3530,76.36,30 tab
+         text @628,3536,52.36,18 t="Tree 100"
+        generic @692.36,3530,67.21,30
+         text @704.36,3536,43.21,18 t="Row 10"
+        generic @759.57,3530,68.92,30
+         text @771.57,3536,30.56,18 t="1999"
+        generic @828.49,3530,220,30
+         text @840.49,3536,25.36,18 t="Fine"
+  generic @264,692,628,8
+ generic @892,0,8,700

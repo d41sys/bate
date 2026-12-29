@@ -400,7 +400,7 @@ fn daemon_lazy_boot_mcpb_hibernation_recipes_spend_cap_forget_and_mcp_sidecar() 
         json!({"path": bundle_path.to_str().unwrap(), "sha256": sha}),
     );
     assert_eq!(prev["isUpdate"], false);
-    assert_eq!(prev["addedHosts"], json!(["html.duckduckgo.com"]));
+    assert_eq!(prev["addedHosts"], json!(["*"]));
 
     // Install verified .mcpb -> still 0 running (strictly lazy)!
     c.ok(
@@ -515,7 +515,7 @@ fn daemon_lazy_boot_mcpb_hibernation_recipes_spend_cap_forget_and_mcp_sidecar() 
     assert_eq!(installed["routine"]["enabled"], true);
 
     // `research-scout` needs bundles that are not installed: nothing of it is installed.
-    let scout = json!({"bot": bot, "recipeId": "research-scout"});
+    let scout = json!({"bot": bot, "recipeId": "research-scout", "answer": "How do tides work?"});
     let refused = c.call("install_recipe", scout.clone());
     assert_eq!(refused["code"], "missing_dependency", "{refused}");
     let connectors = c.ok("list_connectors", json!({"bot": bot}));

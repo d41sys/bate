@@ -11,7 +11,7 @@ use crate::tokens::*;
 use crate::view::avatar;
 use proto::brief::{ActionStatus, BriefAction, BriefCard, Risk};
 use serde_json::{Map, Value, json};
-use weft::{Align, El, Role, Shadow, col, row, text};
+use weft::{Align, Cx, El, Role, col, el, row, text, wrap_row};
 
 type V = El<App>;
 
@@ -142,8 +142,18 @@ pub fn after_lines(app: &mut App) {
 }
 
 /// A card of any bot, with its bot, when it was proposed, the way to its conversation and every
-/// action; `place` starts the keys of its elements.
-pub fn card(app: &App, k: &Tokens, place: &str, card: &BriefCard) -> V {
+/// action; `place` starts the keys of its elements. `offered` is one more thing to do with the card
+/// as a whole, and stands in its first line. `main`: the first action that waits has the page's
+/// main button.
+pub fn card(
+    cx: &Cx,
+    app: &App,
+    k: &Tokens,
+    place: &str,
+    card: &BriefCard,
+    offered: Option<V>,
+    main: bool,
+) -> V {
     let bot = app.state.bots.iter().find(|b| b.id == card.bot);
     let bot_name = bot.map_or(card.bot.as_str(), |b| b.name.as_str());
     let when = times::day_time(&app.zone, card.at_ms as i64, app.now);
@@ -159,7 +169,8 @@ pub fn card(app: &App, k: &Tokens, place: &str, card: &BriefCard) -> V {
                 .weight(WEIGHT_STRONG)
                 .color(k.fg),
         )
-        .child(small(k, &when).w(0.0).grow(1.0));
+        .child(small(k, &when).w(0.0).grow(1.0))
+        .children(offered);
     if !card.conversation.is_empty() {
         let (open_bot, open_conv) = (card.bot.clone(), card.conversation.clone());
         header = header.child(
@@ -183,8 +194,7 @@ pub fn card(app: &App, k: &Tokens, place: &str, card: &BriefCard) -> V {
         .pad_xy(SPACE_4, SPACE_3)
         .gap(SPACE_2)
         .radius(RADIUS_L)
-        .fill(k.bg_soft)
-        .shadow(Shadow::inset(0.0, 0.0, 0.0, 1.0, k.border))
+        .fill(k.bg_card)
         .child(header)
         .child(
             text(&card.title)
@@ -194,14 +204,35 @@ pub fn card(app: &App, k: &Tokens, place: &str, card: &BriefCard) -> V {
                 .color(k.fg),
         )
         .child(small(k, &card.summary));
-    for act in &card.actions {
-        out = out.child(action(app, k, place, &card.bot, &card.id, act));
+    let first = (card.actions.iter()).position(|a| a.status == ActionStatus::Pending);
+    for (at, act) in card.actions.iter().enumerate() {
+        let main = main && first == Some(at);
+        let on = On {
+            place,
+            bot: &card.bot,
+            card: &card.id,
+        };
+        out = out.child(action(cx, app, k, on, act, main));
     }
     out
 }
 
-/// The row of one action of the card `card` of `bot`; `place` starts its elements' keys.
-pub fn action(app: &App, k: &Tokens, place: &str, bot: &str, card: &str, act: &BriefAction) -> V {
+/// The card an action is on, and the `place` that shows it, which starts its elements' keys.
+pub struct On<'a> {
+    pub place: &'a str,
+    pub bot: &'a str,
+    pub card: &'a str,
+}
+
+/// The row of one action of a card; `main` makes its Approve the main button.
+pub fn action(
+    cx: &Cx,
+    app: &App,
+    k: &Tokens,
+    On { place, bot, card }: On<'_>,
+    act: &BriefAction,
+    main: bool,
+) -> V {
     let of = Of {
         bot: bot.to_owned(),
         card: card.to_owned(),
@@ -213,39 +244,43 @@ pub fn action(app: &App, k: &Tokens, place: &str, bot: &str, card: &str, act: &B
         Risk::Medium => (weft_kit::Tone::Warning, "Medium risk"),
         Risk::High => (weft_kit::Tone::Danger, "High risk"),
     };
+    // A row of the card, over a line: what it is, how it stands, and (while there is still
+    // something to decide) what is at stake.
+    let open = matches!(
+        act.status,
+        ActionStatus::Pending | ActionStatus::Executing | ActionStatus::Uncertain
+    );
+    let state = match act.status {
+        ActionStatus::Pending => weft_kit::Tone::Warning,
+        ActionStatus::Executing => weft_kit::Tone::Accent,
+        ActionStatus::Completed => weft_kit::Tone::Success,
+        ActionStatus::Failed | ActionStatus::Uncertain | ActionStatus::Quarantined => {
+            weft_kit::Tone::Danger
+        }
+        ActionStatus::Dismissed => weft_kit::Tone::Neutral,
+    };
+    let pill = |words: &str, tone| controls::tag(k, words, tone);
+    let mut head = wrap_row().gap(SPACE_2).align(Align::Center).child(
+        text(&act.label)
+            .font_size(SIZE_UI)
+            .line_height(LEADING)
+            .weight(if open { WEIGHT_STRONG } else { 400 })
+            .color(if open { k.fg } else { k.fg_muted })
+            .min_w(0.0)
+            .grow(1.0),
+    );
+    head = head.child(pill(status_words(act.status), state));
+    if open {
+        head = head.child(pill(risk, tone));
+    }
     let mut out = col()
         .key(element.clone())
         .role(Role::Group)
         .label(&act.label)
         .shrink(0.0)
-        .pad_xy(SPACE_3, SPACE_2)
         .gap(SPACE_1)
-        .radius(RADIUS_M)
-        .fill(k.bg_raised)
-        .shadow(Shadow::inset(0.0, 0.0, 0.0, 1.0, k.border))
-        .child(
-            row()
-                .gap(SPACE_2)
-                .align(Align::Center)
-                .child(
-                    text(&act.label)
-                        .font_size(SIZE_UI)
-                        .line_height(LEADING)
-                        .weight(WEIGHT_STRONG)
-                        .color(k.fg)
-                        .w(0.0)
-                        .grow(1.0),
-                )
-                .child(
-                    controls::kit_cx(k.scheme, |cx| {
-                        weft_kit::Badge::new(risk).tone(tone).build(cx)
-                    })
-                    .shrink(0.0)
-                    .pad_xy(SPACE_2, 0.0)
-                    .radius(RADIUS_S),
-                ),
-        )
-        .child(small(k, status_words(act.status)));
+        .child(el().h(1.0).shrink(0.0).fill(k.border))
+        .child(head);
     // Whole, however long: the page it is on scrolls, and nothing of it is cut off.
     if !act.preview.trim().is_empty() {
         out = out.child(
@@ -271,7 +306,7 @@ pub fn action(app: &App, k: &Tokens, place: &str, bot: &str, card: &str, act: &B
             let id = format!("{element}-field-{name}");
             out = out
                 .child(small(k, name))
-                .child(forms::area_under(app, k, &id, &key, name, &saved, 3));
+                .child(forms::area_under(app, k, &id, &key, name, &saved, 3).build(cx));
         }
         let (at, key) = (of.clone(), of.key());
         let buttons = if pending {
@@ -299,8 +334,8 @@ pub fn action(app: &App, k: &Tokens, place: &str, bot: &str, card: &str, act: &B
             let at = of.clone();
             move |app: &mut App| decide(app, &at, &at.key(), decision, revision, Value::Null)
         };
-        let mut buttons =
-            vec![button("approve", "Approve", Kind::Primary).on_press(press("approve"))];
+        let approve = if main { Kind::Primary } else { Kind::Fill };
+        let mut buttons = vec![button("approve", "Approve", approve).on_press(press("approve"))];
         if !act.editable_fields.is_empty() {
             let key = of.key();
             buttons.push(

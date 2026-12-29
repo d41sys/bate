@@ -2,11 +2,16 @@
 
 use proto::dir::Dir;
 use std::fs::{self, File, OpenOptions};
-use std::io;
+use std::io::{self, Read};
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::UnixStream;
+use std::os::unix::process::CommandExt;
 use std::path::Path;
+use std::process::{Command, ExitStatus, Stdio};
+use std::sync::mpsc;
+use std::thread;
+use std::time::{Duration, Instant};
 
 /// Creates `dir` (and parents) and forces mode 0700 on it.
 /// Held while a program is started, and while descriptors are made that only become
@@ -191,11 +196,70 @@ pub fn hostname() -> String {
     if name.is_empty() { "mac".into() } else { name }
 }
 
+/// Runs `command` with nothing on its input, and gives how it ended and at most `most` bytes of
+/// what it printed. Past `wait` its process group is killed (`TimedOut`). Not for the core thread.
+pub fn said(command: &mut Command, wait: Duration, most: u64) -> io::Result<(ExitStatus, Vec<u8>)> {
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .process_group(0);
+    let mut child = {
+        let _spawning = SPAWN.lock().unwrap_or_else(|e| e.into_inner());
+        command.spawn()?
+    };
+    let stdout = child.stdout.take().expect("stdout is piped");
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        let mut out = Vec::new();
+        let _ = stdout.take(most).read_to_end(&mut out);
+        let _ = tx.send(out);
+    });
+    let deadline = Instant::now() + wait;
+    if let Ok(out) = rx.recv_timeout(wait) {
+        while let Ok(state) = child.try_wait() {
+            if let Some(status) = state {
+                return Ok((status, out));
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                break;
+            }
+            thread::sleep(remaining.min(Duration::from_millis(10)));
+        }
+    }
+    if let Ok(pgid) = libc::pid_t::try_from(child.id())
+        && pgid > 0
+    {
+        // SAFETY: `child` has not been reaped yet, so `pgid` is still its own PGID from
+        // `process_group(0)`.
+        unsafe { libc::killpg(pgid, libc::SIGKILL) };
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    Err(io::ErrorKind::TimedOut.into())
+}
+
 /// Unix milliseconds now.
 pub fn now_ms() -> u64 {
-    std::time::SystemTime::now()
+    let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis() as u64)
+        .map_or(0, |d| d.as_millis() as u64);
+    now.saturating_add_signed(clock_offset_ms())
+}
+
+/// A test's clock: a debug build moves its time by the milliseconds in the file `APPD_CLOCK`
+/// names, which is what a wake from sleep looks like. A release build never looks.
+fn clock_offset_ms() -> i64 {
+    static FILE: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
+    if !cfg!(debug_assertions) {
+        return 0;
+    }
+    FILE.get_or_init(|| std::env::var_os("APPD_CLOCK").map(Into::into))
+        .as_ref()
+        .and_then(|file| std::fs::read_to_string(file).ok())
+        .and_then(|text| text.trim().parse().ok())
+        .unwrap_or(0)
 }
 
 /// One line to the service log (`crate::log`).

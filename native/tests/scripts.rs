@@ -50,6 +50,11 @@ fn messages_that_wait_look_as_the_queue_does() {
 }
 
 #[test]
+fn messages_that_are_held_say_so_and_offer_to_go() {
+    run("queue-paused", &["--queue-paused"]);
+}
+
+#[test]
 fn the_activity_screen_looks_as_it_did() {
     run("activity", &[]);
 }
@@ -77,11 +82,6 @@ fn a_secret_that_is_asked_for_looks_as_the_card_does() {
 #[test]
 fn the_model_list_looks_as_it_did() {
     run("model", &[]);
-}
-
-#[test]
-fn the_menu_of_a_title_looks_as_it_did() {
-    run("menu", &[]);
 }
 
 #[test]
@@ -118,10 +118,10 @@ fn every_script_in_the_folder_is_run_by_a_test() {
             "hover",
             "light",
             "markdown",
-            "menu",
             "model",
             "model-effort",
             "queue",
+            "queue-paused",
             "secret",
             "tip",
             "today",

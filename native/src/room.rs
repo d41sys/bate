@@ -10,10 +10,11 @@ use crate::forms;
 use crate::icons::{Glyph, sign};
 use crate::projects::small_line;
 use crate::resource::Resource;
+use crate::routines::disclosure;
 use crate::state::{Bot, Project};
 use crate::times::Calendar;
 use crate::tokens::*;
-use crate::view::{MARKDOWN, avatar, column, column_in, round};
+use crate::view::{MARKDOWN, avatar, column, column_in, column_room, foot, said_bubble};
 use serde_json::json;
 use std::cell::RefCell;
 use weft::{
@@ -113,11 +114,20 @@ pub fn enter(app: &mut App) -> Vec<String> {
         app.watch(Resource::new(
             LIST,
             "list_room",
-            json!({"projectId": id}),
+            json!({(field(&id)): id}),
             &["room_changed"],
         ));
     }
     Vec::new()
+}
+
+/// What a room's requests name it by.
+fn field(id: &str) -> &'static str {
+    if crate::rooms::is_room(id) {
+        "roomId"
+    } else {
+        "projectId"
+    }
 }
 
 struct Line {
@@ -149,7 +159,7 @@ fn members<'a>(app: &'a App, project: &Project) -> Vec<&'a Bot> {
     app.state
         .bots
         .iter()
-        .filter(|b| b.project.as_ref().is_some_and(|p| p.id == project.id))
+        .filter(|b| project.bots.contains(&b.id))
         .collect()
 }
 
@@ -176,7 +186,7 @@ fn send(app: &mut App) {
     {
         return;
     }
-    let mut fields = json!({"projectId": project.id, "text": text});
+    let mut fields = json!({(field(&project.id)): project.id, "text": text});
     if let Some(to) = &app.projects.room.to {
         fields["to"] = json!(to);
     }
@@ -292,26 +302,13 @@ fn from_line(app: &App, k: &Tokens, l: &Line) -> V {
     r.child(words(app.zone.clock(l.at_ms), SIZE_UI, LEADING, k.fg_muted))
 }
 
-/// One line of the room: a bot's is Markdown, the person's a bubble at the end edge.
+/// One line of the room: a bot's is Markdown, the person's a bubble at the column's end.
 fn line(app: &App, cx: &Cx, k: &Tokens, l: &Line) -> V {
     let mut inner = col().gap(SPACE_1).pad_xy(0.0, SPACE_2);
     if l.from.is_empty() {
         inner = inner
-            .pad_xy(0.0, SPACE_2)
-            .align(Align::End)
-            .child(from_line(app, k, l))
-            .child(
-                col()
-                    .pad_xy(SPACE_4, SPACE_2)
-                    .radius(RADIUS_BUBBLE)
-                    .fill(k.bubble_user)
-                    .child(
-                        text(l.text.clone())
-                            .font_size(SIZE_BUBBLE)
-                            .line_height(LEADING_BUBBLE)
-                            .color(k.fg),
-                    ),
-            );
+            .child(from_line(app, k, l).align_self(Align::End))
+            .child(said_bubble(&l.text, column_room(app, cx), false, false, k));
         return col()
             .key(format!("room-line-{}", l.seq))
             .child(el().h(SPACE_5 - SPACE_2).shrink(0.0))
@@ -332,7 +329,7 @@ fn line(app: &App, cx: &Cx, k: &Tokens, l: &Line) -> V {
     column(inner.child(from_line(app, k, l)).child(body)).key(format!("room-line-{}", l.seq))
 }
 
-/// `.banner.actions`: a bot of the project that works, and a small Stop.
+/// A bot of the project that works, and a small Stop, on the messages' own edge.
 fn working(k: &Tokens, bot: &Bot) -> V {
     let id = bot.id.clone();
     row()
@@ -340,10 +337,7 @@ fn working(k: &Tokens, bot: &Bot) -> V {
         .role(Role::Status)
         .gap(SPACE_2)
         .align(Align::Center)
-        .pad_xy(SPACE_4, SPACE_3)
-        .radius(RADIUS_M)
-        .fill(k.bg_soft)
-        .child(avatar(bot, AVATAR, k))
+        .child(avatar(bot, AVATAR_CHAT, k))
         .child(words(
             format!("{} is working…", bot.name),
             SIZE_UI,
@@ -429,6 +423,8 @@ fn mentions(app: &App, k: &Tokens, start: usize, matches: &[&Bot]) -> V {
         .key("room-mentions")
         .role(Role::ListBox)
         .label("Bots of this project")
+        .enter(crate::controls::arrive())
+        .exit(crate::controls::arrive())
         .no_focus()
         .anchor(BOX)
         .placement(
@@ -443,13 +439,13 @@ fn mentions(app: &App, k: &Tokens, start: usize, matches: &[&Bot]) -> V {
                 .w(POPOVER_W)
                 .pad(SPACE_2)
                 .fill(k.bg_raised)
-                .radius(RADIUS_L)
-                .shadows(shadow_2(k.scheme))
+                .radius(RADIUS_BUBBLE)
+                .shadows(edge(k.scheme))
                 .children(rows),
         )
 }
 
-fn composer(app: &App, cx: &Cx, k: &Tokens, project: &Project, members: &[&Bot]) -> V {
+fn composer(app: &App, k: &Tokens, project: &Project, members: &[&Bot]) -> V {
     let lead = lead_of(project, members);
     let chosen = app
         .projects
@@ -459,11 +455,16 @@ fn composer(app: &App, cx: &Cx, k: &Tokens, project: &Project, members: &[&Bot])
         .and_then(|to| members.iter().find(|b| &b.id == to).copied());
     let typed = app.forms.value(TEXT, "");
     let ready = lead.is_some() && !typed.trim().is_empty() && !app.projects.room.sending;
+    let room = crate::rooms::is_room(&project.id);
     let placeholder = if lead.is_some() {
-        format!(
-            "Message {}",
-            chosen.map_or("the project's bots", |b| b.name.as_str())
-        )
+        match (chosen, lead) {
+            (Some(bot), _) => format!("Message {}", bot.name),
+            // Only the lead gets a message with no name in it.
+            (None, Some(lead)) if room => format!("Message {}, the lead", lead.name),
+            _ => "Message the project's bots".to_owned(),
+        }
+    } else if room {
+        "No bot is left in this room".to_owned()
     } else {
         "No bot is in this project yet".to_owned()
     };
@@ -484,19 +485,22 @@ fn composer(app: &App, cx: &Cx, k: &Tokens, project: &Project, members: &[&Bot])
         .max_rows(8)
         .grow(1.0)
         .w(0.0)
-        .pad_xy(SPACE_1, SPACE_2)
+        .pad_xy(SPACE_2, SPACE_1)
         .font_size(SIZE_HEAD)
         .line_height(LEADING_CHAT_HEAD)
         .color(k.fg)
         .focus_ring(weft::Color::TRANSPARENT);
-    let (fill, ink) = if ready {
-        (k.ink, k.on_ink)
-    } else {
-        (k.bg_soft_2, k.fg_muted)
-    };
-    let send_button = round(k, "room-send", "Send", fill, Glyph::ArrowUp, ink, !ready)
-        .tip("Send (Enter)")
-        .on_press(|app: &mut App| send(app));
+    let send_button = crate::controls::icon_of(
+        k,
+        "room-send",
+        "Send",
+        Glyph::ArrowUp,
+        crate::controls::Kind::Primary,
+        false,
+        !ready,
+    )
+    .tip("Send (Enter)")
+    .on_press(|app: &mut App| send(app));
     let mut line = row().gap(SPACE_1).align(Align::End);
     if let Some(bot) = chosen {
         line = line.child(chip(k, bot));
@@ -504,20 +508,21 @@ fn composer(app: &App, cx: &Cx, k: &Tokens, project: &Project, members: &[&Bot])
     line = line.child(area).child(send_button);
     let boxed = col()
         .key(BOX)
-        .pad_xy(SPACE_3, SPACE_2)
-        .fill(k.bg_raised)
-        .radius(RADIUS_BOX)
-        .shadows(shadow_box(k.scheme, cx.focus_within(BOX)))
+        .pad(SPACE_2)
+        .fill(k.bg_soft)
+        .radius(RADIUS_BUBBLE)
         .child(line);
     let mut place = col();
     if let Some((start, matches)) = mention(app, members) {
         place = place.child(mentions(app, k, start, &matches));
     }
-    column_in(CHAT_W, place.child(boxed))
+    place.child(boxed)
 }
 
+const BUSY: &str = "A bot that is busy gets it when it is free.";
+
 /// `.hints`: what a message does, in the small size.
-fn hints(k: &Tokens, lead: Option<&Bot>, count: usize) -> V {
+fn hints(app: &App, k: &Tokens, lead: Option<&Bot>, count: usize, room: bool) -> V {
     let bold = |s: &str| span(s.to_owned()).weight(WEIGHT_STRONG).color(k.fg);
     let say = |spans: Vec<weft::Span>| {
         rich(spans)
@@ -525,7 +530,7 @@ fn hints(k: &Tokens, lead: Option<&Bot>, count: usize) -> V {
             .line_height(LEADING)
             .color(k.fg_muted)
     };
-    let mut r = wrap_row().gap(SPACE_3).line_gap(0.0).key("room-hints");
+    let mut r = wrap_row().gap(SPACE_3).line_gap(0.0);
     match lead {
         Some(lead) => {
             r = r.child(say(vec![
@@ -540,22 +545,49 @@ fn hints(k: &Tokens, lead: Option<&Bot>, count: usize) -> V {
                     span(" to write to one bot."),
                 ]));
             }
-            r = r.child(say(vec![span(
-                "A bot that is busy gets it when it is free.",
-            )]));
+            if !room {
+                r = r.child(say(vec![span(BUSY)]));
+            }
         }
         None => {
-            r = r.child(say(vec![span(
-                "No bot is in this project yet. Add some on its Bots page.",
-            )]));
+            r = r.child(say(vec![span(if room {
+                "No bot is left in this room. Edit it to choose others."
+            } else {
+                "No bot is in this project yet. Add some on its Bots page."
+            })]));
         }
     }
+    let edges = weft::Edges {
+        top: SPACE_1,
+        ..weft::Edges::default()
+    };
+    if !room {
+        return column_in(THREAD_W, r.key("room-hints").pad_edges(edges));
+    }
+    // A room of chosen bots has more to say than fits under the composer: two lines there, the
+    // rest a press away.
+    let summary = "Busy bots, and what they see and may do";
+    let more = disclosure(
+        app,
+        k,
+        "room-more",
+        summary,
+        0.0,
+        vec![say(vec![span(summary)])],
+        || {
+            [BUSY, crate::rooms::SEEN, crate::rooms::HANDS]
+                .map(|words| say(vec![span(words)]))
+                .into()
+        },
+        |_| {},
+    );
     column_in(
-        CHAT_W,
-        r.pad_xy(SPACE_3, 0.0).pad_edges(weft::Edges {
-            top: SPACE_1,
-            ..weft::Edges::default()
-        }),
+        THREAD_W,
+        col()
+            .key("room-hints")
+            .child(r)
+            .child(more)
+            .pad_edges(edges),
     )
 }
 
@@ -609,17 +641,24 @@ pub fn body(app: &App, cx: &Cx, k: &Tokens, project: &Project) -> V {
     };
     if let Some(why) = failure {
         c = c.child(column_in(
-            CHAT_W,
+            THREAD_W,
             forms::error(k, &why).key("room-error").pad_xy(0.0, SPACE_1),
         ));
     }
     for b in members.iter().filter(|b| b.busy) {
-        c = c.child(column_in(CHAT_W, working(k, b).w_full()).pad_xy(0.0, SPACE_1));
+        c = c.child(column_in(THREAD_W, working(k, b).w_full()).pad_xy(SPACE_5, SPACE_1));
     }
-    c.child(el().h(SPACE_2).shrink(0.0))
-        .child(composer(app, cx, k, project, &members))
-        .child(hints(k, lead, members.len()))
-        .child(el().h(SPACE_5).shrink(0.0))
+    c.child(el().h(SPACE_3).shrink(0.0)).child(
+        foot(composer(app, k, project, &members), false)
+            .child(hints(
+                app,
+                k,
+                lead,
+                members.len(),
+                crate::rooms::is_room(&project.id),
+            ))
+            .child(el().h(SPACE_2).shrink(0.0)),
+    )
 }
 
 #[cfg(test)]

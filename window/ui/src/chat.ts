@@ -21,7 +21,19 @@ export type Entry =
   | { type: "checked"; result: CheckResult; note: string; by?: string }
   | { type: "fork"; nonce: string }
   // How full the model is: `used` tokens of the `size` it holds.
-  | { type: "context"; used: number; size: number };
+  | { type: "context"; used: number; size: number }
+  // The pictures a call's result held, for the Mac's window.
+  | { type: "tool_pictures"; call: string; frames: string[] }
+  // A sub-agent at work: its calls' ids begin with `calls`, and `call` is the one that started it.
+  | { type: "agent_start"; agent: string; parent?: string; call: string; calls: string; task: string; model?: string; readOnly?: boolean }
+  | { type: "agent_end"; agent: string; state: "done" | "failed" | "stopped"; tokens: number; rounds: number; error?: string }
+  // What only the Mac's window can act on: a brief's actions, a routine a bot proposed.
+  | { type: "brief_card"; id: string; title: string }
+  | { type: "routine_card"; id: string; status: string }
+  // What was kept of the messages a rewind left behind.
+  | { type: "rewind_lesson"; lesson: string }
+  // What a routine's run says to the service and to the routines that wait on it.
+  | { type: "silent" | "structured_output" };
 
 /** `failed`: the bot goes on with the notes; `not_passed`: the last check allowed found something; `not_checked`: it could not be made. */
 export type CheckResult = "passed" | "failed" | "not_passed" | "not_checked";
@@ -54,6 +66,8 @@ export type Question = {
   options: string[];
   kind?: string;
   target?: string;
+  /** More of what would be done, to read before answering: a note's text. */
+  detail?: string;
   /** Set when the bot asks the person to type a secret: the name it will use and the site's host (the service made it). */
   secret?: { name: string; site: string };
   /** Where a file or a command would act: the bot's folder, or its project's. */
@@ -84,12 +98,12 @@ export function fullness(rows: Row[]): Fullness | undefined {
   }
 }
 
-const thousands = (n: number) => (n >= 1000 ? `${Math.round(n / 1000)}k` : String(n));
+const thousands = (n: number) => (n >= 1_000_000 ? `${Math.round(n / 100_000) / 10}M` : n >= 1000 ? `${Math.round(n / 1000)}k` : String(n));
 
-/** The meter's share, 0 to 1, and its words. The engine summarises the older messages past 80%. */
-export function fullnessText({ used, size }: Fullness): { part: number; text: string } {
+/** The meter's share, 0 to 1, and its words. Bate's engine summarises the older messages past 80%; an installed `agent` makes room its own way. */
+export function fullnessText({ used, size }: Fullness, agent = false): { part: number; text: string } {
   const part = Math.min(1, used / size);
-  return { part, text: `Context ${Math.round(part * 100)}% full: ${thousands(used)} of ${thousands(size)} tokens. Past 80% the bot summarises the older messages.` };
+  return { part, text: `Context ${Math.round(part * 100)}% full: ${thousands(used)} of ${thousands(size)} tokens.${agent ? "" : " Past 80% the bot summarises the older messages."}` };
 }
 
 /** The messages of the person's that are the first of their day: they say the day too. */
@@ -187,6 +201,30 @@ function put(items: Item[], { seq: id, at, entry }: Row) {
       }
       items.push({ id, kind: "forked" });
       break;
+    case "brief_card":
+      items.push({ id, kind: "notice", text: `A brief was made: ${entry.title}. Open it on the Mac.` });
+      break;
+    case "routine_card":
+      items.push({ id, kind: "notice", text: entry.status === "pending" ? "A routine was proposed. Create it on the Mac." : "A routine was proposed." });
+      break;
+    case "rewind_lesson":
+      items.push({ id, kind: "notice", text: `Lesson kept from the rewound messages: ${entry.lesson}` });
+      break;
+    // Not lines of their own: a question has its card, the rest belong to other parts of the page.
+    case "session":
+    case "question":
+    case "context":
+    case "tool_pictures":
+    // The call that started a sub-agent has its line, and says what came of it.
+    case "agent_start":
+    case "agent_end":
+    case "silent":
+    case "structured_output":
+      break;
+    default:
+      // A new kind does not compile until it has its case; one of a newer service is still said.
+      entry satisfies never;
+      items.push({ id, kind: "notice", text: "Something here can only be seen on the Mac." });
   }
 }
 
@@ -392,3 +430,74 @@ export function changedFiles(parts: Part[]): string[] {
   }
   return [...files];
 }
+
+/** The thinking level sent with a change of model: an installed agent's only when one was chosen and it still offers it. */
+export function effortToSend(chosen: string | undefined, offered: { efforts: { value: string }[] } | undefined, shown: string): string {
+  if (!offered) return shown;
+  return offered.efforts.some((e) => e.value === chosen) ? chosen! : "";
+}
+
+/** The message a prompt carries (`mail-<seq>`) or whose answer it is (`answer-<seq>`): another bot caused it, not the person. */
+export function caused(nonce: string): { answer: boolean; seq: number } | undefined {
+  const found = /^(mail|answer)-(\d+)$/.exec(nonce);
+  if (found) return { answer: found[1] === "answer", seq: Number(found[2]) };
+}
+
+/** What is said of such a prompt while its message is not loaded, or is gone: never its text, which is what the engine reads. */
+export const unnamed = (answer: boolean) => (answer ? "An answer from another bot" : "A message from another bot");
+
+/** The words of a prompt that waits to be sent. */
+export function queuedWords({ nonce, text }: { nonce: string; text: string }): string {
+  const by = caused(nonce);
+  return by ? unnamed(by.answer) : text;
+}
+
+/** The newest message of the person's that the bot still has, to send again; none when another bot caused the newest prompt. */
+export function lastOwn(items: Item[]): Extract<Item, { kind: "user" }> | undefined {
+  for (let i = items.length - 1; i >= 0; i--) {
+    const item = items[i];
+    if (item.kind === "user") return item.past || caused(item.nonce) ? undefined : item;
+  }
+}
+
+/** A message between two bots, as `list_mail` gives it. */
+export type Carried = {
+  seq: number; from: string; to: string; text: string; state: "waiting" | "working" | "answered"; atMs: number;
+  answer?: string; error?: string; cancelled?: boolean; restCancelled?: boolean; needs?: unknown; still?: string; fromConversation?: string;
+};
+
+export type CarriedCard = {
+  title: string;
+  /** How it stands, on the card of a message. */
+  state?: string;
+  bad?: boolean;
+  atMs?: number;
+  words?: string;
+  /** What came back, shut until asked for. */
+  back?: string;
+  rest?: boolean;
+  /** Where it was asked, when the person can go there. */
+  open?: { label: string; bot: string; conversation: string };
+};
+
+/** The card that stands where a prompt another bot caused would, as the Mac's window draws it. */
+export function carriedCard(answer: boolean, m: Carried | undefined, name: (bot: string) => string): CarriedCard {
+  if (!m) return { title: unnamed(answer) };
+  const failed = m.state === "answered" && !!m.error;
+  const rest = m.restCancelled;
+  if (answer) {
+    const who = name(m.to);
+    const title = m.cancelled ? `You cancelled what ${who} was asked` : failed ? `${who} did not answer` : `${who} answered`;
+    return { title, back: m.answer ?? m.error ?? "", rest };
+  }
+  // Never "Done": the bot's next turns here would stand below it.
+  const state = m.cancelled ? "Cancelled" : failed ? "Failed" : m.state === "waiting" ? "Queued" : m.state === "answered" ? "Answered" : m.needs ? "Waiting for your approval" : "Working";
+  const from = name(m.from);
+  return {
+    title: `Asked by ${from}`, state, bad: failed && !m.cancelled, atMs: m.atMs, words: m.text, rest,
+    ...(m.fromConversation && { open: { label: `Open ${from}\u2019s conversation`, bot: m.from, conversation: m.fromConversation } }),
+  };
+}
+
+/** Who wrote what a search found, as its line says it. */
+export const hitBy = ({ kind, byBot }: { kind: "user" | "reply"; byBot?: boolean }) => (byBot ? "another bot" : kind === "user" ? "you" : "reply");

@@ -397,10 +397,10 @@ fn a_conversation_with_nothing_said_is_a_greeting_the_box_and_the_starters() {
     assert!(find(&tree, &|n| n["key"] == "starters").is_some());
     assert_eq!(
         [
-            "Plan a task",
-            "Explain a file",
-            "Review my changes",
-            "Write a first draft"
+            "Brief me",
+            "Set up a routine",
+            "Read a web page",
+            "Explain a file"
         ],
         STARTERS.map(|(label, _, _)| label)
     );
@@ -480,22 +480,31 @@ fn a_press_on_a_starter_puts_its_words_in_the_box_with_the_focus_and_sends_nothi
 #[test]
 fn a_starter_goes_on_in_the_box_and_the_page_is_left_when_the_message_is_sent() {
     let mut w = fresh();
-    press(&mut w, "starter-plan-a-task");
+    press(&mut w, "starter-read-a-web-page");
     assert!(w.rt.type_text("the garden."));
     w.rt.finish_rows();
-    assert_eq!(w.rt.state().text, "Help me plan this task: the garden.");
+    assert_eq!(
+        w.rt.state().text,
+        "Read this page and tell me what matters in it: the garden."
+    );
     press(&mut w, "send");
     let sent = w.service.wait_request(|r| r["type"] == "prompt");
     assert_eq!(
         (sent["bot"].as_str(), sent["text"].as_str()),
-        (Some("b5"), Some("Help me plan this task: the garden."))
+        (
+            Some("b5"),
+            Some("Read this page and tell me what matters in it: the garden.")
+        )
     );
     // The service writes the message down: the conversation has something said, and the page of
     // the empty one goes, the box where it was and with the focus still in it.
     settle(&mut w.rt, |a| !a.shown.is_empty());
     w.rt.finish_rows();
     assert!(!has_key(&mut w.rt, "greeting") && !has_key(&mut w.rt, "starters"));
-    assert!(shows(&mut w.rt, "Help me plan this task: the garden."));
+    assert!(shows(
+        &mut w.rt,
+        "Read this page and tell me what matters in it: the garden."
+    ));
     assert_eq!(focused(&w).as_deref(), Some(COMPOSER));
     assert!(w.rt.state().text.is_empty());
 }
@@ -549,7 +558,7 @@ fn the_empty_conversation_of_a_new_conversation_shows_the_page_and_later_turns_b
     // turn between what is above the box and the box.
     assert!(has_key(&mut w.rt, "greeting") && has_key(&mut w.rt, "starters"));
     let (chips, boxed) = (by_key(&mut w.rt, "later"), by_key(&mut w.rt, "box"));
-    assert!(chips.y + chips.h <= boxed.y + 0.5);
+    assert!(chips.y + chips.h <= boxed.y + 0.5, "{chips:?} {boxed:?}");
     let starters = by_key(&mut w.rt, "starters");
     assert!(boxed.y + boxed.h <= starters.y);
 }

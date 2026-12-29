@@ -1,6 +1,6 @@
 //! The `PATH` an installed agent is looked up and started with: the service's own folders, then
-//! those its user's login shell adds, then the folder of the adapters Bate installed itself (so
-//! a copy the user has on their own `PATH` wins). Under launchd the service has only the system's; a program a
+//! those its user's login shell adds, then `~/.local/bin`, then the folder of the adapters Bate
+//! installed itself (so a copy the user has on their own `PATH` wins). Under launchd the service has only the system's; a program a
 //! Node version manager or `~/.local/bin` provides (and the `node` it runs on) is on the shell's.
 
 use std::ffi::{OsStr, OsString};
@@ -27,6 +27,9 @@ const MAX_OUTPUT: usize = 1 << 16;
 
 static COMBINED: OnceLock<OsString> = OnceLock::new();
 static WARMING: AtomicBool = AtomicBool::new(false);
+/// The folders the person's own Terminal looks in, as far as the shell said; unset where it did
+/// not.
+static SHELL_OWN: OnceLock<OsString> = OnceLock::new();
 
 /// The combined `PATH`, read from the shell once per run, at the first call. That call waits for
 /// the shell (up to `WAIT`): the caller must not be the thread that answers requests, unless a
@@ -57,7 +60,31 @@ pub fn current_nonblocking() -> OsString {
                 let _ = COMBINED.get_or_init(combined);
             });
     }
-    fallback_path(env::var_os("PATH").as_deref(), &crate::adapters::bin_dir())
+    let own = env::var_os("PATH").unwrap_or_default();
+    let own = join(&own, local_bin().as_os_str());
+    fallback_path(Some(&own), &crate::adapters::bin_dir())
+}
+
+/// What the person types in Terminal to run the `claude` found at `claude`: its name, or its
+/// place where their shell was not seen to look in the folder the installer put it in. Call
+/// after [`get`].
+pub fn typed_claude(claude: Option<&Path>) -> &'static str {
+    let local = local_bin();
+    let on_shell = SHELL_OWN
+        .get()
+        .is_some_and(|path| env::split_paths(path).any(|dir| dir == local));
+    if !on_shell && claude.and_then(Path::parent) == Some(local.as_path()) {
+        "~/.local/bin/claude"
+    } else {
+        "claude"
+    }
+}
+
+/// Where Anthropic's installer puts `claude`, without adding it to the shell's `PATH`; looked in
+/// after the shell's own folders.
+fn local_bin() -> PathBuf {
+    let home = env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+    home.join(".local/bin")
 }
 
 fn fallback_path(own: Option<&OsStr>, bin_dir: &Path) -> OsString {
@@ -100,7 +127,7 @@ pub fn is_executable_on_path(bin: &str, path_env: Option<&OsStr>) -> bool {
 }
 
 fn combined() -> OsString {
-    let all = login_paths();
+    let all = join(&login_paths(), local_bin().as_os_str());
     let mut dirs: Vec<PathBuf> = env::split_paths(&all).filter(|d| d.is_absolute()).collect();
     dirs.push(crate::adapters::bin_dir());
     env::join_paths(dirs).unwrap_or(all)
@@ -111,6 +138,7 @@ fn login_paths() -> OsString {
     let count = |p: &OsStr| env::split_paths(p).filter(|d| d.is_absolute()).count();
     match from_shell() {
         Ok(shell) => {
+            let _ = SHELL_OWN.set(shell.clone());
             let all = join(&own, &shell);
             let own_count = count(&own);
             log!(

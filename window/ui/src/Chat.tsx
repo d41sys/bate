@@ -1,8 +1,9 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { inShell, listen, request, startDictation, type Failure } from "./service.ts";
-import { add, aim, build, canApproveChord, changedFiles, checkText, dayStarts, describe, fold, fullness, fullnessText, given, isLong, mergeOpenQuestions, upsertQuestion, WORKING, type Entry, type Fullness, type Item, type Part, type Question, type Row, type Shown } from "./chat.ts";
+import { add, aim, build, canApproveChord, caused, changedFiles, checkText, dayStarts, describe, fold, fullness, fullnessText, given, isLong, lastOwn, mergeOpenQuestions, queuedWords, upsertQuestion, WORKING, type Entry, type Fullness, type Item, type Part, type Question, type Row, type Shown } from "./chat.ts";
 import { Avatar } from "./Avatar.tsx";
+import { CarriedPrompt, useCarried } from "./Mail.tsx";
 import { KeychainNotice } from "./Keychain.tsx";
 import { CopyButton, Markdown } from "./Markdown.ts";
 import { QuestionCard } from "./Question.tsx";
@@ -35,8 +36,12 @@ type Hit = { seq: number };
  * `jump`: show the item that begins at `seq` (a search hit), loading older pages to reach it.
  * `find`: open the find bar. Each is taken once: `used` says so.
  */
-export function Chat({ bot, conversation, onFork, jump, find = false, used = () => {}, showFile, showChanges, model, signIn, start = "", started = () => {}, offerCompact }: {
+export function Chat({ bot, bots, go, conversation, onFork, jump, find = false, used = () => {}, showFile, showChanges, model, signIn, start = "", started = () => {}, offerCompact }: {
   bot: Bot;
+  /** The bots by name, for the cards of what they asked here. */
+  bots: Bot[];
+  /** Shows another bot's conversation. */
+  go: (bot: string, conversation: string) => void;
   /** The conversation shown; the service holds the rest. */
   conversation: string;
   /** "Fork" made a new conversation: show it. */
@@ -158,13 +163,13 @@ export function Chat({ bot, conversation, onFork, jump, find = false, used = () 
   const [dropping, setDropping] = useState(false);
   // What the person opened or folded by hand: a long message ("Show all"), a run of calls. Kept here, not in the row: a row scrolled far away is drawn anew.
   const [folds, setFolds] = useState<ReadonlyMap<number, boolean>>(new Map());
-  // The newest message of the person's that the bot still has: what Retry sends again after a turn that failed or was stopped.
-  const lastPrompt = useMemo(() => {
-    for (let i = items.length - 1; i >= 0; i--) {
-      const item = items[i];
-      if (item.kind === "user") return item.past ? undefined : item;
-    }
-  }, [items]);
+  // What Retry sends again after a turn that failed or was stopped.
+  const lastPrompt = useMemo(() => lastOwn(items), [items]);
+  // The prompt the newest turn began with, whoever caused it: its turn is what the working line counts.
+  const newest = useMemo(() => items[items.map((i) => i.kind).lastIndexOf("user")] as Extract<Item, { kind: "user" }> | undefined, [items]);
+  // The prompts another bot caused are cards: their messages are read by number.
+  const seqs = useMemo(() => items.flatMap((i) => (i.kind === "user" ? (caused(i.nonce)?.seq ?? []) : [])), [items]);
+  const mail = useCarried(bot.id, seqs);
   const days = useMemo(() => dayStarts(items), [items]);
   const rows = useVirtualizer({
     count: shown.length,
@@ -600,12 +605,13 @@ export function Chat({ bot, conversation, onFork, jump, find = false, used = () 
           {rows.getVirtualItems().map((row) => {
             const item = shown[row.index];
             const before = row.index > 0 ? shown[row.index - 1] : undefined;
+            const by = item.kind === "user" ? caused(item.nonce) : undefined;
             return (
               <div
                 key={row.key}
                 data-index={row.index}
                 ref={rows.measureElement}
-                className={`item ${item.kind}${item.id === marked ? " marked" : ""}${Date.now() - (arrived.current.get(item.id) ?? 0) < ARRIVING ? " arriving" : ""}`}
+                className={`item ${by ? "asked" : item.kind}${item.id === marked ? " marked" : ""}${Date.now() - (arrived.current.get(item.id) ?? 0) < ARRIVING ? " arriving" : ""}`}
                 style={{ position: "absolute", top: 0, left: 0, width: "100%", transform: `translateY(${row.start}px)` }}
               >
                 {/* The first thing the bot does after a message of the person's says who, and how long the turn took.
@@ -617,33 +623,37 @@ export function Chat({ bot, conversation, onFork, jump, find = false, used = () 
                     {before?.kind === "user" && before.took !== undefined && <span>{took(before.took)}</span>}
                   </small>
                 )}
-                <Row
-                  item={item}
-                  busy={bot.busy || sending}
-                  // The call run that the bot is at now, if it is the last thing said.
-                  working={bot.busy && row.index === lastIndex}
-                  since={lastPrompt?.took === undefined ? lastPrompt?.began : undefined}
-                  firstOfDay={days.has(item.id)}
-                  chosen={folds.get(item.id)}
-                  setFold={(open) => setFolds((all) => new Map(all).set(item.id, open))}
-                  // An installed agent cannot go back in a conversation.
-                  fixed={!!bot.agent?.length}
-                  retry={retry}
-                  again={lastPrompt && !bot.agent?.length ? () => retry(lastPrompt) : undefined}
-                  proceed={proceed}
-                  latest={row.index === lastIndex}
-                  fork={fork}
-                  reading={reading === item.id}
-                  read={canRead ? read : undefined}
-                  stopReading={stopReading}
-                  open={showFile}
-                  changes={showChanges}
-                  bot={bot.id}
-                  edit={(item) => {
-                    setEditing(item.nonce);
-                    setText(item.text);
-                  }}
-                />
+                {by ? (
+                  <CarriedPrompt answer={by.answer} mail={mail.get(by.seq)} bots={bots} go={go} />
+                ) : (
+                  <Row
+                    item={item}
+                    busy={bot.busy || sending}
+                    // The call run that the bot is at now, if it is the last thing said.
+                    working={bot.busy && row.index === lastIndex}
+                    since={newest?.took === undefined ? newest?.began : undefined}
+                    firstOfDay={days.has(item.id)}
+                    chosen={folds.get(item.id)}
+                    setFold={(open) => setFolds((all) => new Map(all).set(item.id, open))}
+                    // An installed agent cannot go back in a conversation.
+                    fixed={!!bot.agent?.length}
+                    retry={retry}
+                    again={lastPrompt && !bot.agent?.length ? () => retry(lastPrompt) : undefined}
+                    proceed={proceed}
+                    latest={row.index === lastIndex}
+                    fork={fork}
+                    reading={reading === item.id}
+                    read={canRead ? read : undefined}
+                    stopReading={stopReading}
+                    open={showFile}
+                    changes={showChanges}
+                    bot={bot.id}
+                    edit={(item) => {
+                      setEditing(item.nonce);
+                      setText(item.text);
+                    }}
+                  />
+                )}
               </div>
             );
           })}
@@ -704,8 +714,8 @@ export function Chat({ bot, conversation, onFork, jump, find = false, used = () 
           {waiting.map((p) => (
             <li key={p.nonce}>
               <Clock />
-              {p.text}{" "}
-              <button type="button" aria-label={`Remove from the queue: ${p.text}`} onClick={() => run(request("remove_queued", { bot: bot.id, conversation, nonce: p.nonce }))}><X /></button>
+              {queuedWords(p)}{" "}
+              <button type="button" aria-label={`Remove from the queue: ${queuedWords(p)}`} onClick={() => run(request("remove_queued", { bot: bot.id, conversation, nonce: p.nonce }))}><X /></button>
             </li>
           ))}
         </ol>
@@ -769,7 +779,7 @@ export function Chat({ bot, conversation, onFork, jump, find = false, used = () 
           </button>
         )}
         <span className="end">
-          {filled && <Meter filled={filled} />}
+          {filled && <Meter filled={filled} agent={!!bot.agent?.length} />}
           {model}
           {bot.busy && message ? (
             <>
@@ -908,8 +918,8 @@ function Elapsed({ since }: { since: number }) {
 }
 
 /** How full the model's context is: a ring that fills, with the numbers as its name and tooltip. */
-function Meter({ filled }: { filled: Fullness }) {
-  const { part, text } = fullnessText(filled);
+function Meter({ filled, agent }: { filled: Fullness; agent: boolean }) {
+  const { part, text } = fullnessText(filled, agent);
   return (
     <span className={part >= 0.7 ? "meter near" : "meter"} role="img" aria-label={text} data-tip={text} tabIndex={0}>
       <svg viewBox="0 0 16 16" aria-hidden="true">

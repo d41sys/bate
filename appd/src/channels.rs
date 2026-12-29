@@ -1566,7 +1566,7 @@ fn discord_session(
 /// Maximum characters kept in a formatted routine finish summary before truncation.
 pub const MAX_STATUS_SUMMARY_CHARS: usize = 3500;
 /// Maximum characters kept in an approval card's target field.
-const MAX_TARGET_CHARS: usize = 500;
+pub const MAX_TARGET_CHARS: usize = 500;
 /// Maximum characters per single outbound message chunk (fits both Discord 2000 and Telegram 4096).
 const MAX_PIECE_CHARS: usize = 1900;
 
@@ -1580,6 +1580,14 @@ fn split_pieces(text: &str) -> Vec<String> {
 }
 
 fn truncate_chars(text: &str, max_chars: usize) -> String {
+    // Secrets go before the cut: one cut in two would not be found afterwards.
+    let redacted;
+    let text = if text.chars().count() > max_chars {
+        redacted = crate::log::redact(text);
+        &redacted
+    } else {
+        text
+    };
     let mut out: String = text.chars().take(max_chars).collect();
     if text.chars().count() > max_chars {
         out.push('…');

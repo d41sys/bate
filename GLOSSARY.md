@@ -15,7 +15,7 @@ A bot the person stopped until they resume it: its turn is stopped, its routines
 _Avoid_: disabled, muted, stopped
 
 **Token limit**:
-What a bot may use per day and per month, in tokens. It stops unattended work (routines, other bots' messages, channels) or everything.
+What a bot may use per day and per month, in tokens. It stops unattended work (routines, other bots' messages, channels) or everything. A bot may also have a limit per **Handover**.
 _Avoid_: budget, quota, spend cap
 
 **Check**:
@@ -48,8 +48,16 @@ _Avoid_: persona, template
 One piece of work: a folder that a person and the project's bots share, with shared instructions and memory. It is not part of a bot; a bot is in at most one project.
 _Avoid_: workspace, group, team
 
+**Handover**:
+One piece of work a bot gives another bot with `message_bot`: what was asked, how it stands and the answer. The person sees it where it was asked and can cancel it, which also stops all that was handed on from it.
+_Avoid_: delegation, subtask, mail
+
+**Helper**:
+A short-lived worker a bot starts for one task of its own turn (`agent`, `fan_out`). It is not a bot: it has no name, conversation or permissions of its own.
+_Avoid_: subagent, delegate, worker
+
 **Room**:
-A project's one conversation: the person writes to its bots, by `@name` or to its lead, and their replies come back in one timeline.
+One conversation with several bots: a project's, or one of 2 to 6 bots the person chose. The person writes to them by `@name` or to the lead, and their replies come back in one timeline.
 _Avoid_: channel, chat
 
 **Workplace**:
@@ -83,6 +91,10 @@ _Avoid_: backup, archive, template
 A prompt that a bot runs on a schedule or when something triggers it.
 _Avoid_: job, automation, cron
 
+**Missed run**:
+A time at which a routine was to run, did not and will not by itself: the Mac was asleep, Bate was not running, the bot was busy, paused or at a limit, among others. The person is told once for a routine, until they run it or dismiss it; a routine that runs by minutes or hours is also caught up by its next run.
+_Avoid_: skipped job, failed run
+
 **Recipe**:
 A routine to install: its prompt, what starts it, the bundles it needs and which Apple apps it may read without asking.
 _Avoid_: template, workflow
@@ -108,7 +120,7 @@ A messaging service outside Bate, such as Telegram or Discord, through which peo
 Another computer or phone, paired with this Mac, that uses Bate through its page.
 
 **Quick Ask**:
-A small floating window that a global shortcut opens over any app, to ask one bot one question; the answer shows there, and it can go on in the bot's own window.
+A small floating window that a global shortcut, or the menu bar item, opens over any app, to ask one bot one question; the answer shows there, and it can go on in the bot's own window.
 _Avoid_: popup, launcher
 
 **Secret**:

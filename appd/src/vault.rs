@@ -360,7 +360,7 @@ impl Vault {
                 bytes += text.len() as u64;
                 for (number, line) in String::from_utf8_lossy(&text).lines().enumerate() {
                     if count < MAX_HITS && line.to_lowercase().contains(&query) {
-                        let line: String = line.chars().take(200).collect();
+                        let line = crate::log::redacted_head(line, 200);
                         let _ = writeln!(hits, "{path}:{}: {line}", number + 1);
                         count += 1;
                     }

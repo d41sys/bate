@@ -3,6 +3,7 @@
 //! while no window is open. The window protocol is in `PROTOCOL.md`.
 
 mod adapters;
+mod anthropic;
 mod apple;
 mod attach;
 mod botfile;
@@ -11,6 +12,7 @@ mod catalog;
 mod changes;
 mod channels;
 mod chatgpt;
+mod claude_code;
 mod cli;
 mod clients;
 mod core;
@@ -38,6 +40,7 @@ mod notify;
 mod oauth;
 mod paths;
 mod plugins;
+mod power;
 mod precheck;
 mod project_server;
 mod proxy;
@@ -52,6 +55,7 @@ mod store;
 mod surfaces;
 mod sys;
 mod tokens;
+mod turn_files;
 mod undo;
 mod update;
 mod vault;

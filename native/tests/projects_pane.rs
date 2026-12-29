@@ -25,7 +25,7 @@ fn say(w: &mut World, key: &str, text: &str) {
 
 fn sent_all(w: &mut World) {
     settle(&mut w.rt, |a| a.state.idle());
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
 }
 
 // ---- Room ----------------------------------------------------------------------------------------
@@ -163,7 +163,7 @@ fn the_list_of_bots_is_over_the_box_and_takes_no_focus_from_it() {
     assert_eq!(focused(&w).as_deref(), Some("room-text"));
     // A press on the pointer's way elsewhere puts it away, and the box keeps the focus.
     w.rt.press_at(2.0, 2.0);
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     assert!(
         !has_key(&mut w.rt, "room-mentions"),
         "a press elsewhere puts it away"
@@ -368,7 +368,7 @@ fn click(w: &mut World, key: &str, clicks: u8) {
         clicks,
         weft_platform::Mods::default(),
     );
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
 }
 
 #[test]
@@ -399,7 +399,7 @@ fn a_row_is_chosen_by_a_click_and_opened_by_a_double_click_as_the_pages_is() {
 }
 
 #[test]
-fn the_chosen_row_has_a_bar_of_3px_ink_at_its_start_and_the_chosen_fill_after_it() {
+fn the_chosen_row_has_the_chosen_fill_from_its_start() {
     use native::tokens::Tokens;
     use weft::Scheme;
     let mut w = surfaces_page();
@@ -412,18 +412,14 @@ fn the_chosen_row_has_a_bar_of_3px_ink_at_its_start_and_the_chosen_fill_after_it
         let cell = by_key(&mut w.rt, "surface-row-1");
         let y = (cell.y + cell.h / 2.0) as usize;
         let x = cell.x as usize;
-        let (Some(bar), Some(past), Some(fill)) = (
-            pixel(&mut w.rt, x + 1, y),
-            pixel(&mut w.rt, x + 4, y),
-            pixel(&mut w.rt, x + 12, y),
-        ) else {
+        let (Some(start), Some(fill)) = (pixel(&mut w.rt, x + 1, y), pixel(&mut w.rt, x + 12, y))
+        else {
             return;
         };
         let near = |a: [u8; 3], b: [u8; 3]| a.iter().zip(b).all(|(p, q)| p.abs_diff(q) <= 2);
-        assert!(near(bar, rgb(k.ink)), "{scheme:?}: the bar is {bar:?}");
         assert!(
-            near(past, rgb(k.bg_current)),
-            "{scheme:?}: after the bar is {past:?}"
+            near(start, rgb(k.bg_current)),
+            "{scheme:?}: its start is {start:?}"
         );
         assert!(
             near(fill, rgb(k.bg_current)),
@@ -444,7 +440,7 @@ fn the_head_of_a_table_stays_at_the_top_of_its_scroller_while_the_rows_pass() {
         "the head is over the rows"
     );
     assert!(w.rt.scroll_by("surface-body", 0.0, 900.0));
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     let after = by_text(&mut w.rt, "Planted");
     assert!(
         (after.y - head.y).abs() < 0.5,
@@ -684,7 +680,7 @@ fn escape_closes_the_pane_before_it_stops_a_bot() {
     let mut w = made_up();
     press(&mut w, "bot-b2");
     settle(&mut w.rt, |a| a.state.loaded && a.state.idle());
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     w.rt.update(|a, _| native::pane::show_surface(a, "p1", TREES, "Trees"));
     quiet(&mut w);
     assert!(has_key(&mut w.rt, "pane"));
@@ -702,17 +698,17 @@ fn escape_closes_the_pane_before_it_stops_a_bot() {
 
 #[test]
 fn the_scrim_of_an_overlay_pane_closes_it_and_the_window_is_too_narrow_for_it_beside() {
-    let mut w = start_sized(Data::sample(), (800.0, 700.0));
+    let mut w = start_sized(Data::sample(), (840.0, 700.0));
     open_project(&mut w, "p1");
     on(&mut w, Screen::Surfaces);
     open_surface(&mut w, TREES);
     assert!(
         has_key(&mut w.rt, "pane-scrim"),
-        "under 860 px the pane floats"
+        "under 852 px the pane floats"
     );
     let pane = by_key(&mut w.rt, "pane");
     assert!(
-        (pane.x + pane.w - 800.0).abs() < 1.0,
+        (pane.x + pane.w - 840.0).abs() < 1.0,
         "against the window's right edge"
     );
     press(&mut w, "pane-scrim");
@@ -736,8 +732,10 @@ fn a_wide_window_has_the_pane_beside_the_sheet_with_no_scrim() {
 fn the_grip_resizes_the_pane_by_the_arrow_keys_and_by_a_drag() {
     let mut w = surfaces_page();
     open_surface(&mut w, TREES);
-    let start = by_key(&mut w.rt, "pane").w;
     assert!(w.rt.focus("pane-grip"));
+    // From a width that leaves room to grow.
+    assert!(key(&mut w, "ArrowRight"));
+    let start = by_key(&mut w.rt, "pane").w;
     assert!(key(&mut w, "ArrowLeft"));
     let wider = by_key(&mut w.rt, "pane").w;
     assert!((wider - start - 24.0).abs() < 1.0, "{start} -> {wider}");
@@ -753,7 +751,7 @@ fn the_grip_resizes_the_pane_by_the_arrow_keys_and_by_a_drag() {
     w.rt.pointer_down(x, y);
     w.rt.pointer_move(x - 60.0, y);
     w.rt.pointer_up(x - 60.0, y);
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     let dragged = by_key(&mut w.rt, "pane").w;
     assert!(
         (dragged - narrower - 60.0).abs() < 2.0,
@@ -779,11 +777,11 @@ fn only_one_pane_is_open_at_a_time_with_the_changes_pane() {
     let mut w = start(Data::with_changes());
     press(&mut w, "bot-b1");
     settle(&mut w.rt, |a| a.state.loaded && a.state.idle());
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     press(&mut w, "conversation-chip");
     press(&mut w, "foot-changes");
     settle(&mut w.rt, |a| a.state.idle());
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     assert_eq!(node(&mut w, "pane")["label"], "Changes");
     w.rt.update(|a, _| native::pane::show_surface(a, "p1", TREES, "Trees"));
     quiet(&mut w);
@@ -792,7 +790,7 @@ fn only_one_pane_is_open_at_a_time_with_the_changes_pane() {
     press(&mut w, "conversation-chip");
     press(&mut w, "foot-changes");
     settle(&mut w.rt, |a| a.state.idle());
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     assert_eq!(node(&mut w, "pane")["label"], "Changes");
     assert!(w.rt.state().projects.pane.open.is_none());
 }
@@ -864,7 +862,7 @@ fn a_link_to_a_file_in_a_reply_opens_it_in_the_pane() {
     let mut w = made_up();
     press(&mut w, "bot-b1");
     settle(&mut w.rt, |a| a.state.loaded && a.state.idle());
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     with_home(&mut w);
     let tree = w.rt.tree();
     let link = find(&tree, &|n| {
@@ -883,7 +881,8 @@ fn a_link_to_a_file_in_a_reply_opens_it_in_the_pane() {
 
 #[test]
 fn the_project_crumb_in_a_bots_header_opens_the_projects_room() {
-    let mut w = chat("b1");
+    // Where the name, the tabs and the list do not fit in one bar.
+    let mut w = page_sized((1000.0, 760.0));
     let crumb = node(&mut w, "crumb");
     assert_eq!(crumb["role"], "button");
     assert_eq!(crumb["label"], "Orchard");

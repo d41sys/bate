@@ -3,6 +3,8 @@
 
 mod acp;
 mod cli;
+mod diff;
+mod document;
 mod files;
 mod loop_guard;
 mod mcp;
@@ -61,6 +63,14 @@ impl Out {
     }
 }
 
+/// What came of a request the service did for the turn.
+fn reply(text: Option<String>, error: Option<String>) -> Result<String, String> {
+    match (text, error) {
+        (Some(text), None) => Ok(text),
+        (_, error) => Err(error.unwrap_or_else(|| "no reply".into())),
+    }
+}
+
 const NO_SESSION: &str = "no conversation is open: send start or open first";
 
 enum Input {
@@ -82,7 +92,8 @@ pub struct Work {
 /// Work in progress: the conversation is on the worker thread until `Idle`.
 struct Running {
     control: Arc<Control>,
-    answers: Sender<turn::Answer>,
+    waits: Arc<turn::Waits>,
+    helpers: turn::Helpers,
     steer: Sender<String>,
 }
 
@@ -162,6 +173,11 @@ fn work_dir() -> PathBuf {
 fn main() {
     // Another engine in the same program: an installed agent in place of our own turns.
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|arg| arg == document::ARG) {
+        // The reader of one document, which the engine starts; its exit code says how it went.
+        #[allow(clippy::disallowed_methods)]
+        std::process::exit(document::child(args.get(1).map(String::as_str)));
+    }
     if args.first().is_some_and(|arg| arg == "acp") {
         // Top-level dispatch to the ACP engine mode; forward its exact process exit code.
         #[allow(clippy::disallowed_methods)]
@@ -348,12 +364,13 @@ impl Engine {
         // `check_back_result` may answer: a message, or a browser, desktop, Apple app,
         // `check_back` or `vault` request.
         let prefix = match op {
-            Op::BrowserResult { .. } => 'b',
-            Op::DesktopResult { .. } => 'd',
-            Op::AppleResult { .. } => 'a',
-            Op::VaultResult { .. } => 'v',
-            Op::CheckBackResult { .. } => 'c',
-            _ => 'm',
+            Op::BrowserResult { .. } => "b",
+            Op::DesktopResult { .. } => "d",
+            Op::AppleResult { .. } => "a",
+            Op::VaultResult { .. } => "v",
+            Op::CheckBackResult { .. } => "c",
+            Op::ProposeRoutineResult { .. } => "r",
+            _ => "m",
         };
         let saved = |e: io::Error| format!("cannot save the conversation: {e}");
         match op {
@@ -410,7 +427,7 @@ impl Engine {
                     self.respond(id, Ok(()));
                     let inputs = self.inputs.clone();
                     thread::spawn(move || {
-                        let end = turn.run(&mut work, nonce, text);
+                        let end = turn.whole().run(&mut work, nonce, text);
                         let _ = inputs.send(Input::Idle(work, vec![end]));
                     });
                 }
@@ -430,36 +447,25 @@ impl Engine {
                     r.control.abort();
                 }
             }
-            Op::Answer { question, choice } => {
-                let open = self.running.as_ref().map(|r| lock(&r.control.question));
-                match open {
-                    // A message the turn waits on (`m…`) takes a `reply`, never an `answer`.
-                    Some(mut open)
-                        if open.as_deref() == Some(question.as_str())
-                            && question.starts_with('q') =>
-                    {
-                        if turn::OPTIONS.contains(&choice.as_str()) {
-                            // A question takes one answer: a second one is refused, not accepted
-                            // and dropped.
-                            *open = None;
-                            drop(open);
-                            // Respond before the turn thread wakes, so the response precedes the tool's events.
-                            self.respond(id, Ok(()));
-                            let r = self.running.as_ref().expect("checked above");
-                            let _ = r.answers.send((question, Ok(choice)));
-                        } else {
-                            drop(open);
-                            self.respond(
-                                id,
-                                Err(format!("`{choice}` is not one of {:?}", turn::OPTIONS)),
-                            );
-                        }
+            Op::StopAgent { agent } => {
+                let helpers = self.running.as_ref().map(|r| lock(&r.helpers));
+                match helpers.and_then(|h| h.get(&agent).cloned()) {
+                    Some(control) => {
+                        self.respond(id, Ok(()));
+                        control.abort();
                     }
-                    open => {
-                        drop(open);
-                        self.respond(id, Err(format!("question {question} is not open")));
-                    }
+                    None => self.respond(id, Err(format!("sub-agent {agent} is not at work"))),
                 }
+            }
+            Op::Answer { question, choice } => {
+                let known = turn::OPTIONS.contains(&choice.as_str());
+                let open = self.running.as_ref().is_some_and(|r| r.waits.holds(&question));
+                if open && !known && question.starts_with('q') {
+                    let why = format!("`{choice}` is not one of {:?}", turn::OPTIONS);
+                    return self.respond(id, Err(why));
+                }
+                // A message the turn waits on (`m…`) takes a `reply`, never an `answer`.
+                self.settle(id, ("question", "q"), &question, Ok(choice), None);
             }
             Op::SetModel { model, effort } => {
                 // Empty: back to the default.
@@ -511,7 +517,7 @@ impl Engine {
                     let inputs = self.inputs.clone();
                     thread::spawn(move || {
                         let mut events = Vec::new();
-                        match turn.rewind_with_lesson(&mut work, &entry, fork) {
+                        match turn.whole().rewind_with_lesson(&mut work, &entry, fork) {
                             Ok(lesson) => {
                                 if let Some(lesson) = lesson {
                                     events.push(Event::RewindLesson { lesson });
@@ -537,7 +543,7 @@ impl Engine {
                 Ok((turn, mut work)) => {
                     let inputs = self.inputs.clone();
                     thread::spawn(move || {
-                        let error = turn.compact_now(&mut work).err();
+                        let error = turn.whole().compact_now(&mut work).err();
                         let _ = inputs.send(Input::Idle(work, vec![Event::Response { id, error }]));
                     });
                 }
@@ -549,7 +555,7 @@ impl Engine {
                     let inputs = self.inputs.clone();
                     let out = self.out.clone();
                     thread::spawn(move || {
-                        let error = match turn.side_ask(&work, &text) {
+                        let error = match turn.whole().side_ask(&work, &text) {
                             Ok(answer) => {
                                 out.send(&Event::SideAnswer {
                                     request: id.clone(),
@@ -597,11 +603,11 @@ impl Engine {
                     let cleanup = deadlines::CANCEL_WRITE.get().min(whole / 10);
                     let control = Arc::new(Control::default());
                     *lock(&control.until) = Some(Instant::now() + whole - cleanup);
-                    let (answers, _) = mpsc::channel();
                     let (steer, _) = mpsc::channel();
                     self.running = Some(Running {
                         control: control.clone(),
-                        answers,
+                        waits: Default::default(),
+                        helpers: Default::default(),
                         steer,
                     });
                     let mut mcp = std::mem::take(&mut self.mcp);
@@ -695,55 +701,40 @@ impl Engine {
                 error,
                 images,
             } => {
-                let open = self.running.as_ref().map(|r| lock(&r.control.question));
-                match open {
-                    Some(mut open)
-                        if open.as_deref() == Some(message.as_str())
-                            && message.starts_with(prefix) =>
-                    {
-                        *open = None;
-                        drop(open);
-                        self.respond(id, Ok(()));
-                        let r = self.running.as_ref().expect("checked above");
-                        if error.is_none()
-                            && let Some(first) = images.into_iter().next()
-                            && let Some(mime) = match first.media_type.as_str() {
-                                "image/png" => Some("image/png"),
-                                "image/jpeg" => Some("image/jpeg"),
-                                "image/gif" => Some("image/gif"),
-                                "image/webp" => Some("image/webp"),
-                                _ => None,
-                            }
-                        {
-                            *lock(&r.control.image) = Some(tools::ImageData {
-                                mime,
-                                data: first.data,
-                            });
-                        }
-                        let reply = match (text, error) {
-                            (Some(text), None) => Ok(text),
-                            (_, error) => Err(error.unwrap_or_else(|| "no reply".into())),
+                let image = images
+                    .into_iter()
+                    .next()
+                    .filter(|_| error.is_none())
+                    .and_then(|first| {
+                        let mime = match first.media_type.as_str() {
+                            "image/png" => "image/png",
+                            "image/jpeg" => "image/jpeg",
+                            "image/gif" => "image/gif",
+                            "image/webp" => "image/webp",
+                            _ => return None,
                         };
-                        let _ = r.answers.send((message, reply));
-                    }
-                    open => {
-                        drop(open);
-                        self.respond(id, Err(format!("message {message} is not open")));
-                    }
-                }
+                        let data = first.data;
+                        Some(tools::ImageData { mime, data })
+                    });
+                self.settle(id, ("message", prefix), &message, reply(text, error), image);
             }
             Op::Reply {
                 message,
                 text,
                 error,
             }
-            // What the desktop, an app or a later turn did is waited on as a message is (`d…`, `a…` or `c…` in place of `m…`).
+            // What the desktop, an app, a later turn or a proposal did is waited on as a message is (`d…`, `a…`, `c…` or `r…` in place of `m…`).
             | Op::DesktopResult {
                 request: message,
                 output: text,
                 error,
             }
             | Op::CheckBackResult {
+                request: message,
+                output: text,
+                error,
+            }
+            | Op::ProposeRoutineResult {
                 request: message,
                 output: text,
                 error,
@@ -758,27 +749,7 @@ impl Engine {
                 output: text,
                 error,
             } => {
-                let open = self.running.as_ref().map(|r| lock(&r.control.question));
-                                match open {
-                    Some(mut open)
-                        if open.as_deref() == Some(message.as_str())
-                            && message.starts_with(prefix) =>
-                    {
-                        *open = None;
-                        drop(open);
-                        self.respond(id, Ok(()));
-                        let reply = match (text, error) {
-                            (Some(text), None) => Ok(text),
-                            (_, error) => Err(error.unwrap_or_else(|| "no reply".into())),
-                        };
-                        let r = self.running.as_ref().expect("checked above");
-                        let _ = r.answers.send((message, reply));
-                    }
-                    open => {
-                        drop(open);
-                        self.respond(id, Err(format!("message {message} is not open")));
-                    }
-                }
+                self.settle(id, ("message", prefix), &message, reply(text, error), None);
             }
             Op::Token {
                 request,
@@ -790,16 +761,7 @@ impl Engine {
                 checker,
                 error,
             } => {
-                let open = self.running.as_ref().map(|r| lock(&r.control.question));
-                match open {
-                    Some(mut open)
-                        if open.as_deref() == Some(request.as_str())
-                            && request.starts_with("tok") =>
-                    {
-                        *open = None;
-                        drop(open);
-                        self.respond(id, Ok(()));
-                        let res = match (url, error) {
+                let answer = match (url, error) {
                             (Some(u), None) => {
                                 let k = key.unwrap_or_default();
                                 let a = api.unwrap_or_default();
@@ -814,53 +776,47 @@ impl Engine {
                             (_, Some(e)) => Err(e),
                             _ => Err("no model server is set up".into()),
                         };
-                        let r = self.running.as_ref().expect("checked above");
-                        let _ = r.answers.send((request, res));
-                    }
-                    open => {
-                        drop(open);
-                        self.respond(id, Err(format!("token request {request} is not open")));
-                    }
-                }
+                self.settle(id, ("token request", "tok"), &request, answer, None);
             }
             Op::KeepResult { operation, error } => {
                 let answer = error.map_or(Ok(String::new()), Err);
-                match self.waiting(&operation, true) {
-                    Some(answers) => {
-                        self.respond(id, Ok(()));
-                        let _ = answers.send((operation, answer));
-                    }
-                    None => self.respond(id, Err(format!("keep {operation} is not open"))),
-                }
+                self.settle(id, ("keep", ""), &operation, answer, None);
             }
-            Op::Asked { question, error } => {
-                // A stored question stays the open one, for its answer.
-                match self.waiting(&question, error.is_some()) {
-                    Some(answers) if question.starts_with('q') => {
-                        self.respond(id, Ok(()));
-                        let _ = answers.send(match error {
-                            Some(why) => (question, Err(why)),
-                            None => (format!("{}{question}", turn::STORED), Ok(String::new())),
-                        });
-                    }
-                    _ => self.respond(id, Err(format!("question {question} is not open"))),
+            Op::Asked { question, error } => match error {
+                Some(why) => self.settle(id, ("question", "q"), &question, Err(why), None),
+                // A stored question stays open, for its answer.
+                None => {
+                    let running = self.running.as_ref().filter(|_| question.starts_with('q'));
+                    let result = match running.is_some_and(|r| r.waits.stored(&question)) {
+                        true => Ok(()),
+                        false => Err(format!("question {question} is not open")),
+                    };
+                    self.respond(id, result);
                 }
-            }
+            },
             Op::Stop => unreachable!("handled by the operation loop"),
         }
     }
 
-    /// Where the running turn's answers go, when it waits on `id`; `close`: it waits no more.
-    fn waiting(&self, id: &str, close: bool) -> Option<Sender<turn::Answer>> {
-        let running = self.running.as_ref()?;
-        let mut open = lock(&running.control.question);
-        if open.as_deref() != Some(id) {
-            return None;
+    /// Gives `answer` to what the running turn waits on as `waited`, a `what` whose ids begin
+    /// with `prefix`. It takes one answer: a second one is refused, not accepted and dropped.
+    fn settle(
+        &self,
+        id: String,
+        (what, prefix): (&str, &str),
+        waited: &str,
+        answer: Result<String, String>,
+        image: Option<tools::ImageData>,
+    ) {
+        let running = self.running.as_ref().filter(|_| waited.starts_with(prefix));
+        match running.and_then(|r| r.waits.close(waited)) {
+            Some(waiter) => {
+                // Said before the turn goes on, so the response precedes the tool's events.
+                self.respond(id, Ok(()));
+                waiter.answer(answer, image);
+            }
+            None => self.respond(id, Err(format!("{what} {waited} is not open"))),
         }
-        if close {
-            *open = None;
-        }
-        Some(running.answers.clone())
     }
 
     /// Aborts a running turn and waits a bounded time for its `turn_end`.
@@ -890,11 +846,13 @@ impl Engine {
         *lock(&self.context_snapshot) = self.compute_context_report();
         let session = self.session.take().ok_or(NO_SESSION)?;
         let control = Arc::new(Control::default());
-        let (answers, answers_rx) = mpsc::channel();
+        let waits = Arc::new(turn::Waits::default());
+        let helpers = turn::Helpers::default();
         let (steer, steer_rx) = mpsc::channel();
         self.running = Some(Running {
             control: control.clone(),
-            answers,
+            waits: waits.clone(),
+            helpers: helpers.clone(),
             steer,
         });
         let mut turn = turn::Turn {
@@ -931,7 +889,9 @@ impl Engine {
             check,
             mode,
             control,
-            answers: turn::AnswerBox::new(answers_rx),
+            waits,
+            helpers,
+            asking: std::sync::Mutex::new(()),
             steer: std::sync::Mutex::new(steer_rx),
             context_snapshot: self.context_snapshot.clone(),
             last_context: self.last_context.clone(),

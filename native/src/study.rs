@@ -3,13 +3,14 @@
 //! topic as the person may change it, what they add, and whether the summary goes too.
 
 use crate::app::{App, COMPOSER};
+use crate::brief;
 use crate::forms::{self, Kind};
 use crate::times;
 use crate::tokens::*;
 use proto::brief::BriefCard;
 use serde::Deserialize;
 use serde_json::json;
-use weft::{Align, El, Shadow, col, row};
+use weft::{Align, Cx, El, col, row};
 
 type V = El<App>;
 
@@ -114,12 +115,13 @@ fn show(app: &mut App, open: Open) {
 }
 
 /// `card`, as Today draws it, with what Study offers for it.
-pub fn offer(app: &App, k: &Tokens, card_view: V, card: &BriefCard) -> V {
+pub fn offer(cx: &Cx, app: &App, k: &Tokens, card: &BriefCard, main: bool) -> V {
+    let drawn = |start| brief::card(cx, app, k, "today-brief", card, start, main);
     let Some(bot) = app.state.bots.iter().find(|b| b.id == card.bot) else {
-        return card_view;
+        return drawn(None);
     };
     if bot.agent.is_some() {
-        return card_view.child(forms::note(
+        return drawn(None).child(forms::note(
             k,
             &format!(
                 "Study takes Briefs of Bate's own engine only, and {} runs an installed agent.",
@@ -132,18 +134,16 @@ pub fn offer(app: &App, k: &Tokens, card_view: V, card: &BriefCard) -> V {
         brief: card.id.clone(),
     };
     if app.study.as_ref() == Some(&open) {
-        return card_view.child(panel(app, k, open));
+        return drawn(None).child(panel(cx, app, k, open));
     }
     let id = format!("today-study-{}-{}", card.bot, card.id);
-    card_view.child(
-        row().child(
-            forms::action(k, id, "Start Study", Kind::Fill, true, true)
-                .on_press(move |app: &mut App| show(app, open.clone())),
-        ),
-    )
+    drawn(Some(
+        forms::action(k, id, "Start Study", Kind::Ghost, true, true)
+            .on_press(move |app: &mut App| show(app, open.clone())),
+    ))
 }
 
-fn panel(app: &App, k: &Tokens, open: Open) -> V {
+fn panel(cx: &Cx, app: &App, k: &Tokens, open: Open) -> V {
     let saves = &app.state.pages.saves;
     let mut out = col()
         .key("today-study-panel")
@@ -151,10 +151,10 @@ fn panel(app: &App, k: &Tokens, open: Open) -> V {
         .pad_xy(SPACE_3, SPACE_2)
         .gap(SPACE_1)
         .radius(RADIUS_M)
-        .fill(k.bg_raised)
-        .shadow(Shadow::inset(0.0, 0.0, 0.0, 1.0, k.border));
-    let cancel =
-        || forms::action(k, "today-study-cancel", "Cancel", Kind::Fill, true, true).on_press(close);
+        .fill(k.tile_fill());
+    let cancel = || {
+        forms::action(k, "today-study-cancel", "Cancel", Kind::Ghost, true, true).on_press(close)
+    };
     let asked = open.key("preview");
     let preview = saves.output(&asked).map(Preview::deserialize);
     let p = match preview {
@@ -189,13 +189,13 @@ fn panel(app: &App, k: &Tokens, open: Open) -> V {
                 app.open_conversation(&bot, &conversation);
                 act.focus(COMPOSER);
             });
-        return out.child(forms::actions(vec![go, cancel()]));
+        return out.child(forms::actions(vec![cancel(), go]));
     }
     let topic_key = open.key("topic");
     let saved = p.topic.clone().unwrap_or_default();
     out = out
         .child(forms::note(k, "Topic"))
-        .child(forms::field(app, k, &topic_key, "Topic", &saved));
+        .child(forms::field(app, k, &topic_key, "Topic", &saved).build(cx));
     if let Some(why) = &p.topic_held {
         out = out.child(forms::note(k, why));
     }
@@ -248,7 +248,7 @@ fn panel(app: &App, k: &Tokens, open: Open) -> V {
     let focus_key = open.key("focus");
     out = out
         .child(forms::note(k, "What to focus on (optional)"))
-        .child(forms::area(app, k, &focus_key, "What to focus on", "", 2))
+        .child(forms::area(app, k, &focus_key, "What to focus on", "", 2).build(cx))
         .child(forms::note(
             k,
             &format!(
@@ -317,6 +317,6 @@ fn panel(app: &App, k: &Tokens, open: Open) -> V {
             app.run(&key, "start_study", fields, &[]);
         }),
     );
-    buttons.push(cancel());
+    buttons.insert(0, cancel());
     out.child(forms::actions(buttons))
 }

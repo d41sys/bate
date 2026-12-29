@@ -189,8 +189,7 @@ mod ui {
     use crate::forms::{self, Kind};
     use crate::state::Bot;
     use crate::tokens::*;
-    use weft::motion::{Motion, Repeat, Transition};
-    use weft::{Align, El, Role, Shadow, el, row, text};
+    use weft::{Align, Cx, El, Role, el, row, text};
 
     type V = El<App>;
 
@@ -201,15 +200,9 @@ mod ui {
     pub const PAUSE: &str = "live-status-pause";
     pub const STOP: &str = "live-status-stop";
 
-    fn breathing() -> Transition {
-        Transition::new(Motion::ease(BEAT / 2.0).repeat(Repeat::Forever, true))
-            .opacity(0.3)
-            .scale(0.7)
-    }
-
     /// Renders the pinned live-action status strip directly above the composer when the bot is
     /// actively executing tool steps in the open conversation.
-    pub fn view(app: &App, bot: &Bot, k: &Tokens) -> Option<V> {
+    pub fn view(app: &App, cx: &Cx, bot: &Bot, k: &Tokens) -> Option<V> {
         if !app.state.loaded
             || !app.working()
             || app.state.open.as_ref().is_none_or(|o| o.bot != bot.id)
@@ -236,32 +229,15 @@ mod ui {
             .radius(4.0)
             .fill(if status.active { k.accent } else { k.fg_muted });
         if status.active {
-            dot = dot.enter(breathing());
+            dot = crate::controls::beat(cx, dot, 0);
         }
         let step_label = format!("Step {}", status.step);
-        let step_badge = row()
-            .key(STEP)
-            .shrink(0.0)
-            .pad_xy(SPACE_2, SPACE_0)
-            .radius(RADIUS_PILL)
-            .fill(k.bg_soft_2)
-            .shadow(Shadow::inset(0.0, 0.0, 0.0, 1.0, k.border_strong))
-            .align(Align::Center)
-            .child(
-                text(&step_label)
-                    .max_lines(1)
-                    .font_size(SIZE_SMALL)
-                    .line_height(LEADING_SMALL)
-                    .weight(WEIGHT_STRONG)
-                    .color(k.fg_muted),
-            );
+        let step_badge = controls::tag(k, &step_label, weft_kit::Tone::Neutral).key(STEP);
         let bot_id = bot.id.clone();
         let pause_btn = controls::small(k, PAUSE.to_owned(), "Pause", "Pause", bot.paused)
-            .shadow(Shadow::inset(0.0, 0.0, 0.0, 1.0, k.border_strong))
             .tip("Pause the bot")
             .on_press(move |app: &mut App| crate::palette::pause(app, Some(&bot_id), true));
         let stop_btn = forms::action(k, STOP, "Stop", Kind::Danger, true, true)
-            .shadow(Shadow::inset(0.0, 0.0, 0.0, 1.0, k.danger.with_alpha(0.35)))
             .tip("Stop the turn")
             .on_press(|app: &mut App| app.stop());
 
@@ -275,7 +251,6 @@ mod ui {
                 .pad_xy(SPACE_3, SPACE_2)
                 .radius(RADIUS_L)
                 .fill(k.bg_soft)
-                .shadow(Shadow::inset(0.0, 0.0, 0.0, 1.0, k.border_strong))
                 .align(Align::Center)
                 .child(dot)
                 .child(

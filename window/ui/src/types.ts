@@ -1,5 +1,7 @@
 // Shapes from PROTOCOL.md and `proto`, as the service sends them.
 
+export type Choice = { value: string; name: string };
+
 export type Bot = {
   id: string;
   name: string;
@@ -34,6 +36,8 @@ export type Bot = {
   /** Chosen with `set_model`; absent: the engine's default. */
   model?: string;
   effort?: string;
+  /** What the bot's installed agent says it offers, and which of each it is on. */
+  agentModels?: { models: Choice[]; model?: string; efforts: Choice[]; effort?: string };
   /** Backup model used when the primary model fails due to rate limits, quota, or server errors. */
   fallbackModel?: string;
   /** The project the bot is in, if any. */
@@ -119,7 +123,7 @@ export type Connector = {
   toConfirm?: string[];
 };
 
-export const KINDS = ["read", "write", "run", "connector", "desktop", "apple_read", "apple_change"] as const;
+export const KINDS = ["read", "write", "run", "connector", "desktop", "browser_read", "apple_read", "apple_change"] as const;
 export type Kind = (typeof KINDS)[number];
 export type Level = "always" | "read_only" | "ask" | "never";
 export type Permissions = {

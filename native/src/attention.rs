@@ -23,6 +23,8 @@ pub struct AttentionItem {
     /// How the turn the person has not seen ended: `done`, `limit` or `error`.
     pub ended: Option<String>,
     pub error: Option<String>,
+    /// The bots a running turn works for, nearest first.
+    pub asked_by: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -84,11 +86,14 @@ pub fn has_high_risk(item: &AttentionItem) -> bool {
     item.questions.iter().any(|q| q.risk.is_some())
 }
 
-/// The first pending high-risk category on `item`, if any.
+/// The gravest pending high-risk category on `item`, if any: what can lose money or data goes
+/// before what sends something out.
 pub fn risk_category(item: &AttentionItem) -> Option<proto::risk::RiskCategory> {
+    use proto::risk::RiskCategory;
     item.questions
         .iter()
-        .find_map(|q| q.risk.as_ref().map(|r| r.category))
+        .filter_map(|q| q.risk.as_ref().map(|r| r.category))
+        .min_by_key(|c| !matches!(c, RiskCategory::Payment | RiskCategory::Delete))
 }
 
 /// The groups that have a card, in order, each with its newest first. High-risk pending approvals

@@ -52,6 +52,11 @@ impl Change {
         )
     }
 
+    /// It is the person's turn: a change that is being written or undone waits for nobody.
+    fn waits(&self) -> bool {
+        self.open() && !matches!(self.status.as_str(), "applying" | "undoing")
+    }
+
     fn says(&self) -> &'static str {
         match self.status.as_str() {
             "pending" => "proposes a change to",
@@ -86,25 +91,28 @@ fn shown(app: &App, day: i64) -> Vec<Change> {
         .collect()
 }
 
-/// The sentence for Pending decisions, when a change waits for the person.
-pub fn waiting(app: &App, day: i64) -> Option<String> {
-    let waiting = shown(app, day).iter().filter(|c| c.can_approve).count();
-    (waiting > 0).then(|| {
-        let changes = addons::counted(waiting, "note change waits", "note changes wait");
-        format!("{changes} for you below.")
-    })
+/// The tiles of the changes that wait for the person. The first that can be approved has the
+/// page's main button while it is not given (`main`).
+pub fn waiting(app: &App, k: &Tokens, day: i64, main: &mut bool) -> Vec<V> {
+    (shown(app, day).iter())
+        .filter(|c| c.waits())
+        .map(|c| tile(app, k, c, c.can_approve && std::mem::take(main)))
+        .collect()
 }
 
-/// The tiles of the group, none when there is nothing to show.
-pub fn tiles(app: &App, k: &Tokens, day: i64) -> Vec<V> {
-    let mut tiles: Vec<V> = (shown(app, day).iter()).map(|c| tile(app, k, c)).collect();
+/// The tiles of the changes that are being made, or were made or undone today, none when there is nothing to show.
+pub fn done(app: &App, k: &Tokens, day: i64) -> Vec<V> {
+    let mut tiles: Vec<V> = (shown(app, day).iter())
+        .filter(|c| !c.waits())
+        .map(|c| tile(app, k, c, false))
+        .collect();
     if let Some(why) = app.state.pages.error(LISTED) {
         tiles.push(forms::error(k, why));
     }
     tiles
 }
 
-fn tile(app: &App, k: &Tokens, change: &Change) -> V {
+fn tile(app: &App, k: &Tokens, change: &Change, main: bool) -> V {
     let who = (app.state.bots.iter())
         .find(|b| b.id == change.bot)
         .map_or(change.bot.as_str(), |b| b.name.as_str());
@@ -146,7 +154,8 @@ fn tile(app: &App, k: &Tokens, change: &Change) -> V {
     };
     let mut buttons = Vec::new();
     if change.can_approve {
-        buttons.push(decide("approve", "Approve", Kind::Primary, "approve"));
+        let kind = if main { Kind::Primary } else { Kind::Fill };
+        buttons.push(decide("approve", "Approve", kind, "approve"));
     }
     if matches!(change.status.as_str(), "pending" | "stale" | "uncertain") {
         buttons.push(decide("dismiss", "Dismiss", Kind::Fill, "dismiss"));

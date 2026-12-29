@@ -22,9 +22,6 @@ use weft_gfx::{Cmd, Paint};
 
 const PEARS: &str = "notes/pears.md";
 
-/// The stylesheet's selector of the quiet lines of a run.
-const RUN: &str = ".item.run, .item.plan, .item.working, .item.forked, .item.steered, .item.checked, .item.ended, .item.retrying";
-
 /// Where the words inside `at` are drawn from, left to right.
 fn drawn_x(w: &mut World, at: Bounds) -> f32 {
     w.rt.frame()
@@ -162,7 +159,7 @@ fn advance(w: &mut World) -> f32 {
 }
 
 #[test]
-fn the_pane_has_the_margin_the_padding_the_corners_and_the_grip_of_the_stylesheet() {
+fn the_pane_has_the_margin_the_padding_and_the_grip_of_the_stylesheet() {
     let mut w = pane_at((1280.0, 760.0));
     let sheet = by_key(&mut w.rt, "sheet");
     let pane = by_key(&mut w.rt, "pane");
@@ -185,15 +182,11 @@ fn the_pane_has_the_margin_the_padding_the_corners_and_the_grip_of_the_styleshee
         bottom,
         "the pane's bottom padding",
     );
-    let radius = px(&rule(".pane", "border-radius"));
     let drawn = radii_of(&mut w, pane);
-    assert!(
-        drawn.contains(&[radius; 4]),
-        "the pane is drawn with radius {radius}: {drawn:?}"
-    );
+    assert!(drawn.contains(&[0.0; 4]), "no corners: {drawn:?}");
     assert!(
         has_fill(&mut w, pane, light().bg),
-        "the pane is the page's colour"
+        "the pane has the tone of the page"
     );
     // The grip is a strip along the pane's left edge, between the room above and below it.
     let grip = by_key(&mut w.rt, "pane-grip");
@@ -236,17 +229,9 @@ fn a_floating_pane_has_no_margin_and_stands_at_the_windows_edge_from_top_to_bott
         700.0 - px(&rule(".pane.overlay", "bottom")),
         "bottom: 0",
     );
-    // `border-radius: var(--radius-l) 0 0 var(--radius-l)`: round at the start, square at the edge.
-    assert_eq!(
-        words(&rule(".pane.overlay", "border-radius")),
-        ["var(--radius-l)", "0", "0", "var(--radius-l)"]
-    );
-    let radius = px(&rule(".pane", "border-radius"));
+    // It is a tone from edge to edge of the window, with no corner.
     let drawn = radii_of(&mut w, pane);
-    assert!(
-        drawn.contains(&[radius, 0.0, 0.0, radius]),
-        "the floating pane is drawn with corners {radius} 0 0 {radius}: {drawn:?}"
-    );
+    assert!(drawn.contains(&[0.0; 4]), "{drawn:?}");
     let scrim = by_key(&mut w.rt, "pane-scrim");
     close(scrim.w, 820.0, "the scrim covers the window");
     close(scrim.h, 700.0, "all of it");
@@ -260,17 +245,17 @@ fn the_head_of_the_pane_has_the_padding_the_title_and_the_close_button_of_the_st
     let pad = words(&rule(".pane-head", "padding"));
     close(
         head.h,
-        2.0 * px(&pad[0]) + px(&rule("button", "min-height")),
+        2.0 * px(&pad[0]) + native::tokens::FIELD_H,
         "the head is its padding and a button tall",
     );
     close(
         close_button.w,
-        px(&rule("button.round", "width")),
-        "the close button is round",
+        native::tokens::FIELD_H,
+        "the close button is a control wide",
     );
     close(
         close_button.h,
-        px(&rule("button", "min-height")),
+        native::tokens::FIELD_H,
         "and a control tall",
     );
     close(
@@ -682,10 +667,11 @@ fn the_box_to_comment_in_has_the_padding_the_gaps_the_font_and_the_colour_of_the
         px(&rule(".diff .compose .actions", "margin-top")),
         "the buttons' margin",
     );
-    close(add.x - boxed.x, pad, "the buttons start at the padding");
+    let cancel = by_key(&mut w.rt, "comment-cancel-notes/pears.md");
+    close(cancel.x - boxed.x, pad, "the buttons start at the padding");
     close(
         add.h,
-        px(&rule("button", "min-height")),
+        native::tokens::FIELD_H,
         "Add comment is a control tall",
     );
     close(
@@ -693,9 +679,8 @@ fn the_box_to_comment_in_has_the_padding_the_gaps_the_font_and_the_colour_of_the
         pad,
         "the bottom padding under the buttons",
     );
-    let cancel = by_key(&mut w.rt, "comment-cancel-notes/pears.md");
     close(
-        cancel.x - (add.x + add.w),
+        add.x - (cancel.x + cancel.w),
         px(&rule(".actions, .tools, .find", "gap")),
         "the gap between the buttons",
     );
@@ -835,24 +820,11 @@ fn the_buttons_under_a_run_and_its_line_have_the_size_the_padding_the_gap_and_th
         "button.ghost has no background"
     );
     assert_eq!(rule("button.ghost", "background"), "none");
-    let line = by_text(&mut w.rt, "Changed 1 file");
-    close(
-        see.x - (line.x + line.w),
-        px(&rule(".item.run .changed", "gap")),
-        "the gap between the words and the button",
-    );
+    let summary = by_key(&mut w.rt, "run-19/summary");
     close(
         see.y + see.h / 2.0,
-        line.y + line.h / 2.0,
-        "the words and the button share a middle (align-items: center)",
-    );
-    check_text(
-        &mut w.rt,
-        line,
-        "Changed 1 file",
-        px(&rule(RUN, "font-size")),
-        LEADING,
-        "the changed line",
+        summary.y + summary.h / 2.0,
+        "the run's row and the button share a middle",
     );
     // Undo, in the calls of the opened runs.
     press(&mut w, "run-19/summary");
@@ -906,4 +878,14 @@ fn the_buttons_under_a_run_and_its_line_have_the_size_the_padding_the_gap_and_th
         anyway.y + anyway.h / 2.0,
         "they share a middle (align-items: center)",
     );
+}
+
+/// The window's own buttons stand on whatever is at the window's top left.
+#[test]
+fn a_pane_that_reaches_under_the_windows_buttons_starts_below_them() {
+    let mut w = pane_at((520.0, 700.0));
+    let head = by_key(&mut w.rt, "pane-head");
+    assert!(head.y >= native::tokens::TITLEBAR_H, "{head:?}");
+    let mut w = pane_at((820.0, 700.0));
+    assert!(!has_key(&mut w.rt, "pane-bar"), "it is far from them");
 }

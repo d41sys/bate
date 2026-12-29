@@ -938,6 +938,8 @@ const ALLOWED_OVER_LAN: &[&str] = &[
     "set_paused",
     "get_usage",
     "abort",
+    // Less than `abort`: it ends a part of the turn that `abort` ends whole.
+    "stop_agent",
     "set_model",
     "rewind",
     "compact",
@@ -1070,6 +1072,8 @@ fn filter_lan_frame(body: &[u8]) -> LanFrame {
                     "autoRouteFast",
                     "browserProfile",
                     "extraFolders",
+                    // What the other bots are told of this one goes into their prompts.
+                    "about",
                 ]
                     .iter()
                     .any(|k| f.get(*k).is_some()))
@@ -1589,12 +1593,16 @@ mod tests {
     /// The commands that were refused to a device before the list was turned round: each is still
     /// refused. A new command goes in this list or in `ALLOWED_OVER_LAN`, never in neither.
     const REFUSED_OVER_LAN: &[&str] = &[
+        "list_rooms",
+        "set_room",
+        "delete_room",
         "lan_status",
         "set_lan",
         "pair_device",
         "remove_device",
         "get_provider",
         "set_provider",
+        "check_provider",
         "set_provider_profile",
         "delete_provider_profile",
         "set_bot_provider",
@@ -1605,6 +1613,9 @@ mod tests {
         "undo_turn",
         "list_changes",
         "read_change",
+        // They open files on this Mac and say where they are.
+        "turn_files",
+        "turn_file",
         "set_network",
         "set_project",
         "delete_project",
@@ -1617,6 +1628,8 @@ mod tests {
         "install_skill",
         "discover_skills",
         "start_recording",
+        "take_over_browser",
+        "show_browser",
         "stop_recording",
         "save_recorded_skill",
         "preview_bot_file",
@@ -1630,6 +1643,7 @@ mod tests {
         "install_skill_catalog",
         "approve_workplace",
         "remove_workplace",
+        "claude_code",
         "preview_agent",
         "install_agent",
         "remove_agent",
@@ -1644,6 +1658,8 @@ mod tests {
         "sign_in_chatgpt",
         "set_token_limit",
         "sign_out_chatgpt",
+        "cancel_chatgpt_sign_in",
+        "models_reset_seen",
         "open_helper_settings",
         "get_quick_ask",
         "set_quick_ask",
@@ -1665,9 +1681,18 @@ mod tests {
         "mcp_call",
         "preview_plugin",
         "install_plugin",
+        "remove_plugin",
+        "set_plugin_enabled",
         "call_plugin_tool",
         "install_recipe",
         "test_routine",
+        // Saving a routine can allow a command: only the person at this Mac says so.
+        "create_proposed_routine",
+        "dismiss_proposed_routine",
+        // Today's notices and the Mac's power are the person's at this Mac.
+        "dismiss_missed_run",
+        "get_awake",
+        "set_awake",
         "get_routine_notepad",
         "set_routine_notepad",
         "list_browser_profiles",

@@ -6,6 +6,7 @@ pub mod attach;
 pub mod attention;
 pub mod bridge;
 pub mod brief;
+pub mod call_words;
 pub mod chat;
 pub mod conversations;
 pub mod live_strip;
@@ -40,13 +41,21 @@ pub mod brand_icons;
 #[cfg(feature = "gui")]
 mod brand_icons_data;
 #[cfg(feature = "gui")]
+pub mod call_pictures;
+#[cfg(feature = "gui")]
 pub mod catalog;
 #[cfg(feature = "gui")]
 pub mod changes;
 #[cfg(feature = "gui")]
+pub mod claude_key;
+pub mod claude_plan;
+#[cfg(feature = "gui")]
 pub mod connectors;
 #[cfg(feature = "gui")]
 pub mod controls;
+/// The frame every dialog is asked in.
+#[cfg(feature = "gui")]
+pub mod dialog;
 #[cfg(feature = "gui")]
 pub mod filmstrip;
 #[cfg(feature = "gui")]
@@ -56,6 +65,7 @@ pub mod forms;
 #[cfg(feature = "gui")]
 pub mod icons;
 #[cfg(feature = "gui")]
+pub mod jobs;
 pub mod later;
 #[cfg(feature = "gui")]
 pub mod lists;
@@ -68,9 +78,13 @@ pub mod pane;
 #[cfg(feature = "gui")]
 pub mod plugins;
 #[cfg(feature = "gui")]
+pub mod pointed;
+#[cfg(feature = "gui")]
 pub mod settings;
 #[cfg(feature = "gui")]
 pub mod settings_devices;
+#[cfg(feature = "gui")]
+pub mod settings_general;
 #[cfg(feature = "gui")]
 pub mod settings_helper;
 #[cfg(feature = "gui")]
@@ -95,6 +109,8 @@ pub mod starters;
 pub mod talk;
 #[cfg(feature = "gui")]
 pub mod tokens;
+#[cfg(feature = "gui")]
+pub mod turn_files;
 #[cfg(feature = "gui")]
 pub mod view;
 #[cfg(feature = "gui")]
@@ -128,9 +144,13 @@ pub mod channels;
 #[cfg(feature = "gui")]
 pub mod first_run;
 #[cfg(feature = "gui")]
+pub mod handover;
+#[cfg(feature = "gui")]
 pub mod mail;
 #[cfg(feature = "gui")]
 pub mod memory;
+#[cfg(feature = "gui")]
+pub mod missed;
 #[cfg(feature = "gui")]
 pub mod nav_fixture;
 #[cfg(feature = "gui")]
@@ -152,6 +172,9 @@ pub mod quick_ask;
 #[cfg(feature = "gui")]
 pub mod room;
 #[cfg(feature = "gui")]
+pub mod rooms;
+#[cfg(feature = "gui")]
+pub mod routine_card;
 pub mod routines;
 #[cfg(feature = "gui")]
 pub mod shell;

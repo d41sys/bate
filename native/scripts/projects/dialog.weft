@@ -1,7 +1,8 @@
 # The project dialog filled in: a folder, a bot ticked, a bot that is made from a name, and the
 # ready-made Lead. Light, then dark. Run it with `--projects --scale 1`.
 size 1000 900
-press new-project
+press new
+press new-menu:1
 settle
 focus projects:dialog:folder
 type /work/pears

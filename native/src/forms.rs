@@ -7,15 +7,12 @@
 //! a field until it is saved, so a screen holds no state of its own for either).
 
 use crate::app::App;
-use crate::controls::{self, kit_cx, kit_cx_small, mono, words};
+use crate::controls::{self, kit_cx, mono, words};
 use crate::tokens::*;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
-use weft::{
-    Align, Color, Cursor, Cx, El, Justify, Role, Shadow, col, row, text, text_area, text_field,
-    wrap_row,
-};
-use weft_kit::{Button, ButtonSize, ButtonVariant, Select, Switch, SwitchSize};
+use weft::{Act, Align, Color, Cx, El, Role, col, row, text_area, text_field, wrap_row};
+use weft_kit::{InputShell, InputSize, Select, Switch, SwitchSize};
 
 type V = El<App>;
 
@@ -70,106 +67,51 @@ impl Forms {
     }
 }
 
-/// Which of the page's buttons: `button`, `.primary`, `.danger`, `.ghost`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Kind {
-    Fill,
-    Primary,
-    Danger,
-    Ghost,
+pub use crate::controls::{Kind, action};
+
+/// The heading of a section: one look on every page.
+pub fn heading(k: &Tokens, title: &str) -> V {
+    words(title, SIZE_UI, LEADING, k.fg)
+        .weight(WEIGHT_STRONG)
+        .role(Role::Heading)
 }
 
-/// A button as the page draws it, powered by [`weft_kit::Button`]: a control high (`.small`: a
-/// small control), its words, and the variant, ink and hover of its kind. `enabled` false dims it
-/// and takes its press away.
-pub fn action(
-    k: &Tokens,
-    key: impl Into<String>,
-    words_of: &str,
-    kind: Kind,
-    small: bool,
-    enabled: bool,
-) -> V {
-    let (variant, danger) = match kind {
-        Kind::Fill => (ButtonVariant::Secondary, false),
-        Kind::Primary => (ButtonVariant::Primary, false),
-        Kind::Danger => (ButtonVariant::Ghost, true),
-        Kind::Ghost => (ButtonVariant::Ghost, false),
-    };
-    let (height, pad) = if small {
-        (CONTROL_H_SMALL, SPACE_2)
-    } else {
-        (CONTROL_H, SPACE_3)
-    };
-    // A disabled primary button uses muted ink on a neutral surface with a hairline edge
-    // (never faded white-on-grey, which loses contrast in light mode).
-    if kind == Kind::Primary && !enabled {
-        let (size, leading) = if small {
-            (SIZE_SMALL, LEADING_SMALL)
-        } else {
-            (SIZE_UI, LEADING)
-        };
-        return controls::button(k, key.into(), words_of, true)
-            .opacity(1.0)
-            .cursor(Cursor::NotAllowed)
-            .h(height)
-            .pad_xy(pad, 0.0)
-            .radius(RADIUS_M)
-            .fill(k.tile_fill())
-            .shadow(Shadow::inset(0.0, 0.0, 0.0, 1.0, k.border))
-            .justify(Justify::Center)
-            .child(
-                text(words_of)
-                    .max_lines(1)
-                    .font_size(size)
-                    .line_height(leading)
-                    .weight(500)
-                    .color(k.fg_muted),
-            );
-    }
-    let build = |cx: &Cx| {
-        Button::new(key.into(), words_of)
-            .variant(variant)
-            .size(if small {
-                ButtonSize::Small
-            } else {
-                ButtonSize::Medium
-            })
-            .danger(danger)
-            .disabled(!enabled)
-            .build(cx)
-    };
-    let b = if small {
-        kit_cx_small(k.scheme, build)
-    } else {
-        kit_cx(k.scheme, build)
-    }
-    .h(height)
-    .pad_xy(pad, 0.0)
-    .radius(RADIUS_M);
-    if kind == Kind::Fill {
-        b.fill(k.tile_fill()).hover_fill(if enabled {
-            k.tile_fill_hover()
-        } else {
-            k.tile_fill()
-        })
-    } else {
-        b
-    }
-}
-
-/// `h2` over the rows of a group (`.group`): the heading in the quiet colour, then the rows with
-/// no well. Groups follow each other a `--space-5` apart (`stack`).
+/// A group of settings: its heading, then its rows on one card. Groups follow each other a `--space-5` apart (`stack`).
 pub fn group(k: &Tokens, id: &str, title: &str, rows: Vec<V>) -> V {
+    let card = col()
+        .pad_xy(SPACE_4, SPACE_2)
+        .radius(RADIUS_L)
+        .fill(k.bg_card)
+        .children(rows);
+    section(k, id, title, card)
+}
+
+/// [`group`] for what already stands apart, such as tiles: the heading and no card round them.
+pub fn section(k: &Tokens, id: &str, title: &str, content: V) -> V {
+    under(id, heading(k, title), content)
+}
+
+/// `section`, with how many things are in it said after the heading.
+pub fn counted_section(k: &Tokens, id: &str, title: &str, count: usize, content: V) -> V {
+    let head = row()
+        .gap(SPACE_2)
+        .align(Align::Center)
+        .child(heading(k, title))
+        .child(words(
+            count.to_string(),
+            SIZE_SMALL,
+            LEADING_SMALL,
+            k.fg_muted,
+        ));
+    under(id, head, content)
+}
+
+fn under(id: &str, head: V, content: V) -> V {
     col()
         .key(format!("group-{id}"))
-        .gap(SPACE_1)
-        .child(
-            words(title, SIZE_UI, LEADING, k.fg_muted)
-                .weight(500)
-                .role(Role::Heading),
-        )
-        .child(col().children(rows))
+        .gap(SPACE_2)
+        .child(head)
+        .child(content)
 }
 
 /// Groups, headings and the like one under another, `--space-5` apart.
@@ -179,13 +121,10 @@ pub fn stack(children: Vec<V>) -> V {
 
 /// `.head`: a section's heading with its one action at the end.
 pub fn head(k: &Tokens, title: &str, action: Option<V>) -> V {
-    let mut r = row().align(Align::Center).gap(SPACE_3).child(
-        words(title, SIZE_UI, LEADING, k.fg_muted)
-            .weight(500)
-            .role(Role::Heading)
-            .grow(1.0)
-            .w(0.0),
-    );
+    let mut r = row()
+        .align(Align::Center)
+        .gap(SPACE_3)
+        .child(heading(k, title).grow(1.0).w(0.0));
     if let Some(action) = action {
         r = r.child(action);
     }
@@ -198,14 +137,17 @@ pub fn setting(k: &Tokens, what: &str, hint: Option<&str>, control: V) -> V {
     let mut name = col()
         .w(0.0)
         .grow(1.0)
+        .min_w(NAME_MIN_W)
         .child(words(what, SIZE_UI, LEADING, k.fg));
     if let Some(hint) = hint {
         name = name.child(words(hint, SIZE_SMALL, LEADING_SMALL, k.fg_muted));
     }
-    row()
+    // In a narrow window the control goes under the name rather than crush it.
+    wrap_row()
         .min_h(ROW_H)
         .pad_xy(0.0, SPACE_1)
         .gap(SPACE_4)
+        .line_gap(SPACE_2)
         .align(Align::Center)
         .child(name)
         .child(
@@ -320,17 +262,93 @@ pub fn bare_switch(
     .size(SWITCH_W, SWITCH_H)
 }
 
-/// The look of a text field and a text area: a neutral Zinc fill with a crisp 1 px hairline edge
-/// and a clear focus ring.
-fn fielded(field: V, k: &Tokens) -> V {
-    field
-        .radius(RADIUS_M)
-        .fill(k.bg_field)
-        .shadow(Shadow::inset(0.0, 0.0, 0.0, 1.0, k.border))
-        .font_size(SIZE_UI)
-        .line_height(LEADING)
-        .color(k.fg)
-        .focus_ring(k.accent)
+/// A text field or a text area before its frame: what a caller sets on the field itself, then
+/// [`Field::build`] puts the kit's input shell round it. The field keeps its key, which is what
+/// takes the focus; the shell is keyed `<key>:box`.
+pub struct Field {
+    key: String,
+    field: V,
+    area: bool,
+}
+
+impl Field {
+    /// Plain words on the page's own field look, in no form.
+    fn new(key: &str, field: V, area: bool, k: &Tokens) -> Field {
+        Field {
+            key: key.to_owned(),
+            field: field
+                .grow(1.0)
+                .min_w(0.0)
+                .font_size(SIZE_UI)
+                .line_height(LEADING)
+                .color(k.fg)
+                .focus_ring(Color::TRANSPARENT),
+            area,
+        }
+    }
+
+    pub fn placeholder(mut self, words: &str) -> Field {
+        self.field = self.field.placeholder(words);
+        self
+    }
+
+    pub fn max_len(mut self, max: usize) -> Field {
+        self.field = self.field.max_len(max);
+        self
+    }
+
+    /// The words the field shows, where they are not what is typed or saved under its key.
+    pub fn value(mut self, words: &str) -> Field {
+        self.field = self.field.value(words);
+        self
+    }
+
+    pub fn disabled(mut self, on: bool) -> Field {
+        self.field = self.field.disabled(on);
+        self
+    }
+
+    pub fn masked(mut self, on: bool) -> Field {
+        self.field = self.field.masked(on);
+        self
+    }
+
+    pub fn on_change(mut self, run: impl Fn(&mut App, &mut Act, &str) + 'static) -> Field {
+        self.field = self.field.on_change(run);
+        self
+    }
+
+    pub fn on_submit(mut self, run: impl Fn(&mut App, &mut Act) + 'static) -> Field {
+        self.field = self.field.on_submit(run);
+        self
+    }
+
+    /// The field in its frame, as wide as what holds it: a fill, and a line only while it is
+    /// written in.
+    pub fn build(self, cx: &Cx) -> V {
+        let frame = format!("{}:box", self.key);
+        let k = Tokens::of(cx.scheme());
+        let line = if cx.focus_within(&frame) {
+            k.border_field
+        } else {
+            Color::TRANSPARENT
+        };
+        let shell = InputShell::new()
+            .key(frame)
+            .size(InputSize::Small)
+            .multiline(self.area);
+        // The window's own line is put on below, so the kit is not told of the focus: its line is
+        // wider then, and takes that from the padding.
+        let shell = kit_cx(cx.scheme(), |kit| {
+            // 8 above and below the words of an area, the line's one px in it.
+            if self.area {
+                shell.pad_y(SPACE_2 - 1.0).child(self.field).build(kit)
+            } else {
+                shell.child(self.field.h_full()).build(kit).h(FIELD_H)
+            }
+        });
+        shell.w_full().fill(k.bg_field).border(1.0, line)
+    }
 }
 
 /// Overwrites the allocated bytes of `s` with NUL bytes and clears it so sensitive input
@@ -354,60 +372,48 @@ pub fn secret_field(
     label: &str,
     value: &str,
     on_change: impl Fn(&mut App, &mut weft::Act, &str) + 'static,
-) -> V {
-    fielded(
-        text_field(key.to_owned())
-            .label(label)
-            .value(value)
-            .masked(true)
-            .on_change(on_change)
-            .h(CONTROL_H)
-            .pad_xy(SPACE_3, 0.0),
-        k,
-    )
+) -> Field {
+    let field = text_field(key.to_owned())
+        .label(label)
+        .value(value)
+        .masked(true)
+        .on_change(on_change);
+    Field::new(key, field, false, k)
 }
 
 /// `input`: one line, `--control-h` high. It shows what is typed under `key`, else `saved`; the
 /// caller sets the width, the placeholder and what Enter does.
-pub fn field(app: &App, k: &Tokens, key: &str, label: &str, saved: &str) -> V {
+pub fn field(app: &App, k: &Tokens, key: &str, label: &str, saved: &str) -> Field {
     let typed = key.to_owned();
-    fielded(
-        text_field(key.to_owned())
-            .label(label)
-            .value(app.forms.value(key, saved))
-            .on_change(move |app: &mut App, _, new| {
-                app.state.pages.saves.edit(&typed);
-                app.forms.set(&typed, new)
-            })
-            .h(CONTROL_H)
-            .pad_xy(SPACE_3, 0.0),
-        k,
-    )
+    let field = text_field(key.to_owned())
+        .label(label)
+        .value(app.forms.value(key, saved))
+        .on_change(move |app: &mut App, _, new| {
+            app.state.pages.saves.edit(&typed);
+            app.forms.set(&typed, new)
+        });
+    Field::new(key, field, false, k)
 }
 
 /// `input type=number`: digits only.
-pub fn number(app: &App, k: &Tokens, key: &str, label: &str, saved: &str) -> V {
+pub fn number(app: &App, k: &Tokens, key: &str, label: &str, saved: &str) -> Field {
     let typed = key.to_owned();
-    fielded(
-        text_field(key.to_owned())
-            .label(label)
-            .value(app.forms.value(key, saved))
-            .max_len(9)
-            .on_change(move |app: &mut App, _, new| {
-                app.state.pages.saves.edit(&typed);
-                let digits: String = new.chars().filter(char::is_ascii_digit).collect();
-                app.forms.set(&typed, &digits)
-            })
-            .h(CONTROL_H)
-            .pad_xy(SPACE_3, 0.0),
-        k,
-    )
+    let field = text_field(key.to_owned())
+        .label(label)
+        .value(app.forms.value(key, saved))
+        .max_len(9)
+        .on_change(move |app: &mut App, _, new| {
+            app.state.pages.saves.edit(&typed);
+            let digits: String = new.chars().filter(char::is_ascii_digit).collect();
+            app.forms.set(&typed, &digits)
+        });
+    Field::new(key, field, false, k)
 }
 
 /// `textarea`: `rows` lines are shown, as `rows` of the page's element does, and it scrolls past
 /// them. It has the handle of `resize: vertical` (`textarea` in `style.css`): dragged, it is as
 /// short as a control (`min-height: var(--control-h)`) and as tall as `RESIZE_MAX_H`.
-pub fn area(app: &App, k: &Tokens, key: &str, label: &str, saved: &str, rows: u32) -> V {
+pub fn area(app: &App, k: &Tokens, key: &str, label: &str, saved: &str, rows: u32) -> Field {
     area_under(app, k, key, key, label, saved, rows)
 }
 
@@ -421,22 +427,19 @@ pub fn area_under(
     label: &str,
     saved: &str,
     rows: u32,
-) -> V {
+) -> Field {
     let typed = key.to_owned();
-    fielded(
-        text_area(id.to_owned())
-            .label(label)
-            .value(app.forms.value(key, saved))
-            .on_change(move |app: &mut App, _, new| {
-                app.state.pages.saves.edit(&typed);
-                app.forms.set(&typed, new)
-            })
-            .min_rows(rows)
-            .max_rows(rows)
-            .resizable(CONTROL_H, RESIZE_MAX_H)
-            .pad_xy(SPACE_3, SPACE_2),
-        k,
-    )
+    let field = text_area(id.to_owned())
+        .label(label)
+        .value(app.forms.value(key, saved))
+        .on_change(move |app: &mut App, _, new| {
+            app.state.pages.saves.edit(&typed);
+            app.forms.set(&typed, new)
+        })
+        .min_rows(rows)
+        .max_rows(rows)
+        .resizable(FIELD_H, RESIZE_MAX_H);
+    Field::new(id, field, true, k)
 }
 
 /// The tallest a person can drag a text area to. The page's has no limit but the window's; weft
@@ -541,53 +544,17 @@ fn dropdown(
             sel.option(name)
         };
     }
-    let trigger = sel
-        .build(ui)
-        .h(CONTROL_H)
+    // The kit sets a field's words a px under `text.sm`, which in the window's theme is code's
+    // size: this theme's is such that the words are the page's.
+    let trigger = controls::kit_cx_sized(ui.scheme(), SIZE_UI + 1.0, LEADING, |cx| sel.build(cx))
+        .h(FIELD_H)
         .radius(RADIUS_M)
-        .border(0.0, Color::TRANSPARENT)
-        .shadow(Shadow::inset(0.0, 0.0, 0.0, 1.0, k.border));
+        .border(0.0, Color::TRANSPARENT);
     if field || open {
         trigger.fill(k.bg_field)
     } else {
-        trigger.fill(k.bg_raised).hover_fill(k.bg_field)
+        trigger.fill(k.bg_field).hover_fill(k.tile_fill())
     }
-}
-
-/// A choice among a few that the page makes with buttons, not a select: `options` are
-/// `(value, words)`; the one that is `current` is on the main colour. Pressing one runs `pick`
-/// with its value. The buttons are keyed `<key>-<value>`.
-pub fn choice(
-    k: &Tokens,
-    key: &str,
-    label: &str,
-    options: &[(&str, &str)],
-    current: &str,
-    pick: impl Fn(&mut App, &str) + Clone + 'static,
-) -> V {
-    let mut buttons = wrap_row()
-        .gap(SPACE_1)
-        .line_gap(SPACE_1)
-        .role(Role::Group)
-        .label(label);
-    for &(value, shown) in options {
-        let on = value == current;
-        let name = if value.is_empty() { "default" } else { value };
-        let (pick, value) = (pick.clone(), value.to_owned());
-        buttons = buttons.child(
-            action(
-                k,
-                format!("{key}-{name}"),
-                shown,
-                if on { Kind::Primary } else { Kind::Fill },
-                true,
-                true,
-            )
-            .checked(on)
-            .on_press(move |app: &mut App| pick(app, &value)),
-        );
-    }
-    buttons
 }
 
 /// `.codeblock`: a code, an address or a fingerprint, with its Copy button. Its words are
@@ -645,55 +612,15 @@ pub fn list_row(k: &Tokens, what: &str, hint: Option<&str>, buttons: Vec<V>) -> 
         .child(actions(buttons))
 }
 
-/// `.rows li`: a tile of its own, a step up from the page, framed by a hairline Zinc border.
+/// `.rows li`: a tile of its own, another tone than the page, with no line round it.
 pub fn tile(k: &Tokens, content: Vec<V>) -> V {
     col()
         .min_h(ROW_H_L)
-        .pad_xy(SPACE_4, SPACE_2)
+        .pad_xy(SPACE_4, SPACE_3)
         .gap(SPACE_1)
-        .radius(RADIUS_M)
-        .fill(k.bg_soft)
-        .shadow(Shadow::inset(0.0, 0.0, 0.0, 1.0, k.border))
+        .radius(RADIUS_L)
+        .fill(k.bg_card)
         .children(content)
-}
-
-/// `main > header` of a page that is not a conversation: its title at the sheet's start edge, the
-/// name of its own page after it in the quiet colour, and what it does at the end.
-pub fn page_header(k: &Tokens, title: &str, page: Option<&str>, trailing: Vec<V>) -> V {
-    let mut name = row()
-        .gap(SPACE_2)
-        .align(Align::Center)
-        .w(0.0)
-        .grow(1.0)
-        .child(
-            text(title)
-                .role(Role::Heading)
-                .max_lines(1)
-                .font_size(SIZE_HEAD)
-                .letter_spacing(SIZE_HEAD * TRACKING_HEAD)
-                .line_height(LEADING_HEAD)
-                .weight(WEIGHT_STRONG)
-                .color(k.fg),
-        );
-    if let Some(page) = page {
-        name = name.child(
-            text(page)
-                .max_lines(1)
-                .font_size(SIZE_HEAD)
-                .letter_spacing(SIZE_HEAD * TRACKING_HEAD)
-                .line_height(LEADING_HEAD)
-                .color(k.fg_muted),
-        );
-    }
-    row()
-        .key("header")
-        .h(HEAD_H)
-        .shrink(0.0)
-        .pad_xy(SPACE_5, 0.0)
-        .gap(SPACE_2)
-        .align(Align::Center)
-        .child(name)
-        .children(trailing)
 }
 
 /// What is under a page's header: a column that scrolls, `--space-5` in from the sheet's edges, its
@@ -701,9 +628,11 @@ pub fn page_header(k: &Tokens, title: &str, page: Option<&str>, trailing: Vec<V>
 pub fn page(key: &str, max_w: f32, content: V) -> V {
     col()
         .key(key.to_owned())
+        .enter(controls::arrive())
         .grow(1.0)
         .h(0.0)
         .scroll_y()
+        .align(Align::Center)
         .pad_xy(SPACE_5, SPACE_2)
         .child(col().w_full().max_w(max_w).child(content))
 }

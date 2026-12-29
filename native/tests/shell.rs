@@ -11,7 +11,7 @@ mod support;
 use native::app::{App, COMPOSER, picture_now};
 use native::attention::needs_count;
 use native::bridge::Bridge;
-use native::fixture::{Data, Fixture};
+use native::fixture::{Data, Fixture, Reply};
 use native::notify::{Notifier, Recorder};
 use native::quick_ask::{self, RecordedKeys};
 use native::shell::{self, RecordedDictation, UNAVAILABLE};
@@ -21,6 +21,7 @@ use native::window::{runtime, settle};
 use native::zone::Zone;
 use serde_json::{Value, json};
 use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 use support::*;
 use weft::{Anchor, AppRequest, KeyEvent, Window, WindowLevel, WindowPlace};
 use weft_platform::{Area, EditCommand, Scene, place_anchored};
@@ -44,6 +45,7 @@ struct Setup {
     front: bool,
     home: Option<std::path::PathBuf>,
     after: Box<dyn Fn(&Fixture)>,
+    size: (f32, f32),
 }
 
 impl Setup {
@@ -56,6 +58,7 @@ impl Setup {
             front: false,
             home: None,
             after: Box::new(|_| {}),
+            size: (1180.0, 760.0),
         }
     }
 }
@@ -81,7 +84,7 @@ fn shell_from(setup: Setup) -> Shell {
         app.shell.talk.keep_in(home.clone());
         app.shell.first_run.keep_in(home);
     }
-    let mut rt = runtime(app, (1180.0, 760.0), 1.0, false);
+    let mut rt = runtime(app, setup.size, 1.0, false);
     rt.update(|app, _| shell::start(app));
     let bots = setup.bots;
     let open = setup.open.is_some();
@@ -922,6 +925,7 @@ fn open_settings(s: &mut Shell) {
 fn a_shortcut_the_system_gives_is_held_then_saved_and_the_old_one_is_let_go() {
     let mut s = shell();
     open_settings(&mut s);
+    category(&mut s.w, "quick");
     press(&mut s.w, "settings-shortcut");
     assert!(s.w.rt.key_down(&KeyEvent::new("j").ctrl().alt()));
     assert_eq!(s.keys.held(), ["ctrl+alt+j"]);
@@ -952,6 +956,7 @@ fn a_shortcut_the_system_gives_is_held_then_saved_and_the_old_one_is_let_go() {
 fn a_shortcut_cleared_is_let_go() {
     let mut s = shell();
     open_settings(&mut s);
+    category(&mut s.w, "quick");
     press(&mut s.w, "settings-shortcut-clear");
     assert!(s.keys.held().is_empty());
     s.w.service.wait_request(|r| r["type"] == "set_quick_ask");
@@ -966,6 +971,7 @@ fn a_key_another_app_holds_is_told_by_the_shortcut_and_is_not_kept() {
     let mut s = shell();
     s.keys.refuse("ctrl+alt+k");
     open_settings(&mut s);
+    category(&mut s.w, "quick");
     press(&mut s.w, "settings-shortcut");
     assert!(s.w.rt.key_down(&KeyEvent::new("k").ctrl().alt()));
     s.w.rt.finish_rows();
@@ -988,6 +994,7 @@ fn a_key_that_was_taken_at_the_start_is_asked_for_again_when_settings_opens() {
     let mut s = shell_from(setup);
     assert!(s.keys.held().is_empty());
     open_settings(&mut s);
+    category(&mut s.w, "quick");
     s.w.rt.finish_rows();
     assert!(shows(
         &mut s.w.rt,
@@ -1343,18 +1350,32 @@ fn with_no_model_the_middle_of_the_window_is_the_first_run() {
     let mut s = first_run();
     for words in [
         "Welcome to Bate",
-        "Sign in, and Bate makes your first bot to talk to. The sign-in happens in your browser.",
+        "Choose how your bots reach a model.",
         "Sign in with ChatGPT",
-        "Use a model server instead",
+        "Claude API key",
+        "Another model server",
         "Set up later",
     ] {
         assert!(shows(&mut s.w.rt, words), "{words}");
     }
     assert!(!shows(&mut s.w.rt, "Choose a bot"));
     assert!(
-        !has_key(&mut s.w.rt, "first-url"),
-        "the server fields are folded"
+        !has_key(&mut s.w.rt, "first-url") && !has_key(&mut s.w.rt, "claude-key"),
+        "the fields are folded"
     );
+    // The three are one kind of choice: as wide and as high as each other.
+    let [chatgpt, claude, server] = [
+        "first-run-chatgpt",
+        "first-claude/summary",
+        "first-server/summary",
+    ]
+    .map(|key| by_key(&mut s.w.rt, key));
+    for other in [claude, server] {
+        assert_eq!(
+            (other.x, other.w, other.h),
+            (chatgpt.x, chatgpt.w, chatgpt.h)
+        );
+    }
     for command in ["get_chatgpt", "get_provider"] {
         assert!(!requests_of(&s.w.service, command).is_empty(), "{command}");
     }
@@ -1364,7 +1385,77 @@ fn with_no_model_the_middle_of_the_window_is_the_first_run() {
 fn a_model_that_can_be_reached_shows_no_first_run() {
     let mut s = shell();
     assert!(!shows(&mut s.w.rt, "Welcome to Bate"));
-    assert!(shows(&mut s.w.rt, "Today's brief"));
+    assert!(shows(
+        &mut s.w.rt,
+        "What needs you, and what your bots did."
+    ));
+}
+
+#[test]
+fn the_first_run_offers_another_account_and_shows_a_waiting_sign_in() {
+    let mut s = first_run();
+    assert!(!has_key(&mut s.w.rt, "first-run-another"));
+    let state = Arc::new(Mutex::new(
+        json!({"signedIn": false, "registered": true, "signingIn": null}),
+    ));
+    let answered = Arc::clone(&state);
+    s.w.service.answer_with("get_chatgpt", move |_, _| {
+        answered.lock().expect("lock").clone()
+    });
+    let changed = |s: &mut Shell, waiting: Value| {
+        state.lock().expect("lock")["signingIn"] = waiting.clone();
+        s.w.service.send(json!({"type": "chatgpt_changed"}));
+        settle(&mut s.w.rt, |a| {
+            a.state
+                .pages
+                .get("shell:chatgpt")
+                .is_some_and(|c| c["signingIn"] == waiting && c["registered"] == true)
+                && a.state.idle()
+        });
+        s.w.rt.finish_rows();
+    };
+    changed(&mut s, json!(null));
+    press(&mut s.w, "first-run-another");
+    let sent = s.w.service.wait_request(|r| r["type"] == "sign_in_chatgpt");
+    assert_eq!(sent["another"], true);
+
+    state.lock().expect("lock")["reusing"] = json!(true);
+    changed(&mut s, json!("https://auth.example.net/waiting"));
+    assert!(shows(&mut s.w.rt, "Waiting for your browser…"));
+    assert!(shows(
+        &mut s.w.rt,
+        "If the page shows an error, cancel and sign in again."
+    ));
+    assert!(!has_key(&mut s.w.rt, "first-run-chatgpt"));
+    for key in ["first-run-reopen", "first-run-another", "first-run-cancel"] {
+        assert!(has_key(&mut s.w.rt, key), "{key}");
+    }
+    press(&mut s.w, "first-run-cancel");
+    s.w.service
+        .wait_request(|r| r["type"] == "cancel_chatgpt_sign_in");
+    changed(&mut s, json!(null));
+    assert!(has_key(&mut s.w.rt, "first-run-chatgpt"));
+}
+
+#[test]
+fn a_failed_chatgpt_sign_in_is_gone_from_the_card_and_settings_with_the_next_news() {
+    let mut s = first_run();
+    let why = "ChatGPT did not come back to Bate.";
+    s.w.service
+        .send(json!({"type": "chatgpt_changed", "error": why}));
+    settle(&mut s.w.rt, |a| {
+        a.state.pages.saves.error("settings:run:chatgpt") == Some(why) && a.state.idle()
+    });
+    s.w.rt.finish_rows();
+    assert!(shows(&mut s.w.rt, why));
+    // A new attempt or a success, begun here or elsewhere: its frame has no error.
+    s.w.service
+        .send(json!({"type": "chatgpt_changed", "error": null}));
+    settle(&mut s.w.rt, |a| {
+        a.state.pages.saves.error("settings:run:chatgpt").is_none() && a.state.idle()
+    });
+    s.w.rt.finish_rows();
+    assert!(!shows(&mut s.w.rt, why));
 }
 
 #[test]
@@ -1460,8 +1551,12 @@ fn set_up_later_puts_the_card_away_until_sign_in_is_pressed_and_is_kept() {
     });
     press(&mut s.w, "first-run-later");
     assert!(!shows(&mut s.w.rt, "Welcome to Bate"));
-    assert!(shows(&mut s.w.rt, "Today's brief"));
+    assert!(shows(
+        &mut s.w.rt,
+        "What needs you, and what your bots did."
+    ));
     assert!(has_key(&mut s.w.rt, "first-run-sign-in"));
+    assert!(shows(&mut s.w.rt, "Set up a model"));
     // Kept: the next window of this home does not show the card.
     drop(s);
     let mut next = shell_from(Setup {
@@ -1548,9 +1643,10 @@ fn a_model_server_chosen_on_the_card_is_the_model_of_the_first_bot() {
     settle(&mut s.w.rt, |a| {
         a.state.open.is_some() && a.state.loaded && a.state.idle()
     });
-    let set = s.w.service.wait_request(|r| r["type"] == "set_model");
-    assert_eq!(set["model"], "plum-1");
-    assert_eq!(set["bot"], requests_of(&s.w.service, "set_bot")[0]["bot"]);
+    let saved = &requests_of(&s.w.service, "set_provider")[0];
+    assert_eq!(saved["model"], "plum-1");
+    // The service looks the model up at each turn: the bot gets none of its own.
+    assert!(requests_of(&s.w.service, "set_model").is_empty());
 }
 
 #[test]
@@ -1578,6 +1674,428 @@ fn a_failure_while_making_the_first_bot_is_said_and_the_making_stops() {
     assert!(requests_of(&s.w.service, "set_bot").is_empty());
 }
 
+// ---- A Claude API key ----
+
+const MADE_UP_KEY: &str = "sk-ant-made-up";
+
+/// The first run with no bot, the Claude choice open and the key typed.
+fn claude() -> Shell {
+    let mut s = shell_from(Setup {
+        signed_in: false,
+        bots: false,
+        ..Setup::new()
+    });
+    press(&mut s.w, "first-claude/summary");
+    type_into(&mut s.w, "claude-key", &format!(" {MADE_UP_KEY} "));
+    s
+}
+
+/// What was asked of `check_provider`, once there are `count`.
+fn checks(s: &mut Shell, count: usize) -> Vec<Value> {
+    idle(&mut s.w);
+    let asked = requests_of(&s.w.service, "check_provider");
+    assert_eq!(asked.len(), count, "{asked:?}");
+    asked
+}
+
+fn picked(s: &mut Shell, model: &str) -> bool {
+    node_of(&mut s.w.rt, &format!("claude-pick-{model}")).expect("a model")["checked"] == true
+}
+
+#[test]
+fn the_claude_choice_asks_for_the_key_alone_and_the_console_opens_only_when_pressed() {
+    let mut s = claude();
+    assert!(!has_key(&mut s.w.rt, "first-url"));
+    assert!(!has_key(&mut s.w.rt, "claude-model"));
+    assert!(shows(
+        &mut s.w.rt,
+        "Get a key in the Claude Console. Anthropic bills you for what the key uses."
+    ));
+    assert!(s.w.rt.opened_urls().is_empty(), "nothing opens by itself");
+    press(&mut s.w, "claude-console/link-0");
+    assert_eq!(
+        s.w.rt.opened_urls(),
+        ["https://platform.claude.com/settings/keys"]
+    );
+    assert!(
+        !s.w.rt.tree().to_string().contains(MADE_UP_KEY),
+        "the key is masked"
+    );
+    // One choice is open at a time.
+    press(&mut s.w, "first-server/summary");
+    assert!(!has_key(&mut s.w.rt, "claude-key") && has_key(&mut s.w.rt, "first-url"));
+}
+
+#[test]
+fn a_claude_key_lists_its_models_is_checked_saved_and_makes_the_first_bot() {
+    let mut s = claude();
+    press(&mut s.w, "claude-continue");
+    let asked = checks(&mut s, 1);
+    assert_eq!(asked[0]["url"], "https://api.anthropic.com/v1");
+    assert_eq!(asked[0]["key"], MADE_UP_KEY);
+    assert!(asked[0].get("model").is_none());
+    assert!(picked(&mut s, "claude-sonnet-made-up"), "preselected");
+    press(&mut s.w, "claude-pick-claude-haiku-made-up");
+    assert!(picked(&mut s, "claude-haiku-made-up"));
+    assert!(!picked(&mut s, "claude-sonnet-made-up"));
+    assert!(
+        requests_of(&s.w.service, "set_provider").is_empty(),
+        "nothing is kept before it was tried"
+    );
+    press(&mut s.w, "claude-use");
+    settle(&mut s.w.rt, |a| {
+        a.state.open.is_some() && a.state.loaded && a.state.idle()
+    });
+    s.w.rt.finish_rows();
+    let tried = &requests_of(&s.w.service, "check_provider")[1];
+    assert_eq!(tried["model"], "claude-haiku-made-up");
+    let saved = &requests_of(&s.w.service, "set_provider")[0];
+    assert_eq!(saved["url"], "https://api.anthropic.com/v1");
+    assert_eq!(saved["key"], MADE_UP_KEY);
+    assert_eq!(saved["model"], "claude-haiku-made-up");
+    assert!(requests_of(&s.w.service, "set_model").is_empty());
+    assert_eq!(requests_of(&s.w.service, "create_bot").len(), 1);
+    assert_eq!(
+        s.w.rt.state().text,
+        "Say hello, then tell me three things you can do for me here."
+    );
+    assert_eq!(s.w.rt.state().forms.typed("claude-key"), None, "forgotten");
+}
+
+#[test]
+fn a_claude_key_that_fails_says_why_and_keeps_what_was_typed() {
+    let mut s = claude();
+    s.w.service.refuse(
+        "check_provider",
+        "key_refused",
+        "Anthropic does not accept this key.",
+    );
+    press(&mut s.w, "claude-continue");
+    checks(&mut s, 1);
+    assert!(shows(&mut s.w.rt, "Anthropic does not accept this key."));
+    // A key that is refused gets no name to type: the key is what is wrong.
+    assert!(!has_key(&mut s.w.rt, "claude-model"));
+    assert_eq!(
+        s.w.rt.state().forms.typed("claude-key"),
+        Some(" sk-ant-made-up ")
+    );
+    // A new key takes the words about the old one away.
+    type_into(&mut s.w, "claude-key", "x");
+    assert!(!shows(&mut s.w.rt, "does not accept"));
+}
+
+#[test]
+fn a_list_that_cannot_be_had_says_why_and_takes_a_typed_model() {
+    for (code, why) in [
+        ("unreachable", "Bate cannot reach api.anthropic.com."),
+        ("server_error", "Anthropic's server answered with an error."),
+    ] {
+        let mut s = claude();
+        s.w.service.refuse("check_provider", code, why);
+        press(&mut s.w, "claude-continue");
+        checks(&mut s, 1);
+        assert!(shows(&mut s.w.rt, why), "{why}");
+        assert!(has_key(&mut s.w.rt, "claude-continue"), "to try again");
+        type_into(&mut s.w, "claude-model", "typed-1");
+        // The check of the typed model says what is wrong with the account, and nothing is kept.
+        s.w.service.refuse(
+            "check_provider",
+            "no_credit",
+            "The account of this key has no credit.",
+        );
+        press(&mut s.w, "claude-use");
+        checks(&mut s, 2);
+        assert!(shows(&mut s.w.rt, "The account of this key has no credit."));
+        assert_eq!(s.w.rt.state().forms.typed("claude-model"), Some("typed-1"));
+        assert!(requests_of(&s.w.service, "set_provider").is_empty());
+        // Put right, the same press goes through.
+        s.w.service.answer("check_provider", json!({}));
+        press(&mut s.w, "claude-use");
+        settle(&mut s.w.rt, |a| native::first_run::needed(a) == Some(false));
+        let saved = &requests_of(&s.w.service, "set_provider")[0];
+        assert_eq!(saved["model"], "typed-1");
+    }
+}
+
+#[test]
+fn a_claude_key_is_added_replaced_and_removed_in_settings() {
+    let mut s = shell_from(Setup {
+        signed_in: false,
+        open: Some("b1"),
+        ..Setup::new()
+    });
+    press(&mut s.w, "settings");
+    settle(&mut s.w.rt, |a| {
+        a.state.pages.get("settings:provider").is_some() && a.state.idle()
+    });
+    s.w.rt.finish_rows();
+    category(&mut s.w, "claude");
+    let add = |s: &mut Shell, key: &str| {
+        type_into(&mut s.w, "claude-key", key);
+        press(&mut s.w, "claude-continue");
+        idle(&mut s.w);
+        press(&mut s.w, "claude-use");
+        settle(&mut s.w.rt, |a| {
+            a.forms.typed("claude-key").is_none() && a.state.idle()
+        });
+        s.w.rt.finish_rows();
+    };
+    add(&mut s, MADE_UP_KEY);
+    assert!(shows(&mut s.w.rt, "Key saved"));
+    assert!(!has_key(&mut s.w.rt, "claude-key"));
+    // The window knows there is a model now, wherever it said there was none.
+    settle(&mut s.w.rt, |a| native::first_run::needed(a) == Some(false));
+    press(&mut s.w, "settings-claude-replace");
+    add(&mut s, "sk-ant-made-up-two");
+    let saved = requests_of(&s.w.service, "set_provider");
+    assert_eq!(saved.last().expect("saved")["key"], "sk-ant-made-up-two");
+    assert!(shows(&mut s.w.rt, "Key saved"));
+    press(&mut s.w, "settings-claude-remove");
+    settle(&mut s.w.rt, |a| {
+        native::first_run::needed(a) == Some(true) && a.state.idle()
+    });
+    s.w.rt.finish_rows();
+    let saved = requests_of(&s.w.service, "set_provider");
+    assert_eq!(saved.last().expect("saved")["url"], "");
+    assert!(has_key(&mut s.w.rt, "claude-key"));
+    assert_eq!(s.machine.server(), None);
+}
+
+// ---- A check that is still running ----
+
+/// Presses `use_key` while the answer to the check is kept back.
+fn check_held(s: &mut Shell) {
+    press(&mut s.w, "claude-continue");
+    idle(&mut s.w);
+    s.w.service.hold("check_provider");
+    press(&mut s.w, "claude-use");
+    s.w.service
+        .wait_request(|r| r["type"] == "check_provider" && r.get("model").is_some());
+}
+
+/// The late answer comes: the Claude key was not saved.
+fn came_late(s: &mut Shell, way: &str) {
+    s.w.service.release("check_provider");
+    idle(&mut s.w);
+    for saved in requests_of(&s.w.service, "set_provider") {
+        assert!(saved["key"] != MADE_UP_KEY, "{way}: {saved}");
+    }
+}
+
+#[test]
+fn a_check_left_on_the_card_saves_nothing_and_the_key_is_forgotten() {
+    type Way = fn(&mut Shell);
+    let ways: [(&str, Way); 4] = [
+        ("Set up later", |s| press(&mut s.w, "first-run-later")),
+        ("ChatGPT", |s| press(&mut s.w, "first-run-chatgpt")),
+        ("Use this server", |s| {
+            press(&mut s.w, "first-server/summary");
+            type_into(&mut s.w, "first-url", "http://127.0.0.1:1234/v1");
+            type_into(&mut s.w, "first-model", "plum-1");
+            press(&mut s.w, "first-run-server");
+        }),
+        ("a changed key", |s| type_into(&mut s.w, "claude-key", "x")),
+    ];
+    for (way, leave) in ways {
+        let mut s = claude();
+        check_held(&mut s);
+        leave(&mut s);
+        came_late(&mut s, way);
+        if way != "a changed key" {
+            assert_eq!(s.w.rt.state().forms.typed("claude-key"), None, "{way}");
+        }
+        if way != "Use this server" {
+            assert!(requests_of(&s.w.service, "create_bot").is_empty(), "{way}");
+        }
+    }
+}
+
+#[test]
+fn a_typed_model_that_changes_ends_its_check() {
+    let mut s = claude();
+    s.w.service
+        .refuse("check_provider", "server_error", "An error.");
+    press(&mut s.w, "claude-continue");
+    checks(&mut s, 1);
+    s.w.service.answer("check_provider", json!({}));
+    type_into(&mut s.w, "claude-model", "typed-1");
+    s.w.service.hold("check_provider");
+    press(&mut s.w, "claude-use");
+    s.w.service.wait_request(|r| r["model"] == "typed-1");
+    type_into(&mut s.w, "claude-model", "2");
+    came_late(&mut s, "a changed model");
+}
+
+/// Settings, with a Claude key typed where there is no model yet.
+fn claude_in_settings() -> Shell {
+    let mut s = shell_from(Setup {
+        signed_in: false,
+        open: Some("b1"),
+        ..Setup::new()
+    });
+    press(&mut s.w, "settings");
+    settle(&mut s.w.rt, |a| {
+        a.state.pages.get("settings:provider").is_some() && a.state.idle()
+    });
+    s.w.rt.finish_rows();
+    category(&mut s.w, "claude");
+    type_into(&mut s.w, "claude-key", MADE_UP_KEY);
+    s
+}
+
+/// The typed key is checked and saved.
+fn saved_claude(s: &mut Shell) {
+    press(&mut s.w, "claude-continue");
+    idle(&mut s.w);
+    press(&mut s.w, "claude-use");
+    settle(&mut s.w.rt, |a| {
+        a.forms.typed("claude-key").is_none() && a.state.idle()
+    });
+    s.w.rt.finish_rows();
+}
+
+#[test]
+fn a_check_left_in_settings_saves_nothing_and_the_key_is_forgotten() {
+    type Way = fn(&mut Shell);
+    let ways: [(&str, Way); 3] = [
+        ("leaving Settings", |s| press(&mut s.w, "bot-b1")),
+        ("ChatGPT", |s| {
+            category(&mut s.w, "chatgpt");
+            press(&mut s.w, "settings-sign-in");
+        }),
+        ("saving a server", |s| {
+            category(&mut s.w, "model");
+            type_into(&mut s.w, "settings:url", "http://127.0.0.1:1234/v1");
+            press(&mut s.w, "settings-save");
+        }),
+    ];
+    for (way, leave) in ways {
+        let mut s = claude_in_settings();
+        check_held(&mut s);
+        leave(&mut s);
+        came_late(&mut s, way);
+        assert_eq!(s.w.rt.state().forms.typed("claude-key"), None, "{way}");
+    }
+    // Cancel, of a key that was to replace the saved one.
+    let mut s = claude_in_settings();
+    saved_claude(&mut s);
+    press(&mut s.w, "settings-claude-replace");
+    type_into(&mut s.w, "claude-key", "sk-ant-made-up-two");
+    check_held(&mut s);
+    press(&mut s.w, "settings-claude-cancel");
+    s.w.service.release("check_provider");
+    idle(&mut s.w);
+    let saved = requests_of(&s.w.service, "set_provider");
+    assert_eq!(saved.len(), 1, "{saved:?}");
+    assert_eq!(s.w.rt.state().forms.typed("claude-key"), None);
+}
+
+#[test]
+fn no_model_is_picked_while_the_check_runs() {
+    let mut s = claude();
+    check_held(&mut s);
+    s.w.rt.press_key("claude-pick-claude-haiku-made-up");
+    s.w.rt.finish_rows();
+    assert!(picked(&mut s, "claude-sonnet-made-up"));
+    assert!(!picked(&mut s, "claude-haiku-made-up"));
+    s.w.service.release("check_provider");
+}
+
+#[test]
+fn continue_is_answered_for_a_new_key_while_the_old_ones_list_is_on_its_way() {
+    let mut s = claude();
+    s.w.service.hold("check_provider");
+    press(&mut s.w, "claude-continue");
+    s.w.service.wait_request(|r| r["type"] == "check_provider");
+    type_into(&mut s.w, "claude-key", "x");
+    press(&mut s.w, "claude-continue");
+    s.w.service.release("check_provider");
+    checks(&mut s, 2);
+    assert!(picked(&mut s, "claude-sonnet-made-up"), "of the new key");
+}
+
+#[test]
+fn a_key_that_no_model_can_mend_gets_no_field_for_one() {
+    for code in [
+        "needs_workspace",
+        "redirected",
+        "no_credit",
+        "request_refused",
+    ] {
+        let mut s = claude();
+        s.w.service
+            .refuse("check_provider", code, "Why it was refused.");
+        press(&mut s.w, "claude-continue");
+        checks(&mut s, 1);
+        assert!(shows(&mut s.w.rt, "Why it was refused."), "{code}");
+        assert!(!has_key(&mut s.w.rt, "claude-model"), "{code}");
+    }
+}
+
+#[test]
+fn the_window_says_which_bots_lost_their_model_until_that_is_put_away() {
+    let mut s = shell_from(Setup {
+        open: Some("b1"),
+        ..Setup::new()
+    });
+    s.w.service
+        .send(json!({"type": "models_reset", "bots": ["Maple", "Quill", "Bram"]}));
+    barrier(&mut s.w);
+    assert!(shows(
+        &mut s.w.rt,
+        "Maple, Quill and Bram no longer use the model chosen before: it belonged to a model \
+         provider that is no longer used."
+    ));
+    press(&mut s.w, "models-reset-ok");
+    assert!(!has_key(&mut s.w.rt, "models-reset"));
+    // The service is told, so it does not say it again to the next window.
+    s.w.service
+        .wait_request(|r| r["type"] == "models_reset_seen");
+}
+
+#[test]
+fn a_saved_claude_key_is_not_shown_again_as_a_model_server() {
+    let mut s = claude_in_settings();
+    saved_claude(&mut s);
+    category(&mut s.w, "model");
+    let url = node_of(&mut s.w.rt, "settings:url").expect("the server's field");
+    assert_eq!(url["value"].as_str().unwrap_or(""), "", "{url}");
+    assert!(!has_key(&mut s.w.rt, "settings-remove-key"));
+    assert!(!shows(&mut s.w.rt, "(key saved; enter new to change)"));
+}
+
+#[test]
+fn a_card_taller_than_its_window_keeps_the_main_button_in_view_and_says_that_it_scrolls() {
+    let mut s = shell_from(Setup {
+        signed_in: false,
+        bots: false,
+        size: (640.0, 640.0),
+        ..Setup::new()
+    });
+    assert!(!has_key(&mut s.w.rt, "first-run-more"), "it all fits");
+    press(&mut s.w, "first-claude/summary");
+    type_into(&mut s.w, "claude-key", MADE_UP_KEY);
+    press(&mut s.w, "claude-continue");
+    idle(&mut s.w);
+    for _ in 0..60 {
+        s.w.rt.advance(1.0 / 60.0);
+    }
+    let button = by_key(&mut s.w.rt, "claude-use");
+    assert!(button.y >= 0.0 && button.y + button.h <= 640.0);
+    assert!(has_key(&mut s.w.rt, "first-run-more"));
+}
+
+#[test]
+fn a_first_run_too_high_for_its_window_says_that_there_is_more_below() {
+    let mut s = shell_from(Setup {
+        signed_in: false,
+        bots: false,
+        size: (640.0, 480.0),
+        ..Setup::new()
+    });
+    assert!(has_key(&mut s.w.rt, "first-run-more"));
+}
+
 // ---- A chat with no model ----
 
 #[test]
@@ -1589,6 +2107,8 @@ fn a_chat_with_no_model_says_so_with_a_sign_in_and_cannot_send() {
     });
     assert!(shows(&mut s.w.rt, "Maple has no model to answer with yet."));
     assert!(has_key(&mut s.w.rt, "sign-in"));
+    assert!(shows(&mut s.w.rt, "Set up a model"));
+    assert!(!shows(&mut s.w.rt, "Sign in"));
     assert!(
         !has_key(&mut s.w.rt, "model-chip"),
         "the model is the sign-in's"
@@ -1617,7 +2137,57 @@ fn the_sign_in_of_a_chat_closes_the_bot_and_shows_the_first_run() {
 }
 
 #[test]
-fn an_installed_agent_needs_no_sign_in_and_keeps_its_model_chip_off() {
+fn beside_a_bot_on_claude_code_the_sign_in_of_another_offers_no_second_one() {
+    let mut s = shell_from(Setup {
+        signed_in: false,
+        open: Some("b1"),
+        after: Box::new(|service| {
+            service.change(|d| {
+                d.bots[1]["agent"] = json!(["claude-agent-acp"]);
+                d.bots[1]["wholeDisk"] = json!(true);
+            });
+        }),
+        ..Setup::new()
+    });
+    assert!(
+        !has_key(&mut s.w.rt, "model-chip"),
+        "the model is the sign-in's"
+    );
+    press(&mut s.w, "sign-in");
+    assert!(shows(&mut s.w.rt, "Welcome to Bate"));
+    assert!(has_key(&mut s.w.rt, "first-run-chatgpt"));
+    assert!(!has_key(&mut s.w.rt, "first-claude-plan/summary"));
+    assert!(shows(
+        &mut s.w.rt,
+        "This bot can use Claude Code too: choose it in the bot's Settings, under Engine."
+    ));
+}
+
+#[test]
+fn an_agents_model_is_asked_for_and_not_said_to_be_in_use() {
+    let mut s = shell_from(Setup {
+        open: Some("b1"),
+        after: Box::new(|service| {
+            service.change(|d| {
+                d.bots[0]["agent"] = json!(["scout-agent", "--acp"]);
+                d.bots[0]["model"] = json!("model-one");
+            });
+        }),
+        ..Setup::new()
+    });
+    assert_eq!(
+        node_of(&mut s.w.rt, "model-chip").expect("the chip")["tooltip"],
+        "Bate asks this bot's agent for model-one. Other bots keep their own."
+    );
+    press(&mut s.w, "model-chip");
+    assert!(shows(
+        &mut s.w.rt,
+        "This bot's agent takes only model names it knows."
+    ));
+}
+
+#[test]
+fn an_installed_agent_needs_no_sign_in_and_has_its_model_chip() {
     let mut s = shell_from(Setup {
         signed_in: false,
         open: Some("b1"),
@@ -1628,6 +2198,7 @@ fn an_installed_agent_needs_no_sign_in_and_keeps_its_model_chip_off() {
     });
     assert!(!shows(&mut s.w.rt, "has no model to answer with yet."));
     assert!(!has_key(&mut s.w.rt, "sign-in"));
+    assert!(has_key(&mut s.w.rt, "model-chip"));
 }
 
 #[test]
@@ -1727,6 +2298,7 @@ fn a_quiet_notifier_says_nothing_and_a_window_not_made_ready_is_not_followed() {
                     &native::chat::Question {
                         question: "q".into(),
                         title: "t".into(),
+                        detail: None,
                         options: vec![],
                         kind: None,
                         target: None,
@@ -1772,6 +2344,7 @@ fn a_talk_key_recorded_in_settings_is_kept_for_the_next_start_and_clear_turns_it
     });
     in_front(&mut s, true);
     open_settings(&mut s);
+    category(&mut s.w, "voice");
     press(&mut s.w, "settings-talk-shortcut");
     assert!(s.w.rt.key_down(&KeyEvent::new("t").ctrl().alt()));
     s.w.rt.finish_rows();
@@ -1797,6 +2370,7 @@ fn a_talk_key_another_app_holds_is_told_in_settings_and_the_old_one_stays() {
     in_front(&mut s, true);
     s.keys.refuse("ctrl+alt+j");
     open_settings(&mut s);
+    category(&mut s.w, "voice");
     press(&mut s.w, "settings-talk-shortcut");
     assert!(s.w.rt.key_down(&KeyEvent::new("j").ctrl().alt()));
     s.w.rt.finish_rows();
@@ -1915,5 +2489,271 @@ fn the_notices_of_a_chat_look_as_the_page_draws_them() {
     run_script(
         "shell/sign-in-notice",
         &["--signed-out", "--snapshots", "tests/snapshots"],
+    );
+}
+
+// ---- Found without luck: the menu bar, the offer, the draft ----
+
+/// The service keeps no shortcut, and neither switch is on.
+/// No shortcut is kept until one is set, as the service would say it.
+fn no_shortcut(service: &Fixture) {
+    let kept = Arc::new(Mutex::new(
+        json!({"shortcut": null, "selection": false, "screenshot": false}),
+    ));
+    let read = Arc::clone(&kept);
+    service.answer_with("get_quick_ask", move |_, _| {
+        read.lock().expect("lock").clone()
+    });
+    service.answer_with("set_quick_ask", move |_, request| {
+        let mut now = kept.lock().expect("lock");
+        now["shortcut"] = request["shortcut"].clone();
+        Reply {
+            data: now.clone(),
+            then: vec![json!({"type": "quick_ask_changed"})],
+        }
+    });
+}
+
+const OFFER: &str = "quick-offer";
+
+#[test]
+fn ask_bate_in_the_menu_bar_opens_the_panel_without_a_shortcut() {
+    let mut s = shell_from(Setup {
+        after: Box::new(no_shortcut),
+        ..Setup::new()
+    });
+    assert!(s.keys.held().is_empty());
+    assert!(s.w.rt.press_tray_item(&["Quick Ask…"]));
+    let p = panel_of(&s);
+    assert!(p.is_open());
+    settle_panel(&p);
+    assert!(has_key(&mut p.runtime(), "quick-text"));
+    // Pressed again, the panel that is open stays.
+    assert!(s.w.rt.press_tray_item(&["Quick Ask…"]));
+    assert!(Rc::ptr_eq(&p, &panel_of(&s)));
+}
+
+#[test]
+fn the_offer_of_a_shortcut_suggests_a_free_one_and_is_answered_once() {
+    let home = Home::new("offer");
+    let offered = |keys: RecordedKeys| {
+        shell_from(Setup {
+            open: Some("b1"),
+            home: Some(home.0.clone()),
+            keys,
+            after: Box::new(no_shortcut),
+            ..Setup::new()
+        })
+    };
+    // Another app holds the first candidate.
+    let keys = RecordedKeys::default();
+    keys.refuse("alt+shift+space");
+    let mut s = offered(keys);
+    assert!(shows(
+        &mut s.w.rt,
+        "Quick Ask from any app: ⌃⇧Space. Selected text and screenshots stay off."
+    ));
+    // The probe holds nothing.
+    assert!(s.keys.held().is_empty());
+    assert!(requests_of(&s.w.service, "set_quick_ask").is_empty());
+    assert!(s.w.rt.press_key("quick-offer-set"));
+    let set = s.w.service.wait_request(|r| r["type"] == "set_quick_ask");
+    assert_eq!(set["shortcut"], "Ctrl+Shift+Space");
+    assert_eq!(s.keys.held(), ["ctrl+shift+space"]);
+    idle(&mut s.w);
+    assert!(!has_key(&mut s.w.rt, OFFER));
+    // What the service then says it keeps is what was set: the key stays held.
+    barrier(&mut s.w);
+    idle(&mut s.w);
+    assert_eq!(s.keys.held(), ["ctrl+shift+space"]);
+    drop(s);
+    // Answered: not offered again, though no shortcut is kept.
+    let mut s = offered(RecordedKeys::default());
+    assert!(!has_key(&mut s.w.rt, OFFER));
+}
+
+#[test]
+fn an_answer_asked_before_set_does_not_let_the_new_key_go() {
+    let home = Home::new("offer-late");
+    let mut s = shell_from(Setup {
+        open: Some("b1"),
+        home: Some(home.0.clone()),
+        after: Box::new(no_shortcut),
+        ..Setup::new()
+    });
+    // The service is asked what it keeps, and its answer is on the way when Set is pressed. It
+    // is busy with that: what it says of the Set comes after.
+    s.w.service.hold("get_quick_ask");
+    s.w.service
+        .answer("set_quick_ask", json!({"shortcut": "Alt+Shift+Space"}));
+    s.w.service.hold("set_quick_ask");
+    s.w.service.send(json!({"type": "quick_ask_changed"}));
+    barrier(&mut s.w);
+    assert!(s.w.rt.press_key("quick-offer-set"));
+    s.w.service.wait_request(|r| r["type"] == "set_quick_ask");
+    assert_eq!(s.keys.held(), ["alt+shift+space"]);
+    // The service answers in the order it was asked: the old answer first.
+    s.w.service.release("get_quick_ask");
+    barrier(&mut s.w);
+    assert_eq!(s.keys.held(), ["alt+shift+space"]);
+    // Then the Set: the frame that says so, and its reply.
+    s.w.service
+        .answer("get_quick_ask", json!({"shortcut": "Alt+Shift+Space"}));
+    s.w.service.send(json!({"type": "quick_ask_changed"}));
+    s.w.service.release("set_quick_ask");
+    idle(&mut s.w);
+    barrier(&mut s.w);
+    idle(&mut s.w);
+    assert_eq!(s.keys.held(), ["alt+shift+space"]);
+    assert!(!has_key(&mut s.w.rt, OFFER));
+}
+
+#[test]
+fn not_now_ends_the_offer_and_change_opens_the_setting() {
+    for (button, settings) in [("quick-offer-not-now", false), ("quick-offer-change", true)] {
+        let home = Home::new(button);
+        let offered = || {
+            shell_from(Setup {
+                open: Some("b1"),
+                home: Some(home.0.clone()),
+                after: Box::new(no_shortcut),
+                ..Setup::new()
+            })
+        };
+        let mut s = offered();
+        assert!(s.w.rt.press_key(button), "{button} is there");
+        idle(&mut s.w);
+        assert!(!has_key(&mut s.w.rt, OFFER));
+        assert_eq!(
+            s.w.rt.state().screen == native::app::Screen::Settings,
+            settings
+        );
+        assert!(requests_of(&s.w.service, "set_quick_ask").is_empty());
+        drop(s);
+        let mut s = offered();
+        assert!(!has_key(&mut s.w.rt, OFFER));
+    }
+}
+
+#[test]
+fn no_shortcut_is_offered_before_a_bot_can_answer() {
+    let mut s = shell_from(Setup {
+        signed_in: false,
+        open: Some("b1"),
+        after: Box::new(no_shortcut),
+        ..Setup::new()
+    });
+    assert!(!has_key(&mut s.w.rt, OFFER));
+}
+
+#[test]
+fn escape_closes_the_panel_and_keeps_the_draft_until_it_is_sent() {
+    let mut s = shell();
+    let p = open_panel(&mut s);
+    choose_in(&p, "quick-bot", "Quill");
+    panel_type(&p, "Which plums");
+    assert!(p.runtime().key_down(&KeyEvent::new("Escape")));
+    let q = open_panel(&mut s);
+    assert!(!Rc::ptr_eq(&p, &q));
+    assert_eq!(
+        node_of(&mut q.runtime(), "quick-text").expect("the box")["value"],
+        "Which plums"
+    );
+    assert_eq!(chosen(&mut q.runtime(), "quick-bot"), "Quill");
+}
+
+#[test]
+fn the_answer_can_be_copied_and_a_sent_question_leaves_no_draft() {
+    let mut s = shell();
+    let p = open_panel(&mut s);
+    panel_type(&p, "Which plums?");
+    panel_press(&p, "quick-send");
+    settle(&mut p.runtime(), |a| {
+        a.state.idle() && quick_ask::is_asked(a)
+    });
+    assert!(!has_key(&mut p.runtime(), "quick-copy"));
+    s.w.service.say(
+        "b1",
+        json!({"type": "text", "delta": "The late blue ones."}),
+    );
+    settle(&mut p.runtime(), quick_ask::ready);
+    p.runtime().finish_rows();
+    panel_press(&p, "quick-copy");
+    assert_eq!(
+        p.runtime().clipboard().as_deref(),
+        Some("The late blue ones.")
+    );
+    press_shortcut(&mut s);
+    let q = open_panel(&mut s);
+    assert_eq!(
+        node_of(&mut q.runtime(), "quick-text").expect("the box")["value"],
+        ""
+    );
+}
+
+#[test]
+fn an_offer_is_answered_only_by_a_shortcut_that_was_saved() {
+    let home = Home::new("offer-save");
+    let offered = |after: fn(&Fixture)| {
+        shell_from(Setup {
+            open: Some("b1"),
+            home: Some(home.0.clone()),
+            after: Box::new(after),
+            ..Setup::new()
+        })
+    };
+    // Another app takes the suggested one between the offer and the press: another is suggested.
+    let mut s = offered(|service| {
+        no_shortcut(service);
+        service.refuse("set_quick_ask", "failed", "The disk is full.");
+    });
+    s.keys.refuse("alt+shift+space");
+    assert!(s.w.rt.press_key("quick-offer-set"));
+    s.w.rt.finish_rows();
+    assert!(shows(&mut s.w.rt, "Quick Ask from any app: ⌃⇧Space."));
+    // The service does not save it: the offer is made again the next time.
+    assert!(s.w.rt.press_key("quick-offer-set"));
+    s.w.service.wait_request(|r| r["type"] == "set_quick_ask");
+    idle(&mut s.w);
+    assert!(s.keys.held().is_empty(), "a refused save lets the key go");
+    drop(s);
+    let s = offered(no_shortcut);
+    let mut s = s;
+    assert!(has_key(&mut s.w.rt, OFFER));
+}
+
+#[test]
+fn a_shortcut_already_kept_ends_the_offer_for_good() {
+    let home = Home::new("offer-settings");
+    let offered = |after: fn(&Fixture)| {
+        shell_from(Setup {
+            open: Some("b1"),
+            home: Some(home.0.clone()),
+            after: Box::new(after),
+            ..Setup::new()
+        })
+    };
+    drop(offered(|_| {}));
+    let mut s = offered(no_shortcut);
+    assert!(!has_key(&mut s.w.rt, OFFER));
+}
+
+#[test]
+fn a_question_sent_and_then_closed_does_not_come_back_as_unsent() {
+    let mut s = shell();
+    // The service's answer to the question is late.
+    s.w.service.hold("prompt");
+    let p = open_panel(&mut s);
+    panel_type(&p, "Which plums?");
+    panel_press(&p, "quick-send");
+    let service = &s.w.service;
+    settle(&mut p.runtime(), |_| {
+        !requests_of(service, "prompt").is_empty()
+    });
+    assert!(p.runtime().key_down(&KeyEvent::new("Escape")));
+    let q = open_panel(&mut s);
+    assert_eq!(
+        node_of(&mut q.runtime(), "quick-text").expect("the box")["value"],
+        ""
     );
 }

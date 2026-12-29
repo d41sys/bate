@@ -1,6 +1,6 @@
 //! Every `appd` a test starts is built here, with stand-ins for what reaches the owner's apps:
 //! `osascript` (Mail, Calendar, Notes, Messages), `shortcuts`, `open`, the iMessage send command
-//! and database, and the Trash. A test that forgets its own fails; it never reaches the real one.
+//! and database, the Trash, the clock and the Mac's power. A test that forgets its own fails; it never reaches the real one.
 
 use std::ffi::OsStr;
 use std::fs;
@@ -42,6 +42,11 @@ pub fn appd_at(program: impl AsRef<OsStr>, dir: &Path) -> Command {
         command.env(variable, path);
     }
     command.env("APPD_TRASH", own.join("Trash"));
+    // The clock and the Mac's power are the test's: it moves time by writing `clock`, says what
+    // the Mac runs on in `power/`, and no test keeps the owner's Mac awake.
+    fs::create_dir_all(own.join("power")).unwrap();
+    command.env("APPD_CLOCK", own.join("clock"));
+    command.env("APPD_POWER", own.join("power"));
     // No database is there: the owner's Messages are not read.
     command.env("BATE_IMESSAGE_DB", own.join("chat.db"));
     command

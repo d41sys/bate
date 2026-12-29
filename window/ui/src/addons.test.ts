@@ -49,15 +49,15 @@ test("a connector's line says off, failed with why, or waiting for the sign-in",
 test("a connector's row says on for how many bots, and how many need a look", () => {
   const c: Connector = { name: "n", enabled: true, transport: { type: "http", url: "https://a.b/mcp" }, oauth: true, signedIn: true };
   const copies = [c, c, c, c, { ...c, enabled: false }, { ...c, signedIn: false }];
-  assert.deepEqual(connectorSummary(copies, 6), { text: "On for 5 of 6 bots", problems: 1 });
-  assert.equal(connectorSummary(copies, 8).text, "On for 5 of 6 bots that have it");
-  assert.equal(connectorSummary([c], 1).text, "On for 1 of 1 bot");
+  assert.deepEqual(connectorSummary(copies, ["a", "b", "c", "d", "e"], 6), { text: "On for 5 of 6 bots", problems: 1 });
+  assert.equal(connectorSummary(copies, ["a", "b", "c", "d", "e"], 8).text, "On for 5 of 8 bots");
 });
 
-test("a skill's row says on for how many of the bots that have it", () => {
-  const on = { name: "pdf", description: "", enabled: true };
-  assert.equal(onFor([on, { ...on, enabled: false }], 2), "On for 1 of 2 bots");
-  assert.equal(onFor([{ ...on, enabled: false }, { ...on, enabled: false }], 3), "On for 0 of 2 bots that have it");
+test("a skill's row says which bots it is on for", () => {
+  assert.equal(onFor([], 3), "On for none of your bots");
+  assert.equal(onFor(["Maple"], 3), "On for Maple");
+  assert.equal(onFor(["Maple", "Quill"], 3), "On for 2 of 3 bots");
+  assert.equal(onFor(["Maple", "Quill"], 2), "On for all your bots");
 });
 
 test("an author is shown as a claim, and nothing is shown without one", () => {

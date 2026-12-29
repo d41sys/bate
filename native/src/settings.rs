@@ -8,7 +8,9 @@
 //! with more in them are in `settings_*`.
 
 use crate::app::{App, Screen};
+use crate::claude_key;
 use crate::controls::{self, words};
+use crate::first_run;
 use crate::forms::{self, Kind};
 use crate::notify::{self, Policy as NotificationPolicy};
 use crate::resource::Resource;
@@ -25,7 +27,9 @@ use crate::zone::Zone;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::time::Duration;
-use weft::{Act, Align, Cx, Edges, El, Justify, Role, SchemeChoice, Shadow, col, rich, row, span};
+use weft::{
+    Act, Align, Cx, Edges, El, Justify, Role, SchemeChoice, col, rich, row, span, wrap_row,
+};
 
 type V = El<App>;
 
@@ -64,6 +68,9 @@ const QUIET_START: &str = "settings:quiet-start";
 const QUIET_END: &str = "settings:quiet-end";
 const SAVE: &str = "settings:run:save";
 const REMOVE: &str = "settings:run:remove";
+const REMOVE_CLAUDE: &str = "settings:run:claude-remove";
+/// Open while a saved Claude key is being replaced.
+pub(crate) const REPLACE_KEY: &str = "settings:claude:replace";
 const LOOK: &str = "settings:run:look";
 const SIGN: &str = "settings:run:chatgpt";
 const NOTIFY_LEVEL: &str = "settings:run:notify-level";
@@ -76,6 +83,8 @@ const REPORT: &str = "settings:run:report";
 pub enum Section {
     Appearance,
     ChatGpt,
+    Claude,
+    ClaudePlan,
     Model,
     Devices,
     Helper,
@@ -83,32 +92,55 @@ pub enum Section {
     Voice,
     Shortcuts,
     Vault,
+    General,
     Updates,
     Notifications,
     Report,
 }
 
 impl Section {
-    pub const ALL: [Section; 12] = [
+    /// Every category, those of one [`Section::part`] together.
+    pub const ALL: [Section; 15] = [
         Section::Appearance,
-        Section::ChatGpt,
-        Section::Model,
-        Section::Devices,
-        Section::Helper,
+        Section::General,
+        Section::Notifications,
+        Section::Shortcuts,
         Section::Quick,
         Section::Voice,
-        Section::Shortcuts,
+        Section::ChatGpt,
+        Section::Claude,
+        Section::ClaudePlan,
+        Section::Model,
         Section::Vault,
+        Section::Devices,
+        Section::Helper,
         Section::Updates,
-        Section::Notifications,
         Section::Report,
     ];
+
+    /// The part of the list the category stands under.
+    pub fn part(self) -> &'static str {
+        match self {
+            Section::Appearance
+            | Section::General
+            | Section::Notifications
+            | Section::Shortcuts
+            | Section::Quick
+            | Section::Voice => "App",
+            Section::ChatGpt | Section::Claude | Section::ClaudePlan | Section::Model => "Models",
+            Section::Vault | Section::Devices | Section::Helper => "Data and devices",
+            Section::Updates | Section::Report => "Help",
+        }
+    }
 
     /// What the group is keyed by (`group-<id>`).
     pub fn id(self) -> &'static str {
         match self {
             Section::Appearance => "appearance",
+            Section::General => "general",
             Section::ChatGpt => "chatgpt",
+            Section::Claude => "claude",
+            Section::ClaudePlan => "claude-plan",
             Section::Model => "model",
             Section::Devices => "devices",
             Section::Helper => "helper",
@@ -125,7 +157,10 @@ impl Section {
     pub fn title(self) -> &'static str {
         match self {
             Section::Appearance => "Appearance",
+            Section::General => "General",
             Section::ChatGpt => "ChatGPT",
+            Section::Claude => "Claude API key",
+            Section::ClaudePlan => "Claude plan",
             Section::Model => "Model server",
             Section::Devices => "Other devices",
             Section::Helper => "Bate Helper",
@@ -276,12 +311,21 @@ pub fn enter(app: &mut App) -> Vec<String> {
     watch(app, QUICK, "get_quick_ask", &["quick_ask_changed"]);
     watch(
         app,
+        crate::settings_general::AWAKE,
+        "get_awake",
+        &["awake_changed"],
+    );
+    watch(
+        app,
         SHORTCUTS,
         "get_shortcuts_folder",
         &["shortcuts_folder_changed"],
     );
     watch(app, vault::VAULT, "get_vault", &["vault_changed"]);
     watch(app, UPDATE, "get_update", &["update_changed"]);
+    if app.settings.current == Section::ClaudePlan {
+        crate::claude_plan::look(app);
+    }
     watch(
         app,
         NOTIFICATIONS,
@@ -292,51 +336,22 @@ pub fn enter(app: &mut App) -> Vec<String> {
     Vec::new()
 }
 
-/// Settings is opened at `section`, from the palette or a link: the list marks it and the scroller
-/// goes to it.
+/// Settings is opened at `section`, from the palette or a link: that category is the one shown.
 pub fn open_at(app: &mut App, act: &mut Act, section: Section) {
     app.go(Screen::Settings);
+    show(app, act, section);
+}
+
+/// Where the top of the page is, for `show`.
+const TOP: &str = "settings-top";
+
+/// Shows the category `section`, from its top.
+fn show(app: &mut App, act: &mut Act, section: Section) {
     app.settings.current = section;
-    jump(act, section);
-}
-
-/// The scroller goes to the group of `section`, its heading at the top of the page, or as high as
-/// the page lets it. The scroller only moves as little as it takes to bring something into view,
-/// and something taller than the view in by its start: so it goes to the end first (to a box that
-/// is far below everything), then to the anchor of the group, a box as tall as the window that
-/// starts at the group, which comes in by its start unless it is in view, as it is at the end only
-/// when the page cannot go further.
-fn jump(act: &mut Act, section: Section) {
-    act.scroll_into_view(END);
-    act.scroll_into_view(format!("anchor-{}", section.id()));
-}
-
-/// Where the end of the page is, for `jump`.
-const END: &str = "anchor-end";
-
-/// `group` with its anchor: a box as tall as the window, out of the flow, that starts `--space-2`
-/// above the group, where the first group is in the page. The last group has the end's too.
-fn anchored(cx: &Cx, section: Section, group: V) -> V {
-    let height = cx.size().1;
-    let mut wrap = col().child(
-        weft::el()
-            .key(format!("anchor-{}", section.id()))
-            .absolute()
-            .left(0.0)
-            .top(-SPACE_2)
-            .size(1.0, height),
-    );
-    if section == Section::Report {
-        wrap = wrap.child(
-            weft::el()
-                .key(END)
-                .absolute()
-                .left(0.0)
-                .top(height * 100.0)
-                .size(1.0, height),
-        );
+    if section == Section::ClaudePlan {
+        crate::claude_plan::look(app);
     }
-    wrap.child(group)
+    act.scroll_into_view(TOP);
 }
 
 /// The other devices are asked for again (they pair from their side). It does nothing unless
@@ -508,101 +523,143 @@ pub fn small(k: &Tokens, key: &str, label: &str, kind: Kind, enabled: bool) -> V
 
 // ---- The screen ----
 
-/// What is under the header ("Settings", drawn by the sheet): the list of sections, which stays
-/// in sight, and every section in one scroll.
+/// What is under the header ("Settings", drawn by the sheet): the list of categories, which stays
+/// in sight, and the one that is shown.
 pub fn screen(app: &App, cx: &Cx, k: &Tokens) -> V {
-    let mut sections = vec![
-        anchored(cx, Section::Appearance, appearance(app, cx, k)),
-        anchored(cx, Section::ChatGpt, chatgpt(app, k)),
-        anchored(cx, Section::Model, model(app, k)),
-    ];
-    let mut devices = devices::groups(app, k).into_iter();
-    let first = devices.next().expect("the devices group");
-    let mut together = col().child(anchored(cx, Section::Devices, first));
-    // The paired devices follow the group, `--space-5` below it, as any group does.
-    for more in devices {
-        together = together.gap(SPACE_5).child(more);
-    }
-    sections.push(together);
-    sections.push(anchored(cx, Section::Helper, helper::group(app, k)));
-    sections.push(anchored(cx, Section::Quick, quick::group(app, cx, k)));
-    sections.push(anchored(cx, Section::Voice, voice::group(app, cx, k)));
-    sections.push(anchored(cx, Section::Shortcuts, shortcuts::group(app, k)));
-    sections.push(anchored(cx, Section::Vault, vault::group(app, k)));
-    sections.push(anchored(cx, Section::Updates, updates::group(app, k)));
-    sections.push(anchored(
-        cx,
-        Section::Notifications,
-        notifications(app, cx, k),
-    ));
-    sections.push(anchored(cx, Section::Report, report(app, k)));
+    let section = match app.settings.current {
+        Section::Appearance => appearance(app, cx, k),
+        Section::General => crate::settings_general::group(app, k),
+        Section::ChatGpt => chatgpt(app, k),
+        Section::Claude => claude(cx, app, k),
+        Section::ClaudePlan => forms::group(
+            k,
+            Section::ClaudePlan.id(),
+            Section::ClaudePlan.title(),
+            vec![
+                crate::controls::words(crate::claude_plan::CHOICE, SIZE_UI, LEADING, k.fg)
+                    .pad_xy(0.0, SPACE_2),
+                crate::claude_plan::steps(app, k, None).pad_xy(0.0, SPACE_2),
+            ],
+        ),
+        Section::Model => model(cx, app, k),
+        // The paired devices follow their group, `--space-5` below it, as any group does.
+        Section::Devices => col().gap(SPACE_5).children(devices::groups(app, k)),
+        Section::Helper => helper::group(app, k),
+        Section::Quick => quick::group(app, cx, k),
+        Section::Voice => voice::group(app, cx, k),
+        Section::Shortcuts => shortcuts::group(cx, app, k),
+        Section::Vault => vault::group(app, k),
+        Section::Updates => updates::group(app, k),
+        Section::Notifications => notifications(app, cx, k),
+        Section::Report => report(app, k),
+    };
     // The list starts `--space-2` left of the content, so that the words of its rows start at its
     // edge; the content starts `--space-2` lower, which is the page's own offset.
-    row()
+    // Too narrow for the list beside the settings, its buttons go in lines above them.
+    let narrow = cx.size().0 < NARROW_W;
+    let shell = if narrow { col() } else { row() };
+    // The list and the category are together the column every page has, so that the list's words
+    // start at the title's edge.
+    let shell = shell
         .key("settings")
+        .enter(crate::controls::arrive())
         .grow(1.0)
         .h(0.0)
-        .pad_edges(Edges {
-            top: 0.0,
-            right: 0.0,
-            bottom: 0.0,
-            left: SPACE_5 - SPACE_2,
-        })
+        .w_full()
+        .max_w(THREAD_W + 2.0 * SPACE_5)
+        .pad_xy(SPACE_5 - SPACE_2, 0.0)
         .gap(SPACE_5)
-        .child(nav(app, k))
+        .child(nav(app, k, narrow))
         .child(
-            col()
-                .key(PAGE)
-                .grow(1.0)
-                .w(0.0)
-                .h_full()
-                .scroll_y()
-                .pad_edges(Edges {
-                    top: SPACE_2,
-                    right: SPACE_5,
-                    bottom: SPACE_5,
-                    left: 0.0,
-                })
-                .child(col().w_full().max_w(THREAD_W).child(forms::stack(sections))),
-        )
+            // In a column it takes the height left, beside the list the width left.
+            if narrow {
+                col().h(0.0).w_full()
+            } else {
+                col().w(0.0).h_full()
+            }
+            .key(PAGE)
+            .grow(1.0)
+            .scroll_y()
+            .pad_edges(Edges {
+                // The heading's words are on the line of the list's first row.
+                top: (CONTROL_H - LEADING) / 2.0,
+                right: SPACE_2,
+                bottom: SPACE_5,
+                left: 0.0,
+            })
+            .child(
+                col()
+                    .w_full()
+                    .max_w(THREAD_W)
+                    .child(weft::el().key(TOP).h(0.0).shrink(0.0))
+                    .child(forms::stack(vec![section])),
+            ),
+        );
+    col().grow(1.0).h(0.0).align(Align::Center).child(shell)
 }
 
 /// `.settings nav`: a button for each section, the one shown marked.
-fn nav(app: &App, k: &Tokens) -> V {
-    let mut list = col()
+fn nav(app: &App, k: &Tokens, narrow: bool) -> V {
+    let list = if narrow {
+        wrap_row().line_gap(SPACE_0)
+    } else {
+        // A short window scrolls the list, so that its end stays reachable by the pointer.
+        col().w(NAV_W + SPACE_2).h_full().scroll_y()
+    };
+    let mut list = list
         .key("settings-nav")
         .role(Role::Group)
         .label("Settings sections")
-        .w(NAV_W + SPACE_2)
         .shrink(0.0)
         .gap(SPACE_0);
+    let mut part = "";
     for section in Section::ALL {
+        // The first part needs no name: it is what Settings opens on, level with its heading. A
+        // narrow window wraps the list into lines, where a heading would read as a category.
+        if section.part() != part {
+            if !narrow && !part.is_empty() {
+                list = list.child(
+                    words(section.part(), SIZE_SMALL, LEADING_SMALL, k.fg_muted)
+                        .weight(WEIGHT_STRONG)
+                        .role(Role::Heading)
+                        .pad_edges(Edges {
+                            top: SPACE_3,
+                            right: SPACE_2,
+                            bottom: SPACE_1,
+                            left: SPACE_2,
+                        }),
+                );
+            }
+            part = section.part();
+        }
         let current = section == app.settings.current;
-        list = list.child(
-            controls::button(
-                k,
-                format!("settings-nav-{}", section.id()),
-                section.title(),
-                false,
-            )
-            .checked(current)
-            .w_full()
-            .min_h(CONTROL_H)
-            .pad_xy(SPACE_2, 0.0)
-            .gap(SPACE_2)
-            .justify(Justify::Start)
-            .fill(if current {
-                k.bg_current
+        let button = controls::button(
+            k,
+            format!("settings-nav-{}", section.id()),
+            section.title(),
+            false,
+        )
+        .checked(current)
+        .min_h(CONTROL_H)
+        .pad_xy(SPACE_2, 0.0)
+        .gap(SPACE_2)
+        .justify(Justify::Start)
+        .fill(weft::Color::TRANSPARENT)
+        .hover_fill(if current {
+            weft::Color::TRANSPARENT
+        } else {
+            k.bg_hover
+        })
+        .on_press_with(move |app: &mut App, act| show(app, act, section))
+        .children(current.then(|| controls::chosen(k, "settings-nav", section.id())))
+        .child(
+            words(section.title(), SIZE_UI, LEADING, k.fg).weight(if current {
+                WEIGHT_STRONG
             } else {
-                weft::Color::TRANSPARENT
-            })
-            .hover_fill(k.bg_hover)
-            .on_press_with(move |app: &mut App, act| {
-                app.settings.current = section;
-                jump(act, section);
-            })
-            .child(words(section.title(), SIZE_UI, LEADING, k.fg).weight(400)),
+                400
+            }),
         );
+        list = list.child(if narrow { button } else { button.w_full() });
     }
     list
 }
@@ -650,12 +707,6 @@ fn appearance(app: &App, cx: &Cx, k: &Tokens) -> V {
 // ---- ChatGPT ----
 
 #[derive(Debug, Deserialize)]
-struct Chatgpt {
-    #[serde(rename = "signedIn")]
-    signed_in: bool,
-}
-
-#[derive(Debug, Deserialize)]
 struct Keychain {
     refused: bool,
 }
@@ -690,27 +741,38 @@ fn chatgpt(app: &App, k: &Tokens) -> V {
     rows.extend(loading(app, k, CHATGPT));
     rows.extend(load_problem(app, k, CHATGPT));
     rows.extend(keychain_notice(app, k));
-    match app
-        .state
-        .pages
-        .value::<Chatgpt>(CHATGPT)
-        .map(|c| c.signed_in)
-    {
-        Some(true) => rows.push(forms::setting(
-            k,
-            "Signed in",
-            Some("Every bot runs on your ChatGPT plan, not on the model server."),
-            small(k, "settings-sign-out", "Sign out", Kind::Fill, true).on_press(
-                |app: &mut App| {
-                    app.run(SIGN, "sign_out_chatgpt", json!({}), &[CHATGPT]);
-                },
-            ),
-        )),
-        Some(false) => {
+    let sign = app.state.pages.value::<first_run::ChatGpt>(CHATGPT);
+    let waiting = sign.as_ref().and_then(|c| c.signing_in.as_deref());
+    match sign.as_ref().map(|c| c.signed_in) {
+        Some(true) => {
+            let mut buttons = vec![
+                small(k, "settings-sign-out", "Sign out", Kind::Fill, true).on_press(
+                    |app: &mut App| {
+                        app.run(SIGN, "sign_out_chatgpt", json!({}), &[CHATGPT]);
+                    },
+                ),
+            ];
+            if waiting.is_none() {
+                buttons.push(first_run::another_account(
+                    k,
+                    "settings-another",
+                    "Use another account",
+                    SIGN,
+                ));
+            }
             rows.push(forms::setting(
                 k,
-                "Not signed in",
-                Some("Bots then run on your ChatGPT plan. The sign-in happens in your browser."),
+                "Signed in",
+                Some(if claude_saved(app) {
+                    "Every bot runs on your ChatGPT plan, not on your Claude key."
+                } else {
+                    "Every bot runs on your ChatGPT plan, not on the model server."
+                }),
+                forms::actions(buttons),
+            ));
+        }
+        Some(false) if waiting.is_none() => {
+            let mut buttons = vec![
                 small(
                     k,
                     "settings-sign-in",
@@ -719,15 +781,128 @@ fn chatgpt(app: &App, k: &Tokens) -> V {
                     true,
                 )
                 .on_press(|app: &mut App| {
+                    claude_key::end(app);
                     app.sign_in(SIGN, "sign_in_chatgpt", json!({}));
                 }),
+            ];
+            if sign.as_ref().is_some_and(|c| c.registered) {
+                buttons.push(first_run::another_account(
+                    k,
+                    "settings-another",
+                    "Use another account",
+                    SIGN,
+                ));
+            }
+            rows.push(forms::setting(
+                k,
+                "Not signed in",
+                Some(if claude_saved(app) {
+                    "Bots without a profile or an installed agent then run on your ChatGPT plan, \
+                     not on your Claude key. The sign-in happens in your browser."
+                } else {
+                    "Bots then run on your ChatGPT plan. The sign-in happens in your browser."
+                }),
+                forms::actions(buttons),
             ));
         }
-        None => {}
+        _ => {}
+    }
+    if let Some(url) = waiting {
+        let reusing = sign.as_ref().is_some_and(|c| c.reusing);
+        rows.push(first_run::chatgpt_waiting(
+            k, None, "settings", SIGN, url, reusing,
+        ));
     }
     rows.extend(run_problem(app, k, &run_key("keychain")));
     rows.extend(run_problem(app, k, SIGN));
     forms::group(k, Section::ChatGpt.id(), Section::ChatGpt.title(), rows)
+}
+
+// ---- Claude API key ----
+
+/// Whether the saved model server is Anthropic's, with a key.
+fn claude_saved(app: &App) -> bool {
+    app.state
+        .pages
+        .value::<Provider>(PROVIDER)
+        .is_some_and(|provider| {
+            let url = provider.url.as_deref().filter(|_| !provider.from_env);
+            url.is_some_and(claude_key::is_anthropic) && provider.has_key
+        })
+}
+
+/// A saved key with its two changes, or the fields that add one. The key is the model server's:
+/// there is one of the two at a time.
+fn claude(cx: &Cx, app: &App, k: &Tokens) -> V {
+    let mut rows = Vec::new();
+    rows.extend(loading(app, k, PROVIDER));
+    rows.extend(load_problem(app, k, PROVIDER));
+    if let Some(provider) = app.state.pages.value::<Provider>(PROVIDER) {
+        let signed_in = app
+            .state
+            .pages
+            .value::<first_run::ChatGpt>(CHATGPT)
+            .is_some_and(|c| c.signed_in);
+        let url = provider.url.as_deref().filter(|_| !provider.from_env);
+        let saved = claude_saved(app);
+        if saved && !app.forms.is_open(REPLACE_KEY) {
+            let hint = if signed_in {
+                "Not used while you are signed in to ChatGPT."
+            } else {
+                "Bots without a model server profile or an installed agent use it. Anthropic \
+                 bills you for what the key uses."
+            };
+            let replace = small(k, "settings-claude-replace", "Replace", Kind::Fill, true)
+                .on_press(|app: &mut App| app.forms.set_open(REPLACE_KEY, true));
+            let remove = small(k, "settings-claude-remove", "Remove", Kind::Fill, true).on_press(
+                |app: &mut App| {
+                    claude_key::end(app);
+                    app.run(
+                        REMOVE_CLAUDE,
+                        "set_provider",
+                        json!({"url": ""}),
+                        &[PROVIDER, first_run::PROVIDER],
+                    );
+                },
+            );
+            // Two buttons under the words: beside them they leave no room in a narrow window.
+            rows.push(forms::setting_wide(
+                k,
+                "Key saved",
+                Some(hint),
+                row().gap(SPACE_2).child(replace).child(remove),
+            ));
+        } else {
+            let hint = if signed_in {
+                Some("Not used while you are signed in to ChatGPT.")
+            } else if url.is_some() && !saved {
+                Some("Saving a key here replaces the model server below.")
+            } else {
+                None
+            };
+            rows.extend(hint.map(|hint| forms::note(k, hint).pad_xy(0.0, SPACE_1)));
+            rows.push(claude_key::form(cx, app, k).pad_xy(0.0, SPACE_2));
+            if saved {
+                rows.push(forms::actions(vec![
+                    forms::action(
+                        k,
+                        "settings-claude-cancel",
+                        "Cancel",
+                        Kind::Fill,
+                        false,
+                        true,
+                    )
+                    .on_press(|app: &mut App| {
+                        claude_key::end(app);
+                        app.forms.set_open(REPLACE_KEY, false);
+                    }),
+                ]));
+            }
+        }
+    }
+    rows.extend(run_problem(app, k, REMOVE_CLAUDE));
+    rows.extend(crate::shell::models_notice(app, k));
+    forms::group(k, Section::Claude.id(), Section::Claude.title(), rows)
 }
 
 // ---- Model server ----
@@ -935,7 +1110,7 @@ fn save_profile_form(app: &mut App) {
     }
 }
 
-fn provider_profiles_panel(app: &App, k: &Tokens, profiles: &[ProviderProfile]) -> V {
+fn provider_profiles_panel(cx: &Cx, app: &App, k: &Tokens, profiles: &[ProviderProfile]) -> V {
     let mut header = row()
         .gap(SPACE_2)
         .align(Align::Center)
@@ -967,15 +1142,7 @@ fn provider_profiles_panel(app: &App, k: &Tokens, profiles: &[ProviderProfile]) 
             .grow(1.0)
             .child(words(&profile.name, SIZE_UI, LEADING, k.fg).weight(WEIGHT_STRONG));
         if profile.has_key {
-            title_row = title_row.child(
-                controls::kit_cx(k.scheme, |cx| {
-                    weft_kit::Badge::new("Key saved")
-                        .tone(weft_kit::Tone::Neutral)
-                        .build(cx)
-                })
-                .pad_xy(SPACE_2, 0.0)
-                .radius(RADIUS_S),
-            );
+            title_row = title_row.child(controls::tag(k, "Key saved", weft_kit::Tone::Neutral));
         }
         let edit_profile = profile.clone();
         let delete_id = profile.id.clone();
@@ -1036,7 +1203,6 @@ fn provider_profiles_panel(app: &App, k: &Tokens, profiles: &[ProviderProfile]) 
             .gap(SPACE_0)
             .radius(RADIUS_M)
             .fill(k.bg_soft)
-            .shadow(Shadow::inset(0.0, 0.0, 0.0, 1.0, k.border))
             .child(top);
         if !subtitle.is_empty() {
             card = card.child(words(subtitle, SIZE_SMALL, LEADING_SMALL, k.fg_muted));
@@ -1056,7 +1222,6 @@ fn provider_profiles_panel(app: &App, k: &Tokens, profiles: &[ProviderProfile]) 
             .gap(SPACE_2)
             .radius(RADIUS_M)
             .fill(k.bg_soft)
-            .shadow(Shadow::inset(0.0, 0.0, 0.0, 1.0, k.border))
             .child(words(heading, SIZE_UI, LEADING, k.fg).weight(WEIGHT_STRONG));
         if !is_edit {
             card = card.child(
@@ -1068,6 +1233,7 @@ fn provider_profiles_panel(app: &App, k: &Tokens, profiles: &[ProviderProfile]) 
                             .placeholder("local-server")
                             .max_len(40)
                             .on_submit(|app: &mut App, _| save_profile_form(app))
+                            .build(cx)
                             .w_full(),
                     ),
             );
@@ -1082,6 +1248,7 @@ fn provider_profiles_panel(app: &App, k: &Tokens, profiles: &[ProviderProfile]) 
                             .placeholder("Local server")
                             .max_len(80)
                             .on_submit(|app: &mut App, _| save_profile_form(app))
+                            .build(cx)
                             .w_full(),
                     ),
             )
@@ -1093,6 +1260,7 @@ fn provider_profiles_panel(app: &App, k: &Tokens, profiles: &[ProviderProfile]) 
                         forms::field(app, k, PROFILE_URL, "Profile URL", "")
                             .placeholder("http://127.0.0.1:1234/v1")
                             .on_submit(|app: &mut App, _| save_profile_form(app))
+                            .build(cx)
                             .w_full(),
                     ),
             )
@@ -1110,6 +1278,7 @@ fn provider_profiles_panel(app: &App, k: &Tokens, profiles: &[ProviderProfile]) 
                             .placeholder("optional")
                             .max_len(200)
                             .on_submit(|app: &mut App, _| save_profile_form(app))
+                            .build(cx)
                             .w_full(),
                     ),
             )
@@ -1140,6 +1309,7 @@ fn provider_profiles_panel(app: &App, k: &Tokens, profiles: &[ProviderProfile]) 
                             "optional"
                         })
                         .on_submit(|app: &mut App, _| save_profile_form(app))
+                        .build(cx)
                         .w_full(),
                     ),
             );
@@ -1152,6 +1322,15 @@ fn provider_profiles_panel(app: &App, k: &Tokens, profiles: &[ProviderProfile]) 
         card = card.child(forms::actions(vec![
             forms::action(
                 k,
+                "settings-provider-cancel",
+                "Cancel",
+                Kind::Ghost,
+                true,
+                true,
+            )
+            .on_press(|app: &mut App| close_profile_form(app)),
+            forms::action(
+                k,
                 "settings-provider-save",
                 "Save profile",
                 Kind::Primary,
@@ -1159,15 +1338,6 @@ fn provider_profiles_panel(app: &App, k: &Tokens, profiles: &[ProviderProfile]) 
                 true,
             )
             .on_press(|app: &mut App| save_profile_form(app)),
-            forms::action(
-                k,
-                "settings-provider-cancel",
-                "Cancel",
-                Kind::Fill,
-                true,
-                true,
-            )
-            .on_press(|app: &mut App| close_profile_form(app)),
         ]));
         section = section.child(card);
     }
@@ -1190,15 +1360,7 @@ pub fn provider_profiles_section(k: &Tokens, profiles: &[ProviderProfile]) -> Op
                 .align(Align::Center)
                 .child(words(&profile.name, SIZE_UI, LEADING, k.fg).weight(WEIGHT_STRONG));
             if profile.has_key {
-                header = header.child(
-                    controls::kit_cx(k.scheme, |cx| {
-                        weft_kit::Badge::new("Key saved")
-                            .tone(weft_kit::Tone::Neutral)
-                            .build(cx)
-                    })
-                    .pad_xy(SPACE_2, 0.0)
-                    .radius(RADIUS_S),
-                );
+                header = header.child(controls::tag(k, "Key saved", weft_kit::Tone::Neutral));
             }
             let subtitle = match (&profile.default_model, profile.url.is_empty()) {
                 (Some(model), false) => format!("{} · {model}", profile.url),
@@ -1211,7 +1373,6 @@ pub fn provider_profiles_section(k: &Tokens, profiles: &[ProviderProfile]) -> Op
                 .gap(SPACE_0)
                 .radius(RADIUS_M)
                 .fill(k.bg_soft)
-                .shadow(Shadow::inset(0.0, 0.0, 0.0, 1.0, k.border))
                 .child(header);
             if !subtitle.is_empty() {
                 card = card.child(words(subtitle, SIZE_SMALL, LEADING_SMALL, k.fg_muted));
@@ -1238,13 +1399,10 @@ fn edit_model_field(app: &mut App, key: &str, new: &str) {
     app.forms.set(key, new);
 }
 
-/// A text field whose edit takes the "Saved" of the change `saves` away. Its words start
-/// `--space-3` in, as the stylesheet's `input` padding has them, which the caret's room is part of.
-fn typed_field(app: &App, k: &Tokens, key: &'static str, label: &str, saved: &str) -> V {
+/// A text field whose edit takes the "Saved" of the change `saves` away.
+fn typed_field(app: &App, k: &Tokens, key: &'static str, label: &str, saved: &str) -> forms::Field {
     forms::field(app, k, key, label, saved)
-        .pad_xy(SPACE_3 - CARET_ROOM, 0.0)
         .on_change(move |app: &mut App, _, new| edit_model_field(app, key, new))
-        .w_full()
 }
 
 /// Saves the server and the key as typed: a key left empty keeps the saved one.
@@ -1254,27 +1412,49 @@ fn save(app: &mut App) {
     };
     let url = app
         .forms
-        .value(URL, provider.url.as_deref().unwrap_or(""))
+        .value(URL, server_url(app, &provider))
         .trim()
         .to_owned();
+    // An empty address over a saved Claude key would remove it: that is what Remove is for.
+    if url.is_empty() && claude_saved(app) {
+        return;
+    }
     let key = app.forms.value(KEY, "").trim().to_owned();
+    claude_key::end(app);
     app.run(
         SAVE,
         "set_provider",
         json!({"url": url, "key": key}),
-        &[PROVIDER],
+        &[PROVIDER, first_run::PROVIDER],
     );
 }
 
-fn model(app: &App, k: &Tokens) -> V {
+/// The address of the saved model server. A saved Claude key is not one of them: it has its own
+/// section, and is not shown twice.
+fn server_url<'a>(app: &App, provider: &'a Provider) -> &'a str {
+    match provider.url.as_deref() {
+        Some(url) if !claude_saved(app) => url,
+        _ => "",
+    }
+}
+
+fn model(cx: &Cx, app: &App, k: &Tokens) -> V {
     let mut rows = Vec::new();
     rows.extend(loading(app, k, PROVIDER));
     rows.extend(load_problem(app, k, PROVIDER));
     if let Some(provider) = app.state.pages.value::<Provider>(PROVIDER) {
-        let url = typed_field(app, k, URL, "URL", provider.url.as_deref().unwrap_or(""))
+        let claude = claude_saved(app);
+        if claude {
+            rows.push(
+                forms::note(k, "Saving a server here replaces the Claude key above.")
+                    .pad_xy(0.0, SPACE_1),
+            );
+        }
+        let url = typed_field(app, k, URL, "URL", server_url(app, &provider))
             .placeholder("http://127.0.0.1:1234/v1")
-            .on_submit(|app: &mut App, _| save(app));
-        let place = match (provider.has_key, provider.from_env) {
+            .on_submit(|app: &mut App, _| save(app))
+            .build(cx);
+        let place = match (provider.has_key && !claude, provider.from_env) {
             (true, true) => "(key from the environment)",
             (true, false) => "(key saved; enter new to change)",
             _ => "optional",
@@ -1282,7 +1462,8 @@ fn model(app: &App, k: &Tokens) -> V {
         let key = typed_field(app, k, KEY, "API key", "")
             .masked(true)
             .placeholder(place)
-            .on_submit(|app: &mut App, _| save(app));
+            .on_submit(|app: &mut App, _| save(app))
+            .build(cx);
         rows.push(with_error(
             app,
             k,
@@ -1300,11 +1481,14 @@ fn model(app: &App, k: &Tokens) -> V {
             Some("Optional. A saved key is never shown again; enter a new one to change it."),
             key,
         ));
-        let mut buttons = vec![
-            forms::action(k, "settings-save", "Save", Kind::Primary, false, true)
-                .on_press(|app: &mut App| save(app)),
-        ];
-        if provider.has_key && !provider.from_env {
+        let ready = !claude || !app.forms.value(URL, "").trim().is_empty();
+        let button = forms::action(k, "settings-save", "Save", Kind::Primary, false, ready);
+        let mut buttons = vec![if ready {
+            button.on_press(|app: &mut App| save(app))
+        } else {
+            button
+        }];
+        if provider.has_key && !provider.from_env && !claude {
             let url = provider.url.clone();
             buttons.push(
                 forms::action(
@@ -1316,11 +1500,12 @@ fn model(app: &App, k: &Tokens) -> V {
                     true,
                 )
                 .on_press(move |app: &mut App| {
+                    claude_key::end(app);
                     app.run(
                         REMOVE,
                         "set_provider",
                         json!({"url": url, "key": Value::Null}),
-                        &[PROVIDER],
+                        &[PROVIDER, first_run::PROVIDER],
                     );
                 }),
             );
@@ -1331,7 +1516,7 @@ fn model(app: &App, k: &Tokens) -> V {
         rows.extend(run_problem(app, k, REMOVE));
     }
     if let Some(profiles) = app.state.pages.get(PROVIDERS).map(parse_provider_profiles) {
-        rows.push(provider_profiles_panel(app, k, &profiles));
+        rows.push(provider_profiles_panel(cx, app, k, &profiles));
     }
     forms::group(k, Section::Model.id(), Section::Model.title(), rows)
 }
@@ -1419,17 +1604,19 @@ fn notifications(app: &App, cx: &Cx, k: &Tokens) -> V {
             "Quiet hours start",
             &policy.quiet_start,
         )
-        .pad_xy(SPACE_3 - CARET_ROOM, 0.0)
-        .w(CONTROL_W_SHORT)
         .placeholder("22:00")
         .on_change(|app: &mut App, _, new| edit_quiet_field(app, QUIET_START, new))
-        .on_submit(|app: &mut App, _| save_quiet(app));
+        .on_submit(|app: &mut App, _| save_quiet(app))
+        .build(cx)
+        .pad_xy(SPACE_3 - CARET_ROOM, 0.0)
+        .w(CONTROL_W_SHORT);
         let end_field = forms::field(app, k, QUIET_END, "Quiet hours end", &policy.quiet_end)
-            .pad_xy(SPACE_3 - CARET_ROOM, 0.0)
-            .w(CONTROL_W_SHORT)
             .placeholder("08:00")
             .on_change(|app: &mut App, _, new| edit_quiet_field(app, QUIET_END, new))
-            .on_submit(|app: &mut App, _| save_quiet(app));
+            .on_submit(|app: &mut App, _| save_quiet(app))
+            .build(cx)
+            .pad_xy(SPACE_3 - CARET_ROOM, 0.0)
+            .w(CONTROL_W_SHORT);
         rows.push(with_error(
             app,
             k,

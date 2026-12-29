@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Avatar } from "./Avatar.tsx";
 import { Dialog } from "./Dialog.tsx";
 import { request } from "./service.ts";
+import { hitBy } from "./chat.ts";
 import { when } from "./conversations.ts";
 import { clampChoice, stepChoice } from "./nav.ts";
 import { keyOf, loadRecent, remember, saveRecent } from "./recent.ts";
@@ -9,7 +10,7 @@ import type { Bot } from "./types.ts";
 
 /** One line of the palette. Lines of a group sit together; `keys` is the shortcut that does the same; `was` is the group a recent line came from. */
 export type Choice = { group: string; label: string; hint?: string; keys?: string; bot?: Bot; was?: string; run: () => void };
-type Hit = { bot: string; conversation: string; seq: number; atMs: number; kind: "user" | "reply"; snippet: string };
+type Hit = { bot: string; conversation: string; seq: number; atMs: number; kind: "user" | "reply"; byBot?: boolean; snippet: string };
 
 /**
  * ⌘K: the lines picked last until something is typed; then every command, every bot, and the words in every
@@ -60,7 +61,7 @@ export function Palette({ choices, bots, found, close }: {
         ...hits.map((h) => ({
           group: "In conversations",
           label: h.snippet,
-          hint: `${find(h.bot)?.name ?? h.bot}, ${when(h.atMs)}, ${h.kind === "user" ? "you" : "reply"}`,
+          hint: `${find(h.bot)?.name ?? h.bot}, ${when(h.atMs)}, ${hitBy(h)}`,
           bot: find(h.bot),
           run: () => found(h.bot, h.conversation, h.seq),
         })),

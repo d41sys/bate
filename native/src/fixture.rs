@@ -623,6 +623,9 @@ struct Inner {
     handlers: HashMap<String, Handler>,
     /// The commands the service refuses, with the code and the words of the refusal.
     refusals: HashMap<String, (String, String)>,
+    /// The commands whose replies wait to be let go, and the replies that wait, with the window
+    /// each is for.
+    holding: HashMap<String, Vec<(u64, String)>>,
 }
 
 struct Shared {
@@ -730,6 +733,7 @@ impl Fixture {
                 uploads: HashMap::new(),
                 handlers: HashMap::new(),
                 refusals: HashMap::new(),
+                holding: HashMap::new(),
             }),
             changed: Condvar::new(),
             streams: Mutex::new(Vec::new()),
@@ -811,6 +815,27 @@ impl Fixture {
         inner
             .refusals
             .insert(command.to_owned(), (code.to_owned(), message.to_owned()));
+    }
+
+    /// From now on a reply to `command` is made and kept back, until [`Fixture::release`]: an
+    /// answer that comes late.
+    pub fn hold(&self, command: &str) {
+        let mut inner = self.shared.inner.lock().expect("lock");
+        inner.holding.entry(command.to_owned()).or_default();
+    }
+
+    /// Sends the replies to `command` that were kept back, and answers it at once again.
+    pub fn release(&self, command: &str) {
+        let held = self
+            .shared
+            .inner
+            .lock()
+            .expect("lock")
+            .holding
+            .remove(command);
+        for (window, reply) in held.into_iter().flatten() {
+            self.shared.write_line_to(window, &reply);
+        }
     }
 
     /// Changes the service's data.
@@ -916,7 +941,11 @@ fn serve(listener: UnixListener, shared: Arc<Shared>) {
                     continue;
                 };
                 let (reply, frames) = answer(&shared, &request);
-                shared.write_line_to(window, &reply);
+                let command = request["type"].as_str().unwrap_or_default();
+                match shared.inner.lock().expect("lock").holding.get_mut(command) {
+                    Some(held) => held.push((window, reply)),
+                    None => shared.write_line_to(window, &reply),
+                }
                 for frame in frames {
                     shared.write(&frame);
                 }
@@ -949,6 +978,7 @@ fn answer(shared: &Shared, request: &Value) -> (String, Vec<Value>) {
         "hello" => json!({"protocol": 1}),
         "list_bots" => json!({"bots": inner.data.bots}),
         "list_projects" => json!({"projects": inner.data.projects}),
+        "list_rooms" => json!({"rooms": []}),
         "list_conversations" => {
             let at = inner.clock;
             let listed = inner.data.talks.get(bot_id).cloned().unwrap_or_else(|| {
@@ -1174,6 +1204,12 @@ fn answer(shared: &Shared, request: &Value) -> (String, Vec<Value>) {
             json!({})
         }
         "prompt" => {
+            // The service drops the draft with any message it takes.
+            let here = conversation_of(bot_id);
+            let conv = request["conversation"].as_str().unwrap_or(&here);
+            if inner.data.drafts.remove(conv).is_some() {
+                frames.push(json!({"type": "draft_changed", "bot": bot_id, "conversation": conv}));
+            }
             // A turn that runs, or messages that wait, make the message wait too.
             let waits = running(&inner, bot_id)
                 || inner.data.queue.get(bot_id).is_some_and(|q| !q.is_empty());
@@ -1369,10 +1405,12 @@ fn answer(shared: &Shared, request: &Value) -> (String, Vec<Value>) {
             items.extend(inner.data.more_attention.iter().cloned());
             json!({"items": items})
         }
-        "list_today" => json!({"briefs": [], "runs": [], "spend": []}),
+        "list_today" => json!({"briefs": [], "runs": [], "spend": [], "missed": []}),
+        "get_awake" => json!({"enabled": false, "onBattery": false, "holding": false}),
         "list_proposals" => json!({"vault": null, "proposals": []}),
         "get_vault" => json!({"vault": null}),
         "list_changes" => sample_changes(),
+        "turn_files" => json!({"files": []}),
         "read_change" => sample_change(request["path"].as_str().unwrap_or_default()),
         "preview_undo_turn" => {
             let turn_id = request["turnId"].as_str().unwrap_or_default();

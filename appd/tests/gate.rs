@@ -444,6 +444,9 @@ fn the_gate_takes_no_code_from_an_answer_that_is_not_to_its_own_request() {
         200
     );
     let (ok, rest) = finish(child, out);
-    assert!(!ok && rest.contains("access_denied No plan"), "{rest}");
+    assert!(
+        !ok && rest.contains("did not give Bate access (No plan)"),
+        "{rest}"
+    );
     assert!(!rest.contains("c0de9"), "{rest}");
 }

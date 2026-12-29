@@ -61,6 +61,8 @@ deadlines! {
     /// The service's answer to what it only has to store or look up: a kept copy, a model token,
     /// an approval question.
     ACK: "BATE_ACK_MS", 10;
+    /// An ACP agent's answer to a change of its mode or settings, which a prompt waits for.
+    AGENT_MODE: "BATE_ACP_MODE_MS", 10;
     /// A whole `call_tool`: loading the connectors, the call and the clean-up.
     CALL_TOOL: "BATE_CALL_TOOL_MS", 45;
 }
@@ -78,10 +80,11 @@ mod tests {
             CANCEL_WRITE,
             KILL_GRACE,
             ACK,
+            AGENT_MODE,
             CALL_TOOL,
         ]
         .map(|d| d.default.as_secs());
-        assert_eq!(secs, [30, 30, 5, 2, 5, 10, 45]);
+        assert_eq!(secs, [30, 30, 5, 2, 5, 10, 10, 45]);
     }
 
     #[test]

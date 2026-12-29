@@ -602,6 +602,8 @@ pub fn best_excerpt(text: &str, query_vec: &[f32], max_chars: usize) -> String {
 
     let chosen = best_chunk.unwrap_or(source);
     let collapsed = chosen.split_whitespace().collect::<Vec<_>>().join(" ");
+    // Secrets go before the cut: one cut in two would not be found afterwards.
+    let collapsed = crate::log::redact(&collapsed);
     let mut chars = collapsed.chars();
     let head: String = chars.by_ref().take(max_chars).collect();
     if chars.next().is_some() {

@@ -4,16 +4,14 @@
 use crate::app::App;
 use crate::chat::Question;
 use crate::controls::{self, Tip};
+use crate::forms;
 use crate::icons::{Glyph, sign};
 use crate::reveal::{self, Piece};
 use crate::state::Queued;
 use crate::tokens::*;
 use proto::risk::{RiskCategory, RiskSummary};
 use weft::motion::Motion;
-use weft::{
-    Align, Color, ColorExt, Cursor, Edges, El, Justify, Role, Shadow, Span, col, el, rich, row,
-    span, text, text_field, wrap_row,
-};
+use weft::{Align, Color, Cursor, Cx, Edges, El, Role, Span, col, rich, row, span, text, wrap_row};
 
 type V = El<App>;
 
@@ -66,6 +64,7 @@ fn scrolled(inner: V, lines: f32) -> V {
 /// first card of the chat (`keys`), and what Always and Allow in this conversation cover.
 fn tip(q: &Question, choice: &str, keys: bool) -> Option<String> {
     let covers = match q.kind.as_deref() {
+        _ if q.target.as_deref().is_some_and(|t| t.starts_with("site:")) => "any page of this site",
         Some("read") => "this exact path",
         Some("write") => "this exact file",
         Some("run") => "this exact command",
@@ -84,114 +83,97 @@ fn tip(q: &Question, choice: &str, keys: bool) -> Option<String> {
     }
 }
 
-/// One button of a card: `button`, with `.primary` and `.danger` for Allow once and Deny.
+/// One button of a card: weft's button. Allow once alone is lit, so that one thing leads.
 fn choice_button(
     q: &Question,
     choice: &str,
     place: Option<(String, String)>,
     keys: bool,
+    main: bool,
+    given: bool,
     k: &Tokens,
 ) -> V {
-    let primary = choice == "Approve";
-    let danger = choice == "Deny";
-    let (fill, hover, ink) = if primary {
-        (k.ink, k.ink.mix(k.bg, 0.16), k.on_ink)
-    } else if danger {
-        (Color::TRANSPARENT, k.danger.with_alpha(0.12), k.danger)
-    } else {
-        (k.fg.with_alpha(0.08), k.fg.with_alpha(0.14), k.fg)
-    };
     let label = match choice {
         "Always" => format!(
             "Always allow {}",
-            q.target
-                .as_deref()
-                .map_or_else(|| "this action".to_owned(), short)
+            q.target.as_deref().map_or_else(
+                || "this action".to_owned(),
+                // A site is named as the person knows it.
+                |t| short(t.strip_prefix("site:").unwrap_or(t))
+            )
         ),
         other => choice_words(other).to_owned(),
     };
-    let words = if choice == "Always" {
-        let mut spans = vec![span("Always allow ")];
-        match q.target.as_deref() {
-            Some(target) => spans.push(span(short(target)).mono()),
-            None => spans.push(span("this action")),
-        }
-        rich(spans)
-    } else {
-        rich([span(label.clone())])
-    }
-    .max_lines(1)
-    .font_size(SIZE_UI)
-    .line_height(LEADING)
-    .weight(500)
-    .color(ink);
+    let (variant, danger) = match choice {
+        "Approve" if main => (weft_kit::ButtonVariant::Primary, false),
+        "Approve" => (weft_kit::ButtonVariant::Secondary, false),
+        "Deny" => (weft_kit::ButtonVariant::Ghost, true),
+        _ => (weft_kit::ButtonVariant::Ghost, false),
+    };
     let (id, picked) = (q.question.clone(), choice.to_owned());
-    let mut b = row()
-        .key(format!("answer-{}-{choice}", q.question))
-        .role(Role::Button)
-        .label(label)
-        .h(CONTROL_H)
-        .min_w(0.0)
-        .pad_xy(SPACE_3, 0.0)
-        .radius(RADIUS_M)
-        .fill(fill)
-        .hover_fill(hover)
-        .pressed_scale(0.98)
-        .animate(Motion::ease(FAST))
-        .cursor(Cursor::Pointer)
-        .focusable()
-        .focus_ring(k.accent)
-        .align(Align::Center)
-        .justify(Justify::Center)
-        .on_press(move |app: &mut App| match &place {
-            Some((bot, conversation)) => app.answer_in(bot, conversation, &id, &picked),
-            None => app.answer(&id, &picked),
-        })
-        .child(words.min_w(0.0).shrink(1.0));
-    if danger {
-        b = b.shadow(Shadow::inset(0.0, 0.0, 0.0, 1.0, k.danger.with_alpha(0.35)));
+    let mut b = controls::kit_cx_lit(k, SIZE_UI, LEADING, |cx| {
+        weft_kit::Button::new(format!("answer-{}-{choice}", q.question), label)
+            .variant(variant)
+            .danger(danger)
+            .size(weft_kit::ButtonSize::Small)
+            .disabled(given)
+            .on_press(move |app: &mut App, _| match &place {
+                Some((bot, conversation)) => app.answer_in(bot, conversation, &id, &picked),
+                None => app.answer(&id, &picked),
+            })
+            .build(cx)
+    })
+    .min_w(0.0);
+    // What allows more than once is a button too, quieter than the one that leads.
+    if !matches!(choice, "Approve" | "Deny") {
+        b = b
+            .fill(k.fg.with_alpha(0.08))
+            .hover_fill(k.fg.with_alpha(0.14));
     }
+    b = b
+        // The press that turns it off leaves the focus on it, for when the answer is refused.
+        .focus_when_disabled();
     if let Some(tip) = tip(q, choice, keys) {
         b = b.tip(tip);
     }
     b
 }
 
-/// The danger/warning accent color and subtle surface fill for a high-risk category.
-fn risk_palette(category: RiskCategory, k: &Tokens) -> (Color, Color, Color) {
+/// The ink of a high-risk category on its card.
+fn risk_ink(category: RiskCategory, k: &Tokens) -> Color {
     match category {
-        RiskCategory::Payment | RiskCategory::Delete => (
-            k.danger,
-            k.danger.with_alpha(0.14),
-            k.bg_raised.mix(k.diff_del, 0.45),
-        ),
-        RiskCategory::ExternalSend | RiskCategory::SensitiveSubmit => {
-            (k.warn, k.warn_soft, k.bg_raised.mix(k.warn_soft, 0.45))
-        }
+        RiskCategory::Payment | RiskCategory::Delete => k.danger,
+        RiskCategory::ExternalSend | RiskCategory::SensitiveSubmit => k.warn,
+    }
+}
+
+/// The fill of a card that asks: red where money or data can be lost, else a tile's, where its lit
+/// button is the one thing of colour. The chat, Today
+/// and Activity all take it from here.
+pub(crate) fn wash(risk: Option<RiskCategory>, k: &Tokens) -> Color {
+    match risk {
+        Some(RiskCategory::Payment | RiskCategory::Delete) => k.diff_del,
+        _ => k.bg_card,
     }
 }
 
 /// Top risk badge pill and "confirm every time" cue for high-risk approval cards.
 fn risk_badge(q: &Question, risk: &RiskSummary, k: &Tokens) -> V {
-    let (ink, pill_fill, _) = risk_palette(risk.category, k);
-    let badge = row()
-        .key(format!("risk-badge-{}", q.question))
-        .role(Role::Group)
-        .label(risk.category.label())
-        .gap(SPACE_1)
-        .align(Align::Center)
-        .pad_xy(SPACE_2, SPACE_0)
-        .radius(RADIUS_PILL)
-        .fill(pill_fill)
-        .shrink(0.0)
-        .child(sign(Glyph::CircleAlert, SIZE_SMALL, ink).shrink(0.0))
-        .child(
-            text(risk.category.label())
-                .font_size(SIZE_SMALL)
-                .line_height(LEADING_SMALL)
-                .weight(WEIGHT_STRONG)
-                .color(ink),
-        );
+    let tone = match risk.category {
+        RiskCategory::Payment | RiskCategory::Delete => weft_kit::Tone::Danger,
+        RiskCategory::ExternalSend | RiskCategory::SensitiveSubmit => weft_kit::Tone::Warning,
+    };
+    let badge = controls::kit_cx_small(k.scheme, |cx| {
+        weft_kit::Tag::new(risk.category.label())
+            .tone(tone)
+            .icon(weft::Builtin::CircleAlert)
+            .build(cx)
+    })
+    .key(format!("risk-badge-{}", q.question))
+    .role(Role::Group)
+    .label(risk.category.label())
+    .border(0.0, Color::TRANSPARENT)
+    .shrink(0.0);
     row()
         .gap(SPACE_2)
         .align(Align::Center)
@@ -206,8 +188,8 @@ fn risk_badge(q: &Question, risk: &RiskSummary, k: &Tokens) -> V {
 }
 
 /// Structured Action / Target / Impact summary block on high-risk approval cards.
-fn risk_summary(q: &Question, risk: &RiskSummary, fill: Color, k: &Tokens) -> V {
-    let (ink, _, _) = risk_palette(risk.category, k);
+fn risk_summary(q: &Question, risk: &RiskSummary, k: &Tokens) -> V {
+    let ink = risk_ink(risk.category, k);
     let label_col = |name: &'static str| {
         text(name)
             .w(56.0)
@@ -272,10 +254,8 @@ fn risk_summary(q: &Question, risk: &RiskSummary, fill: Color, k: &Tokens) -> V 
     col()
         .key(format!("risk-summary-{}", q.question))
         .shrink(0.0)
+        // On the wash itself: a darker layer took the impact's words under 4.5:1.
         .gap(SPACE_1)
-        .pad_xy(SPACE_3, SPACE_2)
-        .radius(RADIUS_M)
-        .fill(fill)
         .child(action_row)
         .child(target_row)
         .child(impact_row)
@@ -285,14 +265,19 @@ fn risk_summary(q: &Question, risk: &RiskSummary, fill: Color, k: &Tokens) -> V 
 /// the choices the service offered. `place` is the bot and conversation it is of when that is not
 /// the open one, as on a card of Activity; `framed` is false there too, where the card of the
 /// conversation is the box. A secret is typed into the card, hidden, and goes in `answer_secret`.
+/// `main`: Allow once, or Save for a secret, is the main button of the page.
 pub fn card(
+    cx: &Cx,
     app: &App,
     q: &Question,
     place: Option<(String, String)>,
     framed: bool,
+    main: bool,
     k: &Tokens,
 ) -> V {
     let fill = k.fg.with_alpha(0.08);
+    let answer = app.state.answered(&q.question);
+    let given = answer.is_some();
     // Esc and ⌘Enter answer the first card of the chat.
     let keys = place.is_none()
         && app
@@ -307,20 +292,9 @@ pub fn card(
         .shrink(0.0)
         .gap(SPACE_2);
     if framed {
-        let mut shadows = shadow_1(k.scheme);
-        let (ring, surface) = match &q.risk {
-            Some(risk) => {
-                let (ink, _, bg) = risk_palette(risk.category, k);
-                (ink.with_alpha(0.42), bg)
-            }
-            None => (k.warn.with_alpha(0.32), k.bg_raised.mix(k.warn_soft, 0.35)),
-        };
-        shadows.push(Shadow::inset(0.0, 0.0, 0.0, 1.0, ring));
-        c = c
-            .pad(SPACE_4)
-            .radius(RADIUS_L)
-            .fill(surface)
-            .shadows(shadows);
+        // Its button is the one lit thing on the page.
+        let risk = q.risk.as_ref().map(|r| r.category);
+        c = c.pad(SPACE_4).radius(RADIUS_L).fill(wash(risk, k));
     } else {
         c = c.pad_edges(Edges {
             top: SPACE_1,
@@ -344,10 +318,12 @@ pub fn card(
         5.0,
     ));
     if let Some(risk) = &q.risk {
-        c = c.child(risk_summary(q, risk, fill, k));
+        c = c.child(risk_summary(q, risk, k));
     }
     let target = q.target.as_deref().filter(|t| !t.is_empty());
-    if let Some(target) = target {
+    let target = target.map(|t| t.strip_prefix("site:").unwrap_or(t));
+    let detail = q.detail.as_deref().filter(|t| !t.is_empty());
+    for shown in target.into_iter().chain(detail) {
         c = c.child(
             col()
                 .shrink(0.0)
@@ -356,7 +332,7 @@ pub fn card(
                 .fill(fill)
                 .child(scrolled(
                     rich(
-                        revealed(target, k)
+                        revealed(shown, k)
                             .into_iter()
                             .map(Span::mono)
                             .collect::<Vec<_>>(),
@@ -371,6 +347,7 @@ pub fn card(
     let hidden_texts = [q.title.as_str()]
         .into_iter()
         .chain(target)
+        .chain(detail)
         .chain(q.risk.as_ref().map(|r| r.action.as_str()))
         .chain(q.risk.as_ref().map(|r| r.target.as_str()));
     if reveal::has_hidden(hidden_texts) {
@@ -412,7 +389,7 @@ pub fn card(
             .line_height(LEADING)
             .color(k.fg_muted),
         );
-        c = c.child(secret_field(app, q, place.clone(), k));
+        c = c.child(secret_field(cx, app, q, place.clone(), k));
     }
     // The ones that allow, in the order offered; Deny apart, at the end. A secret is given, not
     // allowed: its card offers Save and Deny. High-risk cards offer only Allow once and Deny.
@@ -422,7 +399,7 @@ pub fn card(
         .align(Align::Center)
         .shrink(0.0);
     if q.secret.is_some() {
-        actions = actions.child(save_button(app, q, place.clone(), k));
+        actions = actions.child(save_button(app, q, place.clone(), main, k));
     }
     let offered = |choice: &&String| {
         choice.as_str() != "Deny"
@@ -430,12 +407,44 @@ pub fn card(
             && (q.risk.is_none() || choice.as_str() == "Approve")
     };
     for choice in q.options.iter().filter(offered) {
-        actions = actions.child(choice_button(q, choice, place.clone(), keys, k));
+        actions = actions.child(choice_button(
+            q,
+            choice,
+            place.clone(),
+            keys,
+            main,
+            given,
+            k,
+        ));
     }
-    if q.options.iter().any(|o| o == "Deny") {
-        actions = actions
-            .child(el().grow(1.0))
-            .child(choice_button(q, "Deny", place, keys, k));
+    // The answer shows as taken from the press on, until the service closes the question. It
+    // stands in the empty room before Deny, so that no button moves.
+    let taken = answer.map(|allows| {
+        let says = match (allows, q.secret.is_some()) {
+            (true, true) => "Saving…",
+            (true, false) => "Allowing…",
+            (false, _) => "Denying…",
+        };
+        controls::words(says, SIZE_SMALL, LEADING, k.fg_muted)
+            .key(format!("answering-{}", q.question))
+            .role(Role::Status)
+            .shrink(0.0)
+            .enter(controls::arrive())
+    });
+    let deny = (q.options.iter().any(|o| o == "Deny"))
+        .then(|| choice_button(q, "Deny", place, keys, main, given, k));
+    if taken.is_some() || deny.is_some() {
+        // The room before Deny and Deny are one item of the row, so that a Deny that does not
+        // fit is at the end of the next line and never under Allow once.
+        actions = actions.child(
+            row()
+                .grow(1.0)
+                .gap(SPACE_2)
+                .align(Align::Center)
+                .justify(weft::Justify::End)
+                .children(taken)
+                .children(deny),
+        );
     }
     c.child(actions)
 }
@@ -448,27 +457,29 @@ fn give(app: &mut App, question: &str, place: &Option<(String, String)>) {
 }
 
 /// The box the secret is typed in, dots by default, and the button that shows it.
-fn secret_field(app: &App, q: &Question, place: Option<(String, String)>, k: &Tokens) -> V {
+fn secret_field(
+    cx: &Cx,
+    app: &App,
+    q: &Question,
+    place: Option<(String, String)>,
+    k: &Tokens,
+) -> V {
     let shown = app.secret_shown(&q.question);
     let (typed, toggled, entered) = (q.question.clone(), q.question.clone(), q.question.clone());
-    let field = text_field(format!("secret-{}", q.question))
-        .label("The secret")
-        .masked(!shown)
-        .value(app.typed(&q.question))
-        .max_len(proto::secrets::MAX_VALUE)
-        .on_change(move |app: &mut App, _, new| app.type_secret(&typed, new))
-        .on_submit(move |app: &mut App, _| give(app, &entered, &place))
-        .w(0.0)
-        .grow(1.0)
-        .h(CONTROL_H)
-        .pad_xy(SPACE_3, 0.0)
-        .radius(RADIUS_M)
-        .fill(k.bg_field)
-        .font_size(SIZE_UI)
-        .line_height(LEADING)
-        .color(k.fg)
-        .focus_ring(k.accent);
-    let toggle = controls::button(
+    let field = forms::secret_field(
+        k,
+        &format!("secret-{}", q.question),
+        "The secret",
+        app.typed(&q.question),
+        move |app: &mut App, _, new| app.type_secret(&typed, new),
+    )
+    .masked(!shown)
+    .max_len(proto::secrets::MAX_VALUE)
+    .on_submit(move |app: &mut App, _| give(app, &entered, &place))
+    .build(cx)
+    .w(0.0)
+    .grow(1.0);
+    let toggle = controls::icon(
         k,
         format!("secret-show-{}", q.question),
         if shown {
@@ -476,17 +487,11 @@ fn secret_field(app: &App, q: &Question, place: Option<(String, String)>, k: &To
         } else {
             "Show the secret"
         },
+        if shown { Glyph::EyeOff } else { Glyph::Eye },
+        false,
         false,
     )
-    .size(CONTROL_H, CONTROL_H)
-    .center()
-    .hover_fill(k.bg_hover)
-    .on_press(move |app: &mut App| app.toggle_secret(&toggled))
-    .child(sign(
-        if shown { Glyph::EyeOff } else { Glyph::Eye },
-        ICON,
-        k.fg_muted,
-    ));
+    .on_press(move |app: &mut App| app.toggle_secret(&toggled));
     row()
         .gap(SPACE_1)
         .align(Align::Center)
@@ -495,30 +500,29 @@ fn secret_field(app: &App, q: &Question, place: Option<(String, String)>, k: &To
         .child(toggle)
 }
 
-/// Save: primary once there is something to save.
-fn save_button(app: &App, q: &Question, place: Option<(String, String)>, k: &Tokens) -> V {
-    let empty = app.typed(&q.question).is_empty();
-    let (fill, hover, ink) = if empty {
-        (k.fill(), k.fill(), k.fg_muted)
-    } else {
-        (k.ink, k.ink.mix(k.bg, 0.16), k.on_ink)
-    };
+/// Save: primary, as `main` says, once there is something to save.
+fn save_button(
+    app: &App,
+    q: &Question,
+    place: Option<(String, String)>,
+    main: bool,
+    k: &Tokens,
+) -> V {
+    let ready = !app.typed(&q.question).is_empty() && app.state.answered(&q.question).is_none();
     let question = q.question.clone();
-    controls::button(k, format!("secret-save-{}", q.question), "Save", empty)
-        .opacity(1.0)
-        .h(CONTROL_H)
-        .pad_xy(SPACE_3, 0.0)
-        .justify(Justify::Center)
-        .fill(fill)
-        .hover_fill(hover)
-        .on_press(move |app: &mut App| give(app, &question, &place))
-        .child(
-            text("Save")
-                .font_size(SIZE_UI)
-                .line_height(LEADING)
-                .weight(500)
-                .color(ink),
-        )
+    controls::action(
+        k,
+        format!("secret-save-{}", q.question),
+        "Save",
+        if main {
+            controls::Kind::Primary
+        } else {
+            controls::Kind::Fill
+        },
+        false,
+        ready,
+    )
+    .on_press(move |app: &mut App| give(app, &question, &place))
 }
 
 /// `ol.queue`: the messages that wait for the turn to end, each with a button that takes it out.
@@ -534,11 +538,13 @@ pub fn queue(waiting: &[Queued], k: &Tokens) -> V {
         .pad_xy(0.0, SPACE_1)
         .children(waiting.iter().map(|p| {
             let nonce = p.nonce.clone();
+            // Another bot's answer waits here as the whole prompt the bot will read.
+            let said = crate::handover::unnamed(&p.nonce).unwrap_or(&p.text);
             let mut pill = row()
                 .key(format!("queued-{}", p.nonce))
                 .gap(SPACE_1)
                 .align(Align::Center)
-                .max_w(CHAT_W)
+                .max_w(THREAD_W)
                 .min_w(0.0)
                 .pad_edges(Edges {
                     top: SPACE_0,
@@ -566,7 +572,7 @@ pub fn queue(waiting: &[Queued], k: &Tokens) -> V {
                 );
             }
             pill.child(
-                text(&p.text)
+                text(said)
                     .max_lines(1)
                     .min_w(0.0)
                     .shrink(1.0)
@@ -578,7 +584,7 @@ pub fn queue(waiting: &[Queued], k: &Tokens) -> V {
                 row()
                     .key(format!("unqueue-{}", p.nonce))
                     .role(Role::Button)
-                    .label(format!("Remove from the queue: {}", p.text))
+                    .label(format!("Remove from the queue: {said}"))
                     .h(CONTROL_H_SMALL)
                     .shrink(0.0)
                     .pad_xy(SPACE_2, 0.0)
@@ -604,28 +610,12 @@ pub fn queue_paused_banner(app: &App, k: &Tokens) -> Option<V> {
         return None;
     }
     let paused_bot = app.bot().is_some_and(|b| b.paused);
-    let words = "Queue paused after stopping the last turn.";
+    let words = "Queue paused. Waiting prompts go when you resume.";
     Some(
-        row()
+        controls::banner(k, words, true)
             .key("queue-paused-banner")
             .role(Role::Status)
             .label(words)
-            .gap(SPACE_2)
-            .align(Align::Center)
-            .justify(Justify::SpaceBetween)
-            .pad_xy(SPACE_4, SPACE_2)
-            .radius(RADIUS_M)
-            .fill(k.warn_soft)
-            .shadow(Shadow::inset(0.0, 0.0, 0.0, 1.0, k.warn.with_alpha(0.32)))
-            .child(
-                text(words)
-                    .font_size(SIZE_SMALL)
-                    .line_height(LEADING_SMALL)
-                    .weight(500)
-                    .color(k.warn)
-                    .w(0.0)
-                    .grow(1.0),
-            )
             .child(
                 controls::small(
                     k,
@@ -641,8 +631,10 @@ pub fn queue_paused_banner(app: &App, k: &Tokens) -> Option<V> {
 
 #[cfg(test)]
 mod tests {
+    use super::tip;
     use crate::app::{App, picture_now};
     use crate::bridge::Bridge;
+    use crate::chat::Question;
     use crate::fixture::{Data, Fixture};
     use crate::window::{runtime, settle};
     use crate::zone::Zone;
@@ -668,6 +660,37 @@ mod tests {
                 collect_text(c, out);
             }
         }
+    }
+
+    #[test]
+    fn a_card_shows_the_notes_text_and_names_the_site_it_would_always_allow() {
+        let mut data = Data::sample();
+        let note = json!({"type": "question", "question": "q-note", "title": "Write memory note n.md",
+            "options": ["Approve", "Deny"], "kind": "write", "target": "memory/n.md",
+            "detail": "Owes Bo 12 EUR."});
+        let site = json!({"type": "question", "question": "q-site", "title": "Browser: open https://example.com/a",
+            "options": ["Approve", "Always", "Deny"], "kind": "browser_read", "target": "site:example.com"});
+        data.questions.insert("b3".into(), vec![note, site]);
+        let service = Fixture::start(data);
+        let bridge = Bridge::start(service.socket().to_path_buf());
+        let app = App::new(bridge, Zone::Fixed(0), Some(picture_now()), None);
+        let mut rt = runtime(app, (1180.0, 760.0), 1.0, false);
+        settle(&mut rt, |a| a.connected() && a.state.listed);
+        assert!(rt.press_key("bot-b3"));
+        settle(&mut rt, |a| {
+            a.state.loaded && a.state.open.as_ref().is_some_and(|o| o.bot == "b3")
+        });
+        rt.finish_rows();
+        let tree = rt.tree().to_string();
+        assert!(tree.contains("Owes Bo 12 EUR."), "{tree}");
+        assert!(tree.contains("Always allow example.com"), "{tree}");
+        // The tip says all that Always covers, and the box names the host, not `site:`.
+        assert!(!tree.contains("site:example.com"), "{tree}");
+        let site: Question = serde_json::from_value(json!({"question": "q", "title": "t",
+            "options": [], "kind": "browser_read", "target": "site:example.com"}))
+        .expect("a question");
+        let covered = tip(&site, "Always", false).expect("a tip");
+        assert!(covered.contains("any page of this site"), "{covered}");
     }
 
     #[test]

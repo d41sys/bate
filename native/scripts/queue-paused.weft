@@ -1,0 +1,10 @@
+# The same two messages held: the line over the message box says so, with the button that lets them
+# go. Light, then dark. Run it with `--scale 1 --queue-paused`.
+size 900 720
+press bot-b2
+wait
+settle
+snapshot native-queue-paused-light
+dark on
+settle
+snapshot native-queue-paused-dark

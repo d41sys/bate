@@ -12,12 +12,12 @@ use crate::app::{App, COMPOSER, Screen};
 use crate::chat::Shown;
 use crate::controls;
 use crate::forms;
-use crate::icons::{Glyph, sign_icon};
+use crate::icons::Glyph;
 use crate::tokens::*;
 use crate::view::{column_in, rows_key};
 use serde::Deserialize;
 use serde_json::json;
-use weft::{Act, Align, El, Justify, Role, col, el, row, text, text_field};
+use weft::{Act, Align, El, Role, col, el, row, text, text_field};
 
 type V = El<App>;
 
@@ -286,20 +286,6 @@ pub fn marked(k: &Tokens) -> V {
         .border(2.0, k.mark)
 }
 
-/// `button`: a control high, on the fill of the sheet; a button that is one sign needs its label.
-fn plain(k: &Tokens, key: &str, label: &str, disabled: bool) -> V {
-    let b = controls::button(k, key.to_owned(), label, disabled)
-        .h(CONTROL_H)
-        .pad_xy(SPACE_3, 0.0)
-        .fill(k.fill())
-        .justify(Justify::Center);
-    if disabled {
-        b
-    } else {
-        b.hover_fill(k.fill_hover())
-    }
-}
-
 /// `.find`: the box, what it found, the two buttons that go through the hits, and Done.
 pub fn bar(app: &App, k: &Tokens) -> Option<V> {
     let find = &app.talk.find;
@@ -325,32 +311,22 @@ pub fn bar(app: &App, k: &Tokens) -> Option<V> {
         })
         .grow(1.0)
         .w(0.0)
-        .h(CONTROL_H)
+        .h(FIELD_H)
         .pad_xy(SPACE_3, 0.0)
         .radius(RADIUS_M)
         .fill(k.bg_field)
         .font_size(SIZE_UI)
         .line_height(LEADING)
         .color(k.fg)
-        .focus_ring(k.accent);
-    let newer = plain(k, "find-newer", "Newer", none)
-        .child(sign_icon(Glyph::ArrowDown, k.fg))
+        .focus_ring(weft::Color::TRANSPARENT);
+    let newer = controls::icon(k, "find-newer", "Newer", Glyph::ArrowDown, false, none)
         .on_press_with(|app: &mut App, act| step(app, act, -1));
-    let older = plain(k, "find-older", "Older", none)
-        .child(sign_icon(Glyph::ArrowUp, k.fg))
+    let older = controls::icon(k, "find-older", "Older", Glyph::ArrowUp, false, none)
         .on_press_with(|app: &mut App, act| step(app, act, 1));
-    let done = plain(k, "find-done", "Done", false)
-        .child(
-            text("Done")
-                .max_lines(1)
-                .font_size(SIZE_UI)
-                .line_height(LEADING)
-                .weight(500)
-                .color(k.fg),
-        )
+    let done = controls::action(k, "find-done", "Done", controls::Kind::Fill, false, true)
         .on_press_with(close_find);
     let mut bar = col().key("find-box").shrink(0.0).child(column_in(
-        crate::starters::lane(app),
+        crate::tokens::THREAD_W,
         row()
             .key(BAR)
             .role(Role::Group)
@@ -372,10 +348,7 @@ pub fn bar(app: &App, k: &Tokens) -> Option<V> {
             .child(done),
     ));
     if let Some(message) = app.state.pages.error(FIND_KEY) {
-        bar = bar.child(column_in(
-            crate::starters::lane(app),
-            forms::error(k, message),
-        ));
+        bar = bar.child(column_in(crate::tokens::THREAD_W, forms::error(k, message)));
     }
     Some(bar)
 }

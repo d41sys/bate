@@ -833,11 +833,11 @@ pub fn body(app: &App, cx: &Cx, k: &Tokens) -> V {
         addons::rows(list.iter().map(|w| tile(app, cx, k, w)).collect()),
     );
     catalog::add(
+        cx,
         &mut flow,
         app,
         k,
-        "workplaces",
-        None,
+        ("workplaces", None),
         |e| {
             let installed = e["installedVersion"].as_str();
             let mut line = format!(

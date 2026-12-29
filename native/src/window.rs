@@ -17,14 +17,18 @@ use crate::tokens;
 use crate::view::view;
 use crate::zone::Zone;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, LazyLock, Mutex};
 use std::time::Duration;
 use weft::script::{self, Options};
-use weft::{Act, Args, Cx, El, KeyEvent, Runtime, Scheme, Shortcuts, Window};
+use weft::{Act, Args, Cx, El, FontSystem, KeyEvent, Runtime, Scheme, Shortcuts, Window};
 use weft_platform::Scene;
 
 /// The window's size when it opens, in logical px.
 const SIZE: (f32, f32) = (1180.0, 760.0);
+/// What weft is asked for so that the window's own buttons are in the middle of the sidebar's first
+/// bar. weft makes the system's bar this and a button high, and AppKit keeps a button 9 px over
+/// that bar's foot, so this is not the distance from the top: that is 9 px less.
+const BUTTONS_Y: f32 = tokens::WINDOW_BAR_H / 2.0 + 2.0;
 /// How long a picture or a test waits for the service to say what it waits for.
 const SETTLE_LIMIT: Duration = Duration::from_secs(30);
 
@@ -37,6 +41,16 @@ const SETTLE_LIMIT: Duration = Duration::from_secs(30);
 /// runtime is asked for those.
 pub fn prepare(rt: &mut Runtime<App>) {
     rt.set_themes(tokens::theme(Scheme::Light), tokens::theme(Scheme::Dark));
+    // The content runs under the window's own buttons, which stand on the sidebar's first bar, in
+    // the middle of its height.
+    let options = rt.window_options().clone();
+    rt.set_window_options(
+        options
+            .full_size_content()
+            // Settings and a few bots are in sight however low the window is.
+            .min_size(480.0, 480.0)
+            .traffic_lights(tokens::SPACE_4 + tokens::SPACE_1, BUTTONS_Y),
+    );
     rt.set_menu_bar(crate::menus::bar);
     rt.set_tray(crate::menus::tray);
     rt.set_keep_running(true);
@@ -44,6 +58,12 @@ pub fn prepare(rt: &mut Runtime<App>) {
     rt.state().set_proxy(proxy.clone());
     rt.state().bridge().on_lines(move || {
         proxy.send(|app: &mut App, act| app.take_in(act));
+    });
+    // A window made wide has its sidebar back, and does not open it over itself when narrowed.
+    rt.on_window_state(|app: &mut App, _, window| {
+        if window.size.w >= crate::tokens::DRAWER_W {
+            app.drawer = false;
+        }
     });
     rt.on_file_choice(|app: &mut App, _, choice| app.file_chosen(choice));
     rt.set_shortcuts(shortcuts());
@@ -154,9 +174,19 @@ pub fn new_window(app: &mut App, act: &mut Act) {
     app.palette.windows.push(window);
 }
 
+/// The one font system of the runtimes made here. A picture with no window is drawn by one
+/// renderer for the whole process, which keeps drawn glyphs under the numbers a font system gave
+/// their faces: a second font system would number them otherwise and be handed glyphs of another
+/// weight.
+pub(crate) fn fonts() -> FontSystem {
+    static FONTS: LazyLock<FontSystem> = LazyLock::new(FontSystem::new);
+    FONTS.clone()
+}
+
 /// A runtime of the window over `app`, for a picture or a test.
 pub fn runtime(app: App, size: (f32, f32), scale: f32, dark: bool) -> Runtime<App> {
-    let mut rt = Runtime::new(app, view as fn(&App, &Cx) -> El<App>, size, scale, dark);
+    let view = view as fn(&App, &Cx) -> El<App>;
+    let mut rt = Runtime::new_with_fonts(app, view, size, scale, dark, fonts());
     prepare(&mut rt);
     rt
 }
@@ -198,6 +228,19 @@ pub fn settle(rt: &mut Runtime<App>, done: impl Fn(&App) -> bool) {
     }
 }
 
+/// What a person waits for after a press: the rows are built and whatever opens, shuts or moves
+/// has come to rest. As a script's `settle` line, for a test. A repeating motion does not count.
+pub fn rest(rt: &mut Runtime<App>) {
+    rt.finish_rows();
+    for _ in 0..600 {
+        if !rt.is_settling() {
+            break;
+        }
+        rt.advance(1.0 / 60.0);
+        rt.finish_rows();
+    }
+}
+
 /// Settled as a picture is: the bots and projects are listed, the open conversation is in, the
 /// service has answered everything it was asked and typing in the palette has paused.
 pub fn picture_ready(app: &App) -> bool {
@@ -222,6 +265,8 @@ struct Asked {
     today: bool,
     /// A made-up world in which a bot asks for a secret.
     secret: bool,
+    /// A made-up world in which the messages waiting behind Quill's turn are held.
+    queue_paused: bool,
     /// A made-up world for a bot's Settings: what it reads and changes is answered.
     bot_settings: bool,
     /// A made-up world for a bot's Routines, Memory, Channels and Mail.
@@ -249,6 +294,7 @@ fn ask(args: impl IntoIterator<Item = String>) -> Result<Asked, String> {
         fixture: false,
         today: false,
         secret: false,
+        queue_paused: false,
         bot_settings: false,
         bot_pages: false,
         changes: false,
@@ -266,6 +312,7 @@ fn ask(args: impl IntoIterator<Item = String>) -> Result<Asked, String> {
             "--fixture" => asked.fixture = true,
             "--today" => asked.today = true,
             "--secret" => asked.secret = true,
+            "--queue-paused" => asked.queue_paused = true,
             "--bot-settings" => asked.bot_settings = true,
             "--bot-pages" => asked.bot_pages = true,
             "--changes" => asked.changes = true,
@@ -306,6 +353,7 @@ fn default_snapshots(script: &Path) -> PathBuf {
 ///   is the same each time (a script presses things, which the real service must not feel);
 /// - `--messages N`: the made-up conversation has N messages more;
 /// - `--secret`: in the made-up world Bram asks for a secret too;
+/// - `--queue-paused`: the messages waiting behind Quill's turn are held;
 /// - `--bot-settings`: the made-up service answers what a bot's Settings reads and changes.
 /// - `--voice`: a dictation has heard some words by the time the microphone is open.
 /// - `--changes`: in the made-up world Maple wrote files that can be undone.
@@ -319,16 +367,21 @@ pub fn main(args: impl IntoIterator<Item = String>) -> Result<(), String> {
     let made_up = asked.fixture
         || asked.messages.is_some()
         || asked.secret
+        || asked.queue_paused
         || asked.changes
         || args.script.is_some();
     let data = |asked: &Asked| {
-        if asked.secret {
+        let mut data = if asked.secret {
             Data::with_secret()
         } else if asked.changes {
             Data::with_changes()
         } else {
             asked.messages.map_or_else(Data::sample, Data::long)
+        };
+        if asked.queue_paused {
+            data.queue_paused.insert("b2".into(), true);
         }
+        data
     };
     let start = |asked: &Asked| {
         let service = Fixture::start(data(asked));

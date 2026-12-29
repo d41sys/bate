@@ -16,7 +16,7 @@ use native::zone::Zone;
 use serde_json::{Value, json};
 use support::*;
 use weft::{KeyEvent, Runtime, Scheme};
-use weft_gfx::Cmd;
+use weft_gfx::{Cmd, Paint};
 
 /// The window with `bot` open on a service that has `data`.
 fn opened_on(data: Data, bot: &str) -> World {
@@ -94,6 +94,7 @@ fn the_conversations_list_has_a_find_row_that_opens_the_bar() {
     press(&mut w, "conversation-chip");
     assert!(w.rt.press_key("foot-find"));
     w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     assert!(has_key(&mut w.rt, FIND), "the bar is open");
     assert!(
         !has_key(&mut w.rt, "foot-find"),
@@ -487,24 +488,37 @@ fn a_hit_far_above_is_scrolled_to_and_a_newer_one_brings_the_view_back() {
 
 // ---- The context meter ----
 
-/// The tints of the icons drawn inside the meter: the track, then the arc.
+/// The colours of the circles stroked inside the meter: weft's track, then its arc.
 fn ring_tints(w: &mut World) -> Vec<weft::Color> {
     let at = by_key(&mut w.rt, METER);
     w.rt.frame()
         .cmds
         .iter()
         .filter_map(|cmd| match cmd {
-            Cmd::Image { rect, tint, .. }
-                if rect.x >= at.x - 0.5
-                    && rect.x + rect.w <= at.x + at.w + 0.5
-                    && rect.y >= at.y - 0.5
-                    && rect.y + rect.h <= at.y + at.h + 0.5 =>
-            {
-                *tint
+            Cmd::Path {
+                transform,
+                stroke: Some(stroke),
+                ..
+            } => {
+                let origin = transform.apply(weft::Point::new(0.0, 0.0));
+                match stroke.paint {
+                    Paint::Solid(ink)
+                        if (at.x - 0.5..at.x + at.w).contains(&origin.x)
+                            && (at.y - 0.5..at.y + at.h).contains(&origin.y) =>
+                    {
+                        Some(ink)
+                    }
+                    _ => None,
+                }
             }
             _ => None,
         })
         .collect()
+}
+
+/// The ink weft gives what has gone well, in the light appearance.
+fn well() -> weft::Color {
+    native::tokens::theme(Scheme::Light).colors.success
 }
 
 #[test]
@@ -523,9 +537,9 @@ fn the_ring_in_the_message_box_says_how_full_the_context_is_in_the_pages_words()
         by_key(&mut w.rt, "send"),
     );
     assert!(meter.x + meter.w <= chip.x + 0.01 && chip.x + chip.w <= send.x + 0.01);
-    // The tints: the track in the strong border colour, the arc in the quiet ink.
+    // weft's ring: the track in the line colour, the arc in the tone of a share with room.
     let k = native::tokens::Tokens::of(Scheme::Light);
-    assert_eq!(ring_tints(&mut w), vec![k.border_strong, k.fg_muted]);
+    assert_eq!(ring_tints(&mut w), vec![k.border, well()]);
     assert_eq!(
         w.rt.state().state.context.map(|c| (c.used, c.size)),
         Some((109_000, 272_000))
@@ -541,9 +555,9 @@ fn from_70_percent_the_ring_takes_the_colour_of_what_needs_the_person() {
         "Context 84% full: 228k of 272k tokens. Past 80% the bot summarises the older messages."
     );
     let k = native::tokens::Tokens::of(Scheme::Light);
-    assert_eq!(ring_tints(&mut w), vec![k.border_strong, k.warn]);
-    // Just under 70% it is still quiet; at 70% it warns.
-    for (used, ink) in [(69_999u64, k.fg_muted), (70_000, k.warn)] {
+    assert_eq!(ring_tints(&mut w), vec![k.border, k.warn]);
+    // Just under 70% there is still room; at 70% it warns.
+    for (used, ink) in [(69_999u64, well()), (70_000, k.warn), (90_000, k.danger)] {
         w.service.say(
             "b6",
             json!({"type": "context", "used": used, "size": 100_000}),
@@ -552,11 +566,7 @@ fn from_70_percent_the_ring_takes_the_colour_of_what_needs_the_person() {
             a.state.context.is_some_and(|c| c.used == used)
         });
         w.rt.finish_rows();
-        assert_eq!(
-            ring_tints(&mut w),
-            vec![k.border_strong, ink],
-            "{used} of 100k"
-        );
+        assert_eq!(ring_tints(&mut w), vec![k.border, ink], "{used} of 100k");
     }
 }
 
@@ -684,32 +694,22 @@ fn the_jump_button_follows_where_the_log_is_read_and_pressing_it_goes_to_the_end
 }
 
 #[test]
-fn the_button_is_over_the_foot_of_the_log_in_the_middle_and_takes_no_room() {
+fn the_button_is_in_the_message_boxs_row_and_takes_no_room_from_the_log() {
     let mut w = opened_on(Data::long(200), "b1");
+    let before = by_key(&mut w.rt, LOG);
     assert!(w.rt.scroll_by(LOG, 0.0, -2000.0));
     w.rt.finish_rows();
-    let (log, button, boxed) = (
+    let (log, button, send) = (
         by_key(&mut w.rt, LOG),
         by_key(&mut w.rt, JUMP),
-        by_key(&mut w.rt, "jump-box"),
+        by_key(&mut w.rt, "send"),
     );
-    assert_eq!(
-        boxed.h, 0.0,
-        "the box has no height: the log keeps its room"
-    );
+    close(log.h, before.h, "the log keeps its room");
+    assert!(button.y >= log.y + log.h - 0.01, "under the log");
     close(
-        button.x + button.w / 2.0,
-        log.x + log.w / 2.0,
-        "the button's middle",
-    );
-    assert!(
-        button.y + button.h <= log.y + log.h + 0.01,
-        "inside the log"
-    );
-    close(
-        log.y + log.h - (button.y + button.h),
-        8.0,
-        "the gap under the button",
+        button.y + button.h / 2.0,
+        send.y + send.h / 2.0,
+        "level with the box's other buttons",
     );
 }
 
@@ -900,11 +900,14 @@ fn a_browser_takeover_banner_shows_above_the_composer_only_when_taken_and_hands_
     let mut data = Data::sample();
     data.bots[0]["browserTaken"] = json!(true);
     let mut w = opened_on(data, "b1");
-    assert!(has_key(&mut w.rt, "browser-taken"));
-    assert!(shows(&mut w.rt, "You have control of the browser"));
+    assert!(has_key(&mut w.rt, "browser-banner"));
+    assert!(shows(&mut w.rt, "You have Maple's browser."));
     let hand_back = node(&mut w.rt, talk::HAND_BACK).expect("Hand back button");
-    assert_eq!(hand_back["label"], "Hand back");
-    let (banner, boxed) = (by_key(&mut w.rt, "browser-taken"), by_key(&mut w.rt, "box"));
+    assert_eq!(hand_back["label"], "Hand it back");
+    let (banner, boxed) = (
+        by_key(&mut w.rt, "browser-banner"),
+        by_key(&mut w.rt, "box"),
+    );
     assert!(banner.y + banner.h <= boxed.y, "over the composer");
 
     // Another bot without takeover shows no browser banner.
@@ -913,7 +916,7 @@ fn a_browser_takeover_banner_shows_above_the_composer_only_when_taken_and_hands_
         a.state.loaded && a.state.open.as_ref().is_some_and(|o| o.bot == "b5")
     });
     w.rt.finish_rows();
-    assert!(!has_key(&mut w.rt, "browser-taken"));
+    assert!(!has_key(&mut w.rt, "browser-banner"));
 
     // Back to b1: pressing Hand back dispatches hand_back_browser and clears the banner on update.
     press(&mut w, "bot-b1");
@@ -921,7 +924,7 @@ fn a_browser_takeover_banner_shows_above_the_composer_only_when_taken_and_hands_
         a.state.loaded && a.state.open.as_ref().is_some_and(|o| o.bot == "b1")
     });
     w.rt.finish_rows();
-    assert!(has_key(&mut w.rt, "browser-taken"));
+    assert!(has_key(&mut w.rt, "browser-banner"));
     w.service
         .answer_with("hand_back_browser", |data: &mut Data, request: &Value| {
             let id = request["bot"].clone();
@@ -940,22 +943,14 @@ fn a_browser_takeover_banner_shows_above_the_composer_only_when_taken_and_hands_
     assert_eq!(sent["bot"], "b1");
     settle(&mut w.rt, |a| a.bot().is_some_and(|b| !b.browser_taken));
     w.rt.finish_rows();
-    assert!(!has_key(&mut w.rt, "browser-taken"));
+    assert!(!has_key(&mut w.rt, "browser-banner"));
 }
 
 #[test]
-fn browser_takeover_events_toggle_the_banner_and_refusals_say_why_under_it() {
-    let mut w = opened_on(Data::sample(), "b1");
-    assert!(
-        !has_key(&mut w.rt, "browser-taken"),
-        "default fixture has no browser takeover"
-    );
-    w.service
-        .send(json!({"type": "browser_taken", "bot": "b1"}));
-    settle(&mut w.rt, |a| a.bot().is_some_and(|b| b.browser_taken));
-    w.rt.finish_rows();
-    assert!(has_key(&mut w.rt, "browser-taken"));
-
+fn a_hand_back_the_service_refuses_is_said_under_the_banner() {
+    let mut data = Data::sample();
+    data.bots[0]["browserTaken"] = json!(true);
+    let mut w = opened_on(data, "b1");
     w.service
         .refuse("hand_back_browser", "failed", "The browser is not there.");
     press(&mut w, talk::HAND_BACK);
@@ -964,13 +959,7 @@ fn browser_takeover_events_toggle_the_banner_and_refusals_say_why_under_it() {
     });
     w.rt.finish_rows();
     assert!(shows(&mut w.rt, "The browser is not there."));
-    assert!(has_key(&mut w.rt, "browser-taken"));
-
-    w.service
-        .send(json!({"type": "browser_handed_back", "bot": "b1"}));
-    settle(&mut w.rt, |a| a.bot().is_some_and(|b| !b.browser_taken));
-    w.rt.finish_rows();
-    assert!(!has_key(&mut w.rt, "browser-taken"));
+    assert!(has_key(&mut w.rt, "browser-banner"));
 }
 
 // ---- The pictures ----

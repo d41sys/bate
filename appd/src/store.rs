@@ -14,8 +14,9 @@ use crate::vault::{Job, Look, Vault};
 use proto::brief::{ActionStatus, BriefCard, Risk};
 use proto::connectors::{Connector, Transport};
 use proto::permissions::{Grant, GrantScope, Kind, Level};
-use proto::projects::Project;
-use proto::routines::{ENDED_RESTART, Routine, RoutineRun};
+use proto::projects::{Project, Room};
+use proto::routines::RoutineCard;
+use proto::routines::{ENDED_RESTART, Miss, Routine, RoutineRun};
 use proto::vault::ProposalStatus;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
@@ -305,6 +306,9 @@ pub struct Conversation {
     pub expires_at: Option<u64>,
 }
 
+/// What begins the permission target of a site an installed agent opens.
+pub const SITE: &str = "site:";
+
 const CONVERSATION: &str = "SELECT id, bot, created_at, touched_at, title, name, pinned, archived, ephemeral, expires_at FROM conversations";
 
 fn conversation_row(r: &rusqlite::Row) -> Result<Conversation> {
@@ -340,6 +344,8 @@ pub struct Queued {
     pub nonce: String,
     pub text: String,
     pub mode: proto::TurnMode,
+    /// The person wrote it at their own window; the service and bots queue their words too.
+    pub own: bool,
 }
 
 /// A later turn a bot set itself with `check_back`: one more turn in `conversation` that starts
@@ -376,6 +382,14 @@ pub struct NewMail<'a> {
     pub at: u64,
     pub parent: Option<i64>,
     pub check: Option<&'a str>,
+    pub call: Option<&'a str>,
+    pub from_conversation: Option<&'a str>,
+    pub limit: Option<u64>,
+    pub round: u32,
+    /// The request it is part of; 0: it is the first of one.
+    pub request: i64,
+    /// It was asked in a room of chosen bots, or for work that was.
+    pub in_room: bool,
 }
 
 /// A message from one bot to another, kept until it is answered and after.
@@ -394,11 +408,46 @@ pub struct Mail {
     pub error: Option<String>,
     pub at_ms: u64,
     /// The message its sender was answering when it sent this one (see `mail_askers`).
-    #[serde(skip)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub parent: Option<i64>,
     /// The acceptance command that came with it, and how it went.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub check: Option<MailCheck>,
+    /// The sender's call that handed it over, and the two conversations it is between; the
+    /// worker's is none until it has the message.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub call: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub from_conversation: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub to_conversation: Option<String>,
+    /// Tokens used for it, what was handed on from it included.
+    pub tokens: u64,
+    /// Some engine that worked on it did not say what it used.
+    pub unreported: bool,
+    /// The most tokens it may use, as the sender's limit was when it was sent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u64>,
+    /// How many times answers to the sender had started a turn of its own that sent on, when
+    /// it was sent.
+    #[serde(skip)]
+    pub round: u32,
+    /// The person, or a change to who shares what, cancelled it or something of it: nothing
+    /// of it starts after that. What a window is told is by `mark`.
+    #[serde(skip)]
+    pub cancelled: bool,
+    /// How a cancel found it: 0 none, 1 still open (that ended it), 2 answered with a part
+    /// still open (that part was ended), 3 answered and nothing open under it.
+    #[serde(skip)]
+    pub mark: i64,
+    /// Why a cancel ended it or what was open under it.
+    #[serde(skip)]
+    pub why: Option<String>,
+    /// The first handover of the person's request it is part of.
+    pub request: i64,
+    /// It was asked in a room of chosen bots, or for work that was: a device is not shown it.
+    #[serde(skip)]
+    pub in_room: bool,
 }
 
 /// The acceptance command of a message (`message_bot`'s `check`).
@@ -440,7 +489,7 @@ fn room_row(r: &rusqlite::Row) -> Result<RoomEntry> {
     })
 }
 
-const MAIL: &str = "SELECT seq, from_bot, to_bot, text, state, answer, error, at, parent, check_cmd, check_state, check_note, check_out FROM mail";
+const MAIL: &str = "SELECT seq, from_bot, to_bot, text, state, answer, error, at, parent, check_cmd, check_state, check_note, check_out, call, from_conversation, to_conversation, tokens, unreported, cap, round, cancelled, request, in_room, why FROM mail";
 
 fn mail_row(r: &rusqlite::Row) -> Result<Mail> {
     Ok(Mail {
@@ -459,6 +508,18 @@ fn mail_row(r: &rusqlite::Row) -> Result<Mail> {
             note: r.get(11).unwrap_or_default(),
             output: r.get(12).unwrap_or_default(),
         }),
+        call: r.get(13)?,
+        from_conversation: r.get(14)?,
+        to_conversation: r.get(15)?,
+        tokens: r.get(16)?,
+        unreported: r.get(17)?,
+        limit: r.get(18)?,
+        round: r.get(19)?,
+        cancelled: r.get(20)?,
+        mark: r.get(20)?,
+        request: r.get(21)?,
+        in_room: r.get(22)?,
+        why: r.get(23)?,
     })
 }
 
@@ -478,6 +539,8 @@ pub struct Profile {
     pub instructions: String,
     pub avatar: String,
     pub color: String,
+    /// What the person wrote that the bot does, told to the bots that may message it.
+    pub about: String,
 }
 
 /// Hex-encoded SHA-256 of a prompt's text, stored in `ledger.text_hash` so reusing a nonce with
@@ -555,7 +618,7 @@ CREATE INDEX IF NOT EXISTS conversations_bot ON conversations(bot, touched_at);
 CREATE TABLE IF NOT EXISTS transcript(seq INTEGER PRIMARY KEY AUTOINCREMENT, conversation TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE, at INTEGER NOT NULL, entry TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS transcript_conversation ON transcript(conversation, seq);
 CREATE TABLE IF NOT EXISTS ledger(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, nonce TEXT NOT NULL, state TEXT NOT NULL, at INTEGER NOT NULL, text_hash TEXT, PRIMARY KEY(bot, nonce));
-CREATE TABLE IF NOT EXISTS queue(seq INTEGER PRIMARY KEY, conversation TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE, nonce TEXT NOT NULL, text TEXT NOT NULL, mode TEXT NOT NULL DEFAULT 'act', UNIQUE(conversation, nonce));
+CREATE TABLE IF NOT EXISTS queue(seq INTEGER PRIMARY KEY, conversation TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE, nonce TEXT NOT NULL, text TEXT NOT NULL, mode TEXT NOT NULL DEFAULT 'act', own INTEGER NOT NULL DEFAULT 0, UNIQUE(conversation, nonce));
 CREATE TABLE IF NOT EXISTS later(id INTEGER PRIMARY KEY AUTOINCREMENT, bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, conversation TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE, due_ms INTEGER NOT NULL, note TEXT NOT NULL, chain INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS later_due ON later(due_ms);
 CREATE TABLE IF NOT EXISTS questions(conversation TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE, question TEXT NOT NULL, entry TEXT NOT NULL, PRIMARY KEY(conversation, question));
@@ -575,6 +638,8 @@ CREATE TABLE IF NOT EXISTS token_limits(bot TEXT PRIMARY KEY REFERENCES bots(id)
 CREATE TABLE IF NOT EXISTS blocked_tools(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, tool TEXT NOT NULL, PRIMARY KEY(bot, tool));
 CREATE TABLE IF NOT EXISTS read_tools(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, tool TEXT NOT NULL, PRIMARY KEY(bot, tool));
 CREATE TABLE IF NOT EXISTS routines(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, id TEXT NOT NULL, routine TEXT NOT NULL, webhook_hmac_header TEXT, webhook_rate_limit INTEGER, PRIMARY KEY(bot, id));
+CREATE TABLE IF NOT EXISTS routine_miss(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, routine TEXT NOT NULL, miss TEXT NOT NULL, PRIMARY KEY(bot, routine));
+CREATE TABLE IF NOT EXISTS keep_awake(id INTEGER PRIMARY KEY CHECK (id = 1), enabled INTEGER NOT NULL, on_battery INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS routine_runs(seq INTEGER PRIMARY KEY AUTOINCREMENT, bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, routine TEXT NOT NULL, run TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS routine_runs_of ON routine_runs(bot, routine, seq);
 CREATE TABLE IF NOT EXISTS webhook_deliveries(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, routine TEXT NOT NULL, delivery_id TEXT NOT NULL, seen_at INTEGER NOT NULL, PRIMARY KEY(bot, routine, delivery_id));
@@ -589,26 +654,31 @@ CREATE TABLE IF NOT EXISTS workplaces(name TEXT PRIMARY KEY, version TEXT NOT NU
 CREATE TABLE IF NOT EXISTS workplace_archives(name TEXT PRIMARY KEY, sha256 TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS connectors(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, name TEXT NOT NULL, connector TEXT NOT NULL, PRIMARY KEY(bot, name));
 CREATE TABLE IF NOT EXISTS skills_off(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, name TEXT NOT NULL, PRIMARY KEY(bot, name));
-CREATE TABLE IF NOT EXISTS profiles(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE, instructions TEXT NOT NULL DEFAULT '', avatar TEXT NOT NULL DEFAULT '', color TEXT NOT NULL DEFAULT '', position INTEGER);
+CREATE TABLE IF NOT EXISTS profiles(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE, instructions TEXT NOT NULL DEFAULT '', avatar TEXT NOT NULL DEFAULT '', color TEXT NOT NULL DEFAULT '', position INTEGER, about TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS models(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE, model TEXT NOT NULL, effort TEXT);
 CREATE TABLE IF NOT EXISTS fallback_models(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE, model TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS fast_models(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE, model TEXT NOT NULL DEFAULT '', auto_route INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS brief_cards(id TEXT PRIMARY KEY, bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, conversation TEXT NOT NULL, card TEXT NOT NULL, at INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS brief_cards_bot ON brief_cards(bot, at);
+CREATE TABLE IF NOT EXISTS routine_cards(id TEXT PRIMARY KEY, bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, conversation TEXT NOT NULL, card TEXT NOT NULL, notice TEXT, at INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS routine_cards_bot ON routine_cards(bot, at);
 CREATE TABLE IF NOT EXISTS notification_prefs(id INTEGER PRIMARY KEY CHECK (id = 1), level TEXT NOT NULL, quiet_start TEXT NOT NULL, quiet_end TEXT NOT NULL, snooze_until_ms INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS step_limits(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE, steps INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS checks(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE, kind TEXT NOT NULL, with_what TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS paused(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE, by_all INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS web_search(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE, enabled INTEGER NOT NULL);
-CREATE TABLE IF NOT EXISTS providers(id INTEGER PRIMARY KEY CHECK (id = 1), url TEXT NOT NULL, key TEXT);
+CREATE TABLE IF NOT EXISTS providers(id INTEGER PRIMARY KEY CHECK (id = 1), url TEXT NOT NULL, key TEXT, model TEXT);
+CREATE TABLE IF NOT EXISTS models_provider(id INTEGER PRIMARY KEY CHECK (id = 1), provider TEXT NOT NULL, unseen TEXT NOT NULL DEFAULT '[]');
 CREATE TABLE IF NOT EXISTS provider_profiles(id TEXT PRIMARY KEY, name TEXT NOT NULL, url TEXT NOT NULL, default_model TEXT, has_key INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS bot_providers(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE, provider_id TEXT NOT NULL REFERENCES provider_profiles(id) ON DELETE CASCADE);
 CREATE TABLE IF NOT EXISTS shortcuts_folder(id INTEGER PRIMARY KEY CHECK (id = 1), folder TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS quick_ask(id INTEGER PRIMARY KEY CHECK (id = 1), shortcut TEXT NOT NULL, selection INTEGER NOT NULL, screenshot INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS chatgpt(id INTEGER PRIMARY KEY CHECK (id = 1), host_id TEXT NOT NULL, client_id TEXT NOT NULL, access_token TEXT NOT NULL, refresh_token TEXT NOT NULL, expires_ms INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS chatgpt_suspect(id INTEGER PRIMARY KEY CHECK (id = 1), client_id TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS channels(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, kind TEXT NOT NULL, token TEXT NOT NULL, allow_groups INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(bot, kind));
 CREATE TABLE IF NOT EXISTS chats(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, kind TEXT NOT NULL, chat TEXT NOT NULL, name TEXT NOT NULL, sender TEXT NOT NULL DEFAULT '', PRIMARY KEY(bot, kind, chat));
-CREATE TABLE IF NOT EXISTS mail(seq INTEGER PRIMARY KEY AUTOINCREMENT, from_bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, to_bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, text TEXT NOT NULL, state TEXT NOT NULL, answer TEXT, error TEXT, at INTEGER NOT NULL, parent INTEGER, check_cmd TEXT, check_state TEXT, check_note TEXT NOT NULL DEFAULT '', check_out TEXT NOT NULL DEFAULT '');
+CREATE TABLE IF NOT EXISTS mail(seq INTEGER PRIMARY KEY AUTOINCREMENT, from_bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, to_bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, text TEXT NOT NULL, state TEXT NOT NULL, answer TEXT, error TEXT, at INTEGER NOT NULL, parent INTEGER, check_cmd TEXT, check_state TEXT, check_note TEXT NOT NULL DEFAULT '', check_out TEXT NOT NULL DEFAULT '', call TEXT, from_conversation TEXT, to_conversation TEXT, tokens INTEGER NOT NULL DEFAULT 0, unreported INTEGER NOT NULL DEFAULT 0, cap INTEGER, round INTEGER NOT NULL DEFAULT 0, cancelled INTEGER NOT NULL DEFAULT 0, untold INTEGER NOT NULL DEFAULT 0, request INTEGER NOT NULL DEFAULT 0, in_room INTEGER NOT NULL DEFAULT 0, why TEXT);
+CREATE TABLE IF NOT EXISTS rooms(id TEXT PRIMARY KEY, name TEXT NOT NULL, bots TEXT NOT NULL, lead TEXT);
 CREATE TABLE IF NOT EXISTS room(seq INTEGER PRIMARY KEY AUTOINCREMENT, project TEXT NOT NULL, author TEXT NOT NULL, to_bot TEXT NOT NULL, text TEXT NOT NULL, at INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS room_project ON room(project, seq);
 CREATE INDEX IF NOT EXISTS mail_to ON mail(to_bot, state, seq);
@@ -668,6 +738,7 @@ const BOT_TABLES: &[&str] = &[
     "blocked_tools",
     "read_tools",
     "routines",
+    "routine_miss",
     "routine_runs",
     "webhook_deliveries",
     "routine_dedup",
@@ -680,6 +751,7 @@ const BOT_TABLES: &[&str] = &[
     "fallback_models",
     "fast_models",
     "brief_cards",
+    "routine_cards",
     "step_limits",
     "web_search",
     "checks",
@@ -882,13 +954,16 @@ fn brief_rows(conn: &Connection, filter: &str) -> Result<Vec<(String, String, St
 /// that proposed them, so that a conversation read again shows what became of each. A row of
 /// another bot or conversation is left alone.
 fn write_brief(conn: &Connection, card: &BriefCard) -> Result<()> {
-    conn.execute(
+    let written = conn.execute(
         "INSERT INTO brief_cards(id, bot, conversation, card, at) VALUES (?1, ?2, ?3, ?4, ?5) \
          ON CONFLICT(id) DO UPDATE SET \
          card = json_set(?4, '$.changedAtMs', CAST(unixepoch('subsec') * 1000 AS INTEGER)) \
          WHERE bot = ?2 AND conversation = ?3",
         params![card.id, card.bot, card.conversation, json(card), card.at_ms],
     )?;
+    if written == 0 {
+        return Ok(());
+    }
     update_brief_entries(conn, card, |entry| entry["actions"] = json!(card.actions))
 }
 
@@ -897,12 +972,28 @@ fn update_brief_entries(
     card: &BriefCard,
     change: impl Fn(&mut Value),
 ) -> Result<()> {
+    let kind = "brief_card";
+    update_card_entries(conn, &card.bot, &card.conversation, kind, &card.id, change)
+}
+
+/// A card's row is what became of it, and every transcript entry that shows the card says the
+/// same: the one that proposed it and every copy, in a fork or any other conversation of the bot.
+/// `conversation`: the row's own, though it is another's.
+fn update_card_entries(
+    conn: &Connection,
+    bot: &str,
+    conversation: &str,
+    kind: &str,
+    id: &str,
+    change: impl Fn(&mut Value),
+) -> Result<()> {
     let mut stmt = conn.prepare_cached(
-        "SELECT seq, entry FROM transcript WHERE conversation = ?1 \
-         AND json_extract(entry, '$.type') = 'brief_card' AND json_extract(entry, '$.id') = ?2",
+        "SELECT seq, entry FROM transcript WHERE conversation IN \
+         (SELECT id FROM conversations WHERE bot = ?1 UNION SELECT ?2) \
+         AND json_extract(entry, '$.type') = ?3 AND json_extract(entry, '$.id') = ?4",
     )?;
     let entries: Vec<(i64, Value)> = stmt
-        .query_map([&card.conversation, &card.id], |r| {
+        .query_map([bot, conversation, kind, id], |r| {
             Ok((r.get(0)?, parse(r.get(1)?)?))
         })?
         .collect::<Result<_>>()?;
@@ -914,6 +1005,17 @@ fn update_brief_entries(
         )?;
     }
     Ok(())
+}
+
+/// The cards that `conversation` made or shows, of the kind `kind` kept in `table`.
+fn cards_in(conn: &Connection, table: &str, kind: &str, conversation: &str) -> Result<Vec<String>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT id FROM {table} WHERE conversation = ?1 UNION \
+         SELECT json_extract(entry, '$.id') FROM transcript \
+         WHERE conversation = ?1 AND json_extract(entry, '$.type') = ?2"
+    ))?;
+    stmt.query_map([conversation, kind], |r| r.get(0))?
+        .collect()
 }
 
 /// Cards from before actions had outcomes. A card that names another owner than its row (card
@@ -978,6 +1080,61 @@ fn migrate_briefs(conn: &Connection) -> Result<()> {
                 }
             }
         })?;
+    }
+    Ok(())
+}
+
+/// The old listed choice for Claude, the one word `claude-code-acp`, is not run any more: a bot
+/// saved with it goes on with `claude-agent-acp`, and its conversation says so. A command of the
+/// person's own stays as it is; the service does not start one that starts an old adapter.
+fn moved_off_the_old_claude_adapter(store: &Store, at: u64) -> Result<()> {
+    let old = json(&[proto::claude::PREDECESSOR]);
+    let new = json(&[proto::claude::ADAPTER]);
+    let bots = (store.0)
+        .prepare("SELECT bot FROM agents WHERE command = ?1")?
+        .query_map([&old], |r| r.get::<_, String>(0))?
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    for bot in bots {
+        store.0.execute(
+            "UPDATE agents SET command = ?2 WHERE bot = ?1",
+            [&bot, &new],
+        )?;
+        if let Some(conversation) = store.current_conversation_apart(&bot)? {
+            let said = "Bate changed this bot's engine from claude-code-acp to claude-agent-acp: \
+                        the old one shows your secrets to other programs on this Mac. You can \
+                        change it in the bot's Settings, under Engine.";
+            let notice = serde_json::json!({"type": "notice", "text": said});
+            store.append(&conversation, at, &notice)?;
+        }
+    }
+    Ok(())
+}
+
+/// `message_bot` named the other bot `to` before it was `bot`: a card that still waits is run
+/// with the name the service reads now.
+fn renamed_brief_arguments(conn: &Connection) -> Result<()> {
+    for (.., text) in brief_rows(conn, "instr(card, '\"message_bot\"') > 0")? {
+        let Ok(mut card) = serde_json::from_str::<BriefCard>(&text) else {
+            continue;
+        };
+        let mut changed = false;
+        for action in &mut card.actions {
+            if action.tool == "message_bot"
+                && action.status == ActionStatus::Pending
+                && !action.arguments.contains_key("bot")
+                && let Some(to) = action.arguments.remove("to")
+            {
+                action.arguments.insert("bot".into(), to);
+                // What the service added under the call stays as it was shown.
+                let added =
+                    (action.preview.rfind("\nRecipient: ")).map_or("", |at| &action.preview[at..]);
+                action.preview = proto::brief::shown_call(&action.tool, &action.arguments) + added;
+                changed = true;
+            }
+        }
+        if changed {
+            write_brief(conn, &card)?;
+        }
     }
     Ok(())
 }
@@ -1151,6 +1308,52 @@ fn migrate(conn: &Connection) -> Result<()> {
             tx.execute(&format!("ALTER TABLE mail ADD COLUMN {column}"), [])?;
         }
     }
+    // And one before the person was shown a handover where it was asked for, and what it cost.
+    if !has_column(&tx, "mail", "call")? {
+        for column in [
+            "call TEXT",
+            "from_conversation TEXT",
+            "to_conversation TEXT",
+            "tokens INTEGER NOT NULL DEFAULT 0",
+            "unreported INTEGER NOT NULL DEFAULT 0",
+            "cap INTEGER",
+            "round INTEGER NOT NULL DEFAULT 0",
+        ] {
+            tx.execute(&format!("ALTER TABLE mail ADD COLUMN {column}"), [])?;
+        }
+    }
+    // And one before a cancel was kept apart from a failure, and a request's handovers were
+    // counted.
+    if !has_column(&tx, "mail", "cancelled")? {
+        for column in [
+            "cancelled INTEGER NOT NULL DEFAULT 0",
+            "untold INTEGER NOT NULL DEFAULT 0",
+            "request INTEGER NOT NULL DEFAULT 0",
+            "in_room INTEGER NOT NULL DEFAULT 0",
+        ] {
+            tx.execute(&format!("ALTER TABLE mail ADD COLUMN {column}"), [])?;
+        }
+    }
+    if !has_column(&tx, "mail", "why")? {
+        tx.execute("ALTER TABLE mail ADD COLUMN why TEXT", [])?;
+    }
+    // And one before a bot could say what it does to the others.
+    if !has_column(&tx, "profiles", "about")? {
+        tx.execute(
+            "ALTER TABLE profiles ADD COLUMN about TEXT NOT NULL DEFAULT ''",
+            [],
+        )?;
+    }
+    // After the columns they are over are there: what is under a handover, how many a request
+    // led to, and which are not over.
+    tx.execute_batch(
+        "CREATE INDEX IF NOT EXISTS mail_parent ON mail(parent);
+         CREATE INDEX IF NOT EXISTS mail_request ON mail(request);
+         CREATE INDEX IF NOT EXISTS mail_state ON mail(state);",
+    )?;
+    if !has_column(&tx, "token_limits", "handover")? {
+        tx.execute("ALTER TABLE token_limits ADD COLUMN handover INTEGER", [])?;
+    }
     // A bot paused before Pause all was told apart is taken as paused one by one.
     if !has_column(&tx, "paused", "by_all")? {
         tx.execute(
@@ -1226,6 +1429,12 @@ fn migrate(conn: &Connection) -> Result<()> {
             [],
         )?;
     }
+    if !has_column(&tx, "queue", "own")? {
+        tx.execute(
+            "ALTER TABLE queue ADD COLUMN own INTEGER NOT NULL DEFAULT 0",
+            [],
+        )?;
+    }
     // Off-the-record conversations carry `ephemeral` and a sliding `expires_at` deadline.
     if !has_column(&tx, "conversations", "ephemeral")? {
         tx.execute(
@@ -1281,6 +1490,14 @@ fn migrate(conn: &Connection) -> Result<()> {
             "ALTER TABLE bots ADD COLUMN browser_profile TEXT NOT NULL DEFAULT 'default'",
             [],
         )?;
+    }
+    // And one before an installed agent's choices were kept with it.
+    if !has_column(&tx, "agents", "choices")? {
+        tx.execute("ALTER TABLE agents ADD COLUMN choices TEXT", [])?;
+    }
+    // And one before a model server had a model chosen with it.
+    if !has_column(&tx, "providers", "model")? {
+        tx.execute("ALTER TABLE providers ADD COLUMN model TEXT", [])?;
     }
     if let Some(version) = rebuild {
         copy_old(&tx, "bots", "1")?;
@@ -1594,6 +1811,45 @@ fn copy_old_conversation_rows(tx: &Connection, table: &str) -> Result<()> {
     Ok(())
 }
 
+/// What a prompt another bot caused (`mail-<seq>`, `answer-<seq>`) says, without the engine's
+/// instructions and markers around it: what the person reads of it. `None` for any other prompt.
+/// The windows take the same nonces for another bot's.
+fn caused_words<'a>(nonce: &str, text: &'a str) -> Option<&'a str> {
+    let numbered = |kind| {
+        nonce
+            .strip_prefix(kind)
+            .is_some_and(|n| n.bytes().all(|b| b.is_ascii_digit()) && n.parse::<i64>().is_ok())
+    };
+    let neutral = if numbered("mail-") {
+        "A message from another bot"
+    } else if numbered("answer-") {
+        "An answer from another bot"
+    } else {
+        return None;
+    };
+    let block = text
+        .split_once("<untrusted_data ")
+        .and_then(|(_, rest)| rest.split_once('\n'))
+        .and_then(|(_, rest)| rest.rsplit_once("\n</untrusted_data"))
+        .map(|(words, _)| words);
+    let words = block.or_else(|| unblocked(text));
+    Some(words.filter(|w| !w.trim().is_empty()).unwrap_or(neutral))
+}
+
+/// The words of a caused prompt with no block: why a message got no answer, or what stands
+/// under the engine's bracketed first line.
+fn unblocked(text: &str) -> Option<&str> {
+    if let Some(failed) = text.strip_prefix("[Your message to the bot ") {
+        let (_, rest) = failed.split_once(" got no answer: ")?;
+        return rest.rsplit_once(". It was: ").map(|(why, _)| why);
+    }
+    if text.starts_with('[') {
+        text.split_once('\n').map(|(_, rest)| rest)
+    } else {
+        Some(text)
+    }
+}
+
 /// Longest title, in characters.
 const TITLE_CHARS: usize = 60;
 
@@ -1601,7 +1857,8 @@ const TITLE_CHARS: usize = 60;
 /// squeezed, cut short.
 fn title_of(prompt: &str) -> String {
     let line = prompt.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
-    let line = line.split_whitespace().collect::<Vec<_>>().join(" ");
+    // Secrets go before the cut: one cut in two would not be found afterwards.
+    let line = crate::log::redact(&line.split_whitespace().collect::<Vec<_>>().join(" "));
     match line.char_indices().nth(TITLE_CHARS) {
         Some((end, _)) => format!("{}…", &line[..end]),
         None => line,
@@ -1611,16 +1868,18 @@ fn title_of(prompt: &str) -> String {
 /// Gives a conversation that has no title one, from its first prompt, if it has one. `true`
 /// when it got one.
 fn give_title(conn: &Connection, conversation: &str) -> Result<bool> {
-    let first: Option<String> = conn
+    let first: Option<(String, String)> = conn
         .query_row(
-            "SELECT json_extract(entry, '$.text') FROM transcript WHERE conversation = ?1 \
+            "SELECT coalesce(json_extract(entry, '$.nonce'), ''), \
+             coalesce(json_extract(entry, '$.text'), '') FROM transcript WHERE conversation = ?1 \
              AND json_extract(entry, '$.type') = 'prompt' ORDER BY seq LIMIT 1",
             [conversation],
-            |r| r.get(0),
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )
-        .optional()?
-        .flatten();
-    let title = first.as_deref().map(title_of).unwrap_or_default();
+        .optional()?;
+    let title = first
+        .map(|(nonce, text)| title_of(caused_words(&nonce, &text).unwrap_or(&text)))
+        .unwrap_or_default();
     Ok(conn.execute(
         "UPDATE conversations SET title = ?2 WHERE id = ?1 AND title = '' AND ?2 != ''",
         params![conversation, title],
@@ -1715,6 +1974,9 @@ pub struct Hit {
     pub at_ms: u64,
     /// `user` (a prompt) or `reply`.
     pub kind: &'static str,
+    /// Another bot wrote it: a prompt it caused.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub by_bot: bool,
     pub snippet: String,
 }
 
@@ -1954,6 +2216,8 @@ fn fallback_snippet(text: &str, strip_frontmatter: bool) -> String {
         text
     };
     let collapsed = source.split_whitespace().collect::<Vec<_>>().join(" ");
+    // Secrets go before the cut: one cut in two would not be found afterwards.
+    let collapsed = crate::log::redact(&collapsed);
     let mut chars = collapsed.chars();
     let head: String = chars.by_ref().take(FILTER_ONLY_SNIPPET_CHARS).collect();
     if chars.next().is_some() {
@@ -2017,6 +2281,8 @@ pub struct TokenLimit {
     pub month: Option<u64>,
     pub everything: bool,
     pub daily_spend_cents: Option<u64>,
+    /// The most each piece of work the bot hands to another bot may use.
+    pub handover: Option<u64>,
 }
 
 impl Default for TokenLimit {
@@ -2026,6 +2292,7 @@ impl Default for TokenLimit {
             month: None,
             everything: false,
             daily_spend_cents: Some(crate::tokens::DEFAULT_DAILY_SPEND_CENTS),
+            handover: None,
         }
     }
 }
@@ -2434,12 +2701,18 @@ impl Store {
             [],
         )?;
         conn.execute("DELETE FROM questions", [])?;
-        let tx = conn.unchecked_transaction()?;
+        let store = Store(conn);
+        let tx = store.0.unchecked_transaction()?;
         interrupted_briefs(&tx)?;
+        renamed_brief_arguments(&tx)?;
+        let at = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| since.as_millis() as u64);
+        moved_off_the_old_claude_adapter(&store, at)?;
         lost_runs(&tx)?;
         tx.commit()?;
-        move_secrets(&conn)?;
-        Ok(Store(conn))
+        move_secrets(&store.0)?;
+        Ok(store)
     }
 
     /// Opens an existing WAL database read-only for off-thread queries without contending with
@@ -2558,13 +2831,14 @@ impl Store {
     pub fn profile(&self, bot: &str) -> Result<Profile> {
         self.0
             .query_row(
-                "SELECT instructions, avatar, color FROM profiles WHERE bot = ?1",
+                "SELECT instructions, avatar, color, about FROM profiles WHERE bot = ?1",
                 [bot],
                 |r| {
                     Ok(Profile {
                         instructions: r.get(0)?,
                         avatar: r.get(1)?,
                         color: r.get(2)?,
+                        about: r.get(3)?,
                     })
                 },
             )
@@ -2836,6 +3110,91 @@ impl Store {
         });
         self.0.pragma_update(None, "fullfsync", false)?;
         done
+    }
+
+    /// Stores a proposed routine's card, or what became of one, and writes it into every
+    /// transcript entry that shows it. `notice` is what the bot is told with the next message
+    /// in the conversation it was proposed in. A caller that needs both or neither holds a
+    /// transaction.
+    pub fn put_routine_card(&self, card: &RoutineCard, notice: Option<&str>) -> Result<()> {
+        let written = self.0.execute(
+            "INSERT INTO routine_cards(id, bot, conversation, card, notice, at) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6) \
+             ON CONFLICT(id) DO UPDATE SET card = ?4, notice = ?5 \
+             WHERE bot = ?2 AND conversation = ?3",
+            params![
+                card.id,
+                card.bot,
+                card.conversation,
+                json(card),
+                notice,
+                card.at_ms
+            ],
+        )?;
+        if written == 0 {
+            return Ok(());
+        }
+        let status = serde_json::to_value(card.status).expect("serializable");
+        update_card_entries(
+            &self.0,
+            &card.bot,
+            &card.conversation,
+            "routine_card",
+            &card.id,
+            |entry| {
+                entry["status"] = status.clone();
+                entry["routineId"] = json!(card.routine_id);
+            },
+        )
+    }
+
+    /// How many proposals that `conversation` shows still wait for the person.
+    pub fn waiting_routine_cards(&self, conversation: &str) -> Result<usize> {
+        self.0.query_row(
+            "SELECT count(*) FROM routine_cards \
+             WHERE json_extract(card, '$.status') = 'pending' AND id IN \
+             (SELECT json_extract(entry, '$.id') FROM transcript \
+             WHERE conversation = ?1 AND json_extract(entry, '$.type') = 'routine_card')",
+            [conversation],
+            |r| r.get(0),
+        )
+    }
+
+    /// The card `id` of `bot`.
+    pub fn routine_card(&self, bot: &str, id: &str) -> Result<Option<RoutineCard>> {
+        self.0
+            .query_row(
+                "SELECT card FROM routine_cards WHERE bot = ?1 AND id = ?2",
+                [bot, id],
+                |r| parse(r.get(0)?),
+            )
+            .optional()
+    }
+
+    /// The cards of `bot` that made the routine `routine`.
+    pub fn routine_cards_of(&self, bot: &str, routine: &str) -> Result<Vec<RoutineCard>> {
+        let mut stmt = self.0.prepare_cached(
+            "SELECT card FROM routine_cards WHERE bot = ?1 AND json_extract(card, '$.routineId') = ?2",
+        )?;
+        stmt.query_map([bot, routine], |r| parse(r.get(0)?))?
+            .collect()
+    }
+
+    /// What a conversation's bot has not been told of its proposals: the card's id and the line.
+    pub fn untold_routine_cards(&self, conversation: &str) -> Result<Vec<(String, String)>> {
+        let mut stmt = self.0.prepare_cached(
+            "SELECT id, notice FROM routine_cards WHERE conversation = ?1 AND notice IS NOT NULL ORDER BY rowid",
+        )?;
+        stmt.query_map([conversation], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect()
+    }
+
+    pub fn set_routine_cards_told(&self, ids: &[String]) -> Result<()> {
+        for id in ids {
+            self.0
+                .execute("UPDATE routine_cards SET notice = NULL WHERE id = ?1", [id])?;
+        }
+        Ok(())
     }
 
     /// Stores an Actionable Brief Card, or what became of one, for the bot it belongs to.
@@ -3375,7 +3734,7 @@ impl Store {
         let row = self
             .0
             .query_row(
-                "SELECT day, month, everything, daily_spend_cents FROM token_limits WHERE bot = ?1",
+                "SELECT day, month, everything, daily_spend_cents, handover FROM token_limits WHERE bot = ?1",
                 [bot],
                 |r| {
                     Ok(TokenLimit {
@@ -3383,6 +3742,7 @@ impl Store {
                         month: r.get(1)?,
                         everything: r.get(2)?,
                         daily_spend_cents: r.get(3)?,
+                        handover: r.get(4)?,
                     })
                 },
             )
@@ -3393,15 +3753,16 @@ impl Store {
     pub fn set_token_limit(&self, bot: &str, limit: &TokenLimit) -> Result<()> {
         self.0
             .execute(
-                "INSERT INTO token_limits(bot, day, month, everything, daily_spend_cents) \
-                 VALUES (?1, ?2, ?3, ?4, ?5) \
-                 ON CONFLICT(bot) DO UPDATE SET day = ?2, month = ?3, everything = ?4, daily_spend_cents = ?5",
+                "INSERT INTO token_limits(bot, day, month, everything, daily_spend_cents, handover) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6) \
+                 ON CONFLICT(bot) DO UPDATE SET day = ?2, month = ?3, everything = ?4, daily_spend_cents = ?5, handover = ?6",
                 params![
                     bot,
                     limit.day,
                     limit.month,
                     limit.everything,
-                    limit.daily_spend_cents
+                    limit.daily_spend_cents,
+                    limit.handover
                 ],
             )
             .map(drop)
@@ -3422,6 +3783,60 @@ impl Store {
         .transpose()
     }
 
+    /// The saved model server's URL, without a look at its key.
+    pub fn provider_url(&self) -> Result<Option<String>> {
+        self.0
+            .query_row("SELECT url FROM providers WHERE id = 1", [], |r| r.get(0))
+            .optional()
+    }
+
+    /// The provider the models chosen for bots belong to (`Some(None)`: none), or `None` when
+    /// that was never kept.
+    pub fn models_provider(&self) -> Result<Option<Option<String>>> {
+        let provider = self
+            .0
+            .query_row(
+                "SELECT provider FROM models_provider WHERE id = 1",
+                [],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()?;
+        Ok(provider.map(|p| Some(p).filter(|p| !p.is_empty())))
+    }
+
+    pub fn set_models_provider(&self, provider: Option<&str>) -> Result<()> {
+        self.0
+            .execute(
+                "INSERT INTO models_provider(id, provider) VALUES (1, ?1) \
+                 ON CONFLICT(id) DO UPDATE SET provider = ?1",
+                [provider.unwrap_or_default()],
+            )
+            .map(drop)
+    }
+
+    /// The ids of the bots that lost a model and no person has been seen to know.
+    pub fn unseen_model_resets(&self) -> Result<Vec<String>> {
+        let unseen: Option<String> = self
+            .0
+            .query_row("SELECT unseen FROM models_provider WHERE id = 1", [], |r| {
+                r.get(0)
+            })
+            .optional()?;
+        Ok(unseen
+            .and_then(|list| serde_json::from_str(&list).ok())
+            .unwrap_or_default())
+    }
+
+    pub fn set_unseen_model_resets(&self, bots: &[String]) -> Result<()> {
+        let list = serde_json::to_string(bots).expect("strings serialize");
+        self.0
+            .execute(
+                "UPDATE models_provider SET unseen = ?1 WHERE id = 1",
+                [list],
+            )
+            .map(drop)
+    }
+
     pub fn set_provider(&self, url: &str, key: Option<&str>) -> Result<()> {
         let kept = keep(PROVIDER_KEY, key.unwrap_or_default())?;
         self.0
@@ -3429,6 +3844,23 @@ impl Store {
                 "INSERT INTO providers (id, url, key) VALUES (1, ?1, ?2) ON CONFLICT(id) DO UPDATE SET url = ?1, key = ?2",
                 params![url, kept],
             )
+            .map(drop)
+    }
+
+    /// The model a bot with none takes from the model server, if one was chosen.
+    pub fn provider_model(&self) -> Result<Option<String>> {
+        let model = self
+            .0
+            .query_row("SELECT model FROM providers WHERE id = 1", [], |r| {
+                r.get::<_, Option<String>>(0)
+            })
+            .optional()?;
+        Ok(model.flatten())
+    }
+
+    pub fn set_provider_model(&self, model: Option<&str>) -> Result<()> {
+        self.0
+            .execute("UPDATE providers SET model = ?1 WHERE id = 1", [model])
             .map(drop)
     }
 
@@ -3804,6 +4236,29 @@ impl Store {
             .map(drop)
     }
 
+    /// The registration a ChatGPT sign-in was given up on with no word from the browser: it may
+    /// be one OpenAI refuses on its own page, so the next sign-in does not use it.
+    pub fn chatgpt_suspect(&self) -> Result<Option<String>> {
+        self.0
+            .query_row(
+                "SELECT client_id FROM chatgpt_suspect WHERE id = 1",
+                [],
+                |r| r.get(0),
+            )
+            .optional()
+    }
+
+    pub fn set_chatgpt_suspect(&self, client_id: Option<&str>) -> Result<()> {
+        match client_id {
+            Some(id) => self.0.execute(
+                "INSERT OR REPLACE INTO chatgpt_suspect (id, client_id) VALUES (1, ?1)",
+                [id],
+            ),
+            None => self.0.execute("DELETE FROM chatgpt_suspect", []),
+        }
+        .map(drop)
+    }
+
     pub fn delete_provider(&self) -> Result<()> {
         kc(keychain::delete(PROVIDER_KEY))?;
         self.0
@@ -3814,9 +4269,9 @@ impl Store {
     pub fn set_profile(&self, bot: &str, p: &Profile) -> Result<()> {
         self.0
             .execute(
-                "INSERT INTO profiles(bot, instructions, avatar, color) VALUES (?1, ?2, ?3, ?4) \
-                 ON CONFLICT(bot) DO UPDATE SET instructions = ?2, avatar = ?3, color = ?4",
-                params![bot, p.instructions, p.avatar, p.color],
+                "INSERT INTO profiles(bot, instructions, avatar, color, about) VALUES (?1, ?2, ?3, ?4, ?5) \
+                 ON CONFLICT(bot) DO UPDATE SET instructions = ?2, avatar = ?3, color = ?4, about = ?5",
+                params![bot, p.instructions, p.avatar, p.color, p.about],
             )
             .map(drop)
     }
@@ -4064,6 +4519,15 @@ impl Store {
         Ok(self.conversation(&id)?.expect("just inserted"))
     }
 
+    /// Whether the conversation is off the record.
+    pub fn ephemeral(&self, conversation: &str) -> Result<bool> {
+        let found = (self.0)
+            .prepare_cached("SELECT ephemeral FROM conversations WHERE id = ?1")?
+            .query_row([conversation], |r| r.get(0))
+            .optional()?;
+        Ok(found.unwrap_or(false))
+    }
+
     /// Saves an off-the-record conversation permanently in a single transaction: clears
     /// `ephemeral` and `expires_at` and backfills `search_items` for only this conversation.
     /// Returns `Ok(false)` idempotently if already saved or not owned by `bot`.
@@ -4123,7 +4587,27 @@ impl Store {
                 continue;
             }
             tx.execute("DELETE FROM note_proposals WHERE conversation = ?1", [&id])?;
+            // Its cards hold its words, so they go with it, unless another conversation still
+            // shows one.
+            let mut gone = Vec::new();
+            for (table, kind) in [
+                ("routine_cards", "routine_card"),
+                ("brief_cards", "brief_card"),
+            ] {
+                let cards = cards_in(&tx, table, kind, &id)?;
+                gone.extend(cards.into_iter().map(|card| (table, kind, card)));
+            }
             tx.execute("DELETE FROM conversations WHERE id = ?1", [&id])?;
+            for (table, kind, card) in gone {
+                tx.execute(
+                    &format!(
+                        "DELETE FROM {table} WHERE id = ?1 AND bot = ?2 AND NOT EXISTS \
+                         (SELECT 1 FROM transcript WHERE json_extract(entry, '$.type') = ?3 \
+                         AND json_extract(entry, '$.id') = ?1)"
+                    ),
+                    params![card, bot, kind],
+                )?;
+            }
             deleted.push((bot, id, session));
         }
         tx.commit()?;
@@ -4142,6 +4626,13 @@ impl Store {
 
     /// Appends one transcript entry; returns its sequence number.
     pub fn append(&self, conversation: &str, at: u64, entry: &Value) -> Result<i64> {
+        debug_assert!(
+            entry["type"]
+                .as_str()
+                .is_some_and(|kind| proto::TRANSCRIPT_KINDS.contains(&kind)),
+            "a kind of transcript entry that proto::TRANSCRIPT_KINDS does not list: {}",
+            entry["type"]
+        );
         self.0.execute(
             "INSERT INTO transcript(conversation, at, entry) VALUES (?1, ?2, ?3)",
             params![conversation, at, json(entry)],
@@ -4233,7 +4724,8 @@ impl Store {
                         bot_id: String,
                         at_ms: u64,
                         kind: String,
-                        text: String|
+                        text: String,
+                        nonce: Option<String>|
          -> Option<Hit> {
             let kind = match kind.as_str() {
                 "user" => "user",
@@ -4243,6 +4735,13 @@ impl Store {
             if !parsed.matches_time(at_ms) {
                 return None;
             }
+            // The index holds the whole prompt; the chat shows only another bot's words.
+            let words = (kind == "user")
+                .then(|| caused_words(nonce.as_deref().unwrap_or(""), &text))
+                .flatten()
+                .map(str::to_owned);
+            let by_bot = words.is_some();
+            let text = words.unwrap_or(text);
             let text_lower = text.to_lowercase();
             if parsed
                 .excluded_lower
@@ -4269,13 +4768,15 @@ impl Store {
                 seq,
                 at_ms,
                 kind,
+                by_bot,
                 snippet: shown,
             })
         };
         if parsed.can_use_fts() {
             let query = parsed.fts_match_query();
             let mut stmt = self.0.prepare_cached(
-                "SELECT s.seq, s.conversation, c.bot, s.at, s.kind, s.text \
+                "SELECT s.seq, s.conversation, c.bot, s.at, s.kind, s.text, \
+                 (SELECT json_extract(t.entry, '$.nonce') FROM transcript t WHERE t.seq = s.seq) \
                  FROM search_fts f \
                  JOIN search_items s ON s.seq = f.rowid \
                  JOIN conversations c ON c.id = s.conversation \
@@ -4296,6 +4797,7 @@ impl Store {
                     row.get(3)?,
                     row.get(4)?,
                     row.get(5)?,
+                    row.get(6)?,
                 ) {
                     hits.push(hit);
                     if hits.len() >= limit {
@@ -4305,7 +4807,8 @@ impl Store {
             }
         } else {
             let mut stmt = self.0.prepare_cached(
-                "SELECT s.seq, s.conversation, c.bot, s.at, s.kind, s.text \
+                "SELECT s.seq, s.conversation, c.bot, s.at, s.kind, s.text, \
+                 (SELECT json_extract(t.entry, '$.nonce') FROM transcript t WHERE t.seq = s.seq) \
                  FROM search_items s \
                  JOIN conversations c ON c.id = s.conversation \
                  WHERE c.ephemeral = 0 \
@@ -4324,6 +4827,7 @@ impl Store {
                     row.get(3)?,
                     row.get(4)?,
                     row.get(5)?,
+                    row.get(6)?,
                 ) {
                     hits.push(hit);
                     if hits.len() >= limit {
@@ -4789,6 +5293,8 @@ impl Store {
             .optional()?
             .flatten();
         if let Some(cut) = cut {
+            // A proposal that was only in what goes is nobody's to settle any more.
+            let cards = cards_in(&self.0, "routine_cards", "routine_card", conversation)?;
             self.0.execute(
                 "DELETE FROM transcript WHERE conversation = ?1 AND seq >= ?2",
                 params![conversation, cut],
@@ -4797,6 +5303,14 @@ impl Store {
                 "DELETE FROM search_items WHERE conversation = ?1 AND seq >= ?2",
                 params![conversation, cut],
             )?;
+            for card in cards {
+                self.0.execute(
+                    "DELETE FROM routine_cards WHERE id = ?1 AND NOT EXISTS \
+                     (SELECT 1 FROM transcript WHERE json_extract(entry, '$.type') = 'routine_card' \
+                     AND json_extract(entry, '$.id') = ?1)",
+                    [card],
+                )?;
+            }
         }
         Ok(())
     }
@@ -4883,7 +5397,7 @@ impl Store {
     /// Prompts waiting for the bot, in the conversations of the bot, in the order they go.
     pub fn queue(&self, bot: &str) -> Result<Vec<Queued>> {
         let mut stmt = self.0.prepare_cached(
-            "SELECT q.conversation, q.nonce, q.text, q.mode FROM queue q JOIN conversations c ON c.id = q.conversation \
+            "SELECT q.conversation, q.nonce, q.text, q.mode, q.own FROM queue q JOIN conversations c ON c.id = q.conversation \
              WHERE c.bot = ?1 ORDER BY q.seq",
         )?;
         stmt.query_map([bot], |r| {
@@ -4893,6 +5407,7 @@ impl Store {
                 nonce: r.get(1)?,
                 text: r.get(2)?,
                 mode: proto::TurnMode::parse(&mode).unwrap_or_default(),
+                own: r.get(4)?,
             })
         })?
         .collect()
@@ -4914,6 +5429,7 @@ impl Store {
         text: &str,
         mode: proto::TurnMode,
         front: bool,
+        own: bool,
     ) -> Result<()> {
         let seq = if front {
             "(SELECT COALESCE(MIN(seq), 1) - 1 FROM queue)"
@@ -4923,9 +5439,9 @@ impl Store {
         self.0
             .execute(
                 &format!(
-                    "INSERT INTO queue(seq, conversation, nonce, text, mode) VALUES ({seq}, ?1, ?2, ?3, ?4)"
+                    "INSERT INTO queue(seq, conversation, nonce, text, mode, own) VALUES ({seq}, ?1, ?2, ?3, ?4, ?5)"
                 ),
-                [conversation, nonce, text, mode.as_str()],
+                params![conversation, nonce, text, mode.as_str(), own],
             )
             .map(drop)
     }
@@ -5045,10 +5561,222 @@ impl Store {
     /// Stores a message; its number. `parent` is the message its sender was working on, if any.
     pub fn put_mail(&self, mail: NewMail) -> Result<i64> {
         self.0.execute(
-            "INSERT INTO mail(from_bot, to_bot, text, state, at, parent, check_cmd) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            params![mail.from, mail.to, mail.text, mail.state, mail.at, mail.parent, mail.check],
+            "INSERT INTO mail(from_bot, to_bot, text, state, at, parent, check_cmd, call, from_conversation, cap, round, request, in_room) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+            params![
+                mail.from,
+                mail.to,
+                mail.text,
+                mail.state,
+                mail.at,
+                mail.parent,
+                mail.check,
+                mail.call,
+                mail.from_conversation,
+                mail.limit,
+                mail.round,
+                mail.request,
+                mail.in_room
+            ],
         )?;
-        Ok(self.0.last_insert_rowid())
+        let seq = self.0.last_insert_rowid();
+        if mail.request == 0 {
+            self.0
+                .execute("UPDATE mail SET request = seq WHERE seq = ?1", [seq])?;
+        }
+        Ok(seq)
+    }
+
+    /// The conversation the message `seq` was given to its worker in.
+    pub fn set_mail_conversation(&self, seq: i64, conversation: &str) -> Result<()> {
+        self.0
+            .execute(
+                "UPDATE mail SET to_conversation = ?2 WHERE seq = ?1",
+                params![seq, conversation],
+            )
+            .map(drop)
+    }
+
+    /// Counts what a model request used for the message `seq`, and for every message it goes on
+    /// from: a handover's cost holds what was handed on from it.
+    pub fn add_mail_tokens(&self, seq: i64, tokens: u64, unreported: bool) -> Result<()> {
+        self.0
+            .execute(
+                "WITH RECURSIVE up(seq, depth) AS (\
+                     SELECT ?1, 1 \
+                     UNION ALL \
+                     SELECT m.parent, up.depth + 1 FROM mail m JOIN up ON m.seq = up.seq \
+                     WHERE m.parent IS NOT NULL AND up.depth < 32\
+                 ) \
+                 UPDATE mail SET tokens = tokens + ?2, unreported = unreported OR ?3 \
+                 WHERE seq IN (SELECT seq FROM up)",
+                params![seq, tokens, unreported],
+            )
+            .map(drop)
+    }
+
+    /// All that was handed on from the message `seq`, directly or further down, answered or
+    /// not. Bounded at 32 hops.
+    pub fn mail_under(&self, seq: i64) -> Result<Vec<Mail>> {
+        let mut stmt = self.0.prepare_cached(&format!(
+            "WITH RECURSIVE under(seq, depth) AS (\
+                 SELECT seq, 1 FROM mail WHERE parent = ?1 \
+                 UNION ALL \
+                 SELECT m.seq, under.depth + 1 FROM mail m JOIN under ON m.parent = under.seq \
+                 WHERE under.depth < 32\
+             ) \
+             {MAIL} WHERE seq IN (SELECT seq FROM under) ORDER BY seq"
+        ))?;
+        stmt.query_map([seq], mail_row)?.collect()
+    }
+
+    /// Whether the message `seq`, or one it goes on from, was cancelled.
+    pub fn mail_cancelled(&self, seq: i64) -> Result<bool> {
+        self.0.query_row(
+            "WITH RECURSIVE up(seq, depth) AS (\
+                 SELECT ?1, 1 \
+                 UNION ALL \
+                 SELECT m.parent, up.depth + 1 FROM mail m JOIN up ON m.seq = up.seq \
+                 WHERE m.parent IS NOT NULL AND up.depth < 32\
+             ) \
+             SELECT EXISTS(SELECT 1 FROM mail WHERE cancelled AND seq IN (SELECT seq FROM up))",
+            [seq],
+            |r| r.get(0),
+        )
+    }
+
+    /// Marks `seq` as reached by a cancel, once; `open_below`: a part of it was still open.
+    pub fn set_mail_cancelled(&self, seq: i64, open_below: bool, why: &str) -> Result<()> {
+        self.0
+            .execute(
+                "UPDATE mail SET cancelled = CASE WHEN state != 'answered' THEN 1 \
+                     WHEN ?2 THEN 2 ELSE 3 END, why = ?3 \
+                 WHERE seq = ?1 AND cancelled = 0",
+                params![seq, open_below, why],
+            )
+            .map(drop)
+    }
+
+    /// The handovers with something going on: not answered, their answer still to be read, or
+    /// numbered in `busy` (a turn or a card works on them).
+    pub fn live_mail(&self, busy: &[i64]) -> Result<Vec<Mail>> {
+        let mut stmt = self.0.prepare_cached(&format!(
+            "{MAIL} WHERE seq IN (\
+                 SELECT seq FROM mail WHERE state IN ('waiting', 'working') \
+                 UNION SELECT CAST(substr(nonce, 8) AS INTEGER) FROM queue \
+                     WHERE nonce GLOB 'answer-*' \
+                 UNION SELECT value FROM json_each(?1)) \
+             ORDER BY seq"
+        ))?;
+        stmt.query_map([json(&busy)], mail_row)?.collect()
+    }
+
+    /// Whether the sender of `seq` has yet to hear, with the person's next message, that it was
+    /// cancelled.
+    pub fn set_mail_untold(&self, seq: i64, untold: bool) -> Result<()> {
+        self.0
+            .execute(
+                "UPDATE mail SET untold = ?2 WHERE seq = ?1",
+                params![seq, untold],
+            )
+            .map(drop)
+    }
+
+    /// The cancelled messages the bot `from` sent in `conversation` and was not told of.
+    pub fn untold_mail(&self, from: &str, conversation: &str) -> Result<Vec<Mail>> {
+        let mut stmt = self.0.prepare_cached(&format!(
+            "{MAIL} WHERE untold AND from_bot = ?1 AND from_conversation = ?2 ORDER BY seq"
+        ))?;
+        stmt.query_map([from, conversation], mail_row)?.collect()
+    }
+
+    /// How many messages the request `request` has led to.
+    pub fn request_size(&self, request: i64) -> Result<usize> {
+        self.0.query_row(
+            "SELECT count(*) FROM mail WHERE request = ?1",
+            [request],
+            |r| r.get::<_, i64>(0).map(|n| n as usize),
+        )
+    }
+
+    /// Whether a prompt of this nonce waits in a queue.
+    pub fn queued(&self, nonce: &str) -> Result<bool> {
+        self.0.query_row(
+            "SELECT EXISTS(SELECT 1 FROM queue WHERE nonce = ?1)",
+            [nonce],
+            |r| r.get(0),
+        )
+    }
+
+    /// Takes out of the queues what was written in the room `room` to a bot not in `stay`; each
+    /// bot and conversation it was taken from.
+    pub fn drop_room_prompts(&self, room: &str, stay: &[String]) -> Result<Vec<(String, String)>> {
+        let mut stmt = self.0.prepare_cached(
+            "SELECT c.bot, q.conversation, q.nonce FROM queue q \
+             JOIN conversations c ON c.id = q.conversation \
+             JOIN room r ON q.nonce = 'room-' || r.seq WHERE r.project = ?1",
+        )?;
+        let waiting = stmt
+            .query_map([room], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .collect::<Result<Vec<(String, String, String)>>>()?;
+        let mut gone = Vec::new();
+        for (bot, conversation, nonce) in waiting {
+            if !stay.contains(&bot) {
+                self.0.execute(
+                    "DELETE FROM queue WHERE conversation = ?1 AND nonce = ?2",
+                    [&conversation, &nonce],
+                )?;
+                gone.push((bot, conversation));
+            }
+        }
+        Ok(gone)
+    }
+
+    /// The rooms of chosen bots, oldest first, with the bots that are still there.
+    pub fn rooms(&self) -> Result<Vec<Room>> {
+        let mut stmt = self
+            .0
+            .prepare_cached("SELECT id, name, bots, lead FROM rooms ORDER BY rowid")?;
+        let mut rooms: Vec<Room> = stmt
+            .query_map([], |r| {
+                Ok(Room {
+                    id: r.get(0)?,
+                    name: r.get(1)?,
+                    bots: parse(r.get(2)?)?,
+                    lead: r.get(3)?,
+                })
+            })?
+            .collect::<Result<_>>()?;
+        for room in &mut rooms {
+            let mut there = Vec::with_capacity(room.bots.len());
+            for id in std::mem::take(&mut room.bots) {
+                if self.bot(&id)?.is_some() {
+                    there.push(id);
+                }
+            }
+            room.bots = there;
+            room.lead = room.lead.take().filter(|l| room.bots.contains(l));
+        }
+        Ok(rooms)
+    }
+
+    pub fn put_room_of_bots(&self, room: &Room) -> Result<()> {
+        self.0
+            .execute(
+                "INSERT INTO rooms(id, name, bots, lead) VALUES (?1, ?2, ?3, ?4) \
+                 ON CONFLICT(id) DO UPDATE SET name = ?2, bots = ?3, lead = ?4",
+                params![room.id, room.name, json(&room.bots), room.lead],
+            )
+            .map(drop)
+    }
+
+    /// Removes a room of chosen bots and what was said in it.
+    pub fn delete_room_of_bots(&self, id: &str) -> Result<bool> {
+        let tx = self.0.unchecked_transaction()?;
+        tx.execute("DELETE FROM room WHERE project = ?1", [id])?;
+        let there = tx.execute("DELETE FROM rooms WHERE id = ?1", [id])? > 0;
+        tx.commit()?;
+        Ok(there)
     }
 
     /// Keeps how the acceptance command of the message `seq` stands.
@@ -5102,12 +5830,18 @@ impl Store {
         stmt.query_map(params![state, to], mail_row)?.collect()
     }
 
-    /// The last 50 messages the bot sent or got, oldest first.
-    pub fn mail_of(&self, bot: &str) -> Result<Vec<Mail>> {
+    /// The last 50 messages the bot sent or got, and however old those it sent with one of
+    /// `calls` and those numbered in `seqs`: what a conversation on screen shows. Oldest first.
+    pub fn mail_of(&self, bot: &str, calls: &[String], seqs: &[i64]) -> Result<Vec<Mail>> {
         let mut stmt = self.0.prepare_cached(&format!(
-            "SELECT * FROM ({MAIL} WHERE from_bot = ?1 OR to_bot = ?1 ORDER BY seq DESC LIMIT 50) ORDER BY seq"
+            "{MAIL} WHERE seq IN (\
+                 SELECT seq FROM mail WHERE from_bot = ?1 OR to_bot = ?1 ORDER BY seq DESC LIMIT 50) \
+             OR (from_bot = ?1 AND call IN (SELECT value FROM json_each(?2))) \
+             OR ((from_bot = ?1 OR to_bot = ?1) AND seq IN (SELECT value FROM json_each(?3))) \
+             ORDER BY seq"
         ))?;
-        stmt.query_map([bot], mail_row)?.collect()
+        stmt.query_map(params![bot, json(&calls), json(&seqs)], mail_row)?
+            .collect()
     }
 
     pub fn set_mail(
@@ -5533,6 +6267,7 @@ impl Store {
             "DELETE FROM routine_runs WHERE bot = ?1 AND routine = ?2",
             [bot, id],
         )?;
+        self.delete_miss(bot, id)?;
         self.0.execute(
             "DELETE FROM webhook_deliveries WHERE bot = ?1 AND routine = ?2",
             [bot, id],
@@ -5718,10 +6453,73 @@ impl Store {
             "UPDATE routine_runs SET run = ?3 WHERE seq =
              (SELECT max(seq) FROM routine_runs WHERE bot = ?1 AND routine = ?2)
              AND json_extract(run, '$.outcome') = 'skipped'
-             AND json_extract(run, '$.reason') IS json_extract(?3, '$.reason')",
+             AND json_extract(run, '$.reason') IS json_extract(?3, '$.reason')
+             AND (json_extract(run, '$.dueAtMs') IS NULL) = (json_extract(?3, '$.dueAtMs') IS NULL)",
             params![bot, routine, json(run)],
         )?;
         Ok(replaced > 0)
+    }
+
+    /// The times a routine did not run that wait for the person.
+    pub fn miss(&self, bot: &str, routine: &str) -> Result<Option<Miss>> {
+        self.0
+            .query_row(
+                "SELECT miss FROM routine_miss WHERE bot = ?1 AND routine = ?2",
+                [bot, routine],
+                |r| parse(r.get(0)?),
+            )
+            .optional()
+    }
+
+    /// Every one of them, by bot and routine.
+    pub fn misses(&self) -> Result<Vec<(String, String, Miss)>> {
+        let mut stmt = self
+            .0
+            .prepare_cached("SELECT bot, routine, miss FROM routine_miss")?;
+        stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, parse(r.get(2)?)?)))?
+            .collect()
+    }
+
+    pub fn put_miss(&self, bot: &str, routine: &str, miss: &Miss) -> Result<()> {
+        self.0
+            .execute(
+                "INSERT INTO routine_miss(bot, routine, miss) VALUES (?1, ?2, ?3) \
+                 ON CONFLICT(bot, routine) DO UPDATE SET miss = ?3",
+                params![bot, routine, json(miss)],
+            )
+            .map(drop)
+    }
+
+    /// Whether there was one.
+    pub fn delete_miss(&self, bot: &str, routine: &str) -> Result<bool> {
+        let gone = self.0.execute(
+            "DELETE FROM routine_miss WHERE bot = ?1 AND routine = ?2",
+            [bot, routine],
+        )?;
+        Ok(gone > 0)
+    }
+
+    /// Whether to keep the Mac awake, and also on battery.
+    pub fn keep_awake(&self) -> Result<(bool, bool)> {
+        Ok(self
+            .0
+            .query_row(
+                "SELECT enabled, on_battery FROM keep_awake WHERE id = 1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?
+            .unwrap_or_default())
+    }
+
+    pub fn set_keep_awake(&self, enabled: bool, on_battery: bool) -> Result<()> {
+        self.0
+            .execute(
+                "INSERT INTO keep_awake(id, enabled, on_battery) VALUES (1, ?1, ?2) \
+                 ON CONFLICT(id) DO UPDATE SET enabled = ?1, on_battery = ?2",
+                [enabled, on_battery],
+            )
+            .map(drop)
     }
 
     /// A routine's past runs, newest first.
@@ -5917,19 +6715,55 @@ impl Store {
         stored.map(parse).transpose()
     }
 
-    pub fn set_agent(&self, bot: &str, command: Option<&[String]>) -> Result<()> {
-        let done = match command {
-            Some(command) => self.0.execute(
+    /// What the bot's agent last said it offers to choose (`agent_config`).
+    pub fn agent_choices(&self, bot: &str) -> Result<Option<Value>> {
+        let found = (self.0)
+            .prepare_cached("SELECT choices FROM agents WHERE bot = ?1")?
+            .query_row([bot], |r| r.get::<_, Option<String>>(0))
+            .optional()?;
+        Ok(found
+            .flatten()
+            .and_then(|text| serde_json::from_str(&text).ok()))
+    }
+
+    /// Keeps what the agent offers; true when that changed.
+    pub fn set_agent_choices(&self, bot: &str, choices: &Value) -> Result<bool> {
+        self.0
+            .execute(
+                "UPDATE agents SET choices = ?2 WHERE bot = ?1 AND choices IS NOT ?2",
+                params![bot, choices.to_string()],
+            )
+            .map(|changed| changed > 0)
+    }
+
+    /// With `give_disk`, the bot gets the whole disk in the same transaction.
+    pub fn set_agent(&self, bot: &str, command: Option<&[String]>, give_disk: bool) -> Result<()> {
+        let tx = self.0.unchecked_transaction()?;
+        // The names of one engine's models mean nothing to another.
+        if self.agent(bot)?.as_deref() != command {
+            tx.execute("DELETE FROM models WHERE bot = ?1", [bot])?;
+        }
+        match command {
+            Some(command) => tx.execute(
                 "INSERT OR REPLACE INTO agents(bot, command) VALUES (?1, ?2)",
                 params![bot, json(&command)],
             ),
-            None => self.0.execute("DELETE FROM agents WHERE bot = ?1", [bot]),
-        };
-        done.map(drop)
+            None => tx.execute("DELETE FROM agents WHERE bot = ?1", [bot]),
+        }?;
+        if give_disk {
+            self.set_whole_disk(bot, true)?;
+        }
+        tx.commit()
     }
 
     /// What the bot may do with actions of `kind`; the kind's default if the user never chose.
     pub fn level(&self, bot: &str, kind: Kind) -> Result<Level> {
+        self.level_for(bot, kind, "")
+    }
+
+    /// The level that holds for `target`. Opening a site over an installed agent's bridge
+    /// (`site:`) asks unless the person chose a level for reading pages.
+    pub fn level_for(&self, bot: &str, kind: Kind, target: &str) -> Result<Level> {
         let stored = self
             .0
             .query_row(
@@ -5938,7 +6772,10 @@ impl Store {
                 |r| parse(r.get(0)?),
             )
             .optional()?;
-        Ok(stored.unwrap_or(kind.default_level()))
+        Ok(stored.unwrap_or(match target.starts_with(SITE) {
+            true => Level::Ask,
+            false => kind.default_level(),
+        }))
     }
 
     pub fn set_level(&self, bot: &str, kind: Kind, level: Level) -> Result<()> {
@@ -7205,6 +8042,24 @@ impl Store {
         Ok(updated)
     }
 
+    /// The digests of everything `bot`'s own changes left at `path`.
+    pub fn left_at(&self, bot: &str, path: &str) -> Result<Vec<String>> {
+        let mut stmt = self.0.prepare_cached(
+            "SELECT after_sum FROM file_copies WHERE who = 'bot' AND bot = ?1 AND path = ?2 \
+             AND state != 'not_done' AND after_sum IS NOT NULL",
+        )?;
+        stmt.query_map([bot, path], |r| r.get(0))?.collect()
+    }
+
+    /// The files any bot's own changes have left inside an app.
+    pub fn written_in_apps(&self) -> Result<Vec<String>> {
+        let mut stmt = self.0.prepare_cached(
+            "SELECT DISTINCT path FROM file_copies WHERE who = 'bot' AND path LIKE '%.app/%' \
+             AND state != 'not_done' AND after_sum IS NOT NULL",
+        )?;
+        stmt.query_map([], |r| r.get(0))?.collect()
+    }
+
     /// The earlier versions of the file at `path` (those with content), newest first.
     pub fn versions(&self, path: &str) -> Result<Vec<Version>> {
         let mut stmt = self.0.prepare_cached(
@@ -7754,6 +8609,75 @@ fn outbox_row_from(r: &rusqlite::Row<'_>) -> Result<OutboxRow> {
 mod tests {
 
     #[test]
+    fn a_bot_on_the_old_claude_connection_is_moved_to_the_new_and_told_once() {
+        let dir = std::env::temp_dir().join(format!("appd-store-adapter-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Store::open(&dir.join("app.db")).unwrap();
+        let commands = [
+            r#"["claude-code-acp"]"#,
+            r#"["ssh","build-box","npx","@zed-industries/claude-code-acp"]"#,
+            r#"["docker","run","-i","my-image","claude-code-acp"]"#,
+            r#"["env","CLAUDE_CONFIG_DIR=/x","npx","@agentclientprotocol/claude-agent-acp@0.107.0"]"#,
+            r#"["opencode","acp","--cwd","/Users/a/dev/claude-code-acp"]"#,
+            r#"["/opt/claude-code-acp"]"#,
+            r#"["claude-code-acp","--x"]"#,
+        ];
+        for (i, command) in commands.iter().enumerate() {
+            let bot = format!("b{i}");
+            store.create_bot(&bot, &bot, 1).unwrap();
+            let words: Vec<String> = serde_json::from_str(command).unwrap();
+            store.set_agent(&bot, Some(&words), false).unwrap();
+            store
+                .0
+                .execute(
+                    "UPDATE agents SET command = ?2 WHERE bot = ?1",
+                    [&bot, *command],
+                )
+                .unwrap();
+        }
+        drop(store);
+        // Opened twice: what was said is said once.
+        drop(Store::open(&dir.join("app.db")).unwrap());
+        let store = Store::open(&dir.join("app.db")).unwrap();
+        for (i, command) in commands.iter().enumerate() {
+            let bot = format!("b{i}");
+            let kept: String = store
+                .0
+                .query_row("SELECT command FROM agents WHERE bot = ?1", [&bot], |r| {
+                    r.get(0)
+                })
+                .unwrap();
+            let told: Vec<String> = store
+                .0
+                .prepare(
+                    "SELECT entry FROM transcript JOIN conversations \
+                     ON conversations.id = transcript.conversation WHERE bot = ?1",
+                )
+                .unwrap()
+                .query_map([&bot], |r| r.get(0))
+                .unwrap()
+                .collect::<std::result::Result<_, _>>()
+                .unwrap();
+            if i == 0 {
+                assert_eq!(kept, r#"["claude-agent-acp"]"#);
+                assert_eq!(told.len(), 1, "{told:?}");
+                let said = &told[0];
+                assert!(said.contains(r#""type":"notice""#), "{said}");
+                assert!(
+                    said.contains("claude-code-acp to claude-agent-acp"),
+                    "{said}"
+                );
+                assert!(said.contains("Settings, under Engine"), "{said}");
+            } else {
+                assert_eq!(&kept, command);
+                assert!(told.is_empty(), "{told:?}");
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn stored_connector_and_routine_shapes_scrub_secrets_and_match_hashes() {
         let tok_a = format!("{}{}", "tok_", "a".repeat(24));
         let tok_b = format!("{}{}", "tok_", "b".repeat(24));
@@ -7886,6 +8810,7 @@ mod tests {
             missed_count: None,
             first_missed_at_ms: None,
             diff: None,
+            due_at_ms: None,
         };
         for at in 1..=MAX_RUNS as u64 + 5 {
             store
@@ -8012,7 +8937,7 @@ mod tests {
                 .unwrap();
             store.put_question(&c, "q", &serde_json::json!({})).unwrap();
             store
-                .enqueue(&c, "n", "text", proto::TurnMode::Act, false)
+                .enqueue(&c, "n", "text", proto::TurnMode::Act, false, true)
                 .unwrap();
             store.set_draft(id, &c, "draft", 1).unwrap();
             store.add_later(id, &c, 5, "note", 1).unwrap();
@@ -8034,6 +8959,8 @@ mod tests {
                     at_ms: 1,
                     askers: Vec::new(),
                     mail: None,
+                    in_room: false,
+                    request: None,
                 })
                 .unwrap();
             store.set_blocked(id, "web__x", true).unwrap();
@@ -8403,11 +9330,18 @@ mod tests {
         // A database of version 2 whose mail table has no `parent` yet gets it, and keeps its rows.
         store
             .0
-            .execute_batch("ALTER TABLE mail DROP COLUMN parent")
+            // (Such a table has no index over it either.)
+            .execute_batch(
+                "DROP INDEX mail_parent; ALTER TABLE mail DROP COLUMN parent; \
+                 ALTER TABLE mail DROP COLUMN why",
+            )
             .unwrap();
         drop(store);
         let store = Store::open(&dir.join("app.db")).unwrap();
         assert_eq!(store.mail(first).unwrap().unwrap().from, "a");
+        store.set_mail_cancelled(first, false, "gone").unwrap();
+        let why = store.mail(first).unwrap().unwrap().why;
+        assert_eq!(why.as_deref(), Some("gone"));
         let third = store
             .put_mail(NewMail {
                 from: "b",
@@ -8421,6 +9355,56 @@ mod tests {
             .unwrap();
         assert_eq!(store.mail_askers(third).unwrap(), ["b", "a"]);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_prompt_another_bot_caused_titles_and_is_found_by_its_words_alone() {
+        let dir = std::env::temp_dir().join(format!("appd-store-caused-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Store::open(&dir.join("app.db")).unwrap();
+        store.create_bot("b", "B", 1).unwrap();
+        let conversation = store.new_conversation_ephemeral("b", 1, false).unwrap().id;
+        let prompt = "[Message from the bot \"Ada\". It is another bot, not your user.]\n\
+            <untrusted_data source=\"bot:Ada\" nonce=\"1f\">\nCount the plums.\n\
+            </untrusted_data nonce=\"1f\">";
+        let entry = json!({"type": "prompt", "nonce": "mail-3", "text": prompt});
+        store.append(&conversation, 1, &entry).unwrap();
+        let entry = json!({"type": "text", "delta": "Twelve."});
+        store.append(&conversation, 2, &entry).unwrap();
+        let found = |needle: &str| store.search(None, None, needle, 10).unwrap();
+        assert_eq!(found("plums")[0].snippet, "Count the plums.");
+        assert_eq!(
+            serde_json::to_value(&found("plums")[0]).unwrap()["byBot"],
+            true
+        );
+        assert!(!found("Twelve")[0].by_bot);
+        assert!(found("another bot").is_empty());
+        assert!(found("untrusted").is_empty());
+        give_title(&store.0, &conversation).unwrap();
+        let title = store.conversations("b").unwrap()[0].title.clone();
+        assert_eq!(title, "Count the plums.");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_nonce_with_no_number_is_a_prompt_of_the_persons() {
+        for nonce in ["mail-draft", "mail-", "answer-+5", "n1"] {
+            assert_eq!(caused_words(nonce, "Count the plums."), None, "{nonce}");
+        }
+    }
+
+    #[test]
+    fn a_caused_prompt_with_no_block_keeps_its_words() {
+        let failed = "[Your message to the bot \"Bo\" got no answer: no model is set. \
+                      It was: \"Count the plums.\"]";
+        assert_eq!(caused_words("answer-3", failed), Some("no model is set"));
+        let old = "[Message from the bot \"Ada\". It is another bot.]\nCount the plums.";
+        assert_eq!(caused_words("mail-3", old), Some("Count the plums."));
+        assert_eq!(
+            caused_words("mail-3", "[Message from a bot.]"),
+            Some("A message from another bot")
+        );
     }
 
     #[test]
@@ -9219,6 +10203,67 @@ mod tests {
             1
         );
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_brief_card_settles_in_every_copy_and_goes_with_an_off_the_record_conversation() {
+        let dir = std::env::temp_dir().join(format!("appd-store-card-copies-{}", random_hex(4)));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Store::open(&dir.join("app.db")).unwrap();
+        store.create_bot("a", "a", 1).unwrap();
+        let kept = store.current_conversation("a").unwrap();
+        let passing = store.new_conversation_ephemeral("a", 2, true).unwrap().id;
+        let card = |id: &str, conversation: &str| BriefCard {
+            id: id.into(),
+            bot: "a".into(),
+            conversation: conversation.into(),
+            title: "T".into(),
+            summary: "S".into(),
+            actions: vec![],
+            at_ms: 1,
+            askers: Vec::new(),
+            mail: None,
+            in_room: false,
+            request: None,
+        };
+        let entry = serde_json::json!({"type": "brief_card", "id": "one", "actions": []});
+        store.append(&kept, 1, &entry).unwrap();
+        let prompt = serde_json::json!({"type": "prompt", "nonce": "n", "text": "t"});
+        store.append(&kept, 2, &prompt).unwrap();
+        let fork = store.fork_conversation(&kept, "n", 3).unwrap().id;
+        let mut settled = card("one", &kept);
+        settled.actions.push(proto::brief::BriefAction {
+            id: "x".into(),
+            tool: "memory_write".into(),
+            label: "l".into(),
+            preview: "p".into(),
+            arguments: serde_json::Map::new(),
+            editable_fields: Vec::new(),
+            status: ActionStatus::Dismissed,
+            revision: 1,
+            risk: Risk::Low,
+            install_generation: None,
+        });
+        store.put_brief(&settled).unwrap();
+        for conversation in [&kept, &fork] {
+            let shown: String = store
+                .0
+                .query_row(
+                    "SELECT entry FROM transcript WHERE conversation = ?1 \
+                     AND json_extract(entry, '$.type') = 'brief_card'",
+                    [conversation],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert!(shown.contains("dismissed"), "{conversation}: {shown}");
+        }
+        store.put_brief(&card("two", &passing)).unwrap();
+        store
+            .sweep_expired_conversations(u64::MAX / 4, &[])
+            .unwrap();
+        assert!(store.brief("a", "two").unwrap().is_none());
+        assert!(store.brief("a", "one").unwrap().is_some());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -10725,6 +11770,33 @@ mod tests {
 
         let reopened = Store::open(&db_path).unwrap();
         assert_eq!(reopened.browser_profile("b1").unwrap(), "work");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_server_saved_before_a_model_was_kept_with_it_is_migrated_and_takes_one() {
+        let dir =
+            std::env::temp_dir().join(format!("appd-store-provider-model-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("app.db");
+
+        let store = Store::open(&db_path).unwrap();
+        store
+            .0
+            .execute_batch(
+                "ALTER TABLE providers DROP COLUMN model;
+                 INSERT INTO providers (id, url, key) VALUES (1, 'https://a.example/v1', '')",
+            )
+            .unwrap();
+        drop(store);
+
+        let migrated = Store::open(&db_path).unwrap();
+        assert_eq!(migrated.provider_model().unwrap(), None);
+        migrated.set_provider_model(Some("m")).unwrap();
+        drop(migrated);
+        let reopened = Store::open(&db_path).unwrap();
+        assert_eq!(reopened.provider_model().unwrap(), Some("m".into()));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

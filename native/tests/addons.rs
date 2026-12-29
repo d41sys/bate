@@ -47,6 +47,8 @@ fn on_page(page: &str) -> World {
 }
 
 fn sheet_is_open(w: &mut World) -> bool {
+    // A sheet that was closed stays in the tree while it leaves.
+    native::window::rest(&mut w.rt);
     has_key(&mut w.rt, "sheet-panel")
 }
 
@@ -129,8 +131,8 @@ fn connectors_are_one_row_each_with_how_many_bots_have_it_on_and_what_needs_a_lo
         "tracker",
         "https://docs.example.net/mcp",
         "tracker-mcp --stdio",
-        "On for 2 of 3 bots that have it",
-        "On for 2 of 2 bots that have it",
+        "On for 2 of 6 bots",
+        "On for 2 of 6 bots",
         "1 to look at",
     ] {
         assert!(shows(&mut w.rt, words), "`{words}` is shown");
@@ -313,6 +315,12 @@ fn a_program_is_one_argument_on_each_line() {
         has_key(&mut w.rt, "addons:sheet:command"),
         "a program has its own fields"
     );
+    // The arguments are no place for a key, and the sheet says why where they are typed.
+    assert!(shows(
+        &mut w.rt,
+        "Do not type a password or key here: other programs on this Mac can read a \
+         program's arguments. Put it under Environment."
+    ));
     type_into(&mut w, "addons:sheet:name", "files");
     type_into(&mut w, "addons:sheet:command", "npx");
     type_into(&mut w, "addons:sheet:args", "files-mcp\n--root\nmy folder");
@@ -527,8 +535,8 @@ fn skills_are_one_row_each_and_a_switch_tells_a_bot_of_it_or_not() {
         "pruning-guide",
         "harvest-log",
         "jam-recipes",
-        "On for 2 of 2 bots that have it",
-        "On for 0 of 1 bot that have it",
+        "On for 2 of 6 bots",
+        "On for none of your bots",
         "By Orchard Society (not checked)",
     ] {
         assert!(shows(&mut w.rt, words), "`{words}` is shown");
@@ -699,7 +707,7 @@ fn record_skill_from_browser_and_review_sheet_saves_skill() {
     let mut w = on_page("Skills");
     assert!(has_key(&mut w.rt, "skills-record"));
     press(&mut w, "skills-record");
-    assert!(shows(&mut w.rt, "Record a skill"));
+    assert!(shows(&mut w.rt, "Teach a bot a task"));
     confirm(&mut w);
     quiet(&mut w);
     let started = requests_of(&w.service, "start_recording").remove(0);
@@ -1023,12 +1031,11 @@ fn a_folder_without_a_manifest_is_refused_by_the_page() {
 #[test]
 fn the_sheet_closes_with_cancel_with_the_scrim_and_with_escape() {
     let mut w = on_page("Connectors");
-    for closer in ["cancel", "scrim", "press at the corner", "escape"] {
+    for closer in ["cancel", "press at the corner", "escape"] {
         press(&mut w, "connectors-new");
         assert!(sheet_is_open(&mut w));
         match closer {
             "cancel" => press(&mut w, "sheet-cancel"),
-            "scrim" => press(&mut w, "sheet-scrim"),
             // A real press on the scrim, far from the card.
             "press at the corner" => {
                 w.rt.press_at(4.0, 4.0);
@@ -1081,7 +1088,7 @@ fn the_actions_of_a_row_are_in_its_menu_which_closes_with_escape_and_with_an_ite
 fn the_sheet_holds_the_whole_window_and_the_focus_is_in_it() {
     let mut w = on_page("Connectors");
     press(&mut w, "connectors-new");
-    let scrim = by_key(&mut w.rt, "sheet-scrim");
+    let scrim = by_key(&mut w.rt, "sheet-panel:scrim");
     close(scrim.w, 1180.0, "the scrim is as wide as the window");
     close(scrim.x, 0.0, "from its edge");
     let focused = w.rt.focused().expect("the focus is in the sheet");
@@ -1103,7 +1110,9 @@ fn the_sheet_holds_the_whole_window_and_the_focus_is_in_it() {
 fn a_press_inside_the_sheet_does_not_close_it() {
     let mut w = on_page("Connectors");
     press(&mut w, "connectors-new");
-    press(&mut w, "sheet-panel");
+    let panel = by_key(&mut w.rt, "sheet-panel");
+    w.rt.press_at(panel.x + 4.0, panel.y + 4.0);
+    w.rt.finish_rows();
     assert!(sheet_is_open(&mut w));
 }
 
