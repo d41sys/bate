@@ -315,6 +315,7 @@ fn one(cx: &Cx, app: &App, k: &Tokens, bot: &Bot, c: &Channel) -> V {
     if let Some((code, left)) = &code {
         card = card.child(
             col()
+                .gap(SPACE_2)
                 .child(words(
                     format!(
                         "Send this code to the bot in {name} ({} left):",

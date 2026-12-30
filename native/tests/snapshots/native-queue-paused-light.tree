@@ -20,7 +20,7 @@ generic @0,0,900,720
         image @18,96,16,16 deco
        text @44,95,178,18 t="Today"
        generic #needs-badge @230,95,18,18
-        text @236.03,96,5.93,16 t="1"
+        text @236.03,95,5.93,18 t="1"
       button #addons @8,120,248,32 lb="Add-ons" tab
        generic @16,128,20,16
         image @18,128,16,16 deco
@@ -114,9 +114,9 @@ generic @0,0,900,720
       generic @288,16,24,24
        text @295.01,20.5,9.98,15 t="Q"
       heading @320,18,31.43,20 t="Quill"
-    text @359.43,20,56.14,16 t="Working…"
+    text @359.43,19,56.14,18 t="Working…"
    button #conversation-chip @674.95,15,173.05,26 lb="Conversation: Notes about the orchard. Choose another" tab tip="Notes about the orchard"
-    text @682.95,20,141.05,16 t="Notes about the orchard"
+    text @682.95,19,141.05,18 t="Notes about the orchard"
     image @828,22,12,12 deco
    button #panel-toggle @856,12,32,32 lb="Open the panel: routines, memory, channels, settings" tab tip="Open the panel: routines, memory, channels, settings"
     image @865,21,14,14 deco
@@ -141,7 +141,7 @@ generic @0,0,900,720
            image @755.04,128,14,14 deco dis
           button #fork-1 @775.04,122,26,26 lb="Fork" dis tip="Fork: a new conversation from before this message; this one stays as it is"
            image @781.04,128,14,14 deco dis
-         text @805.04,127,70.96,16 t="Today 09:30"
+         text @805.04,126,70.96,18 t="Today 09:30"
      generic #3 @264,148,636,40 i=1
       group @288,148,588,40 lb="Quill"
        generic #m3 @288,156,588,24
@@ -194,7 +194,7 @@ generic @0,0,900,720
        button #context-button @665.22,664,32,32 lb="Inspect context window" tab tip="Inspect context window"
         generic @673.22,672,16,16
        button #model-chip @701.22,664,94.78,32 lb="Model: model-one. This bot" tab tip="This bot uses model-one. Other bots keep their own."
-        text @709.22,672,62.78,16 t="model-one"
+        text @709.22,671,62.78,18 t="model-one"
         image @776,674,12,12 deco
        button #dictate @800,664,32,32 lb="Dictate" tab tip="Dictate with the system's Dictation (on this Mac)"
         image @809,673,14,14 deco

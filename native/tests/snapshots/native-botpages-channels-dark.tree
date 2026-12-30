@@ -20,7 +20,7 @@ generic @0,0,900,760
         image @18,96,16,16 deco
        text @44,95,178,18 t="Today"
        generic #needs-badge @230,95,18,18
-        text @236.03,96,5.93,16 t="1"
+        text @236.03,95,5.93,18 t="1"
       button #addons @8,120,248,32 lb="Add-ons" tab
        generic @16,128,20,16
         image @18,128,16,16 deco
@@ -121,9 +121,9 @@ generic @0,0,900,760
       generic @288,16,24,24
        text @294.28,20.5,11.44,15 t="M"
       heading @320,18,42.68,20 t="Maple"
-    text @370.68,20,35.03,16 t="Ready"
+    text @370.68,19,35.03,18 t="Ready"
    button #conversation-chip @674.95,15,173.05,26 lb="Conversation: Notes about the orchard. Choose another" tab tip="Notes about the orchard"
-    text @682.95,20,141.05,16 t="Notes about the orchard"
+    text @682.95,19,141.05,18 t="Notes about the orchard"
     image @828,22,12,12 deco
    button #panel-toggle @856,12,32,32 lb="Close the panel" tab tip="Close the panel"
     image @865,21,14,14 deco
@@ -231,7 +231,7 @@ generic @0,0,900,760
            image @794.21,466,14,14 deco
           button #fork-17 @814.21,460,26,26 lb="Fork" tab tip="Fork: a new conversation from before this message; this one stays as it is"
            image @820.21,466,14,14 deco
-         text @844.21,465,31.79,16 t="09:31"
+         text @844.21,464,31.79,18 t="09:31"
      generic #19 @264,486,636,46 i=5
       group @288,486,588,46 lb="Maple"
        generic @288,494,588,30
@@ -240,7 +240,7 @@ generic @0,0,900,760
           image @283.5,503,12,12 deco
           image @303.5,502,14,14 deco
           text @325.5,500,140.74,18 t="Wrote notes/plums.md"
-          text @474.24,501,16.49,16 t="7 s"
+          text @474.24,500,16.49,18 t="7 s"
           image @498.73,503,12,12 deco
         generic @522.73,496,90.05,26
          button #see-changes-19 @522.73,496,90.05,26 lb="See changes" tab
@@ -281,7 +281,7 @@ generic @0,0,900,760
          image @673.22,712,16,16 deco trim_end=1 trim_start=0
          image #meter-ring:arc @673.22,712,16,16 deco trim_end=0.4 trim_start=0
        button #model-chip @701.22,704,94.78,32 lb="Model: model-one. This bot" tab tip="This bot uses model-one. Other bots keep their own."
-        text @709.22,712,62.78,16 t="model-one"
+        text @709.22,711,62.78,18 t="model-one"
         image @776,714,12,12 deco
        button #dictate @800,704,32,32 lb="Dictate" tab tip="Dictate with the system's Dictation (on this Mac)"
         image @809,713,14,14 deco
@@ -309,55 +309,55 @@ generic @0,0,900,760
      button #panel-close @856,12,32,32 lb="Close the panel" foc tab tip="Close (Esc)"
       image @865,21,14,14 deco
     generic #channels-page @420,56,480,704 sc=0,0,0,0 end
-     generic @428,56,456,490
+     generic @428,56,456,502
       generic @428,56,456,0
       text @428,56,456,36 t="Write to this bot from a chat app. It answers when its turn ends; what it asks you is still answered here."
       generic @428,92,456,16
-      generic @428,108,456,310
+      generic @428,108,456,322
        generic @428,108,456,18
         image @428,109,16,16 deco
         heading @452,108,58.43,18 t="Telegram"
-       generic #channels-telegram @428,134,456,284
-        generic @444,150,424,74
+       generic #channels-telegram @428,134,456,296
+        generic @444,150,424,76
          text @444,150,424,18 t="Bot token"
          generic @444,172,424,32
           generic #channels:b1:token-telegram:box @444,172,362.21,32
            password #channels:b1:token-telegram @454,173,342.21,30 lb="Telegram bot token" mask len=0 ph="saved" tab sc=0,0,0,0 end
           button #channels-telegram-save @814.21,172,53.79,32 lb="Save" dis
            text @826.21,180,29.79,16 t="Save" dis
-         text @444,208,424,16 t="A saved token is never shown again; enter a new one to change it."
-        generic @444,236,424,58
-         text @444,236,424,18 t="Send this code to the bot in Telegram (5:00 left):"
-         generic @444,254,424,40
-          generic @444,258,359.9,32
-           text @456,265,335.9,18 t="482913"
-          button #copy-channels-telegram-code @811.9,258,56.1,32 lb="Copy" tab
-           text @823.9,266,32.1,16 t="Copy"
-        generic @444,306,424,52
-         text @444,306,424,16 t="Chats that may write"
-         generic #channels-telegram-chat-1001 @444,322,424,36
-          generic @444,322,350.07,26
-           generic @444,326,350.07,18
-            text @444,326,350.07,18 t="Sam's phone"
-          generic @806.07,322,61.93,26
-           generic @806.07,322,61.93,26
-            button #channels-telegram-chat-1001-remove @806.07,322,61.93,26 lb="Remove Sam's phone" tab
-             text @814.07,327.5,45.93,15 t="Remove"
-        generic @444,370,424,32
-         generic @444,386,304.57,0
-         button #channels-telegram-remove @756.57,370,111.43,32 lb="Remove the Telegram token" tab
-          text @768.57,378,87.43,16 t="Remove token"
-      generic @428,418,456,16
-      generic @428,434,456,112
-       generic @428,434,456,18
-        image @428,435,16,16 deco
-        heading @452,434,48.72,18 t="Discord"
-       generic #channels-discord @428,460,456,86
-        generic @444,476,424,54
-         text @444,476,424,18 t="Bot token"
-         generic @444,498,424,32
-          generic #channels:b1:token-discord:box @444,498,362.21,32
-           password #channels:b1:token-discord @454,499,342.21,30 lb="Discord bot token" mask len=0 ph="" tab sc=0,0,0,0 end
-          button #channels-discord-save @814.21,498,53.79,32 lb="Save" dis
-           text @826.21,506,29.79,16 t="Save" dis
-      generic @428,546,456,0
+         text @444,208,424,18 t="A saved token is never shown again; enter a new one to change it."
+        generic @444,238,424,66
+         text @444,238,424,18 t="Send this code to the bot in Telegram (5:00 left):"
+         generic @444,264,424,40
+          generic @444,268,359.9,32
+           text @456,275,335.9,18 t="482913"
+          button #copy-channels-telegram-code @811.9,268,56.1,32 lb="Copy" tab
+           text @823.9,276,32.1,16 t="Copy"
+        generic @444,316,424,54
+         text @444,316,424,18 t="Chats that may write"
+         generic #channels-telegram-chat-1001 @444,334,424,36
+          generic @444,334,350.07,26
+           generic @444,338,350.07,18
+            text @444,338,350.07,18 t="Sam's phone"
+          generic @806.07,334,61.93,26
+           generic @806.07,334,61.93,26
+            button #channels-telegram-chat-1001-remove @806.07,334,61.93,26 lb="Remove Sam's phone" tab
+             text @814.07,339.5,45.93,15 t="Remove"
+        generic @444,382,424,32
+         generic @444,398,304.57,0
+         button #channels-telegram-remove @756.57,382,111.43,32 lb="Remove the Telegram token" tab
+          text @768.57,390,87.43,16 t="Remove token"
+      generic @428,430,456,16
+      generic @428,446,456,112
+       generic @428,446,456,18
+        image @428,447,16,16 deco
+        heading @452,446,48.72,18 t="Discord"
+       generic #channels-discord @428,472,456,86
+        generic @444,488,424,54
+         text @444,488,424,18 t="Bot token"
+         generic @444,510,424,32
+          generic #channels:b1:token-discord:box @444,510,362.21,32
+           password #channels:b1:token-discord @454,511,342.21,30 lb="Discord bot token" mask len=0 ph="" tab sc=0,0,0,0 end
+          button #channels-discord-save @814.21,510,53.79,32 lb="Save" dis
+           text @826.21,518,29.79,16 t="Save" dis
+      generic @428,558,456,0

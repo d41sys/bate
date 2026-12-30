@@ -397,13 +397,13 @@ pub(crate) fn checkbox(k: &Tokens, on: bool) -> V {
 /// its small line says why.
 fn who_row(k: &Tokens, item: &Item, on: bool) -> V {
     let dim = |v: V| if item.off { v.opacity(0.6) } else { v };
-    let mut name = col()
-        .w(0.0)
-        .grow(1.0)
-        .child(dim(words(&item.label, SIZE_UI, LEADING, k.fg)));
-    if let Some(note) = &item.note {
-        name = name.child(words(note, SIZE_SMALL, LEADING_SMALL, k.fg_muted));
-    }
+    let note = (item.note.as_ref()).map(|n| words(n, SIZE_SMALL, LEADING_SMALL, k.fg_muted));
+    let name = crate::forms::named(
+        dim(words(&item.label, SIZE_UI, LEADING, k.fg)),
+        note.into_iter().collect(),
+    )
+    .w(0.0)
+    .grow(1.0);
     let id = item.id.clone();
     let b = crate::controls::button(k, format!("sheet-who-{}", item.id), &item.label, item.off)
         .role(Role::Checkbox)
@@ -411,7 +411,7 @@ fn who_row(k: &Tokens, item: &Item, on: bool) -> V {
         .opacity(1.0)
         .w_full()
         .min_h(ROW_H)
-        .pad_xy(SPACE_2, 0.0)
+        .pad_xy(SPACE_2, SPACE_1)
         .gap(SPACE_2)
         .child(dim(checkbox(k, on)));
     let b = match &item.bot {

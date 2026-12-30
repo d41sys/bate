@@ -94,7 +94,7 @@ fn a_setting_has_the_height_the_padding_and_the_lines_of_the_stylesheet() {
         heading.y + heading.h + native::tokens::SPACE_2 + CARD_TOP,
         "the first row begins under the heading",
     );
-    // A hint is the small line under the title, with nothing between.
+    // A hint is the small line under the title, a little apart from it.
     let title = by_text(&mut w.rt, "Used today");
     let hint = by_text(
         &mut w.rt,
@@ -102,7 +102,7 @@ fn a_setting_has_the_height_the_padding_and_the_lines_of_the_stylesheet() {
     );
     close(
         hint.y,
-        title.y + title.h,
+        title.y + title.h + native::tokens::NAME_GAP,
         "the hint is right under the title",
     );
     check_text(
@@ -117,7 +117,7 @@ fn a_setting_has_the_height_the_padding_and_the_lines_of_the_stylesheet() {
     let next = by_text(&mut w.rt, "Used this month");
     close(
         next.y - title.y,
-        pad + title.h + hint.h + pad,
+        pad + title.h + native::tokens::NAME_GAP + hint.h + pad,
         "a row that is taller than the minimum",
     );
     // The control is at the row's end, and a number box is `.short` wide.
@@ -329,7 +329,7 @@ fn a_switch_is_as_big_as_the_stylesheets_and_ends_its_row() {
         group.x + group.w - CARD_SIDE,
         "a switch is at the end of its row",
     );
-    // Its row is as tall as the switch with the same room round it.
+    // Its row is as tall as its name, which is taller than the switch, with the room of a row.
     let hosts = by_text(
         &mut w.rt,
         "Commands reach only these hosts (otherwise any host)",
@@ -337,7 +337,7 @@ fn a_switch_is_as_big_as_the_stylesheets_and_ends_its_row() {
     let disk = by_text(&mut w.rt, "Whole disk (otherwise only the bot's folder)");
     close(
         hosts.y - disk.y,
-        off.h + 2.0 * native::tokens::SPACE_2,
+        off.h.max(disk.h) + 2.0 * native::tokens::SPACE_2,
         "a switch row",
     );
 }

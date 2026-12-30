@@ -399,9 +399,7 @@ fn missed(app: &App, k: &Tokens, listed: &Listed, main: &mut bool) -> Vec<V> {
                 "today:missed",
                 LISTED,
             );
-            forms::tile(k, vec![whose(app, k, &m.bot, &m.name), answer])
-                .key(format!("{id}-tile"))
-                .gap(SPACE_2)
+            forms::tile(k, vec![whose(app, k, &m.bot, &m.name), answer]).key(format!("{id}-tile"))
         })
         .collect()
 }
@@ -521,11 +519,9 @@ fn asked(cx: &Cx, app: &App, k: &Tokens, item: &AttentionItem, main: &mut bool) 
                 act.focus(COMPOSER);
             }),
         );
-    let mut content = vec![head];
-    if !item.asked_by.is_empty() {
-        let says = format!("Working for {}", item.asked_by.join(", "));
-        content.push(addons::small(k, &says));
-    }
+    let by = (!item.asked_by.is_empty())
+        .then(|| addons::small(k, &format!("Working for {}", item.asked_by.join(", "))));
+    let mut content = vec![forms::named(head, by.into_iter().collect())];
     let at = Some((item.bot.clone(), item.conversation.clone()));
     // The tile is the card's box: the question adds no inset.
     content.extend((item.questions.iter()).map(|q| {
@@ -535,7 +531,6 @@ fn asked(cx: &Cx, app: &App, k: &Tokens, item: &AttentionItem, main: &mut bool) 
         content.push(helpers::lines(app, cx, item, &item.conversation, k));
     }
     forms::tile(k, content)
-        .gap(SPACE_2)
         .fill(ask::wash(risk, k))
         .key(format!("today-ask-{}", item.conversation))
 }
@@ -598,12 +593,14 @@ fn run_row(app: &App, k: &Tokens, i: usize, ran: &Ran, again: bool) -> V {
         .child(words(&when, SIZE_SMALL, LEADING_SMALL, k.fg_muted).w(CONTROL_W_SHORT))
         .child(row().w(CONTROL_W_SHORT).child(state));
     // Under the name, as the lines of the bots at work are.
-    let mut under = col().gap(SPACE_0).pad_edges(Edges {
-        left: AVATAR + SPACE_2,
-        ..Edges::all(0.0)
-    });
-    under = under.children(routines::reason_line(k, run));
-    under = under.children(
+    let indented = |line: V| {
+        line.pad_edges(Edges {
+            left: AVATAR + SPACE_2,
+            ..Edges::all(0.0)
+        })
+    };
+    let mut under: Vec<V> = routines::reason_line(k, run).into_iter().collect();
+    under.extend(
         [run.why_skipped(), run.note(&app.zone, app.now)]
             .into_iter()
             .flatten()
@@ -622,10 +619,10 @@ fn run_row(app: &App, k: &Tokens, i: usize, ran: &Ran, again: bool) -> V {
         // What the press came to keeps the button in sight.
         let answered = skipped.is_some() || saves.error(&key).is_some() || saves.busy(&key);
         if let Some(why) = skipped {
-            under = under.child(addons::small(k, &format!("Not run: {why}")));
+            under.push(addons::small(k, &format!("Not run: {why}")));
         }
         if let Some(why) = saves.error(&key) {
-            under = under.child(forms::error(k, why));
+            under.push(forms::error(k, why));
         }
         let press = forms::action(k, id, "Run again", Kind::Fill, false, !saves.busy(&key))
             .on_press(move |app: &mut App| {
@@ -646,7 +643,11 @@ fn run_row(app: &App, k: &Tokens, i: usize, ran: &Ran, again: bool) -> V {
         .align(Align::Center)
         .gap(SPACE_3)
         .pad_xy(0.0, SPACE_2)
-        .child(col().w(0.0).grow(1.0).child(title).child(under))
+        .child(
+            forms::named(title, under.into_iter().map(indented).collect())
+                .w(0.0)
+                .grow(1.0),
+        )
         .child(
             row()
                 .w(RUN_AGAIN_W)
@@ -692,9 +693,12 @@ fn spend(app: &App, k: &Tokens, listed: &Listed) -> Vec<V> {
         let all = (total(|s| s.cents), total(|s| s.unpriced));
         content.push(line("All bots", String::new(), all));
     }
-    content.push(addons::small(
+    let note = addons::small(
         k,
         "An estimate from published prices. A plan and a model on this Mac charge nothing per use.",
-    ));
-    vec![forms::tile(k, content)]
+    );
+    vec![forms::tile(
+        k,
+        vec![col().gap(SPACE_2).children(content), note],
+    )]
 }

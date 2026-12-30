@@ -20,7 +20,7 @@ generic @0,0,900,720
         image @18,96,16,16 deco
        text @44,95,178,18 t="Today"
        generic #needs-badge @230,95,18,18
-        text @236.03,96,5.93,16 t="1"
+        text @236.03,95,5.93,18 t="1"
       button #addons @8,120,248,32 lb="Add-ons" tab
        generic @16,128,20,16
         image @18,128,16,16 deco
@@ -121,16 +121,16 @@ generic @0,0,900,720
       generic @288,16,24,24
        text @294.28,20.5,11.44,15 t="M"
       heading @320,18,42.68,20 t="Maple"
-    text @370.68,20,35.03,16 t="Ready"
+    text @370.68,19,35.03,18 t="Ready"
    button #conversation-chip @693.34,15,154.66,26 lb="Conversation: Plum jam, three ways. Choose another" tab tip="Plum jam, three ways"
-    text @701.34,20,122.66,16 t="Plum jam, three ways"
+    text @701.34,19,122.66,18 t="Plum jam, three ways"
     image @828,22,12,12 deco
    button #panel-toggle @856,12,32,32 lb="Open the panel: routines, memory, channels, settings" tab tip="Open the panel: routines, memory, channels, settings"
     image @865,21,14,14 deco
   generic #find-place @264,56,636,0
   generic #log-rows-b1-c-b1-plums @264,56,636,480
    generic #log @264,56,636,480 sc=0,0,0,0 end
-    list #rows-b1-c-b1-plums @264,56,636,186 ls=2,0,1
+    list #rows-b1-c-b1-plums @264,56,636,188 ls=2,0,1
      generic #1 @264,56,636,92 i=0
       generic @264,56,636,16
       generic @264,72,636,76
@@ -148,17 +148,17 @@ generic @0,0,900,720
            image @733.38,128,14,14 deco
           button #fork-1 @753.38,122,26,26 lb="Fork" tab tip="Fork: a new conversation from before this message; this one stays as it is"
            image @759.38,128,14,14 deco
-         text @783.38,127,92.62,16 t="Yesterday 20:45"
-     generic #3 @264,148,636,94 i=1
-      group @288,148,588,94 lb="Maple"
-       text @288,156,588,16 t="Took 8 s"
-       generic #m3 @288,176,588,24
-        text #m3/b1 @288,176,588,24 t="The late blue plums: they hold their shape."
-       generic @281,204,56,30
-        button #copy-reply-3 @283,206,26,26 lb="Copy the reply" tab tip="Copy the reply"
-         image @289,212,14,14 deco
-        button #read-3 @309,206,26,26 lb="Read aloud" tab tip="Read aloud"
-         image @315,212,14,14 deco
+         text @783.38,126,92.62,18 t="Yesterday 20:45"
+     generic #3 @264,148,636,96 i=1
+      group @288,148,588,96 lb="Maple"
+       text @288,156,588,18 t="Took 8 s"
+       generic #m3 @288,178,588,24
+        text #m3/b1 @288,178,588,24 t="The late blue plums: they hold their shape."
+       generic @281,206,56,30
+        button #copy-reply-3 @283,208,26,26 lb="Copy the reply" tab tip="Copy the reply"
+         image @289,214,14,14 deco
+        button #read-3 @309,208,26,26 lb="Read aloud" tab tip="Read aloud"
+         image @315,214,14,14 deco
   generic #asks @264,536,636,72
    generic #asks-rows-b1-c-b1-plums @264,536,636,72
     generic @264,536,636,72
@@ -191,7 +191,7 @@ generic @0,0,900,720
        button #context-button @665.22,664,32,32 lb="Inspect context window" tab tip="Inspect context window"
         generic @673.22,672,16,16
        button #model-chip @701.22,664,94.78,32 lb="Model: model-one. This bot" tab tip="This bot uses model-one. Other bots keep their own."
-        text @709.22,672,62.78,16 t="model-one"
+        text @709.22,671,62.78,18 t="model-one"
         image @776,674,12,12 deco
        button #dictate @800,664,32,32 lb="Dictate" tab tip="Dictate with the system's Dictation (on this Mac)"
         image @809,673,14,14 deco

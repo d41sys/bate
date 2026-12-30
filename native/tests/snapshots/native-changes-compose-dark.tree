@@ -20,7 +20,7 @@ generic @0,0,1280,760
         image @18,96,16,16 deco
        text @44,95,178,18 t="Today"
        generic #needs-badge @230,95,18,18
-        text @236.03,96,5.93,16 t="1"
+        text @236.03,95,5.93,18 t="1"
       button #addons @8,120,248,32 lb="Add-ons" tab
        generic @16,128,20,16
         image @18,128,16,16 deco
@@ -121,9 +121,9 @@ generic @0,0,1280,760
       generic @288,16,24,24
        text @294.28,20.5,11.44,15 t="M"
       heading @320,18,42.68,20 t="Maple"
-    text @370.68,20,35.03,16 t="Ready"
+    text @370.68,19,35.03,18 t="Ready"
    button #conversation-chip @566.95,15,173.05,26 lb="Conversation: Notes about the orchard. Choose another" tab tip="Notes about the orchard"
-    text @574.95,20,141.05,16 t="Notes about the orchard"
+    text @574.95,19,141.05,18 t="Notes about the orchard"
     image @720,22,12,12 deco
    button #panel-toggle @748,12,32,32 lb="Open the panel: routines, memory, channels, settings" tab tip="Open the panel: routines, memory, channels, settings"
     image @757,21,14,14 deco
@@ -223,7 +223,7 @@ generic @0,0,1280,760
            image @686.21,296,14,14 deco
           button #fork-17 @706.21,290,26,26 lb="Fork" tab tip="Fork: a new conversation from before this message; this one stays as it is"
            image @712.21,296,14,14 deco
-         text @736.21,295,31.79,16 t="09:31"
+         text @736.21,294,31.79,18 t="09:31"
      generic #19 @264,316,528,46 i=5
       group @288,316,480,46 lb="Maple"
        generic @288,324,480,30
@@ -232,7 +232,7 @@ generic @0,0,1280,760
           image @283.5,333,12,12 deco
           image @303.5,332,14,14 deco
           text @325.5,330,140.74,18 t="Wrote notes/plums.md"
-          text @474.24,331,16.49,16 t="7 s"
+          text @474.24,330,16.49,18 t="7 s"
           image @498.73,333,12,12 deco
         generic @522.73,326,168.09,26
          button #see-changes-19 @522.73,326,90.05,26 lb="See changes" tab
@@ -270,7 +270,7 @@ generic @0,0,1280,760
            image @684.25,508,14,14 deco
           button #fork-24 @704.25,502,26,26 lb="Fork" tab tip="Fork: a new conversation from before this message; this one stays as it is"
            image @710.25,508,14,14 deco
-         text @734.25,507,33.75,16 t="09:33"
+         text @734.25,506,33.75,18 t="09:33"
      generic #26 @264,528,528,46 i=9
       group @288,528,480,46 lb="Maple"
        generic @288,536,480,30
@@ -279,7 +279,7 @@ generic @0,0,1280,760
           image @283.5,545,12,12 deco
           image @303.5,544,14,14 deco
           text @325.5,542,138.78,18 t="Edited notes/index.md"
-          text @472.28,543,17.3,16 t="6 s"
+          text @472.28,542,17.3,18 t="6 s"
           image @497.57,545,12,12 deco
         generic @521.57,538,168.09,26
          button #see-changes-26 @521.57,538,90.05,26 lb="See changes" tab
@@ -315,7 +315,7 @@ generic @0,0,1280,760
          image @565.22,712,16,16 deco trim_end=1 trim_start=0
          image #meter-ring:arc @565.22,712,16,16 deco trim_end=0.4 trim_start=0
        button #model-chip @593.22,704,94.78,32 lb="Model: model-one. This bot" tab tip="This bot uses model-one. Other bots keep their own."
-        text @601.22,712,62.78,16 t="model-one"
+        text @601.22,711,62.78,18 t="model-one"
         image @668,714,12,12 deco
        button #dictate @692,704,32,32 lb="Dictate" tab tip="Dictate with the system's Dictation (on this Mac)"
         image @701,713,14,14 deco
@@ -336,8 +336,8 @@ generic @0,0,1280,760
      status #changes-status @804,60,400.42,36 t="From Git: what is not committed yet in the bot's folder. Files that Git ignores are not shown."
      button #changes-reload @1212.42,60,55.58,26 lb="Reload" tab
       text @1220.42,65.5,39.58,15 t="Reload"
-    generic #changes-files @804,100,464,648 sc=0,0,0,96
-     list #changes-rows-0-0 @804,100,464,744 ls=33,0,32
+    generic #changes-files @804,100,464,648 sc=0,0,0,146
+     list #changes-rows-0-0 @804,100,464,794 ls=33,0,32
       generic #s:notes/index.md @804,100,464,36 i=0
        summary #file-notes/index.md @804,100,464,36 lb="notes/index.md" tab
         generic @816,109,440,18
@@ -345,136 +345,136 @@ generic @0,0,1280,760
          generic @927.85,109,41.95,18
           text @935.85,109,25.95,18 t="New"
          text @977.81,109,33.69,18 t="+6 −0"
-      generic #l:notes/index.md:0 @804,136,464,16 i=1
-       generic #hunk-notes/index.md-0 @804,136,464,16
-        text @812,136,448,16 t="@@ -0,0 +1,6 @@"
-      generic #l:notes/index.md:1 @804,152,464,16 i=2
-       button #line-notes/index.md-1 @804,152,37.09,16 lb="Comment on line 1" tab
-        text @825.67,152,7.42,16 t="1"
-       text @841.09,152,426.91,16 t="+# Orchard notes"
-      generic #l:notes/index.md:2 @804,168,464,16 i=3
-       button #line-notes/index.md-2 @804,168,37.09,16 lb="Comment on line 2" tab
-        text @825.67,168,7.42,16 t="2"
-       text @841.09,168,426.91,16 t="+"
-      generic #l:notes/index.md:3 @804,184,464,16 i=4
-       button #line-notes/index.md-3 @804,184,37.09,16 lb="Comment on line 3" tab
-        text @825.67,184,7.42,16 t="3"
-       text @841.09,184,426.91,16 t="+- [Apples](apples.md): three kinds, two are ready."
-      generic #l:notes/index.md:4 @804,200,464,16 i=5
-       button #line-notes/index.md-4 @804,200,37.09,16 lb="Comment on line 4" tab
-        text @825.67,200,7.42,16 t="4"
-       text @841.09,200,426.91,16 t="+- [Pears](pears.md): pick in late September."
-      generic #l:notes/index.md:5 @804,216,464,16 i=6
-       button #line-notes/index.md-5 @804,216,37.09,16 lb="Comment on line 5" tab
-        text @825.67,216,7.42,16 t="5"
-       text @841.09,216,426.91,16 t="+- Plums: no note yet."
-      generic #l:notes/index.md:6 @804,232,464,16 i=7
-       button #line-notes/index.md-6 @804,232,37.09,16 lb="Comment on line 6" tab
-        text @825.67,232,7.42,16 t="6"
-       text @841.09,232,426.91,16 t="+"
-      generic #e:notes/index.md @804,248,464,8 i=8
-       generic @804,248,464,8
-      generic #s:notes/pears.md @804,256,464,40 i=9
-       summary #file-notes/pears.md @804,260,464,36 lb="notes/pears.md" tab
-        generic @816,269,440,18
-         text @816,269,103.85,18 t="notes/pears.md"
-         generic @927.85,269,68.74,18
-          text @935.85,269,52.74,18 t="Changed"
-         text @1004.59,269,33.26,18 t="+3 −2"
-      generic #l:notes/pears.md:0 @804,296,464,16 i=10
-       generic #hunk-notes/pears.md-0 @804,296,464,16
-        text @812,296,448,16 t="@@ -1,5 +1,6 @@"
-      generic #l:notes/pears.md:1 @804,312,464,16 i=11
-       button #line-notes/pears.md-1 @804,312,37.09,16 lb="Comment on line 1" tab
-        text @825.67,312,7.42,16 t="1"
-       text @841.09,312,426.91,16 t=" # Pears"
-      generic #l:notes/pears.md:2 @804,328,464,16 i=12
-       button #line-notes/pears.md-2 @804,328,37.09,16 lb="Comment on line 2" tab
-        text @825.67,328,7.42,16 t="2"
-       text @841.09,328,426.91,16 t=" "
-      generic #l:notes/pears.md:3 @804,344,464,16 i=13
-       button #line-notes/pears.md-3 @804,344,37.09,16 lb="Comment on removed line 3" tab
-        text @825.67,344,7.42,16 t="3"
-       text @841.09,344,426.91,16 t="-Pick in late September."
-      generic #l:notes/pears.md:4 @804,360,464,32 i=14
-       button #line-notes/pears.md-4 @804,360,37.09,32 lb="Comment on line 3" tab
-        text @825.67,360,7.42,32 t="3"
-       text @841.09,360,426.91,32 t="+Pick in late September, when the skin turns from green to yellow."
-      generic #c:notes/pears.md @804,392,464,130 i=15
-       generic #compose-notes/pears.md @804,392,464,130
-        generic @812,400,448,74
-         text @812,400,448,18 t="Comment on line 3"
-         textbox #changes:compose:notes/pears.md @812,422,448,52 lb="Comment on line 3" v="Why this month, and not October?" sel=[32,32] caret=32 multi foc tab sc=0,0,0,0 end
-        generic @812,474,448,40
-         button #comment-cancel-notes/pears.md @812,482,66.58,32 lb="Cancel" tab
-          text @824,490,42.58,16 t="Cancel"
-         button #comment-add-notes/pears.md @886.58,482,110.45,32 lb="Add comment" tab
-          text @898.58,490,86.45,16 t="Add comment"
-         button #comment-above-notes/pears.md @1005.03,485,78.24,26 lb="Line above" tab
-          text @1013.03,490.5,62.24,15 t="Line above"
-         button #comment-below-notes/pears.md @1091.27,485,77.85,26 lb="Line below" tab
-          text @1099.27,490.5,61.85,15 t="Line below"
-      generic #l:notes/pears.md:5 @804,522,464,16 i=16
-       button #line-notes/pears.md-5 @804,522,37.09,16 lb="Comment on line 4" tab
-        text @825.67,522,7.42,16 t="4"
-       text @841.09,522,426.91,16 t="+Keep them somewhere cool and dark."
-      generic #l:notes/pears.md:6 @804,538,464,16 i=17
-       button #line-notes/pears.md-6 @804,538,37.09,16 lb="Comment on line 5" tab
-        text @825.67,538,7.42,16 t="5"
-       text @841.09,538,426.91,16 t=" "
-      generic #l:notes/pears.md:7 @804,554,464,16 i=18
-       button #line-notes/pears.md-7 @804,554,37.09,16 lb="Comment on line 6" tab
-        text @825.67,554,7.42,16 t="6"
-       text @841.09,554,426.91,16 t=" Three trees, all on the south wall."
-      generic #l:notes/pears.md:8 @804,570,464,16 i=19
-       generic #hunk-notes/pears.md-8 @804,570,464,16
-        text @812,570,448,16 t="@@ -20,3 +21,3 @@ Harvest log"
-      generic #l:notes/pears.md:9 @804,586,464,16 i=20
-       button #line-notes/pears.md-9 @804,586,37.09,16 lb="Comment on line 21" tab
-        text @818.25,586,14.84,16 t="21"
-       text @841.09,586,426.91,16 t=" | 2025 | 41 kg |"
-      generic #l:notes/pears.md:10 @804,602,464,16 i=21
-       button #line-notes/pears.md-10 @804,602,37.09,16 lb="Comment on removed line 21" tab
-        text @818.25,602,14.84,16 t="21"
-       text @841.09,602,426.91,16 t="-| 2026 | 38 kg |"
-      generic #l:notes/pears.md:11 @804,618,464,16 i=22
-       button #line-notes/pears.md-11 @804,618,37.09,16 lb="Comment on line 22" tab
-        text @818.25,618,14.84,16 t="22"
-       text @841.09,618,426.91,16 t="+| 2026 | 44 kg |"
-      generic #l:notes/pears.md:12 @804,634,464,16 i=23
-       button #line-notes/pears.md-12 @804,634,37.09,16 lb="Comment on line 23" tab
-        text @818.25,634,14.84,16 t="23"
-       text @841.09,634,426.91,16 t=" "
-      generic #e:notes/pears.md @804,650,464,8 i=24
-       generic @804,650,464,8
-      generic #s:notes/plums.md @804,658,464,40 i=25
-       summary #file-notes/plums.md @804,662,464,36 lb="notes/plums.md" tab
-        generic @816,671,440,18
-         text @816,671,103.85,18 t="notes/plums.md"
-         generic @927.85,671,41.95,18
-          text @935.85,671,25.95,18 t="New"
-         text @977.81,671,33.57,18 t="+3 −0"
-      generic #l:notes/plums.md:0 @804,698,464,16 i=26
-       generic #hunk-notes/plums.md-0 @804,698,464,16
-        text @812,698,448,16 t="@@ -0,0 +1,3 @@"
-      generic #l:notes/plums.md:1 @804,714,464,16 i=27
-       button #line-notes/plums.md-1 @804,714,37.09,16 lb="Comment on line 1" tab
-        text @825.67,714,7.42,16 t="1"
-       text @841.09,714,426.91,16 t="+# Plums"
-      generic #l:notes/plums.md:2 @804,730,464,16 i=28
-       button #line-notes/plums.md-2 @804,730,37.09,16 lb="Comment on line 2" tab
-        text @825.67,730,7.42,16 t="2"
-       text @841.09,730,426.91,16 t="+"
-      generic #l:notes/plums.md:3 @804,746,464,16 i=29
-       button #line-notes/plums.md-3 @804,746,37.09,16 lb="Comment on line 3" tab
-        text @825.67,746,7.42,16 t="3"
-       text @841.09,746,426.91,16 t="+Not ready until October."
-      generic #e:notes/plums.md @804,762,464,8 i=30
-       generic @804,762,464,8
-      generic #s:assets/map.png @804,770,464,40 i=31
-       summary #file-assets/map.png @804,774,464,36 lb="assets/map.png" tab
-        generic @816,783,440,18
-         text @816,783,103.85,18 t="assets/map.png"
-         generic @927.85,783,68.74,18
-          text @935.85,783,52.74,18 t="Changed"
-      text #b:assets/map.png @804,810,464,34 t="A binary file: not shown." i=32
+      generic #l:notes/index.md:0 @804,136,464,18 i=1
+       generic #hunk-notes/index.md-0 @804,136,464,18
+        text @812,136,448,18 t="@@ -0,0 +1,6 @@"
+      generic #l:notes/index.md:1 @804,154,464,18 i=2
+       button #line-notes/index.md-1 @804,154,37.09,18 lb="Comment on line 1" tab
+        text @825.67,154,7.42,18 t="1"
+       text @841.09,154,426.91,18 t="+# Orchard notes"
+      generic #l:notes/index.md:2 @804,172,464,18 i=3
+       button #line-notes/index.md-2 @804,172,37.09,18 lb="Comment on line 2" tab
+        text @825.67,172,7.42,18 t="2"
+       text @841.09,172,426.91,18 t="+"
+      generic #l:notes/index.md:3 @804,190,464,18 i=4
+       button #line-notes/index.md-3 @804,190,37.09,18 lb="Comment on line 3" tab
+        text @825.67,190,7.42,18 t="3"
+       text @841.09,190,426.91,18 t="+- [Apples](apples.md): three kinds, two are ready."
+      generic #l:notes/index.md:4 @804,208,464,18 i=5
+       button #line-notes/index.md-4 @804,208,37.09,18 lb="Comment on line 4" tab
+        text @825.67,208,7.42,18 t="4"
+       text @841.09,208,426.91,18 t="+- [Pears](pears.md): pick in late September."
+      generic #l:notes/index.md:5 @804,226,464,18 i=6
+       button #line-notes/index.md-5 @804,226,37.09,18 lb="Comment on line 5" tab
+        text @825.67,226,7.42,18 t="5"
+       text @841.09,226,426.91,18 t="+- Plums: no note yet."
+      generic #l:notes/index.md:6 @804,244,464,18 i=7
+       button #line-notes/index.md-6 @804,244,37.09,18 lb="Comment on line 6" tab
+        text @825.67,244,7.42,18 t="6"
+       text @841.09,244,426.91,18 t="+"
+      generic #e:notes/index.md @804,262,464,8 i=8
+       generic @804,262,464,8
+      generic #s:notes/pears.md @804,270,464,40 i=9
+       summary #file-notes/pears.md @804,274,464,36 lb="notes/pears.md" tab
+        generic @816,283,440,18
+         text @816,283,103.85,18 t="notes/pears.md"
+         generic @927.85,283,68.74,18
+          text @935.85,283,52.74,18 t="Changed"
+         text @1004.59,283,33.26,18 t="+3 −2"
+      generic #l:notes/pears.md:0 @804,310,464,18 i=10
+       generic #hunk-notes/pears.md-0 @804,310,464,18
+        text @812,310,448,18 t="@@ -1,5 +1,6 @@"
+      generic #l:notes/pears.md:1 @804,328,464,18 i=11
+       button #line-notes/pears.md-1 @804,328,37.09,18 lb="Comment on line 1" tab
+        text @825.67,328,7.42,18 t="1"
+       text @841.09,328,426.91,18 t=" # Pears"
+      generic #l:notes/pears.md:2 @804,346,464,18 i=12
+       button #line-notes/pears.md-2 @804,346,37.09,18 lb="Comment on line 2" tab
+        text @825.67,346,7.42,18 t="2"
+       text @841.09,346,426.91,18 t=" "
+      generic #l:notes/pears.md:3 @804,364,464,18 i=13
+       button #line-notes/pears.md-3 @804,364,37.09,18 lb="Comment on removed line 3" tab
+        text @825.67,364,7.42,18 t="3"
+       text @841.09,364,426.91,18 t="-Pick in late September."
+      generic #l:notes/pears.md:4 @804,382,464,36 i=14
+       button #line-notes/pears.md-4 @804,382,37.09,36 lb="Comment on line 3" tab
+        text @825.67,382,7.42,36 t="3"
+       text @841.09,382,426.91,36 t="+Pick in late September, when the skin turns from green to yellow."
+      generic #c:notes/pears.md @804,418,464,130 i=15
+       generic #compose-notes/pears.md @804,418,464,130
+        generic @812,426,448,74
+         text @812,426,448,18 t="Comment on line 3"
+         textbox #changes:compose:notes/pears.md @812,448,448,52 lb="Comment on line 3" v="Why this month, and not October?" sel=[32,32] caret=32 multi foc tab sc=0,0,0,0 end
+        generic @812,500,448,40
+         button #comment-cancel-notes/pears.md @812,508,66.58,32 lb="Cancel" tab
+          text @824,516,42.58,16 t="Cancel"
+         button #comment-add-notes/pears.md @886.58,508,110.45,32 lb="Add comment" tab
+          text @898.58,516,86.45,16 t="Add comment"
+         button #comment-above-notes/pears.md @1005.03,511,78.24,26 lb="Line above" tab
+          text @1013.03,516.5,62.24,15 t="Line above"
+         button #comment-below-notes/pears.md @1091.27,511,77.85,26 lb="Line below" tab
+          text @1099.27,516.5,61.85,15 t="Line below"
+      generic #l:notes/pears.md:5 @804,548,464,18 i=16
+       button #line-notes/pears.md-5 @804,548,37.09,18 lb="Comment on line 4" tab
+        text @825.67,548,7.42,18 t="4"
+       text @841.09,548,426.91,18 t="+Keep them somewhere cool and dark."
+      generic #l:notes/pears.md:6 @804,566,464,18 i=17
+       button #line-notes/pears.md-6 @804,566,37.09,18 lb="Comment on line 5" tab
+        text @825.67,566,7.42,18 t="5"
+       text @841.09,566,426.91,18 t=" "
+      generic #l:notes/pears.md:7 @804,584,464,18 i=18
+       button #line-notes/pears.md-7 @804,584,37.09,18 lb="Comment on line 6" tab
+        text @825.67,584,7.42,18 t="6"
+       text @841.09,584,426.91,18 t=" Three trees, all on the south wall."
+      generic #l:notes/pears.md:8 @804,602,464,18 i=19
+       generic #hunk-notes/pears.md-8 @804,602,464,18
+        text @812,602,448,18 t="@@ -20,3 +21,3 @@ Harvest log"
+      generic #l:notes/pears.md:9 @804,620,464,18 i=20
+       button #line-notes/pears.md-9 @804,620,37.09,18 lb="Comment on line 21" tab
+        text @818.25,620,14.84,18 t="21"
+       text @841.09,620,426.91,18 t=" | 2025 | 41 kg |"
+      generic #l:notes/pears.md:10 @804,638,464,18 i=21
+       button #line-notes/pears.md-10 @804,638,37.09,18 lb="Comment on removed line 21" tab
+        text @818.25,638,14.84,18 t="21"
+       text @841.09,638,426.91,18 t="-| 2026 | 38 kg |"
+      generic #l:notes/pears.md:11 @804,656,464,18 i=22
+       button #line-notes/pears.md-11 @804,656,37.09,18 lb="Comment on line 22" tab
+        text @818.25,656,14.84,18 t="22"
+       text @841.09,656,426.91,18 t="+| 2026 | 44 kg |"
+      generic #l:notes/pears.md:12 @804,674,464,18 i=23
+       button #line-notes/pears.md-12 @804,674,37.09,18 lb="Comment on line 23" tab
+        text @818.25,674,14.84,18 t="23"
+       text @841.09,674,426.91,18 t=" "
+      generic #e:notes/pears.md @804,692,464,8 i=24
+       generic @804,692,464,8
+      generic #s:notes/plums.md @804,700,464,40 i=25
+       summary #file-notes/plums.md @804,704,464,36 lb="notes/plums.md" tab
+        generic @816,713,440,18
+         text @816,713,103.85,18 t="notes/plums.md"
+         generic @927.85,713,41.95,18
+          text @935.85,713,25.95,18 t="New"
+         text @977.81,713,33.57,18 t="+3 −0"
+      generic #l:notes/plums.md:0 @804,740,464,18 i=26
+       generic #hunk-notes/plums.md-0 @804,740,464,18
+        text @812,740,448,18 t="@@ -0,0 +1,3 @@"
+      generic #l:notes/plums.md:1 @804,758,464,18 i=27
+       button #line-notes/plums.md-1 @804,758,37.09,18 lb="Comment on line 1" tab
+        text @825.67,758,7.42,18 t="1"
+       text @841.09,758,426.91,18 t="+# Plums"
+      generic #l:notes/plums.md:2 @804,776,464,18 i=28
+       button #line-notes/plums.md-2 @804,776,37.09,18 lb="Comment on line 2" tab
+        text @825.67,776,7.42,18 t="2"
+       text @841.09,776,426.91,18 t="+"
+      generic #l:notes/plums.md:3 @804,794,464,18 i=29
+       button #line-notes/plums.md-3 @804,794,37.09,18 lb="Comment on line 3" tab
+        text @825.67,794,7.42,18 t="3"
+       text @841.09,794,426.91,18 t="+Not ready until October."
+      generic #e:notes/plums.md @804,812,464,8 i=30
+       generic @804,812,464,8
+      generic #s:assets/map.png @804,820,464,40 i=31
+       summary #file-assets/map.png @804,824,464,36 lb="assets/map.png" tab
+        generic @816,833,440,18
+         text @816,833,103.85,18 t="assets/map.png"
+         generic @927.85,833,68.74,18
+          text @935.85,833,52.74,18 t="Changed"
+      text #b:assets/map.png @804,860,464,34 t="A binary file: not shown." i=32

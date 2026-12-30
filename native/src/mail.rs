@@ -337,18 +337,18 @@ pub fn banner(app: &App, k: &Tokens, bot: &str) -> Option<V> {
                 } else {
                     format!("From {}", name(&m.from))
                 };
+                let head = wrap_row()
+                    .gap(SPACE_2)
+                    .align(Align::Center)
+                    .child(words(title.clone(), SIZE_UI, LEADING, k.fg).weight(WEIGHT_STRONG))
+                    .child(words(
+                        conversations::when(m.at_ms, app.now, &app.zone),
+                        SIZE_SMALL,
+                        LEADING,
+                        k.fg_muted,
+                    ))
+                    .child(badge(k, state_word(m), !failed(m) && m.needs.is_none()));
                 let mut what = vec![
-                    wrap_row()
-                        .gap(SPACE_2)
-                        .align(Align::Center)
-                        .child(words(title.clone(), SIZE_UI, LEADING, k.fg).weight(WEIGHT_STRONG))
-                        .child(words(
-                            conversations::when(m.at_ms, app.now, &app.zone),
-                            SIZE_SMALL,
-                            LEADING,
-                            k.fg_muted,
-                        ))
-                        .child(badge(k, state_word(m), !failed(m) && m.needs.is_none())),
                     rich(crate::surfaces::inline_code_spans(&cut(&m.text, 200)))
                         .font_size(SIZE_UI)
                         .line_height(LEADING)
@@ -398,7 +398,7 @@ pub fn banner(app: &App, k: &Tokens, bot: &str) -> Option<V> {
                     .pad_xy(0.0, SPACE_2)
                     .gap(SPACE_3)
                     .align(Align::Start)
-                    .child(col().w(0.0).grow(1.0).children(what))
+                    .child(forms::named(head, what).w(0.0).grow(1.0))
                     .children(cancel_button.map(|b| b.shrink(0.0)))
             })
             .collect();

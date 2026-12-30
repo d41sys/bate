@@ -391,13 +391,13 @@ pub fn rows(items: Vec<V>) -> V {
 }
 
 /// `.rows li`: a tile of its own. `line` is its first line (what it is, its buttons); what
-/// follows (a summary that opens, a note) is each on a line of its own `--space-3` under.
+/// follows (a summary that opens, a note) is each on a line of its own `PART_GAP` under.
 pub fn tile(k: &Tokens, key: String, line: V, more: Vec<V>) -> V {
     col()
         .key(key)
         .min_h(ROW_H_L)
         .pad(SPACE_4)
-        .gap(SPACE_3)
+        .gap(PART_GAP)
         .radius(RADIUS_L)
         .fill(k.bg_card)
         .justify(weft::Justify::Center)
@@ -449,9 +449,13 @@ pub fn what_with_icon(k: &Tokens, icon: V, name: &str, lines: Vec<V>) -> V {
         .child(what(k, name, lines))
 }
 
-/// `.what` of lines that are all given.
-pub fn what_of(lines: Vec<V>) -> V {
-    col().w(0.0).grow(1.0).min_w(NAME_MIN_W).children(lines)
+/// `.what` of lines that are all given: the name first, the others together under it.
+pub fn what_of(mut lines: Vec<V>) -> V {
+    let under = lines.split_off(1);
+    forms::named(lines.remove(0), under)
+        .w(0.0)
+        .grow(1.0)
+        .min_w(NAME_MIN_W)
 }
 
 /// `label:has(> input[role=switch])` with words of its own: a switch that takes effect at once
@@ -551,12 +555,13 @@ pub fn small_error(k: &Tokens, s: &str) -> V {
 
 /// `<small><code>…</code></small>`: an address or a program in the mono font on the tile's fill.
 pub fn small_code(k: &Tokens, s: &str) -> V {
-    row().child(
+    // Its fill is a little lower than the line, so that it touches no line above or under it.
+    row().min_h(LEADING_SMALL).align(Align::Center).child(
         row()
             .pad_xy(SPACE_1, 0.0)
             .radius(RADIUS_S)
             .fill(k.bg_soft_2)
-            .child(mono(s, SIZE_SMALL, LEADING_SMALL, k.fg).selectable()),
+            .child(mono(s, SIZE_SMALL, LEADING_SMALL - SPACE_0, k.fg).selectable()),
     )
 }
 
@@ -583,9 +588,11 @@ pub fn summary_text(k: &Tokens, s: &str) -> V {
 pub fn facts(lines: Vec<V>) -> V {
     col()
         .pad_edges(weft::Edges {
-            top: SPACE_1,
+            top: SPACE_2,
             ..Default::default()
         })
+        // So that the fills of two lines with code in them do not touch.
+        .gap(SPACE_0)
         .children(lines)
 }
 
@@ -603,10 +610,9 @@ pub fn inline_error(k: &Tokens, s: &str) -> V {
 /// least a control high.
 pub fn inner_line(parts: Vec<V>) -> V {
     wrap_row()
-        .min_h(CONTROL_H)
-        .pad_xy(0.0, SPACE_1)
+        .min_h(LEADING)
         .gap(SPACE_3)
-        .line_gap(SPACE_3)
+        .line_gap(SPACE_2)
         .align(Align::Center)
         .children(parts)
 }
@@ -614,7 +620,8 @@ pub fn inner_line(parts: Vec<V>) -> V {
 /// `.rows` inside a tile (under a summary that is open): `--space-2` over it; the tile's own room
 /// is all there is under.
 pub fn inner_rows(items: Vec<V>) -> V {
-    rows(items).pad_edges(weft::Edges {
+    // The room is between the rows alone: under the last one is the card's own.
+    rows(items).gap(PART_GAP).pad_edges(weft::Edges {
         top: SPACE_2,
         ..weft::Edges::default()
     })

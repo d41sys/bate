@@ -20,7 +20,7 @@ generic @0,0,1000,760
         image @18,96,16,16 deco
        text @44,95,178,18 t="Today"
        generic #needs-badge @230,95,18,18
-        text @236.03,96,5.93,16 t="1"
+        text @236.03,95,5.93,18 t="1"
       button #addons @8,120,248,32 lb="Add-ons" tab
        generic @16,128,20,16
         image @18,128,16,16 deco
@@ -115,108 +115,110 @@ generic @0,0,1000,760
      text @196.51,728.5,51.49,15 t="Pause all"
  generic #sheet @264,0,736,760
   generic @264,0,736,760
-   generic #header @264,0,736,130
-    generic @288,24,688,94
-     generic @288,24,688,50
-      generic @288,24,688,50
-       generic @288,24,688,50
+   generic #header @264,0,736,132
+    generic @288,24,688,96
+     generic @288,24,688,52
+      generic @288,24,688,52
+       generic @288,24,688,52
         generic #page-menu @288,24,688,32
          heading @288,24,93.05,32 t="Add-ons"
-        text @288,58,688,16 t="What your bots can use."
-     generic @288,86,688,32
-      radiogroup #addons-pages @288,86,612.6,32 lb="Pages of Add-ons"
-       radio #addons-pages:0 @292,90,150.4,24 lb="Connectors" ck=false tab
-        text @333.65,94.5,67.1,15 t="Connectors"
-       radio #addons-pages:1 @443.4,90,150.4,24 lb="Skills" ck=false tab
-        text @503.28,94.5,30.64,15 t="Skills"
-       radio #addons-pages:2 @594.8,90,150.4,24 lb="Workplaces" ck tab
-        generic #addons-pages:pill:2 @594.8,90,150.4,24
-        text @636.12,94.5,67.75,15 t="Workplaces"
-       radio #addons-pages:3 @746.2,90,150.4,24 lb="Bundles & Recipes" ck=false tab
-        text @767.6,94.5,107.61,15 t="Bundles & Recipes"
-   generic #addons-page-body @264,130,736,630 sc=0,0,0,46
-    generic @288,130,688,652
-     generic @288,130,688,652
-      generic @288,130,688,24
-      generic @288,154,688,18
-       heading @288,154,688,18 t="Installed"
-      generic @288,172,688,8
-      generic @288,180,688,424
-       generic #workplace-field-notes @288,180,688,272
-        generic @304,196,656,50
-         generic @304,196,612,50
-          generic @304,196,612,50
-           heading @304,196,612,18 t="field-notes"
-           text @304,214,612,16 t="1.2.0, Keeps field notes and answers questions about them."
-           text @304,230,612,16 t="By Orchard Society (not checked)"
-         generic @928,196,32,50
-          generic @928,196,32,32
-           generic @928,196,32,32
-            button #workplace-field-notes-more @928,196,32,32 lb="More actions: field-notes" tab tip="More actions"
-             image @937,205,14,14 deco
-        disclosure #addons:workplaces:open:field-notes @304,258,656,178
-         summary #addons:workplaces:open:field-notes/summary @304,258,656,18 lb="On in 1 of 2 projects" tab
-          image @304,261,12,12 deco
-          generic @320,258,113.32,18
-           text @320,258,113.32,18 t="On in 1 of 2 projects"
-         generic #addons:workplaces:open:field-notes/body @304,276,656,160
-          generic @304,276,656,160
-           generic @304,276,656,84
-            text @304,280,656,16 t="Program: field-notes-server --stdio"
-            text @304,296,656,16 t="Needs: Folders: notes; Commands: sort"
-            text @304,312,656,16 t="Skills: note-taking"
-            text @304,328,656,16 t="Roles: scribe.md"
-            text @304,344,656,16 t="From the catalog, pinned to aaaaaaaaaaaa"
-           generic @304,360,656,76
-            generic @304,368,656,30
-             switch #workplace-field-notes-p1 @304,372,86.41,18 lb="Orchard" ck tab
-              generic @304,373,28,16
-               generic #workplace-field-notes-p1:pre @307,381,12,0
-               generic #workplace-field-notes-p1:knob @319,376,10,10
-               generic #workplace-field-notes-p1:post @329,381,0,0
-              text @340,373,50.41,16 t="Orchard"
-            generic @304,406,656,30
-             switch #workplace-field-notes-p2 @304,410,79.14,18 lb="Harbor" ck=false dis
-              generic @304,411,28,16 dis
-               generic #workplace-field-notes-p2:pre @307,419,0,0 dis
-               generic #workplace-field-notes-p2:knob @307,414,10,10 dis
-               generic #workplace-field-notes-p2:post @317,419,12,0 dis
-              text @340,411,43.14,16 t="Harbor" dis
-             text @395.14,410,150.8,18 t="Has a connector of its own"
-       generic #workplace-tide-tables @288,460,688,144
-        generic @304,476,656,82
-         generic @304,476,423.01,82
-          generic @304,476,423.01,82
-           heading @304,476,423.01,18 t="tide-tables"
-           text @304,494,423.01,16 t="0.9.0, Reads the tide tables and says when the harbour is passable."
-           text @304,510,423.01,16 t="By Orchard Society (not checked)"
-           alert @304,526,423.01,32 t="Its files changed since they were approved, so it is off in every project until you approve it."
-         generic @739.01,476,220.99,82
-          generic @739.01,476,220.99,32
-           button #workplace-tide-tables-approve @739.01,479,180.99,26 lb="Approve the files of tide-tables as they are" tab
-            text @747.01,484.5,164.99,15 t="Approve the files as they are"
-           generic @928,476,32,32
-            button #workplace-tide-tables-more @928,476,32,32 lb="More actions: tide-tables" tab tip="More actions"
-             image @937,485,14,14 deco
-        disclosure #addons:workplaces:open:tide-tables @304,570,656,18
-         summary #addons:workplaces:open:tide-tables/summary @304,570,656,18 lb="On in 0 of 2 projects" tab
-          image @304,573,12,12 deco
-          generic @320,570,115.31,18
-           text @320,570,115.31,18 t="On in 0 of 2 projects"
-      generic @288,604,688,24
-      generic @288,628,688,26
-       heading @288,632,560.1,18 t="Catalog"
-       generic @860.1,628,115.9,26
-        button #catalog-workplaces-load @860.1,628,115.9,26 lb="Show the catalog" tab
-         text @868.1,633.5,99.9,15 t="Show the catalog"
-      generic @288,654,688,8
-      text @288,662,688,18 t="A list in Bate's repository on GitHub. Reading it contacts GitHub, so it waits until you ask."
-      generic @288,680,688,24
-      generic @288,704,688,26
-       heading @288,708,569.37,18 t="From a folder"
-       generic @869.37,704,106.63,26
-        button #workplaces-choose @869.37,704,106.63,26 lb="Choose folder…" tab
-         text @877.37,709.5,90.63,15 t="Choose folder…"
-      generic @288,730,688,8
-      text @288,738,688,36 t="A folder with a workplace.json in it (docs/workplaces.md). You see its size and hosts before anything is fetched."
-      generic @288,774,688,8
+        text @288,58,688,18 t="What your bots can use."
+     generic @288,88,688,32
+      radiogroup #addons-pages @288,88,612.6,32 lb="Pages of Add-ons"
+       radio #addons-pages:0 @292,92,150.4,24 lb="Connectors" ck=false tab
+        text @333.65,96.5,67.1,15 t="Connectors"
+       radio #addons-pages:1 @443.4,92,150.4,24 lb="Skills" ck=false tab
+        text @503.28,96.5,30.64,15 t="Skills"
+       radio #addons-pages:2 @594.8,92,150.4,24 lb="Workplaces" ck tab
+        generic #addons-pages:pill:2 @594.8,92,150.4,24
+        text @636.12,96.5,67.75,15 t="Workplaces"
+       radio #addons-pages:3 @746.2,92,150.4,24 lb="Bundles & Recipes" ck=false tab
+        text @767.6,96.5,107.61,15 t="Bundles & Recipes"
+   generic #addons-page-body @264,132,736,628 sc=0,0,0,70
+    generic @288,132,688,674
+     generic @288,132,688,674
+      generic @288,132,688,24
+      generic @288,156,688,18
+       heading @288,156,688,18 t="Installed"
+      generic @288,174,688,8
+      generic @288,182,688,446
+       generic #workplace-field-notes @288,182,688,282
+        generic @304,198,656,58
+         generic @304,198,612,58
+          generic @304,198,612,58
+           heading @304,198,612,18 t="field-notes"
+           generic @304,220,612,36
+            text @304,220,612,18 t="1.2.0, Keeps field notes and answers questions about them."
+            text @304,238,612,18 t="By Orchard Society (not checked)"
+         generic @928,198,32,58
+          generic @928,198,32,32
+           generic @928,198,32,32
+            button #workplace-field-notes-more @928,198,32,32 lb="More actions: field-notes" tab tip="More actions"
+             image @937,207,14,14 deco
+        disclosure #addons:workplaces:open:field-notes @304,268,656,180
+         summary #addons:workplaces:open:field-notes/summary @304,268,656,18 lb="On in 1 of 2 projects" tab
+          image @304,271,12,12 deco
+          generic @320,268,113.32,18
+           text @320,268,113.32,18 t="On in 1 of 2 projects"
+         generic #addons:workplaces:open:field-notes/body @304,286,656,162
+          generic @304,286,656,162
+           generic @304,286,656,106
+            text @304,294,656,18 t="Program: field-notes-server --stdio"
+            text @304,314,656,18 t="Needs: Folders: notes; Commands: sort"
+            text @304,334,656,18 t="Skills: note-taking"
+            text @304,354,656,18 t="Roles: scribe.md"
+            text @304,374,656,18 t="From the catalog, pinned to aaaaaaaaaaaa"
+           generic @304,392,656,56
+            generic @304,400,656,18
+             switch #workplace-field-notes-p1 @304,400,86.41,18 lb="Orchard" ck tab
+              generic @304,401,28,16
+               generic #workplace-field-notes-p1:pre @307,409,12,0
+               generic #workplace-field-notes-p1:knob @319,404,10,10
+               generic #workplace-field-notes-p1:post @329,409,0,0
+              text @340,401,50.41,16 t="Orchard"
+            generic @304,430,656,18
+             switch #workplace-field-notes-p2 @304,430,79.14,18 lb="Harbor" ck=false dis
+              generic @304,431,28,16 dis
+               generic #workplace-field-notes-p2:pre @307,439,0,0 dis
+               generic #workplace-field-notes-p2:knob @307,434,10,10 dis
+               generic #workplace-field-notes-p2:post @317,439,12,0 dis
+              text @340,431,43.14,16 t="Harbor" dis
+             text @395.14,430,150.8,18 t="Has a connector of its own"
+       generic #workplace-tide-tables @288,472,688,156
+        generic @304,488,656,94
+         generic @304,488,423.01,94
+          generic @304,488,423.01,94
+           heading @304,488,423.01,18 t="tide-tables"
+           generic @304,510,423.01,72
+            text @304,510,423.01,18 t="0.9.0, Reads the tide tables and says when the harbour is passable."
+            text @304,528,423.01,18 t="By Orchard Society (not checked)"
+            alert @304,546,423.01,36 t="Its files changed since they were approved, so it is off in every project until you approve it."
+         generic @739.01,488,220.99,94
+          generic @739.01,488,220.99,32
+           button #workplace-tide-tables-approve @739.01,491,180.99,26 lb="Approve the files of tide-tables as they are" tab
+            text @747.01,496.5,164.99,15 t="Approve the files as they are"
+           generic @928,488,32,32
+            button #workplace-tide-tables-more @928,488,32,32 lb="More actions: tide-tables" tab tip="More actions"
+             image @937,497,14,14 deco
+        disclosure #addons:workplaces:open:tide-tables @304,594,656,18
+         summary #addons:workplaces:open:tide-tables/summary @304,594,656,18 lb="On in 0 of 2 projects" tab
+          image @304,597,12,12 deco
+          generic @320,594,115.31,18
+           text @320,594,115.31,18 t="On in 0 of 2 projects"
+      generic @288,628,688,24
+      generic @288,652,688,26
+       heading @288,656,560.1,18 t="Catalog"
+       generic @860.1,652,115.9,26
+        button #catalog-workplaces-load @860.1,652,115.9,26 lb="Show the catalog" tab
+         text @868.1,657.5,99.9,15 t="Show the catalog"
+      generic @288,678,688,8
+      text @288,686,688,18 t="A list in Bate's repository on GitHub. Reading it contacts GitHub, so it waits until you ask."
+      generic @288,704,688,24
+      generic @288,728,688,26
+       heading @288,732,569.37,18 t="From a folder"
+       generic @869.37,728,106.63,26
+        button #workplaces-choose @869.37,728,106.63,26 lb="Choose folder…" tab
+         text @877.37,733.5,90.63,15 t="Choose folder…"
+      generic @288,754,688,8
+      text @288,762,688,36 t="A folder with a workplace.json in it (docs/workplaces.md). You see its size and hosts before anything is fetched."
+      generic @288,798,688,8

@@ -111,10 +111,14 @@ fn a_name_and_the_small_lines_under_it_have_the_sizes_of_the_stylesheet() {
         leading,
         "a small line",
     );
-    // The lines of `.what` are stacked with no gap: a small line is `leading-small` high.
+    // The words under a name are a little apart from it.
     let name = by_text(&mut w.rt, "harvest-log");
     let first = by_text(&mut w.rt, "Keeps a dated log of each harvest.");
-    close(first.y, name.y + name.h, "a small line follows its name");
+    close(
+        first.y - (name.y + name.h),
+        native::tokens::NAME_GAP,
+        "a small line follows its name",
+    );
     close(first.h, leading, "the height of a small line");
     // The line that says how many bots have it, in the row's `details > summary`.
     text_matches(

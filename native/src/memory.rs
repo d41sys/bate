@@ -993,14 +993,15 @@ fn search_section(flow: &mut Flow, app: &App, cx: &Cx, k: &Tokens, default_which
             .gap(SPACE_3)
             .align(Align::Center)
             .child(
-                col()
-                    .w(0.0)
-                    .grow(1.0)
-                    .child(crate::forms::heading(k, "Search memory"))
-                    .child(addons::small(
+                forms::named(
+                    forms::heading(k, "Search memory"),
+                    vec![addons::small(
                         k,
                         "Full-text search across note titles and contents.",
-                    )),
+                    )],
+                )
+                .w(0.0)
+                .grow(1.0),
             )
             .child(scope_select),
     );
@@ -1180,11 +1181,9 @@ fn section(
             .gap(SPACE_3)
             .align(Align::Center)
             .child(
-                col()
+                forms::named(forms::heading(k, title), vec![addons::small(k, about)])
                     .w(0.0)
-                    .grow(1.0)
-                    .child(crate::forms::heading(k, title))
-                    .child(addons::small(k, about)),
+                    .grow(1.0),
             )
             .child(
                 row()
@@ -1585,6 +1584,7 @@ fn versions(part: &Part, name: &str) -> V {
                 })
                 .collect();
             inner
+                .gap(SPACE_2)
                 .child(addons::inline(k, "Earlier versions"))
                 .child(addons::rows(tiles).label(format!("Earlier versions of {name}")))
         }

@@ -66,20 +66,16 @@ pub fn block(
         })
     };
     // Something to look at: it is marked, and said in the page's own ink.
-    let mut block = col()
-        .key(id.to_owned())
-        .gap(SPACE_1)
-        .child(row().child(crate::routines::badge(k, "Missed", false)))
-        .child(crate::addons::small(k, &said).color(k.fg));
+    let mut under = vec![crate::addons::small(k, &said).color(k.fg)];
     // Why the last press did not run it.
     if let Some(why) = (saves.output(&key))
         .and_then(|out| out["skipped"].as_str())
         .and_then(|why| crate::routines::skip_why(Some(why), None))
     {
-        block = block.child(crate::addons::small(k, &format!("Not run: {why}")));
+        under.push(crate::addons::small(k, &format!("Not run: {why}")));
     }
     if let Some(why) = saves.error(&key) {
-        block = block.child(forms::error(k, why));
+        under.push(forms::error(k, why));
     }
     let mut answers = wrap_row().gap(SPACE_2);
     if !ran_since {
@@ -90,10 +86,15 @@ pub fn block(
             "run_routine",
         ));
     }
-    block.child(answers.child(button(
-        "dismiss",
-        "Dismiss",
-        Kind::Fill,
-        "dismiss_missed_run",
-    )))
+    let badge = row().child(crate::routines::badge(k, "Missed", false));
+    col()
+        .key(id.to_owned())
+        .gap(PART_GAP)
+        .child(forms::named(badge, under))
+        .child(answers.child(button(
+            "dismiss",
+            "Dismiss",
+            Kind::Fill,
+            "dismiss_missed_run",
+        )))
 }

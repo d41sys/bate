@@ -130,10 +130,10 @@ fn key(name: &str) -> String {
 
 /// A row of a group (`.setting`): its title and one small line, its control where `place` says.
 fn setting(k: &Tokens, title: &str, hint: Option<V>, place: Place, control: V) -> V {
-    let mut name = col().child(words(title, SIZE_UI, LEADING, k.fg));
-    if let Some(hint) = hint {
-        name = name.child(hint);
-    }
+    let name = forms::named(
+        words(title, SIZE_UI, LEADING, k.fg),
+        hint.into_iter().collect(),
+    );
     match place {
         Place::End => forms::beside(name.w(0.0).grow(1.0), forms::name_min_w(0), control),
         Place::Field => row()
@@ -144,7 +144,7 @@ fn setting(k: &Tokens, title: &str, hint: Option<V>, place: Place, control: V) -
             .pad_xy(0.0, SPACE_2),
         Place::Under => col()
             .gap(SPACE_2)
-            .pad_edges(forms::under_name())
+            .pad_xy(0.0, SPACE_2)
             .child(name)
             .child(control),
     }

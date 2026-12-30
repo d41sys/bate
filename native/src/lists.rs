@@ -721,11 +721,12 @@ fn talk(app: &App, k: &Tokens, c: &Conversation, shown: &str) -> V {
             app.show_conversation(&pick);
         })
         .child(
-            col()
-                .w(0.0)
-                .grow(1.0)
-                .child(row().gap(SPACE_1).align(Align::Center).children(name))
-                .child(words(said, SIZE_SMALL, LEADING, k.fg_muted)),
+            forms::named(
+                row().gap(SPACE_1).align(Align::Center).children(name),
+                vec![words(said, SIZE_SMALL, LEADING, k.fg_muted)],
+            )
+            .w(0.0)
+            .grow(1.0),
         );
     if c.id == shown {
         main = main.fill(k.bg_current);

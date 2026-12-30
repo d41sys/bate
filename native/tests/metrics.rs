@@ -382,10 +382,10 @@ fn a_question_is_as_big_as_the_stylesheets_card_and_its_buttons() {
         line,
         "the question's title",
     );
-    // The command is in a block of `pre`'s padding, `p`'s margin under the title.
+    // The command is in a block of `pre`'s padding, the gap of a card's parts under the title.
     let block = words(&rule("pre", "padding"));
     let (pre_y, pre_x) = (px(&block[0]), px(&block[1]));
-    let margin = px(&words(&rule(".question > p", "margin"))[0]);
+    let margin = native::tokens::PART_GAP;
     let target = by_text(&mut w.rt, "ls -la notes");
     close(
         target.x - title.x,

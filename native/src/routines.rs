@@ -1617,11 +1617,11 @@ fn row_of(app: &App, k: &Tokens, cx: &Cx, bot: &Bot, r: &Routine) -> V {
             .collect(),
     )
     .align(Align::Start);
-    let body = [alerts, lines]
+    // What is wrong is said and answered one thing after another; the facts are one block of words.
+    let body = [(alerts, SPACE_2), (lines, SPACE_0)]
         .into_iter()
-        .filter(|group| !group.is_empty())
-        .map(|group| col().gap(SPACE_0).children(group));
-    let more = (!more.is_empty()).then(|| col().gap(SPACE_1).children(more));
+        .filter(|(group, _)| !group.is_empty())
+        .map(|(group, gap)| col().gap(gap).children(group));
     addons::tile(k, format!("routine-{id}"), top, body.chain(more).collect())
 }
 
@@ -1642,7 +1642,7 @@ fn dry_run_preview(app: &App, k: &Tokens, bot: &str, id: &str) -> V {
     });
     let mut body = col()
         .key(format!("routine-{id}-dry-run-panel"))
-        .pad_xy(SPACE_3, SPACE_2)
+        .pad(SPACE_3)
         .gap(SPACE_2)
         .radius(RADIUS_M)
         .fill(k.bg_soft_2);
@@ -1704,23 +1704,28 @@ fn dry_run_preview(app: &App, k: &Tokens, bot: &str, id: &str) -> V {
         ));
     }
     if let Some(watch) = res.watch_output.as_deref().filter(|s| !s.is_empty()) {
-        body = body
-            .child(addons::small(k, "Watch output:"))
-            .child(addons::small_code(k, watch));
+        body = body.child(forms::named(
+            addons::small(k, "Watch output:"),
+            vec![addons::small_code(k, watch)],
+        ));
     }
     if let Some(pre) = res.precheck_output.as_deref().filter(|s| !s.is_empty()) {
-        body = body
-            .child(addons::small(k, "Precheck output:"))
-            .child(addons::small_code(k, pre));
+        body = body.child(forms::named(
+            addons::small(k, "Precheck output:"),
+            vec![addons::small_code(k, pre)],
+        ));
     }
     if let Some(prompt) = res.rendered_prompt.as_deref().filter(|s| !s.is_empty()) {
-        body = body.child(addons::small(k, "Rendered prompt:")).child(
-            col()
-                .pad_xy(SPACE_2, SPACE_2)
-                .radius(RADIUS_S)
-                .fill(k.bg_field)
-                .child(words(prompt, SIZE_SMALL, LEADING_SMALL, k.fg)),
-        );
+        body = body.child(forms::named(
+            addons::small(k, "Rendered prompt:"),
+            vec![
+                col()
+                    .pad(SPACE_2)
+                    .radius(RADIUS_S)
+                    .fill(k.bg_field)
+                    .child(words(prompt, SIZE_SMALL, LEADING_SMALL, k.fg)),
+            ],
+        ));
     }
     body
 }
@@ -1830,18 +1835,16 @@ fn notepad(cx: &Cx, app: &App, k: &Tokens, bot: &str, id: &str) -> V {
                                 });
                                 let when = times::day_time(&app.zone, entry.updated_at, app.now);
                                 addons::inner_line(vec![
-                                    col()
-                                        .w(0.0)
-                                        .grow(1.0)
-                                        .gap(SPACE_0)
-                                        .child(
-                                            row()
-                                                .gap(SPACE_2)
-                                                .align(Align::Center)
-                                                .child(addons::small_code(k, &entry.key))
-                                                .child(addons::small(k, &when)),
-                                        )
-                                        .child(words(&entry.value, SIZE_SMALL, LEADING_SMALL, k.fg)),
+                                    forms::named(
+                                        row()
+                                            .gap(SPACE_2)
+                                            .align(Align::Center)
+                                            .child(addons::small_code(k, &entry.key))
+                                            .child(addons::small(k, &when)),
+                                        vec![words(&entry.value, SIZE_SMALL, LEADING_SMALL, k.fg)],
+                                    )
+                                    .w(0.0)
+                                    .grow(1.0),
                                     edit_btn,
                                     clear_btn,
                                 ])

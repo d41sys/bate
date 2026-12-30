@@ -20,7 +20,7 @@ generic @0,0,1180,760
         image @18,96,16,16 deco
        text @44,95,178,18 t="Today"
        generic #needs-badge @230,95,18,18
-        text @236.03,96,5.93,16 t="1"
+        text @236.03,95,5.93,18 t="1"
       button #addons @8,120,248,32 lb="Add-ons" tab
        generic @16,128,20,16
         image @18,128,16,16 deco
@@ -114,16 +114,16 @@ generic @0,0,1180,760
       generic @288,16,24,24
        text @293.64,20.5,12.72,15 t="W"
       heading @320,18,36.94,20 t="Wren"
-    text @364.94,20,35.03,16 t="Ready"
+    text @364.94,19,35.03,18 t="Ready"
    button #conversation-chip @954.95,15,173.05,26 lb="Conversation: Notes about the orchard. Choose another" tab tip="Notes about the orchard"
-    text @962.95,20,141.05,16 t="Notes about the orchard"
+    text @962.95,19,141.05,18 t="Notes about the orchard"
     image @1108,22,12,12 deco
    button #panel-toggle @1136,12,32,32 lb="Open the panel: routines, memory, channels, settings" tab tip="Open the panel: routines, memory, channels, settings"
     image @1145,21,14,14 deco
   generic #find-place @264,56,916,0
   generic #log-rows-b5-c-b5 @264,56,916,592
    generic #log @264,56,916,592 sc=0,0,0,0 end
-    list #rows-b5-c-b5 @264,56,916,154 ls=2,0,1
+    list #rows-b5-c-b5 @264,56,916,156 ls=2,0,1
      generic #1 @264,56,916,92 i=0
       generic @264,56,916,16
       generic @264,72,916,76
@@ -141,15 +141,15 @@ generic @0,0,1180,760
            image @961.04,128,14,14 deco
           button #fork-1 @981.04,122,26,26 lb="Fork" tab tip="Fork: a new conversation from before this message; this one stays as it is"
            image @987.04,128,14,14 deco
-         text @1011.04,127,70.96,16 t="Today 09:30"
-     generic #3 @264,148,916,62 i=1
-      group @362,148,720,62 lb="Wren"
-       text @362,156,720,16 t="Took 4 s"
-       generic @362,176,720,26
-        image @362,182,14,14 deco
-        text @384,180,300.54,18 t="The reply failed: The model could not be reached."
-        button #retry-turn @692.54,176,47.04,26 lb="Retry" tab
-         text @700.54,181.5,31.04,15 t="Retry"
+         text @1011.04,126,70.96,18 t="Today 09:30"
+     generic #3 @264,148,916,64 i=1
+      group @362,148,720,64 lb="Wren"
+       text @362,156,720,18 t="Took 4 s"
+       generic @362,178,720,26
+        image @362,184,14,14 deco
+        text @384,182,300.54,18 t="The reply failed: The model could not be reached."
+        button #retry-turn @692.54,178,47.04,26 lb="Retry" tab
+         text @700.54,183.5,31.04,15 t="Retry"
   generic #asks @264,648,916,0
    generic #asks-rows-b5-c-b5 @264,648,916,0
   generic @264,648,916,112
@@ -167,7 +167,7 @@ generic @0,0,1180,760
        button #context-button @871.22,704,32,32 lb="Inspect context window" tab tip="Inspect context window"
         generic @879.22,712,16,16
        button #model-chip @907.22,704,94.78,32 lb="Model: model-one. This bot" tab tip="This bot uses model-one. Other bots keep their own."
-        text @915.22,712,62.78,16 t="model-one"
+        text @915.22,711,62.78,18 t="model-one"
         image @982,714,12,12 deco
        button #dictate @1006,704,32,32 lb="Dictate" tab tip="Dictate with the system's Dictation (on this Mac)"
         image @1015,713,14,14 deco

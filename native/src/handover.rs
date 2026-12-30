@@ -89,8 +89,8 @@ fn card(k: &Tokens, key: String, label: String) -> V {
         .key(key)
         .role(Role::Group)
         .label(label)
-        .gap(SPACE_1)
-        .pad_xy(SPACE_3, SPACE_2)
+        .gap(SPACE_2)
+        .pad(SPACE_3)
         .radius(RADIUS_M)
         .fill(k.bg_soft)
 }
@@ -112,6 +112,14 @@ fn head(k: &Tokens, title: &str, state: Option<(&str, Tone)>, when: Option<Strin
 
 fn small(k: &Tokens, said: impl Into<String>) -> V {
     words(said.into(), SIZE_SMALL, LEADING, k.fg_muted)
+}
+
+/// The buttons at the foot of a card, as far from the words as in every card.
+fn foot(actions: Vec<V>) -> V {
+    forms::actions(actions).pad_edges(weft::Edges {
+        top: PART_GAP - SPACE_2,
+        ..Default::default()
+    })
 }
 
 /// A button to another conversation.
@@ -223,9 +231,10 @@ pub(crate) fn row(app: &App, k: &Tokens, call: &Call, live: bool) -> V {
         None => title.clone(),
     };
     let state = stands.as_ref().map(|(word, tone)| (word.as_str(), *tone));
-    let mut out = card(k, format!("handover-{id}"), label)
-        .child(head(k, &title, state, when))
-        .child(words(cut(&task), SIZE_UI, LEADING, k.fg));
+    let mut out = card(k, format!("handover-{id}"), label).child(forms::named(
+        head(k, &title, state, when),
+        vec![words(cut(&task), SIZE_UI, LEADING, k.fg)],
+    ));
     let Some(m) = mail else {
         let word = stands.as_ref().map(|s| s.0.as_str());
         if word == Some("No answer")
@@ -287,7 +296,8 @@ pub(crate) fn row(app: &App, k: &Tokens, call: &Call, live: bool) -> V {
             ))
         };
     }
-    out = out.children(cost(k, &m));
+    let used = cost(k, &m);
+    out = out.children((!used.is_empty()).then(|| col().children(used)));
     if let Some(why) = mail::refusal(app, m.seq) {
         out = out.child(addons::small_error(k, why));
     }
@@ -332,7 +342,7 @@ pub(crate) fn row(app: &App, k: &Tokens, call: &Call, live: bool) -> V {
         );
     }
     if !actions.is_empty() {
-        out = out.child(forms::actions(actions).pad_xy(0.0, SPACE_1));
+        out = out.child(foot(actions));
     }
     out
 }
@@ -400,8 +410,8 @@ pub(crate) fn prompt(app: &App, k: &Tokens, id: i64, nonce: &str) -> Option<V> {
         } else {
             Tone::Neutral
         };
-        let mut out = card(k, format!("asked-{id}"), title.clone())
-            .child(head(
+        let mut out = card(k, format!("asked-{id}"), title.clone()).child(forms::named(
+            head(
                 k,
                 &title,
                 // "Done" would stand above what the bot writes in its next turns here.
@@ -413,14 +423,15 @@ pub(crate) fn prompt(app: &App, k: &Tokens, id: i64, nonce: &str) -> Option<V> {
                     tone,
                 )),
                 Some(conversations::when(m.at_ms, app.now, &app.zone)),
-            ))
-            .child(words(m.text.clone(), SIZE_UI, LEADING, k.fg));
+            ),
+            vec![words(m.text.clone(), SIZE_UI, LEADING, k.fg)],
+        ));
         if m.rest_cancelled {
             out = out.child(small(k, REST_CANCELLED));
         }
         if let Some(conversation) = &m.from_conversation {
             let label = format!("Open {from}\u{2019}s conversation");
-            out = out.child(forms::actions(vec![to(
+            out = out.child(foot(vec![to(
                 k,
                 format!("asked-{id}-open"),
                 label,

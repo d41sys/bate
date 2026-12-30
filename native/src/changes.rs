@@ -1588,12 +1588,15 @@ fn comment_row(k: &Tokens, c: &Comment) -> V {
         .radius(RADIUS_M)
         .fill(k.bg_soft)
         .child(
-            col()
-                .w(0.0)
-                .grow(1.0)
-                .child(words(&c.path, SIZE_UI, LEADING, k.fg).weight(WEIGHT_STRONG))
-                .child(words(c.place(), SIZE_SMALL, LEADING_SMALL, k.fg_muted))
-                .child(words(&c.text, SIZE_SMALL, LEADING_SMALL, k.fg_muted)),
+            forms::named(
+                words(&c.path, SIZE_UI, LEADING, k.fg).weight(WEIGHT_STRONG),
+                vec![
+                    words(c.place(), SIZE_SMALL, LEADING_SMALL, k.fg_muted),
+                    words(&c.text, SIZE_SMALL, LEADING_SMALL, k.fg_muted),
+                ],
+            )
+            .w(0.0)
+            .grow(1.0),
         )
         .child(
             forms::action(

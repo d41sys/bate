@@ -31,43 +31,47 @@ generic @0,0,1000,700
  generic #sheet @264,0,736,700
   generic @264,0,736,700
    generic #empty @264,0,736,684 sc=0,0,0,0 end
-    generic @632,16,0,76
-    group #first-run @416,92,432,516 lb="First run"
-     generic @440,116,384,64
-      generic @600,116,64,64
-       image @600,116,64,64 deco
-       image @600,116,64,64 deco
-     heading @440,192,384,32 t="Welcome to Bate"
-     text @440,236,384,36 t="Choose how your bots reach a model. Bate then makes your first bot to talk to."
-     generic @440,284,384,256
-      generic @440,284,384,58
-       button #first-run-chatgpt @440,284,384,58 lb="Sign in with ChatGPT" tab
-        generic @456,296,328,34
-         text @456,296,328,18 t="Sign in with ChatGPT"
-         text @456,314,328,16 t="Your plan. Opens the browser."
-        image @792,305,16,16 deco
-      generic @440,350,384,58
-       disclosure #first-claude-plan @440,350,384,58
-        summary #first-claude-plan/summary @440,350,384,58 lb="Claude Code on this Mac, with your own Claude plan" tab
-         generic @456,362,328,34
-          text @456,362,328,18 t="Claude Code on this Mac, with your own Claude plan"
-          text @456,380,328,16 t="The Claude Code you have, on your subscription."
-         image @792,371,16,16 deco
-      generic @440,416,384,58
-       disclosure #first-claude @440,416,384,58
-        summary #first-claude/summary @440,416,384,58 lb="Claude API key" tab
-         generic @456,428,328,34
+    generic @632,16,0,64
+    group #first-run @416,80,432,540 lb="First run"
+     generic @440,104,384,64
+      generic @600,104,64,64
+       image @600,104,64,64 deco
+       image @600,104,64,64 deco
+     heading @440,180,384,32 t="Welcome to Bate"
+     text @440,224,384,36 t="Choose how your bots reach a model. Bate then makes your first bot to talk to."
+     generic @440,272,384,280
+      generic @440,272,384,64
+       button #first-run-chatgpt @440,272,384,64 lb="Sign in with ChatGPT" tab
+        generic @456,284,328,40
+         text @456,284,328,18 t="Sign in with ChatGPT"
+         generic @456,306,328,18
+          text @456,306,328,18 t="Your plan. Opens the browser."
+        image @792,296,16,16 deco
+      generic @440,344,384,64
+       disclosure #first-claude-plan @440,344,384,64
+        summary #first-claude-plan/summary @440,344,384,64 lb="Claude Code on this Mac, with your own Claude plan" tab
+         generic @456,356,328,40
+          text @456,356,328,18 t="Claude Code on this Mac, with your own Claude plan"
+          generic @456,378,328,18
+           text @456,378,328,18 t="The Claude Code you have, on your subscription."
+         image @792,368,16,16 deco
+      generic @440,416,384,64
+       disclosure #first-claude @440,416,384,64
+        summary #first-claude/summary @440,416,384,64 lb="Claude API key" tab
+         generic @456,428,328,40
           text @456,428,328,18 t="Claude API key"
-          text @456,446,328,16 t="Claude models, billed by Anthropic."
-         image @792,437,16,16 deco
-      generic @440,482,384,58
-       disclosure #first-server @440,482,384,58
-        summary #first-server/summary @440,482,384,58 lb="Another model server" tab
-         generic @456,494,328,34
-          text @456,494,328,18 t="Another model server"
-          text @456,512,328,16 t="A local or hosted server, by its address."
-         image @792,503,16,16 deco
-     button #first-run-later @440,552,384,32 lb="Set up later" tab
-      text @596.22,560,71.57,16 t="Set up later"
-    generic @632,608,0,76
+          generic @456,450,328,18
+           text @456,450,328,18 t="Claude models, billed by Anthropic."
+         image @792,440,16,16 deco
+      generic @440,488,384,64
+       disclosure #first-server @440,488,384,64
+        summary #first-server/summary @440,488,384,64 lb="Another model server" tab
+         generic @456,500,328,40
+          text @456,500,328,18 t="Another model server"
+          generic @456,522,328,18
+           text @456,522,328,18 t="A local or hosted server, by its address."
+         image @792,512,16,16 deco
+     button #first-run-later @440,564,384,32 lb="Set up later" tab
+      text @596.22,572,71.57,16 t="Set up later"
+    generic @632,620,0,64
    generic @264,684,736,16

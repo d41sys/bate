@@ -145,9 +145,9 @@ fn line(cx: &Cx, app: &App, item: &AttentionItem, section: Section, k: &Tokens) 
             .w(0.0)
             .grow(1.0),
         );
-    let mut label = col().gap(SPACE_0).w(0.0).grow(1.0).child(title_row);
+    let mut said = Vec::new();
     if !item.asked_by.is_empty() {
-        label = label.child(
+        said.push(
             text(format!("Working for {}", item.asked_by.join(", ")))
                 .max_lines(1)
                 .font_size(SIZE_SMALL)
@@ -155,13 +155,14 @@ fn line(cx: &Cx, app: &App, item: &AttentionItem, section: Section, k: &Tokens) 
                 .color(k.fg_muted),
         );
     }
-    label = label.child(
+    said.push(
         text(attention::said(item))
             .max_lines(2)
             .font_size(SIZE_UI)
             .line_height(LEADING)
             .color(k.fg),
     );
+    let label = forms::named(title_row, said).w(0.0).grow(1.0);
     let open = row()
         .key(format!("open-{}", item.conversation))
         .role(Role::Button)

@@ -152,21 +152,29 @@ pub(crate) fn name_min_w(hint: usize) -> f32 {
 /// `.setting`: its name and one small line at the start, its control at the end. A control wide
 /// as a text field has the rest of the row (`wide`: under the name).
 pub fn setting(k: &Tokens, what: &str, hint: Option<&str>, control: V) -> V {
-    let mut name = col()
-        .w(0.0)
-        .grow(1.0)
-        .min_w(name_min_w(hint.map_or(0, str::len)))
-        .child(words(what, SIZE_UI, LEADING, k.fg));
-    if let Some(hint) = hint {
-        name = name.child(words(hint, SIZE_SMALL, LEADING_SMALL, k.fg_muted));
-    }
+    let least = name_min_w(hint.map_or(0, str::len));
+    let name = setting_name(k, what, hint).w(0.0).grow(1.0).min_w(least);
     // In a narrow window the control goes under the name rather than crush it.
-    beside(name, name_min_w(hint.map_or(0, str::len)), control)
+    beside(name, least, control)
 }
 
-/// `.setting`: a row's name, and its control at the end. The control has room of its own above and
-/// below, which with the row's and the card's is the room at the card's side; its place is the
-/// row's top, and a name lower than it is centred beside it.
+/// A name with the words that go with it under it, as every card and row has them.
+pub(crate) fn named(name: V, under: Vec<V>) -> V {
+    let under = (!under.is_empty()).then(|| col().children(under));
+    col().gap(NAME_GAP).child(name).children(under)
+}
+
+fn setting_name(k: &Tokens, what: &str, hint: Option<&str>) -> V {
+    let hint = hint.map(|hint| words(hint, SIZE_SMALL, LEADING_SMALL, k.fg_muted));
+    named(
+        words(what, SIZE_UI, LEADING, k.fg),
+        hint.into_iter().collect(),
+    )
+}
+
+/// `.setting`: a row's name, and its control at the end. Both start at the row's top, which with
+/// the card's room is as far from the card's top as they are from its sides; a name lower than
+/// the control is centred beside it.
 pub(crate) fn beside(name: V, min_w: f32, control: V) -> V {
     let name = row()
         .w(0.0)
@@ -175,39 +183,24 @@ pub(crate) fn beside(name: V, min_w: f32, control: V) -> V {
         .align(Align::Center)
         .child(name);
     wrap_row()
-        .pad_xy(0.0, SPACE_1)
+        .pad_xy(0.0, SPACE_2)
         .gap(SPACE_4)
         .line_gap(SPACE_2)
         .align(Align::Stretch)
         .child(name)
         .child(
             col()
-                .pad_xy(0.0, SPACE_1)
                 .shrink(0.0)
                 .child(row().gap(SPACE_2).align(Align::Center).child(control)),
         )
 }
 
-/// The room of a row whose control is under its name: the words have the row's above them, and the
-/// control under them has [`beside`]'s.
-pub(crate) fn under_name() -> weft::Edges {
-    weft::Edges {
-        top: SPACE_1,
-        bottom: SPACE_2,
-        ..weft::Edges::default()
-    }
-}
-
 /// `.setting.wide`: the name and its line, and under them the control as wide as the column.
 pub fn setting_wide(k: &Tokens, what: &str, hint: Option<&str>, control: V) -> V {
-    let mut name = col().child(words(what, SIZE_UI, LEADING, k.fg));
-    if let Some(hint) = hint {
-        name = name.child(words(hint, SIZE_SMALL, LEADING_SMALL, k.fg_muted));
-    }
     col()
-        .pad_edges(under_name())
+        .pad_xy(0.0, SPACE_2)
         .gap(SPACE_2)
-        .child(name)
+        .child(setting_name(k, what, hint))
         .child(control)
 }
 
@@ -651,13 +644,7 @@ pub fn actions(buttons: Vec<V>) -> V {
 
 /// A line of a list (`.rows li` on a group's plain rows): what it is and its buttons at the end.
 pub fn list_row(k: &Tokens, what: &str, hint: Option<&str>, buttons: Vec<V>) -> V {
-    let mut name = col()
-        .w(0.0)
-        .grow(1.0)
-        .child(words(what, SIZE_UI, LEADING, k.fg));
-    if let Some(hint) = hint {
-        name = name.child(words(hint, SIZE_SMALL, LEADING_SMALL, k.fg_muted));
-    }
+    let name = setting_name(k, what, hint).w(0.0).grow(1.0);
     if buttons.is_empty() {
         return row()
             .min_h(ROW_H_L)
@@ -673,7 +660,7 @@ pub fn tile(k: &Tokens, content: Vec<V>) -> V {
     col()
         .min_h(ROW_H_L)
         .pad(SPACE_4)
-        .gap(SPACE_1)
+        .gap(PART_GAP)
         .radius(RADIUS_L)
         .fill(k.bg_card)
         .children(content)

@@ -20,7 +20,7 @@ generic @0,0,1000,760
         image @18,96,16,16 deco
        text @44,95,178,18 t="Today"
        generic #needs-badge @230,95,18,18
-        text @236.03,96,5.93,16 t="1"
+        text @236.03,95,5.93,18 t="1"
       button #addons @8,120,248,32 lb="Add-ons" tab
        generic @16,128,20,16
         image @18,128,16,16 deco
@@ -115,84 +115,86 @@ generic @0,0,1000,760
      text @196.51,728.5,51.49,15 t="Pause all"
  generic #sheet @264,0,736,760
   generic @264,0,736,760
-   generic #header @264,0,736,130
-    generic @288,24,688,94
-     generic @288,24,688,50
-      generic @288,24,688,50
-       generic @288,24,688,50
+   generic #header @264,0,736,132
+    generic @288,24,688,96
+     generic @288,24,688,52
+      generic @288,24,688,52
+       generic @288,24,688,52
         generic #page-menu @288,24,688,32
          heading @288,24,93.05,32 t="Add-ons"
-        text @288,58,688,16 t="What your bots can use."
-     generic @288,86,688,32
-      radiogroup #addons-pages @288,86,612.6,32 lb="Pages of Add-ons"
-       radio #addons-pages:0 @292,90,150.4,24 lb="Connectors" ck=false tab
-        text @333.65,94.5,67.1,15 t="Connectors"
-       radio #addons-pages:1 @443.4,90,150.4,24 lb="Skills" ck=false tab
-        text @503.28,94.5,30.64,15 t="Skills"
-       radio #addons-pages:2 @594.8,90,150.4,24 lb="Workplaces" ck tab
-        generic #addons-pages:pill:2 @594.8,90,150.4,24
-        text @636.12,94.5,67.75,15 t="Workplaces"
-       radio #addons-pages:3 @746.2,90,150.4,24 lb="Bundles & Recipes" ck=false tab
-        text @767.6,94.5,107.61,15 t="Bundles & Recipes"
-   generic #addons-page-body @264,130,736,630 sc=0,0,0,0 end
-    generic @288,130,688,492
-     generic @288,130,688,492
-      generic @288,130,688,24
-      generic @288,154,688,18
-       heading @288,154,688,18 t="Installed"
-      generic @288,172,688,8
-      generic @288,180,688,264
-       generic #workplace-field-notes @288,180,688,112
-        generic @304,196,656,50
-         generic @304,196,612,50
-          generic @304,196,612,50
-           heading @304,196,612,18 t="field-notes"
-           text @304,214,612,16 t="1.2.0, Keeps field notes and answers questions about them."
-           text @304,230,612,16 t="By Orchard Society (not checked)"
-         generic @928,196,32,50
-          generic @928,196,32,32
-           generic @928,196,32,32
-            button #workplace-field-notes-more @928,196,32,32 lb="More actions: field-notes" tab tip="More actions"
-             image @937,205,14,14 deco
-        disclosure #addons:workplaces:open:field-notes @304,258,656,18
-         summary #addons:workplaces:open:field-notes/summary @304,258,656,18 lb="On in 1 of 2 projects" tab
-          image @304,261,12,12 deco
-          generic @320,258,113.32,18
-           text @320,258,113.32,18 t="On in 1 of 2 projects"
-       generic #workplace-tide-tables @288,300,688,144
-        generic @304,316,656,82
-         generic @304,316,423.01,82
-          generic @304,316,423.01,82
-           heading @304,316,423.01,18 t="tide-tables"
-           text @304,334,423.01,16 t="0.9.0, Reads the tide tables and says when the harbour is passable."
-           text @304,350,423.01,16 t="By Orchard Society (not checked)"
-           alert @304,366,423.01,32 t="Its files changed since they were approved, so it is off in every project until you approve it."
-         generic @739.01,316,220.99,82
-          generic @739.01,316,220.99,32
-           button #workplace-tide-tables-approve @739.01,319,180.99,26 lb="Approve the files of tide-tables as they are" tab
-            text @747.01,324.5,164.99,15 t="Approve the files as they are"
-           generic @928,316,32,32
-            button #workplace-tide-tables-more @928,316,32,32 lb="More actions: tide-tables" tab tip="More actions"
-             image @937,325,14,14 deco
-        disclosure #addons:workplaces:open:tide-tables @304,410,656,18
-         summary #addons:workplaces:open:tide-tables/summary @304,410,656,18 lb="On in 0 of 2 projects" tab
-          image @304,413,12,12 deco
-          generic @320,410,115.31,18
-           text @320,410,115.31,18 t="On in 0 of 2 projects"
-      generic @288,444,688,24
-      generic @288,468,688,26
-       heading @288,472,560.1,18 t="Catalog"
-       generic @860.1,468,115.9,26
-        button #catalog-workplaces-load @860.1,468,115.9,26 lb="Show the catalog" tab
-         text @868.1,473.5,99.9,15 t="Show the catalog"
-      generic @288,494,688,8
-      text @288,502,688,18 t="A list in Bate's repository on GitHub. Reading it contacts GitHub, so it waits until you ask."
-      generic @288,520,688,24
-      generic @288,544,688,26
-       heading @288,548,569.37,18 t="From a folder"
-       generic @869.37,544,106.63,26
-        button #workplaces-choose @869.37,544,106.63,26 lb="Choose folder…" tab
-         text @877.37,549.5,90.63,15 t="Choose folder…"
-      generic @288,570,688,8
-      text @288,578,688,36 t="A folder with a workplace.json in it (docs/workplaces.md). You see its size and hosts before anything is fetched."
-      generic @288,614,688,8
+        text @288,58,688,18 t="What your bots can use."
+     generic @288,88,688,32
+      radiogroup #addons-pages @288,88,612.6,32 lb="Pages of Add-ons"
+       radio #addons-pages:0 @292,92,150.4,24 lb="Connectors" ck=false tab
+        text @333.65,96.5,67.1,15 t="Connectors"
+       radio #addons-pages:1 @443.4,92,150.4,24 lb="Skills" ck=false tab
+        text @503.28,96.5,30.64,15 t="Skills"
+       radio #addons-pages:2 @594.8,92,150.4,24 lb="Workplaces" ck tab
+        generic #addons-pages:pill:2 @594.8,92,150.4,24
+        text @636.12,96.5,67.75,15 t="Workplaces"
+       radio #addons-pages:3 @746.2,92,150.4,24 lb="Bundles & Recipes" ck=false tab
+        text @767.6,96.5,107.61,15 t="Bundles & Recipes"
+   generic #addons-page-body @264,132,736,628 sc=0,0,0,0 end
+    generic @288,132,688,512
+     generic @288,132,688,512
+      generic @288,132,688,24
+      generic @288,156,688,18
+       heading @288,156,688,18 t="Installed"
+      generic @288,174,688,8
+      generic @288,182,688,284
+       generic #workplace-field-notes @288,182,688,120
+        generic @304,198,656,58
+         generic @304,198,612,58
+          generic @304,198,612,58
+           heading @304,198,612,18 t="field-notes"
+           generic @304,220,612,36
+            text @304,220,612,18 t="1.2.0, Keeps field notes and answers questions about them."
+            text @304,238,612,18 t="By Orchard Society (not checked)"
+         generic @928,198,32,58
+          generic @928,198,32,32
+           generic @928,198,32,32
+            button #workplace-field-notes-more @928,198,32,32 lb="More actions: field-notes" tab tip="More actions"
+             image @937,207,14,14 deco
+        disclosure #addons:workplaces:open:field-notes @304,268,656,18
+         summary #addons:workplaces:open:field-notes/summary @304,268,656,18 lb="On in 1 of 2 projects" tab
+          image @304,271,12,12 deco
+          generic @320,268,113.32,18
+           text @320,268,113.32,18 t="On in 1 of 2 projects"
+       generic #workplace-tide-tables @288,310,688,156
+        generic @304,326,656,94
+         generic @304,326,423.01,94
+          generic @304,326,423.01,94
+           heading @304,326,423.01,18 t="tide-tables"
+           generic @304,348,423.01,72
+            text @304,348,423.01,18 t="0.9.0, Reads the tide tables and says when the harbour is passable."
+            text @304,366,423.01,18 t="By Orchard Society (not checked)"
+            alert @304,384,423.01,36 t="Its files changed since they were approved, so it is off in every project until you approve it."
+         generic @739.01,326,220.99,94
+          generic @739.01,326,220.99,32
+           button #workplace-tide-tables-approve @739.01,329,180.99,26 lb="Approve the files of tide-tables as they are" tab
+            text @747.01,334.5,164.99,15 t="Approve the files as they are"
+           generic @928,326,32,32
+            button #workplace-tide-tables-more @928,326,32,32 lb="More actions: tide-tables" tab tip="More actions"
+             image @937,335,14,14 deco
+        disclosure #addons:workplaces:open:tide-tables @304,432,656,18
+         summary #addons:workplaces:open:tide-tables/summary @304,432,656,18 lb="On in 0 of 2 projects" tab
+          image @304,435,12,12 deco
+          generic @320,432,115.31,18
+           text @320,432,115.31,18 t="On in 0 of 2 projects"
+      generic @288,466,688,24
+      generic @288,490,688,26
+       heading @288,494,560.1,18 t="Catalog"
+       generic @860.1,490,115.9,26
+        button #catalog-workplaces-load @860.1,490,115.9,26 lb="Show the catalog" tab
+         text @868.1,495.5,99.9,15 t="Show the catalog"
+      generic @288,516,688,8
+      text @288,524,688,18 t="A list in Bate's repository on GitHub. Reading it contacts GitHub, so it waits until you ask."
+      generic @288,542,688,24
+      generic @288,566,688,26
+       heading @288,570,569.37,18 t="From a folder"
+       generic @869.37,566,106.63,26
+        button #workplaces-choose @869.37,566,106.63,26 lb="Choose folder…" tab
+         text @877.37,571.5,90.63,15 t="Choose folder…"
+      generic @288,592,688,8
+      text @288,600,688,36 t="A folder with a workplace.json in it (docs/workplaces.md). You see its size and hosts before anything is fetched."
+      generic @288,636,688,8

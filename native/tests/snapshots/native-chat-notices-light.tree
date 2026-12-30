@@ -20,7 +20,7 @@ generic @0,0,1000,700
         image @18,96,16,16 deco
        text @44,95,178,18 t="Today"
        generic #needs-badge @230,95,18,18
-        text @236.03,96,5.93,16 t="1"
+        text @236.03,95,5.93,18 t="1"
       button #addons @8,120,248,32 lb="Add-ons" tab
        generic @16,128,20,16
         image @18,128,16,16 deco
@@ -121,9 +121,9 @@ generic @0,0,1000,700
       generic @288,16,24,24
        text @294.28,20.5,11.44,15 t="M"
       heading @320,18,42.68,20 t="Maple"
-    text @370.68,20,35.03,16 t="Ready"
+    text @370.68,19,35.03,18 t="Ready"
    button #conversation-chip @774.95,15,173.05,26 lb="Conversation: Notes about the orchard. Choose another" tab tip="Notes about the orchard"
-    text @782.95,20,141.05,16 t="Notes about the orchard"
+    text @782.95,19,141.05,18 t="Notes about the orchard"
     image @928,22,12,12 deco
    button #panel-toggle @956,12,32,32 lb="Open the panel: routines, memory, channels, settings" tab tip="Open the panel: routines, memory, channels, settings"
     image @965,21,14,14 deco
@@ -223,7 +223,7 @@ generic @0,0,1000,700
            image @894.21,288,14,14 deco
           button #fork-17 @914.21,282,26,26 lb="Fork" tab tip="Fork: a new conversation from before this message; this one stays as it is"
            image @920.21,288,14,14 deco
-         text @944.21,287,31.79,16 t="09:31"
+         text @944.21,286,31.79,18 t="09:31"
      generic #19 @264,308,736,46 i=5
       group @288,308,688,46 lb="Maple"
        generic @288,316,688,30
@@ -232,7 +232,7 @@ generic @0,0,1000,700
           image @283.5,325,12,12 deco
           image @303.5,324,14,14 deco
           text @325.5,322,140.74,18 t="Wrote notes/plums.md"
-          text @474.24,323,16.49,16 t="7 s"
+          text @474.24,322,16.49,18 t="7 s"
           image @498.73,325,12,12 deco
         generic @522.73,318,90.05,26
          button #see-changes-19 @522.73,318,90.05,26 lb="See changes" tab

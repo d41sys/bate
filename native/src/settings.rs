@@ -644,11 +644,9 @@ pub fn spans(k: &Tokens, parts: &[(bool, &str)], size: f32, line: f32, ink: weft
 
 /// `.setting` whose hint has `<code>` in it: the name, the small lines under it, the controls.
 pub fn rich_setting(k: &Tokens, what: &str, hint: V, control: V) -> V {
-    let name = col()
+    let name = forms::named(words(what, SIZE_UI, LEADING, k.fg), vec![hint])
         .w(0.0)
-        .grow(1.0)
-        .child(words(what, SIZE_UI, LEADING, k.fg))
-        .child(hint);
+        .grow(1.0);
     forms::beside(name, forms::name_min_w(0), control)
 }
 
@@ -844,10 +842,7 @@ fn sets(app: &App, k: &Tokens) -> V {
     with_error(
         app,
         k,
-        col()
-            .gap(SPACE_1)
-            .child(name)
-            .child(group.pad_edges(forms::under_name())),
+        col().child(name).child(group.pad_xy(0.0, SPACE_2)),
         SETS,
     )
 }
@@ -1322,8 +1317,6 @@ fn provider_profiles_panel(cx: &Cx, app: &App, k: &Tokens, profiles: &[ProviderP
         let mut title_row = row()
             .gap(SPACE_2)
             .align(Align::Center)
-            .w(0.0)
-            .grow(1.0)
             .child(words(&profile.name, SIZE_UI, LEADING, k.fg).weight(WEIGHT_STRONG));
         if profile.has_key {
             title_row = title_row.child(controls::tag(k, "Key saved", weft_kit::Tone::Neutral));
@@ -1371,27 +1364,28 @@ fn provider_profiles_panel(cx: &Cx, app: &App, k: &Tokens, profiles: &[ProviderP
                     );
                 }),
             );
-        let top = row()
-            .gap(SPACE_2)
-            .align(Align::Center)
-            .child(title_row)
-            .child(actions);
         let subtitle = match (&profile.default_model, profile.url.is_empty()) {
             (Some(model), false) => format!("{} · {model}", profile.url),
             (Some(model), true) => model.clone(),
             (None, _) => profile.url.clone(),
         };
-        let mut card = col()
-            .key(format!("settings-provider-profile-{}", profile.id))
-            .pad_xy(SPACE_3, SPACE_2)
-            .gap(SPACE_0)
-            .radius(RADIUS_M)
-            .fill(k.bg_soft)
-            .child(top);
-        if !subtitle.is_empty() {
-            card = card.child(words(subtitle, SIZE_SMALL, LEADING_SMALL, k.fg_muted));
-        }
-        section = section.child(card);
+        let subtitle =
+            (!subtitle.is_empty()).then(|| words(subtitle, SIZE_SMALL, LEADING_SMALL, k.fg_muted));
+        section = section.child(
+            row()
+                .key(format!("settings-provider-profile-{}", profile.id))
+                .pad(SPACE_3)
+                .gap(SPACE_3)
+                .align(Align::Start)
+                .radius(RADIUS_M)
+                .fill(k.bg_soft)
+                .child(
+                    forms::named(title_row, subtitle.into_iter().collect())
+                        .w(0.0)
+                        .grow(1.0),
+                )
+                .child(actions),
+        );
     }
     if let Some(form) = &app.settings.profile_form {
         let is_edit = form.editing.is_some();
@@ -1402,8 +1396,8 @@ fn provider_profiles_panel(cx: &Cx, app: &App, k: &Tokens, profiles: &[ProviderP
         };
         let mut card = col()
             .key("settings-provider-form")
-            .pad_xy(SPACE_3, SPACE_3)
-            .gap(SPACE_2)
+            .pad(SPACE_3)
+            .gap(PART_GAP)
             .radius(RADIUS_M)
             .fill(k.bg_soft)
             .child(words(heading, SIZE_UI, LEADING, k.fg).weight(WEIGHT_STRONG));
@@ -1411,7 +1405,7 @@ fn provider_profiles_panel(cx: &Cx, app: &App, k: &Tokens, profiles: &[ProviderP
             card = card.child(
                 col()
                     .gap(SPACE_1)
-                    .child(words("Profile ID", SIZE_SMALL, LEADING_SMALL, k.fg_muted))
+                    .child(words("Profile ID", SIZE_UI, LEADING, k.fg))
                     .child(
                         forms::field(app, k, PROFILE_ID, "Profile ID", "")
                             .placeholder("local-server")
@@ -1426,7 +1420,7 @@ fn provider_profiles_panel(cx: &Cx, app: &App, k: &Tokens, profiles: &[ProviderP
             .child(
                 col()
                     .gap(SPACE_1)
-                    .child(words("Name", SIZE_SMALL, LEADING_SMALL, k.fg_muted))
+                    .child(words("Name", SIZE_UI, LEADING, k.fg))
                     .child(
                         forms::field(app, k, PROFILE_NAME, "Profile name", "")
                             .placeholder("Local server")
@@ -1439,7 +1433,7 @@ fn provider_profiles_panel(cx: &Cx, app: &App, k: &Tokens, profiles: &[ProviderP
             .child(
                 col()
                     .gap(SPACE_1)
-                    .child(words("URL", SIZE_SMALL, LEADING_SMALL, k.fg_muted))
+                    .child(words("URL", SIZE_UI, LEADING, k.fg))
                     .child(
                         forms::field(app, k, PROFILE_URL, "Profile URL", "")
                             .placeholder("http://127.0.0.1:1234/v1")
@@ -1451,12 +1445,7 @@ fn provider_profiles_panel(cx: &Cx, app: &App, k: &Tokens, profiles: &[ProviderP
             .child(
                 col()
                     .gap(SPACE_1)
-                    .child(words(
-                        "Default model (optional)",
-                        SIZE_SMALL,
-                        LEADING_SMALL,
-                        k.fg_muted,
-                    ))
+                    .child(words("Default model (optional)", SIZE_UI, LEADING, k.fg))
                     .child(
                         forms::field(app, k, PROFILE_MODEL, "Default model", "")
                             .placeholder("optional")
@@ -1469,12 +1458,7 @@ fn provider_profiles_panel(cx: &Cx, app: &App, k: &Tokens, profiles: &[ProviderP
             .child(
                 col()
                     .gap(SPACE_1)
-                    .child(words(
-                        "API key (optional)",
-                        SIZE_SMALL,
-                        LEADING_SMALL,
-                        k.fg_muted,
-                    ))
+                    .child(words("API key (optional)", SIZE_UI, LEADING, k.fg))
                     .child(
                         forms::secret_field(
                             k,
@@ -1551,17 +1535,13 @@ pub fn provider_profiles_section(k: &Tokens, profiles: &[ProviderProfile]) -> Op
                 (Some(model), true) => model.clone(),
                 (None, _) => profile.url.clone(),
             };
-            let mut card = col()
+            let subtitle = (!subtitle.is_empty())
+                .then(|| words(subtitle, SIZE_SMALL, LEADING_SMALL, k.fg_muted));
+            forms::named(header, subtitle.into_iter().collect())
                 .key(format!("settings-provider-profile-{}", profile.id))
-                .pad_xy(SPACE_3, SPACE_2)
-                .gap(SPACE_0)
+                .pad(SPACE_3)
                 .radius(RADIUS_M)
                 .fill(k.bg_soft)
-                .child(header);
-            if !subtitle.is_empty() {
-                card = card.child(words(subtitle, SIZE_SMALL, LEADING_SMALL, k.fg_muted));
-            }
-            card
         })
         .collect();
     Some(

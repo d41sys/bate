@@ -38,42 +38,44 @@ generic @0,0,1000,700
       image @18,332,16,16 deco
      text @44,331,204,18 t="Updates and help"
  generic #sheet @264,0,736,700
-  generic #header @264,0,736,86
-   generic @288,24,688,50
-    generic @288,24,688,50
-     generic @288,24,688,50
-      generic @288,24,688,50
+  generic #header @264,0,736,88
+   generic @288,24,688,52
+    generic @288,24,688,52
+     generic @288,24,688,52
+      generic @288,24,688,52
        generic #page-menu @288,24,688,32
         heading @288,24,186.71,32 t="Updates and help"
-       text @288,58,688,16 t="The version you have, and what to send when something breaks."
-  generic #settings-help @264,86,736,614
-   generic #settings-page @264,86,736,614 sc=0,0,0,0 end
-    generic @288,94,688,192
-     generic @288,94,688,192
-      generic #group-updates @288,94,688,84
-       heading @288,94,688,18 t="Updates"
-       generic @288,120,688,58
-        generic @304,128,656,42
-         generic @304,132,428.46,34
-          generic @304,132,428.46,34
-           text @304,132,428.46,18 t="Bate 0.9.0"
-           text @304,150,428.46,16 t="Version 0.9.1 is ready. Installs when no reply is running."
-         generic @748.46,132,211.54,34
-          generic @748.46,136,211.54,26
-           generic @748.46,136,211.54,26
-            button #settings-check-update @748.46,136,122.38,26 lb="Check for updates" tab
-             text @756.46,141.5,106.38,15 t="Check for updates"
-            button #settings-install-update @878.84,136,81.16,26 lb="Install 0.9.1" tab
-             text @886.84,141.5,65.16,15 t="Install 0.9.1"
-      generic #group-report @288,202,688,84
-       heading @288,202,688,18 t="Bug report"
-       generic @288,228,688,58
-        generic @304,236,656,42
-         generic @304,240,511.33,34
-          generic @304,240,511.33,34
-           text @304,240,511.33,18 t="Logs and a summary of the settings"
-           text @304,258,511.33,16 t="Conversations are not included."
-         generic @831.33,240,128.67,34
-          generic @831.33,244,128.67,26
-           button #settings-report @831.33,244,128.67,26 lb="Export a bug report" tab
-            text @839.33,249.5,112.67,15 t="Export a bug report"
+       text @288,58,688,18 t="The version you have, and what to send when something breaks."
+  generic #settings-help @264,88,736,612
+   generic #settings-page @264,88,736,612 sc=0,0,0,0 end
+    generic @288,96,688,220
+     generic @288,96,688,220
+      generic #group-updates @288,96,688,98
+       heading @288,96,688,18 t="Updates"
+       generic @288,122,688,72
+        generic @304,130,656,56
+         generic @304,138,428.46,40
+          generic @304,138,428.46,40
+           text @304,138,428.46,18 t="Bate 0.9.0"
+           generic @304,160,428.46,18
+            text @304,160,428.46,18 t="Version 0.9.1 is ready. Installs when no reply is running."
+         generic @748.46,138,211.54,40
+          generic @748.46,138,211.54,26
+           generic @748.46,138,211.54,26
+            button #settings-check-update @748.46,138,122.38,26 lb="Check for updates" tab
+             text @756.46,143.5,106.38,15 t="Check for updates"
+            button #settings-install-update @878.84,138,81.16,26 lb="Install 0.9.1" tab
+             text @886.84,143.5,65.16,15 t="Install 0.9.1"
+      generic #group-report @288,218,688,98
+       heading @288,218,688,18 t="Bug report"
+       generic @288,244,688,72
+        generic @304,252,656,56
+         generic @304,260,511.33,40
+          generic @304,260,511.33,40
+           text @304,260,511.33,18 t="Logs and a summary of the settings"
+           generic @304,282,511.33,18
+            text @304,282,511.33,18 t="Conversations are not included."
+         generic @831.33,260,128.67,40
+          generic @831.33,260,128.67,26
+           button #settings-report @831.33,260,128.67,26 lb="Export a bug report" tab
+            text @839.33,265.5,112.67,15 t="Export a bug report"

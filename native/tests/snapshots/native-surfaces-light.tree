@@ -20,7 +20,7 @@ generic @0,0,1280,760
         image @18,96,16,16 deco
        text @44,95,178,18 t="Today"
        generic #needs-badge @230,95,18,18
-        text @236.03,96,5.93,16 t="1"
+        text @236.03,95,5.93,18 t="1"
       button #addons @8,120,248,32 lb="Add-ons" tab
        generic @16,128,20,16
         image @18,128,16,16 deco
@@ -118,7 +118,7 @@ generic @0,0,1280,760
    generic @288,18,452,20
     generic #page-menu @288,18,57.19,20
      heading @288,18,57.19,20 t="Orchard"
-    text @353.19,20,43.65,16 t="orchard"
+    text @353.19,19,43.65,18 t="orchard"
    button #panel-toggle @748,12,32,32 lb="Close the panel" tab tip="Close the panel"
     image @757,21,14,14 deco
   group #room @264,56,528,704 lb="Room of Orchard"
@@ -227,16 +227,16 @@ generic @0,0,1280,760
     button #panel-close @1236,12,32,32 lb="Close the panel" tab tip="Close (Esc)"
      image @1245,21,14,14 deco
    generic #surfaces-page @800,56,480,704 sc=0,0,0,0 end
-    list #surfaces @808,56,456,190 lb="Surfaces of the project"
-     button #surface-surface://orchard/trees @808,56,456,58 lb="Trees" tab
-      generic @824,68,424,34
+    list #surfaces @808,56,456,196 lb="Surfaces of the project"
+     button #surface-surface://orchard/trees @808,56,456,60 lb="Trees" tab
+      generic @824,68,424,36
        text @824,68,424,18 t="Trees"
-       text @824,86,424,16 t="Table: What grows where"
-     button #surface-surface://orchard/plots @808,122,456,58 lb="Plots" tab
-      generic @824,134,424,34
-       text @824,134,424,18 t="Plots"
-       text @824,152,424,16 t="Tree"
-     button #surface-surface://orchard/prune.py @808,188,456,58 lb="Pruning script" tab
-      generic @824,200,424,34
-       text @824,200,424,18 t="Pruning script"
-       text @824,218,424,16 t="Code: Sorts the trees by age"
+       text @824,86,424,18 t="Table: What grows where"
+     button #surface-surface://orchard/plots @808,124,456,60 lb="Plots" tab
+      generic @824,136,424,36
+       text @824,136,424,18 t="Plots"
+       text @824,154,424,18 t="Tree"
+     button #surface-surface://orchard/prune.py @808,192,456,60 lb="Pruning script" tab
+      generic @824,204,424,36
+       text @824,204,424,18 t="Pruning script"
+       text @824,222,424,18 t="Code: Sorts the trees by age"

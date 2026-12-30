@@ -137,15 +137,13 @@ fn a_group_has_the_heading_the_space_and_the_rows_of_the_stylesheet() {
         px(&rule("h2", "line-height")),
         "a group's heading",
     );
-    // `h2` has `--space-2` under it, and the row has its padding. The name and its line are lower
-    // than the control with its room, and centred beside it.
+    // `h2` has `--space-2` under it, and the row has its padding. The name and its line are taller
+    // than the control, so they start at the row's padding.
     let title = under(&mut w, "group-appearance", "Light or dark");
-    let name = line + px(&rule(".what > small", "line-height"));
-    let beside = (native::tokens::FIELD_H + 2.0 * native::tokens::SPACE_1 - name) / 2.0;
     let row_pad = px(&words(&rule(".setting", "padding"))[0]);
     close(
         title.y - (heading.y + heading.h),
-        native::tokens::SPACE_2 + row_pad + CARD_TOP + beside,
+        native::tokens::SPACE_2 + row_pad + CARD_TOP,
         "the room between a heading and its first row",
     );
     is_text(&mut w, title, "Light or dark", size, line, "a row's name");
@@ -198,10 +196,10 @@ fn a_row_of_settings_has_the_height_the_lines_and_the_control_at_its_end_of_the_
     );
     close(
         hint.y - (name.y + name.h),
-        0.0,
+        native::tokens::NAME_GAP,
         "the small line follows the name",
     );
-    let row_h = line + hint_h + 2.0 * pad;
+    let row_h = line + native::tokens::NAME_GAP + hint_h + 2.0 * pad;
     let button = by_key(&mut w.rt, "settings-sign-out");
     let last = by_key(&mut w.rt, "settings-another");
     let group = by_key(&mut w.rt, "group-chatgpt");
@@ -211,12 +209,12 @@ fn a_row_of_settings_has_the_height_the_lines_and_the_control_at_its_end_of_the_
         group.x + group.w - CARD_SIDE,
         "the last control is at the row's end",
     );
-    let row_top = name.y - pad - ((row_h - (line + hint_h + 2.0 * pad)) / 2.0);
+    let row_top = name.y - pad;
     close(button.y - (row_top - CARD_TOP), CARD_SIDE, "the room above");
     close(
-        group.y + group.h - (button.y + button.h),
+        group.y + group.h - (hint.y + hint.h),
         CARD_SIDE,
-        "the room under the control",
+        "the room under the words",
     );
     // The group's card ends where its row does.
     close(
@@ -527,7 +525,8 @@ fn a_note_and_an_error_are_the_size_and_have_the_room_of_the_stylesheet() {
     let row_title = under(&mut w, "group-report", "Logs and a summary of the settings");
     let row_pad = px(&words(&rule(".setting", "padding"))[0]);
     let small_line = px(&rule(".what > small", "line-height"));
-    let row_bottom = row_title.y - row_pad + (line + small_line + 2.0 * row_pad);
+    let row_bottom =
+        row_title.y - row_pad + (line + native::tokens::NAME_GAP + small_line + 2.0 * row_pad);
     close(error.y - row_bottom, 0.0, "the error is under its row");
 }
 
@@ -554,7 +553,8 @@ fn the_path_of_a_report_is_a_line_of_the_groups_own_with_its_path_as_code() {
     let pad = px(&words(&rule(".group-rows > p", "padding"))[0]);
     let said = by_text_containing(&mut w, "group-report", "/exports/report.zip");
     let title = under(&mut w, "group-report", "Logs and a summary of the settings");
-    let row_bottom = title.y - row_pad + (line + small_line + 2.0 * row_pad);
+    let row_bottom =
+        title.y - row_pad + (line + native::tokens::NAME_GAP + small_line + 2.0 * row_pad);
     // It is a `p`: the body's line with `--space-2` above and below, in the box it has.
     close(said.y - row_bottom, 0.0, "the line is under its row");
     // The mono font's own metrics make weft's line box up to a pixel taller than `line-height`.

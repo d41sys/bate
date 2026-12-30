@@ -150,7 +150,7 @@ fn a_later_turns_tile_is_as_tall_as_its_two_lines_and_its_padding() {
     let (first, second) = (by_key(&mut w.rt, "later-1"), by_key(&mut w.rt, "later-2"));
     close(
         first.h,
-        2.0 * pad_y + leading + token("leading-small"),
+        2.0 * pad_y + leading + native::tokens::NAME_GAP + token("leading-small"),
         ".rows li height of two lines",
     );
     close(second.y - bottom(first), token("space-2"), ".rows gap");
@@ -340,7 +340,11 @@ fn a_heading_of_notes_has_its_margins_its_gap_and_its_two_lines() {
         token("leading-small"),
         ".head .what > small",
     );
-    close(about.y - bottom(title), 0.0, ".head h2 margin");
+    close(
+        about.y - bottom(title),
+        native::tokens::NAME_GAP,
+        ".head h2 margin",
+    );
     let filter = by_key(&mut w.rt, "bot:b1-filter-bar");
     let margin_under = words(&rule(".head", "margin-block"))[1].clone();
     close(
@@ -612,7 +616,7 @@ fn a_message_is_a_row_with_no_padding_at_the_sides_and_a_control_high_at_the_lea
     close(right(banner) - right(row), banner_x, "and ends at it");
     close(
         row.h,
-        2.0 * pad_y + 2.0 * leading,
+        2.0 * pad_y + 2.0 * leading + native::tokens::NAME_GAP,
         "two lines and the padding of a row",
     );
     assert!(row.h >= px(&rule(".mail .rows li", "min-height")));

@@ -20,7 +20,7 @@ generic @0,0,900,720
         image @18,96,16,16 deco
        text @44,95,178,18 t="Today"
        generic #needs-badge @230,95,18,18
-        text @236.03,96,5.93,16 t="1"
+        text @236.03,95,5.93,18 t="1"
       button #addons @8,120,248,32 lb="Add-ons" tab
        generic @16,128,20,16
         image @18,128,16,16 deco
@@ -121,9 +121,9 @@ generic @0,0,900,720
       generic @288,16,24,24
        text @294.28,20.5,11.44,15 t="M"
       heading @320,18,42.68,20 t="Maple"
-    text @370.68,20,35.03,16 t="Ready"
+    text @370.68,19,35.03,18 t="Ready"
    button #conversation-chip @674.95,15,173.05,26 lb="Conversation: Notes about the orchard. Choose another" tab tip="Notes about the orchard"
-    text @682.95,20,141.05,16 t="Notes about the orchard"
+    text @682.95,19,141.05,18 t="Notes about the orchard"
     image @828,22,12,12 deco
    button #panel-toggle @856,12,32,32 lb="Open the panel: routines, memory, channels, settings" tab tip="Open the panel: routines, memory, channels, settings"
     image @865,21,14,14 deco
@@ -223,7 +223,7 @@ generic @0,0,900,720
            image @794.21,426,14,14 deco
           button #fork-17 @814.21,420,26,26 lb="Fork" tab tip="Fork: a new conversation from before this message; this one stays as it is"
            image @820.21,426,14,14 deco
-         text @844.21,425,31.79,16 t="09:31"
+         text @844.21,424,31.79,18 t="09:31"
      generic #19 @264,446,636,46 i=5
       group @288,446,588,46 lb="Maple"
        generic @288,454,588,30
@@ -232,7 +232,7 @@ generic @0,0,900,720
           image @283.5,463,12,12 deco
           image @303.5,462,14,14 deco
           text @325.5,460,140.74,18 t="Wrote notes/plums.md"
-          text @474.24,461,16.49,16 t="7 s"
+          text @474.24,460,16.49,18 t="7 s"
           image @498.73,463,12,12 deco
         generic @522.73,456,90.05,26
          button #see-changes-19 @522.73,456,90.05,26 lb="See changes" tab
@@ -273,76 +273,80 @@ generic @0,0,900,720
          image @673.22,672,16,16 deco trim_end=1 trim_start=0
          image #meter-ring:arc @673.22,672,16,16 deco trim_end=0.4 trim_start=0
        button #model-chip @701.22,664,94.78,32 lb="Model: model-one. This bot" tab tip="This bot uses model-one. Other bots keep their own."
-        text @709.22,672,62.78,16 t="model-one"
+        text @709.22,671,62.78,18 t="model-one"
         image @776,674,12,12 deco
        button #dictate @800,664,32,32 lb="Dictate" tab tip="Dictate with the system's Dictation (on this Mac)"
         image @809,673,14,14 deco
        button #send @836,664,32,32 lb="Send" dis tip="Send (Enter)"
         image @845,673,14,14 deco dis
     generic @264,704,636,16
- dialog #conversations-popover @548,45,300,524 lb="Conversations of this bot" ovl side="bottom"
-  list #talks @556,53,284,210 lb="Conversations" sc=0,0,0,0 end
-   listitem #talk-c-b1 @556,53,284,44
-    button #talk-pick-c-b1 @556,53,248,44 lb="Notes about the orchard" foc tab
-     generic @568,57,224,36
+ dialog #conversations-popover @548,45,300,540 lb="Conversations of this bot" ovl side="bottom"
+  list #talks @556,53,284,226 lb="Conversations" sc=0,0,0,0 end
+   listitem #talk-c-b1 @556,53,284,48
+    button #talk-pick-c-b1 @556,53,248,48 lb="Notes about the orchard" foc tab
+     generic @568,57,224,40
       generic @568,57,224,18
        text @568,57,147.63,18 t="Notes about the orchard"
-      text @568,75,224,18 t="Today, 09:30"
-    button #talk-more-c-b1 @808,62,32,26 lb="Actions for Notes about the orchard" tab
-     image @816,67,16,16 deco
-   listitem #talk-c-b1-frost @556,97,284,44
-    button #talk-pick-c-b1-frost @556,97,248,44 lb="Frost on the apple blossoms" tab
-     generic @568,101,224,36
-      generic @568,101,224,18
-       text @568,101,170.97,18 t="Frost on the apple blossoms"
-      text @568,119,224,18 t="Working…"
-    button #talk-more-c-b1-frost @808,106,32,26 lb="Actions for Frost on the apple blossoms" tab
-     image @816,111,16,16 deco
-   listitem #talk-c-b1-plums @556,141,284,78
-    button #talk-pick-c-b1-plums @556,141,248,44 lb="Plum jam, three ways" tab
-     generic @568,145,224,36
-      generic @568,145,224,18
-       text @568,145,127.89,18 t="Plum jam, three ways"
-      text @568,163,224,18 t="29 Nov"
-    button #talk-more-c-b1-plums @808,150,32,26 lb="Actions for Plum jam, three ways" tab
-     image @816,155,16,16 deco
-    generic @556,189,284,30
-     button #talk-pin-c-b1-plums @667.73,189,34.13,26 lb="Pin" tab
-      text @675.73,194.5,18.13,15 t="Pin"
-     button #talk-rename-c-b1-plums @705.86,189,62.5,26 lb="Rename" tab
-      text @713.86,194.5,46.5,15 t="Rename"
-     button #talk-archive-c-b1-plums @772.36,189,59.64,26 lb="Archive" tab
-      text @780.36,194.5,43.64,15 t="Archive"
-   listitem #talk-c-b1-pears @556,219,284,44
-    button #talk-pick-c-b1-pears @556,219,248,44 lb="Pruning the pear trees" tab
-     generic @568,223,224,36
-      generic @568,223,224,18
-       image @568,226,12,12 lb="Pinned"
-       text @584,223,134.82,18 t="Pruning the pear trees"
-      text @568,241,224,18 t="27 Nov"
-    button #talk-more-c-b1-pears @808,228,32,26 lb="Actions for Pruning the pear trees" tab
-     image @816,233,16,16 deco
-  checkbox #show-archived @556,271,284,30 lb="Show archived" ck=false tab
-   text @568,277,88.37,18 t="Show archived"
-   generic @808,276,20,20
-    generic @810,278,16,16
-  generic @556,309,284,252
-   generic @556,309,284,4
-   button #foot-new @556,313,284,30 lb="New conversation" tab
-    text @568,319,108.09,18 t="New conversation"
-   button #foot-new-ephemeral @556,343,284,30 lb="New temporary conversation" tab tip="Off the record: expires after 24 h unless you keep it"
-    text @568,349,174.16,18 t="New temporary conversation"
-   generic @556,373,284,4
-   button #foot-find @556,377,284,30 lb="Find in chat" tab
-    text @568,383,70.24,18 t="Find in chat"
-   button #foot-export @556,407,284,30 lb="Export chat" tab
-    text @568,413,69.61,18 t="Export chat"
-   button #foot-changes @556,437,284,30 lb="Show changes" tab tip="What the bot changed in its folder, as a diff to comment on"
-    text @568,443,88,18 t="Show changes"
-   button #foot-filmstrip @556,467,284,30 lb="Step filmstrip" tab tip="Visual audit screenshots captured during browser or desktop steps"
-    text @568,473,80.94,18 t="Step filmstrip"
-   generic @556,497,284,4
-   button #foot-context @556,501,284,30 lb="Context breakdown" tab tip="Inspect how much context system, memory, skills and history use"
-    text @568,507,117.43,18 t="Context breakdown"
-   button #foot-compact @556,531,284,30 lb="Compact this conversation" tab tip="Have the bot go on from a summary of the older messages, to make room in what it can hold; the chat here stays whole"
-    text @568,537,161.83,18 t="Compact this conversation"
+      generic @568,79,224,18
+       text @568,79,224,18 t="Today, 09:30"
+    button #talk-more-c-b1 @808,64,32,26 lb="Actions for Notes about the orchard" tab
+     image @816,69,16,16 deco
+   listitem #talk-c-b1-frost @556,101,284,48
+    button #talk-pick-c-b1-frost @556,101,248,48 lb="Frost on the apple blossoms" tab
+     generic @568,105,224,40
+      generic @568,105,224,18
+       text @568,105,170.97,18 t="Frost on the apple blossoms"
+      generic @568,127,224,18
+       text @568,127,224,18 t="Working…"
+    button #talk-more-c-b1-frost @808,112,32,26 lb="Actions for Frost on the apple blossoms" tab
+     image @816,117,16,16 deco
+   listitem #talk-c-b1-plums @556,149,284,82
+    button #talk-pick-c-b1-plums @556,149,248,48 lb="Plum jam, three ways" tab
+     generic @568,153,224,40
+      generic @568,153,224,18
+       text @568,153,127.89,18 t="Plum jam, three ways"
+      generic @568,175,224,18
+       text @568,175,224,18 t="29 Nov"
+    button #talk-more-c-b1-plums @808,160,32,26 lb="Actions for Plum jam, three ways" tab
+     image @816,165,16,16 deco
+    generic @556,201,284,30
+     button #talk-pin-c-b1-plums @667.73,201,34.13,26 lb="Pin" tab
+      text @675.73,206.5,18.13,15 t="Pin"
+     button #talk-rename-c-b1-plums @705.86,201,62.5,26 lb="Rename" tab
+      text @713.86,206.5,46.5,15 t="Rename"
+     button #talk-archive-c-b1-plums @772.36,201,59.64,26 lb="Archive" tab
+      text @780.36,206.5,43.64,15 t="Archive"
+   listitem #talk-c-b1-pears @556,231,284,48
+    button #talk-pick-c-b1-pears @556,231,248,48 lb="Pruning the pear trees" tab
+     generic @568,235,224,40
+      generic @568,235,224,18
+       image @568,238,12,12 lb="Pinned"
+       text @584,235,134.82,18 t="Pruning the pear trees"
+      generic @568,257,224,18
+       text @568,257,224,18 t="27 Nov"
+    button #talk-more-c-b1-pears @808,242,32,26 lb="Actions for Pruning the pear trees" tab
+     image @816,247,16,16 deco
+  checkbox #show-archived @556,287,284,30 lb="Show archived" ck=false tab
+   text @568,293,88.37,18 t="Show archived"
+   generic @808,292,20,20
+    generic @810,294,16,16
+  generic @556,325,284,252
+   generic @556,325,284,4
+   button #foot-new @556,329,284,30 lb="New conversation" tab
+    text @568,335,108.09,18 t="New conversation"
+   button #foot-new-ephemeral @556,359,284,30 lb="New temporary conversation" tab tip="Off the record: expires after 24 h unless you keep it"
+    text @568,365,174.16,18 t="New temporary conversation"
+   generic @556,389,284,4
+   button #foot-find @556,393,284,30 lb="Find in chat" tab
+    text @568,399,70.24,18 t="Find in chat"
+   button #foot-export @556,423,284,30 lb="Export chat" tab
+    text @568,429,69.61,18 t="Export chat"
+   button #foot-changes @556,453,284,30 lb="Show changes" tab tip="What the bot changed in its folder, as a diff to comment on"
+    text @568,459,88,18 t="Show changes"
+   button #foot-filmstrip @556,483,284,30 lb="Step filmstrip" tab tip="Visual audit screenshots captured during browser or desktop steps"
+    text @568,489,80.94,18 t="Step filmstrip"
+   generic @556,513,284,4
+   button #foot-context @556,517,284,30 lb="Context breakdown" tab tip="Inspect how much context system, memory, skills and history use"
+    text @568,523,117.43,18 t="Context breakdown"
+   button #foot-compact @556,547,284,30 lb="Compact this conversation" tab tip="Have the bot go on from a summary of the older messages, to make room in what it can hold; the chat here stays whole"
+    text @568,553,161.83,18 t="Compact this conversation"

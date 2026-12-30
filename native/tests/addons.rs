@@ -1325,6 +1325,7 @@ fn a_recipe_waits_until_the_bundle_it_needs_is_switched_on() {
     quiet(&mut w);
     assert!(!shows(&mut w.rt, "Switch on these bundles first"));
     press(&mut w, "addons-recipe-install-press-day");
+    quiet(&mut w);
     assert_eq!(count(&mut w, "install_recipe"), 1);
 }
 

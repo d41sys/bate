@@ -20,7 +20,7 @@ generic @0,0,1000,760
         image @18,96,16,16 deco
        text @44,95,178,18 t="Today"
        generic #needs-badge @230,95,18,18
-        text @236.03,96,5.93,16 t="1"
+        text @236.03,95,5.93,18 t="1"
       button #addons @8,120,248,32 lb="Add-ons" tab
        generic @16,128,20,16
         image @18,128,16,16 deco
@@ -118,7 +118,7 @@ generic @0,0,1000,760
    generic @288,18,660,20
     generic #page-menu @288,18,57.19,20
      heading @288,18,57.19,20 t="Orchard"
-    text @353.19,20,43.65,16 t="orchard"
+    text @353.19,19,43.65,18 t="orchard"
    button #panel-toggle @956,12,32,32 lb="Close the panel" tab tip="Close the panel"
     image @965,21,14,14 deco
   group #room @264,56,736,704 lb="Room of Orchard"

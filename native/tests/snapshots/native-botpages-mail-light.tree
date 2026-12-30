@@ -20,7 +20,7 @@ generic @0,0,900,760
         image @18,96,16,16 deco
        text @44,95,178,18 t="Today"
        generic #needs-badge @230,95,18,18
-        text @236.03,96,5.93,16 t="1"
+        text @236.03,95,5.93,18 t="1"
       button #addons @8,120,248,32 lb="Add-ons" tab
        generic @16,128,20,16
         image @18,128,16,16 deco
@@ -121,70 +121,73 @@ generic @0,0,900,760
       generic @288,16,24,24
        text @294.28,20.5,11.44,15 t="M"
       heading @320,18,42.68,20 t="Maple"
-    text @370.68,20,35.03,16 t="Ready"
+    text @370.68,19,35.03,18 t="Ready"
    button #conversation-chip @674.95,15,173.05,26 lb="Conversation: Notes about the orchard. Choose another" tab tip="Notes about the orchard"
-    text @682.95,20,141.05,16 t="Notes about the orchard"
+    text @682.95,19,141.05,18 t="Notes about the orchard"
     image @828,22,12,12 deco
    button #panel-toggle @856,12,32,32 lb="Open the panel: routines, memory, channels, settings" tab tip="Open the panel: routines, memory, channels, settings"
     image @865,21,14,14 deco
   generic #find-place @264,56,636,0
-  generic #mail-lane @264,56,636,332
-   generic @264,56,636,324
-    generic #mail @288,56,588,324
-     disclosure #mail-open @300,68,564,300
+  generic #mail-lane @264,56,636,346
+   generic @264,56,636,338
+    generic #mail @288,56,588,338
+     disclosure #mail-open @300,68,564,314
       summary #mail-open/summary @300,68,564,18 lb="Messages with other bots, 2 open" tab
        image @300,71,12,12 deco
        generic @316,68,212.99,18
         text @316,68,212.99,18 t="Messages with other bots, 2 open"
-      generic #mail-open/body @300,86,564,282
-       generic @300,86,564,282
-        generic @300,86,564,282
-         generic #mail-1 @300,94,564,128
-          generic @300,102,564,112
+      generic #mail-open/body @300,86,564,296
+       generic @300,86,564,296
+        generic @300,86,564,296
+         generic #mail-1 @300,94,564,134
+          generic @300,102,564,118
            generic @300,102,564,18
             text @300,102,46.91,18 t="To Quill"
             text @354.91,102,71.79,18 t="Today, 18:45"
             generic @434.69,102,46.21,18
              text @442.69,103.5,30.21,15 t="Done"
-           text @300,120,564,18 t="Read updater and list the functions that touch the manifest."
-           disclosure #mail-check-1 @300,138,564,60
-            summary #mail-check-1/summary @300,138,564,26 lb="Check: test -s notes/functions.md, Passed" tab
-             image @300,145,12,12 deco
-             generic @316,142,283.16,18
-              text @316,142,283.16,18 t="Check: test -s notes/functions.md, Passed"
-            generic #mail-check-1/body @300,164,564,34
-             generic @300,164,564,34
-              generic @300,164,564,34 sc=0,0,0,0 end
-               generic @300,168,564,26
-                text @308,172,548,18 t="test -s notes/functions.md"
-           text @300,198,564,16 t="Answer: Fourteen, in four groups; the list is in notes/functions.md."
-         generic #mail-2 @300,230,564,78
-          generic @300,238,496.27,62
-           generic @300,238,496.27,18
-            text @300,238,64.22,18 t="From Quill"
-            text @372.22,238,70.95,18 t="Today, 21:25"
-            generic @451.17,238,63.77,18
-             text @459.17,239.5,47.77,15 t="Working"
-           text @300,256,496.27,18 t="Which key signs the manifest, if any?"
-           disclosure #mail-check-2 @300,274,496.27,26
-            summary #mail-check-2/summary @300,274,496.27,26 lb="Check: grep -q 'ed25519' notes/keys.md, Not run yet" tab
-             image @300,281,12,12 deco
-             generic @316,278,342.74,18
-              text @316,278,342.74,18 t="Check: grep -q 'ed25519' notes/keys.md, Not run yet"
-          button #mail-2-cancel @808.27,238,55.73,26 lb="Cancel: From Quill" tab
-           text @816.27,243.5,39.73,15 t="Cancel"
-         generic #mail-3 @300,316,564,52
-          generic @300,324,496.27,36
-           generic @300,324,496.27,18
-            text @300,324,46.91,18 t="To Quill"
-            text @354.91,324,71.47,18 t="Today, 21:43"
-            generic @434.38,324,61.22,18
-             text @442.38,325.5,45.22,15 t="Queued"
-           text @300,342,496.27,18 t="Trace the updater's network calls."
-          button #mail-3-cancel @808.27,324,55.73,26 lb="Cancel: To Quill" tab
-           text @816.27,329.5,39.73,15 t="Cancel"
-  generic #log-rows-b1-c-b1 @264,388,636,260
-   generic #log @264,388,636,260 sc=0,861,0,861 end
+           generic @300,124,564,96
+            text @300,124,564,18 t="Read updater and list the functions that touch the manifest."
+            disclosure #mail-check-1 @300,142,564,60
+             summary #mail-check-1/summary @300,142,564,26 lb="Check: test -s notes/functions.md, Passed" tab
+              image @300,149,12,12 deco
+              generic @316,146,283.16,18
+               text @316,146,283.16,18 t="Check: test -s notes/functions.md, Passed"
+             generic #mail-check-1/body @300,168,564,34
+              generic @300,168,564,34
+               generic @300,168,564,34 sc=0,0,0,0 end
+                generic @300,172,564,26
+                 text @308,176,548,18 t="test -s notes/functions.md"
+            text @300,202,564,18 t="Answer: Fourteen, in four groups; the list is in notes/functions.md."
+         generic #mail-2 @300,236,564,82
+          generic @300,244,496.27,66
+           generic @300,244,496.27,18
+            text @300,244,64.22,18 t="From Quill"
+            text @372.22,244,70.95,18 t="Today, 21:25"
+            generic @451.17,244,63.77,18
+             text @459.17,245.5,47.77,15 t="Working"
+           generic @300,266,496.27,44
+            text @300,266,496.27,18 t="Which key signs the manifest, if any?"
+            disclosure #mail-check-2 @300,284,496.27,26
+             summary #mail-check-2/summary @300,284,496.27,26 lb="Check: grep -q 'ed25519' notes/keys.md, Not run yet" tab
+              image @300,291,12,12 deco
+              generic @316,288,342.74,18
+               text @316,288,342.74,18 t="Check: grep -q 'ed25519' notes/keys.md, Not run yet"
+          button #mail-2-cancel @808.27,244,55.73,26 lb="Cancel: From Quill" tab
+           text @816.27,249.5,39.73,15 t="Cancel"
+         generic #mail-3 @300,326,564,56
+          generic @300,334,496.27,40
+           generic @300,334,496.27,18
+            text @300,334,46.91,18 t="To Quill"
+            text @354.91,334,71.47,18 t="Today, 21:43"
+            generic @434.38,334,61.22,18
+             text @442.38,335.5,45.22,15 t="Queued"
+           generic @300,356,496.27,18
+            text @300,356,496.27,18 t="Trace the updater's network calls."
+          button #mail-3-cancel @808.27,334,55.73,26 lb="Cancel: To Quill" tab
+           text @816.27,339.5,39.73,15 t="Cancel"
+  generic #log-rows-b1-c-b1 @264,402,636,246
+   generic #log @264,402,636,246 sc=0,875,0,875 end
     list #rows-b1-c-b1 @264,-473,636,1121 ls=8,3,7
      generic #14 @264,-193,636,587 i=3
       generic @288,-193,588,587
@@ -278,7 +281,7 @@ generic @0,0,900,760
            image @794.21,466,14,14 deco
           button #fork-17 @814.21,460,26,26 lb="Fork" tab tip="Fork: a new conversation from before this message; this one stays as it is"
            image @820.21,466,14,14 deco
-         text @844.21,465,31.79,16 t="09:31"
+         text @844.21,464,31.79,18 t="09:31"
      generic #19 @264,486,636,46 i=5
       group @288,486,588,46 lb="Maple"
        generic @288,494,588,30
@@ -287,7 +290,7 @@ generic @0,0,900,760
           image @283.5,503,12,12 deco
           image @303.5,502,14,14 deco
           text @325.5,500,140.74,18 t="Wrote notes/plums.md"
-          text @474.24,501,16.49,16 t="7 s"
+          text @474.24,500,16.49,18 t="7 s"
           image @498.73,503,12,12 deco
         generic @522.73,496,90.05,26
          button #see-changes-19 @522.73,496,90.05,26 lb="See changes" tab
@@ -308,7 +311,7 @@ generic @0,0,900,760
         text @310,618,55.12,18 t="Stopped."
         button #retry-turn @373.12,614,47.04,26 lb="Retry" tab
          text @381.12,619.5,31.04,15 t="Retry"
-   generic @264,388,636,24
+   generic @264,402,636,24
   generic #asks @264,648,636,0
    generic #asks-rows-b1-c-b1 @264,648,636,0
   generic @264,648,636,112
@@ -328,7 +331,7 @@ generic @0,0,900,760
          image @673.22,712,16,16 deco trim_end=1 trim_start=0
          image #meter-ring:arc @673.22,712,16,16 deco trim_end=0.4 trim_start=0
        button #model-chip @701.22,704,94.78,32 lb="Model: model-one. This bot" tab tip="This bot uses model-one. Other bots keep their own."
-        text @709.22,712,62.78,16 t="model-one"
+        text @709.22,711,62.78,18 t="model-one"
         image @776,714,12,12 deco
        button #dictate @800,704,32,32 lb="Dictate" tab tip="Dictate with the system's Dictation (on this Mac)"
         image @809,713,14,14 deco

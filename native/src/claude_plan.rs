@@ -362,9 +362,13 @@ fn step(k: &Tokens, number: usize, stands: Stands, what: &str, body: Vec<V>) -> 
             col()
                 .w(0.0)
                 .grow(1.0)
-                .gap(SPACE_1)
-                .child(title.pad_xy(0.0, SPACE_0))
-                .children(body),
+                .gap(NAME_GAP)
+                // On the middle of the mark beside it.
+                .child(title.pad_edges(weft::Edges {
+                    top: (SPACE_5 - LEADING) / 2.0,
+                    ..Default::default()
+                }))
+                .child(col().gap(SPACE_2).children(body)),
         )
 }
 

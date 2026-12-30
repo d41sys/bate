@@ -128,21 +128,23 @@ fn tile(app: &App, k: &Tokens, change: &Change, main: bool) -> V {
         .find(|b| b.id == change.bot)
         .map_or(change.bot.as_str(), |b| b.name.as_str());
     let title = format!("{who} {}", change.says());
-    let mut content = vec![
-        words(&title, SIZE_UI, LEADING, k.fg_muted),
-        words(&change.path, SIZE_UI, LEADING, k.fg).weight(WEIGHT_STRONG),
-    ];
+    let mut said = Vec::new();
     if change.is_new && change.open() {
-        content.push(addons::small(k, "A new note."));
+        said.push(addons::small(k, "A new note."));
     }
     if !change.new_folders.is_empty() && change.open() {
         let folders = change.new_folders.join(", ");
-        content.push(addons::small(k, &format!("Makes the folder {folders}.")));
+        said.push(addons::small(k, &format!("Makes the folder {folders}.")));
     }
     // The service sends an empty reason when there is nothing to say.
     let why = change.reason.as_deref().filter(|why| !why.is_empty());
-    content.extend(why.map(|why| forms::error(k, why)));
-    content.extend(change.notes.iter().map(|n| addons::small(k, n)));
+    said.extend(why.map(|why| forms::error(k, why)));
+    said.extend(change.notes.iter().map(|n| addons::small(k, n)));
+    let path = words(&change.path, SIZE_UI, LEADING, k.fg).weight(WEIGHT_STRONG);
+    let mut content = vec![forms::named(
+        words(&title, SIZE_UI, LEADING, k.fg_muted),
+        vec![forms::named(path, said)],
+    )];
     if change.open() && !change.diff.is_empty() {
         content.push(difference(k, &change.id, &change.diff));
     }
@@ -187,9 +189,7 @@ fn tile(app: &App, k: &Tokens, change: &Change, main: bool) -> V {
     if !buttons.is_empty() {
         content.push(forms::actions(buttons));
     }
-    forms::tile(k, content)
-        .gap(SPACE_2)
-        .key(format!("today-note-{}", change.id))
+    forms::tile(k, content).key(format!("today-note-{}", change.id))
 }
 
 /// Every line of the difference: what is approved is what is written.

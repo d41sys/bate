@@ -397,13 +397,15 @@ fn mentions(app: &App, k: &Tokens, start: usize, matches: &[&Bot]) -> V {
     let at = app.projects.room.active.min(matches.len() - 1);
     let rows = matches.iter().enumerate().map(|(i, b)| {
         let id = b.id.clone();
-        let mut label = col()
-            .w(0.0)
-            .grow(1.0)
-            .child(words(&b.name, SIZE_UI, LEADING, k.fg));
-        if b.busy {
-            label = label.child(small_line(k, "Working…"));
-        }
+        let label = forms::named(
+            words(&b.name, SIZE_UI, LEADING, k.fg),
+            b.busy
+                .then(|| small_line(k, "Working…"))
+                .into_iter()
+                .collect(),
+        )
+        .w(0.0)
+        .grow(1.0);
         let r = controls::button(k, format!("room-mention-{}", b.id), &b.name, false)
             .role(Role::Option)
             .w_full()

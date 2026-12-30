@@ -191,6 +191,11 @@ pub const SPACE_4: f32 = 16.0;
 pub const SPACE_5: f32 = 24.0;
 pub const SPACE_6: f32 = 40.0;
 
+/// Inside a card: from a name to the words under it.
+pub const NAME_GAP: f32 = SPACE_1;
+/// Inside a card: from one part (the name with its words, a field, a box, the buttons) to the next.
+pub const PART_GAP: f32 = SPACE_3;
+
 pub const RADIUS_S: f32 = 4.0;
 pub const RADIUS_M: f32 = 8.0;
 pub const RADIUS_L: f32 = 12.0;
@@ -250,7 +255,7 @@ pub const SIZE_CODE: f32 = 0.92 * SIZE_CHAT;
 pub const LEADING_CHAT: f32 = 24.0;
 pub const SIZE_CHAT_HEAD: f32 = 18.0;
 pub const LEADING_CHAT_HEAD: f32 = 24.0;
-pub const LEADING_SMALL: f32 = 16.0;
+pub const LEADING_SMALL: f32 = 18.0;
 pub const WEIGHT_STRONG: u16 = 600;
 /// How tall a long message of the person's is before it is cut: eight lines and a step
 /// (`.bubble.folded`).
