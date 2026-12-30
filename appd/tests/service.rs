@@ -44098,7 +44098,7 @@ fn study_names_the_setting_that_keeps_it_from_starting_and_takes_no_right_itself
     };
 
     s.w.ok("set_vault_bots", json!({"bots": []}));
-    refused(&mut s, "Settings › Notes vault");
+    refused(&mut s, "Settings › Other apps");
     assert_eq!(s.w.ok("get_vault", json!({}))["vault"]["bots"], json!([]));
     s.w.ok("set_vault", json!({"path": null}));
     refused(&mut s, "No notes vault is set");
@@ -44111,7 +44111,7 @@ fn study_names_the_setting_that_keeps_it_from_starting_and_takes_no_right_itself
         "set_permission",
         json!({"bot": study, "kind": "write", "level": "never"}),
     );
-    refused(&mut s, "Settings › Permissions");
+    refused(&mut s, "Settings › What the bot may do");
     assert_eq!(
         level(&mut s, "write"),
         "never",
