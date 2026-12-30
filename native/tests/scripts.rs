@@ -55,6 +55,11 @@ fn messages_that_are_held_say_so_and_offer_to_go() {
 }
 
 #[test]
+fn a_bots_mascot_looks_as_it_did_where_it_is_shown() {
+    run("mascot", &["--bot-settings"]);
+}
+
+#[test]
 fn the_today_screen_looks_as_it_did() {
     run("today", &["--today"]);
 }
@@ -112,6 +117,7 @@ fn every_script_in_the_folder_is_run_by_a_test() {
             "hover",
             "light",
             "markdown",
+            "mascot",
             "model",
             "model-effort",
             "queue",

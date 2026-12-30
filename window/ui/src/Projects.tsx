@@ -9,7 +9,8 @@ import { useWorkplaces } from "./Workplaces.tsx";
 import { hostLines, hostsHint } from "./network.ts";
 import { needsLines, unusable } from "./workplaces.ts";
 
-const label = (b?: Bot) => (b ? `${b.avatar ? `${b.avatar} ` : ""}${b.name}` : "(deleted bot)");
+/** Its emoji or letters, if it has them, then its name. */
+const label = (b?: Bot) => (b ? `${[...b.avatar].length <= 2 && b.avatar ? `${b.avatar} ` : ""}${b.name}` : "(deleted bot)");
 
 /** The projects: each opens to its own page. A project is made here, in a dialog, with no bot open. */
 export function Projects({ bots, projects, open, adding: asked }: { bots: Bot[]; projects: Project[]; open: (id: string) => void; adding: boolean }) {

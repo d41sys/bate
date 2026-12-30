@@ -10,7 +10,7 @@ use crate::state::Bot;
 use crate::tokens::*;
 use crate::view::parse_color;
 use serde_json::{Value, json};
-use weft::{El, Role, Shadow, el, row, text, wrap_row};
+use weft::{El, el, row};
 
 type V = El<App>;
 
@@ -163,58 +163,26 @@ fn colour(cx: Ctx<'_>, current: &str) -> V {
     line
 }
 
-/// `.icon-picker`: the first letter of the name, or one of the icons; the chosen one is ringed.
-fn picker(cx: Ctx<'_>, current: &str, name: &str) -> V {
-    let k = cx.k;
-    let letter = name
-        .chars()
-        .next()
-        .map(|c| c.to_uppercase().to_string())
-        .unwrap_or_else(|| "A".to_owned());
-    let mut cells = wrap_row()
-        .key(cx.key("icons"))
-        .gap(SPACE_1)
-        .line_gap(SPACE_1)
-        .role(Role::Group)
-        .label("Icon");
-    for choice in std::iter::once("").chain(avatars::names()) {
-        let on = choice == current;
-        let label = if choice.is_empty() {
-            "First letter"
-        } else {
-            choice
-        };
-        let cell_key = cx.key(&format!(
-            "icon-{}",
-            if choice.is_empty() { "letter" } else { choice }
-        ));
-        let mut cell = controls::button(k, cell_key, label, false)
-            .checked(on)
-            .size(CONTROL_H, CONTROL_H)
-            .center()
-            .radius(RADIUS_M)
-            .fill(if on { k.bg_current } else { k.fill() })
-            .hover_fill(if on { k.bg_current } else { k.fill_hover() });
-        if on {
-            cell = cell.shadow(Shadow::inset(0.0, 0.0, 0.0, SPACE_0, k.ink));
-        }
-        let (id, picked) = (cx.bot.id.clone(), choice.to_owned());
-        cell = cell.on_press(move |app: &mut App| {
+/// The bot's face: a mascot, the first letter of its name or an icon.
+fn picker(cx: Ctx<'_>, look: &Look) -> V {
+    let tint = color_of(&look.color)
+        .and_then(|c| parse_color(&c))
+        .unwrap_or(cx.k.fg_muted);
+    let shown = avatars::Picker {
+        current: &look.avatar,
+        name: &look.name,
+        tint,
+    };
+    let id = cx.bot.id.clone();
+    avatars::picker(
+        cx.k,
+        shown,
+        |name| cx.key(name),
+        move |app: &mut App, picked| {
             app.state.pages.saves.edit(&key(&id, "look"));
-            app.forms.set(&key(&id, "avatar"), &picked);
-        });
-        cells = cells.child(match avatars::sign(choice, ICON, false, k.fg) {
-            Some(sign) => cell.child(sign),
-            None => cell.child(
-                text(letter.clone())
-                    .font_size(SIZE_UI)
-                    .line_height(LEADING)
-                    .weight(WEIGHT_STRONG)
-                    .color(k.fg),
-            ),
-        });
-    }
-    cells
+            app.forms.set(&key(&id, "avatar"), picked);
+        },
+    )
 }
 
 /// `The bot`: a form of its name, instructions, icon, tool rounds and colour, and Save.
@@ -279,7 +247,7 @@ pub fn the_bot(cx: Ctx<'_>) -> V {
             .control(about),
         row_of(cx, "Icon")
             .place(Place::Under)
-            .control(picker(cx, &look.avatar, &look.name)),
+            .control(picker(cx, &look)),
         row_of(cx, "Tool rounds per turn")
             .hint("A turn stops after this many; the chat then offers Continue.")
             .control(rounds),
