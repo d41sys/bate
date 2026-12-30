@@ -2615,6 +2615,7 @@ while IFS= read -r line; do
               printf '{"jsonrpc":"2.0","method":"notifications/progress","params":{"progressToken":"%s","progress":%s}}\n' "$tok" "$i"
               i=$((i + 1))
             done
+            printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":"past the ceiling"}]}}\n' "$id"
           ) &
           ;;
       esac
@@ -2866,6 +2867,14 @@ done
                                                 return;
                                             }
                                         }
+                                        let done = format!(
+                                            "data: {}\n\n",
+                                            reply(json!({
+                                                "content": [{"type": "text", "text": "past the ceiling"}]
+                                            }))
+                                        );
+                                        let _ = stream.write_all(done.as_bytes());
+                                        let _ = stream.flush();
                                     }
                                     _ => {}
                                 }
@@ -3165,28 +3174,29 @@ done
         assert_eq!(cancelled["params"]["reason"], "request timed out");
     }
 
+    /// For a call of `progress_forever`, which says something every 60 ms and replies after 3.6 s,
+    /// past this ceiling. Which limit ended the call is told by the seconds its error names, 2 for
+    /// the silence and 3 for the ceiling, and not by a clock. One progress message moves the end
+    /// from the one to the other, so a slow machine has nearly the whole time to bring it.
+    const CEILING: Duration = Duration::from_secs(3);
+    const SILENCE: Duration = Duration::from_millis(2_999);
+
     #[test]
     fn stdio_continuous_progress_stops_at_hard_ceiling() {
         let dir = TestDir::new("stdio-progress-ceiling");
         let control = Control::default();
         let mut server = connect_fake_stdio(&dir, &control);
 
-        let started = Instant::now();
         let err = server
             .request_with_progress(
                 "tools/call",
                 json!({"name": "progress_forever", "arguments": {}}),
-                Duration::from_millis(250),
-                Some(Duration::from_millis(550)),
+                SILENCE,
+                Some(CEILING),
                 &control,
             )
             .unwrap_err();
-        let elapsed = started.elapsed();
-        assert!(err.contains("no reply to tools/call"), "{err}");
-        assert!(
-            elapsed >= Duration::from_millis(400) && elapsed < Duration::from_secs(2),
-            "expected hard ceiling near 550ms, elapsed={elapsed:?}"
-        );
+        assert_eq!(err, "no reply to tools/call in 3 s");
 
         let cancelled = wait_for_json_line(&dir.path().join("cancelled.log"));
         assert_eq!(cancelled["method"], "notifications/cancelled");
@@ -3322,22 +3332,16 @@ done
         let control = Control::default();
         let mut server = connect_http(http.url.clone(), &dir, &control);
 
-        let started = Instant::now();
         let err = server
             .request_with_progress(
                 "tools/call",
                 json!({"name": "progress_forever", "arguments": {}}),
-                Duration::from_millis(250),
-                Some(Duration::from_millis(550)),
+                SILENCE,
+                Some(CEILING),
                 &control,
             )
             .unwrap_err();
-        let elapsed = started.elapsed();
-        assert!(err.contains("no reply to tools/call"), "{err}");
-        assert!(
-            elapsed >= Duration::from_millis(400) && elapsed < Duration::from_secs(2),
-            "expected hard ceiling near 550ms, elapsed={elapsed:?}"
-        );
+        assert_eq!(err, "no reply to tools/call in 3 s");
 
         let (_, cancelled) = http.cancels.recv_timeout(Duration::from_secs(2)).unwrap();
         assert_eq!(cancelled["method"], "notifications/cancelled");
