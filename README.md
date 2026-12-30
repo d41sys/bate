@@ -6,7 +6,7 @@ Bate runs entirely on your Mac. The project runs no server.
 
 ## Status
 
-Early development. There is no release yet: to use Bate, build it from source (see [Requirements](#requirements)). The code of every part below is in this repository.
+Early development. A version is released when it is on the [releases page](../../releases); without one there, build Bate from source (see [Requirements](#requirements)). The code of every part below is in this repository.
 
 | Part | What it is |
 |---|---|
@@ -17,14 +17,18 @@ Early development. There is no release yet: to use Bate, build it from source (s
 
 What the code does today:
 
-- **Routines:** a bot runs on a schedule, owned by the background service.
+- **Routines:** a bot runs on a schedule, owned by the background service. What waits for you is on one page, Today.
+- **Briefs:** a bot proposes actions on a card, such as a reply to a mail. Each one runs only when you approve it.
+- **Study:** from a Brief, a Study bot works on the topic with you and proposes a note for your notes vault.
 - **Connectors:** a bot uses MCP servers, over standard input and output or over HTTP.
 - **Permissions:** the engine asks the service before every tool call, and each bot keeps a log of the decisions.
 - **Limits:** each bot's engine runs in a sandbox, and its network access can be limited.
 - **Browser:** a bot drives a browser window with a profile of its own.
+- **Other apps:** a bot can use other apps on the Mac through Bate Helper, a separate program that holds the macOS permissions for it. Mail, Calendar and other Apple apps have tools of their own.
+- **Quick Ask:** a small panel, opened by a shortcut over any app, to ask a bot at once.
 - **Other ways in:** chat apps, and a page for other devices on the local network, which is off until you turn it on.
 - **Undo:** a bot's file change can be put back.
-- **Voice:** hold a key to talk.
+- **Voice:** hold a key to talk instead of typing.
 
 [`docs/architecture.md`](docs/architecture.md) shows how the parts fit together. [`evals/`](evals/README.md) measures the engine: an offline scorecard that runs in CI, and 20 tasks run against a live model.
 
