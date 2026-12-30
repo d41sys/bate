@@ -82,8 +82,11 @@ fn out(event: &Event) {
     }
 }
 
+/// The lock is held until everything is ended: who asks meanwhile, and may exit right after,
+/// would leave it half done.
 fn kill_child() {
-    let pid = std::mem::take(&mut *lock(&CHILD_PID));
+    let mut running = lock(&CHILD_PID);
+    let pid = std::mem::take(&mut *running);
     if pid > 0 {
         processes::end(pid, &[]);
     }

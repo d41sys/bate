@@ -36163,6 +36163,61 @@ printf '%s\n' '{"type":"message_end","message":{"role":"assistant","usage":{"inp
 }
 
 #[test]
+fn stop_ends_a_command_in_a_group_of_its_own_under_a_bots_folder_limit() {
+    build_engine();
+    let home = home("cli-stop-own-group");
+    let _service = Service::start_with(&home, |c| {
+        c.env_remove("APPD_ENGINE").env("APPD_LAN_PORT", "0");
+    });
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    let said = home.join("bots").join(&bot).join("command.pid");
+    let bin = std::env::temp_dir().join(format!("bate-cli-own-group-{}", std::process::id()));
+    fs::create_dir_all(&bin).unwrap();
+    let cli = bin.join("claude.sh");
+    // With `-m` what runs in the background leads a process group, as an agent's commands do.
+    fs::write(
+        &cli,
+        r#"#!/bin/sh
+set -m
+/usr/bin/tail -f /dev/null >/dev/null 2>&1 &
+WORK="${BATE_WORK_DIR:-.}"
+printf '%s\n' "$!" > "$WORK/part" && /bin/mv "$WORK/part" "$WORK/command.pid"
+wait
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&cli, fs::Permissions::from_mode(0o755)).unwrap();
+    w.ok(
+        "set_agent",
+        json!({"bot": bot, "command": ["cli", "claude", cli.to_string_lossy()]}),
+    );
+    w.ok(
+        "prompt",
+        json!({"bot": bot, "nonce": "own-group", "text": "run it"}),
+    );
+    eventually("the command runs", || said.exists());
+    let pid: i32 = fs::read_to_string(&said).unwrap().trim().parse().unwrap();
+    w.ok("abort", json!({"bot": bot}));
+    let ended = || {
+        // SAFETY: signal 0 only checks whether the process still exists.
+        let gone = unsafe { libc::kill(pid, 0) } != 0;
+        gone && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+    };
+    let from = Instant::now();
+    while !ended() && from.elapsed() < Duration::from_secs(10) {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let left = !ended();
+    if left {
+        // SAFETY: the number of the command this test started, which still runs.
+        unsafe { libc::kill(pid, libc::SIGKILL) };
+    }
+    let _ = fs::remove_dir_all(&bin);
+    assert!(!left, "the command outlived the stop");
+}
+
+#[test]
 fn direct_cli_engine_runs_under_seatbelt_bridges_appd_mcp_serve_cleans_process_group_and_refuses_lan_set_agent()
  {
     build_engine();
