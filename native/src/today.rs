@@ -4,6 +4,7 @@
 use crate::addons;
 use crate::app::App;
 use crate::ask;
+use crate::attention;
 use crate::bot_settings_usage::{Tally, token_count};
 use crate::controls::words;
 use crate::forms::{self, Kind};
@@ -171,7 +172,7 @@ pub fn view(app: &App, cx: &Cx, k: &Tokens) -> V {
         app,
         cx,
         k,
-        crate::pages::title(k, "Today", None),
+        crate::pages::page_title(k, "Today"),
         Some(crate::pages::line(
             k,
             "What needs you, and what your bots did.",
@@ -220,27 +221,31 @@ fn sections(cx: &Cx, app: &App, k: &Tokens, listed: &Listed) -> V {
         forms::section(k, id, title, col().gap(SPACE_2).children(rows))
     };
     let day = app.today.day_start;
-    // What waits for the person comes first, then what there is to read. A part with nothing in
-    // it has no heading: what it would say is a line at the end.
+    // What waits for the person comes first, in one list, then what there is to read. A part
+    // with nothing in it has no heading: what it would say is a line at the end.
     let mut nothing = Vec::new();
-    let waiting = pending(cx, app, k, listed);
+    let waiting = needs_you(cx, app, k, listed);
     if waiting.is_empty() {
         nothing.push(quiet(k, "Nothing is waiting for you."));
     } else {
-        page = page.child(group("today-pending", "Pending decisions", waiting));
+        page = page.child(forms::counted_section(
+            k,
+            "today-needs",
+            "Needs you",
+            waiting.len(),
+            col().gap(SPACE_2).children(waiting),
+        ));
     }
-    if !listed.missed.is_empty() {
-        page = page.child(group("today-missed", "Did not run", missed(app, k, listed)));
+    let read = briefs(cx, app, k, listed);
+    if !read.is_empty() {
+        page = page.child(group("today-brief", "Briefs", read));
     }
-    match todays(cx, app, k, listed) {
-        Ok(cards) => page = page.child(group("today-brief", "Today's brief", cards)),
-        Err(none) => nothing.insert(0, quiet(k, &none)),
-    }
+    nothing.extend(no_brief(listed, day).map(|says| quiet(k, &says)));
     // No bot has done anything yet: what one could is offered, under what waits for the person.
     if listed.briefs.is_empty() && listed.runs.is_empty() {
         page = page.children(crate::jobs::view(app, cx, k, None));
     }
-    let changes = notes::tiles(app, k, day);
+    let changes = notes::done(app, k, day);
     if !changes.is_empty() {
         page = page.child(group("today-notes", "Note changes", changes));
     }
@@ -264,7 +269,7 @@ fn sections(cx: &Cx, app: &App, k: &Tokens, listed: &Listed) -> V {
     page
 }
 
-fn missed(app: &App, k: &Tokens, listed: &Listed) -> Vec<V> {
+fn missed(app: &App, k: &Tokens, listed: &Listed, main: &mut bool) -> Vec<V> {
     (listed.missed.iter())
         .map(|m| {
             let ran_since = listed.runs.iter().any(|r| {
@@ -280,10 +285,12 @@ fn missed(app: &App, k: &Tokens, listed: &Listed) -> Vec<V> {
                 (&m.bot, &m.routine),
                 &m.miss,
                 ran_since,
+                !ran_since && std::mem::take(main),
                 "today:missed",
                 LISTED,
             );
             forms::tile(k, vec![whose(app, k, &m.bot, &m.name), answer])
+                .key(format!("{id}-tile"))
                 .pad_xy(SPACE_4, SPACE_3)
                 .gap(SPACE_2)
         })
@@ -294,15 +301,23 @@ fn quiet(k: &Tokens, says: &str) -> V {
     words(says, SIZE_UI, LEADING, k.fg_muted)
 }
 
-/// Today's brief cards, or what there is to say where there is none.
-fn todays(cx: &Cx, app: &App, k: &Tokens, listed: &Listed) -> Result<Vec<V>, String> {
-    let day = app.today.day_start;
-    let cards: Vec<V> = (listed.briefs.iter())
-        .filter(|c| c.at_ms as i64 >= day)
-        .map(|c| study::offer(cx, app, k, c))
-        .collect();
-    if !cards.is_empty() {
-        return Ok(cards);
+/// Whether something on the card is still to be decided.
+fn undecided(card: &BriefCard) -> bool {
+    (card.actions.iter()).any(|a| a.status == ActionStatus::Pending)
+}
+
+/// The cards with nothing left to decide: today's, and the older ones that were decided today.
+fn briefs(cx: &Cx, app: &App, k: &Tokens, listed: &Listed) -> Vec<V> {
+    (listed.briefs.iter())
+        .filter(|c| !undecided(c))
+        .map(|c| study::offer(cx, app, k, c, false))
+        .collect()
+}
+
+/// What there is to say when today brought no brief.
+fn no_brief(listed: &Listed, day: i64) -> Option<String> {
+    if listed.briefs.iter().any(|c| c.at_ms as i64 >= day) {
+        return None;
     }
     let mut silent: Vec<&str> = (listed.runs.iter())
         .filter(|r| r.run.at_ms >= day && r.run.outcome == "silent")
@@ -310,7 +325,7 @@ fn todays(cx: &Cx, app: &App, k: &Tokens, listed: &Listed) -> Result<Vec<V>, Str
         .collect();
     silent.sort_unstable();
     silent.dedup();
-    Err(match silent.is_empty() {
+    Some(match silent.is_empty() {
         true => "No brief yet today.".to_owned(),
         false => format!("{} ran and found nothing to report.", silent.join(", ")),
     })
@@ -332,62 +347,38 @@ fn whose(app: &App, k: &Tokens, id: &str, says: &str) -> V {
         .child(words(says, SIZE_UI, LEADING, k.fg_muted).w(0.0).grow(1.0))
 }
 
-/// How many decisions wait, then the approvals turns wait for, then the older cards that still
-/// have a decision to make or made one today. Today's own cards are decided below.
-fn pending(cx: &Cx, app: &App, k: &Tokens, listed: &Listed) -> Vec<V> {
+/// What waits for the person, in one list: the approvals turns wait for, the cards with a decision
+/// to make, the changes of notes, and the runs that did not happen. Only the first thing to decide
+/// has the main button, so that the page says what is next.
+fn needs_you(cx: &Cx, app: &App, k: &Tokens, listed: &Listed) -> Vec<V> {
     let mut out = Vec::new();
-    let mut approvals = 0;
+    let mut main = true;
     for item in app.state.attention.iter().flatten() {
         if item.questions.is_empty() {
             continue;
         }
-        approvals += item.questions.len();
         let at = Some((item.bot.clone(), item.conversation.clone()));
         let mut content = vec![whose(app, k, &item.bot, &item.title)];
         // The tile is the card's box, shaped as a Brief card: the question adds no inset.
-        content.extend(
-            (item.questions.iter())
-                .map(|q| ask::card(cx, app, q, at.clone(), false, k).pad_edges(Edges::all(0.0))),
-        );
+        content.extend((item.questions.iter()).map(|q| {
+            ask::card(cx, app, q, at.clone(), false, std::mem::take(&mut main), k)
+                .pad_edges(Edges::all(0.0))
+        }));
         out.push(
             forms::tile(k, content)
                 .pad_xy(SPACE_4, SPACE_3)
                 .gap(SPACE_2)
-                .radius(RADIUS_L)
+                .fill(ask::wash(attention::risk_category(item), k))
                 .key(format!("today-ask-{}", item.conversation)),
         );
     }
-    let day = app.today.day_start;
-    let waiting = |today_only: bool| {
-        (listed.briefs.iter())
-            .filter(|c| !today_only || c.at_ms as i64 >= day)
-            .flat_map(|c| &c.actions)
-            .filter(|a| a.status == ActionStatus::Pending)
-            .count()
-    };
-    let actions = waiting(false);
-    if actions > 0 {
-        let all = addons::counted(approvals + actions, "decision waits", "decisions wait");
-        // Those of today's own cards are decided in the brief below, not under this line.
-        let below = waiting(true);
-        let says = if below == 0 {
-            format!("{all} for you.")
-        } else if below == approvals + actions {
-            format!("{all} for you in today's brief below.")
-        } else {
-            let here = approvals + actions - below;
-            format!("{all} for you: {here} here, {below} in today's brief below.")
-        };
-        out.insert(0, quiet(k, &says));
-    }
     out.extend(
         (listed.briefs.iter())
-            .filter(|c| (c.at_ms as i64) < day)
-            .map(|c| study::offer(cx, app, k, c)),
+            .filter(|c| undecided(c))
+            .map(|c| study::offer(cx, app, k, c, std::mem::take(&mut main))),
     );
-    if let Some(says) = notes::waiting(app, day) {
-        out.push(quiet(k, &says));
-    }
+    out.extend(notes::waiting(app, k, app.today.day_start, &mut main));
+    out.extend(missed(app, k, listed, &mut main));
     out
 }
 

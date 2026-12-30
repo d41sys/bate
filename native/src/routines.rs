@@ -15,7 +15,6 @@ use crate::bot_settings_usage::token_count;
 use crate::connectors::{self, Connector};
 use crate::controls::{self, words};
 use crate::forms::{self, Kind};
-use crate::icons::{Glyph, sign};
 use crate::later::Later;
 use crate::resource::Resource;
 use crate::state::Bot;
@@ -1269,33 +1268,17 @@ pub fn disclosure(
     let head = controls::button(k, key.to_owned(), label, false)
         .pad_xy(0.0, pad)
         .gap(SPACE_1)
-        .child(
-            sign(
-                if open {
-                    Glyph::ChevronDown
-                } else {
-                    Glyph::ChevronRight
-                },
-                SIZE_SMALL,
-                k.fg_muted,
-            )
-            .shrink(0.0),
-        )
+        .child(controls::chevron(open, k.fg_muted))
         .child(wrap_row().align(Align::Center).children(summary));
-    let body = if open {
-        col().children(inside())
-    } else {
-        col()
-    };
-    weft::disclosure_with(
-        key.to_owned(),
+    controls::fold(
+        key,
         head,
         open,
         move |app: &mut App, to| {
             app.forms.set_open(&flip, to);
             toggled(app);
         },
-        body,
+        || col().children(inside()),
     )
 }
 
@@ -1494,6 +1477,7 @@ fn row_of(app: &App, k: &Tokens, cx: &Cx, bot: &Bot, r: &Routine) -> V {
             (&bot.id, &r.id),
             miss,
             ran_since,
+            false,
             &key(&bot.id, "missed"),
             &list_key(&bot.id),
         ));

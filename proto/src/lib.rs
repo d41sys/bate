@@ -151,6 +151,8 @@ pub enum Op {
     Steer { text: String },
     /// End the running turn now.
     Abort,
+    /// End one sub-agent of the running turn now, with whatever it started; the turn goes on.
+    StopAgent { agent: String },
     /// Answer an open `question` with one of its `options`.
     Answer { question: String, choice: String },
     SetModel {
@@ -356,6 +358,8 @@ pub const TRANSCRIPT_KINDS: &[&str] = &[
     "tool_start",
     "tool_end",
     "tool_pictures",
+    "agent_start",
+    "agent_end",
     "undone",
     "question",
     "context",
@@ -428,6 +432,36 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         undo: Option<String>,
     },
+    /// A sub-agent began: one of the `agent` tool, or one worker of a `fan_out`. `stop_agent`
+    /// ends it by its name.
+    AgentStart {
+        agent: String,
+        /// The sub-agent that started it; none when the turn itself did.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        parent: Option<String>,
+        /// The tool call that started it.
+        call: String,
+        /// What the ids of its own tool calls begin with.
+        calls: String,
+        task: String,
+        /// The model it asks, when that is known before its first request.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
+        /// It only has tools that read.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        read_only: bool,
+    },
+    /// A sub-agent is over. The turn's end is the end of one that has none.
+    AgentEnd {
+        agent: String,
+        state: AgentState,
+        /// Tokens of its own requests (not of sub-agents it started), in and out.
+        tokens: u64,
+        /// Replies of its model that called tools.
+        rounds: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
     /// An installed agent's own report of a call that it names as one of the tools of Bate's
     /// bridge, once the call is over. The service shows it only when it has no row of its own
     /// for that call. Not part of the transcript.
@@ -476,6 +510,9 @@ pub enum Event {
         /// approval regardless of permission level or grants.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         risk: Option<risk::RiskSummary>,
+        /// The sub-agent whose action it is about; none for the turn's own.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent: Option<String>,
     },
     /// A message for the bot `to`. The engine waits until the service sends `reply` for
     /// `message`. `check`: the acceptance command the service runs when `to` has done the work.
@@ -806,6 +843,19 @@ impl std::ops::AddAssign for Tokens {
     }
 }
 
+/// How a sub-agent ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentState {
+    /// It answered.
+    Done,
+    /// It ended without an answer; `error` says why.
+    Failed,
+    /// It was stopped, alone or with the turn.
+    Stopped,
+}
+
+/// How a turn ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TurnEnd {

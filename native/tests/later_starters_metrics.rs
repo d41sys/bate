@@ -35,7 +35,7 @@ fn plums(size: (f32, f32)) -> World {
     settle(&mut w.rt, |a| {
         a.state.loaded && native::later::listed(a).len() == 2 && a.state.idle()
     });
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     w
 }
 
@@ -45,11 +45,14 @@ fn fresh(size: (f32, f32)) -> World {
     w.service.change(|d| {
         d.transcripts.insert("b5".into(), Vec::new());
     });
+    if size.0 < native::tokens::DRAWER_W {
+        press(&mut w, "nav-toggle");
+    }
     press(&mut w, "bot-b5");
     settle(&mut w.rt, |a| {
         a.state.loaded && a.state.idle() && native::starters::fresh(a)
     });
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     w
 }
 
@@ -98,12 +101,12 @@ fn the_list_of_later_turns_has_the_margin_the_gap_and_the_size_of_the_stylesheet
     // The chips of a line are a gap apart.
     close(first.y, second.y, "both chips are on one line");
     close(second.x - right(first), gap, ".queue gap");
-    // Nothing else is above the box but the chips: the box's own margin is all that is left.
+    // Nothing else is between them and the box but the chips.
     let boxed = node_bounds(&mut w, "box");
     close(
         boxed.y - bottom(list),
-        px(&rule(".composer", "margin-top")),
-        ".composer margin-top under the chips",
+        native::tokens::SPACE_2,
+        "the room over the box",
     );
     // `.queue` is `display: flex; flex-wrap: wrap`.
     assert_eq!(rule(".attached, .queue", "display"), "flex");
@@ -254,18 +257,15 @@ fn the_column_of_an_empty_conversation_is_as_wide_as_a_page() {
 #[test]
 fn the_box_of_an_empty_conversation_has_room_for_two_lines() {
     let mut w = fresh(PAGE);
-    assert_eq!(
-        rule(".chat.fresh .composer textarea", "min-height"),
-        "calc(2 * var(--leading-chat-head) + 2 * var(--space-2))"
-    );
-    let least = 2.0 * px("var(--leading-chat-head)") + 2.0 * px("var(--space-2)");
+    // The box has the room round the words; the field adds `--space-1` above and below them.
+    let least = 2.0 * px("var(--leading-chat-head)") + 2.0 * px("var(--space-1)");
     let field = node_bounds(&mut w, COMPOSER);
     close(field.h, least, ".chat.fresh .composer textarea min-height");
     let mut said = page_sized(PAGE);
     let one = node_bounds(&mut said, COMPOSER).h;
     close(
         one,
-        px("var(--leading-chat-head)") + 2.0 * px("var(--space-2)"),
+        px("var(--leading-chat-head)") + 2.0 * px("var(--space-1)"),
         "one line",
     );
 }
@@ -391,7 +391,7 @@ fn the_starters_have_the_margin_the_gap_and_the_buttons_of_the_stylesheet() {
 
 #[test]
 fn starters_that_do_not_fit_one_line_wrap_a_row_gap_apart_and_stay_in_the_middle() {
-    let mut w = fresh((760.0, 760.0));
+    let mut w = fresh((600.0, 760.0));
     let keys: Vec<String> = native::starters::STARTERS
         .iter()
         .map(|(label, _, _)| native::starters::key(label))
@@ -413,39 +413,5 @@ fn starters_that_do_not_fit_one_line_wrap_a_row_gap_apart_and_stay_in_the_middle
         below.y - bottom(first_line),
         px(&gap[0]),
         ".prompts row gap",
-    );
-}
-
-/// The glyphs of the text drawn at `at`.
-fn glyphs_at(w: &mut World, at: Bounds) -> Vec<weft_text::GlyphPos> {
-    for cmd in &w.rt.frame().cmds {
-        if let weft_gfx::Cmd::Text { origin, layout, .. } = cmd
-            && (origin.x - at.x).abs() < 1.0
-            && (origin.y - at.y).abs() < 1.0
-        {
-            return layout.glyphs.clone();
-        }
-    }
-    panic!("no text at {at:?}");
-}
-
-#[test]
-fn the_greeting_is_in_the_serif_face_and_tracked_as_the_stylesheet_has_it() {
-    let mut w = fresh(PAGE);
-    assert_eq!(
-        rule(".items > .empty strong", "font-family"),
-        "var(--font-greeting)"
-    );
-    assert_eq!(
-        rule(".items > .empty strong", "letter-spacing"),
-        "var(--tracking-head)"
-    );
-    let at = by_text(&mut w.rt, "Good evening.");
-    let said = glyphs_at(&mut w, at);
-    let name = by_text_under(&mut w.rt, "greeting", "W");
-    let face = glyphs_at(&mut w, name);
-    assert_ne!(
-        said[0].font, face[0].font,
-        "the greeting is not in the face of the page's text"
     );
 }

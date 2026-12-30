@@ -24,7 +24,8 @@ fn projects_page() -> World {
 /// The dialog of a new project, over the Projects page.
 fn new_project() -> World {
     let mut w = made_up();
-    press(&mut w, "new-project");
+    press(&mut w, "new");
+    press(&mut w, "new-menu:1");
     assert_eq!(w.rt.state().screen, Screen::Projects);
     assert!(has_key(&mut w.rt, "project-dialog"), "the dialog is open");
     w

@@ -303,7 +303,7 @@ fn chip(nonce: &str, at: usize, file: &Entry, is_open: bool, gone: bool, k: &Tok
         .max_w(THREAD_W / 2.0)
         .pad_xy(SPACE_2, SPACE_0)
         .radius(RADIUS_M)
-        // One that cannot be used is an outline with nothing in it.
+        // One that cannot be used has no fill.
         .fill(if gone {
             Color::TRANSPARENT
         } else if is_open {
@@ -311,17 +311,6 @@ fn chip(nonce: &str, at: usize, file: &Entry, is_open: bool, gone: bool, k: &Tok
         } else {
             k.fill()
         })
-        // The pressed one is ringed: its fill alone is faint, most of all in the dark.
-        .border(
-            1.0,
-            if is_open {
-                k.fg_muted
-            } else if gone {
-                k.border
-            } else {
-                Color::TRANSPARENT
-            },
-        )
         .hover_fill(if is_open {
             k.bg_current
         } else {
@@ -331,7 +320,8 @@ fn chip(nonce: &str, at: usize, file: &Entry, is_open: bool, gone: bool, k: &Tok
         .focusable()
         .focus_ring(k.accent)
         .tip(mark_plain(&file.path))
-        .child(sign(glyph, 14.0, k.fg_muted))
+        // The open one's sign is in the ink too: bolder words would move the chips beside it.
+        .child(sign(glyph, 14.0, if is_open { k.fg } else { k.fg_muted }))
         .child(
             text(name)
                 .max_lines(1)
@@ -409,8 +399,8 @@ fn actions(app: &App, nonce: &str, at: usize, file: &Entry, k: &Tokens) -> V {
         .gap(SPACE_2)
         .pad(SPACE_2)
         .fill(k.bg_raised)
-        .radius(RADIUS_L)
-        .shadows(shadow_2(k.scheme))
+        .radius(RADIUS_BUBBLE)
+        .shadows(edge(k.scheme))
         .child(buttons);
     // A refused Open is said once, as why the file cannot be used, and one that is only shown
     // as the note under it.

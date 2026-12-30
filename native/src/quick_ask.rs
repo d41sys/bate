@@ -995,7 +995,7 @@ fn go_on(app: &mut App) {
         && let Some(why) = app.state.error.take()
     {
         // What was refused is not lost: the words stay in the box, as the page keeps them.
-        app.state.compose = None;
+        app.state.forget_returned();
         // And is unsent again for the next panel.
         if stage == Stage::Sending {
             locked(&panel_of(app).draft).text.clone_from(&app.text);
@@ -1220,7 +1220,7 @@ fn asking(app: &App, cx: &Cx, k: &Tokens, panel: &Panel, root: V) -> V {
         .font_size(SIZE_CHAT)
         .line_height(LEADING_CHAT)
         .color(k.fg)
-        .focus_ring(k.accent);
+        .focus_ring(weft::Color::TRANSPARENT);
     let mut body = root.child(head).child(writing);
     let found = context(app);
     let mut pills = weft::wrap_row().gap(SPACE_1).line_gap(SPACE_1).shrink(0.0);
@@ -1464,6 +1464,7 @@ fn answering(app: &App, cx: &Cx, k: &Tokens, panel: &Panel, root: V) -> V {
             app,
             q,
             Some((bot_id.clone(), conversation.clone())),
+            true,
             true,
             k,
         ));

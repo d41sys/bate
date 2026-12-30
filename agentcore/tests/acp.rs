@@ -901,6 +901,7 @@ fn the_agents_permission_request_is_a_question_the_service_decides() {
             detail: None,
             secret: None,
             risk: None,
+            agent: None,
         };
         assert_eq!(bridge.next(), question);
         let wrong = Op::Answer {
@@ -1769,6 +1770,7 @@ fn client_fs_read_text_file_is_permission_gated_and_supports_slicing() {
             detail: None,
             secret: None,
             risk: None,
+            agent: None,
         }
     );
     assert_eq!(
@@ -1797,6 +1799,7 @@ fn client_fs_read_text_file_is_permission_gated_and_supports_slicing() {
             detail: None,
             secret: None,
             risk: None,
+            agent: None,
         }
     );
     assert_eq!(
@@ -1912,6 +1915,7 @@ fn client_fs_write_text_file_is_permission_gated_and_emits_kept_undo() {
             detail: None,
             secret: None,
             risk: None,
+            agent: None,
         }
     );
     assert_eq!(
@@ -1957,6 +1961,7 @@ fn client_fs_write_text_file_is_permission_gated_and_emits_kept_undo() {
             detail: None,
             secret: None,
             risk: None,
+            agent: None,
         }
     );
     assert_eq!(
@@ -2001,6 +2006,7 @@ fn client_terminal_lifecycle_is_permission_gated_and_strips_api_key() {
             detail: None,
             secret: None,
             risk: None,
+            agent: None,
         }
     );
     assert_eq!(

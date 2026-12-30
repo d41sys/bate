@@ -102,7 +102,7 @@ fn the_groups_come_in_the_pages_order_with_its_words() {
     }
     // The header names the bot and the page; the title is the menu that goes back to the chat.
     let header = find(&tree, &|n| n["key"] == "header").expect("the header");
-    for words in ["Orchard", "Maple", "Settings"] {
+    for words in ["Maple", "Settings"] {
         assert!(
             find(header, &|n| n["text"] == words || n["label"] == words).is_some(),
             "the header says `{words}`"
@@ -1767,6 +1767,11 @@ mod pictures {
     }
 
     #[test]
+    fn the_list_of_the_parts_looks_as_it_did() {
+        pictures("parts");
+    }
+
+    #[test]
     fn the_check_and_the_tokens_look_as_they_did() {
         pictures("check");
     }
@@ -1881,11 +1886,13 @@ fn the_engine_says_the_disk_and_who_decides_first_and_the_rest_when_asked() {
 }
 
 #[test]
-fn a_link_under_the_title_brings_its_group_into_sight() {
+fn a_part_chosen_from_the_headers_list_comes_into_sight() {
     let mut w = settings("b1");
     let height = w.rt.tree()["rect"]["h"].as_f64().unwrap_or(760.0);
     assert!(f64::from(by_key(&mut w.rt, "group-export").y) > height);
+    press(&mut w, "bot-settings-parts");
     press(&mut w, "bot-settings-jump-export");
+    assert!(!has_key(&mut w.rt, "bot-settings-jump-export"), "it closes");
     assert!(f64::from(by_key(&mut w.rt, "group-export").y) < height);
     assert_eq!(
         w.rt.focused().map(|k| k.as_str().to_owned()).as_deref(),

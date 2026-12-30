@@ -176,7 +176,7 @@ fn what_did_not_run_is_above_the_jobs_offered_to_a_day_with_nothing_done() {
     press(&mut w, "today");
     quiet(&mut w);
     let mut top = |key: &str| bounds_of(&node_of(&mut w.rt, key).expect(key)).y;
-    assert!(top("group-today-missed") < top("jobs-morning-brief"));
+    assert!(top("group-today-needs") < top("jobs-morning-brief"));
 }
 
 #[test]

@@ -34,8 +34,8 @@ pub const PANE_W: f32 = 480.0;
 /// sidebar together the pane floats over the conversation (`pane.ts`).
 pub const MIN_PANE: f32 = 240.0;
 pub const MIN_CHAT: f32 = 340.0;
-/// The sidebar's width as `pane.ts` counts it.
-pub const SIDEBAR: f32 = 280.0;
+/// What the sidebar takes, with the ground at the sheet's other side.
+pub const SIDEBAR: f32 = SIDE_W + SPACE_2;
 /// A floating pane is at most this share of the window.
 pub const OVERLAY_SHARE: f32 = 0.9;
 /// How far the arrow keys move the pane's edge, in px.
@@ -601,7 +601,7 @@ pub fn pane(app: &App, cx: &Cx, k: &Tokens) -> Option<V> {
             .exit(crate::controls::arrive())
             .shrink(0.0)
             .child(grip(app, k, width))
-            .child(aside(app, k, width, false)),
+            .child(aside(app, cx, k, width, false)),
     )
 }
 
@@ -617,6 +617,8 @@ pub fn overlay(app: &App, cx: &Cx, k: &Tokens) -> Vec<V> {
     // The overlay takes the press, so the scrim's own is for a key or a reader.
     let scrim = el()
         .key(SCRIM)
+        .role(Role::Button)
+        .label("Close the pane")
         .absolute()
         .left(0.0)
         .top(0.0)
@@ -628,6 +630,7 @@ pub fn overlay(app: &App, cx: &Cx, k: &Tokens) -> Vec<V> {
         .on_press(|app: &mut App| close(app));
     let sheet = weft::overlay()
         .key("pane-place")
+        .modal()
         .enter(crate::controls::slide())
         .exit(crate::controls::arrive())
         .anchor_rect(Rect::new(window_w, 0.0, 0.0, window_h))
@@ -640,7 +643,7 @@ pub fn overlay(app: &App, cx: &Cx, k: &Tokens) -> Vec<V> {
             row()
                 .h_full()
                 .child(grip(app, k, width))
-                .child(aside(app, k, width, true)),
+                .child(aside(app, cx, k, width, true)),
         );
     vec![scrim, sheet]
 }
@@ -651,7 +654,7 @@ fn frame(app: &App, cx: &Cx) -> Option<(f32, bool)> {
     Some(placed(app.changes.want.unwrap_or(PANE_W), cx.size().0))
 }
 
-/// `.pane .grip`: the gap between the two sheets, which resizes the pane when dragged (and by the
+/// `.pane .grip`: the strip before the pane, which resizes the pane when dragged (and by the
 /// arrow keys).
 fn grip(app: &App, k: &Tokens, width: f32) -> V {
     let _ = app;
@@ -697,7 +700,7 @@ fn grip(app: &App, k: &Tokens, width: f32) -> V {
 }
 
 /// `aside.pane`: a sheet with its head, and the changes under it.
-fn aside(app: &App, k: &Tokens, width: f32, overlay: bool) -> V {
+fn aside(app: &App, cx: &Cx, k: &Tokens, width: f32, overlay: bool) -> V {
     let name = app
         .changes
         .open
@@ -738,24 +741,16 @@ fn aside(app: &App, k: &Tokens, width: f32, overlay: bool) -> V {
         .label("Changes")
         .w(width)
         .shrink(0.0)
+        // The page's own tone, which the fills in it are made for.
         .fill(k.bg)
-        // `.pane.overlay`: against the window's edge, its start corners round and its end ones square.
-        .radius_corners(if overlay {
-            [RADIUS_L, 0.0, 0.0, RADIUS_L]
-        } else {
-            [RADIUS_L; 4]
-        })
-        .shadows(if overlay {
-            shadow_2(k.scheme)
-        } else {
-            shadow_0(k.scheme)
-        })
         .pad_edges(Edges {
             top: 0.0,
             right: SPACE_3,
             bottom: SPACE_3,
             left: SPACE_3,
         })
+        .children((!overlay).then(|| crate::pane::edge(k)))
+        .children(crate::pane::under_buttons(cx, width))
         .child(head)
         .child(changes(app, k))
 }
@@ -1583,23 +1578,21 @@ fn comments(app: &App, k: &Tokens) -> V {
                 .cursor(Cursor::Pointer)
                 .focus_ring(k.accent)
                 .child(words(said, SIZE_UI, LEADING, k.fg));
-            let mut rows = col()
-                .key("changes-comment-rows")
-                .gap(SPACE_1)
-                .max_h(ROW_H * COMMENT_ROWS)
-                .scroll_y();
-            if open {
-                for c in kept {
-                    rows = rows.child(comment_row(k, c));
-                }
-            }
-            weft::disclosure_with(
+            controls::fold(
                 "changes-comments-list",
                 summary,
                 open,
                 |app: &mut App, to| app.forms.set_open("changes:comments", to),
-                // `.rows` has `margin: var(--space-2) 0`.
-                col().pad_xy(0.0, SPACE_2).child(rows),
+                || {
+                    let rows = col()
+                        .key("changes-comment-rows")
+                        .gap(SPACE_1)
+                        .max_h(ROW_H * COMMENT_ROWS)
+                        .scroll_y()
+                        .children(kept.iter().map(|c| comment_row(k, c)));
+                    // `.rows` has `margin: var(--space-2) 0`.
+                    col().pad_xy(0.0, SPACE_2).child(rows)
+                },
             )
         });
     if let Some(why) = &page.failed {
@@ -1694,6 +1687,10 @@ fn send_comments(app: &mut App) {
     app.changes.sent = false;
     app.changes.failed = None;
     app.run(SEND, "prompt", fields, &[]);
+    let draft = app
+        .state
+        .draft_again(&subject.bot, subject.conversation.as_deref());
+    app.send_all(draft.into_iter().collect());
 }
 
 // ---- In the conversation ----
@@ -2025,17 +2022,17 @@ mod tests {
 
     #[test]
     fn the_pane_sits_beside_the_conversation_until_it_would_leave_it_too_little() {
-        // 1180 - 280 - 340 = 560 of room: the wanted width fits.
+        // 1180 - 272 - 340 = 568 of room: the wanted width fits.
         assert_eq!(placed(480.0, 1180.0), (480.0, false));
         // Wanted wider than the room leaves the conversation its least.
-        assert_eq!(placed(900.0, 1180.0), (560.0, false));
+        assert_eq!(placed(900.0, 1180.0), (568.0, false));
         // Wanted narrower than the least is the least.
         assert_eq!(placed(10.0, 1180.0), (MIN_PANE, false));
-        // 859 leaves 239 of room: a sheet over the conversation, at most 90% of the window.
-        assert_eq!(placed(480.0, 859.0), (480.0, true));
+        // 851 leaves 239 of room: a sheet over the conversation, at most 90% of the window.
+        assert_eq!(placed(480.0, 851.0), (480.0, true));
         assert_eq!(placed(2000.0, 700.0), (630.0, true));
-        // 860 is the first width with room for it.
-        assert_eq!(placed(480.0, 860.0), (240.0, false));
+        // 852 is the first width with room for it.
+        assert_eq!(placed(480.0, 852.0), (240.0, false));
     }
 
     #[test]

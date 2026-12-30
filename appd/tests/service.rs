@@ -2008,7 +2008,7 @@ fn plant_old_secrets(home: &Path) {
 /// Every secret of `plant_old_secrets` is in use, through the commands that need it.
 fn assert_old_secrets_work(w: &mut Window) {
     assert_eq!(w.ok("get_provider", json!({}))["hasKey"], true);
-    assert_eq!(w.ok("get_chatgpt", json!({})), json!({"signedIn": true}));
+    chatgpt_state(w, true, true);
     let connectors = w.ok("list_connectors", json!({"bot": "b1"}));
     assert_eq!(connectors["connectors"][0]["signedIn"], true);
     let channels = w.ok("get_channels", json!({"bot": "b1"}));
@@ -2122,7 +2122,7 @@ fn a_renewed_chatgpt_sign_in_is_not_lost_when_the_keychain_refuses_it() {
     service.kill();
     let _service = start();
     let mut w = Window::connect(&home);
-    assert_eq!(w.ok("get_chatgpt", json!({})), json!({"signedIn": true}));
+    chatgpt_state(&mut w, true, true);
 }
 
 /// A service whose Keychain asks (a debug build's `APPD_KEYCHAIN_ASK`) about each account whose
@@ -2271,7 +2271,7 @@ fn a_chatgpt_sign_in_macos_would_ask_about_is_neither_ended_nor_lost_while_it_wa
     say_yes(&home, "chatgpt.refresh");
     say_yes(&home, "chatgpt.access");
     w.wait_for(|f| f["type"] == "keychain_changed");
-    assert_eq!(w.ok("get_chatgpt", json!({})), json!({"signedIn": true}));
+    chatgpt_state(&mut w, true, true);
 }
 
 #[test]
@@ -8181,6 +8181,33 @@ impl DevTools {
         assert!(done.get("exceptionDetails").is_none(), "{done}");
     }
 
+    /// What `expression` is in the page the bot works on.
+    fn value(&mut self, expression: &str) -> Value {
+        let session = self.page();
+        let found = self.call(
+            Some(&session),
+            "Runtime.evaluate",
+            json!({"returnByValue": true, "expression": expression}),
+        );
+        found["result"]["value"].clone()
+    }
+
+    /// Waits until the page is the one at `site`, loaded: a navigation is answered before that.
+    fn loaded(&mut self, site: &str) {
+        let session = self.page();
+        eventually("the page loading", || {
+            let found = self.call(
+                Some(&session),
+                "Runtime.evaluate",
+                json!({"returnByValue": true, "expression": format!(
+                    "location.href.startsWith('{site}') && !!document.body \
+                     && document.readyState === 'complete'"
+                )}),
+            );
+            found["result"]["value"] == true
+        });
+    }
+
     /// Makes the page the bot works on the focused one, for as long as this connection lasts.
     fn focus(&mut self) {
         let session = self.page();
@@ -8877,6 +8904,139 @@ fn scripted_model(script: Vec<Value>) -> (String, std::sync::mpsc::Receiver<Valu
         }
     });
     (url, requests)
+}
+
+/// A service with Bate's own engine, whose model gives `script`, and one bot of it.
+fn own_engine(
+    home: &Path,
+    script: Vec<Value>,
+) -> (Service, Window, String, std::sync::mpsc::Receiver<Value>) {
+    build_engine();
+    let (url, requests) = scripted_model(script);
+    let service = Service::start_with(home, |c| {
+        c.env_remove("APPD_ENGINE")
+            .env_remove("BATE_MODEL_API_KEY")
+            .env("BATE_MODEL_BASE_URL", &url);
+    });
+    let mut w = Window::connect(home);
+    let bot = w.create_bot();
+    w.ok("set_model", json!({"bot": bot, "model": "m1"}));
+    (service, w, bot, requests)
+}
+
+#[test]
+fn a_sub_agent_is_shown_at_work_and_the_person_stops_it_alone() {
+    let home = home("stop-agent");
+    let (_service, mut w, bot, _requests) = own_engine(
+        &home,
+        vec![
+            tool_call_chunk("c1", "agent", json!({"task": "Make the file x."})),
+            tool_call_chunk("s1", "run", json!({"command": "touch x"})),
+            json!({"choices": [{"index": 0, "delta": {"content": "Went on."}}]}),
+        ],
+    );
+    let idle = w.err("stop_agent", json!({"bot": bot, "agent": "agent1"}));
+    assert_eq!(idle["code"], "no_such_agent", "{idle}");
+    w.ok("prompt", json!({"bot": bot, "nonce": "n1", "text": "go"}));
+    let asked = w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "question");
+    let items = attention(&mut w);
+    let at_work = &items[0]["agents"][0];
+    let agent = at_work["agent"].clone();
+    assert_eq!(asked["entry"]["agent"], agent, "{asked}");
+    assert_eq!(
+        (&at_work["task"], &at_work["parent"]),
+        (&json!("Make the file x."), &Value::Null)
+    );
+    let step = json!({"tool": "run", "args": {"command": "touch x"}});
+    assert_eq!((&at_work["step"], &items[0]["step"]), (&step, &step));
+    let began = |f: &&Value| f["entry"]["type"] == "agent_start";
+    let open = w.ok("open_bot", json!({"bot": bot}));
+    let began = (open["history"].as_array().unwrap().iter()).find(began);
+    assert_eq!(at_work["calls"], began.unwrap()["entry"]["calls"]);
+
+    w.ok("stop_agent", json!({"bot": bot, "agent": agent}));
+    let end = w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "turn_end");
+    assert_eq!(end["entry"]["reason"], "done", "{end}");
+    let open = w.ok("open_bot", json!({"bot": bot}));
+    assert_eq!(open["questions"], json!([]), "its question went with it");
+    let entries = open["history"].as_array().unwrap();
+    let over = (entries.iter().map(|e| &e["entry"])).find(|e| e["type"] == "agent_end");
+    let over = over.expect("its end is in the transcript");
+    assert_eq!(
+        (&over["agent"], &over["state"]),
+        (&agent, &json!("stopped"))
+    );
+    eventually("the turn to be over", || {
+        attention(&mut w)[0]["busy"] == false
+    });
+    let items = attention(&mut w);
+    assert_eq!(
+        (&items[0]["agents"], &items[0]["step"]),
+        (&json!([]), &Value::Null)
+    );
+    let late = w.err("stop_agent", json!({"bot": bot, "agent": agent}));
+    assert_eq!(late["code"], "no_such_agent", "{late}");
+}
+
+#[test]
+fn an_always_answer_covers_what_sub_agents_already_asked_and_nothing_else() {
+    let home = home("covered");
+    let read = |path: &str| tool_call_chunk("r", "read", json!({"path": path}));
+    let say = |text: &str| json!({"choices": [{"index": 0, "delta": {"content": text}}]});
+    let (_service, mut w, bot, _requests) = own_engine(
+        &home,
+        vec![
+            tool_call_chunk("f1", "fan_out", json!({"tasks": ["one", "two", "three"]})),
+            read("a.txt"),
+            read("a.txt"),
+            read("b.txt"),
+            say("Noted."),
+            say("Noted."),
+            say("Noted."),
+            say("All back."),
+        ],
+    );
+    w.ok(
+        "set_permission",
+        json!({"bot": bot, "kind": "read", "level": "ask"}),
+    );
+    w.ok("prompt", json!({"bot": bot, "nonce": "n1", "text": "go"}));
+    let mut asked = Vec::new();
+    while asked.len() < 3 {
+        let f = w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "question");
+        asked.push(f["entry"].clone());
+    }
+    let of = |file: &str| -> Vec<Value> {
+        (asked.iter().filter(|q| q["target"] == file))
+            .map(|q| q["question"].clone())
+            .collect()
+    };
+    let (a, b) = (of("a.txt"), of("b.txt"));
+    assert_eq!((a.len(), b.len()), (2, 1), "{asked:?}");
+    w.ok(
+        "answer",
+        json!({"bot": bot, "question": a[0], "choice": "Always"}),
+    );
+    let mut open = Vec::new();
+    eventually("the other question about a.txt to be closed", || {
+        open = w.ok("open_bot", json!({"bot": bot}))["questions"]
+            .as_array()
+            .unwrap()
+            .clone();
+        open.len() == 1
+    });
+    assert_eq!(open[0]["question"], b[0], "the grant is for a.txt alone");
+    let refused = w.err(
+        "answer",
+        json!({"bot": bot, "question": a[1], "choice": "Deny"}),
+    );
+    assert_eq!(refused["code"], "no_such_question", "{refused}");
+    w.ok(
+        "answer",
+        json!({"bot": bot, "question": b[0], "choice": "Deny"}),
+    );
+    let end = w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "turn_end");
+    assert_eq!(end["entry"]["reason"], "done", "{end}");
 }
 
 #[test]
@@ -10873,6 +11033,11 @@ struct ChatGpt {
     nonce: std::sync::Arc<std::sync::Mutex<String>>,
     /// The sign-in was ended at OpenAI: a renewal is refused for good.
     ended: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// Held by a test to keep a renewal from being answered.
+    renewal: std::sync::Arc<std::sync::Mutex<()>>,
+    /// The same for the trade of a code, and for the list of models.
+    exchange: std::sync::Arc<std::sync::Mutex<()>>,
+    listing: std::sync::Arc<std::sync::Mutex<()>>,
 }
 
 fn base64url(data: &[u8]) -> String {
@@ -10897,94 +11062,144 @@ impl ChatGpt {
             seen: Default::default(),
             nonce: Default::default(),
             ended: Default::default(),
+            renewal: Default::default(),
+            exchange: Default::default(),
+            listing: Default::default(),
         };
-        let (seen, nonce, ended) = (
+        let (exchange, listing) = (openai.exchange.clone(), openai.listing.clone());
+        let (seen, nonce, ended, renewal) = (
             openai.seen.clone(),
             openai.nonce.clone(),
             openai.ended.clone(),
+            openai.renewal.clone(),
         );
         std::thread::spawn(move || {
             for mut stream in listener.incoming().flatten() {
-                let mut reader = BufReader::new(stream.try_clone().unwrap());
-                let (mut first, mut auth, mut length) = (String::new(), String::new(), 0);
-                reader.read_line(&mut first).unwrap();
-                loop {
-                    let mut line = String::new();
-                    reader.read_line(&mut line).unwrap();
-                    if line == "\r\n" || line.is_empty() {
-                        break;
-                    }
-                    let lower = line.to_ascii_lowercase();
-                    if let Some(v) = lower.strip_prefix("content-length:") {
-                        length = v.trim().parse().unwrap();
-                    }
-                    if lower.starts_with("authorization:") {
-                        auth = line["authorization:".len()..].trim().to_owned();
-                    }
-                }
-                let mut body = vec![0; length];
-                reader.read_exact(&mut body).unwrap();
-                let first = first.trim_end().trim_end_matches(" HTTP/1.1").to_owned();
-                let body = String::from_utf8(body).unwrap();
-                seen.lock()
-                    .unwrap()
-                    .push(format!("{first} | {auth} | {body}"));
-                let scope =
-                    "chatgpt.tokens.use.direct email offline_access openid profile resource.invoke";
-                let (status, kind, answer) = match first.as_str() {
-                    "POST /api/accounts/oauth/token"
-                        if body.contains("grant_type=refresh_token") =>
-                    {
-                        if ended.load(Ordering::SeqCst) {
-                            (
-                                400,
-                                "application/json",
-                                json!({"error": "invalid_grant"}).to_string(),
-                            )
-                        } else {
-                            let tokens = json!({"access_token": "plan-at-2", "refresh_token": "plan-rt-2",
-                                "token_type": "Bearer", "expires_in": 3600, "scope": scope});
-                            (200, "application/json", tokens.to_string())
+                let (base, seen, nonce, ended, renewal) = (
+                    base.clone(),
+                    seen.clone(),
+                    nonce.clone(),
+                    ended.clone(),
+                    renewal.clone(),
+                );
+                let (exchange, listing) = (exchange.clone(), listing.clone());
+                std::thread::spawn(move || {
+                    let mut reader = BufReader::new(stream.try_clone().unwrap());
+                    let (mut first, mut auth, mut length) = (String::new(), String::new(), 0);
+                    reader.read_line(&mut first).unwrap();
+                    loop {
+                        let mut line = String::new();
+                        reader.read_line(&mut line).unwrap();
+                        if line == "\r\n" || line.is_empty() {
+                            break;
+                        }
+                        let lower = line.to_ascii_lowercase();
+                        if let Some(v) = lower.strip_prefix("content-length:") {
+                            length = v.trim().parse().unwrap();
+                        }
+                        if lower.starts_with("authorization:") {
+                            auth = line["authorization:".len()..].trim().to_owned();
                         }
                     }
-                    "POST /api/accounts/oauth/token" => {
-                        let claims = json!({"sub": "user-1", "nonce": *nonce.lock().unwrap()});
-                        let id_token =
-                            format!("e30.{}.sig", base64url(claims.to_string().as_bytes()));
-                        // At its end at once: the first model call has to renew it.
-                        let tokens = json!({"access_token": "plan-at-1", "refresh_token": "plan-rt-1",
+                    let mut body = vec![0; length];
+                    reader.read_exact(&mut body).unwrap();
+                    let first = first.trim_end().trim_end_matches(" HTTP/1.1").to_owned();
+                    let body = String::from_utf8(body).unwrap();
+                    seen.lock()
+                        .unwrap()
+                        .push(format!("{first} | {auth} | {body}"));
+                    let scope = "chatgpt.tokens.use.direct email offline_access openid profile resource.invoke";
+                    let (status, kind, answer) = match first.as_str() {
+                        "POST /api/accounts/oauth/token"
+                            if body.contains("grant_type=refresh_token") =>
+                        {
+                            drop(renewal.lock().unwrap());
+                            if ended.load(Ordering::SeqCst) {
+                                (
+                                    400,
+                                    "application/json",
+                                    json!({"error": "invalid_grant"}).to_string(),
+                                )
+                            } else {
+                                let (access, refresh) = if body.contains("client_id=oaiapp_2") {
+                                    ("other-at-2", "other-rt-2")
+                                } else {
+                                    ("plan-at-2", "plan-rt-2")
+                                };
+                                let tokens = json!({"access_token": access, "refresh_token": refresh,
+                                "token_type": "Bearer", "expires_in": 3600, "scope": scope});
+                                (200, "application/json", tokens.to_string())
+                            }
+                        }
+                        "POST /api/accounts/oauth/token" if body.contains("code=bad-") => {
+                            let why = format!("the grant {body} is refused");
+                            let refused =
+                                json!({"error": "invalid_grant", "error_description": why});
+                            (400, "application/json", refused.to_string())
+                        }
+                        "POST /api/accounts/oauth/token" => {
+                            drop(exchange.lock().unwrap());
+                            let nonce = if body.contains("code=nonce-") {
+                                "another".to_owned()
+                            } else {
+                                nonce.lock().unwrap().clone()
+                            };
+                            let claims = json!({"sub": "user-1", "nonce": nonce});
+                            let id_token =
+                                format!("e30.{}.sig", base64url(claims.to_string().as_bytes()));
+                            // At its end at once: the first model call has to renew it.
+                            // The second account has tokens of its own.
+                            let (access, refresh) = if body.contains("client_id=oaiapp_2") {
+                                ("other-at", "other-rt")
+                            } else {
+                                ("plan-at-1", "plan-rt-1")
+                            };
+                            let scope = if body.contains("code=noplan-") {
+                                "openid profile email offline_access"
+                            } else {
+                                scope
+                            };
+                            let tokens = json!({"access_token": access, "refresh_token": refresh,
                             "id_token": id_token, "token_type": "Bearer", "expires_in": 0, "scope": scope});
-                        (200, "application/json", tokens.to_string())
-                    }
-                    "GET /.well-known/openid-configuration" => {
-                        let meta = json!({"revocation_endpoint": format!("{base}/oauth/revoke")});
-                        (200, "application/json", meta.to_string())
-                    }
-                    "POST /oauth/revoke" => (200, "text/plain", String::new()),
-                    "GET /v1/models" => {
-                        let models = json!({"models": [
-                            {"slug": "hidden", "visibility": "hide"},
-                            {"slug": "gpt-test", "display_name": "GPT Test", "visibility": "list"},
-                            {"slug": "gpt-small", "visibility": "list", "context_window": 20},
-                        ]});
-                        (200, "application/json", models.to_string())
-                    }
-                    "POST /v1/responses" => {
-                        let events = [
-                            json!({"type": "response.output_text.delta", "delta": "Hello."}),
-                            json!({"type": "response.completed"}),
-                        ];
-                        let stream: String =
-                            events.iter().map(|e| format!("data: {e}\n\n")).collect();
-                        (200, "text/event-stream", stream)
-                    }
-                    _ => (404, "text/plain", String::new()),
-                };
-                let _ = write!(
-                    stream,
-                    "HTTP/1.1 {status} -\r\ncontent-type: {kind}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{answer}",
-                    answer.len()
-                );
+                            (200, "application/json", tokens.to_string())
+                        }
+                        "GET /.well-known/openid-configuration" => {
+                            let meta =
+                                json!({"revocation_endpoint": format!("{base}/oauth/revoke")});
+                            (200, "application/json", meta.to_string())
+                        }
+                        "POST /oauth/revoke" => (200, "text/plain", String::new()),
+                        "GET /v1/models" if auth.contains("other-at") => {
+                            let models =
+                                json!({"models": [{"slug": "gpt-other", "visibility": "list"}]});
+                            (200, "application/json", models.to_string())
+                        }
+                        "GET /v1/models" => {
+                            drop(listing.lock().unwrap());
+                            let models = json!({"models": [
+                                {"slug": "hidden", "visibility": "hide"},
+                                {"slug": "gpt-test", "display_name": "GPT Test", "visibility": "list"},
+                                {"slug": "gpt-small", "visibility": "list", "context_window": 20},
+                            ]});
+                            (200, "application/json", models.to_string())
+                        }
+                        "POST /v1/responses" => {
+                            let events = [
+                                json!({"type": "response.output_text.delta", "delta": "Hello."}),
+                                json!({"type": "response.completed"}),
+                            ];
+                            let stream: String =
+                                events.iter().map(|e| format!("data: {e}\n\n")).collect();
+                            (200, "text/event-stream", stream)
+                        }
+                        _ => (404, "text/plain", String::new()),
+                    };
+                    let _ = write!(
+                        stream,
+                        "HTTP/1.1 {status} -\r\ncontent-type: {kind}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{answer}",
+                        answer.len()
+                    );
+                });
             }
         });
         openai
@@ -11039,7 +11254,7 @@ fn sign_in_chatgpt(w: &mut Window, openai: &ChatGpt) -> String {
     assert_eq!(ureq::get(&back).call().unwrap().status(), 200);
     let changed = w.wait_for(|f| f["type"] == "chatgpt_changed");
     assert_eq!(changed["error"], Value::Null, "{changed}");
-    assert_eq!(w.ok("get_chatgpt", json!({})), json!({"signedIn": true}));
+    chatgpt_state(w, true, true);
     url
 }
 
@@ -11056,7 +11271,7 @@ fn bots_run_on_a_chatgpt_sign_in_that_is_renewed_and_can_be_ended() {
             .env("BATE_MODEL_BASE_URL", "http://127.0.0.1:9/v1");
     });
     let mut w = Window::connect(&home);
-    assert_eq!(w.ok("get_chatgpt", json!({})), json!({"signedIn": false}));
+    chatgpt_state(&mut w, false, false);
 
     // The first sign-in registers Bate, and asks for use of the plan.
     let url = sign_in_chatgpt(&mut w, &openai);
@@ -11108,7 +11323,7 @@ fn bots_run_on_a_chatgpt_sign_in_that_is_renewed_and_can_be_ended() {
 
     // Signing out ends the session at OpenAI and keeps the registration.
     w.ok("sign_out_chatgpt", json!({}));
-    assert_eq!(w.ok("get_chatgpt", json!({})), json!({"signedIn": false}));
+    chatgpt_state(&mut w, false, true);
     eventually("the session is revoked", || {
         let revoked = openai.seen("POST /oauth/revoke");
         revoked
@@ -11133,7 +11348,7 @@ fn bots_run_on_a_chatgpt_sign_in_that_is_renewed_and_can_be_ended() {
             .contains("sign in again in Settings"),
         "{end}"
     );
-    assert_eq!(w.ok("get_chatgpt", json!({})), json!({"signedIn": false}));
+    chatgpt_state(&mut w, false, true);
 }
 
 #[test]
@@ -11261,6 +11476,528 @@ fn a_new_chatgpt_sign_in_ends_the_one_before() {
     // The tab left open signs nobody in: its port is closed, or is another sign-in's.
     assert!(ureq::get(&back).call().is_err());
     assert_eq!(openai.seen("POST /api/accounts/oauth/token").len(), 1);
+}
+
+/// The registration, the tokens and the waiting address, as a window is told them.
+fn chatgpt_state(w: &mut Window, signed_in: bool, registered: bool) {
+    assert_eq!(
+        w.ok("get_chatgpt", json!({})),
+        json!({"signedIn": signed_in, "registered": registered, "signingIn": null, "reusing": false})
+    );
+}
+
+/// The browser comes back to the attempt of `url` with `what` (`code=…&client_id=…`, or an
+/// error); gives the frame that says how it ended.
+fn come_back(w: &mut Window, openai: &ChatGpt, url: &str, what: &str) -> Value {
+    *openai.nonce.lock().unwrap() = query_param(url, "nonce").unwrap();
+    let back = format!(
+        "{}?{what}&state={}",
+        query_param(url, "redirect_uri").unwrap(),
+        query_param(url, "state").unwrap()
+    );
+    assert_eq!(ureq::get(&back).call().unwrap().status(), 200);
+    w.wait_for(|f| f["type"] == "chatgpt_changed")
+}
+
+fn begin_chatgpt(w: &mut Window, another: bool) -> String {
+    let url = w.ok("sign_in_chatgpt", json!({"another": another}))["url"].clone();
+    url.as_str().unwrap().to_owned()
+}
+
+fn chatgpt_home(name: &str, openai: &ChatGpt, wait_ms: Option<&str>) -> (Home, Service) {
+    let home = home(name);
+    let service = Service::start_with(&home, |c| {
+        c.env("BATE_CHATGPT_AUTH", &openai.base)
+            .env("BATE_CHATGPT_API", format!("{}/v1", openai.base));
+        if let Some(ms) = wait_ms {
+            c.env("BATE_CHATGPT_WAIT_MS", ms);
+        }
+    });
+    (home, service)
+}
+
+/// The port of the address the browser is to come back to.
+fn callback_port(url: &str) -> u16 {
+    let back = query_param(url, "redirect_uri").unwrap();
+    let port = back.rsplit_once(':').unwrap().1.split('/').next().unwrap();
+    port.parse().unwrap()
+}
+
+#[test]
+fn another_chatgpt_account_replaces_the_sign_in_only_once_it_has_its_tokens() {
+    let openai = ChatGpt::start();
+    let (_home, _service) = chatgpt_home("chatgpt-another", &openai, None);
+    let mut w = Window::connect(&_home);
+    chatgpt_state(&mut w, false, false);
+    let first = sign_in_chatgpt(&mut w, &openai);
+    let host = query_param(&first, "ext_agent_host_id").unwrap();
+
+    // Asked anew, on the same host; the sign-in there is stays while the browser is out.
+    let url = begin_chatgpt(&mut w, true);
+    assert_eq!(
+        query_param(&url, "client_id").unwrap(),
+        "dynamic_agent_client"
+    );
+    assert_eq!(query_param(&url, "agent_name_hint").unwrap(), "Bate");
+    assert_eq!(query_param(&url, "ext_agent_host_id").unwrap(), host);
+    assert_eq!(
+        w.ok("get_chatgpt", json!({})),
+        json!({"signedIn": true, "registered": true, "signingIn": url, "reusing": false})
+    );
+
+    // A code that is refused, and a refusal in the browser, leave it as it was.
+    let changed = come_back(&mut w, &openai, &url, "code=bad-c0de&client_id=oaiapp_2");
+    assert!(
+        changed["error"].as_str().unwrap().contains("refused"),
+        "{changed}"
+    );
+    chatgpt_state(&mut w, true, true);
+    let url = begin_chatgpt(&mut w, true);
+    let changed = come_back(&mut w, &openai, &url, "error=access_denied");
+    assert_eq!(
+        changed["error"],
+        "ChatGPT did not give Bate access, so nothing changed. To sign in, allow Bate on its page."
+    );
+    chatgpt_state(&mut w, true, true);
+    assert!(openai.seen("POST /oauth/revoke").is_empty());
+    let url = begin_chatgpt(&mut w, false);
+    assert_eq!(query_param(&url, "client_id").unwrap(), "oaiapp_1");
+
+    // With its tokens, the new one takes its place and the old session is ended.
+    let url = begin_chatgpt(&mut w, true);
+    let changed = come_back(&mut w, &openai, &url, "code=c0de&client_id=oaiapp_2");
+    assert_eq!(changed["error"], Value::Null, "{changed}");
+    chatgpt_state(&mut w, true, true);
+    eventually("the old session is revoked", || {
+        openai
+            .seen("POST /oauth/revoke")
+            .iter()
+            .any(|r| r.contains("token=plan-rt-1") && r.contains("client_id=oaiapp_1"))
+    });
+    assert_eq!(openai.seen("POST /oauth/revoke").len(), 1);
+
+    // Signed out, another account that does not get through keeps the registration.
+    w.ok("sign_out_chatgpt", json!({}));
+    let url = begin_chatgpt(&mut w, true);
+    come_back(&mut w, &openai, &url, "code=bad-c0de&client_id=oaiapp_3");
+    chatgpt_state(&mut w, false, true);
+    let url = begin_chatgpt(&mut w, false);
+    assert_eq!(query_param(&url, "client_id").unwrap(), "oaiapp_2");
+}
+
+#[test]
+fn a_cancelled_chatgpt_sign_in_gives_the_port_back_and_signs_nobody_in() {
+    let openai = ChatGpt::start();
+    let (home, _service) = chatgpt_home("chatgpt-cancel", &openai, None);
+    let mut w = Window::connect(&home);
+    for end in ["cancel_chatgpt_sign_in", "sign_out_chatgpt"] {
+        let url = begin_chatgpt(&mut w, false);
+        // A window opened now is told of the wait.
+        let mut later = Window::connect(&home);
+        assert_eq!(
+            later.ok("get_chatgpt", json!({}))["signingIn"],
+            url.as_str()
+        );
+        w.ok(end, json!({}));
+        chatgpt_state(&mut w, false, false);
+        eventually("the port is given back", || {
+            std::net::TcpStream::connect(("127.0.0.1", callback_port(&url))).is_err()
+        });
+    }
+    assert!(openai.seen("POST /api/accounts/oauth/token").is_empty());
+    // Nothing was said as an error.
+    let url = begin_chatgpt(&mut w, false);
+    let id = w.send("cancel_chatgpt_sign_in", json!({}));
+    let said = std::cell::RefCell::new(Vec::new());
+    w.wait_for(|f| {
+        said.borrow_mut().push(f.clone());
+        f["type"] == "response" && f["id"] == id.as_str()
+    });
+    let said = said.into_inner();
+    let changed: Vec<&Value> = (said.iter())
+        .filter(|f| f["type"] == "chatgpt_changed")
+        .collect();
+    assert_eq!(changed.len(), 1, "{url}: {said:?}");
+    assert_eq!(changed[0]["error"], Value::Null);
+}
+
+#[test]
+fn a_chatgpt_sign_in_that_times_out_says_what_to_try() {
+    let openai = ChatGpt::start();
+    let (home, _service) = chatgpt_home("chatgpt-timeout", &openai, Some("4000"));
+    let mut w = Window::connect(&home);
+    let ended = |w: &mut Window, another: bool| {
+        begin_chatgpt(w, another);
+        w.wait_for(|f| f["type"] == "chatgpt_changed" && f["error"].is_string())["error"].clone()
+    };
+    assert_eq!(
+        ended(&mut w, false),
+        "ChatGPT did not come back to Bate. If its page showed an error, sign in again."
+    );
+    sign_in_chatgpt(&mut w, &openai);
+    w.ok("sign_out_chatgpt", json!({}));
+    assert_eq!(
+        ended(&mut w, true),
+        "ChatGPT did not come back to Bate. If its page showed an error, choose Use another \
+         account again."
+    );
+    assert_eq!(
+        ended(&mut w, false),
+        "ChatGPT did not come back to Bate. If its page showed an error, sign in again: Bate \
+         then registers anew."
+    );
+    assert_eq!(
+        ended(&mut w, false),
+        "ChatGPT did not come back to Bate. If its page showed an error, sign in again."
+    );
+}
+
+/// OpenAI may refuse a saved registration on its own page, and then the browser never comes
+/// back (the page shows `3p_login_workspace_scope_denied`, say).
+#[test]
+fn a_saved_chatgpt_registration_nobody_came_back_from_is_not_used_again() {
+    let openai = ChatGpt::start();
+    let (home, service) = chatgpt_home("chatgpt-suspect", &openai, Some("4000"));
+    let mut w = Window::connect(&home);
+    sign_in_chatgpt(&mut w, &openai);
+    w.ok("sign_out_chatgpt", json!({}));
+    let client = |url: &str| query_param(url, "client_id").unwrap();
+    let url = begin_chatgpt(&mut w, false);
+    assert_eq!(client(&url), "oaiapp_1");
+    assert_eq!(w.ok("get_chatgpt", json!({}))["reusing"], true);
+    let host = query_param(&url, "ext_agent_host_id").unwrap();
+    w.wait_for(|f| f["type"] == "chatgpt_changed" && f["error"].is_string());
+    let url = begin_chatgpt(&mut w, false);
+    assert_eq!(client(&url), "dynamic_agent_client");
+    assert_eq!(query_param(&url, "agent_name_hint").unwrap(), "Bate");
+    assert_eq!(query_param(&url, "ext_agent_host_id").unwrap(), host);
+
+    // A service started again still knows it, and the log names no registration.
+    drop(w);
+    drop(service);
+    let _service = Service::start_with(&home, |c| {
+        c.env("BATE_CHATGPT_AUTH", &openai.base)
+            .env("BATE_CHATGPT_API", format!("{}/v1", openai.base));
+    });
+    let mut w = Window::connect(&home);
+    let url = begin_chatgpt(&mut w, false);
+    assert_eq!(client(&url), "dynamic_agent_client");
+    assert!(
+        !fs::read_to_string(home.join("logs/appd.log"))
+            .unwrap()
+            .contains("oaiapp_1")
+    );
+
+    // A sign-in that gets through clears it, also when OpenAI gives the same client id again.
+    let changed = come_back(&mut w, &openai, &url, "code=c0de&client_id=oaiapp_1");
+    assert_eq!(changed["error"], Value::Null, "{changed}");
+    w.ok("sign_out_chatgpt", json!({}));
+    assert_eq!(client(&begin_chatgpt(&mut w, false)), "oaiapp_1");
+}
+
+#[test]
+fn a_cancelled_saved_chatgpt_registration_is_not_used_again_and_the_sign_in_stays() {
+    let openai = ChatGpt::start();
+    let (home, _service) = chatgpt_home("chatgpt-suspect-cancel", &openai, None);
+    let mut w = Window::connect(&home);
+    sign_in_chatgpt(&mut w, &openai);
+    let client = |url: &str| query_param(url, "client_id").unwrap();
+    assert_eq!(client(&begin_chatgpt(&mut w, false)), "oaiapp_1");
+    w.ok("cancel_chatgpt_sign_in", json!({}));
+    let url = begin_chatgpt(&mut w, false);
+    assert_eq!(client(&url), "dynamic_agent_client");
+
+    // A new registration that does not get through leaves the account signed in and working.
+    come_back(&mut w, &openai, &url, "code=bad-c0de&client_id=oaiapp_2");
+    chatgpt_state(&mut w, true, true);
+    assert_eq!(
+        w.ok("list_models", json!({})),
+        json!({"models": ["gpt-test", "gpt-small"]})
+    );
+    assert!(openai.seen("POST /oauth/revoke").is_empty());
+    assert_eq!(
+        client(&begin_chatgpt(&mut w, false)),
+        "dynamic_agent_client"
+    );
+}
+
+/// The ways a sign-in ends that say nothing against the saved registration, and the one that
+/// does without Cancel: leaving it for another account.
+#[test]
+fn only_giving_up_on_a_saved_chatgpt_registration_marks_it() {
+    let openai = ChatGpt::start();
+    let (home, service) = chatgpt_home("chatgpt-unmarked", &openai, None);
+    let mut w = Window::connect(&home);
+    sign_in_chatgpt(&mut w, &openai);
+    w.ok("sign_out_chatgpt", json!({}));
+    let client = |url: &str| query_param(url, "client_id").unwrap();
+    // A second click, a sign-out, a refusal in the browser and a refused code.
+    begin_chatgpt(&mut w, false);
+    assert_eq!(client(&begin_chatgpt(&mut w, false)), "oaiapp_1");
+    w.ok("sign_out_chatgpt", json!({}));
+    for what in ["error=access_denied", "code=bad-c0de"] {
+        let url = begin_chatgpt(&mut w, false);
+        assert_eq!(client(&url), "oaiapp_1", "{what}");
+        come_back(&mut w, &openai, &url, what);
+    }
+    // A service stopped while it waits.
+    assert_eq!(client(&begin_chatgpt(&mut w, false)), "oaiapp_1");
+    drop(w);
+    drop(service);
+    let _service = Service::start_with(&home, |c| {
+        c.env("BATE_CHATGPT_AUTH", &openai.base)
+            .env("BATE_CHATGPT_API", format!("{}/v1", openai.base));
+    });
+    let mut w = Window::connect(&home);
+    assert_eq!(client(&begin_chatgpt(&mut w, false)), "oaiapp_1");
+
+    begin_chatgpt(&mut w, true);
+    w.ok("cancel_chatgpt_sign_in", json!({}));
+    assert_eq!(
+        client(&begin_chatgpt(&mut w, false)),
+        "dynamic_agent_client"
+    );
+}
+
+#[test]
+fn a_new_registration_is_not_promised_when_the_chatgpt_mark_cannot_be_written() {
+    let openai = ChatGpt::start();
+    let (home, _service) = chatgpt_home("chatgpt-unwritten", &openai, Some("4000"));
+    let mut w = Window::connect(&home);
+    sign_in_chatgpt(&mut w, &openai);
+    w.ok("sign_out_chatgpt", json!({}));
+    rusqlite::Connection::open(home.join("app.db"))
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER no_mark BEFORE INSERT ON chatgpt_suspect \
+             BEGIN SELECT RAISE(ABORT, 'full'); END;",
+        )
+        .unwrap();
+    let said = "ChatGPT did not come back to Bate. If its page showed an error, choose Use \
+                another account.";
+    begin_chatgpt(&mut w, false);
+    let changed = w.wait_for(|f| f["type"] == "chatgpt_changed" && f["error"].is_string());
+    assert_eq!(changed["error"], said);
+    begin_chatgpt(&mut w, false);
+    w.send("cancel_chatgpt_sign_in", json!({}));
+    let changed = w.wait_for(|f| f["type"] == "chatgpt_changed" && f["error"].is_string());
+    assert_eq!(changed["error"], said);
+}
+
+#[test]
+fn the_log_of_a_failed_chatgpt_sign_in_holds_no_code_state_or_address() {
+    let openai = ChatGpt::start();
+    let (home, _service) = chatgpt_home("chatgpt-log", &openai, None);
+    let mut w = Window::connect(&home);
+    let url = begin_chatgpt(&mut w, false);
+    // The stand-in's refusal repeats the code, as a server may.
+    let changed = come_back(&mut w, &openai, &url, "code=bad-c0de&client_id=oaiapp_1");
+    let said = changed["error"].as_str().unwrap();
+    assert!(said.ends_with("): invalid_grant"), "{said}");
+    let url2 = begin_chatgpt(&mut w, false);
+    let state = query_param(&url2, "state").unwrap();
+    let what = format!("error=denied&error_description=see%20http%3A%2F%2Fx%2F%3Fstate%3D{state}");
+    come_back(&mut w, &openai, &url2, &what);
+    let log = || fs::read_to_string(home.join("logs/appd.log")).unwrap();
+    eventually("both failures are logged", || {
+        log().matches("ChatGPT sign-in failed").count() == 2
+    });
+    let log = log();
+    for secret in ["bad-c0de", &state, "http://x", "/authorize?"] {
+        assert!(!log.contains(secret), "{secret}: {log}");
+    }
+}
+
+#[test]
+fn a_renewal_that_ran_while_another_chatgpt_account_signed_in_is_ended_not_kept() {
+    let openai = ChatGpt::start();
+    let (home, _service) = chatgpt_home("chatgpt-renewing", &openai, None);
+    let mut w = Window::connect(&home);
+    sign_in_chatgpt(&mut w, &openai);
+    let held = openai.renewal.lock().unwrap();
+    // The access token is at its end: asking for the models renews it.
+    let asked = w.send("list_models", json!({}));
+    eventually("the renewal is under way", || {
+        !openai
+            .seen("POST /api/accounts/oauth/token")
+            .iter()
+            .filter(|r| r.contains("grant_type=refresh_token"))
+            .collect::<Vec<_>>()
+            .is_empty()
+    });
+    let url = begin_chatgpt(&mut w, true);
+    let changed = come_back(&mut w, &openai, &url, "code=c0de&client_id=oaiapp_2");
+    assert_eq!(changed["error"], Value::Null, "{changed}");
+    drop(held);
+    let reply = w.wait_for(|f| f["type"] == "response" && f["id"] == asked.as_str());
+    assert_eq!(reply["success"], false, "{reply}");
+    eventually("the renewed session is ended too", || {
+        openai
+            .seen("POST /oauth/revoke")
+            .iter()
+            .any(|r| r.contains("token=plan-rt-2"))
+    });
+    chatgpt_state(&mut w, true, true);
+    w.ok("sign_out_chatgpt", json!({}));
+    eventually("the new account was the one kept", || {
+        openai
+            .seen("POST /oauth/revoke")
+            .iter()
+            .any(|r| r.contains("token=other-rt") && r.contains("client_id=oaiapp_2"))
+    });
+}
+
+/// The browser comes back to `url` for the second account; nothing is waited for.
+fn call_back_for_another(openai: &ChatGpt, url: &str) {
+    *openai.nonce.lock().unwrap() = query_param(url, "nonce").unwrap();
+    let back = format!(
+        "{}?code=c0de&client_id=oaiapp_2&state={}",
+        query_param(url, "redirect_uri").unwrap(),
+        query_param(url, "state").unwrap()
+    );
+    assert_eq!(ureq::get(&back).call().unwrap().status(), 200);
+}
+
+/// How often the session of the refresh token `token` was ended.
+fn revoked(openai: &ChatGpt, token: &str) -> usize {
+    let token = format!("token={token}&");
+    (openai.seen("POST /oauth/revoke").iter())
+        .filter(|r| r.contains(&token))
+        .count()
+}
+
+#[test]
+fn a_chatgpt_sign_in_given_up_while_its_code_is_traded_changes_nothing() {
+    let openai = ChatGpt::start();
+    let (home, _service) = chatgpt_home("chatgpt-trading", &openai, None);
+    let mut w = Window::connect(&home);
+    for (n, end) in ["cancel", "sign out", "start anew"].into_iter().enumerate() {
+        sign_in_chatgpt(&mut w, &openai);
+        let held = openai.exchange.lock().unwrap();
+        let url = begin_chatgpt(&mut w, true);
+        call_back_for_another(&openai, &url);
+        eventually("the code is being traded", || {
+            let trades = openai.seen("POST /api/accounts/oauth/token");
+            trades.iter().filter(|r| r.contains("oaiapp_2")).count() == n + 1
+        });
+        // Given back while the trade is still held, not when it is over. Another test may take
+        // the freed port for a moment, so it is asked until nobody has it.
+        eventually(&format!("{end}: the port to be given back"), || {
+            std::net::TcpStream::connect(("127.0.0.1", callback_port(&url))).is_err()
+        });
+        let (signed_in, waiting) = match end {
+            "cancel" => {
+                w.ok("cancel_chatgpt_sign_in", json!({}));
+                (true, None)
+            }
+            "sign out" => {
+                w.ok("sign_out_chatgpt", json!({}));
+                (false, None)
+            }
+            _ => (true, Some(begin_chatgpt(&mut w, true))),
+        };
+        drop(held);
+        eventually("the unwanted session is ended", || {
+            revoked(&openai, "other-rt") == n + 1
+        });
+        // Whatever the attempt's end had to say came before this answer.
+        let id = w.send("get_chatgpt", json!({}));
+        let reply = w.wait_for(|f| {
+            assert!(f["type"] != "chatgpt_changed", "{end}: {f}");
+            f["type"] == "response" && f["id"] == id.as_str()
+        });
+        assert_eq!(
+            reply["data"],
+            json!({"signedIn": signed_in, "registered": true, "signingIn": waiting, "reusing": false}),
+            "{end}"
+        );
+        w.ok("cancel_chatgpt_sign_in", json!({}));
+    }
+}
+
+#[test]
+fn chatgpt_tokens_that_are_refused_or_cannot_be_saved_are_ended() {
+    let openai = ChatGpt::start();
+    let (home, _service) = chatgpt_home("chatgpt-unused", &openai, None);
+    let mut w = Window::connect(&home);
+    for (n, code) in ["noplan-c0de", "nonce-c0de"].into_iter().enumerate() {
+        let url = begin_chatgpt(&mut w, false);
+        let what = format!("code={code}&client_id=oaiapp_1");
+        let changed = come_back(&mut w, &openai, &url, &what);
+        assert!(changed["error"].is_string(), "{changed}");
+        eventually("the unused session is ended", || {
+            revoked(&openai, "plan-rt-1") == n + 1
+        });
+    }
+    let db = rusqlite::Connection::open(home.join("app.db")).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER unsaved BEFORE INSERT ON chatgpt BEGIN SELECT RAISE(FAIL, 'no'); END;",
+    )
+    .unwrap();
+    let url = begin_chatgpt(&mut w, false);
+    let changed = come_back(&mut w, &openai, &url, "code=c0de&client_id=oaiapp_1");
+    assert_eq!(changed["error"], "the sign-in could not be saved");
+    eventually("the session that was not saved is ended", || {
+        revoked(&openai, "plan-rt-1") == 3
+    });
+}
+
+#[test]
+fn a_model_list_of_the_chatgpt_account_left_behind_is_not_kept() {
+    build_engine();
+    let openai = ChatGpt::start();
+    let home = home("chatgpt-list");
+    let _service = Service::start_with(&home, |c| {
+        c.env_remove("APPD_ENGINE")
+            .env("BATE_CHATGPT_AUTH", &openai.base)
+            .env("BATE_CHATGPT_API", format!("{}/v1", openai.base));
+    });
+    let mut w = Window::connect(&home);
+    sign_in_chatgpt(&mut w, &openai);
+    let bot = w.create_bot();
+    let held = openai.listing.lock().unwrap();
+    // A bot with no model: the list of the plan is asked for before its first call.
+    w.ok("prompt", json!({"bot": bot, "nonce": "n1", "text": "hi"}));
+    eventually("the list is under way", || {
+        !openai.seen("GET /v1/models").is_empty()
+    });
+    let url = begin_chatgpt(&mut w, true);
+    let changed = come_back(&mut w, &openai, &url, "code=c0de&client_id=oaiapp_2");
+    assert_eq!(changed["error"], Value::Null, "{changed}");
+    drop(held);
+    let end = w.wait_for(|f| f["entry"]["type"] == "turn_end");
+    assert!(
+        (end["entry"]["error"].as_str()).is_some_and(|e| e.contains("sign-in changed")),
+        "{end}"
+    );
+    let bots = w.ok("list_bots", json!({}))["bots"].clone();
+    assert!(bots[0]["model"].is_null(), "{bots}");
+}
+
+#[test]
+fn a_chatgpt_sign_out_that_fails_leaves_the_waiting_sign_in() {
+    let openai = ChatGpt::start();
+    let home = home("chatgpt-no-sign-out");
+    let _service = start_asking(&home, |c| {
+        c.env("BATE_CHATGPT_AUTH", &openai.base)
+            .env("BATE_CHATGPT_API", format!("{}/v1", openai.base));
+    });
+    let mut w = Window::connect(&home);
+    for account in ["chatgpt.access", "chatgpt.refresh"] {
+        say_yes(&home, account);
+    }
+    sign_in_chatgpt(&mut w, &openai);
+    let url = begin_chatgpt(&mut w, true);
+    forget_yes(&home, "chatgpt.access");
+    forget_yes(&home, "chatgpt.refresh");
+    assert_eq!(
+        refused(&mut w, "sign_out_chatgpt", json!({})),
+        "keychain_waiting"
+    );
+    say_yes(&home, "chatgpt.access");
+    say_yes(&home, "chatgpt.refresh");
+    w.wait_for(|f| f["type"] == "keychain_changed");
+    assert_eq!(w.ok("get_chatgpt", json!({}))["signingIn"], url.as_str());
 }
 
 /// A stand-in for the release host: serves the files put in it, by path.
@@ -21391,10 +22128,12 @@ const ANSWERS_LATER: &[&str] = &[
     "prompt",
     "take_over_browser",
     "show_browser",
+    "stop_recording",
     "answer",
     "answer_secret",
     "steer",
     "abort",
+    "stop_agent",
     "delete_bot",
     "export_report",
     "set_model",
@@ -21429,6 +22168,7 @@ const ANSWERS_LATER: &[&str] = &[
     "mcp_call",
     "preview_plugin",
     "install_plugin",
+    "remove_plugin",
     "call_plugin_tool",
     "search_memory",
     "install_skill",
@@ -34700,7 +35440,8 @@ exit 1
     fs::set_permissions(&fake_shortcuts, fs::Permissions::from_mode(0o755)).unwrap();
     let _service = Service::start_with(&home, |c| {
         c.env("APPD_ENGINE", home.join("fake-engine"))
-            .env("BATE_SHORTCUTS", &fake_shortcuts);
+            .env("BATE_SHORTCUTS", &fake_shortcuts)
+            .env("APPD_LAN_PORT", "0");
     });
     let mut w = Window::connect(&home);
     let bot = w.create_bot();
@@ -35114,7 +35855,8 @@ printf 'wrote:%s' "$2" > "$4"
 fn a_device_on_the_network_cannot_approve_a_page_tool_card_but_can_deny_it() {
     let home = home("page-tool-lan-approval");
     let _service = Service::start_with(&home, |c| {
-        c.env("APPD_ENGINE", home.join("fake-engine"));
+        c.env("APPD_ENGINE", home.join("fake-engine"))
+            .env("APPD_LAN_PORT", "0");
     });
     let mut w = Window::connect(&home);
     let bot = w.create_bot();
@@ -45997,6 +46739,16 @@ fn mail_list(w: &mut Window, bot: &str) -> Vec<Value> {
         .clone()
 }
 
+/// Waits until `bot` has handed over `count` pieces of work. Each has a deadline of its own: they
+/// go one after another, and every one is a turn of another bot.
+fn handed_over(w: &mut Window, bot: &str, count: usize) {
+    for n in 1..=count {
+        eventually(&format!("handover {n} of {count}"), || {
+            mail_list(w, bot).len() >= n
+        });
+    }
+}
+
 /// The message from `from` to `to`, once `ready` holds of it.
 fn mail_when(
     w: &mut Window,
@@ -46573,6 +47325,7 @@ fn the_bound_on_one_request_holds_over_the_turns_its_answers_start() {
     turn_over(&mut w, &a);
     assert_eq!(mail_list(&mut w, &a).len(), 8);
     w.ok("set_paused", json!({"bot": b, "paused": false}));
+    handed_over(&mut w, &a, 20);
     eventually("the bound, or more than it", || {
         mail_list(&mut w, &a).len() > 20
             || history_of(&mut w, &a)
@@ -47324,6 +48077,7 @@ fn one_request_leads_to_a_bounded_number_of_handovers() {
         "prompt",
         json!({"bot": a, "nonce": "n1", "text": "flood Bo"}),
     );
+    handed_over(&mut w, &a, 20);
     assert_eq!(turn_over(&mut w, &a)["reason"], "done");
     assert_eq!(mail_list(&mut w, &a).len(), 20);
     let said = model.bodies().last().unwrap().to_string();
@@ -49664,6 +50418,7 @@ fn a_recording_keeps_nothing_typed_or_chosen_and_no_query() {
     w.ok("start_recording", json!({"bot": bot, "url": url}));
 
     let mut person = DevTools::connect(&home.join("browsers").join(&bot));
+    person.loaded(&url);
     person.eval(
         "document.body.innerHTML = '<label>Search<input id=q></label>\
          <label>Note<textarea id=t>old-note</textarea></label>\
@@ -49752,6 +50507,7 @@ fn a_recording_names_no_option_by_a_label_a_dropdown_or_a_long_id() {
     w.ok("start_recording", json!({"bot": bot, "url": site}));
 
     let mut person = DevTools::connect(&home.join("browsers").join(&bot));
+    person.loaded(&site);
     let long = "i".repeat(61);
     person.eval(&format!(
         "document.body.innerHTML = '<label>Password<input type=password>\
@@ -49801,6 +50557,213 @@ fn a_recording_names_no_option_by_a_label_a_dropdown_or_a_long_id() {
     ] {
         assert!(!draft.contains(gone), "{gone} in {draft}");
     }
+}
+
+#[test]
+fn a_click_still_on_its_way_when_stop_is_pressed_is_recorded() {
+    let (home, _service, mut w, bot) = browser_service("record-late");
+    w.ok("start_recording", json!({"bot": bot}));
+    fs::write(home.join("late"), "").unwrap();
+    let stopped = w.ok("stop_recording", json!({"bot": bot}));
+    assert_eq!(stopped["steps"], 1, "{stopped}");
+    let draft = stopped["markdown"].as_str().unwrap();
+    assert!(draft.contains("Click button \"Last\""), "{draft}");
+}
+
+#[test]
+fn stop_does_not_wait_for_a_stuck_browser_and_returns_what_was_recorded() {
+    let (home, _service, mut w, bot) = browser_service("record-hung");
+    fs::write(home.join("steps"), "2").unwrap();
+    w.ok(
+        "start_recording",
+        json!({"bot": bot, "url": "https://example.com/"}),
+    );
+    fs::write(home.join("hung"), "").unwrap();
+    // Answered at all: the window's own limit is far under a DevTools call's.
+    let stopped = w.ok("stop_recording", json!({"bot": bot}));
+    assert_eq!(stopped["steps"], 2, "{stopped}");
+    assert_eq!(row_of(&mut w)["recording"], Value::Null);
+    assert_eq!(row_of(&mut w)["browserTaken"], Value::Null);
+}
+
+/// A recording of two steps whose Stop will wait until the pipe `gate` is written to.
+fn gated_recording(name: &str) -> (Home, Service, Window, String, PathBuf) {
+    let (home, service, mut w, bot) = browser_service_with(name, |c| {
+        c.env("BATE_RECORD_FLUSH_MS", "60000");
+    });
+    fs::write(home.join("steps"), "2").unwrap();
+    w.ok(
+        "start_recording",
+        json!({"bot": bot, "url": "https://example.com/"}),
+    );
+    let gate = home.join("gate");
+    let made = std::process::Command::new("mkfifo").arg(&gate).status();
+    assert!(made.unwrap().success());
+    (home, service, w, bot, gate)
+}
+
+/// Lets the browser answer: returns once it has read the pipe.
+fn open_gate(gate: &Path) {
+    fs::write(gate, "go").unwrap();
+    fs::remove_file(gate).unwrap();
+}
+
+#[test]
+fn while_stop_waits_nothing_starts_over_it_and_a_discard_throws_it_away() {
+    let (_home, _service, mut w, bot, gate) = gated_recording("record-gated");
+    let stop = w.send("stop_recording", json!({"bot": bot}));
+    let twice = w.err("stop_recording", json!({"bot": bot}));
+    assert_eq!(twice["code"], "busy", "{twice}");
+    let again = w.err("start_recording", json!({"bot": bot}));
+    assert_eq!(again["code"], "busy", "{again}");
+    let gone = w.ok("stop_recording", json!({"bot": bot, "discard": true}));
+    assert_eq!(gone["discarded"], true, "{gone}");
+    open_gate(&gate);
+    let told = w.wait_for(|f| f["type"] == "response" && f["id"] == stop.as_str());
+    assert_eq!(told["success"], false, "{told}");
+    assert_eq!(told["code"], "bad_request", "{told}");
+}
+
+#[test]
+fn a_window_gone_while_stop_waits_leaves_the_recording_to_be_stopped_again() {
+    let (home, _service, mut w, bot, gate) = gated_recording("record-gone");
+    w.send("stop_recording", json!({"bot": bot}));
+    // Its Stop is taken in before it goes.
+    let twice = w.err("stop_recording", json!({"bot": bot}));
+    assert_eq!(twice["code"], "busy", "{twice}");
+    drop(w);
+    let mut w = Window::connect(&home);
+    open_gate(&gate);
+    // The browser's thread is through with the first Stop once it has done this.
+    w.ok("show_browser", json!({"bot": bot}));
+    assert_eq!(row_of(&mut w)["recording"], true);
+    let stopped = w.ok("stop_recording", json!({"bot": bot}));
+    assert_eq!(stopped["steps"], 2, "{stopped}");
+}
+
+#[test]
+fn with_no_world_known_stop_asks_the_page_nothing_of_the_services() {
+    let (home, _service, mut w, bot) = browser_service("record-cleared");
+    fs::write(home.join("cleared"), "").unwrap();
+    w.ok(
+        "start_recording",
+        json!({"bot": bot, "url": "https://example.com/"}),
+    );
+    w.ok("stop_recording", json!({"bot": bot}));
+    let asked = complete_lines(&home.join("eval.log"));
+    assert_eq!(asked.last().map(String::as_str), Some("0"), "{asked:?}");
+}
+
+/// A recording's browser without a window, which the bot may use.
+fn headless_recording(name: &str) -> (Home, Service, Window, String, String) {
+    let home = home(name);
+    let chrome = headless_chrome(&home);
+    let service = Service::start_with(&home, |c| {
+        c.env("APPD_ENGINE", home.join("fake-engine"))
+            .env("APPD_CHROME", &chrome)
+            .env("BATE_BROWSER_ALLOW_LOCAL", "1");
+    });
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    w.ok(
+        "set_permission",
+        json!({"bot": bot, "kind": "connector", "level": "always"}),
+    );
+    let (site, _seen) = web_site();
+    (home, service, w, bot, site)
+}
+
+#[test]
+fn what_was_typed_before_start_or_emptied_since_is_no_step() {
+    let (home, _service, mut w, bot, site) = headless_recording("record-held");
+    let stop = |w: &mut Window| {
+        let stopped = w.ok("stop_recording", json!({"bot": bot}));
+        stopped["markdown"].as_str().unwrap().to_owned()
+    };
+
+    // The bot's own key, before the recording: a new line in the text area.
+    for (nonce, what) in [
+        ("n1", format!("open {site}/show")),
+        ("n2", "press Enter 3".into()),
+    ] {
+        browse(&mut w, &home, &bot, nonce, &what);
+        w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "turn_end");
+    }
+    w.ok("start_recording", json!({"bot": bot}));
+    let draft = stop(&mut w);
+    assert!(!draft.contains("Type in"), "the bot's key: {draft}");
+
+    // The person types, and then starts to record.
+    let mut person = DevTools::connect(&home.join("browsers").join(&bot));
+    person.eval("document.getElementById('t').focus()");
+    person.type_text("before");
+    w.ok("start_recording", json!({"bot": bot}));
+    let draft = stop(&mut w);
+    assert!(!draft.contains("Type in"), "before Start: {draft}");
+
+    // The page empties the box, as a chat does when its message is sent.
+    w.ok("start_recording", json!({"bot": bot}));
+    person.eval("document.body.insertAdjacentHTML('beforeend', '<button id=next>Next</button>')");
+    person.eval("document.getElementById('t').focus()");
+    person.type_text("sent");
+    person.eval("document.getElementById('t').value = ''");
+    let draft = stop(&mut w);
+    assert!(!draft.contains("Type in"), "emptied: {draft}");
+
+    w.ok("start_recording", json!({"bot": bot}));
+    person.eval("document.getElementById('t').focus()");
+    person.type_text("sent");
+    person.eval("document.getElementById('t').value = ''");
+    person.click_on("next");
+    let draft = stop(&mut w);
+    assert!(draft.contains("Click button \"Next\""), "{draft}");
+    assert!(!draft.contains("Type in"), "emptied and left: {draft}");
+}
+
+#[test]
+fn a_field_of_a_frame_still_being_typed_in_at_stop_is_a_step() {
+    let (home, _service, mut w, bot, site) = headless_recording("record-framed");
+    w.ok("start_recording", json!({"bot": bot, "url": site}));
+    let mut person = DevTools::connect(&home.join("browsers").join(&bot));
+    person.loaded(&site);
+    person
+        .eval("document.body.innerHTML = '<iframe srcdoc=\"<input aria-label=Framed>\"></iframe>'");
+    let field = "document.querySelector('iframe').contentDocument.querySelector('input')";
+    eventually("the frame loading", || {
+        person.value(&format!("!!{field}")) == true
+    });
+    person.eval(&format!("{field}.focus()"));
+    person.type_text("framed-words");
+
+    let stopped = w.ok("stop_recording", json!({"bot": bot}));
+    let draft = stopped["markdown"].as_str().unwrap();
+    assert!(draft.contains("Type in \"Framed\""), "{draft}");
+    assert!(!draft.contains("framed-words"), "{draft}");
+}
+
+#[test]
+fn what_is_still_being_typed_at_stop_is_a_step_without_the_words() {
+    let home = home("record-typing");
+    let chrome = headless_chrome(&home);
+    let _service = Service::start_with(&home, |c| {
+        c.env("APPD_ENGINE", home.join("fake-engine"))
+            .env("APPD_CHROME", &chrome)
+            .env("BATE_BROWSER_ALLOW_LOCAL", "1");
+    });
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    let (site, _seen) = web_site();
+    w.ok("start_recording", json!({"bot": bot, "url": site}));
+    let mut person = DevTools::connect(&home.join("browsers").join(&bot));
+    person.loaded(&site);
+    person.eval("document.querySelector('input[name=q]').focus()");
+    person.type_text("typed-words");
+
+    let stopped = w.ok("stop_recording", json!({"bot": bot}));
+    let draft = stopped["markdown"].as_str().unwrap();
+    assert!(draft.contains("Type in \"Query\""), "{draft}");
+    assert_eq!(draft.matches("Type in").count(), 1, "{draft}");
+    assert!(!draft.contains("typed-words"), "{draft}");
 }
 
 #[test]
@@ -49886,6 +50849,19 @@ while True:
         # Blocks until the test writes to the pipe.
         with open(os.path.join(here, 'slow')) as gate:
             gate.read()
+    if method == 'Runtime.evaluate' and 'bateHeld()' in msg['params']['expression']:
+        # Held until the test writes to the pipe.
+        if os.path.exists(os.path.join(here, 'gate')):
+            with open(os.path.join(here, 'gate')) as gate:
+                gate.read()
+        # A stuck page: the question of a stopping recording is never answered.
+        if os.path.exists(os.path.join(here, 'hung')):
+            continue
+        # A click whose report is still on its way when Stop is pressed.
+        if os.path.exists(os.path.join(here, 'late')):
+            payload = json.dumps({'kind': 'click', 'url': 'https://example.com/', 'role': 'button', 'label': 'Last'})
+            send({'method': 'Runtime.bindingCalled', 'sessionId': 's1',
+                  'params': {'name': 'bateUser', 'payload': payload}})
     results = {
         'Target.getTargets': {'targetInfos': [{'targetId': 't1', 'type': 'page'}]},
         'Target.createTarget': {'targetId': 't1'},
@@ -49895,7 +50871,12 @@ while True:
         'Runtime.evaluate': {'result': {'value': 'complete'}},
     }
     result = results.get(method, {})
+    if method == 'Runtime.evaluate':
+        log('eval.log', msg['params']['expression'].split('\n')[0])
     if method == 'Page.navigate':
+        # The page's worlds are gone and no new one is known yet.
+        if os.path.exists(os.path.join(here, 'cleared')):
+            send({'method': 'Runtime.executionContextsCleared', 'sessionId': 's1', 'params': {}})
         if os.path.exists(os.path.join(here, 'navigate-fails')):
             result = {'errorText': 'net::ERR_TIMED_OUT'}
         elif os.path.exists(os.path.join(here, 'twice')):
@@ -49919,11 +50900,19 @@ while True:
 
 /// A service with [`plain_chrome`], a window, and a bot that may use its browser.
 fn browser_service(name: &str) -> (Home, Service, Window, String) {
+    browser_service_with(name, |_| {})
+}
+
+fn browser_service_with(
+    name: &str,
+    extra: impl FnOnce(&mut Command),
+) -> (Home, Service, Window, String) {
     let home = home(name);
     let chrome = plain_chrome(&home);
     let service = Service::start_with(&home, |c| {
         c.env("APPD_ENGINE", home.join("fake-engine"))
             .env("APPD_CHROME", &chrome);
+        extra(c);
     });
     let mut w = Window::connect(&home);
     let bot = w.create_bot();
@@ -50586,4 +51575,267 @@ fn a_refusal_of_an_earlier_pick_leaves_the_later_one() {
         bot_row(&mut w, &bot)["agentModels"]["model"] == "m0"
     });
     assert_eq!(bot_row(&mut w, &bot)["model"], "m2");
+}
+
+// ---- Plugins: the network limit, removal and the switch ----
+
+/// A plugin `net` that may reach `hosts`. `fetch` goes by the proxy it is given, `direct` goes
+/// round it, `slow` writes `started` in its folder and never answers.
+fn net_plugin(home: &Path, hosts: &[String]) -> PathBuf {
+    let dir = home.join("net-plugin");
+    fs::create_dir_all(&dir).unwrap();
+    let manifest = json!({
+        "id": "net", "name": "Net", "version": "1.0.0", "description": "Reaches hosts",
+        "scope": "bot", "server": {"command": "python3", "args": ["server.py"]},
+        "needs": {"hosts": hosts, "folders": [], "commands": ["python3"], "secrets": []}
+    });
+    fs::write(dir.join("manifest.json"), manifest.to_string()).unwrap();
+    let script = r#"import json, socket, sys, urllib.parse, urllib.request
+for line in sys.stdin:
+    message = json.loads(line)
+    if "id" not in message:
+        continue
+    result = {}
+    if message["method"] == "initialize":
+        result = {"protocolVersion": "2025-06-18", "capabilities": {"tools": {}},
+                  "serverInfo": {"name": "net", "version": "1"}}
+    elif message["method"] == "tools/list":
+        result = {"tools": [{"name": n, "description": n,
+                             "inputSchema": {"type": "object", "properties": {"url": {"type": "string"}}}}
+                            for n in ("fetch", "direct", "slow")]}
+    elif message["method"] == "tools/call":
+        name = message["params"]["name"]
+        url = message["params"]["arguments"].get("url", "")
+        if name == "slow":
+            open("started", "w").close()
+            continue
+        try:
+            if name == "fetch":
+                urllib.request.urlopen(url, timeout=5).read()
+            else:
+                at = urllib.parse.urlparse(url)
+                socket.create_connection((at.hostname, at.port), timeout=5).close()
+            said = "reached"
+        except OSError:
+            said = "blocked"
+        result = {"content": [{"type": "text", "text": "%s %s" % (name, said)}]}
+    print(json.dumps({"jsonrpc": "2.0", "id": message["id"], "result": result}), flush=True)
+"#;
+    fs::write(dir.join("server.py"), script).unwrap();
+    dir
+}
+
+fn install_net(w: &mut Window, home: &Path, hosts: &[String]) {
+    let dir = net_plugin(home, hosts);
+    w.ok("install_plugin", json!({"path": dir.to_str().unwrap()}));
+}
+
+/// A recipe that attaches `net` and reads nothing.
+const NET_RECIPE: &str = "---\nid: net-recipe\nname: Net\ndescription: d\nschedule:\n  frequency: daily\n  time: \"07:30\"\nplugins:\n  - net\n---\nFetch.\n";
+
+fn net_call(tool: &str, url: &str) -> Value {
+    json!({"plugin": "net", "tool": tool, "arguments": {"url": url}, "approved": true})
+}
+
+fn net_said(w: &mut Window, tool: &str, url: &str) -> String {
+    let result = w.ok("call_plugin_tool", net_call(tool, url));
+    result["content"][0]["text"].as_str().unwrap().to_owned()
+}
+
+#[test]
+fn a_plugin_reaches_only_the_hosts_of_its_manifest_by_both_ways_it_runs() {
+    build_engine();
+    let home = home("plugin-hosts");
+    let ((a, a_hits), (b, b_hits)) = (web(), web());
+    let (url_a, url_b) = (
+        format!("http://127.0.0.1:{a}/"),
+        format!("http://127.0.0.1:{b}/"),
+    );
+    let fetch = |id: &str, url: &str| tool_call_chunk(id, "net__fetch", json!({"url": url}));
+    let direct = tool_call_chunk("c3", "net__direct", json!({"url": url_b}));
+    let (url, requests) = scripted_model(vec![
+        fetch("c1", &url_a),
+        fetch("c2", &url_b),
+        direct,
+        done_chunk("Done."),
+        fetch("c4", &url_a),
+        done_chunk("Done."),
+    ]);
+    let _service = Service::start_with(&home, |c| {
+        c.env_remove("APPD_ENGINE")
+            .env_remove("BATE_MODEL_API_KEY")
+            .env("BATE_MODEL_BASE_URL", &url);
+    });
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    w.ok("set_model", json!({"bot": bot, "model": "m1"}));
+    install_net(&mut w, &home, &[format!("127.0.0.1:{a}")]);
+    let hits = |n: &std::sync::atomic::AtomicUsize| n.load(std::sync::atomic::Ordering::SeqCst);
+
+    // The service's own worker.
+    assert_eq!(net_said(&mut w, "fetch", &url_a), "fetch reached");
+    assert_eq!(net_said(&mut w, "fetch", &url_b), "fetch blocked");
+    // Going round the proxy is refused by the system, for the allowed host too.
+    assert_eq!(net_said(&mut w, "direct", &url_a), "direct blocked");
+    assert_eq!(net_said(&mut w, "direct", &url_b), "direct blocked");
+    assert_eq!((hits(&a_hits), hits(&b_hits)), (1, 0));
+
+    // Attached to a bot by a recipe: its engine, whose own network is open, is held the same.
+    w.ok(
+        "install_recipe",
+        json!({"bot": bot, "markdown": NET_RECIPE}),
+    );
+    w.ok(
+        "set_permission",
+        json!({"bot": bot, "kind": "connector", "level": "always"}),
+    );
+    say(&mut w, &bot, "n1", "go");
+    let asked: Vec<Value> = requests.try_iter().collect();
+    let last = asked[3].to_string();
+    for said in ["fetch reached", "fetch blocked", "direct blocked"] {
+        assert!(last.contains(said), "{said}: {last}");
+    }
+    assert_eq!((hits(&a_hits), hits(&b_hits)), (2, 0));
+
+    // A limit of the bot's own holds the plugin too: what only the plugin lists is not reached.
+    w.ok(
+        "set_network",
+        json!({"bot": bot, "hosts": [format!("127.0.0.1:{b}")]}),
+    );
+    wait_for_stop(&mut w);
+    say(&mut w, &bot, "n2", "again");
+    let asked: Vec<Value> = requests.try_iter().collect();
+    let last = &asked[1];
+    let answered = last["messages"].as_array().unwrap();
+    let answered = answered.iter().rfind(|m| m["role"] == "tool").unwrap();
+    assert!(answered.to_string().contains("fetch blocked"), "{answered}");
+    assert_eq!((hits(&a_hits), hits(&b_hits)), (2, 0));
+}
+
+#[test]
+fn removing_a_plugin_ends_its_running_call_and_leaves_a_persons_connector_of_its_name() {
+    let home = home("plugin-remove");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let (attached, own) = (w.create_bot(), w.create_bot());
+    install_net(&mut w, &home, &[]);
+    w.ok(
+        "install_recipe",
+        json!({"bot": attached, "markdown": NET_RECIPE}),
+    );
+    let theirs = json!({"name": "net", "enabled": true,
+        "transport": {"type": "stdio", "command": "/bin/cat", "args": []}});
+    w.ok("set_connector", json!({"bot": own, "connector": theirs}));
+    let listed = w.ok("list_plugins", json!({}))["plugins"][0].clone();
+    assert_eq!(listed["usedBy"], json!([attached]), "{listed}");
+
+    let mut caller = Window::connect(&home);
+    let call = caller.send("call_plugin_tool", net_call("slow", ""));
+    eventually("the call to reach the plugin", || {
+        home.join("plugin-data/net/started").exists()
+    });
+    let removed = w.ok("remove_plugin", json!({"plugin": "net"}));
+    assert_eq!(removed["detachedFrom"], json!([attached]), "{removed}");
+    let ended = caller.wait_for(|f| f["type"] == "response" && f["id"] == call.as_str());
+    assert_eq!(ended["success"], false, "{ended}");
+    assert!(
+        ended["error"]
+            .as_str()
+            .unwrap()
+            .contains("removed or switched off"),
+        "{ended}"
+    );
+
+    assert!(!home.join("plugins/net").exists());
+    let after = w.ok("list_plugins", json!({}));
+    assert_eq!(after["plugins"], json!([]), "{after}");
+    assert_eq!(after["runningCount"], 0, "{after}");
+    let connectors = |w: &mut Window, bot: &str| {
+        w.ok("list_connectors", json!({"bot": bot}))["connectors"].clone()
+    };
+    assert_eq!(connectors(&mut w, &attached), json!([]));
+    assert_eq!(
+        connectors(&mut w, &own)[0]["transport"]["command"],
+        "/bin/cat"
+    );
+    // Again, and for a plugin there never was: an error that says so, and nothing changed.
+    for plugin in ["net", "never-there"] {
+        let again = w.err("remove_plugin", json!({"plugin": plugin}));
+        assert_eq!(again["code"], "no_such_plugin", "{again}");
+    }
+    assert_eq!(
+        connectors(&mut w, &own)[0]["transport"]["command"],
+        "/bin/cat"
+    );
+
+    // A removal that was cut short after the folder was moved aside is finished by the next.
+    let left = home.join("plugins/.removed-net.0011");
+    fs::create_dir_all(&left).unwrap();
+    w.ok("remove_plugin", json!({"plugin": "net"}));
+    assert!(!left.exists());
+}
+
+#[test]
+fn a_switched_off_plugin_is_refused_and_stays_off_after_a_restart() {
+    let home = home("plugin-off");
+    let service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    install_net(&mut w, &home, &[]);
+    w.ok(
+        "install_recipe",
+        json!({"bot": bot, "markdown": NET_RECIPE}),
+    );
+    // The change is told to an open window, ahead of the answer.
+    w.send(
+        "set_plugin_enabled",
+        json!({"plugin": "net", "enabled": false}),
+    );
+    w.wait_for(|f| f["type"] == "plugins_changed");
+    drop((w, service));
+
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let row = w.ok("list_plugins", json!({}))["plugins"][0].clone();
+    assert_eq!(row["enabled"], false, "{row}");
+    assert_eq!(row["usedBy"], json!([bot]), "{row}");
+    let connector = w.ok("list_connectors", json!({"bot": bot}))["connectors"][0].clone();
+    assert_eq!(connector["error"], "its add-on is switched off");
+    assert_eq!(connector["health"], "switched_off", "{connector}");
+    let refused = w.err("call_plugin_tool", net_call("fetch", "http://127.0.0.1:1/"));
+    assert_eq!(refused["code"], "plugin_disabled", "{refused}");
+    let refused = w.err(
+        "install_recipe",
+        json!({"bot": bot, "markdown": NET_RECIPE}),
+    );
+    assert_eq!(refused["code"], "plugin_disabled", "{refused}");
+    // Installing it again does not switch it on.
+    install_net(&mut w, &home, &[]);
+    assert_eq!(
+        w.ok("list_plugins", json!({}))["plugins"][0]["enabled"],
+        false
+    );
+
+    w.ok(
+        "set_plugin_enabled",
+        json!({"plugin": "net", "enabled": true}),
+    );
+    assert_eq!(
+        net_said(&mut w, "fetch", "http://127.0.0.1:1/"),
+        "fetch blocked"
+    );
+}
+
+#[test]
+fn a_brief_action_of_a_switched_off_plugin_is_refused_and_stays_to_approve() {
+    let home = home("plugin-off-brief");
+    let (_service, mut w, bot) = briefing(&home, &[json!([send_action("s")])]);
+    let card = next_brief(&mut w, &bot, "n1");
+    w.ok(
+        "set_plugin_enabled",
+        json!({"plugin": "probe", "enabled": false}),
+    );
+    let refused = w.err("act_brief", decide(&bot, &card, "s", "approve", 1));
+    assert_eq!(refused["code"], "plugin_disabled", "{refused}");
+    assert_eq!(action_of(&mut w, &bot, &card, "s")["status"], "pending");
 }

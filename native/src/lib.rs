@@ -78,6 +78,8 @@ pub mod pane;
 #[cfg(feature = "gui")]
 pub mod plugins;
 #[cfg(feature = "gui")]
+pub mod pointed;
+#[cfg(feature = "gui")]
 pub mod settings;
 #[cfg(feature = "gui")]
 pub mod settings_devices;
@@ -143,6 +145,8 @@ pub mod channels;
 pub mod first_run;
 #[cfg(feature = "gui")]
 pub mod handover;
+#[cfg(feature = "gui")]
+pub mod helpers;
 #[cfg(feature = "gui")]
 pub mod mail;
 #[cfg(feature = "gui")]

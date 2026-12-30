@@ -70,8 +70,7 @@ pub fn view(
         .gap(SPACE_3)
         .pad(SPACE_4)
         .radius(RADIUS_L)
-        .fill(k.bg_raised)
-        .border(1.0, k.border)
+        .fill(k.bg_card)
         .child(
             col()
                 .child(line(

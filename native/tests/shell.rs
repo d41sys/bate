@@ -1392,6 +1392,73 @@ fn a_model_that_can_be_reached_shows_no_first_run() {
 }
 
 #[test]
+fn the_first_run_offers_another_account_and_shows_a_waiting_sign_in() {
+    let mut s = first_run();
+    assert!(!has_key(&mut s.w.rt, "first-run-another"));
+    let state = Arc::new(Mutex::new(
+        json!({"signedIn": false, "registered": true, "signingIn": null}),
+    ));
+    let answered = Arc::clone(&state);
+    s.w.service.answer_with("get_chatgpt", move |_, _| {
+        answered.lock().expect("lock").clone()
+    });
+    let changed = |s: &mut Shell, waiting: Value| {
+        state.lock().expect("lock")["signingIn"] = waiting.clone();
+        s.w.service.send(json!({"type": "chatgpt_changed"}));
+        settle(&mut s.w.rt, |a| {
+            a.state
+                .pages
+                .get("shell:chatgpt")
+                .is_some_and(|c| c["signingIn"] == waiting && c["registered"] == true)
+                && a.state.idle()
+        });
+        s.w.rt.finish_rows();
+    };
+    changed(&mut s, json!(null));
+    press(&mut s.w, "first-run-another");
+    let sent = s.w.service.wait_request(|r| r["type"] == "sign_in_chatgpt");
+    assert_eq!(sent["another"], true);
+
+    state.lock().expect("lock")["reusing"] = json!(true);
+    changed(&mut s, json!("https://auth.example.net/waiting"));
+    assert!(shows(&mut s.w.rt, "Waiting for your browser…"));
+    assert!(shows(
+        &mut s.w.rt,
+        "If the page shows an error, cancel and sign in again."
+    ));
+    assert!(!has_key(&mut s.w.rt, "first-run-chatgpt"));
+    for key in ["first-run-reopen", "first-run-another", "first-run-cancel"] {
+        assert!(has_key(&mut s.w.rt, key), "{key}");
+    }
+    press(&mut s.w, "first-run-cancel");
+    s.w.service
+        .wait_request(|r| r["type"] == "cancel_chatgpt_sign_in");
+    changed(&mut s, json!(null));
+    assert!(has_key(&mut s.w.rt, "first-run-chatgpt"));
+}
+
+#[test]
+fn a_failed_chatgpt_sign_in_is_gone_from_the_card_and_settings_with_the_next_news() {
+    let mut s = first_run();
+    let why = "ChatGPT did not come back to Bate.";
+    s.w.service
+        .send(json!({"type": "chatgpt_changed", "error": why}));
+    settle(&mut s.w.rt, |a| {
+        a.state.pages.saves.error("settings:run:chatgpt") == Some(why) && a.state.idle()
+    });
+    s.w.rt.finish_rows();
+    assert!(shows(&mut s.w.rt, why));
+    // A new attempt or a success, begun here or elsewhere: its frame has no error.
+    s.w.service
+        .send(json!({"type": "chatgpt_changed", "error": null}));
+    settle(&mut s.w.rt, |a| {
+        a.state.pages.saves.error("settings:run:chatgpt").is_none() && a.state.idle()
+    });
+    s.w.rt.finish_rows();
+    assert!(!shows(&mut s.w.rt, why));
+}
+
+#[test]
 fn sign_in_with_chatgpt_asks_the_service_and_opens_the_address_it_gives() {
     let mut s = first_run();
     press(&mut s.w, "first-run-chatgpt");
@@ -2002,7 +2069,7 @@ fn a_card_taller_than_its_window_keeps_the_main_button_in_view_and_says_that_it_
     let mut s = shell_from(Setup {
         signed_in: false,
         bots: false,
-        size: (640.0, 560.0),
+        size: (640.0, 640.0),
         ..Setup::new()
     });
     assert!(!has_key(&mut s.w.rt, "first-run-more"), "it all fits");
@@ -2014,7 +2081,18 @@ fn a_card_taller_than_its_window_keeps_the_main_button_in_view_and_says_that_it_
         s.w.rt.advance(1.0 / 60.0);
     }
     let button = by_key(&mut s.w.rt, "claude-use");
-    assert!(button.y >= 0.0 && button.y + button.h <= 560.0);
+    assert!(button.y >= 0.0 && button.y + button.h <= 640.0);
+    assert!(has_key(&mut s.w.rt, "first-run-more"));
+}
+
+#[test]
+fn a_first_run_too_high_for_its_window_says_that_there_is_more_below() {
+    let mut s = shell_from(Setup {
+        signed_in: false,
+        bots: false,
+        size: (640.0, 480.0),
+        ..Setup::new()
+    });
     assert!(has_key(&mut s.w.rt, "first-run-more"));
 }
 
@@ -2227,6 +2305,7 @@ fn a_quiet_notifier_says_nothing_and_a_window_not_made_ready_is_not_followed() {
                         secret: None,
                         folder: None,
                         asked_by: None,
+                        agent: None,
                         risk: None,
                     }
                 ),
@@ -2668,10 +2747,9 @@ fn a_question_sent_and_then_closed_does_not_come_back_as_unsent() {
     let p = open_panel(&mut s);
     panel_type(&p, "Which plums?");
     panel_press(&p, "quick-send");
-    let service = &s.w.service;
-    settle(&mut p.runtime(), |_| {
-        !requests_of(service, "prompt").is_empty()
-    });
+    // It goes when its conversation has been made and its picture taken.
+    settle(&mut p.runtime(), |a| !a.state.sending.is_empty());
+    s.w.service.wait_request(|r| r["type"] == "prompt");
     assert!(p.runtime().key_down(&KeyEvent::new("Escape")));
     let q = open_panel(&mut s);
     assert_eq!(

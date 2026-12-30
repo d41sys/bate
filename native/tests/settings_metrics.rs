@@ -14,9 +14,9 @@ use native::window::settle;
 use serde_json::json;
 use support::*;
 
-/// A group's rows are on the kit's card: its 1px line, then the padding.
-const CARD_SIDE: f32 = 17.0;
-const CARD_TOP: f32 = 9.0;
+/// A group's rows are on a card with no line: its padding, at the sides and at the top.
+const CARD_SIDE: f32 = 16.0;
+const CARD_TOP: f32 = 8.0;
 use weft_gfx::Cmd;
 
 const PAGE: (f32, f32) = (1568.0, 917.0);
@@ -156,12 +156,9 @@ fn the_first_row_of_the_list_is_centred_on_the_first_heading_and_the_list_stays_
     let mut w = shown();
     let heading = under(&mut w, "group-appearance", "Appearance");
     let first = by_key(&mut w.rt, "settings-nav-appearance");
-    let margin_top = px(&words(&rule(".settings nav", "margin"))[0]);
-    let (_, leading) = body_font();
-    // The list starts `margin_top` below the heading's top, and its first row is a control high.
     close(
         (first.y + first.h / 2.0) - (heading.y + heading.h / 2.0),
-        margin_top + px(&rule(".row.plain", "min-height")) / 2.0 - leading / 2.0,
+        0.0,
         "the first row against the first heading",
     );
     press(&mut w, "settings-nav-report");
@@ -189,12 +186,12 @@ fn a_group_has_the_heading_the_space_and_the_rows_of_the_stylesheet() {
         px(&rule("h2", "line-height")),
         "a group's heading",
     );
-    // `h2` has `--space-1` under it, and the row has its padding.
+    // `h2` has `--space-2` under it, and the row has its padding.
     let title = under(&mut w, "group-appearance", "Colours");
     let row_pad = px(&words(&rule(".setting", "padding"))[0]);
     close(
         title.y - (heading.y + heading.h),
-        px(&words(&rule(".group > h2", "margin"))[2]) + row_pad + CARD_TOP,
+        native::tokens::SPACE_2 + row_pad + CARD_TOP,
         "the room between a heading and its first row",
     );
     is_text(&mut w, title, "Colours", size, line, "a row's name");
@@ -227,8 +224,9 @@ fn a_row_of_settings_has_the_height_the_lines_and_the_control_at_its_end_of_the_
     let small_line = px(&rule(".what > small", "line-height"));
     let small_size = px(&rule("small", "font-size"));
     let pad = px(&words(&rule(".setting", "padding"))[0]);
-    // "Signed in" has one line of hint: its row is those two lines and the padding, if that is
-    // more than the row's minimum height.
+    // Beside its two buttons, the hint of "Signed in" takes two lines: its row is the name, those
+    // lines and the padding, if that is more than the row's minimum height.
+    let hint_h = 2.0 * small_line;
     let name = under(&mut w, "group-chatgpt", "Signed in");
     is_text(&mut w, name, "Signed in", size, line, "a row's name");
     let hint = under(
@@ -241,24 +239,25 @@ fn a_row_of_settings_has_the_height_the_lines_and_the_control_at_its_end_of_the_
         hint,
         "Every bot runs on your ChatGPT plan, not on the model server.",
         small_size,
-        small_line,
-        "a row's small line",
+        hint_h,
+        "a row's small lines",
     );
     close(
         hint.y - (name.y + name.h),
         0.0,
         "the small line follows the name",
     );
-    let row_h = (line + small_line + 2.0 * pad).max(px(&rule(".setting", "min-height")));
+    let row_h = (line + hint_h + 2.0 * pad).max(px(&rule(".setting", "min-height")));
     let button = by_key(&mut w.rt, "settings-sign-out");
+    let last = by_key(&mut w.rt, "settings-another");
     let group = by_key(&mut w.rt, "group-chatgpt");
-    // The control is at the row's end, and centred on it.
+    // The controls are at the row's end, and centred on it.
     close(
-        button.x + button.w,
+        last.x + last.w,
         group.x + group.w - CARD_SIDE,
-        "the control is at the row's end",
+        "the last control is at the row's end",
     );
-    let row_top = name.y - pad - ((row_h - (line + small_line + 2.0 * pad)) / 2.0);
+    let row_top = name.y - pad - ((row_h - (line + hint_h + 2.0 * pad)) / 2.0);
     close(
         button.y + button.h / 2.0,
         row_top + row_h / 2.0,
@@ -519,7 +518,7 @@ fn a_note_and_an_error_are_the_size_and_have_the_room_of_the_stylesheet() {
     let pad = px(&words(&rule(".group-rows > p", "padding"))[0]);
     close(
         ask.y - (heading.y + heading.h),
-        px(&words(&rule(".group > h2", "margin"))[2]) + pad + CARD_TOP,
+        native::tokens::SPACE_2 + pad + CARD_TOP,
         "the room above a note",
     );
     close(

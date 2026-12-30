@@ -408,7 +408,7 @@ pub struct Mail {
     pub error: Option<String>,
     pub at_ms: u64,
     /// The message its sender was answering when it sent this one (see `mail_askers`).
-    #[serde(skip)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub parent: Option<i64>,
     /// The acceptance command that came with it, and how it went.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -444,7 +444,6 @@ pub struct Mail {
     #[serde(skip)]
     pub why: Option<String>,
     /// The first handover of the person's request it is part of.
-    #[serde(skip)]
     pub request: i64,
     /// It was asked in a room of chosen bots, or for work that was: a device is not shown it.
     #[serde(skip)]
@@ -675,6 +674,7 @@ CREATE TABLE IF NOT EXISTS bot_providers(bot TEXT PRIMARY KEY REFERENCES bots(id
 CREATE TABLE IF NOT EXISTS shortcuts_folder(id INTEGER PRIMARY KEY CHECK (id = 1), folder TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS quick_ask(id INTEGER PRIMARY KEY CHECK (id = 1), shortcut TEXT NOT NULL, selection INTEGER NOT NULL, screenshot INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS chatgpt(id INTEGER PRIMARY KEY CHECK (id = 1), host_id TEXT NOT NULL, client_id TEXT NOT NULL, access_token TEXT NOT NULL, refresh_token TEXT NOT NULL, expires_ms INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS chatgpt_suspect(id INTEGER PRIMARY KEY CHECK (id = 1), client_id TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS channels(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, kind TEXT NOT NULL, token TEXT NOT NULL, allow_groups INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(bot, kind));
 CREATE TABLE IF NOT EXISTS chats(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, kind TEXT NOT NULL, chat TEXT NOT NULL, name TEXT NOT NULL, sender TEXT NOT NULL DEFAULT '', PRIMARY KEY(bot, kind, chat));
 CREATE TABLE IF NOT EXISTS mail(seq INTEGER PRIMARY KEY AUTOINCREMENT, from_bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, to_bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, text TEXT NOT NULL, state TEXT NOT NULL, answer TEXT, error TEXT, at INTEGER NOT NULL, parent INTEGER, check_cmd TEXT, check_state TEXT, check_note TEXT NOT NULL DEFAULT '', check_out TEXT NOT NULL DEFAULT '', call TEXT, from_conversation TEXT, to_conversation TEXT, tokens INTEGER NOT NULL DEFAULT 0, unreported INTEGER NOT NULL DEFAULT 0, cap INTEGER, round INTEGER NOT NULL DEFAULT 0, cancelled INTEGER NOT NULL DEFAULT 0, untold INTEGER NOT NULL DEFAULT 0, request INTEGER NOT NULL DEFAULT 0, in_room INTEGER NOT NULL DEFAULT 0, why TEXT);
@@ -4234,6 +4234,29 @@ impl Store {
                 params![s.host_id, s.client_id, access.unwrap_or_default(), refresh.unwrap_or_default(), expires],
             )
             .map(drop)
+    }
+
+    /// The registration a ChatGPT sign-in was given up on with no word from the browser: it may
+    /// be one OpenAI refuses on its own page, so the next sign-in does not use it.
+    pub fn chatgpt_suspect(&self) -> Result<Option<String>> {
+        self.0
+            .query_row(
+                "SELECT client_id FROM chatgpt_suspect WHERE id = 1",
+                [],
+                |r| r.get(0),
+            )
+            .optional()
+    }
+
+    pub fn set_chatgpt_suspect(&self, client_id: Option<&str>) -> Result<()> {
+        match client_id {
+            Some(id) => self.0.execute(
+                "INSERT OR REPLACE INTO chatgpt_suspect (id, client_id) VALUES (1, ?1)",
+                [id],
+            ),
+            None => self.0.execute("DELETE FROM chatgpt_suspect", []),
+        }
+        .map(drop)
     }
 
     pub fn delete_provider(&self) -> Result<()> {

@@ -189,10 +189,14 @@ fn a_refused_call_is_not_named_as_done_however_long_its_command_is() {
         })
         .expect("the row"),
     );
-    let message = by_text(&mut rt, "Do it.");
+    let band = find(&tree, &|n| {
+        n["key"].as_str().is_some_and(|k| k.starts_with("said-"))
+    })
+    .map(bounds_of)
+    .expect("the person's message, as wide as the column");
     assert!(
-        row.x + row.w <= message.x + message.w + 24.0,
-        "{row:?} runs past the column, {message:?}"
+        row.x + row.w <= band.x + band.w + 0.5,
+        "{row:?} runs past the column, {band:?}"
     );
 }
 
@@ -402,7 +406,7 @@ fn the_context_ring_is_wefts_and_says_its_share_to_the_keyboard() {
 }
 
 #[test]
-fn title_tabs_and_messages_start_on_one_edge() {
+fn title_tabs_and_messages_start_on_one_edge_where_they_are_over_one_another() {
     let data = transcript(
         "b6",
         vec![
@@ -412,7 +416,7 @@ fn title_tabs_and_messages_start_on_one_edge() {
             end("done"),
         ],
     );
-    let (_service, mut rt) = open_at(data, "b6", (1280.0, 800.0));
+    let (_service, mut rt) = open_at(data, "b6", (1000.0, 800.0));
     let title = by_key(&mut rt, native::pages::TITLE);
     let tab = by_text(&mut rt, "Chat");
     let reply = by_text(&mut rt, "Here it is.");
@@ -472,7 +476,7 @@ fn a_failed_turn_reads_as_a_failure() {
 }
 
 #[test]
-fn an_opened_run_has_one_border_round_a_thing_and_cuts_no_line() {
+fn an_opened_run_has_no_border_and_cuts_no_line() {
     let long: String = (1..30).map(|i| format!("row {i:02}\n")).collect();
     let data = transcript(
         "b6",
@@ -508,7 +512,7 @@ fn an_opened_run_has_one_border_round_a_thing_and_cuts_no_line() {
                     && rect.x + rect.w >= output.x + output.w - 0.5)
         })
         .count();
-    assert_eq!(around, 1, "boxes round the output");
+    assert_eq!(around, 0, "boxes round the output");
     let body = find(&rt.tree(), &|n| {
         n["key"]
             .as_str()
@@ -608,7 +612,30 @@ fn the_question_before_a_delete_shuts_both_ways() {
 #[test]
 fn the_project_dialog_shuts_both_ways() {
     let (_service, mut rt) = open(Data::sample(), "b1");
-    shuts_both_ways(&mut rt, "new-project", "project-dialog");
+    rt.update(|app, _| app.go(native::app::Screen::Projects));
+    rest(&mut rt);
+    shuts_both_ways(&mut rt, native::projects::NEW, "project-dialog");
+}
+
+#[test]
+fn what_the_plus_of_the_sidebar_opens_gives_the_keyboard_back_to_it() {
+    let (_service, mut rt) = open(Data::sample(), "b1");
+    for item in ["new-menu:1", "new-menu:2"] {
+        assert!(rt.focus("new"));
+        assert!(rt.key_down(&KeyEvent::new("Enter")));
+        rest(&mut rt);
+        press_key(&mut rt, item);
+        rest(&mut rt);
+        assert_ne!(rt.focused().as_ref().map(|k| k.as_str()), Some("new"));
+        assert!(rt.key_down(&KeyEvent::new("Escape")));
+        rest(&mut rt);
+        rt.advance(1.0);
+        assert_eq!(
+            rt.focused().as_ref().map(|k| k.as_str()),
+            Some("new"),
+            "{item}"
+        );
+    }
 }
 
 #[test]
@@ -989,7 +1016,8 @@ fn a_button_that_cannot_be_pressed_yet_is_not_faded() {
     let (_service, mut rt) = open(Data::sample(), "b1");
     let send = by_key(&mut rt, "send");
     assert!(!faded(&mut rt, send), "Send");
-    press_key(&mut rt, "new-project");
+    press_key(&mut rt, "new");
+    press_key(&mut rt, "new-menu:1");
     let add = by_key(&mut rt, "dialog-add-name");
     assert!(!faded(&mut rt, add), "Add");
 }
@@ -1011,23 +1039,34 @@ fn before_the_context_is_known_its_control_shows_an_empty_ring() {
     assert!(ring);
 }
 
-/// Whether a line is drawn round `area`.
-fn outlined(rt: &mut Runtime<App>, area: Bounds) -> bool {
-    rt.frame().cmds.iter().any(|c| {
-        matches!(c, Cmd::Border { rect, .. }
-            if (rect.x - area.x).abs() < 1.0 && (rect.w - area.w).abs() < 1.0
-                && (rect.y - area.y).abs() < 1.0)
+/// The colour of the words in `area`.
+fn words_color(rt: &mut Runtime<App>, area: Bounds) -> Option<weft::Color> {
+    rt.frame().cmds.iter().find_map(|c| match c {
+        Cmd::Text { origin, colors, .. }
+            if origin.x >= area.x
+                && origin.x <= area.x + area.w
+                && origin.y >= area.y
+                && origin.y <= area.y + area.h =>
+        {
+            colors.first().copied()
+        }
+        _ => None,
     })
 }
 
 #[test]
 fn a_button_that_cannot_be_pressed_yet_is_told_apart_from_one_that_can() {
     let (_service, mut rt) = open(Data::sample(), "b1");
-    press_key(&mut rt, "new-project");
+    press_key(&mut rt, "new");
+    press_key(&mut rt, "new-menu:1");
+    // Only words in sight are drawn.
+    rt.update(|_, act| act.scroll_into_view("dialog-add-name"));
+    native::window::rest(&mut rt);
     let add = by_key(&mut rt, "dialog-add-name");
     let cancel = by_key(&mut rt, native::projects::CANCEL);
-    assert!(outlined(&mut rt, add), "the one that waits is an outline");
-    assert!(!outlined(&mut rt, cancel), "the one that can is filled");
+    let k = native::tokens::Tokens::of(weft::Scheme::Light);
+    assert_eq!(words_color(&mut rt, add), Some(k.fg_muted), "it waits");
+    assert_eq!(words_color(&mut rt, cancel), Some(k.fg), "it can");
 }
 
 #[test]

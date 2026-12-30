@@ -52,7 +52,7 @@ fn first_row(w: &mut World) -> String {
 
 #[test]
 fn the_crumb_is_as_high_as_a_control_and_as_wide_as_its_name() {
-    let mut w = chat("b1");
+    let mut w = page_sized((1000.0, 760.0));
     let crumb = by_key(&mut w.rt, "crumb");
     close(crumb.h, token("control-h"), "the crumb's height");
     // No padding: the name starts on the header's one left edge.
@@ -68,7 +68,8 @@ fn the_crumb_is_as_high_as_a_control_and_as_wide_as_its_name() {
 #[test]
 fn the_dialog_is_a_thread_wide_card_padded_by_a_sheets_side_with_a_title_and_buttons() {
     let mut w = made_up();
-    press(&mut w, "new-project");
+    press(&mut w, "new");
+    press(&mut w, "new-menu:1");
     let card = by_key(&mut w.rt, "project-dialog");
     close(card.w, token("thread-w"), "the card's width");
     let form = rule(".sheet > form", "padding");

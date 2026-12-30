@@ -1,4 +1,6 @@
-use proto::{CheckResult, ConnectorHealthState, ContextReport, Event, Op, Tokens, TurnEnd};
+use proto::{
+    AgentState, CheckResult, ConnectorHealthState, ContextReport, Event, Op, Tokens, TurnEnd,
+};
 use serde_json::Map;
 use std::collections::BTreeSet;
 
@@ -11,6 +13,7 @@ enum OpKind {
     Prompt,
     Steer,
     Abort,
+    StopAgent,
     Answer,
     SetModel,
     FallbackModel,
@@ -51,6 +54,7 @@ impl OpKind {
         Self::Prompt,
         Self::Steer,
         Self::Abort,
+        Self::StopAgent,
         Self::Answer,
         Self::SetModel,
         Self::FallbackModel,
@@ -104,6 +108,9 @@ impl OpKind {
                 text: String::new(),
             },
             Self::Abort => Op::Abort,
+            Self::StopAgent => Op::StopAgent {
+                agent: String::new(),
+            },
             Self::Answer => Op::Answer {
                 question: String::new(),
                 choice: String::new(),
@@ -223,6 +230,7 @@ impl OpKind {
             Op::Prompt { .. } => Self::Prompt,
             Op::Steer { .. } => Self::Steer,
             Op::Abort => Self::Abort,
+            Op::StopAgent { .. } => Self::StopAgent,
             Op::Answer { .. } => Self::Answer,
             Op::SetModel { .. } => Self::SetModel,
             Op::FallbackModel { .. } => Self::FallbackModel,
@@ -272,6 +280,8 @@ enum EventKind {
     BridgeReport,
     Keep,
     Changed,
+    AgentStart,
+    AgentEnd,
     Question,
     Message,
     Browser,
@@ -315,6 +325,8 @@ impl EventKind {
         Self::BridgeReport,
         Self::Keep,
         Self::Changed,
+        Self::AgentStart,
+        Self::AgentEnd,
         Self::Question,
         Self::Message,
         Self::Browser,
@@ -401,6 +413,23 @@ impl EventKind {
                 detail: None,
                 secret: None,
                 risk: None,
+                agent: None,
+            },
+            Self::AgentStart => Event::AgentStart {
+                agent: String::new(),
+                parent: None,
+                call: String::new(),
+                calls: String::new(),
+                task: String::new(),
+                model: None,
+                read_only: false,
+            },
+            Self::AgentEnd => Event::AgentEnd {
+                agent: String::new(),
+                state: AgentState::Done,
+                tokens: 0,
+                rounds: 0,
+                error: None,
             },
             Self::Message => Event::Message {
                 message: String::new(),
@@ -547,6 +576,8 @@ impl EventKind {
             Event::Keep { .. } => Self::Keep,
             Event::Changed { .. } => Self::Changed,
             Event::Question { .. } => Self::Question,
+            Event::AgentStart { .. } => Self::AgentStart,
+            Event::AgentEnd { .. } => Self::AgentEnd,
             Event::Message { .. } => Self::Message,
             Event::Browser { .. } => Self::Browser,
             Event::Desktop { .. } => Self::Desktop,

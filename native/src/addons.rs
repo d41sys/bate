@@ -218,6 +218,18 @@ pub fn by_line(author: &str) -> String {
     format!("By {author} (not checked)")
 }
 
+/// What an add-on's file says it needs, one line per kind that has any.
+pub fn needs(kinds: &[(&str, &[String])]) -> Vec<String> {
+    let lines: Vec<String> = (kinds.iter())
+        .filter(|(_, items)| !items.is_empty())
+        .map(|(what, items)| format!("{what}: {}", items.join(", ")))
+        .collect();
+    if lines.is_empty() {
+        return vec!["Nothing beyond its own folder.".to_owned()];
+    }
+    lines
+}
+
 /// One add-on and the bots that have it, each with its own copy's data.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Placed<T> {
@@ -365,9 +377,9 @@ pub fn error_line(k: &Tokens, s: &str) -> V {
     words(s, SIZE_UI, LEADING, k.danger).role(Role::Alert)
 }
 
-/// `.rows`: the tiles of a list, `--space-1` apart.
+/// `.rows`: the tiles of a list, `--space-2` apart.
 pub fn rows(items: Vec<V>) -> V {
-    col().gap(SPACE_1).children(items)
+    col().gap(SPACE_2).children(items)
 }
 
 /// `.rows li`: a tile of its own. `line` is its first line (what it is, its buttons); what
@@ -376,11 +388,10 @@ pub fn tile(k: &Tokens, key: String, line: V, more: Vec<V>) -> V {
     col()
         .key(key)
         .min_h(ROW_H_L)
-        .pad_xy(SPACE_4 - 1.0, SPACE_2 - 1.0)
+        .pad_xy(SPACE_4, SPACE_3)
         .gap(SPACE_3)
         .radius(RADIUS_L)
-        .fill(k.bg_raised)
-        .border(1.0, k.border)
+        .fill(k.bg_card)
         .justify(weft::Justify::Center)
         .child(line)
         .children(more)
@@ -502,13 +513,17 @@ pub fn row_menu(
     let mut out = row().align(Align::Center).child(trigger);
     if open {
         let shut = more.clone();
-        out = out.child(weft::menu(
-            cx,
-            format!("{key}-menu"),
-            more,
-            items,
-            move |app: &mut App| app.forms.set_open(&shut, false),
-        ));
+        out = out.child(
+            weft::menu(
+                cx,
+                format!("{key}-menu"),
+                more,
+                items,
+                move |app: &mut App| app.forms.set_open(&shut, false),
+            )
+            // The button is at the row's end: the menu opens back over the row, not past the page.
+            .placement(weft::Placement::default().cross(weft::Cross::End)),
+        );
     }
     out
 }
@@ -551,6 +566,16 @@ pub fn details(
 /// The text of a summary: small, quiet.
 pub fn summary_text(k: &Tokens, s: &str) -> V {
     inline(k, s)
+}
+
+/// Lines of facts under a summary that is open, apart from it.
+pub fn facts(lines: Vec<V>) -> V {
+    col()
+        .pad_edges(weft::Edges {
+            top: SPACE_1,
+            ..Default::default()
+        })
+        .children(lines)
 }
 
 /// `<small>` outside `.what`: small, and the line height of the page, not `leading-small`.

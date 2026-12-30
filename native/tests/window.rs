@@ -21,7 +21,7 @@ fn the_bots_are_listed_by_project_with_the_state_of_each() {
     let mut w = world();
     let all = texts(&mut w.rt);
     for words in [
-        "Projects", "Orchard", "Harbor", "Bots", "Maple", "Quill", "Bram", "Moss", "Wren", "Sedge",
+        "Orchard", "Harbor", "Bots", "Maple", "Quill", "Bram", "Moss", "Wren", "Sedge",
     ] {
         assert!(
             all.iter().any(|t| t == words),
@@ -427,12 +427,12 @@ fn the_system_switching_between_light_and_dark_keeps_bates_colours() {
         let bar = native::tokens::theme(scheme);
         let x = (at.x - bar.prose.quote_pad_x - bar.prose.quote_bar / 2.0) as usize;
         let y = (at.y + at.h / 2.0) as usize;
-        let (Some(side), Some(panel)) = (pixel(&mut w.rt, 5, 300), pixel(&mut w.rt, x, y)) else {
+        let (Some(side), Some(panel)) = (pixel(&mut w.rt, 88, 300), pixel(&mut w.rt, x, y)) else {
             return;
         };
         let close = |a: [u8; 3], b: [u8; 3]| a.iter().zip(b).all(|(x, y)| x.abs_diff(y) <= 1);
         assert!(
-            close(side, rgb(if dark { k.bg } else { k.bg_side })),
+            close(side, rgb(k.bg_side)),
             "{scheme:?}: the sidebar is {side:?}"
         );
         assert!(
@@ -441,50 +441,6 @@ fn the_system_switching_between_light_and_dark_keeps_bates_colours() {
             rgb(bar.colors.line_strong)
         );
     }
-}
-
-// ---- The message box's ring follows the focus ----
-
-/// The colours of the shadows under the box the message box is in.
-fn box_shadows(rt: &mut Runtime<App>) -> Vec<weft::Color> {
-    let boxed = rt.rect_of(native::app::BOX).expect("the box is there");
-    rt.frame()
-        .cmds
-        .iter()
-        .filter_map(|c| match c {
-            Cmd::Shadow { rect, color, .. }
-                if (rect.x - boxed.x).abs() < 0.5 && (rect.y - boxed.y).abs() < 0.5 =>
-            {
-                Some(*color)
-            }
-            _ => None,
-        })
-        .collect()
-}
-
-#[test]
-fn the_message_boxs_ring_is_stronger_while_the_focus_is_in_it() {
-    let mut w = opened("b1");
-    // `opened` focuses the box by pressing a row; start from the box not focused.
-    w.rt.update(|_, act| act.focus("bot-b2"));
-    let resting = box_shadows(&mut w.rt);
-    assert_eq!(resting.len(), 1, "a ring and no fall: {resting:?}");
-    w.rt.update(|_, act| act.focus(COMPOSER));
-    let writing = box_shadows(&mut w.rt);
-    assert_eq!(writing.len(), 1);
-    assert!(
-        writing[0].a > resting[0].a,
-        "the ring: {} then {}",
-        resting[0].a,
-        writing[0].a
-    );
-    assert_eq!(
-        writing,
-        native::tokens::shadow_box(Scheme::Light, true)
-            .iter()
-            .map(|s| s.color)
-            .collect::<Vec<_>>()
-    );
 }
 
 // ---- A working mark breathes, and holds still when motion is reduced ----
@@ -626,21 +582,6 @@ fn the_dots_under_the_last_message_breathe_while_the_bot_works_and_go_when_it_st
 }
 
 // ---- What is done with a message shows while it is pointed at ----
-
-/// The keys of the elements that start with `prefix`.
-fn keys_with(rt: &mut Runtime<App>, prefix: &str) -> Vec<String> {
-    fn walk(node: &Value, prefix: &str, out: &mut Vec<String>) {
-        if let Some(key) = node["key"].as_str().filter(|k| k.starts_with(prefix)) {
-            out.push(key.to_owned());
-        }
-        for child in node["children"].as_array().into_iter().flatten() {
-            walk(child, prefix, out);
-        }
-    }
-    let mut out = Vec::new();
-    walk(&rt.tree(), prefix, &mut out);
-    out
-}
 
 /// How many pictures (signs) are drawn inside `area`.
 fn signs_in(rt: &mut Runtime<App>, area: Rect) -> usize {
@@ -918,9 +859,7 @@ fn the_sidebar_lists_the_open_bots_conversations_and_one_is_opened_by_a_press() 
             .position(|t| t == words)
             .unwrap_or_else(|| panic!("no `{words}`"))
     };
-    // The count is of the ones that are not archived; the pinned one is first, then the newest.
-    assert!(all.iter().any(|t| t == "Conversations"));
-    assert!(all.iter().any(|t| t == "4"));
+    // The pinned one is first, then the newest.
     assert!(at("Pruning the pear trees") < at("Frost on the apple blossoms"));
     assert!(at("Frost on the apple blossoms") < at("Notes about the orchard"));
     assert!(at("Notes about the orchard") < at("Plum jam, three ways"));
@@ -932,7 +871,6 @@ fn the_sidebar_lists_the_open_bots_conversations_and_one_is_opened_by_a_press() 
         all.iter().any(|t| t == "Working…"),
         "a conversation that works says so"
     );
-    assert!(all.iter().any(|t| t == "3 days ago"));
     // A press opens it: the service is asked for that conversation, and its history is shown.
     assert!(w.rt.press_key("talk-c-b1-plums"));
     let asked = w
@@ -958,7 +896,8 @@ fn the_sidebar_lists_the_open_bots_conversations_and_one_is_opened_by_a_press() 
 fn activity_says_how_many_need_the_person_and_opens_to_the_cards() {
     let mut w = world();
     assert!(shows(&mut w.rt, "Activity"));
-    assert!(shows(&mut w.rt, "1 needs you"));
+    let tile = node_of(&mut w.rt, "activity").expect("the row");
+    assert_eq!(tile["label"], "Activity, 1 needs you");
     assert!(w.rt.press_key("activity"));
     native::window::rest(&mut w.rt);
     for words in [
@@ -2366,6 +2305,12 @@ fn resize_to(w: &mut World, width: f32) {
         &mut w.rt,
         weft_platform::WindowInfo {
             size: weft::Size::new(width, 800.0),
+            // As a Mac says it for a content that runs under the title bar.
+            inset: weft_platform::Inset {
+                leading: 87.0,
+                trailing: 0.0,
+                height: 36.0,
+            },
             ..Default::default()
         },
     );
@@ -2401,6 +2346,79 @@ fn the_drawer_is_open_only_when_it_is_asked_for() {
 }
 
 #[test]
+fn a_narrow_window_keeps_clear_of_its_own_buttons() {
+    let mut w = opened("b1");
+    resize_to(&mut w, 620.0);
+    let toggle = by_key(&mut w.rt, "nav-toggle");
+    assert!(toggle.y >= native::tokens::TITLEBAR_H, "{toggle:?}");
+    press(&mut w, "nav-toggle");
+    rest(&mut w.rt);
+    let new = by_key(&mut w.rt, "new-conversation");
+    assert!(new.x > 90.0, "beside the buttons: {new:?}");
+    let search = by_key(&mut w.rt, "search");
+    assert!(search.y >= native::tokens::TITLEBAR_H, "{search:?}");
+    // A press outside, which the page under it does not get.
+    press_at(&mut w.rt, 560.0, 60.0);
+    rest(&mut w.rt);
+    assert!(!drawer_open(&mut w), "a press outside shuts it");
+    // By the keyboard: the focus goes in, stays in, and comes back.
+    press(&mut w, "nav-toggle");
+    rest(&mut w.rt);
+    assert_eq!(focused_key(&mut w).as_deref(), Some("search"));
+    for _ in 0..40 {
+        w.rt.key_down(&KeyEvent::new("Tab"));
+        let at = focused_key(&mut w).expect("something has the focus");
+        assert!(by_key(&mut w.rt, &at).x < 264.0, "{at} is under the drawer");
+    }
+    assert!(w.rt.key_down(&KeyEvent::new("Escape")));
+    rest(&mut w.rt);
+    assert!(!drawer_open(&mut w), "Escape shuts it");
+}
+
+#[test]
+fn a_question_that_can_lose_data_is_red_in_the_chat_on_today_and_on_activity() {
+    use native::tokens::Tokens;
+    let mut data = Data::sample();
+    // A message out waits before it: the card of both is as grave as the gravest.
+    let asked = data.questions.get_mut("b3").expect("Bram asks");
+    let mut send = asked[0].clone();
+    send["question"] = json!("q-send");
+    send["risk"] = json!({
+        "category": proto::risk::RiskCategory::ExternalSend, "action": "Send the notes",
+        "target": "team@orchard", "impact": "It cannot be unsent."
+    });
+    asked[0]["risk"] = json!({
+        "category": proto::risk::RiskCategory::Delete, "action": "Delete the notes",
+        "target": "notes", "impact": "They cannot be brought back."
+    });
+    asked.insert(0, send);
+    let mut w = opened_on(data, "b3");
+    rest(&mut w.rt);
+    let red = rgb(Tokens::of(Scheme::Light).diff_del);
+    let is_red = |w: &mut World, prefix: &str| {
+        let key = keys_with(&mut w.rt, prefix)
+            .into_iter()
+            .next()
+            .unwrap_or_else(|| panic!("no {prefix}"));
+        let card = by_key(&mut w.rt, &key);
+        let at = ((card.x + 6.0) as usize, (card.y + card.h / 2.0) as usize);
+        if let Some(seen) = pixel(&mut w.rt, at.0, at.1) {
+            assert!(
+                seen.iter().zip(red).all(|(a, b)| a.abs_diff(b) <= 2),
+                "{key}: {seen:?}, not {red:?}"
+            );
+        }
+    };
+    is_red(&mut w, "question-q-bram");
+    press(&mut w, "activity");
+    idle(&mut w);
+    is_red(&mut w, "card-");
+    press(&mut w, "today");
+    idle(&mut w);
+    is_red(&mut w, "today-ask-");
+}
+
+#[test]
 fn the_drawer_keeps_its_pages_in_sight_and_uses_a_window_800_high() {
     let mut w = opened("b1");
     resize_to(&mut w, 620.0);
@@ -2412,15 +2430,12 @@ fn the_drawer_keeps_its_pages_in_sight_and_uses_a_window_800_high() {
         last.y + last.h <= rows.y + rows.h + 0.5,
         "the last bot: {last:?} in {rows:?}"
     );
-    for key in ["new-conversation", "addons", "settings"] {
-        let row = by_key(&mut w.rt, key);
-        assert!(
-            row.y >= rows.y + rows.h && row.y + row.h <= 800.0,
-            "{key}: {row:?} {rows:?}"
-        );
-    }
+    let settings = by_key(&mut w.rt, "settings");
+    assert!(settings.y >= rows.y + rows.h && settings.y + settings.h <= 800.0);
+    let new = by_key(&mut w.rt, "new-conversation");
+    assert!(new.y + new.h <= rows.y, "{new:?} is over {rows:?}");
     assert!(rows.h > 470.0, "the list has the height: {rows:?}");
-    let foot = by_key(&mut w.rt, "pause-bar");
+    let foot = by_key(&mut w.rt, "side-foot");
     assert!(
         foot.y + foot.h > 800.0 - 24.0,
         "no room is left unused: {foot:?}"
@@ -2431,7 +2446,7 @@ fn the_drawer_keeps_its_pages_in_sight_and_uses_a_window_800_high() {
 
 #[test]
 fn the_header_of_a_bot_is_low_and_starts_on_one_left_edge() {
-    for width in [620.0, 840.0, 1280.0] {
+    for width in [620.0, 840.0, 1000.0] {
         let mut w = opened("b1");
         resize_to(&mut w, width);
         let name = by_text_under(&mut w.rt, "header", "Orchard").x;
@@ -2456,6 +2471,154 @@ fn the_header_of_a_bot_is_low_and_starts_on_one_left_edge() {
         // The name with the state beside it, and the tabs: two lines.
         assert!(header.h <= 76.0, "{width}: {}", header.h);
     }
+}
+
+#[test]
+fn a_bot_that_is_reached_still_says_how_it_stands() {
+    let mut w = opened("b1");
+    assert_eq!(
+        node_of(&mut w.rt, "bot-b3").expect("Bram")["label"],
+        "Bram, needs you"
+    );
+    assert!(w.rt.focus("bot-b3"));
+    rest(&mut w.rt);
+    let says = by_text_under(&mut w.rt, "bot-b3", "Needs you");
+    let more = by_key(&mut w.rt, "bot-more-b3");
+    assert!(
+        says.w > 50.0 && says.x + says.w <= more.x,
+        "{says:?} {more:?}"
+    );
+}
+
+#[test]
+fn what_is_selected_is_seen_on_the_page_and_on_the_persons_words() {
+    use native::tokens::{BG, BUBBLE_USER, SELECTION};
+    use weft::ColorExt;
+    for scheme in [Scheme::Light, Scheme::Dark] {
+        for under in [BG, BUBBLE_USER] {
+            let (over, under) = (SELECTION.of(scheme), under.of(scheme));
+            let mixed = under.mix(over.with_alpha(1.0), over.a);
+            let apart = (rgb(mixed).iter().zip(rgb(under)))
+                .map(|(a, b)| a.abs_diff(b))
+                .max();
+            assert!(apart >= Some(24), "{scheme:?}: {apart:?}");
+        }
+    }
+}
+
+#[test]
+fn the_actions_of_a_message_cover_none_of_its_words() {
+    let mut w = opened("b1");
+    for width in [1000.0, 1180.0] {
+        resize_to(&mut w, width);
+        rest(&mut w.rt);
+        let key = keys_with(&mut w.rt, "said-").pop().expect("a message");
+        let said = by_key(&mut w.rt, &key);
+        w.rt.pointer_move(said.x + 20.0, said.y + 10.0);
+        rest(&mut w.rt);
+        let id = key.trim_start_matches("said-");
+        let first = by_key(&mut w.rt, &format!("copy-{id}"));
+        let words = by_text(
+            &mut w.rt,
+            "Yes, please. Start with the plums and keep it short.",
+        );
+        assert!(
+            words.y + words.h <= first.y,
+            "{width}: {words:?} under {first:?}"
+        );
+    }
+}
+
+#[test]
+fn a_long_profile_leaves_a_waiting_bot_its_name_and_its_state() {
+    let mut data = Data::sample();
+    let bot = data
+        .bots
+        .iter_mut()
+        .find(|b| b["id"] == "b3")
+        .expect("Bram");
+    bot["name"] = json!("Bramwell the keeper");
+    bot["browserProfile"] = json!("a-profile-of-thirty-two-letters-x");
+    let mut w = opened_on(data, "b3");
+    for width in [1108.0, 1180.0, 1300.0] {
+        resize_to(&mut w, width);
+        rest(&mut w.rt);
+        for place in ["header", "bot-b3"] {
+            let name = by_text_under(&mut w.rt, place, "Bramwell the keeper");
+            assert!(name.w >= 100.0, "{width} {place}: {name:?}");
+        }
+        let state = by_text_under(&mut w.rt, "bot-b3", "Needs you");
+        assert!(state.w >= 50.0, "{width}: {state:?}");
+        let (chip, page) = (
+            by_key(&mut w.rt, "conversation-chip"),
+            by_key(&mut w.rt, "header"),
+        );
+        assert!(
+            chip.x + chip.w <= page.x + page.w - 8.0,
+            "{width}: {chip:?}"
+        );
+    }
+}
+
+#[test]
+fn more_conversations_than_are_listed_have_a_row_that_opens_them_all() {
+    let mut data = Data::sample();
+    let talks = data.talks.get_mut("b1").expect("Maple's conversations");
+    for n in 0..9 {
+        let mut one = talks[0].clone();
+        one["id"] = json!(format!("c-more-{n}"));
+        one["archived"] = json!(false);
+        talks.push(one);
+    }
+    let mut w = opened_on(data, "b1");
+    let count = keys_with(&mut w.rt, "talk-c-").len();
+    assert_eq!(count, 8);
+    assert!(shows(&mut w.rt, "All 13 conversations…"));
+    press(&mut w, "talks-all");
+    rest(&mut w.rt);
+    assert_eq!(
+        w.rt.state().popover,
+        Some(native::app::Popover::Conversations)
+    );
+}
+
+#[test]
+fn beside_a_pane_the_header_keeps_the_bots_name_clear_of_the_chip() {
+    let mut w = opened("b1");
+    for width in [1180.0, 1000.0, 940.0] {
+        resize_to(&mut w, width);
+        w.rt.update(|app, _| native::changes::show(app));
+        assert!(w.rt.state().changes.is_open());
+        rest(&mut w.rt);
+        let title = by_key(&mut w.rt, "page-menu");
+        let name = by_text_under(&mut w.rt, "page-menu", "Maple");
+        let chip = by_key(&mut w.rt, "conversation-chip");
+        assert!(name.w >= 38.0, "{width}: {name:?}");
+        assert!(title.x + title.w <= chip.x, "{width}: {title:?} {chip:?}");
+        if !keys_with(&mut w.rt, "crumb").is_empty() {
+            let crumb = by_key(&mut w.rt, "crumb");
+            assert!(crumb.x + crumb.w <= title.x, "{width}: {crumb:?} {title:?}");
+        }
+    }
+}
+
+#[test]
+fn a_wide_page_has_its_name_its_tabs_and_its_list_in_one_bar() {
+    let mut w = opened("b1");
+    let header = by_key(&mut w.rt, "header");
+    assert_eq!(header.h, native::tokens::TITLEBAR_H);
+    let name = by_text_under(&mut w.rt, "header", "Maple");
+    let tab = by_text_under(&mut w.rt, "header", "Chat");
+    let list = by_key(&mut w.rt, "conversation-chip");
+    assert!(name.x + name.w < tab.x && tab.x < list.x);
+    let end = by_text_under(&mut w.rt, "header", "Settings");
+    assert!(end.x + end.w < list.x, "{end:?} {list:?}");
+    // They are read as one line.
+    let middle = |b: Bounds| b.y + b.h / 2.0;
+    assert!(
+        (middle(name) - middle(tab)).abs() <= 1.5,
+        "{name:?} {tab:?}"
+    );
 }
 
 #[test]

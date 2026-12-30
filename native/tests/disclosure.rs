@@ -68,7 +68,7 @@ fn a_run_of_calls_is_a_disclosure_that_the_summary_opens_with_the_keys_and_the_p
     assert!(shows(&mut w.rt, "ls notes | wc -l"));
     assert!(states(&told(&mut w.rt, "run-3/summary")).contains(&"expanded".to_owned()));
     assert!(w.rt.key_down(&KeyEvent::new("Space")));
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     assert!(!has_key(&mut w.rt, "run-3/body"));
     assert!(states(&told(&mut w.rt, "run-3/summary")).contains(&"collapsed".to_owned()));
 

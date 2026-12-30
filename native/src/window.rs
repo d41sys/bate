@@ -25,6 +25,10 @@ use weft_platform::Scene;
 
 /// The window's size when it opens, in logical px.
 const SIZE: (f32, f32) = (1180.0, 760.0);
+/// What weft is asked for so that the window's own buttons are in the middle of the sidebar's first
+/// bar. weft makes the system's bar this and a button high, and AppKit keeps a button 9 px over
+/// that bar's foot, so this is not the distance from the top: that is 9 px less.
+const BUTTONS_Y: f32 = tokens::WINDOW_BAR_H / 2.0 + 2.0;
 /// How long a picture or a test waits for the service to say what it waits for.
 const SETTLE_LIMIT: Duration = Duration::from_secs(30);
 
@@ -37,6 +41,16 @@ const SETTLE_LIMIT: Duration = Duration::from_secs(30);
 /// runtime is asked for those.
 pub fn prepare(rt: &mut Runtime<App>) {
     rt.set_themes(tokens::theme(Scheme::Light), tokens::theme(Scheme::Dark));
+    // The content runs under the window's own buttons, which stand on the sidebar's first bar, in
+    // the middle of its height.
+    let options = rt.window_options().clone();
+    rt.set_window_options(
+        options
+            .full_size_content()
+            // Settings and a few bots are in sight however low the window is.
+            .min_size(480.0, 480.0)
+            .traffic_lights(tokens::SPACE_4 + tokens::SPACE_1, BUTTONS_Y),
+    );
     rt.set_menu_bar(crate::menus::bar);
     rt.set_tray(crate::menus::tray);
     rt.set_keep_running(true);
@@ -195,15 +209,23 @@ pub fn wait_until(rt: &mut Runtime<App>, done: impl Fn(&App) -> bool) -> Result<
         if done(rt.state()) {
             return Ok(());
         }
+        // What the window itself waits for (typing that pauses, the next look at the devices) comes
+        // by its clock, which only its host moves.
+        let due = rt.timer_delay().map(Duration::from_secs_f32);
         let (lock, wake) = &*gate;
         let guard = lock.lock().unwrap_or_else(|e| e.into_inner());
         let (mut woken, over) = wake
-            .wait_timeout_while(guard, SETTLE_LIMIT, |woken| !*woken)
+            .wait_timeout_while(guard, due.unwrap_or(SETTLE_LIMIT), |woken| !*woken)
             .unwrap_or_else(|e| e.into_inner());
-        if over.timed_out() {
+        let slept = over.timed_out().then_some(due);
+        if slept == Some(None) {
             return Err("the service did not say what the window waited for".to_owned());
         }
         *woken = false;
+        drop(woken);
+        if let Some(Some(due)) = slept {
+            rt.advance(due.as_secs_f32().max(0.001));
+        }
     }
 }
 

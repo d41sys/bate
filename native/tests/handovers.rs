@@ -580,7 +580,7 @@ fn a_room_of_chosen_bots_is_in_the_sidebar_and_says_what_its_bots_see() {
             .as_f64()
             .expect("placed")
     };
-    assert!(y(&mut w, "room-row-r-1") < y(&mut w, "new-project"));
+    assert!(y(&mut w, "room-row-r-1") < y(&mut w, "project-p1"));
     assert!(
         requests_of(&w.service, "list_room")
             .iter()
@@ -599,7 +599,8 @@ fn a_new_room_takes_a_name_and_two_to_six_bots() {
     let room = json!({"id": "r-2", "name": "Pair", "bots": ["b5", "b6"], "lead": "b5"});
     w.service.answer("set_room", json!({"room": room}));
     w.service.answer("list_rooms", json!({"rooms": [room]}));
-    press(&mut w, "new-room");
+    press(&mut w, "new");
+    press(&mut w, "new-menu:2");
     type_into(&mut w, "rooms:dialog:name", "Pair");
     press(&mut w, "room-bot-b5");
     assert!(requests_of(&w.service, "set_room").is_empty());
@@ -684,7 +685,8 @@ fn pictures() {
             if width < 760.0 {
                 press(&mut w, "nav-toggle");
             }
-            press(&mut w, "new-room");
+            press(&mut w, "new");
+            press(&mut w, "new-menu:2");
             press(&mut w, "room-bot-b5");
             press(&mut w, "room-bot-b6");
             picture(&mut w, &name("new-room"));

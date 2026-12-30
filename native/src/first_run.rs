@@ -11,12 +11,12 @@ use crate::controls::{self, words};
 use crate::forms::{self, Kind};
 use crate::icons::{Glyph, sign};
 use crate::resource::Resource;
-use crate::state::{Bot, Composed};
+use crate::state::Bot;
 use crate::tokens::*;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::path::PathBuf;
-use weft::{Align, Cx, El, Justify, Role, TextAlign, col, row, text};
+use weft::{Act, Align, Cx, El, Justify, Role, TextAlign, col, row, text};
 
 type V = El<App>;
 
@@ -69,8 +69,87 @@ struct Provider {
 /// What the service says of ChatGPT (`get_chatgpt`).
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct ChatGpt {
-    signed_in: bool,
+pub(crate) struct ChatGpt {
+    pub signed_in: bool,
+    /// A registration is saved: another account can be asked for.
+    #[serde(default)]
+    pub registered: bool,
+    /// The address of the sign-in that waits for the browser.
+    #[serde(default)]
+    pub signing_in: Option<String>,
+    /// That sign-in uses the saved registration, which OpenAI may refuse on its own page.
+    #[serde(default)]
+    pub reusing: bool,
+}
+
+/// Starts a sign-in for another ChatGPT account, by a button that says `words`; the run is
+/// kept under `run`.
+pub(crate) fn another_account(
+    k: &Tokens,
+    key: impl Into<String>,
+    words: &str,
+    run: &'static str,
+) -> V {
+    forms::action(k, key, words, Kind::Ghost, true, true)
+        .label("Use another account")
+        .on_press(move |app: &mut App| {
+            crate::claude_key::end(app);
+            app.shell.first_run.error = None;
+            app.sign_in(run, "sign_in_chatgpt", json!({"another": true}));
+        })
+}
+
+/// What a window shows while a ChatGPT sign-in waits for the browser, which was sent to `url`;
+/// with a `title`, the line that it waits is said small, under it. `reusing`: the saved
+/// registration is used, so the person is told what to do if OpenAI's page refuses it.
+pub(crate) fn chatgpt_waiting(
+    k: &Tokens,
+    title: Option<&str>,
+    prefix: &str,
+    run: &'static str,
+    url: &str,
+    reusing: bool,
+) -> V {
+    let url = url.to_owned();
+    let line = "Waiting for your browser…";
+    let said = match title {
+        Some(title) => col()
+            .child(words(title, SIZE_UI, LEADING, k.fg).weight(500))
+            .child(words(line, SIZE_SMALL, LEADING_SMALL, k.fg_muted).role(Role::Status)),
+        None => col().child(words(line, SIZE_UI, LEADING, k.fg).role(Role::Status)),
+    };
+    let said = said.children(reusing.then(|| {
+        words(
+            "If the page shows an error, cancel and sign in again.",
+            SIZE_SMALL,
+            LEADING_SMALL,
+            k.fg_muted,
+        )
+    }));
+    col().gap(SPACE_2).child(said).child(forms::actions(vec![
+        forms::action(
+            k,
+            format!("{prefix}-reopen"),
+            "Open again",
+            Kind::Fill,
+            true,
+            true,
+        )
+        .label("Open the page again")
+        .on_press_with(move |_: &mut App, act: &mut Act| act.open_url(url.clone())),
+        another_account(k, format!("{prefix}-another"), "Another account", run),
+        forms::action(
+            k,
+            format!("{prefix}-cancel"),
+            "Cancel",
+            Kind::Ghost,
+            true,
+            true,
+        )
+        .on_press(move |app: &mut App| {
+            app.run(run, "cancel_chatgpt_sign_in", json!({}), &[]);
+        }),
+    ]))
 }
 
 /// Whether no provider is set yet: neither ChatGPT nor a model server. `fromEnv` does not count:
@@ -168,19 +247,23 @@ pub fn signs_in(app: &App, bot: &Bot) -> bool {
     no_provider(app) == Some(true) && !runs_agent(bot)
 }
 
-/// A frame the service sends: a sign-in that failed in the browser says why on the card.
+/// A frame the service sends: a sign-in that failed in the browser says why on the card, and
+/// any other news of the sign-in takes that away.
 pub fn observe(app: &mut App, line: &str) {
-    if !(line.contains("chatgpt_changed") && line.contains("error")) {
+    if !line.contains("chatgpt_changed") {
         return;
     }
     let Ok(frame) = serde_json::from_str::<Value>(line) else {
         return;
     };
-    if frame["type"] == "chatgpt_changed"
-        && let Some(why) = frame["error"].as_str()
-    {
-        app.shell.first_run.error = Some(why.to_owned());
+    if frame["type"] != "chatgpt_changed" {
+        return;
     }
+    let why = frame["error"].as_str().map(str::to_owned);
+    if why.is_none() {
+        app.state.pages.saves.clear(SIGN_IN);
+    }
+    app.shell.first_run.error = why;
 }
 
 /// After the lines that came: the first bot is made when the person has signed in, and the next
@@ -257,10 +340,7 @@ fn finish(app: &mut App, bot: &str) {
     app.shell.first_run.step = None;
     app.shell.first_run.error = None;
     app.open(bot);
-    app.state.compose = Some(Composed {
-        text: FIRST_MESSAGE.to_owned(),
-        editing: None,
-    });
+    app.state.compose = Some(FIRST_MESSAGE.to_owned());
 }
 
 /// The card again, after "Set up later": the card is shown, and the bot in front is let go.
@@ -398,10 +478,13 @@ pub(crate) fn sign_in_offer(app: &App, k: &Tokens) -> Option<V> {
     })
 }
 
+/// How large Bate's mark stands over the welcome.
+const WELCOME_MARK: f32 = 64.0;
+
 /// What a choice of the card says of itself: its name, one line, and the sign at its end.
 fn choice_head(k: &Tokens, head: V, title: &str, hint: &str, mark: Glyph) -> V {
     head.gap(SPACE_2)
-        .pad_xy(SPACE_3, SPACE_2)
+        .pad_xy(SPACE_4, SPACE_3)
         .hover_fill(k.bg_soft_2)
         .child(
             col()
@@ -415,7 +498,7 @@ fn choice_head(k: &Tokens, head: V, title: &str, hint: &str, mark: Glyph) -> V {
 
 /// The tile of a choice.
 fn tile(k: &Tokens, content: V) -> V {
-    col().radius(RADIUS_M).fill(k.bg_soft).child(content)
+    col().radius(RADIUS_L).fill(k.bg_soft).child(content)
 }
 
 /// A choice with fields: its tile opens under its name, and closes the other.
@@ -434,19 +517,9 @@ fn fold(
     } else {
         Glyph::ChevronRight
     };
-    let body = if open {
-        fields().pad_edges(weft::Edges {
-            top: SPACE_1,
-            right: SPACE_3,
-            bottom: SPACE_3,
-            left: SPACE_3,
-        })
-    } else {
-        col()
-    };
     tile(
         k,
-        weft::disclosure_with(
+        controls::fold(
             key,
             choice_head(k, head, title, hint, mark),
             open,
@@ -459,7 +532,14 @@ fn fold(
                     crate::claude_plan::look(app);
                 }
             },
-            body,
+            || {
+                fields().pad_edges(weft::Edges {
+                    top: SPACE_1,
+                    right: SPACE_4,
+                    bottom: SPACE_4,
+                    left: SPACE_4,
+                })
+            },
         ),
     )
 }
@@ -511,16 +591,50 @@ fn card(cx: &Cx, app: &App, k: &Tokens) -> V {
         app.shell.first_run.error = None;
         app.sign_in(SIGN_IN, "sign_in_chatgpt", json!({}));
     });
-    let chatgpt = tile(
-        k,
-        choice_head(
+    let sign = app.state.pages.value::<ChatGpt>(CHATGPT);
+    let chatgpt = match sign.as_ref().and_then(|c| c.signing_in.as_deref()) {
+        Some(url) => tile(
             k,
-            chatgpt.radius(RADIUS_M),
-            "Sign in with ChatGPT",
-            "Your plan. Opens the browser.",
-            Glyph::External,
+            chatgpt_waiting(
+                k,
+                Some("Sign in with ChatGPT"),
+                "first-run",
+                SIGN_IN,
+                url,
+                sign.as_ref().is_some_and(|c| c.reusing),
+            )
+            .pad_xy(SPACE_4, SPACE_3),
         ),
-    );
+        None => {
+            let choice = tile(
+                k,
+                choice_head(
+                    k,
+                    chatgpt.radius(RADIUS_L),
+                    "Sign in with ChatGPT",
+                    "Your plan. Opens the browser.",
+                    Glyph::External,
+                ),
+            );
+            if sign.is_some_and(|c| c.registered) {
+                // In the tile, its words under the tile's words.
+                let another =
+                    another_account(k, "first-run-another", "Use another account", SIGN_IN);
+                choice.child(
+                    row()
+                        .pad_edges(weft::Edges {
+                            top: 0.0,
+                            right: SPACE_2,
+                            bottom: SPACE_2,
+                            left: SPACE_2,
+                        })
+                        .child(another),
+                )
+            } else {
+                choice
+            }
+        }
+    };
     // With bots already there, none is made.
     let lead = if app.state.bots.is_empty() {
         "Choose how your bots reach a model. Bate then makes your first bot to talk to."
@@ -532,13 +646,15 @@ fn card(cx: &Cx, app: &App, k: &Tokens) -> V {
         .role(Role::Group)
         .label("First run")
         .w_full()
-        .max_w(THREAD_W / 2.0)
+        .max_w(THREAD_W * 0.6)
         .shrink(0.0)
         .pad(SPACE_5)
         .gap(SPACE_3)
-        .radius(RADIUS_L)
-        .fill(k.bg_raised)
-        .shadows(shadow_1(k.scheme))
+        .child(
+            row()
+                .justify(Justify::Center)
+                .child(crate::icons::mark(WELCOME_MARK)),
+        )
         .child(
             text("Welcome to Bate")
                 .role(Role::Heading)

@@ -580,7 +580,7 @@ fn plugins_and_recipes_panel_lists_previews_and_installs_bundles_and_recipes() {
     assert!(shows(&mut w.rt, "Weather Kit"));
     assert!(shows(&mut w.rt, "Running"));
     assert!(shows(&mut w.rt, "Morning Brief"));
-    assert!(shows(&mut w.rt, "Uses the weather-kit add-on"));
+    assert!(shows(&mut w.rt, "Uses the weather-kit bundle"));
 
     // Preview local .mcpb plugin bundle.
     type_into(&mut w, "addons:plugins:path", "/tmp/calendar-kit.mcpb");
@@ -1113,14 +1113,24 @@ fn a_bot_opened_before_the_bots_are_listed_is_not_replaced_by_today() {
 }
 
 #[test]
-fn the_pending_decisions_say_which_of_them_activity_counts() {
+fn what_waits_on_today_is_one_list_and_a_brief_leaves_it_once_it_is_decided() {
     let (midnight, _) = made_up_day();
     let (mut w, _) = today_world(json!({"runs": [], "spend": [], "briefs": [
         brief_card("new", midnight + 1, vec![brief_action("pending", 1)]),
+        brief_card("done", midnight + 1, vec![brief_action("completed", 1)]),
         brief_card("old", midnight - 90_000_000, vec![brief_action("pending", 1)])]}));
-    assert!(shows(&mut w.rt, "1 needs you"));
-    let says = "3 decisions wait for you: 2 here, 1 in today's brief below.";
-    assert!(shows(&mut w.rt, says), "{:?}", texts(&mut w.rt));
+    let list = by_key(&mut w.rt, "group-today-needs");
+    let read = by_key(&mut w.rt, "group-today-brief");
+    let of = |w: &mut World, key: &str| by_key(&mut w.rt, key);
+    for waits in ["today-ask-c-b3", "today-brief-b1-new", "today-brief-b1-old"] {
+        let at = of(&mut w, waits);
+        assert!(
+            at.y >= list.y && at.y + at.h <= list.y + list.h + 0.5,
+            "{waits} is in the list"
+        );
+    }
+    assert!(of(&mut w, "today-brief-b1-done").y > read.y);
+    assert!(read.y > list.y + list.h);
 }
 
 #[test]
@@ -1206,7 +1216,7 @@ fn last_of(w: &World, command: &str) -> Value {
 fn today_shows_the_whole_diff_of_a_note_change_and_approves_the_revision_shown() {
     let mut w = notes_today(vec![note_change("n1", "pending", 3, json!({}))]);
     for words in [
-        "Note changes",
+        "Needs you",
         "Projects/plan 2.md",
         "old line",
         "new line",
@@ -1214,7 +1224,6 @@ fn today_shows_the_whole_diff_of_a_note_change_and_approves_the_revision_shown()
     ] {
         assert!(shows(&mut w.rt, words), "{words}: {:?}", texts(&mut w.rt));
     }
-    assert!(shows(&mut w.rt, "1 note change waits for you below."));
     press(&mut w, "today-note-n1-approve");
     idle(&mut w);
     assert_eq!(
@@ -1499,19 +1508,6 @@ fn start_study_shows_what_is_handed_over_and_starts_once_with_what_was_shown() {
 }
 
 #[test]
-fn the_panel_of_a_study_has_an_edge() {
-    let (mut w, _) = study_today(study_preview(json!({})));
-    press(&mut w, "today-study-b1-k1");
-    idle(&mut w);
-    let panel = by_key(&mut w.rt, "today-study-panel");
-    let edged = w.rt.frame().cmds.iter().any(|c| {
-        matches!(c, weft_gfx::Cmd::Border { rect, .. }
-            if (rect.w - panel.w).abs() < 0.5 && (rect.h - panel.h).abs() < 0.5)
-    });
-    assert!(edged, "{panel:?}");
-}
-
-#[test]
 fn the_cards_summary_is_shown_whole_and_goes_only_when_it_is_switched_on() {
     let summary = "Frost is due on Friday night.\nCover the young pears.";
     for switched_on in [false, true] {
@@ -1627,9 +1623,9 @@ fn a_line_of_a_note_change_that_wraps_is_shown_to_its_end() {
 fn today_puts_what_waits_first_and_gives_an_empty_part_no_heading_of_its_own() {
     let (midnight, _) = made_up_day();
     let (mut w, listed) = today_world(json!({"runs": [], "spend": [], "briefs": [
-        brief_card("new", midnight + 1, vec![brief_action("pending", 1)])]}));
+        brief_card("new", midnight + 1, vec![brief_action("completed", 1)])]}));
     assert!(
-        by_key(&mut w.rt, "group-today-pending").y < by_key(&mut w.rt, "group-today-brief").y,
+        by_key(&mut w.rt, "group-today-needs").y < by_key(&mut w.rt, "group-today-brief").y,
         "what waits for the person comes before what there is to read"
     );
     for empty in ["group-today-runs", "group-today-spend"] {

@@ -765,14 +765,14 @@ fn beside_the_conversation_it_takes_its_width_from_the_sheet_and_in_a_narrow_win
         "the gap between the sheets",
     );
     assert!(!has_key(&mut w.rt, "pane-scrim"));
-    // 859 px is too narrow for the sidebar, a conversation and the least pane: it floats.
-    let mut narrow = world_at((859.0, 700.0));
+    // 755 px is too narrow for the sidebar, a conversation and the least pane: it floats.
+    let mut narrow = world_at((755.0, 700.0));
     open_pane(&mut narrow);
     let pane = by_key(&mut narrow.rt, "pane");
     assert!(has_key(&mut narrow.rt, "pane-scrim"));
     close(
         pane.x + pane.w,
-        859.0,
+        755.0,
         "a sheet over the conversation sits at the window's edge",
     );
     close(pane.y, 0.0, "from the top");
@@ -832,7 +832,7 @@ fn the_pane_is_resized_by_dragging_its_edge_or_with_the_arrow_keys_within_what_t
     w.rt.key_down(&KeyEvent::new("ArrowLeft"));
     w.rt.key_down(&KeyEvent::new("ArrowLeft"));
     native::window::rest(&mut w.rt);
-    // 1280 - 280 - 340 = 660 is all the conversation leaves.
+    // 1280 - 272 - 340 = 668 is all the conversation leaves.
     close(by_key(&mut w.rt, "pane").w, 564.0, "two steps wider");
     for _ in 0..10 {
         w.rt.key_down(&KeyEvent::new("ArrowLeft"));
@@ -840,7 +840,7 @@ fn the_pane_is_resized_by_dragging_its_edge_or_with_the_arrow_keys_within_what_t
     native::window::rest(&mut w.rt);
     close(
         by_key(&mut w.rt, "pane").w,
-        660.0,
+        668.0,
         "never more than the room",
     );
     for _ in 0..30 {
@@ -1010,6 +1010,25 @@ fn send_puts_all_comments_in_one_message_to_the_bot_and_clears_them_when_it_is_i
     type_into(&mut w, FIELD, "More");
     press(&mut w, "comment-add-notes/pears.md");
     assert!(!shows(&mut w.rt, "Sent to the bot."));
+}
+
+#[test]
+fn sending_comments_leaves_the_draft_in_the_box() {
+    let mut w = world_at((1280.0, 800.0));
+    w.rt.update(|app, _| {
+        app.type_composer("A thought");
+        app.flush_draft();
+    });
+    open_pane(&mut w);
+    comment_on_pears(&mut w, "line-notes/pears.md-4", "Why this month?");
+    press(&mut w, "changes-send");
+    settle(&mut w.rt, |a| {
+        a.state.pages.saves.saved("changes:send") && a.state.idle()
+    });
+    // The service drops the draft with the message, and has it again after it.
+    w.service
+        .change(|d| assert_eq!(d.drafts.get("c-b1").map(String::as_str), Some("A thought")));
+    assert_eq!(w.rt.state().text, "A thought");
 }
 
 #[test]

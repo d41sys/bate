@@ -194,11 +194,10 @@ fn the_foot_is_a_row_with_the_hint_at_the_start_and_send_at_the_end() {
 // ---- .first-run: the card ----
 
 #[test]
-fn the_card_is_in_the_middle_of_the_page_at_half_the_width_of_the_thread() {
+fn the_card_is_in_the_middle_of_the_page_of_its_width() {
     let mut w = signed_out(None);
     let card = by_key(&mut w.rt, "first-run");
-    let width = px(&rule("main > .first-run", "max-width"));
-    near(card.w, width, "the card is half the thread wide");
+    near(card.w, native::tokens::THREAD_W * 0.6, "the card's width");
     let page = by_key(&mut w.rt, "first-run");
     near(
         page.y + page.h / 2.0,
@@ -218,7 +217,12 @@ fn the_card_has_the_padding_and_the_gap_of_the_stylesheet_around_its_choices() {
     let tree = w.rt.tree();
     let heading = find(&tree, &|n| n["text"] == "Welcome to Bate").expect("the heading");
     let heading = bounds_of(heading);
-    near(heading.y - card.y, vert, "the heading is under the padding");
+    // Bate's mark is first, under the padding.
+    near(
+        heading.y - card.y,
+        vert + 64.0 + gap,
+        "the heading is under the mark",
+    );
     let first = by_key(&mut w.rt, "first-run-chatgpt");
     near(
         first.x - card.x,
@@ -263,7 +267,7 @@ fn the_fold_shows_the_fields_left_aligned_and_a_second_gap_under_its_summary() {
     let url = by_key(&mut w.rt, "first-url:box");
     let pad = words(&rule("main > .first-run", "padding"));
     // The fields are inside their choice's tile, which pads them.
-    let side = px(&pad[0]) + native::tokens::SPACE_3;
+    let side = px(&pad[0]) + native::tokens::SPACE_4;
     near(
         url.x - card.x,
         side,

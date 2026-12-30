@@ -2,6 +2,7 @@
 //! queue of messages that wait for the turn to end (`.queue`).
 
 use crate::app::App;
+use crate::call_words;
 use crate::chat::Question;
 use crate::controls::{self, Tip};
 use crate::forms;
@@ -11,9 +12,7 @@ use crate::state::Queued;
 use crate::tokens::*;
 use proto::risk::{RiskCategory, RiskSummary};
 use weft::motion::Motion;
-use weft::{
-    Align, Color, ColorExt, Cursor, Cx, Edges, El, Role, Span, col, rich, row, span, text, wrap_row,
-};
+use weft::{Align, Color, Cursor, Cx, Edges, El, Role, Span, col, rich, row, span, text, wrap_row};
 
 type V = El<App>;
 
@@ -85,13 +84,14 @@ fn tip(q: &Question, choice: &str, keys: bool) -> Option<String> {
     }
 }
 
-/// One button of a card: weft's button, primary for Allow once, a ghost of danger for Deny,
-/// outlined for the rest.
+/// One button of a card: weft's button. Allow once alone is lit, so that one thing leads.
 fn choice_button(
     q: &Question,
     choice: &str,
     place: Option<(String, String)>,
     keys: bool,
+    main: bool,
+    given: bool,
     k: &Tokens,
 ) -> V {
     let label = match choice {
@@ -106,16 +106,18 @@ fn choice_button(
         other => choice_words(other).to_owned(),
     };
     let (variant, danger) = match choice {
-        "Approve" => (weft_kit::ButtonVariant::Primary, false),
-        "Deny" => (weft_kit::ButtonVariant::Outline, true),
-        _ => (weft_kit::ButtonVariant::Secondary, false),
+        "Approve" if main => (weft_kit::ButtonVariant::Primary, false),
+        "Approve" => (weft_kit::ButtonVariant::Secondary, false),
+        "Deny" => (weft_kit::ButtonVariant::Ghost, true),
+        _ => (weft_kit::ButtonVariant::Ghost, false),
     };
     let (id, picked) = (q.question.clone(), choice.to_owned());
-    let mut b = controls::kit_cx(k.scheme, |cx| {
+    let mut b = controls::kit_cx_lit(k, SIZE_UI, LEADING, |cx| {
         weft_kit::Button::new(format!("answer-{}-{choice}", q.question), label)
             .variant(variant)
             .danger(danger)
             .size(weft_kit::ButtonSize::Small)
+            .disabled(given)
             .on_press(move |app: &mut App, _| match &place {
                 Some((bot, conversation)) => app.answer_in(bot, conversation, &id, &picked),
                 None => app.answer(&id, &picked),
@@ -123,21 +125,36 @@ fn choice_button(
             .build(cx)
     })
     .min_w(0.0);
+    // What allows more than once is a button too, quieter than the one that leads.
+    if !matches!(choice, "Approve" | "Deny") {
+        b = b
+            .fill(k.fg.with_alpha(0.08))
+            .hover_fill(k.fg.with_alpha(0.14));
+    }
+    b = b
+        // The press that turns it off leaves the focus on it, for when the answer is refused.
+        .focus_when_disabled();
     if let Some(tip) = tip(q, choice, keys) {
         b = b.tip(tip);
     }
     b
 }
 
-/// The ink of a high-risk category and the fill of its card.
-fn risk_palette(category: RiskCategory, k: &Tokens) -> (Color, Color) {
+/// The ink of a high-risk category on its card.
+fn risk_ink(category: RiskCategory, k: &Tokens) -> Color {
     match category {
-        RiskCategory::Payment | RiskCategory::Delete => {
-            (k.danger, k.bg_raised.mix(k.diff_del, 0.45))
-        }
-        RiskCategory::ExternalSend | RiskCategory::SensitiveSubmit => {
-            (k.warn, k.bg_raised.mix(k.warn_soft, 0.45))
-        }
+        RiskCategory::Payment | RiskCategory::Delete => k.danger,
+        RiskCategory::ExternalSend | RiskCategory::SensitiveSubmit => k.warn,
+    }
+}
+
+/// The fill of a card that asks: red where money or data can be lost, else a tile's, where its lit
+/// button is the one thing of colour. The chat, Today
+/// and Activity all take it from here.
+pub(crate) fn wash(risk: Option<RiskCategory>, k: &Tokens) -> Color {
+    match risk {
+        Some(RiskCategory::Payment | RiskCategory::Delete) => k.diff_del,
+        _ => k.bg_card,
     }
 }
 
@@ -156,6 +173,7 @@ fn risk_badge(q: &Question, risk: &RiskSummary, k: &Tokens) -> V {
     .key(format!("risk-badge-{}", q.question))
     .role(Role::Group)
     .label(risk.category.label())
+    .border(0.0, Color::TRANSPARENT)
     .shrink(0.0);
     row()
         .gap(SPACE_2)
@@ -171,8 +189,8 @@ fn risk_badge(q: &Question, risk: &RiskSummary, k: &Tokens) -> V {
 }
 
 /// Structured Action / Target / Impact summary block on high-risk approval cards.
-fn risk_summary(q: &Question, risk: &RiskSummary, fill: Color, k: &Tokens) -> V {
-    let (ink, _) = risk_palette(risk.category, k);
+fn risk_summary(q: &Question, risk: &RiskSummary, k: &Tokens) -> V {
+    let ink = risk_ink(risk.category, k);
     let label_col = |name: &'static str| {
         text(name)
             .w(56.0)
@@ -237,10 +255,8 @@ fn risk_summary(q: &Question, risk: &RiskSummary, fill: Color, k: &Tokens) -> V 
     col()
         .key(format!("risk-summary-{}", q.question))
         .shrink(0.0)
+        // On the wash itself: a darker layer took the impact's words under 4.5:1.
         .gap(SPACE_1)
-        .pad_xy(SPACE_3, SPACE_2)
-        .radius(RADIUS_M)
-        .fill(fill)
         .child(action_row)
         .child(target_row)
         .child(impact_row)
@@ -250,15 +266,19 @@ fn risk_summary(q: &Question, risk: &RiskSummary, fill: Color, k: &Tokens) -> V 
 /// the choices the service offered. `place` is the bot and conversation it is of when that is not
 /// the open one, as on a card of Activity; `framed` is false there too, where the card of the
 /// conversation is the box. A secret is typed into the card, hidden, and goes in `answer_secret`.
+/// `main`: Allow once, or Save for a secret, is the main button of the page.
 pub fn card(
     cx: &Cx,
     app: &App,
     q: &Question,
     place: Option<(String, String)>,
     framed: bool,
+    main: bool,
     k: &Tokens,
 ) -> V {
     let fill = k.fg.with_alpha(0.08);
+    let answer = app.state.answered(&q.question);
+    let given = answer.is_some();
     // Esc and ⌘Enter answer the first card of the chat.
     let keys = place.is_none()
         && app
@@ -273,16 +293,9 @@ pub fn card(
         .shrink(0.0)
         .gap(SPACE_2);
     if framed {
-        // weft's card: a raised surface with a line round it, tinted by what is at stake.
-        let ring = match &q.risk {
-            Some(risk) => risk_palette(risk.category, k).0,
-            None => k.warn,
-        };
-        c = c
-            .pad(SPACE_4)
-            .radius(RADIUS_L)
-            .fill(k.bg_raised)
-            .border(1.0, ring.with_alpha(0.45));
+        // Its button is the one lit thing on the page.
+        let risk = q.risk.as_ref().map(|r| r.category);
+        c = c.pad(SPACE_4).radius(RADIUS_L).fill(wash(risk, k));
     } else {
         c = c.pad_edges(Edges {
             top: SPACE_1,
@@ -306,7 +319,7 @@ pub fn card(
         5.0,
     ));
     if let Some(risk) = &q.risk {
-        c = c.child(risk_summary(q, risk, fill, k));
+        c = c.child(risk_summary(q, risk, k));
     }
     let target = q.target.as_deref().filter(|t| !t.is_empty());
     let target = target.map(|t| t.strip_prefix("site:").unwrap_or(t));
@@ -356,6 +369,20 @@ pub fn card(
                 .color(k.fg_muted),
         );
     }
+    let of = match &place {
+        Some((bot, conversation)) => app.state.at_work(bot, conversation),
+        None => app.at_work(),
+    };
+    if let Some(helper) = (q.agent.as_deref()).and_then(|agent| of?.helper(agent)) {
+        let task = helper.task.lines().next().unwrap_or_default();
+        c = c.child(
+            text(format!("Asked by the helper: {}", call_words::shut(task)))
+                .max_lines(1)
+                .font_size(SIZE_SMALL)
+                .line_height(LEADING)
+                .color(k.fg_muted),
+        );
+    }
     if let Some(by) = q.asked_by.as_deref().filter(|b| !b.is_empty()) {
         c = c.child(
             text(format!("Asked for by {}", by.join(", who was asked by ")))
@@ -387,7 +414,7 @@ pub fn card(
         .align(Align::Center)
         .shrink(0.0);
     if q.secret.is_some() {
-        actions = actions.child(save_button(app, q, place.clone(), k));
+        actions = actions.child(save_button(app, q, place.clone(), main, k));
     }
     let offered = |choice: &&String| {
         choice.as_str() != "Deny"
@@ -395,16 +422,43 @@ pub fn card(
             && (q.risk.is_none() || choice.as_str() == "Approve")
     };
     for choice in q.options.iter().filter(offered) {
-        actions = actions.child(choice_button(q, choice, place.clone(), keys, k));
+        actions = actions.child(choice_button(
+            q,
+            choice,
+            place.clone(),
+            keys,
+            main,
+            given,
+            k,
+        ));
     }
-    if q.options.iter().any(|o| o == "Deny") {
+    // The answer shows as taken from the press on, until the service closes the question. It
+    // stands in the empty room before Deny, so that no button moves.
+    let taken = answer.map(|allows| {
+        let says = match (allows, q.secret.is_some()) {
+            (true, true) => "Saving…",
+            (true, false) => "Allowing…",
+            (false, _) => "Denying…",
+        };
+        controls::words(says, SIZE_SMALL, LEADING, k.fg_muted)
+            .key(format!("answering-{}", q.question))
+            .role(Role::Status)
+            .shrink(0.0)
+            .enter(controls::arrive())
+    });
+    let deny = (q.options.iter().any(|o| o == "Deny"))
+        .then(|| choice_button(q, "Deny", place, keys, main, given, k));
+    if taken.is_some() || deny.is_some() {
         // The room before Deny and Deny are one item of the row, so that a Deny that does not
         // fit is at the end of the next line and never under Allow once.
         actions = actions.child(
             row()
                 .grow(1.0)
+                .gap(SPACE_2)
+                .align(Align::Center)
                 .justify(weft::Justify::End)
-                .child(choice_button(q, "Deny", place, keys, k)),
+                .children(taken)
+                .children(deny),
         );
     }
     c.child(actions)
@@ -461,17 +515,27 @@ fn secret_field(
         .child(toggle)
 }
 
-/// Save: primary once there is something to save.
-fn save_button(app: &App, q: &Question, place: Option<(String, String)>, k: &Tokens) -> V {
-    let empty = app.typed(&q.question).is_empty();
+/// Save: primary, as `main` says, once there is something to save.
+fn save_button(
+    app: &App,
+    q: &Question,
+    place: Option<(String, String)>,
+    main: bool,
+    k: &Tokens,
+) -> V {
+    let ready = !app.typed(&q.question).is_empty() && app.state.answered(&q.question).is_none();
     let question = q.question.clone();
     controls::action(
         k,
         format!("secret-save-{}", q.question),
         "Save",
-        controls::Kind::Primary,
+        if main {
+            controls::Kind::Primary
+        } else {
+            controls::Kind::Fill
+        },
         false,
-        !empty,
+        ready,
     )
     .on_press(move |app: &mut App| give(app, &question, &place))
 }

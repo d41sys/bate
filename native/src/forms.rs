@@ -11,8 +11,8 @@ use crate::controls::{self, kit_cx, mono, words};
 use crate::tokens::*;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
-use weft::{Act, Align, Color, Cx, El, Role, Shadow, col, row, text_area, text_field, wrap_row};
-use weft_kit::{Card, InputShell, InputSize, Select, Switch, SwitchSize};
+use weft::{Act, Align, Color, Cx, El, Role, col, row, text_area, text_field, wrap_row};
+use weft_kit::{InputShell, InputSize, Select, Switch, SwitchSize};
 
 type V = El<App>;
 
@@ -76,24 +76,41 @@ pub fn heading(k: &Tokens, title: &str) -> V {
         .role(Role::Heading)
 }
 
-/// A group of settings: its heading, then its rows on a [`weft_kit::Card`], as the kit's
-/// settings cards are. Groups follow each other a `--space-5` apart (`stack`).
+/// A group of settings: its heading, then its rows on one card. Groups follow each other a `--space-5` apart (`stack`).
 pub fn group(k: &Tokens, id: &str, title: &str, rows: Vec<V>) -> V {
-    let card = kit_cx(k.scheme, |cx| {
-        Card::new()
-            .pad(0.0)
-            .child(col().pad_xy(SPACE_4, SPACE_2).children(rows))
-            .build(cx)
-    });
+    let card = col()
+        .pad_xy(SPACE_4, SPACE_2)
+        .radius(RADIUS_L)
+        .fill(k.bg_card)
+        .children(rows);
     section(k, id, title, card)
 }
 
 /// [`group`] for what already stands apart, such as tiles: the heading and no card round them.
 pub fn section(k: &Tokens, id: &str, title: &str, content: V) -> V {
+    under(id, heading(k, title), content)
+}
+
+/// `section`, with how many things are in it said after the heading.
+pub fn counted_section(k: &Tokens, id: &str, title: &str, count: usize, content: V) -> V {
+    let head = row()
+        .gap(SPACE_2)
+        .align(Align::Center)
+        .child(heading(k, title))
+        .child(words(
+            count.to_string(),
+            SIZE_SMALL,
+            LEADING_SMALL,
+            k.fg_muted,
+        ));
+    under(id, head, content)
+}
+
+fn under(id: &str, head: V, content: V) -> V {
     col()
         .key(format!("group-{id}"))
-        .gap(SPACE_1)
-        .child(heading(k, title))
+        .gap(SPACE_2)
+        .child(head)
         .child(content)
 }
 
@@ -245,6 +262,9 @@ pub fn bare_switch(
     .size(SWITCH_W, SWITCH_H)
 }
 
+/// How far the words of a field and of a select stand in from its edge.
+const FIELD_PAD: f32 = SPACE_3;
+
 /// A text field or a text area before its frame: what a caller sets on the field itself, then
 /// [`Field::build`] puts the kit's input shell round it. The field keeps its key, which is what
 /// takes the focus; the shell is keyed `<key>:box`.
@@ -306,29 +326,35 @@ impl Field {
         self
     }
 
-    /// The field in its frame, as wide as what holds it.
+    /// The field in its frame, as wide as what holds it: a fill, and a line only while it is
+    /// written in.
     pub fn build(self, cx: &Cx) -> V {
         let frame = format!("{}:box", self.key);
-        let shell = InputShell::new()
-            .key(frame.clone())
-            .size(InputSize::Small)
-            .multiline(self.area)
-            .focused(cx.focus_within(&frame));
-        // `input` and `textarea` of the page: a control high, and 8 above and below the words of
-        // an area, the line's one px in it.
-        if self.area {
-            shell
-                .pad_y(SPACE_2 - 1.0)
-                .child(self.field)
-                .build(cx)
-                .w_full()
+        let k = Tokens::of(cx.scheme());
+        let line = if cx.focus_within(&frame) {
+            k.border_field
         } else {
-            shell
-                .child(self.field.h_full())
-                .build(cx)
-                .h(FIELD_H)
-                .w_full()
-        }
+            Color::TRANSPARENT
+        };
+        let pad = FIELD_PAD - 1.0 - weft::FIELD_TEXT_INSET;
+        let shell = InputShell::new()
+            .key(frame)
+            .size(InputSize::Small)
+            // The words are `FIELD_PAD` in from the frame's edge: the line's one px and the engine's
+            // own room round what is typed are in it.
+            .pad_x(pad, pad)
+            .multiline(self.area);
+        // The window's own line is put on below, so the kit is not told of the focus: its line is
+        // wider then, and takes that from the padding.
+        let shell = kit_cx(cx.scheme(), |kit| {
+            // 8 above and below the words of an area, the line's one px in it.
+            if self.area {
+                shell.pad_y(SPACE_2 - 1.0).child(self.field).build(kit)
+            } else {
+                shell.child(self.field.h_full()).build(kit).h(FIELD_H)
+            }
+        });
+        shell.w_full().fill(k.bg_field).border(1.0, line)
     }
 }
 
@@ -529,13 +555,13 @@ fn dropdown(
     // size: this theme's is such that the words are the page's.
     let trigger = controls::kit_cx_sized(ui.scheme(), SIZE_UI + 1.0, LEADING, |cx| sel.build(cx))
         .h(FIELD_H)
+        .pad_start(FIELD_PAD)
         .radius(RADIUS_M)
-        .border(0.0, Color::TRANSPARENT)
-        .shadow(Shadow::inset(0.0, 0.0, 0.0, 1.0, k.border));
+        .border(0.0, Color::TRANSPARENT);
     if field || open {
         trigger.fill(k.bg_field)
     } else {
-        trigger.fill(k.bg_raised).hover_fill(k.bg_field)
+        trigger.fill(k.bg_field).hover_fill(k.tile_fill())
     }
 }
 
@@ -594,16 +620,14 @@ pub fn list_row(k: &Tokens, what: &str, hint: Option<&str>, buttons: Vec<V>) -> 
         .child(actions(buttons))
 }
 
-/// `.rows li`: a tile of its own, a step up from the page, framed by a hairline Zinc border.
+/// `.rows li`: a tile of its own, another tone than the page, with no line round it.
 pub fn tile(k: &Tokens, content: Vec<V>) -> V {
     col()
         .min_h(ROW_H_L)
-        // The card's line takes its px from the padding, so what is inside stays where it was.
-        .pad_xy(SPACE_4 - 1.0, SPACE_2 - 1.0)
+        .pad_xy(SPACE_4, SPACE_3)
         .gap(SPACE_1)
         .radius(RADIUS_L)
-        .fill(k.bg_raised)
-        .border(1.0, k.border)
+        .fill(k.bg_card)
         .children(content)
 }
 

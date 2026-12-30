@@ -363,6 +363,8 @@ pub fn overlay(app: &App, cx: &Cx, k: &Tokens) -> Vec<V> {
     let (window_w, window_h) = cx.size();
     let scrim = el()
         .key(SCRIM)
+        .role(Role::Button)
+        .label("Close the pane")
         .absolute()
         .left(0.0)
         .top(0.0)
@@ -374,6 +376,7 @@ pub fn overlay(app: &App, cx: &Cx, k: &Tokens) -> Vec<V> {
         .on_press(|app: &mut App| close(app));
     let sheet = weft::overlay()
         .key("pane-place")
+        .modal()
         .enter(crate::controls::slide())
         .exit(crate::controls::arrive())
         .anchor_rect(Rect::new(window_w, 0.0, 0.0, window_h))
@@ -391,7 +394,7 @@ pub fn overlay(app: &App, cx: &Cx, k: &Tokens) -> Vec<V> {
     vec![scrim, sheet]
 }
 
-/// `.pane .grip`: the gap between the two sheets, which resizes the pane when dragged (and by the
+/// `.pane .grip`: the strip before the pane, which resizes the pane when dragged (and by the
 /// arrow keys).
 fn grip(k: &Tokens, width: f32) -> V {
     let handle = el()
@@ -480,26 +483,36 @@ fn aside(app: &App, cx: &Cx, k: &Tokens, width: f32, overlay: bool) -> V {
         .label(label)
         .w(width)
         .shrink(0.0)
+        // The page's own tone, which the fills in it are made for.
         .fill(k.bg)
-        // `.pane.overlay`: against the window's edge, its start corners round and its end ones square.
-        .radius_corners(if overlay {
-            [RADIUS_L, 0.0, 0.0, RADIUS_L]
-        } else {
-            [RADIUS_L; 4]
-        })
-        .shadows(if overlay {
-            shadow_2(k.scheme)
-        } else {
-            shadow_0(k.scheme)
-        })
         .pad_edges(Edges {
             top: 0.0,
             right: SPACE_3,
             bottom: SPACE_3,
             left: SPACE_3,
         })
+        // Beside the page one line parts the two; over it the dim does.
+        .children((!overlay).then(|| edge(k)))
+        .children(under_buttons(cx, width))
         .child(head)
         .child(inner)
+}
+
+/// Room for the window's own buttons over a pane so wide that it reaches under them.
+pub(crate) fn under_buttons(cx: &Cx, width: f32) -> Option<V> {
+    let inset = cx.titlebar_inset();
+    (inset.height > 0.0 && cx.size().0 - width < inset.leading)
+        .then(|| el().key("pane-bar").titlebar().h(WINDOW_BAR_H).shrink(0.0))
+}
+
+/// The line between the page and what stands beside it.
+pub(crate) fn edge(k: &Tokens) -> V {
+    el().absolute()
+        .left(0.0)
+        .top(0.0)
+        .bottom(0.0)
+        .w(1.0)
+        .fill(k.border)
 }
 
 /// A file is a page of its own: white under it, whatever the window's colours.

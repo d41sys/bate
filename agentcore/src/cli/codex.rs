@@ -615,5 +615,6 @@ fn ask(id: Value, how: Reply, card: Card) {
         detail: card.detail,
         secret: None,
         risk: None,
+        agent: None,
     });
 }

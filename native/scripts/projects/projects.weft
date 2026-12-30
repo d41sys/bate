@@ -1,7 +1,8 @@
 # Projects: the page that lists them, and the dialog of a new one, empty. Light, then dark. Run it
 # with `--projects --scale 1`.
 size 1000 760
-press new-project
+press new
+press new-menu:1
 settle
 press project-dialog-cancel
 settle
@@ -10,7 +11,8 @@ dark on
 settle
 snapshot native-projects-dark
 dark off
-press new-project
+press new
+press new-menu:1
 settle
 snapshot native-project-dialog-light
 dark on

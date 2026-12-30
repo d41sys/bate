@@ -11,7 +11,7 @@ use crate::controls::words;
 use crate::first_run::{FIRST_BOT, FIRST_MESSAGE};
 use crate::forms::{self, Kind};
 use crate::icons::{Glyph, sign};
-use crate::state::{Bot, Composed};
+use crate::state::Bot;
 use crate::tokens::*;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -233,10 +233,7 @@ fn finish(app: &mut App, bot: &str, new: bool) {
     };
     app.open(bot);
     if new {
-        app.state.compose = Some(Composed {
-            text: FIRST_MESSAGE.to_owned(),
-            editing: None,
-        });
+        app.state.compose = Some(FIRST_MESSAGE.to_owned());
     }
 }
 

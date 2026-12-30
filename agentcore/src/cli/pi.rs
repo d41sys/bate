@@ -188,6 +188,7 @@ fn asked(p: &TurnParams, message: &Value, st: &mut ParseState) {
         detail: card.detail,
         secret: None,
         risk: None,
+        agent: None,
     });
 }
 

@@ -262,7 +262,7 @@ fn a_stop_whose_reply_is_lost_with_the_connection_is_said_and_can_be_pressed_aga
     browser(&mut w, json!({"recording": true}));
     w.service.hold("stop_recording");
     press(&mut w, "stop-recording");
-    w.service.wait_request(|r| r["type"] == "stop_recording");
+    let first = w.service.wait_request(|r| r["type"] == "stop_recording");
     // The service that comes back never had the stop: its rows still say that it records.
     w.service.change(|d| {
         let row = d.bots.iter_mut().find(|b| b["id"] == "b1").expect("b1");
@@ -274,8 +274,8 @@ fn a_stop_whose_reply_is_lost_with_the_connection_is_said_and_can_be_pressed_aga
     rest(&mut w.rt);
     assert!(shows(&mut w.rt, "The connection was lost"));
     press(&mut w, "stop-recording");
-    settle(&mut w.rt, |_| true);
-    assert_eq!(requests_of(&w.service, "stop_recording").len(), 2);
+    w.service
+        .wait_request(|r| r["type"] == "stop_recording" && r["id"] != first["id"]);
 }
 
 #[test]
@@ -288,4 +288,23 @@ fn an_armed_discard_does_not_outlive_its_recording() {
     browser(&mut w, json!({}));
     browser(&mut w, json!({"recording": true}));
     assert!(!shows(&mut w.rt, "Discard all steps"), "asked again first");
+}
+
+#[test]
+fn while_stop_is_waited_for_the_banner_says_so_and_a_discard_opens_no_review() {
+    let mut w = opened("b1");
+    browser(&mut w, json!({"recording": true}));
+    w.service.hold("stop_recording");
+    press(&mut w, "stop-recording");
+    w.service.wait_request(|r| r["type"] == "stop_recording");
+    assert!(shows(&mut w.rt, "Stopping…"));
+    press(&mut w, "discard-recording");
+    press(&mut w, "discard-recording");
+    w.service
+        .wait_request(|r| r["type"] == "stop_recording" && r["discard"] == true);
+    // The Stop's answer comes after the Discard: it is nothing to show.
+    w.service.release("stop_recording");
+    quiet(&mut w);
+    assert!(!shows(&mut w.rt, "Review recorded skill"));
+    assert!(!shows(&mut w.rt, "Stopping…"));
 }

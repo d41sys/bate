@@ -277,6 +277,73 @@ fn chatgpt_not_signed_in_asks_for_the_sign_in_and_opens_the_browser_at_its_addre
 }
 
 #[test]
+fn another_chatgpt_account_is_offered_where_a_registration_is_saved() {
+    for (signed_in, registered) in [(false, false), (false, true), (true, true)] {
+        let mut w = world();
+        w.service.answer(
+            "get_chatgpt",
+            json!({"signedIn": signed_in, "registered": registered, "signingIn": null}),
+        );
+        open(&mut w);
+        category(&mut w, "chatgpt");
+        assert_eq!(has_key(&mut w.rt, "settings-another"), registered);
+        assert!(!shows(&mut w.rt, "Waiting for your browser…"));
+        if registered {
+            press(&mut w, "settings-another");
+            idle(&mut w);
+            assert_eq!(
+                fields_of(&only(&w, "sign_in_chatgpt")),
+                json!({"another": true})
+            );
+            assert_eq!(w.rt.opened_urls(), ["https://auth.example.net/sign-in"]);
+        }
+    }
+}
+
+#[test]
+fn a_waiting_chatgpt_sign_in_can_be_opened_again_replaced_or_cancelled() {
+    for signed_in in [false, true] {
+        let mut w = world();
+        // Signed out, the wait is for the saved registration; signed in, for another account.
+        let state = Arc::new(Mutex::new(
+            json!({"signedIn": signed_in, "registered": true,
+            "signingIn": "https://auth.example.net/waiting", "reusing": !signed_in}),
+        ));
+        keeps(&w, "get_chatgpt", &state);
+        let flip = Arc::clone(&state);
+        w.service
+            .answer_with("cancel_chatgpt_sign_in", move |_, _| {
+                flip.lock().expect("lock")["signingIn"] = json!(null);
+                json!({})
+            });
+        open(&mut w);
+        category(&mut w, "chatgpt");
+        assert!(shows(&mut w.rt, "Waiting for your browser…"));
+        let refused = "If the page shows an error, cancel and sign in again.";
+        assert_eq!(shows(&mut w.rt, refused), !signed_in);
+        assert!(!has_key(&mut w.rt, "settings-sign-in"));
+        assert_eq!(has_key(&mut w.rt, "settings-sign-out"), signed_in);
+        press(&mut w, "settings-reopen");
+        assert_eq!(w.rt.opened_urls(), ["https://auth.example.net/waiting"]);
+        assert!(has_key(&mut w.rt, "settings-another"));
+        press(&mut w, "settings-cancel");
+        w.service
+            .wait_request(|r| r["type"] == "cancel_chatgpt_sign_in");
+        w.service.send(json!({"type": "chatgpt_changed"}));
+        settle(&mut w.rt, |a| {
+            a.state
+                .pages
+                .get(settings::CHATGPT)
+                .is_some_and(|c| c["signingIn"].is_null())
+                && a.state.idle()
+        });
+        w.rt.finish_rows();
+        assert!(!shows(&mut w.rt, "Waiting for your browser…"));
+        assert_eq!(has_key(&mut w.rt, "settings-sign-in"), !signed_in);
+    }
+}
+
+#[test]
 fn a_refused_sign_in_and_a_sign_in_that_failed_show_by_the_button() {
     let mut w = world();
     w.service.answer("get_chatgpt", json!({"signedIn": false}));
@@ -725,15 +792,23 @@ fn the_devices_are_looked_for_again_only_while_settings_is_shown() {
 }
 
 #[test]
-fn the_ticker_asks_through_the_proxy_while_settings_is_shown() {
+fn the_devices_are_looked_for_by_the_clock_only_while_settings_is_shown() {
     let mut w = world();
-    w.rt.update(|app, _| app.settings.poll_every(std::time::Duration::from_millis(5)));
+    w.rt.update(|app, _| app.settings.poll_every(settings::POLL));
     open_polling(&mut w);
-    // The wait is for what the ticker makes happen, never for a time.
-    settle(&mut w.rt, |_| {
-        requests_of(&w.service, "lan_status").len() >= 3
-    });
+    let asked = |w: &World| requests_of(&w.service, "lan_status").len();
+    for _ in 0..2 {
+        let before = asked(&w);
+        w.rt.advance(settings::POLL.as_secs_f32());
+        settle(&mut w.rt, |a| a.state.idle());
+        assert_eq!(asked(&w), before + 1);
+    }
     press(&mut w, "activity");
+    idle(&mut w);
+    let before = asked(&w);
+    w.rt.advance(3.0 * settings::POLL.as_secs_f32());
+    idle(&mut w);
+    assert_eq!(asked(&w), before, "nothing is asked elsewhere");
 }
 
 // ---- Bate Helper ----

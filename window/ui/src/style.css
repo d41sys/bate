@@ -48,8 +48,8 @@ button:disabled { opacity: .45; cursor: not-allowed; }
 /* A main button that cannot be used yet is a grey one with quiet words: faded, its white words could not be read in light. */
 button.primary:disabled, form button:not([type=button]):disabled { opacity: 1; cursor: not-allowed; background: var(--fill); color: var(--fg-muted); box-shadow: inset 0 0 0 1px var(--border); }
 /* The one action a form is for: its submit button is primary without being told. */
-button.primary, form button:not([type=button]) { background: var(--ink); color: var(--on-ink); }
-button.primary:hover:not(:disabled), form button:not([type=button]):hover:not(:disabled) { background: color-mix(in oklab, var(--ink) 84%, var(--bg)); }
+button.primary, form button:not([type=button]) { background: var(--lit); color: var(--on-lit); }
+button.primary:hover:not(:disabled), form button:not([type=button]):hover:not(:disabled) { background: color-mix(in oklab, var(--lit) 88%, var(--fg)); }
 /* What cannot be taken back is said in its colour, with no fill until it is pointed at. */
 button.danger { background: none; color: var(--danger); }
 button.danger:hover:not(:disabled) { background: color-mix(in oklab, var(--danger) 12%, transparent); }
@@ -73,12 +73,12 @@ button.file { display: inline; min-height: 0; padding: 0; border: 0; border-radi
 /* On a tinted or raised surface a control's fill steps up with it, so a button never has the fill it sits on. */
 .rows li, .banner, .card, .question, .first-run, .sheet > form, .popover, .composer, .quick, .surface .body, .changes summary { --fill: var(--bg-soft-2); --fill-hover: var(--bg-soft-3); }
 
-/* ---- Text field, select: a Zinc fill with a crisp 1 px hairline edge; the focus ring says where the words go ---- */
+/* ---- Text field, select: a fill with a crisp 1 px hairline edge; the focus ring says where the words go ---- */
 input:not([type=checkbox], [type=radio], [type=file], [type=range]), select, textarea { font: inherit; color: var(--fg); background-color: var(--bg-field); border: 0; box-shadow: inset 0 0 0 1px var(--border); border-radius: var(--radius-m); min-height: var(--control-h); padding: 0 var(--space-3); max-width: 100%; }
 textarea { padding: var(--space-2) var(--space-3); line-height: var(--leading); resize: vertical; }
 /* A select is its value and a small chevron drawn in the text's quiet colour. */
 select { -webkit-appearance: none; appearance: none; padding-right: calc(var(--space-3) + var(--space-4)); background-image: linear-gradient(45deg, transparent 50%, var(--fg-muted) 50%), linear-gradient(135deg, var(--fg-muted) 50%, transparent 50%); background-position: calc(100% - var(--space-4)) 55%, calc(100% - var(--space-3)) 55%; background-size: 4px 4px; background-repeat: no-repeat; }
-/* At a settings row's end a select keeps a crisp Zinc edge and fills on hover or focus. */
+/* At a settings row's end a select keeps a crisp edge and fills on hover or focus. */
 .setting .control > select { background-color: var(--bg-raised); box-shadow: inset 0 0 0 1px var(--border); text-align: right; text-align-last: right; }
 .setting .control > select:hover:not(:disabled), .setting .control > select:focus-visible { background-color: var(--bg-field); box-shadow: inset 0 0 0 1px var(--border-strong); }
 ::placeholder { color: var(--fg-muted); opacity: 1; }
@@ -245,6 +245,7 @@ main > header:has(+ .settings) { max-width: calc(var(--thread-w) + var(--nav-w) 
 /* First run: one card in the middle of the page and one main button; the model server's fields stay folded until asked for. */
 main > .first-run { margin: auto; max-width: calc(var(--thread-w) / 2); padding: var(--space-5); display: grid; gap: var(--space-3); text-align: center; }
 .first-run h1, .first-run p { margin: 0; }
+.first-run > .actions { justify-content: center; }
 .first-run h1 { font-size: var(--size-display); line-height: var(--leading-display); }
 .first-run h1 + p { color: var(--fg-muted); }
 .first-run button.primary { min-height: calc(var(--control-h) + var(--space-1)); }
@@ -364,7 +365,7 @@ body:has(> #root > .app.shell) { background: transparent; }
   .sidebar li.bot:hover .pulse, .sidebar li.bot:focus-within .pulse { opacity: 0; }
 }
 /* A working bot's row: a dot that breathes beside "Working…". */
-.pulse { flex: none; width: 8px; height: 8px; margin-left: auto; border-radius: 50%; background: var(--ink); animation: beat var(--beat) var(--ease) infinite; }
+.pulse { flex: none; width: 8px; height: 8px; margin-left: auto; border-radius: 50%; background: var(--lit); animation: beat var(--beat) var(--ease) infinite; }
 /* A state on a row: a word on its own fill. `quiet` is for what does not need the person. */
 .badge { margin-left: auto; display: inline-flex; align-items: center; flex: none; padding: 0 var(--space-2); border-radius: var(--radius-s); background: var(--warn-soft); color: var(--warn); font-size: var(--size-small); font-weight: var(--weight-strong); }
 .badge.quiet { background: var(--fill); color: var(--fg-muted); }

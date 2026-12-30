@@ -143,7 +143,8 @@ pub fn after_lines(app: &mut App) {
 
 /// A card of any bot, with its bot, when it was proposed, the way to its conversation and every
 /// action; `place` starts the keys of its elements. `offered` is one more thing to do with the card
-/// as a whole, and stands in its first line.
+/// as a whole, and stands in its first line. `main`: the first action that waits has the page's
+/// main button.
 pub fn card(
     cx: &Cx,
     app: &App,
@@ -151,6 +152,7 @@ pub fn card(
     place: &str,
     card: &BriefCard,
     offered: Option<V>,
+    main: bool,
 ) -> V {
     let bot = app.state.bots.iter().find(|b| b.id == card.bot);
     let bot_name = bot.map_or(card.bot.as_str(), |b| b.name.as_str());
@@ -192,8 +194,7 @@ pub fn card(
         .pad_xy(SPACE_4, SPACE_3)
         .gap(SPACE_2)
         .radius(RADIUS_L)
-        .fill(k.bg_raised)
-        .border(1.0, k.border)
+        .fill(k.bg_card)
         .child(header)
         .child(
             text(&card.title)
@@ -203,21 +204,34 @@ pub fn card(
                 .color(k.fg),
         )
         .child(small(k, &card.summary));
-    for act in &card.actions {
-        out = out.child(action(cx, app, k, place, &card.bot, &card.id, act));
+    let first = (card.actions.iter()).position(|a| a.status == ActionStatus::Pending);
+    for (at, act) in card.actions.iter().enumerate() {
+        let main = main && first == Some(at);
+        let on = On {
+            place,
+            bot: &card.bot,
+            card: &card.id,
+        };
+        out = out.child(action(cx, app, k, on, act, main));
     }
     out
 }
 
-/// The row of one action of the card `card` of `bot`; `place` starts its elements' keys.
+/// The card an action is on, and the `place` that shows it, which starts its elements' keys.
+pub struct On<'a> {
+    pub place: &'a str,
+    pub bot: &'a str,
+    pub card: &'a str,
+}
+
+/// The row of one action of a card; `main` makes its Approve the main button.
 pub fn action(
     cx: &Cx,
     app: &App,
     k: &Tokens,
-    place: &str,
-    bot: &str,
-    card: &str,
+    On { place, bot, card }: On<'_>,
     act: &BriefAction,
+    main: bool,
 ) -> V {
     let of = Of {
         bot: bot.to_owned(),
@@ -245,12 +259,7 @@ pub fn action(
         }
         ActionStatus::Dismissed => weft_kit::Tone::Neutral,
     };
-    let pill = |words: &str, tone| {
-        controls::kit_cx_small(k.scheme, |cx| {
-            weft_kit::Tag::new(words).tone(tone).build(cx)
-        })
-        .shrink(0.0)
-    };
+    let pill = |words: &str, tone| controls::tag(k, words, tone);
     let mut head = wrap_row().gap(SPACE_2).align(Align::Center).child(
         text(&act.label)
             .font_size(SIZE_UI)
@@ -325,8 +334,8 @@ pub fn action(
             let at = of.clone();
             move |app: &mut App| decide(app, &at, &at.key(), decision, revision, Value::Null)
         };
-        let mut buttons =
-            vec![button("approve", "Approve", Kind::Primary).on_press(press("approve"))];
+        let approve = if main { Kind::Primary } else { Kind::Fill };
+        let mut buttons = vec![button("approve", "Approve", approve).on_press(press("approve"))];
         if !act.editable_fields.is_empty() {
             let key = of.key();
             buttons.push(

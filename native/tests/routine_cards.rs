@@ -540,18 +540,6 @@ fn a_weekly_routine_saved_without_days_shows_its_day_and_keeps_its_timing() {
 }
 
 #[test]
-fn an_offered_job_is_a_card_whose_edge_is_the_columns() {
-    let mut w = fresh(recipes(&[]));
-    let card = bounds_of(&node_of(&mut w.rt, "jobs-morning-brief").expect("the job"));
-    let lined = w.rt.frame().cmds.iter().any(|c| {
-        matches!(c, weft_gfx::Cmd::Border { rect, .. }
-            if (rect.x - card.x).abs() < 1.0 && (rect.y - card.y).abs() < 1.0
-                && (rect.w - card.w).abs() < 1.0)
-    });
-    assert!(lined, "the closed job has no edge to line up with");
-}
-
-#[test]
 fn a_proposal_and_a_job_say_what_follows_a_missed_time_before_they_are_made() {
     const TOLD: &str = "If a time is missed, Bate tells you and does not run it later.";
     let mut w = carded();

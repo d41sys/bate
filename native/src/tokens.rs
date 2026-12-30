@@ -90,43 +90,58 @@ const fn t(l: f32, c: f32, h: f32) -> Tone {
     Tone::new(l, c, h)
 }
 
-pub const BG: Pair = Pair::new(t(99.4, 0.001, 286.0), t(14.1, 0.005, 286.0));
-pub const BG_SIDE: Pair = Pair::new(t(97.8, 0.002, 286.0), t(18.7, 0.006, 286.0));
-pub const BG_RAISED: Pair = Pair::new(t(100.0, 0.0, 0.0), t(18.7, 0.006, 286.0));
-pub const BG_SOFT: Pair = Pair::new(t(95.2, 0.003, 286.0), t(22.8, 0.007, 286.0));
-pub const BG_SOFT_2: Pair = Pair::new(t(93.8, 0.004, 286.0), t(27.4, 0.006, 286.0));
-pub const BG_SOFT_3: Pair = Pair::new(t(91.5, 0.005, 286.0), t(32.5, 0.007, 286.0));
-pub const BG_FIELD: Pair = Pair::new(t(96.5, 0.002, 286.0), t(22.8, 0.007, 286.0));
+pub const BG: Pair = Pair::new(t(100.0, 0.0, 0.0), t(21.5, 0.016, 245.0));
+pub const BG_SIDE: Pair = Pair::new(t(96.2, 0.005, 245.0), t(17.5, 0.015, 245.0));
+pub const BG_RAISED: Pair = Pair::new(t(100.0, 0.0, 0.0), t(26.5, 0.018, 245.0));
+/// A card on a sheet: a tone, with no line round it.
+pub const BG_CARD: Pair = Pair::new(t(97.6, 0.004, 245.0), t(25.0, 0.017, 245.0));
+pub const BG_SOFT: Pair = Pair::new(t(96.0, 0.005, 245.0), t(27.0, 0.018, 245.0));
+pub const BG_SOFT_2: Pair = Pair::new(t(93.0, 0.007, 245.0), t(31.0, 0.02, 245.0));
+pub const BG_SOFT_3: Pair = Pair::new(t(90.0, 0.009, 245.0), t(35.5, 0.022, 245.0));
+pub const BG_FIELD: Pair = Pair::new(t(95.2, 0.005, 245.0), t(29.0, 0.019, 245.0));
 pub const BG_HOVER: Pair = Pair::new(
-    t(14.1, 0.005, 286.0).alpha(0.05),
-    t(100.0, 0.0, 0.0).alpha(0.06),
+    t(22.0, 0.018, 245.0).alpha(0.05),
+    t(97.0, 0.01, 85.0).alpha(0.06),
 );
-pub const BG_CURRENT: Pair = Pair::new(t(92.0, 0.005, 286.0), t(27.4, 0.006, 286.0));
-pub const FG: Pair = Pair::new(t(14.1, 0.005, 286.0), t(98.5, 0.0, 0.0));
-pub const FG_MUTED: Pair = Pair::new(t(44.2, 0.015, 286.0), t(72.5, 0.012, 286.0));
-pub const BORDER: Pair = Pair::new(t(90.5, 0.004, 286.0), t(27.4, 0.006, 286.0));
-pub const BORDER_STRONG: Pair = Pair::new(t(83.2, 0.008, 286.0), t(37.0, 0.011, 286.0));
-pub const BORDER_FIELD: Pair = Pair::new(t(55.2, 0.014, 286.0), t(59.0, 0.012, 286.0));
-pub const INK: Pair = Pair::new(t(21.0, 0.006, 286.0), t(98.5, 0.0, 0.0));
-pub const ON_INK: Pair = Pair::new(t(98.5, 0.0, 0.0), t(14.1, 0.005, 286.0));
-pub const BUBBLE_USER: Pair = Pair::new(t(96.0, 0.002, 286.0), t(27.4, 0.006, 286.0));
-pub const ACCENT: Pair = Pair::new(t(21.0, 0.006, 286.0), t(98.5, 0.0, 0.0));
-pub const DANGER: Pair = Pair::new(t(51.0, 0.21, 27.0), t(72.0, 0.17, 22.0));
-pub const ON_DANGER: Pair = Pair::new(t(100.0, 0.0, 0.0), t(14.1, 0.005, 286.0));
-pub const WARN: Pair = Pair::new(t(45.0, 0.14, 65.0), t(85.0, 0.14, 85.0));
-pub const WARN_SOFT: Pair = Pair::new(t(94.0, 0.045, 85.0), t(24.0, 0.035, 75.0));
-pub const MARK: Pair = Pair::new(t(68.0, 0.17, 70.0), t(82.0, 0.16, 80.0));
-pub const DIFF_ADD: Pair = Pair::new(t(94.0, 0.05, 155.0), t(23.0, 0.042, 155.0));
-pub const DIFF_DEL: Pair = Pair::new(t(94.0, 0.04, 25.0), t(23.0, 0.048, 25.0));
+pub const BG_CURRENT: Pair = Pair::new(t(90.6, 0.009, 245.0), t(31.0, 0.02, 245.0));
+pub const FG: Pair = Pair::new(t(22.0, 0.018, 245.0), t(95.0, 0.01, 85.0));
+pub const FG_MUTED: Pair = Pair::new(t(46.0, 0.02, 240.0), t(75.0, 0.014, 235.0));
+pub const BORDER: Pair = Pair::new(t(91.0, 0.007, 245.0), t(31.0, 0.018, 245.0));
+pub const BORDER_STRONG: Pair = Pair::new(t(83.0, 0.011, 245.0), t(41.0, 0.02, 245.0));
+pub const BORDER_FIELD: Pair = Pair::new(t(55.0, 0.02, 240.0), t(63.0, 0.02, 240.0));
+pub const INK: Pair = Pair::new(t(26.0, 0.022, 245.0), t(95.0, 0.012, 85.0));
+pub const ON_INK: Pair = Pair::new(t(98.0, 0.008, 85.0), t(21.0, 0.016, 245.0));
+/// The lit door of Bate's mark: the fill of the one thing on a screen that is the person's move.
+pub const LIT: Pair = Pair::new(t(82.0, 0.155, 76.0), t(80.5, 0.15, 74.0));
+pub const ON_LIT: Pair = Pair::new(t(22.0, 0.018, 245.0), t(20.0, 0.016, 245.0));
+pub const BUBBLE_USER: Pair = Pair::new(t(28.0, 0.03, 245.0), t(34.0, 0.032, 245.0));
+pub const ON_BUBBLE_USER: Pair = Pair::new(t(97.0, 0.01, 85.0), t(95.0, 0.01, 85.0));
+/// What is selected in a text: a middle tone, to be seen on the page and on the person's bubble.
+pub const SELECTION: Pair = Pair::new(
+    t(62.0, 0.09, 240.0).alpha(0.4),
+    t(66.0, 0.09, 240.0).alpha(0.42),
+);
+pub const ACCENT: Pair = Pair::new(t(26.0, 0.022, 245.0), t(95.0, 0.012, 85.0));
+pub const DANGER: Pair = Pair::new(t(51.0, 0.19, 27.0), t(74.0, 0.15, 22.0));
+pub const ON_DANGER: Pair = Pair::new(t(100.0, 0.0, 0.0), t(17.5, 0.015, 245.0));
+pub const WARN: Pair = Pair::new(t(47.0, 0.11, 60.0), t(84.0, 0.13, 78.0));
+pub const WARN_SOFT: Pair = Pair::new(t(96.6, 0.03, 84.0), t(26.0, 0.026, 74.0));
+pub const MARK: Pair = Pair::new(t(72.0, 0.165, 68.0), t(82.0, 0.15, 76.0));
+pub const DIFF_ADD: Pair = Pair::new(t(94.0, 0.05, 155.0), t(29.0, 0.045, 155.0));
+pub const DIFF_DEL: Pair = Pair::new(t(94.0, 0.04, 25.0), t(29.5, 0.055, 25.0));
 pub const PAGE: Pair = Pair::same(t(100.0, 0.0, 0.0));
-pub const QR_FG: Pair = Pair::same(t(14.1, 0.005, 286.0));
-pub const SCRIM: Pair = Pair::new(t(15.0, 0.0, 0.0).alpha(0.35), t(0.0, 0.0, 0.0).alpha(0.65));
+pub const QR_FG: Pair = Pair::same(t(22.0, 0.018, 245.0));
+pub const SCRIM: Pair = Pair::new(
+    t(15.0, 0.01, 245.0).alpha(0.35),
+    t(10.0, 0.01, 245.0).alpha(0.6),
+);
 
 /// Every colour token, under the name `tokens.css` gives it (without the dashes in front).
 pub const COLOR_TOKENS: &[(&str, Pair)] = &[
     ("bg", BG),
     ("bg-side", BG_SIDE),
     ("bg-raised", BG_RAISED),
+    ("bg-card", BG_CARD),
     ("bg-soft", BG_SOFT),
     ("bg-soft-2", BG_SOFT_2),
     ("bg-soft-3", BG_SOFT_3),
@@ -140,7 +155,10 @@ pub const COLOR_TOKENS: &[(&str, Pair)] = &[
     ("border-field", BORDER_FIELD),
     ("ink", INK),
     ("on-ink", ON_INK),
+    ("lit", LIT),
+    ("on-lit", ON_LIT),
     ("bubble-user", BUBBLE_USER),
+    ("on-bubble-user", ON_BUBBLE_USER),
     ("accent", ACCENT),
     ("danger", DANGER),
     ("on-danger", ON_DANGER),
@@ -173,9 +191,9 @@ pub const SPACE_4: f32 = 16.0;
 pub const SPACE_5: f32 = 24.0;
 pub const SPACE_6: f32 = 40.0;
 
-pub const RADIUS_S: f32 = 3.0;
-pub const RADIUS_M: f32 = 6.0;
-pub const RADIUS_L: f32 = 8.0;
+pub const RADIUS_S: f32 = 4.0;
+pub const RADIUS_M: f32 = 8.0;
+pub const RADIUS_L: f32 = 12.0;
 pub const RADIUS_BUBBLE: f32 = 16.0;
 pub const RADIUS_BOX: f32 = 20.0;
 pub const RADIUS_PILL: f32 = 999.0;
@@ -188,6 +206,9 @@ pub const ROW_H: f32 = 36.0;
 pub const ROW_H_L: f32 = 40.0;
 pub const HEAD_H: f32 = 52.0;
 pub const TITLEBAR_H: f32 = 40.0;
+/// The window's first bar, with its own buttons: the head of the page is `SPACE_2` in from the
+/// window's edge, and both have one middle.
+pub const WINDOW_BAR_H: f32 = TITLEBAR_H + 2.0 * SPACE_2;
 pub const AVATAR: f32 = 20.0;
 pub const AVATAR_CHAT: f32 = 24.0;
 pub const ICON: f32 = 16.0;
@@ -220,15 +241,15 @@ pub const SIZE_SMALL: f32 = 12.0;
 pub const SIZE_UI: f32 = 13.0;
 pub const SIZE_TITLE: f32 = 14.0;
 pub const SIZE_HEAD: f32 = 15.0;
-pub const SIZE_DISPLAY: f32 = 22.0;
+pub const SIZE_DISPLAY: f32 = 24.0;
 pub const LEADING: f32 = 18.0;
 pub const LEADING_HEAD: f32 = 20.0;
-pub const LEADING_DISPLAY: f32 = 28.0;
-pub const SIZE_CHAT: f32 = 16.0;
+pub const LEADING_DISPLAY: f32 = 32.0;
+pub const SIZE_CHAT: f32 = 15.0;
 /// `code, pre`: `max(.92em, var(--size-small))` in a reply's text.
 pub const SIZE_CODE: f32 = 0.92 * SIZE_CHAT;
-pub const LEADING_CHAT: f32 = 28.0;
-pub const SIZE_CHAT_HEAD: f32 = 19.0;
+pub const LEADING_CHAT: f32 = 24.0;
+pub const SIZE_CHAT_HEAD: f32 = 18.0;
 pub const LEADING_CHAT_HEAD: f32 = 24.0;
 pub const LEADING_SMALL: f32 = 16.0;
 pub const WEIGHT_STRONG: u16 = 600;
@@ -293,6 +314,8 @@ pub const SIZE_TOKENS: &[(&str, f32)] = &[
 /// Seconds: `--fast`, `--slow`, `--spin`, `--beat`.
 pub const FAST: f32 = 0.1;
 pub const SLOW: f32 = 0.18;
+/// How long what opens or shuts takes to get to its height, in the window alone.
+pub const UNFOLD: f32 = 0.24;
 pub const SPIN: f32 = 0.9;
 pub const BEAT: f32 = 1.4;
 
@@ -303,6 +326,7 @@ pub struct Tokens {
     pub bg: Color,
     pub bg_side: Color,
     pub bg_raised: Color,
+    pub bg_card: Color,
     pub bg_soft: Color,
     pub bg_soft_2: Color,
     pub bg_soft_3: Color,
@@ -316,7 +340,10 @@ pub struct Tokens {
     pub border_field: Color,
     pub ink: Color,
     pub on_ink: Color,
+    pub lit: Color,
+    pub on_lit: Color,
     pub bubble_user: Color,
+    pub on_bubble_user: Color,
     pub accent: Color,
     pub danger: Color,
     pub on_danger: Color,
@@ -336,6 +363,7 @@ impl Tokens {
             bg: BG.of(scheme),
             bg_side: BG_SIDE.of(scheme),
             bg_raised: BG_RAISED.of(scheme),
+            bg_card: BG_CARD.of(scheme),
             bg_soft: BG_SOFT.of(scheme),
             bg_soft_2: BG_SOFT_2.of(scheme),
             bg_soft_3: BG_SOFT_3.of(scheme),
@@ -349,7 +377,10 @@ impl Tokens {
             border_field: BORDER_FIELD.of(scheme),
             ink: INK.of(scheme),
             on_ink: ON_INK.of(scheme),
+            lit: LIT.of(scheme),
+            on_lit: ON_LIT.of(scheme),
             bubble_user: BUBBLE_USER.of(scheme),
+            on_bubble_user: ON_BUBBLE_USER.of(scheme),
             accent: ACCENT.of(scheme),
             danger: DANGER.of(scheme),
             on_danger: ON_DANGER.of(scheme),
@@ -382,70 +413,14 @@ impl Tokens {
     }
 }
 
-/// A layer of a shadow as `tokens.css` writes it: `x y blur spread` and a colour.
-type Layer = (f32, f32, f32, f32, Tone);
-
-/// The ink the light appearance's lines and shadows are made of, the white of the dark one's
-/// lines, and the black of its shadow.
-const fn shade(a: f32) -> Tone {
-    t(15.0, 0.0, 0.0).alpha(a)
-}
-const fn white(a: f32) -> Tone {
-    t(100.0, 0.0, 0.0).alpha(a)
-}
-const fn black(a: f32) -> Tone {
-    t(0.0, 0.0, 0.0).alpha(a)
-}
-
-fn stack(layers: &[Layer]) -> Vec<Shadow> {
-    layers
-        .iter()
-        .map(|&(x, y, blur, spread, tone)| Shadow::new(x, y, blur, spread, tone.color()))
-        .collect()
-}
-
-/// A faint line 1 px round a box, of the text's colour: it casts nothing.
-fn line(scheme: Scheme, light: f32, dark: f32) -> Layer {
+/// The one thin line round what floats over other content (`--shadow-2`: a menu, a popover, a
+/// dialog, the palette). Nothing in the window casts a shadow.
+pub fn edge(scheme: Scheme) -> Vec<Shadow> {
     let tone = match scheme {
-        Scheme::Light => shade(light),
-        Scheme::Dark => white(dark),
+        Scheme::Light => t(22.0, 0.018, 245.0),
+        Scheme::Dark => t(97.0, 0.01, 85.0),
     };
-    (0.0, 0.0, 0.0, 1.0, tone)
-}
-
-/// The line round a sheet on the ground (`--shadow-0`): nothing on the page casts a shadow.
-pub fn shadow_0(scheme: Scheme) -> Vec<Shadow> {
-    stack(&[line(scheme, 0.06, 0.06)])
-}
-
-/// The line round a card on a sheet (`--shadow-1`).
-pub fn shadow_1(scheme: Scheme) -> Vec<Shadow> {
-    stack(&[line(scheme, 0.08, 0.08)])
-}
-
-/// The one shadow of what floats over other content (`--shadow-2`: a menu, a popover, a dialog,
-/// the palette): small and soft.
-fn floating(scheme: Scheme) -> Layer {
-    let tone = match scheme {
-        Scheme::Light => shade(0.16),
-        Scheme::Dark => black(0.50),
-    };
-    (0.0, 6.0, 18.0, -6.0, tone)
-}
-
-/// A popover or a dialog (`--shadow-2`): a faint line and the one shadow.
-pub fn shadow_2(scheme: Scheme) -> Vec<Shadow> {
-    stack(&[line(scheme, 0.08, 0.10), floating(scheme)])
-}
-
-/// The message box: a faint line, firmer while its words are being written
-/// (`--shadow-box-focus`).
-pub fn shadow_box(scheme: Scheme, focused: bool) -> Vec<Shadow> {
-    stack(&[if focused {
-        line(scheme, 0.32, 0.32)
-    } else {
-        line(scheme, 0.10, 0.10)
-    }])
+    vec![Shadow::new(0.0, 0.0, 0.0, 1.0, tone.alpha(0.12).color())]
 }
 
 /// The message box while files are held over the chat: a ring of the accent, two px wide, in
@@ -482,9 +457,7 @@ pub fn theme(scheme: Scheme) -> Theme {
     c.warning = k.warn;
     // Keep weft's native emerald green success token (Zinc light #059669 / dark #34D399).
     c.focus_ring = k.accent;
-    c.selection = k
-        .accent
-        .with_alpha(if scheme.is_dark() { 0.18 } else { 0.12 });
+    c.selection = SELECTION.of(scheme);
 
     t.spacing.s1 = SPACE_1;
     t.spacing.s2 = SPACE_2;
@@ -522,11 +495,17 @@ pub fn theme(scheme: Scheme) -> Theme {
         damping: 28.0,
     };
 
-    // Only what floats casts a shadow. The kit's dim behind a dialog is made from `high` too.
+    // Nothing casts a shadow. The kit makes its dim behind a dialog from the colour of `high`, so
+    // that one keeps a colour, and lies whole under the box it is of.
     let none = Shadow::new(0.0, 0.0, 0.0, 0.0, Color::TRANSPARENT);
     t.shadows.low = none;
     t.shadows.mid = none;
-    t.shadows.high = stack(&[floating(scheme)])[0];
+    t.shadows.high = Shadow {
+        color: k
+            .scrim
+            .with_alpha(if scheme.is_dark() { 0.3 } else { 0.18 }),
+        ..none
+    };
 
     t.scrollbar.thumb = k.bg_soft_3;
     t.scrollbar.thumb_active = k.border_field;

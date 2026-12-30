@@ -3,6 +3,7 @@
 //! and 10-minute idle hibernation.
 
 use crate::{egress, limit, paths, sys};
+use proto::connectors::{Connector, Transport};
 use proto::deadlines;
 use proto::pipe::{retire, set_nonblocking, write_bounded};
 use ring::digest;
@@ -15,6 +16,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -30,6 +32,8 @@ const MAX_NESTING_DEPTH: usize = 16;
 const MAX_UNZIP_OUTPUT_BYTES: u64 = 64 * 1024;
 const UNZIP_TIMEOUT: Duration = Duration::from_secs(30);
 const CALL_TIMEOUT: Duration = Duration::from_secs(30);
+/// How often a call that waits looks whether its plugin was removed or switched off.
+const STOP_LOOK: Duration = Duration::from_millis(100);
 
 pub fn idle_duration() -> Duration {
     std::env::var("BATE_PLUGIN_IDLE_MS")
@@ -115,10 +119,91 @@ pub struct InstalledPlugin {
     /// 0 is one from before installs were numbered.
     #[serde(rename = "installGeneration")]
     pub generation: u64,
+    /// The person's switch (`set_plugin_enabled`). Off: no worker is started or kept.
+    pub enabled: bool,
 }
 
 pub fn plugins_dir() -> PathBuf {
     paths::home().join("plugins")
+}
+
+/// The file whose presence says plugin `id` is switched off. It lies beside the plugin's folder,
+/// so installing the plugin again does not switch it on.
+fn off_marker(base: &Path, id: &str) -> PathBuf {
+    base.join(format!(".off-{id}"))
+}
+
+pub fn set_enabled(id: &str, enabled: bool) -> io::Result<()> {
+    let marker = off_marker(&plugins_dir(), id);
+    if !enabled {
+        return sys::write_private_atomic(&marker, b"");
+    }
+    match fs::remove_file(marker) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}
+
+/// Whether there is anything of plugin `id` left to remove.
+pub fn removable(id: &str) -> bool {
+    plugins_dir().join(id).exists() || !removed_folders(id).is_empty()
+}
+
+/// Folders of `id` that `take_out` moved aside and nothing has deleted yet.
+fn removed_folders(id: &str) -> Vec<PathBuf> {
+    // `.` is in no id, so one plugin's prefix is never another's.
+    let prefix = format!(".removed-{id}.");
+    let Ok(entries) = fs::read_dir(plugins_dir()) else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().starts_with(&prefix))
+        .map(|e| e.path())
+        .collect()
+}
+
+/// Uninstalls `id` in one step: its folder is moved aside, to be deleted by `delete_removed`.
+pub fn take_out(id: &str) -> io::Result<()> {
+    let base = plugins_dir();
+    let aside = base.join(format!(".removed-{id}.{}", sys::random_hex(8)));
+    match fs::rename(base.join(id), aside) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+        _ => {}
+    }
+    set_enabled(id, true)
+}
+
+/// Deletes what `take_out` moved aside, an earlier run's leftovers too.
+pub fn delete_removed(id: &str) -> io::Result<()> {
+    for folder in removed_folders(id) {
+        match fs::remove_dir_all(folder) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// Whether `connector` is an installed plugin attached to a bot, as a recipe does it: it has the
+/// plugin's id for a name and runs the plugin's program. A connector of the person's own that
+/// only shares the name runs something else.
+pub fn attaches(connector: &Connector) -> bool {
+    let Transport::Stdio { command, args, .. } = &connector.transport else {
+        return false;
+    };
+    if !id_ok(&connector.name) {
+        return false;
+    }
+    let dir = plugins_dir().join(&connector.name);
+    // A file of the plugin's folder, whichever version's manifest named it.
+    std::iter::once(command)
+        .chain(args)
+        .any(|word| Path::new(word).starts_with(&dir))
+        || read_installed(&connector.name).is_ok_and(|p| {
+            *command == resolve_server_command(&p).to_string_lossy()
+                && *args == resolve_server_args(&p)
+        })
 }
 
 /// Computes lowercase hex SHA-256 of any file on disk.
@@ -188,7 +273,8 @@ pub fn validate_manifest(m: &PluginManifest) -> Result<(), String> {
     {
         return Err("`server.command` relative path cannot contain `..` or be absolute".into());
     }
-    for host in &m.needs.hosts {
+    // `*`: any public host, for a plugin that reads whatever page it is asked to.
+    for host in m.needs.hosts.iter().filter(|host| *host != "*") {
         egress::check(host).map_err(|e| format!("`needs.hosts`: {e}"))?;
     }
     Ok(())
@@ -731,6 +817,7 @@ pub fn install(source: &Path, expected_sha256: Option<&str>) -> Result<Installed
         id: manifest.id.clone(),
         version: manifest.version.clone(),
         sha256,
+        enabled: !off_marker(&base, &manifest.id).exists(),
         manifest,
         dir: target,
         generation,
@@ -791,6 +878,7 @@ fn read_installed_in(base: &Path, id: &str) -> Result<InstalledPlugin, String> {
         id: manifest.id.clone(),
         version: manifest.version.clone(),
         sha256,
+        enabled: !off_marker(base, id).exists(),
         manifest,
         generation: read_number(&dir.join(".generation")),
         dir,
@@ -915,49 +1003,50 @@ struct RunningPlugin {
     write_limit: Duration,
     next_id: u64,
     last_used: Instant,
+    /// What it answered to `initialize`.
+    init: Value,
+    /// Set when the plugin is removed or switched off: a call that waits ends at once.
+    stop: Arc<AtomicBool>,
 }
 
 impl RunningPlugin {
+    /// Starts the plugin's program, held to its folders and, through the service's proxy at
+    /// `net` (port and key), to its hosts.
     fn spawn(
         plugin: &InstalledPlugin,
         workdir: &Path,
         extra_env: &[(String, String)],
+        net: &(u16, String),
+        stop: Arc<AtomicBool>,
         #[cfg(test)] app_home: Option<&Path>,
     ) -> Result<Self, String> {
         let raw_program = resolve_server_command(plugin);
         let program = resolve_executable(&raw_program)?;
         let resolved_args = resolve_server_args(plugin);
+        let egress = limit::Egress {
+            proxy: net.0,
+            service: None,
+            bridge: None,
+            cred_proxy: None,
+            key: &net.1,
+        };
+        let (read, egress) = (Some(plugin.dir.as_path()), Some(&egress));
         #[cfg(test)]
-        let mut command = match app_home {
-            Some(app) => limit::command_with_app(
-                &program,
-                workdir,
-                workdir,
-                app,
-                Some(&plugin.dir),
-                false,
-                None,
-            ),
-            None => limit::command(&program, workdir, workdir, Some(&plugin.dir), false, None),
-        }
-        .map_err(|e| {
+        let command = match app_home {
+            Some(app) => {
+                limit::command_with_app(&program, workdir, workdir, app, read, false, egress)
+            }
+            None => limit::command(&program, workdir, workdir, read, false, egress),
+        };
+        #[cfg(not(test))]
+        let command = limit::command(&program, workdir, workdir, read, false, egress);
+        let mut command = command.map_err(|e| {
             format!(
                 "cannot sandbox plugin `{}` ({}): {e}",
                 plugin.id,
                 program.display()
             )
         })?;
-        #[cfg(not(test))]
-        let mut command =
-            limit::command(&program, workdir, workdir, Some(&plugin.dir), false, None).map_err(
-                |e| {
-                    format!(
-                        "cannot sandbox plugin `{}` ({}): {e}",
-                        plugin.id,
-                        program.display()
-                    )
-                },
-            )?;
         command
             .args(&resolved_args)
             .env_remove(limit::KEY)
@@ -1016,17 +1105,21 @@ impl RunningPlugin {
             replies,
             next_id: 1,
             last_used: Instant::now(),
+            init: Value::Null,
+            stop,
         };
         // MCP handshake: initialize + notifications/initialized
-        proc.request(
-            "initialize",
-            json!({
-                "protocolVersion": "2025-06-18",
-                "capabilities": {},
-                "clientInfo": {"name": "bate", "version": env!("CARGO_PKG_VERSION")}
-            }),
-        )
-        .map_err(|e| e.to_string())?;
+        proc.init = proc
+            .request(
+                "initialize",
+                json!({
+                    "protocolVersion": "2025-06-18",
+                    "capabilities": {},
+                    "clientInfo": {"name": "bate", "version": env!("CARGO_PKG_VERSION")}
+                }),
+                CALL_TIMEOUT,
+            )
+            .map_err(|e| e.to_string())?;
         let notif = json!({"jsonrpc": "2.0", "method": "notifications/initialized"});
         proc.write(&notif).map_err(|e| e.to_string())?;
         Ok(proc)
@@ -1055,21 +1148,32 @@ impl RunningPlugin {
         })
     }
 
-    fn request(&mut self, method: &str, params: Value) -> Result<Value, CallError> {
+    fn request(
+        &mut self,
+        method: &str,
+        params: Value,
+        timeout: Duration,
+    ) -> Result<Value, CallError> {
         use CallError::{Refused, Unknown};
         self.last_used = Instant::now();
         let id = self.next_id;
         self.next_id += 1;
         let msg = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
         // The write is part of the call's time, not added to it.
-        let deadline = Instant::now() + CALL_TIMEOUT;
+        let deadline = Instant::now() + timeout;
         self.write(&msg)?;
         loop {
             let rem = deadline.saturating_duration_since(Instant::now());
             if rem.is_zero() {
                 return Err(Unknown(format!("plugin timed out on {method}")));
             }
-            match self.replies.recv_timeout(rem) {
+            if self.stop.load(Ordering::Acquire) {
+                self.stdin = None;
+                return Err(Unknown(
+                    "the plugin was removed or switched off during the call".into(),
+                ));
+            }
+            match self.replies.recv_timeout(rem.min(STOP_LOOK)) {
                 // A message with a `method` is the plugin's own request, whatever its id.
                 Ok(val)
                     if val.get("id").and_then(Value::as_u64) == Some(id)
@@ -1091,9 +1195,7 @@ impl RunningPlugin {
                     });
                 }
                 Ok(_) => {}
-                Err(RecvTimeoutError::Timeout) => {
-                    return Err(Unknown(format!("plugin timed out on {method}")));
-                }
+                Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => {
                     return Err(Unknown("plugin process exited".into()));
                 }
@@ -1119,6 +1221,7 @@ struct WorkerKey {
     bot: Option<String>,
     workspace: PathBuf,
     generation: u64,
+    env: Vec<(String, String)>,
 }
 
 /// How a `tools/call` went wrong, by what that says about its effect.
@@ -1139,50 +1242,110 @@ impl std::fmt::Display for CallError {
     }
 }
 
-/// One worker, held by whoever starts or calls it: empty until it is started.
-type Slot = Arc<Mutex<Option<RunningPlugin>>>;
+/// One worker, held by whoever starts or calls it.
+#[derive(Default)]
+struct Worker {
+    /// Empty until it is started.
+    proc: Mutex<Option<RunningPlugin>>,
+    stop: Arc<AtomicBool>,
+}
 
-/// One `tools/call`: whose worker it goes to, and what it asks of it.
-pub struct ToolCall<'a> {
+type Slot = Arc<Worker>;
+
+/// Whose worker a message goes to, and what it is started with.
+pub struct Launch<'a> {
     pub plugin: &'a InstalledPlugin,
     pub bot: Option<&'a str>,
     pub workdir: &'a Path,
-    pub tool: &'a str,
-    pub arguments: &'a Map<String, Value>,
     pub extra_env: &'a [(String, String)],
+    /// The service's proxy and the key under which it lets this worker reach its hosts.
+    pub net: &'a (u16, String),
 }
 
-/// Makes `call` on the worker of its bot for its plugin, started on first use. Only that worker
-/// is held while it starts and answers. `may_send` is asked last, right before the request is
-/// written.
-pub fn call_tool(
+/// Runs `f` on the worker of `launch`, started on first use. Only that worker is held while it
+/// starts and answers.
+fn with_worker<T>(
     supervisor: &Mutex<PluginSupervisor>,
-    call: ToolCall,
-    may_send: impl FnOnce() -> Result<(), String>,
-) -> Result<Value, CallError> {
+    launch: &Launch,
+    f: impl FnOnce(&mut RunningPlugin) -> Result<T, CallError>,
+) -> Result<T, CallError> {
     use CallError::NotSent;
     let poisoned = |_| NotSent("plugin supervisor lock poisoned".into());
     let (slot, app_home) = {
         let mut supervisor = supervisor.lock().map_err(poisoned)?;
-        let slot = supervisor
-            .slot(call.plugin, call.bot, call.workdir)
-            .map_err(NotSent)?;
+        let slot = supervisor.slot(launch).map_err(NotSent)?;
         (slot, supervisor.app_home())
     };
-    let mut worker = slot.lock().unwrap_or_else(|e| e.into_inner());
-    let proc = ensure_running(
-        &mut worker,
-        call.plugin,
-        call.workdir,
-        call.extra_env,
-        app_home.as_deref(),
-    )
-    .map_err(NotSent)?;
-    may_send().map_err(NotSent)?;
-    proc.request(
-        "tools/call",
-        json!({"name": call.tool, "arguments": call.arguments}),
-    )
+    let mut worker = slot.proc.lock().unwrap_or_else(|e| e.into_inner());
+    let proc =
+        ensure_running(&mut worker, launch, &slot.stop, app_home.as_deref()).map_err(NotSent)?;
+    f(proc)
+}
+
+/// Makes the `tools/call` of `tool` on the worker of `launch`. `may_send` is asked last, right
+/// before the request is written.
+pub fn call_tool(
+    supervisor: &Mutex<PluginSupervisor>,
+    launch: Launch,
+    tool: &str,
+    arguments: &Map<String, Value>,
+    may_send: impl FnOnce() -> Result<(), String>,
+) -> Result<Value, CallError> {
+    with_worker(supervisor, &launch, |proc| {
+        may_send().map_err(CallError::NotSent)?;
+        proc.request(
+            "tools/call",
+            json!({"name": tool, "arguments": arguments}),
+            CALL_TIMEOUT,
+        )
+    })
+}
+
+/// A plugin attached to a bot as a connector: the bot's engine reaches the worker the service
+/// runs, through the service's local port, and never starts the program itself.
+pub struct Attached {
+    pub supervisor: Arc<Mutex<PluginSupervisor>>,
+    pub plugin: InstalledPlugin,
+    pub bot: String,
+    pub workdir: PathBuf,
+    pub env: Vec<(String, String)>,
+    pub net: (u16, String),
+}
+
+impl Attached {
+    /// The reply to one MCP message of the engine; none for a notification or a response.
+    pub fn answer(&self, message: &Value) -> Option<Value> {
+        let id = message.get("id")?;
+        let method = message.get("method")?.as_str()?;
+        let launch = Launch {
+            plugin: &self.plugin,
+            bot: Some(&self.bot),
+            workdir: &self.workdir,
+            extra_env: &self.env,
+            net: &self.net,
+        };
+        let result = sys::create_private_dir(&self.workdir)
+            .map_err(|e| CallError::NotSent(format!("cannot prepare plugin folder: {e}")))
+            .and_then(|()| {
+                with_worker(&self.supervisor, &launch, |proc| {
+                    if method == "initialize" {
+                        return Ok(proc.init.clone());
+                    }
+                    let params = message.get("params").cloned().unwrap_or_else(|| json!({}));
+                    proc.request(method, params, deadlines::MCP_CALL.get())
+                })
+            });
+        Some(match result {
+            Ok(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}),
+            Err(e) => {
+                let code = match e {
+                    CallError::Refused(_) => -32601,
+                    _ => -32000,
+                };
+                json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": e.to_string()}})
+            }
+        })
+    }
 }
 
 /// The folder holds what is installed now, not what an older caller read.
@@ -1190,27 +1353,34 @@ fn still_installed(plugin: &InstalledPlugin) -> Result<(), String> {
     if read_number(&plugin.dir.join(".generation")) != plugin.generation {
         return Err(format!("plugin `{}` was replaced or removed", plugin.id));
     }
+    if let Some(base) = plugin.dir.parent()
+        && off_marker(base, &plugin.id).exists()
+    {
+        return Err(format!("plugin `{}` is switched off", plugin.id));
+    }
     Ok(())
 }
 
 fn ensure_running<'a>(
     worker: &'a mut Option<RunningPlugin>,
-    plugin: &InstalledPlugin,
-    workdir: &Path,
-    extra_env: &[(String, String)],
+    launch: &Launch,
+    stop: &Arc<AtomicBool>,
     app_home: Option<&Path>,
 ) -> Result<&'a mut RunningPlugin, String> {
     // Asked again here: the plugin may have been replaced while this call waited.
-    still_installed(plugin)?;
+    still_installed(launch.plugin)?;
     if !worker.as_mut().is_some_and(RunningPlugin::alive) {
-        #[cfg(test)]
-        let started = RunningPlugin::spawn(plugin, workdir, extra_env, app_home)?;
         #[cfg(not(test))]
-        let started = {
-            let _ = app_home;
-            RunningPlugin::spawn(plugin, workdir, extra_env)?
-        };
-        *worker = Some(started);
+        let _ = app_home;
+        *worker = Some(RunningPlugin::spawn(
+            launch.plugin,
+            launch.workdir,
+            launch.extra_env,
+            launch.net,
+            stop.clone(),
+            #[cfg(test)]
+            app_home,
+        )?);
     }
     Ok(worker.as_mut().expect("started above"))
 }
@@ -1247,7 +1417,7 @@ impl PluginSupervisor {
     fn live(&self) -> impl Iterator<Item = &WorkerKey> {
         self.running
             .iter()
-            .filter(|(_, slot)| slot.try_lock().map_or(true, |worker| worker.is_some()))
+            .filter(|(_, slot)| slot.proc.try_lock().map_or(true, |worker| worker.is_some()))
             .map(|(key, _)| key)
     }
 
@@ -1258,13 +1428,9 @@ impl PluginSupervisor {
         None
     }
 
-    /// The worker of `bot` for this installation of `plugin`.
-    fn slot(
-        &mut self,
-        plugin: &InstalledPlugin,
-        bot: Option<&str>,
-        workdir: &Path,
-    ) -> Result<Slot, String> {
+    /// The worker of `launch` for this installation of its plugin.
+    fn slot(&mut self, launch: &Launch) -> Result<Slot, String> {
+        let plugin = launch.plugin;
         // Only what the folder holds now keeps a worker, whatever this caller read of it: a
         // removed one holds 0, which no installation is.
         let now = read_number(&plugin.dir.join(".generation"));
@@ -1273,11 +1439,23 @@ impl PluginSupervisor {
         still_installed(plugin)?;
         let key = WorkerKey {
             plugin: plugin.id.clone(),
-            bot: bot.map(str::to_owned),
-            workspace: workdir.to_owned(),
+            bot: launch.bot.map(str::to_owned),
+            workspace: launch.workdir.to_owned(),
             generation: plugin.generation,
+            env: launch.extra_env.to_vec(),
         };
         Ok(self.running.entry(key).or_default().clone())
+    }
+
+    /// Stops every worker of `plugin`, one that is answering at once.
+    pub fn stop(&mut self, plugin: &str) {
+        self.running.retain(|k, slot| {
+            let keep = k.plugin != plugin;
+            if !keep {
+                slot.stop.store(true, Ordering::Release);
+            }
+            keep
+        });
     }
 
     /// Lists IDs of plugins with a running process.
@@ -1295,22 +1473,6 @@ impl PluginSupervisor {
             .retain(|k, _| k.plugin != plugin || k.generation >= generation);
     }
 
-    /// Lazily activates `plugin` on first use and calls `tools/list`.
-    #[cfg(test)]
-    pub fn list_tools(
-        &mut self,
-        plugin: &InstalledPlugin,
-        workdir: &Path,
-        extra_env: &[(String, String)],
-    ) -> Result<Value, String> {
-        let slot = self.slot(plugin, None, workdir)?;
-        let mut worker = slot.lock().unwrap_or_else(|e| e.into_inner());
-        let app_home = self.app_home();
-        ensure_running(&mut worker, plugin, workdir, extra_env, app_home.as_deref())?
-            .request("tools/list", json!({}))
-            .map_err(|e| e.to_string())
-    }
-
     /// Hibernates (cleanly terminates) any plugin process idle for at least `idle_limit`.
     /// Returns the IDs of the hibernated workers' plugins.
     pub fn hibernate_idle(&mut self, idle_limit: Duration) -> Vec<String> {
@@ -1320,7 +1482,7 @@ impl PluginSupervisor {
             if Arc::strong_count(slot) > 1 {
                 return true;
             }
-            let Ok(worker) = slot.try_lock() else {
+            let Ok(worker) = slot.proc.try_lock() else {
                 return false;
             };
             let Some(proc) = worker.as_ref() else {
@@ -1401,6 +1563,7 @@ done
         fs::write(dir.join(".generation"), generation.to_string()).unwrap();
         InstalledPlugin {
             generation,
+            enabled: true,
             id: manifest.id.clone(),
             version: manifest.version.clone(),
             sha256: String::new(),
@@ -1409,20 +1572,25 @@ done
         }
     }
 
+    /// A proxy that is never dialled: these plugins open no connection.
+    fn no_net() -> (u16, String) {
+        (9, "test".into())
+    }
+
     fn ping_on(
         sup: &Mutex<PluginSupervisor>,
         plugin: &InstalledPlugin,
         work: &Path,
     ) -> Result<Value, CallError> {
-        let call = ToolCall {
+        let net = no_net();
+        let launch = Launch {
             plugin,
             bot: None,
             workdir: work,
-            tool: "ping",
-            arguments: &Map::new(),
             extra_env: &[],
+            net: &net,
         };
-        call_tool(sup, call, || Ok(()))
+        call_tool(sup, launch, "ping", &Map::new(), || Ok(()))
     }
 
     #[test]
@@ -1445,13 +1613,15 @@ exec /bin/sleep 60
 "#,
         )
         .unwrap();
-        let mut proc = RunningPlugin::spawn(&plugin, &work, &[], Some(&app)).unwrap();
+        let mut proc =
+            RunningPlugin::spawn(&plugin, &work, &[], &no_net(), Arc::default(), Some(&app))
+                .unwrap();
         assert_eq!(proc.write_limit, deadlines::PIPE_WRITE.default);
         proc.write_limit = Duration::from_millis(300);
         let (done, called) = mpsc::channel();
         let caller = thread::spawn(move || {
             let big = "x".repeat(1 << 20);
-            let failed = proc.request("tools/call", json!({"big": big}));
+            let failed = proc.request("tools/call", json!({"big": big}), CALL_TIMEOUT);
             done.send(failed.unwrap_err().to_string()).unwrap();
             assert!(!proc.alive(), "a half written worker is not used again");
         });
@@ -1524,6 +1694,7 @@ exec /bin/sleep 60
         assert_eq!(manifest.id, "demo-plug");
         let installed = InstalledPlugin {
             generation: 0,
+            enabled: true,
             id: manifest.id.clone(),
             version: manifest.version.clone(),
             sha256: sha,
@@ -1535,24 +1706,21 @@ exec /bin/sleep 60
         let sup = Mutex::new(PluginSupervisor::with_app_home(app));
         let count = || sup.lock().unwrap().active_count();
         assert_eq!(count(), 0);
-        let ping = || {
-            let call = ToolCall {
-                plugin: &installed,
-                bot: None,
-                workdir: &work,
-                tool: "ping",
-                arguments: &Map::new(),
-                extra_env: &[],
-            };
-            call_tool(&sup, call, || Ok(())).unwrap()
-        };
+        let ping = || ping_on(&sup, &installed, &work).unwrap();
 
         // First call activates lazily and runs live stdio MCP tool E2E.
-        let tools = sup
-            .lock()
-            .unwrap()
-            .list_tools(&installed, &work, &[])
-            .unwrap();
+        let net = no_net();
+        let launch = Launch {
+            plugin: &installed,
+            bot: None,
+            workdir: &work,
+            extra_env: &[],
+            net: &net,
+        };
+        let tools = with_worker(&sup, &launch, |proc| {
+            proc.request("tools/list", json!({}), CALL_TIMEOUT)
+        })
+        .unwrap();
         assert_eq!(count(), 1);
         assert_eq!(tools["tools"][0]["name"], "ping");
         assert_eq!(ping()["content"][0]["text"], "pong-ok");
@@ -1864,6 +2032,7 @@ done
 
         let installed = InstalledPlugin {
             generation: 0,
+            enabled: true,
             id: manifest.id.clone(),
             version: manifest.version.clone(),
             sha256: String::new(),
@@ -1872,19 +2041,19 @@ done
         };
 
         let sup = Mutex::new(PluginSupervisor::with_app_home(app));
-        let call = ToolCall {
+        let net = no_net();
+        let call = Launch {
             plugin: &installed,
             bot: None,
             workdir: &work,
-            tool: "probe",
-            arguments: &Map::new(),
+            net: &net,
             extra_env: &[
                 ("BATE_MODEL_API_KEY".into(), "extra-forbidden".into()),
                 ("BATE_FALLBACK_API_KEY".into(), "extra-forbidden".into()),
                 ("BATE_UPDATE_KEY".into(), "extra-forbidden".into()),
             ],
         };
-        let res = call_tool(&sup, call, || Ok(())).unwrap();
+        let res = call_tool(&sup, call, "probe", &Map::new(), || Ok(())).unwrap();
 
         assert_eq!(
             res["read"], "denied",

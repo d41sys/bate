@@ -22,6 +22,8 @@ pub struct Addons {
     pub discovered: Vec<Value>,
     /// The installed workplaces; who has each on is read from the projects.
     pub workplaces: Vec<Value>,
+    /// The installed bundles, as `list_plugins` says them.
+    pub bundles: Vec<Value>,
     /// The catalog's lists by kind: `connectors`, `skills`, `workplaces`.
     pub catalog: BTreeMap<String, Vec<Value>>,
 }
@@ -72,6 +74,13 @@ fn workplace(name: &str, version: &str, more: Value) -> Value {
         w[k] = v.clone();
     }
     w
+}
+
+fn bundle(id: &str, name: &str, description: &str, hosts: &[&str], used_by: &[&str]) -> Value {
+    json!({"id": id, "version": "1.0.0", "sha256": hash('e'), "enabled": true, "usedBy": used_by,
+        "manifest": {"id": id, "name": name, "version": "1.0.0", "description": description,
+            "author": "Orchard Society",
+            "needs": {"hosts": hosts, "folders": [], "commands": [], "secrets": []}}})
 }
 
 impl Addons {
@@ -152,6 +161,23 @@ impl Addons {
             ),
             workplace("tide-tables", "0.9.0", json!({"changed": true})),
         ];
+        a.bundles = vec![
+            bundle(
+                "press-notes",
+                "Press Notes",
+                "Keeps what the cider press did each day.",
+                &[],
+                &[],
+            ),
+            bundle(
+                "weather-kit",
+                "Weather Kit",
+                "Reads the forecast for the orchard.",
+                &["weather.example.net"],
+                &["b1", "b2"],
+            ),
+        ];
+        a.bundles[0]["enabled"] = json!(false);
         a.catalog.insert(
             "connectors".into(),
             vec![
@@ -269,7 +295,25 @@ pub fn answer(
             frames.push(json!({"type": "connectors_changed", "bot": bot}));
             json!({"name": name, "queued": true})
         }
-        "list_plugins" => json!({"plugins": [], "running": [], "runningCount": 0}),
+        "list_plugins" => {
+            let running: Vec<&Value> = (a.bundles.iter())
+                .filter(|b| b["enabled"] == true)
+                .map(|b| &b["id"])
+                .collect();
+            json!({"plugins": a.bundles, "running": running, "runningCount": running.len()})
+        }
+        "set_plugin_enabled" | "remove_plugin" => {
+            let Some(at) = a.bundles.iter().position(|b| b["id"] == request["plugin"]) else {
+                return Some(Err("no such plugin"));
+            };
+            frames.push(json!({"type": "plugins_changed"}));
+            if command == "remove_plugin" {
+                json!({"detachedFrom": a.bundles.remove(at)["usedBy"]})
+            } else {
+                a.bundles[at]["enabled"] = request["enabled"].clone();
+                json!({})
+            }
+        }
         "list_recipes" => json!({"recipes": []}),
         "sign_in_connector" => json!({"url": format!("https://{name}.example.net/sign-in")}),
         "sign_out_connector" => {

@@ -247,8 +247,6 @@ pub struct Page {
     /// How often the other devices are asked again while the screen is shown; none for a window
     /// that is not a person's (a picture, a test).
     every: Option<Duration>,
-    /// A wait for the next look is on its way.
-    ticking: bool,
 }
 
 impl Default for Page {
@@ -262,7 +260,6 @@ impl Default for Page {
             profile_form: None,
             profile_api_key: String::new(),
             every: None,
-            ticking: false,
         }
     }
 }
@@ -332,7 +329,6 @@ pub fn enter(app: &mut App) -> Vec<String> {
         "get_notifications",
         &["notifications_changed"],
     );
-    schedule(app);
     Vec::new()
 }
 
@@ -359,33 +355,6 @@ fn show(app: &mut App, act: &mut Act, section: Section) {
 pub fn poll(app: &mut App) {
     if app.screen == Screen::Settings {
         app.watch(lan_resource());
-    }
-}
-
-/// The next look is awaited on a thread that wakes the window through its proxy, and only while
-/// the screen is shown: a window that is somewhere else is not woken.
-fn schedule(app: &mut App) {
-    let Some(every) = app.settings.every else {
-        return;
-    };
-    if app.settings.ticking {
-        return;
-    }
-    let Some(proxy) = app.proxy().cloned() else {
-        return;
-    };
-    app.settings.ticking = true;
-    std::thread::spawn(move || {
-        std::thread::sleep(every);
-        proxy.send(|app: &mut App, _| tick(app));
-    });
-}
-
-fn tick(app: &mut App) {
-    app.settings.ticking = false;
-    if app.screen == Screen::Settings {
-        poll(app);
-        schedule(app);
     }
 }
 
@@ -557,11 +526,13 @@ pub fn screen(app: &App, cx: &Cx, k: &Tokens) -> V {
     // edge; the content starts `--space-2` lower, which is the page's own offset.
     // Too narrow for the list beside the settings, its buttons go in lines above them.
     let narrow = cx.size().0 < NARROW_W;
-    let shell = if narrow { col() } else { row() };
+    let mut shell = if narrow { col() } else { row() }.key("settings");
+    if let Some(every) = app.settings.every {
+        shell = shell.on_interval(every.as_secs_f32(), poll);
+    }
     // The list and the category are together the column every page has, so that the list's words
     // start at the title's edge.
     let shell = shell
-        .key("settings")
         .enter(crate::controls::arrive())
         .grow(1.0)
         .h(0.0)
@@ -581,7 +552,8 @@ pub fn screen(app: &App, cx: &Cx, k: &Tokens) -> V {
             .grow(1.0)
             .scroll_y()
             .pad_edges(Edges {
-                top: SPACE_2,
+                // The heading's words are on the line of the list's first row.
+                top: (CONTROL_H - LEADING) / 2.0,
                 right: SPACE_2,
                 bottom: SPACE_5,
                 left: 0.0,
@@ -643,14 +615,21 @@ fn nav(app: &App, k: &Tokens, narrow: bool) -> V {
         .pad_xy(SPACE_2, 0.0)
         .gap(SPACE_2)
         .justify(Justify::Start)
-        .fill(if current {
-            k.bg_current
-        } else {
+        .fill(weft::Color::TRANSPARENT)
+        .hover_fill(if current {
             weft::Color::TRANSPARENT
+        } else {
+            k.bg_hover
         })
-        .hover_fill(k.bg_hover)
         .on_press_with(move |app: &mut App, act| show(app, act, section))
-        .child(words(section.title(), SIZE_UI, LEADING, k.fg).weight(400));
+        .children(current.then(|| controls::chosen(k, "settings-nav", section.id())))
+        .child(
+            words(section.title(), SIZE_UI, LEADING, k.fg).weight(if current {
+                WEIGHT_STRONG
+            } else {
+                400
+            }),
+        );
         list = list.child(if narrow { button } else { button.w_full() });
     }
     list
@@ -699,12 +678,6 @@ fn appearance(app: &App, cx: &Cx, k: &Tokens) -> V {
 // ---- ChatGPT ----
 
 #[derive(Debug, Deserialize)]
-struct Chatgpt {
-    #[serde(rename = "signedIn")]
-    signed_in: bool,
-}
-
-#[derive(Debug, Deserialize)]
 struct Keychain {
     refused: bool,
 }
@@ -739,36 +712,38 @@ fn chatgpt(app: &App, k: &Tokens) -> V {
     rows.extend(loading(app, k, CHATGPT));
     rows.extend(load_problem(app, k, CHATGPT));
     rows.extend(keychain_notice(app, k));
-    match app
-        .state
-        .pages
-        .value::<Chatgpt>(CHATGPT)
-        .map(|c| c.signed_in)
-    {
-        Some(true) => rows.push(forms::setting(
-            k,
-            "Signed in",
-            Some(if claude_saved(app) {
-                "Every bot runs on your ChatGPT plan, not on your Claude key."
-            } else {
-                "Every bot runs on your ChatGPT plan, not on the model server."
-            }),
-            small(k, "settings-sign-out", "Sign out", Kind::Fill, true).on_press(
-                |app: &mut App| {
-                    app.run(SIGN, "sign_out_chatgpt", json!({}), &[CHATGPT]);
-                },
-            ),
-        )),
-        Some(false) => {
+    let sign = app.state.pages.value::<first_run::ChatGpt>(CHATGPT);
+    let waiting = sign.as_ref().and_then(|c| c.signing_in.as_deref());
+    match sign.as_ref().map(|c| c.signed_in) {
+        Some(true) => {
+            let mut buttons = vec![
+                small(k, "settings-sign-out", "Sign out", Kind::Fill, true).on_press(
+                    |app: &mut App| {
+                        app.run(SIGN, "sign_out_chatgpt", json!({}), &[CHATGPT]);
+                    },
+                ),
+            ];
+            if waiting.is_none() {
+                buttons.push(first_run::another_account(
+                    k,
+                    "settings-another",
+                    "Use another account",
+                    SIGN,
+                ));
+            }
             rows.push(forms::setting(
                 k,
-                "Not signed in",
+                "Signed in",
                 Some(if claude_saved(app) {
-                    "Bots without a profile or an installed agent then run on your ChatGPT plan, \
-                     not on your Claude key. The sign-in happens in your browser."
+                    "Every bot runs on your ChatGPT plan, not on your Claude key."
                 } else {
-                    "Bots then run on your ChatGPT plan. The sign-in happens in your browser."
+                    "Every bot runs on your ChatGPT plan, not on the model server."
                 }),
+                forms::actions(buttons),
+            ));
+        }
+        Some(false) if waiting.is_none() => {
+            let mut buttons = vec![
                 small(
                     k,
                     "settings-sign-in",
@@ -780,9 +755,34 @@ fn chatgpt(app: &App, k: &Tokens) -> V {
                     claude_key::end(app);
                     app.sign_in(SIGN, "sign_in_chatgpt", json!({}));
                 }),
+            ];
+            if sign.as_ref().is_some_and(|c| c.registered) {
+                buttons.push(first_run::another_account(
+                    k,
+                    "settings-another",
+                    "Use another account",
+                    SIGN,
+                ));
+            }
+            rows.push(forms::setting(
+                k,
+                "Not signed in",
+                Some(if claude_saved(app) {
+                    "Bots without a profile or an installed agent then run on your ChatGPT plan, \
+                     not on your Claude key. The sign-in happens in your browser."
+                } else {
+                    "Bots then run on your ChatGPT plan. The sign-in happens in your browser."
+                }),
+                forms::actions(buttons),
             ));
         }
-        None => {}
+        _ => {}
+    }
+    if let Some(url) = waiting {
+        let reusing = sign.as_ref().is_some_and(|c| c.reusing);
+        rows.push(first_run::chatgpt_waiting(
+            k, None, "settings", SIGN, url, reusing,
+        ));
     }
     rows.extend(run_problem(app, k, &run_key("keychain")));
     rows.extend(run_problem(app, k, SIGN));
@@ -812,7 +812,7 @@ fn claude(cx: &Cx, app: &App, k: &Tokens) -> V {
         let signed_in = app
             .state
             .pages
-            .value::<Chatgpt>(CHATGPT)
+            .value::<first_run::ChatGpt>(CHATGPT)
             .is_some_and(|c| c.signed_in);
         let url = provider.url.as_deref().filter(|_| !provider.from_env);
         let saved = claude_saved(app);
@@ -1113,15 +1113,7 @@ fn provider_profiles_panel(cx: &Cx, app: &App, k: &Tokens, profiles: &[ProviderP
             .grow(1.0)
             .child(words(&profile.name, SIZE_UI, LEADING, k.fg).weight(WEIGHT_STRONG));
         if profile.has_key {
-            title_row = title_row.child(
-                controls::kit_cx(k.scheme, |cx| {
-                    weft_kit::Tag::new("Key saved")
-                        .tone(weft_kit::Tone::Neutral)
-                        .build(cx)
-                })
-                .pad_xy(SPACE_2, 0.0)
-                .radius(RADIUS_S),
-            );
+            title_row = title_row.child(controls::tag(k, "Key saved", weft_kit::Tone::Neutral));
         }
         let edit_profile = profile.clone();
         let delete_id = profile.id.clone();
@@ -1339,15 +1331,7 @@ pub fn provider_profiles_section(k: &Tokens, profiles: &[ProviderProfile]) -> Op
                 .align(Align::Center)
                 .child(words(&profile.name, SIZE_UI, LEADING, k.fg).weight(WEIGHT_STRONG));
             if profile.has_key {
-                header = header.child(
-                    controls::kit_cx(k.scheme, |cx| {
-                        weft_kit::Tag::new("Key saved")
-                            .tone(weft_kit::Tone::Neutral)
-                            .build(cx)
-                    })
-                    .pad_xy(SPACE_2, 0.0)
-                    .radius(RADIUS_S),
-                );
+                header = header.child(controls::tag(k, "Key saved", weft_kit::Tone::Neutral));
             }
             let subtitle = match (&profile.default_model, profile.url.is_empty()) {
                 (Some(model), false) => format!("{} · {model}", profile.url),

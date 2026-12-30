@@ -8,6 +8,7 @@ use crate::attention::{self, AttentionItem, Section};
 use crate::brief;
 use crate::controls;
 use crate::forms::{self};
+use crate::helpers;
 use crate::resource::Resource;
 use crate::tokens::*;
 use crate::view::avatar;
@@ -16,7 +17,7 @@ use proto::risk::RiskCategory;
 use serde::Deserialize;
 use serde_json::json;
 use weft::motion::Motion;
-use weft::{Align, Cursor, Cx, El, Role, col, row, text};
+use weft::{Align, Cursor, Cx, Edges, El, Role, col, row, text};
 
 type V = El<App>;
 
@@ -92,15 +93,14 @@ pub fn after_lines(app: &mut App) {
 /// Trailing header buttons switching between Live Activity and Briefs History.
 pub fn header_tabs(app: &App, k: &Tokens) -> Vec<V> {
     let live = app.activity.tab == Tab::Live;
-    vec![crate::controls::kit_cx_small(k.scheme, |cx| {
+    vec![crate::controls::segments(
+        k,
         weft_kit::Segmented::new("activity-tab", "Activity view", ["Live", "Briefs"])
             .selected(Some(usize::from(!live)))
-            .size(weft_kit::ButtonSize::Small)
             .on_select(|app: &mut App, _, at| {
                 show(app, if at == 0 { Tab::Live } else { Tab::Briefs })
-            })
-            .build(cx)
-    })]
+            }),
+    )]
 }
 
 /// Collects and sorts all loaded briefs across bots, newest first.
@@ -209,7 +209,7 @@ fn briefs_body(cx: &Cx, app: &App, k: &Tokens) -> V {
         return quiet(msg, k);
     }
     for card in cards {
-        list = list.child(brief::card(cx, app, k, "activity-brief", &card, None));
+        list = list.child(brief::card(cx, app, k, "activity-brief", &card, None, true));
     }
     col()
         .key("activity-briefs")
@@ -294,7 +294,7 @@ fn card(cx: &Cx, app: &App, item: &AttentionItem, section: Section, k: &Tokens) 
         .label(format!("{}, {}", bot.name, item.title))
         .pad_xy(SPACE_2, SPACE_2)
         .gap(SPACE_2)
-        .radius(RADIUS_M)
+        .radius(RADIUS_S)
         .hover_fill(if needs {
             k.fg.with_alpha(0.08)
         } else {
@@ -318,28 +318,49 @@ fn card(cx: &Cx, app: &App, item: &AttentionItem, section: Section, k: &Tokens) 
                 .color(k.fg_muted)
                 .shrink(0.0),
         );
+    let bot_id = item.bot.clone();
+    let stop_key = format!("activity-stop-{}", item.conversation);
+    let stop = (section == Section::Working).then(|| {
+        let stopping = app.state.pages.saves.busy(&stop_key);
+        // Its words are on the line of the bot's name.
+        col().pad_xy(0.0, SPACE_1).shrink(0.0).child(
+            forms::action(
+                k,
+                stop_key.clone(),
+                "Stop",
+                forms::Kind::Danger,
+                true,
+                !stopping,
+            )
+            .label(format!("Stop {}", bot.name))
+            .on_press(move |app: &mut App| {
+                app.run(&stop_key, "abort", json!({"bot": bot_id}), &[]);
+            }),
+        )
+    });
+    let open = row()
+        .gap(SPACE_1)
+        .align(Align::Start)
+        .shrink(0.0)
+        .child(open.w(0.0).grow(1.0))
+        .children(stop);
     let mut card = col()
         .key(format!("card-{}", item.conversation))
         .shrink(0.0)
-        .pad_edges(weft::Edges {
-            top: SPACE_1,
+        .pad_edges(Edges {
+            top: SPACE_2,
             right: SPACE_2,
-            bottom: SPACE_2,
+            // Under the answers there is as much room as beside them.
+            bottom: if item.questions.is_empty() || !item.agents.is_empty() {
+                SPACE_2
+            } else {
+                SPACE_4
+            },
             left: SPACE_2,
         })
         .radius(RADIUS_L)
-        .fill(k.bg_raised)
-        // One card look; what needs the person has an edge of what is at stake.
-        .border(
-            1.0,
-            match (needs, risk) {
-                (true, Some(RiskCategory::Payment | RiskCategory::Delete)) => {
-                    k.danger.with_alpha(0.45)
-                }
-                (true, _) => k.warn.with_alpha(0.45),
-                (false, _) => k.border,
-            },
-        )
+        // One card look; what needs the person has the wash of what is at stake.
+        .fill(if needs { ask::wash(risk, k) } else { k.bg_card })
         .child(open);
     for q in &item.questions {
         card = card.child(ask::card(
@@ -348,8 +369,24 @@ fn card(cx: &Cx, app: &App, item: &AttentionItem, section: Section, k: &Tokens) 
             q,
             Some((item.bot.clone(), item.conversation.clone())),
             false,
+            true,
             k,
         ));
+    }
+    if item.busy && !item.agents.is_empty() {
+        card = card.child(
+            col()
+                .key(format!("helpers-{}", item.conversation))
+                .shrink(0.0)
+                // From the edge of the names to the edge of the buttons.
+                .pad_edges(Edges {
+                    top: if needs { SPACE_3 } else { SPACE_0 },
+                    right: 0.0,
+                    bottom: 0.0,
+                    left: SPACE_2 + AVATAR + SPACE_2,
+                })
+                .child(helpers::lines(app, cx, item, &item.conversation, k)),
+        );
     }
     card
 }

@@ -159,7 +159,7 @@ fn advance(w: &mut World) -> f32 {
 }
 
 #[test]
-fn the_pane_has_the_margin_the_padding_the_corners_and_the_grip_of_the_stylesheet() {
+fn the_pane_has_the_margin_the_padding_and_the_grip_of_the_stylesheet() {
     let mut w = pane_at((1280.0, 760.0));
     let sheet = by_key(&mut w.rt, "sheet");
     let pane = by_key(&mut w.rt, "pane");
@@ -182,15 +182,11 @@ fn the_pane_has_the_margin_the_padding_the_corners_and_the_grip_of_the_styleshee
         bottom,
         "the pane's bottom padding",
     );
-    let radius = px(&rule(".pane", "border-radius"));
     let drawn = radii_of(&mut w, pane);
-    assert!(
-        drawn.contains(&[radius; 4]),
-        "the pane is drawn with radius {radius}: {drawn:?}"
-    );
+    assert!(drawn.contains(&[0.0; 4]), "no corners: {drawn:?}");
     assert!(
         has_fill(&mut w, pane, light().bg),
-        "the pane is the page's colour"
+        "the pane has the tone of the page"
     );
     // The grip is a strip along the pane's left edge, between the room above and below it.
     let grip = by_key(&mut w.rt, "pane-grip");
@@ -233,17 +229,9 @@ fn a_floating_pane_has_no_margin_and_stands_at_the_windows_edge_from_top_to_bott
         700.0 - px(&rule(".pane.overlay", "bottom")),
         "bottom: 0",
     );
-    // `border-radius: var(--radius-l) 0 0 var(--radius-l)`: round at the start, square at the edge.
-    assert_eq!(
-        words(&rule(".pane.overlay", "border-radius")),
-        ["var(--radius-l)", "0", "0", "var(--radius-l)"]
-    );
-    let radius = px(&rule(".pane", "border-radius"));
+    // It is a tone from edge to edge of the window, with no corner.
     let drawn = radii_of(&mut w, pane);
-    assert!(
-        drawn.contains(&[radius, 0.0, 0.0, radius]),
-        "the floating pane is drawn with corners {radius} 0 0 {radius}: {drawn:?}"
-    );
+    assert!(drawn.contains(&[0.0; 4]), "{drawn:?}");
     let scrim = by_key(&mut w.rt, "pane-scrim");
     close(scrim.w, 820.0, "the scrim covers the window");
     close(scrim.h, 700.0, "all of it");
@@ -890,4 +878,14 @@ fn the_buttons_under_a_run_and_its_line_have_the_size_the_padding_the_gap_and_th
         anyway.y + anyway.h / 2.0,
         "they share a middle (align-items: center)",
     );
+}
+
+/// The window's own buttons stand on whatever is at the window's top left.
+#[test]
+fn a_pane_that_reaches_under_the_windows_buttons_starts_below_them() {
+    let mut w = pane_at((520.0, 700.0));
+    let head = by_key(&mut w.rt, "pane-head");
+    assert!(head.y >= native::tokens::TITLEBAR_H, "{head:?}");
+    let mut w = pane_at((820.0, 700.0));
+    assert!(!has_key(&mut w.rt, "pane-bar"), "it is far from them");
 }

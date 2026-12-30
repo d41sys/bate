@@ -775,6 +775,11 @@ fn adapter_rows(cx: Ctx<'_>, label: &str, adapter: &Adapter, own: Option<&str>) 
     out
 }
 
+/// Whether the group is there: once the agents on this Mac are known.
+pub fn there(cx: Ctx<'_>) -> bool {
+    found(cx).is_some()
+}
+
 /// `Engine`: shown once the service has said what is installed.
 pub fn engine(cx: Ctx<'_>) -> Option<V> {
     let k = cx.k;

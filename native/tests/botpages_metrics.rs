@@ -90,7 +90,9 @@ fn pad2(selector: &str) -> (f32, f32) {
 fn a_routines_tile_has_the_padding_the_lines_and_the_gap_of_the_stylesheet() {
     let mut w = on(PAGE, "b1", Some(1));
     let tile = by_key(&mut w.rt, "routine-r1");
-    let (pad_y, pad_x) = pad2(".rows li");
+    // A tile has more room above and below than the stylesheet's row.
+    let (_, pad_x) = pad2(".rows li");
+    let pad_y = token("space-3");
     let min = px(&rule(".rows li", "min-height"));
     assert!(tile.h >= min);
     let title = by_text_under(&mut w.rt, "routine-r1", "Morning digest");
@@ -144,18 +146,16 @@ fn a_routines_tile_has_the_padding_the_lines_and_the_gap_of_the_stylesheet() {
     );
     // The tiles are a gap apart.
     let next = by_key(&mut w.rt, "routine-r2");
-    close(
-        next.y - bottom(tile),
-        px(&rule(".rows", "gap")),
-        ".rows gap",
-    );
+    close(next.y - bottom(tile), token("space-2"), ".rows gap");
     close(tile.w, next.w, "the tiles are as wide as the list");
 }
 
 #[test]
 fn a_later_turns_tile_is_as_tall_as_its_two_lines_and_its_padding() {
     let mut w = on(PAGE, "b1", Some(1));
-    let (pad_y, pad_x) = pad2(".rows li");
+    // A tile has more room above and below than the stylesheet's row.
+    let (_, pad_x) = pad2(".rows li");
+    let pad_y = token("space-3");
     let (_, leading) = body_font();
     let (first, second) = (by_key(&mut w.rt, "later-1"), by_key(&mut w.rt, "later-2"));
     close(
@@ -163,11 +163,7 @@ fn a_later_turns_tile_is_as_tall_as_its_two_lines_and_its_padding() {
         2.0 * pad_y + leading + token("leading-small"),
         ".rows li height of two lines",
     );
-    close(
-        second.y - bottom(first),
-        px(&rule(".rows", "gap")),
-        ".rows gap",
-    );
+    close(second.y - bottom(first), token("space-2"), ".rows gap");
     let button = by_key(&mut w.rt, "later-1-cancel");
     close(
         button.h,

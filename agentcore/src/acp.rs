@@ -36,10 +36,6 @@ use std::time::{Duration, Instant};
 const ACP: u64 = 1;
 /// Most bytes of one line from the agent.
 const MAX_LINE: usize = MAX_EVENT_FRAME;
-/// Context lines kept above and below a unified diff hunk.
-const DIFF_CONTEXT: usize = 3;
-/// Marker appended when a unified diff exceeds `OUTPUT_CAP`.
-const DIFF_CUT: &str = "\n[diff cut at 64 KiB]";
 /// Marker appended when tool output exceeds `OUTPUT_CAP`.
 const OUTPUT_CUT: &str = "\n[output cut at 64 KiB]";
 /// Default wait for an agent to answer `session/cancel` before escalating.
@@ -983,110 +979,6 @@ fn append_streamed(buf: &mut String, chunk: &str) {
     }
 }
 
-/// Appends `prefix` + `line` (preceded by `\n` when `out` is non-empty) while staying within
-/// `OUTPUT_CAP`. Returns `false` once the diff had to be cut and the marker was added.
-fn push_diff_line(out: &mut String, prefix: &str, line: &str) -> bool {
-    let limit = OUTPUT_CAP - DIFF_CUT.len();
-    let sep = usize::from(!out.is_empty());
-    let needed = sep + prefix.len() + line.len();
-    if out.len() + needed <= limit {
-        if sep == 1 {
-            out.push('\n');
-        }
-        out.push_str(prefix);
-        out.push_str(line);
-        return true;
-    }
-    let mut room = limit.saturating_sub(out.len());
-    if sep == 1 && room > 0 {
-        out.push('\n');
-        room -= 1;
-    }
-    if prefix.len() <= room {
-        out.push_str(prefix);
-        room -= prefix.len();
-        let take = line.floor_char_boundary(room);
-        out.push_str(&line[..take]);
-    }
-    out.push_str(DIFF_CUT);
-    false
-}
-
-fn render_diff(path: &str, old_text: Option<&str>, new_text: Option<&str>) -> String {
-    let old_header = match old_text {
-        Some(_) => format!("--- a/{}", path.trim_start_matches('/')),
-        None => "--- /dev/null".to_owned(),
-    };
-    let new_header = match new_text {
-        Some(_) => format!("+++ b/{}", path.trim_start_matches('/')),
-        None => "+++ /dev/null".to_owned(),
-    };
-
-    let old_lines: Vec<&str> = old_text.map(|s| s.lines().collect()).unwrap_or_default();
-    let new_lines: Vec<&str> = new_text.map(|s| s.lines().collect()).unwrap_or_default();
-
-    let mut out = String::new();
-    if !push_diff_line(&mut out, "", &old_header) || !push_diff_line(&mut out, "", &new_header) {
-        return out;
-    }
-
-    let min_len = old_lines.len().min(new_lines.len());
-    let mut prefix = 0;
-    while prefix < min_len && old_lines[prefix] == new_lines[prefix] {
-        prefix += 1;
-    }
-    let mut suffix = 0;
-    let remaining = (old_lines.len() - prefix).min(new_lines.len() - prefix);
-    while suffix < remaining
-        && old_lines[old_lines.len() - 1 - suffix] == new_lines[new_lines.len() - 1 - suffix]
-    {
-        suffix += 1;
-    }
-
-    let old_change_end = old_lines.len() - suffix;
-    let new_change_end = new_lines.len() - suffix;
-    if prefix == old_change_end && prefix == new_change_end {
-        return out;
-    }
-
-    let ctx_before = prefix.min(DIFF_CONTEXT);
-    let ctx_after = suffix.min(DIFF_CONTEXT);
-    let start = prefix - ctx_before;
-    let old_end = old_change_end + ctx_after;
-    let new_end = new_change_end + ctx_after;
-
-    let old_len = old_end - start;
-    let new_len = new_end - start;
-    let old_start = if old_len == 0 { 0 } else { start + 1 };
-    let new_start = if new_len == 0 { 0 } else { start + 1 };
-    let hunk = format!("@@ -{old_start},{old_len} +{new_start},{new_len} @@");
-    if !push_diff_line(&mut out, "", &hunk) {
-        return out;
-    }
-
-    for line in &old_lines[start..prefix] {
-        if !push_diff_line(&mut out, " ", line) {
-            return out;
-        }
-    }
-    for line in &old_lines[prefix..old_change_end] {
-        if !push_diff_line(&mut out, "-", line) {
-            return out;
-        }
-    }
-    for line in &new_lines[prefix..new_change_end] {
-        if !push_diff_line(&mut out, "+", line) {
-            return out;
-        }
-    }
-    for line in &old_lines[old_change_end..old_end] {
-        if !push_diff_line(&mut out, " ", line) {
-            return out;
-        }
-    }
-    out
-}
-
 fn render_resource_link(content: &Value) -> String {
     let uri = content["uri"].as_str().unwrap_or("");
     let name = content["name"]
@@ -1183,7 +1075,7 @@ fn text_of(content: &Value) -> String {
                 if old_text.is_none() && new_text.is_none() {
                     format!("changed {path}")
                 } else {
-                    render_diff(path, old_text, new_text)
+                    crate::diff::render(path, old_text, new_text, OUTPUT_CAP)
                 }
             }
             Some("resource_link") => render_resource_link(content),
@@ -2067,6 +1959,10 @@ impl Bridge {
                 id,
                 Err("Side questions (/btw) are only supported with Bate's built-in engine.".into()),
             ),
+            Op::StopAgent { .. } => respond(
+                id,
+                Err("this agent runs its sub-agents itself, so one cannot be stopped alone".into()),
+            ),
             Op::CallTool { .. } => respond(
                 id,
                 Err("this agent runs its connectors itself, so the service cannot call one".into()),
@@ -2907,6 +2803,7 @@ impl Bridge {
             detail: None,
             secret: None,
             risk: None,
+            agent: None,
         });
     }
 
@@ -2935,6 +2832,7 @@ impl Bridge {
             detail: None,
             secret: None,
             risk: None,
+            agent: None,
         });
     }
 
@@ -3974,7 +3872,7 @@ mod tests {
         }));
         assert!(rendered.len() <= OUTPUT_CAP, "len={}", rendered.len());
         assert!(rendered.starts_with("--- /dev/null\n+++ b/huge.txt\n"));
-        assert!(rendered.ends_with(DIFF_CUT));
+        assert!(rendered.ends_with(&crate::diff::cut_mark(OUTPUT_CAP)));
     }
 
     #[test]

@@ -22,12 +22,18 @@ type V = El<App>;
 /// A list's longest height, as a share of the window's: `max-height: 40vh`.
 const TALL: f32 = 0.4;
 
-/// `button.small.chip`: words and a chevron. In the header it has a line round it, so that it
-/// reads as something to press and not as something switched off; in the message box it has none
-/// and a control's height.
-fn chip(k: &Tokens, key: &str, label: String, words: &str, height: f32, lined: bool) -> V {
+/// `button.small.chip`: words and a chevron. In the header (`lined`) its words are in the
+/// text's colour, so that it reads as something to press; in the message box they are quiet.
+pub(crate) fn chip(
+    k: &Tokens,
+    key: &str,
+    label: String,
+    words: &str,
+    height: f32,
+    lined: bool,
+) -> V {
     let ink = if lined { k.fg } else { k.fg_muted };
-    let b = controls::button(k, key.to_owned(), &label, false)
+    controls::button(k, key.to_owned(), &label, false)
         .h(height)
         .max_w(CHIP_W)
         .pad_xy(SPACE_2, 0.0)
@@ -42,8 +48,7 @@ fn chip(k: &Tokens, key: &str, label: String, words: &str, height: f32, lined: b
                 .color(ink)
                 .shrink(1.0),
         )
-        .child(sign(Glyph::ChevronDown, SIZE_SMALL, k.fg_muted).shrink(0.0));
-    if lined { b.border(1.0, k.border) } else { b }
+        .child(sign(Glyph::ChevronDown, SIZE_SMALL, k.fg_muted).shrink(0.0))
 }
 
 /// The chip of the header: the conversation shown, and, pressed, the list of them. None while the
@@ -159,13 +164,14 @@ pub fn open_list(app: &App, cx: &Cx, k: &Tokens) -> Option<V> {
         Popover::Model => Some(model_list(app, cx, k, tall)),
         Popover::Context => Some(crate::talk::context_popover(app, k)),
         Popover::Export => Some(export_popover(app, k)),
+        Popover::Parts => crate::bot_settings::parts_list(app, cx, k),
     }
 }
 
 /// `.popover`: the raised box a chip's list is in, put against the chip `anchor` on `side` with
 /// `gap` between them, and lined up with the chip's end. It closes on Escape and on a press
 /// outside it.
-fn popover(k: &Tokens, key: &str, label: &str, anchor: &str, side: Side, gap: f32) -> V {
+pub(crate) fn popover(k: &Tokens, key: &str, label: &str, anchor: &str, side: Side, gap: f32) -> V {
     overlay()
         .key(key.to_owned())
         .role(Role::Dialog)
@@ -179,12 +185,13 @@ fn popover(k: &Tokens, key: &str, label: &str, anchor: &str, side: Side, gap: f3
         .gap(SPACE_2)
         .pad(SPACE_2)
         .fill(k.bg_raised)
-        .radius(RADIUS_L)
-        .shadows(shadow_2(k.scheme))
+        // The corner of a row, and the room round it.
+        .radius(RADIUS_BUBBLE)
+        .shadows(edge(k.scheme))
 }
 
 /// `.row.plain`: a line of a list that is pressed. The one in use has a ✓, not a fill.
-fn pick_row(k: &Tokens, key: String, label: &str) -> V {
+pub(crate) fn pick_row(k: &Tokens, key: String, label: &str) -> V {
     controls::button(k, key, label, false)
         .w_full()
         .min_h(CONTROL_H + SPACE_2)
@@ -277,7 +284,8 @@ fn model_list(app: &App, cx: &Cx, k: &Tokens, tall: f32) -> V {
             .font_size(SIZE_UI)
             .line_height(LEADING)
             .color(k.fg)
-            .focus_ring(k.accent),
+            // A search field says it is written in by its caret.
+            .focus_ring(weft::Color::TRANSPARENT),
     )
     .child(col().scroll_y().max_h(tall).shrink(0.0).child(rows));
     if !query.is_empty() && choices.models.is_empty() && choices.typed.is_none() {
@@ -485,13 +493,12 @@ fn rule(k: &Tokens) -> V {
 fn export_popover(app: &App, k: &Tokens) -> V {
     let opts = app.export_options;
     let formats = [ExportFormat::Markdown, ExportFormat::Json];
-    let format = controls::kit_cx_small(k.scheme, |cx| {
+    let format = controls::segments(
+        k,
         weft_kit::Segmented::new("export-format", "Export format", ["Markdown", "JSON"])
             .selected(formats.iter().position(|&f| f == opts.format))
-            .size(weft_kit::ButtonSize::Small)
-            .on_select(move |app: &mut App, _, at| app.export_options.format = formats[at])
-            .build(cx)
-    });
+            .on_select(move |app: &mut App, _, at| app.export_options.format = formats[at]),
+    );
     let toggle_row = |key: &str, label: &str, checked: bool, on_press: fn(&mut App)| {
         controls::button(k, key.to_owned(), label, false)
             .role(Role::Checkbox)

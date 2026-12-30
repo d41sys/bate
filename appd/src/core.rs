@@ -89,6 +89,9 @@ pub struct PreparedRecipeInstall {
     pub replace_answer: bool,
 }
 
+/// The models a plan lists, each with its context window when one is said.
+type PlanList = Vec<(String, Option<usize>)>;
+
 pub enum Msg {
     ClientConnected {
         id: u64,
@@ -123,7 +126,7 @@ pub enum Msg {
         /// `Err`: the ChatGPT plan's list could not be read.
         models: Result<Vec<String>, String>,
         /// The ChatGPT plan's list, when that is what was read.
-        plan: Option<Vec<(String, Option<usize>)>>,
+        plan: Option<(u64, PlanList)>,
         /// The custom model server's list and context sizes, when that is what was read.
         server: Option<Vec<(String, Option<usize>)>>,
     },
@@ -133,6 +136,8 @@ pub enum Msg {
         bot: String,
         request: String,
         key: String,
+        /// The sign-in the list was asked for (`Core::chatgpt_epoch`).
+        epoch: u64,
         listed: Result<Vec<(String, Option<usize>)>, String>,
     },
     ChatGpt(ChatGptNews),
@@ -356,6 +361,15 @@ pub enum Msg {
         bot: String,
         result: Result<(), String>,
     },
+    /// The browser of a recording that was asked to stop has said what it held, or was not
+    /// waited for any longer.
+    RecordingStopped {
+        client: u64,
+        id: Value,
+        bot: String,
+        name: String,
+        description: String,
+    },
     /// What the helper app did for a bot.
     Desktopped {
         bot: String,
@@ -536,6 +550,7 @@ impl Msg {
             Msg::BrowserTaken { .. } => "BrowserTaken".into(),
             Msg::BrowserChanged => "BrowserChanged".into(),
             Msg::RecordingStarted { .. } => "RecordingStarted".into(),
+            Msg::RecordingStopped { .. } => "RecordingStopped".into(),
             Msg::BrowserShown { .. } => "BrowserShown".into(),
             Msg::Desktopped { .. } => "Desktopped".into(),
             Msg::ProjectExited { .. } => "ProjectExited".into(),
@@ -699,6 +714,9 @@ fn prepare_recipe(
             format!("Install these add-on bundles first: {}", missing.join(", ")),
         ));
     }
+    if let Some(off) = (installed.iter()).find(|p| !p.enabled && recipe.plugins.contains(&p.id)) {
+        return Err(switched_off(&off.id));
+    }
     let mut connectors = Vec::new();
     let mut resolved_plugins = Vec::new();
     for pid in &recipe.plugins {
@@ -837,6 +855,13 @@ fn updates_off() -> Refusal {
     (
         "updates_off",
         "this build has no update key, so it does not update itself".into(),
+    )
+}
+
+fn switched_off(plugin: &str) -> Refusal {
+    (
+        "plugin_disabled",
+        format!("the add-on `{plugin}` is switched off: switch it on first"),
     )
 }
 
@@ -1379,6 +1404,8 @@ enum Waiter {
     Quiet,
     /// The service's own `answer` to a question its permissions decided.
     Decision,
+    /// The same for a question that was on a card, which a later grant then covered.
+    Covered(String),
     /// A short-code `approve <code>` / `deny <code>` answer from a paired channel chat.
     RemoteAnswer {
         question: String,
@@ -1599,6 +1626,17 @@ const MAX_APPROVED_ONCE: usize = 64;
 /// Maximum byte length of a rewound-branch lesson stored in transcripts and returned in RPC responses.
 const MAX_REWIND_LESSON_BYTES: usize = 1536;
 
+/// A sub-agent of a running turn, as `list_attention` gives it.
+struct AtWork {
+    agent: String,
+    parent: Option<String>,
+    /// What the ids of its tool calls begin with.
+    calls: String,
+    task: String,
+    /// Its newest call, as `Running::step`.
+    step: Option<(String, Value)>,
+}
+
 /// One run of a routine whose prompt was sent: what its end is recorded on.
 #[derive(Clone)]
 struct RunRef {
@@ -1634,6 +1672,8 @@ struct Running {
     /// The newest call of the running turn, its long values cut: what a handover shows of
     /// its worker.
     step: Option<(String, Value)>,
+    /// The sub-agents at work in the running turn, in the order they began.
+    agents: Vec<AtWork>,
     /// The message whose answer started the running turn.
     answer_of: Option<i64>,
     /// The request of the person that the handovers of the running turn are counted to, once
@@ -2027,11 +2067,36 @@ fn effective_owner_sender<'a>(
 /// News of the ChatGPT sign-in, from the threads that talk to OpenAI.
 pub enum ChatGptNews {
     /// Bate was registered; the browser's sign-in is not through yet.
-    Registered(chatgpt::Saved),
-    SignedIn(Result<chatgpt::Saved, String>),
+    Registered(Arc<AtomicBool>, chatgpt::Saved),
+    /// How an attempt ended; its flag says whether it was given up meanwhile.
+    SignedIn(Arc<AtomicBool>, Result<chatgpt::Saved, chatgpt::Refused>),
     /// What came of a renewal, and the refresh token it used: the result is for the sign-in
     /// that still has that token, and for no other.
-    Renewed(String, Result<chatgpt::Saved, chatgpt::Failed>),
+    Renewed(String, u64, Result<chatgpt::Saved, chatgpt::Failed>),
+}
+
+/// The ChatGPT sign-in that waits for the browser.
+struct ChatGptSigning {
+    /// Set to give it up.
+    over: Arc<AtomicBool>,
+    /// The address the browser was sent to.
+    url: String,
+    /// The saved registration it uses, if it does.
+    saved: Option<String>,
+}
+
+/// Asks OpenAI to end the session of `saved`, if it has one.
+fn end_chatgpt_session(saved: chatgpt::Saved) {
+    if saved.refresh_token.is_empty() {
+        return;
+    }
+    // shortcut: one try, and a failure is only logged; the user can also disconnect Bate in
+    // ChatGPT's settings. Retry when that is not enough.
+    std::thread::spawn(move || {
+        if let Err(e) = chatgpt::revoke(&chatgpt::auth(), &saved) {
+            log!("ChatGPT sign-out was not confirmed by OpenAI: {e}");
+        }
+    });
 }
 
 /// What is asked of the ChatGPT sign-in: a bot's `token` request, or a window's `list_models`.
@@ -2083,8 +2148,12 @@ pub struct Core {
     plan_models: Option<Vec<(String, Option<usize>)>>,
     /// The custom model server's models and context sizes, as last listed; cleared on `set_provider`.
     server_models: Option<Vec<(String, Option<usize>)>>,
-    /// The flag that ends the ChatGPT sign-in begun last, should the user begin another.
-    chatgpt_signing: Option<Arc<std::sync::atomic::AtomicBool>>,
+    /// The ChatGPT sign-in that waits for the browser: the flag that gives it up, and the
+    /// address the browser was sent to.
+    chatgpt_signing: Option<ChatGptSigning>,
+    /// Counts the sign-ins that were replaced or ended: what was asked for an earlier one is
+    /// not kept for the one there is now.
+    chatgpt_epoch: u64,
     /// Where webhooks are served; `None` if the port could not be opened.
     hook_port: Option<u16>,
     /// The network limit's proxy; `None` if its port could not be opened: a process that is to
@@ -2149,6 +2218,8 @@ pub struct Core {
     profile_browsers: HashMap<(String, String), browser::Handle>,
     /// What a bot's running recording took from the bot, to give back when it ends.
     recording_took: HashMap<String, Vec<browser::Handle>>,
+    /// The `stop_recording` request (client and id) whose browser is being waited for, by bot.
+    stopping: HashMap<String, (u64, Value)>,
     /// The bots whose recordings were drafted since the service started.
     drafted: HashSet<String>,
     /// Coalescer for busy-turn queued channel bursts and optional idle debounce.
@@ -2331,9 +2402,11 @@ impl Core {
             plan_models: None,
             server_models: None,
             chatgpt_signing: None,
+            chatgpt_epoch: 0,
             browsers: HashMap::new(),
             profile_browsers: HashMap::new(),
             recording_took: HashMap::new(),
+            stopping: HashMap::new(),
             drafted: HashSet::new(),
             coalescer: channels::ChannelCoalescer::new(channels::channel_debounce_ms()),
             outbox_inflight: HashSet::new(),
@@ -2860,6 +2933,16 @@ impl Core {
                 };
                 self.reply(client, &id, "start_recording", reply);
             }
+            Msg::RecordingStopped {
+                client,
+                id,
+                bot,
+                name,
+                description,
+            } => {
+                let reply = self.draft_recording(client, &id, &bot, &name, &description);
+                self.reply(client, &id, "stop_recording", reply);
+            }
             Msg::Desktopped {
                 bot,
                 generation,
@@ -2919,7 +3002,9 @@ impl Core {
                 plan,
                 server,
             } => {
-                if let Some(plan) = plan {
+                if let Some((epoch, plan)) = plan
+                    && epoch == self.chatgpt_epoch
+                {
                     self.keep_plan_models(plan);
                 }
                 if let Some(server) = server {
@@ -2934,8 +3019,13 @@ impl Core {
                 bot,
                 request,
                 key,
+                epoch,
                 listed,
             } => {
+                if epoch != self.chatgpt_epoch {
+                    let why = "the ChatGPT sign-in changed: send it again".to_owned();
+                    return self.send_plan_token(&bot, request, Err(why), None);
+                }
                 // Also when it failed: the list is asked for once, not before every model call.
                 match &listed {
                     Ok(listed) => self.keep_plan_models(listed.clone()),
@@ -4412,6 +4502,28 @@ impl Core {
                 }
                 Ok(Some(json!({})))
             }
+            "stop_agent" => {
+                let bot = self.bot_of(f)?;
+                let agent = str_field(f, "agent")?;
+                let at_work = (self.engines.get(&bot))
+                    .is_some_and(|r| r.agents.iter().any(|a| a.agent == agent));
+                if !at_work {
+                    return Err(("no_such_agent", "that sub-agent is not at work".into()));
+                }
+                self.send_op(
+                    &bot,
+                    Op::StopAgent {
+                        agent: agent.into(),
+                    },
+                    Waiter::Window {
+                        client,
+                        id: id.clone(),
+                        command: command.into(),
+                        settles: Settles::Nothing,
+                    },
+                )?;
+                Ok(None)
+            }
             "abort" | "set_model" | "rewind" | "compact" => {
                 let bot = self.bot_of(f)?;
                 // A worker whose acceptance command runs has no turn to stop: the command stops.
@@ -4622,7 +4734,24 @@ impl Core {
                                 .collect(),
                             false => Vec::new(),
                         };
+                        let running = self.engines.get(&b.id).filter(|r| busy && r.busy);
+                        let step = |step: &Option<(String, Value)>| {
+                            let mut step = step
+                                .as_ref()
+                                .map(|(tool, args)| json!({"tool": tool, "args": args}))?;
+                            self.scrub_for_bot(&b.id, &mut step);
+                            Some(step)
+                        };
+                        let agents: Vec<Value> = (running.iter().flat_map(|r| &r.agents))
+                            .map(|a| {
+                                json!({
+                                    "agent": a.agent, "parent": a.parent, "calls": a.calls,
+                                    "task": self.scrub_text(&b.id, &a.task), "step": step(&a.step),
+                                })
+                            })
+                            .collect();
                         items.push(json!({
+                            "step": running.and_then(|r| step(&r.step)), "agents": agents,
                             "askedBy": asked_by,
                             "bot": b.id, "conversation": c.id,
                             "title": if c.name.is_empty() { &c.title } else { &c.name },
@@ -5718,41 +5847,53 @@ impl Core {
             }
             "stop_recording" => {
                 let bot = self.bot_of(f)?;
+                let discard = f.get("discard").and_then(Value::as_bool) == Some(true);
+                // One whose window is gone is asked again.
+                let waited = self.stopping.get(&bot);
+                if !discard && waited.is_some_and(|(of, _)| self.clients.contains_key(of)) {
+                    return Err(("busy", "the recording is already being stopped".into()));
+                }
                 if !self.browsers_of(&bot).any(browser::Handle::recording) {
                     return Err(bad("nothing is being recorded in this bot's browser"));
                 }
                 // A recording thrown away needs no secrets, so no keychain.
-                if f.get("discard").and_then(Value::as_bool) == Some(true) {
+                if discard {
+                    self.stopping.remove(&bot);
                     self.browsers[&bot].stop_recording();
                     self.end_recording_hold(&bot);
                     return Ok(Some(json!({"discarded": true})));
                 }
-                // Read before the steps are taken: a keychain that fails loses nothing.
-                let secrets = self.secrets_of(&bot).map_err(|e| ("keychain_failed", e))?;
-                let (steps, cut) = self.browsers[&bot].stop_recording();
-                self.drafted.insert(bot.clone());
-                self.end_recording_hold(&bot);
                 let name = f
                     .get("name")
                     .and_then(Value::as_str)
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
-                    .unwrap_or("recorded-workflow");
+                    .unwrap_or("recorded-workflow")
+                    .to_owned();
                 let description = f
                     .get("description")
                     .and_then(Value::as_str)
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
-                    .unwrap_or("Repeatable browser workflow recorded in Bate.");
-                let markdown = browser::draft_skill(name, description, &steps, &secrets);
-                self.broadcast(&json!({"type": "bots_changed"}));
-                Ok(Some(json!({
-                    "name": name,
-                    "description": description,
-                    "steps": steps.len(),
-                    "cut": cut,
-                    "markdown": markdown,
-                })))
+                    .unwrap_or("Repeatable browser workflow recorded in Bate.")
+                    .to_owned();
+                // Read before the browser is asked: a keychain that fails changes nothing.
+                self.secrets_of(&bot).map_err(|e| ("keychain_failed", e))?;
+                // The click made just before Stop may still be on its way: ask the browser first.
+                self.stopping.insert(bot.clone(), (client, id.clone()));
+                let handle = self.browsers[&bot].clone();
+                let (tx, id) = (self.tx.clone(), id.clone());
+                thread::spawn(move || {
+                    handle.flush();
+                    let _ = tx.send(Msg::RecordingStopped {
+                        client,
+                        id,
+                        bot,
+                        name,
+                        description,
+                    });
+                });
+                Ok(None)
             }
             "save_recorded_skill" => {
                 let bot = self.bot_of(f)?;
@@ -7173,34 +7314,75 @@ impl Core {
             }
             "get_chatgpt" => {
                 let saved = self.store.chatgpt().map_err(internal)?;
-                Ok(Some(
-                    json!({"signedIn": saved.is_some_and(|s| s.signed_in())}),
-                ))
+                let waiting = self.chatgpt_signing.as_ref();
+                Ok(Some(json!({
+                    "signedIn": saved.as_ref().is_some_and(chatgpt::Saved::signed_in),
+                    "registered": saved.is_some_and(|s| !s.client_id.is_empty()),
+                    "signingIn": waiting.map(|s| &s.url),
+                    "reusing": waiting.is_some_and(|s| s.saved.is_some()),
+                })))
             }
             "sign_in_chatgpt" => {
+                let another = match f.get("another") {
+                    None | Some(Value::Null) => false,
+                    Some(v) => {
+                        (v.as_bool()).ok_or_else(|| bad("`another` must be true or false"))?
+                    }
+                };
                 let old = self.store.chatgpt().map_err(internal)?;
-                let (pending, url) =
-                    chatgpt::begin(&chatgpt::auth(), &chatgpt::api(), old.as_ref())
-                        .map_err(|e| ("sign_in_failed", e))?;
+                // Asking for another account while the saved registration is waited for is
+                // giving up on it; a second ordinary sign-in is not.
+                let left = self.chatgpt_signing.as_ref().filter(|_| another);
+                let left = left.and_then(|s| s.saved.clone());
+                let suspect = self.store.chatgpt_suspect().map_err(internal)?;
+                let suspect = left.is_some()
+                    || old
+                        .as_ref()
+                        .is_some_and(|o| Some(&o.client_id) == suspect.as_ref());
+                let (pending, url) = chatgpt::begin(
+                    &chatgpt::auth(),
+                    &chatgpt::api(),
+                    old.as_ref(),
+                    another,
+                    suspect,
+                )
+                .map_err(|e| ("sign_in_failed", e))?;
                 // One at a time: the attempt before stops waiting, gives its port back and
                 // says nothing, so a tab left open cannot end as an error ten minutes on.
-                let over = pending.over.clone();
-                if let Some(before) = self.chatgpt_signing.replace(over.clone()) {
-                    before.store(true, std::sync::atomic::Ordering::Relaxed);
+                self.give_up_chatgpt_sign_in();
+                if let Some(client_id) = left {
+                    self.suspect_chatgpt(&client_id);
                 }
+                let over = pending.over.clone();
+                self.chatgpt_signing = Some(ChatGptSigning {
+                    over: over.clone(),
+                    url: url.clone(),
+                    saved: pending.saved_registration().map(str::to_owned),
+                });
                 let tx = self.tx.clone();
                 // Waits for the browser, then the network: not on this thread.
                 std::thread::spawn(move || {
                     let registered = |saved: &chatgpt::Saved| {
-                        let news = ChatGptNews::Registered(saved.clone());
+                        let news = ChatGptNews::Registered(over.clone(), saved.clone());
                         tx.send(Msg::ChatGpt(news)).map_err(|e| e.to_string())
                     };
                     let result = chatgpt::finish(pending, registered);
-                    if !over.load(std::sync::atomic::Ordering::Relaxed) {
-                        let _ = tx.send(Msg::ChatGpt(ChatGptNews::SignedIn(result)));
-                    }
+                    let _ = tx.send(Msg::ChatGpt(ChatGptNews::SignedIn(over, result)));
                 });
+                self.broadcast(&json!({"type": "chatgpt_changed"}));
                 Ok(Some(json!({"url": url})))
+            }
+            "cancel_chatgpt_sign_in" => {
+                if let Some(given_up) = self.give_up_chatgpt_sign_in() {
+                    let mut news = json!({"type": "chatgpt_changed"});
+                    if let Some(client_id) = given_up.saved
+                        && !self.suspect_chatgpt(&client_id)
+                    {
+                        news["error"] = json!(chatgpt::UNMARKED);
+                    }
+                    self.broadcast(&news);
+                }
+                Ok(Some(json!({})))
             }
             "models_reset_seen" => {
                 self.store.set_unseen_model_resets(&[]).map_err(internal)?;
@@ -7215,16 +7397,11 @@ impl Core {
                         ..Default::default()
                     };
                     self.store.set_chatgpt(&out).map_err(internal)?;
-                    if !saved.refresh_token.is_empty() {
-                        // shortcut: one try, and a failure is only logged; the user can also
-                        // disconnect Bate in ChatGPT's settings. Retry when that is not enough.
-                        std::thread::spawn(move || {
-                            if let Err(e) = chatgpt::revoke(&chatgpt::auth(), &saved) {
-                                log!("ChatGPT sign-out was not confirmed by OpenAI: {e}");
-                            }
-                        });
-                    }
+                    end_chatgpt_session(saved);
                 }
+                // Only once that is done: a sign-out that fails changes nothing.
+                self.give_up_chatgpt_sign_in();
+                self.chatgpt_epoch += 1;
                 self.follow_provider(true);
                 self.broadcast(&json!({"type": "chatgpt_changed"}));
                 Ok(Some(json!({})))
@@ -7339,6 +7516,12 @@ impl Core {
                                 }
                             }
                             None => {}
+                        }
+                        if crate::plugins::attaches(c)
+                            && crate::plugins::read_installed(&c.name).is_ok_and(|p| !p.enabled)
+                        {
+                            shown["health"] = json!("switched_off");
+                            shown["error"] = json!("its add-on is switched off");
                         }
                         let prefix = format!("{}__", c.name);
                         let theirs: Vec<_> =
@@ -7517,20 +7700,9 @@ impl Core {
             "delete_connector" => {
                 let bot = self.bot_of(f)?;
                 let name = str_field(f, "name")?;
-                let old_tokens = self.store.tokens(&bot, name).ok().flatten();
-                if !self.store.delete_connector(&bot, name).map_err(internal)? {
+                if !self.drop_connector(&bot, name, self.answerer(client))? {
                     return Err(("no_such_connector", "no such connector".into()));
                 }
-                self.store.delete_oauth(&bot, name).map_err(internal)?;
-                if let Some(tokens) = old_tokens {
-                    spawn_oauth_revoke(tokens);
-                }
-                if let Some(m) = self.connector_reports.get_mut(&bot) {
-                    m.remove(name);
-                }
-                self.forget_connector_grants(&bot, name, true, self.answerer(client));
-                self.revoke_idle_grants(&bot);
-                self.connectors_changed(&bot);
                 Ok(Some(json!({})))
             }
             "retry_connector" => {
@@ -7801,8 +7973,16 @@ impl Core {
             }
             "list_plugins" => {
                 let sup = self.plugins.clone();
+                let mut users = self.plugin_users().map_err(internal)?;
                 self.reply_later(client, id, "list_plugins", move || {
-                    let installed = crate::plugins::list_installed();
+                    let installed: Vec<Value> = (crate::plugins::list_installed().into_iter())
+                        .map(|p| {
+                            let used_by = users.remove(&p.id).unwrap_or_default();
+                            let mut row = json!(p);
+                            row["usedBy"] = json!(used_by);
+                            row
+                        })
+                        .collect();
                     let (active, count) = sup
                         .try_lock()
                         .map(|s| (s.active_ids(), s.active_count()))
@@ -7838,6 +8018,56 @@ impl Core {
                 });
                 Ok(None)
             }
+            "remove_plugin" => {
+                let plugin_id = str_field(f, "plugin")?;
+                if !crate::plugins::id_ok(plugin_id) {
+                    return Err(bad("`plugin` must be a valid plugin id"));
+                }
+                if !crate::plugins::removable(plugin_id) {
+                    return Err(("no_such_plugin", format!("no plugin `{plugin_id}`")));
+                }
+                // The bots first, then the files: a call repeated after a crash in between finds
+                // the plugin still there and finishes.
+                let detached = (self.plugin_users().map_err(internal)?)
+                    .remove(plugin_id)
+                    .unwrap_or_default();
+                let by = self.answerer(client);
+                for bot in &detached {
+                    self.drop_connector(bot, plugin_id, by)?;
+                }
+                let failed = |e| ("internal", format!("cannot remove the plugin: {e}"));
+                crate::plugins::take_out(plugin_id).map_err(failed)?;
+                self.stop_plugin(plugin_id);
+                let owner = format!("plugin:{plugin_id}:");
+                self.net_keys.retain(|k, _| !k.starts_with(&owner));
+                self.broadcast(&json!({"type": "plugins_changed"}));
+                let plugin_id = plugin_id.to_owned();
+                self.reply_later(client, id, "remove_plugin", move || {
+                    crate::plugins::delete_removed(&plugin_id).map_err(failed)?;
+                    Ok(json!({"detachedFrom": detached}))
+                });
+                Ok(None)
+            }
+            "set_plugin_enabled" => {
+                let plugin_id = str_field(f, "plugin")?;
+                let Some(enabled) = f.get("enabled").and_then(Value::as_bool) else {
+                    return Err(bad("`enabled` must be true or false"));
+                };
+                crate::plugins::read_installed(plugin_id).map_err(|e| ("no_such_plugin", e))?;
+                crate::plugins::set_enabled(plugin_id, enabled)
+                    .map_err(|e| ("internal", format!("cannot switch the plugin: {e}")))?;
+                if !enabled {
+                    self.stop_plugin(plugin_id);
+                }
+                for bot in (self.plugin_users().map_err(internal)?)
+                    .remove(plugin_id)
+                    .unwrap_or_default()
+                {
+                    self.connectors_changed(&bot);
+                }
+                self.broadcast(&json!({"type": "plugins_changed"}));
+                Ok(Some(json!({})))
+            }
             "call_plugin_tool" => {
                 let plugin_id = str_field(f, "plugin")?.to_owned();
                 if !crate::plugins::id_ok(&plugin_id) {
@@ -7855,6 +8085,9 @@ impl Core {
                     .unwrap_or_default();
                 let installed = crate::plugins::read_installed(&plugin_id)
                     .map_err(|e| ("no_such_plugin", e))?;
+                if !installed.enabled {
+                    return Err(switched_off(&plugin_id));
+                }
                 let exposed = format!("{plugin_id}__{tool}");
                 let bot_opt = match f.get("bot") {
                     None | Some(Value::Null) => None,
@@ -7925,20 +8158,23 @@ impl Core {
                 if let Some(bot) = bot_opt.as_ref() {
                     extra_env.push(("BATE_BOT_ID".to_owned(), bot.clone()));
                 }
+                let net = self
+                    .plugin_net(&installed, bot_opt.as_deref())
+                    .map_err(|e| ("plugin_failed", e.to_string()))?;
                 let sup = self.plugins.clone();
                 let tx = self.tx.clone();
                 let req_id = id.clone();
                 std::thread::spawn(move || {
-                    let call = crate::plugins::ToolCall {
+                    let launch = crate::plugins::Launch {
                         plugin: &installed,
                         bot: bot_opt.as_deref(),
                         workdir: &workdir,
-                        tool: &tool,
-                        arguments: &arguments,
                         extra_env: &extra_env,
+                        net: &net,
                     };
                     let result =
-                        crate::plugins::call_tool(&sup, call, || Ok(())).map_err(|e| e.to_string());
+                        crate::plugins::call_tool(&sup, launch, &tool, &arguments, || Ok(()))
+                            .map_err(|e| e.to_string());
                     let _ = tx.send(Msg::PluginToolDone {
                         client,
                         id: req_id,
@@ -8239,6 +8475,7 @@ impl Core {
         }
         self.browser_ctx.remove(bot);
         self.recording_took.remove(bot);
+        self.stopping.remove(bot);
         self.desktop_ctx.remove(bot);
         self.secret_cache.remove(bot);
         if let Some(cp) = &self.cred_proxy {
@@ -9059,6 +9296,7 @@ impl Core {
                 call: None,
                 message_call: None,
                 step: None,
+                agents: Vec::new(),
                 answer_of: None,
                 request: None,
                 routine: None,
@@ -9275,14 +9513,25 @@ impl Core {
     fn on_egress(&mut self, ask: egress::Ask) {
         let held = self.net_keys.iter().find(|(_, (key, _))| *key == ask.key);
         let hosts = held.and_then(|(owner, (_, fixed))| {
-            match owner
+            if let Some(worker) = owner.strip_prefix("plugin:") {
+                let mut lists = vec![fixed.clone()?];
+                if let Some(bot) = worker.rsplit(':').next().filter(|bot| !bot.is_empty())
+                    && let Some(mut limit) = self.store.network(bot).ok()?
+                {
+                    limit.extend((self.project_of(bot).ok()?.into_iter()).flat_map(|p| p.hosts));
+                    lists.push(limit);
+                }
+                return Some(lists);
+            }
+            let one = match owner
                 .strip_prefix("bot:")
                 .or_else(|| owner.strip_prefix("browser:"))
                 .or_else(|| owner.strip_prefix("precheck:"))
             {
                 Some(bot) => self.hosts_of(bot).ok().flatten(),
                 None => fixed.clone(),
-            }
+            };
+            Some(vec![one?])
         });
         let _ = ask.answer.send(hosts);
     }
@@ -9299,9 +9548,46 @@ impl Core {
         Ok(port)
     }
 
-    /// Whether a skill recording of `bot` runs or is starting.
+    /// Whether a skill recording of `bot` runs, is starting or is being stopped.
     fn recording(&self, bot: &str) -> bool {
-        self.recording_took.contains_key(bot)
+        self.recording_took.contains_key(bot) || self.stopping.contains_key(bot)
+    }
+
+    /// The draft of the recording that the request `id` of `client` stopped, unless it was thrown
+    /// away, or its bot deleted, while the browser was waited for.
+    fn draft_recording(
+        &mut self,
+        client: u64,
+        id: &Value,
+        bot: &str,
+        name: &str,
+        description: &str,
+    ) -> Result<Value, Refusal> {
+        let asked = self.stopping.get(bot);
+        if !asked.is_some_and(|(of, asked)| *of == client && asked == id) {
+            return Err((
+                "bad_request",
+                "the recording was thrown away before it was drafted".into(),
+            ));
+        }
+        self.stopping.remove(bot);
+        // Steps sent to nobody would be lost: the recording stays, to be stopped again.
+        if !self.clients.contains_key(&client) {
+            return Err(("bad_request", "the window that asked is gone".into()));
+        }
+        // Read before the steps are taken: a keychain that fails loses nothing.
+        let secrets = self.secrets_of(bot).map_err(|e| ("keychain_failed", e))?;
+        let (steps, cut) = self.browsers[bot].stop_recording();
+        self.drafted.insert(bot.to_owned());
+        self.end_recording_hold(bot);
+        let markdown = browser::draft_skill(name, description, &steps, &secrets);
+        Ok(json!({
+            "name": name,
+            "description": description,
+            "steps": steps.len(),
+            "cut": cut,
+            "markdown": markdown,
+        }))
     }
 
     /// Closes the browsers of `bot`, to be launched anew; what the person has stays theirs.
@@ -13627,6 +13913,7 @@ impl Core {
             detail: None,
             secret: None,
             risk: None,
+            agent: None,
         };
         let mut entry = serde_json::to_value(&ev).expect("serializable");
         entry["folder"] = json!(self.work_folder(bot));
@@ -13729,6 +14016,9 @@ impl Core {
         };
         let installed =
             crate::plugins::read_installed(plugin).map_err(|e| ("no_such_plugin", e))?;
+        if !installed.enabled {
+            return Err(switched_off(plugin));
+        }
         if act.install_generation != Some(installed.generation) {
             return Err((
                 "superseded",
@@ -14156,6 +14446,8 @@ impl Core {
             ),
             ("BATE_BOT_ID".to_owned(), bot.to_owned()),
         ];
+        // Without the proxy there is no network limit, and no start.
+        let net = self.plugin_net(&installed, Some(bot));
         let sup = self.plugins.clone();
         let tx = self.tx.clone();
         let (client, req_id, bot, brief_id, action_id) = (
@@ -14172,15 +14464,19 @@ impl Core {
             action: action_id.clone(),
         };
         std::thread::spawn(move || {
-            let call = crate::plugins::ToolCall {
-                plugin: &installed,
-                bot: Some(&bot),
-                workdir: &workdir,
-                tool: plugin_tool(&tool).map_or("", |(_, name)| name),
-                arguments: &arguments,
-                extra_env: &extra_env,
-            };
-            let result = crate::plugins::call_tool(&sup, call, || gate.ask());
+            let name = plugin_tool(&tool).map_or("", |(_, name)| name);
+            let result = net
+                .map_err(|e| crate::plugins::CallError::NotSent(e.to_string()))
+                .and_then(|net| {
+                    let launch = crate::plugins::Launch {
+                        plugin: &installed,
+                        bot: Some(&bot),
+                        workdir: &workdir,
+                        extra_env: &extra_env,
+                        net: &net,
+                    };
+                    crate::plugins::call_tool(&sup, launch, name, &arguments, || gate.ask())
+                });
             let _ = tx.send(Msg::BriefPluginDone {
                 client,
                 id: req_id,
@@ -14643,6 +14939,7 @@ impl Core {
             detail: None,
             secret: None,
             risk: None,
+            agent: None,
         })
         .expect("serializable");
         entry["gaveUp"] = json!(true);
@@ -14962,6 +15259,7 @@ impl Core {
                     detail: None,
                     secret: None,
                     risk: risk.clone(),
+                    agent: None,
                 })
                 .expect("serializable");
                 entry["mcpBridge"] = json!(true);
@@ -15815,6 +16113,7 @@ impl Core {
             detail: None,
             secret: Some(wanted),
             risk: None,
+            agent: None,
         })
         .expect("serializable");
         entry["mcpBridge"] = json!(true);
@@ -16544,6 +16843,20 @@ impl Core {
                 None => c.enabled = false,
             }
         }
+        // An attached plugin runs as the service's own worker, held to the plugin's hosts: the
+        // engine reaches it through the local port and never starts the program.
+        for c in connectors
+            .iter_mut()
+            .filter(|c| crate::plugins::attaches(c))
+        {
+            let key = self.store.oauth_key(bot, &c.name, &sys::random_hex(16))?;
+            let on = crate::plugins::read_installed(&c.name).is_ok_and(|p| p.enabled);
+            c.enabled &= on && self.hook_port.is_some();
+            c.transport = Transport::Http {
+                url: format!("http://127.0.0.1:{}/mcp/{key}", self.hook_port.unwrap_or(0)),
+                headers: Default::default(),
+            };
+        }
         // The project's connector is one the service runs: the engine reaches it, as it does a
         // signed-in one, through the local port. It takes the place of a bot's own of its name.
         if let Some(project) = self.project_of(bot)?
@@ -17259,44 +17572,141 @@ impl Core {
         });
     }
 
+    /// The worker behind the connector `name` of `bot`, when that is an attached plugin that
+    /// is on. A project's connector of the same name takes its place.
+    fn plugin_upstream(&mut self, bot: &str, name: &str) -> Option<Upstream> {
+        if self.deleting.contains(bot)
+            || (self.project_of(bot).ok().flatten())
+                .is_some_and(|p| p.connector_name() == Some(name))
+        {
+            return None;
+        }
+        let connector = (self.store.connectors(bot).ok()?.into_iter())
+            .find(|c| c.name == name && c.enabled && crate::plugins::attaches(c))?;
+        let Transport::Stdio { env, .. } = connector.transport else {
+            return None;
+        };
+        let installed = crate::plugins::read_installed(name)
+            .ok()
+            .filter(|p| p.enabled)?;
+        let net = self.plugin_net(&installed, Some(bot)).ok()?;
+        Some(Upstream {
+            plugin: Some(Box::new(crate::plugins::Attached {
+                supervisor: self.plugins.clone(),
+                plugin: installed,
+                bot: bot.to_owned(),
+                workdir: paths::bot_dir(bot),
+                env: env.into_iter().collect(),
+                net,
+            })),
+            socket: None,
+            tokens: None,
+            headers: Vec::new(),
+            url: String::new(),
+            bot: bot.to_owned(),
+            name: name.to_owned(),
+        })
+    }
+
+    /// The proxy's port and the key that holds a worker of `plugin` for `bot` to the plugin's
+    /// hosts, and to the bot's too when it has a network limit. A worker keeps its key.
+    fn plugin_net(
+        &mut self,
+        plugin: &crate::plugins::InstalledPlugin,
+        bot: Option<&str>,
+    ) -> io::Result<(u16, String)> {
+        let owner = format!(
+            "plugin:{}:{}:{}",
+            plugin.id,
+            plugin.generation,
+            bot.unwrap_or_default()
+        );
+        if let (Some((key, _)), Some(proxy)) = (self.net_keys.get(&owner), &self.egress) {
+            return Ok((proxy.port(), key.clone()));
+        }
+        self.held(owner, Some(plugin.manifest.needs.hosts.clone()))
+    }
+
+    /// Stops the workers of `plugin`; the supervisor is held only for as long as that takes.
+    fn stop_plugin(&self, plugin: &str) {
+        self.plugins
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .stop(plugin);
+    }
+
+    /// The bots that have each plugin attached, by plugin id.
+    fn plugin_users(&self) -> rusqlite::Result<BTreeMap<String, Vec<String>>> {
+        let mut users: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for bot in self.store.bots()? {
+            for c in self.store.connectors_without_secrets(&bot.id)? {
+                if crate::plugins::attaches(&c) {
+                    users.entry(c.name).or_default().push(bot.id.clone());
+                }
+            }
+        }
+        Ok(users)
+    }
+
+    /// Removes the connector `name` of `bot` with its sign-in and grants. `false`: no such one.
+    fn drop_connector(&mut self, bot: &str, name: &str, by: AnsweredBy) -> Result<bool, Refusal> {
+        let old_tokens = self.store.tokens(bot, name).ok().flatten();
+        if !self.store.delete_connector(bot, name).map_err(internal)? {
+            return Ok(false);
+        }
+        self.store.delete_oauth(bot, name).map_err(internal)?;
+        if let Some(tokens) = old_tokens {
+            spawn_oauth_revoke(tokens);
+        }
+        if let Some(m) = self.connector_reports.get_mut(bot) {
+            m.remove(name);
+        }
+        self.forget_connector_grants(bot, name, true, by);
+        self.revoke_idle_grants(bot);
+        self.connectors_changed(bot);
+        Ok(true)
+    }
+
     /// The local port's threads ask for what only this thread may read or keep.
     fn on_proxy(&mut self, ask: proxy::Ask) {
         match ask {
             proxy::Ask::Upstream(key, answer) => {
-                let found = self
-                    .store
-                    .oauth_by_key(&key)
-                    .ok()
-                    .flatten()
-                    .and_then(|(bot, name)| {
-                        let project = self.project_of(&bot).ok().flatten();
-                        if let Some(p) =
-                            project.filter(|p| p.connector_name() == Some(name.as_str()))
-                        {
-                            // Not while the program is not running: no engine waits on it.
-                            let program = self.servers.get(p.id.as_deref()?)?.program.as_ref()?;
-                            return Some(Upstream {
-                                socket: Some(program.socket.clone()),
-                                headers: Vec::new(),
-                                tokens: None,
-                                url: String::new(),
-                                bot,
-                                name,
-                            });
-                        }
-                        let (c, url) = self.oauth_connector(&bot, &name).ok()?;
-                        let Transport::Http { headers, .. } = c.transport else {
-                            return None;
-                        };
-                        Some(Upstream {
-                            tokens: self.store.tokens(&bot, &name).ok().flatten(),
-                            headers: headers.into_iter().collect(),
-                            socket: None,
+                let holder = self.store.oauth_by_key(&key).ok().flatten();
+                if let Some((bot, name)) = &holder
+                    && let Some(up) = self.plugin_upstream(bot, name)
+                {
+                    let _ = answer.send(Some(up));
+                    return;
+                }
+                let found = holder.and_then(|(bot, name)| {
+                    let project = self.project_of(&bot).ok().flatten();
+                    if let Some(p) = project.filter(|p| p.connector_name() == Some(name.as_str())) {
+                        // Not while the program is not running: no engine waits on it.
+                        let program = self.servers.get(p.id.as_deref()?)?.program.as_ref()?;
+                        return Some(Upstream {
+                            plugin: None,
+                            socket: Some(program.socket.clone()),
+                            headers: Vec::new(),
+                            tokens: None,
+                            url: String::new(),
                             bot,
                             name,
-                            url,
-                        })
-                    });
+                        });
+                    }
+                    let (c, url) = self.oauth_connector(&bot, &name).ok()?;
+                    let Transport::Http { headers, .. } = c.transport else {
+                        return None;
+                    };
+                    Some(Upstream {
+                        tokens: self.store.tokens(&bot, &name).ok().flatten(),
+                        headers: headers.into_iter().collect(),
+                        socket: None,
+                        plugin: None,
+                        bot,
+                        name,
+                        url,
+                    })
+                });
                 let _ = answer.send(found.filter(|up| {
                     // Only while the connector is on: turning it off stops the engine's use.
                     up.socket.is_some()
@@ -17401,10 +17811,10 @@ impl Core {
             return waiting.push(ask);
         }
         self.chatgpt_waiting = Some(vec![ask]);
-        let tx = self.tx.clone();
+        let (tx, epoch) = (self.tx.clone(), self.chatgpt_epoch);
         std::thread::spawn(move || {
             let result = chatgpt::renew(&chatgpt::auth(), &chatgpt::api(), &saved);
-            let news = ChatGptNews::Renewed(saved.refresh_token, result);
+            let news = ChatGptNews::Renewed(saved.refresh_token, epoch, result);
             let _ = tx.send(Msg::ChatGpt(news));
         });
     }
@@ -17416,6 +17826,7 @@ impl Core {
             }
             (PlanAsk::Models { client, id }, Ok(saved)) => {
                 let (tx, key) = (self.tx.clone(), saved.access_token.clone());
+                let epoch = self.chatgpt_epoch;
                 std::thread::spawn(move || {
                     let plan = chatgpt::models(&chatgpt::api(), &key);
                     let names = |plan: &Vec<(String, Option<usize>)>| {
@@ -17425,7 +17836,7 @@ impl Core {
                         client,
                         id,
                         models: plan.as_ref().map(names).map_err(String::clone),
-                        plan: plan.ok(),
+                        plan: plan.ok().map(|plan| (epoch, plan)),
                         server: None,
                     });
                 });
@@ -17663,12 +18074,14 @@ impl Core {
             // No model chosen: the bot gets the first one the plan lists, OpenAI's default.
             // A chosen one: the list says how much it holds.
             let (tx, bot, key) = (self.tx.clone(), bot.to_owned(), saved.access_token.clone());
+            let epoch = self.chatgpt_epoch;
             std::thread::spawn(move || {
                 let listed = chatgpt::models(&chatgpt::api(), &key);
                 let _ = tx.send(Msg::PlanModel {
                     bot,
                     request,
                     key,
+                    epoch,
                     listed,
                 });
             });
@@ -17728,6 +18141,25 @@ impl Core {
         }
     }
 
+    /// Ends the sign-in that waits for the browser, if one does: its port is given back and
+    /// whatever it still says is dropped.
+    fn give_up_chatgpt_sign_in(&mut self) -> Option<ChatGptSigning> {
+        let signing = self.chatgpt_signing.take()?;
+        signing.over.store(true, Ordering::Relaxed);
+        Some(signing)
+    }
+
+    /// The next ordinary sign-in registers Bate anew instead of using `client_id`; false when
+    /// that could not be kept, so it must not be promised.
+    fn suspect_chatgpt(&self, client_id: &str) -> bool {
+        let marked = self.store.set_chatgpt_suspect(Some(client_id));
+        match &marked {
+            Ok(()) => log!("the next ChatGPT sign-in registers Bate anew"),
+            Err(e) => log!("the ChatGPT registration was not marked: {e}"),
+        }
+        marked.is_ok()
+    }
+
     fn on_chatgpt(&mut self, news: ChatGptNews) {
         let read = self.store.chatgpt();
         // Not read is not signed out: nothing below may act on it as if it were.
@@ -17743,30 +18175,66 @@ impl Core {
         };
         match news {
             // Never over a sign-in: registration is news only while there is none.
-            ChatGptNews::Registered(saved) => {
-                if now.is_none() && !unread {
+            ChatGptNews::Registered(over, saved) => {
+                if now.is_none() && !unread && !over.load(Ordering::Relaxed) {
                     keep(self, &saved);
                 }
             }
-            ChatGptNews::SignedIn(result) => {
-                let error = match result {
-                    Ok(saved) => {
-                        keep(self, &saved);
-                        self.follow_provider(false);
-                        Value::Null
+            ChatGptNews::SignedIn(over, result) => {
+                // Given up while it ran: tokens it still got are nobody's, so they are ended.
+                if over.load(Ordering::Relaxed) {
+                    if let Ok(saved) = result {
+                        end_chatgpt_session(saved);
                     }
-                    Err(e) => {
-                        log!("ChatGPT sign-in failed: {e}");
-                        json!(e)
+                    return;
+                }
+                let used = self.chatgpt_signing.take().and_then(|s| s.saved);
+                let error = match result {
+                    Ok(saved) => match self.store.set_chatgpt(&saved) {
+                        Ok(()) => {
+                            if let Err(e) = self.store.set_chatgpt_suspect(None) {
+                                log!("the ChatGPT registration stays marked: {e}");
+                            }
+                            // Only now that the new one is kept is the old one ended.
+                            if let Some(old) =
+                                now.filter(|old| old.refresh_token != saved.refresh_token)
+                            {
+                                end_chatgpt_session(old);
+                            }
+                            self.chatgpt_epoch += 1;
+                            self.plan_models = None;
+                            self.follow_provider(false);
+                            Value::Null
+                        }
+                        Err(e) => {
+                            log!("the ChatGPT sign-in was not saved: {e}");
+                            end_chatgpt_session(saved);
+                            json!("the sign-in could not be saved")
+                        }
+                    },
+                    Err(refused) => {
+                        log!("ChatGPT sign-in failed: {}", refused.log);
+                        match used.filter(|_| refused.unanswered) {
+                            Some(client_id) if !self.suspect_chatgpt(&client_id) => {
+                                json!(chatgpt::UNMARKED)
+                            }
+                            _ => json!(refused.said),
+                        }
                     }
                 };
                 self.broadcast(&json!({"type": "chatgpt_changed", "error": error}));
             }
-            ChatGptNews::Renewed(used, result) => {
+            ChatGptNews::Renewed(used, epoch, result) => {
                 let waiting = self.chatgpt_waiting.take().unwrap_or_default();
                 // Signed out, or signed in anew, while the renewal ran: what came of it is
-                // neither kept nor held against the sign-in there is now.
-                let now = now.filter(|n| n.signed_in() && n.refresh_token == used);
+                // neither kept nor held against the sign-in there is now, and the tokens it got
+                // are ended.
+                let replaced = epoch != self.chatgpt_epoch;
+                if let (true, Ok(new)) = (replaced, &result) {
+                    end_chatgpt_session(new.clone());
+                }
+                let unread = unread && !replaced;
+                let now = now.filter(|n| !replaced && n.signed_in() && n.refresh_token == used);
                 let answer: Result<chatgpt::Saved, String> = match (result, now) {
                     // Each renewal replaces the refresh token: a new one is kept even when
                     // the old can no longer be read to compare, else it would be lost.
@@ -17788,6 +18256,7 @@ impl Core {
                             ..Default::default()
                         };
                         keep(self, &out);
+                        self.chatgpt_epoch += 1;
                         // With no server to go to, the choices are for the next sign-in.
                         self.follow_provider(false);
                         self.broadcast(&json!({"type": "chatgpt_changed"}));
@@ -18572,19 +19041,51 @@ impl Core {
         let r = self.engines.get_mut(bot).expect("checked by generation");
         let mut stepped = false;
         match &ev {
-            Event::TurnStart { .. } => {
-                r.said.clear();
+            Event::TurnStart { .. } | Event::TurnEnd { .. } => {
+                if matches!(ev, Event::TurnStart { .. }) {
+                    r.said.clear();
+                }
                 r.step = None;
+                r.agents.clear();
+            }
+            Event::AgentStart {
+                agent,
+                parent,
+                calls,
+                task,
+                ..
+            } => r.agents.push(AtWork {
+                agent: agent.clone(),
+                parent: parent.clone(),
+                calls: calls.clone(),
+                task: crate::log::redacted_head(task, ABOUT_CHARS),
+                step: None,
+            }),
+            Event::AgentEnd { agent, state, .. } => {
+                if let Some(i) = r.agents.iter().position(|a| a.agent == *agent) {
+                    let over = r.agents.remove(i);
+                    // What it still wanted done in the browser is not done after it.
+                    if *state == proto::AgentState::Stopped
+                        && (r.picture_call.as_ref()).is_some_and(|c| c.starts_with(&over.calls))
+                        && let Some(browsing) = r.browsing.take()
+                    {
+                        browsing.store(true, Ordering::SeqCst);
+                    }
+                }
+                let conversation = r.conversation.clone();
+                self.close_questions(bot, &conversation, Some(agent));
             }
             Event::ToolStart { tool, args, call } => {
                 r.said.clear();
                 if tool == "message_bot" {
                     r.message_call = Some(call.clone());
                 }
-                if r.call.as_ref().is_some_and(|c| c.caller.mail().is_some()) {
-                    r.step = Some((tool.clone(), step_args(args)));
-                    stepped = true;
+                let step = (tool.clone(), step_args(args));
+                if let Some(at_work) = r.agents.iter_mut().find(|a| call.starts_with(&a.calls)) {
+                    at_work.step = Some(step.clone());
                 }
+                r.step = Some(step);
+                stepped = r.call.as_ref().is_some_and(|c| c.caller.mail().is_some());
                 if matches!(tool.as_str(), "browser" | "desktop")
                     && let Event::ToolStart { call, .. } = &ev
                 {
@@ -18750,7 +19251,7 @@ impl Core {
                 if !r.busy {
                     // A question the turn asked cannot outlive it (an aborted turn leaves it unanswered).
                     let conversation = r.conversation.clone();
-                    self.close_questions(bot, &conversation);
+                    self.close_questions(bot, &conversation, None);
                 }
                 if browser_let_go {
                     self.broadcast(&json!({"type": "bots_changed"}));
@@ -19038,6 +19539,7 @@ impl Core {
                 detail: _,
                 secret,
                 risk,
+                agent: _,
             } => {
                 if let Some(typing) = r.typing.take() {
                     typing.store(true, Ordering::SeqCst);
@@ -19361,6 +19863,14 @@ impl Core {
             answer,
             replace_answer,
         } = prepared;
+        // Removed or switched off while the recipe was prepared off this thread.
+        for c in &connectors {
+            let installed =
+                crate::plugins::read_installed(&c.name).map_err(|e| ("missing_dependency", e))?;
+            if !installed.enabled {
+                return Err(switched_off(&c.name));
+            }
+        }
         let existing = self.store.routines(bot).map_err(internal)?;
         // Its own routine, or one an earlier install made: never one the person wrote or changed.
         let installed = (existing.iter())
@@ -19875,20 +20385,77 @@ impl Core {
         Ok(())
     }
 
-    fn close_questions(&mut self, bot: &str, conversation: &str) {
+    /// Closes what is still asked in `conversation`: all of it, or what the sub-agent `agent`
+    /// asked. `take_question` takes the chat codes of each with it.
+    fn close_questions(&mut self, bot: &str, conversation: &str, agent: Option<&str>) {
         let open = match self.store.questions(conversation) {
             Ok(open) => open,
             Err(e) => return log!("bot {bot}: store: {e}"),
         };
+        let mut closed = false;
         // A card that says an agent gave up stays until the person has seen it.
-        for q in open.iter().filter(|q| q.get("gaveUp").is_none()) {
+        for q in open
+            .iter()
+            .filter(|q| q.get("gaveUp").is_none() && agent.is_none_or(|agent| q["agent"] == agent))
+        {
+            closed = true;
             let q = q["question"].as_str().unwrap_or_default();
             if let Err(e) = self.take_question(bot, conversation, q) {
                 log!("bot {bot}: question not closed: {e}");
             }
         }
-        self.remote_codes
-            .retain(|_, (b, c, _)| !(b == bot && c == conversation));
+        match agent {
+            None => self
+                .remote_codes
+                .retain(|_, (b, c, _)| !(b == bot && c == conversation)),
+            Some(_) if closed => self.broadcast(&json!({"type": "bots_changed"})),
+            Some(_) => {}
+        }
+    }
+
+    /// Allows what else is asked in `conversation` that a grant given just now covers: calls
+    /// and sub-agents that run side by side can have asked before it was there.
+    fn answer_covered(&mut self, bot: &str, conversation: &str) {
+        let open = match self.store.questions(conversation) {
+            Ok(open) => open,
+            Err(e) => return log!("bot {bot}: store: {e}"),
+        };
+        for asked in open {
+            let own = ["mcpBridge", "secret", "risk", "gaveUp"];
+            let kind = serde_json::from_value::<Kind>(asked["kind"].clone());
+            let (Ok(kind), Some(question), Some(target)) =
+                (kind, asked["question"].as_str(), asked["target"].as_str())
+            else {
+                continue;
+            };
+            let title = asked["title"].as_str().unwrap_or_default();
+            if own.iter().any(|field| asked.get(field).is_some())
+                || self.turn_denies(bot, kind, target, title)
+                || self.is_hard_stop_action(bot, kind, target, title)
+                || self.decide_with_title(bot, kind, target, title, false) != Some(APPROVE)
+                || (self.validate_live_approval(bot, conversation, question, APPROVE, None))
+                    .is_err()
+            {
+                continue;
+            }
+            if let Some(r) = self.engines.get_mut(bot) {
+                r.answering_questions.insert(question.to_owned());
+            }
+            let op = Op::Answer {
+                question: question.to_owned(),
+                choice: APPROVE.into(),
+            };
+            let waiter = Waiter::Covered(question.to_owned());
+            match self.send_op(bot, op, waiter) {
+                Ok(()) => self.log_rule_approval(bot, kind, target, Some(conversation)),
+                Err((_, e)) => {
+                    log!("bot {bot}: decision not sent: {e}");
+                    if let Some(r) = self.engines.get_mut(bot) {
+                        r.answering_questions.remove(question);
+                    }
+                }
+            }
+        }
     }
 
     /// "Fork from here": the engine went on in a copy of its conversation `from`. The bot goes on
@@ -19960,8 +20527,12 @@ impl Core {
                                 self.store.put_grant(bot, &grant)
                             };
                             match put {
-                                Ok(()) => self
-                                    .broadcast(&json!({"type": "permissions_changed", "bot": bot})),
+                                Ok(()) => {
+                                    self.broadcast(
+                                        &json!({"type": "permissions_changed", "bot": bot}),
+                                    );
+                                    self.answer_covered(bot, &conversation);
+                                }
                                 Err(e) => log!("bot {bot}: grant not stored: {e}"),
                             }
                         }
@@ -20263,6 +20834,18 @@ impl Core {
             Waiter::Decision => {
                 if let Some(e) = error {
                     log!("bot {bot}: engine refused the decision: {e}");
+                }
+            }
+            Waiter::Covered(question) => {
+                if let Some(r) = self.engines.get_mut(bot) {
+                    r.answering_questions.remove(&question);
+                }
+                match error {
+                    None => match self.take_question(bot, &conversation, &question) {
+                        Ok(()) => self.broadcast(&json!({"type": "bots_changed"})),
+                        Err(e) => log!("bot {bot}: question not closed: {e}"),
+                    },
+                    Some(e) => log!("bot {bot}: engine refused the decision: {e}"),
                 }
             }
             Waiter::RemoteAnswer {
@@ -20612,6 +21195,7 @@ impl Core {
                 | Waiter::Renew
                 | Waiter::Connectors
                 | Waiter::Decision
+                | Waiter::Covered(_)
                 | Waiter::RemoteAnswer { .. }
                 | Waiter::Quiet
                 | Waiter::Later { .. }

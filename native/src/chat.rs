@@ -163,6 +163,8 @@ pub struct Question {
     pub folder: Option<String>,
     /// The bots that asked for the work the question is about, nearest first. Absent for the user's own.
     pub asked_by: Option<Vec<String>>,
+    /// The helper that asks, by the name the service gave it; none for the bot itself.
+    pub agent: Option<String>,
     /// Set when the action is classified as high-risk (irreversible): forces one-shot approval.
     #[serde(default)]
     pub risk: Option<Box<proto::risk::RiskSummary>>,
@@ -332,6 +334,14 @@ pub struct Call {
     pub pictures: Vec<String>,
     pub undo: Option<String>,
     pub undone: bool,
+}
+
+/// The newest call of a bot or of a helper at work, as the service lists it: long values cut.
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+#[serde(default)]
+pub struct Doing {
+    pub tool: String,
+    pub args: Json,
 }
 
 /// What the conversation is made of. `id` is the `seq` of the entry that began the item: it stays when older items come in front.
@@ -1003,7 +1013,7 @@ fn starts_helpers(call: &Call) -> bool {
 }
 
 /// A call a helper made: `agent<n>/…` or `fanout<i>/…`.
-fn is_helpers_call(call: &Call) -> bool {
+pub(crate) fn is_helpers_call(call: &Call) -> bool {
     let whose = scope(&call.call);
     whose.starts_with("agent") || whose.starts_with("fanout")
 }
