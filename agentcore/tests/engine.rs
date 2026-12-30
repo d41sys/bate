@@ -4111,6 +4111,7 @@ fn the_desktop_tool_asks_for_the_app_and_waits_for_what_the_service_did() {
         request: request.into(),
         output: output.map(str::to_owned),
         error: error.map(str::to_owned),
+        reading: None,
     };
 
     let events = answer(&mut engine, "Approve");
@@ -4129,7 +4130,10 @@ fn the_desktop_tool_asks_for_the_app_and_waits_for_what_the_service_did() {
     );
     assert_eq!(title, "Desktop: list the apps and windows");
     let asked = engine.until(|e| matches!(e, Event::Desktop { .. }));
-    let Some(Event::Desktop { request, action }) = asked.last() else {
+    let Some(Event::Desktop {
+        request, action, ..
+    }) = asked.last()
+    else {
         unreachable!()
     };
     assert_eq!(action["action"], "apps");
@@ -4222,7 +4226,10 @@ fn desktop_context_asks_approval_and_marks_result_as_untrusted_data() {
     assert_eq!(title, "Desktop: read active window context");
 
     let asked = engine.until(|e| matches!(e, Event::Desktop { .. }));
-    let Some(Event::Desktop { request, action }) = asked.last() else {
+    let Some(Event::Desktop {
+        request, action, ..
+    }) = asked.last()
+    else {
         unreachable!()
     };
     assert_eq!(action["action"], "context");
@@ -4232,6 +4239,7 @@ fn desktop_context_asks_approval_and_marks_result_as_untrusted_data() {
             request: request.clone(),
             output: Some(payload.into()),
             error: None,
+            reading: None,
         }),
         None
     );

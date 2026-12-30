@@ -747,17 +747,23 @@ impl Engine {
                     });
                 self.settle(id, ("message", prefix), &message, reply(text, error), image);
             }
+            Op::DesktopResult {
+                request,
+                output,
+                error,
+                reading,
+            } => {
+                let answer = reply(output, error);
+                self.hand(id, ("message", prefix), &request, |w| {
+                    w.answer_desktop(answer, reading);
+                });
+            }
             Op::Reply {
                 message,
                 text,
                 error,
             }
-            // What the desktop, an app, a later turn or a proposal did is waited on as a message is (`d…`, `a…`, `c…` or `r…` in place of `m…`).
-            | Op::DesktopResult {
-                request: message,
-                output: text,
-                error,
-            }
+            // What an app, a later turn or a proposal did is waited on as a message is (`a…`, `c…` or `r…` in place of `m…`).
             | Op::CheckBackResult {
                 request: message,
                 output: text,
@@ -837,6 +843,17 @@ impl Engine {
         answer: Result<String, String>,
         image: Option<tools::ImageData>,
     ) {
+        self.hand(id, (what, prefix), waited, |w| w.answer(answer, image));
+    }
+
+    /// Gives what waits as `waited` to `hand`, which answers it.
+    fn hand(
+        &self,
+        id: String,
+        (what, prefix): (&str, &str),
+        waited: &str,
+        hand: impl FnOnce(turn::Waiter),
+    ) {
         let waits = (self.running.iter().map(|r| &r.waits))
             .chain(self.asides.values().map(|a| &a.waits))
             .filter(|_| waited.starts_with(prefix));
@@ -844,7 +861,7 @@ impl Engine {
             Some(waiter) => {
                 // Said before the turn goes on, so the response precedes the tool's events.
                 self.respond(id, Ok(()));
-                waiter.answer(answer, image);
+                hand(waiter);
             }
             None => self.respond(id, Err(format!("{what} {waited} is not open"))),
         }

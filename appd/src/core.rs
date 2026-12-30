@@ -379,6 +379,8 @@ pub enum Msg {
         request: String,
         label: Option<String>,
         result: Result<(String, Option<filmstrip::Staged>), String>,
+        /// The number of the reading, when the action was a `look`.
+        reading: Option<u64>,
     },
     /// The helper app connected, quit, or its permissions changed.
     HelperChanged,
@@ -1922,7 +1924,17 @@ struct McpPending {
     target: String,
     title: String,
     risk: Option<RiskSummary>,
+    /// The reading of the window that the card was made from, for an action in another app.
+    reading: Option<u64>,
     reply: McpReply,
+}
+
+/// What a call was decided on.
+struct Shown {
+    /// A person approved this very call with its risk on the card.
+    confirmed: bool,
+    /// The reading of the window that the element was shown from.
+    reading: Option<u64>,
 }
 
 /// An in-flight async browser call initiated by an MCP tool call.
@@ -3006,9 +3018,10 @@ impl Core {
                 request,
                 label,
                 mut result,
+                reading,
             } => {
                 if let Ok((output, _)) = &result
-                    && let Some(window) = DesktopContext::from_output(output)
+                    && let Some(window) = DesktopContext::from_output(output, reading)
                 {
                     self.remember_window(&bot, window);
                 }
@@ -3038,6 +3051,7 @@ impl Core {
                     request,
                     output,
                     error,
+                    reading,
                 };
                 if let Err((_, e)) = self.send_op(&bot, op, Waiter::Quiet) {
                     log!("bot {bot}: desktop result not sent: {e}");
@@ -14394,6 +14408,18 @@ impl Core {
             .get(&app.trim().to_ascii_lowercase())
     }
 
+    /// The number of the reading that a `desktop` call's element is shown from now.
+    fn desktop_reading(
+        &self,
+        bot: &str,
+        tool: &str,
+        arguments: &serde_json::Map<String, Value>,
+    ) -> Option<u64> {
+        (tool == "desktop")
+            .then(|| self.desktop_window(bot, arguments))??
+            .reading
+    }
+
     /// Element `n` and its window as the service last read them for `bot`, if that is the window
     /// an action asking for `asked` goes to.
     fn desktop_read_element(
@@ -14655,8 +14681,12 @@ impl Core {
             };
             // A page tool that turns out to have consequences the card did not show is not
             // confirmed by this approval.
-            let confirmed = act.risk == Risk::High;
-            self.run_mcp_bridge_tool(bot, &card.conversation, tool, arguments, reply, confirmed);
+            let shown = Shown {
+                confirmed: act.risk == Risk::High,
+                // `check_as_shown` found just now that the card says what this reading does.
+                reading: self.desktop_reading(bot, &tool, &arguments),
+            };
+            self.run_mcp_bridge_tool(bot, &card.conversation, tool, arguments, reply, shown);
             return Ok(());
         };
         let workdir = paths::bot_dir(bot);
@@ -15440,6 +15470,7 @@ impl Core {
             return self.refuse_mcp(&bot, &conversation, &tool, arguments, why, reply);
         }
         let risk = self.mcp_risk(&bot, &tool, &arguments);
+        let reading = self.desktop_reading(&bot, &tool, &arguments);
         let decision = self.mcp_decision(
             &bot,
             &conversation,
@@ -15463,7 +15494,11 @@ impl Core {
                 if risk.is_none() && !self.is_hard_stop_action(&bot, kind, &target, &title) {
                     self.log_rule_approval(&bot, kind, &target, Some(&conversation));
                 }
-                self.run_mcp_bridge_tool(&bot, &conversation, tool, arguments, reply, false);
+                let shown = Shown {
+                    confirmed: false,
+                    reading,
+                };
+                self.run_mcp_bridge_tool(&bot, &conversation, tool, arguments, reply, shown);
             }
             _ if self.bridge_crowded(&bot, &reply) => {
                 let why = Err(CROWDED.into());
@@ -15534,6 +15569,7 @@ impl Core {
                         target,
                         title,
                         risk,
+                        reading,
                         reply,
                     },
                 );
@@ -15702,14 +15738,17 @@ impl Core {
         } else {
             // A card that carried a risk was answered `Approve` just now: that is a person
             // approving this very call.
-            let confirmed = pending.risk.is_some();
+            let shown = Shown {
+                confirmed: pending.risk.is_some(),
+                reading: pending.reading,
+            };
             self.run_mcp_bridge_tool(
                 bot,
                 conversation,
                 pending.tool,
                 pending.arguments,
                 pending.reply,
-                confirmed,
+                shown,
             );
         }
         Ok(Some(json!({})))
@@ -15723,7 +15762,7 @@ impl Core {
         tool: String,
         arguments: serde_json::Map<String, Value>,
         reply: McpReply,
-        confirmed: bool,
+        Shown { confirmed, reading }: Shown,
     ) {
         let call_id = format!("mcp-{}", sys::random_hex(6));
         if is_untrusted_tool(&format!("bate__{tool}"))
@@ -15987,9 +16026,14 @@ impl Core {
                             _ => "Desktop screenshot".to_owned(),
                         };
                         thread::spawn(move || {
-                            let result = helper
-                                .call_with_picture(&bot, call, full_path)
-                                .map(|(text, png)| {
+                            let mut read = None;
+                            let answer = helper.call_with_picture(&bot, call, reading, full_path);
+                            // Refused before it touched the app: the action was not done.
+                            let refused =
+                                matches!(&answer, Err(e) if e == proto::desktop::LOOK_AGAIN);
+                            let result = answer
+                                .map(|desktop::Answer { text, png, reading }| {
+                                    read = reading;
                                     let staged = film.zip(png.clone()).and_then(|(film, png)| {
                                         let png = filmstrip::fit(png)?;
                                         let dir = paths::bot_dir(&bot);
@@ -16017,8 +16061,9 @@ impl Core {
                                 .map_err(|err| browser::redact(&err, &secrets));
                             // Only this tool's answer is a window: what another tool
                             // read may only look like one.
-                            let window =
-                                result.as_deref().ok().and_then(DesktopContext::from_output);
+                            let window = (result.as_deref().ok())
+                                .and_then(|text| DesktopContext::from_output(text, read));
+                            let reply = if refused { reply.unsent() } else { reply };
                             let _ = tx.send(Msg::McpBridgeDone {
                                 bot,
                                 conversation,
@@ -16360,6 +16405,7 @@ impl Core {
                 target,
                 title: why,
                 risk: None,
+                reading: None,
                 reply,
             },
         );
@@ -17665,7 +17711,13 @@ impl Core {
 
     /// The engine asks for an action in other apps: checked here, done by the helper app on a
     /// thread of its own, and answered with `desktop_result` when done.
-    fn on_desktop(&mut self, bot: &str, request: String, action: &serde_json::Map<String, Value>) {
+    fn on_desktop(
+        &mut self,
+        bot: &str,
+        request: String,
+        action: &serde_json::Map<String, Value>,
+        reading: Option<u64>,
+    ) {
         let Some(generation) = self.engines.get(bot).map(|r| r.generation) else {
             return;
         };
@@ -17691,6 +17743,7 @@ impl Core {
                     request,
                     output: None,
                     error: Some(e),
+                    reading: None,
                 };
                 if let Err((_, e)) = self.send_op(bot, op, Waiter::Quiet) {
                     log!("bot {bot}: desktop result not sent: {e}");
@@ -17706,9 +17759,11 @@ impl Core {
         let (link, tx, bot) = (self.desktop.clone(), self.tx.clone(), bot.to_owned());
         std::thread::spawn(move || {
             // A window of the bot's own browser may show a secret back.
+            let mut read = None;
             let result = link
-                .call_with_picture(&bot, call, full_path)
-                .map(|(text, png)| {
+                .call_with_picture(&bot, call, reading, full_path)
+                .map(|desktop::Answer { text, png, reading }| {
+                    read = reading;
                     let staged = png.and_then(|png| {
                         let staged = filmstrip::fit(png)
                             .and_then(|png| filmstrip::stage(&paths::bot_dir(&bot), &png).ok());
@@ -17726,6 +17781,7 @@ impl Core {
                 request,
                 label,
                 result,
+                reading: read,
             });
         });
     }
@@ -19179,8 +19235,13 @@ impl Core {
         if let Event::Changed { files, .. } = &ev {
             return self.on_changed(bot, files);
         }
-        if let Event::Desktop { request, action } = &ev {
-            return self.on_desktop(bot, request.clone(), action);
+        if let Event::Desktop {
+            request,
+            action,
+            reading,
+        } = &ev
+        {
+            return self.on_desktop(bot, request.clone(), action, *reading);
         }
         if let Event::Message {
             message,

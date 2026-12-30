@@ -70,6 +70,8 @@ pub struct Control {
     pub undo: Mutex<Option<String>>,
     /// An image loaded by `read` or an MCP tool, for the turn to attach as multimodal content for the model.
     pub image: Mutex<Option<ImageData>>,
+    /// The number of the reading that the answer of a `desktop` call came with; the call takes it.
+    pub reading: Mutex<Option<u64>>,
     /// Files read or modified by `read`, `write`, `edit`, or `apply_patch` during the current call.
     pub touched: Mutex<Vec<PathBuf>>,
 }

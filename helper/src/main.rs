@@ -69,7 +69,7 @@ fn main() -> ExitCode {
 
     let mut input = BufReader::new(stream);
     let mut buf = Vec::new();
-    let mut tree: Option<ax::Tree> = None;
+    let mut seen = ax::Readings::start();
     loop {
         let request = match read_frame::<Request>(&mut input, MAX_FRAME, &mut buf) {
             Ok(Some(request)) => request,
@@ -77,18 +77,21 @@ fn main() -> ExitCode {
             Err(e) if e.kind() == io::ErrorKind::InvalidData => continue,
             Err(_) => return ExitCode::SUCCESS,
         };
-        let reply = match run(request.call, &mut tree, &home) {
+        let looked = matches!(request.call, Call::Look { .. });
+        let reply = match run(request.call, request.reading, &mut seen, &home) {
             Ok((output, png)) => Frame::Reply {
                 id: request.id,
                 output: Some(output),
                 png: png.map(|png| base64(&png)),
                 error: None,
+                reading: looked.then(|| seen.latest()),
             },
             Err(error) => Frame::Reply {
                 id: request.id,
                 output: None,
                 png: None,
                 error: Some(error),
+                reading: None,
             },
         };
         send(&out, &reply);
@@ -147,6 +150,7 @@ fn write_or_fallback(out: &mut impl io::Write, frame: &Frame, limit: usize) -> i
                     output: None,
                     png: None,
                     error: Some("response exceeded maximum frame size".into()),
+                    reading: None,
                 };
                 write_frame(out, &fallback, limit)
             } else {
@@ -180,7 +184,8 @@ fn home_for_socket(socket: &Path) -> PathBuf {
 /// Does one call: the text for the bot, and for a screenshot the PNG.
 fn run(
     call: Call,
-    tree: &mut Option<ax::Tree>,
+    reading: Option<u64>,
+    seen: &mut ax::Readings,
     home: &Path,
 ) -> Result<(String, Option<Vec<u8>>), String> {
     let denylist = Denylist::load_local(home);
@@ -236,14 +241,6 @@ fn run(
         ax::ask_accessibility();
         return Err(NO_ACCESSIBILITY.into());
     }
-    // The numbers of the last `look`, if it was of this window.
-    let known = |tree: &Option<ax::Tree>, win: &ax::Win| match tree {
-        Some(t) if t.pid == win.pid && t.window == win.id => Ok(()),
-        _ => Err(format!(
-            "Look at {} first: element numbers come from the latest `look` of the window.",
-            win.owner
-        )),
-    };
     match call {
         Call::Messages { .. }
         | Call::ActiveContext
@@ -255,8 +252,8 @@ fn run(
         Call::Apps => Ok((ax::apps_text(&raw_wins, &denylist), None)),
         Call::Look { app, window } => {
             let win = ax::find_target(&raw_wins, &app, window, &denylist)?;
-            let (text, seen) = ax::look(win, &denylist)?;
-            *tree = Some(seen);
+            let (text, tree) = ax::look(win, &denylist)?;
+            seen.keep(tree);
             Ok((text, None))
         }
         Call::Screenshot { app, window } => {
@@ -277,8 +274,7 @@ fn run(
             element,
         } => {
             let win = ax::find_target(&raw_wins, &app, window, &denylist)?;
-            known(tree, win)?;
-            let tree = tree.as_ref().expect("checked above");
+            let tree = seen.tree(reading, win)?;
             ax::press(tree, element, &denylist).map(|text| (text, None))
         }
         Call::SetValue {
@@ -288,8 +284,7 @@ fn run(
             value,
         } => {
             let win = ax::find_target(&raw_wins, &app, window, &denylist)?;
-            known(tree, win)?;
-            let tree = tree.as_ref().expect("checked above");
+            let tree = seen.tree(reading, win)?;
             ax::set_value(tree, element, &value, &denylist).map(|text| (text, None))
         }
         Call::Type {
@@ -300,10 +295,7 @@ fn run(
         } => {
             let win = ax::find_target(&raw_wins, &app, window, &denylist)?;
             let focus = match element {
-                Some(n) => {
-                    known(tree, win)?;
-                    Some((tree.as_ref().expect("checked above"), n))
-                }
+                Some(n) => Some((seen.tree(reading, win)?, n)),
                 None => None,
             };
             ax::type_text(win, focus, &text, &denylist).map(|text| (text, None))
@@ -330,10 +322,7 @@ fn run(
         } => {
             let win = ax::find_target(&raw_wins, &app, window, &denylist)?;
             let focus = match element {
-                Some(n) => {
-                    known(tree, win)?;
-                    Some((tree.as_ref().expect("checked above"), n))
-                }
+                Some(n) => Some((seen.tree(reading, win)?, n)),
                 None => None,
             };
             ax::scroll(win, focus, dx, dy, &denylist).map(|text| (text, None))
@@ -420,6 +409,7 @@ mod tests {
             output: Some("A picture.".into()),
             png: Some("A".repeat(1024)),
             error: None,
+            reading: None,
         };
         let mut wire = Vec::new();
         write_or_fallback(&mut wire, &oversized, 256).unwrap();
@@ -434,6 +424,7 @@ mod tests {
                 output: None,
                 png: None,
                 error: Some("response exceeded maximum frame size".into()),
+                reading: None,
             })
         );
     }
