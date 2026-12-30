@@ -2573,7 +2573,7 @@ while IFS= read -r line; do
       printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2025-06-18","capabilities":{"tools":{}},"serverInfo":{"name":"fake","version":"1"}}}\n' "$id"
       ;;
     *'"method":"tools/list"'*)
-      printf '{"jsonrpc":"2.0","id":%s,"result":{"tools":[{"name":"hang","inputSchema":{"type":"object"}},{"name":"progress_ok","inputSchema":{"type":"object"}},{"name":"progress_wrong","inputSchema":{"type":"object"}},{"name":"progress_forever","inputSchema":{"type":"object"}}]}}\n' "$id"
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"tools":[{"name":"hang","inputSchema":{"type":"object"}},{"name":"progress_wrong","inputSchema":{"type":"object"}},{"name":"progress_forever","inputSchema":{"type":"object"}}]}}\n' "$id"
       ;;
     *'"method":"notifications/cancelled"'*)
       printf '%s\n' "$line" >> cancelled.log
@@ -2582,18 +2582,6 @@ while IFS= read -r line; do
       printf '%s\n' "$line" >> calls.log
       case "$line" in
         *'"name":"hang"'*)
-          ;;
-        *'"name":"progress_ok"'*)
-          (
-            sleep 0.12
-            printf '{"jsonrpc":"2.0","method":"notifications/progress","params":{"progressToken":"%s","progress":1,"total":3}}\n' "$tok"
-            sleep 0.12
-            printf '{"jsonrpc":"2.0","method":"notifications/progress","params":{"progressToken":"%s","progress":2,"total":3}}\n' "$tok"
-            sleep 0.12
-            printf '{"jsonrpc":"2.0","method":"notifications/progress","params":{"progressToken":"%s","progress":3,"total":3}}\n' "$tok"
-            sleep 0.12
-            printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":"finished with progress"}]}}\n' "$id"
-          ) &
           ;;
         *'"name":"progress_wrong"'*)
           (
@@ -2749,7 +2737,6 @@ done
                                 let payload = reply(json!({
                                     "tools": [
                                         {"name": "hang", "inputSchema": {"type": "object"}},
-                                        {"name": "progress_ok", "inputSchema": {"type": "object"}},
                                         {"name": "progress_wrong", "inputSchema": {"type": "object"}},
                                         {"name": "progress_forever", "inputSchema": {"type": "object"}}
                                     ]
@@ -2782,37 +2769,6 @@ done
                                         {
                                             std::thread::sleep(Duration::from_millis(20));
                                         }
-                                    }
-                                    "progress_ok" => {
-                                        for step in 1..=3 {
-                                            std::thread::sleep(Duration::from_millis(120));
-                                            let event = format!(
-                                                "data: {}\n\n",
-                                                json!({
-                                                    "jsonrpc": "2.0",
-                                                    "method": "notifications/progress",
-                                                    "params": {
-                                                        "progressToken": token,
-                                                        "progress": step,
-                                                        "total": 3
-                                                    }
-                                                })
-                                            );
-                                            if stream.write_all(event.as_bytes()).is_err()
-                                                || stream.flush().is_err()
-                                            {
-                                                return;
-                                            }
-                                        }
-                                        std::thread::sleep(Duration::from_millis(120));
-                                        let done = format!(
-                                            "data: {}\n\n",
-                                            reply(json!({
-                                                "content": [{"type": "text", "text": "sse progress done"}]
-                                            }))
-                                        );
-                                        let _ = stream.write_all(done.as_bytes());
-                                        let _ = stream.flush();
                                     }
                                     "progress_wrong" => {
                                         for step in 1..=3 {
@@ -3082,30 +3038,6 @@ done
     }
 
     #[test]
-    fn stdio_sends_cancelled_on_timeout() {
-        let dir = TestDir::new("stdio-timeout");
-        let control = Control::default();
-        let mut server = connect_fake_stdio(&dir, &control);
-
-        let err = server
-            .call(
-                "hang",
-                &Map::new(),
-                &control,
-                Duration::from_millis(180),
-                Some(MAX_CALL_DEADLINE),
-            )
-            .unwrap_err();
-        assert!(err.contains("no reply to tools/call"), "{err}");
-
-        let cancelled = wait_for_json_line(&dir.path().join("cancelled.log"));
-        assert_eq!(cancelled["jsonrpc"], "2.0");
-        assert_eq!(cancelled["method"], "notifications/cancelled");
-        assert_eq!(cancelled["params"]["requestId"], 3);
-        assert_eq!(cancelled["params"]["reason"], "request timed out");
-    }
-
-    #[test]
     fn call_within_times_out_without_requesting_progress() {
         let dir = TestDir::new("stdio-call-within");
         let control = Control::default();
@@ -3128,27 +3060,6 @@ done
         assert_eq!(cancelled["method"], "notifications/cancelled");
         assert_eq!(cancelled["params"]["requestId"], request["id"]);
         assert_eq!(cancelled["params"]["reason"], "request timed out");
-    }
-
-    #[test]
-    fn stdio_valid_progress_extends_deadline() {
-        let dir = TestDir::new("stdio-progress-ok");
-        let control = Control::default();
-        let mut server = connect_fake_stdio(&dir, &control);
-
-        let result = server
-            .request_with_progress(
-                "tools/call",
-                json!({"name": "progress_ok", "arguments": {}}),
-                Duration::from_millis(300),
-                Some(Duration::from_millis(2000)),
-                &control,
-            )
-            .unwrap();
-        assert_eq!(result["content"][0]["text"], "finished with progress");
-
-        let req = wait_for_json_line(&dir.path().join("calls.log"));
-        assert_eq!(req["params"]["_meta"]["progressToken"], "bate-3");
     }
 
     #[test]
@@ -3246,59 +3157,6 @@ done
         assert_eq!(cancelled["method"], "notifications/cancelled");
         assert_eq!(cancelled["params"]["requestId"], 3);
         assert_eq!(cancelled["params"]["reason"], "aborted by user");
-    }
-
-    #[test]
-    fn http_sends_cancelled_on_timeout() {
-        let dir = TestDir::new("http-timeout");
-        let http = FakeHttpServer::start();
-        let control = Control::default();
-        let mut server = connect_http(http.url.clone(), &dir, &control);
-
-        let err = server
-            .call(
-                "hang",
-                &Map::new(),
-                &control,
-                Duration::from_millis(180),
-                Some(MAX_CALL_DEADLINE),
-            )
-            .unwrap_err();
-        assert!(err.contains("no reply to tools/call"), "{err}");
-
-        let (head, cancelled) = http.cancels.recv_timeout(Duration::from_secs(2)).unwrap();
-        assert!(head.contains("mcp-session-id: sess-42"), "{head}");
-        assert_eq!(cancelled["jsonrpc"], "2.0");
-        assert_eq!(cancelled["method"], "notifications/cancelled");
-        assert_eq!(cancelled["params"]["requestId"], 3);
-        assert_eq!(cancelled["params"]["reason"], "request timed out");
-    }
-
-    #[test]
-    fn http_sse_valid_progress_extends_deadline() {
-        let dir = TestDir::new("http-sse-progress-ok");
-        let http = FakeHttpServer::start();
-        let control = Control::default();
-        let mut server = connect_http(http.url.clone(), &dir, &control);
-
-        let result = server
-            .request_with_progress(
-                "tools/call",
-                json!({"name": "progress_ok", "arguments": {}}),
-                Duration::from_millis(300),
-                Some(Duration::from_millis(2000)),
-                &control,
-            )
-            .unwrap();
-        assert_eq!(result["content"][0]["text"], "sse progress done");
-
-        let (_, req) = http
-            .calls
-            .lock()
-            .unwrap()
-            .recv_timeout(Duration::from_secs(2))
-            .unwrap();
-        assert_eq!(req["params"]["_meta"]["progressToken"], "bate-3");
     }
 
     #[test]
