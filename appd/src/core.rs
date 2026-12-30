@@ -22767,6 +22767,9 @@ impl Core {
     fn routine_held(&self, bot: &str, r: &Routine, at: u64) -> bool {
         let key = (bot.to_owned(), r.id.clone().unwrap_or_default());
         let now = now_ms();
+        // The clock may have jumped since the caller read it (a wake from sleep): an answer for
+        // a time that is over must not be kept as one for now.
+        let at = at.max(now);
         // A time ahead is a question of its own; the present is asked again each tick.
         let ahead = (at > now).then_some(at);
         if let Some(seen) = self.held_seen.borrow().get(&key)
