@@ -1,0 +1,24 @@
+# A question asked aside while Quill works, its card over the message box: opened, then
+# answered; light, then dark. Run it with `--scale 1`.
+# `wait` is this window's own line: the script goes on when the service has answered everything.
+size 900 720
+press bot-b2
+wait
+settle
+key j cmd
+settle
+snapshot native-talk-aside-open-light
+type where do the frost dates come from?
+settle
+key Enter
+wait
+settle
+snapshot native-talk-aside-answered-light
+dark on
+settle
+snapshot native-talk-aside-answered-dark
+press aside-close
+settle
+key j cmd
+settle
+snapshot native-talk-aside-open-dark

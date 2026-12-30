@@ -11,7 +11,7 @@ use native::fixture::{Data, Fixture};
 use native::window::{picture_ready, runtime, settle};
 use native::zone::Zone;
 use serde_json::{Value, json};
-use support::{World, opened, shows};
+use support::{World, has_key, opened, press, requests_of, shows};
 use weft::KeyEvent;
 
 fn world_with(data: Data, bot: &str) -> World {
@@ -43,12 +43,70 @@ fn focusing_a_conversation_sends_mark_seen() {
 }
 
 #[test]
+fn a_picture_of_a_window_is_picked_in_the_plus_menu_and_goes_with_the_message() {
+    let mut w = opened("b1");
+    press(&mut w, "attach");
+    press(&mut w, "add-menu:1");
+    w.service.wait_request(|r| r["type"] == "list_windows");
+    settle(&mut w.rt, |a| a.state.idle());
+    w.rt.finish_rows();
+    assert!(shows(&mut w.rt, "The whole screen"));
+    // A long title is cut; a window with none is its app.
+    assert!(shows(
+        &mut w.rt,
+        "Safari: Frost dates for the valley and what to c…"
+    ));
+    assert!(shows(&mut w.rt, "Finder"));
+    press(&mut w, "picture-menu:2");
+    let taken = w.service.wait_request(|r| r["type"] == "take_picture");
+    assert_eq!(
+        (&taken["bot"], &taken["window"]),
+        (&json!("b1"), &json!(41))
+    );
+    settle(&mut w.rt, |a| {
+        a.state.idle() && a.state.files.iter().all(|f| f.path.is_some())
+    });
+    w.rt.finish_rows();
+    assert!(shows(&mut w.rt, "Picture of Notes: Plum jam, the slow way"));
+    // The list is shut, and the person goes on writing.
+    native::window::rest(&mut w.rt);
+    assert!(!has_key(&mut w.rt, "picture-menu"));
+    assert!(w.rt.type_text("What is wrong here?"));
+    assert!(w.rt.key_down(&KeyEvent::new("Enter")));
+    let sent = w.service.wait_request(|r| r["type"] == "prompt");
+    let text = sent["text"].as_str().unwrap();
+    assert!(
+        text.contains("What is wrong here?") && text.contains("- attachments/screenshot-1.png")
+    );
+
+    // One that cannot be taken says why, in its place.
+    w.service.refuse(
+        "take_picture",
+        "helper_failed",
+        "Bate Helper is not allowed to record the screen.",
+    );
+    press(&mut w, "attach");
+    press(&mut w, "add-menu:1");
+    settle(&mut w.rt, |a| a.state.idle());
+    w.rt.finish_rows();
+    press(&mut w, "picture-menu:0");
+    settle(&mut w.rt, |a| {
+        a.state.files.iter().any(|f| f.error.is_some())
+    });
+    w.rt.finish_rows();
+    assert!(shows(&mut w.rt, "Picture of the screen"));
+    assert!(shows(&mut w.rt, "not allowed to record the screen"));
+}
+
+#[test]
 fn plan_mode_toggle_sends_mode_plan_on_prompt_and_clears_when_toggled_off() {
     let mut w = opened("b1");
-    assert!(!w.rt.state().plan_mode);
-    assert!(w.rt.press_key("plan-mode-toggle"));
-    assert!(w.rt.state().plan_mode);
-    w.rt.finish_rows();
+    assert!(!w.rt.state().plan_mode && !has_key(&mut w.rt, "plan-mode-toggle"));
+    // It is one of the choices of the `+`, and a chip in the box while it is on.
+    press(&mut w, "attach");
+    press(&mut w, "add-menu:3");
+    assert!(w.rt.state().plan_mode && has_key(&mut w.rt, "plan-mode-toggle"));
+    native::window::rest(&mut w.rt);
 
     assert!(w.rt.focus(COMPOSER));
     assert!(w.rt.type_text("Draft a migration plan"));
@@ -73,7 +131,7 @@ fn plan_mode_toggle_sends_mode_plan_on_prompt_and_clears_when_toggled_off() {
 fn ephemeral_conversation_shows_banner_and_promote_clears_it() {
     let mut w = opened("b1");
     assert!(w.rt.press_key("conversation-chip"));
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     assert!(w.rt.press_key("foot-new-ephemeral"));
     let created = w
         .service
@@ -83,7 +141,7 @@ fn ephemeral_conversation_shows_banner_and_promote_clears_it() {
     settle(&mut w.rt, |a| {
         a.open_conversation_meta().is_some_and(|c| c.ephemeral) && a.state.idle()
     });
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     assert!(shows(&mut w.rt, "Temporary conversation"));
     assert!(shows(&mut w.rt, "Keep conversation"));
 
@@ -97,7 +155,7 @@ fn ephemeral_conversation_shows_banner_and_promote_clears_it() {
     settle(&mut w.rt, |a| {
         a.open_conversation_meta().is_some_and(|c| !c.ephemeral) && a.state.idle()
     });
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     assert!(!shows(&mut w.rt, "Temporary conversation"));
 }
 
@@ -112,7 +170,7 @@ fn context_inspector_popover_loads_and_renders_breakdown() {
     settle(&mut w.rt, |a| {
         a.state.context_report.is_some() && !a.state.context_report_loading
     });
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     assert!(shows(&mut w.rt, "Context window"));
     assert!(shows(&mut w.rt, "System instructions"));
     assert!(shows(&mut w.rt, "Memory"));
@@ -135,7 +193,7 @@ fn turn_batch_undo_previews_files_and_supports_normal_and_forced_undo() {
     settle(&mut w.rt, |a| {
         a.state.idle() && a.state.pages.get("turn-undo:preview").is_some()
     });
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     assert!(shows(&mut w.rt, "Undo turn changes"));
     assert!(shows(&mut w.rt, "notes/plums.md"));
 
@@ -147,7 +205,7 @@ fn turn_batch_undo_previews_files_and_supports_normal_and_forced_undo() {
     assert!(undo.get("force").is_none());
 
     settle(&mut w.rt, |a| a.state.idle());
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     assert!(shows(&mut w.rt, "Undid 1 file from that turn."));
 
     // Conflicting turn (`n3` / run-26): preview has `canUndo: false`, UI offers Undo anyway (`force: true`).
@@ -157,7 +215,7 @@ fn turn_batch_undo_previews_files_and_supports_normal_and_forced_undo() {
         .wait_request(|r| r["type"] == "preview_undo_turn" && r["turnId"] == "n3");
     assert_eq!(conflict_preview["bot"], "b1");
     settle(&mut w.rt, |a| a.state.idle());
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     assert!(shows(&mut w.rt, "notes/index.md"));
     assert!(shows(&mut w.rt, "Undo anyway"));
 
@@ -177,7 +235,7 @@ fn rewind_keep_lesson_checkbox_sends_keep_lesson_true() {
         .map(|_| "edit-17")
         .expect("edit button for second message");
     assert!(w.rt.press_key(edit_key));
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     assert!(shows(&mut w.rt, "Keep lesson"));
     assert!(w.rt.press_key("editing-keep-lesson"));
     assert!(w.rt.state().rewind_keep_lesson);
@@ -210,6 +268,23 @@ fn draft_sync_hydrates_on_open_and_flushes_on_conversation_switch() {
 }
 
 #[test]
+fn a_draft_is_saved_once_when_typing_pauses() {
+    let mut w = world_with(Data::sample(), "b1");
+    assert!(w.rt.focus(COMPOSER));
+    for word in ["one", " two", " three"] {
+        assert!(w.rt.type_text(word));
+        w.rt.run_proxied();
+        w.rt.advance(0.3);
+    }
+    assert!(requests_of(&w.service, "set_draft").is_empty());
+    w.rt.advance(0.16);
+    settle(&mut w.rt, |a| a.state.idle());
+    let saved = requests_of(&w.service, "set_draft");
+    assert_eq!(saved.len(), 1, "{saved:?}");
+    assert_eq!(saved[0]["text"], "one two three");
+}
+
+#[test]
 fn queue_paused_banner_shows_and_resume_queue_clears_it() {
     let mut data = Data::sample();
     data.queue_paused.insert("b2".into(), true);
@@ -217,7 +292,7 @@ fn queue_paused_banner_shows_and_resume_queue_clears_it() {
     assert!(w.rt.state().state.queue_paused);
     assert!(shows(
         &mut w.rt,
-        "Queue paused after stopping the last turn."
+        "Queue paused. Waiting prompts go when you resume."
     ));
     assert!(shows(&mut w.rt, "Resume queue"));
 
@@ -226,10 +301,10 @@ fn queue_paused_banner_shows_and_resume_queue_clears_it() {
     assert_eq!(req["bot"], "b2");
 
     settle(&mut w.rt, |a| !a.state.queue_paused && a.state.idle());
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     assert!(!shows(
         &mut w.rt,
-        "Queue paused after stopping the last turn."
+        "Queue paused. Waiting prompts go when you resume."
     ));
 }
 
@@ -237,12 +312,12 @@ fn queue_paused_banner_shows_and_resume_queue_clears_it() {
 fn export_options_popover_sends_format_and_flags() {
     let mut w = opened("b1");
     assert!(w.rt.press_key("conversation-chip"));
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     assert!(w.rt.press_key("foot-export"));
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     assert!(shows(&mut w.rt, "Export conversation"));
 
-    assert!(w.rt.press_key("export-format-json"));
+    assert!(w.rt.press_key("export-format:1"));
     assert!(w.rt.press_key("export-include-tools"));
     assert!(w.rt.press_key("export-include-thinking"));
     assert!(w.rt.press_key("export-confirm"));
@@ -255,7 +330,7 @@ fn export_options_popover_sends_format_and_flags() {
     assert_eq!(export["includeThinking"], true);
 
     settle(&mut w.rt, |a| a.state.saved.is_some());
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     assert!(shows(&mut w.rt, "/exports/c-b1.json"));
 }
 
@@ -288,7 +363,7 @@ fn filmstrip_mounts_in_conversation_fetches_frames_and_scrubs() {
     let mut w = world_with(data, "b1");
 
     assert!(w.rt.press_key("conversation-chip"));
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     assert!(w.rt.press_key("foot-filmstrip"));
 
     let listed = w.service.wait_request(|r| r["type"] == "list_step_frames");
@@ -302,7 +377,7 @@ fn filmstrip_mounts_in_conversation_fetches_frames_and_scrubs() {
         .service
         .wait_request(|r| r["type"] == "get_step_frame" && r["frameId"] == "frame-1");
     assert_eq!(fetched["bot"], "b1");
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     assert!(shows(&mut w.rt, "Step filmstrip"));
     assert!(shows(&mut w.rt, "1 / 2"));
     assert!(shows(&mut w.rt, "Browser: Orchard Home"));
@@ -319,13 +394,13 @@ fn filmstrip_mounts_in_conversation_fetches_frames_and_scrubs() {
             && a.filmstrip.payload.is_some()
             && a.state.idle()
     });
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     assert!(shows(&mut w.rt, "2 / 2"));
     assert!(shows(&mut w.rt, "Browser: Harvest Form"));
 
     // Close filmstrip.
     assert!(w.rt.press_key("filmstrip-close"));
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     assert!(!w.rt.state().filmstrip.open);
     assert!(!shows(&mut w.rt, "Step filmstrip"));
 }

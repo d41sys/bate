@@ -11,11 +11,12 @@ use common::{px, rule, words};
 use native::palette;
 use support::*;
 use weft::KeyEvent;
+use weft_gfx::Cmd;
 
 fn palette_open() -> World {
     let mut w = world();
     assert!(w.rt.key_down(&KeyEvent::new("k").cmd()));
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     w
 }
 
@@ -52,10 +53,10 @@ fn the_search_box_has_the_padding_and_the_text_the_stylesheet_says() {
 }
 
 #[test]
-fn the_list_and_its_lines_have_the_padding_and_the_height_the_stylesheet_says() {
+fn the_list_and_its_lines_have_the_padding_the_stylesheet_says() {
     let mut w = palette_open();
     let list_padding = words(&rule(".sheet.palette ul[role=listbox]", "padding"));
-    let (top, side) = (px(&list_padding[0]), px(&list_padding[1]));
+    let side = px(&list_padding[1]);
     let list = by_key(&mut w.rt, palette::LIST);
     let line = by_key(&mut w.rt, "palette-0");
     close(
@@ -64,50 +65,50 @@ fn the_list_and_its_lines_have_the_padding_and_the_height_the_stylesheet_says() 
         "a line is inset by the list's padding",
     );
     close(line.w, list.w - 2.0 * side, "a line fills the list's width");
-    let heading = px(&words(&rule(".palette [role=group] > small", "padding"))[0]);
-    close(
-        line.y,
-        list.y
-            + top
-            + heading
-            + 18.0
-            + px(&words(&rule(".palette [role=group] > small", "padding"))[2]),
-        "the first line is under its group's name",
-    );
-    close(
-        line.h,
-        native::tokens::CONTROL_H,
-        "a plain line is a control high",
-    );
+    // weft's list: the group's name on the list's padding, the lines right under it, each a row
+    // of the list high.
+    let heading = by_text_under(&mut w.rt, palette::LIST, "Commands");
+    close(heading.y, list.y + side, "the group's name is at the top");
+    close(line.y, heading.y + heading.h, "the first line is under it");
+    close(line.h, ROW, "a plain line");
 }
 
+/// How high weft draws a row of its command list.
+const ROW: f32 = native::tokens::ROW_H;
+
 #[test]
-fn the_keys_have_the_padding_of_the_stylesheet() {
+fn a_lines_keys_end_it_on_its_middle() {
     let mut w = palette_open();
-    let pad = words(&rule("button kbd, .palette kbd", "padding"));
-    let side = px(&pad[1]);
-    let keys = by_key(&mut w.rt, "palette-0-keys");
-    let text = by_text_under(&mut w.rt, "palette-0-keys", "⌘N");
-    close(text.x - keys.x, side, "the key's padding at its start");
-    close(keys.h, 18.0, "a key is a line high");
+    let line = by_key(&mut w.rt, "palette-0");
+    let name = by_text_under(&mut w.rt, "palette-0", "New bot");
+    let keys = by_text_under(&mut w.rt, "palette-0", "⌘N");
+    close(
+        line.x + line.w - (keys.x + keys.w),
+        name.x - line.x,
+        "as far from the end as the name from the start",
+    );
+    assert!(
+        (keys.y + keys.h / 2.0 - (line.y + line.h / 2.0)).abs() <= 0.5,
+        "{keys:?} in {line:?}"
+    );
 }
 
 #[test]
-fn the_plus_beside_a_heading_is_a_round_control() {
+fn the_buttons_over_the_sidebar_and_at_its_foot_end_with_its_rows() {
     let mut w = world();
-    let plus = by_key(&mut w.rt, "new-bot");
-    let control = native::tokens::CONTROL_H;
-    close(plus.w, control, "the width of button.round");
-    close(plus.h, control, "a control high");
-    let new_project = by_key(&mut w.rt, "new-project");
-    close(new_project.w, control, "both are round controls");
+    let row = by_key(&mut w.rt, "today");
+    for key in ["new", "pause-all"] {
+        let button = by_key(&mut w.rt, key);
+        close(button.h, native::tokens::FIELD_H, "as high as a row");
+        close(button.x + button.w, row.x + row.w, key);
+    }
 }
 
 #[test]
 fn the_cards_of_a_new_bot_have_the_padding_of_the_stylesheet() {
     let mut w = world();
     assert!(w.rt.key_down(&KeyEvent::new("n").cmd()));
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     let padding = px(&words(&rule(".starters button", "padding"))[0]);
     let card = by_key(&mut w.rt, "newbot-card-researcher");
     let face = native_face(&mut w, "newbot-card-researcher");
@@ -124,4 +125,40 @@ fn native_face(w: &mut World, key: &str) -> Bounds {
         .and_then(|c| c.first())
         .expect("a face");
     bounds_of(face)
+}
+
+/// The heading of a group of bots stands over the faces, where every line of the list starts.
+#[test]
+fn a_groups_name_starts_where_its_lines_start() {
+    let mut w = palette_open();
+    w.rt.type_text("Quill");
+    native::window::rest(&mut w.rt);
+    let heading = by_text_under(&mut w.rt, palette::LIST, "Bots");
+    let face = native_face(&mut w, "palette-0");
+    // A heading is padded: where its first letter is drawn.
+    let heading_x = drawn_at(&mut w, heading);
+    close(
+        heading_x,
+        face.x,
+        "the heading and the faces are one column",
+    );
+}
+
+/// Where the words in `at` start.
+fn drawn_at(w: &mut World, at: Bounds) -> f32 {
+    w.rt.frame()
+        .cmds
+        .iter()
+        // The last drawn is the one on top: the palette, not the window behind it.
+        .rev()
+        .find_map(|c| match c {
+            Cmd::Text { origin, .. }
+                if (at.x - 0.5..at.x + at.w).contains(&origin.x)
+                    && (at.y - 0.5..at.y + at.h).contains(&origin.y) =>
+            {
+                Some(origin.x)
+            }
+            _ => None,
+        })
+        .expect("the words are drawn")
 }

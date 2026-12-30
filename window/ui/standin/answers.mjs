@@ -170,11 +170,11 @@ export const answers = (now) => {
     b1: [
       {
         id: "r1", name: "Morning digest", prompt: "Summarise what the project's bots did since yesterday.", enabled: true, webhook: false, chat: true,
-        schedule: { frequency: "daily", interval: 1, time: "08:00" }, nextRunMs: now + 60 * 60_000 * 14, lastRun: { atMs: ago(60 * 10), outcome: "sent", by: "schedule", tokens: { input: 18200, cached: 12000, output: 640 } },
+        schedule: { frequency: "daily", interval: 1, time: "08:00" }, nextRunMs: now + 60 * 60_000 * 14, lastRun: { atMs: ago(60 * 10), outcome: "done", by: "schedule", tokens: { input: 18200, cached: 12000, output: 640 } },
       },
       {
         id: "r2", name: "Check Daisy's work", prompt: "Read Daisy's last answer and say what is missing.", enabled: true, webhook: false, chat: false,
-        after: { bot: "b2", outcome: "done" }, lastRun: { atMs: ago(60 * 3), outcome: "sent", by: "after" },
+        after: { bot: "b2", outcome: "done" }, lastRun: { atMs: ago(60 * 3), outcome: "done", by: "after" },
       },
       {
         id: "r3", name: "New issues", prompt: "A tracker issue was opened or changed: say what it needs.", enabled: false, webhook: false, chat: false,
@@ -185,8 +185,8 @@ export const answers = (now) => {
     b3: [],
   };
   const runs = [
-    { atMs: ago(60 * 10), outcome: "sent", by: "schedule", tokens: { input: 18200, cached: 12000, output: 640 } },
-    { atMs: ago(60 * 34), outcome: "sent", by: "user" },
+    { atMs: ago(60 * 10), outcome: "done", by: "schedule", tokens: { input: 18200, cached: 12000, output: 640 } },
+    { atMs: ago(60 * 34), outcome: "done", by: "user" },
     { atMs: ago(60 * 58), outcome: "skipped", reason: "busy" },
   ];
 
@@ -290,9 +290,10 @@ export const answers = (now) => {
     // Models and sign-in
     list_models: { models: ["gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.2-lumen"] },
     set_model: {},
-    get_chatgpt: { signedIn: true },
+    get_chatgpt: { signedIn: true, registered: true, signingIn: null },
     sign_in_chatgpt: { url: "https://auth.example.net/sign-in" },
     sign_out_chatgpt: {},
+    cancel_chatgpt_sign_in: {},
     get_provider: { url: null, hasKey: false, fromEnv: false },
     set_provider: {},
     // Routines
@@ -388,7 +389,7 @@ export const answers = (now) => {
     act_surface: { ok: true, text: "Done." },
     watch_surfaces: {},
     // Settings of a bot
-    get_usage: { today: { input: 182_000, cached: 120_000, output: 6_400, unreported: 0 }, month: { input: 2_900_000, cached: 1_800_000, output: 91_000, unreported: 2 }, limit: { day: 500_000, month: 6_000_000, stops: "unattended" } },
+    get_usage: { today: { input: 182_000, cached: 120_000, output: 6_400, unreported: 0 }, month: { input: 2_900_000, cached: 1_800_000, output: 91_000, unreported: 2 }, limit: { day: 500_000, month: 6_000_000, stops: "unattended" }, spend: { todayCents: 112, unpriced: 0, dailyCapCents: 200, defaultCapCents: 200, exceeded: false } },
     set_token_limit: {},
     get_permissions: {
       levels: { read: "always", write: "ask", run: "ask", connector: "read_only", desktop: "never", apple_read: "ask", apple_change: "ask" },

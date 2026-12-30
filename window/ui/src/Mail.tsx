@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { carriedCard, type Carried } from "./chat.ts";
 import { when } from "./conversations.ts";
 import { Revealed } from "./Reveal.tsx";
 import { listen, request } from "./service.ts";
@@ -23,6 +24,61 @@ function CheckLine({ c }: { c: Check }) {
       {c.note && <small>{c.note}</small>}
       {c.output.trim() && <pre>{c.output}</pre>}
     </details>
+  );
+}
+
+/** The messages the prompts of an open conversation carry, by number, however old. */
+export function useCarried(bot: string, seqs: number[]): ReadonlyMap<number, Carried> {
+  const [mail, setMail] = useState<ReadonlyMap<number, Carried>>(new Map());
+  const asked = seqs.join();
+  useEffect(() => {
+    if (!asked) return;
+    let gone = false;
+    let latest = 0;
+    const load = () => {
+      const mine = ++latest;
+      // A list that cannot be read leaves the cards quiet; the line above the chat says why.
+      request<{ mail: Carried[] }>("list_mail", { bot, seqs: asked.split(",").map(Number) }).then(
+        (d) => {
+          if (!gone && mine === latest) setMail(new Map(d.mail.map((m) => [m.seq, m])));
+        },
+        () => {},
+      );
+    };
+    load();
+    const stop = listen((frame) => {
+      if (frame.type === "mail_changed" || frame.type === "bots_changed") load();
+    });
+    return () => {
+      gone = true;
+      stop();
+    };
+  }, [bot, asked]);
+  return mail;
+}
+
+/** Where a prompt another bot caused stands in the chat: who asked or answered, never the text the engine reads. */
+export function CarriedPrompt({ answer, mail, bots, go }: { answer: boolean; mail?: Carried; bots: Bot[]; go: (bot: string, conversation: string) => void }) {
+  const card = carriedCard(answer, mail, (id) => bots.find((b) => b.id === id)?.name ?? "(deleted bot)");
+  if (!mail) return <div className="carried note" role="group" aria-label={card.title}>{card.title}</div>;
+  const { open } = card;
+  return (
+    <div className="carried" role="group" aria-label={card.title}>
+      <div className="carried-head">
+        <strong>{card.title}</strong>
+        {card.state && <span className={card.bad ? "badge" : "badge quiet"}>{card.state}</span>}
+        {card.atMs !== undefined && <time className="note" dateTime={new Date(card.atMs).toISOString()}>{when(card.atMs)}</time>}
+      </div>
+      {card.words !== undefined && <div className="words">{card.words}</div>}
+      {card.rest && <small className="note">What was still open was cancelled.</small>}
+      {card.back !== undefined && (
+        <details>
+          <summary>What came back</summary>
+          <div className="words">{card.back}</div>
+        </details>
+      )}
+      {open && <button type="button" className="small" onClick={() => go(open.bot, open.conversation)}>{open.label}</button>}
+    </div>
   );
 }
 

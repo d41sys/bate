@@ -3,9 +3,7 @@
 
 use crate::addons::Flow;
 use crate::app::App;
-use crate::bot_settings_rows::{
-    Ctx, code_span, key, row_of, run, sheet, sheet_danger, sheet_title,
-};
+use crate::bot_settings_rows::{Ctx, code_span, key, row_of, run, sheet, sheet_danger};
 use crate::controls::words;
 use crate::forms::{self, Kind};
 use crate::tokens::*;
@@ -96,6 +94,7 @@ pub fn export(cx: Ctx<'_>) -> V {
                         .child(
                             rich([
                                 span(c.name.clone()).weight(WEIGHT_STRONG),
+                                span(": "),
                                 code_span(k, &c.command),
                             ])
                             .font_size(SIZE_UI)
@@ -160,13 +159,12 @@ pub fn delete(cx: Ctx<'_>) -> V {
             k,
             cx.key("delete-cancel"),
             "Cancel",
-            Kind::Fill,
+            Kind::Ghost,
             false,
             true,
         )
         .on_press(leave.clone());
         let mut flow = Flow::new();
-        flow.push(SPACE_5, SPACE_2, sheet_title(k, "Delete this bot?"));
         flow.p(words(
             format!(
                 "Remove {} from Bate and move its folder to the Trash?",
@@ -179,12 +177,12 @@ pub fn delete(cx: Ctx<'_>) -> V {
         if let Some(why) = cx.failure("delete") {
             flow.p(forms::error(k, &why));
         }
-        rows.push(sheet(
+        rows.extend(sheet(
             cx,
             cx.key("confirm"),
             "Delete this bot?",
             flow,
-            forms::actions(vec![go, cancel]),
+            forms::actions(vec![cancel, go]),
             Some(cx.key("delete-cancel")),
             leave,
         ));

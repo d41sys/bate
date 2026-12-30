@@ -16,6 +16,7 @@
 export const CONNECTOR_BRAND_SLUGS: Readonly<Record<string, string>> = {
   airtable: "airtable",
   asana: "asana",
+  atlassian: "atlassian",
   "brave-search": "brave",
   brave: "brave",
   chrome: "googlechrome",
@@ -53,6 +54,7 @@ export const CONNECTOR_BRAND_SLUGS: Readonly<Record<string, string>> = {
   supabase: "supabase",
   telegram: "telegram",
   time: "modelcontextprotocol",
+  todoist: "todoist",
   trello: "trello",
   vercel: "vercel",
   zapier: "zapier",

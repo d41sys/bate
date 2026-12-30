@@ -175,7 +175,7 @@ fn behind_a_sheet_that_is_open_the_page_items_are_off() {
         assert!(!w.rt.press_menu(&path), "{path:?} does nothing");
     }
     assert_eq!(w.rt.windows().len(), 0);
-    assert_eq!(w.rt.state().screen, Screen::Chat);
+    assert_eq!(w.rt.state().screen, Screen::Today);
 }
 
 #[test]
@@ -240,7 +240,19 @@ fn the_status_item_opens_bate_makes_a_window_and_quits() {
             Entry::Windows => "Windows".to_owned(),
         })
         .collect();
-    assert_eq!(items, ["Open Bate", "New Window", "-", "Quit Bate"]);
+    assert_eq!(
+        items,
+        [
+            "Open Bate",
+            "Quick Ask…",
+            "New Window",
+            "-",
+            "Pause All Bots",
+            "Resume All Bots",
+            "-",
+            "Quit Bate"
+        ]
+    );
 
     assert!(w.rt.press_tray_item(&["Open Bate"]));
     assert_eq!(w.rt.take_app_requests(), [AppRequest::ShowMain]);
@@ -305,7 +317,7 @@ fn an_item_goes_to_a_second_window_that_has_the_keys_and_brings_that_window_forw
         [AppRequest::BringForward(id)]
     );
     // The first window has not moved.
-    assert_eq!(w.rt.state().screen, Screen::Chat);
+    assert_eq!(w.rt.state().screen, Screen::Today);
     assert!(!w.rt.state().palette.open);
     assert!(w.rt.take_app_requests().is_empty());
 }
@@ -356,13 +368,18 @@ struct Bundle(std::path::PathBuf);
 
 impl Bundle {
     fn with(name: &str, script: &str) -> Bundle {
+        Bundle::answering("launch", name, script)
+    }
+
+    /// One whose `appd` knows `command` and no other.
+    fn answering(command: &str, name: &str, script: &str) -> Bundle {
         let app = std::env::temp_dir().join(format!("bate-app-{name}-{}.app", std::process::id()));
         let bin = app.join("Contents/MacOS");
         std::fs::create_dir_all(&bin).expect("a folder");
         let appd = bin.join("appd");
         std::fs::write(
             &appd,
-            format!("#!/bin/sh\n[ \"$1\" = launch ] || exit 2\n{script}\n"),
+            format!("#!/bin/sh\n[ \"$1\" = {command} ] || exit 2\n{script}\n"),
         )
         .expect("a script");
         std::process::Command::new("chmod")
@@ -382,6 +399,50 @@ impl Drop for Bundle {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
     }
+}
+
+#[test]
+fn a_service_of_another_build_is_said_and_restarting_it_connects_or_says_what_is_left_to_do() {
+    use std::io::Write;
+    use std::os::unix::net::UnixListener;
+    let socket = std::env::temp_dir().join(format!("bate-other-{}.sock", std::process::id()));
+    let _ = std::fs::remove_file(&socket);
+    let listener = UnixListener::bind(&socket).expect("a socket");
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let line = b"{\"type\":\"refused\",\"code\":\"other_signer\",\"error\":\"no\"}\n";
+            let _ = stream.and_then(|mut s| s.write_all(line));
+        }
+    });
+    let app = App::new(Bridge::start(socket.clone()), Zone::Fixed(0), None, None);
+    let mut rt = runtime(app, (1180.0, 760.0), 1.0, false);
+    settle(&mut rt, |a| a.bridge().refused());
+    let words = native::shell::OTHER_BUILD;
+    assert!(shows(&mut rt, words));
+    assert!(!shows(&mut rt, "Connecting to the service…"));
+    assert!(
+        !has_key(&mut rt, "service-restart"),
+        "this program is in no app whose service it could restart"
+    );
+
+    // One that cannot be restarted says why, and it can be asked again.
+    let failing = Bundle::answering("restart", "restart-no", "echo 'appd: not now' >&2\nexit 1");
+    rt.update(|app, _| app.shell.bundle = Some(failing.path().to_path_buf()));
+    assert!(rt.press_key("service-restart"));
+    settle(&mut rt, |a| a.shell.service_note.is_some());
+    assert!(shows(&mut rt, "appd: not now"));
+    assert!(shows(&mut rt, words));
+
+    // Restarted, and still of another build: the window is the one to open again.
+    let fine = Bundle::answering("restart", "restart-yes", "echo enabled");
+    rt.update(|app, _| app.shell.bundle = Some(fine.path().to_path_buf()));
+    assert!(rt.press_key("service-restart"));
+    settle(&mut rt, |a| {
+        a.shell.start == native::shell::Start::Restarted
+    });
+    assert!(shows(&mut rt, "quit Bate and open it again"));
+    assert!(!has_key(&mut rt, "service-note"), "the old reason is gone");
+    let _ = std::fs::remove_file(&socket);
 }
 
 /// A window whose service is not there.
@@ -431,7 +492,7 @@ fn a_start_that_failed_says_why() {
 #[test]
 fn a_start_that_went_well_says_nothing_and_a_connected_window_never_shows_the_note() {
     let bundle = Bundle::with("fine", "echo enabled");
-    assert_eq!(native::service::launch(bundle.path()), None);
+    assert_eq!(native::service::run(bundle.path(), "launch"), None);
 
     // A connected window shows no note, whatever was said.
     let mut connected = world();

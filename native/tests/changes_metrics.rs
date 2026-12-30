@@ -8,7 +8,7 @@
 mod common;
 mod support;
 
-use common::{px, rule, words};
+use common::{pad2, px, rule, words};
 use native::app::{App, picture_now};
 use native::bridge::Bridge;
 use native::fixture::{Data, Fixture};
@@ -21,9 +21,6 @@ use weft::Scheme;
 use weft_gfx::{Cmd, Paint};
 
 const PEARS: &str = "notes/pears.md";
-
-/// The stylesheet's selector of the quiet lines of a run.
-const RUN: &str = ".item.run, .item.plan, .item.working, .item.forked, .item.steered, .item.checked, .item.ended, .item.retrying";
 
 /// Where the words inside `at` are drawn from, left to right.
 fn drawn_x(w: &mut World, at: Bounds) -> f32 {
@@ -148,7 +145,7 @@ fn radii_of(w: &mut World, at: Bounds) -> Vec<[f32; 4]> {
 }
 
 fn light() -> Tokens {
-    Tokens::of(Scheme::Light)
+    Tokens::of(Scheme::Light).on_ground()
 }
 
 fn has_fill(w: &mut World, at: Bounds, color: weft::Color) -> bool {
@@ -162,7 +159,7 @@ fn advance(w: &mut World) -> f32 {
 }
 
 #[test]
-fn the_pane_has_the_margin_the_padding_the_corners_and_the_grip_of_the_stylesheet() {
+fn the_pane_has_the_margin_the_padding_and_the_grip_of_the_stylesheet() {
     let mut w = pane_at((1280.0, 760.0));
     let sheet = by_key(&mut w.rt, "sheet");
     let pane = by_key(&mut w.rt, "pane");
@@ -176,7 +173,8 @@ fn the_pane_has_the_margin_the_padding_the_corners_and_the_grip_of_the_styleshee
     let pad = words(&rule(".pane", "padding"));
     let (top, side, bottom) = (px(&pad[0]), px(&pad[1]), px(&pad[2]));
     let head = by_key(&mut w.rt, "pane-head");
-    close(head.x - pane.x, side, "the pane's side padding");
+    let grip = by_key(&mut w.rt, "pane-grip");
+    close(head.x - grip.x, side, "the pane's side padding");
     close(pane.x + pane.w - (head.x + head.w), side, "on both sides");
     close(head.y - pane.y, top, "the pane's top padding");
     let changes = by_key(&mut w.rt, "changes");
@@ -185,15 +183,11 @@ fn the_pane_has_the_margin_the_padding_the_corners_and_the_grip_of_the_styleshee
         bottom,
         "the pane's bottom padding",
     );
-    let radius = px(&rule(".pane", "border-radius"));
     let drawn = radii_of(&mut w, pane);
-    assert!(
-        drawn.contains(&[radius; 4]),
-        "the pane is drawn with radius {radius}: {drawn:?}"
-    );
+    assert!(drawn.contains(&[0.0; 4]), "no corners: {drawn:?}");
     assert!(
         has_fill(&mut w, pane, light().bg),
-        "the pane is the page's colour"
+        "the pane has the tone of the window's ground"
     );
     // The grip is a strip along the pane's left edge, between the room above and below it.
     let grip = by_key(&mut w.rt, "pane-grip");
@@ -236,17 +230,9 @@ fn a_floating_pane_has_no_margin_and_stands_at_the_windows_edge_from_top_to_bott
         700.0 - px(&rule(".pane.overlay", "bottom")),
         "bottom: 0",
     );
-    // `border-radius: var(--radius-l) 0 0 var(--radius-l)`: round at the start, square at the edge.
-    assert_eq!(
-        words(&rule(".pane.overlay", "border-radius")),
-        ["var(--radius-l)", "0", "0", "var(--radius-l)"]
-    );
-    let radius = px(&rule(".pane", "border-radius"));
+    // It is a tone from edge to edge of the window, with no corner.
     let drawn = radii_of(&mut w, pane);
-    assert!(
-        drawn.contains(&[radius, 0.0, 0.0, radius]),
-        "the floating pane is drawn with corners {radius} 0 0 {radius}: {drawn:?}"
-    );
+    assert!(drawn.contains(&[0.0; 4]), "{drawn:?}");
     let scrim = by_key(&mut w.rt, "pane-scrim");
     close(scrim.w, 820.0, "the scrim covers the window");
     close(scrim.h, 700.0, "all of it");
@@ -257,20 +243,19 @@ fn the_head_of_the_pane_has_the_padding_the_title_and_the_close_button_of_the_st
     let mut w = pane_at((1280.0, 760.0));
     let head = by_key(&mut w.rt, "pane-head");
     let close_button = by_key(&mut w.rt, "pane-close");
-    let pad = words(&rule(".pane-head", "padding"));
     close(
         head.h,
-        2.0 * px(&pad[0]) + px(&rule("button", "min-height")),
-        "the head is its padding and a button tall",
+        native::tokens::WINDOW_BAR_H,
+        "the head is on the line of the chat's",
     );
     close(
         close_button.w,
-        px(&rule("button.round", "width")),
-        "the close button is round",
+        native::tokens::FIELD_H,
+        "the close button is a control wide",
     );
     close(
         close_button.h,
-        px(&rule("button", "min-height")),
+        native::tokens::FIELD_H,
         "and a control tall",
     );
     close(
@@ -279,9 +264,9 @@ fn the_head_of_the_pane_has_the_padding_the_title_and_the_close_button_of_the_st
         "the close button is at the end of the head",
     );
     close(
-        close_button.y - head.y,
-        px(&pad[0]),
-        "the button is under the head's padding",
+        close_button.y + close_button.h / 2.0,
+        head.y + head.h / 2.0,
+        "the button is in the middle of the head",
     );
     let title = by_text(&mut w.rt, "Changes: Maple");
     close(title.x, head.x, "the title starts the head");
@@ -369,7 +354,7 @@ fn the_tools_the_notes_and_the_banners_above_the_files_have_the_margins_of_the_s
     );
     let tools = by_key(&mut w.rt, "changes-reload");
     let status = by_key(&mut w.rt, "changes-status");
-    let pad = words(&rule(".banner", "padding"));
+    let (pad_y, pad_x) = pad2(".banner");
     let boxed = banner_box(&mut w, banner);
     close(
         boxed.y
@@ -378,8 +363,8 @@ fn the_tools_the_notes_and_the_banners_above_the_files_have_the_margins_of_the_s
         margin,
         "a banner's margin under the tools",
     );
-    close(banner.x - boxed.x, px(&pad[1]), "a banner's side padding");
-    close(banner.y - boxed.y, px(&pad[0]), "a banner's top padding");
+    close(banner.x - boxed.x, pad_x, "a banner's side padding");
+    close(banner.y - boxed.y, pad_y, "a banner's top padding");
     close(boxed.x - changes.x, 0.0, "a banner has no side margin");
     let note = by_text(&mut w.rt, "Only the first files are listed.");
     let files = by_key(&mut w.rt, "changes-files");
@@ -558,7 +543,7 @@ fn the_lines_of_a_diff_have_the_font_the_height_the_padding_and_the_colours_of_t
     let row = Bounds {
         x: plums_1.x,
         y: plums_1.y,
-        w: 456.0,
+        w: 464.0,
         h: line,
     };
     assert!(
@@ -569,7 +554,7 @@ fn the_lines_of_a_diff_have_the_font_the_height_the_padding_and_the_colours_of_t
     let row = Bounds {
         x: removed.x,
         y: removed.y,
-        w: 456.0,
+        w: 464.0,
         h: line,
     };
     assert!(
@@ -580,7 +565,7 @@ fn the_lines_of_a_diff_have_the_font_the_height_the_padding_and_the_colours_of_t
     let row = Bounds {
         x: kept.x,
         y: kept.y,
-        w: 456.0,
+        w: 464.0,
         h: line,
     };
     assert!(
@@ -614,7 +599,7 @@ fn the_line_picked_is_the_colour_of_a_chosen_row_and_the_line_with_a_comment_has
     let row = Bounds {
         x: picked.x,
         y: picked.y,
-        w: 456.0,
+        w: 464.0,
         h: picked.h,
     };
     assert!(
@@ -682,10 +667,11 @@ fn the_box_to_comment_in_has_the_padding_the_gaps_the_font_and_the_colour_of_the
         px(&rule(".diff .compose .actions", "margin-top")),
         "the buttons' margin",
     );
-    close(add.x - boxed.x, pad, "the buttons start at the padding");
+    let cancel = by_key(&mut w.rt, "comment-cancel-notes/pears.md");
+    close(cancel.x - boxed.x, pad, "the buttons start at the padding");
     close(
         add.h,
-        px(&rule("button", "min-height")),
+        native::tokens::FIELD_H,
         "Add comment is a control tall",
     );
     close(
@@ -693,9 +679,8 @@ fn the_box_to_comment_in_has_the_padding_the_gaps_the_font_and_the_colour_of_the
         pad,
         "the bottom padding under the buttons",
     );
-    let cancel = by_key(&mut w.rt, "comment-cancel-notes/pears.md");
     close(
-        cancel.x - (add.x + add.w),
+        add.x - (cancel.x + cancel.w),
         px(&rule(".actions, .tools, .find", "gap")),
         "the gap between the buttons",
     );
@@ -762,30 +747,27 @@ fn the_comments_at_the_foot_have_the_padding_the_rows_and_the_least_height_of_th
     };
     assert_eq!(ids.len(), 4, "four comments are listed");
     let first = by_key(&mut w.rt, &ids[0]);
-    let pad = words(&rule(".rows li", "padding"));
+    let pad = pad2(".rows li");
     assert!(
         first.h >= px(&rule(".rows li", "min-height")),
         "a comment's row is at least a tall row"
     );
     let path = by_text_under(&mut w.rt, &ids[0], "notes/pears.md");
-    close(path.x - first.x, px(&pad[1]), "a comment's side padding");
-    assert!(
-        path.y - first.y >= px(&pad[0]) - 0.01,
-        "and its top padding"
-    );
+    close(path.x - first.x, pad.1, "a comment's side padding");
+    assert!(path.y - first.y >= pad.0 - 0.01, "and its top padding");
     let remove = by_key(
         &mut w.rt,
         &format!("comment-remove-{}", ids[0].trim_start_matches("comment-")),
     );
     close(
         first.x + first.w - (remove.x + remove.w),
-        px(&pad[1]),
+        pad.1,
         "Remove is a padding from the row's end",
     );
     close(
-        remove.y + remove.h / 2.0,
-        first.y + first.h / 2.0,
-        "Remove is centred (align-items: center)",
+        remove.y - first.y,
+        pad.0,
+        "Remove is as far from the top as from the side (align-self: flex-start)",
     );
     let second = by_key(&mut w.rt, &ids[1]);
     close(
@@ -835,24 +817,11 @@ fn the_buttons_under_a_run_and_its_line_have_the_size_the_padding_the_gap_and_th
         "button.ghost has no background"
     );
     assert_eq!(rule("button.ghost", "background"), "none");
-    let line = by_text(&mut w.rt, "Changed 1 file");
-    close(
-        see.x - (line.x + line.w),
-        px(&rule(".item.run .changed", "gap")),
-        "the gap between the words and the button",
-    );
+    let summary = by_key(&mut w.rt, "run-19/summary");
     close(
         see.y + see.h / 2.0,
-        line.y + line.h / 2.0,
-        "the words and the button share a middle (align-items: center)",
-    );
-    check_text(
-        &mut w.rt,
-        line,
-        "Changed 1 file",
-        px(&rule(RUN, "font-size")),
-        LEADING,
-        "the changed line",
+        summary.y + summary.h / 2.0,
+        "the run's row and the button share a middle",
     );
     // Undo, in the calls of the opened runs.
     press(&mut w, "run-19/summary");
@@ -906,4 +875,14 @@ fn the_buttons_under_a_run_and_its_line_have_the_size_the_padding_the_gap_and_th
         anyway.y + anyway.h / 2.0,
         "they share a middle (align-items: center)",
     );
+}
+
+/// The window's own buttons stand on whatever is at the window's top left.
+#[test]
+fn a_pane_that_reaches_under_the_windows_buttons_starts_below_them() {
+    let mut w = pane_at((520.0, 700.0));
+    let head = by_key(&mut w.rt, "pane-head");
+    assert!(head.y >= native::tokens::TITLEBAR_H, "{head:?}");
+    let mut w = pane_at((820.0, 700.0));
+    assert!(!has_key(&mut w.rt, "pane-bar"), "it is far from them");
 }

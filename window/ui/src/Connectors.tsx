@@ -57,7 +57,8 @@ export function Connectors({ bots }: { bots: Bot[] }) {
       {rows.length === 0 && <p className="note">No connectors yet.</p>}
       <ul className="rows">
         {rows.map((r) => {
-          const sum = connectorSummary(r.users.map((u) => u.item), bots.length);
+          const on = r.users.filter((u) => u.item.enabled).map((u) => bots.find((b) => b.id === u.bot)?.name ?? u.bot);
+          const sum = connectorSummary(r.users.map((u) => u.item), on, bots.length);
           const first = r.users[0].item;
           const kv = first.transport.type === "http" ? maskedKvSummary(first.transport.headers) : maskedKvSummary(first.transport.env);
           const kvLabel = first.transport.type === "http" ? "Headers" : "Environment";

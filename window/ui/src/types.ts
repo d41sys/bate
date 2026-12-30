@@ -1,5 +1,7 @@
 // Shapes from PROTOCOL.md and `proto`, as the service sends them.
 
+export type Choice = { value: string; name: string };
+
 export type Bot = {
   id: string;
   name: string;
@@ -34,6 +36,8 @@ export type Bot = {
   /** Chosen with `set_model`; absent: the engine's default. */
   model?: string;
   effort?: string;
+  /** What the bot's installed agent says it offers, and which of each it is on. */
+  agentModels?: { models: Choice[]; model?: string; efforts: Choice[]; effort?: string };
   /** Backup model used when the primary model fails due to rate limits, quota, or server errors. */
   fallbackModel?: string;
   /** The project the bot is in, if any. */
@@ -54,13 +58,16 @@ export type Schedule = {
 export type Tokens = { input: number; cached: number; output: number };
 
 /** `reason`: why a skipped run was not run (`paused`, `signed_out`, `backoff`, `limit`, `busy`, `rate`, `precheck`); `detail`: the connector, the token limit's words, or the first line the precheck printed; `by`: `user` for a run the person started, `after` for one that began when another bot's turn ended; `tokens`: what the run's requests used, when the server said. */
-export type RoutineRun = { atMs: number; outcome: "sent" | "failed" | "missed" | "limit" | "skipped"; error?: string; reason?: string; detail?: string; by?: string; tokens?: Tokens };
+export type RoutineRun = { atMs: number; outcome: "sent" | "done" | "failed" | "missed" | "limit" | "skipped" | "silent"; runId?: string; error?: string; reason?: string; detail?: string; by?: string; tokens?: Tokens };
 
 /** Tokens used over a period, and how many of its requests the server said nothing of (`get_usage`). */
 export type Tally = Tokens & { unreported: number };
 
-/** What `get_usage` says: a limit that is `null` is not set. `stops`: which work the limit holds. */
-export type Usage = { today: Tally; month: Tally; limit: { day: number | null; month: number | null; stops: "unattended" | "everything" } };
+/** What the requests of today cost by published prices, in cents: `unpriced` of them have no known price. `dailyCapCents`: the limit on it, `null` when there is none. */
+export type Spend = { todayCents: number; unpriced: number; dailyCapCents: number | null };
+
+/** What `get_usage` says: a limit that is `null` is not set. `stops`: which work the limits hold. */
+export type Usage = { today: Tally; month: Tally; limit: { day: number | null; month: number | null; stops: "unattended" | "everything" }; spend: Spend };
 
 /** Output only: a scheduled routine whose last runs failed is held to fewer runs. */
 export type Backoff = { failures: number; nextRunMs?: number };
@@ -87,6 +94,8 @@ export type Routine = {
   watch?: Watch;
   deliverChannel?: string;
   deliverChat?: string;
+  /** A run nobody started only reads (output only). */
+  readOnly?: boolean;
   hookUrl?: string;
   nextRunMs?: number;
   lastRun?: RoutineRun;
@@ -117,7 +126,7 @@ export type Connector = {
   toConfirm?: string[];
 };
 
-export const KINDS = ["read", "write", "run", "connector", "desktop", "apple_read", "apple_change"] as const;
+export const KINDS = ["read", "write", "run", "connector", "desktop", "browser_read", "apple_read", "apple_change"] as const;
 export type Kind = (typeof KINDS)[number];
 export type Level = "always" | "read_only" | "ask" | "never";
 export type Permissions = {
@@ -234,7 +243,7 @@ export type BotFilePreview = {
 /** A prompt the service holds until the bot is free. */
 export type QueuedPrompt = { nonce: string; text: string };
 
-/** A turn the bot set for itself with `check_back`, waiting for its time. */
+/** A turn waiting for its time: the bot set it itself with `check_back`, or it goes on after a plan's limit. */
 export type Later = { id: number; conversation: string; dueMs: number; note: string };
 
 /** One of a bot's conversations (`list_conversations`). */

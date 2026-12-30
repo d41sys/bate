@@ -1,14 +1,15 @@
 //! A project's Settings (`ProjectForm` and `DeleteProject` of `Projects.tsx`): one form with a
 //! Save at its end, and below it the deleting, which asks first.
 //!
-//! What is typed is kept in `forms` under `psettings:…`, so that leaving the page forgets it; the
-//! rest (the workplace's confirmation, the deleting that is asked) is `Page`.
+//! What is typed is kept in `forms` under `psettings:…` until the project is left, and gives way to
+//! a change made elsewhere (`sync`); the rest (the workplace's confirmation, the deleting that is
+//! asked) is `Page`.
 
 use crate::addons::Flow;
 use crate::app::App;
 use crate::bot_settings_access::{HOSTS_HINT, host_lines};
 use crate::bot_settings_rows::Place;
-use crate::controls::{kit_cx, words};
+use crate::controls::{kit_cx_check, words};
 use crate::forms::{self, Kind};
 use crate::projects::{self, bot_label, wire};
 use crate::resource::Resource;
@@ -17,7 +18,7 @@ use crate::tokens::*;
 use crate::workplaces::Workplace;
 use serde_json::json;
 use std::collections::VecDeque;
-use weft::{Align, Cx, El, Justify, OpenOptions, col, rich, row, span};
+use weft::{Align, Cx, El, OpenOptions, col, rich, row, span};
 use weft_kit::{Check, Checkbox};
 
 type V = El<App>;
@@ -34,6 +35,8 @@ const DELETE: &str = "psettings:delete";
 /// What the page keeps beyond what is typed.
 #[derive(Default)]
 pub struct Page {
+    /// The project as the page last looked at it.
+    seen: Option<Project>,
     /// The person has read what the chosen workplace needs.
     confirmed: bool,
     /// Deleting is asked and not yet answered.
@@ -72,7 +75,11 @@ struct Delete {
 
 /// What the screen asks for when it is shown.
 pub fn enter(app: &mut App) -> Vec<String> {
-    app.projects.settings = Page::default();
+    app.projects.settings = Page {
+        seen: app.projects.settings.seen.take(),
+        ..Page::default()
+    };
+    sync(app);
     app.watch(Resource::new(
         WORKPLACES,
         "list_workplaces",
@@ -80,6 +87,30 @@ pub fn enter(app: &mut App) -> Vec<String> {
         &["workplaces_changed", "projects_changed"],
     ));
     Vec::new()
+}
+
+/// What was typed for what changed since the page last looked gives way to it, as in a bot's
+/// Settings. Called when the page is shown and as the window takes in what the service said.
+pub fn sync(app: &mut App) {
+    let Some(now) = app.project().cloned() else {
+        return;
+    };
+    let Some(before) = app.projects.settings.seen.replace(now.clone()) else {
+        return;
+    };
+    let changed = [
+        ("name", before.name != now.name),
+        ("folder", before.folder != now.folder),
+        ("instructions", before.instructions != now.instructions),
+        ("lead", before.lead != now.lead),
+        ("workplace", before.workplace != now.workplace),
+        ("hosts", before.hosts != now.hosts),
+        ("connector-name", before.connector != now.connector),
+        ("connector-line", before.connector != now.connector),
+    ];
+    for (name, _) in changed.into_iter().filter(|(_, changed)| *changed) {
+        app.forms.forget(&key(name));
+    }
 }
 
 fn workplaces(app: &App) -> Vec<Workplace> {
@@ -99,31 +130,24 @@ fn key(name: &str) -> String {
 
 /// A row of a group (`.setting`): its title and one small line, its control where `place` says.
 fn setting(k: &Tokens, title: &str, hint: Option<V>, place: Place, control: V) -> V {
-    let mut name = col().child(words(title, SIZE_UI, LEADING, k.fg));
-    if let Some(hint) = hint {
-        name = name.child(hint);
-    }
+    let name = forms::named(
+        words(title, SIZE_UI, LEADING, k.fg),
+        hint.into_iter().collect(),
+    );
     match place {
-        Place::End => row()
-            .gap(SPACE_4)
-            .align(Align::Center)
-            .child(name.w(0.0).grow(1.0))
-            .child(
-                row()
-                    .align(Align::Center)
-                    .justify(Justify::End)
-                    .shrink(0.0)
-                    .child(control),
-            ),
+        Place::End => forms::beside(name.w(0.0).grow(1.0), forms::name_min_w(0), control),
         Place::Field => row()
             .gap(SPACE_4)
             .align(Align::Center)
             .child(name.shrink(0.0))
-            .child(control.grow(1.0).w(0.0)),
-        Place::Under => col().gap(SPACE_2).child(name).child(control),
+            .child(control.grow(1.0).w(0.0))
+            .pad_xy(0.0, SPACE_2),
+        Place::Under => col()
+            .gap(SPACE_2)
+            .pad_xy(0.0, SPACE_2)
+            .child(name)
+            .child(control),
     }
-    .min_h(ROW_H)
-    .pad_xy(0.0, SPACE_1)
 }
 
 fn hint(k: &Tokens, s: &str) -> V {
@@ -141,7 +165,7 @@ fn find(box_: V, button: V) -> V {
 
 /// A checkbox at the end of a row, powered by [`weft_kit::Checkbox`].
 fn tick(k: &Tokens, key: &str, label: &str, on: bool, toggle: impl Fn(&mut App) + 'static) -> V {
-    kit_cx(k.scheme, |cx| {
+    kit_cx_check(k, |cx| {
         Checkbox::new(key.to_owned(), label)
             .state(if on { Check::On } else { Check::Off })
             .hide_label()
@@ -254,7 +278,9 @@ pub fn body(app: &App, cx: &Cx, k: &Tokens, project: &Project) -> V {
             "Name",
             None,
             Place::Field,
-            forms::field(app, k, &key("name"), "Name", &project.name).max_len(80),
+            forms::field(app, k, &key("name"), "Name", &project.name)
+                .max_len(80)
+                .build(cx),
         ),
         setting(
             k,
@@ -263,7 +289,8 @@ pub fn body(app: &App, cx: &Cx, k: &Tokens, project: &Project) -> V {
             Place::Under,
             find(
                 forms::field(app, k, FOLDER, "Folder", &project.folder)
-                    .placeholder("Pick one, or type its whole path"),
+                    .placeholder("Pick one, or type its whole path")
+                    .build(cx),
                 forms::action(
                     k,
                     "psettings-choose-folder",
@@ -293,7 +320,8 @@ pub fn body(app: &App, cx: &Cx, k: &Tokens, project: &Project) -> V {
                 project.instructions.as_deref().unwrap_or_default(),
                 6,
             )
-            .max_len(8000),
+            .max_len(8000)
+            .build(cx),
         ),
     ];
     let leads: Vec<(String, String)> = std::iter::once((String::new(), "The first bot".to_owned()))
@@ -330,7 +358,9 @@ pub fn body(app: &App, cx: &Cx, k: &Tokens, project: &Project) -> V {
         "Hosts its bots with a network limit may also reach",
         Some(hint(k, HOSTS_HINT)),
         Place::Under,
-        forms::area(app, k, &key("hosts"), "Hosts", &form.hosts, 3).placeholder("example.com"),
+        forms::area(app, k, &key("hosts"), "Hosts", &form.hosts, 3)
+            .placeholder("example.com")
+            .build(cx),
     )];
 
     let mut workplace = Vec::new();
@@ -433,7 +463,7 @@ pub fn body(app: &App, cx: &Cx, k: &Tokens, project: &Project) -> V {
             )
             .placeholder("notes")
             .max_len(40)
-            .disabled(own),
+            .disabled(own).build(cx),
         ),
         setting(
             k,
@@ -457,7 +487,7 @@ pub fn body(app: &App, cx: &Cx, k: &Tokens, project: &Project) -> V {
                 &form.line,
             )
             .placeholder("python3 server.py")
-            .disabled(own),
+            .disabled(own).build(cx),
         ),
     ];
 
@@ -492,7 +522,7 @@ pub fn body(app: &App, cx: &Cx, k: &Tokens, project: &Project) -> V {
         SPACE_4,
         0.0,
         forms::actions(vec![
-            forms::action(k, "psettings-save", "Save", Kind::Fill, false, enabled)
+            forms::action(k, "psettings-save", "Save", Kind::Primary, false, enabled)
                 .on_press(move |app: &mut App| save(app, &save_project)),
         ]),
     );
@@ -500,7 +530,7 @@ pub fn body(app: &App, cx: &Cx, k: &Tokens, project: &Project) -> V {
         flow.p(forms::error(k, &error).key("psettings-error"));
     }
     flow.push(SPACE_5, 0.0, delete(app, k, project));
-    forms::page("psettings-page", THREAD_W, flow.col().pad_xy(0.0, SPACE_2))
+    crate::panel::page("psettings-page", flow.flush().col())
 }
 
 // ---- Deleting ----
@@ -560,28 +590,33 @@ fn delete(app: &App, k: &Tokens, project: &Project) -> V {
         }
         let (id, with_bots) = (project.id.clone(), page.with_bots);
         let ids: Vec<String> = members.iter().map(|b| b.id.clone()).collect();
-        rows.push(forms::actions(vec![
-            forms::action(
-                k,
-                "psettings-delete-go",
-                "Delete",
-                Kind::Danger,
-                false,
-                page.job.is_none(),
-            )
-            .on_press(move |app: &mut App| remove(app, &id, if with_bots { &ids } else { &[] })),
-            forms::action(
-                k,
-                "psettings-delete-cancel",
-                "Cancel",
-                Kind::Fill,
-                false,
-                page.job.is_none(),
-            )
-            .on_press(|app: &mut App| {
-                app.projects.settings.cancel_delete();
-            }),
-        ]));
+        rows.push(
+            forms::actions(vec![
+                forms::action(
+                    k,
+                    "psettings-delete-cancel",
+                    "Cancel",
+                    Kind::Ghost,
+                    false,
+                    page.job.is_none(),
+                )
+                .on_press(|app: &mut App| {
+                    app.projects.settings.cancel_delete();
+                }),
+                forms::action(
+                    k,
+                    "psettings-delete-go",
+                    "Delete",
+                    Kind::Danger,
+                    false,
+                    page.job.is_none(),
+                )
+                .on_press(move |app: &mut App| {
+                    remove(app, &id, if with_bots { &ids } else { &[] })
+                }),
+            ])
+            .pad_xy(0.0, SPACE_2),
+        );
     } else {
         rows.push(setting(
             k,

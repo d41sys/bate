@@ -183,6 +183,11 @@ impl Lan {
         self.2.notify(payload);
     }
 
+    /// Whether a paired device takes push notifications.
+    pub fn pushes(&self) -> bool {
+        self.2.any()
+    }
+
     /// Serves if the user left it on and it is not serving: at start, and again when the
     /// Keychain, which held back the certificate's key, has been answered.
     pub fn resume(self: &Arc<Self>) {
@@ -938,10 +943,15 @@ const ALLOWED_OVER_LAN: &[&str] = &[
     "set_paused",
     "get_usage",
     "abort",
+    // Less than `abort`: it ends a part of the turn that `abort` ends whole.
+    "stop_agent",
     "set_model",
     "rewind",
     "compact",
     "context_report",
+    // Less than `prompt`: no tools, and nothing kept. A window stops only what it asked itself.
+    "ask_aside",
+    "stop_aside",
     "list_later",
     "cancel_later",
     "list_queue",
@@ -980,6 +990,7 @@ const ALLOWED_OVER_LAN: &[&str] = &[
     "list_deleted_memory",
     "forget_memory",
     "list_briefs",
+    // Named here so that `Core` answers a device `forbidden`: it may settle no Brief action.
     "act_brief",
     "get_notifications",
     "set_notifications",
@@ -1069,6 +1080,8 @@ fn filter_lan_frame(body: &[u8]) -> LanFrame {
                     "autoRouteFast",
                     "browserProfile",
                     "extraFolders",
+                    // What the other bots are told of this one goes into their prompts.
+                    "about",
                 ]
                     .iter()
                     .any(|k| f.get(*k).is_some()))
@@ -1588,12 +1601,16 @@ mod tests {
     /// The commands that were refused to a device before the list was turned round: each is still
     /// refused. A new command goes in this list or in `ALLOWED_OVER_LAN`, never in neither.
     const REFUSED_OVER_LAN: &[&str] = &[
+        "list_rooms",
+        "set_room",
+        "delete_room",
         "lan_status",
         "set_lan",
         "pair_device",
         "remove_device",
         "get_provider",
         "set_provider",
+        "check_provider",
         "set_provider_profile",
         "delete_provider_profile",
         "set_bot_provider",
@@ -1604,15 +1621,23 @@ mod tests {
         "undo_turn",
         "list_changes",
         "read_change",
+        // They open files on this Mac and say where they are.
+        "turn_files",
+        "turn_file",
         "set_network",
         "set_project",
         "delete_project",
         "read_roles",
         "add_roles",
+        "preview_study",
+        "start_study",
+        "add_study_bot",
         "preview_skill",
         "install_skill",
         "discover_skills",
         "start_recording",
+        "take_over_browser",
+        "show_browser",
         "stop_recording",
         "save_recorded_skill",
         "preview_bot_file",
@@ -1626,6 +1651,7 @@ mod tests {
         "install_skill_catalog",
         "approve_workplace",
         "remove_workplace",
+        "claude_code",
         "preview_agent",
         "install_agent",
         "remove_agent",
@@ -1640,7 +1666,13 @@ mod tests {
         "sign_in_chatgpt",
         "set_token_limit",
         "sign_out_chatgpt",
+        "cancel_chatgpt_sign_in",
+        "models_reset_seen",
         "open_helper_settings",
+        // A device takes such a turn back, and sends a prompt itself; it leaves none to start.
+        "continue_later",
+        "get_about_you",
+        "set_about_you",
         "get_quick_ask",
         "set_quick_ask",
         // The Shortcuts folder limit is set in the window on this Mac, never from the network.
@@ -1648,6 +1680,8 @@ mod tests {
         "set_shortcuts_folder",
         "quick_context",
         "quick_shot",
+        "list_windows",
+        "take_picture",
         "get_channels",
         "set_channel",
         "pair_channel",
@@ -1661,15 +1695,34 @@ mod tests {
         "mcp_call",
         "preview_plugin",
         "install_plugin",
+        "remove_plugin",
+        "set_plugin_enabled",
         "call_plugin_tool",
         "install_recipe",
         "test_routine",
+        // Saving a routine can allow a command: only the person at this Mac says so.
+        "create_proposed_routine",
+        "dismiss_proposed_routine",
+        // Today's notices and the Mac's power are the person's at this Mac.
+        "dismiss_missed_run",
+        "get_awake",
+        "set_awake",
         "get_routine_notepad",
         "set_routine_notepad",
         "list_browser_profiles",
         // Paired devices cannot trigger outbound channel deliveries or clear dead-letter records.
         "retry_outbox",
         "dismiss_outbox",
+        // Today is the Mac app's screen: the page reads none of it, so a device gets none of it.
+        "list_today",
+        // The notes vault is chosen, shared and written from a window on this Mac, and what a
+        // proposal shows is the person's own notes.
+        "get_vault",
+        "check_vault",
+        "set_vault",
+        "set_vault_bots",
+        "list_proposals",
+        "act_note",
     ];
 
     /// The commands the service knows: the arms of the `match` in `Core::request`, read from its

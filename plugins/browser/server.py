@@ -94,6 +94,10 @@ def check_url(url: str) -> str:
     try:
         infos = socket.getaddrinfo(parsed.hostname, None)
     except socket.gaierror as e:
+        # Held to its hosts by Bate, a plugin looks up no names: the proxy does, and refuses
+        # a private address.
+        if os.environ.get("BATE_PLUGIN_DIR") and os.environ.get("HTTPS_PROXY"):
+            return clean
         raise ValueError(f"cannot resolve host: {e}")
     if not infos:
         raise ValueError(f"cannot resolve host: {parsed.hostname}")
@@ -223,7 +227,7 @@ def call_appd_browser(action: str, args: dict) -> str:
         if greeting.get("type") != "hello":
             raise RuntimeError("unexpected greeting from Bate daemon")
 
-        send_frame({"id": "browser-hello", "type": "hello", "protocol": WINDOW_PROTOCOL})
+        send_frame({"id": "browser-hello", "type": "hello", "protocol": WINDOW_PROTOCOL, "tool": True})
         hello_resp = read_response("browser-hello")
         if not hello_resp.get("success"):
             raise RuntimeError(hello_resp.get("error") or "Bate daemon rejected hello")

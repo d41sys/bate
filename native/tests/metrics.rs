@@ -24,69 +24,62 @@ fn body_font() -> (f32, f32) {
 }
 
 #[test]
-fn the_sidebar_has_the_width_the_padding_and_the_rows_of_the_stylesheet() {
+fn the_rows_of_the_sidebar_are_of_one_height_width_and_edge() {
+    use native::tokens::{FIELD_H, SIDE_W, SPACE_2};
     let mut w = page_sized(PAGE);
-    let columns = rule(".app", "grid-template-columns");
-    close(
-        by_key(&mut w.rt, "sidebar").w,
-        px(&words(&columns)[0]),
-        "sidebar width",
-    );
-    let pad = rule(".sidebar", "padding");
-    let pad = words(&pad);
-    let (pad_y, pad_x) = (px(&pad[0]), px(&pad[1]));
-    let row = by_key(&mut w.rt, "bot-b5");
-    close(
-        row.h,
-        px(&rule(".sidebar .row", "min-height")),
-        "a bot's row",
-    );
-    close(row.x, pad_x, "the sidebar's side padding");
-    close(
-        row.w,
-        px(&words(&columns)[0]) - 2.0 * pad_x,
-        "a row's width",
-    );
-    let heading = by_text(&mut w.rt, "Projects");
-    close(
-        heading.x,
-        pad_x + px(&words(&rule(".sidebar h2", "margin"))[1]),
-        "a heading's left margin",
-    );
-    close(
-        heading.y,
-        // `.app`'s padding, the sidebar's, the Activity row, the sidebar's gap, then the heading:
-        // its line is the height of the round button beside it (`.round`'s width, a control's
-        // height), and `h2` is in the middle of it.
-        px(&words(&rule(".app", "padding"))[0])
-            + pad_y
-            + px(&rule(".sidebar .row", "min-height"))
-            + px(&rule(".sidebar", "gap"))
-            + (px(&rule("button.round", "width")) - px(&rule(".sidebar h2", "line-height"))) / 2.0,
-        "the first heading's top",
-    );
-    let new = by_key(&mut w.rt, "new-conversation");
-    close(
-        new.h,
-        px(&rule(".sidebar .foot .new", "min-height")),
-        "the new conversation row",
-    );
+    let talk = keys_with(&mut w.rt, "talk-").remove(0);
+    for key in [
+        "search",
+        "today",
+        "addons",
+        "project-p1",
+        "bot-b1",
+        &talk,
+        "bot-b5",
+    ] {
+        let row = by_key(&mut w.rt, key);
+        close(row.h, FIELD_H, &format!("the height of {key}"));
+        close(row.x, SPACE_2, &format!("the start of {key}"));
+        close(
+            row.w,
+            SIDE_W - 2.0 * SPACE_2,
+            &format!("the width of {key}"),
+        );
+    }
+    // Every name stands on one edge, a conversation's too.
+    let names = [
+        by_text_under(&mut w.rt, "today", "Today"),
+        by_text_under(&mut w.rt, "bot-b5", "Wren"),
+    ];
+    let of_talk = by_text(&mut w.rt, "Pruning the pear trees");
+    close(of_talk.x, names[1].x, "a conversation's name");
+    close(names[0].x, names[1].x, "a page's name");
+    // The sheet goes to the window's three other edges.
+    let sheet = by_key(&mut w.rt, "sheet");
+    close(sheet.x, SIDE_W, "the sheet's start");
+    for (gap, of) in [
+        (sheet.y, "top"),
+        (PAGE.0 - sheet.x - sheet.w, "end"),
+        (PAGE.1 - sheet.y - sheet.h, "bottom"),
+    ] {
+        close(gap, 0.0, of);
+    }
 }
 
 #[test]
 fn the_text_of_the_sidebar_has_the_sizes_of_the_stylesheet() {
     let mut w = page_sized(PAGE);
-    let (size, line) = body_font();
+    let (size, _) = body_font();
     text_matches(
         &mut w.rt,
         "Wren",
         size,
-        line,
-        "a bot's name (the body's font)",
+        native::tokens::LEADING,
+        "a bot's name (the body's size)",
     );
     text_matches(
         &mut w.rt,
-        "Projects",
+        "Bots",
         px(&rule(".sidebar h2", "font-size")),
         px(&rule(".sidebar h2", "line-height")),
         "a heading",
@@ -94,13 +87,8 @@ fn the_text_of_the_sidebar_has_the_sizes_of_the_stylesheet() {
 }
 
 #[test]
-fn the_header_is_as_tall_as_the_stylesheet_says() {
+fn the_title_of_the_header_has_the_size_of_the_stylesheet() {
     let mut w = page_sized(PAGE);
-    close(
-        by_key(&mut w.rt, "header").h,
-        px(&rule("main > header", "min-height")),
-        "header",
-    );
     let title = by_text_under(&mut w.rt, "header", "Maple");
     check_text(
         &mut w.rt,
@@ -112,22 +100,23 @@ fn the_header_is_as_tall_as_the_stylesheet_says() {
     );
 }
 
-/// The conversation's column is `--chat-w` wide at most and in the middle of the main area, whose
+/// The conversation's column is `--thread-w` wide at most, the width of every page's content, and
+/// in the middle of the main area, whose
 /// padding (`main`) is on both sides; the message box and the messages share it.
 #[test]
 fn the_column_is_centred_and_as_wide_as_the_chat_width_at_most() {
     let main_pad = px(&words(&rule("main", "padding"))[1]);
-    let chat_w = px("var(--chat-w)");
+    let chat_w = px("var(--thread-w)");
     let side_w = px(&words(&rule(".app", "grid-template-columns"))[0]);
-    let app_pad = words(&rule(".app", "padding"))
-        .iter()
-        .map(|p| px(p))
-        .collect::<Vec<_>>();
-    let (right, left) = (app_pad[1], app_pad[3]);
     for width in [1568.0, 1200.0, 900.0, 700.0] {
         let mut w = page_sized((width, 917.0));
-        let main_x = side_w + left;
-        let main_w = width - side_w - left - right;
+        let side_w = if width < native::tokens::DRAWER_W {
+            0.0
+        } else {
+            side_w
+        };
+        let main_x = side_w;
+        let main_w = width - side_w;
         let room = main_w - 2.0 * main_pad;
         let column = by_key(&mut w.rt, "box");
         close(
@@ -140,17 +129,22 @@ fn the_column_is_centred_and_as_wide_as_the_chat_width_at_most() {
             main_x + main_w / 2.0,
             &format!("column centre at {width}"),
         );
-        // A message of the person's ends at the column's end, inside its bubble's padding.
-        let said = by_text(
-            &mut w.rt,
-            "Yes, please. Start with the plums and keep it short.",
-        );
-        let bubble_pad = px(&words(&rule(".bubble", "padding"))[1]);
+        // Send is as far from the box's end as from its foot.
+        let send = by_key(&mut w.rt, "send");
         close(
-            said.x + said.w + bubble_pad,
+            column.x + column.w - (send.x + send.w),
+            column.y + column.h - (send.y + send.h),
+            "the room round Send",
+        );
+        // The person's words end where the column does, and take three quarters of it at most.
+        let asked = keys_with(&mut w.rt, "said-");
+        let said = by_key(&mut w.rt, &asked[0]);
+        close(
+            said.x + said.w,
             column.x + column.w,
             &format!("a message's end at {width}"),
         );
+        assert!(said.w <= 0.75 * column.w + 0.5, "{width}: {said:?}");
     }
 }
 
@@ -160,8 +154,8 @@ fn what_the_person_and_the_bot_say_has_the_sizes_of_the_stylesheet() {
     text_matches(
         &mut w.rt,
         "Yes, please. Start with the plums and keep it short.",
-        px(&rule(".item.user .bubble", "font-size")),
-        px(&rule(".item.user .bubble", "line-height")),
+        native::tokens::SIZE_BUBBLE,
+        native::tokens::LEADING_BUBBLE,
         "the person's message",
     );
     text_matches(
@@ -180,16 +174,6 @@ fn what_the_person_and_the_bot_say_has_the_sizes_of_the_stylesheet() {
         line,
         "a quiet line",
     );
-    // The name at the head of a turn.
-    let from = by_text_under(&mut w.rt, "rows-b1-c-b1", "Maple");
-    check_text(
-        &mut w.rt,
-        from,
-        "Maple",
-        px(&rule(".item .from", "font-size")),
-        line,
-        "a turn's name",
-    );
 }
 
 #[test]
@@ -197,14 +181,24 @@ fn the_message_box_has_the_padding_the_text_and_the_height_of_the_stylesheet() {
     let mut w = page_sized(PAGE);
     let area = by_key(&mut w.rt, COMPOSER);
     let boxed = by_key(&mut w.rt, "box");
-    let pad = words(&rule(".composer", "padding"));
-    close(area.x - boxed.x, px(&pad[1]), "the box's side padding");
-    close(area.y - boxed.y, px(&pad[0]), "the box's top padding");
-    let field_pad = words(&rule(".composer textarea", "padding"));
+    let pad = native::tokens::SPACE_2;
+    close(area.x - boxed.x, pad, "the box's side padding");
+    close(area.y - boxed.y, pad, "the box's top padding");
+    let send = by_key(&mut w.rt, "send");
+    close(
+        boxed.x + boxed.w - (send.x + send.w),
+        pad,
+        "the padding beside Send",
+    );
+    close(
+        boxed.y + boxed.h - (send.y + send.h),
+        pad,
+        "the padding under Send",
+    );
     let line = px(&rule(".composer textarea", "line-height"));
     close(
         area.h,
-        line + 2.0 * px(&field_pad[0]),
+        line + 2.0 * native::tokens::SPACE_2,
         "a one-line message box",
     );
     // The placeholder is drawn somewhere inside the field.
@@ -232,15 +226,13 @@ fn the_message_box_has_the_padding_the_text_and_the_height_of_the_stylesheet() {
     // The button under the words is a control tall.
     close(
         by_key(&mut w.rt, "send").h,
-        px(&rule("button", "min-height")),
+        native::tokens::FIELD_H,
         "a button",
     );
-    // The box ends at the sheet's foot with the main area's bottom padding under it.
     let sheet = by_key(&mut w.rt, "sheet");
-    let main_pad_bottom = px(&words(&rule("main", "padding"))[2]);
     close(
         sheet.y + sheet.h - (boxed.y + boxed.h),
-        main_pad_bottom,
+        native::tokens::SPACE_4,
         "the room under the message box",
     );
 }
@@ -252,18 +244,6 @@ fn a_long_message_is_cut_where_the_stylesheet_cuts_it() {
         px(&rule(".bubble.folded", "max-height")),
         "a folded message",
     );
-}
-
-/// A `padding` or `margin` of one to four values as top, right, bottom and left.
-fn sides(value: &str) -> [String; 4] {
-    let w = words(value);
-    let pick = |i: usize| w[i.min(w.len() - 1)].clone();
-    match w.len() {
-        1 => std::array::from_fn(|_| pick(0)),
-        2 => [pick(0), pick(1), pick(0), pick(1)],
-        3 => [pick(0), pick(1), pick(2), pick(1)],
-        _ => [pick(0), pick(1), pick(2), pick(3)],
-    }
 }
 
 /// The room in and between the blocks of a reply: the stylesheet's margins collapse into the step
@@ -323,7 +303,9 @@ fn the_blocks_of_a_reply_have_the_room_the_stylesheet_gives_them() {
     let text = by_key(rt, "m14/b6/code");
     close(body.x, code.x, "the code body's left edge");
     close(body.w, code.w, "the code body's width");
-    close(text.y - code.y, px(&pre[0]), "the room above code");
+    // Above it the strip with the language and Copy, then the block's own padding.
+    close(text.y - body.y, px(&pre[0]), "the room above code");
+    assert!(body.y - code.y >= 24.0, "the strip stands over the code");
     close(
         code.y + code.h - (text.y + text.h),
         px(&pre[0]),
@@ -335,30 +317,18 @@ fn the_blocks_of_a_reply_have_the_room_the_stylesheet_gives_them() {
         "the code text fits within the right padding: {text:?} inside {code:?}"
     );
 
-    // A quote: its text is at the padding of the page, in the muted colour.
-    let quote = sides(&rule(".bubble blockquote", "padding"));
+    // A quote: weft's, a bar at its start and the words a step after it, in the muted colour.
+    let prose = native::tokens::theme(weft::Scheme::Light).prose;
     let boxed = by_key(rt, "m14/b8");
     let words_of = by_key(rt, "m14/b8/0");
+    let bar = by_key(rt, "m14/b8/bar");
+    close(bar.x, boxed.x, "the bar is at the quote's start");
     close(
-        words_of.y - boxed.y,
-        px(&quote[0]),
-        "the room above a quote",
+        words_of.x - (bar.x + bar.w),
+        prose.quote_pad_x,
+        "the words are a step after the bar",
     );
-    close(
-        boxed.y + boxed.h - (words_of.y + words_of.h),
-        px(&quote[2]),
-        "the room below a quote",
-    );
-    close(
-        words_of.x - boxed.x,
-        px(&quote[1]),
-        "the room at a quote's side",
-    );
-    close(
-        boxed.x + boxed.w - (words_of.x + words_of.w),
-        px(&quote[3]),
-        "the room at a quote's other side",
-    );
+    close(bar.h, boxed.h, "the bar is as high as the quote");
 
     // A table: a cell's text is the reply's, and the room round it is the page's.
     let cell_pad = words(&rule(".bubble th, .bubble td", "padding"));
@@ -384,12 +354,12 @@ fn the_blocks_of_a_reply_have_the_room_the_stylesheet_gives_them() {
     );
     close(
         cell.x + cell.w - (cell_text.x + cell_text.w),
-        px(&cell_pad[1]),
+        native::tokens::SPACE_5,
         "the room at the right of a cell's text",
     );
     close(
         cell_text.x - cell.x,
-        px(&cell_pad[3]),
+        0.0,
         "the room at the left of a cell's text",
     );
 }
@@ -412,10 +382,10 @@ fn a_question_is_as_big_as_the_stylesheets_card_and_its_buttons() {
         line,
         "the question's title",
     );
-    // The command is in a block of `pre`'s padding, `p`'s margin under the title.
+    // The command is in a block of `pre`'s padding, the gap of a card's parts under the title.
     let block = words(&rule("pre", "padding"));
     let (pre_y, pre_x) = (px(&block[0]), px(&block[1]));
-    let margin = px(&words(&rule(".question > p", "margin"))[0]);
+    let margin = native::tokens::PART_GAP;
     let target = by_text(&mut w.rt, "ls -la notes");
     close(
         target.x - title.x,
@@ -431,8 +401,8 @@ fn a_question_is_as_big_as_the_stylesheets_card_and_its_buttons() {
     let allow = by_key(&mut w.rt, "answer-q-bram-Approve");
     close(
         allow.h,
-        px(&rule("button", "min-height")),
-        "a button's height",
+        weft_kit::ButtonSize::Small.height(),
+        "a button's height is the kit's",
     );
     close(allow.x - card.x, pad, "the first button is at the padding");
     let deny = by_key(&mut w.rt, "answer-q-bram-Deny");
@@ -484,11 +454,7 @@ fn the_buttons_of_a_tray_and_the_chips_have_the_sizes_of_the_stylesheet() {
     );
     assert!(head.w <= px(&rule(".chip", "max-width")) + 0.5);
     let model = by_key(&mut w.rt, "model-chip");
-    close(
-        model.h,
-        px(&rule(".composer .chip", "min-height")),
-        "the chip of the box",
-    );
+    close(model.h, native::tokens::FIELD_H, "the chip of the box");
     assert!(model.w <= px(&rule(".chip", "max-width")) + 0.5);
 }
 

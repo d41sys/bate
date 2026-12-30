@@ -6,9 +6,9 @@
 //! summary that opens), and the one sheet's state (`sheet`).
 
 use crate::app::App;
-use crate::controls::{Tip, mono, words};
+use crate::controls::{self, Tip, mono, words};
 use crate::forms;
-use crate::icons::{Glyph, sign};
+use crate::icons::Glyph;
 use crate::pages;
 use crate::resource::Resource;
 use crate::sheet;
@@ -65,7 +65,7 @@ fn watch(app: &mut App) -> Vec<String> {
 pub fn enter(app: &mut App) -> Vec<String> {
     app.addons = Page::default();
     app.connectors = connectors::Page::default();
-    app.skills = skills::Page::default();
+    app.skills.fresh();
     app.workplaces = workplaces::Page::default();
     app.plugins = plugins::Page::default();
     watch(app)
@@ -83,7 +83,7 @@ pub fn show(app: &mut App, tab: Tab) {
         ..Page::default()
     };
     app.connectors = connectors::Page::default();
-    app.skills = skills::Page::default();
+    app.skills.fresh();
     app.workplaces = workplaces::Page::default();
     app.plugins = plugins::Page::default();
     let lines = watch(app);
@@ -95,6 +95,9 @@ pub fn show(app: &mut App, tab: Tab) {
 /// what it says about what is installed went stale. Called once the window has taken in its lines.
 pub fn after_lines(app: &mut App) {
     if app.screen != crate::app::Screen::Addons {
+        // A chat teaches a skill through the same sheet.
+        sheet::advance(app);
+        skills::opened(app);
         return;
     }
     follow_bots(app);
@@ -202,8 +205,8 @@ pub mod made_by {
     pub const FOLDER: &str = "A folder you chose on this Mac. Bate cannot tell who made it.";
     pub const FOUND: &str = "A skill folder found on this Mac. Bate cannot tell who made it.";
     pub const TYPED: &str = "You, here. Bate cannot tell who runs the server or the program.";
-    pub const CONNECTOR_LIST: &str = "Bate's list of connectors, a file in Bate's own repository on GitHub (d41sys/bate). An entry is a pointer, not a recommendation: Bate has not checked the server or the program it names.";
-    pub const SKILL_LIST: &str = "Bate's list of skills, a file in Bate's own repository on GitHub (d41sys/bate). Each entry pins the exact archive by its hash, but is not a recommendation: Bate has not checked what the skill says.";
+    pub const CONNECTOR_LIST: &str = "Bate's list of connectors, which comes with Bate. An entry is a pointer, not a recommendation: Bate has not checked the server or the program it names.";
+    pub const SKILL_LIST: &str = "Bate's list of skills, which comes with Bate. Each entry pins the exact archive by its hash, but is not a recommendation: Bate has not checked what the skill says.";
 
     pub fn copy(bot: &str) -> String {
         format!("{bot}'s copy. Bate cannot tell who made it.")
@@ -213,6 +216,18 @@ pub mod made_by {
 /// Who the file of an add-on says made it: shown as the claim it is, never as a fact.
 pub fn by_line(author: &str) -> String {
     format!("By {author} (not checked)")
+}
+
+/// What an add-on's file says it needs, one line per kind that has any.
+pub fn needs(kinds: &[(&str, &[String])]) -> Vec<String> {
+    let lines: Vec<String> = (kinds.iter())
+        .filter(|(_, items)| !items.is_empty())
+        .map(|(what, items)| format!("{what}: {}", items.join(", ")))
+        .collect();
+    if lines.is_empty() {
+        return vec!["Nothing beyond its own folder.".to_owned()];
+    }
+    lines
 }
 
 /// One add-on and the bots that have it, each with its own copy's data.
@@ -259,11 +274,14 @@ pub fn placed<T: Clone>(
     rows.into_iter().map(|(_, row)| row).collect()
 }
 
-/// The one line of a row: on for how many of the bots that have it.
-pub fn on_for(on: usize, copies: usize, bots: usize) -> String {
-    let plural = if copies == 1 { "bot" } else { "bots" };
-    let some = if copies < bots { " that have it" } else { "" };
-    format!("On for {on} of {copies} {plural}{some}")
+/// The one line of a row: which of the person's `bots` it is on for, `on` by name.
+pub fn on_for(on: &[&str], bots: usize) -> String {
+    match on {
+        [] => "On for none of your bots".to_owned(),
+        [one] => format!("On for {one}"),
+        all if all.len() >= bots => "On for all your bots".to_owned(),
+        some => format!("On for {} of {bots} bots", some.len()),
+    }
 }
 
 /// Every word of `query` is in one of the texts, in any case; no query matches all.
@@ -325,6 +343,14 @@ impl Flow {
         self.blocks.is_empty()
     }
 
+    /// The first block starts at the top: what is over it leaves the room.
+    pub fn flush(mut self) -> Flow {
+        if let Some(first) = self.blocks.first_mut() {
+            first.0 = 0.0;
+        }
+        self
+    }
+
     pub fn col(self) -> V {
         let mut out = col();
         let mut before = 0.0_f32;
@@ -359,39 +385,46 @@ pub fn error_line(k: &Tokens, s: &str) -> V {
     words(s, SIZE_UI, LEADING, k.danger).role(Role::Alert)
 }
 
-/// `.rows`: the tiles of a list, `--space-1` apart.
+/// `.rows`: the tiles of a list, `--space-2` apart.
 pub fn rows(items: Vec<V>) -> V {
-    col().gap(SPACE_1).children(items)
+    col().gap(SPACE_2).children(items)
 }
 
 /// `.rows li`: a tile of its own. `line` is its first line (what it is, its buttons); what
-/// follows (a summary that opens, a note) is each on a line of its own `--space-3` under.
+/// follows (a summary that opens, a note) is each on a line of its own `PART_GAP` under.
 pub fn tile(k: &Tokens, key: String, line: V, more: Vec<V>) -> V {
     col()
         .key(key)
         .min_h(ROW_H_L)
-        .pad_xy(SPACE_4, SPACE_2)
-        .gap(SPACE_3)
-        .radius(RADIUS_M)
-        .fill(k.bg_soft)
+        .pad(SPACE_4)
+        .gap(PART_GAP)
+        .radius(RADIUS_L)
+        .fill(k.bg_card)
         .justify(weft::Justify::Center)
         .child(line)
         .children(more)
 }
 
-/// `.rows li > .what` and `.rows li > .actions`: a line of a tile.
+/// `.rows li > .what` and `.rows li > .actions`: a line of a tile. The buttons are in the tile's
+/// corner, as far from its top as from its side however many lines the words have; words lower
+/// than the buttons are centred beside them.
 pub fn tile_line(what: V, actions: Vec<V>) -> V {
-    let mut line = row().gap(SPACE_3).align(Align::Center).child(what);
-    if !actions.is_empty() {
-        line = line.child(
-            row()
-                .gap(SPACE_2)
-                .align(Align::Center)
-                .shrink(0.0)
-                .children(actions),
-        );
+    if actions.is_empty() {
+        return wrap_row().align(Align::Center).child(what);
     }
-    line
+    let what = row()
+        .w(0.0)
+        .grow(1.0)
+        .min_w(NAME_MIN_W)
+        .align(Align::Center)
+        .child(what);
+    let actions = row().gap(SPACE_2).align(Align::Center).children(actions);
+    wrap_row()
+        .gap(SPACE_3)
+        .line_gap(SPACE_2)
+        .align(Align::Stretch)
+        .child(what)
+        .child(col().shrink(0.0).child(actions))
 }
 
 /// `.what`: a name in bold and a small line for each fact.
@@ -416,9 +449,13 @@ pub fn what_with_icon(k: &Tokens, icon: V, name: &str, lines: Vec<V>) -> V {
         .child(what(k, name, lines))
 }
 
-/// `.what` of lines that are all given.
-pub fn what_of(lines: Vec<V>) -> V {
-    col().w(0.0).grow(1.0).children(lines)
+/// `.what` of lines that are all given: the name first, the others together under it.
+pub fn what_of(mut lines: Vec<V>) -> V {
+    let under = lines.split_off(1);
+    forms::named(lines.remove(0), under)
+        .w(0.0)
+        .grow(1.0)
+        .min_w(NAME_MIN_W)
 }
 
 /// `label:has(> input[role=switch])` with words of its own: a switch that takes effect at once
@@ -477,25 +514,31 @@ pub fn row_menu(
     let more = format!("{key}-more");
     let open = app.forms.is_open(&more);
     let toggle = more.clone();
-    let trigger = crate::controls::button(k, more.clone(), &format!("More actions: {name}"), false)
-        .size(CONTROL_H, CONTROL_H)
-        .radius(RADIUS_PILL)
-        .center()
-        .hover_fill(k.bg_hover)
-        .expanded(open)
-        .tip("More actions")
-        .on_press(move |app: &mut App| app.forms.toggle(&toggle))
-        .child(sign(Glyph::Ellipsis, ICON, k.fg_muted));
+    let trigger = crate::controls::icon(
+        k,
+        more.clone(),
+        &format!("More actions: {name}"),
+        Glyph::Ellipsis,
+        false,
+        false,
+    )
+    .expanded(open)
+    .tip("More actions")
+    .on_press(move |app: &mut App| app.forms.toggle(&toggle));
     let mut out = row().align(Align::Center).child(trigger);
     if open {
         let shut = more.clone();
-        out = out.child(weft::menu(
-            cx,
-            format!("{key}-menu"),
-            more,
-            items,
-            move |app: &mut App| app.forms.set_open(&shut, false),
-        ));
+        out = out.child(
+            weft::menu(
+                cx,
+                format!("{key}-menu"),
+                more,
+                items,
+                move |app: &mut App| app.forms.set_open(&shut, false),
+            )
+            // The button is at the row's end: the menu opens back over the row, not past the page.
+            .placement(weft::Placement::default().cross(weft::Cross::End)),
+        );
     }
     out
 }
@@ -512,12 +555,13 @@ pub fn small_error(k: &Tokens, s: &str) -> V {
 
 /// `<small><code>…</code></small>`: an address or a program in the mono font on the tile's fill.
 pub fn small_code(k: &Tokens, s: &str) -> V {
-    row().child(
+    // Its fill is a little lower than the line, so that it touches no line above or under it.
+    row().min_h(LEADING_SMALL).align(Align::Center).child(
         row()
             .pad_xy(SPACE_1, 0.0)
             .radius(RADIUS_S)
             .fill(k.bg_soft_2)
-            .child(mono(s, SIZE_SMALL, LEADING_SMALL, k.fg).selectable()),
+            .child(mono(s, SIZE_SMALL, LEADING_SMALL - SPACE_0, k.fg).selectable()),
     )
 }
 
@@ -540,6 +584,18 @@ pub fn summary_text(k: &Tokens, s: &str) -> V {
     inline(k, s)
 }
 
+/// Lines of facts under a summary that is open, apart from it.
+pub fn facts(lines: Vec<V>) -> V {
+    col()
+        .pad_edges(weft::Edges {
+            top: SPACE_2,
+            ..Default::default()
+        })
+        // So that the fills of two lines with code in them do not touch.
+        .gap(SPACE_0)
+        .children(lines)
+}
+
 /// `<small>` outside `.what`: small, and the line height of the page, not `leading-small`.
 pub fn inline(k: &Tokens, s: &str) -> V {
     words(s, SIZE_SMALL, LEADING, k.fg_muted)
@@ -554,17 +610,21 @@ pub fn inline_error(k: &Tokens, s: &str) -> V {
 /// least a control high.
 pub fn inner_line(parts: Vec<V>) -> V {
     wrap_row()
-        .min_h(CONTROL_H)
-        .pad_xy(0.0, SPACE_1)
+        .min_h(LEADING)
         .gap(SPACE_3)
-        .line_gap(SPACE_3)
+        .line_gap(SPACE_2)
         .align(Align::Center)
         .children(parts)
 }
 
-/// `.rows` inside a tile (under a summary that is open): `--space-2` over and under it.
+/// `.rows` inside a tile (under a summary that is open): `--space-2` over it; the tile's own room
+/// is all there is under.
 pub fn inner_rows(items: Vec<V>) -> V {
-    rows(items).pad_xy(0.0, SPACE_2)
+    // The room is between the rows alone: under the last one is the card's own.
+    rows(items).gap(PART_GAP).pad_edges(weft::Edges {
+        top: SPACE_2,
+        ..weft::Edges::default()
+    })
 }
 
 /// `main > section` under the page's header: the page's own padding is `0 --space-5 --space-5`, so
@@ -572,9 +632,11 @@ pub fn inner_rows(items: Vec<V>) -> V {
 pub(crate) fn page_body(key: &str, max_w: f32, content: V) -> V {
     col()
         .key(key.to_owned())
+        .enter(crate::controls::arrive())
         .grow(1.0)
         .h(0.0)
         .scroll_y()
+        .align(Align::Center)
         .pad_edges(weft::Edges {
             top: 0.0,
             right: SPACE_5,
@@ -585,7 +647,7 @@ pub(crate) fn page_body(key: &str, max_w: f32, content: V) -> V {
 }
 
 /// `.find`: a search box that takes the line.
-pub fn find(app: &App, k: &Tokens, key: &str, label: &str, placeholder: &str) -> V {
+pub fn find(cx: &Cx, app: &App, k: &Tokens, key: &str, label: &str, placeholder: &str) -> V {
     row()
         .pad_xy(0.0, SPACE_1)
         .gap(SPACE_2)
@@ -593,10 +655,17 @@ pub fn find(app: &App, k: &Tokens, key: &str, label: &str, placeholder: &str) ->
         .child(
             forms::field(app, k, key, label, "")
                 .placeholder(placeholder)
+                .search()
+                .build(cx)
+                // On a sheet and on the window's ground alike.
+                .fill(k.bg_soft)
                 .w(0.0)
                 .grow(1.0),
         )
 }
+
+/// The key of the choice of pages: a page's is `{PAGES}:{index}`.
+pub const PAGES: &str = "addons-pages";
 
 pub fn screen(app: &App, cx: &Cx, k: &Tokens) -> V {
     let tab = app.addons.tab;
@@ -609,16 +678,20 @@ pub fn screen(app: &App, cx: &Cx, k: &Tokens) -> V {
     weft::col()
         .grow(1.0)
         .h(0.0)
-        .child(
-            pages::header(true).child(row().w(0.0).grow(1.0).align(Align::Center).child(
-                pages::title(
-                    k,
-                    "Add-ons",
-                    None,
-                    (tab != Tab::Connectors).then(|| tab.name()),
-                ),
+        .child(pages::header(
+            app,
+            cx,
+            k,
+            pages::page_title(k, "Add-ons"),
+            pages::line(k, "What your bots can use."),
+            Vec::new(),
+            Some(controls::segments(
+                k,
+                weft_kit::Segmented::new(PAGES, "Pages of Add-ons", Tab::ALL.map(Tab::name))
+                    .selected(Tab::ALL.iter().position(|&t| t == tab))
+                    .on_select(|app: &mut App, _, at| show(app, Tab::ALL[at])),
             )),
-        )
+        ))
         .child(page_body("addons-page-body", THREAD_W, body))
         .children(sheet::view(app, cx, k))
 }
@@ -643,10 +716,11 @@ mod tests {
     }
 
     #[test]
-    fn a_row_says_how_many_of_the_bots_that_have_it_have_it_on() {
-        assert_eq!(on_for(1, 2, 2), "On for 1 of 2 bots");
-        assert_eq!(on_for(1, 1, 3), "On for 1 of 1 bot that have it");
-        assert_eq!(on_for(2, 2, 6), "On for 2 of 2 bots that have it");
+    fn a_row_says_which_bots_it_is_on_for() {
+        assert_eq!(on_for(&[], 3), "On for none of your bots");
+        assert_eq!(on_for(&["Maple"], 3), "On for Maple");
+        assert_eq!(on_for(&["Maple", "Quill"], 3), "On for 2 of 3 bots");
+        assert_eq!(on_for(&["Maple", "Quill"], 2), "On for all your bots");
     }
 
     #[test]

@@ -2,8 +2,7 @@
 # update, switch on, remove, from a folder). Each picture in light, then dark. Run it with `--scale 1`.
 size 1000 760
 press addons
-press page-menu
-press page-menu-list:2
+press addons-pages:2
 wait
 settle
 snapshot native-addons-workplaces-light

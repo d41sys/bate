@@ -11,8 +11,9 @@ use crate::addons::{self, Flow};
 use crate::app::{App, Screen};
 use crate::controls::{self, words};
 use crate::forms::{self, Kind};
+use crate::panel::page;
 use crate::resource::Resource;
-use crate::routines::{disclosure, go_button, page, plain_button};
+use crate::routines::{disclosure, go_button, plain_button};
 use crate::state::{Bot, Project};
 use crate::times;
 use crate::tokens::*;
@@ -846,15 +847,29 @@ impl Part<'_> {
     }
 }
 
+/// What an installed agent is given of the notes, by how it is run: `cli <name>` is started
+/// for each turn and given none, and only `claude` and `codex` have Bate's tools to read them with.
+fn agent_notes(command: &[String]) -> &'static str {
+    let word = |at: usize| command.get(at).map(String::as_str);
+    match (word(0), word(1)) {
+        (Some("cli"), Some("claude" | "codex")) => {
+            "This agent is not given these notes when it starts. It can read and write the bot's own through Bate's tools, not the project's. It also keeps a memory of its own."
+        }
+        (Some("cli"), _) => {
+            "This agent is not given these notes or the project's: it keeps a memory of its own."
+        }
+        _ => {
+            "An installed agent is given these notes and the project's when a new conversation starts, so a change reaches it in the next one. It also keeps a memory of its own."
+        }
+    }
+}
+
 /// The notes of a bot, as the bot's page shows them: under an installed agent's banner, the bot's
 /// own, then its project's.
 pub fn body(app: &App, cx: &Cx, k: &Tokens, bot: &Bot) -> V {
     let mut flow = Flow::new();
-    if bot.agent.is_some() {
-        flow.p(forms_banner(
-            k,
-            "An installed agent keeps its own memory: these notes, and the project's notes and instructions, do not reach it.",
-        ));
+    if let Some(command) = &bot.agent {
+        flow.p(forms_banner(k, agent_notes(command)));
     }
     section(
         &mut flow,
@@ -873,7 +888,7 @@ pub fn body(app: &App, cx: &Cx, k: &Tokens, bot: &Bot) -> V {
         );
     }
     search_section(&mut flow, app, cx, k, Which::Bot(bot.id.clone()));
-    page("memory-page", flow.col())
+    page("memory-page", flow.flush().col())
 }
 
 /// The notes of a project, as its own page's body.
@@ -887,7 +902,7 @@ pub fn project_body(app: &App, cx: &Cx, k: &Tokens, project: &Project) -> V {
         "Every bot in this project reads them, and can add to them.",
     );
     search_section(&mut flow, app, cx, k, Which::Project(project.id.clone()));
-    page("memory-page", flow.col())
+    page("memory-page", flow.flush().col())
 }
 
 fn run_search(app: &mut App, default_which: &Which) {
@@ -968,6 +983,7 @@ fn search_section(flow: &mut Flow, app: &App, cx: &Cx, k: &Tokens, default_which
             }
         },
     )
+    .fill(k.bg_soft)
     .w(CONTROL_W_SHORT + SPACE_5);
 
     flow.push(
@@ -977,18 +993,15 @@ fn search_section(flow: &mut Flow, app: &App, cx: &Cx, k: &Tokens, default_which
             .gap(SPACE_3)
             .align(Align::Center)
             .child(
-                col()
-                    .w(0.0)
-                    .grow(1.0)
-                    .child(
-                        words("Search memory", SIZE_UI, LEADING, k.fg_muted)
-                            .weight(500)
-                            .role(Role::Heading),
-                    )
-                    .child(addons::small(
+                forms::named(
+                    forms::heading(k, "Search memory"),
+                    vec![addons::small(
                         k,
                         "Full-text search across note titles and contents.",
-                    )),
+                    )],
+                )
+                .w(0.0)
+                .grow(1.0),
             )
             .child(scope_select),
     );
@@ -1002,9 +1015,12 @@ fn search_section(flow: &mut Flow, app: &App, cx: &Cx, k: &Tokens, default_which
         .align(Align::Center)
         .child(
             forms::field(app, k, SEARCH_INPUT, "Search memory", "")
+                .search()
                 .placeholder("Search notes by keyword…")
                 .max_len(200)
                 .on_submit(move |app: &mut App, _| run_search(app, &w_submit))
+                .build(cx)
+                .fill(k.bg_soft)
                 .w(0.0)
                 .grow(1.0),
         )
@@ -1014,14 +1030,14 @@ fn search_section(flow: &mut Flow, app: &App, cx: &Cx, k: &Tokens, default_which
                 "memory-search-go",
                 "Search",
                 Kind::Primary,
-                true,
+                false,
                 !query.trim().is_empty(),
             )
             .on_press(move |app: &mut App| run_search(app, &w_btn)),
         );
     if !query.is_empty() || !app.memory.search_submitted.is_empty() {
         bar = bar.child(
-            forms::action(k, "memory-search-clear", "Clear", Kind::Fill, true, true)
+            forms::action(k, "memory-search-clear", "Clear", Kind::Fill, false, true)
                 .on_press(|app: &mut App| clear_search(app)),
         );
     }
@@ -1104,12 +1120,7 @@ fn search_section(flow: &mut Flow, app: &App, cx: &Cx, k: &Tokens, default_which
 
 /// `.banner`: a line on a well.
 fn forms_banner(k: &Tokens, s: &str) -> V {
-    col()
-        .role(Role::Status)
-        .pad_xy(SPACE_4, SPACE_3)
-        .radius(RADIUS_M)
-        .fill(k.bg_soft)
-        .child(words(s, SIZE_UI, LEADING, k.fg))
+    crate::controls::banner(k, s, false).role(Role::Status)
 }
 
 /// One `<Memory target>`: its heading and buttons, the list, the notes that are gone.
@@ -1170,15 +1181,9 @@ fn section(
             .gap(SPACE_3)
             .align(Align::Center)
             .child(
-                col()
+                forms::named(forms::heading(k, title), vec![addons::small(k, about)])
                     .w(0.0)
-                    .grow(1.0)
-                    .child(
-                        words(title, SIZE_UI, LEADING, k.fg_muted)
-                            .weight(500)
-                            .role(Role::Heading),
-                    )
-                    .child(addons::small(k, about)),
+                    .grow(1.0),
             )
             .child(
                 row()
@@ -1227,9 +1232,15 @@ fn section(
         Some(rows) => {
             let filter = typed_filter(app, &id);
             if !rows.is_empty() {
-                let mut bar =
-                    addons::find(app, k, &filter_key(&id), "Filter notes", "Filter notes…")
-                        .key(format!("{id}-filter-bar"));
+                let mut bar = addons::find(
+                    cx,
+                    app,
+                    k,
+                    &filter_key(&id),
+                    "Filter notes",
+                    "Filter notes…",
+                )
+                .key(format!("{id}-filter-bar"));
                 if !filter.is_empty() {
                     let clear_id = id.clone();
                     bar = bar.child(
@@ -1257,12 +1268,12 @@ fn section(
                 tiles.push(addons::tile(
                     k,
                     format!("{id}-new"),
-                    editor_form(&part),
+                    editor_form(cx, &part),
                     Vec::new(),
                 ));
             }
             for n in &visible {
-                tiles.push(note_row(&part, n));
+                tiles.push(note_row(cx, &part, n));
             }
             if !tiles.is_empty() {
                 flow.push(SPACE_2, SPACE_2, addons::rows(tiles));
@@ -1280,11 +1291,11 @@ fn section(
         flow.push(SPACE_3, 0.0, deleted_list(&part, &gone));
     }
     if matches!(which, Which::Bot(_)) {
-        flow.push(SPACE_3, 0.0, forget_section(&part));
+        flow.push(SPACE_3, 0.0, forget_section(cx, &part));
     }
 }
 
-fn note_row(part: &Part, n: &Note) -> V {
+fn note_row(cx: &Cx, part: &Part, n: &Note) -> V {
     let (k, id) = (part.k, &part.id);
     let first = note_first(part.app, id, n);
     let is_open = part.open() == Some(n.name.as_str());
@@ -1313,6 +1324,15 @@ fn note_row(part: &Part, n: &Note) -> V {
             words(format!("Delete {name}?"), SIZE_UI, LEADING, k.fg),
             forms::action(
                 k,
+                format!("{id}-{name}-delete-no"),
+                "Cancel",
+                Kind::Ghost,
+                true,
+                true,
+            )
+            .on_press(move |app: &mut App| target(app, &w2.id()).deleting.clear()),
+            forms::action(
+                k,
                 format!("{id}-{name}-delete-yes"),
                 "Delete",
                 Kind::Danger,
@@ -1329,8 +1349,6 @@ fn note_row(part: &Part, n: &Note) -> V {
                     Then::Delete,
                 )
             }),
-            addons::button(k, format!("{id}-{name}-delete-no"), "Cancel", "Cancel")
-                .on_press(move |app: &mut App| target(app, &w2.id()).deleting.clear()),
         ]
     } else {
         let (w1, n1) = (which.clone(), name.clone());
@@ -1373,7 +1391,7 @@ fn note_row(part: &Part, n: &Note) -> V {
     };
     let mut more = Vec::new();
     if is_open {
-        more.push(editor_form(part));
+        more.push(editor_form(cx, part));
     } else if let Some(e) = part.error_at(&n.name) {
         more.push(e);
     }
@@ -1412,7 +1430,7 @@ fn app_first(app: &App, id: &str, name: &str) -> String {
 
 /// The note's `<form class="fields stack">`: its name when it is new, its text, Save, Discard
 /// changes, and the lines that say how it stands.
-fn editor_form(part: &Part) -> V {
+fn editor_form(cx: &Cx, part: &Part) -> V {
     let (app, k, id) = (part.app, part.k, &part.id);
     let new = part.open() == Some("");
     let mut flow = Flow::new();
@@ -1427,7 +1445,7 @@ fn editor_form(part: &Part) -> V {
                 .child(words("Name", SIZE_UI, LEADING, k.fg))
                 .child(
                     forms::field(app, k, &key, "Name", "")
-                        .on_submit(move |app: &mut App, _| save(app, &w)),
+                        .on_submit(move |app: &mut App, _| save(app, &w)).build(cx),
                 )
                 .child(addons::inline(
                     k,
@@ -1442,7 +1460,7 @@ fn editor_form(part: &Part) -> V {
         col()
             .gap(SPACE_1)
             .child(words(text_label, SIZE_UI, LEADING, k.fg))
-            .child(forms::area(app, k, &text_key(id), text_label, "", 12))
+            .child(forms::area(app, k, &text_key(id), text_label, "", 12).build(cx))
             .child(addons::inline(k, "A note is at most 64 KiB.")),
     );
     let t = part.target();
@@ -1514,12 +1532,7 @@ fn versions(part: &Part, name: &str) -> V {
     let (app, k, id) = (part.app, part.k, &part.id);
     let key = format!("{}{name}", versions_prefix(id));
     let pages = &app.state.pages;
-    let mut inner = col().pad_edges(weft::Edges {
-        top: 0.0,
-        right: 0.0,
-        bottom: SPACE_1,
-        left: SPACE_5,
-    });
+    let mut inner = col();
     inner = if let Some(why) = pages.error(&key) {
         inner.child(addons::error_line(k, why).pad_xy(0.0, SPACE_2))
     } else if let Some(v) = pages.get(&key) {
@@ -1535,44 +1548,43 @@ fn versions(part: &Part, name: &str) -> V {
                 .map(|v| {
                     let day = times::day_time(&app.zone, v.at_ms, app.now);
                     let (w, n, version) = (part.which.clone(), name.to_owned(), v.id.clone());
-                    addons::tile(
-                        k,
-                        format!("{id}-{name}-v-{}", v.id),
-                        addons::tile_line(
-                            addons::what_of(vec![
-                                words(day.clone(), SIZE_UI, LEADING, k.fg),
-                                addons::small(
-                                    k,
-                                    &format!("{}, changed by {}", size(v.bytes), who(&v.by)),
-                                ),
-                            ]),
-                            vec![
-                                forms::action(
-                                    k,
-                                    format!("{id}-{name}-restore-{}", v.id),
-                                    "Restore",
-                                    Kind::Fill,
-                                    true,
-                                    !part.dirty,
+                    // A line of the note's own tile, with its button under the note's.
+                    addons::tile_line(
+                        addons::what_of(vec![
+                            words(day.clone(), SIZE_UI, LEADING, k.fg),
+                            addons::small(
+                                k,
+                                &format!("{}, changed by {}", size(v.bytes), who(&v.by)),
+                            ),
+                        ]),
+                        vec![
+                            forms::action(
+                                k,
+                                format!("{id}-{name}-restore-{}", v.id),
+                                "Restore",
+                                Kind::Fill,
+                                true,
+                                !part.dirty,
+                            )
+                            .label(format!("Restore the version of {name} from {day}"))
+                            .on_press(move |app: &mut App| {
+                                run(
+                                    app,
+                                    &w,
+                                    &n,
+                                    "restore_memory_version",
+                                    w.about(&n, &[("version", &version)]),
+                                    Then::Restore,
                                 )
-                                .label(format!("Restore the version of {name} from {day}"))
-                                .on_press(move |app: &mut App| {
-                                    run(
-                                        app,
-                                        &w,
-                                        &n,
-                                        "restore_memory_version",
-                                        w.about(&n, &[("version", &version)]),
-                                        Then::Restore,
-                                    )
-                                }),
-                            ],
-                        ),
-                        Vec::new(),
+                            }),
+                        ],
                     )
+                    .key(format!("{id}-{name}-v-{}", v.id))
+                    .min_h(ROW_H_L)
                 })
                 .collect();
             inner
+                .gap(SPACE_2)
                 .child(addons::inline(k, "Earlier versions"))
                 .child(addons::rows(tiles).label(format!("Earlier versions of {name}")))
         }
@@ -1674,7 +1686,7 @@ fn deleted_list(part: &Part, gone: &[Deleted]) -> V {
 }
 
 /// Two-step "Forget a topic…" disclosure for a bot: dry-run preview first, then explicit confirm.
-fn forget_section(part: &Part) -> V {
+fn forget_section(cx: &Cx, part: &Part) -> V {
     let (app, k, id) = (part.app, part.k, &part.id);
     disclosure(
         app,
@@ -1704,8 +1716,6 @@ fn forget_section(part: &Part) -> V {
             let field = forms::field(app, k, &fkey, "Topic to forget", "")
                 .placeholder("Topic to forget…")
                 .max_len(200)
-                .w(0.0)
-                .grow(1.0)
                 .on_change(move |app: &mut App, _, new| {
                     app.forms.set(&fkey, new);
                     let t = target(app, &tid);
@@ -1713,7 +1723,10 @@ fn forget_section(part: &Part) -> V {
                     t.forget_error.clear();
                     t.forget_status.clear();
                 })
-                .on_submit(move |app: &mut App, _| forget_request(app, &w_submit, true));
+                .on_submit(move |app: &mut App, _| forget_request(app, &w_submit, true))
+                .build(cx)
+                .w(0.0)
+                .grow(1.0);
 
             let w_prev = part.which.clone();
             let preview_btn = forms::action(
@@ -1725,7 +1738,7 @@ fn forget_section(part: &Part) -> V {
                     "Preview"
                 },
                 Kind::Fill,
-                true,
+                false,
                 can_preview,
             )
             .on_press(move |app: &mut App| forget_request(app, &w_prev, true));

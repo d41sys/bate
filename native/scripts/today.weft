@@ -1,0 +1,9 @@
+# The Today screen with a day in it: the Brief, what waits, the runs of today and last night and
+# the spend. Light, then dark, all of it in one tall window. Run it with `--scale 1 --today`.
+size 1180 1800
+wait
+settle
+snapshot native-today-light
+dark on
+settle
+snapshot native-today-dark

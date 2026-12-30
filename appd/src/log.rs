@@ -8,7 +8,9 @@ use std::io::{self, Write};
 use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Mutex, MutexGuard, OnceLock};
+use std::thread;
+use std::time::Duration;
 
 pub const CAP_BYTES: u64 = 5 << 20;
 pub const KEEP: usize = 3;
@@ -461,6 +463,99 @@ pub fn redact_secrets(line: &str) -> String {
     out
 }
 
+/// The kind of secret `line` seems to hold, in words for the person, or `None`. It reads with
+/// the rules of [`redact_secrets`] and is less strict than the log: what a rule finds after a
+/// word, such as `basic` or `password:`, counts only if it does not read as the rest of a
+/// sentence.
+pub fn seems_secret(line: &str) -> Option<&'static str> {
+    let lower = line.to_ascii_lowercase();
+    let found = |matched: Option<Match>| match matched {
+        Some(Match::Replace { start, end }) => Some((start, end)),
+        _ => None,
+    };
+    line.char_indices().find_map(|(i, _)| {
+        if found(match_authorization(line, &lower, i))
+            .is_some_and(|(start, end)| !header_prose(&line[start..end]))
+        {
+            Some("an Authorization header")
+        } else if found(match_scheme_auth(line, &lower, i))
+            .is_some_and(|(start, end)| !plain_word(&line[start..end], true))
+        {
+            Some("a sign-in token after Basic or Bearer")
+        } else if found(match_webhook_path(line, &lower, i)).is_some_and(|(start, end)| {
+            let token = line[start..end].rsplit(':').next().unwrap_or_default();
+            !plain_word(token, false)
+        }) {
+            Some("a webhook address with its token")
+        } else if let Some((start, end)) = found(match_prefix_or_jwt(line, i)) {
+            match TOKEN_PREFIXES
+                .iter()
+                .find(|(prefix, _)| line[start..].starts_with(prefix))
+            {
+                Some((prefix, _)) => looks_random(&line[start + prefix.len()..end])
+                    .then_some("an API key or access token"),
+                None => Some("a signed token (JWT)"),
+            }
+        } else {
+            found(match_kv_secret(line, &lower, i))
+                .is_some_and(|(start, end)| !named_prose(line, start, end))
+                .then_some("a password or key written after its name")
+        }
+    })
+}
+
+/// Whether `text` reads as words of a sentence: letters, joined by no more than what joins
+/// words, with a capital inside at most once, as in `TypeScript`. A number stands alone or, with
+/// `numbered`, ends a word, as in `base64`.
+fn plain_word(text: &str, numbered: bool) -> bool {
+    // An underscore joins the words of a name; beside a digit it is a token's.
+    let digits = text.bytes().any(|b| b.is_ascii_digit());
+    text.split(|c: char| c.is_whitespace() || "-/'’.&+#,:;!?()\"`*…".contains(c))
+        .flat_map(|part| part.split(move |c| c == '_' && !digits))
+        .all(|part| {
+            let letters = part.trim_end_matches(|c: char| c.is_ascii_digit());
+            let number = part.len() - letters.len();
+            let humps = letters
+                .chars()
+                .zip(letters.chars().skip(1))
+                .filter(|(a, b)| a.is_lowercase() && b.is_uppercase())
+                .count();
+            number <= 4
+                && (number == 0 || numbered || letters.is_empty())
+                && letters.chars().all(|c| c.is_alphabetic() || !c.is_ascii())
+                && letters.chars().filter(char::is_ascii).count() <= 20
+                && humps <= 1
+        })
+}
+
+/// Whether what follows `Authorization:` is a sentence about it: more than one word, all plain.
+fn header_prose(value: &str) -> bool {
+    value.split_whitespace().nth(1).is_some() && plain_word(value, false)
+}
+
+/// Whether the value at `start..end`, written after `password:` or a like name, is the first
+/// words of a sentence: plain, not stuck to an `=`, and followed by another word. A value alone
+/// is taken for the secret.
+fn named_prose(line: &str, start: usize, end: usize) -> bool {
+    let before = line[..start].trim_end_matches(['"', '\'', '\\']);
+    let after = line[end..].trim_start_matches(['"', '\'', ',', '.', '?', '!', ':', ';', ')']);
+    !before.ends_with('=')
+        && plain_word(&line[start..end], false)
+        && after.starts_with(char::is_whitespace)
+        && after
+            .trim_start_matches(|c: char| !c.is_alphanumeric())
+            .starts_with(char::is_alphabetic)
+}
+
+/// Whether what follows a token's prefix is made as a key is, not as words are.
+fn looks_random(rest: &str) -> bool {
+    rest.bytes().any(|b| b.is_ascii_digit())
+        || rest
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .any(|run| run.len() >= 16)
+        || !plain_word(rest, false)
+}
+
 pub struct Log {
     dir: PathBuf,
     cap: u64,
@@ -615,6 +710,12 @@ pub fn redact(text: &str) -> String {
     proto::secrets::scrub(text, guard.values().map(|(n, v)| (n.as_str(), v.as_str())))
 }
 
+/// The first `chars` characters of `text`, its secrets taken out before the cut: a secret cut
+/// in two would not be found afterwards.
+pub fn redacted_head(text: &str, chars: usize) -> String {
+    redact(text).chars().take(chars).collect()
+}
+
 /// Scrubs `text` against active secrets belonging to `bot`.
 pub fn redact_for_bot(bot: &str, text: &str) -> String {
     let prefix = format!("secret:{bot}:");
@@ -683,10 +784,89 @@ pub fn write(line: &str) {
     write_level(Level::Info, line);
 }
 
+/// How long a [`Repeated`] line is counted before the count is written.
+const REPEAT: Duration = Duration::from_secs(60);
+
+/// A line that another program can cause as often as it likes: written the first time, then only
+/// how many times more, once a minute for as long as it goes on.
+pub struct Repeated {
+    line: &'static str,
+    /// How many times since it was last written; `None` when it is not being counted.
+    more: Mutex<Option<u64>>,
+}
+
+impl Repeated {
+    pub const fn new(line: &'static str) -> Repeated {
+        Repeated {
+            line,
+            more: Mutex::new(None),
+        }
+    }
+
+    pub fn write(&'static self) {
+        if !self.begins() {
+            return;
+        }
+        crate::sys::log!("{}", self.line);
+        let counting = thread::Builder::new().spawn(move || {
+            loop {
+                thread::sleep(REPEAT);
+                let Some(more) = self.counted() else {
+                    return;
+                };
+                crate::sys::log!("{} ({more} more times)", self.line);
+            }
+        });
+        if counting.is_err() {
+            *self.lock() = None;
+        }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Option<u64>> {
+        self.more.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Whether this is the first time, to be written now; any other is counted.
+    fn begins(&self) -> bool {
+        let mut more = self.lock();
+        match more.as_mut() {
+            Some(more) => {
+                *more += 1;
+                false
+            }
+            None => {
+                *more = Some(0);
+                true
+            }
+        }
+    }
+
+    /// What was counted, and the count starts again; `None` when there was nothing, and the next
+    /// time is a first one.
+    fn counted(&self) -> Option<u64> {
+        let mut more = self.lock();
+        let seen = more.take().filter(|&n| n > 0);
+        *more = seen.map(|_| 0);
+        seen
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn a_line_that_repeats_is_written_once_then_counted_until_it_stops() {
+        let line = Repeated::new("refused");
+        assert!(line.begins());
+        assert_eq!((0..500).filter(|_| line.begins()).count(), 0);
+        assert_eq!(line.counted(), Some(500));
+        assert!(!line.begins(), "it still goes on");
+        assert_eq!(line.counted(), Some(1));
+        assert_eq!(line.counted(), None);
+        assert!(line.begins(), "it had stopped");
+    }
 
     #[test]
     fn the_log_rotates_at_the_cap_and_keeps_a_bounded_number_of_files() {

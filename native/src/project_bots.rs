@@ -33,10 +33,13 @@ pub fn body(app: &App, cx: &Cx, k: &Tokens, project: &Project) -> V {
         .bots
         .iter()
         .filter(|id| {
-            app.state
-                .bots
-                .iter()
-                .any(|b| &b.id == *id && b.agent.as_ref().is_some_and(|a| !a.is_empty()))
+            app.state.bots.iter().any(|b| {
+                // Only an agent run directly (`cli`) is left without them.
+                &b.id == *id
+                    && b.agent
+                        .as_ref()
+                        .is_some_and(|a| a.first().is_some_and(|w| w == "cli"))
+            })
         })
         .map(|id| bot_label(app, id))
         .collect();
@@ -49,7 +52,7 @@ pub fn body(app: &App, cx: &Cx, k: &Tokens, project: &Project) -> V {
         flow.p(note(
             k,
             &format!(
-                "{}: an installed agent gets neither the project's instructions nor its notes.",
+                "{}: an agent run this way is not given the project's notes, and may not be given its instructions.",
                 agents.join(", ")
             ),
         ));
@@ -88,5 +91,5 @@ pub fn body(app: &App, cx: &Cx, k: &Tokens, project: &Project) -> V {
                 .on_press(move |app: &mut App| projects::open_dialog(app, Some(&owned), "pbots:")),
         ),
     );
-    addons::page_body("pbots-page", THREAD_W, flow.col()).children(projects::dialog(app, cx, k))
+    crate::panel::page("pbots-page", flow.flush().col()).children(projects::dialog(app, cx, k))
 }

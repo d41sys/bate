@@ -11,13 +11,13 @@ use crate::app::App;
 use crate::brand_icons::{BrandNamespace, brand_glyph};
 use crate::controls::words;
 use crate::forms::{self, Kind};
+use crate::panel::page;
 use crate::resource::Resource;
-use crate::routines::page;
 use crate::state::Bot;
 use crate::tokens::*;
 use serde::Deserialize;
 use serde_json::json;
-use weft::{Align, Cx, El, Role, col, row};
+use weft::{Align, Cx, El, col, el, row};
 
 type V = El<App>;
 
@@ -201,24 +201,21 @@ fn remove_chat(app: &mut App, bot: &str, kind: &str, chat: &str) {
 }
 
 /// The screen's body, under its header.
-pub fn body(app: &App, _cx: &Cx, k: &Tokens, bot: &Bot) -> V {
+pub fn body(app: &App, cx: &Cx, k: &Tokens, bot: &Bot) -> V {
     let pages = &app.state.pages;
     let list = key(&bot.id, "list");
     let channels = channels_of(app, &bot.id);
     let mut flow = Flow::new();
     flow.push(
-        SPACE_5,
-        SPACE_1,
-        words("Channels", SIZE_UI, LEADING, k.fg_muted)
-            .weight(500)
-            .role(Role::Heading),
+        SPACE_4,
+        SPACE_2,
+        words(
+            "Write to this bot from a chat app. It answers when its turn ends; what it asks you is still answered here.",
+            SIZE_UI,
+            LEADING,
+            k.fg_muted,
+        ),
     );
-    flow.p(words(
-        "Write to this bot from a chat app. It answers when its turn ends; what it asks you is still answered here.",
-        SIZE_UI,
-        LEADING,
-        k.fg,
-    ));
     if channels.is_none() && pages.error(&list).is_none() {
         flow.p(addons::note(k, "Loading…"));
     }
@@ -226,59 +223,52 @@ pub fn body(app: &App, _cx: &Cx, k: &Tokens, bot: &Bot) -> V {
         flow.p(addons::error_line(k, why).key("channels-error"));
     }
     for c in channels.iter().flatten() {
-        one(&mut flow, app, k, bot, c);
+        flow.push(SPACE_4, 0.0, one(cx, app, k, bot, c));
     }
-    page("channels-page", flow.col())
+    page("channels-page", flow.flush().col())
 }
 
-/// One kind's `<form class="fields stack">`: its blocks are the page's, so that their margins
-/// collapse with those of the blocks around them.
-fn one(flow: &mut Flow, app: &App, k: &Tokens, bot: &Bot, c: &Channel) {
+/// One chat app: its name over a card with the token, what can be done with it, the code of a
+/// pairing and the chats that may write.
+fn one(cx: &Cx, app: &App, k: &Tokens, bot: &Bot, c: &Channel) -> V {
     let name = name_of(&c.kind);
     let (token, kind, bot_id) = (
         key(&bot.id, &format!("token-{}", c.kind)),
         c.kind.clone(),
         bot.id.clone(),
     );
+    let head = row()
+        .gap(SPACE_2)
+        .align(Align::Center)
+        .children(brand_glyph(
+            BrandNamespace::Channel,
+            &c.kind,
+            ICON,
+            k.fg_muted,
+        ))
+        .child(forms::heading(k, name));
+    let mut card = col()
+        .key(format!("channels-{kind}"))
+        .pad(SPACE_4)
+        .gap(SPACE_3)
+        .radius(RADIUS_L)
+        .fill(k.bg_card);
+
     let typed = app.forms.value(&token, "").to_owned();
     let can = !typed.trim().is_empty();
     let (b, kd, tk) = (bot_id.clone(), kind.clone(), token.clone());
-    let heading = match brand_glyph(BrandNamespace::Channel, &c.kind, ICON, k.fg_muted) {
-        Some(mark) => row()
-            .gap(SPACE_2)
-            .align(Align::Center)
-            .child(mark)
-            .child(words(format!("{name} bot token"), SIZE_UI, LEADING, k.fg)),
-        None => words(format!("{name} bot token"), SIZE_UI, LEADING, k.fg),
-    };
-    let mut field_col = col().gap(SPACE_1).child(heading).child(
-        forms::field(app, k, &token, &format!("{name} bot token"), "")
-            .masked(true)
-            .placeholder(if c.has_token { "saved" } else { "" })
-            .on_submit(move |app: &mut App, _| {
-                let text = app.forms.value(&tk, "").to_owned();
-                if !text.trim().is_empty() {
-                    set_token(app, &b, &kd, &text);
-                }
-            }),
-    );
-    if c.has_token {
-        field_col = field_col.child(addons::inline(
-            k,
-            "A saved token is never shown again; enter a new one to change it.",
-        ));
-    }
-    if let Some(why) = app.state.pages.saves.error(&token) {
-        field_col = field_col.child(addons::inline_error(k, why));
-    }
-    flow.push(SPACE_3, SPACE_3, field_col);
-
-    let mut actions = weft::wrap_row()
-        .gap(SPACE_2)
-        .line_gap(SPACE_2)
-        .align(Align::Center);
+    let field = forms::field(app, k, &token, &format!("{name} bot token"), "")
+        .masked(true)
+        .placeholder(if c.has_token { "saved" } else { "" })
+        .on_submit(move |app: &mut App, _| {
+            let text = app.forms.value(&tk, "").to_owned();
+            if !text.trim().is_empty() {
+                set_token(app, &b, &kd, &text);
+            }
+        })
+        .build(cx);
     let (b, kd, tk) = (bot_id.clone(), kind.clone(), token.clone());
-    actions = actions.child(crate::routines::go_button(
+    let save = crate::routines::go_button(
         k,
         &format!("channels-{kind}-save"),
         "Save",
@@ -287,7 +277,34 @@ fn one(flow: &mut Flow, app: &App, k: &Tokens, bot: &Bot, c: &Channel) {
             let text = app.forms.value(&tk, "").to_owned();
             set_token(app, &b, &kd, &text);
         },
-    ));
+    );
+    let mut given = col()
+        .gap(SPACE_1)
+        .child(words("Bot token", SIZE_UI, LEADING, k.fg))
+        .child(
+            row()
+                .gap(SPACE_2)
+                .align(Align::Center)
+                .child(field.w(0.0).grow(1.0))
+                .child(save),
+        );
+    if c.has_token {
+        given = given.child(addons::small(
+            k,
+            "A saved token is never shown again; enter a new one to change it.",
+        ));
+    }
+    if let Some(why) = app.state.pages.saves.error(&token) {
+        given = given.child(addons::small_error(k, why));
+    }
+    card = card.child(given);
+    if let Some(error) = &c.error {
+        card = card.child(addons::error_line(
+            k,
+            &format!("{name} is not connected: {error}"),
+        ));
+    }
+
     let code = app
         .channels
         .code
@@ -295,23 +312,60 @@ fn one(flow: &mut Flow, app: &App, k: &Tokens, bot: &Bot, c: &Channel) {
         .filter(|code| code.kind == c.kind && c.pairing)
         .map(|code| (code, seconds_left(code.expires_at, app.now)))
         .filter(|(_, left)| *left > 0);
-    if c.has_token {
-        let (b, kd) = (bot_id.clone(), kind.clone());
-        actions = actions.child(
-            forms::action(
-                k,
-                format!("channels-{kind}-remove"),
-                "Remove",
-                Kind::Fill,
-                false,
-                true,
-            )
-            .label(format!("Remove the {name} token"))
-            .on_press(move |app: &mut App| remove_token(app, &b, &kd)),
+    if let Some((code, left)) = &code {
+        card = card.child(
+            col()
+                .gap(SPACE_2)
+                .child(words(
+                    format!(
+                        "Send this code to the bot in {name} ({} left):",
+                        clock(*left)
+                    ),
+                    SIZE_UI,
+                    LEADING,
+                    k.fg,
+                ))
+                .child(forms::code(k, &format!("channels-{kind}-code"), &code.code)),
         );
+    }
+    if !c.chats.is_empty() {
+        let rows = c.chats.iter().map(|chat| {
+            let (b, kd, id) = (bot_id.clone(), kind.clone(), chat.chat.clone());
+            addons::tile_line(
+                addons::what_of(vec![words(&chat.name, SIZE_UI, LEADING, k.fg)]),
+                vec![
+                    forms::action(
+                        k,
+                        format!("channels-{kind}-chat-{}-remove", chat.chat),
+                        "Remove",
+                        Kind::Fill,
+                        true,
+                        true,
+                    )
+                    .label(format!("Remove {}", chat.name))
+                    .on_press(move |app: &mut App| remove_chat(app, &b, &kd, &id)),
+                ],
+            )
+            .key(format!("channels-{kind}-chat-{}", chat.chat))
+            .min_h(ROW_H)
+        });
+        card = card.child(
+            col()
+                .child(addons::small(k, "Chats that may write"))
+                .children(rows),
+        );
+    } else if c.has_token {
+        card = card.child(addons::note(
+            k,
+            "No chat is paired yet. Choose Pair a chat, then send the code to the bot.",
+        ));
+    }
+
+    let mut buttons = Vec::new();
+    if c.has_token {
         if code.is_none() {
             let (b, kd) = (bot_id.clone(), kind.clone());
-            actions = actions.child(
+            buttons.push(
                 forms::action(
                     k,
                     format!("channels-{kind}-pair"),
@@ -323,74 +377,38 @@ fn one(flow: &mut Flow, app: &App, k: &Tokens, bot: &Bot, c: &Channel) {
                 .on_press(move |app: &mut App| pair(app, &b, &kd)),
             );
         }
+        if let Some(saved) = forms::saved(app, k, &token) {
+            buttons.push(saved.key(format!("channels-{kind}-saved")));
+        }
+        // What takes away is apart from the rest, at the end.
+        buttons.push(el().grow(1.0));
+        let (b, kd) = (bot_id.clone(), kind.clone());
+        buttons.push(
+            forms::action(
+                k,
+                format!("channels-{kind}-remove"),
+                "Remove token",
+                Kind::Danger,
+                false,
+                true,
+            )
+            .label(format!("Remove the {name} token"))
+            .on_press(move |app: &mut App| remove_token(app, &b, &kd)),
+        );
     }
-    if let Some(saved) = forms::saved(app, k, &token) {
-        actions = actions.child(saved.key(format!("channels-{kind}-saved")));
+    if !c.has_token
+        && let Some(saved) = forms::saved(app, k, &token)
+    {
+        buttons.push(saved.key(format!("channels-{kind}-saved")));
     }
-    flow.push(SPACE_3, 0.0, actions);
+    if !buttons.is_empty() {
+        card = card.child(forms::actions(buttons));
+    }
     if let Some((_, at)) = &app.channels.pairing
         && at.contains(&format!("pair-{kind}-"))
         && let Some(why) = app.state.pages.saves.error(at)
     {
-        flow.p(addons::error_line(k, why));
-    }
-    if let Some((code, left)) = &code {
-        flow.p(words(
-            format!(
-                "Send this code to the bot in {name} ({} left):",
-                clock(*left)
-            ),
-            SIZE_UI,
-            LEADING,
-            k.fg,
-        ));
-        flow.push(
-            0.0,
-            0.0,
-            forms::code(k, &format!("channels-{kind}-code"), &code.code),
-        );
-    }
-    if let Some(error) = &c.error {
-        flow.p(addons::error_line(
-            k,
-            &format!("{name} is not connected: {error}"),
-        ));
-    }
-    if c.has_token && c.chats.is_empty() {
-        flow.p(addons::note(
-            k,
-            "No chat is paired yet. Choose Pair a chat, then send the code to the bot.",
-        ));
-    }
-    if !c.chats.is_empty() {
-        let tiles = c
-            .chats
-            .iter()
-            .map(|chat| {
-                let (b, kd, id) = (bot_id.clone(), kind.clone(), chat.chat.clone());
-                addons::tile(
-                    k,
-                    format!("channels-{kind}-chat-{}", chat.chat),
-                    addons::tile_line(
-                        addons::what(k, &chat.name, Vec::new()),
-                        vec![
-                            forms::action(
-                                k,
-                                format!("channels-{kind}-chat-{}-remove", chat.chat),
-                                "Remove",
-                                Kind::Fill,
-                                true,
-                                true,
-                            )
-                            .label(format!("Remove {}", chat.name))
-                            .on_press(move |app: &mut App| remove_chat(app, &b, &kd, &id)),
-                        ],
-                    ),
-                    Vec::new(),
-                )
-            })
-            .collect();
-        flow.p(addons::rows(tiles));
+        card = card.child(addons::error_line(k, why));
     }
     if let Some(why) = app
         .state
@@ -398,8 +416,9 @@ fn one(flow: &mut Flow, app: &App, k: &Tokens, bot: &Bot, c: &Channel) {
         .saves
         .error(&key(&bot.id, &format!("chat-{kind}")))
     {
-        flow.p(addons::error_line(k, why));
+        card = card.child(addons::error_line(k, why));
     }
+    col().gap(SPACE_2).child(head).child(card)
 }
 
 #[cfg(test)]

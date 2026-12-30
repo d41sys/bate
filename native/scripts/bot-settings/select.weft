@@ -1,8 +1,9 @@
 # The bot's Check, a select, with its list open: off, its own model, the models and a bot of its
 # project. Light, then dark. Run it with `--scale 1 --bot-settings`.
 size 900 760
-press page-menu
-press page-menu-list:4
+press panel-toggle
+settle
+press page-menu-list:3
 wait
 settle
 scroll bot-settings 200

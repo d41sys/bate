@@ -1,3 +1,5 @@
+import { pauseReport, type PausedAll } from "./routines.ts";
+import { agentNotes } from "./agents";
 import { type ReactNode, StrictMode, useEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
@@ -301,8 +303,12 @@ function App() {
     addEventListener("bate-open-bot", onOpen);
     return () => removeEventListener("bate-open-bot", onOpen);
   }, []);
-  // One bot's, or (no `bot`) every bot's.
-  const setPaused = (paused: boolean, id?: string) => request("set_paused", { bot: id, paused }).catch((e: Error) => setError(e.message));
+  // One bot's, or (no `bot`) every bot's; of every bot's, what it could not change is shown.
+  const setPaused = (paused: boolean, id?: string) =>
+    request<Partial<PausedAll>>("set_paused", { bot: id, paused }).then(
+      (done) => !id && setError(pauseReport(done as PausedAll, (bot) => bots.find((b) => b.id === bot)?.name ?? bot)),
+      (e: Error) => setError(e.message),
+    );
   const choices: Choice[] = [
     ...projects.map((p) => ({ group: "Projects", label: p.name, run: () => openProject(p.id!) })),
     ...bots.map((b) => ({ group: "Bots", label: b.name, bot: b, run: () => openBot(b.id) })),
@@ -539,6 +545,8 @@ function App() {
                 {(conversation, show, offerCompact) => <Chat
                   key={`${bot.id}-${conversation}-${connection}`}
                   bot={bot}
+                  bots={bots}
+                  go={(other, theirs) => openBot(other, "chat", theirs)}
                   conversation={conversation}
                   onFork={show}
                   offerCompact={offerCompact}
@@ -548,9 +556,9 @@ function App() {
                   showFile={inShell ? (path) => setShown({ bot: bot.id, path }) : undefined}
                   // So does the diff of what the bot changed.
                   showChanges={inShell ? () => setShown({ changes: { bot: bot.id, conversation } }) : undefined}
-                  // An installed agent chooses its own model.
+                  // An installed agent's models are those it lists, once it has.
                   // With no way to reach a model there is the sign-in instead; an installed agent needs none.
-                  model={bot.agent || needed ? undefined : <Model key={bot.id} bot={bot} bots={bots} />}
+                  model={(bot.agent ? bot.agentModels?.models.length : !needed) ? <Model key={bot.id} bot={bot} bots={bots} /> : undefined}
                   signIn={needed && !bot.agent ? () => { setSetupLater(false); setView(undefined); } : undefined}
                   start={first?.bot === bot.id ? first.message : ""}
                   started={() => setFirst(undefined)}
@@ -564,7 +572,7 @@ function App() {
             {view.tab === "routines" && <Routines key={`${bot.id}-${connection}`} bot={bot.id} />}
             {view.tab === "memory" && (
               <>
-                {bot.agent && <p className="banner" role="status">An installed agent keeps its own memory: these notes, and the project's notes and instructions, do not reach it.</p>}
+                {bot.agent && <p className="banner" role="status">{agentNotes(bot.agent)}</p>}
                 <Memory key={`${bot.id}-${connection}`} target={{ bot: bot.id }} title={`${bot.name}'s notes`} />
                 {bot.project && <Memory key={`${bot.project.id}-${connection}`} target={{ projectId: bot.project.id }} title="Project notes" />}
               </>

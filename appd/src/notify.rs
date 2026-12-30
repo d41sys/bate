@@ -1,7 +1,7 @@
 //! Notification policy tuned against alert fatigue (`SA-3`):
-//! - Defaults to `approvals_only` when the window is unfocused.
+//! - Defaults to `approvals_only`, which also tells of a routine that failed or did not run.
 //! - Enforces quiet hours (`22:00`–`08:00` local time by default, wrapping midnight cleanly).
-//! - Suppresses notifications while the Control Room window has focus or when level is `silent`.
+//! - Holds back what comes in quiet hours or a snooze, to tell it when they end (`core/told.rs`).
 
 use serde::{Deserialize, Serialize};
 
@@ -43,9 +43,9 @@ impl NotificationLevel {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EventKind {
     Approval,
+    /// A routine failed, stopped at a limit or did not run.
+    Trouble,
     Brief,
-    #[cfg(test)]
-    Info,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -119,23 +119,29 @@ pub fn is_snoozed(policy: &Policy, now_ms: u64) -> bool {
     policy.snooze_until_ms > now_ms
 }
 
-/// Decides whether an OS/push notification should fire for `kind`.
-pub fn should_notify(
-    policy: &Policy,
-    kind: EventKind,
-    window_focused: bool,
-    now_minutes: u16,
-    now_ms: u64,
-) -> bool {
-    if window_focused || is_snoozed(policy, now_ms) || in_quiet_hours(policy, now_minutes) {
-        return false;
-    }
-    match policy.level {
+/// When the person is told of something.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum When {
+    Now,
+    /// Quiet hours or a snooze hold it back.
+    Later,
+    /// The level leaves it out.
+    Never,
+}
+
+/// When the person is told of a `kind` that comes at `now_ms`.
+pub fn when(policy: &Policy, kind: EventKind, now_minutes: u16, now_ms: u64) -> When {
+    let wanted = match policy.level {
         NotificationLevel::Silent => false,
-        NotificationLevel::ApprovalsOnly => kind == EventKind::Approval,
-        NotificationLevel::BriefsAndApprovals => {
-            matches!(kind, EventKind::Approval | EventKind::Brief)
-        }
+        NotificationLevel::ApprovalsOnly => kind != EventKind::Brief,
+        NotificationLevel::BriefsAndApprovals => true,
+    };
+    if !wanted {
+        When::Never
+    } else if is_snoozed(policy, now_ms) || in_quiet_hours(policy, now_minutes) {
+        When::Later
+    } else {
+        When::Now
     }
 }
 
@@ -164,87 +170,35 @@ mod tests {
         let late_night = 23 * 60 + 15;
         let early_morning = 6 * 60 + 30;
 
-        // Focused window never notifies.
-        assert!(!should_notify(
-            &p,
-            EventKind::Approval,
-            true,
-            midday,
-            now_ms
-        ));
-        // Unfocused at midday: approvals notify, briefs & info stay quiet under approvals_only.
-        assert!(should_notify(
-            &p,
-            EventKind::Approval,
-            false,
-            midday,
-            now_ms
-        ));
-        assert!(!should_notify(&p, EventKind::Brief, false, midday, now_ms));
-        assert!(!should_notify(&p, EventKind::Info, false, midday, now_ms));
+        let at = |policy: &Policy, kind, minutes| when(policy, kind, minutes, now_ms);
+        for kind in [EventKind::Approval, EventKind::Trouble] {
+            assert_eq!(at(&p, kind, midday), When::Now);
+            // Quiet hours hold it back, across midnight: 22:00 is quiet, 08:00 is not.
+            for quiet in [late_night, early_morning, 22 * 60] {
+                assert_eq!(at(&p, kind, quiet), When::Later, "{quiet}");
+            }
+            assert_eq!(at(&p, kind, 8 * 60), When::Now);
+        }
+        assert_eq!(at(&p, EventKind::Brief, midday), When::Never);
 
-        // Quiet hours suppress notifications across midnight.
-        assert!(!should_notify(
-            &p,
-            EventKind::Approval,
-            false,
-            late_night,
-            now_ms
-        ));
-        assert!(!should_notify(
-            &p,
-            EventKind::Approval,
-            false,
-            early_morning,
-            now_ms
-        ));
-        // Boundary: 22:00 is quiet, 08:00 is outside quiet hours.
-        assert!(!should_notify(
-            &p,
-            EventKind::Approval,
-            false,
-            22 * 60,
-            now_ms
-        ));
-        assert!(should_notify(
-            &p,
-            EventKind::Approval,
-            false,
-            8 * 60,
-            now_ms
-        ));
-
-        // briefs_and_approvals lets briefs through outside quiet hours.
-        let p2 = Policy {
+        let briefs = Policy {
             level: NotificationLevel::BriefsAndApprovals,
             ..p.clone()
         };
-        assert!(should_notify(&p2, EventKind::Brief, false, midday, now_ms));
-        assert!(!should_notify(&p2, EventKind::Info, false, midday, now_ms));
+        assert_eq!(at(&briefs, EventKind::Brief, midday), When::Now);
 
-        // silent suppresses everything even outside quiet hours.
         let silent = Policy {
             level: NotificationLevel::Silent,
             ..p
         };
-        assert!(!should_notify(
-            &silent,
-            EventKind::Approval,
-            false,
-            midday,
-            now_ms
-        ));
-        assert!(!should_notify(
-            &silent,
-            EventKind::Brief,
-            false,
-            midday,
-            now_ms
-        ));
+        for kind in [EventKind::Approval, EventKind::Trouble, EventKind::Brief] {
+            assert_eq!(at(&silent, kind, midday), When::Never);
+            assert_eq!(at(&silent, kind, late_night), When::Never);
+        }
     }
 
     #[test]
-    fn snooze_suppresses_notifications_until_expiry_and_serde_defaults_missing_field() {
+    fn snooze_holds_notifications_until_expiry_and_serde_defaults_missing_field() {
         let now_ms = 1_700_000_000_000;
         let midday = 12 * 60;
         let snoozed = Policy {
@@ -257,34 +211,10 @@ mod tests {
         assert!(is_snoozed(&snoozed, now_ms + 59_999));
         assert!(!is_snoozed(&snoozed, now_ms + 60_000));
 
-        assert!(!should_notify(
-            &snoozed,
-            EventKind::Approval,
-            false,
-            midday,
-            now_ms
-        ));
-        assert!(!should_notify(
-            &snoozed,
-            EventKind::Brief,
-            false,
-            midday,
-            now_ms + 59_999
-        ));
-        assert!(should_notify(
-            &snoozed,
-            EventKind::Approval,
-            false,
-            midday,
-            now_ms + 60_000
-        ));
-        assert!(should_notify(
-            &snoozed,
-            EventKind::Brief,
-            false,
-            midday,
-            now_ms + 60_000
-        ));
+        for kind in [EventKind::Approval, EventKind::Brief] {
+            assert_eq!(when(&snoozed, kind, midday, now_ms + 59_999), When::Later);
+            assert_eq!(when(&snoozed, kind, midday, now_ms + 60_000), When::Now);
+        }
 
         // JSON field name is camelCase `snoozeUntilMs`, and older JSON without it defaults to 0.
         let encoded = serde_json::to_value(&snoozed).unwrap();

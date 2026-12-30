@@ -8,7 +8,7 @@ use native::app::{App, Screen, picture_now};
 use native::bot_settings_made_up::install;
 use native::bridge::Bridge;
 use native::fixture::{Data, Fixture};
-use native::window::{runtime, settle};
+use native::window::{rest, runtime, settle};
 use native::zone::Zone;
 use serde_json::Value;
 
@@ -20,8 +20,14 @@ pub fn k(id: &str, name: &str) -> String {
 /// The window on the made-up service that answers a bot's Settings, with `bot`'s Settings open
 /// and everything it reads in.
 pub fn settings(bot: &str) -> World {
+    settings_where(bot, |_| {})
+}
+
+/// As `settings`, of a service that answers as `change` has it.
+pub fn settings_where(bot: &str, change: impl FnOnce(&Fixture)) -> World {
     let service = Fixture::start(Data::sample());
     install(&service);
+    change(&service);
     let app = App::new(
         Bridge::start(service.socket().to_path_buf()),
         Zone::Fixed(0),
@@ -36,14 +42,14 @@ pub fn settings(bot: &str) -> World {
             && a.state.attention.is_some()
             && a.state.idle()
     });
-    rt.finish_rows();
+    rest(&mut rt);
     let mut w = World { rt, service };
     let id = bot.to_owned();
     assert!(w.rt.press_key(&format!("bot-{bot}")));
     settle(&mut w.rt, move |a| {
         a.state.loaded && a.state.open.as_ref().is_some_and(|o| o.bot == id) && a.state.idle()
     });
-    w.rt.finish_rows();
+    rest(&mut w.rt);
     go_page(&mut w, SETTINGS_PAGE);
     let id = bot.to_owned();
     settle(&mut w.rt, move |a| {
@@ -52,7 +58,7 @@ pub fn settings(bot: &str) -> World {
             .all(|n| a.state.pages.get(&k(&id, n)).is_some())
             && a.state.idle()
     });
-    w.rt.finish_rows();
+    rest(&mut w.rt);
     assert_eq!(w.rt.state().screen, Screen::BotSettings);
     w
 }
@@ -97,7 +103,7 @@ pub fn replace(w: &mut World, key: &str, words: &str) {
     } else {
         assert!(w.rt.type_text(words));
     }
-    w.rt.finish_rows();
+    rest(&mut w.rt);
 }
 
 pub fn node(w: &mut World, key: &str) -> Value {
@@ -120,7 +126,7 @@ pub fn bot_is(w: &mut World, holds: impl Fn(&native::state::Bot) -> bool + 'stat
     settle(&mut w.rt, move |a| {
         a.bot().is_some_and(&holds) && a.state.idle()
     });
-    w.rt.finish_rows();
+    rest(&mut w.rt);
 }
 
 pub fn saved(w: &mut World, key: &str) {
@@ -128,7 +134,7 @@ pub fn saved(w: &mut World, key: &str) {
     settle(&mut w.rt, move |a| {
         a.state.pages.saves.saved(&key) && a.state.idle()
     });
-    w.rt.finish_rows();
+    rest(&mut w.rt);
 }
 
 pub fn failed(w: &mut World, key: &str) {
@@ -136,7 +142,7 @@ pub fn failed(w: &mut World, key: &str) {
     settle(&mut w.rt, move |a| {
         a.state.pages.saves.error(&key).is_some() && a.state.idle()
     });
-    w.rt.finish_rows();
+    rest(&mut w.rt);
     assert!(
         w.rt.state().state.error.is_none(),
         "a refusal is shown by its control, not in the banner"

@@ -16,6 +16,11 @@ test("each kind that is asked about once has buttons; a kind asked about every t
   for (const kind of ["apple_change", undefined, "something_new"]) assert.equal(noticeFor("A", ask({ kind })).actions, false, String(kind));
 });
 
+test("a card with text of its own to read has no buttons in a notification, which shows none of it", () => {
+  assert.equal(noticeFor("A", ask({ kind: "write", detail: "Owes Bo 12 EUR." })).actions, false);
+  assert.equal(noticeFor("A", ask({ kind: "write", detail: "Owes\u202E Bo" })).actions, false);
+});
+
 test("a question without both plain choices has no buttons", () => {
   assert.equal(noticeFor("A", ask({ options: ["Approve"] })).actions, false);
   assert.equal(noticeFor("A", ask({ options: ["Deny", "Maybe"] })).actions, false);

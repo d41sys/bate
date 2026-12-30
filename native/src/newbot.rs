@@ -22,8 +22,7 @@ use crate::view::avatar;
 use serde_json::json;
 use std::path::Path;
 use weft::{
-    Align, ColorExt, Cx, El, Justify, OpenOptions, Placement, Role, Shadow, Track, col, el,
-    overlay, row, text, wrap_row,
+    Align, Cx, El, Justify, OpenOptions, Role, Shadow, Track, col, el, row, text, wrap_row,
 };
 
 type V = El<App>;
@@ -161,12 +160,12 @@ fn import(app: &mut App) {
 /// How many cards fit in a row of the page's column (`repeat(auto-fit, minmax(--popover-w, 1fr))`).
 fn columns(cx: &Cx) -> usize {
     let (w, _) = cx.size();
-    let room = (w - SIDE_W - SPACE_2 - 2.0 * SPACE_5).clamp(0.0, THREAD_W);
+    let room = (w - crate::view::side_taken(cx) - SPACE_2 - 2.0 * SPACE_5).clamp(0.0, THREAD_W);
     (((room + SPACE_2) / (POPOVER_W + SPACE_2)).floor() as usize).max(1)
 }
 
 /// `.starters button`: a bot's face, its name and what it is for. The card that is the form's
-/// start is on the current fill, ringed in the main colour.
+/// start is on the current fill.
 fn card(app: &App, k: &Tokens, name: &str, purpose: &str, icon: &str) -> V {
     let on = typed(app, NAME) == name && typed(app, PURPOSE) == purpose;
     let face = Bot {
@@ -175,7 +174,7 @@ fn card(app: &App, k: &Tokens, name: &str, purpose: &str, icon: &str) -> V {
         ..Bot::default()
     };
     let (name_, purpose_, icon_) = (name.to_owned(), purpose.to_owned(), icon.to_owned());
-    let mut b = controls::button(k, key_of("card", name), name, false)
+    controls::button(k, key_of("card", name), name, false)
         .checked(on)
         .w_full()
         .h_full()
@@ -200,11 +199,7 @@ fn card(app: &App, k: &Tokens, name: &str, purpose: &str, icon: &str) -> V {
                 .grow(1.0)
                 .child(words(name, SIZE_UI, LEADING, k.fg))
                 .child(words(purpose, SIZE_SMALL, LEADING, k.fg_muted)),
-        );
-    if on {
-        b = b.shadow(Shadow::inset(0.0, 0.0, 0.0, SPACE_0, k.ink));
-    }
-    b
+        )
 }
 
 /// `.starters`: the cards in a grid of the columns that fit.
@@ -271,13 +266,6 @@ fn picker(app: &App, k: &Tokens) -> V {
     cells
 }
 
-/// `h2`: a quiet heading.
-fn heading(k: &Tokens, s: &str) -> V {
-    words(s, SIZE_UI, LEADING, k.fg_muted)
-        .weight(500)
-        .role(Role::Heading)
-}
-
 fn gap(h: f32) -> V {
     el().h(h).shrink(0.0)
 }
@@ -285,26 +273,7 @@ fn gap(h: f32) -> V {
 /// `form button`: the one action the form is for, on the main colour; with no name yet it is grey
 /// with quiet words, never dimmed.
 fn create_button(k: &Tokens, enabled: bool) -> V {
-    let (fill, hover, ink) = if enabled {
-        (k.ink, k.ink.mix(k.bg, 0.16), k.on_ink)
-    } else {
-        (k.fill(), k.fill(), k.fg_muted)
-    };
-    let b = controls::button(k, "newbot-create".to_owned(), "Create", false)
-        .h(CONTROL_H)
-        .pad_xy(SPACE_3, 0.0)
-        .fill(fill)
-        .justify(Justify::Center)
-        .child(
-            words("Create", SIZE_UI, LEADING, ink)
-                .weight(500)
-                .max_lines(1),
-        );
-    if enabled {
-        b.hover_fill(hover).on_press(create)
-    } else {
-        b.disabled(true)
-    }
+    controls::action(k, "newbot-create", "Create", Kind::Primary, false, enabled).on_press(create)
 }
 
 /// The screen's body, under its header.
@@ -312,24 +281,26 @@ pub fn body(app: &App, cx: &Cx, k: &Tokens) -> V {
     let named = !typed(app, NAME).trim().is_empty();
     let busy = app.state.pages.saves.busy(CREATE) || app.state.pages.saves.busy(SET);
     let mut form = col()
-        .child(heading(k, "Or write your own"))
+        .child(crate::forms::heading(k, "Or write your own"))
         .child(gap(SPACE_3))
         .child(labelled(
             k,
             "Name",
             forms::field(app, k, NAME, "Name", "")
-                .w_full()
                 .max_len(80)
-                .on_submit(|app: &mut App, _| create(app)),
+                .on_submit(|app: &mut App, _| create(app))
+                .build(cx)
+                .w_full(),
         ))
         .child(gap(SPACE_3))
         .child(labelled(
             k,
             "Purpose",
             forms::area(app, k, PURPOSE, "Purpose", "", 3)
-                .w_full()
                 .max_len(8000)
-                .placeholder("What this bot is for and how it should answer"),
+                .placeholder("What this bot is for and how it should answer")
+                .build(cx)
+                .w_full(),
         ))
         .child(gap(SPACE_3))
         .child(labelled(k, "Icon", picker(app, k)))
@@ -339,7 +310,7 @@ pub fn body(app: &App, cx: &Cx, k: &Tokens) -> V {
         form = form.child(error.key("newbot-error"));
     }
     let mut import = col()
-        .child(heading(k, "Or import a bot from a file"))
+        .child(crate::forms::heading(k, "Or import a bot from a file"))
         .child(gap(SPACE_2))
         .child(words(
             "A file made by Export bot, in a bot's settings.",
@@ -359,7 +330,7 @@ pub fn body(app: &App, cx: &Cx, k: &Tokens) -> V {
     }
     let mut page = col()
         .child(gap(SPACE_5 - SPACE_2))
-        .child(heading(k, "Start from a card"))
+        .child(crate::forms::heading(k, "Start from a card"))
         .child(gap(SPACE_2))
         .child(cards(app, cx, k))
         .child(gap(SPACE_5))
@@ -368,7 +339,7 @@ pub fn body(app: &App, cx: &Cx, k: &Tokens) -> V {
         .child(import)
         .child(gap(SPACE_5));
     if let Some(over) = sheet(app, cx, k) {
-        page = page.child(over);
+        page = page.children(over);
     }
     forms::page("newbot", THREAD_W, page)
 }
@@ -377,10 +348,8 @@ pub fn body(app: &App, cx: &Cx, k: &Tokens) -> V {
 const MADE_BY: &str = "A file you chose on this Mac. Bate cannot tell who made it.";
 
 /// `.sheet > form`: what the file holds, before anything is made, and Import or Cancel.
-fn sheet(app: &App, cx: &Cx, k: &Tokens) -> Option<V> {
+fn sheet(app: &App, cx: &Cx, k: &Tokens) -> Option<[V; 2]> {
     let (_, preview) = asked(app)?;
-    let (window_w, window_h) = cx.size();
-    let room = window_h - 2.0 * SPACE_4;
     let busy = app.state.pages.saves.busy(IMPORT);
     let h3 = |s: &str| {
         words(s, SIZE_UI, LEADING, k.fg)
@@ -388,23 +357,6 @@ fn sheet(app: &App, cx: &Cx, k: &Tokens) -> Option<V> {
             .role(Role::Heading)
     };
     let mut body = col()
-        .key("newbot-import-body")
-        .scroll_y()
-        .shrink(1.0)
-        .max_h(room - (CONTROL_H + SPACE_2 + SPACE_4))
-        .pad_xy(SPACE_5, 0.0)
-        .child(gap(SPACE_5))
-        .child(
-            words(
-                format!("Import {}", preview.name),
-                SIZE_TITLE,
-                LEADING,
-                k.fg,
-            )
-            .weight(WEIGHT_STRONG)
-            .role(Role::Heading)
-            .key("newbot-import-title"),
-        )
         .child(forms::paragraph(
             k,
             "Made as a new bot, with the usual permissions and none of the old bot's answers.",
@@ -431,72 +383,37 @@ fn sheet(app: &App, cx: &Cx, k: &Tokens) -> Option<V> {
     if let Some(error) = forms::failure(app, k, IMPORT) {
         body = body.child(error.key("newbot-import-failed").pad_xy(0.0, SPACE_2));
     }
-    let (fill, hover, ink) = if busy {
-        (k.fill(), k.fill(), k.fg_muted)
-    } else {
-        (k.ink, k.ink.mix(k.bg, 0.16), k.on_ink)
-    };
-    let go = controls::button(k, "newbot-import-go".to_owned(), "Import", false)
-        .h(CONTROL_H)
-        .pad_xy(SPACE_3, 0.0)
-        .fill(fill)
-        .justify(Justify::Center)
-        .child(
-            words("Import", SIZE_UI, LEADING, ink)
-                .weight(500)
-                .max_lines(1),
-        );
     let go = if busy {
-        go.disabled(true)
+        controls::busy(k, "newbot-import-go", "Import", false)
     } else {
-        go.hover_fill(hover).on_press(import)
+        controls::action(k, "newbot-import-go", "Import", Kind::Primary, false, true)
+            .on_press(import)
     };
-    let cancel = controls::button(k, "newbot-import-cancel".to_owned(), "Cancel", false)
-        .h(CONTROL_H)
-        .pad_xy(SPACE_3, 0.0)
-        .fill(k.tile_fill())
-        .hover_fill(k.tile_fill_hover())
-        .on_press(|app: &mut App| app.forms.set(ASKED, ""))
-        .child(words("Cancel", SIZE_UI, LEADING, k.fg).weight(500));
-    let panel = col()
-        .key("newbot-import-panel")
-        .role(Role::Dialog)
-        .label(format!("Import {}", preview.name))
-        .w_full()
-        .max_w(THREAD_W)
-        .max_h(room)
-        .fill(k.bg_raised)
-        .radius(RADIUS_L)
-        .shadows(shadow_2(k.scheme))
-        .on_press(|_: &mut App| {})
-        .child(body)
-        .child(
-            row()
-                .key("newbot-import-actions")
-                .shrink(0.0)
-                .gap(SPACE_2)
-                .align(Align::Center)
-                .pad_edges(weft::Edges {
-                    left: SPACE_5,
-                    right: SPACE_5,
-                    top: SPACE_2,
-                    bottom: SPACE_4,
-                })
-                .child(go)
-                .child(cancel),
-        );
-    Some(
-        overlay()
-            .key("newbot-import-scrim")
-            .placement(Placement::default().margin(0.0))
-            .on_dismiss(|app: &mut App| app.forms.set(ASKED, ""))
-            .size(window_w, window_h)
-            .pad(SPACE_4)
-            .fill(k.scrim)
-            .center()
-            .on_press(|app: &mut App| app.forms.set(ASKED, ""))
-            .child(panel),
+    let cancel = controls::action(
+        k,
+        "newbot-import-cancel",
+        "Cancel",
+        Kind::Ghost,
+        false,
+        true,
     )
+    .on_press(|app: &mut App| app.forms.set(ASKED, ""));
+    let actions = row()
+        .key("newbot-import-actions")
+        .gap(SPACE_2)
+        .align(Align::Center)
+        .child(cancel)
+        .child(go);
+    let ask = crate::dialog::Ask {
+        key: "newbot-import-panel".to_owned(),
+        title: format!("Import {}", preview.name),
+        body,
+        actions,
+        focus: None,
+    };
+    Some(crate::dialog::dialog(k, cx, ask, |app| {
+        app.forms.set(ASKED, "")
+    }))
 }
 
 #[cfg(test)]

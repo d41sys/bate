@@ -60,6 +60,9 @@ export function endsUnseen(frame: { type: string; bot?: string; entry?: unknown 
   return frame.type === "transcript" && !!frame.bot && frame.bot !== looking && entry?.type === "turn_end" && entry.reason !== "aborted";
 }
 
+/** `text` as it is matched: lower case, without its marks, "đ" as "d". The service's rule (`proto/src/fold.rs`). */
+export const fold = (text: string): string => text.toLowerCase().normalize("NFD").replace(/\p{M}/gu, "").replaceAll("đ", "d");
+
 /** Clamps a list selection index into `0..count - 1`, or `0` when the list is empty. */
 export const clampChoice = (at: number, count: number): number => (count <= 0 ? 0 : Math.max(0, Math.min(at, count - 1)));
 

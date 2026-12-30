@@ -1,25 +1,31 @@
 group #quick @0,0,560,340 lb="Quick Ask"
- generic @12,12,536,30
-  generic @12,17,20,20
-   text @16.63,19.5,10.74,15 t="M"
-  combobox #quick-bot @40,12,508,30 lb="Maple" tab
-   text @52,19,462,16 t="Maple"
-   image @522,20,14,14 deco
- textbox #quick-text @12,50,536,168 lb="Your question" v="Which plums keep their shape in the pan?" ph="Ask Maple…" sel=[40,40] caret=40 multi foc tab sc=0,0,0,0 end
- generic @12,226,536,64
-  generic #quick-quote @12,226,400.54,30
-   text @24,233,350.54,16 t="Selected text: “Late blue plums keep their shape in the pan.…”"
-   button #quick-quote-off @378.54,228,32,26 lb="Do not send the selected text" tab
-    image @386.54,233,16,16 deco
-  generic #quick-shot @12,260,243.04,30
-   generic @24,262,193.04,26
-    text @24,267,79.07,16 t="Screenshot of"
-    combobox #quick-window @107.07,262,109.97,26 lb="the screen" tab
-     text @119.07,267,63.97,16 t="the screen"
-     image @191.04,268,14,14 deco
-   button #quick-shot-off @221.04,262,32,26 lb="Do not send a screenshot" tab
-    image @229.04,267,16,16 deco
- generic @12,298,536,30
-  text @12,305,133.73,16 t="Enter sends, Esc closes"
-  button #quick-send @492.32,298,55.68,30 lb="Send" tab
-   text @504.32,304,31.68,18 t="Send"
+ generic @12,12,536,32
+  generic @12,18,20,20
+   text @16.63,20.5,10.74,15 t="M"
+  combobox #quick-bot @40,12,508,32 lb="Maple" tab
+   generic #quick-bot:body @52,12,461,32
+    text @52,20,461,16 t="Maple"
+   generic #quick-bot:chevron @517,14,28,28
+    image @524,21,14,14 deco
+ generic @12,52,536,276
+  generic #box-top @20,60,520,64
+   generic @20,60,520,64
+    generic #quick-quote @20,60,394.54,30
+     text @32,66,350.54,18 t="Selected text: “Late blue plums keep their shape in the pan.…”"
+     button #quick-quote-off @386.54,62,26,26 lb="Do not send the selected text" tab tip="Do not send the selected text"
+      image @392.54,68,14,14 deco
+    generic #quick-shot @20,94,238.04,30
+     generic @32,96,194.04,26
+      text @32,100,79.07,18 t="Screenshot of"
+      combobox #quick-window @115.07,96,110.97,26 lb="the screen" tab
+       generic #quick-window:body @127.07,96,63.97,26
+        text @127.07,101,63.97,16 t="the screen"
+       generic #quick-window:chevron @195.04,95,28,28
+        image @202.04,102,14,14 deco
+     button #quick-shot-off @230.04,96,26,26 lb="Do not send a screenshot" tab tip="Do not send a screenshot"
+      image @236.04,102,14,14 deco
+  textbox #quick-text @20,124,520,164 lb="Your question" v="Which plums keep their shape in the pan?" ph="Ask Maple…" sel=[40,40] caret=40 multi foc tab sc=0,0,0,0 end
+  generic @20,288,520,32
+   text @20,295,484,18 t="Enter sends, Esc closes"
+   button #quick-send @508,288,32,32 lb="Send" tab tip="Send"
+    image @517,297,14,14 deco

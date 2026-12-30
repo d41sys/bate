@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState } from "react";
+import { chatgptActions, type ChatGptSign, refusedLine, signInError } from "./chatgpt.ts";
+import { ChatGptActions } from "./ChatGptActions.tsx";
 import { Devices } from "./Devices.tsx";
 import { Group, Problem, Saved, Setting, useSaves } from "./Form.tsx";
 import { Helper } from "./Helper.tsx";
@@ -81,32 +83,48 @@ function Appearance() {
 }
 
 function ChatGpt() {
-  const [signedIn, setSignedIn] = useState<boolean>();
-  const { run, fail, error } = useSaves();
+  const [sign, setSign] = useState<ChatGptSign>();
+  const { run, fail, clear, error } = useSaves();
   useEffect(() => {
     // `run`: a failure shows, and a read that works after it takes the failure away (macOS answered).
-    const load = () => void run("load", request<{ signedIn: boolean }>("get_chatgpt").then((c) => setSignedIn(c.signedIn)));
+    const load = () => void run("load", request<ChatGptSign>("get_chatgpt").then(setSign));
     load();
     return listen((frame) => {
       if (frame.type !== "chatgpt_changed" && frame.type !== "keychain_changed") return;
-      if (typeof frame.error === "string") fail("chatgpt", frame.error);
+      if (frame.type === "chatgpt_changed") {
+        const why = signInError(frame);
+        if (why) fail("chatgpt", why);
+        else clear("chatgpt");
+      }
       load();
     });
   }, []);
+  const actions = sign && chatgptActions(sign);
+  const ran = (p: Promise<unknown>) => void run("chatgpt", p);
   return (
     <Group id="settings-chatgpt" title="ChatGPT">
-      {signedIn === undefined && !error("load") && <p className="note">Loading…</p>}
+      {sign === undefined && !error("load") && <p className="note">Loading…</p>}
       <Problem text={error("load")} />
       <KeychainNotice />
-      {signedIn === true && (
-        <Setting title="Signed in" hint="Every bot runs on your ChatGPT plan, not on the model server.">
-          <button onClick={() => run("chatgpt", request("sign_out_chatgpt"))}>Sign out</button>
+      {actions && actions.sign.length > 0 && (
+        <Setting
+          title={sign?.signedIn ? "Signed in" : "Not signed in"}
+          hint={sign?.signedIn ? "Every bot runs on your ChatGPT plan, not on the model server." : "Bots then run on your ChatGPT plan. The sign-in happens in your browser."}
+          wide
+        >
+          <div className="actions">
+            <ChatGptActions actions={actions.sign} run={ran} />
+          </div>
         </Setting>
       )}
-      {signedIn === false && (
-        <Setting title="Not signed in" hint="Bots then run on your ChatGPT plan. The sign-in happens in your browser.">
-          <button className="primary" onClick={() => run("chatgpt", request<{ url: string }>("sign_in_chatgpt").then((d) => openInBrowser(d.url)))}>Sign in with ChatGPT</button>
-        </Setting>
+      {actions && actions.waiting.length > 0 && (
+        <>
+          <p role="status">Waiting for your browser…</p>
+          {sign && refusedLine(sign) && <p className="note">{refusedLine(sign)}</p>}
+          <div className="actions">
+            <ChatGptActions actions={actions.waiting} url={sign?.signingIn} short run={ran} />
+          </div>
+        </>
       )}
       <Problem text={error("chatgpt")} />
     </Group>
@@ -214,7 +232,7 @@ function Notifications() {
       <Problem text={error("load")} />
       {policy && (
         <>
-          <Setting id="notifications-level" title="Level" hint="When Bate alerts you while the window is not in front." error={error("level")} saved={saved("level")}>
+          <Setting id="notifications-level" title="Level" hint="When Bate alerts you while the window is not in front. A problem is a routine that failed or did not run. Everything adds finished work." error={error("level")} saved={saved("level")}>
             <select
               value={policy.level}
               onChange={(e) => {
@@ -223,8 +241,8 @@ function Notifications() {
                 void run("level", request<NotificationPolicy>("set_notifications", { level }).then(apply));
               }}
             >
-              <option value="approvals_only">Approvals only</option>
-              <option value="briefs_and_approvals">Briefs and approvals</option>
+              <option value="approvals_only">Approvals and problems</option>
+              <option value="briefs_and_approvals">Everything</option>
               <option value="silent">Silent</option>
             </select>
           </Setting>
@@ -237,7 +255,7 @@ function Notifications() {
               );
             }}
           >
-            <Setting id="notifications-quiet-start" title="Quiet hours start" hint="Local 24-hour HH:MM (empty turns quiet hours off)." error={error("quiet")}>
+            <Setting id="notifications-quiet-start" title="Quiet hours start" hint="Local 24-hour HH:MM (empty turns quiet hours off). What still waits is told when they end." error={error("quiet")}>
               <input
                 className="short"
                 placeholder="22:00"

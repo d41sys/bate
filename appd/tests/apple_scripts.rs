@@ -203,3 +203,35 @@ fn mail_script_validates_action_and_recipients_before_touching_mail() {
         );
     }
 }
+
+/// What `mail read` answers, for a message with a body of `length` characters of four bytes and
+/// headers as long.
+fn read_of(length: usize) -> String {
+    let script = format!(
+        "{TEXT}\n\
+on run argv\n\
+\tset long to \"\"\n\
+\trepeat {length} times\n\
+\t\tset long to long & \"𝄞\"\n\
+\tend repeat\n\
+\treturn my messageText(long, \"2026-01-01T09:00:00\", long, long)\n\
+end run\n"
+    );
+    let out = run_osascript(&script, &[]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8(out.stdout).unwrap()
+}
+
+#[test]
+fn a_message_too_long_to_be_read_whole_says_so_first_and_fits_what_the_service_keeps() {
+    let cut = read_of(15_001);
+    assert!(cut.starts_with("NOT READ WHOLE: "), "{:.100}", cut);
+    assert!(cut.len() <= 64 << 10, "{}", cut.len());
+    let whole = read_of(15_000);
+    assert!(whole.starts_with("from\t"), "{:.100}", whole);
+    assert!(whole.len() <= 64 << 10, "{}", whole.len());
+}

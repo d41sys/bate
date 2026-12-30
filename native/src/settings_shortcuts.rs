@@ -7,7 +7,7 @@ use crate::settings::{CARET_ROOM, SHORTCUTS, Section, load_problem, loading, run
 use crate::tokens::*;
 use serde::Deserialize;
 use serde_json::json;
-use weft::El;
+use weft::{Cx, El};
 
 type V = El<App>;
 
@@ -33,14 +33,13 @@ fn save(app: &mut App, folder: &str) {
     );
 }
 
-pub fn group(app: &App, k: &Tokens) -> V {
+pub fn group(cx: &Cx, app: &App, k: &Tokens) -> V {
     let mut rows = Vec::new();
     rows.extend(loading(app, k, SHORTCUTS));
     rows.extend(load_problem(app, k, SHORTCUTS));
     if let Some(Folder { folder }) = app.state.pages.value::<Folder>(SHORTCUTS) {
         let kept = folder.clone().unwrap_or_default();
         let field = forms::field(app, k, FIELD, "Shortcuts folder", &kept)
-            .pad_xy(SPACE_3 - CARET_ROOM, 0.0)
             .placeholder("Every shortcut")
             .on_change(|app: &mut App, _, new| {
                 app.state.pages.saves.edit(&save_key());
@@ -50,6 +49,8 @@ pub fn group(app: &App, k: &Tokens) -> V {
                 let typed = app.forms.value(FIELD, "").to_owned();
                 save(app, &typed);
             })
+            .build(cx)
+            .pad_xy(SPACE_3 - CARET_ROOM, 0.0)
             .w_full();
         rows.push(with_error(
             app,
@@ -70,7 +71,7 @@ pub fn group(app: &App, k: &Tokens) -> V {
                 "Save",
                 Kind::Primary,
                 false,
-                true,
+                typed.trim() != kept,
             )
             .on_press(move |app: &mut App| save(app, &typed)),
         ];

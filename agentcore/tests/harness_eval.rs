@@ -208,8 +208,20 @@ impl Harness {
                     ref id,
                     error: None,
                 } = event
-                    && id == "auto-tok"
+                    && (id == "auto-tok" || id == "auto-keep")
                 {
+                    continue;
+                }
+                // A file is changed only once the service says its copy is stored.
+                if let Event::Keep { ref operation, .. } = event {
+                    let op = Request {
+                        id: "auto-keep".into(),
+                        op: Op::KeepResult {
+                            operation: operation.clone(),
+                            error: None,
+                        },
+                    };
+                    let _ = proto::write_frame(&mut *loop_input.lock().unwrap(), &op, MAX_OP_FRAME);
                     continue;
                 }
                 if let Event::Token { ref request, .. } = event {

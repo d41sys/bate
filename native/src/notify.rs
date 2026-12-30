@@ -7,8 +7,7 @@
 //! and nothing is posted: [`Quiet`] does nothing, [`Dock`] is macOS's own (a notification needs
 //! the app to be in a bundle, and with none it posts nothing and says so).
 
-use crate::app::{App, Screen};
-use crate::attention::needs_count;
+use crate::app::App;
 use crate::chat::Question;
 use crate::reveal::has_hidden;
 use serde::Deserialize;
@@ -118,6 +117,7 @@ pub fn notice_for(bot: &str, q: &Question) -> Notice {
         q.title.as_str(),
         target,
         q.folder.as_deref().unwrap_or(""),
+        q.detail.as_deref().unwrap_or(""),
         secret_site,
         secret_name,
     ]
@@ -160,7 +160,9 @@ pub fn notice_for(bot: &str, q: &Question) -> Notice {
             .filter(|line| !line.is_empty())
             .collect::<Vec<_>>()
             .join("\n"),
+        // A button must never allow text the notification does not show.
         actions: whole
+            && q.detail.is_none()
             && q.kind.as_deref().is_some_and(|k| BUTTONS_FOR.contains(&k))
             && plain("Approve")
             && plain("Deny"),
@@ -364,6 +366,9 @@ impl Page {
 /// chat is not in front is posted. The service sends a question's card live only; what history
 /// holds is not announced, and a question the window reads is not a line of this kind.
 pub fn observe(app: &mut App, line: &str) {
+    if line.contains("notice") && told(app, line) {
+        return;
+    }
     if !(line.contains("transcript") && line.contains("question")) {
         return;
     }
@@ -381,7 +386,7 @@ pub fn observe(app: &mut App, line: &str) {
         return;
     };
     // The chat in front of the person: only while this is the app in front is it read.
-    let front = app.shell.notifier.frontmost() && app.screen == Screen::Chat;
+    let front = app.shell.notifier.frontmost() && app.chat_in_sight();
     let looking = front
         .then(|| app.state.open.as_ref().map(|o| o.bot.as_str()))
         .flatten();
@@ -409,14 +414,56 @@ pub fn observe(app: &mut App, line: &str) {
     let _ = app.shell.notifier.post(&post);
 }
 
-/// The Dock's badge follows the conversations that need the person (the Activity screen's "Needs
-/// you"): set when the count changes, and once the service has said. It is the application's
+/// Posts what the service tells of on its own (a routine that failed or did not run, and what quiet
+/// hours held back) while Bate is not in front. When to tell is the service's to decide. False:
+/// `line` is no such notice.
+fn told(app: &App, line: &str) -> bool {
+    #[derive(Deserialize)]
+    struct Frame {
+        r#type: String,
+        kind: String,
+        bot: String,
+        title: String,
+        message: String,
+    }
+    const KINDS: [&str; 4] = ["routine_failed", "routine_missed", "question", "several"];
+    let Ok(frame) = serde_json::from_str::<Frame>(line) else {
+        return false;
+    };
+    if frame.r#type != "notice" || !KINDS.contains(&frame.kind.as_str()) {
+        return false;
+    }
+    if app.shell.notifier.frontmost() {
+        return true;
+    }
+    let (title, body) = if has_hidden([frame.title.as_str(), frame.message.as_str()]) {
+        let body = "Open Bate to read it: some characters in it cannot be seen.";
+        ("A bot needs you".to_owned(), body.to_owned())
+    } else {
+        (frame.title, frame.message)
+    };
+    // The routine or the question told of again takes the place of its older banner.
+    let question = format!("{}: {title}", frame.kind);
+    let _ = app.shell.notifier.post(&Post {
+        bot: frame.bot,
+        conversation: String::new(),
+        question,
+        notice: Notice {
+            title,
+            body,
+            actions: false,
+        },
+    });
+    true
+}
+
+/// The Dock's badge follows what waits for the person (Today's "Needs you"): set when the count changes, and once the service has said. It is the application's
 /// (`Act::set_badge`), so it holds with no window open.
 pub fn after_lines(app: &mut App, act: &mut Act) {
-    let Some(items) = &app.state.attention else {
+    if app.state.attention.is_none() {
         return;
-    };
-    let count = needs_count(items);
+    }
+    let count = crate::today::waiting(app);
     if app.shell.notices.badge != Some(count) {
         app.shell.notices.badge = Some(count);
         act.set_badge(if count == 0 {
@@ -658,11 +705,22 @@ mod tests {
             target: Some("ls -l".to_owned()),
             secret: None,
             folder: None,
+            detail: None,
             asked_by: None,
+            agent: None,
             risk: None,
         };
         over(&mut q);
         q
+    }
+
+    #[test]
+    fn a_card_with_text_of_its_own_to_read_has_no_buttons_in_a_notification() {
+        let q = ask(|q| {
+            q.kind = Some("write".to_owned());
+            q.detail = Some("Owes Bo 12 EUR.".to_owned());
+        });
+        assert!(!notice_for("A", &q).actions);
     }
 
     #[test]

@@ -58,6 +58,12 @@ pub fn rule(selector: &str, property: &str) -> String {
         .unwrap_or_else(|| panic!("`{selector}` has no `{property}`"))
 }
 
+/// The `padding` of a rule above and below, and at the sides; one value is both.
+pub fn pad2(selector: &str) -> (f32, f32) {
+    let p = words(&rule(selector, "padding"));
+    (px(&p[0]), px(p.last().expect("a value")))
+}
+
 /// The words of a value that are not inside brackets: `var(--a) var(--b)` is two.
 pub fn words(value: &str) -> Vec<String> {
     let mut out = Vec::new();

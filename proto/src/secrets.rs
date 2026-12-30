@@ -320,6 +320,50 @@ pub fn scrub_value(value: &mut serde_json::Value, secrets: &[(&str, &str)]) {
     }
 }
 
+/// What `request_secret` asks for, checked: the secret with the host it is typed on, and why.
+pub fn asked_for(
+    args: &serde_json::Map<String, serde_json::Value>,
+) -> Result<(Wanted, String), String> {
+    let text = |key: &str| {
+        args.get(key)
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("")
+            .trim()
+    };
+    let (name, site, why) = (text("name"), text("site"), text("why"));
+    if !name_ok(name) {
+        return Err("`name` must be 1 to 64 letters, digits, `-`, `_` or `.`.".into());
+    }
+    let Some(host) = host(site) else {
+        return Err(
+            "`site` must be the site's host name, such as example.com, or its web address.".into(),
+        );
+    };
+    if why.is_empty() {
+        return Err("`why` must say what the secret is for: the person reads it.".into());
+    }
+    Ok((
+        Wanted {
+            name: name.to_owned(),
+            site: host,
+        },
+        why.to_owned(),
+    ))
+}
+
+/// What a bot is told when the person gave the secret: never its value.
+pub fn saved_note(wanted: &Wanted) -> String {
+    format!(
+        "Saved. You never see the value. Use `browser_vault_fill` with `secret_ref: \"{}\"` (or the browser's `type` action with `secret: \"{}\"`); it fills the value only on {}.",
+        vault_ref(&wanted.name),
+        wanted.name,
+        wanted.site
+    )
+}
+
+/// What a bot is told when the person would not give it.
+pub const REFUSED: &str = "The person refused to give the secret.";
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -8,7 +8,7 @@ use crate::app::App;
 use crate::controls::{self, mono, words};
 use crate::tokens::*;
 use serde_json::{Value, json};
-use weft::{Align, Cursor, Cx, El, Justify, Role, Shadow, col, row, wrap_row};
+use weft::{Align, Cursor, Cx, El, Justify, Role, col, row, wrap_row};
 
 /// Resource key for the active `list_step_frames` response.
 pub const LIST_KEY: &str = "filmstrip:list";
@@ -349,10 +349,10 @@ pub fn strip(frames: &[StepFrame], selected: Option<&str>, cx: &Cx) -> Option<El
             } else {
                 frame.label.clone()
             };
-            let (card_fill, card_border, badge_fill, badge_ink) = if active {
-                (k.bg_current, k.accent, k.bg_raised, k.fg)
+            let (card_fill, badge_fill, badge_ink) = if active {
+                (k.bg_current, k.bg_raised, k.fg)
             } else {
-                (k.bg_soft, k.border, k.bg_soft_2, k.fg_muted)
+                (k.bg_soft, k.bg_soft_2, k.fg_muted)
             };
             let badge = row()
                 .pad_xy(SPACE_1, SPACE_0)
@@ -361,13 +361,11 @@ pub fn strip(frames: &[StepFrame], selected: Option<&str>, cx: &Cx) -> Option<El
                 .child(
                     words(badge_label, SIZE_SMALL, LEADING_SMALL, badge_ink).weight(WEIGHT_STRONG),
                 );
-            let header = row().gap(SPACE_2).align(Align::Center).child(badge).child(
-                words(title, SIZE_UI, LEADING, k.fg).weight(if active {
-                    WEIGHT_STRONG
-                } else {
-                    500
-                }),
-            );
+            let header = row()
+                .gap(SPACE_2)
+                .align(Align::Center)
+                .child(badge)
+                .child(words(title, SIZE_UI, LEADING, k.fg).weight(500));
             let id_for_press = frame.id.clone();
             col()
                 .key(format!("filmstrip-frame-{}", frame.id))
@@ -381,13 +379,6 @@ pub fn strip(frames: &[StepFrame], selected: Option<&str>, cx: &Cx) -> Option<El
                 .cursor(Cursor::Pointer)
                 .focusable()
                 .focus_ring(k.accent)
-                .shadow(Shadow::inset(
-                    0.0,
-                    0.0,
-                    0.0,
-                    if active { 1.5 } else { 1.0 },
-                    card_border,
-                ))
                 .on_press(move |app: &mut App| select(app, &id_for_press))
                 .child(header)
                 .child(words(
@@ -425,7 +416,6 @@ pub fn detail(frame: &StepFrame, cx: &Cx) -> El<App> {
         .gap(SPACE_1)
         .radius(RADIUS_M)
         .fill(k.bg_soft)
-        .shadow(Shadow::inset(0.0, 0.0, 0.0, 1.0, k.border))
         .child(words(title, SIZE_UI, LEADING, k.fg).weight(WEIGHT_STRONG))
         .child(words(
             frame_meta(frame),
@@ -508,10 +498,9 @@ pub fn panel(app: &App, cx: &Cx, k: &Tokens) -> Option<El<App>> {
         .role(Role::Group)
         .label("Step filmstrip")
         .gap(SPACE_2)
-        .pad_xy(SPACE_4, SPACE_3)
+        .pad(SPACE_4)
         .radius(RADIUS_L)
-        .fill(k.bg_raised)
-        .shadow(Shadow::inset(0.0, 0.0, 0.0, 1.0, k.border))
+        .fill(k.bg_soft)
         .child(head);
 
     if let Some(err) = &app.filmstrip.error {

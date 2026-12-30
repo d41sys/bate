@@ -6,19 +6,27 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::io::{self, BufRead, BufReader, Write};
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, Stdio};
 
+pub mod agents;
 pub mod apple;
+pub mod base64;
 pub mod brief;
 pub mod browser;
+pub mod claude;
 pub mod connectors;
+pub mod deadlines;
 pub mod desktop;
+pub mod dir;
+pub mod fold;
 pub mod keys;
 pub mod memory;
 pub mod net;
 pub mod paths;
 pub mod permissions;
+pub mod pipe;
 pub mod projects;
 pub mod qr;
 pub mod quick;
@@ -32,7 +40,9 @@ pub mod secrets;
 pub mod signer;
 pub mod skills;
 pub mod surfaces;
+pub mod tooldefs;
 pub mod undo;
+pub mod vault;
 
 /// Engine protocol version this build speaks; an engine announces it in `ready`.
 pub const PROTOCOL: u32 = 1;
@@ -59,13 +69,18 @@ pub struct Request {
     pub op: Op,
 }
 
-/// Whether a turn may change files / run actions (`Act`) or is strictly read-only (`Plan`).
+/// Whether a turn may change files / run actions (`Act`), plans without changing anything
+/// (`Plan`), or is a run nobody started that only reads (`ReadOnly`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TurnMode {
     #[default]
     Act,
     Plan,
+    /// A run of a read-only routine that nobody started: the engine offers only tools that read
+    /// what is on this Mac, and nothing that reaches the network. The service's own to set: a
+    /// client's `mode` is `act` or `plan`.
+    ReadOnly,
 }
 
 impl TurnMode {
@@ -81,6 +96,7 @@ impl TurnMode {
         match self {
             Self::Act => "act",
             Self::Plan => "plan",
+            Self::ReadOnly => "read_only",
         }
     }
 
@@ -136,6 +152,8 @@ pub enum Op {
     Steer { text: String },
     /// End the running turn now.
     Abort,
+    /// End one sub-agent of the running turn now, with whatever it started; the turn goes on.
+    StopAgent { agent: String },
     /// Answer an open `question` with one of its `options`.
     Answer { question: String, choice: String },
     SetModel {
@@ -167,10 +185,16 @@ pub enum Op {
     Compact,
     /// Inspect the open conversation's context breakdown without calling a model or mutating state.
     ContextReport,
-    /// Ask one tool-free, zero-history side question against a read-only snapshot of the current
-    /// conversation. Never modifies session history or runs tools. The answer is sent as
-    /// `side_answer` before the request's `response`.
-    SideAsk { text: String },
+    /// Ask one question aside: answered with no tools from what the conversation `session` holds
+    /// by now (absent: one in which nothing was said yet), also while a turn runs, and kept in
+    /// no conversation. The answer is sent as `side_answer` before the request's `response`.
+    SideAsk {
+        text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session: Option<String>,
+    },
+    /// End the `side_ask` whose id is `request`; a turn that runs goes on.
+    StopSideAsk { request: String },
     /// Call one tool of a connector (`tool` as the model names it, `<connector>__<tool>`) with `args`, with no model and no
     /// turn, and give up after 30 s. The response comes when the call is over: an error if it failed,
     /// the tool refused it, the connector's tool is blocked, or the engine is busy with a turn. The
@@ -198,6 +222,16 @@ pub enum Op {
     StepLimit { steps: u32 },
     /// Whether the model provider's own web search tool is offered, where it has one; on until told otherwise.
     WebSearch { on: bool },
+    /// Whether this bot is offered the `vault` tool (the person's notes); off until told otherwise.
+    Vault { on: bool },
+    /// What came of the open `vault` request.
+    VaultResult {
+        request: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        output: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
     /// The bots this one may message: the whole list each time. `leads`: it leads its project.
     Peers {
         peers: Vec<projects::Peer>,
@@ -239,6 +273,15 @@ pub enum Op {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         error: Option<String>,
     },
+    /// What came of the open `propose_routine` request: what the model is told, or why the
+    /// proposal is refused.
+    ProposeRoutineResult {
+        request: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        output: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
     /// What came of the open `apple` request: what the app returned, or why not.
     AppleResult {
         request: String,
@@ -269,8 +312,82 @@ pub enum Op {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         error: Option<String>,
     },
+    /// `agentcore acp` only: end the agent and its whole process group and start it again, told
+    /// these servers; with `load`, load the open conversation again. An error: the agent cannot
+    /// load a conversation, and goes on as it was.
+    Renew {
+        connectors: Vec<connectors::Connector>,
+        load: bool,
+    },
+    /// What came of the open `keep` request: without `error`, every copy is on disk.
+    KeepResult {
+        operation: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
+    /// The service has stored the `question` and will ask (without `error`), or could not: then
+    /// the action does not run. A question the service answers by itself gets `answer` only.
+    Asked {
+        question: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
     /// Finish and exit.
     Stop,
+}
+
+/// See [`Event::ModelLimit`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ModelLimit {
+    /// The server refused tools: the model can only chat.
+    Tools,
+    /// The server refused pictures: the model gets the text alone.
+    Images,
+    /// The server refused the thinking level.
+    Effort,
+    /// The model has no `xhigh` thinking level: it was asked with `high`.
+    EffortHigh,
+    /// The model wrote a tool call as text: nothing of it was run.
+    WrittenCall,
+}
+
+/// Every `type` an entry of a bot's transcript can have. The service records no other
+/// (`Store::append` checks this in a debug build), and the phone page's test reads this list, so
+/// that a new kind cannot miss the page.
+pub const TRANSCRIPT_KINDS: &[&str] = &[
+    "prompt",
+    "session",
+    "turn_start",
+    "steered",
+    "text",
+    "thinking",
+    "tool_start",
+    "tool_end",
+    "tool_pictures",
+    "agent_start",
+    "agent_end",
+    "undone",
+    "question",
+    "context",
+    "retry",
+    "fallback",
+    "notice",
+    "checked",
+    "fork",
+    "brief_card",
+    "routine_card",
+    "rewind_lesson",
+    "silent",
+    "structured_output",
+    "turn_end",
+];
+
+/// One thing an installed agent offers to choose: the value it is told, and its name.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Choice {
+    pub value: String,
+    pub name: String,
 }
 
 /// Every event an engine sends. Closed: an unknown `type` does not parse.
@@ -317,30 +434,64 @@ pub enum Event {
         call: String,
         output: String,
         is_error: bool,
-        /// The id of the first copy the call kept (`Kept`), which the window's Undo names: undoing
-        /// it undoes every file the call changed.
+        /// The `operation` of the call's `keep`, which the window's Undo names: undoing it
+        /// undoes every file the call changed.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         undo: Option<String>,
     },
-    /// The file a `write`, `edit` or `apply_patch` has just changed, as it was before, kept by
-    /// the service under `id` (`undo::MAX_FILE` at most; not for a file that was longer, a link
-    /// or one that is not text). Sent before the call's `tool_end`; not part of the transcript.
-    Kept {
-        id: String,
-        /// Full path of the file, with no link in the folders above it.
-        path: String,
-        /// Its text before; `null`: there was no file.
-        earlier: Option<String>,
-        /// `undo::digest` of the file as the change left it; `null`: the change removed it.
-        after: Option<String>,
-        /// Set on the copies after a call's first: that first copy's `id`, which the call's
-        /// `tool_end` names, so one undo puts back every file of the call.
+    /// A sub-agent began: one of the `agent` tool, or one worker of a `fan_out`. `stop_agent`
+    /// ends it by its name.
+    AgentStart {
+        agent: String,
+        /// The sub-agent that started it; none when the turn itself did.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        change: Option<String>,
-        /// Set on a call's first copy when the call kept more than one: how many it kept, so
-        /// the service can refuse to undo the call when it does not hold every one of them.
+        parent: Option<String>,
+        /// The tool call that started it.
+        call: String,
+        /// What the ids of its own tool calls begin with.
+        calls: String,
+        task: String,
+        /// The model it asks, when that is known before its first request.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        copies: Option<u32>,
+        model: Option<String>,
+        /// It only has tools that read.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        read_only: bool,
+    },
+    /// A sub-agent is over. The turn's end is the end of one that has none.
+    AgentEnd {
+        agent: String,
+        state: AgentState,
+        /// Tokens of its own requests (not of sub-agents it started), in and out.
+        tokens: u64,
+        /// Replies of its model that called tools.
+        rounds: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
+    /// An installed agent's own report of a call that it names as one of the tools of Bate's
+    /// bridge, once the call is over. The service shows it only when it has no row of its own
+    /// for that call. Not part of the transcript.
+    BridgeReport {
+        call: String,
+        tool: String,
+        args: Map<String, Value>,
+        output: String,
+        is_error: bool,
+    },
+    /// Files that a `write`, `edit` or `apply_patch` (or a note after compacting) is about to
+    /// change, as they are now. The engine waits until the service sends `keep_result` for
+    /// `operation` and changes nothing unless every copy is on disk. `operation` is the first
+    /// copy's id, which the call's `tool_end` names in `undo`: one undo puts back every file
+    /// of the operation. Not part of the transcript.
+    Keep {
+        operation: String,
+        copies: Vec<undo::Copy>,
+    },
+    /// What became of each file of `operation`, after `keep`. Not part of the transcript.
+    Changed {
+        operation: String,
+        files: Vec<undo::Outcome>,
     },
     /// The engine waits until the service sends `answer` for `question`.
     Question {
@@ -354,6 +505,10 @@ pub enum Event {
         /// With `kind`: the exact action (the command, the path, the connector tool).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         target: Option<String>,
+        /// What the card shows under the target: the change a file edit would make, or the input
+        /// of a tool. Secrets are already removed.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        detail: Option<String>,
         /// Set when the question asks the person for a secret: the options are `Deny` only,
         /// and the service answers `Approve` once the person has typed it and it is in the Keychain (see `secrets`).
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -362,6 +517,9 @@ pub enum Event {
         /// approval regardless of permission level or grants.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         risk: Option<risk::RiskSummary>,
+        /// The sub-agent whose action it is about; none for the turn's own.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent: Option<String>,
     },
     /// A message for the bot `to`. The engine waits until the service sends `reply` for
     /// `message`. `check`: the acceptance command the service runs when `to` has done the work.
@@ -391,10 +549,23 @@ pub enum Event {
         tool: String,
         args: Map<String, Value>,
     },
+    /// Something to do with the person's notes (`vault` module), which the service does. The
+    /// engine waits until the service sends `vault_result` for `request`.
+    Vault {
+        request: String,
+        args: Map<String, Value>,
+    },
     /// The model set itself a later turn (`check_back`, with `minutes` or `at`, and `note`),
     /// which the service stores. The engine waits until the service sends `check_back_result`
     /// for `request`. Not part of the transcript.
     CheckBack {
+        request: String,
+        args: Map<String, Value>,
+    },
+    /// The model proposed a routine (`propose_routine`), which the service checks and shows the
+    /// person as a card; only they create it. The engine waits until the service sends
+    /// `propose_routine_result` for `request`. Not part of the transcript.
+    ProposeRoutine {
         request: String,
         args: Map<String, Value>,
     },
@@ -437,6 +608,13 @@ pub enum Event {
     /// 0). Not part of the transcript.
     Usage {
         reported: bool,
+        /// The model that answered, at the server the service named for the request. Missing when
+        /// another server answered, and from an installed agent.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
+        /// The request answered a question asked aside, not the turn that may run beside it.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        side: bool,
         #[serde(flatten)]
         tokens: Tokens,
     },
@@ -447,6 +625,51 @@ pub enum Event {
     Context {
         used: u64,
         size: u64,
+    },
+    /// What an installed agent lets the person choose, as it reports it: its models and how
+    /// hard they think, which of each is chosen, and the model that ran last. Sent when one of
+    /// them changes. Not part of the transcript.
+    AgentConfig {
+        #[serde(default)]
+        models: Vec<Choice>,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        model: String,
+        #[serde(default)]
+        efforts: Vec<Choice>,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        effort: String,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        running: String,
+        /// The model, or the level, that was chosen and that the agent did not take; the
+        /// fields above are what it is on.
+        #[serde(
+            rename = "refusedModel",
+            default,
+            skip_serializing_if = "String::is_empty"
+        )]
+        refused_model: String,
+        #[serde(
+            rename = "refusedEffort",
+            default,
+            skip_serializing_if = "String::is_empty"
+        )]
+        refused_effort: String,
+    },
+    /// How much of a limit of the person's own plan an installed agent says is used: `window`
+    /// is the agent's name for it, `resets_at` Unix seconds. Sent when it changes. Not part of
+    /// the transcript.
+    PlanLimit {
+        window: String,
+        percent: u8,
+        #[serde(rename = "resetsAt", default, skip_serializing_if = "Option::is_none")]
+        resets_at: Option<u64>,
+    },
+    /// The turn that ends next with an error was refused by the limit of the person's own plan;
+    /// `resets_at` (Unix seconds) when the provider says when that limit starts over. Not part of
+    /// the transcript: the service puts it on the turn's end.
+    PlanStopped {
+        #[serde(rename = "resetsAt", default, skip_serializing_if = "Option::is_none")]
+        resets_at: Option<u64>,
     },
     /// Context window breakdown for the open `context_report` request (`request` is the op's `id`).
     /// Sent before that request's response. Not part of the transcript.
@@ -462,6 +685,9 @@ pub enum Event {
         /// answer with the model that checks, and who.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         check: bool,
+        /// The request is for a question asked aside, not for the turn that may run beside it.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        side: bool,
     },
     /// A model call failed in a way that may pass; the engine asks again after `wait_ms`.
     /// This is retry `attempt` of at most `of`.
@@ -476,6 +702,12 @@ pub enum Event {
         from: String,
         to: String,
         error: String,
+    },
+    /// Something `model` does not take, or did that was not acted on. The service says it in a
+    /// plain sentence; the engine asked without it, so the turn went on.
+    ModelLimit {
+        model: String,
+        limit: ModelLimit,
     },
     /// What the check of the bot's answer said, with the check's own words in `note`, and the
     /// `by` that made it: a model's name, or a bot's (empty when none was reached). Part of the transcript, between the
@@ -635,6 +867,19 @@ impl std::ops::AddAssign for Tokens {
     }
 }
 
+/// How a sub-agent ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentState {
+    /// It answered.
+    Done,
+    /// It ended without an answer; `error` says why.
+    Failed,
+    /// It was stopped, alone or with the turn.
+    Stopped,
+}
+
+/// How a turn ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TurnEnd {
@@ -745,12 +990,15 @@ impl Engine {
         Engine::run(command)
     }
 
-    /// Starts an engine with a command the caller prepared (its program, folder and limits).
+    /// Starts an engine with a command the caller prepared (its program, folder and limits). It leads
+    /// a process group: launchd may end the service's whole group at once, and only the engine can
+    /// end what it runs in other groups, which it does when its input closes.
     pub fn run(mut command: Command) -> io::Result<Engine> {
         let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
+            .process_group(0)
             .spawn()?;
         let stdin = child.stdin.take().expect("stdin is piped");
         let stdout = child.stdout.take().expect("stdout is piped");

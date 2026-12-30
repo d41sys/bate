@@ -5,7 +5,7 @@
 
 use crate::core::Msg;
 use crate::sys::{self, log, now_ms};
-use crate::{attach, paths};
+use crate::{attach, filmstrip, paths};
 use proto::desktop::{
     ActiveContext, Call, Denylist, Frame, MAX_CONTEXT_BYTES, MAX_FRAME, MAX_TREE_BYTES, Request,
     SENSITIVE_APP_ERROR, truncate_utf8_bytes,
@@ -67,7 +67,7 @@ pub(crate) fn app(exe: &Path) -> &Path {
 }
 
 /// What starts apps: `$APPD_OPEN` (tests), else `open`.
-fn opener() -> PathBuf {
+pub(crate) fn opener() -> PathBuf {
     std::env::var_os("APPD_OPEN")
         .filter(|p| !p.is_empty())
         .map_or_else(|| "/usr/bin/open".into(), PathBuf::from)
@@ -121,6 +121,9 @@ impl Link {
     }
 
     fn accept(&self, listener: UnixListener) {
+        static REFUSED: crate::log::Repeated = crate::log::Repeated::new(
+            "refused a connection to the helper's socket from another program",
+        );
         for stream in listener.incoming().flatten() {
             // The user's own, and the helper's own program: not another program of theirs.
             let expected = exe().canonicalize().ok();
@@ -130,7 +133,7 @@ impl Link {
                 || actual != expected
                 || !proto::signer::peer_is_same_signer(&stream)
             {
-                log!("refused a connection to the helper's socket from another program");
+                REFUSED.write();
                 continue;
             }
             self.attach(stream);
@@ -297,7 +300,12 @@ impl Link {
     /// bot's screenshot is, and its path given. Blocks: not for the core's thread.
     pub fn picture(&self, bot: &str, call: Call, full_path: bool) -> Result<String, String> {
         match self.exchange(call)? {
-            (_, Some(png)) => save_picture(bot, &png, full_path),
+            (_, Some(png)) => {
+                let picture = filmstrip::fit_in(png, MOST_READ, &[2560, 1600]).ok_or(
+                    "The picture is larger than a bot can read, and could not be made smaller.",
+                )?;
+                save_picture(bot, &picture, full_path)
+            }
             (_, None) => Err("Bate Helper sent no picture.".into()),
         }
     }
@@ -349,7 +357,7 @@ impl Link {
                 match png {
                     None => Ok((output, None)),
                     Some(png) => {
-                        let png = attach::base64(&png)
+                        let png = proto::base64::decode(&png)
                             .filter(|png| png.len() <= attach::MAX_BYTES)
                             .ok_or("Bate Helper sent a picture that is not usable.")?;
                         Ok((output, Some(png)))
@@ -399,10 +407,19 @@ impl Link {
     }
 }
 
+/// What a bot can read of a picture (`IMAGE_CAP` of `agentcore`): one of a large screen is more.
+const MOST_READ: usize = 5 << 20;
+
 /// Puts a picture in the bot's `attachments/` folder and gives its path.
-fn save_picture(bot: &str, png: &[u8], full_path: bool) -> Result<String, String> {
-    let name = format!("screenshot-{}.png", now_ms());
-    attach::save(bot, &name, png, full_path).map_err(|e| format!("The picture was not saved: {e}"))
+fn save_picture(bot: &str, picture: &[u8], full_path: bool) -> Result<String, String> {
+    let ext = if picture.starts_with(b"\xff\xd8") {
+        "jpg"
+    } else {
+        "png"
+    };
+    let name = format!("screenshot-{}.{ext}", now_ms());
+    attach::save(bot, &name, picture, full_path)
+        .map_err(|e| format!("The picture was not saved: {e}"))
 }
 
 /// Starts the helper app in the background, telling it where the service listens. Through
@@ -497,6 +514,8 @@ fn check_call_allowed(call: &Call, denylist: &Denylist) -> Result<(), String> {
 /// Defense-in-depth enforcement on helper replies: enforces byte caps and re-checks active
 /// context and window listings against the local denylist.
 fn sanitize_reply(kind: ReplyKind, output: String, denylist: &Denylist) -> Result<String, String> {
+    // Secrets go before any of the cuts below: one cut in two would not be found afterwards.
+    let output = crate::log::redact(&output);
     match kind {
         ReplyKind::Look => Ok(truncate_utf8_bytes(&output, MAX_TREE_BYTES).0),
         ReplyKind::ActiveContext => {

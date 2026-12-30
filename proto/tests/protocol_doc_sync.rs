@@ -1,4 +1,6 @@
-use proto::{CheckResult, ConnectorHealthState, ContextReport, Event, Op, Tokens, TurnEnd};
+use proto::{
+    AgentState, CheckResult, ConnectorHealthState, ContextReport, Event, Op, Tokens, TurnEnd,
+};
 use serde_json::Map;
 use std::collections::BTreeSet;
 
@@ -11,6 +13,7 @@ enum OpKind {
     Prompt,
     Steer,
     Abort,
+    StopAgent,
     Answer,
     SetModel,
     FallbackModel,
@@ -19,8 +22,10 @@ enum OpKind {
     Compact,
     ContextReport,
     SideAsk,
+    StopSideAsk,
     CallTool,
     Connectors,
+    Renew,
     RetryConnector,
     Instructions,
     SkillFolders,
@@ -33,8 +38,13 @@ enum OpKind {
     BrowserResult,
     DesktopResult,
     CheckBackResult,
+    ProposeRoutineResult,
     AppleResult,
+    Vault,
+    VaultResult,
     Token,
+    KeepResult,
+    Asked,
     Stop,
 }
 
@@ -45,6 +55,7 @@ impl OpKind {
         Self::Prompt,
         Self::Steer,
         Self::Abort,
+        Self::StopAgent,
         Self::Answer,
         Self::SetModel,
         Self::FallbackModel,
@@ -53,8 +64,10 @@ impl OpKind {
         Self::Compact,
         Self::ContextReport,
         Self::SideAsk,
+        Self::StopSideAsk,
         Self::CallTool,
         Self::Connectors,
+        Self::Renew,
         Self::RetryConnector,
         Self::Instructions,
         Self::SkillFolders,
@@ -67,8 +80,13 @@ impl OpKind {
         Self::BrowserResult,
         Self::DesktopResult,
         Self::CheckBackResult,
+        Self::ProposeRoutineResult,
         Self::AppleResult,
+        Self::Vault,
+        Self::VaultResult,
         Self::Token,
+        Self::KeepResult,
+        Self::Asked,
         Self::Stop,
     ];
 
@@ -92,6 +110,9 @@ impl OpKind {
                 text: String::new(),
             },
             Self::Abort => Op::Abort,
+            Self::StopAgent => Op::StopAgent {
+                agent: String::new(),
+            },
             Self::Answer => Op::Answer {
                 question: String::new(),
                 choice: String::new(),
@@ -116,6 +137,10 @@ impl OpKind {
             Self::ContextReport => Op::ContextReport,
             Self::SideAsk => Op::SideAsk {
                 text: String::new(),
+                session: None,
+            },
+            Self::StopSideAsk => Op::StopSideAsk {
+                request: String::new(),
             },
             Self::CallTool => Op::CallTool {
                 tool: String::new(),
@@ -123,6 +148,10 @@ impl OpKind {
             },
             Self::Connectors => Op::Connectors {
                 connectors: Vec::new(),
+            },
+            Self::Renew => Op::Renew {
+                connectors: Vec::new(),
+                load: false,
             },
             Self::RetryConnector => Op::RetryConnector {
                 name: String::new(),
@@ -157,12 +186,23 @@ impl OpKind {
                 output: None,
                 error: None,
             },
+            Self::ProposeRoutineResult => Op::ProposeRoutineResult {
+                request: String::new(),
+                output: None,
+                error: None,
+            },
             Self::CheckBackResult => Op::CheckBackResult {
                 request: String::new(),
                 output: None,
                 error: None,
             },
             Self::AppleResult => Op::AppleResult {
+                request: String::new(),
+                output: None,
+                error: None,
+            },
+            Self::Vault => Op::Vault { on: false },
+            Self::VaultResult => Op::VaultResult {
                 request: String::new(),
                 output: None,
                 error: None,
@@ -177,6 +217,14 @@ impl OpKind {
                 checker: None,
                 error: None,
             },
+            Self::KeepResult => Op::KeepResult {
+                operation: String::new(),
+                error: None,
+            },
+            Self::Asked => Op::Asked {
+                question: String::new(),
+                error: None,
+            },
             Self::Stop => Op::Stop,
         }
     }
@@ -188,6 +236,7 @@ impl OpKind {
             Op::Prompt { .. } => Self::Prompt,
             Op::Steer { .. } => Self::Steer,
             Op::Abort => Self::Abort,
+            Op::StopAgent { .. } => Self::StopAgent,
             Op::Answer { .. } => Self::Answer,
             Op::SetModel { .. } => Self::SetModel,
             Op::FallbackModel { .. } => Self::FallbackModel,
@@ -196,8 +245,10 @@ impl OpKind {
             Op::Compact => Self::Compact,
             Op::ContextReport => Self::ContextReport,
             Op::SideAsk { .. } => Self::SideAsk,
+            Op::StopSideAsk { .. } => Self::StopSideAsk,
             Op::CallTool { .. } => Self::CallTool,
             Op::Connectors { .. } => Self::Connectors,
+            Op::Renew { .. } => Self::Renew,
             Op::RetryConnector { .. } => Self::RetryConnector,
             Op::Instructions { .. } => Self::Instructions,
             Op::SkillFolders { .. } => Self::SkillFolders,
@@ -210,8 +261,13 @@ impl OpKind {
             Op::BrowserResult { .. } => Self::BrowserResult,
             Op::DesktopResult { .. } => Self::DesktopResult,
             Op::CheckBackResult { .. } => Self::CheckBackResult,
+            Op::ProposeRoutineResult { .. } => Self::ProposeRoutineResult,
             Op::AppleResult { .. } => Self::AppleResult,
+            Op::Vault { .. } => Self::Vault,
+            Op::VaultResult { .. } => Self::VaultResult,
             Op::Token { .. } => Self::Token,
+            Op::KeepResult { .. } => Self::KeepResult,
+            Op::Asked { .. } => Self::Asked,
             Op::Stop => Self::Stop,
         }
     }
@@ -228,13 +284,19 @@ enum EventKind {
     Thinking,
     ToolStart,
     ToolEnd,
-    Kept,
+    BridgeReport,
+    Keep,
+    Changed,
+    AgentStart,
+    AgentEnd,
     Question,
     Message,
     Browser,
     Desktop,
     Apple,
+    Vault,
     CheckBack,
+    ProposeRoutine,
     ConnectorLoaded,
     ConnectorHealth,
     CallOutput,
@@ -242,6 +304,9 @@ enum EventKind {
     Usage,
     Context,
     ContextReport,
+    AgentConfig,
+    PlanLimit,
+    PlanStopped,
     Token,
     Retry,
     Fallback,
@@ -251,6 +316,7 @@ enum EventKind {
     Silent,
     StructuredOutput,
     TurnEnd,
+    ModelLimit,
 }
 
 impl EventKind {
@@ -264,13 +330,19 @@ impl EventKind {
         Self::Thinking,
         Self::ToolStart,
         Self::ToolEnd,
-        Self::Kept,
+        Self::BridgeReport,
+        Self::Keep,
+        Self::Changed,
+        Self::AgentStart,
+        Self::AgentEnd,
         Self::Question,
         Self::Message,
         Self::Browser,
         Self::Desktop,
         Self::Apple,
+        Self::Vault,
         Self::CheckBack,
+        Self::ProposeRoutine,
         Self::ConnectorLoaded,
         Self::ConnectorHealth,
         Self::CallOutput,
@@ -278,6 +350,9 @@ impl EventKind {
         Self::Usage,
         Self::Context,
         Self::ContextReport,
+        Self::AgentConfig,
+        Self::PlanLimit,
+        Self::PlanStopped,
         Self::Token,
         Self::Retry,
         Self::Fallback,
@@ -285,6 +360,7 @@ impl EventKind {
         Self::BriefCard,
         Self::RewindLesson,
         Self::Silent,
+        Self::ModelLimit,
         Self::StructuredOutput,
         Self::TurnEnd,
     ];
@@ -316,19 +392,26 @@ impl EventKind {
                 tool: String::new(),
                 args: Map::new(),
             },
+            Self::BridgeReport => Event::BridgeReport {
+                call: String::new(),
+                tool: String::new(),
+                args: serde_json::Map::new(),
+                output: String::new(),
+                is_error: false,
+            },
             Self::ToolEnd => Event::ToolEnd {
                 call: String::new(),
                 output: String::new(),
                 is_error: false,
                 undo: None,
             },
-            Self::Kept => Event::Kept {
-                id: String::new(),
-                path: String::new(),
-                earlier: None,
-                after: None,
-                change: None,
-                copies: None,
+            Self::Keep => Event::Keep {
+                operation: String::new(),
+                copies: Vec::new(),
+            },
+            Self::Changed => Event::Changed {
+                operation: String::new(),
+                files: Vec::new(),
             },
             Self::Question => Event::Question {
                 question: String::new(),
@@ -336,8 +419,26 @@ impl EventKind {
                 options: Vec::new(),
                 kind: None,
                 target: None,
+                detail: None,
                 secret: None,
                 risk: None,
+                agent: None,
+            },
+            Self::AgentStart => Event::AgentStart {
+                agent: String::new(),
+                parent: None,
+                call: String::new(),
+                calls: String::new(),
+                task: String::new(),
+                model: None,
+                read_only: false,
+            },
+            Self::AgentEnd => Event::AgentEnd {
+                agent: String::new(),
+                state: AgentState::Done,
+                tokens: 0,
+                rounds: 0,
+                error: None,
             },
             Self::Message => Event::Message {
                 message: String::new(),
@@ -353,9 +454,17 @@ impl EventKind {
                 request: String::new(),
                 action: Map::new(),
             },
+            Self::Vault => Event::Vault {
+                request: String::new(),
+                args: Map::new(),
+            },
             Self::Apple => Event::Apple {
                 request: String::new(),
                 tool: String::new(),
+                args: Map::new(),
+            },
+            Self::ProposeRoutine => Event::ProposeRoutine {
+                request: String::new(),
                 args: Map::new(),
             },
             Self::CheckBack => Event::CheckBack {
@@ -385,9 +494,26 @@ impl EventKind {
             },
             Self::Usage => Event::Usage {
                 reported: false,
+                model: None,
+                side: false,
                 tokens: Tokens::default(),
             },
             Self::Context => Event::Context { used: 0, size: 0 },
+            Self::AgentConfig => Event::AgentConfig {
+                models: Vec::new(),
+                model: String::new(),
+                efforts: Vec::new(),
+                effort: String::new(),
+                running: String::new(),
+                refused_model: String::new(),
+                refused_effort: String::new(),
+            },
+            Self::PlanStopped => Event::PlanStopped { resets_at: Some(0) },
+            Self::PlanLimit => Event::PlanLimit {
+                window: String::new(),
+                percent: 0,
+                resets_at: None,
+            },
             Self::ContextReport => Event::ContextReport {
                 request: String::new(),
                 report: ContextReport {
@@ -404,6 +530,7 @@ impl EventKind {
             Self::Token => Event::Token {
                 request: String::new(),
                 check: false,
+                side: false,
             },
             Self::Retry => Event::Retry {
                 attempt: 1,
@@ -430,6 +557,10 @@ impl EventKind {
             Self::RewindLesson => Event::RewindLesson {
                 lesson: String::new(),
             },
+            Self::ModelLimit => Event::ModelLimit {
+                model: String::new(),
+                limit: proto::ModelLimit::Tools,
+            },
             Self::Silent => Event::Silent {
                 reason: String::new(),
             },
@@ -454,13 +585,19 @@ impl EventKind {
             Event::Thinking { .. } => Self::Thinking,
             Event::ToolStart { .. } => Self::ToolStart,
             Event::ToolEnd { .. } => Self::ToolEnd,
-            Event::Kept { .. } => Self::Kept,
+            Event::BridgeReport { .. } => Self::BridgeReport,
+            Event::Keep { .. } => Self::Keep,
+            Event::Changed { .. } => Self::Changed,
             Event::Question { .. } => Self::Question,
+            Event::AgentStart { .. } => Self::AgentStart,
+            Event::AgentEnd { .. } => Self::AgentEnd,
             Event::Message { .. } => Self::Message,
             Event::Browser { .. } => Self::Browser,
             Event::Desktop { .. } => Self::Desktop,
             Event::Apple { .. } => Self::Apple,
+            Event::Vault { .. } => Self::Vault,
             Event::CheckBack { .. } => Self::CheckBack,
+            Event::ProposeRoutine { .. } => Self::ProposeRoutine,
             Event::ConnectorLoaded { .. } => Self::ConnectorLoaded,
             Event::ConnectorHealth { .. } => Self::ConnectorHealth,
             Event::CallOutput { .. } => Self::CallOutput,
@@ -468,12 +605,16 @@ impl EventKind {
             Event::Usage { .. } => Self::Usage,
             Event::Context { .. } => Self::Context,
             Event::ContextReport { .. } => Self::ContextReport,
+            Event::AgentConfig { .. } => Self::AgentConfig,
+            Event::PlanLimit { .. } => Self::PlanLimit,
+            Event::PlanStopped { .. } => Self::PlanStopped,
             Event::Token { .. } => Self::Token,
             Event::Retry { .. } => Self::Retry,
             Event::Fallback { .. } => Self::Fallback,
             Event::Checked { .. } => Self::Checked,
             Event::BriefCard { .. } => Self::BriefCard,
             Event::RewindLesson { .. } => Self::RewindLesson,
+            Event::ModelLimit { .. } => Self::ModelLimit,
             Event::Silent { .. } => Self::Silent,
             Event::StructuredOutput { .. } => Self::StructuredOutput,
             Event::TurnEnd { .. } => Self::TurnEnd,

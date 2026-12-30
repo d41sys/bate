@@ -98,49 +98,44 @@ fn engine_events_parse_from_the_documented_json() {
             undo: Some("k1".into())
         }
     );
-    let ev: Event = serde_json::from_value(
-        json!({"type": "kept", "id": "k1", "path": "/w/a.txt", "earlier": null, "after": "ab"}),
-    )
+    let ev: Event = serde_json::from_value(json!({"type": "keep", "operation": "k1", "copies": [
+        {"id": "k1", "path": "/w/a.txt", "earlier": null, "after": "ab"},
+        {"id": "k2", "path": "/w/b.txt", "earlier": "eA==", "after": null},
+    ]}))
     .unwrap();
+    let copy =
+        |id: &str, path: &str, earlier: Option<&str>, after: Option<&str>| proto::undo::Copy {
+            id: id.into(),
+            path: path.into(),
+            earlier: earlier.map(Into::into),
+            after: after.map(Into::into),
+        };
     assert_eq!(
         ev,
-        Event::Kept {
-            id: "k1".into(),
-            path: "/w/a.txt".into(),
-            earlier: None,
-            after: Some("ab".into()),
-            change: None,
-            copies: None,
+        Event::Keep {
+            operation: "k1".into(),
+            copies: vec![
+                copy("k1", "/w/a.txt", None, Some("ab")),
+                copy("k2", "/w/b.txt", Some("x"), None),
+            ],
         }
     );
-    let ev: Event = serde_json::from_value(
-        json!({"type": "kept", "id": "k2", "path": "/w/b.txt", "earlier": "x", "after": null, "change": "k1"}),
-    )
+    let ev: Event = serde_json::from_value(json!({"type": "changed", "operation": "k1", "files": [
+        {"id": "k1", "state": "done"}, {"id": "k2", "state": "not_done"},
+    ]}))
     .unwrap();
+    let outcome = |id: &str, state| proto::undo::Outcome {
+        id: id.into(),
+        state,
+    };
     assert_eq!(
         ev,
-        Event::Kept {
-            id: "k2".into(),
-            path: "/w/b.txt".into(),
-            earlier: Some("x".into()),
-            after: None,
-            change: Some("k1".into()),
-            copies: None,
-        }
-    );
-    let ev: Event = serde_json::from_value(
-        json!({"type": "kept", "id": "k1", "path": "/w/a.txt", "earlier": "y", "after": "ab", "copies": 3}),
-    )
-    .unwrap();
-    assert_eq!(
-        ev,
-        Event::Kept {
-            id: "k1".into(),
-            path: "/w/a.txt".into(),
-            earlier: Some("y".into()),
-            after: Some("ab".into()),
-            change: None,
-            copies: Some(3),
+        Event::Changed {
+            operation: "k1".into(),
+            files: vec![
+                outcome("k1", proto::undo::State::Done),
+                outcome("k2", proto::undo::State::NotDone),
+            ],
         }
     );
     let ev: Event = serde_json::from_value(

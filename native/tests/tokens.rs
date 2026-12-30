@@ -103,8 +103,8 @@ fn the_theme_is_made_of_the_tokens() {
         assert_eq!(theme.colors.page, k.bg);
         assert_eq!(theme.colors.line, k.border);
         assert_eq!(theme.colors.accent, k.accent);
-        assert_eq!(theme.text.md.size, 16.0);
-        assert_eq!(theme.text.md.line, 28.0);
+        assert_eq!(theme.text.md.size, native::tokens::SIZE_CHAT);
+        assert_eq!(theme.text.md.line, native::tokens::LEADING_CHAT);
     }
     assert_ne!(
         tokens::theme(Scheme::Light).colors.page,
@@ -112,75 +112,22 @@ fn the_theme_is_made_of_the_tokens() {
     );
 }
 
-/// `0 0 0 1px oklch(15% 0 0 / .07), 0 1px 2px oklch(...)`: the layers of a shadow, as the
-/// stylesheet writes them (`x y blur spread colour`).
-fn layers(value: &str) -> Vec<(f32, f32, f32, f32, Tone)> {
-    let (mut out, mut depth, mut layer) = (Vec::new(), 0, String::new());
-    for c in value.chars().chain([',']) {
-        match c {
-            '(' => depth += 1,
-            ')' => depth -= 1,
-            _ => {}
-        }
-        if c == ',' && depth == 0 {
-            let at = layer.find("oklch(").expect("a colour");
-            let n: Vec<f32> = layer[..at]
-                .split_whitespace()
-                .map(|w| w.trim_end_matches("px").parse().expect("a length"))
-                .collect();
-            out.push((
-                n[0],
-                n[1],
-                n[2],
-                n.get(3).copied().unwrap_or(0.0),
-                tone(layer[at..].trim()),
-            ));
-            layer.clear();
-        } else {
-            layer.push(c);
-        }
-    }
-    out
-}
-
+/// Nothing casts a shadow, not even what floats: that has one thin line round it.
 #[test]
-fn each_shadow_is_the_stack_the_stylesheet_gives_it_in_light_and_in_dark() {
-    let (light, dark) = (light(), dark());
-    type Stack = dyn Fn(Scheme) -> Vec<weft::Shadow>;
-    let stacks: [(&str, Box<Stack>); 5] = [
-        ("shadow-0", Box::new(tokens::shadow_0)),
-        ("shadow-1", Box::new(tokens::shadow_1)),
-        ("shadow-2", Box::new(tokens::shadow_2)),
-        ("shadow-box", Box::new(|s| tokens::shadow_box(s, false))),
-        (
-            "shadow-box-focus",
-            Box::new(|s| tokens::shadow_box(s, true)),
-        ),
-    ];
-    for (name, stack) in &stacks {
-        for (scheme, block) in [(Scheme::Light, &light), (Scheme::Dark, &dark)] {
-            let css = block.get(*name).unwrap_or(&light[*name]);
-            let want = layers(css);
-            let have = stack(scheme);
-            assert_eq!(have.len(), want.len(), "--{name} ({scheme:?}): {css}");
-            for (h, (x, y, blur, spread, tone)) in have.iter().zip(want) {
-                let what = format!("--{name} ({scheme:?})");
-                assert_eq!(
-                    (h.offset.x, h.offset.y, h.blur, h.spread),
-                    (x, y, blur, spread),
-                    "{what}"
-                );
-                let c = tone.color();
-                let close = |a: f32, b: f32| (a - b).abs() < 1e-4;
-                assert!(
-                    close(h.color.r, c.r)
-                        && close(h.color.g, c.g)
-                        && close(h.color.b, c.b)
-                        && close(h.color.a, c.a),
-                    "{what}: {:?} against {c:?}",
-                    h.color
-                );
-            }
+fn nothing_casts_a_shadow() {
+    for scheme in [Scheme::Light, Scheme::Dark] {
+        let kit = tokens::theme(scheme).shadows;
+        for s in [kit.low, kit.mid, kit.high] {
+            assert_eq!((s.blur, s.spread), (0.0, 0.0), "{scheme:?}: {s:?}");
+        }
+        let edge = tokens::edge(scheme);
+        assert!(!edge.is_empty(), "{scheme:?}");
+        for line in edge {
+            assert_eq!(
+                (line.offset.x, line.offset.y, line.blur, line.spread),
+                (0.0, 0.0, 0.0, 1.0),
+                "{scheme:?}: a line, not a shadow"
+            );
         }
     }
 }
@@ -245,11 +192,9 @@ fn a_replys_markdown_is_set_as_the_pages_rules_set_it() {
     let hr = words(&rule(".bubble hr", "margin"));
     assert_eq!(p.rule_margin.above, beyond(px(&hr[0])), "above a rule");
     assert_eq!(p.rule_margin.below, beyond(px(&hr[0])), "below a rule");
-    // A list's marks are in its padding; its items are close; blocks are a step apart.
-    assert_eq!(p.marker_w, px(&rule(".bubble :is(ul, ol)", "padding-left")));
-    assert_eq!(p.gap_tight, px(&words(&rule(".bubble li", "margin"))[0]));
+    // A list is spaced as weft spaces it; blocks are a step apart.
     assert_eq!(p.gap, px(&words(&rule(".bubble :is(ul, ol)", "margin"))[0]));
-    // A quote is a soft block with the radius of a control; its sides are as far in as the page's.
+    // A quote is weft's: a bar at its start, its words muted.
     let quote = words(&rule(".bubble blockquote", "padding"));
     assert_eq!(
         p.quote_pad_y,
@@ -261,18 +206,8 @@ fn a_replys_markdown_is_set_as_the_pages_rules_set_it() {
         px(&quote[1]),
         "at the sides of a quote's text"
     );
-    assert_eq!(
-        rule(".bubble blockquote", "color"),
-        "var(--fg-muted)",
-        "a quote is in the muted colour"
-    );
     assert_eq!(p.quote_text, Some(t.colors.text_muted));
-    assert_eq!(
-        t.radii.medium,
-        px(&rule(".bubble blockquote", "border-radius"))
-    );
-    assert_eq!(rule(".bubble blockquote", "background"), "var(--bg-soft)");
-    assert_eq!(native::view::MARKDOWN.quote, Quote::Soft);
+    assert_eq!(native::view::MARKDOWN.quote, Quote::Bar);
     // A table: a cell's text is the reply's, and its room is the page's, side by side.
     let cell = words(&rule(".bubble th, .bubble td", "padding"));
     assert_eq!(cell.len(), 4);
@@ -280,9 +215,10 @@ fn a_replys_markdown_is_set_as_the_pages_rules_set_it() {
         p.cell_pad,
         Edges {
             top: px(&cell[0]),
-            right: px(&cell[1]),
+            right: tokens::SPACE_5,
             bottom: px(&cell[2]),
-            left: px(&cell[3]),
+            // It has one line, under its head: its words start on the edge of the text round it.
+            left: 0.0,
         },
         "the room of a cell"
     );
@@ -292,13 +228,9 @@ fn a_replys_markdown_is_set_as_the_pages_rules_set_it() {
         (text, line),
         "the text of a cell is the reply's"
     );
-    assert_eq!(
-        rule(".bubble th", "border-bottom"),
-        "1px solid var(--border-strong)"
-    );
     assert_eq!(native::view::MARKDOWN.table_rules, TableRules::HeadLine);
-    // Code: `.92em` of the text on the text's line, on the fill, with no line round it, its tools
-    // over the corner while it is pointed at.
+    // Code: `.92em` of the text on the text's line, on the fill, in a block with no line round it, its
+    // strip always there.
     assert_eq!(
         rule("code, pre, kbd", "font-size"),
         "max(.92em, var(--size-small))"
@@ -318,7 +250,7 @@ fn a_replys_markdown_is_set_as_the_pages_rules_set_it() {
     assert_eq!(t.code.surface, tokens::Tokens::of(Scheme::Light).fill());
     assert!(!rule("pre", "border-radius").is_empty() && !STYLE.contains("pre { border"));
     assert!(STYLE.contains(".code:hover .tools"));
-    assert_eq!(native::view::MARKDOWN.code_header, CodeHeader::Hover);
+    assert_eq!(native::view::MARKDOWN.code_header, CodeHeader::Always);
     const { assert!(!native::view::MARKDOWN.code_border) };
 }
 

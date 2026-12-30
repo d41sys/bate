@@ -1,0 +1,29 @@
+# Add-ons, Bundles & Recipes: the list, a bundle opened, its menu, and the sheet that removes it.
+# Each picture in light, then dark. Run it with `--scale 1`.
+size 1000 760
+press addons
+press addons-pages:3
+wait
+settle
+press addons:plugins:open:weather-kit/summary
+settle
+snapshot native-addons-bundles-light
+dark on
+settle
+snapshot native-addons-bundles-dark
+dark off
+press bundle-weather-kit-more
+settle
+snapshot native-addons-bundles-menu-light
+dark on
+settle
+snapshot native-addons-bundles-menu-dark
+dark off
+press bundle-weather-kit-menu:0
+settle
+settle
+snapshot native-addons-bundles-remove-light
+dark on
+settle
+snapshot native-addons-bundles-remove-dark
+dark off

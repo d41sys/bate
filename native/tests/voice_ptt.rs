@@ -151,6 +151,66 @@ fn completed_mock_transcription_populates_composer_visibly_and_resets_to_idle() 
 }
 
 #[test]
+fn dictated_words_are_saved_with_the_draft_they_were_added_to() {
+    // Read, not typed: no save of it is on its way that would take the dictated words along.
+    let mut w = opened("b1");
+    w.service
+        .change(|d| drop(d.drafts.insert("c-b6".to_owned(), "Fix the".to_owned())));
+    press(&mut w, "bot-b6");
+    settle(&mut w.rt, |a| a.state.loaded && a.state.idle());
+    assert_eq!(w.rt.state().text, "Fix the");
+    let mock = MockVoiceBackend::default();
+    w.rt.update(|app, _| app.set_voice_backend(Arc::new(mock.clone())));
+    mock.set_on_finish(Some(VoiceEvent::Transcript("tests".to_owned())));
+    press(&mut w, shell::DICTATE);
+    press(&mut w, shell::DICTATE);
+    settle(&mut w.rt, |a| *a.voice_state() == VoiceState::Idle);
+    assert_eq!(w.rt.state().text, "Fix the tests");
+    // They are saved with nothing else done.
+    let service = &w.service;
+    settle(&mut w.rt, |_| {
+        (requests_of(service, "set_draft").iter()).any(|r| r["text"] == "Fix the tests")
+    });
+    press(&mut w, "continue-turn");
+    settle(&mut w.rt, |a| a.state.idle());
+    assert_eq!(w.rt.state().text, "Fix the tests");
+    // And when the service is there again after it was away.
+    let hellos = requests_of(&w.service, "hello").len();
+    w.service
+        .send(serde_json::json!({"type": "hello", "app": "appd", "protocols": [1]}));
+    let service = &w.service;
+    settle(&mut w.rt, |_| requests_of(service, "hello").len() > hellos);
+    settle(&mut w.rt, |a| a.connected() && a.state.idle());
+    assert_eq!(w.rt.state().text, "Fix the tests");
+}
+
+#[test]
+fn dictation_ends_with_the_conversation_it_began_in() {
+    type Leave = fn(&mut native::app::App);
+    let ways: [Leave; 5] = [
+        |app| app.new_conversation(),
+        |app| app.new_ephemeral_conversation(),
+        |app| app.open("b2"),
+        |app| app.open_conversation("b1", "c-b1-other"),
+        |app| app.close_bot(),
+    ];
+    for (way, leave) in ways.into_iter().enumerate() {
+        let mut w = opened("b1");
+        let tts = RecordingVoice::default();
+        let mock = MockVoiceBackend::default();
+        w.rt.update(|app, _| {
+            app.set_voice(Box::new(tts.clone()));
+            app.set_voice_backend(Arc::new(mock.clone()));
+        });
+        press(&mut w, shell::DICTATE);
+        let stopped = tts.stopped_count();
+        w.rt.update(move |app, _| leave(app));
+        assert_eq!(*w.rt.state().voice_state(), VoiceState::Idle, "way {way}");
+        assert!(tts.stopped_count() > stopped, "way {way}");
+    }
+}
+
+#[test]
 fn backend_error_surfaces_inline_dismissible_banner_and_recovers_to_idle() {
     let mut w = opened("b1");
     let mock = MockVoiceBackend::default();

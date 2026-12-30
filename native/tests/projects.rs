@@ -10,7 +10,7 @@ mod support;
 
 use native::app::Screen;
 use native::fixture::Data;
-use native::window::settle;
+use native::window::{rest, settle};
 use projects_world::*;
 use serde_json::json;
 use support::*;
@@ -24,7 +24,8 @@ fn projects_page() -> World {
 /// The dialog of a new project, over the Projects page.
 fn new_project() -> World {
     let mut w = made_up();
-    press(&mut w, "new-project");
+    press(&mut w, "new");
+    press(&mut w, "new-menu:1");
     assert_eq!(w.rt.state().screen, Screen::Projects);
     assert!(has_key(&mut w.rt, "project-dialog"), "the dialog is open");
     w
@@ -110,7 +111,9 @@ fn new_project_opens_the_dialog_over_the_projects_page_and_cancel_shuts_it() {
 #[test]
 fn the_scrim_and_escape_shut_the_dialog() {
     let mut w = new_project();
-    press(&mut w, "dialog-scrim");
+    // A real press on the dim, far from the card.
+    w.rt.press_at(4.0, 4.0);
+    rest(&mut w.rt);
     assert!(!has_key(&mut w.rt, "project-dialog"));
     let mut w = new_project();
     assert!(key(&mut w, "Escape"));
@@ -141,6 +144,7 @@ fn a_project_is_made_from_its_folder_name_and_bots_and_then_opened() {
             json!({"project": {"name": "pears2", "folder": "/work/pears", "bots": ["b5"], "hosts": []}})
         ]
     );
+    native::window::rest(&mut w.rt);
     assert!(!has_key(&mut w.rt, "project-dialog"), "the dialog shut");
     assert_eq!(
         w.rt.state().project().map(|p| p.name.as_str()),
@@ -213,14 +217,14 @@ fn new_bots_are_made_from_a_name_a_role_file_and_the_ready_made_lead_in_order() 
         "/roles/scout.md",
     );
     settle(&mut w.rt, |a| a.state.idle());
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     assert_eq!(
         got(&w, "read_roles"),
         vec![json!({"paths": ["/roles/scout.md"]})]
     );
     press(&mut w, "dialog-add-lead");
     settle(&mut w.rt, |a| a.state.idle());
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     assert_eq!(got(&w, "read_roles")[1], json!({"shipped": ["lead"]}));
     assert!(says(&mut w, "Bots in it: 3 of 20"));
     assert!(says(&mut w, "Scout"));
@@ -271,7 +275,7 @@ fn a_role_file_the_service_cannot_read_says_why_by_the_field() {
     type_into(&mut w, "projects:dialog:rolepath", "/roles/none.md");
     press(&mut w, "dialog-add-role");
     settle(&mut w.rt, |a| a.state.idle());
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     assert!(says_part(&mut w, "that file is not a role"));
     assert!(!has_key(&mut w.rt, "dialog-fresh-0"));
 }
@@ -284,7 +288,7 @@ fn a_refused_project_says_why_and_a_second_try_makes_it_once() {
     type_into(&mut w, "projects:dialog:name", "Quince");
     press(&mut w, "project-dialog-go");
     settle(&mut w.rt, |a| a.state.idle());
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     assert!(says_part(&mut w, "that folder is not there"));
     assert!(has_key(&mut w.rt, "project-dialog"), "the dialog stays");
     assert_eq!(w.rt.state().screen, Screen::Projects);
@@ -434,6 +438,29 @@ fn saving_sends_the_project_with_what_was_changed_and_what_was_not() {
 }
 
 #[test]
+fn what_is_typed_stays_while_the_panel_is_shut_but_gives_way_to_a_change_made_since() {
+    let mut w = page_of("p1", Screen::ProjectSettings);
+    replace(&mut w, "psettings:name", "Orchard Two");
+    replace(&mut w, "psettings:hosts", "tide.example.com");
+    press(&mut w, native::panel::TOGGLE);
+    w.rt.update(|app, _| {
+        assert_eq!(app.screen, Screen::Room);
+        let project = app.state.projects.iter_mut().find(|p| p.id == "p1");
+        project.expect("the project").hosts = Some(vec!["frost.example.com".to_owned()]);
+    });
+    press(&mut w, native::panel::TOGGLE);
+    settle(&mut w.rt, |a| a.state.idle());
+    rest(&mut w.rt);
+    assert_eq!(value(&mut w, "psettings:name"), "Orchard Two");
+    assert_eq!(value(&mut w, "psettings:hosts"), "frost.example.com");
+    // Another project's form is its own.
+    w.rt.update(|app, _| app.open_project("p2"));
+    settle(&mut w.rt, |a| a.state.idle());
+    rest(&mut w.rt);
+    assert_eq!(value(&mut w, "psettings:name"), "Harbor");
+}
+
+#[test]
 fn a_folder_picked_in_the_panel_goes_into_the_field() {
     let mut w = page_of("p1", Screen::ProjectSettings);
     pick(
@@ -516,7 +543,7 @@ fn a_workplace_that_cannot_be_switched_on_now_is_listed_dimmed_and_cannot_be_cho
     assert!(w.rt.focus(first));
     for _ in 0..names.len() {
         assert!(w.rt.key_down(&weft::KeyEvent::new("ArrowDown")));
-        w.rt.finish_rows();
+        native::window::rest(&mut w.rt);
         let at = w.rt.focused().map(|k| k.as_str().to_owned());
         assert_ne!(at.as_deref(), Some(off.as_str()), "the arrows go past it");
     }
@@ -548,7 +575,7 @@ fn a_refused_save_says_why_by_the_button_and_leaves_the_form() {
     replace(&mut w, "psettings:name", "Orchard Two");
     press(&mut w, "psettings-save");
     settle(&mut w.rt, |a| a.state.idle());
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     assert!(says_part(&mut w, "that folder is not there"));
     assert_eq!(value(&mut w, "psettings:name"), "Orchard Two");
     assert_eq!(
@@ -621,8 +648,15 @@ fn a_bot_that_cannot_be_deleted_stops_the_delete_and_says_why() {
     press(&mut w, "psettings-delete-bots");
     press(&mut w, "psettings-delete-go");
     settle(&mut w.rt, |a| a.state.idle());
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     assert!(says_part(&mut w, "Quill is working"));
     assert!(got(&w, "delete_project").is_empty());
     assert_eq!(w.rt.state().screen, Screen::ProjectSettings);
+}
+
+#[test]
+fn the_dialog_of_a_project_is_the_kit_dialog() {
+    let mut w = new_project();
+    assert!(has_key(&mut w.rt, "project-dialog:scrim"));
+    assert!(has_key(&mut w.rt, "project-dialog:title"));
 }

@@ -1,13 +1,17 @@
 //! Thin wrappers over the libc calls the service needs.
 
-use std::ffi::{CStr, CString, OsStr};
+use proto::dir::Dir;
 use std::fs::{self, File, OpenOptions};
-use std::io;
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
-use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::io::{self, Read};
+use std::os::fd::{AsRawFd, FromRawFd};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::UnixStream;
+use std::os::unix::process::CommandExt;
 use std::path::Path;
+use std::process::{Command, ExitStatus, Stdio};
+use std::sync::mpsc;
+use std::thread;
+use std::time::{Duration, Instant};
 
 /// Creates `dir` (and parents) and forces mode 0700 on it.
 /// Held while a program is started, and while descriptors are made that only become
@@ -80,7 +84,8 @@ pub fn write_private_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
             io::Write::write_all(&mut file, bytes)?;
             file.sync_all()
         })
-        .and_then(|()| fs::rename(&tmp, path));
+        .and_then(|()| fs::rename(&tmp, path))
+        .and_then(|()| File::open(parent)?.sync_all());
     if result.is_err() {
         let _ = fs::remove_file(&tmp);
     }
@@ -191,11 +196,70 @@ pub fn hostname() -> String {
     if name.is_empty() { "mac".into() } else { name }
 }
 
+/// Runs `command` with nothing on its input, and gives how it ended and at most `most` bytes of
+/// what it printed. Past `wait` its process group is killed (`TimedOut`). Not for the core thread.
+pub fn said(command: &mut Command, wait: Duration, most: u64) -> io::Result<(ExitStatus, Vec<u8>)> {
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .process_group(0);
+    let mut child = {
+        let _spawning = SPAWN.lock().unwrap_or_else(|e| e.into_inner());
+        command.spawn()?
+    };
+    let stdout = child.stdout.take().expect("stdout is piped");
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        let mut out = Vec::new();
+        let _ = stdout.take(most).read_to_end(&mut out);
+        let _ = tx.send(out);
+    });
+    let deadline = Instant::now() + wait;
+    if let Ok(out) = rx.recv_timeout(wait) {
+        while let Ok(state) = child.try_wait() {
+            if let Some(status) = state {
+                return Ok((status, out));
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                break;
+            }
+            thread::sleep(remaining.min(Duration::from_millis(10)));
+        }
+    }
+    if let Ok(pgid) = libc::pid_t::try_from(child.id())
+        && pgid > 0
+    {
+        // SAFETY: `child` has not been reaped yet, so `pgid` is still its own PGID from
+        // `process_group(0)`.
+        unsafe { libc::killpg(pgid, libc::SIGKILL) };
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    Err(io::ErrorKind::TimedOut.into())
+}
+
 /// Unix milliseconds now.
 pub fn now_ms() -> u64 {
-    std::time::SystemTime::now()
+    let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis() as u64)
+        .map_or(0, |d| d.as_millis() as u64);
+    now.saturating_add_signed(clock_offset_ms())
+}
+
+/// A test's clock: a debug build moves its time by the milliseconds in the file `APPD_CLOCK`
+/// names, which is what a wake from sleep looks like. A release build never looks.
+fn clock_offset_ms() -> i64 {
+    static FILE: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
+    if !cfg!(debug_assertions) {
+        return 0;
+    }
+    FILE.get_or_init(|| std::env::var_os("APPD_CLOCK").map(Into::into))
+        .as_ref()
+        .and_then(|file| std::fs::read_to_string(file).ok())
+        .and_then(|text| text.trim().parse().ok())
+        .unwrap_or(0)
 }
 
 /// One line to the service log (`crate::log`).
@@ -203,235 +267,6 @@ macro_rules! log {
     ($($arg:tt)*) => { $crate::log::write(&format!("{} {}", $crate::sys::now_ms(), format_args!($($arg)*))) };
 }
 pub(crate) use log;
-
-/// Most names `Dir::names` gives: the bot decides how many there are, and the service's one
-/// thread reads them.
-const MAX_NAMES: usize = 10_000;
-
-/// A folder held open. A bot can swap anything in its own folder for a link at any moment, so
-/// the service reaches in only through this: what is done here stays in this very folder, and
-/// a name in it is never followed if it is a link.
-pub struct Dir(OwnedFd);
-
-fn c_name(name: &OsStr) -> io::Result<CString> {
-    CString::new(name.as_bytes()).map_err(|_| io::Error::other("a name with a NUL byte"))
-}
-
-fn done(result: libc::c_int) -> io::Result<()> {
-    if result == 0 {
-        Ok(())
-    } else {
-        Err(io::Error::last_os_error())
-    }
-}
-
-impl Dir {
-    /// Opens `path`; its last part must be a real folder. The parts before it must be the
-    /// service's own.
-    pub fn open(path: &Path) -> io::Result<Dir> {
-        Dir::open_at(libc::AT_FDCWD, path.as_os_str())
-    }
-
-    fn open_at(at: libc::c_int, name: &OsStr) -> io::Result<Dir> {
-        let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
-        // SAFETY: the name is a valid C string for the call; a returned descriptor is ours.
-        let fd = unsafe { libc::openat(at, c_name(name)?.as_ptr(), flags) };
-        if fd < 0 {
-            return Err(io::Error::last_os_error());
-        }
-        // SAFETY: `fd` was just opened and nothing else owns it.
-        Ok(Dir(unsafe { OwnedFd::from_raw_fd(fd) }))
-    }
-
-    /// The folder `name` in this one, made (mode 0700) if missing.
-    pub fn subdir(&self, name: &str, create: bool) -> io::Result<Dir> {
-        if create {
-            // SAFETY: a valid descriptor and C string for the call.
-            let made = done(unsafe {
-                libc::mkdirat(self.0.as_raw_fd(), c_name(name.as_ref())?.as_ptr(), 0o700)
-            });
-            match made {
-                Err(e) if e.kind() != io::ErrorKind::AlreadyExists => return Err(e),
-                _ => {}
-            }
-        }
-        Dir::open_at(self.0.as_raw_fd(), name.as_ref())
-    }
-
-    /// Sets this folder's mode (e.g. `0o700`) on the open descriptor, never by path.
-    pub fn chmod(&self, mode: libc::mode_t) -> io::Result<()> {
-        // SAFETY: `self.0` is an open directory descriptor.
-        done(unsafe { libc::fchmod(self.0.as_raw_fd(), mode) })
-    }
-
-    /// Opens the file `name` here with `flags` (never through a link, never waiting on a pipe).
-    fn file(&self, name: &str, flags: libc::c_int) -> io::Result<File> {
-        let flags = flags | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC;
-        // SAFETY: a valid descriptor and C string for the call; a returned descriptor is ours.
-        let fd = unsafe {
-            libc::openat(
-                self.0.as_raw_fd(),
-                c_name(name.as_ref())?.as_ptr(),
-                flags,
-                0o600 as libc::c_uint,
-            )
-        };
-        if fd < 0 {
-            return Err(io::Error::last_os_error());
-        }
-        // SAFETY: `fd` was just opened and nothing else owns it.
-        Ok(unsafe { File::from_raw_fd(fd) })
-    }
-
-    /// The plain file `name` for reading: `None` if there is none, or it is a link, a pipe, or
-    /// a file with a second name elsewhere (a link too).
-    pub fn read(&self, name: &str) -> io::Result<Option<File>> {
-        match self.regular(name)? {
-            Some(file) if file.metadata()?.nlink() == 1 => Ok(Some(file)),
-            _ => Ok(None),
-        }
-    }
-
-    /// The regular file `name` for reading: `None` if there is none, or it is a link or a pipe.
-    pub fn regular(&self, name: &str) -> io::Result<Option<File>> {
-        let file = match self.file(name, libc::O_RDONLY) {
-            Ok(file) => file,
-            // `ELOOP`: the name is a link.
-            Err(e)
-                if e.kind() == io::ErrorKind::NotFound || e.raw_os_error() == Some(libc::ELOOP) =>
-            {
-                return Ok(None);
-            }
-            Err(e) => return Err(e),
-        };
-        Ok(file.metadata()?.is_file().then_some(file))
-    }
-
-    /// A new file `name`; fails if anything has that name.
-    pub fn create(&self, name: &str) -> io::Result<File> {
-        self.file(name, libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL)
-    }
-
-    /// Makes the file `name` here with `bytes` and `mode` (0600 without one): a new file that
-    /// takes the name's place whole, so a link under that name is replaced, not followed.
-    pub fn put(&self, name: &str, bytes: &[u8], mode: Option<u32>) -> io::Result<()> {
-        // Not made from `name`, which may be as long as a name can be.
-        let tmp = format!(".bate-{}", random_hex(8));
-        let written = self
-            .create(&tmp)
-            .and_then(|mut file| {
-                if let Some(mode) = mode {
-                    file.set_permissions(fs::Permissions::from_mode(mode))?;
-                }
-                io::Write::write_all(&mut file, bytes)
-            })
-            .and_then(|()| self.rename(&tmp, name));
-        if written.is_err() {
-            let _ = self.remove(&tmp);
-        }
-        written
-    }
-
-    /// Gives `from` the name `to`, both here, in place of whatever had it (a link is replaced,
-    /// not followed).
-    pub fn rename(&self, from: &str, to: &str) -> io::Result<()> {
-        let fd = self.0.as_raw_fd();
-        // SAFETY: valid descriptors and C strings for the call.
-        done(unsafe {
-            libc::renameat(
-                fd,
-                c_name(from.as_ref())?.as_ptr(),
-                fd,
-                c_name(to.as_ref())?.as_ptr(),
-            )
-        })
-    }
-
-    /// Moves `from`, a path of the service's own, in here as `name`.
-    pub fn take(&self, from: &Path, name: &str) -> io::Result<()> {
-        // SAFETY: valid descriptors and C strings for the call.
-        done(unsafe {
-            libc::renameat(
-                libc::AT_FDCWD,
-                c_name(from.as_os_str())?.as_ptr(),
-                self.0.as_raw_fd(),
-                c_name(name.as_ref())?.as_ptr(),
-            )
-        })
-    }
-
-    /// Moves `name` out of here to `to`, a path of the service's own; false if there was none.
-    pub fn give(&self, name: &str, to: &Path) -> io::Result<bool> {
-        // SAFETY: valid descriptors and C strings for the call.
-        let moved = done(unsafe {
-            libc::renameat(
-                self.0.as_raw_fd(),
-                c_name(name.as_ref())?.as_ptr(),
-                libc::AT_FDCWD,
-                c_name(to.as_os_str())?.as_ptr(),
-            )
-        });
-        match moved {
-            Ok(()) => Ok(true),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
-            Err(e) => Err(e),
-        }
-    }
-
-    /// Removes the file or link `name`; false if there was none.
-    pub fn remove(&self, name: &str) -> io::Result<bool> {
-        // SAFETY: a valid descriptor and C string for the call.
-        match done(unsafe {
-            libc::unlinkat(self.0.as_raw_fd(), c_name(name.as_ref())?.as_ptr(), 0)
-        }) {
-            Ok(()) => Ok(true),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
-            Err(e) => Err(e),
-        }
-    }
-
-    /// The names in this folder (without `.` and `..`), `MAX_NAMES` at most.
-    // shortcut: a folder with more entries is listed in part, in no order; page the listing
-    // if a bot's memory or skills ever need that many.
-    pub fn names(&self) -> io::Result<Vec<String>> {
-        // SAFETY: `dup` gives a descriptor of our own, which `fdopendir` takes over and
-        // `closedir` closes; `readdir`'s entry is read before the next call.
-        unsafe {
-            let fd = libc::dup(self.0.as_raw_fd());
-            if fd < 0 {
-                return Err(io::Error::last_os_error());
-            }
-            let stream = libc::fdopendir(fd);
-            if stream.is_null() {
-                let error = io::Error::last_os_error();
-                libc::close(fd);
-                return Err(error);
-            }
-            // The copy shares its place in the folder with every earlier listing.
-            libc::rewinddir(stream);
-            let mut names = Vec::new();
-            let mut failed = None;
-            while names.len() < MAX_NAMES {
-                *libc::__error() = 0;
-                let entry = libc::readdir(stream);
-                if entry.is_null() {
-                    failed =
-                        Some(io::Error::last_os_error()).filter(|e| e.raw_os_error() != Some(0));
-                    break;
-                }
-                let name = CStr::from_ptr((*entry).d_name.as_ptr());
-                if let Ok(name) = name.to_str()
-                    && name != "."
-                    && name != ".."
-                {
-                    names.push(name.to_owned());
-                }
-            }
-            libc::closedir(stream);
-            failed.map_or(Ok(names), Err)
-        }
-    }
-}
 
 #[cfg(test)]
 mod tests {

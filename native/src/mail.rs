@@ -1,22 +1,24 @@
-//! Messages between the open bot and other bots (`Mail.tsx`): a closed line above the
-//! conversation, "Messages with other bots, N open", and under it a row for each message with its
-//! state, its answer, the command that checks the work and a Cancel while it waits.
+//! Messages between the open bot and other bots. A handover asked or received in the open
+//! conversation has its row there ([`crate::handover`]); the rest are listed in a closed line above
+//! it, "Messages with other bots, N open", each with its state, its answer, the command that
+//! checks the work and a Cancel while it is not over.
 //!
 //! The list is a watched resource under `mail:<bot>` (`list_mail`, read again at every
 //! `mail_changed`); [`follow`] keeps the watch on the open bot. A bot with no mail has no line.
 
 use crate::addons;
 use crate::app::App;
+use crate::chat::Doing;
+use crate::chat::{Item, Shown};
 use crate::controls::{self, words};
 use crate::conversations;
 use crate::forms::{self, Kind};
 use crate::resource::Resource;
 use crate::reveal::{self, Piece};
 use crate::routines::{badge, disclosure};
-use crate::starters;
 use crate::tokens::*;
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{Value, json};
 use weft::{Align, El, col, rich, row, span, wrap_row};
 
 type V = El<App>;
@@ -30,8 +32,8 @@ const OPEN: &str = "mail-open";
 
 #[derive(Debug, Default)]
 pub struct Page {
-    /// The bot the watch is for.
-    watching: Option<String>,
+    /// What the watch asks: the bot, and the handovers its open conversation shows.
+    watching: Option<Value>,
     /// The message whose Cancel was pressed last.
     cancelling: Option<i64>,
 }
@@ -59,6 +61,35 @@ pub struct Mail {
     pub error: Option<String>,
     pub at_ms: i64,
     pub check: Option<Check>,
+    /// The sender's call that handed the work over, and the two conversations it is between.
+    pub call: Option<String>,
+    pub from_conversation: Option<String>,
+    pub to_conversation: Option<String>,
+    /// A cancel ended it. Work that had answered before is not.
+    pub cancelled: bool,
+    /// It had answered when a cancel ended what was still open under it.
+    pub rest_cancelled: bool,
+    pub tokens: u64,
+    pub unreported: bool,
+    pub limit: Option<u64>,
+    /// The limit can stop the worker part way: it runs on Bate's engine.
+    pub stops: bool,
+    /// The worker's newest call, while it works.
+    pub step: Option<Doing>,
+    /// The open question the work waits for, the worker's or one further down.
+    pub needs: Option<Needs>,
+    /// Answered, and yet this bot has a part of it still to do or at work.
+    pub still: Option<String>,
+    /// That part waits: nobody works on it now.
+    pub still_waits: bool,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct Needs {
+    pub bot: String,
+    pub conversation: String,
+    pub title: String,
 }
 
 #[derive(Deserialize)]
@@ -75,16 +106,35 @@ pub fn failed(m: &Mail) -> bool {
     m.state == "answered" && m.error.as_deref().is_some_and(|e| !e.is_empty())
 }
 
-/// The state of a message, as its badge says it.
+/// What the bot an answered handover names in `still` has left to do with it.
+pub(crate) fn still_part(m: &Mail) -> &'static str {
+    if m.still_waits {
+        "has not started a part of it"
+    } else {
+        "still works on a part"
+    }
+}
+
+/// How a handover stands, as its tag says it.
 pub fn state_word(m: &Mail) -> &'static str {
+    if m.cancelled {
+        return "Cancelled";
+    }
     if failed(m) {
-        return "No answer";
+        return "Failed";
     }
     match m.state.as_str() {
-        "waiting" => "Waiting",
-        "working" => "In progress",
-        _ => "Answered",
+        "waiting" => "Queued",
+        "working" if m.needs.is_some() => "Waiting for your approval",
+        "working" => "Working",
+        _ if m.still.is_some() => "Answered",
+        _ => "Done",
     }
+}
+
+/// Whether there is anything left of the handover to cancel.
+pub fn open(m: &Mail) -> bool {
+    !m.cancelled && (m.state != "answered" || m.still.is_some())
 }
 
 /// How the check stands, as its line says it.
@@ -116,32 +166,51 @@ fn cut(s: &str, n: usize) -> String {
     s.chars().take(n).collect()
 }
 
-/// The open bot is the one the list is of: watches it once it is known, and not again while it
-/// stays the same.
+/// The open bot is the one the list is of: watches it with the handovers its conversation
+/// shows, however old, and again only when those change.
 pub fn follow(app: &mut App) {
     let Some(bot) = app.state.open.as_ref().map(|o| o.bot.clone()) else {
         return;
     };
-    if app.mail.watching.as_ref() == Some(&bot) && app.state.pages.is_watched(&key(&bot)) {
+    let (mut calls, mut seqs) = (Vec::new(), Vec::new());
+    for shown in &app.shown {
+        match shown {
+            Shown::Handover { call, .. } => calls.push(call.call.clone()),
+            Shown::Item(Item::User(said)) => seqs.extend(crate::handover::carried(&said.nonce)),
+            _ => {}
+        }
+    }
+    let asks = json!({"bot": bot, "calls": calls, "seqs": seqs});
+    let watched = app.state.pages.is_watched(&key(&bot));
+    if app.mail.watching.as_ref() == Some(&asks) && watched {
         return;
     }
-    app.state.unwatch(PREFIX);
-    app.mail.watching = Some(bot.clone());
-    app.mail.cancelling = None;
+    if app
+        .mail
+        .watching
+        .as_ref()
+        .is_none_or(|w| w["bot"] != asks["bot"])
+        || !watched
+    {
+        app.state.unwatch(PREFIX);
+        app.mail.cancelling = None;
+    }
+    app.mail.watching = Some(asks.clone());
     app.watch(Resource::new(
         key(&bot),
         "list_mail",
-        json!({"bot": bot}),
-        &["mail_changed"],
+        asks,
+        // A card that opens or closes changes what a handover waits for.
+        &["mail_changed", "bots_changed"],
     ));
 }
 
 /// The list of the open bot, as the service says it.
-fn listed(app: &App, bot: &str) -> Option<Vec<Mail>> {
+pub(crate) fn listed(app: &App, bot: &str) -> Option<Vec<Mail>> {
     app.state.pages.value::<Listed>(&key(bot)).map(|l| l.mail)
 }
 
-fn cancel(app: &mut App, bot: &str, seq: i64) {
+pub(crate) fn cancel(app: &mut App, bot: &str, seq: i64) {
     app.mail.cancelling = Some(seq);
     let list = key(bot);
     app.run(CANCEL, "cancel_mail", json!({"seq": seq}), &[&list]);
@@ -179,7 +248,7 @@ fn pre(k: &Tokens, content: V) -> V {
         .pad_xy(0.0, SPACE_1)
 }
 
-fn check_of(app: &App, k: &Tokens, seq: i64, c: &Check) -> V {
+pub(crate) fn check_of(app: &App, k: &Tokens, seq: i64, c: &Check) -> V {
     let state = check_state(c.state.as_deref());
     let line = check_line(&c.command);
     let summary_ink = if c.state.as_deref() == Some("failed") {
@@ -223,10 +292,19 @@ fn check_of(app: &App, k: &Tokens, seq: i64, c: &Check) -> V {
     )
 }
 
-/// What the page shows above the conversation: nothing for a bot that has no mail.
+/// Why the last Cancel of the message `seq` was refused.
+pub(crate) fn refusal(app: &App, seq: i64) -> Option<&str> {
+    (app.mail.cancelling == Some(seq))
+        .then(|| app.state.pages.saves.error(CANCEL))
+        .flatten()
+}
+
+/// What the page shows above the conversation: the handovers that have no row in it, which were
+/// asked in another conversation. Nothing when there are none.
 pub fn banner(app: &App, k: &Tokens, bot: &str) -> Option<V> {
     let pages = &app.state.pages;
-    let mail = listed(app, bot).unwrap_or_default();
+    let mut mail = listed(app, bot).unwrap_or_default();
+    mail.retain(|m| !crate::handover::has_row(app, bot, m));
     let list_error = pages.error(&key(bot)).filter(|_| mail.is_empty());
     if mail.is_empty() && list_error.is_none() {
         return None;
@@ -238,7 +316,7 @@ pub fn banner(app: &App, k: &Tokens, bot: &str) -> Option<V> {
             .find(|b| b.id == id)
             .map_or("(deleted bot)", |b| b.name.as_str())
     };
-    let open = mail.iter().filter(|m| m.state != "answered").count();
+    let open = mail.iter().filter(|m| self::open(m)).count();
     let said = format!(
         "Messages with other bots, {}",
         if open > 0 {
@@ -248,7 +326,6 @@ pub fn banner(app: &App, k: &Tokens, bot: &str) -> Option<V> {
         }
     );
     let summary = words(said.clone(), SIZE_UI, LEADING, k.fg).weight(WEIGHT_STRONG);
-    let cancel_failure = pages.saves.error(CANCEL).map(str::to_owned);
     let bot_id = bot.to_owned();
     let inside = || {
         let mut out = Vec::new();
@@ -260,19 +337,28 @@ pub fn banner(app: &App, k: &Tokens, bot: &str) -> Option<V> {
                 } else {
                     format!("From {}", name(&m.from))
                 };
+                let head = wrap_row()
+                    .gap(SPACE_2)
+                    .align(Align::Center)
+                    .child(words(title.clone(), SIZE_UI, LEADING, k.fg).weight(WEIGHT_STRONG))
+                    .child(words(
+                        conversations::when(m.at_ms, app.now, &app.zone),
+                        SIZE_SMALL,
+                        LEADING,
+                        k.fg_muted,
+                    ))
+                    .child(badge(k, state_word(m), !failed(m) && m.needs.is_none()));
                 let mut what = vec![
-                    wrap_row()
-                        .child(words(title.clone(), SIZE_UI, LEADING, k.fg).weight(WEIGHT_STRONG))
-                        .child(words(
-                            format!(", {}", conversations::when(m.at_ms, app.now, &app.zone)),
-                            SIZE_UI,
-                            LEADING,
-                            k.fg_muted,
-                        )),
-                    words(cut(&m.text, 200), SIZE_UI, LEADING, k.fg),
+                    rich(crate::surfaces::inline_code_spans(&cut(&m.text, 200)))
+                        .font_size(SIZE_UI)
+                        .line_height(LEADING)
+                        .color(k.fg),
                 ];
                 if let Some(c) = &m.check {
                     what.push(check_of(app, k, m.seq, c));
+                }
+                if let Some(still) = &m.still {
+                    what.push(addons::small(k, &format!("{still} {}.", still_part(m))));
                 }
                 if m.state == "answered" {
                     what.push(if failed(m) {
@@ -290,50 +376,30 @@ pub fn banner(app: &App, k: &Tokens, bot: &str) -> Option<V> {
                         )
                     });
                 }
-                if app.mail.cancelling == Some(m.seq)
-                    && let Some(why) = &cancel_failure
-                {
+                if let Some(why) = refusal(app, m.seq) {
                     what.push(addons::small_error(k, why).key(format!("mail-{}-error", m.seq)));
                 }
-                // On the banner's own fill a quiet badge has no pill to pad: its word ends where a
-                // button's edge would.
-                let quiet = !failed(m);
-                let mut actions = vec![badge(
-                    k,
-                    state_word(m),
-                    quiet,
-                    k.tile_fill(),
-                    if quiet { 0.0 } else { SPACE_2 },
-                )];
-                if m.state == "waiting" {
+                let cancel_button = self::open(m).then(|| {
                     let (b, seq) = (bot_id.clone(), m.seq);
-                    actions.push(
-                        forms::action(
-                            k,
-                            format!("mail-{seq}-cancel"),
-                            "Cancel",
-                            Kind::Fill,
-                            true,
-                            true,
-                        )
-                        .label(format!("Cancel: {title}"))
-                        .on_press(move |app: &mut App| cancel(app, &b, seq)),
-                    );
-                }
+                    forms::action(
+                        k,
+                        format!("mail-{seq}-cancel"),
+                        "Cancel",
+                        Kind::Fill,
+                        true,
+                        true,
+                    )
+                    .label(format!("Cancel: {title}"))
+                    .on_press(move |app: &mut App| cancel(app, &b, seq))
+                });
                 row()
                     .key(format!("mail-{}", m.seq))
                     .min_h(CONTROL_H)
                     .pad_xy(0.0, SPACE_2)
                     .gap(SPACE_3)
-                    .align(Align::Center)
-                    .child(col().w(0.0).grow(1.0).children(what))
-                    .child(
-                        row()
-                            .gap(SPACE_2)
-                            .align(Align::Center)
-                            .shrink(0.0)
-                            .children(actions),
-                    )
+                    .align(Align::Start)
+                    .child(forms::named(head, what).w(0.0).grow(1.0))
+                    .children(cancel_button.map(|b| b.shrink(0.0)))
             })
             .collect();
         out.push(addons::rows(tiles).pad_edges(weft::Edges {
@@ -348,7 +414,7 @@ pub fn banner(app: &App, k: &Tokens, bot: &str) -> Option<V> {
         out
     };
     let line = disclosure(app, k, OPEN, &said, 0.0, vec![summary], inside, |_| {});
-    let lane = starters::lane(app);
+    let lane = THREAD_W;
     // `.mail` has a margin of `--space-2` under it.
     Some(
         col()
@@ -364,7 +430,7 @@ pub fn banner(app: &App, k: &Tokens, bot: &str) -> Option<V> {
                 lane,
                 col()
                     .key("mail")
-                    .pad_xy(SPACE_4, SPACE_3)
+                    .pad(SPACE_3)
                     .radius(RADIUS_M)
                     .fill(k.bg_soft)
                     .child(line),
@@ -389,10 +455,10 @@ mod tests {
         assert!(failed(&mail("answered", Some("the bot was deleted"))));
         assert!(!failed(&mail("answered", None)));
         assert!(!failed(&mail("waiting", Some("x"))));
-        assert_eq!(state_word(&mail("answered", Some("x"))), "No answer");
-        assert_eq!(state_word(&mail("waiting", None)), "Waiting");
-        assert_eq!(state_word(&mail("working", None)), "In progress");
-        assert_eq!(state_word(&mail("answered", None)), "Answered");
+        assert_eq!(state_word(&mail("answered", Some("x"))), "Failed");
+        assert_eq!(state_word(&mail("waiting", None)), "Queued");
+        assert_eq!(state_word(&mail("working", None)), "Working");
+        assert_eq!(state_word(&mail("answered", None)), "Done");
     }
 
     #[test]

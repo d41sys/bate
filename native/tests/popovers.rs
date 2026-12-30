@@ -13,7 +13,7 @@ const WINDOW: (f32, f32) = (1180.0, 760.0);
 
 fn key(w: &mut World, name: &str) -> bool {
     let handled = w.rt.key_down(&KeyEvent::new(name));
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     handled
 }
 
@@ -132,8 +132,8 @@ fn a_list_stays_in_the_window_and_is_no_taller_than_the_room_it_has() {
 fn the_focus_goes_into_a_list_when_it_opens_and_back_to_where_it_was_when_it_goes() {
     let mut w = opened("b1");
     // The box takes the focus once the conversation is built: let that be done before looking.
-    w.rt.finish_rows();
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
+    native::window::rest(&mut w.rt);
     let before = focused(&mut w);
     press(&mut w, "model-chip");
     assert_eq!(focused(&mut w), "model-search");
@@ -176,7 +176,7 @@ fn a_press_outside_a_list_closes_it_and_does_nothing_else() {
     // On the row of another bot in the sidebar: it is under the list's catch, so it does not open.
     let other = by_key(&mut w.rt, "bot-b2");
     w.rt.press_at(other.x + other.w / 2.0, other.y + other.h / 2.0);
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     assert_eq!(w.rt.state().popover, None);
     assert!(!has_key(&mut w.rt, "conversations-popover"));
     assert_eq!(
@@ -207,54 +207,10 @@ fn the_chip_that_opened_a_list_closes_it_and_another_chip_changes_it() {
 fn a_list_is_not_there_in_a_screen_that_has_no_chip() {
     let mut w = opened("b1");
     press(&mut w, "model-chip");
-    w.rt.update(|app, _| app.go(Screen::Activity));
-    w.rt.finish_rows();
+    w.rt.update(|app, _| app.go(Screen::Today));
+    native::window::rest(&mut w.rt);
     assert_eq!(w.rt.state().popover, None);
     assert!(!has_key(&mut w.rt, "model-popover"));
-}
-
-// ---- The menu of a title ----
-
-#[test]
-fn the_arrow_keys_move_through_a_menu_and_enter_picks() {
-    let mut w = opened("b1");
-    press(&mut w, "page-menu");
-    assert_eq!(
-        focused(&mut w),
-        "page-menu-list:0",
-        "the first item has the focus"
-    );
-    assert!(key(&mut w, "ArrowDown"));
-    assert_eq!(focused(&mut w), "page-menu-list:1");
-    assert!(key(&mut w, "Enter"));
-    assert_eq!(w.rt.state().screen, Screen::Routines);
-    assert!(!has_key(&mut w.rt, "page-menu-list"), "the menu closed");
-}
-
-#[test]
-fn escape_closes_a_menu_and_gives_the_focus_back_to_where_it_was() {
-    let mut w = opened("b1");
-    let before = focused(&mut w);
-    press(&mut w, "page-menu");
-    assert!(key(&mut w, "Escape"));
-    assert!(!has_key(&mut w.rt, "page-menu-list"));
-    assert_eq!(focused(&mut w), before);
-    assert_eq!(w.rt.state().screen, Screen::Chat);
-    assert!(
-        requests_of(&w.service, "abort").is_empty(),
-        "Escape was the menu's, not a bot's stop"
-    );
-}
-
-#[test]
-fn the_title_says_the_page_when_it_is_not_the_first_and_has_a_chevron() {
-    let mut w = opened("b1");
-    let chat = node_of(&mut w.rt, "page-menu").expect("the title");
-    assert_eq!(chat["label"], "Maple");
-    go_page(&mut w, SETTINGS_PAGE);
-    let settings = node_of(&mut w.rt, "page-menu").expect("the title");
-    assert_eq!(settings["label"], "Maple Settings");
-    assert!(shows(&mut w.rt, "Settings"));
 }
 
 // ---- Tooltips ----
@@ -262,7 +218,12 @@ fn the_title_says_the_page_when_it_is_not_the_first_and_has_a_chevron() {
 #[test]
 fn the_controls_of_the_message_box_have_the_tips_of_the_page() {
     let mut w = opened("b1");
-    assert_eq!(tip(&mut w, "attach").as_deref(), Some("Attach files"));
+    assert_eq!(
+        tip(&mut w, "attach").as_deref(),
+        Some(
+            "Attach text, code, PDF, Office files or pictures, up to 25 MiB each, or teach a task"
+        )
+    );
     // Nothing to send: the button is dimmed (its tip is in the test of the tips of dimmed buttons).
     press(&mut w, "model-chip");
     assert!(key(&mut w, "Escape"));
@@ -274,7 +235,7 @@ fn the_controls_of_the_message_box_have_the_tips_of_the_page() {
         app.text = "Hello".to_owned();
         act.focus(native::app::COMPOSER);
     });
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     assert_eq!(tip(&mut w, "send").as_deref(), Some("Send (Enter)"));
 }
 
@@ -333,7 +294,7 @@ fn a_select_and_its_list_have_the_words_at_the_pages_size() {
     assert!(sizes.iter().all(|s| (s - ui).abs() < 0.01), "{sizes:?}");
     // The select is a control high, in the field's fill, with the words from the start.
     let at = by_key(&mut w.rt, "effort");
-    assert!((at.h - native::tokens::CONTROL_H).abs() < 0.01, "{at:?}");
+    assert!((at.h - native::tokens::FIELD_H).abs() < 0.01, "{at:?}");
     press(&mut w, "effort");
     for at in 0..3 {
         let sizes = sizes_in(&mut w, &format!("effort:list:{at}"));
@@ -367,7 +328,7 @@ fn the_model_chip_says_what_the_bot_uses_and_its_effort_in_the_pages_words() {
     native::window::settle(&mut w.rt, |a| {
         a.bot().is_some_and(|b| b.effort.as_deref() == Some("high"))
     });
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     assert_eq!(
         tip(&mut w, "model-chip").as_deref(),
         Some("This bot uses model-one, thinking high. Other bots keep their own.")
@@ -379,7 +340,7 @@ fn stop_says_esc_unless_a_question_waits_for_it() {
     let mut w = opened("b2");
     assert_eq!(tip(&mut w, "stop").as_deref(), Some("Stop the bot (Esc)"));
     let mut asked = opened("b3");
-    asked.rt.finish_rows();
+    native::window::rest(&mut asked.rt);
     // b3 has a question that waits, and its bot is not busy: the box has Send, and the card's
     // keys are Esc (Deny) and ⌘Enter (Allow once).
     assert_eq!(
@@ -475,7 +436,9 @@ fn a_tip_shows_after_the_pointer_has_rested_and_goes_with_it() {
     let mut w = opened("b1");
     assert_eq!(
         hover(&mut w, "attach").as_deref(),
-        Some("Attach files"),
+        Some(
+            "Attach text, code, PDF, Office files or pictures, up to 25 MiB each, or teach a task"
+        ),
         "the words of the page"
     );
     // A press on the button puts the tip away until the pointer has left and come back.

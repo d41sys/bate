@@ -171,7 +171,6 @@ pub fn groups(app: &App, k: &Tokens) -> Vec<V> {
                                 .shrink(0.0)
                                 .radius(RADIUS_L)
                                 .fill(Color::WHITE)
-                                .border(1.0, k.border)
                                 .child(icon(qr_icon).size(146.0).color(Color::BLACK).el()),
                         ),
                     None => forms::code(k, "pair-code", &code.code),

@@ -397,10 +397,10 @@ fn a_conversation_with_nothing_said_is_a_greeting_the_box_and_the_starters() {
     assert!(find(&tree, &|n| n["key"] == "starters").is_some());
     assert_eq!(
         [
-            "Plan a task",
-            "Explain a file",
-            "Review my changes",
-            "Write a first draft"
+            "Brief me",
+            "Set up a routine",
+            "Read a web page",
+            "Explain a file"
         ],
         STARTERS.map(|(label, _, _)| label)
     );
@@ -480,22 +480,31 @@ fn a_press_on_a_starter_puts_its_words_in_the_box_with_the_focus_and_sends_nothi
 #[test]
 fn a_starter_goes_on_in_the_box_and_the_page_is_left_when_the_message_is_sent() {
     let mut w = fresh();
-    press(&mut w, "starter-plan-a-task");
+    press(&mut w, "starter-read-a-web-page");
     assert!(w.rt.type_text("the garden."));
     w.rt.finish_rows();
-    assert_eq!(w.rt.state().text, "Help me plan this task: the garden.");
+    assert_eq!(
+        w.rt.state().text,
+        "Read this page and tell me what matters in it: the garden."
+    );
     press(&mut w, "send");
     let sent = w.service.wait_request(|r| r["type"] == "prompt");
     assert_eq!(
         (sent["bot"].as_str(), sent["text"].as_str()),
-        (Some("b5"), Some("Help me plan this task: the garden."))
+        (
+            Some("b5"),
+            Some("Read this page and tell me what matters in it: the garden.")
+        )
     );
     // The service writes the message down: the conversation has something said, and the page of
     // the empty one goes, the box where it was and with the focus still in it.
     settle(&mut w.rt, |a| !a.shown.is_empty());
     w.rt.finish_rows();
     assert!(!has_key(&mut w.rt, "greeting") && !has_key(&mut w.rt, "starters"));
-    assert!(shows(&mut w.rt, "Help me plan this task: the garden."));
+    assert!(shows(
+        &mut w.rt,
+        "Read this page and tell me what matters in it: the garden."
+    ));
     assert_eq!(focused(&w).as_deref(), Some(COMPOSER));
     assert!(w.rt.state().text.is_empty());
 }
@@ -544,12 +553,13 @@ fn the_empty_conversation_of_a_new_conversation_shows_the_page_and_later_turns_b
     w.rt.finish_rows();
     press(&mut w, "talk-c-b1-pears");
     settle(&mut w.rt, |a| a.state.loaded && later::listed(a).len() == 1);
-    w.rt.finish_rows();
+    // The turn comes in on a motion, which moves the box.
+    native::window::rest(&mut w.rt);
     // Nothing is said in the pear conversation, and a turn waits in it: both are on the page, the
     // turn between what is above the box and the box.
     assert!(has_key(&mut w.rt, "greeting") && has_key(&mut w.rt, "starters"));
     let (chips, boxed) = (by_key(&mut w.rt, "later"), by_key(&mut w.rt, "box"));
-    assert!(chips.y + chips.h <= boxed.y + 0.5);
+    assert!(chips.y + chips.h <= boxed.y + 0.5, "{chips:?} {boxed:?}");
     let starters = by_key(&mut w.rt, "starters");
     assert!(boxed.y + boxed.h <= starters.y);
 }
@@ -565,6 +575,58 @@ fn the_box_of_the_empty_conversation_is_made_for_two_lines_and_the_other_for_one
         (two - one - native::tokens::LEADING_CHAT_HEAD).abs() < 0.5,
         "{two} {one}"
     );
+}
+
+/// The window with Sedge's conversation open, whose last turn the limit of a plan stopped.
+fn stopped(resets_at: Option<i64>) -> World {
+    let mut w = world();
+    let entries = [
+        json!({"type": "prompt", "nonce": "n-s1", "text": "Write the weekly report."}),
+        json!({"type": "turn_start", "nonce": "n-s1"}),
+        json!({"type": "turn_end", "reason": "error", "error": "the limit is reached",
+            "planLimit": {"resetsAt": resets_at, "mode": "plan"}}),
+    ];
+    let at = w.rt.state().now - 60_000;
+    w.service.change(|d| {
+        let rows = entries.into_iter().zip(1..);
+        let rows = rows.map(|(e, seq)| json!({"seq": seq, "at": at, "entry": e}));
+        d.transcripts.insert("b6".into(), rows.collect());
+    });
+    assert!(w.rt.press_key("bot-b6"));
+    settle(&mut w.rt, |a| a.state.loaded && a.state.idle());
+    w.rt.finish_rows();
+    w
+}
+
+#[test]
+fn a_turn_the_plans_limit_stopped_offers_times_to_go_on_and_the_chosen_one_waits_as_a_chip() {
+    // The limit starts over in two hours.
+    let mut w = stopped(None);
+    let resets_at = w.rt.state().now / 1000 + 7200;
+    // A provider that does not say when the limit starts over: only times from now.
+    press(&mut w, later::GO_ON_BUTTON);
+    assert_eq!(
+        texts_under(&mut w, "continue-later-menu"),
+        ["In 1 hour", "In 3 hours", "In 5 hours", "Tomorrow 09:00"]
+    );
+
+    let mut w = stopped(Some(resets_at));
+    press(&mut w, later::GO_ON_BUTTON);
+    let words = texts_under(&mut w, "continue-later-menu");
+    assert!(words[0].starts_with("When the limit ends: "), "{words:?}");
+    press(&mut w, "continue-later-menu:0");
+    let asked = w.service.wait_request(|r| r["type"] == "continue_later");
+    assert_eq!(about(&asked).0, Some("b6"));
+    assert_eq!(asked["atMs"], (resets_at + 60) * 1000);
+    assert_eq!(asked["mode"], "plan");
+    settle(&mut w.rt, |a| later::listed(a).len() == 1);
+    w.rt.finish_rows();
+    assert!(!has_key(&mut w.rt, later::GO_ON_BUTTON));
+    // Taken back: it can be set again.
+    press(&mut w, "later-cancel-90");
+    settle(&mut w.rt, |a| later::listed(a).is_empty());
+    w.rt.finish_rows();
+    assert!(has_key(&mut w.rt, later::GO_ON_BUTTON));
 }
 
 // ---- Goldens ----

@@ -1,6 +1,8 @@
 //! The window's one connection to the service: lines of JSON over the service's socket. The
 //! window sends a line and receives the next one; it never sees the socket. When the service
-//! goes away the bridge connects again, and the service's new `hello` tells the window.
+//! goes away the bridge connects again, and the service's new `hello` tells the window. A service
+//! that takes no connection from this window, because the two are not signed alike, is asked less
+//! and less often, and [`Bridge::refused`] says so.
 
 use serde_json::{Value, json};
 use std::collections::VecDeque;
@@ -16,6 +18,9 @@ use std::time::{Duration, Instant};
 const MAX_LINE: usize = proto::MAX_EVENT_FRAME;
 /// How long to wait before trying the socket again.
 const RETRY: Duration = Duration::from_millis(500);
+/// The longest wait between two tries at a service that refuses this window: only another service
+/// in its place takes it, and that one is then found within this time.
+const RETRY_REFUSED: Duration = Duration::from_secs(15);
 /// How long `ask` waits for the service to say something.
 const ASK_LIMIT: Duration = Duration::from_secs(10);
 
@@ -27,9 +32,49 @@ pub struct Bridge {
     to: Arc<Mutex<Option<UnixStream>>>,
     /// Set when its window is gone: no connecting again.
     stopped: Arc<AtomicBool>,
+    refused: Arc<AtomicBool>,
+    pause: Arc<Pause>,
     lines: Arc<Lines>,
     /// The socket it connects to: another window of the app connects to the same one.
     socket: PathBuf,
+}
+
+/// The wait between two tries, which can be cut short.
+#[derive(Default)]
+struct Pause {
+    over: Mutex<bool>,
+    changed: Condvar,
+}
+
+impl Pause {
+    fn wait(&self, time: Duration) {
+        let over = self.over.lock().unwrap_or_else(|e| e.into_inner());
+        let (mut over, _) = self
+            .changed
+            .wait_timeout_while(over, time, |over| !*over)
+            .unwrap_or_else(|e| e.into_inner());
+        *over = false;
+    }
+
+    /// Ends the wait, or the next one when nothing waits now.
+    fn end(&self) {
+        *self.over.lock().unwrap_or_else(|e| e.into_inner()) = true;
+        self.changed.notify_all();
+    }
+}
+
+/// How long to wait after `refusals` in a row: twice as long after each.
+fn after_refusals(refusals: u32) -> Duration {
+    RETRY
+        .saturating_mul(2u32.saturating_pow(refusals))
+        .min(RETRY_REFUSED)
+}
+
+/// Whether the first line of a connection says that the service does not take it.
+fn is_refusal(line: &str) -> bool {
+    // A greeting is short: a long first line is not looked into.
+    line.len() < 4096
+        && serde_json::from_str::<Value>(line).is_ok_and(|frame| frame["type"] == "refused")
 }
 
 /// The lines that came and are not yet taken, and who to tell when there are some.
@@ -73,6 +118,14 @@ impl Lines {
         }
     }
 
+    /// Wakes the window for something other than a line.
+    fn wake(&self) {
+        let wake = self.lock().wake.clone();
+        if let Some(wake) = wake {
+            wake();
+        }
+    }
+
     fn close(&self) {
         self.lock().closed = true;
         self.arrived.notify_all();
@@ -88,11 +141,24 @@ impl Bridge {
         let inbox = lines.clone();
         let stopped = Arc::new(AtomicBool::new(false));
         let stop = stopped.clone();
+        let refused = Arc::new(AtomicBool::new(false));
+        let turned_away = refused.clone();
+        let pause = Arc::new(Pause::default());
+        let between = pause.clone();
         let at = socket.clone();
         thread::spawn(move || {
+            let say = |refused: bool| {
+                if turned_away.swap(refused, Ordering::Relaxed) != refused {
+                    inbox.wake();
+                }
+            };
+            // Refusals in a row, and connections in a row that ended with nothing said.
+            let (mut refusals, mut silent) = (0, 0);
             while !stop.load(Ordering::Relaxed) {
                 let Ok(stream) = UnixStream::connect(&socket) else {
-                    thread::sleep(RETRY);
+                    (refusals, silent) = (0, 0);
+                    say(false);
+                    between.wait(RETRY);
                     continue;
                 };
                 {
@@ -105,6 +171,8 @@ impl Bridge {
                 }
                 let mut reader = BufReader::new(stream);
                 let mut line = Vec::new();
+                let mut greeted = false;
+                let mut refusal = false;
                 loop {
                     line.clear();
                     let read = (&mut reader)
@@ -121,18 +189,47 @@ impl Bridge {
                     let bytes = std::mem::take(&mut line);
                     let text = String::from_utf8(bytes)
                         .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());
+                    if !greeted {
+                        refusal = is_refusal(&text);
+                        if refusal {
+                            break;
+                        }
+                        greeted = true;
+                        say(false);
+                    }
                     inbox.push(text);
                 }
                 *writer.lock().unwrap_or_else(|e| e.into_inner()) = None;
-                thread::sleep(RETRY);
+                silent = if greeted || refusal { 0 } else { silent + 1 };
+                // A service from before there was a refusal ends the connection without a word, as
+                // one that stops just then does: once says nothing, twice is a refusal.
+                if refusal || silent > 1 {
+                    refusals += 1;
+                    say(true);
+                } else if greeted {
+                    refusals = 0;
+                }
+                between.wait(after_refusals(refusals));
             }
         });
         Bridge {
             to,
             stopped,
+            refused,
+            pause,
             lines,
             socket: at,
         }
+    }
+
+    /// The service that runs takes no connection from this window: they are not signed alike.
+    pub fn refused(&self) -> bool {
+        self.refused.load(Ordering::Relaxed)
+    }
+
+    /// Tries the socket again now: another service may be there.
+    pub fn retry(&self) {
+        self.pause.end();
     }
 
     /// The socket this bridge connects to.
@@ -193,7 +290,8 @@ impl Bridge {
 
     /// What is called when a line comes to an empty inbox, and now if one is already waiting: the
     /// window's way of hearing of lines without looking for them. A taker that goes on until
-    /// `try_recv` says there is none is woken again by every line after that.
+    /// `try_recv` says there is none is woken again by every line after that. It is called too when
+    /// [`Bridge::refused`] changes.
     pub fn on_lines(&self, wake: impl Fn() + Send + Sync + 'static) {
         let wake: Wake = Arc::new(wake);
         let waiting = {
@@ -338,6 +436,50 @@ mod tests {
         thread::sleep(RETRY * 3);
         assert!(listener.accept().is_err(), "it connected again");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_window_that_is_refused_says_so_tries_less_often_and_is_taken_by_the_next_service() {
+        for (name, words) in [
+            ("says", "{\"type\":\"refused\",\"code\":\"other_signer\"}\n"),
+            // A service from before there was that line.
+            ("silent", ""),
+        ] {
+            let dir =
+                std::env::temp_dir().join(format!("bate-refused-{name}-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let socket = dir.join("s.sock");
+            let listener = listen(&socket);
+            let bridge = Bridge::start(socket.clone());
+            let (heard, woken) = std::sync::mpsc::channel();
+            bridge.on_lines(move || heard.send(()).unwrap_or_default());
+            for _ in 0..2 {
+                let (mut stream, _) = listener.accept().unwrap();
+                stream.write_all(words.as_bytes()).unwrap();
+            }
+            woken.recv_timeout(ASK_LIMIT).unwrap();
+            assert!(bridge.refused());
+            assert_eq!(
+                bridge.try_recv(),
+                None,
+                "a refusal is no line of the service"
+            );
+
+            // The next try is not half a second away, but comes at once when it is asked for.
+            listener.set_nonblocking(true).unwrap();
+            thread::sleep(RETRY + RETRY / 5);
+            assert!(listener.accept().is_err(), "it goes on as before");
+            listener.set_nonblocking(false).unwrap();
+            bridge.retry();
+            let (mut service, _) = listener.accept().unwrap();
+            service.write_all(b"{\"type\":\"hello\"}\n").unwrap();
+            assert_eq!(bridge.recv().unwrap(), r#"{"type":"hello"}"#);
+            assert!(!bridge.refused());
+            bridge.stop();
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+        assert_eq!(after_refusals(0), RETRY);
+        assert_eq!(after_refusals(500), RETRY_REFUSED);
     }
 
     #[test]

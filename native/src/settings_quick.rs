@@ -101,12 +101,15 @@ pub fn display(shortcut: &str) -> String {
 
 /// Sets the shortcut (`None` clears it): the system takes it first, and the service keeps it only
 /// when the system does.
-fn set_shortcut(app: &mut App, shortcut: Option<&str>) {
+pub(crate) fn set_shortcut(app: &mut App, shortcut: Option<&str>) {
     app.settings.recording = false;
     if let Err(why) = crate::quick_ask::hold(app, shortcut) {
         crate::quick_ask::refused(app, why);
         return;
     }
+    // What was asked before this does not say what is kept now, and must not let the key go.
+    app.state.pages.outdate(crate::quick_ask::KEPT);
+    app.shell.quick.saving = true;
     app.run(
         &run_key("shortcut"),
         "set_quick_ask",
@@ -169,7 +172,7 @@ pub fn group(app: &App, cx: &Cx, k: &Tokens) -> V {
             forms::setting(
                 k,
                 "Shortcut",
-                Some("Opens a small panel over any app, to ask a bot at once. Off until you set one. It needs Ctrl, Alt or Cmd."),
+                Some("Opens a small panel over any app, to ask a bot at once. Off until you set one. It needs Ctrl, Alt or Cmd. “Quick Ask…” in the menu bar opens the same panel."),
                 controls_of(app, k, &run_key("shortcut"), items),
             ),
             &run_key("shortcut"),
@@ -191,7 +194,7 @@ pub fn group(app: &App, cx: &Cx, k: &Tokens) -> V {
         ];
         for (name, title, hint, on) in switches {
             let hint = if missing {
-                format!("Needs Bate Helper: see “Bate Helper” above. {hint}")
+                format!("Needs Bate Helper, on the Devices page. {hint}")
             } else {
                 hint.to_owned()
             };

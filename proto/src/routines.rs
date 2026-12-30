@@ -108,7 +108,11 @@ pub struct Schedule {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RunOutcome {
+    /// The prompt was sent and the turn has not ended (`run_id` is set); or an earlier version
+    /// sent it and did not record how it ended (no `run_id`).
     Sent,
+    /// The turn ended and had something to report.
+    Done,
     Failed,
     /// The bot's turn stopped at its step limit, or at its token limit.
     Limit,
@@ -126,10 +130,17 @@ pub struct RoutineRun {
     /// Unix milliseconds when the service handled the slot.
     pub at_ms: u64,
     pub outcome: RunOutcome,
+    /// Names a run whose prompt the service was to send, from before it is sent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_id: Option<String>,
+    /// Unix milliseconds when that run ended.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended_at_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
     /// Why a `skipped` run was not run, in a word: `paused`, `signed_out`, `backoff`, `limit`,
-    /// `active_hours`, `cooldown`, `dedup`, `precheck`, `busy` or `rate`.
+    /// `active_hours`, `cooldown`, `dedup`, `precheck`, `busy` or `rate`. Of a `failed` run that
+    /// something other than the run ended: `stopped`, `paused` or `restart`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
     /// What `reason` is about: the connector that is signed out, or the first line the
@@ -137,7 +148,7 @@ pub struct RoutineRun {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
     /// `user` for a run the person started with `run_routine`, `after` for one that another
-    /// bot's turn started; missing for the others.
+    /// bot's turn started, `chat` for one that a chat's `/run` started; missing for the others.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub by: Option<String>,
     /// What the run's model requests used, when the model server reported it.
@@ -152,11 +163,45 @@ pub struct RoutineRun {
     /// Unix milliseconds of the earliest missed slot in an aggregated `missed` run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_missed_at_ms: Option<u64>,
+    /// Unix milliseconds of the time of the schedule this run is for; of a `missed` run, the
+    /// newest time it is for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub due_at_ms: Option<u64>,
     /// Output only, set by the service when it lists runs: what changed in `structuredOutput`
     /// since the next older run that has one. Missing for a run without a structured result or
     /// with no older one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub diff: Option<RunDiff>,
+}
+
+/// The `reason` of a `failed` run the person stopped, `Pause` stopped, or the service's own end
+/// cut short.
+pub const ENDED_STOPPED: &str = "stopped";
+pub const ENDED_PAUSED: &str = "paused";
+pub const ENDED_RESTART: &str = "restart";
+
+impl RoutineRun {
+    /// Whether the run is under way.
+    pub fn in_flight(&self) -> bool {
+        self.outcome == RunOutcome::Sent && self.run_id.is_some()
+    }
+
+    /// What the run says of its routine: `Some(true)` it failed, `Some(false)` it did not,
+    /// `None` it says nothing: it never ran, still runs, or was ended from outside.
+    pub fn failed(&self) -> Option<bool> {
+        match self.outcome {
+            RunOutcome::Skipped | RunOutcome::Missed => None,
+            RunOutcome::Sent if self.run_id.is_some() => None,
+            RunOutcome::Failed => {
+                let outside = [ENDED_STOPPED, ENDED_PAUSED, ENDED_RESTART];
+                let reason = self.reason.as_deref();
+                (!reason.is_some_and(|r| outside.contains(&r))).then_some(true)
+            }
+            RunOutcome::Sent | RunOutcome::Done | RunOutcome::Limit | RunOutcome::Silent => {
+                Some(false)
+            }
+        }
+    }
 }
 
 /// The changed leaves of a run's structured result against the run before.
@@ -258,6 +303,95 @@ pub struct ActiveHours {
     pub end: String,
 }
 
+/// What a routine does about a time its schedule made due and it did not run. A routine without
+/// the choice was saved before there was one: it runs a time at most 6 hours late once, and
+/// tells of an older one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AfterMiss {
+    /// Nothing runs: the person is told.
+    Tell,
+    /// One run, as soon as the bot can take it, however many times were missed.
+    Run,
+}
+
+impl Routine {
+    /// What a new routine with a schedule does after a miss when nobody chose. One that does
+    /// something, or has a set time, tells; one that only looks, every so often, is as good run
+    /// late.
+    pub fn default_after_miss(&self) -> Option<AfterMiss> {
+        let schedule = self.schedule.as_ref()?;
+        let often = matches!(schedule.frequency, Frequency::Minutes | Frequency::Hourly);
+        Some(if self.read_only && often {
+            AfterMiss::Run
+        } else {
+            AfterMiss::Tell
+        })
+    }
+}
+
+/// Why a time of a schedule passed without a run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MissWhy {
+    /// The service ran but the Mac slept.
+    Asleep,
+    /// The service was not running.
+    NotRunning,
+    Paused,
+    /// The bot had used its token limit.
+    Limit,
+    /// The bot had reached its daily spend limit.
+    SpendCap,
+    /// The bot was in another turn.
+    Busy,
+    /// A connector of the bot needed a sign-in.
+    SignedOut,
+    /// Held back after runs that failed.
+    Backoff,
+    /// The routine's own check said not to.
+    Precheck,
+    /// The routine reached its end while its one run still waited.
+    Ended,
+}
+
+impl MissWhy {
+    /// As a sentence, for the person.
+    pub fn says(self) -> &'static str {
+        match self {
+            MissWhy::Asleep => "This Mac was asleep, or its clock was set forward.",
+            MissWhy::NotRunning => "Bate was not running.",
+            MissWhy::Paused => "The bot was paused.",
+            MissWhy::Limit => "The bot had reached its token limit.",
+            MissWhy::SpendCap => "The bot had reached its spend limit for the day.",
+            MissWhy::Busy => "The bot was busy.",
+            MissWhy::SignedOut => "A connector needed a sign-in.",
+            MissWhy::Backoff => "It was held back after failed runs.",
+            MissWhy::Precheck => "Its check could not run.",
+            MissWhy::Ended => "The routine reached its end first.",
+        }
+    }
+}
+
+/// The times a routine did not run that the person has not answered: one for a routine, however
+/// many times were missed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Miss {
+    /// Unix ms of the first and of the newest time it did not run.
+    pub first_due_ms: u64,
+    pub due_ms: u64,
+    pub count: u32,
+    /// Why the newest one did not run.
+    pub why: MissWhy,
+    /// The routine is set to run once: it does so when the bot can take it.
+    #[serde(default)]
+    pub waiting: bool,
+    /// The person was told of it, and the routine has not run well since.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub told: bool,
+}
+
 /// A routine. `hook_token`, `hook_url` and the fields after them are output only: the service
 /// ignores them in `set_routine`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -347,9 +481,35 @@ pub struct Routine {
     /// Optional deadline (Unix ms): once passed, the routine auto-disables itself.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub until_ms: Option<u64>,
+    /// A run nobody started only reads: whatever acts is refused, with no card. Set by the
+    /// recipe that installed the routine; `set_routine` keeps it.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub read_only: bool,
+    /// The Apple apps its recipe reads: a run that could not read one of them failed. Set and
+    /// kept as `read_only` is.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reads: Vec<String>,
+    /// The id of the recipe that installed the routine: installing it again updates this one.
+    /// `set_routine` keeps it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recipe: Option<String>,
+    /// What installing `recipe` left in the routine, to tell what the person changed since.
+    /// Set by an install; `set_routine` keeps it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recipe_left: Option<String>,
     /// Output only: what the service saw at the last check of `watch`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_check: Option<Check>,
+    /// What to do about a time it did not run. Only Bate's own window changes it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after_miss: Option<AfterMiss>,
+    /// Output only: the times it did not run that wait for the person.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub miss: Option<Miss>,
+    /// Output only: set when the Mac will probably be asleep at the next run: it sleeps after
+    /// this many minutes with nobody at it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sleeps_after_min: Option<u32>,
 }
 
 /// A declarative routine proposal drafted by a bot for the person to inspect and confirm.
@@ -364,6 +524,61 @@ pub struct RoutineProposal {
     pub precheck: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rationale: Option<String>,
+}
+
+/// What became of a proposal's card.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CardStatus {
+    /// Waiting for the person.
+    Pending,
+    /// The person created the routine from it.
+    Created,
+    /// The person said no.
+    Dismissed,
+    /// The routine it created was deleted since.
+    Removed,
+}
+
+/// A proposal as the service keeps and shows it. `proposal` is what `Create` makes: its
+/// `schedule` is the stored form (zone and days filled in) and `when` says it in words.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RoutineCard {
+    pub id: String,
+    pub bot: String,
+    pub conversation: String,
+    pub proposal: RoutineProposal,
+    pub when: String,
+    pub status: CardStatus,
+    /// The routine made from it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub routine_id: Option<String>,
+    pub at_ms: u64,
+}
+
+/// What a model is told `propose_routine` is for; Bate's engine and the bridge to installed
+/// agents give the same words.
+pub const PROPOSE_DESCRIPTION: &str = "Set up something that runs on a schedule. Call this whenever the user asks for work to happen later or repeatedly (\"every weekday at 8, summarise my mail\", \"each Friday\", \"tomorrow at 9\", \"remind me\"). It shows the user a card with your proposal and a Create button: you create nothing yourself, and nothing runs until they press it. Do not use cron, launchd, a shell loop or `check_back` for this. Use `schedule.frequency: \"once\"` with `runAtMs` (Unix ms) for a one-shot run, or `minutes`, `hourly`, `daily`, `weekly`, `monthly` or `yearly` with `time` (24 h `HH:MM`).";
+
+/// The JSON Schema of `propose_routine`'s arguments.
+pub fn proposal_parameters() -> Value {
+    serde_json::json!({"type": "object", "properties": {
+        "name": {"type": "string", "description": "Short single-line routine name (1 to 80 characters)"},
+        "prompt": {"type": "string", "description": "What you will be asked each time, written so that it needs nothing from this conversation; leave the schedule out of it (1 to 8000 characters)"},
+        "schedule": {"type": "object", "properties": {
+            "frequency": {"type": "string", "enum": ["once", "minutes", "hourly", "daily", "weekly", "monthly", "yearly"]},
+            "interval": {"type": "integer", "minimum": 1, "maximum": 1440, "description": "Every N units (default 1; 5 to 1440 for `minutes`, 1 to 99 for other recurring frequencies)"},
+            "daysOfWeek": {"type": "array", "items": {"type": "string", "enum": ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]}, "description": "For `weekly` only; every weekday is `weekly` with mon to fri"},
+            "monthDay": {"type": "integer", "minimum": 1, "maximum": 31, "description": "For `monthly` and `yearly`"},
+            "month": {"type": "integer", "minimum": 1, "maximum": 12, "description": "For `yearly` only"},
+            "time": {"type": "string", "description": "24 h `HH:MM` local to `timezone` (required for recurring schedules; optional for `once`)"},
+            "timezone": {"type": "string", "description": "IANA time zone name, such as `America/New_York`. Leave it out for this Mac's zone, unless the user named another"},
+            "runAtMs": {"type": "integer", "minimum": 1, "description": "For `once` only: Unix milliseconds when the one-shot routine runs"}},
+            "required": ["frequency"]},
+        "precheck": {"type": "string", "description": "Optional shell command run before each run, without a model: exit 0 runs you, any other exit skips (at most 500 characters)"},
+        "rationale": {"type": "string", "description": "Optional short explanation for why this routine helps (at most 500 characters)"}},
+        "required": ["name", "prompt", "schedule"]})
 }
 
 fn is_valid_hhmm(text: &str) -> bool {
@@ -431,11 +646,11 @@ pub fn validate_proposal(p: &RoutineProposal) -> Result<(), String> {
             }
         }
     }
-    if p.precheck
-        .as_deref()
-        .is_some_and(|c| c.trim().chars().count() > 500)
-    {
-        return Err("`precheck` must be at most 500 characters".into());
+    if let Some(command) = p.precheck.as_deref().map(str::trim) {
+        if command.chars().count() > 500 {
+            return Err("`precheck` must be at most 500 characters".into());
+        }
+        check_one_line(command)?;
     }
     if p.rationale
         .as_deref()
@@ -444,6 +659,156 @@ pub fn validate_proposal(p: &RoutineProposal) -> Result<(), String> {
         return Err("`rationale` must be at most 500 characters".into());
     }
     Ok(())
+}
+
+/// A pre-check is shown and edited on one line, so it is one line: the person never reads
+/// several commands as one.
+pub fn check_one_line(command: &str) -> Result<(), String> {
+    match command.contains(['\n', '\r']) {
+        true => {
+            Err("`precheck` is one line: join commands with && or put them in a script".to_owned())
+        }
+        false => Ok(()),
+    }
+}
+
+/// The schedule a message opens with, and what it asks besides: "Every weekday at 8, summarise
+/// my mail". `None` unless it is sure: the words before the first comma are a whole schedule with
+/// its time, and nothing after them speaks of time.
+pub fn leading_schedule(message: &str) -> Option<(Schedule, String)> {
+    let (head, rest) = message.trim().split_once(',')?;
+    let (head, rest) = (head.trim().to_lowercase(), rest.trim());
+    let opens = [
+        "every ",
+        "daily ",
+        "weekdays ",
+        "weekends ",
+        "weekly ",
+        "monthly ",
+    ];
+    if rest.is_empty() || !opens.iter().any(|w| head.starts_with(w)) {
+        return None;
+    }
+    let head = sure_time(&head)?;
+    let schedule = parse_natural_schedule(&head, "").ok()?.schedule;
+    let repeats = matches!(schedule.frequency, Frequency::Minutes | Frequency::Hourly);
+    if !(repeats || head.contains(" at "))
+        || schedule.timezone.is_some()
+        || speaks_of_time(rest)
+        || goes_on_about_the_time(rest)
+    {
+        return None;
+    }
+    let mut asked = rest.chars();
+    let first = asked.next()?;
+    Some((schedule, first.to_uppercase().chain(asked).collect()))
+}
+
+/// `head` with its time of day written as `H:MM` or with am or pm, or `None` where the time
+/// could be another: an evening, a night or a noon is named, or a bare hour has neither
+/// "morning" beside it nor is past twelve. Any doubt, and the dialog asks.
+fn sure_time(head: &str) -> Option<String> {
+    let words = || head.split(|c: char| !c.is_alphanumeric());
+    let other = [
+        "evening",
+        "night",
+        "tonight",
+        "noon",
+        "midnight",
+        "afternoon",
+    ];
+    if words().any(|w| other.contains(&w)) {
+        return None;
+    }
+    let morning = words().any(|w| w == "morning" || w == "mornings");
+    let head = head
+        .replace("every morning", "every day")
+        .replace(" in the morning", "")
+        .replace(" mornings", "")
+        .replace(" morning", "");
+    let Some((days, time)) = head.rsplit_once(" at ") else {
+        return Some(head);
+    };
+    if morning && time.contains("pm") {
+        return None;
+    }
+    let Ok(hour) = time.parse::<u32>() else {
+        return Some(head);
+    };
+    let sure = match morning {
+        true => (1..=11).contains(&hour),
+        false => (13..=23).contains(&hour),
+    };
+    sure.then(|| format!("{days} at {hour}:00"))
+}
+
+/// Whether what follows the schedule still belongs to its time: more hours, or the zone or
+/// part of the day it is meant in.
+fn goes_on_about_the_time(rest: &str) -> bool {
+    let first = rest.split([',', '.', ';', ':']).next().unwrap_or_default();
+    let number = |w: &str| w.starts_with(|c: char| c.is_ascii_digit());
+    let lower = first.trim().to_lowercase();
+    let mut words = lower.split_whitespace();
+    let another = match words.next() {
+        Some("and" | "or" | "then") => words.next().is_some_and(number),
+        Some(word) => number(word),
+        None => false,
+    };
+    let zones = [
+        "utc", "gmt", "cet", "cest", "bst", "est", "edt", "cst", "cdt", "mst", "mdt", "pst", "pdt",
+        "ist", "jst",
+    ];
+    let parts = [
+        "evening",
+        "night",
+        "noon",
+        "midnight",
+        "afternoon",
+        "am",
+        "pm",
+    ];
+    another
+        || lower.ends_with(" time")
+        || rest.split(|c: char| !c.is_alphabetic()).any(|w| {
+            w.chars().all(char::is_uppercase) && zones.contains(&w.to_lowercase().as_str())
+        })
+        || lower
+            .split(|c: char| !c.is_alphabetic())
+            .take(3)
+            .any(|w| parts.contains(&w))
+}
+
+/// Whether `text` says anything more about when.
+fn speaks_of_time(text: &str) -> bool {
+    let text = text.to_lowercase();
+    let words: Vec<&str> = text.split(|c: char| !c.is_alphanumeric()).collect();
+    words.iter().any(|w| {
+        matches!(
+            w.trim_end_matches('s'),
+            "every"
+                | "each"
+                | "daily"
+                | "weekly"
+                | "monthly"
+                | "yearly"
+                | "hourly"
+                | "weekday"
+                | "weekend"
+                | "monday"
+                | "tuesday"
+                | "wednesday"
+                | "thursday"
+                | "friday"
+                | "saturday"
+                | "sunday"
+                | "tomorrow"
+                | "tonight"
+                | "except"
+                | "unless"
+        )
+    }) || words
+        .windows(2)
+        .any(|w| matches!(w[0], "at" | "until") && w[1].starts_with(|c: char| c.is_ascii_digit()))
 }
 
 /// Maximum allowed byte length for a plain-English schedule description.
@@ -577,8 +942,25 @@ pub fn canonical_schedule(s: &Schedule) -> String {
         Frequency::Yearly => match (s.interval, s.month, s.month_day) {
             (1, Some(m), Some(d)) => format!("Yearly on {m:02}-{d:02} at {}", s.time),
             (1, _, _) => format!("Yearly at {}", s.time),
+            (n, Some(m), Some(d)) => {
+                format!("Every {n} years on {m:02}-{d:02} at {}", s.time)
+            }
             (n, _, _) => format!("Every {n} years at {}", s.time),
         },
+    }
+}
+
+/// When a schedule runs, in words, with the zone its clock is read in: the one wording of a
+/// schedule, wherever a person reads it. `at` is the moment of a one-shot, written in `zone`;
+/// without it a one-shot says only its time of day. No `zone`: the Mac's.
+pub fn schedule_words(s: &Schedule, at: Option<&str>, zone: Option<&str>) -> String {
+    let when = match at {
+        Some(at) if s.frequency == Frequency::Once => format!("Once, {at}"),
+        _ => canonical_schedule(s),
+    };
+    match zone {
+        Some(zone) => format!("{when}, {zone} time"),
+        None => format!("{when}, this Mac's time"),
     }
 }
 
@@ -1195,6 +1577,55 @@ mod tests {
     }
 
     #[test]
+    fn a_schedule_is_said_with_its_days_and_zone() {
+        let said = |json: &str, at: Option<&str>| {
+            let s: Schedule = serde_json::from_str(json).expect("a schedule");
+            schedule_words(&s, at, s.timezone.as_deref())
+        };
+        for (schedule, words) in [
+            (
+                r#"{"frequency":"minutes","interval":5,"time":"00:00"}"#,
+                "Every 5 minutes",
+            ),
+            (
+                r#"{"frequency":"hourly","interval":3,"time":"08:00"}"#,
+                "Every 3 hours from 08:00",
+            ),
+            (
+                r#"{"frequency":"daily","time":"08:00"}"#,
+                "Every day at 08:00",
+            ),
+            (
+                r#"{"frequency":"weekly","time":"09:00","daysOfWeek":["fri","mon","tue","wed","thu"]}"#,
+                "Weekdays at 09:00",
+            ),
+            (
+                r#"{"frequency":"weekly","interval":2,"time":"09:30","daysOfWeek":["wed"]}"#,
+                "Every 2 weeks on Wed at 09:30",
+            ),
+            (
+                r#"{"frequency":"monthly","time":"10:00","monthDay":1}"#,
+                "Monthly on the 1st at 10:00",
+            ),
+            (
+                r#"{"frequency":"yearly","time":"10:00","month":3,"monthDay":5}"#,
+                "Yearly on 03-05 at 10:00",
+            ),
+            (r#"{"frequency":"once","time":"14:30"}"#, "Once at 14:30"),
+            (r#"{"frequency":"once"}"#, "Once"),
+        ] {
+            assert_eq!(said(schedule, None), format!("{words}, this Mac's time"));
+        }
+        assert_eq!(
+            said(
+                r#"{"frequency":"once","timezone":"Asia/Tokyo"}"#,
+                Some("on 1 May at 09:00")
+            ),
+            "Once, on 1 May at 09:00, Asia/Tokyo time"
+        );
+    }
+
+    #[test]
     fn parses_intervals_daily_weekdays_weekends_multiday_monthly_and_timezones() {
         type Case<'a> = (
             &'a str,
@@ -1619,6 +2050,56 @@ mod tests {
     }
 
     #[test]
+    fn only_a_sure_schedule_is_read_from_a_message() {
+        let (s, asked) = leading_schedule("Every weekday morning at 8, summarise my mail").unwrap();
+        assert_eq!(s.time, "08:00");
+        assert_eq!(s.days_of_week, WEEKDAYS_ALL);
+        assert_eq!(asked, "Summarise my mail");
+        for (sure, time) in [
+            ("Every day at 13, stretch", "13:00"),
+            ("Every day at 8am, stretch", "08:00"),
+            ("Every day at 8:30, stretch", "08:30"),
+            ("Every morning at 7, stretch", "07:00"),
+            ("Every day at 9 in the morning, stretch", "09:00"),
+        ] {
+            let read = leading_schedule(sure).map(|(s, _)| s.time);
+            assert_eq!(read.as_deref(), Some(time), "{sure}");
+        }
+        for unsure in [
+            "Every weekday, summarise my mail",
+            "Every weekday at 8, summarise my mail",
+            "Every weekday at 8 summarise my mail",
+            "Summarise my mail every weekday at 8",
+            "Every day at 13:00, summarise my mail, but not on Fridays",
+            "Every time I ask, be brief",
+            "Every day at 5, stretch",
+            "Every evening at 8, remind me to water the plants",
+            "Every night at 12, lock up",
+            "Every evening at 20:00, water the plants",
+            "Every day at noon, stretch",
+            "Every day at 12 noon, stretch",
+            "every day at 9, 12 and 17, drink water",
+            "every day at 9:00, 12:00 and 17:00, drink water",
+            "every day at 13, and 17, drink water",
+            "at 8, New York time",
+            "Every day at 8, New York time, summarise my mail",
+            "Every day at 8:00, New York time, summarise my mail",
+            "Every day at 8:00 UTC, summarise my mail",
+            "Every day at 8:00, in the evening, summarise my mail",
+            "Every morning at 8pm, stretch",
+            "Summarise my mail",
+        ] {
+            assert_eq!(leading_schedule(unsure), None, "{unsure}");
+        }
+        let mut yearly = recurring_schedule(Frequency::Yearly);
+        (yearly.interval, yearly.month, yearly.month_day) = (2, Some(3), Some(12));
+        assert_eq!(
+            canonical_schedule(&yearly),
+            format!("Every 2 years on 03-12 at {}", yearly.time)
+        );
+    }
+
+    #[test]
     fn validate_proposal_rejects_invalid_fields() {
         let mut bad_name = sample_proposal(recurring_schedule(Frequency::Daily));
         bad_name.name = "   ".into();
@@ -1811,10 +2292,33 @@ mod tests {
     }
 
     #[test]
+    fn a_run_in_flight_or_ended_from_outside_says_nothing_of_its_routine() {
+        let run = |outcome, run_id: Option<&str>, reason: Option<&str>| {
+            let mut run: RoutineRun =
+                serde_json::from_value(serde_json::json!({"atMs": 1, "outcome": "sent"})).unwrap();
+            run.outcome = outcome;
+            run.run_id = run_id.map(str::to_owned);
+            run.reason = reason.map(str::to_owned);
+            run.failed()
+        };
+        assert_eq!(run(RunOutcome::Sent, Some("a"), None), None);
+        for outside in [ENDED_STOPPED, ENDED_PAUSED, ENDED_RESTART] {
+            assert_eq!(run(RunOutcome::Failed, Some("a"), Some(outside)), None);
+        }
+        assert_eq!(run(RunOutcome::Failed, Some("a"), None), Some(true));
+        assert_eq!(run(RunOutcome::Done, Some("a"), None), Some(false));
+        // A run an earlier version recorded as sent counts as it did.
+        assert_eq!(run(RunOutcome::Sent, None, None), Some(false));
+        assert_eq!(run(RunOutcome::Skipped, None, Some("busy")), None);
+    }
+
+    #[test]
     fn routine_run_missed_aggregation_fields_round_trip_and_stay_optional() {
         let missed = RoutineRun {
             at_ms: 1_767_265_200_000,
             outcome: RunOutcome::Missed,
+            run_id: None,
+            ended_at_ms: None,
             error: None,
             reason: None,
             detail: None,
@@ -1823,6 +2327,7 @@ mod tests {
             structured_output: None,
             missed_count: Some(4),
             first_missed_at_ms: Some(1_767_250_800_000),
+            due_at_ms: None,
             diff: None,
         };
         let encoded = serde_json::to_value(&missed).unwrap();

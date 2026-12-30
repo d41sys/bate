@@ -3,8 +3,9 @@
 size 1280 760
 press project-p1
 wait
-press page-menu
-press page-menu-list:2
+press panel-toggle
+settle
+press page-menu-list:1
 wait
 settle
 snapshot native-surfaces-light
@@ -22,6 +23,8 @@ dark on
 settle
 snapshot native-surfaces-table-dark
 dark off
+press pane-close
+settle
 press surface-surface://orchard/plots
 wait
 settle
@@ -30,6 +33,8 @@ dark on
 settle
 snapshot native-surfaces-tree-dark
 dark off
+press pane-close
+settle
 press surface-surface://orchard/prune.py
 wait
 settle

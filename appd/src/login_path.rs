@@ -1,11 +1,12 @@
 //! The `PATH` an installed agent is looked up and started with: the service's own folders, then
-//! those its user's login shell adds, then the folder of the adapters Bate installed itself (so
-//! a copy the user has on their own `PATH` wins). Under launchd the service has only the system's; a program a
+//! those its user's login shell adds, then `~/.local/bin`, then the folder of the adapters Bate
+//! installed itself (so a copy the user has on their own `PATH` wins). Under launchd the service has only the system's; a program a
 //! Node version manager or `~/.local/bin` provides (and the `node` it runs on) is on the shell's.
 
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::{self, Read};
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -19,6 +20,8 @@ use crate::sys::{self, log};
 
 /// How long the shell may take: a login shell runs the user's rc files, which may wait for anything.
 const WAIT: Duration = Duration::from_secs(5);
+/// How long it may take when it is asked again, with nobody waiting for the answer.
+const WAIT_AGAIN: Duration = Duration::from_secs(120);
 /// Rc files may print what they like: the answer is what lies between these.
 const BEGIN: &str = "bate-path-begin:";
 const END: &str = ":bate-path-end";
@@ -26,18 +29,28 @@ const END: &str = ":bate-path-end";
 const MAX_OUTPUT: usize = 1 << 16;
 
 static COMBINED: OnceLock<OsString> = OnceLock::new();
+/// What a shell that did not answer in time said when it was asked again; it takes the place of
+/// `COMBINED`.
+static LATER: OnceLock<OsString> = OnceLock::new();
 static WARMING: AtomicBool = AtomicBool::new(false);
+/// See [`keep_in`].
+static LAST_SAID: OnceLock<PathBuf> = OnceLock::new();
+/// The folders the person's own Terminal looks in, as far as the shell said; unset where it did
+/// not.
+static SHELL_OWN: OnceLock<OsString> = OnceLock::new();
 
 /// The combined `PATH`, read from the shell once per run, at the first call. That call waits for
 /// the shell (up to `WAIT`): the caller must not be the thread that answers requests, unless a
-/// call on a thread of its own has made the answer ready.
+/// call on a thread of its own has made the answer ready. A shell that is slower is asked again
+/// in the background, and its folders are there from then on.
 pub fn get() -> &'static OsStr {
-    COMBINED.get_or_init(combined).as_os_str()
+    let first = COMBINED.get_or_init(combined);
+    LATER.get().unwrap_or(first).as_os_str()
 }
 
 /// Returns the combined `PATH` if it has already been warmed, without spawning a login shell.
 pub fn try_get() -> Option<&'static OsStr> {
-    COMBINED.get().map(OsString::as_os_str)
+    COMBINED.get().map(|_| get())
 }
 
 /// Returns the warmed combined `PATH` immediately if available; otherwise returns the current
@@ -57,7 +70,44 @@ pub fn current_nonblocking() -> OsString {
                 let _ = COMBINED.get_or_init(combined);
             });
     }
-    fallback_path(env::var_os("PATH").as_deref(), &crate::adapters::bin_dir())
+    let own = join(&env::var_os("PATH").unwrap_or_default(), &last_said());
+    let own = join(&own, local_bin().as_os_str());
+    fallback_path(Some(&own), &crate::adapters::bin_dir())
+}
+
+/// Has the shell's last answer kept in `file`, for a start at which it is slow: launchd starts
+/// the service while the Mac is still busy, and a message may be waiting by then. Only the
+/// service that owns the home calls this; without it nothing is read or written.
+pub fn keep_in(file: PathBuf) {
+    let _ = LAST_SAID.set(file);
+}
+
+/// What the shell said the last time it answered; empty where it never did.
+fn last_said() -> OsString {
+    let kept = LAST_SAID.get().and_then(|file| fs::read(file).ok());
+    OsString::from_vec(kept.unwrap_or_default())
+}
+
+/// What the person types in Terminal to run the `claude` found at `claude`: its name, or its
+/// place where their shell was not seen to look in the folder the installer put it in. Call
+/// after [`get`].
+pub fn typed_claude(claude: Option<&Path>) -> &'static str {
+    let local = local_bin();
+    let on_shell = SHELL_OWN
+        .get()
+        .is_some_and(|path| env::split_paths(path).any(|dir| dir == local));
+    if !on_shell && claude.and_then(Path::parent) == Some(local.as_path()) {
+        "~/.local/bin/claude"
+    } else {
+        "claude"
+    }
+}
+
+/// Where Anthropic's installer puts `claude`, without adding it to the shell's `PATH`; looked in
+/// after the shell's own folders.
+fn local_bin() -> PathBuf {
+    let home = env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+    home.join(".local/bin")
 }
 
 fn fallback_path(own: Option<&OsStr>, bin_dir: &Path) -> OsString {
@@ -100,17 +150,38 @@ pub fn is_executable_on_path(bin: &str, path_env: Option<&OsStr>) -> bool {
 }
 
 fn combined() -> OsString {
-    let all = login_paths();
+    with_bates_folders(&login_paths(WAIT).unwrap_or_else(|own| {
+        let _ = thread::Builder::new()
+            .name("login-path-again".into())
+            .spawn(|| {
+                if let Ok(all) = login_paths(WAIT_AGAIN) {
+                    let _ = LATER.set(with_bates_folders(&all));
+                }
+            });
+        own
+    }))
+}
+
+fn with_bates_folders(paths: &OsStr) -> OsString {
+    let all = join(paths, local_bin().as_os_str());
     let mut dirs: Vec<PathBuf> = env::split_paths(&all).filter(|d| d.is_absolute()).collect();
     dirs.push(crate::adapters::bin_dir());
     env::join_paths(dirs).unwrap_or(all)
 }
 
-fn login_paths() -> OsString {
+/// `Err`: the service's own folders and those the shell said last, since it did not answer.
+fn login_paths(wait: Duration) -> Result<OsString, OsString> {
     let own = join(&env::var_os("PATH").unwrap_or_default(), OsStr::new(""));
     let count = |p: &OsStr| env::split_paths(p).filter(|d| d.is_absolute()).count();
-    match from_shell() {
+    match from_shell(wait) {
         Ok(shell) => {
+            let _ = SHELL_OWN.set(shell.clone());
+            if last_said() != shell
+                && let Some(file) = LAST_SAID.get()
+                && let Err(e) = sys::write_private_atomic(file, shell.as_bytes())
+            {
+                log!("login shell PATH not kept: {e}");
+            }
             let all = join(&own, &shell);
             let own_count = count(&own);
             log!(
@@ -119,11 +190,17 @@ fn login_paths() -> OsString {
                 count(&all).saturating_sub(own_count),
                 own_count
             );
-            all
+            Ok(all)
         }
         Err(why) => {
-            log!("login shell PATH not read ({why}): the service's own is used");
-            own
+            let last = last_said();
+            let with = if last.is_empty() {
+                ""
+            } else {
+                ", with what the shell said last"
+            };
+            log!("login shell PATH not read ({why}): the service's own is used{with}");
+            Err(join(&own, &last))
         }
     }
 }
@@ -174,9 +251,9 @@ fn shell_command(shell: &Path) -> (PathBuf, Vec<String>) {
 }
 
 /// What the user's login shell has as `PATH`.
-fn from_shell() -> Result<OsString, String> {
+fn from_shell(wait: Duration) -> Result<OsString, String> {
     let shell = env::var_os("SHELL").map(PathBuf::from).unwrap_or_default();
-    read_shell_path(&shell, WAIT)
+    read_shell_path(&shell, wait)
 }
 
 fn read_shell_path(shell: &Path, wait: Duration) -> Result<OsString, String> {

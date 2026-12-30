@@ -29,6 +29,9 @@ pub fn answer(command: &str) -> Option<Value> {
         "get_helper" => json!({"installed": true, "path": "/Applications/Bate Helper.app",
             "connected": true, "accessibility": true, "screenRecording": false,
             "fullDiskAccess": null}),
+        "get_about_you" => {
+            json!({"text": "Call me Sam. I look after an orchard in the valley."})
+        }
         "get_quick_ask" | "set_quick_ask" => {
             json!({"shortcut": "Ctrl+Alt+Space", "selection": true, "screenshot": false})
         }

@@ -13,6 +13,10 @@ use native::settings;
 use native::window::settle;
 use serde_json::json;
 use support::*;
+
+/// A group's rows are on a card with no line: its padding, at the sides and at the top.
+const CARD_SIDE: f32 = 16.0;
+const CARD_TOP: f32 = 8.0;
 use weft_gfx::Cmd;
 
 const PAGE: (f32, f32) = (1568.0, 917.0);
@@ -84,93 +88,38 @@ fn first_text_in(w: &mut World, at: Bounds) -> (f32, f32, f32) {
     panic!("no text inside {at:?}");
 }
 
-// ---- `.settings` and its list ----
+// ---- The pages of Settings, in the sidebar ----
 
 #[test]
-fn the_list_of_sections_has_the_width_the_rows_and_the_gap_of_the_stylesheet() {
+fn the_pages_of_settings_are_rows_of_the_sidebar_and_the_page_is_a_column() {
     let mut w = shown();
-    let (size, line) = body_font();
-    let nav = by_key(&mut w.rt, "settings-nav");
     let sheet = by_key(&mut w.rt, "sheet");
-    let columns = words(&rule(".settings", "grid-template-columns"));
-    let nav_w = px(&columns[0]);
-    let margin = words(&rule(".settings nav", "margin"));
-    let margin_left = px(&margin[3]);
-    let main_pad = px(&words(&rule("main", "padding"))[1]);
-    // The list begins at the margin of `nav`, and is its column and that margin wide.
-    close(
-        nav.x - sheet.x,
-        main_pad + margin_left,
-        "the list's left edge",
-    );
-    close(nav.w, nav_w - margin_left, "the list's width");
-    let row_pad = px(&words(&rule(".row", "padding"))[1]);
-    let first = by_key(&mut w.rt, "settings-nav-appearance");
-    close(
-        first.h,
-        px(&rule(".row.plain", "min-height")),
-        "a row of the list",
-    );
-    close(first.w, nav.w, "a row is as wide as the list");
-    // The words of a row start at the page's edge.
-    let words_at = under(&mut w, "settings-nav-appearance", "Appearance");
-    close(
-        words_at.x - sheet.x,
-        main_pad,
-        "the words of a row start at the title's edge",
-    );
-    close(words_at.x - first.x, row_pad, "a row's padding");
-    is_text(
-        &mut w,
-        words_at,
-        "Appearance",
-        size,
-        line,
-        "a row of the list",
-    );
-    // The rows are `--space-0` apart.
-    let second = by_key(&mut w.rt, "settings-nav-chatgpt");
-    close(
-        second.y - (first.y + first.h),
-        px(&rule(".settings nav ul", "gap")),
-        "the gap between two rows",
-    );
-    // The content is a gap from the list, and as wide as a column.
+    let back = by_key(&mut w.rt, "settings-back");
+    let first = by_key(&mut w.rt, "settings-nav-general");
+    let second = by_key(&mut w.rt, "settings-nav-models");
+    for row in [back, first, second] {
+        close(row.h, native::tokens::FIELD_H, "a row of the sidebar");
+        close(
+            sheet.x - (row.x + row.w),
+            row.x,
+            "a row is as far from the page as from the window's side",
+        );
+    }
+    close(second.y - (first.y + first.h), 0.0, "rows touch");
+    // Every sign, and every name, starts on one line.
+    let words = [
+        under(&mut w, "settings-back", "Back").x,
+        under(&mut w, "settings-nav-general", "General").x,
+        under(&mut w, "settings-nav-models", "Models").x,
+    ];
+    assert!(words.iter().all(|x| (x - words[0]).abs() < 0.5));
     let group = by_key(&mut w.rt, "group-appearance");
     close(
-        group.x - (nav.x + nav.w),
-        px(&rule(".settings", "gap")),
-        "the gap between the list and the sections",
+        group.x - sheet.x,
+        sheet.x + sheet.w - (group.x + group.w),
+        "the page is in the middle of the sheet",
     );
-    close(group.w, px("var(--thread-w)"), "the sections' column");
-    close(
-        group.x + group.w - (nav.x - margin_left),
-        px(&rule(".settings", "max-width")),
-        "the whole is no wider than the stylesheet's maximum",
-    );
-}
-
-#[test]
-fn the_first_row_of_the_list_is_centred_on_the_first_heading_and_the_list_stays_in_sight() {
-    let mut w = shown();
-    let heading = under(&mut w, "group-appearance", "Appearance");
-    let first = by_key(&mut w.rt, "settings-nav-appearance");
-    let margin_top = px(&words(&rule(".settings nav", "margin"))[0]);
-    let (_, leading) = body_font();
-    // The list starts `margin_top` below the heading's top, and its first row is a control high.
-    close(
-        (first.y + first.h / 2.0) - (heading.y + heading.h / 2.0),
-        margin_top + px(&rule(".row.plain", "min-height")) / 2.0 - leading / 2.0,
-        "the first row against the first heading",
-    );
-    press(&mut w, "settings-nav-report");
-    w.rt.finish_rows();
-    let after = by_key(&mut w.rt, "settings-nav-appearance");
-    close(
-        after.y,
-        first.y,
-        "the list stays in sight when the page scrolls",
-    );
+    assert!(group.w <= px("var(--thread-w)") + 0.5);
 }
 
 // ---- `.group` ----
@@ -188,42 +137,32 @@ fn a_group_has_the_heading_the_space_and_the_rows_of_the_stylesheet() {
         px(&rule("h2", "line-height")),
         "a group's heading",
     );
-    // `h2` has `--space-1` under it, and the row has its padding.
-    let title = under(&mut w, "group-appearance", "Colours");
+    // `h2` has `--space-2` under it, and the row has its padding. The name and its line are taller
+    // than the control, so they start at the row's padding.
+    let title = under(&mut w, "group-appearance", "Light or dark");
     let row_pad = px(&words(&rule(".setting", "padding"))[0]);
     close(
         title.y - (heading.y + heading.h),
-        px(&words(&rule(".group > h2", "margin"))[2]) + row_pad,
+        native::tokens::SPACE_2 + row_pad + CARD_TOP,
         "the room between a heading and its first row",
     );
-    is_text(&mut w, title, "Colours", size, line, "a row's name");
-    // Groups are `--space-5` apart.
+    is_text(&mut w, title, "Light or dark", size, line, "a row's name");
+    // The two groups of Other devices are `--space-5` apart.
     let space = px(&words(&rule(".group", "margin-block"))[0]);
-    for (above, below) in [
-        ("group-appearance", "group-chatgpt"),
-        ("group-chatgpt", "group-model"),
-        ("group-model", "group-devices"),
-        ("group-devices", "group-paired"),
-        ("group-paired", "group-helper"),
-        ("group-helper", "group-quick"),
-        ("group-quick", "group-voice"),
-        ("group-voice", "group-shortcuts"),
-        ("group-shortcuts", "group-updates"),
-        ("group-updates", "group-notifications"),
-        ("group-notifications", "group-report"),
-    ] {
-        let (a, b) = (by_key(&mut w.rt, above), by_key(&mut w.rt, below));
-        close(
-            b.y - (a.y + a.h),
-            space,
-            &format!("the space between {above} and {below}"),
-        );
-    }
-    // A group is as wide as the column, and the first starts where the list's first row is.
+    category(&mut w, "devices");
+    let (a, b) = (
+        by_key(&mut w.rt, "group-devices"),
+        by_key(&mut w.rt, "group-paired"),
+    );
+    close(b.y - (a.y + a.h), space, "the space between the groups");
+    category(&mut w, "model");
+    // A group is as wide as what the list leaves of the column.
+    let sheet = by_key(&mut w.rt, "sheet");
+    let group = by_key(&mut w.rt, "group-model");
     close(
-        by_key(&mut w.rt, "group-model").w,
-        px("var(--thread-w)"),
-        "a group's width",
+        group.x + group.w - sheet.x,
+        (sheet.w + px("var(--thread-w)")) / 2.0,
+        "a group ends where the column does",
     );
 }
 
@@ -232,12 +171,14 @@ fn a_group_has_the_heading_the_space_and_the_rows_of_the_stylesheet() {
 #[test]
 fn a_row_of_settings_has_the_height_the_lines_and_the_control_at_its_end_of_the_stylesheet() {
     let mut w = shown();
+    category(&mut w, "chatgpt");
     let (size, line) = body_font();
     let small_line = px(&rule(".what > small", "line-height"));
     let small_size = px(&rule("small", "font-size"));
     let pad = px(&words(&rule(".setting", "padding"))[0]);
-    // "Signed in" has one line of hint: its row is those two lines and the padding, if that is
-    // more than the row's minimum height.
+    // Beside its two buttons, the hint of "Signed in" takes one line: its row is the name, that
+    // line and the padding, if that is more than the row's minimum height.
+    let hint_h = small_line;
     let name = under(&mut w, "group-chatgpt", "Signed in");
     is_text(&mut w, name, "Signed in", size, line, "a row's name");
     let hint = under(
@@ -250,38 +191,37 @@ fn a_row_of_settings_has_the_height_the_lines_and_the_control_at_its_end_of_the_
         hint,
         "Every bot runs on your ChatGPT plan, not on the model server.",
         small_size,
-        small_line,
-        "a row's small line",
+        hint_h,
+        "a row's small lines",
     );
     close(
         hint.y - (name.y + name.h),
-        0.0,
+        native::tokens::NAME_GAP,
         "the small line follows the name",
     );
-    let row_h = (line + small_line + 2.0 * pad).max(px(&rule(".setting", "min-height")));
+    let row_h = line + native::tokens::NAME_GAP + hint_h + 2.0 * pad;
     let button = by_key(&mut w.rt, "settings-sign-out");
+    let last = by_key(&mut w.rt, "settings-another");
     let group = by_key(&mut w.rt, "group-chatgpt");
-    // The control is at the row's end, and centred on it.
+    // The controls are at the row's end, as far from the card's top as from its side.
     close(
-        button.x + button.w,
-        group.x + group.w,
-        "the control is at the row's end",
+        last.x + last.w,
+        group.x + group.w - CARD_SIDE,
+        "the last control is at the row's end",
     );
-    let row_top = name.y - pad - ((row_h - (line + small_line + 2.0 * pad)) / 2.0);
+    let row_top = name.y - pad;
+    close(button.y - (row_top - CARD_TOP), CARD_SIDE, "the room above");
     close(
-        button.y + button.h / 2.0,
-        row_top + row_h / 2.0,
-        "the control is centred on its row",
+        group.y + group.h - (hint.y + hint.h),
+        CARD_SIDE,
+        "the room under the words",
     );
-    // The next group starts a space below the row.
+    // The group's card ends where its row does.
     close(
-        by_key(&mut w.rt, "group-model").y,
-        row_top + row_h + px(&words(&rule(".group", "margin-block"))[0]),
+        group.y + group.h,
+        row_top + row_h + CARD_TOP,
         "the row's height",
     );
-    // A row with a short line has the row's minimum height.
-    let model = by_key(&mut w.rt, "group-model");
-    assert!(model.h > 0.0);
     // Its gap: the control and the name are a gap apart at least.
     let gap = px(&words(&rule(".setting", "gap"))[1]);
     assert!(
@@ -291,23 +231,44 @@ fn a_row_of_settings_has_the_height_the_lines_and_the_control_at_its_end_of_the_
 }
 
 #[test]
+fn a_control_in_a_cards_corner_is_as_far_from_the_top_as_from_the_side() {
+    let mut w = shown();
+    // A switch, a select and a small button, each on the first row of its card.
+    for (page, control) in [
+        ("devices", "settings-lan"),
+        ("notifications", "settings-notify-level"),
+        ("report", "settings-report"),
+    ] {
+        category(&mut w, page);
+        let at = by_key(&mut w.rt, control);
+        let group = by_key(&mut w.rt, &format!("group-{page}"));
+        // Notifications has no heading over its card.
+        let heading = if page == "notifications" {
+            0.0
+        } else {
+            body_font().1 + native::tokens::SPACE_2
+        };
+        close(at.y - group.y - heading, CARD_SIDE, "the room above");
+        close(
+            group.x + group.w - at.x - at.w,
+            CARD_SIDE,
+            "the room beside",
+        );
+    }
+}
+
+#[test]
 fn a_field_under_its_title_is_as_wide_as_the_column_and_a_control_high() {
     let mut w = shown();
-    let field = by_key(&mut w.rt, "settings:url");
+    category(&mut w, "model");
+    let field = by_key(&mut w.rt, "settings:url:box");
     let group = by_key(&mut w.rt, "group-model");
     close(
         field.w,
-        group.w,
+        group.w - 2.0 * CARD_SIDE,
         "a field with a hint is as wide as the column",
     );
-    close(
-        field.h,
-        px(&rule(
-            "input:not([type=checkbox], [type=radio], [type=file], [type=range]), select, textarea",
-            "min-height",
-        )),
-        "a field",
-    );
+    close(field.h, native::tokens::FIELD_H, "a field");
     // A row's hint is `--space-2` above it (`.setting.wide`'s row gap, which a field with a hint has).
     let hint = under(
         &mut w,
@@ -332,6 +293,7 @@ fn a_field_under_its_title_is_as_wide_as_the_column_and_a_control_high() {
 #[test]
 fn the_buttons_of_a_form_and_of_a_row_have_the_sizes_of_the_stylesheet() {
     let mut w = shown();
+    category(&mut w, "chatgpt");
     let (size, _) = body_font();
     let small = "button.small, .setting .control:not(:has(> input:not([type=color], [type=checkbox]), > select)) > button";
     // A button at the end of a row is small by itself.
@@ -348,9 +310,10 @@ fn the_buttons_of_a_form_and_of_a_row_have_the_sizes_of_the_stylesheet() {
         px(&rule(small, "font-size")),
         "a small button's font size",
     );
+    category(&mut w, "model");
     // The form's own button is a control high, with `--space-3` at its sides.
     let save = by_key(&mut w.rt, "settings-save");
-    close(save.h, px(&rule("button", "min-height")), "a button");
+    close(save.h, native::tokens::FIELD_H, "a button");
     let (x, _, font) = first_text_in(&mut w, save);
     close(
         x - save.x,
@@ -359,11 +322,10 @@ fn the_buttons_of_a_form_and_of_a_row_have_the_sizes_of_the_stylesheet() {
     );
     close(font, size, "a button's font size");
     // `.actions` has `--space-2` above and below the buttons, under the last field.
-    let key = by_key(&mut w.rt, "settings:key");
-    let setting_pad = px(&words(&rule(".setting", "padding"))[0]);
+    let key = by_key(&mut w.rt, "settings:key:box");
     close(
         save.y - (key.y + key.h),
-        setting_pad + px(&words(&rule(".group-rows .actions", "padding"))[0]),
+        native::tokens::SPACE_2 + px(&words(&rule(".group-rows .actions", "padding"))[0]),
         "the room above the buttons",
     );
 }
@@ -371,6 +333,7 @@ fn the_buttons_of_a_form_and_of_a_row_have_the_sizes_of_the_stylesheet() {
 #[test]
 fn the_buttons_of_a_row_are_a_gap_apart_and_a_switch_is_as_the_stylesheet_draws_it() {
     let mut w = shown();
+    category(&mut w, "quick");
     let gap = px(&rule(".control", "gap"));
     // The shortcut and Clear.
     let shortcut = by_key(&mut w.rt, "settings-shortcut");
@@ -381,29 +344,27 @@ fn the_buttons_of_a_row_are_a_gap_apart_and_a_switch_is_as_the_stylesheet_draws_
         "the gap between buttons of a row",
     );
     close(shortcut.h, clear.h, "the buttons of a row");
-    // A switch is `--switch-w` by `--switch-h`, with its knob `--space-0` in from its edge, and at
-    // the other end when it is on.
+    // A switch is `--switch-w` by `--switch-h`; its knob is the kit's, the same gap from the
+    // track's edge above, below and at the end it is at.
     let (switch_w, switch_h) = (
         px(&rule("input[role=switch]", "width")),
         px(&rule("input[role=switch]", "height")),
     );
-    let knob = px(&rule("input[role=switch]::after", "width"));
-    let inset = px(&rule("input[role=switch]::after", "top"));
-    for (key, on) in [("settings-lan", true), ("settings-screenshot", false)] {
+    for (key, on, at) in [
+        ("settings-lan", true, "devices"),
+        ("settings-screenshot", false, "quick"),
+    ] {
+        category(&mut w, at);
         let switch = by_key(&mut w.rt, key);
         close(switch.w, switch_w, "a switch's width");
         close(switch.h, switch_h, "a switch's height");
-        let kn = by_key(&mut w.rt, &format!("{key}:knob"));
-        close(kn.w, knob, "a knob's width");
-        close(kn.h, knob, "a knob's height");
-        close(kn.y - switch.y, inset, "a knob's top");
-        let moved = rule("input[role=switch]:checked::after", "transform");
-        let moved = moved
-            .strip_prefix("translateX(")
-            .and_then(|m| m.strip_suffix(')'))
-            .expect("a translateX");
-        let shift = if on { px(moved) } else { 0.0 };
-        close(kn.x - switch.x, inset + shift, "a knob's place");
+        let knob = by_key(&mut w.rt, &format!("{key}:knob"));
+        let gap = (switch_h - knob.h) / 2.0;
+        assert!(gap >= 1.0, "the knob is inside the track: {knob:?}");
+        close(knob.w, knob.h, "the knob is round");
+        close(knob.y - switch.y, gap, "a knob's top");
+        let at = if on { switch_w - gap - knob.w } else { gap };
+        close(knob.x - switch.x, at, "a knob's place");
     }
 }
 
@@ -412,41 +373,42 @@ fn the_buttons_of_a_row_are_a_gap_apart_and_a_switch_is_as_the_stylesheet_draws_
 #[test]
 fn a_code_has_the_padding_the_words_and_the_copy_button_of_the_stylesheet() {
     let mut w = shown();
+    category(&mut w, "devices");
     let (_, line) = body_font();
     let print = "AB:12:CD:34:EF:56:AB:12:CD:34:EF:56:AB:12:CD:34";
     let words_at = under(&mut w, "group-devices", print);
     let copy = by_key(&mut w.rt, "copy-fingerprint");
     let group = by_key(&mut w.rt, "group-devices");
-    let pre = words(&rule("pre", "padding"));
-    let (pad_y, pad_x) = (px(&pre[0]), px(&pre[1]));
+    // One line of it is as high as the button beside it.
+    let (pad_y, pad_x) = (
+        (native::tokens::FIELD_H - line) / 2.0,
+        native::tokens::SPACE_3,
+    );
     // `code`'s size: `max(.92em, --size-small)` of 13 is 12.
     let size = (0.92_f32 * body_font().0).max(px(&rule("small", "font-size")));
     is_text(&mut w, words_at, print, size, line, "a code's words");
-    close(words_at.x - group.x, pad_x, "the code's side padding");
+    close(
+        words_at.x - group.x,
+        pad_x + CARD_SIDE,
+        "the code's side padding",
+    );
     // The box is the line and the padding high, and `.codeblock` has a margin round it.
     let hint = under(
         &mut w,
         "group-devices",
         "The browser warns about the certificate. Go on only if it shows this.",
     );
-    let margin = px(&words(&rule(".codeblock", "margin"))[0]);
+    let margin = native::tokens::SPACE_1;
     close(
         words_at.y - (hint.y + hint.h),
         px(&rule(".setting.wide", "row-gap")) + margin + pad_y,
         "the room above a code's words",
     );
-    // Copy is a small button at the end, `--space-2` after the box.
-    close(
-        copy.h,
-        px(&rule(
-            "button.small, .setting .control:not(:has(> input:not([type=color], [type=checkbox]), > select)) > button",
-            "min-height",
-        )),
-        "Copy",
-    );
+    // Copy is at the end, `--space-2` after the box.
+    close(copy.h, native::tokens::FIELD_H, "Copy");
     close(
         copy.x + copy.w,
-        group.x + group.w,
+        group.x + group.w - CARD_SIDE,
         "Copy is at the end of the row",
     );
     let gap = px(&rule(".codeblock", "gap"));
@@ -468,7 +430,7 @@ fn a_code_has_the_padding_the_words_and_the_copy_button_of_the_stylesheet() {
 #[test]
 fn saved_is_small_and_sits_before_the_control_it_saved() {
     let mut w = shown();
-    choose(&mut w, "settings-look", "Dark");
+    press(&mut w, "settings-look:2");
     w.rt.finish_rows();
     let saved = by_text(&mut w.rt, "✓ Saved");
     let (_, line) = body_font();
@@ -502,6 +464,7 @@ fn a_note_and_an_error_are_the_size_and_have_the_room_of_the_stylesheet() {
         a.state.pages.get(settings::KEYCHAIN) == Some(&json!({"refused": true})) && a.state.idle()
     });
     w.rt.finish_rows();
+    category(&mut w, "chatgpt");
     // `.group-rows > .note`: the small size and line, `--space-2` above and below as a `p`.
     let note = under(
         &mut w,
@@ -530,7 +493,7 @@ fn a_note_and_an_error_are_the_size_and_have_the_room_of_the_stylesheet() {
     let pad = px(&words(&rule(".group-rows > p", "padding"))[0]);
     close(
         ask.y - (heading.y + heading.h),
-        px(&words(&rule(".group > h2", "margin"))[2]) + pad,
+        native::tokens::SPACE_2 + pad + CARD_TOP,
         "the room above a note",
     );
     close(
@@ -540,6 +503,7 @@ fn a_note_and_an_error_are_the_size_and_have_the_room_of_the_stylesheet() {
     );
     // An error is a `p` of the group's own: the body's size and line with `--space-2` of padding
     // above and below, which the line's box has in it, under the row before it.
+    category(&mut w, "report");
     press(&mut w, "settings-report");
     idle(&mut w);
     let (size, line) = body_font();
@@ -561,7 +525,8 @@ fn a_note_and_an_error_are_the_size_and_have_the_room_of_the_stylesheet() {
     let row_title = under(&mut w, "group-report", "Logs and a summary of the settings");
     let row_pad = px(&words(&rule(".setting", "padding"))[0]);
     let small_line = px(&rule(".what > small", "line-height"));
-    let row_bottom = row_title.y - row_pad + (line + small_line + 2.0 * row_pad);
+    let row_bottom =
+        row_title.y - row_pad + (line + native::tokens::NAME_GAP + small_line + 2.0 * row_pad);
     close(error.y - row_bottom, 0.0, "the error is under its row");
 }
 
@@ -579,6 +544,7 @@ fn by_text_containing(w: &mut World, key: &str, part: &str) -> Bounds {
 #[test]
 fn the_path_of_a_report_is_a_line_of_the_groups_own_with_its_path_as_code() {
     let mut w = shown();
+    category(&mut w, "report");
     let (_, line) = body_font();
     let row_pad = px(&words(&rule(".setting", "padding"))[0]);
     let small_line = px(&rule(".what > small", "line-height"));
@@ -587,7 +553,8 @@ fn the_path_of_a_report_is_a_line_of_the_groups_own_with_its_path_as_code() {
     let pad = px(&words(&rule(".group-rows > p", "padding"))[0]);
     let said = by_text_containing(&mut w, "group-report", "/exports/report.zip");
     let title = under(&mut w, "group-report", "Logs and a summary of the settings");
-    let row_bottom = title.y - row_pad + (line + small_line + 2.0 * row_pad);
+    let row_bottom =
+        title.y - row_pad + (line + native::tokens::NAME_GAP + small_line + 2.0 * row_pad);
     // It is a `p`: the body's line with `--space-2` above and below, in the box it has.
     close(said.y - row_bottom, 0.0, "the line is under its row");
     // The mono font's own metrics make weft's line box up to a pixel taller than `line-height`.
@@ -608,4 +575,19 @@ fn the_path_of_a_report_is_a_line_of_the_groups_own_with_its_path_as_code() {
         !sizes.is_empty() && sizes.iter().all(|s| (s - body_font().0).abs() < 0.01),
         "its words start at the body's size: {sizes:?}"
     );
+}
+
+#[test]
+fn a_short_window_scrolls_the_pages_so_that_the_last_can_be_pressed() {
+    let mut w = shown();
+    w.rt.resize((900.0, 300.0), 1.0);
+    w.rt.finish_rows();
+    assert!(
+        by_key(&mut w.rt, "settings-nav-help").y > 300.0,
+        "the window is too short for the whole list"
+    );
+    assert!(w.rt.scroll_by("sidebar", 0.0, 1000.0));
+    w.rt.finish_rows();
+    let last = by_key(&mut w.rt, "settings-nav-help");
+    assert!(last.y + last.h <= 300.0, "{last:?}");
 }

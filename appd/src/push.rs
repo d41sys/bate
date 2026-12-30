@@ -102,6 +102,10 @@ impl Push {
         }
     }
 
+    pub fn any(&self) -> bool {
+        !self.0.lock().unwrap_or_else(|e| e.into_inner()).is_empty()
+    }
+
     /// Sends a Web Push notification to every subscribed device on a background thread.
     pub fn notify(self: &Arc<Self>, payload: Value) {
         let subs: Vec<Subscription> = self.0.lock().unwrap_or_else(|e| e.into_inner()).clone();
@@ -159,6 +163,25 @@ pub fn payload_for_question(bot_name: &str, title: &str, is_secret: bool) -> Val
         "title": format!("{who} needs you"),
         "body": if body.is_empty() { "Open Bate to answer.".to_owned() } else { body },
         "tag": "bate-ask",
+    })
+}
+
+/// `what` is what became of the routine, `why` the first line of the reason.
+pub fn payload_for_trouble(bot_name: &str, routine: &str, what: &str, why: &str) -> Value {
+    let why = why.trim().lines().next().unwrap_or_default();
+    json!({
+        "title": format!("{} {what}", clip(routine, 60)),
+        "body": clip(&format!("{}: {why}", clip(bot_name, 40)), MAX_BODY_CHARS),
+        "tag": "bate-routine",
+    })
+}
+
+/// Several things told as one, by their titles.
+pub fn payload_for_several(titles: &[&str]) -> Value {
+    json!({
+        "title": format!("{} things to look at", titles.len()),
+        "body": clip(&titles.join(", "), MAX_BODY_CHARS),
+        "tag": "bate-held",
     })
 }
 
