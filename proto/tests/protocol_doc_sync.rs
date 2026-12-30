@@ -22,6 +22,7 @@ enum OpKind {
     Compact,
     ContextReport,
     SideAsk,
+    StopSideAsk,
     CallTool,
     Connectors,
     Renew,
@@ -63,6 +64,7 @@ impl OpKind {
         Self::Compact,
         Self::ContextReport,
         Self::SideAsk,
+        Self::StopSideAsk,
         Self::CallTool,
         Self::Connectors,
         Self::Renew,
@@ -135,6 +137,10 @@ impl OpKind {
             Self::ContextReport => Op::ContextReport,
             Self::SideAsk => Op::SideAsk {
                 text: String::new(),
+                session: None,
+            },
+            Self::StopSideAsk => Op::StopSideAsk {
+                request: String::new(),
             },
             Self::CallTool => Op::CallTool {
                 tool: String::new(),
@@ -239,6 +245,7 @@ impl OpKind {
             Op::Compact => Self::Compact,
             Op::ContextReport => Self::ContextReport,
             Op::SideAsk { .. } => Self::SideAsk,
+            Op::StopSideAsk { .. } => Self::StopSideAsk,
             Op::CallTool { .. } => Self::CallTool,
             Op::Connectors { .. } => Self::Connectors,
             Op::Renew { .. } => Self::Renew,
@@ -488,6 +495,7 @@ impl EventKind {
             Self::Usage => Event::Usage {
                 reported: false,
                 model: None,
+                side: false,
                 tokens: Tokens::default(),
             },
             Self::Context => Event::Context { used: 0, size: 0 },
@@ -522,6 +530,7 @@ impl EventKind {
             Self::Token => Event::Token {
                 request: String::new(),
                 check: false,
+                side: false,
             },
             Self::Retry => Event::Retry {
                 attempt: 1,

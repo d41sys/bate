@@ -1341,6 +1341,10 @@ fn answer(shared: &Shared, request: &Value) -> (String, Vec<Value>) {
             };
             json!({"path": format!("/exports/{id}.{ext}")})
         }
+        "ask_aside" => {
+            json!({"text": "The frost dates came from the **valley station**, read this morning:\n\n- last frost 14 April\n- first frost 22 October\n\nThe plum trees are not checked yet."})
+        }
+        "stop_aside" => json!({}),
         "compact" => json!({}),
         "rewind" => {
             let here = conversation_of(bot_id);

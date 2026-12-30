@@ -472,6 +472,7 @@ fn each_model_request_reports_what_the_server_said_it_used_and_a_silent_one_is_s
             Event::Usage {
                 reported: true,
                 model: Some("m1".into()),
+                side: false,
                 tokens: used
             },
             Event::Context {
@@ -481,6 +482,7 @@ fn each_model_request_reports_what_the_server_said_it_used_and_a_silent_one_is_s
             Event::Usage {
                 reported: false,
                 model: Some("m1".into()),
+                side: false,
                 tokens: Tokens::default()
             }
         ]
@@ -5428,6 +5430,7 @@ fn a_chat_400_to_the_usage_option_is_asked_again_without_it_and_the_server_is_no
     let unreported = Event::Usage {
         reported: false,
         model: Some("m1".into()),
+        side: false,
         tokens: Tokens::default(),
     };
     assert_eq!(
@@ -5966,7 +5969,7 @@ fn run_checked(
     let mut events = Vec::new();
     loop {
         match engine.next() {
-            Event::Token { request, check } => {
+            Event::Token { request, check, .. } => {
                 let named = checker.filter(|_| check);
                 let op = Op::Token {
                     request,
@@ -6139,7 +6142,7 @@ fn a_persons_abort_during_a_check_ends_the_turn_aborted_with_no_second_round() {
     let mut events = Vec::new();
     loop {
         match engine.next() {
-            Event::Token { request, check } => {
+            Event::Token { request, check, .. } => {
                 let op = Op::Token {
                     request,
                     url: Some(model.url.clone()),
@@ -7097,6 +7100,7 @@ fn anthropic_usage_reports_cache_write_telemetry() {
             Event::Usage {
                 reported: true,
                 model: Some("m1".into()),
+                side: false,
                 tokens: Tokens {
                     input: 175,
                     cached: 30,
@@ -10147,6 +10151,7 @@ fn side_ask_is_tool_free_reads_session_snapshot_and_leaves_history_unchanged() {
 
     let req_id = engine.send(Op::SideAsk {
         text: "What code did I mention?".into(),
+        session: Some(session.clone()),
     });
     let mut side_answer = None;
     let mut saw_transcript_event = false;
@@ -10207,6 +10212,140 @@ fn side_ask_is_tool_free_reads_session_snapshot_and_leaves_history_unchanged() {
         !next_messages.contains("The code is ALPHA-42."),
         "{next_messages}"
     );
+}
+
+/// What answered the `side_ask` `id`; no event may come before it but its answer.
+fn aside(engine: &Engine, id: &str) -> Result<String, String> {
+    let mut answer = None;
+    loop {
+        match engine.next() {
+            Event::SideAnswer { request, text } if request == id => answer = Some(text),
+            Event::Response { id: got, error } if got == id => {
+                return error.map_or_else(|| Ok(answer.expect("an answer")), Err);
+            }
+            other => panic!("unexpected event beside a question aside: {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn a_question_asked_aside_is_answered_while_the_turn_waits_and_changes_nothing_of_it() {
+    let dir = workdir("side-ask-busy");
+    let model = Model::serve(vec![
+        vec![call(
+            "w1",
+            "write",
+            json!({"path": "a.txt", "content": "ok"}),
+        )],
+        vec![text("I am writing a.txt.")],
+        vec![text("Nothing was said.")],
+        vec![text("Written.")],
+    ]);
+    let mut engine = Engine::start(&dir, &model);
+    let session = engine.open_new();
+    engine.prompt("write a.txt");
+    let question = question(&engine.until(is_question));
+
+    let id = engine.send(Op::SideAsk {
+        text: "What are you doing?".into(),
+        session: Some(session.clone()),
+    });
+    assert_eq!(aside(&engine, &id).as_deref(), Ok("I am writing a.txt."));
+    // It saw the call that waits, with a result, as a model server refuses one without.
+    let seen = sent(&model, 1);
+    assert!(
+        seen.contains("write a.txt") && seen.contains("no result yet"),
+        "{seen}"
+    );
+
+    // One of a conversation in which nothing was said has nothing of the open one.
+    let id = engine.send(Op::SideAsk {
+        text: "And here?".into(),
+        session: None,
+    });
+    assert_eq!(aside(&engine, &id).as_deref(), Ok("Nothing was said."));
+    assert!(!sent(&model, 2).contains("a.txt"), "{}", sent(&model, 2));
+
+    // The turn goes on as if nobody had asked.
+    let choice = "Approve".into();
+    assert_eq!(engine.request(Op::Answer { question, choice }), None);
+    engine.until(|e| {
+        matches!(
+            e,
+            Event::TurnEnd {
+                reason: TurnEnd::Done,
+                ..
+            }
+        )
+    });
+    assert_eq!(fs::read_to_string(dir.join("a.txt")).unwrap(), "ok");
+    let after = sent(&model, 3);
+    assert!(
+        !after.contains("What are you doing?") && !after.contains("no result yet"),
+        "{after}"
+    );
+    // Each request says whose it was.
+    let sides: Vec<bool> = (engine.usage.try_iter())
+        .filter_map(|e| match e {
+            Event::Usage { side, .. } => Some(side),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(sides, [false, true, true, false]);
+}
+
+#[test]
+fn stopping_a_question_asked_aside_ends_it_alone_and_an_abort_ends_only_the_turn() {
+    let dir = workdir("side-ask-stop");
+    let model = Model::serve(vec![]);
+    let mut engine = Engine::start_manual_token(&dir, &model, &[]);
+    let session = engine.open_new();
+    engine.prompt("Hi");
+    assert!(matches!(engine.next(), Event::Token { side: false, .. }));
+    let ask = |engine: &mut Engine| {
+        let id = engine.send(Op::SideAsk {
+            text: "What is this?".into(),
+            session: Some(session.clone()),
+        });
+        assert!(matches!(engine.next(), Event::Token { side: true, .. }));
+        id
+    };
+    let (first, second) = (ask(&mut engine), ask(&mut engine));
+
+    let stop = |request: &str| Op::StopSideAsk {
+        request: request.into(),
+    };
+    assert_eq!(engine.request(stop(&first)), None);
+    assert!(aside(&engine, &first).is_err());
+    assert!(engine.request(stop(&first)).is_some(), "it is over");
+
+    assert_eq!(engine.request(Op::Abort), None);
+    assert_eq!(
+        engine.next(),
+        Event::TurnEnd {
+            reason: TurnEnd::Aborted,
+            error: None
+        }
+    );
+    // The other one still waits, and ends with the engine, whose last word is the stop's.
+    let id = engine.send(Op::Stop);
+    assert!(aside(&engine, &second).is_err());
+    assert_eq!(engine.next(), Event::Response { id, error: None });
+}
+
+#[test]
+fn a_question_asked_aside_of_a_conversation_that_cannot_be_read_says_so() {
+    let dir = workdir("side-ask-gone");
+    let model = Model::serve(vec![]);
+    let mut engine = Engine::start(&dir, &model);
+    for session in ["gone", "../gone"] {
+        let id = engine.send(Op::SideAsk {
+            text: "Hm?".into(),
+            session: Some(session.into()),
+        });
+        let error = aside(&engine, &id).unwrap_err();
+        assert!(error.starts_with("cannot read the conversation"), "{error}");
+    }
 }
 
 // ---- Durable changes, path binding, deadlines and the session file.

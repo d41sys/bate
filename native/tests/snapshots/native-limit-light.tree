@@ -169,7 +169,7 @@ generic @0,0,900,720
       generic @296,624,572,40
        textbox #composer @296,624,572,40 v="" ph="Message Sedge" multi foc tab sc=0,0,0,0 end
       generic @296,664,572,32
-       button #attach @296,664,32,32 lb="Attach files or a picture, teach a task or plan first" tab tip="Attach text, code, PDF, Office files or pictures, up to 25 MiB each, or teach a task"
+       button #attach @296,664,32,32 lb="Attach files or a picture, teach a task, plan first or ask aside" tab tip="Attach text, code, PDF, Office files or pictures, up to 25 MiB each, or teach a task"
         image @305,673,14,14 deco
        generic @332,680,329.22,0
        image #meter @665.22,664,32,32 lb="Context 84% full: 228k of 272k tokens. Past 80% the bot summarises the older messages." tab tip="Context 84% full: 228k of 272k tokens. Past 80% the bot summarises the older messages."

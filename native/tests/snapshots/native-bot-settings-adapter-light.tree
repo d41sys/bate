@@ -178,7 +178,7 @@ generic @0,0,900,760
       generic @296,664,572,40
        textbox #composer @296,664,572,40 v="" ph="Enter queues it for later" multi tab sc=0,0,0,0 end
       generic @296,704,572,32
-       button #attach @296,704,32,32 lb="Attach files or a picture, teach a task or plan first" tab tip="Attach text, code, PDF, Office files or pictures, up to 25 MiB each, or teach a task"
+       button #attach @296,704,32,32 lb="Attach files or a picture, teach a task, plan first or ask aside" tab tip="Attach text, code, PDF, Office files or pictures, up to 25 MiB each, or teach a task"
         image @305,713,14,14 deco
        generic @332,720,365.22,0
        button #model-chip @701.22,704,94.78,32 lb="Model: model-one. This bot" tab tip="Bate asks this bot's agent for model-one. Other bots keep their own."

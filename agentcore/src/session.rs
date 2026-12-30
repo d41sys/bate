@@ -16,6 +16,8 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
 pub const INTERRUPTED: &str = "Interrupted: the engine stopped before this tool finished.";
+/// What a question asked aside sees for a call that has not ended.
+const UNDER_WAY: &str = "Still under way: no result yet.";
 /// The summary is the bot's own text, and the model must not read it as what the person said.
 pub(crate) const SUMMARY: &str =
     "This is your own summary of earlier turns, not the person's words:\n";
@@ -211,6 +213,34 @@ pub fn mask_observations(messages: &[Value], keep_recent: usize, min_bytes: usiz
         .collect()
 }
 
+/// The file of the conversation `id`, which comes from the service: it is kept a file name.
+fn path_of(dir: &Path, id: &str) -> io::Result<PathBuf> {
+    if id.is_empty() || id.len() > 64 || !id.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "not a session id",
+        ));
+    }
+    Ok(dir.join(".agentcore/sessions").join(format!("{id}.jsonl")))
+}
+
+/// The tool calls in `messages` that have no result, each once.
+fn unanswered(messages: &[Value]) -> Vec<String> {
+    let answered: HashSet<&str> = messages
+        .iter()
+        .filter_map(|m| m["tool_call_id"].as_str())
+        .collect();
+    let mut seen = HashSet::new();
+    messages
+        .iter()
+        .filter_map(|m| m["tool_calls"].as_array())
+        .flatten()
+        .filter_map(|c| c["id"].as_str())
+        .filter(|id| !id.is_empty() && !answered.contains(id) && seen.insert(*id))
+        .map(str::to_owned)
+        .collect()
+}
+
 impl Session {
     pub fn create(dir: &Path) -> io::Result<Session> {
         let id = new_id()?;
@@ -236,14 +266,7 @@ impl Session {
     }
 
     pub fn open(dir: &Path, id: &str) -> io::Result<Session> {
-        // The id comes from the service; keep it a file name.
-        if id.is_empty() || id.len() > 64 || !id.bytes().all(|b| b.is_ascii_alphanumeric()) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "not a session id",
-            ));
-        }
-        let path = dir.join(".agentcore/sessions").join(format!("{id}.jsonl"));
+        let path = path_of(dir, id)?;
         let log = fs::read(&path)?;
         let whole = check_log(&path, &log)?;
         let replayed = replay_full(&String::from_utf8_lossy(&log[..whole]));
@@ -269,6 +292,20 @@ impl Session {
             touched_order: replayed.touched_order,
             injected_memory: replayed.injected_memory,
         })
+    }
+
+    /// What the conversation `id` holds by now, read from its file and changing nothing: a turn
+    /// may be writing it. A call with no result yet is given one that says so, as a model server
+    /// refuses a call without.
+    pub fn peek(dir: &Path, id: &str) -> io::Result<Vec<Value>> {
+        let path = path_of(dir, id)?;
+        let log = fs::read(&path)?;
+        let whole = check_log(&path, &log)?;
+        let mut messages = replay_full(&String::from_utf8_lossy(&log[..whole])).messages;
+        for id in unanswered(&messages) {
+            messages.push(json!({"role": "tool", "tool_call_id": id, "content": UNDER_WAY}));
+        }
+        Ok(messages)
     }
 
     /// Records a file touched by an authorized, successful `read`, `write`, `edit`, or
@@ -457,21 +494,7 @@ impl Session {
 
     /// Closes every tool call that has no result (the engine was killed mid-call). Returns their ids.
     pub fn close_interrupted(&mut self) -> io::Result<Vec<String>> {
-        let answered: HashSet<&str> = self
-            .messages
-            .iter()
-            .filter_map(|m| m["tool_call_id"].as_str())
-            .collect();
-        let mut seen = HashSet::new();
-        let open: Vec<String> = self
-            .messages
-            .iter()
-            .filter_map(|m| m["tool_calls"].as_array())
-            .flatten()
-            .filter_map(|c| c["id"].as_str())
-            .filter(|id| !id.is_empty() && !answered.contains(id) && seen.insert(*id))
-            .map(str::to_owned)
-            .collect();
+        let open = unanswered(&self.messages);
         for id in &open {
             self.push(json!({"role": "tool", "tool_call_id": id, "content": INTERRUPTED}))?;
         }

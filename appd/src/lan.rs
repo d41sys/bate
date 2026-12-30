@@ -949,6 +949,9 @@ const ALLOWED_OVER_LAN: &[&str] = &[
     "rewind",
     "compact",
     "context_report",
+    // Less than `prompt`: no tools, and nothing kept. A window stops only what it asked itself.
+    "ask_aside",
+    "stop_aside",
     "list_later",
     "cancel_later",
     "list_queue",

@@ -1970,7 +1970,7 @@ impl Bridge {
                 id,
                 Err("context inspection is only supported by Bate's own engine".into()),
             ),
-            Op::SideAsk { .. } => respond(
+            Op::SideAsk { .. } | Op::StopSideAsk { .. } => respond(
                 id,
                 Err("Side questions (/btw) are only supported with Bate's built-in engine.".into()),
             ),
@@ -2095,6 +2095,7 @@ impl Bridge {
             out(&Event::Usage {
                 reported: true,
                 model: None,
+                side: false,
                 tokens: Tokens {
                     input: self.used,
                     ..Tokens::default()
@@ -2216,6 +2217,7 @@ impl Bridge {
                 out(&Event::Usage {
                     reported: !zeros && tokens.is_some(),
                     model: None,
+                    side: false,
                     tokens: tokens.unwrap_or_default(),
                 });
             }

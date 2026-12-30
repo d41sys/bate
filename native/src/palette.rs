@@ -323,6 +323,13 @@ pub fn run_it(app: &mut App, act: &mut Act, run: Do) {
         Do::Find => {
             crate::talk::open_find(app, act);
         }
+        Do::Aside => {
+            // With nothing said yet there is nothing to ask beside: it is asked in the chat.
+            if !crate::talk::open_aside(app, act) {
+                app.go(Screen::Chat);
+                act.focus(COMPOSER);
+            }
+        }
         Do::NewBot => new_bot(app, act),
         Do::NewProject => crate::projects::ask_new(app),
         Do::NewWindow => crate::window::new_window(app, act),

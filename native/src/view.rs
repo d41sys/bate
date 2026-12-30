@@ -1075,6 +1075,18 @@ fn sheet(app: &App, cx: &Cx, k: &Tokens) -> V {
                 .child(column_in(lane, strip)),
         );
     }
+    // Next to the message box, which it is written beside.
+    if let Some(aside) = talk::aside_card(app, cx, k) {
+        waiting = waiting.child(
+            col()
+                .key("aside-place")
+                .enter(controls::arrive())
+                .exit(controls::arrive())
+                .shrink(0.0)
+                .pad_xy(0.0, SPACE_1)
+                .child(column_in(lane, aside)),
+        );
+    }
     s = s
         .child(col().key("asks").shrink(0.0).child(waiting))
         .child(composer(app, cx, k, bot));
@@ -1781,13 +1793,14 @@ pub(crate) fn reply(app: &App, cx: &Cx, id: i64, words: &str) -> V {
 
 /// `.item.working`: three dots and a word under the last message while the bot works.
 fn working_row(cx: &Cx, k: &Tokens) -> V {
-    column(col().pad_xy(0.0, SPACE_2).child(working(cx, k)))
+    column(col().pad_xy(0.0, SPACE_2).child(working(cx, k, "Working…")))
 }
 
-pub(crate) fn working(cx: &Cx, k: &Tokens) -> V {
+/// The three dots with `says`: something is being written.
+pub(crate) fn working(cx: &Cx, k: &Tokens, says: &str) -> V {
     row()
         .role(Role::Status)
-        .label("Working…")
+        .label(says)
         .gap(SPACE_1)
         .align(Align::Center)
         .h(LEADING)
@@ -1800,7 +1813,7 @@ pub(crate) fn working(cx: &Cx, k: &Tokens) -> V {
             controls::beat(cx, dot, n)
         })))
         .child(
-            text("Working…")
+            text(says)
                 .font_size(SIZE_UI)
                 .line_height(LEADING)
                 .color(k.fg_muted),
@@ -2590,11 +2603,11 @@ fn composer(app: &App, cx: &Cx, k: &Tokens, bot: &Bot) -> V {
 }
 
 /// The `+` of the message box: attach files or a picture of a window, teach the bot a task in its
-/// browser, or plan first.
+/// browser, plan first, or ask aside.
 /// The button, and the list it opens.
 fn add_menu(app: &App, cx: &Cx, k: &Tokens, bot: &Bot) -> (V, Option<V>) {
     let shown = app.forms.is_open(ADD_MENU);
-    let label = "Attach files or a picture, teach a task or plan first";
+    let label = "Attach files or a picture, teach a task, plan first or ask aside";
     let mut button = controls::icon(k, ATTACH, label, Glyph::Plus, false, false)
         .radius(RADIUS_PILL)
         .tip(ATTACH_TIP)
@@ -2632,6 +2645,17 @@ fn add_menu(app: &App, cx: &Cx, k: &Tokens, bot: &Bot) -> (V, Option<V>) {
                     .on_press(|app: &mut App| app.toggle_plan_mode()),
             );
         }
+        let refused = talk::aside_refused(app);
+        items.push(
+            weft::MenuItem::new(match refused {
+                Some(why) => format!("Ask aside… ({why})"),
+                None => "Ask aside…".to_owned(),
+            })
+            .disabled(refused.is_some())
+            .on_press_with(|app: &mut App, act| {
+                talk::open_aside(app, act);
+            }),
+        );
         weft::menu(cx, "add-menu", ATTACH, items, |app: &mut App| {
             app.forms.set_open(ADD_MENU, false)
         })

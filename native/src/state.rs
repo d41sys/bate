@@ -2105,6 +2105,11 @@ impl State {
         line
     }
 
+    /// The id of the request made last.
+    pub fn last_request(&self) -> u64 {
+        self.next_id
+    }
+
     /// A screen wants `resource` kept as the service says it is: asked now, and again whenever one
     /// of the frames it names says it changed (and on a new connection). The reply is
     /// `pages.value(key)`.

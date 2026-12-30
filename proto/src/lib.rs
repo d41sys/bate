@@ -185,10 +185,16 @@ pub enum Op {
     Compact,
     /// Inspect the open conversation's context breakdown without calling a model or mutating state.
     ContextReport,
-    /// Ask one tool-free, zero-history side question against a read-only snapshot of the current
-    /// conversation. Never modifies session history or runs tools. The answer is sent as
-    /// `side_answer` before the request's `response`.
-    SideAsk { text: String },
+    /// Ask one question aside: answered with no tools from what the conversation `session` holds
+    /// by now (absent: one in which nothing was said yet), also while a turn runs, and kept in
+    /// no conversation. The answer is sent as `side_answer` before the request's `response`.
+    SideAsk {
+        text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session: Option<String>,
+    },
+    /// End the `side_ask` whose id is `request`; a turn that runs goes on.
+    StopSideAsk { request: String },
     /// Call one tool of a connector (`tool` as the model names it, `<connector>__<tool>`) with `args`, with no model and no
     /// turn, and give up after 30 s. The response comes when the call is over: an error if it failed,
     /// the tool refused it, the connector's tool is blocked, or the engine is busy with a turn. The
@@ -606,6 +612,9 @@ pub enum Event {
         /// another server answered, and from an installed agent.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         model: Option<String>,
+        /// The request answered a question asked aside, not the turn that may run beside it.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        side: bool,
         #[serde(flatten)]
         tokens: Tokens,
     },
@@ -676,6 +685,9 @@ pub enum Event {
         /// answer with the model that checks, and who.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         check: bool,
+        /// The request is for a question asked aside, not for the turn that may run beside it.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        side: bool,
     },
     /// A model call failed in a way that may pass; the engine asks again after `wait_ms`.
     /// This is retry `attempt` of at most `of`.

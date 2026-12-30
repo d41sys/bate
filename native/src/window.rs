@@ -98,7 +98,7 @@ pub(crate) fn repaint(app: &App, act: &mut Act) {
 }
 
 /// The chords of the window (`nav.ts`, the page's `shortcut`): ⌘1 to ⌘9 and ⌘[ and ⌘] (or ⌃Tab
-/// and ⇧⌃Tab) open a bot, ⌘F finds in the conversation, ⌘, opens Settings, ⌘K the palette, ⌘N
+/// and ⇧⌃Tab) open a bot, ⌘F finds in the conversation, ⌘J asks aside, ⌘, opens Settings, ⌘K the palette, ⌘N
 /// the page for a new bot and ⇧⌘N another window. A bot that is opened by a key has the focus in
 /// its message box. Behind a sheet that is open none of them does anything.
 fn shortcuts() -> Shortcuts<App> {
@@ -128,6 +128,12 @@ fn shortcuts() -> Shortcuts<App> {
             if !covered(app) {
                 app.show(act);
                 crate::talk::open_find(app, act);
+            }
+        })
+        .bind("mod+j", "ask-aside", |app, act| {
+            if !covered(app) {
+                app.show(act);
+                crate::talk::open_aside(app, act);
             }
         })
         .bind("mod+,", "settings", |app, act| {

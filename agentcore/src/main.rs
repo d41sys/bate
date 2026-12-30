@@ -31,7 +31,7 @@ mod turn;
 use proto::deadlines;
 use proto::{Event, MAX_EVENT_FRAME, MAX_OP_FRAME, Op, Request, TurnMode};
 use session::Session;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io::{self, BufReader};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize};
@@ -90,7 +90,16 @@ enum Input {
     Idle(Work, Vec<Event>),
     /// A `call_tool` is over: the servers come back, with the events that end it.
     Called(mcp::Servers, Vec<Event>),
+    /// The question asked aside with this `side_ask` is answered, or why it is not.
+    Aside(String, Result<String, String>),
     Closed,
+}
+
+/// A question asked aside that a thread of its own answers, with what ends it and what it
+/// waits on.
+struct Aside {
+    control: Arc<Control>,
+    waits: Arc<turn::Waits>,
 }
 
 /// What a turn works on. It is on the worker thread while one runs.
@@ -142,6 +151,8 @@ struct Engine {
     /// effort): left out of that server's requests until the engine ends.
     refused: Arc<model::Refused>,
     running: Option<Running>,
+    /// The questions asked aside that are not answered yet, by the id of their `side_ask`.
+    asides: HashMap<String, Aside>,
     model: Option<String>,
     effort: Option<String>,
     fallback_model: Option<String>,
@@ -255,6 +266,7 @@ fn main() {
         vault: false,
         refused: Arc::default(),
         running: None,
+        asides: HashMap::new(),
         model: default_model(),
         effort: None,
         fallback_model: None,
@@ -270,6 +282,7 @@ fn main() {
         match input {
             Input::Op(Request { id, op: Op::Stop }) => {
                 engine.finish_turn(&rx);
+                engine.finish_asides(&rx);
                 // The answer is the last thing written: nothing follows `stop`'s response.
                 engine.respond(id, Ok(()));
                 break;
@@ -288,8 +301,10 @@ fn main() {
             Input::Closed => {
                 // A turn under way has the connectors: wait for it, so they are ended below.
                 engine.finish_turn(&rx);
+                engine.finish_asides(&rx);
                 break;
             }
+            Input::Aside(id, answer) => engine.answered_aside(id, answer),
             Input::Called(mut mcp, events) => {
                 engine.running = None;
                 for name in engine.pending_connector_retries.drain() {
@@ -559,26 +574,30 @@ impl Engine {
                 }
                 Err(e) => self.respond(id, Err(e)),
             },
-            // Ephemeral tool-free side question on a read-only snapshot of the current session.
-            Op::SideAsk { text } => match self.begin_turn(false, TurnMode::Act) {
-                Ok((turn, work)) => {
-                    let inputs = self.inputs.clone();
-                    let out = self.out.clone();
-                    thread::spawn(move || {
-                        let error = match turn.whole().side_ask(&work, &text) {
-                            Ok(answer) => {
-                                out.send(&Event::SideAnswer {
-                                    request: id.clone(),
-                                    text: answer,
-                                });
-                                None
-                            }
-                            Err(e) => Some(e),
-                        };
-                        let _ = inputs.send(Input::Idle(work, vec![Event::Response { id, error }]));
-                    });
+            // Beside a turn, never in its place: it takes nothing the turn has.
+            Op::SideAsk { text, session } => {
+                let context = match Self::env_context() {
+                    Ok(context) => context,
+                    Err(e) => return self.respond(id, Err(e)),
+                };
+                let control = Arc::new(Control::default());
+                let waits = Arc::new(turn::Waits::default());
+                let (_, steer) = mpsc::channel();
+                let mut turn = self.turn(context, control.clone(), waits.clone(), steer);
+                turn.side = true;
+                self.asides.insert(id.clone(), Aside { control, waits });
+                let inputs = self.inputs.clone();
+                thread::spawn(move || {
+                    let answer = turn.whole().side_ask(session.as_deref(), &text);
+                    let _ = inputs.send(Input::Aside(id, answer));
+                });
+            }
+            Op::StopSideAsk { request } => match self.asides.get(&request) {
+                Some(aside) => {
+                    self.respond(id, Ok(()));
+                    aside.control.abort();
                 }
-                Err(e) => self.respond(id, Err(e)),
+                None => self.respond(id, Err(format!("side question {request} is not open"))),
             },
             // Strictly non-blocking: answers immediately from the live snapshot while busy, or
             // computes synchronously while idle.
@@ -808,8 +827,8 @@ impl Engine {
         }
     }
 
-    /// Gives `answer` to what the running turn waits on as `waited`, a `what` whose ids begin
-    /// with `prefix`. It takes one answer: a second one is refused, not accepted and dropped.
+    /// Gives `answer` to what the running turn, or a question asked aside, waits on as `waited`,
+    /// a `what` whose ids begin with `prefix`. It takes one answer: a second one is refused, not accepted and dropped.
     fn settle(
         &self,
         id: String,
@@ -818,8 +837,10 @@ impl Engine {
         answer: Result<String, String>,
         image: Option<tools::ImageData>,
     ) {
-        let running = self.running.as_ref().filter(|_| waited.starts_with(prefix));
-        match running.and_then(|r| r.waits.close(waited)) {
+        let waits = (self.running.iter().map(|r| &r.waits))
+            .chain(self.asides.values().map(|a| &a.waits))
+            .filter(|_| waited.starts_with(prefix));
+        match waits.into_iter().find_map(|w| w.close(waited)) {
             Some(waiter) => {
                 // Said before the turn goes on, so the response precedes the tool's events.
                 self.respond(id, Ok(()));
@@ -840,15 +861,48 @@ impl Engine {
                 Input::Op(Request { id, .. }) => {
                     self.respond(id, Err("the engine is stopping".into()))
                 }
+                Input::Aside(id, answer) => self.answered_aside(id, answer),
                 Input::Closed => return,
+            }
+        }
+    }
+
+    fn answered_aside(&mut self, id: String, answer: Result<String, String>) {
+        self.asides.remove(&id);
+        let error = match answer {
+            Ok(text) => {
+                self.out.send(&Event::SideAnswer {
+                    request: id.clone(),
+                    text,
+                });
+                None
+            }
+            Err(e) => Some(e),
+        };
+        self.out.send(&Event::Response { id, error });
+    }
+
+    /// Aborts the questions asked aside and waits a bounded time for their responses.
+    fn finish_asides(&mut self, rx: &mpsc::Receiver<Input>) {
+        for aside in self.asides.values() {
+            aside.control.abort();
+        }
+        let until = Instant::now() + std::time::Duration::from_secs(5);
+        while !self.asides.is_empty()
+            && let Ok(input) = rx.recv_timeout(until.saturating_duration_since(Instant::now()))
+        {
+            match input {
+                Input::Aside(id, answer) => self.answered_aside(id, answer),
+                Input::Op(Request { id, .. }) => {
+                    self.respond(id, Err("the engine is stopping".into()))
+                }
+                Input::Idle(..) | Input::Called(..) | Input::Closed => {}
             }
         }
     }
 
     fn begin_turn(&mut self, check: bool, mode: TurnMode) -> Result<(turn::Turn, Work), String> {
         self.idle()?;
-        let model = self.model.clone();
-        let provider = model::Provider::new(self.refused.clone());
         let context = Self::env_context()?;
         if self.session.is_none() {
             return Err(NO_SESSION.into());
@@ -865,17 +919,34 @@ impl Engine {
             helpers: helpers.clone(),
             steer,
         });
+        let mut turn = self.turn(context, control, waits, steer_rx);
+        turn.check = check;
+        turn.mode = mode;
+        turn.helpers = helpers;
+        let mcp = std::mem::take(&mut self.mcp);
+        Ok((turn, Work { session, mcp }))
+    }
+
+    /// A turn as the service has set the engine up, with nothing of the conversation in it.
+    fn turn(
+        &self,
+        context: Option<usize>,
+        control: Arc<Control>,
+        waits: Arc<turn::Waits>,
+        steer: mpsc::Receiver<String>,
+    ) -> turn::Turn {
         let mut turn = turn::Turn {
             out: self.out.clone(),
             dir: self.dir.clone(),
             work: self.work.clone(),
-            provider,
-            model,
+            provider: model::Provider::new(self.refused.clone()),
+            model: self.model.clone(),
             effort: self.effort.clone(),
             fallback_model: self.fallback_model.clone(),
             fast_model: self.fast_model.clone(),
             auto_route_fast: self.auto_route_fast,
             used_fallback: AtomicBool::new(false),
+            side: false,
             plan_stopped: AtomicBool::new(false),
             fallback: None,
             subagents_spawned: AtomicUsize::new(0),
@@ -897,13 +968,13 @@ impl Engine {
             steps: self.steps,
             web_search: self.web_search,
             vault: self.vault,
-            check,
-            mode,
+            check: false,
+            mode: TurnMode::Act,
             control,
             waits,
-            helpers,
+            helpers: turn::Helpers::default(),
             asking: std::sync::Mutex::new(()),
-            steer: std::sync::Mutex::new(steer_rx),
+            steer: std::sync::Mutex::new(steer),
             context_snapshot: self.context_snapshot.clone(),
             last_context: self.last_context.clone(),
             pinned_system: std::sync::OnceLock::new(),
@@ -913,7 +984,6 @@ impl Engine {
         if let Some((policy, breaker)) = &self.fallback {
             turn.set_fallback_policy(policy.clone(), breaker.clone());
         }
-        let mcp = std::mem::take(&mut self.mcp);
-        Ok((turn, Work { session, mcp }))
+        turn
     }
 }

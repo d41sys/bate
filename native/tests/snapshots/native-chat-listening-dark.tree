@@ -266,7 +266,7 @@ generic @0,0,1000,700
        textbox #composer @296,580,672,40 v="" ph="Message Maple" multi foc tab sc=0,0,0,0 end
        text #voice-partial @296,620,672,24 t="check the failing unit"
       generic @296,644,672,32
-       button #attach @296,644,32,32 lb="Attach files or a picture, teach a task or plan first" tab tip="Attach text, code, PDF, Office files or pictures, up to 25 MiB each, or teach a task"
+       button #attach @296,644,32,32 lb="Attach files or a picture, teach a task, plan first or ask aside" tab tip="Attach text, code, PDF, Office files or pictures, up to 25 MiB each, or teach a task"
         image @305,653,14,14 deco
        generic @332,660,335.92,0
        status #voice-status @671.92,647,89.3,26
