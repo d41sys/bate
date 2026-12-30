@@ -51333,11 +51333,26 @@ fn a_chat_is_told_when_a_bridge_card_waits_and_gets_no_code_for_a_card_it_cannot
     w.ok("abort", json!({"bot": bot}));
     w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "turn_end");
     let bridge = renewed_bridge(&home, &bot, &bridge);
+    // The agent may still be starting anew: the chat is then told that its message is queued,
+    // and that it is not counted here.
+    let told = |count: usize| -> String {
+        let of_cards = || -> Vec<String> {
+            let sent = telegram.sent.lock().unwrap();
+            let to = sent.iter().filter(|(to, _)| *to == 7);
+            to.map(|(_, text)| text.clone())
+                .filter(|text| !text.contains("queued your message"))
+                .collect()
+        };
+        eventually("a message from the bot", || of_cards().len() >= count);
+        let all = of_cards();
+        assert_eq!(all.len(), count, "{all:?}");
+        all[count - 1].clone()
+    };
     telegram.say(7, "work");
     w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "turn_start");
     let open = json!({"action": "open", "url": "https://chat.invalid/"});
     let call = call_in_background(&bridge, "browser", open);
-    let note = telegram.heard(7, 2);
+    let note = told(2);
     assert!(note.contains("waits for your answer in Bate"), "{note}");
     assert!(!note.contains("approve "), "{note}");
     let question = card(&mut w, &bot);
@@ -51349,7 +51364,7 @@ fn a_chat_is_told_when_a_bridge_card_waits_and_gets_no_code_for_a_card_it_cannot
     // A card for a secret is told of too.
     let secret = json!({"name": "shop", "site": "example.com", "why": "Sign in"});
     let call = call_in_background(&bridge, "request_secret", secret);
-    let note = telegram.heard(7, 3);
+    let note = told(3);
     assert!(note.contains("needs a secret in Bate"), "{note}");
     w.ok("abort", json!({"bot": bot}));
     w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "turn_end");
@@ -51362,7 +51377,7 @@ fn a_chat_is_told_when_a_bridge_card_waits_and_gets_no_code_for_a_card_it_cannot
     w.ok("set_agent", json!({"bot": bot, "command": null}));
     // Short as given, long as shown: each hidden character takes several.
     telegram.say(7, &format!("do write {}end", "\u{200b}".repeat(70)));
-    let card = telegram.heard(7, 5);
+    let card = told(5);
     assert!(card.contains("Too long to show whole"), "{card}");
     assert!(!card.contains("Reply \"approve"), "{card}");
 }
