@@ -168,9 +168,9 @@ generic @0,0,900,760
         generic #m14/b6 @288,34,588,152
          generic #m14/b6/strip @288,34,588,32
           text #m14/b6/label @304,42.5,23,15 t="rust"
-          button #m14/b6/copy @797.09,38,62.91,24 lb="Copy code" tab
-           image @805.09,43.5,13,13 deco
-           text @822.09,42.5,29.91,15 t="Copy"
+          button #m14/b6/copy @809.09,38,62.91,24 lb="Copy code" tab
+           image #m14/b6/copy:glyph @817.09,43.5,13,13 deco
+           text @834.09,42.5,29.91,15 t="Copy"
          generic #m14/b6/body @288,66,588,120 sc=0,0,0,0 end
           text #m14/b6/code @304,78,341.23,96 t="fn ripe(kind: &str) -> bool {\n    // Two of the three kinds are ready.\n    matches!(kind, \"pear\" | \"apple\")\n}"
         generic #m14/b7 @288,194,588,128 sc=0,0,0,0 end
@@ -298,7 +298,7 @@ generic @0,0,900,760
      radiogroup #page-menu-list @428,12,353.4,32 lb="Pages of the bot"
       radio #page-menu-list:0 @432,16,85.6,24 lb="Routines" ck tab
        generic #page-menu-list:pill:0 @432,16,85.6,24
-       text @448.99,20.5,51.63,15 t="Routines"
+       text @449.49,20.5,50.61,15 t="Routines"
       radio #page-menu-list:1 @518.6,16,85.6,24 lb="Memory" ck=false tab
        text @537.8,20.5,47.19,15 t="Memory"
       radio #page-menu-list:2 @605.2,16,85.6,24 lb="Channels" ck=false tab
@@ -487,7 +487,7 @@ generic @0,0,900,760
       generic @115,381.5,670,40
        checkbox #routines-scheduled @115,381.5,92.68,16 lb="A schedule" ck tab
         generic @115,381.5,16,16
-         image #routines-scheduled:mark @117,383.5,12,12 deco
+         image #routines-scheduled:mark @117,383.5,12,12 deco trim_end=1 trim_start=0
         text @139,381.5,68.68,16 t="A schedule"
        checkbox #routines-after @223.68,381.5,130.72,16 lb="After another bot" ck=false tab
         generic @223.68,381.5,16,16

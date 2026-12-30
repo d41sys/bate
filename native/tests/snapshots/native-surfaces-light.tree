@@ -218,7 +218,7 @@ generic @0,0,1280,760
       text @841.69,20.5,26.21,15 t="Bots"
      radio #page-menu-list:1 @898.6,16,85.6,24 lb="Surfaces" ck tab
       generic #page-menu-list:pill:1 @898.6,16,85.6,24
-      text @915.12,20.5,52.57,15 t="Surfaces"
+      text @915.61,20.5,51.57,15 t="Surfaces"
      radio #page-menu-list:2 @985.2,16,85.6,24 lb="Memory" ck=false tab
       text @1004.4,20.5,47.19,15 t="Memory"
      radio #page-menu-list:3 @1071.8,16,85.6,24 lb="Settings" ck=false tab

@@ -447,6 +447,8 @@ pub fn segments(k: &Tokens, of: weft_kit::Segmented<App>) -> V {
     kit_cx_of(t, SIZE_SMALL, LEADING_SMALL, |cx| {
         of.size(ButtonSize::Small).build(cx)
     })
+    // The kit leaves out a line that is not seen, and with it the px that makes this 32 px high.
+    .border(1.0, Color::TRANSPARENT)
 }
 
 /// A state said in a word or two on its own tint: [`weft_kit::Tag`].

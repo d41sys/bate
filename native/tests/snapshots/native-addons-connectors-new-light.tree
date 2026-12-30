@@ -127,7 +127,7 @@ generic @0,0,1000,760
       radiogroup #addons-pages @288,86,612.6,32 lb="Pages of Add-ons"
        radio #addons-pages:0 @292,90,150.4,24 lb="Connectors" ck tab
         generic #addons-pages:pill:0 @292,90,150.4,24
-        text @333.06,94.5,68.28,15 t="Connectors"
+        text @333.65,94.5,67.1,15 t="Connectors"
        radio #addons-pages:1 @443.4,90,150.4,24 lb="Skills" ck=false tab
         text @503.28,94.5,30.64,15 t="Skills"
        radio #addons-pages:2 @594.8,90,150.4,24 lb="Workplaces" ck=false tab
@@ -378,8 +378,8 @@ generic @0,0,1000,760
       generic @165,211.5,670,54
        text @165,211.5,670,18 t="Reached"
        combobox #addons:sheet:type @165,233.5,670,32 lb="by running a program" tab
-        generic #addons:sheet:type:body @178,233.5,622,32
-         text @178,241.5,622,16 t="by running a program"
+        generic #addons:sheet:type:body @177,233.5,623,32
+         text @177,241.5,623,16 t="by running a program"
         generic #addons:sheet:type:chevron @804,235.5,28,28
          image @811,242.5,14,14 deco
       generic @165,265.5,670,12

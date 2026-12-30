@@ -24,6 +24,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use weft::{Act, DropEvent, DropPhase, FileChoice, KeyEvent, OpenOptions, Proxy, WindowId};
 use weft_md::Markdown;
 
+/// How long typing in the message box pauses before the draft is saved, in seconds.
+const DRAFT_PAUSE: f32 = 0.45;
 /// The key of the message box.
 pub const COMPOSER: &str = "composer";
 /// The key of the box the message box is in: its ring is stronger while the focus is in it.
@@ -222,8 +224,6 @@ pub struct App {
     /// A new conversation is asked for and not made yet: what is in the box is for that one, and
     /// not for the one that is still open.
     anew: bool,
-    /// Monotonic counter used to coalesce debounced `set_draft` saves.
-    draft_gen: u64,
     /// Last `state.draft_synced` generation applied to `self.text`.
     draft_seen_sync: u64,
     /// What the box held before the message in `editing` was put in it.
@@ -384,7 +384,6 @@ impl App {
             saved_in: None,
             unread: false,
             anew: false,
-            draft_gen: 0,
             draft_seen_sync: 0,
             aside: String::new(),
             seen_sent: None,
@@ -1189,21 +1188,16 @@ impl App {
         self.save_soon();
     }
 
-    /// The draft is saved when nothing is typed for a moment.
-    fn save_soon(&mut self) {
-        self.draft_gen = self.draft_gen.wrapping_add(1);
-        let gen_id = self.draft_gen;
-        if let Some(proxy) = self.proxy.get().cloned() {
-            std::thread::spawn(move || {
-                std::thread::sleep(std::time::Duration::from_millis(450));
-                proxy.send(move |app: &mut App, _| {
-                    // What the service dropped is saved when it is left, not by a pause begun before.
-                    if app.draft_gen == gen_id && app.text != app.saved {
-                        app.flush_draft();
-                    }
-                });
+    /// The draft is saved when nothing is typed for a moment: each call begins the wait again.
+    fn save_soon(&self) {
+        self.later(|_, act| {
+            act.after("draft", DRAFT_PAUSE, |app: &mut App, _| {
+                // What the service dropped is saved when it is left, not by a pause begun before.
+                if app.text != app.saved {
+                    app.flush_draft();
+                }
             });
-        }
+        });
     }
 
     /// Saves what is in the box as the draft of the open conversation, if the service has it not.

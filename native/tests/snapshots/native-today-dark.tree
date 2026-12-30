@@ -114,7 +114,7 @@ generic @0,0,1180,1800
        radiogroup #today-tab @858.6,33,223.4,32 lb="What Today shows"
         radio #today-tab:0 @862.6,37,107.2,24 lb="Now" ck tab
          generic #today-tab:pill:0 @862.6,37,107.2,24
-         text @903.2,41.5,26,15 t="Now"
+         text @903.4,41.5,25.6,15 t="Now"
         radio #today-tab:1 @970.8,37,107.2,24 lb="Past briefs" ck=false tab
          text @993.49,41.5,61.83,15 t="Past briefs"
    generic #today-page @264,86,916,1714 sc=0,0,0,12

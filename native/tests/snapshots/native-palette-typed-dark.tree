@@ -160,9 +160,9 @@ generic @0,0,1180,760
         generic #m14/b6 @362,34,720,152
          generic #m14/b6/strip @362,34,720,32
           text #m14/b6/label @378,42.5,23,15 t="rust"
-          button #m14/b6/copy @1003.09,38,62.91,24 lb="Copy code" tab
-           image @1011.09,43.5,13,13 deco
-           text @1028.09,42.5,29.91,15 t="Copy"
+          button #m14/b6/copy @1015.09,38,62.91,24 lb="Copy code" tab
+           image #m14/b6/copy:glyph @1023.09,43.5,13,13 deco
+           text @1040.09,42.5,29.91,15 t="Copy"
          generic #m14/b6/body @362,66,720,120 sc=0,0,0,0 end
           text #m14/b6/code @378,78,341.23,96 t="fn ripe(kind: &str) -> bool {\n    // Two of the three kinds are ready.\n    matches!(kind, \"pear\" | \"apple\")\n}"
         generic #m14/b7 @362,194,720,128 sc=0,0,0,0 end

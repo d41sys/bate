@@ -301,6 +301,9 @@ pub fn bare_switch(
     .size(SWITCH_W, SWITCH_H)
 }
 
+/// How far the words of a field and of a select stand in from its edge.
+const FIELD_PAD: f32 = SPACE_3;
+
 /// A text field or a text area before its frame: what a caller sets on the field itself, then
 /// [`Field::build`] puts the kit's input shell round it. The field keeps its key, which is what
 /// takes the focus; the shell is keyed `<key>:box`.
@@ -380,9 +383,13 @@ impl Field {
         } else {
             k.bg_field
         };
+        let pad = FIELD_PAD - 1.0 - weft::FIELD_TEXT_INSET;
         let shell = InputShell::new()
             .key(frame)
             .size(InputSize::Small)
+            // The words are `FIELD_PAD` in from the frame's edge: the line's one px and the engine's
+            // own room round what is typed are in it.
+            .pad_x(pad, pad)
             .multiline(self.area);
         // The kit is not told of the focus: it would put a line round the field.
         let shell = kit_cx(cx.scheme(), |kit| {
@@ -594,6 +601,7 @@ fn dropdown(
     // size: this theme's is such that the words are the page's.
     let trigger = controls::kit_cx_sized(ui.scheme(), SIZE_UI + 1.0, LEADING, |cx| sel.build(cx))
         .h(FIELD_H)
+        .pad_start(FIELD_PAD)
         .radius(RADIUS_M)
         .border(0.0, Color::TRANSPARENT);
     if field || open {
