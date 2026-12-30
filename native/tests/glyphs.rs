@@ -22,6 +22,9 @@ fn chat(size: (f32, f32)) -> Option<Vec<u8>> {
     let bridge = Bridge::start(service.socket().to_path_buf());
     let app = App::new(bridge, Zone::Fixed(0), Some(picture_now()), None);
     let mut rt = runtime(app, size, 1.0, false);
+    // The dot of a bot at work changes with the time, and the two pictures are not taken at the
+    // same one: here it holds still.
+    rt.set_reduced_motion(true);
     settle(&mut rt, |a| a.connected() && !a.state.bots.is_empty());
     rt.finish_rows();
     rt.update(|app, _| app.open("b1"));
