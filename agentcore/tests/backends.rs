@@ -464,7 +464,10 @@ fn cli_engine_codex_app_server_and_multi_turn_resume() {
         &codex_script(
             r#"echo '{"method":"item/started","params":{"item":{"id":"cmd_1","type":"commandExecution","command":"ls"}}}'
 echo '{"method":"item/completed","params":{"item":{"id":"cmd_1","type":"commandExecution","command":"ls","status":"completed","aggregatedOutput":"a.txt","exitCode":0}}}'
+echo '{"method":"item/agentMessage/delta","params":{"threadId":"thread-77","itemId":"msg_1","delta":"Done "}}'
+echo '{"method":"item/agentMessage/delta","params":{"threadId":"thread-77","itemId":"msg_1","delta":"checking."}}'
 echo '{"method":"item/completed","params":{"item":{"id":"msg_1","type":"agentMessage","text":"Done checking."}}}'
+echo '{"method":"item/completed","params":{"item":{"id":"msg_2","type":"agentMessage","text":" All fine."}}}'
 echo '{"method":"thread/tokenUsage/updated","params":{"threadId":"thread-77","tokenUsage":{"last":{"inputTokens":300,"cachedInputTokens":50,"outputTokens":20}}}}'
 echo '{"method":"turn/completed","params":{"threadId":"thread-77","turn":{"status":"completed"}}}'"#,
         ),
@@ -505,7 +508,7 @@ echo '{"method":"turn/completed","params":{"threadId":"thread-77","turn":{"statu
             _ => {}
         }
     }
-    assert_eq!(text, "Done checking.");
+    assert_eq!(text, "Done checking. All fine.");
     assert!(tool_ok);
     assert_eq!(used, Some((true, 300, 50, 20)));
 
@@ -541,6 +544,36 @@ echo '{"method":"turn/completed","params":{"threadId":"thread-77","turn":{"statu
     assert_eq!(threads[1]["params"]["threadId"], "thread-77");
     let turns = sent_lines(&work_dir, "\"method\":\"turn/start\"");
     assert_eq!(turns[1]["params"]["input"][0]["text"], "follow up");
+}
+
+#[test]
+fn cli_engine_codex_shows_a_reply_that_is_stopped_before_its_end() {
+    let dir = temp_dir("cli-codex-stopped");
+    let fake = dir.join("fake-codex.sh");
+    // The reply begins, and nothing more comes.
+    write_exec_script(
+        &fake,
+        &codex_script(
+            r#"echo '{"method":"item/agentMessage/delta","params":{"threadId":"thread-77","itemId":"msg_1","delta":"Half a"}}'"#,
+        ),
+    );
+    let fake = fake.to_string_lossy().into_owned();
+    let mut eng = EngineProc::start(&dir, &dir, &["cli", "codex", &fake]);
+    eng.send(Op::Start { bot: "b".into() });
+    eng.send(prompt_op("go", "n1"));
+    loop {
+        match eng.next_event() {
+            Event::Text { delta } => {
+                assert_eq!(delta, "Half a");
+                eng.send(Op::Abort);
+            }
+            Event::TurnEnd { reason, .. } => {
+                assert_eq!(reason, TurnEnd::Aborted);
+                break;
+            }
+            _ => {}
+        }
+    }
 }
 
 #[test]
@@ -685,6 +718,10 @@ fn cli_engine_omp_stream_and_session_handling() {
         &format!(
             r#"#!/bin/sh
 printf '%s\n' "$*" >> "{}"
+while [ $# -gt 0 ]; do
+  if [ "$1" = --session ] && [ ! -f "$2" ]; then echo "Session \"$2\" not found." >&2; exit 1; fi
+  shift
+done
 printf '%s\n' '{{"type":"session","id":"omp-sess-1"}}'
 printf '%s\n' '{{"type":"message_update","assistantMessageEvent":{{"type":"thinking_delta","delta":"Thinking with omp."}}}}'
 printf '%s\n' '{{"type":"tool_execution_start","toolCallId":"omp_t1","toolName":"read","args":{{"path":"a.txt"}}}}'
@@ -750,6 +787,7 @@ printf '%s\n' '{{"type":"message_end","message":{{"role":"assistant","usage":{{"
     assert!(got_tool && got_usage);
 
     // Reopen a named session and verify omp switches to its .jsonl session file.
+    fs::write(bot_dir.join("saved-omp.jsonl"), "").unwrap();
     eng.send(Op::Open {
         bot: "omp-bot".into(),
         session: "saved-omp".into(),
@@ -786,7 +824,15 @@ printf '%s\n' '{{"type":"message_end","message":{{"role":"assistant","usage":{{"
     let lines: Vec<&str> = log.lines().collect();
     assert_eq!(lines.len(), 2);
     assert!(lines[0].starts_with("-p --mode json"));
-    session_flag_of(lines[0], &bot_dir, "cli-omp-");
+    // `omp` opens no file that is not there: a new conversation goes by an id of its own.
+    let folder = canonical_bot.join(".omp-sessions/cli-omp-");
+    let started = format!("--session-dir {}", folder.display());
+    let (_, named) = lines[0].split_once(&started).unwrap();
+    let (_, id) = named.split_once(" --session-id ").unwrap();
+    let parts: Vec<usize> = (id.split(' ').next().unwrap().split('-'))
+        .map(str::len)
+        .collect();
+    assert_eq!(parts, [8, 4, 4, 4, 12], "{id}");
     assert!(
         lines[1].contains(&opened_session),
         "turn 2 missing `{opened_session}`: {}",
@@ -800,19 +846,22 @@ fn cli_engine_opencode_stream_tools_usage_and_multi_turn_resume() {
     let work_dir = temp_dir("cli-opencode-work");
     let fake = work_dir.join("fake-opencode.sh");
     let args_log = work_dir.join("opencode-args.log");
+    let prompts = work_dir.join("opencode-prompts.log");
 
     write_exec_script(
         &fake,
         &format!(
             r#"#!/bin/sh
 printf '%s\n' "$*" >> "{}"
+{{ cat; echo; }} >> "{}"
 printf '%s\n' '{{"type":"tool_use","sessionID":"oc-sess-99","part":{{"callID":"oc_c1","tool":"bash","state":{{"status":"running","input":{{"command":"ls"}}}}}}}}'
 printf '%s\n' '{{"type":"tool_use","sessionID":"oc-sess-99","part":{{"callID":"oc_c1","tool":"bash","state":{{"status":"completed","input":{{"command":"ls"}},"output":"README.md\n"}}}}}}'
 printf '%s\n' '{{"type":"text","sessionID":"oc-sess-99","part":{{"text":"Found README.md."}}}}'
 printf '%s\n' '{{"type":"step_finish","sessionID":"oc-sess-99","part":{{"tokens":{{"input":200,"output":35,"cache":{{"read":60}}}}}}}}'
 printf '%s\n' '{{"type":"step_finish","sessionID":"oc-sess-99","part":{{"tokens":{{"input":50,"output":10,"cache":{{"read":15}}}}}}}}'
 "#,
-            args_log.display()
+            args_log.display(),
+            prompts.display()
         ),
     );
 
@@ -916,6 +965,11 @@ printf '%s\n' '{{"type":"step_finish","sessionID":"oc-sess-99","part":{{"tokens"
         lines[1].starts_with("run --format json --model openai/gpt-5 --session oc-sess-99"),
         "turn 2 missing --session resume: {}",
         lines[1]
+    );
+    // On its command line `opencode` puts a prompt with a space in quotes.
+    assert_eq!(
+        fs::read_to_string(&prompts).unwrap(),
+        "inspect repo\nnext step\n"
     );
 }
 

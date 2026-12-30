@@ -6,6 +6,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::io::{self, BufRead, BufReader, Write};
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, Stdio};
 
@@ -965,12 +966,15 @@ impl Engine {
         Engine::run(command)
     }
 
-    /// Starts an engine with a command the caller prepared (its program, folder and limits).
+    /// Starts an engine with a command the caller prepared (its program, folder and limits). It leads
+    /// a process group: launchd may end the service's whole group at once, and only the engine can
+    /// end what it runs in other groups, which it does when its input closes.
     pub fn run(mut command: Command) -> io::Result<Engine> {
         let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
+            .process_group(0)
             .spawn()?;
         let stdin = child.stdin.take().expect("stdin is piped");
         let stdout = child.stdout.take().expect("stdout is piped");

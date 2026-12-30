@@ -6,6 +6,7 @@
 mod codex;
 mod pi;
 
+use crate::processes;
 use crate::tools::{OUTPUT_CAP, kill_group, lock};
 use proto::agents::{Agent, Cli as Kind, Plan, Resume, cli_rest};
 use proto::connectors::{Connector, Transport};
@@ -67,8 +68,8 @@ struct TurnOutcome {
     end: Event,
 }
 
-/// The running CLI's process group, or 0. A CLI is started under this lock, so an abort either
-/// comes first, and nothing starts, or finds the group to kill.
+/// The running CLI, which leads a process group, or 0. A CLI is started under this lock, so an
+/// abort either comes first, and nothing starts, or finds what to end.
 static CHILD_PID: Mutex<i32> = Mutex::new(0);
 
 fn out(event: &Event) {
@@ -81,10 +82,13 @@ fn out(event: &Event) {
     }
 }
 
+/// The lock is held until everything is ended: who asks meanwhile, and may exit right after,
+/// would leave it half done.
 fn kill_child() {
-    let pid = std::mem::take(&mut *lock(&CHILD_PID));
+    let mut running = lock(&CHILD_PID);
+    let pid = std::mem::take(&mut *running);
     if pid > 0 {
-        kill_group(pid);
+        processes::end(pid, &[]);
     }
 }
 
@@ -694,6 +698,17 @@ fn give_codex_the_bridge(cmd: &mut Command, connectors: &[Connector]) {
     cmd.arg("-c").arg(empty);
 }
 
+/// `omp` takes `--session` only for a file that is there, where `pi` makes it. So a conversation
+/// of `omp` without one goes by an id, made of its name, which `omp` starts it under or opens.
+fn omp_session_id(kind: Kind, file: &Path) -> Option<String> {
+    let hex = file.file_stem()?.to_str()?.strip_prefix("cli-omp-")?;
+    let named = hex.len() == 16 && hex.bytes().all(|b| b.is_ascii_hexdigit());
+    (kind == Kind::Omp && named && !file.exists()).then(|| {
+        let (a, b, c) = (&hex[..8], &hex[8..12], &hex[12..]);
+        format!("{a}-{b}-{c}-0000-000000000000")
+    })
+}
+
 /// `pi` in Act. A run that only reads has no tool to ask about.
 fn asks_over_rpc(p: &TurnParams) -> bool {
     p.kind == Kind::Pi && p.mode == TurnMode::Act
@@ -826,10 +841,23 @@ fn build_cli_command_in(
                 cmd.args(["--append-system-prompt", &p.instructions]);
             }
             if let Some(sf) = &p.pi_session_file {
-                cmd.arg("--session").arg(sf);
+                match omp_session_id(p.kind, sf) {
+                    // A folder for each, so that the service can remove one conversation's.
+                    Some(id) => cmd
+                        .arg("--session-dir")
+                        .arg(
+                            sf.with_file_name(".omp-sessions")
+                                .join(sf.file_stem().unwrap_or_default()),
+                        )
+                        .args(["--session-id", &id]),
+                    None => cmd.arg("--session").arg(sf),
+                };
             }
         }
         Kind::OpenCode => {
+            // Its prompt goes over stdin: one on the command line that has a space reaches the
+            // model in quotes, with those in it escaped.
+            cmd.stdin(Stdio::piped());
             cmd.args(["run", "--format", "json"]);
             if let Some(m) = &p.model {
                 cmd.args(["--model", m]);
@@ -841,7 +869,7 @@ fn build_cli_command_in(
     }
     cmd.args(&p.extra_args);
     // The prompt of an `rpc` turn goes over the protocol.
-    if !asks_over_rpc(p) {
+    if !asks_over_rpc(p) && p.kind != Kind::OpenCode {
         cmd.arg("--").arg(&p.prompt);
     }
     Ok((cmd, mcp_guard))
@@ -882,7 +910,14 @@ fn run_turn_thread(p: TurnParams, tx: Sender<Input>) {
     };
     let _child_guard = ChildGroupGuard(child.id() as i32);
 
-    let (stdin, stdout) = (child.stdin.take(), child.stdout.take());
+    let (mut stdin, stdout) = (child.stdin.take(), child.stdout.take());
+    if p.kind == Kind::OpenCode
+        && let Some(mut stdin) = stdin.take()
+    {
+        let prompt = p.prompt.clone();
+        // An `opencode` that is gone shows as the end of its output.
+        thread::spawn(move || stdin.write_all(prompt.as_bytes()));
+    }
     let Some(stdout) = stdout else {
         kill_child();
         let _ = tx.send(Input::TurnDone(TurnOutcome {
@@ -1326,7 +1361,8 @@ mod tests {
     fn build_cli_command_places_extra_args_before_double_dash_and_prompt() {
         // `codex` is told its model and prompt over its protocol, not on the command line.
         // So is `pi` in Act, over `rpc`.
-        for kind in [Kind::Claude, Kind::Omp, Kind::OpenCode] {
+        // `opencode` takes its prompt on stdin.
+        for kind in [Kind::Claude, Kind::Omp] {
             let params = TurnParams {
                 kind,
                 program: kind.default_bin().into(),

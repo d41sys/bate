@@ -1383,9 +1383,9 @@ pub fn pid_exe(pid: i32) -> Option<PathBuf> {
         .then(|| PathBuf::from(OsStr::from_bytes(&path[..n as usize])))
 }
 
-/// The program file of the process on the other end of `stream`, if it can be told.
+/// The process on the other end of `stream`, if it can be told.
 #[cfg(target_os = "macos")]
-pub fn peer_exe(stream: &UnixStream) -> Option<PathBuf> {
+pub fn peer_pid(stream: &UnixStream) -> Option<i32> {
     let mut pid: libc::pid_t = 0;
     let mut len = std::mem::size_of::<libc::pid_t>() as libc::socklen_t;
     // SAFETY: valid descriptor; the pointers describe `pid` and `len`.
@@ -1398,10 +1398,13 @@ pub fn peer_exe(stream: &UnixStream) -> Option<PathBuf> {
             &mut len,
         )
     };
-    if rc != 0 || (len as usize) != std::mem::size_of::<libc::pid_t>() || pid <= 0 {
-        return None;
-    }
-    pid_exe(pid)
+    (rc == 0 && (len as usize) == std::mem::size_of::<libc::pid_t>() && pid > 0).then_some(pid)
+}
+
+/// The program file of the process on the other end of `stream`, if it can be told.
+#[cfg(target_os = "macos")]
+pub fn peer_exe(stream: &UnixStream) -> Option<PathBuf> {
+    pid_exe(peer_pid(stream)?)
 }
 
 /// Whether `exe` is the service's program, which the helper obeys.

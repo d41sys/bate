@@ -27,6 +27,8 @@ Bate keeps its secrets (model key, sign-ins, channel tokens) in a macOS keychain
 
 `window/bundle.sh` builds `Bate.app` (signed with `Bate Dev` once `window/dev-identity.sh` has run, else ad hoc). Copy it to `/Applications` and open it: the app registers the background service itself, and the first screen offers ChatGPT, Claude Code on your own plan, a Claude API key or another model server. Notarisation needs an Apple Developer ID and is off until `BATE_NOTARIZE_PROFILE` is set; see `PROTOCOL.md`, "The app".
 
+To try a change on the app itself without touching the Bate you use, run `window/trial.sh`. It builds "Bate Trial" from this checkout and opens it beside the installed app, with data, a service and an id of its own, a made-up model server and Telegram, and stand-ins for Mail, Calendar, Messages and the other Apple apps. What stays real (web sites, installed agents, control of other apps) is at the top of the script. `window/trial.sh stop` ends it and `window/trial.sh remove` deletes it with its data.
+
 What macOS does with a downloaded release depends on how it was signed; the record of its walkthrough in [`docs/releases`](docs/releases) says which way. Signed with a Developer ID and notarised by Apple, it opens after macOS's usual question about a downloaded app. Signed ad hoc or with the self-made `Bate Dev` certificate, it is not notarised and macOS blocks the first open: open it once and close the message, then go to System Settings > Privacy & Security and choose **Open Anyway** (macOS 15 and later; on macOS 13 and 14, Control-click the app and choose Open). After that it opens like any app. An ad hoc release is a new app to macOS after every update, so the Keychain asks about each of its secrets again.
 
 ## Licence

@@ -3,6 +3,7 @@
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use std::ffi::OsString;
 use std::fs;
 use std::io::{self, BufRead, Read};
 use std::path::{Path, PathBuf};
@@ -1745,6 +1746,8 @@ struct Running {
     was: String,
     /// Per-session loopback MCP tool bridge for installed ACP agents; dropped when the engine stops.
     mcp_bridge: Option<BridgeHandle>,
+    /// The `PATH` a direct headless engine was started with; `None` for any other.
+    cli_path: Option<OsString>,
     /// The engine speaks ACP.
     acp: bool,
     /// It runs the `claude` command line, whose turns always have the bridge: its permission
@@ -6144,7 +6147,14 @@ impl Core {
                         // Bate's own copy of the adapter, if it has one: used when the person has none.
                         let copy = known.adapter.map(|name| {
                             let version = adapters::installed(name);
-                            json!({"name": name, "version": version})
+                            let tried = adapters::tried(name);
+                            let newer = tried.zip(version.as_deref());
+                            let older = newer.is_some_and(|(t, v)| adapters::is_newer(t, v));
+                            let mut copy = json!({"name": name, "version": version});
+                            if older {
+                                copy["olderThan"] = json!(tried);
+                            }
+                            copy
                         });
                         match found {
                             Some((command, at)) => {
@@ -8870,6 +8880,20 @@ impl Core {
     /// Has the bot's engine open `conversation`, starting the engine if it has none. An engine
     /// that works in another conversation moves to this one between turns only.
     fn focus(&mut self, bot: &str, conversation: &str) -> Result<(), Refusal> {
+        // A headless CLI is looked up at each turn in the `PATH` its engine was started with. One
+        // from before the login shell gave its folders has no `node`: an idle engine is started
+        // anew. Never an agent that speaks ACP: it runs, so it has what it needs, and it may be
+        // one that cannot open its conversation again.
+        if self.engines.get(bot).is_some_and(|r| {
+            !r.busy
+                && r.compacting == 0
+                && r.waiting.is_empty()
+                && r.cli_path
+                    .as_deref()
+                    .is_some_and(|had| login_path::try_get().is_some_and(|now| now != had))
+        }) {
+            self.on_engine_gone(bot);
+        }
         self.ensure_engine(bot, Some(conversation))?;
         if self.engines[bot].conversation == conversation {
             return Ok(());
@@ -8991,8 +9015,8 @@ impl Core {
         Ok(())
     }
 
-    /// Has the installed agent of `bot` ended, its whole process group with it, and started again
-    /// with a new token, so that nothing it still runs can use Bate's tools in a later turn. With
+    /// Has the installed agent of `bot` ended, with all it started, and started again with a
+    /// new token, so that nothing it still runs can use Bate's tools in a later turn. With
     /// `load` it loads the open conversation again; an agent that cannot goes on, without them.
     fn renew_agent(&mut self, bot: &str, load: bool) -> Result<(), Refusal> {
         if let Some(bridge) = self.engines.get(bot).and_then(|r| r.mcp_bridge.as_ref()) {
@@ -9303,6 +9327,7 @@ impl Core {
                 held: Vec::new(),
                 was: String::new(),
                 mcp_bridge,
+                cli_path,
                 acp: installed == Some(Agent::Acp),
                 claude: installed == Some(Agent::Cli(Cli::Claude)),
                 aborted: false,
@@ -23405,6 +23430,7 @@ impl Core {
             }
         };
         let mut stale_files: Vec<PathBuf> = Vec::new();
+        let mut stale_folders: Vec<PathBuf> = Vec::new();
         let mut changed_bots: HashSet<String> = HashSet::new();
         for (bot, conv_id, session) in swept {
             if let Some(r) = self.engines.get_mut(&bot)
@@ -23425,6 +23451,9 @@ impl Core {
                 let name = format!("{sess}.jsonl");
                 stale_files.push(bot_dir.join(".agentcore").join("sessions").join(&name));
                 stale_files.push(bot_dir.join("sessions").join(&name));
+                // Those of `cli pi` and `cli omp`.
+                stale_files.push(bot_dir.join(&name));
+                stale_folders.push(bot_dir.join(".omp-sessions").join(&sess));
             }
             changed_bots.insert(bot);
         }
@@ -23435,6 +23464,13 @@ impl Core {
                         && e.kind() != std::io::ErrorKind::NotFound
                     {
                         log!("stale session file {} not removed: {e}", path.display());
+                    }
+                }
+                for path in stale_folders {
+                    if let Err(e) = fs::remove_dir_all(&path)
+                        && e.kind() != std::io::ErrorKind::NotFound
+                    {
+                        log!("stale session folder {} not removed: {e}", path.display());
                     }
                 }
             });

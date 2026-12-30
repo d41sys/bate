@@ -20,8 +20,14 @@ pub fn k(id: &str, name: &str) -> String {
 /// The window on the made-up service that answers a bot's Settings, with `bot`'s Settings open
 /// and everything it reads in.
 pub fn settings(bot: &str) -> World {
+    settings_where(bot, |_| {})
+}
+
+/// As `settings`, of a service that answers as `change` has it.
+pub fn settings_where(bot: &str, change: impl FnOnce(&Fixture)) -> World {
     let service = Fixture::start(Data::sample());
     install(&service);
+    change(&service);
     let app = App::new(
         Bridge::start(service.socket().to_path_buf()),
         Zone::Fixed(0),

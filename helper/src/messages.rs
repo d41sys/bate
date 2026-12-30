@@ -37,7 +37,13 @@ fn home() -> PathBuf {
     PathBuf::from(std::env::var_os("HOME").unwrap_or_default())
 }
 
+/// The history. A build with debug assertions takes `$BATE_IMESSAGE_DB`, as the service does, so
+/// that a trial of the app (`window/trial.sh`) reads a made-up one.
 pub fn chat_db() -> PathBuf {
+    #[cfg(debug_assertions)]
+    if let Some(db) = std::env::var_os("BATE_IMESSAGE_DB").filter(|p| !p.is_empty()) {
+        return db.into();
+    }
     home().join("Library/Messages/chat.db")
 }
 

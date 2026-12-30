@@ -10,10 +10,10 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
-/// The oldest Claude Code that takes the settings and the tool servers of a session over its
-/// input, not on its command line: the first published build that says it did
-/// (`mcp_servers_applied`).
-const LEAST: [u32; 3] = [2, 1, 326];
+/// The oldest Claude Code that takes both the tool servers (2.1.326) and the settings (2.1.327) of
+/// a session over its input, not on its command line: `minimumClaudeCodeVersion` of
+/// claude-agent-acp.
+const LEAST: [u32; 3] = [2, 1, 327];
 /// How long one of the two commands may take.
 const WAIT: Duration = Duration::from_secs(10);
 /// The most output read from them.

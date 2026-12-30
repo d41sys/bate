@@ -24,6 +24,7 @@ use crate::nav::{self, RowState};
 use crate::pages;
 use crate::pointed;
 use crate::settings;
+use crate::shell::Start;
 use crate::starters;
 use crate::state::Bot;
 use crate::talk;
@@ -843,11 +844,18 @@ fn sheet(app: &App, cx: &Cx, k: &Tokens) -> V {
     if narrow(cx) && cx.titlebar_inset().height > 0.0 {
         s = s.child(el().key("sheet-bar").titlebar().h(WINDOW_BAR_H).shrink(0.0));
     }
-    if !app.connected() {
+    let start = app.shell.start;
+    let other_build =
+        start == Start::Restarting || (app.bridge().refused() && start != Start::Launching);
+    if other_build {
+        s = s.child(other_build_banner(app, k));
+    } else if !app.connected() {
         s = s.child(note("Connecting to the service…", k));
-        if let Some(why) = &app.shell.service_note {
-            s = s.child(note(why, k).key("service-note"));
-        }
+    }
+    if (other_build || !app.connected())
+        && let Some(why) = &app.shell.service_note
+    {
+        s = s.child(note(why, k).key("service-note"));
     }
     if let Some(error) = &app.state.error {
         s = s.child(banner(error, k));
@@ -956,6 +964,10 @@ fn sheet(app: &App, cx: &Cx, k: &Tokens) -> V {
     let Some(bot) = app.bot() else {
         if app.state.open.is_some() {
             return s.child(note("Loading…", k));
+        }
+        // What bots there are is not known, and none can be made: the line above says why.
+        if !app.connected() {
+            return s;
         }
         return s.child(crate::first_run::body(cx, app, k));
     };
@@ -1124,6 +1136,35 @@ fn banner(error: &str, k: &Tokens) -> V {
                 )
                 .on_press(|app: &mut App| app.state.error = None),
             ),
+    )
+}
+
+/// `.banner.actions`: the service that runs does not take this window, and what gets one that does.
+fn other_build_banner(app: &App, k: &Tokens) -> V {
+    let start = app.shell.start;
+    let what = match (&app.shell.bundle, start) {
+        (_, Start::Restarted) => "The service was restarted. Now quit Bate and open it again.",
+        (Some(_), _) => {
+            "Restarting starts this window's own service; bots that are working will stop."
+        }
+        (None, _) => "Start the window and the service from the same build.",
+    };
+    let says = format!("{} {what}", crate::shell::OTHER_BUILD);
+    const WORDS: &str = "Restart service";
+    let restart = app.shell.bundle.as_ref().map(|_| {
+        if start == Start::Restarting {
+            controls::busy(k, "service-restart", WORDS, true)
+        } else {
+            controls::action(k, "service-restart", WORDS, Kind::Fill, true, true)
+                .on_press(crate::shell::restart_service)
+        }
+    });
+    col().pad_xy(SPACE_5, SPACE_2).shrink(0.0).child(
+        controls::banner(k, &says, true)
+            .key("other-build")
+            .role(Role::Alert)
+            .label(says.clone())
+            .children(restart),
     )
 }
 

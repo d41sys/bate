@@ -121,6 +121,9 @@ impl Link {
     }
 
     fn accept(&self, listener: UnixListener) {
+        static REFUSED: crate::log::Repeated = crate::log::Repeated::new(
+            "refused a connection to the helper's socket from another program",
+        );
         for stream in listener.incoming().flatten() {
             // The user's own, and the helper's own program: not another program of theirs.
             let expected = exe().canonicalize().ok();
@@ -130,7 +133,7 @@ impl Link {
                 || actual != expected
                 || !proto::signer::peer_is_same_signer(&stream)
             {
-                log!("refused a connection to the helper's socket from another program");
+                REFUSED.write();
                 continue;
             }
             self.attach(stream);

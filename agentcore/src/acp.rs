@@ -7,6 +7,7 @@
 mod asking;
 
 use crate::files::{self, Binding};
+use crate::processes::{self, Process};
 use crate::tools::{Control, OUTPUT_CAP, kill_group, lock};
 use proto::connectors::{Connector, Transport};
 use proto::deadlines;
@@ -790,12 +791,16 @@ fn bind_write(work: &Path, path: &str) -> Result<Binding, String> {
     files::bind(&resolved)
 }
 
-/// The agent's process group (equal to its pid), so neither it nor its children survive exit.
+/// The agent's pid, so neither it nor what it started survives exit.
 static AGENT_PID: AtomicI32 = AtomicI32::new(0);
 
+/// What ran under the agent when a turn was aborted. The agent may answer that before it has
+/// ended all of it.
+static STOPPING: Mutex<Vec<Process>> = Mutex::new(Vec::new());
+
+/// Ends the agent and all it started.
 fn kill_child(child: &mut Child) {
-    #[cfg(unix)]
-    kill_group(child.id() as i32);
+    processes::end(child.id() as i32, &std::mem::take(&mut *lock(&STOPPING)));
     let _ = child.kill();
     let _ = child.wait();
     AGENT_PID.store(0, Ordering::SeqCst);
@@ -808,9 +813,10 @@ fn out(event: &Event) {
         eprintln!("cannot send an event: {e}");
         let pid = AGENT_PID.load(Ordering::SeqCst);
         if pid > 0 {
-            kill_group(pid);
+            processes::end(pid, &[]);
         }
-        // The service stdout pipe is gone; abort immediately after killing the child agent.
+        // Its terminals run under us, not under it.
+        processes::end_ours(&lock(&STOPPING));
         #[allow(clippy::disallowed_methods)]
         std::process::exit(1);
     }
@@ -1269,7 +1275,7 @@ const LEFT_ASKING: &str = "The agent began to act without asking and did not swi
     stopped it.";
 
 /// An agent whose modes Bate knows, from the source of the versions it was read from:
-/// claude-agent-acp 0.109.1, codex-acp 2.9.0, Gemini CLI 0.74.1, opencode 1.18.19 and omp 19.8.14.
+/// claude-agent-acp 0.119.2, codex-acp 2.18.0, Gemini CLI 0.74.1, opencode 1.18.19 and omp 19.8.14.
 #[derive(Clone, Copy)]
 enum Known {
     Claude,
@@ -1839,6 +1845,8 @@ impl Bridge {
                     self.end_turn(TurnEnd::Aborted, None);
                 } else if self.turn {
                     self.aborted = true;
+                    // Added to what an earlier abort of the turn found: its parent may be over.
+                    processes::add_under(AGENT_PID.load(Ordering::SeqCst), &mut lock(&STOPPING));
                     self.cancel_deadline
                         .get_or_insert_with(|| Instant::now() + cancel_timeout());
                     self.close_permissions();
@@ -3591,7 +3599,7 @@ fn start(program: &str, args: &[String]) -> io::Result<(Child, Bridge, mpsc::Rec
     Ok((child, bridge, rx))
 }
 
-/// Ends the agent and all of its group, then starts another, told of `connectors`.
+/// Ends the agent and all it started, then starts another, told of `connectors`.
 fn start_anew(
     (program, args): (&str, &[String]),
     life: &mut u32,

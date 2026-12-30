@@ -57,6 +57,12 @@ pub struct SocketClient {
     next_id: u64,
 }
 
+/// What the service says went wrong, in a frame that refuses something.
+pub fn error_of(frame: &Value) -> String {
+    let error = frame.get("error").and_then(Value::as_str);
+    error.unwrap_or("request failed").to_owned()
+}
+
 impl SocketClient {
     pub fn connect() -> io::Result<Self> {
         let stream = UnixStream::connect(paths::socket())?;
@@ -86,6 +92,14 @@ impl SocketClient {
             buffered: VecDeque::new(),
             next_id: 0,
         };
+        // The service speaks first: it greets, or says why it takes no connection from this program.
+        let greeting = client
+            .recv_raw(Instant::now().checked_add(HANDSHAKE_TIMEOUT))
+            .map_err(|e| io::Error::other(format!("handshake failed: {e}")))?;
+        if greeting.get("type").and_then(Value::as_str) == Some("refused") {
+            return Err(io::Error::other(error_of(&greeting)));
+        }
+        client.buffered.push_back(greeting);
         let mut hello = Map::new();
         hello.insert("protocol".into(), json!(WINDOW_PROTOCOL));
         client
@@ -126,12 +140,7 @@ impl SocketClient {
             if frame.get("success").and_then(Value::as_bool) == Some(true) {
                 return Ok(frame.get("data").cloned().unwrap_or_else(|| json!({})));
             }
-            let error = frame
-                .get("error")
-                .and_then(Value::as_str)
-                .unwrap_or("request failed")
-                .to_owned();
-            return Err(RpcError::Remote(error));
+            return Err(RpcError::Remote(error_of(&frame)));
         }
     }
 
